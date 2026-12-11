@@ -14,7 +14,11 @@ import type {
   VolumeEstimate,
   VolumeSettingsView,
 } from '@/client/types';
-import { type TutorialProgress, writeTutorialProgress } from '@/features/tutorial/progress';
+import {
+  clearTutorialProgress,
+  type TutorialProgress,
+  writeTutorialProgress,
+} from '@/features/tutorial/progress';
 import type {
   CachedVolumeCompile,
   EditToolState,
@@ -80,10 +84,8 @@ export function initialEditToolState(): EditToolState {
 /** Bundled public-domain 1906 tutorial book (Oscar Wilde / Wallace Goldsmith, Project Gutenberg #14522). */
 export const TUTORIAL_BOOK_URL = '/samples/canterville-ghost.epub';
 export const TUTORIAL_BOOK_COVER_URL = '/samples/canterville-ghost-cover.jpg';
-/** Must match the STEP table in features/panels/tourSteps.ts. */
-export const TUTORIAL_STEP_COUNT = 10;
-/** Rough minutes the guided tour takes, shown on the landing. */
-export const TUTORIAL_MINUTES = 7;
+/** Rough minutes the tutorial takes, shown on the landing. */
+export const TUTORIAL_MINUTES = 4;
 /** Problems kept in the in-memory Diagnostics log. */
 export const MAX_PROBLEMS = 50;
 /** Local undo depth ceiling so locally tracked undo depth never overshoots the engine. */
@@ -248,6 +250,26 @@ export function commitTutorialProgress(
   set({ tutorialProgress: progress });
 }
 
+/**
+ * Call when the book `bookId` no longer exists. An active tutorial record on it would offer
+ * Continue on nothing, so it goes. A done record stays done but lets go of the id, which a later
+ * book may reuse (Local Native library ids are title slugs), so a fresh tutorial never deletes it.
+ */
+export function forgetTutorialBook(
+  storage: StorageLike | null,
+  set: StoreSet,
+  progress: TutorialProgress | null,
+  bookId: string | null,
+) {
+  if (!progress || !bookId || progress.bookId !== bookId) return;
+  if (progress.status === 'active') {
+    clearTutorialProgress(storage);
+    set({ tutorialProgress: null });
+  } else {
+    commitTutorialProgress(storage, set, { ...progress, bookId: '', updatedAt: Date.now() });
+  }
+}
+
 export function triggerBrowserDownload(bytes: Uint8Array, filename: string, mime: string) {
   if (typeof document === 'undefined' || typeof URL === 'undefined') return;
   const copy = new Uint8Array(bytes);
@@ -379,6 +401,9 @@ export function volumeSpec(
 /** File input `accept` list for manuscript front-door imports (EPUB, Word .docx, Markdown, Plain Text, clean HTML). */
 export const MANUSCRIPT_ACCEPT =
   '.epub,.docx,.md,.markdown,.txt,.html,.xhtml,.htm,application/epub+zip,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/markdown,text/plain,text/html';
+
+/** File input `accept` list for every import: manuscripts, a PDF to impose, or a saved `.quire` project. */
+export const IMPORT_ACCEPT = `${MANUSCRIPT_ACCEPT},.pdf,application/pdf,.quire`;
 
 // mirrors crates/quire-core/src/model/bounds.rs (MAX_COMBINE_FILES, MAX_COMBINE_INPUT_BYTES)
 export const DEFAULT_IMPORT_BOUNDS = {

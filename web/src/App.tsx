@@ -28,9 +28,16 @@ import { SettingsDialog } from '@/features/panels/SettingsDialog';
 import { SignaturesMapDialog } from '@/features/panels/SignaturesMapDialog';
 import { SplitBooksDialog } from '@/features/splits';
 import { SpotlightLayer } from '@/features/panels/SpotlightLayer';
-import { GuidedTour, TutorialConfirmDialog } from '@/features/panels/GuidedTour';
 import { StatusBar } from '@/features/panels/StatusBar';
 import { Ribbon } from '@/features/ribbon/Ribbon';
+import {
+  TutorialBottom,
+  TutorialConfirmDialog,
+  TutorialLayer,
+  TutorialPin,
+  TutorialProvider,
+  TutorialRail,
+} from '@/features/tutorial';
 import { I18nProvider, type LocaleMessages, useI18n } from '@/i18n';
 import { StudioProvider, useStudioShallow } from '@/state/studioStore';
 import { ThemeProvider } from '@/theme/ThemeProvider';
@@ -260,7 +267,7 @@ function CanvasArea() {
         >
           <div className={styles.canvasRow}>
             {canvasColumn}
-            {!showSplitEditReview && <CraftInspectorDock />}
+            {!showSplitEditReview && <CraftInspectorDock topSlot={<TutorialPin />} />}
           </div>
         </QSplitPanel>
       </QSplitPane>
@@ -631,7 +638,7 @@ function StudioOverlays() {
       {activeModal === 'tutorialConfirm' && <TutorialConfirmDialog />}
       {combineImportOpen && <CombineImportDialog />}
       {pendingReplaceOpen && <ReplaceBookConfirmDialog />}
-      <GuidedTour />
+      <TutorialLayer />
       {spotlightActive && <SpotlightLayer />}
       <HoverTipLayer />
       <QToastStack toasts={toasts} onDismiss={dismissToast} onPauseChange={setToastsPaused} />
@@ -712,7 +719,7 @@ function StudioShell() {
     setLeftPaneOpen,
     fitLeftPaneToWidth,
     busyLabel,
-    tourStep,
+    tutorialStep,
     phoneKeyBarActive,
     phoneFindKeyboardOpen,
     rightToolPanel,
@@ -743,7 +750,7 @@ function StudioShell() {
     setLeftPaneOpen: s.setLeftPaneOpen,
     fitLeftPaneToWidth: s.fitLeftPaneToWidth,
     busyLabel: s.busyLabel,
-    tourStep: s.tourStep,
+    tutorialStep: s.tutorialStep,
     phoneKeyBarActive: s.phoneKeyBarActive,
     phoneFindKeyboardOpen: s.phoneFindKeyboardOpen,
     rightToolPanel: s.rightToolPanel,
@@ -894,7 +901,7 @@ function StudioShell() {
     'data-quire-last-error': lastError ?? '',
     'data-quire-dry-run-summary': dryRunSummary ?? '',
     'data-quire-busy': busyLabel ?? '',
-    'data-quire-tour-step': tourStep !== null ? String(tourStep + 1) : '',
+    'data-quire-tutorial-step': tutorialStep !== null ? String(tutorialStep + 1) : '',
   };
 
   return (
@@ -985,13 +992,18 @@ function StudioShell() {
           <>
             <Ribbon />
 
-            <WorkspaceBody
-              hasStructure
-              leftPaneOpen={leftPaneOpen}
-              isMobileDrawer={isMobileDrawer}
-              setLeftPaneOpen={setLeftPaneOpen}
-              fileDragActive={windowDragOver}
-            />
+            <div className={styles.workspaceRow}>
+              <WorkspaceBody
+                hasStructure
+                leftPaneOpen={leftPaneOpen}
+                isMobileDrawer={isMobileDrawer}
+                setLeftPaneOpen={setLeftPaneOpen}
+                fileDragActive={windowDragOver}
+              />
+              <TutorialRail />
+            </div>
+
+            <TutorialBottom />
 
             {isPhone && phoneKeyBarActive ? (
               <div className={styles.phoneBottomSlot}>
@@ -1098,7 +1110,9 @@ export function App({
         <StudioErrorBoundary>
           <UiLabelsBridge>
             <StudioProvider>
-              <StudioShell />
+              <TutorialProvider>
+                <StudioShell />
+              </TutorialProvider>
             </StudioProvider>
           </UiLabelsBridge>
         </StudioErrorBoundary>

@@ -3,6 +3,7 @@ import { DEFAULT_FONT_FAMILY } from '@/client/fontSummary';
 import { CanvasViewSwitch, TopBarEnd, TopBarStart } from '@/components/TopBar';
 import styles from '@/components/studio.module.css';
 import { BookOptionsDialog } from '@/features/bookOptions';
+import { TutorialToggle } from '@/features/tutorial';
 import { type MessageKey, useI18n } from '@/i18n';
 import { type RibbonTabId, useStudioShallow } from '@/state/studioStore';
 import { ChevronUp, FolderOpen, FolderTree, Pencil, Printer, Type } from '@/ui/icons';
@@ -293,7 +294,7 @@ export function Ribbon() {
           </QTabsList>
           <span className={styles.topSpacer} />
           <CanvasViewSwitch />
-          <TopBarEnd />
+          <TopBarEnd leading={<TutorialToggle />} />
         </header>
 
         {!isPhone && (

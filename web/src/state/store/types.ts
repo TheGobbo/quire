@@ -314,13 +314,8 @@ export interface StudioState {
   exportPreflight: ExportPreflightState | null;
   selectedImageAssetId: string | null;
   smartTypographyCount: number;
-  sawBookOptions: boolean;
-  sawImposeOptions: boolean;
-  /** True once a query was typed into Quick Find for the active book. */
-  sawCommandPaletteSearch: boolean;
-  renamedNodeCount: number;
-  /** Incremented every time an archive is exported for the active book; reset on load or close. */
-  exportedArchiveCount: number;
+  /** Incremented every time an imposed PDF is downloaded for the active book; reset on load or close. */
+  exportedImposedPdfCount: number;
   /** Whether non-printing fold/trim/margin guides are shown in canvas views (persisted). */
   showPrintGuides: boolean;
   /** Monotonic generation counter bumped on every project load, close, or worker reset. */
@@ -368,12 +363,22 @@ export interface StudioState {
   busyLabel: string | null;
   /** First page of the spread shown in the Quick Chapter Preview. */
   previewSpreadPage: number;
-  /** Index of the active Guided Tour step, or null when the tour is not running. */
-  tourStep: number | null;
+  /**
+   * 0-based step the open tutorial shows, `TUTORIAL_STEP_COUNT` for its finish card, or null while
+   * the tutorial is closed.
+   */
+  tutorialStep: number | null;
   /** Persisted guided-tutorial record, or null when none (or an invalid one) is stored. */
   tutorialProgress: TutorialProgress | null;
-  /** Incremented every time a fresh tutorial starts so tour refs/checklists always reset. */
-  tourRunId: number;
+  /** Incremented every time the tutorial starts or resumes, so its step checks start over. */
+  tutorialRunId: number;
+  /**
+   * The open book is the tutorial book: set when the tutorial starts or resumes, or when the book
+   * the tutorial record names opens, and cleared whenever a book loads or closes. Local Native
+   * moves the record to a library id on Save to Library while `activeShelfDocId` keeps the draft
+   * id, so an id comparison alone loses the book.
+   */
+  tutorialBookOpen: boolean;
   /** One-shot block highlight from diff jumps; `scrolled` prevents re-scrolling on remount. */
   focusedBlock: { nodeId: number; blockIndex: number; token: number; scrolled: boolean } | null;
   /** One-shot reading-position scroll target when syncing Spread -> Text (no diff-highlight ring). */
@@ -463,6 +468,11 @@ export interface StudioActions {
     reveal?: InspectorTabId;
   }) => void;
   toggleInspectorSection: (section: InspectorTabId) => void;
+  /**
+   * Sets the expanded sections without opening the inspector and marks it as opened before, so
+   * the next open keeps exactly these sections instead of expanding every one with findings.
+   */
+  setInspectorSections: (sections: InspectorTabId[]) => void;
   clearInspectorReveal: () => void;
   setInspectorNudgeLimits: (maxLeading: number | null, maxTracking: number | null) => void;
   setInspectorNudgeState: (entry: InspectorNudgeState | null) => void;
@@ -498,7 +508,6 @@ export interface StudioActions {
   patchEditTool: (patch: Partial<EditToolState>) => void;
   triggerEditToolRescan: (nodeId?: number | null) => void;
   setCommandPaletteOpen: (open: boolean) => void;
-  noteCommandPaletteSearch: () => void;
   pulseSpotlight: (selector: string, label?: string) => void;
   clearSpotlight: () => void;
   requestExportPdf: (kind: 'reading' | 'imposed') => Promise<void>;
@@ -518,11 +527,11 @@ export interface StudioActions {
    * draft, or restarts when the book is gone.
    */
   resumeTutorial: () => Promise<boolean>;
-  /** Ends the tour and marks the stored tutorial record done. */
+  /** Closes the tutorial and marks the stored tutorial record done. */
   finishTutorial: () => void;
   confirmPendingReplace: () => Promise<void>;
   cancelPendingReplace: () => void;
-  setTourStep: (step: number | null) => void;
+  setTutorialStep: (step: number | null) => void;
   setDismissedOversize: (key: string | null) => void;
   setLatestRelease: (manifest: ReleaseManifest | null) => void;
   pushToast: (tone: ToastNotice['tone'], message: string, action?: ToastNotice['action']) => void;

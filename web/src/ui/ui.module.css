@@ -1247,14 +1247,14 @@
 
 .dialogContent {
   position: fixed;
-  /* --q-tour-dock-top: height of the Guided Tour banner, set only while it is shown. */
-  /* --q-tour-dock-right: lane kept clear for the docked Guided Tour card, set only while needed. */
-  top: calc(50% + var(--q-tour-dock-top, 0px) / 2);
-  left: calc(50% - var(--q-tour-dock-right, 0px) / 2);
+  /* --q-guide-lane: width of the tutorial rail beside the dialog, set only while it shows there. */
+  /* --q-guide-dock-bottom: height of the tutorial strip at the dialog foot, set only while shown. */
+  top: calc(50% - var(--q-guide-dock-bottom, 0px) / 2);
+  left: calc(50% - var(--q-guide-lane, 0px) / 2);
   transform: translate(-50%, -50%);
   z-index: 90;
-  width: min(640px, calc(100vw - 32px - var(--q-tour-dock-right, 0px)));
-  max-height: calc(100dvh - 32px - var(--q-tour-dock-top, 0px));
+  width: min(640px, calc(100vw - 32px - var(--q-guide-lane, 0px)));
+  max-height: calc(100dvh - 32px - var(--q-guide-dock-bottom, 0px));
   display: flex;
   flex-direction: column;
   background: var(--q-bg-surface);
@@ -1271,30 +1271,30 @@
 }
 
 .dialogSm {
-  width: min(460px, calc(100vw - 32px - var(--q-tour-dock-right, 0px)));
+  width: min(460px, calc(100vw - 32px - var(--q-guide-lane, 0px)));
 }
 
 .dialogWide {
-  width: min(960px, calc(100vw - 32px - var(--q-tour-dock-right, 0px)));
-  max-height: min(88dvh, 820px, calc(100dvh - 32px - var(--q-tour-dock-top, 0px)));
+  width: min(960px, calc(100vw - 32px - var(--q-guide-lane, 0px)));
+  max-height: min(88dvh, 820px, calc(100dvh - 32px - var(--q-guide-dock-bottom, 0px)));
 }
 
 .dialogXl {
-  width: min(1240px, calc(100vw - 32px - var(--q-tour-dock-right, 0px)));
-  height: min(88dvh, 840px, calc(100dvh - 32px - var(--q-tour-dock-top, 0px)));
-  max-height: calc(100dvh - 32px - var(--q-tour-dock-top, 0px));
+  width: min(1240px, calc(100vw - 32px - var(--q-guide-lane, 0px)));
+  height: min(88dvh, 840px, calc(100dvh - 32px - var(--q-guide-dock-bottom, 0px)));
+  max-height: calc(100dvh - 32px - var(--q-guide-dock-bottom, 0px));
 }
 
 /* On smaller monitors / laptops, promote large workspace dialogs to clean full-screen sheets. */
 @media (max-width: 1120px), (max-height: 700px) {
   .dialogWide,
   .dialogXl {
-    top: var(--q-tour-dock-top, 0px);
+    top: 0;
     left: 0;
     transform: none;
     width: 100vw;
-    height: calc(100dvh - var(--q-tour-dock-top, 0px));
-    max-height: calc(100dvh - var(--q-tour-dock-top, 0px));
+    height: calc(100dvh - var(--q-guide-dock-bottom, 0px));
+    max-height: calc(100dvh - var(--q-guide-dock-bottom, 0px));
     border-radius: 0;
     border: 0;
     box-shadow: none;
@@ -1326,7 +1326,7 @@
 
 .lightboxContent {
   position: fixed;
-  inset: var(--q-tour-dock-top, 0px) 0 0 0;
+  inset: 0 0 var(--q-guide-dock-bottom, 0px) 0;
   z-index: 130;
   display: flex;
   flex-direction: column;
@@ -2285,7 +2285,7 @@
 
 .sheetCatcher {
   position: fixed;
-  top: calc(var(--q-tour-dock-top, 0px) + 83px);
+  top: 83px;
   inset-inline: 0;
   bottom: var(--q-kb-inset, 0px);
   z-index: 68;
@@ -2302,7 +2302,8 @@
 .sheet {
   position: fixed;
   inset-inline: 0;
-  bottom: var(--q-kb-inset, 0px);
+  /* --q-guide-dock-bottom: the tutorial strip at the sheet's foot, set only while shown. */
+  bottom: max(var(--q-kb-inset, 0px), var(--q-guide-dock-bottom, 0px));
   display: flex;
   flex-direction: column;
   background: var(--q-bg-surface);
@@ -2323,7 +2324,8 @@
 }
 
 .sheetFull {
-  top: var(--q-tour-dock-top, 0px);
+  top: 0;
+  bottom: max(var(--q-kb-inset, 0px), var(--q-guide-dock-bottom, 0px));
   z-index: 90;
   border-block-start: 0;
   border-radius: 0;
@@ -2333,12 +2335,12 @@
 .sheetAuto {
   z-index: 70;
   border-radius: var(--q-radius-lg) var(--q-radius-lg) 0 0;
-  max-height: min(432px, calc(100dvh - var(--q-tour-dock-top, 0px) - 83px - 120px));
+  max-height: min(432px, calc(100dvh - 83px - 120px));
 }
 
 .sheetAutoModal {
   z-index: 96;
-  max-height: min(432px, calc(100dvh - var(--q-tour-dock-top, 0px) - 96px));
+  max-height: min(432px, calc(100dvh - 96px));
 }
 
 .sheetHeader {
@@ -2551,8 +2553,8 @@
 @media (max-width: 640px) and (min-height: 501px) {
   .dialogWide,
   .dialogXl {
-    height: calc(100dvh - var(--q-tour-dock-top, 0px) - var(--q-kb-inset, 0px));
-    max-height: calc(100dvh - var(--q-tour-dock-top, 0px) - var(--q-kb-inset, 0px));
+    height: calc(100dvh - var(--q-guide-dock-bottom, 0px) - var(--q-kb-inset, 0px));
+    max-height: calc(100dvh - var(--q-guide-dock-bottom, 0px) - var(--q-kb-inset, 0px));
   }
 
   .dialogWide .dialogHeader,

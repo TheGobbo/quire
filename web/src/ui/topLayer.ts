@@ -56,7 +56,7 @@ function promoteAll(minPriority = -Infinity): void {
       .sort((a, b) => a.priority - b.priority);
 
     // Lower-priority entries that are already open stay untouched in the Top Layer
-    // so opening a higher-priority layer (e.g. HoverTip) never hides/re-shows Tour.
+    // so opening a higher-priority layer (e.g. HoverTip) never hides/re-shows the tutorial.
     let effectiveMin = minPriority;
     for (const entry of sorted) {
       if (entry.priority < effectiveMin && !entry.el.matches(':popover-open')) {
@@ -145,7 +145,8 @@ function teardownObserverIfEmpty(): void {
 /**
  * Promotes an overlay element into the browser's native Top Layer (`popover="manual"`)
  * and keeps it stacked above `@ui-sdk/react` modal dialogs and their backdrops.
- * Higher `priority` values always paint above lower ones (Tour: 1 < Spotlight: 2 < HoverTip: 3).
+ * Higher `priority` values always paint above lower ones
+ * (tutorial guide: 0 < tutorial ring: 1 < Spotlight: 2 < HoverTip: 3 < toasts: 4).
  */
 export function useTopLayer(
   ref: RefObject<HTMLElement | null>,
@@ -170,6 +171,8 @@ export function useTopLayer(
           // Ignore teardown errors.
         }
       }
+      // A closed popover is display: none; an element that stays mounted returns to the page.
+      if (el.isConnected) el.removeAttribute('popover');
       teardownObserverIfEmpty();
     };
   }, [ref, active, priority]);

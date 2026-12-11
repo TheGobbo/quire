@@ -40,7 +40,6 @@ export function CommandPalette() {
   const {
     commandPaletteOpen,
     setCommandPaletteOpen,
-    noteCommandPaletteSearch,
     structure,
     capabilities,
     isLocalBookshelf,
@@ -71,7 +70,6 @@ export function CommandPalette() {
   } = useStudioShallow((s) => ({
     commandPaletteOpen: s.activeModal?.kind === 'commandPalette',
     setCommandPaletteOpen: s.setCommandPaletteOpen,
-    noteCommandPaletteSearch: s.noteCommandPaletteSearch,
     structure: s.structure,
     capabilities: s.capabilities,
     isLocalBookshelf: s.runtime?.capabilities.bookshelf ?? false,
@@ -833,7 +831,6 @@ export function CommandPalette() {
           onChange={(e) => {
             setQuery(e.target.value);
             setActiveIdx(0);
-            if (e.target.value.trim()) noteCommandPaletteSearch();
           }}
           onKeyDown={(e) => {
             if (e.key === 'ArrowDown') {

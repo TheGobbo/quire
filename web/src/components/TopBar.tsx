@@ -11,7 +11,7 @@ import {
   Sun,
   Undo2,
 } from '@/ui/icons';
-import { useEffect, useState } from 'react';
+import { type ReactNode, useEffect, useState } from 'react';
 import { landingHrefFor, useI18n } from '@/i18n';
 import { type CanvasViewMode, useStudioShallow } from '@/state/studioStore';
 import { useTheme } from '@/theme/ThemeProvider';
@@ -243,10 +243,13 @@ export function CanvasViewSwitch() {
 export function TopBarEnd({
   bare = false,
   emptyShell = false,
+  leading,
 }: {
   bare?: boolean;
   /** The workspace-less header: no Search, and Quit as a quiet text button. */
   emptyShell?: boolean;
+  /** Controls placed before Search in the same group, e.g. the tutorial toggle. */
+  leading?: ReactNode;
 }) {
   const { t } = useI18n();
   const { resolved, toggle } = useTheme();
@@ -268,6 +271,7 @@ export function TopBarEnd({
   return (
     <>
       <div className={`${styles.topGroup} ${styles.topGroupEnd}`}>
+        {leading}
         {!bare && !emptyShell && (
           <QButton
             variant="ghost"
@@ -278,7 +282,7 @@ export function TopBarEnd({
             testId="btn-command-palette"
             onClick={() => setCommandPaletteOpen(true)}
           >
-            <span className={styles.kbdHint}>Ctrl+K</span>
+            <span className={styles.kbdHint}>{t('palette.shortcut')}</span>
           </QButton>
         )}
         <QButton

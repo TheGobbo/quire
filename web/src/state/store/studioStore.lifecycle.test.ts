@@ -18,11 +18,15 @@ import {
   type StructureReport,
   type VolumeEstimate,
 } from '@/client/types';
-import { readTutorialProgress, TUTORIAL_PROGRESS_KEY } from '@/features/tutorial/progress';
+import {
+  onTutorialBook,
+  readTutorialProgress,
+  TUTORIAL_PROGRESS_KEY,
+  TUTORIAL_STEP_COUNT,
+} from '@/features/tutorial/progress';
 import { defaultTranslator } from '@/i18n';
 import { createStudioStore } from './createStudioStore';
 import type { StorageLike } from './types';
-import { TUTORIAL_STEP_COUNT } from './helpers';
 import { BASE_SIGNATURE_PLAN, makeTestVolumeSettings } from './testFixtures';
 import { createMockClient, makeChapter, makeEpubReport, makeFile } from './testHarness';
 
@@ -2249,7 +2253,7 @@ describe('createStudioStore (guided tutorial progress)', () => {
       expect(state().tutorialProgress).toBeNull();
 
       await state().startTutorial();
-      expect(state().tourStep).toBe(0);
+      expect(state().tutorialStep).toBe(0);
       expect(state().tutorialProgress).toMatchObject({
         status: 'active',
         step: 1,
@@ -2257,18 +2261,18 @@ describe('createStudioStore (guided tutorial progress)', () => {
       });
       expect(readTutorialProgress(storage)).toEqual(state().tutorialProgress);
 
-      state().setTourStep(3);
+      state().setTutorialStep(3);
       expect(state().tutorialProgress?.step).toBe(4);
       expect(readTutorialProgress(storage)?.step).toBe(4);
 
-      state().setTourStep(TUTORIAL_STEP_COUNT + 5);
-      expect(state().tutorialProgress?.step).toBe(TUTORIAL_STEP_COUNT);
+      state().setTutorialStep(TUTORIAL_STEP_COUNT - 1);
+      expect(state().tutorialProgress).toMatchObject({ status: 'active', step: TUTORIAL_STEP_COUNT });
 
-      state().setTourStep(null);
+      state().setTutorialStep(null);
       expect(state().tutorialProgress?.status).toBe('active');
 
       state().finishTutorial();
-      expect(state().tourStep).toBeNull();
+      expect(state().tutorialStep).toBeNull();
       expect(state().tutorialProgress).toMatchObject({
         status: 'done',
         step: TUTORIAL_STEP_COUNT,
@@ -2323,12 +2327,12 @@ describe('createStudioStore (guided tutorial progress)', () => {
       const state = () => handle.store.getState();
       await state().connectClient();
       expect(state().tutorialProgress?.step).toBe(4);
-      const runBefore = state().tourRunId;
+      const runBefore = state().tutorialRunId;
 
       expect(await state().resumeTutorial()).toBe(true);
       expect(state().activeShelfDocId).toBe('tutorial-doc');
-      expect(state().tourStep).toBe(3);
-      expect(state().tourRunId).toBe(runBefore + 1);
+      expect(state().tutorialStep).toBe(3);
+      expect(state().tutorialRunId).toBe(runBefore + 1);
       expect(state().tutorialProgress).toMatchObject({ bookId: 'tutorial-doc', step: 4 });
     } finally {
       handle.dispose();
@@ -2355,7 +2359,7 @@ describe('createStudioStore (guided tutorial progress)', () => {
       await state().connectClient();
 
       expect(await state().resumeTutorial()).toBe(true);
-      expect(state().tourStep).toBe(0);
+      expect(state().tutorialStep).toBe(0);
       expect(state().tutorialProgress).toMatchObject({ status: 'active', step: 1 });
     } finally {
       handle.dispose();
@@ -2458,7 +2462,7 @@ describe('createStudioStore (guided tutorial progress)', () => {
       expect(state().bookshelf).toEqual([]);
 
       expect(await state().resumeTutorial()).toBe(true);
-      expect(state().tourStep).toBe(2);
+      expect(state().tutorialStep).toBe(2);
       expect(state().activeShelfDocId).toBe('tutorial-draft');
       expect(state().tutorialProgress).toMatchObject({ bookId: 'tutorial-draft', step: 3 });
 
@@ -2476,6 +2480,233 @@ describe('createStudioStore (guided tutorial progress)', () => {
     }
   });
 
+  /** Local Native with a library whose ids are title slugs, as `quire serve` names them. */
+  function nativeTutorialStore(storage: StorageLike, browserDraftStore: BrowserDraftStore) {
+    const entry = (project_id: string) => ({
+      project_id,
+      title: 'Tutorial Book',
+      authors: [],
+      volume_count: 1,
+      total_words: 10,
+      archive_bytes: 2048,
+      saved_at_unix: 1_700_000_000,
+      checkpoints: [],
+    });
+    let library: ReturnType<typeof entry>[] = [];
+    const client = createMockClient({
+      loadProjectArchive: vi.fn(async () => makeEpubReport({ title: 'Tutorial Book' })),
+      openFromBookshelf: vi.fn(async () => makeEpubReport({ title: 'Tutorial Book' })),
+      listBookshelf: vi.fn(async () => library),
+      saveToBookshelf: vi.fn(async () => {
+        const saved = entry(SLUG);
+        library = [...library.filter((e) => e.project_id !== SLUG), saved];
+        return saved;
+      }),
+      deleteFromBookshelf: vi.fn(async (id: string) => {
+        library = library.filter((e) => e.project_id !== id);
+        return true;
+      }),
+    });
+    client.info.mode = 'local_native';
+    client.info.capabilities.bookshelf = true;
+    client.info.capabilities.draftRecovery = true;
+    const handle = createStudioStore({
+      createClient: async () => client,
+      browserDraftStore,
+      localStorage: storage,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+      fetchTutorialFile: async () => makeFile('tutorial.epub', [0x50, 0x4b, 0x03, 0x04]),
+    });
+    return {
+      handle,
+      client,
+      /** Another book saved under the same slug, e.g. the learner's own copy of the title. */
+      saveOtherBook: () => {
+        library = [entry(SLUG)];
+      },
+    };
+  }
+  const SLUG = 'the-canterville-ghost';
+
+  it('marks the record done on reaching the finish card, which stays open until closed', async () => {
+    const storage = memoryStorage();
+    const { browserDraftStore } = browserStorage();
+    const handle = tutorialStore(storage, browserDraftStore);
+    try {
+      const state = () => handle.store.getState();
+      await state().connectClient();
+      await state().startTutorial();
+
+      state().setTutorialStep(TUTORIAL_STEP_COUNT);
+      expect(state().tutorialStep).toBe(TUTORIAL_STEP_COUNT);
+      expect(state().tutorialProgress).toMatchObject({ status: 'done', step: TUTORIAL_STEP_COUNT });
+      expect(readTutorialProgress(storage)?.status).toBe('done');
+
+      // Back from the finish card, then closing it, never makes the record active again.
+      state().setTutorialStep(TUTORIAL_STEP_COUNT - 1);
+      state().setTutorialStep(null);
+      expect(readTutorialProgress(storage)).toMatchObject({ status: 'done', step: TUTORIAL_STEP_COUNT });
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it('lets go of a deleted done tutorial book, so a fresh tutorial never deletes a later book under the same id', async () => {
+    const storage = memoryStorage();
+    const { browserDraftStore } = browserStorage();
+    const { handle, client, saveOtherBook } = nativeTutorialStore(storage, browserDraftStore);
+    try {
+      const state = () => handle.store.getState();
+      await state().connectClient();
+      await state().startTutorial();
+      expect(await state().saveToBookshelf()).toBe(true);
+      expect(state().tutorialProgress?.bookId).toBe(SLUG);
+      state().finishTutorial();
+      await state().closeProject();
+
+      expect(await state().deleteFromBookshelf(SLUG)).toBe(true);
+      expect(state().tutorialProgress).toMatchObject({ status: 'done', bookId: '' });
+      expect(readTutorialProgress(storage)).toMatchObject({ status: 'done', bookId: '' });
+
+      saveOtherBook();
+      await state().refreshBookshelf();
+      expect(state().bookshelf.map((b) => b.id)).toEqual([SLUG]);
+      // Nothing left to replace, so the empty shell starts the tutorial without asking.
+      state().requestTutorial();
+      expect(state().activeModal).toBeNull();
+      await vi.waitFor(() => expect(state().tutorialStep).toBe(0));
+      expect(client.deleteFromBookshelf).toHaveBeenCalledTimes(1);
+      expect(state().bookshelf.map((b) => b.id)).toEqual([SLUG]);
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it('clears an active record whose book is deleted from the shelf', async () => {
+    vi.useFakeTimers();
+    const storage = memoryStorage();
+    const { browserDraftStore } = browserStorage();
+    const handle = tutorialStore(storage, browserDraftStore);
+    try {
+      const state = () => handle.store.getState();
+      await state().connectClient();
+      await state().startTutorial();
+      await vi.advanceTimersByTimeAsync(1400);
+      await settle();
+      const bookId = state().tutorialProgress?.bookId ?? '';
+      expect(bookId).not.toBe('');
+      await state().closeProject();
+      expect(state().tutorialProgress?.status).toBe('active');
+
+      expect(await state().deleteFromBookshelf(bookId)).toBe(true);
+      expect(state().tutorialProgress).toBeNull();
+      expect(storage.map.has(TUTORIAL_PROGRESS_KEY)).toBe(false);
+    } finally {
+      handle.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the open Local Native tutorial book known as such after Save to Library moves the record', async () => {
+    const storage = memoryStorage();
+    const { browserDraftStore } = browserStorage();
+    const { handle } = nativeTutorialStore(storage, browserDraftStore);
+    try {
+      const state = () => handle.store.getState();
+      await state().connectClient();
+      await state().startTutorial();
+      expect(state().tutorialBookOpen).toBe(true);
+      state().setTutorialStep(2);
+
+      expect(await state().saveToBookshelf()).toBe(true);
+      expect(state().tutorialProgress?.bookId).toBe(SLUG);
+      expect(state().activeShelfDocId).not.toBe(SLUG);
+      // Closing the guide leaves the top-bar toggle a book to reopen it on, at the same step.
+      state().setTutorialStep(null);
+      expect(onTutorialBook(state())).toBe(true);
+      expect(state().tutorialProgress).toMatchObject({ status: 'active', step: 3 });
+
+      await state().closeProject();
+      expect(state().tutorialBookOpen).toBe(false);
+      expect(state().tutorialProgress?.bookId).toBe(SLUG);
+
+      // Opening the library copy any way other than Continue still knows it.
+      expect(await state().openFromBookshelf(SLUG)).toBe(true);
+      expect(onTutorialBook(state())).toBe(true);
+      expect(await state().resumeTutorial()).toBe(true);
+      expect(state().tutorialStep).toBe(2);
+      expect(onTutorialBook(state())).toBe(true);
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it('clears the active record when Close Book deletes the unsaved Local Native tutorial draft', async () => {
+    const storage = memoryStorage();
+    const { browserDraftStore } = browserStorage();
+    const { handle } = nativeTutorialStore(storage, browserDraftStore);
+    try {
+      const state = () => handle.store.getState();
+      await state().connectClient();
+      await state().startTutorial();
+      expect(state().tutorialProgress?.status).toBe('active');
+
+      await state().closeProject();
+      expect(state().recoveredDraft).toBeNull();
+      expect(state().tutorialProgress).toBeNull();
+      expect(storage.map.has(TUTORIAL_PROGRESS_KEY)).toBe(false);
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it('keeps the active record when Close Book leaves a saved Local Native copy', async () => {
+    const storage = memoryStorage();
+    const { browserDraftStore } = browserStorage();
+    const { handle } = nativeTutorialStore(storage, browserDraftStore);
+    try {
+      const state = () => handle.store.getState();
+      await state().connectClient();
+      await state().startTutorial();
+      expect(await state().saveToBookshelf()).toBe(true);
+
+      await state().closeProject();
+      expect(state().tutorialProgress).toMatchObject({ status: 'active', bookId: SLUG });
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it('clears the active record when Discard & Close deletes a never-saved browser tutorial book', async () => {
+    vi.useFakeTimers();
+    const storage = memoryStorage();
+    const { browser, browserDraftStore } = browserStorage();
+    const handle = tutorialStore(storage, browserDraftStore);
+    try {
+      const state = () => handle.store.getState();
+      await state().connectClient();
+      await state().startTutorial();
+      await vi.advanceTimersByTimeAsync(1400);
+      await settle();
+      const bookId = state().tutorialProgress?.bookId ?? '';
+      expect(browser.idb.ids()).toEqual([bookId]);
+
+      handle.store.setState({ hasUnsavedChanges: true });
+      state().requestCloseProject();
+      expect(state().pendingReplace?.kind).toBe('close');
+      await state().confirmPendingReplace();
+
+      expect(state().structure).toBeNull();
+      expect(state().bookshelf.some((b) => b.id === bookId)).toBe(false);
+      expect(state().tutorialProgress).toBeNull();
+      expect(storage.map.has(TUTORIAL_PROGRESS_KEY)).toBe(false);
+    } finally {
+      handle.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it('refuses to resume without an active record', async () => {
     const storage = memoryStorage();
     const { browserDraftStore } = browserStorage();
@@ -2483,7 +2714,7 @@ describe('createStudioStore (guided tutorial progress)', () => {
     try {
       await handle.store.getState().connectClient();
       expect(await handle.store.getState().resumeTutorial()).toBe(false);
-      expect(handle.store.getState().tourStep).toBeNull();
+      expect(handle.store.getState().tutorialStep).toBeNull();
     } finally {
       handle.dispose();
     }

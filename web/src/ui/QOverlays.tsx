@@ -44,22 +44,20 @@ export function QScrollCue({ visible, surface = 'surface' }: QScrollCueProps) {
 
 export type QDialogSize = 'sm' | 'md' | 'lg' | 'xl';
 
-const PERSISTENT_OVERLAY_SELECTORS = [
-  '[data-testid="guided-tour-card"]',
-  '[data-testid="tour-bar"]',
-  '[data-q-persistent-overlay]',
-];
+/** Overlays that stay usable above an open dialog: toasts and the tutorial guide beside or under it. */
+const PERSISTENT_OVERLAY_SELECTORS = ['[data-q-persistent-overlay]'];
 export const PERSISTENT_OVERLAY_QUERY = PERSISTENT_OVERLAY_SELECTORS.join(', ');
 /**
- * @ui-sdk resolves `persistentElements` once, when a dialog opens. The toast stack and tour host
- * stay mounted (empty when idle) so a notice or tour card raised later still counts as inside the
- * dialog and its buttons take clicks. Neither host is in PERSISTENT_OVERLAY_QUERY: layoutAudit
- * measures visible toasts and `tour-bar`, not their empty wrappers.
+ * @ui-sdk resolves `persistentElements` once, when a dialog opens. The toast stack and the
+ * tutorial layer host stay mounted (empty when idle) so a notice or guide strip raised later still
+ * counts as inside the dialog and its buttons take clicks. Neither host is in
+ * PERSISTENT_OVERLAY_QUERY: layoutAudit measures visible toasts and guide surfaces, not their
+ * empty wrappers.
  */
 const DIALOG_PERSISTENT_ELEMENTS = [
   ...PERSISTENT_OVERLAY_SELECTORS,
   '[data-testid="toast-stack"]',
-  '[data-testid="tour-layer-host"]',
+  '[data-testid="tutorial-layer-host"]',
 ];
 
 function isEventInPersistentOverlay(event: Event | undefined): boolean {
@@ -423,7 +421,7 @@ function hasVisibleFloatingMenu(): boolean {
 export interface QSheetProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  /** `full`: full-screen modal sheet under tour banner; `auto`: bottom-anchored non-modal sheet. */
+  /** `full`: full-screen modal sheet above any tutorial strip; `auto`: bottom-anchored non-modal sheet. */
   size: 'full' | 'auto';
   title: string;
   icon?: React.ReactNode;
@@ -459,7 +457,7 @@ export interface QSheetProps {
 
 /**
  * Shared phone sheet primitive (`DA-10`, `phone/spec.md` §2.1.3):
- * - `size="full"`: modal dialog starting at `--q-tour-dock-top` with focus trap and return focus.
+ * - `size="full"`: modal dialog ending at `--q-guide-dock-bottom` with focus trap and return focus.
  * - `size="auto"`: bottom-anchored `role="region"` with transparent canvas tap catcher, `inert`
  *   covered workspace, and reachable top bar.
  */

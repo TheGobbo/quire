@@ -1,0 +1,137 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createStudioStore, type StudioStoreHandle } from '@/state/store/createStudioStore';
+import { createMockClient, makeFile } from '@/state/store/testHarness';
+import { SAMPLE_MANIFEST as M } from './manifest';
+import { latchRows, STEPS, type CheckContext, type StepId } from './steps';
+import { arrivalGuard } from './TutorialRuntime';
+
+// Step starters and the store fields the rows read, on a real store with a stand-in engine.
+
+const handles: StudioStoreHandle[] = [];
+
+afterEach(() => {
+  for (const handle of handles.splice(0)) handle.dispose();
+});
+
+function step(id: StepId) {
+  const found = STEPS.find((s) => s.id === id);
+  if (!found) throw new Error(`no step ${id}`);
+  return found;
+}
+
+async function openBook(triggerDownload = vi.fn()) {
+  const client = createMockClient();
+  const handle = createStudioStore({
+    createClient: async () => client,
+    localStorage: null,
+    sessionStorage: null,
+    triggerDownload,
+  });
+  handles.push(handle);
+  await handle.store.getState().connectClient();
+  expect(await handle.store.getState().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]))).toBe(true);
+  return { handle, client, get: handle.store.getState };
+}
+
+const always = () => true;
+
+describe('tutorial step starters on a real store', () => {
+  it('step 1 starts on the first spread with no page turn pending from Text view', async () => {
+    const { get } = await openBook();
+    get().switchCanvasView('edit');
+    get().setActiveSpreadPage(5);
+    get().setPreviewSpreadPage(7);
+
+    await step('spreads').starter(get, M, always);
+    const starter = get();
+    expect(starter.canvasView).toBe('spread');
+    expect(starter.activeSpreadPage).toBe(1);
+    expect(starter.previewSpreadPage).toBe(1);
+    const ctx: CheckContext = { starter, imposedFor: null, manifest: M };
+    expect(latchRows(step('spreads'), 0, get(), ctx)).toBe(0);
+
+    get().setActiveSpreadPage(3);
+    expect(latchRows(step('spreads'), 0, get(), ctx)).toBe(1);
+  });
+
+  it.each(['impose', 'export'] as const)('the %s starter closes the Craft Inspector', async (id) => {
+    const { get } = await openBook();
+    await get().compileActiveVolume();
+    get().openInspector();
+    expect(get().inspectorOpen).toBe(true);
+
+    await step(id).starter(get, M, always);
+    expect(get().inspectorOpen).toBe(false);
+  });
+
+  it('step 6 imposes the book and shows the sheets', async () => {
+    const { get, client } = await openBook();
+    await get().compileActiveVolume();
+    expect(get().imposedOutput).toBeNull();
+
+    await step('export').starter(get, M, always);
+    expect(client.imposePdf).toHaveBeenCalledTimes(1);
+    expect(get().imposedOutput).not.toBeNull();
+    expect(get().canvasView).toBe('imposed');
+  });
+
+  it('step 6 imposes nothing and keeps the view once the learner left the step mid-compile', async () => {
+    const { get, client } = await openBook();
+    let current = true;
+    const running = step('export').starter(get, M, () => current);
+    current = false;
+    await running;
+
+    expect(client.compileBook).toHaveBeenCalledTimes(1);
+    expect(client.imposePdf).not.toHaveBeenCalled();
+    expect(get().imposedOutput).toBeNull();
+    expect(get().canvasView).toBe('spread');
+  });
+});
+
+describe('arrivalGuard', () => {
+  it('holds only while the same book is open on the same step and nothing cancelled it', async () => {
+    const { handle, get } = await openBook();
+    handle.store.setState({ tutorialStep: 4 });
+
+    const onStep = arrivalGuard(handle.store, 4);
+    expect(onStep.isCurrent()).toBe(true);
+    get().setTutorialStep(3);
+    expect(onStep.isCurrent()).toBe(false);
+    get().setTutorialStep(4);
+    expect(onStep.isCurrent()).toBe(true);
+    onStep.cancel();
+    expect(onStep.isCurrent()).toBe(false);
+
+    const beforeLoad = arrivalGuard(handle.store, 4);
+    await get().importManuscript(makeFile('other.epub', [0x50, 0x4b, 0x03, 0x04]));
+    handle.store.setState({ tutorialStep: 4 });
+    expect(beforeLoad.isCurrent()).toBe(false);
+  });
+});
+
+describe('the Imposed PDF download count step 6 reads', () => {
+  it('counts each delivered Imposed PDF and starts over when a book loads or closes', async () => {
+    const triggerDownload = vi.fn();
+    const { get } = await openBook(triggerDownload);
+    expect(get().exportedImposedPdfCount).toBe(0);
+    await get().compileActiveVolume();
+
+    await get().imposeActiveVolume(true);
+    expect(triggerDownload).toHaveBeenCalledTimes(1);
+    expect(get().exportedImposedPdfCount).toBe(1);
+    await get().imposeActiveVolume(false);
+    expect(get().exportedImposedPdfCount).toBe(1);
+    await get().imposeActiveVolume(true);
+    expect(get().exportedImposedPdfCount).toBe(2);
+
+    expect(await get().importManuscript(makeFile('next.epub', [0x50, 0x4b, 0x03, 0x04]))).toBe(true);
+    expect(get().exportedImposedPdfCount).toBe(0);
+    await get().compileActiveVolume();
+    await get().imposeActiveVolume(true);
+    expect(get().exportedImposedPdfCount).toBe(1);
+
+    await get().closeProject();
+    expect(get().exportedImposedPdfCount).toBe(0);
+  });
+});

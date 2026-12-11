@@ -1418,7 +1418,7 @@ export function createEditorSlice(
           } else if (report.blocks_modified > 0 || report.titles_modified > 0) {
             set((s) => ({
               dryRunSummary: null,
-              // Any real pass counts for the tour, whether it covered the book or one chapter.
+              // Any real pass counts for the tutorial, whether it covered the book or one chapter.
               smartTypographyCount: s.smartTypographyCount + 1,
             }));
             await internals.refreshStructureAndSettings();

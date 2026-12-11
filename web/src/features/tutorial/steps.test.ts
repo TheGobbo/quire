@@ -1,0 +1,785 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import type { CoreCommand } from '@/client/generated/core';
+import type {
+  BookDiagnostics,
+  ChapterView,
+  ImposedOutput,
+  NudgeReport,
+  SignaturePlan,
+  StructureReport,
+  TypographyCleanReport,
+  TypographyPreviewReport,
+  VolumeSettingsView,
+} from '@/client/types';
+import {
+  activeImageWarnings,
+  collectCountedEngineWarnings,
+} from '@/features/panels/inspectorWarnings';
+import { defaultTranslator } from '@/i18n';
+import { createStudioStore } from '@/state/store/createStudioStore';
+import { STUDIO_READ_CHAPTER_OPTS, TUTORIAL_BOOK_URL } from '@/state/store/helpers';
+import { createMockClient } from '@/state/store/testHarness';
+import { WasmQuireSession, initSync } from '@/wasm-pkg/quire_wasm.js';
+import { SAMPLE_MANIFEST as M } from './manifest';
+import {
+  firstChapterId,
+  impositionKey,
+  latchRows,
+  markerRemoved,
+  STEPS,
+  type CheckContext,
+  type StepId,
+  type TutorialSlice,
+  type TutorialStep,
+} from './steps';
+
+// The real engine on the bundled tutorial book, set up the way the browser worker sets it up, so
+// every number here is the number the Studio shows.
+
+const WEB_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+const COMPILE_TIMEOUT_MS = 120_000;
+
+/** The default fonts `quire.worker.ts` hands the core at init, read from its own list. */
+function workerDefaultFonts(): Uint8Array[] {
+  const src = readFileSync(path.join(WEB_ROOT, 'src/client/quire.worker.ts'), 'utf8');
+  const list = /const DEFAULT_BROWSER_FONTS = \[([^\]]*)\]/.exec(src)?.[1] ?? '';
+  const urls = [...list.matchAll(/'([^']+)'/g)].map((m) => m[1]);
+  expect(urls.length).toBeGreaterThan(0);
+  return urls.map((url) => readFileSync(path.join(WEB_ROOT, 'public', url)));
+}
+
+let wasmReady = false;
+
+/** One engine session on the tutorial sample, driven by the commands the Studio client sends. */
+class SampleBook {
+  readonly session: WasmQuireSession;
+  readonly volumeId: number;
+
+  constructor() {
+    if (!wasmReady) {
+      initSync({ module: readFileSync(path.join(WEB_ROOT, 'src/wasm-pkg/quire_wasm_bg.wasm')) });
+      wasmReady = true;
+    }
+    this.session = new WasmQuireSession();
+    for (const font of workerDefaultFonts()) this.session.add_font_bytes(font);
+    const epub = readFileSync(path.join(WEB_ROOT, 'public', TUTORIAL_BOOK_URL));
+    const report = JSON.parse(
+      this.session.import_source_named(path.basename(TUTORIAL_BOOK_URL), epub),
+    ) as StructureReport;
+    this.volumeId = report.volumes[0].volume_id;
+  }
+
+  run<T>(cmd: CoreCommand): T {
+    return JSON.parse(this.session.execute_command(JSON.stringify(cmd))) as T;
+  }
+
+  structure(): StructureReport {
+    return this.run({ inspect_structure: { tree_offset: 0, tree_limit: 200 } });
+  }
+
+  settings(): VolumeSettingsView {
+    return this.run({ get_volume_settings: { volume_id: this.volumeId } });
+  }
+
+  compile(): BookDiagnostics {
+    return this.run({ compile_book: { volume_id: this.volumeId } });
+  }
+
+  chapter(nodeId: number): ChapterView {
+    return this.run({
+      read_chapter: {
+        node_id: nodeId,
+        offset: 0,
+        limit: 80,
+        format: STUDIO_READ_CHAPTER_OPTS.format,
+        include_inlines: STUDIO_READ_CHAPTER_OPTS.includeInlines,
+      },
+    });
+  }
+
+  private pageNumbersCommand(dryRun: boolean): CoreCommand {
+    return {
+      set_typography: {
+        volume_id: this.volumeId,
+        patch: { page_number_position: M.expected.pageNumberPosition },
+        dry_run: dryRun,
+      },
+    };
+  }
+
+  previewPageNumbers(): TypographyPreviewReport {
+    return this.run(this.pageNumbersCommand(true));
+  }
+
+  setPageNumbers(): VolumeSettingsView {
+    return this.run(this.pageNumbersCommand(false));
+  }
+
+  nudge(dryRun: boolean): NudgeReport {
+    const { nudge } = this.structure().bounds;
+    return this.run({
+      nudge_trailing_pages: {
+        volume_id: this.volumeId,
+        max_leading_delta_pt: nudge.max_leading_delta_pt.default,
+        max_tracking_em: nudge.max_tracking_em.default,
+        dry_run: dryRun,
+      },
+    });
+  }
+
+  /** The worker's `imposePdf` result for the whole book. */
+  impose(): ImposedOutput {
+    const meta = this.run<{
+      output_pdf_pages: number;
+      scale_factor: number;
+      warnings?: string[];
+      structured_warnings?: ImposedOutput['structured_warnings'];
+      plan: SignaturePlan;
+    }>({ impose_pdf: { volume_id: this.volumeId, all_signatures_zip: false } });
+    return {
+      pdfBytes: this.session.last_imposed_pdf(),
+      outputPdfPages: meta.output_pdf_pages,
+      scaleFactor: meta.scale_factor,
+      warnings: meta.warnings ?? [],
+      structured_warnings: meta.structured_warnings,
+      plan: meta.plan,
+    };
+  }
+
+  free() {
+    this.session.free();
+  }
+}
+
+/** The store as a fresh Studio holds it, so fields the walk never sets keep their real defaults. */
+function freshStudioSlice(): TutorialSlice {
+  const handle = createStudioStore({
+    createClient: async () => createMockClient(),
+    localStorage: null,
+    sessionStorage: null,
+    triggerDownload: vi.fn(),
+  });
+  const state = handle.store.getState();
+  handle.dispose();
+  return state;
+}
+
+/**
+ * Store-shaped state fed by the real engine. Each method does what the matching store action does
+ * to the fields the row checks read; `imposedFor` is what the tutorial records when sheets land.
+ */
+class Walk {
+  s: TutorialSlice;
+  imposedFor: string | null = null;
+
+  constructor(readonly book: SampleBook) {
+    this.s = freshStudioSlice();
+    this.set({ structure: book.structure(), volumeSettings: book.settings() });
+  }
+
+  ctx(starter: TutorialSlice): CheckContext {
+    return { starter, imposedFor: this.imposedFor, manifest: M };
+  }
+
+  set(p: Partial<TutorialSlice>) {
+    this.s = { ...this.s, ...p };
+  }
+
+  /** A text or layout write drops the compiled and imposed output (`invalidateCompiled`). */
+  private dropCompiled() {
+    this.set({ compileState: 'idle', diagnostics: null, imposedOutput: null });
+  }
+
+  private firstChapter(): number {
+    const first = firstChapterId(this.s);
+    if (first === null) throw new Error('the sample has no chapter');
+    return first;
+  }
+
+  private markerKey() {
+    return `${this.firstChapter()}:${M.targets.markerBlock}`;
+  }
+
+  view(canvasView: TutorialSlice['canvasView']) {
+    this.set({ canvasView });
+  }
+
+  /** An uncompiled book turns pages in Quick Preview; a compiled one in its spreads. */
+  turnPage() {
+    if (this.s.diagnostics === null) this.set({ previewSpreadPage: this.s.previewSpreadPage + 1 });
+    else this.set({ activeSpreadPage: this.s.activeSpreadPage + 1 });
+  }
+
+  openFirstChapter() {
+    this.set({ activeChapter: this.book.chapter(this.firstChapter()) });
+  }
+
+  markerBlock() {
+    const block = this.s.activeChapter?.blocks.find((b) => b.index === M.targets.markerBlock);
+    if (!block) throw new Error('the marked paragraph is not loaded');
+    return block;
+  }
+
+  /** The learner deletes the marker in the paragraph's editor, not saved yet. */
+  draftMarkerFix() {
+    const block = this.markerBlock();
+    const value = (block.markup ?? block.text)
+      .replace(M.markerText, '')
+      .replace(/<(\w+)><\/\1>/, '') // the marker's own emphasis, now empty
+      .replace('  ', ' ');
+    expect(value).not.toContain(M.markerText);
+    this.set({
+      textDrafts: { ...this.s.textDrafts, [this.markerKey()]: { value, format: 'markup' } },
+    });
+  }
+
+  /** Save: `edit_block` with the draft, then the store drops the draft and reloads the chapter. */
+  saveMarkerFix() {
+    const { [this.markerKey()]: draft, ...rest } = this.s.textDrafts;
+    if (!draft) throw new Error('nothing typed to save');
+    this.book.run({
+      edit_text: {
+        edit_block: {
+          node_id: this.firstChapter(),
+          block_index: M.targets.markerBlock,
+          new_text: draft.value,
+          format: draft.format,
+        },
+      },
+    });
+    this.set({ textDrafts: rest, activeChapter: this.book.chapter(this.firstChapter()) });
+    this.dropCompiled();
+  }
+
+  /** Edit Review's Apply: a dry-run scan, then the real pass at that state version. */
+  applySmartTypography(): TypographyCleanReport {
+    const scan = this.book.run<TypographyCleanReport & { state_version: number }>({
+      edit_text: { smart_typography: { options: { samples: { limit: 0 } }, dry_run: true } },
+    });
+    const report = this.book.run<TypographyCleanReport>({
+      edit_text: {
+        smart_typography: {
+          options: {},
+          dry_run: false,
+          expected_state_version: scan.state_version,
+        },
+      },
+    });
+    if (report.blocks_modified > 0 || report.titles_modified > 0) {
+      this.set({ smartTypographyCount: this.s.smartTypographyCount + 1 });
+    }
+    this.set({
+      structure: this.book.structure(),
+      activeChapter: this.book.chapter(this.firstChapter()),
+    });
+    this.dropCompiled();
+    return report;
+  }
+
+  openModal(kind: 'bookOptions' | 'imposeOptions') {
+    this.set({ activeModal: { kind } });
+  }
+
+  closeModal() {
+    this.set({ activeModal: null });
+  }
+
+  /** Book Options writes the layout without a recompile, so the compile is dropped. */
+  setPageNumbers(): VolumeSettingsView {
+    const settings = this.book.setPageNumbers();
+    this.set({ volumeSettings: settings });
+    this.dropCompiled();
+    return settings;
+  }
+
+  compile(): BookDiagnostics {
+    const diagnostics = this.book.compile();
+    this.set({ diagnostics, compileState: 'ready' });
+    return diagnostics;
+  }
+
+  /** Recompiles only when the shown diagnostics are missing or stale, as the starters do. */
+  ensureCompiled() {
+    if (this.s.compileState !== 'ready' || this.s.diagnostics === null) this.compile();
+  }
+
+  /** Opening after `setInspectorSections` keeps the sections as they are (test below). */
+  openInspector() {
+    this.set({ inspectorOpen: true });
+  }
+
+  expandTrailing() {
+    this.set({ inspectorOpenSections: [...this.s.inspectorOpenSections, 'trailing'] });
+  }
+
+  /** Apply Nudge: the nudge, then the store recompiles and rereads the settings. */
+  applyNudge(): NudgeReport {
+    const report = this.book.nudge(false);
+    this.set({
+      diagnostics: this.book.compile(),
+      compileState: 'ready',
+      imposedOutput: null,
+      volumeSettings: this.book.settings(),
+    });
+    return report;
+  }
+
+  /** Impose Options writes the imposition; sheets already imposed stay until the next impose. */
+  setSewingMarks(): VolumeSettingsView {
+    const settings = this.book.run<VolumeSettingsView>({
+      set_imposition: {
+        volume_id: this.book.volumeId,
+        patch: { sewing_marks: { mode: M.expected.sewingMode } },
+      },
+    });
+    this.set({ volumeSettings: settings });
+    return settings;
+  }
+
+  /** Impose Sheets: compile if stale, impose, show the Sheets view. */
+  impose(): ImposedOutput {
+    this.ensureCompiled();
+    const imposed = this.book.impose();
+    this.set({ imposedOutput: imposed, compileState: 'ready', canvasView: 'imposed' });
+    this.imposedFor = impositionKey(this.s.volumeSettings?.imposition);
+    return imposed;
+  }
+
+  /** What `exportHasWarnings('imposed')` reads, from the same helpers. */
+  exportNotes() {
+    const s = this.s;
+    const volume = s.structure?.volumes.find((v) => v.volume_id === this.book.volumeId);
+    return {
+      shortTrailing: s.diagnostics?.short_trailing_pages.length ?? 0,
+      widows: s.diagnostics?.widows_and_orphans.length ?? 0,
+      images: activeImageWarnings(
+        s.diagnostics,
+        [],
+        s.volumeSettings?.artwork_diagnostics,
+        false,
+        volume?.node_ids?.length ? new Set(volume.node_ids) : null,
+      ),
+      engine: collectCountedEngineWarnings(
+        {
+          diagnostics: s.diagnostics,
+          volumeSettings: s.volumeSettings,
+          imposedOutput: s.imposedOutput,
+        },
+        defaultTranslator,
+      ),
+    };
+  }
+
+  /** Download PDF: the preflight opens when there are notes, otherwise the file downloads. */
+  requestImposedExport() {
+    this.impose();
+    const n = this.exportNotes();
+    const hasNotes =
+      n.shortTrailing > 0 || n.widows > 0 || n.images.length > 0 || n.engine.length > 0;
+    if (hasNotes) this.set({ exportPreflight: { kind: 'imposed' } });
+    else this.downloaded();
+  }
+
+  confirmExportPreflight() {
+    this.set({ exportPreflight: null });
+    this.downloaded();
+  }
+
+  private downloaded() {
+    this.set({ exportedImposedPdfCount: this.s.exportedImposedPdfCount + 1 });
+  }
+}
+
+const step = (id: StepId): TutorialStep => {
+  const found = STEPS.find((st) => st.id === id);
+  if (!found) throw new Error(`no step ${id}`);
+  return found;
+};
+
+const row = (id: string) => {
+  const found = STEPS.flatMap((st) => st.rows).find((r) => r.id === id);
+  if (!found) throw new Error(`no row ${id}`);
+  return found;
+};
+
+/** Each step's starter, applied to the walk as `STEPS[i].starter` applies it to the store. */
+const STARTERS: Record<StepId, (w: Walk) => void> = {
+  spreads: (w) => w.set({ canvasView: 'spread', activeSpreadPage: 1 }),
+  edit: (w) => w.openFirstChapter(),
+  typeset: () => {},
+  inspect: (w) => {
+    w.set({ inspectorOpen: false, inspectorOpenSections: [] });
+    w.ensureCompiled();
+  },
+  impose: (w) => {
+    if (w.s.canvasView === 'imposed') w.view('spread');
+    w.ensureCompiled();
+  },
+  export: (w) => {
+    w.ensureCompiled();
+    if (w.s.imposedOutput === null) w.impose();
+    w.view('imposed');
+  },
+};
+
+/** The learner's actions per step, in order. */
+interface LearnerAction {
+  does: string;
+  run: (w: Walk) => unknown;
+  /** Rows latched once the action is done. */
+  latched: number;
+}
+
+const ACTIONS: Record<StepId, readonly LearnerAction[]> = {
+  spreads: [
+    { does: 'turn a page', run: (w) => w.turnPage(), latched: 1 },
+    { does: 'open Text view', run: (w) => w.view('edit'), latched: 2 },
+    { does: 'go back to Spread', run: (w) => w.view('spread'), latched: 3 },
+  ],
+  edit: [
+    { does: 'open Text view', run: (w) => w.view('edit'), latched: 0 },
+    { does: 'type the fix without saving', run: (w) => w.draftMarkerFix(), latched: 0 },
+    { does: 'save the paragraph', run: (w) => w.saveMarkerFix(), latched: 1 },
+    { does: 'apply Smart Typography', run: (w) => w.applySmartTypography(), latched: 2 },
+  ],
+  typeset: [
+    { does: 'open Book Options', run: (w) => w.openModal('bookOptions'), latched: 1 },
+    { does: 'set page numbers', run: (w) => w.setPageNumbers(), latched: 2 },
+    { does: 'close Book Options', run: (w) => w.closeModal(), latched: 2 },
+    { does: 'compile the book', run: (w) => w.compile(), latched: 3 },
+  ],
+  inspect: [
+    { does: 'open the Craft Inspector', run: (w) => w.openInspector(), latched: 1 },
+    { does: 'expand Short Trailing Pages', run: (w) => w.expandTrailing(), latched: 2 },
+    { does: 'apply the nudge', run: (w) => w.applyNudge(), latched: 3 },
+  ],
+  impose: [
+    { does: 'open Impose Options', run: (w) => w.openModal('imposeOptions'), latched: 1 },
+    { does: 'set sewing marks', run: (w) => w.setSewingMarks(), latched: 2 },
+    { does: 'close Impose Options', run: (w) => w.closeModal(), latched: 2 },
+    { does: 'impose the sheets', run: (w) => w.impose(), latched: 3 },
+  ],
+  export: [
+    { does: 'click Download PDF', run: (w) => w.requestImposedExport(), latched: 1 },
+    { does: 'choose Download Anyway', run: (w) => w.confirmExportPreflight(), latched: 2 },
+  ],
+};
+
+/** Puts the walk where step `id` begins and returns that starter slice. */
+function begin(w: Walk, id: StepId): TutorialSlice {
+  STARTERS[id](w);
+  return w.s;
+}
+
+describe('tutorial steps on the real engine and the bundled sample', () => {
+  let book: SampleBook;
+  let w: Walk;
+
+  beforeAll(() => {
+    book = new SampleBook();
+    w = new Walk(book);
+  }, COMPILE_TIMEOUT_MS);
+
+  it(
+    'states manifest numbers that match the engine after import and a compile at defaults',
+    () => {
+      const defaults = w.compile();
+      const settings = w.s.volumeSettings!;
+      expect(settings.layout.page_number_position).toBe('bottom_center');
+      expect(settings.layout.page_number_position).not.toBe(M.expected.pageNumberPosition);
+      expect(settings.imposition.sewing_marks.mode).toBe('none');
+      expect(settings.imposition.sewing_marks.mode).not.toBe(M.expected.sewingMode);
+      expect(settings.imposition.sheets_per_signature).toBe(4);
+
+      expect(defaults.total_pages).toBe(M.expected.totalPages);
+      expect(defaults.short_trailing_pages).toHaveLength(M.expected.shortTrailing);
+      expect(defaults.widows_and_orphans).toHaveLength(0);
+      expect(defaults.image_warnings).toHaveLength(M.expected.imageWarnings);
+      expect(defaults.signature_plan.total_sheets).toBe(M.expected.totalSheets);
+      expect(defaults.signature_plan.blank_pages).toBe(M.expected.blankPages);
+      // Signature 1 is the first `sheets_per_signature` sheets; its centre fold is the last one.
+      expect(defaults.signature_plan.sheets_per_sig[0]).toBe(M.expected.centerfoldSheet);
+
+      const first = book.chapter(firstChapterId(w.s)!);
+      const marked = first.blocks.find((b) => b.index === M.targets.markerBlock);
+      expect(marked?.text).toContain(M.markerText);
+      const titles = w.s.structure!.tree.map((n) => n.title);
+      expect(titles.filter((t) => t.includes('(draft)'))).toEqual([]);
+    },
+    COMPILE_TIMEOUT_MS,
+  );
+
+  it(
+    'passes Fix a paragraph only once the marker is saved away with no draft left on it, and Smart Typography only once a pass ran',
+    () => {
+      const starter = begin(w, 'edit');
+      const ctx = w.ctx(starter);
+      const fix = row('edit.fixParagraph');
+      const smart = row('edit.applySmart');
+
+      expect(markerRemoved(w.s, M)).toBe(false);
+      expect(fix.done(w.s, ctx)).toBe(false);
+      expect(smart.done(w.s, ctx)).toBe(false);
+
+      // Another chapter open: the check reads the first chapter only.
+      const second = w.s.structure!.tree[1].id;
+      expect(fix.done({ ...w.s, activeChapter: book.chapter(second) }, ctx)).toBe(false);
+
+      w.view('edit');
+      w.draftMarkerFix();
+      expect(fix.done(w.s, ctx)).toBe(false);
+
+      w.saveMarkerFix();
+      expect(w.markerBlock().text).not.toContain(M.markerText);
+      expect(fix.done(w.s, ctx)).toBe(true);
+      // Reopening the saved paragraph with an unsaved draft unticks the check until it is saved.
+      w.draftMarkerFix();
+      expect(fix.done(w.s, ctx)).toBe(false);
+      w.saveMarkerFix();
+      expect(fix.done(w.s, ctx)).toBe(true);
+
+      const report = w.applySmartTypography();
+      expect(report.blocks_modified).toBeGreaterThan(0);
+      expect(w.s.smartTypographyCount).toBe(starter.smartTypographyCount + 1);
+      expect(smart.done(w.s, ctx)).toBe(true);
+      expect(fix.done(w.s, ctx)).toBe(true);
+    },
+    COMPILE_TIMEOUT_MS,
+  );
+
+  it(
+    'keeps 32 pages, 8 sheets and 2 short trailing pages when step 3 sets page numbers, and counts only a compile of that layout',
+    () => {
+      // A compile before the change, which must not satisfy the compile row.
+      w.compile();
+      const starter = begin(w, 'typeset');
+      const ctx = w.ctx(starter);
+      const setNumbers = row('typeset.setPageNumbers');
+      const compileRow = row('typeset.compile');
+      expect(setNumbers.done(w.s, ctx)).toBe(false);
+
+      const dry = book.previewPageNumbers();
+      const { totalPages, totalSheets } = M.expected;
+      expect([dry.before_pages, dry.after_pages]).toEqual([totalPages, totalPages]);
+      expect([dry.before_sheets, dry.after_sheets]).toEqual([totalSheets, totalSheets]);
+      expect(dry.after_blanks).toBe(M.expected.blankPages);
+      expect(book.settings().layout.page_number_position).toBe('bottom_center');
+
+      w.openModal('bookOptions');
+      const settings = w.setPageNumbers();
+      expect(settings.layout.page_number_position).toBe(M.expected.pageNumberPosition);
+      expect(setNumbers.done(w.s, ctx)).toBe(true);
+      w.closeModal();
+      expect(w.s.diagnostics).toBeNull();
+      expect(compileRow.done(w.s, ctx)).toBe(false);
+
+      const diag = w.compile();
+      expect(diag.total_pages).toBe(M.expected.totalPages);
+      expect(diag.signature_plan.total_sheets).toBe(M.expected.totalSheets);
+      expect(diag.short_trailing_pages).toHaveLength(M.expected.shortTrailing);
+      expect(diag.widows_and_orphans).toHaveLength(0);
+      expect(diag.image_warnings).toHaveLength(M.expected.imageWarnings);
+      expect(compileRow.done(w.s, ctx)).toBe(true);
+      // Still open over the canvas, or still flushing a patch: not done yet.
+      expect(compileRow.done({ ...w.s, activeModal: { kind: 'bookOptions' } }, ctx)).toBe(false);
+      expect(compileRow.done({ ...w.s, typographyPending: true }, ctx)).toBe(false);
+    },
+    COMPILE_TIMEOUT_MS,
+  );
+
+  it(
+    'resolves both short trailing pages with the step 4 nudge without changing pages or sheets',
+    () => {
+      const starter = begin(w, 'inspect');
+      const ctx = w.ctx(starter);
+      const nudgeRow = row('inspect.applyNudge');
+      expect(nudgeRow.done(w.s, ctx)).toBe(false);
+
+      const dry = book.nudge(true);
+      const { shortTrailing, totalPages, totalSheets } = M.expected;
+      const checkReport = (r: NudgeReport) => {
+        expect(r.before_short_trailing).toBe(shortTrailing);
+        expect(r.after_short_trailing).toBe(0);
+        expect([r.before_pages, r.after_pages]).toEqual([totalPages, totalPages]);
+        expect([r.before_sheets, r.after_sheets]).toEqual([totalSheets, totalSheets]);
+        expect(r.actions).toHaveLength(shortTrailing);
+        expect(r.actions.every((a) => a.resolved)).toBe(true);
+      };
+      checkReport(dry);
+      expect(Object.keys(book.settings().layout.chapter_overrides)).toHaveLength(0);
+
+      w.openInspector();
+      w.expandTrailing();
+      checkReport(w.applyNudge());
+      expect(w.s.diagnostics!.short_trailing_pages).toHaveLength(0);
+      expect(w.s.diagnostics!.total_pages).toBe(totalPages);
+      expect(Object.keys(w.s.volumeSettings!.layout.chapter_overrides)).toHaveLength(shortTrailing);
+      expect(nudgeRow.done(w.s, ctx)).toBe(true);
+    },
+    COMPILE_TIMEOUT_MS,
+  );
+
+  it(
+    'imposes 2 signatures of 4 sheets with no blanks after step 5, and counts only sheets imposed with the sewing marks',
+    () => {
+      const starter = begin(w, 'impose');
+      const ctx = () => w.ctx(starter);
+      const sewingRow = row('impose.setSewingMarks');
+      const imposeRow = row('impose.imposeSheets');
+      expect(w.s.imposedOutput).toBeNull();
+      expect(sewingRow.done(w.s, ctx())).toBe(false);
+      expect(imposeRow.done(w.s, ctx())).toBe(false);
+
+      // Sheets imposed before the sewing change stay on screen but stop counting once it lands.
+      // (Alone the row passes here; it waits behind the sewing row, which latches first.)
+      w.impose();
+      expect(imposeRow.done(w.s, ctx())).toBe(true);
+      w.openModal('imposeOptions');
+      w.setSewingMarks();
+      expect(sewingRow.done(w.s, ctx())).toBe(true);
+      w.closeModal();
+      expect(w.s.imposedOutput).not.toBeNull();
+      expect(imposeRow.done(w.s, ctx())).toBe(false);
+
+      const imposed = w.impose();
+      expect(imposed.plan?.sheets_per_sig).toEqual([4, 4]);
+      expect(imposed.plan?.total_sheets).toBe(M.expected.totalSheets);
+      expect(imposed.plan?.blank_pages).toBe(M.expected.blankPages);
+      expect(imposed.outputPdfPages).toBe(2 * M.expected.totalSheets);
+      expect(imposeRow.done(w.s, ctx())).toBe(true);
+      expect(imposeRow.done({ ...w.s, canvasView: 'spread' }, ctx())).toBe(false);
+    },
+    COMPILE_TIMEOUT_MS,
+  );
+
+  it(
+    'lists only the image notes in the step 6 export preflight, so Download PDF opens it and Download Anyway downloads',
+    () => {
+      const starter = begin(w, 'export');
+      const ctx = w.ctx(starter);
+      const download = row('export.download');
+      const anyway = row('export.downloadAnyway');
+      expect(download.done(w.s, ctx)).toBe(false);
+      expect(anyway.done(w.s, ctx)).toBe(false);
+
+      w.requestImposedExport();
+      const notes = w.exportNotes();
+      expect(notes.shortTrailing).toBe(0);
+      expect(notes.widows).toBe(0);
+      expect(notes.images).toHaveLength(M.expected.imageWarnings);
+      expect(notes.engine).toEqual([]);
+      expect(w.s.exportPreflight?.kind).toBe('imposed');
+      expect(download.done(w.s, ctx)).toBe(true);
+      expect(anyway.done(w.s, ctx)).toBe(false);
+
+      w.confirmExportPreflight();
+      expect(w.s.exportedImposedPdfCount).toBe(starter.exportedImposedPdfCount + 1);
+      expect(download.done(w.s, ctx)).toBe(true);
+      expect(anyway.done(w.s, ctx)).toBe(true);
+    },
+    COMPILE_TIMEOUT_MS,
+  );
+
+  afterAll(() => book?.free());
+});
+
+describe('the step 4 starter on a store holding the real diagnostics', () => {
+  let book: SampleBook;
+  let diagnostics: BookDiagnostics;
+
+  beforeAll(() => {
+    book = new SampleBook();
+    diagnostics = book.compile();
+  }, COMPILE_TIMEOUT_MS);
+
+  afterAll(() => book?.free());
+
+  async function compiledStore() {
+    const handle = createStudioStore({
+      createClient: async () => createMockClient(),
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    await handle.store.getState().connectClient();
+    handle.store.setState({
+      structure: book.structure(),
+      volumeSettings: book.settings(),
+      diagnostics,
+      compileState: 'ready',
+    });
+    return handle;
+  }
+
+  it('expands Short Trailing Pages on the first inspector open without the starter', async () => {
+    expect(diagnostics.short_trailing_pages).toHaveLength(M.expected.shortTrailing);
+    const handle = await compiledStore();
+    handle.store.getState().openInspector();
+    expect(handle.store.getState().inspectorOpenSections).toContain('trailing');
+    handle.dispose();
+  });
+
+  it('leaves Expand Short Trailing Pages unticked by the first open after the starter', async () => {
+    const handle = await compiledStore();
+    await step('inspect').starter(handle.store.getState, M, () => true);
+    const starter = handle.store.getState();
+    handle.store.getState().openInspector();
+    const opened = handle.store.getState();
+    expect(opened.inspectorOpen).toBe(true);
+    expect(opened.inspectorOpenSections).not.toContain('trailing');
+    const ctx: CheckContext = { starter, imposedFor: null, manifest: M };
+    expect(latchRows(step('inspect'), 0, opened, ctx)).toBe(1);
+    handle.dispose();
+  });
+});
+
+describe('tutorial rows on a learner walk through the real engine', () => {
+  let book: SampleBook;
+
+  beforeAll(() => {
+    book = new SampleBook();
+  }, COMPILE_TIMEOUT_MS);
+
+  afterAll(() => book?.free());
+
+  it(
+    'ticks no row on a step starter, each row with its own action and in order, and never unlatches',
+    () => {
+      const w = new Walk(book);
+      for (const st of STEPS) {
+        STARTERS[st.id](w);
+        const starter = w.s;
+        const seen: Array<[TutorialSlice, CheckContext]> = [[starter, w.ctx(starter)]];
+        let latched = latchRows(st, 0, starter, w.ctx(starter));
+        expect(latched, `${st.id}: a row ticked with no action`).toBe(0);
+        expect(st.rows[0].done(starter, w.ctx(starter)), st.rows[0].id).toBe(false);
+
+        for (const action of ACTIONS[st.id]) {
+          action.run(w);
+          seen.push([w.s, w.ctx(starter)]);
+          const next = latchRows(st, latched, w.s, w.ctx(starter));
+          expect(next, `${st.id} after "${action.does}"`).toBe(action.latched);
+          // One action ticks at most one row: the next row fails where its predecessor latched.
+          expect(next - latched, `${st.id} after "${action.does}"`).toBeLessThanOrEqual(1);
+          latched = next;
+        }
+        expect(latched, `${st.id} finishes`).toBe(st.rows.length);
+
+        // latchRows, on every state of the step and every latched count: never lower, never past
+        // a failing row, and it stops at the first row that fails.
+        for (const [s, ctx] of seen) {
+          for (let from = 0; from <= st.rows.length; from += 1) {
+            const n = latchRows(st, from, s, ctx);
+            expect(n).toBeGreaterThanOrEqual(from);
+            for (let i = from; i < n; i += 1) expect(st.rows[i].done(s, ctx)).toBe(true);
+            if (n < st.rows.length) expect(st.rows[n].done(s, ctx)).toBe(false);
+          }
+        }
+      }
+    },
+    COMPILE_TIMEOUT_MS,
+  );
+});

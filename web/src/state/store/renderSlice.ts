@@ -310,6 +310,7 @@ export function createRenderSlice(
       imposedFilenameSuffix(volId, s.volumeSettings?.imposition),
     );
     deps.triggerDownload(imposed.pdfBytes, fname, 'application/pdf');
+    set((cur) => ({ exportedImposedPdfCount: cur.exportedImposedPdfCount + 1 }));
     h.pushToast('ok', deps.i18n.t('toast.downloaded', { filename: fname }));
   };
 

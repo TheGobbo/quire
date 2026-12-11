@@ -27,6 +27,7 @@ import { createPortal } from 'react-dom';
 import { humanizeMarkupError } from '@/client/humanizeError';
 import type { BlockAlignPatch, PlainSpanKind, ReadableBlock, TextFormat } from '@/client/types';
 import { QuickFindBar } from '@/features/editReview';
+import { SAMPLE_MANIFEST } from '@/features/tutorial/manifest';
 import { type MessageKey, useI18n } from '@/i18n';
 import { remapDeletedBlockKey } from '@/state/store/runtimeHelpers';
 import { findNodeSummary, nodeDisplayTitle } from '@/state/structureTree';
@@ -244,7 +245,7 @@ export function TextEditView({
     textEditFormat,
     textBlockErrors,
     activeChapterMarks,
-    tourStep,
+    tutorialStep,
     setTextDraft,
     setTextEditFormat,
     clearTextBlockError,
@@ -285,7 +286,7 @@ export function TextEditView({
     textEditFormat: s.textEditFormat,
     textBlockErrors: s.textBlockErrors,
     activeChapterMarks: s.editTool.activeChapterMarks,
-    tourStep: s.tourStep,
+    tutorialStep: s.tutorialStep,
     setTextDraft: s.setTextDraft,
     setTextEditFormat: s.setTextEditFormat,
     clearTextBlockError: s.clearTextBlockError,
@@ -564,11 +565,9 @@ export function TextEditView({
         draft?.format ?? blockFormatOverrides[key],
         textEditFormat,
       );
-      const val = draft ? draft.value : base;
       const dirty = draft !== undefined && draft.value !== base;
       const hasErr = (textBlockErrors[key] ?? null) !== null || plainEnterErrorKey === key;
-      const hasMarker = tourStep !== null && val.includes('REMOVE ME');
-      if (dirty || hasErr || hasMarker) return key;
+      if (dirty || hasErr) return key;
     }
     return null;
   }, [
@@ -582,7 +581,6 @@ export function TextEditView({
     textEditFormat,
     textBlockErrors,
     plainEnterErrorKey,
-    tourStep,
   ]);
 
   useEffect(() => {
@@ -815,7 +813,7 @@ export function TextEditView({
               );
               const draftValue = draft ? draft.value : baseline;
               const isDirty = draft !== undefined && draft.value !== baseline;
-              const hasRemoveMe = tourStep !== null && draftValue.includes('REMOVE ME');
+              const hasRemoveMe = tutorialStep !== null && draftValue.includes(SAMPLE_MANIFEST.markerText);
               const isActive =
                 isEditable &&
                 (activeBlockKey === draftKey ||
@@ -1226,7 +1224,7 @@ export function TextEditView({
                   </div>
                   {hasRemoveMe && (
                     <div className={styles.msMarkerTag}>
-                      {withStrong(t('edit.removeMeHint'), 'marker', 'REMOVE ME')}
+                      {withStrong(t('edit.removeMeHint'), 'marker', SAMPLE_MANIFEST.markerText)}
                     </div>
                   )}
                   {parsedImage ? (

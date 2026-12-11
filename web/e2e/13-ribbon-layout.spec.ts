@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { expect, type Page, test } from './test';
-import { openStudio, startTutorialFromWelcome } from './helpers';
+import { closeTutorialGuide, openStudio, startTutorialFromWelcome } from './helpers';
 
 /**
  * The ribbon grammar (web/src/ui/QToolbar.tsx), measured on every tab with a book open:
@@ -332,13 +332,12 @@ const CATALOGS = {
 };
 const ALL_LOCALES = ['en', 'pt-BR', 'es', 'fr', 'de'] as const;
 
-/** Tutorial book open, tour closed: the tour card is meant to cover the canvas. */
+/** Tutorial book open, tutorial closed: its rail would take the right of the workspace. */
 async function openTutorial(page: Page, viewport: { width: number; height: number }) {
   await openStudio(page, viewport);
   await startTutorialFromWelcome(page);
   await expect(page.getByTestId('project-title')).toHaveText('The Canterville Ghost');
-  await page.getByTestId('tour-exit').click();
-  await expect(page.getByTestId('tour-bar')).toBeHidden();
+  await closeTutorialGuide(page);
 }
 
 /** The `auditLayout()` findings these tests read; each entry names the control it points at. */

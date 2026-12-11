@@ -1,5 +1,5 @@
 import { buildSamplePng } from './fixtures';
-import { openStudio, startTutorialFromWelcome } from './helpers';
+import { closeTutorialGuide, openStudio, startTutorialFromWelcome } from './helpers';
 import { expect, test } from './test';
 
 test.describe('Image framing, rotation, alignment, and full-page artwork fit', () => {
@@ -9,8 +9,7 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
     await openStudio(page, { width: 1366, height: 768 });
     await startTutorialFromWelcome(page);
     await expect(page.getByTestId('project-title')).toHaveText('The Canterville Ghost');
-    await page.getByTestId('tour-exit').click();
-    await expect(page.getByTestId('tour-bar')).toBeHidden();
+    await closeTutorialGuide(page);
 
     // Open Book Options > Custom Pages.
     await page.getByTestId('ribbon-tab-typeset').click();
@@ -99,8 +98,7 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
     await openStudio(page, { width: 1366, height: 768 });
     await startTutorialFromWelcome(page);
     await expect(page.getByTestId('project-title')).toHaveText('The Canterville Ghost');
-    await page.getByTestId('tour-exit').click();
-    await expect(page.getByTestId('tour-bar')).toBeHidden();
+    await closeTutorialGuide(page);
 
     await page.getByTestId('ribbon-tab-edit').click();
     await page.getByTestId('ribbon-open-images').click();

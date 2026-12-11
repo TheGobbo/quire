@@ -196,7 +196,7 @@ await page.evaluate(() => window.__quireAgent.clearRuntimeErrors());
 | `contrastIssues` | Text below WCAG AA (4.5, or 3 for large text), with both colors. With a modal open, only that modal is checked; otherwise the top bar, ribbon, status bar, left pane, docked side panels, and Craft Inspector. Findings with the same `testId`, colors, and threshold merge into one entry with a `count`. Disabled and hidden text is skipped. |
 | `disabledParityIssues` | Disabled controls that look enabled: full opacity and no `not-allowed` cursor. |
 | `overlappingControls` | Pairs of controls in the top bar (`area: "top-bar"`) or the ribbon (`area: "ribbon"`) whose visible boxes intersect, with `overlapPx`. Disabled controls count. |
-| `overlayOverlaps` | A tour bar, hover tip, or toast over an open modal's footer controls, its dismiss button, or a live preview marked `data-agent-watch` (`target`: `footer`, `dismiss`, or `watch`). `overlay` is the nearest `data-testid` at or above the overlay. |
+| `overlayOverlaps` | The tutorial strip (`tutorial-strip`), hover tip, or toast over an open modal's footer controls, its dismiss button, or a live preview marked `data-agent-watch` (`target`: `footer`, `dismiss`, or `watch`). `overlay` is the nearest `data-testid` at or above the overlay. |
 | `occludedControls` | Enabled buttons and tabs whose center hit-tests to another element, with `coveredBy`. With a dialog open, only the top dialog's controls are checked. Controls scrolled out of their scroller are skipped. |
 | `runtimeErrors` | Uncaught errors and unhandled rejections since load or the last clear. |
 
@@ -295,7 +295,7 @@ Run every probe on the matrix `{Browser WASM, Local Native} x {light, dark} x {e
    discarded with a prompt, or lost silently. A guard that works in one dialog and not its
    sibling is a finding.
 4. **Mid-animation frames.** Slow animations down through CDP so transitions (dialog open and
-   close, ribbon collapse, tour steps, sheet flips) can be captured mid-way:
+   close, ribbon collapse, tutorial step changes, sheet flips) can be captured mid-way:
 
    ```js
    const cdp = await page.context().newCDPSession(page);
@@ -319,17 +319,22 @@ Run every probe on the matrix `{Browser WASM, Local Native} x {light, dark} x {e
 
 Work as a bookbinder making a real book. Look at a screenshot of every key state, whether or
 not a script flagged it: the landing page, the download page, each Studio ribbon tab, each open
-dialog, each tour step, and each of these again in dark and translated locales (`pt-BR`, `es`,
+dialog, each tutorial step, and each of these again in dark and translated locales (`pt-BR`, `es`,
 `fr`, `de`). Read each screenshot for overlap, clipping, wrong or untranslated text, stale
 previews, and anything a bookbinder would not trust.
 
 1. **Cross-route entry and continuity.** Go `/` to `/download` to `/studio`. Set the theme and
    locale on one route and check every later route keeps them. Check the back link and the logo
    on each route go where a person expects.
-2. **Guided Tour end to end.** Run the tour through every interactive step, Quick Find
-   included. Then run it again clicking Next quickly while each step is still moving. At each
-   step, check the tour card does not cover its target control or a live preview
-   (`overlayOverlaps` with `target: "watch"`).
+2. **Tutorial end to end.** Start it from the landing or `/studio?tutorial=1` and run all six
+   steps to the finish card (`tutorial-finish`). Check each form: the rail (`tutorial-dock`), the
+   phone dock, the pinned card above the Craft Inspector at 1280px and up (`tutorial-pin`), and
+   the one-line strip (`tutorial-strip`) layered at the foot of an open dialog. Rows latch in
+   order from store state, so do the real action each row asks for and check the ring
+   (`tutorial-ring`) sits on that control. Close it mid-way and reopen it from the top-bar toggle
+   (`btn-tutorial`). Then run it again clicking Next (`tutorial-next`) quickly while each step is
+   still moving. At each step, check the dock, strip, ring, or a notice does not cover its target
+   control or a live preview (`overlayOverlaps` with `target: "watch"`).
 3. **Illustrated captioned book and the Print Round-Trip Rule.** Import `illustrated.epub`.
    Open Images, read the figure caption, edit it, and save. Check the new caption in the Spread
    preview and in the Text view. Then export the Reading PDF (File > Reading PDF) and run

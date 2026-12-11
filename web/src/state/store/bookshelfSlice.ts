@@ -1,5 +1,5 @@
 import { createBrowserShelf } from '@/client/draftStore';
-import { commitTutorialProgress, slugFile } from './helpers';
+import { commitTutorialProgress, forgetTutorialBook, slugFile } from './helpers';
 import type { RuntimeHelpers } from './runtimeHelpers';
 import type {
   StoreGet,
@@ -88,6 +88,9 @@ export function createBookshelfSlice(
             markUnsaved: isUnsavedOpen,
           });
           if (!synced || !isLatest()) return false;
+          if (!opts.asCopy && id !== '' && get().tutorialProgress?.bookId === id) {
+            set({ tutorialBookOpen: true });
+          }
           if (opts.refreshMainShelf) {
             await h.refreshShelfState();
             set({ bookshelfOpen: false });
@@ -158,7 +161,7 @@ export function createBookshelfSlice(
           if (activeDraft) await deps.browserDraftStore.delete(activeDraft);
           // The library entry replaces the draft, so the tutorial record follows the book there.
           const progress = get().tutorialProgress;
-          if (activeDraft && progress?.bookId === activeDraft) {
+          if (progress && (get().tutorialBookOpen || (activeDraft && progress.bookId === activeDraft))) {
             commitTutorialProgress(deps.localStorage, set, {
               ...progress,
               bookId: res.entry.id,
@@ -267,6 +270,7 @@ export function createBookshelfSlice(
         set((cur) => ({
           recoveredDraft: cur.recoveredDraft?.id === projectId ? null : cur.recoveredDraft,
         }));
+        forgetTutorialBook(deps.localStorage, set, get().tutorialProgress, projectId);
         await h.refreshShelfState();
         h.pushToast('neutral', deps.i18n.t('toast.shelfDeleted', { title }));
         return true;

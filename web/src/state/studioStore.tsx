@@ -2,6 +2,7 @@ import React, { createContext, useContext, useEffect, useRef, useState } from 'r
 import { useStore } from 'zustand';
 import { useShallow } from 'zustand/react/shallow';
 import type { StoreApi } from 'zustand/vanilla';
+import { TUTORIAL_STEP_COUNT } from '@/features/tutorial/progress';
 import { useI18n } from '@/i18n';
 import { useTheme } from '@/theme/ThemeProvider';
 import { isBackDismissPopState } from '@/ui';
@@ -12,7 +13,6 @@ import {
   TUTORIAL_BOOK_COVER_URL,
   TUTORIAL_BOOK_URL,
   TUTORIAL_MINUTES,
-  TUTORIAL_STEP_COUNT,
 } from './store/helpers';
 import type {
   AppRoute,
@@ -131,7 +131,8 @@ function StudioLifecycle({ handle }: { handle: StudioStoreHandle }) {
     return () => window.removeEventListener('beforeunload', onBeforeUnload);
   }, [hasStructure, handle, store]);
 
-  // Launch the Guided Tour automatically when visiting with ?tutorial=1.
+  // ?tutorial=1 opens the tutorial: an active one resumes at its step, otherwise it starts, asking
+  // first when a fresh start would replace an earlier tutorial book.
   useEffect(() => {
     if (!ready || route !== 'studio' || hasStructure || tutorialQueryHandledRef.current) return;
     if (typeof window === 'undefined') return;
@@ -143,7 +144,9 @@ function StudioLifecycle({ handle }: { handle: StudioStoreHandle }) {
     const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
     window.history.replaceState({}, '', nextUrl);
     void Promise.resolve().then(() => {
-      void store.getState().startTutorial();
+      const s = store.getState();
+      if (s.tutorialProgress?.status === 'active') void s.resumeTutorial();
+      else s.requestTutorial();
     });
   }, [ready, route, hasStructure, store]);
 

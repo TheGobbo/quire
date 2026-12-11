@@ -344,7 +344,10 @@ function useToastPlacement(ref: React.RefObject<HTMLElement | null>, active: boo
     let frame = 0;
     let dock: ToastDock<HTMLElement> | null = null;
     // A viewport resize changes the dialog's natural height, so the pinned frame is measured again.
+    // So does a bottom bar that comes, goes or changes height: full sheets end above the tutorial
+    // strip (`--q-guide-dock-bottom`), so a frame pinned before the strip showed is too tall.
     let resized = false;
+    let lastBarsKey: string | null = null;
     let lastDialog: HTMLElement | null = null;
     let lastKey = '';
     let observedSheets: Element[] = [];
@@ -373,10 +376,10 @@ function useToastPlacement(ref: React.RefObject<HTMLElement | null>, active: boo
       el.style.removeProperty('--q-toast-max-w');
       el.style.removeProperty('--q-toast-inline-start');
     };
-    const liftAboveSheets = (sheets: HTMLElement[]) => {
-      if (sheets.length === 0) return;
-      const stackHeight = el.getBoundingClientRect().height;
-      const sheetMetrics = sheets.map((s) => {
+    const liftAboveSheets = (sheets: HTMLElement[], floats: HTMLElement[] = []) => {
+      if (sheets.length === 0 && floats.length === 0) return;
+      const stackRect = el.getBoundingClientRect();
+      const sheetMetrics: { top: number; height: number; bottomInset?: number }[] = sheets.map((s) => {
         const r = s.getBoundingClientRect();
         const bottomRaw = Number.parseFloat(getComputedStyle(s).bottom);
         return {
@@ -385,7 +388,13 @@ function useToastPlacement(ref: React.RefObject<HTMLElement | null>, active: boo
           bottomInset: Number.isFinite(bottomRaw) ? Math.max(0, bottomRaw) : 0,
         };
       });
-      const lift = toastBottomSheetLift(sheetMetrics, stackHeight, window.innerHeight);
+      // A bar floating over the canvas (the canvas pill), alone or riding above the bottom bars:
+      // the stack clears it wherever the two share columns.
+      for (const f of floats) {
+        const r = f.getBoundingClientRect();
+        if (r.left < stackRect.right && r.right > stackRect.left) sheetMetrics.push({ top: r.top, height: r.height });
+      }
+      const lift = toastBottomSheetLift(sheetMetrics, stackRect.height, window.innerHeight);
       if (lift > 0) el.style.setProperty('--q-toast-lift', `${Math.ceil(lift)}px`);
     };
     const moveDock = (target: { dialog: HTMLElement; band: number; heightPx: number } | null) => {
@@ -409,11 +418,18 @@ function useToastPlacement(ref: React.RefObject<HTMLElement | null>, active: boo
       const dialog = Array.from(document.querySelectorAll<HTMLElement>('[data-q-slot="dialog"]'))
         .filter(shownBox)
         .at(-1);
-      // Modal sheets are dialogs and take the dock; only non-modal bottom sheets lift the stack.
+      // Modal sheets are dialogs and take the dock; non-modal bottom sheets and bottom bars that
+      // mark themselves `data-q-toast-clear` (the tutorial strip and phone dock) lift the stack,
+      // and so do bars marked `data-q-toast-float` (the canvas pill) the stack would cover.
       const visibleAutoSheets = Array.from(
-        document.querySelectorAll<HTMLElement>('[data-q-sheet="auto"]:not([data-q-slot="dialog"])'),
+        document.querySelectorAll<HTMLElement>(
+          '[data-q-sheet="auto"]:not([data-q-slot="dialog"]), [data-q-toast-clear]',
+        ),
       ).filter(shownBox);
       syncObservedSheets(visibleAutoSheets);
+      const barsKey = visibleAutoSheets.map((s) => s.offsetHeight).join(' ');
+      if (lastBarsKey !== null && barsKey !== lastBarsKey) resized = true;
+      lastBarsKey = barsKey;
 
       if (!dialog) {
         lastDialog = null;
@@ -422,7 +438,10 @@ function useToastPlacement(ref: React.RefObject<HTMLElement | null>, active: boo
         resetStack();
         el.removeAttribute('data-q-dialog-open');
         el.toggleAttribute('data-q-sheet-open', visibleAutoSheets.length > 0);
-        liftAboveSheets(visibleAutoSheets);
+        liftAboveSheets(
+          visibleAutoSheets,
+          Array.from(document.querySelectorAll<HTMLElement>('[data-q-toast-float]')).filter(shownBox),
+        );
         return;
       }
 

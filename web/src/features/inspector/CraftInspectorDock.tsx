@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from 'react';
+import { type ReactNode, useCallback, useEffect, useRef } from 'react';
 import { useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
 import { modalDialogOpen, QButton, QSheet, useBackDismiss, usePhoneLayout } from '@/ui';
@@ -9,8 +9,10 @@ import styles from './Inspector.module.css';
 /**
  * Craft Inspector right-hand workspace dock on desktop/tablet/short-landscape and full-screen
  * `QSheet` on portrait phone (`DA-10`). Mounts the exact same `InspectorBody` in both shells.
+ * `topSlot` sits above the dock header in the same 348px column (desktop only), so a guide that
+ * shares the right rail never needs a second column beside the inspector.
  */
-export function CraftInspectorDock() {
+export function CraftInspectorDock({ topSlot }: { topSlot?: ReactNode }) {
   const { t } = useI18n();
   const isPhone = usePhoneLayout();
   const {
@@ -120,6 +122,7 @@ export function CraftInspectorDock() {
       aria-label={t('status.inspectorToggle')}
       aria-busy={isBusy ? true : undefined}
     >
+      {topSlot}
       <div className={styles.dockHeader}>
         <div className={styles.dockHeaderTitle}>
           <Ruler size={16} aria-hidden="true" />

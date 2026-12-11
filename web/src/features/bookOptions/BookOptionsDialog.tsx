@@ -64,6 +64,7 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
             variant="secondary"
             size="sm"
             ariaLabel={t('bookOpt.closeAria')}
+            testId="book-options-close"
             onClick={requestClose}
           >
             {t('common.close')}

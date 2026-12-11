@@ -1,0 +1,63 @@
+/* Spotlight beacon: promoted to the browser Top Layer above modal backdrops (never blurred). */
+.layer {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  overflow: visible;
+  z-index: 160;
+  pointer-events: none;
+}
+
+.layer::backdrop {
+  display: none;
+}
+
+.tag {
+  position: fixed;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--q-accent-fill);
+  color: var(--q-ink-on-accent);
+  font-size: var(--q-text-xs);
+  font-weight: 600;
+  box-shadow: var(--q-shadow-md);
+  white-space: nowrap;
+}
+
+.beacon {
+  position: fixed;
+  border-radius: var(--q-radius-sm);
+  border: 2.5px solid var(--q-accent);
+  box-shadow:
+    0 0 0 4px var(--q-accent-strong-subtle),
+    0 0 14px color-mix(in oklch, var(--q-accent) 32%, transparent);
+  transition:
+    top 320ms cubic-bezier(0.22, 1, 0.36, 1),
+    left 320ms cubic-bezier(0.22, 1, 0.36, 1),
+    width 320ms cubic-bezier(0.22, 1, 0.36, 1),
+    height 320ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: spotlight-pulse 1.6s ease-in-out infinite;
+  pointer-events: none;
+}
+
+@keyframes spotlight-pulse {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 3px var(--q-accent-strong-subtle),
+      0 0 10px color-mix(in oklch, var(--q-accent) 28%, transparent);
+  }
+  50% {
+    box-shadow:
+      0 0 0 7px var(--q-accent-subtle),
+      0 0 18px color-mix(in oklch, var(--q-accent) 42%, transparent);
+  }
+}

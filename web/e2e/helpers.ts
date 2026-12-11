@@ -38,6 +38,64 @@ export async function startTutorialFromWelcome(page: Page) {
     .or(page.getByTestId('welcome-tutorial-replay'))
     .click();
   if (tutorialRecorded) await page.getByTestId('confirm-open-tutorial').click();
+  // Local Native shows the book before the tutorial starts, and step 1's starter then resets the
+  // view, so a caller acts only once the tutorial runs.
+  await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-tutorial-step', '1', {
+    timeout: 40_000,
+  });
+}
+
+/** Every surface the tutorial guide can show on: the rail or phone dock, the pinned card, the strip, the ring. */
+export const TUTORIAL_GUIDE_SURFACES =
+  '[data-testid="tutorial-dock"], [data-testid="tutorial-pin"], [data-testid="tutorial-strip"], [data-testid="tutorial-ring"]';
+
+/** Ends the open tutorial with its close button and waits until no guide surface is left. */
+export async function closeTutorialGuide(page: Page) {
+  await page.getByTestId('tutorial-close').click();
+  await expect(page.locator(TUTORIAL_GUIDE_SURFACES)).toHaveCount(0);
+  await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-tutorial-step', '');
+}
+
+/**
+ * Waits until the tutorial ring frames the shown control `testId` and holds nothing: no text and
+ * no child elements.
+ */
+export async function expectRingOn(page: Page, testId: string) {
+  await expect
+    .poll(
+      () =>
+        page.evaluate((id) => {
+          const ring = document.querySelector('[data-testid="tutorial-ring"]');
+          if (!ring) return 'no ring';
+          if (ring.childElementCount !== 0 || ring.textContent !== '') return 'ring has content';
+          const r = ring.getBoundingClientRect();
+          // The ring stays inside the window, so it frames the part of the control on screen.
+          const shown = Array.from(document.querySelectorAll(`[data-testid="${id}"]`))
+            .map((el) => el.getBoundingClientRect())
+            .filter((b) => b.width > 0 && b.height > 0)
+            .map((b) => ({
+              left: Math.max(b.left, 0),
+              top: Math.max(b.top, 0),
+              right: Math.min(b.right, window.innerWidth),
+              bottom: Math.min(b.bottom, window.innerHeight),
+            }));
+          if (shown.length === 0) return `${id} not shown`;
+          // Framed: the ring covers the control, give or take the stroke it keeps inside the
+          // window, and is not much larger than it.
+          const area = (w: number, h: number) => Math.max(0, w) * Math.max(0, h);
+          const framed = shown.some((b) => {
+            const target = area(b.right - b.left, b.bottom - b.top);
+            const covered = area(
+              Math.min(r.right, b.right) - Math.max(r.left, b.left),
+              Math.min(r.bottom, b.bottom) - Math.max(r.top, b.top),
+            );
+            return covered >= target * 0.95 && area(r.width, r.height) <= target * 2.5;
+          });
+          return framed ? 'framed' : `ring at ${Math.round(r.left)},${Math.round(r.top)} misses ${id}`;
+        }, testId),
+      { message: `ring on ${testId}` },
+    )
+    .toBe('framed');
 }
 
 export async function importEpubFromWelcome(

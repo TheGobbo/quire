@@ -9,17 +9,18 @@ import {
   type ReplaceManuscriptStageReport,
   type StructureReport,
 } from '@/client/types';
+import { TUTORIAL_STEP_COUNT } from '@/features/tutorial/progress';
 import { findNodeSummary } from '@/state/structureTree';
 import {
   STUDIO_READ_CHAPTER_OPTS,
   cacheCompiledVolume,
   closeModalPatch,
   commitTutorialProgress,
+  forgetTutorialBook,
   findFirstLeafNodeId,
   initialEditToolState,
   MEMORY_PROFILE_VIEW,
   sniffDroppedFileKind,
-  TUTORIAL_STEP_COUNT,
   structureSlicePatch,
 } from './helpers';
 import type { RuntimeHelpers } from './runtimeHelpers';
@@ -163,15 +164,12 @@ export function createProjectLifecycleSlice(
     assetVersion: s.assetVersion + 1,
     ...closeProjectDialogsPatch(),
     selectedImageAssetId: null,
-    tourStep: null,
+    tutorialStep: null,
+    tutorialBookOpen: false,
     dismissedOversize: null,
     dryRunSummary: null,
-    exportedArchiveCount: 0,
+    exportedImposedPdfCount: 0,
     smartTypographyCount: 0,
-    sawBookOptions: false,
-    sawImposeOptions: false,
-    sawCommandPaletteSearch: false,
-    renamedNodeCount: 0,
     lastGroupedNode: null,
     focusedBlock: null,
     pendingTextScrollBlock: null,
@@ -209,6 +207,14 @@ export function createProjectLifecycleSlice(
       ribbonTab: 'file',
       canvasView: 'spread',
     }));
+  };
+
+  /** After a book was closed or replaced: a tutorial record on it goes once no copy of it is left. */
+  const forgetTutorialBookIfGone = (docId: string | null) => {
+    if (!docId || get().bookshelf.some((b) => b.id === docId) || get().recoveredDraft?.id === docId) {
+      return;
+    }
+    forgetTutorialBook(deps.localStorage, set, get().tutorialProgress, docId);
   };
 
   const discardUnsavedWithNotice = async (docId: string) => {
@@ -272,12 +278,13 @@ export function createProjectLifecycleSlice(
     // before post-load sync steps (compileBook/settings) that may fail or be superseded.
     if (discardBrowserDocId && discardBrowserDocId !== preservedDocId) {
       await discardUnsavedWithNotice(discardBrowserDocId);
-      void h.refreshShelfState();
+      void h.refreshShelfState().then(() => forgetTutorialBookIfGone(discardBrowserDocId));
       if (get().projectGen !== nextGen) return false;
     }
 
     if (prevNativeDraftId && prevNativeDraftId !== preservedDocId) {
       await deps.browserDraftStore.delete(prevNativeDraftId);
+      forgetTutorialBookIfGone(prevNativeDraftId);
       if (get().projectGen !== nextGen) return false;
     }
 
@@ -480,7 +487,7 @@ export function createProjectLifecycleSlice(
           if (!isLatest()) return false;
           const report = await load(client, bytes);
           if (!isLatest()) return false;
-          set({ recoveredDraft: null, treeLimit: 200, tourStep: null });
+          set({ recoveredDraft: null, treeLimit: 200, tutorialStep: null });
           if (!(await syncAfterProjectLoad(report, 1)) || !isLatest()) return false;
           onLoaded(report);
           return true;
@@ -511,7 +518,7 @@ export function createProjectLifecycleSlice(
           }
           const report = await client.importManuscripts(payload, options);
           if (!isLatest()) return false;
-          set({ recoveredDraft: null, treeLimit: 200, tourStep: null, pendingCombineFiles: null });
+          set({ recoveredDraft: null, treeLimit: 200, tutorialStep: null, pendingCombineFiles: null });
           if (!(await syncAfterProjectLoad(report, 1)) || !isLatest()) return false;
           announceImportedReport(report);
           return true;
@@ -563,6 +570,10 @@ export function createProjectLifecycleSlice(
         rt.shelf?.kind === 'local_bookshelf'
           ? (deps.browserDraftStore.getActiveDocId() ?? get().activeShelfDocId)
           : null;
+      const closedBrowserDocId =
+        rt.shelf?.kind === 'browser_storage'
+          ? (deps.browserDraftStore.getActiveDocId() ?? get().activeShelfDocId)
+          : null;
       resetWorkspaceState('idle');
       if (client) {
         // Advance `importSeq` so any earlier queued import is skipped, and serialize backend close
@@ -581,11 +592,15 @@ export function createProjectLifecycleSlice(
         await next;
       }
       if (rt.disposed) return;
+      // Close Book deletes a Local Native draft, and Discard & Close deletes a never-saved browser
+      // book; either way a tutorial record left on it would offer Continue on nothing.
       if (rt.shelf?.kind === 'browser_storage') {
         await h.refreshShelfState();
+        forgetTutorialBookIfGone(closedBrowserDocId);
       } else if (prevNativeDraftId) {
         await deps.browserDraftStore.delete(prevNativeDraftId);
         await h.refreshNativeRecoveryDraft();
+        forgetTutorialBookIfGone(prevNativeDraftId);
       }
     },
 
@@ -1144,10 +1159,13 @@ export function createProjectLifecycleSlice(
             if (await importManuscriptDirect(file)) {
               set((s) => ({
                 canvasView: 'spread',
-                tourRunId: s.tourRunId + 1,
-                tourStep: 0,
+                tutorialRunId: s.tutorialRunId + 1,
+                tutorialStep: 0,
+                tutorialBookOpen: true,
               }));
-              const bookId = get().activeShelfDocId ?? '';
+              // A Save to Library during the load already moved the book to its library id.
+              const savedToLibrary = rt.shelf?.kind === 'local_bookshelf' ? rt.savedShelfId : null;
+              const bookId = savedToLibrary ?? get().activeShelfDocId ?? '';
               commitTutorialProgress(deps.localStorage, set, {
                 v: 1,
                 bookId,
@@ -1178,15 +1196,19 @@ export function createProjectLifecycleSlice(
       // Local Native keeps an unsaved tutorial book as a recovery draft, not as a library entry.
       const fromDraft = !entry && progress.bookId !== '' && recovered?.id === progress.bookId;
       if (!entry && !fromDraft) {
-        const runBefore = get().tourRunId;
+        const runBefore = get().tutorialRunId;
         await get().startTutorial();
-        return get().tourRunId > runBefore;
+        return get().tutorialRunId > runBefore;
       }
       const opened = entry
         ? await get().openFromBookshelf(entry.id, { asCopy: entry.lockState === 'other_tab' })
         : await get().restoreDraft(progress.bookId);
       if (!opened) return false;
-      set((s) => ({ tourRunId: s.tourRunId + 1, tourStep: progress.step - 1 }));
+      set((s) => ({
+        tutorialRunId: s.tutorialRunId + 1,
+        tutorialStep: progress.step - 1,
+        tutorialBookOpen: true,
+      }));
       // A library entry keeps its id while open; the browser shelf and a restored draft open
       // under the id the open book now autosaves to.
       const nativeLibraryEntry = entry !== undefined && rt.shelf?.kind === 'local_bookshelf';

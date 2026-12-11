@@ -1,5 +1,11 @@
 import { expect, type Page, test } from './test';
-import { openStudio, startTutorialFromWelcome } from './helpers';
+import {
+  closeTutorialGuide,
+  expectRingOn,
+  openStudio,
+  startTutorialFromWelcome,
+  TUTORIAL_GUIDE_SURFACES,
+} from './helpers';
 
 interface AuditReport {
   clippedControls: Array<{ testId: string | null; reason: string; text: string }>;
@@ -17,6 +23,16 @@ async function auditLayout(page: Page): Promise<AuditReport> {
   });
 }
 
+/**
+ * Shown notices cover no control and no watched preview. Read once the stack is placed (two
+ * frames), not polled, so a notice that covers something until it expires still fails.
+ */
+async function expectNoticesCoverNothing(page: Page, where: string): Promise<void> {
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  const audit = await auditLayout(page);
+  expect([...audit.occludedControls, ...audit.overlayOverlaps], where).toEqual([]);
+}
+
 async function dismissVisibleToasts(page: Page): Promise<void> {
   const dismiss = page.locator('[data-testid="toast-stack"] > [data-q-persistent-overlay]:visible button').last();
   for (let i = 0; i < 4; i++) {
@@ -25,13 +41,12 @@ async function dismissVisibleToasts(page: Page): Promise<void> {
   }
 }
 
-/** Tutorial book open, tour closed, Impose & Sewing Options open on its default tab. */
+/** Tutorial book open, tutorial closed, Impose & Sewing Options open on its default tab. */
 async function openImposeOptions(page: Page, viewport: { width: number; height: number }) {
   await openStudio(page, viewport);
   await startTutorialFromWelcome(page);
   await expect(page.getByTestId('preview-svg-page-1')).toBeVisible({ timeout: 30_000 });
-  await page.getByTestId('tour-exit').click();
-  await expect(page.getByTestId('tour-bar')).toHaveCount(0);
+  await closeTutorialGuide(page);
   await page.getByTestId('ribbon-tab-impose').click();
   await page.getByTestId('ribbon-impose-options').click();
   await expect(page.getByTestId('impose-options-dialog')).toBeVisible();
@@ -80,37 +95,59 @@ async function swipeTouch(page: Page, selector: string, dx: number, dy = 0): Pro
 }
 
 test.describe('Mobile & phone UX invariants', () => {
-  test('390x844 phone completes guided tour with top banner, single-page swipe, overlay drawer, and zero occlusions', async ({
+  test('390x844 phone runs the tutorial in its bottom dock with single-page swipe, overlay drawer, phone sheets, and zero occlusions', async ({
     page,
   }) => {
-    test.setTimeout(120_000);
+    test.setTimeout(150_000);
     await openStudio(page, { width: 390, height: 844 });
 
     await startTutorialFromWelcome(page);
     await expect(page.getByTestId('preview-svg-page-1')).toBeVisible({ timeout: 30_000 });
+    const studio = page.locator('[data-quire-studio]');
+    const step = (n: number) => expect(studio).toHaveAttribute('data-quire-tutorial-step', String(n));
+    const rows = () =>
+      page
+        .locator('[data-testid="tutorial-dock"] [data-testid^="tutorial-row-"]')
+        .evaluateAll((els) => els.map((el) => el.getAttribute('data-state')));
 
-    // Always-banner on mobile, compact height with inline close X on Row 1 (H1, L1, L4).
-    const tourBar = page.getByTestId('tour-bar');
-    await expect(tourBar).toHaveAttribute('data-placement', 'banner');
-    await expect(tourBar).toHaveAttribute('data-quire-tour-step', '1');
-    const barBox = (await tourBar.boundingBox())!;
-    expect(barBox.height).toBeLessThanOrEqual(110);
-    const titleBox = (await page.getByTestId('tour-title').boundingBox())!;
-    const exitBox = (await page.getByTestId('tour-exit').boundingBox())!;
-    expect(Math.abs(titleBox.y - exitBox.y)).toBeLessThan(16);
+    // The guide is a full-width bottom dock resting on the status bar, its close on the header row.
+    const dock = page.getByTestId('tutorial-dock');
+    const strip = page.getByTestId('tutorial-strip');
+    await expect(dock).toBeVisible();
+    await step(1);
+    const dockBox = (await dock.boundingBox())!;
+    const statusBox = (await page.getByTestId('status-bar').boundingBox())!;
+    expect(dockBox.width).toBeGreaterThanOrEqual(389);
+    expect(Math.abs(dockBox.y + dockBox.height - statusBox.y)).toBeLessThanOrEqual(1);
+    const stepButtonBox = (await page.getByTestId('tutorial-step-button').boundingBox())!;
+    const closeBox = (await page.getByTestId('tutorial-close').boundingBox())!;
+    expect(Math.abs(stepButtonBox.y - closeBox.y)).toBeLessThan(16);
+    // Notices rise above the bottom dock and the canvas pill riding on it, so the import notice
+    // covers nothing.
+    await expectNoticesCoverNothing(page, 'step 1 phone dock');
 
-    // Single-page Spread default on narrow phone stage (M3) + readable full page width.
+    // Single-page Spread default on the narrow phone stage. Folded to its strip, the guide leaves
+    // the page its readable full width.
     const book = page.getByTestId('spread-book');
     await expect(book).toHaveAttribute('data-layout-mode', 'single');
-    const page1Box = (await page.getByTestId('preview-svg-page-1').boundingBox())!;
-    expect(page1Box.width).toBeGreaterThanOrEqual(300);
+    await page.getByTestId('tutorial-expand').click();
+    await expect(strip).toBeVisible();
+    await expect(dock).toHaveCount(0);
+    await expect
+      .poll(async () => (await page.getByTestId('preview-svg-page-1').boundingBox())!.width)
+      .toBeGreaterThanOrEqual(300);
+    await page.getByTestId('tutorial-expand').click();
+    await expect(dock).toBeVisible();
 
-    // Swipe left turns to page 2 and advances Step 1 (M3, M9).
+    // Swipe left turns to page 2.
     await swipeTouch(page, '[data-testid="svg-preview-stage"]', -100, 4);
     await expect(page.getByTestId('preview-svg-page-2')).toBeVisible();
-    await expect(tourBar).toHaveAttribute('data-quire-tour-step', '2', { timeout: 10_000 });
+    await page.getByTestId('tutorial-next').click();
 
-    // Step 2: Text view usable width (M1) + Smart Typography Apply reachable under banner (H1).
+    // Step 2: Text view usable width; while the block editor's key bar owns the bottom slot the
+    // guide and its ring step aside.
+    await step(2);
+    await expectRingOn(page, 'view-mode-edit');
     await page.getByTestId('view-mode-edit').click();
     const firstBlock = page.locator('[data-testid^="block-card-"]').first();
     await expect(firstBlock).toBeVisible();
@@ -122,57 +159,69 @@ test.describe('Mobile & phone UX invariants', () => {
     await textarea.fill(oldText.replace(/\s*REMOVE ME\s*/g, ' ').trim());
     // On portrait phones, Save/Discard live in the portaled 36px phone key bar.
     await expect(page.getByTestId('phone-key-bar')).toBeVisible();
+    await expect(page.locator(TUTORIAL_GUIDE_SURFACES)).toHaveCount(0);
     await page.locator('[data-testid="phone-key-bar"] [data-testid^="save-block-"]').click();
+    await expect(dock).toBeVisible();
+    await expect.poll(rows).toEqual(['done', 'current']);
+
+    // Smart Typography: a phone ribbon command rings its tab until the tab's sheet shows it; the
+    // full-screen review sheet keeps the strip at its foot and Apply above the strip.
+    await expectRingOn(page, 'ribbon-tab-edit');
     await page.getByTestId('ribbon-tab-edit').click();
     await expect(page.getByTestId('phone-ribbon-sheet')).toBeVisible();
+    await expectRingOn(page, 'ribbon-smart-typography');
     await page.getByTestId('ribbon-smart-typography').click();
     await expect(page.getByTestId('smart-typography-dialog')).toBeVisible();
+    await expect(strip).toBeVisible();
 
-    const step2Audit = await auditLayout(page);
-    expect(step2Audit.overlayOverlaps).toEqual([]);
+    // The sheet ends above the strip once the strip publishes its height.
+    await expect.poll(async () => (await auditLayout(page)).overlayOverlaps).toEqual([]);
     const applyBtn = page.getByTestId('btn-smart-apply');
+    await expectRingOn(page, 'btn-smart-apply');
     const applyBox = (await applyBtn.boundingBox())!;
-    const bar2Box = (await tourBar.boundingBox())!;
-    expect(applyBox.y).toBeGreaterThanOrEqual(bar2Box.y + bar2Box.height - 1);
-    expect(applyBox.y + applyBox.height).toBeLessThanOrEqual(844);
+    const stripBox = (await strip.boundingBox())!;
+    expect(stripBox.y + stripBox.height).toBeGreaterThanOrEqual(843);
+    expect(applyBox.y + applyBox.height).toBeLessThanOrEqual(stripBox.y + 1);
     await applyBtn.click();
-    await expect(tourBar).toHaveAttribute('data-quire-tour-step', '3', { timeout: 10_000 });
+    await expect(dock).toBeVisible();
+    await expect.poll(rows).toEqual(['done', 'done']);
 
-    // Step 3: closed sidebar rings toggle-left-pane (H3), opens overlay drawer keeping canvas wide (M2).
-    await page.getByTestId('ribbon-tab-structure').click();
-    await expect(page.getByTestId('tour-beacon')).toBeVisible();
-    await expect
-      .poll(async () => {
-        const toggleBox = await page.getByTestId('toggle-left-pane').boundingBox();
-        const beaconBox = await page.getByTestId('tour-beacon').boundingBox();
-        if (!toggleBox || !beaconBox) return 999;
-        return Math.abs(beaconBox.x - toggleBox.x);
-      })
-      .toBeLessThan(12);
-
+    // The sidebar opens as an overlay drawer that keeps the canvas wide; picking a chapter closes
+    // it, and the Structure tab sheet renames that chapter.
     await page.getByTestId('toggle-left-pane').click();
     await expect(page.getByTestId('left-pane-drawer')).toBeVisible();
     const canvasBox = (await page.getByTestId('canvas-area').boundingBox())!;
     expect(canvasBox.width).toBeGreaterThanOrEqual(370);
-
-    // Selecting Chapter VII (draft) auto-closes the drawer (M2); reopen Structure tab sheet for Rename.
-    await page.locator('[role="treeitem"]', { hasText: '(draft)' }).click();
+    await page.locator('[role="treeitem"]', { hasText: 'Chapter VII' }).click();
     await expect(page.getByTestId('left-pane-drawer')).toHaveCount(0);
     await page.getByTestId('ribbon-tab-structure').click();
     await expect(page.getByTestId('phone-ribbon-sheet')).toBeVisible();
     await page.getByTestId('ribbon-rename-node').click();
     const renameInput = page.getByTestId('rename-node-title');
-    await renameInput.fill((await renameInput.inputValue()).replace(/\s*\(draft\)/i, '').trim());
+    await expect(renameInput).toHaveValue('Chapter VII');
+    await renameInput.fill('Chapter VII. The Garden of Death');
     await page.getByTestId('confirm-rename-node').click();
-    await expect(tourBar).toHaveAttribute('data-quire-tour-step', '4', { timeout: 10_000 });
+    await expect(renameInput).toHaveCount(0);
+    await page.getByTestId('toggle-left-pane').click();
+    await expect(
+      page.getByTestId('left-pane-drawer').locator('[role="treeitem"]', { hasText: 'The Garden of Death' }),
+    ).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('left-pane-drawer')).toHaveCount(0);
+    await step(2);
+    await page.getByTestId('tutorial-next').click();
 
-    // Step 4: Typeset Variant A tab sheet with live readout, zero horizontal overflow (M6), pinned preview strip (M11).
+    // Step 3: Typeset tab sheet, then Book Options as a full sheet with its preview pinned short.
+    await step(3);
+    await expectRingOn(page, 'ribbon-tab-typeset');
     await page.getByTestId('ribbon-tab-typeset').click();
     await expect(page.getByTestId('phone-ribbon-sheet')).toBeVisible();
     const moreBtn = page.getByTestId('btn-more-typeset-options');
     await expect(moreBtn).toBeInViewport();
+    await expectRingOn(page, 'btn-more-typeset-options');
     await moreBtn.click();
     await expect(page.getByTestId('typeset-craft-dialog')).toBeVisible();
+    await expect(strip).toBeVisible();
     const previewPane = page.getByTestId('book-options-preview');
     await expect(previewPane).toBeVisible();
     const prevBox = (await previewPane.boundingBox())!;
@@ -182,34 +231,80 @@ test.describe('Mobile & phone UX invariants', () => {
     expect(optAudit.horizontalOverflows.filter((o) => o.testId === 'document')).toEqual([]);
     expect(optAudit.overlayOverlaps).toEqual([]);
 
-    // Collapse & expand preview strip (M11).
+    // Collapse & expand preview strip.
     const togglePreview = page.getByTestId('btn-toggle-options-preview');
     await togglePreview.click();
     await expect(previewPane).toHaveAttribute('data-collapsed', 'true');
     await togglePreview.click();
     await expect(previewPane).not.toHaveAttribute('data-collapsed', 'true');
 
-    await page.keyboard.press('Escape');
+    await expectRingOn(page, 'select-page-number-position');
+    await page.getByTestId('select-page-number-position').click();
+    await page.getByRole('option', { name: 'Top outer', exact: true }).click();
+    await expectRingOn(page, 'book-options-close');
+    await page.getByTestId('book-options-close').click();
+    await expect(page.getByTestId('typeset-craft-dialog')).toHaveCount(0);
+    await expectRingOn(page, 'ribbon-tab-typeset');
     await page.getByTestId('ribbon-tab-typeset').click();
+    await expectRingOn(page, 'ribbon-compile-book');
     await page.getByTestId('ribbon-compile-book').click();
-    await expect(tourBar).toHaveAttribute('data-quire-tour-step', '5', { timeout: 30_000 });
+    await expect(dock).toBeVisible({ timeout: 30_000 });
+    await expect.poll(rows, { timeout: 30_000 }).toEqual(['done', 'done', 'done']);
+    await page.getByTestId('tutorial-next').click();
 
-    // Step 5: Illustrations
-    await page.getByTestId('ribbon-tab-edit').click();
-    await page.getByTestId('ribbon-open-images').click();
-    await expect(page.getByTestId('images-dialog')).toBeVisible();
-    await page.keyboard.press('Escape');
-    await expect(tourBar).toHaveAttribute('data-quire-tour-step', '6', { timeout: 10_000 });
+    // Step 4: the Craft Inspector is a full sheet with the strip at its foot.
+    await step(4);
+    await expectRingOn(page, 'status-inspector-toggle');
+    await page.getByTestId('status-inspector-toggle').click();
+    await expect(page.getByTestId('craft-inspector')).toBeVisible();
+    await expect(strip).toBeVisible();
+    await expect(page.getByTestId('inspector-tab-warnings')).toBeVisible();
+    await expectRingOn(page, 'inspector-tab-trailing');
+    await page.getByTestId('inspector-tab-trailing').click();
+    await expectRingOn(page, 'inspector-nudge-apply');
+    await page.getByTestId('inspector-nudge-apply').click();
+    await expect(studio).toHaveAttribute('data-quire-short-trailing', '0');
+    // The nudge notice sits above the strip at the sheet's foot, never on it.
+    const nudgeNotice = page.locator('[data-testid="toast-ok"]:visible').last();
+    await expect(nudgeNotice).toBeVisible();
+    await expect
+      .poll(async () => {
+        const [n, s] = [await nudgeNotice.boundingBox(), await strip.boundingBox()];
+        return n && s ? Math.round(n.y + n.height - s.y) : null;
+      })
+      .toBeLessThanOrEqual(0);
+    await expectNoticesCoverNothing(page, 'step 4 inspector sheet');
+    await strip.getByTestId('tutorial-next').click();
 
-    // Step 6: Impose Variant A tab sheet carries reserved readout and 2-col commands; Signatures Map has zero row overlap (M8).
+    // Step 5: its starter closes the inspector sheet and the dock comes back. The Impose tab
+    // sheet carries its readout; Impose Options is a full sheet.
+    await step(5);
+    await expect(page.getByTestId('craft-inspector')).toHaveCount(0);
+    await expect(dock).toBeVisible();
+    await expectRingOn(page, 'ribbon-tab-impose');
     await page.getByTestId('ribbon-tab-impose').click();
     await expect(page.getByTestId('phone-ribbon-sheet')).toBeVisible();
     await expect(page.getByTestId('phone-ribbon-readout')).toBeVisible();
-
+    const imposeOptBtn = page.getByTestId('ribbon-impose-options');
+    await expect(imposeOptBtn).toBeInViewport();
+    await expectRingOn(page, 'ribbon-impose-options');
+    await imposeOptBtn.click();
+    await expect(page.getByTestId('impose-options-dialog')).toBeVisible();
+    await expect(strip).toBeVisible();
+    await expectRingOn(page, 'select-sewing-mode');
+    await page.getByTestId('select-sewing-mode').click();
+    await page.getByRole('option', { name: 'Signature centerfold', exact: true }).click();
+    await expectRingOn(page, 'impose-options-close');
+    await page.getByTestId('impose-options-close').click();
+    await expect(page.getByTestId('impose-options-dialog')).toHaveCount(0);
+    await expectRingOn(page, 'ribbon-tab-impose');
+    await page.getByTestId('ribbon-tab-impose').click();
+    await expectRingOn(page, 'ribbon-impose-view');
     await page.getByTestId('ribbon-impose-view').click();
     await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible({ timeout: 30_000 });
+    await expect.poll(rows, { timeout: 30_000 }).toEqual(['done', 'done', 'done']);
 
-    // High 1 & Medium 2: Sheets swipe works at 390x844 (fit zoom never overflows stage) and pill items never collide.
+    // Sheets swipe works at 390x844 (fit zoom never overflows the stage) and pill items never collide.
     await expect(page.getByTestId('imposed-toolbar')).toHaveAttribute('data-quire-sheet-side', 'front');
     const pillGeom = await page.evaluate(() => {
       const toolbar = document.querySelector('[data-testid="imposed-toolbar"]');
@@ -223,13 +318,7 @@ test.describe('Mobile & phone UX invariants', () => {
     await swipeTouch(page, '[data-testid="imposed-sheet-stage"]', -120, 2);
     await expect(page.getByTestId('imposed-toolbar')).toHaveAttribute('data-quire-sheet-side', 'back');
 
-    await page.getByTestId('ribbon-tab-impose').click();
-    const imposeOptBtn = page.getByTestId('ribbon-impose-options');
-    await expect(imposeOptBtn).toBeInViewport();
-    await imposeOptBtn.click();
-    await expect(page.getByTestId('impose-options-dialog')).toBeVisible();
-    await page.keyboard.press('Escape');
-
+    // Signatures Map rows keep title and actions apart.
     await page.getByTestId('ribbon-tab-impose').click();
     await page.getByTestId('ribbon-signatures-map').click();
     await expect(page.getByTestId('signatures-dialog')).toBeVisible();
@@ -247,31 +336,42 @@ test.describe('Mobile & phone UX invariants', () => {
     });
     expect(sigOverlap).toBe(false);
     await page.keyboard.press('Escape');
-    await expect(tourBar).toHaveAttribute('data-quire-tour-step', '7', { timeout: 10_000 });
+    await expect(page.getByTestId('signatures-dialog')).toHaveCount(0);
 
-    // Step 8 stays compact (full-width body row) and Craft Inspector renders its collapsible sections cleanly.
-    await page.getByTestId('tour-next').click();
-    await expect(tourBar).toHaveAttribute('data-quire-tour-step', '8');
-    expect((await tourBar.boundingBox())!.height).toBeLessThanOrEqual(136);
-    await page.getByTestId('status-inspector-toggle').click();
-    await expect(page.getByTestId('craft-inspector')).toBeVisible();
-    await expect(page.getByTestId('inspector-tab-warnings')).toBeVisible();
-    await page.getByTestId('craft-inspector-close').click();
-
-    // Verify StatusBar warning pill stays single-line (M4).
+    // Verify StatusBar warning pill stays single-line.
     const warnPill = page.getByTestId('status-warnings');
     if (await warnPill.isVisible()) {
       const wBox = (await warnPill.boundingBox())!;
       expect(wBox.height).toBeLessThanOrEqual(28);
     }
 
-    // Finish tour cleanly and verify --q-tour-dock-top clears.
-    await page.getByTestId('tour-exit').click();
-    await expect(tourBar).toHaveCount(0);
-    const dockTop = await page.evaluate(() =>
-      document.documentElement.style.getPropertyValue('--q-tour-dock-top'),
+    // Step 6: the starter turns to the centre-fold sheet; the download notice covers nothing.
+    await page.getByTestId('tutorial-next').click();
+    await step(6);
+    await expect(page.getByTestId('imposed-toolbar')).toHaveAttribute('data-quire-sheet-side', 'back', {
+      timeout: 30_000,
+    });
+    await expectNoticesCoverNothing(page, 'step 6 sheets');
+    await expectRingOn(page, 'ribbon-tab-impose');
+    await page.getByTestId('ribbon-tab-impose').click();
+    await expectRingOn(page, 'ribbon-impose-download');
+    await page.getByTestId('ribbon-impose-download').click();
+    await expect(page.getByTestId('export-preflight-dialog')).toBeVisible();
+    const download = page.waitForEvent('download');
+    await page.getByTestId('preflight-download-anyway').click();
+    await download;
+    await expect.poll(rows, { timeout: 30_000 }).toEqual(['done', 'done']);
+    await expectNoticesCoverNothing(page, 'step 6 downloaded');
+    await page.getByTestId('tutorial-next').click();
+    await expect(page.getByTestId('tutorial-finish')).toBeVisible();
+    await expectNoticesCoverNothing(page, 'finish card');
+
+    // Closing the tutorial clears the space it reserved at the foot of sheets.
+    await closeTutorialGuide(page);
+    const dockBottom = await page.evaluate(() =>
+      document.documentElement.style.getPropertyValue('--q-guide-dock-bottom'),
     );
-    expect(dockTop).toBe('');
+    expect(dockBottom).toBe('');
   });
 
   test('360x740 German fits all five ribbon tabs, Settings wraps cleanly, 1p/2p toggle & Sheets swipe work, and long-press opens tooltip without click', async ({
@@ -283,7 +383,7 @@ test.describe('Mobile & phone UX invariants', () => {
     await openStudio(page, { width: 360, height: 740 });
     await startTutorialFromWelcome(page);
     await expect(page.getByTestId('preview-svg-page-1')).toBeVisible({ timeout: 30_000 });
-    await page.getByTestId('tour-exit').click();
+    await closeTutorialGuide(page);
 
     // Compact 2-row phone header (3 rows total open / 2 collapsed): Search & Settings on Row 1,
     // icon-only inactive tabs + active tab text label paired with Text/Spread/Sheets on Row 2.
@@ -299,7 +399,7 @@ test.describe('Mobile & phone UX invariants', () => {
     expect(Math.abs(settingsBtnBox.y - redoBtnBox.y)).toBeLessThan(12);
     expect(settingsBtnBox.x + settingsBtnBox.width).toBeLessThanOrEqual(360.5);
 
-    // Every German tab (including longest "Ausschießen") fits with active label + 4 icons at 360px (M5).
+    // Every German tab (including longest "Ausschießen") fits with active label + 4 icons at 360px.
     for (const tabId of ['file', 'structure', 'edit', 'typeset', 'impose'] as const) {
       await page.getByTestId(`ribbon-tab-${tabId}`).click();
       const tabState = await page.evaluate((activeId) => {
@@ -328,14 +428,14 @@ test.describe('Mobile & phone UX invariants', () => {
     }
     await page.getByTestId('ribbon-tab-typeset').click();
 
-    // Settings dialog action rows stay inside dialog bounds (M7).
+    // Settings dialog action rows stay inside dialog bounds.
     await page.getByTestId('btn-settings').click();
     await expect(page.getByTestId('settings-dialog')).toBeVisible();
     const settingsAudit = await auditLayout(page);
     expect(settingsAudit.horizontalOverflows.filter((o) => o.testId === 'document')).toEqual([]);
     await page.keyboard.press('Escape');
 
-    // Toggle 1p <-> 2p spread layout (M3) lives inside the phone Pill More sheet (`btn-pill-more`).
+    // Toggle 1p <-> 2p spread layout lives inside the phone Pill More sheet (`btn-pill-more`).
     const book = page.getByTestId('spread-book');
     await expect(book).toHaveAttribute('data-layout-mode', 'single');
     await expect(page.getByTestId('btn-pill-more')).toBeInViewport();
@@ -347,7 +447,7 @@ test.describe('Mobile & phone UX invariants', () => {
     await page.getByTestId('toggle-spread-layout').click();
     await expect(book).toHaveAttribute('data-layout-mode', 'single');
 
-    // Long-press touch tooltip on an icon-only button shows tooltip without triggering click (M14).
+    // Long-press touch tooltip on an icon-only button shows tooltip without triggering click.
     await expect(page.getByTestId('btn-zoom-in')).toBeVisible();
     const zoomBefore = await page.getByTestId('zoom-readout').textContent();
     await page.evaluate(() => {
@@ -380,7 +480,7 @@ test.describe('Mobile & phone UX invariants', () => {
     });
     expect(await page.getByTestId('zoom-readout').textContent()).toBe(zoomBefore);
 
-    // Sheets swipe turns from Front to Back (M3 sibling).
+    // Sheets swipe turns from Front to Back.
     await page.getByTestId('ribbon-tab-impose').click();
     await page.getByTestId('ribbon-impose-view').click();
     await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible({ timeout: 30_000 });
@@ -389,17 +489,22 @@ test.describe('Mobile & phone UX invariants', () => {
     await expect(page.getByTestId('imposed-toolbar')).toHaveAttribute('data-quire-sheet-side', 'back');
   });
 
-  test('844x390 landscape keeps Smart Typography, Find & Replace, Craft Inspector, and tour banner above StatusBar', async ({
+  test('844x390 landscape keeps Smart Typography, Find & Replace, Craft Inspector, and the tutorial guide above StatusBar', async ({
     page,
   }) => {
     await openStudio(page, { width: 844, height: 390 });
     await startTutorialFromWelcome(page);
     await expect(page.getByTestId('preview-svg-page-1')).toBeVisible({ timeout: 30_000 });
 
-    // Single-row landscape tour banner (L1, H4) and toast clears CanvasPill (M6).
-    const tourBar = page.getByTestId('tour-bar');
-    await expect(tourBar).toHaveAttribute('data-placement', 'banner');
-    expect((await tourBar.boundingBox())!.height).toBeLessThanOrEqual(56);
+    // The guide stands in its rail on the right edge, above the status bar; the toast clears
+    // the CanvasPill.
+    const studio = page.locator('[data-quire-studio]');
+    const guide = page.getByTestId('tutorial-dock');
+    await expect(guide).toBeVisible();
+    const guideBox = (await guide.boundingBox())!;
+    const landscapeStatus = (await page.getByTestId('status-bar').boundingBox())!;
+    expect(guideBox.y + guideBox.height).toBeLessThanOrEqual(landscapeStatus.y + 1);
+    expect(guideBox.x + guideBox.width).toBeLessThanOrEqual(845);
     const toast = page.getByTestId('toast-ok');
     if (await toast.isVisible()) {
       const tBox = (await toast.boundingBox())!;
@@ -407,9 +512,9 @@ test.describe('Mobile & phone UX invariants', () => {
       expect(tBox.y + tBox.height).toBeLessThanOrEqual(pBox.y + 1);
     }
 
-    // Escape closes a docked tool panel without exiting the active tour (Low 2).
-    await page.getByTestId('tour-next').click();
-    await expect(tourBar).toHaveAttribute('data-quire-tour-step', '2');
+    // Escape closes a docked tool panel without ending the tutorial.
+    await page.getByTestId('tutorial-next').click();
+    await expect(studio).toHaveAttribute('data-quire-tutorial-step', '2');
     await page.getByTestId('view-mode-edit').click();
     await expect(page.getByTestId('text-edit-view')).toBeVisible();
     // Toggling the docked left pane while scrolled in Text view during Step 2 preserves scroll without looping.
@@ -421,7 +526,7 @@ test.describe('Mobile & phone UX invariants', () => {
     await expect(page.getByTestId('text-edit-view')).toBeVisible();
     await page.getByTestId('toggle-left-pane').click();
     await expect(page.getByTestId('text-edit-view')).toBeVisible();
-    await expect(tourBar).toHaveAttribute('data-quire-tour-step', '2');
+    await expect(studio).toHaveAttribute('data-quire-tutorial-step', '2');
     const scrollAfterToggle = await page.getByTestId('text-edit-view').evaluate((el) => el.scrollTop);
     expect(Math.abs(scrollAfterToggle - scrollBeforeToggle)).toBeLessThanOrEqual(4);
 
@@ -430,10 +535,11 @@ test.describe('Mobile & phone UX invariants', () => {
     await expect(page.getByTestId('smart-typography-dialog')).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(page.getByTestId('smart-typography-dialog')).toHaveCount(0);
-    await expect(tourBar).toBeVisible();
-    await page.getByTestId('tour-exit').click();
+    await expect(studio).toHaveAttribute('data-quire-tutorial-step', '2');
+    await expect(guide).toBeVisible();
+    await closeTutorialGuide(page);
 
-    // Smart Typography docks side-by-side and stays above status-bar (H4).
+    // Smart Typography docks side-by-side and stays above status-bar.
     await page.getByTestId('ribbon-smart-typography').click();
     await expect(page.getByTestId('smart-typography-dialog')).toBeVisible();
     const smartBox = (await page.getByTestId('smart-typography-dialog').boundingBox())!;
@@ -443,7 +549,7 @@ test.describe('Mobile & phone UX invariants', () => {
     expect(statusBox.y + statusBox.height).toBeLessThanOrEqual(391);
     await page.keyboard.press('Escape');
 
-    // Sibling: Find & Replace opens Quick Find first, then Review docks side-by-side above status-bar (H4).
+    // Sibling: Find & Replace opens Quick Find first, then Review docks side-by-side above status-bar.
     await page.getByTestId('ribbon-find-replace').click();
     await expect(page.getByTestId('quick-find-bar')).toBeVisible();
     await page.getByTestId('btn-quick-find-review').click();
@@ -456,7 +562,7 @@ test.describe('Mobile & phone UX invariants', () => {
     await page.keyboard.press('Escape');
     await expect(page.getByTestId('quick-find-bar')).toHaveCount(0);
 
-    // Craft Inspector clamps cleanly above status-bar (H4).
+    // Craft Inspector clamps cleanly above status-bar.
     await page.getByTestId('status-inspector-toggle').click();
     await expect(page.getByTestId('craft-inspector')).toBeVisible();
     const inspBox = (await page.getByTestId('craft-inspector').boundingBox())!;
@@ -465,7 +571,7 @@ test.describe('Mobile & phone UX invariants', () => {
     expect(statusBox2.y + statusBox2.height).toBeLessThanOrEqual(391);
     await page.getByTestId('craft-inspector-close').click();
 
-    // Book Options preview strip starts collapsed in landscape (M11).
+    // Book Options preview strip starts collapsed in landscape.
     await page.getByTestId('ribbon-tab-typeset').click();
     await page.getByTestId('btn-more-typeset-options').click();
     await expect(page.getByTestId('book-options-preview')).toHaveAttribute('data-collapsed', 'true');
@@ -482,7 +588,7 @@ test.describe('Mobile & phone UX invariants', () => {
     expect(desktopTabIconDisplay).toBe('none');
   });
 
-  test('coarse touch context enforces 16px input font floor, larger touch targets, clean 360px header/palette, and touch tour copy', async ({
+  test('coarse touch context enforces 16px input font floor, larger touch targets, clean 360px header/palette, and touch tutorial copy', async ({
     browser,
     baseURL,
   }) => {
@@ -498,17 +604,23 @@ test.describe('Mobile & phone UX invariants', () => {
       await startTutorialFromWelcome(page);
       await expect(page.getByTestId('preview-svg-page-1')).toBeVisible({ timeout: 30_000 });
 
-      // L2: coarse-pointer tour copy mentions tapping / swiping instead of clicking / arrow keys,
-      // and Step 8 banner stays compact on coarse pointers too (N2).
-      await expect(page.getByTestId('tour-body')).toContainText(/swipe/i);
-      for (let i = 0; i < 7; i++) {
-        await page.getByTestId('tour-next').click();
+      // On a coarse pointer the finish card points at the Search button, not a Ctrl+K key.
+      const studio = page.locator('[data-quire-studio]');
+      for (let step = 2; step <= 7; step++) {
+        await page.getByTestId('tutorial-next').click();
+        await expect(studio).toHaveAttribute('data-quire-tutorial-step', String(step));
       }
-      await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-quire-tour-step', '8');
-      expect((await page.getByTestId('tour-bar').boundingBox())!.height).toBeLessThanOrEqual(136);
-      await page.getByTestId('tour-exit').click();
+      const finish = page.getByTestId('tutorial-finish');
+      await expect(finish).toBeVisible();
+      await expect(finish.locator('kbd')).toHaveCount(0);
+      await expect(finish).not.toContainText('Ctrl+K');
+      await expect(finish).toContainText('Find Feature or Setting');
+      await closeTutorialGuide(page);
+      // The export step left the Sheets view open; the checks below read the Spread pill.
+      await page.getByTestId('view-mode-spread').click();
+      await expect(page.getByTestId('btn-next-spread')).toBeVisible();
 
-      // M4: Row 1 controls (Undo, Redo, Search, Settings, and Native Quit) stay inside 360px on coarse pointers.
+      // Row 1 controls (Undo, Redo, Search, Settings, and Native Quit) stay inside 360px on coarse pointers.
       const row1Right = await page.evaluate(() => {
         const ids = ['btn-redo', 'btn-command-palette', 'btn-settings', 'btn-quit-native'];
         let maxRight = 0;
@@ -523,11 +635,11 @@ test.describe('Mobile & phone UX invariants', () => {
       expect(row1Right).toBeLessThanOrEqual(360.5);
       expect((await page.getByTestId('top-bar').boundingBox())!.height).toBeLessThanOrEqual(92);
 
-      // M12: touch target heights scale up on coarse pointers.
+      // Touch target heights scale up on coarse pointers.
       const nextBtnBox = (await page.getByTestId('btn-next-spread').boundingBox())!;
       expect(nextBtnBox.height).toBeGreaterThanOrEqual(36);
 
-      // M13 & M3: command palette enforces >= 16px font floor and zero overlapping rows on coarse.
+      // Command palette enforces >= 16px font floor and zero overlapping rows on coarse.
       await page.getByTestId('btn-command-palette').click();
       await expect(page.getByTestId('command-palette-input')).toBeVisible();
       const inputFontPx = await page
@@ -650,8 +762,7 @@ test.describe('Mobile & phone UX invariants', () => {
     // raises a second toast so the phone modal toast cap and footer-lane placement are both exercised.
     await startTutorialFromWelcome(page);
     await expect(page.getByTestId('preview-svg-page-1')).toBeVisible({ timeout: 30_000 });
-    await page.getByTestId('tour-exit').click();
-    await expect(page.getByTestId('tour-bar')).toHaveCount(0);
+    await closeTutorialGuide(page);
 
     await page.getByTestId('btn-settings').click();
     const settingsDialog = page.getByTestId('settings-dialog');
@@ -670,7 +781,7 @@ test.describe('Mobile & phone UX invariants', () => {
     await expect(settingsDialog).toBeVisible();
   });
 
-  test('412x667 phone completes Tour Step 2 Smart Typography (Rules drill-in, Peek/Return bar, reachable Apply) and Split Books cleanly', async ({
+  test('412x667 phone runs the tutorial Smart Typography step (Rules drill-in, Peek/Return bar, reachable Apply) and Split Books cleanly', async ({
     page,
   }) => {
     test.setTimeout(90_000);
@@ -678,9 +789,9 @@ test.describe('Mobile & phone UX invariants', () => {
     await startTutorialFromWelcome(page);
     await expect(page.getByTestId('preview-svg-page-1')).toBeVisible({ timeout: 30_000 });
 
-    const tourBar = page.getByTestId('tour-bar');
-    await page.getByTestId('tour-next').click();
-    await expect(tourBar).toHaveAttribute('data-quire-tour-step', '2');
+    const strip = page.getByTestId('tutorial-strip');
+    await page.getByTestId('tutorial-next').click();
+    await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-tutorial-step', '2');
 
     await page.getByTestId('view-mode-edit').click();
     await page.getByTestId('ribbon-tab-edit').click();
@@ -690,12 +801,13 @@ test.describe('Mobile & phone UX invariants', () => {
     const smartSheet = page.getByTestId('smart-typography-dialog');
     await expect(smartSheet).toBeVisible();
 
-    // Footer Apply stays visible below tour banner and within the 667px short-phone viewport.
+    // Footer Apply stays above the tutorial strip at the sheet's foot, inside the 667px viewport.
     const applyBtn = page.getByTestId('btn-smart-apply');
     await expect(applyBtn).toBeVisible();
     const applyBox = (await applyBtn.boundingBox())!;
-    const tourBox = (await tourBar.boundingBox())!;
-    expect(applyBox.y).toBeGreaterThanOrEqual(tourBox.y + tourBox.height - 1);
+    await expect(strip).toBeVisible();
+    const stripBox = (await strip.boundingBox())!;
+    expect(applyBox.y + applyBox.height).toBeLessThanOrEqual(stripBox.y + 1);
     expect(applyBox.y + applyBox.height).toBeLessThanOrEqual(668);
 
     // Toast lifted clear of the phone footer; dismiss any transient import toast before body occlusion check.
@@ -718,6 +830,8 @@ test.describe('Mobile & phone UX invariants', () => {
     await expect(firstMatchJump).toBeVisible();
     await firstMatchJump.click();
     await expect(page.getByTestId('phone-return-bar')).toBeVisible();
+    // The Return bar owns the bottom slot while peeking, so the guide and its ring step aside.
+    await expect(page.locator(TUTORIAL_GUIDE_SURFACES)).toHaveCount(0);
     await page.goBack();
     await expect(smartSheet).toBeVisible();
     await expect(page.getByTestId('phone-return-bar')).toHaveCount(0);
@@ -728,8 +842,7 @@ test.describe('Mobile & phone UX invariants', () => {
     await expect(smartSheet).toBeVisible();
 
     await applyBtn.click();
-    await page.getByTestId('tour-exit').click();
-    await expect(tourBar).toHaveCount(0);
+    await closeTutorialGuide(page);
 
     // Open Split Books via Structure tab sheet and confirm zero horizontal overflow or occlusion at 412x667.
     await page.getByTestId('ribbon-tab-structure').click();
@@ -750,7 +863,7 @@ test.describe('Mobile & phone UX invariants', () => {
     await openStudio(page, { width: 412, height: 763 });
     await startTutorialFromWelcome(page);
     await expect(page.getByTestId('preview-svg-page-1')).toBeVisible({ timeout: 30_000 });
-    await page.getByTestId('tour-exit').click();
+    await closeTutorialGuide(page);
 
     // Compile book via Typeset Variant A tab sheet so Craft Inspector has compiled sections,
     // and wait for CompiledSpread (`spread-toolbar`) to mount before opening Pill More.

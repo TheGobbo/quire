@@ -1,6 +1,7 @@
 import { expect, type Page, test } from './test';
 import { buildSampleEpub } from './fixtures';
 import {
+  closeTutorialGuide,
   openStudio,
   readDownloadBuffer,
   readDraftMetas,
@@ -15,8 +16,8 @@ import {
  */
 
 const TUTORIAL_KEY = 'quire.tutorial';
-/** The tour's step count, `TUTORIAL_STEP_COUNT` in the store. */
-const TUTORIAL_STEPS = 10;
+/** The tutorial's step count, `TUTORIAL_STEP_COUNT` in the store. */
+const TUTORIAL_STEPS = 6;
 const TUTORIAL_TITLE = 'The Canterville Ghost';
 const SAMPLE_TITLE = 'Landing Shelf Sample';
 const SAMPLE_EPUB = buildSampleEpub({ title: SAMPLE_TITLE, chapters: 2, paragraphsPerChapter: 4 });
@@ -143,9 +144,9 @@ async function writeTutorialRecord(
   await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
 }
 
-/** Leaves the tour, closes the book (discarding when asked) and waits for the empty shell. */
+/** Ends the tutorial, closes the book (discarding when asked) and waits for the empty shell. */
 async function closeBookToShelf(page: Page) {
-  await page.getByTestId('tour-exit').click();
+  await closeTutorialGuide(page);
   await page.getByTestId('ribbon-tab-file').click();
   await page.getByTestId('ribbon-close-book').click();
   const confirmClose = page.getByTestId('confirm-close-book');
@@ -153,6 +154,23 @@ async function closeBookToShelf(page: Page) {
   await expect(shell.or(confirmClose)).toBeVisible();
   if (await confirmClose.isVisible()) await confirmClose.click();
   await expect(shell).toHaveAttribute('data-landing-state', 'shelf');
+}
+
+/**
+ * Keeps the open tutorial book once it closes: the browser shelf autosaves it, and Local Native,
+ * which deletes an unsaved draft on Close Book, needs it saved to the library.
+ */
+async function keepTutorialBook(page: Page, projectName: string) {
+  await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-tutorial-step', '1');
+  if (!isNative(projectName)) {
+    await waitForDraftSaved(page, TUTORIAL_TITLE);
+    return;
+  }
+  await page.getByTestId('ribbon-tab-file').click();
+  await page.getByTestId('ribbon-open-bookshelf').click();
+  await page.getByTestId('bookshelf-save-btn').click();
+  await expect(page.locator('[data-testid^="bookshelf-entry-"]').filter({ hasText: TUTORIAL_TITLE })).toHaveCount(1);
+  await page.getByTestId('bookshelf-dialog').getByRole('button', { name: 'Close' }).click();
 }
 
 /** The tutorial book shows once: as the active card, never also as a grid entry or a recovery bar. */
@@ -518,23 +536,60 @@ test.describe('Studio landing bookshelf', () => {
     await page.getByTestId('welcome-tutorial-resume').click();
     await expect(page.getByTestId('project-title')).toBeVisible({ timeout: 30_000 });
     // The attribute is 1-based, like the record's step.
-    await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-tour-step', '3');
-    await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-quire-tour-step', '3');
+    await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-tutorial-step', '3');
+    await expect(page.getByTestId('tutorial-step-button')).toHaveText(`Step 3 of ${TUTORIAL_STEPS}`);
+  });
+
+  test('?tutorial=1 resumes an active tutorial on its own book at its step, asking nothing', async ({
+    page,
+  }, testInfo) => {
+    await openStudio(page, DESKTOP);
+    const ids = await seedShelf(page, testInfo.project.name, 1);
+    await writeTutorialRecord(page, { bookId: ids[0]!, step: 3, status: 'active' });
+
+    await page.goto('/studio?tutorial=1');
+    const studio = page.locator('[data-quire-studio]');
+    await expect(studio).toHaveAttribute('data-quire-tutorial-step', '3', { timeout: 30_000 });
+    // The seeded book opened, not a fresh copy of the sample.
+    await expect(page.getByTestId('project-title')).not.toHaveText(TUTORIAL_TITLE);
+    await expect(page.getByTestId('tutorial-confirm-dialog')).toHaveCount(0);
+    expect(new URL(page.url()).search).toBe('');
+    const stored = await page.evaluate((key) => JSON.parse(window.localStorage.getItem(key) ?? 'null'), TUTORIAL_KEY);
+    expect(stored).toMatchObject({ status: 'active', step: 3, bookId: ids[0] });
+
+    await closeBookToShelf(page);
+    await expect(page.getByTestId('welcome-tutorial-resume')).toBeVisible();
+    await expect(page.getByTestId('welcome-tutorial-card')).toHaveCount(1);
+  });
+
+  test('?tutorial=1 asks before a fresh tutorial replaces a finished tutorial book', async ({ page }, testInfo) => {
+    await openStudio(page, DESKTOP);
+    const ids = await seedShelf(page, testInfo.project.name, 1);
+    await writeTutorialRecord(page, { bookId: ids[0]!, step: TUTORIAL_STEPS, status: 'done' });
+    const before = await page.evaluate((key) => window.localStorage.getItem(key), TUTORIAL_KEY);
+
+    await page.goto('/studio?tutorial=1');
+    await expect(page.getByTestId('tutorial-confirm-dialog')).toBeVisible({ timeout: 30_000 });
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('tutorial-confirm-dialog')).toHaveCount(0);
+    await expect(page.getByTestId(`welcome-shelf-open-${ids[0]!}`)).toBeVisible();
+    expect(await page.evaluate((key) => window.localStorage.getItem(key), TUTORIAL_KEY)).toBe(before);
   });
 
   test('Restart replaces the tutorial book, so the shelf holds one copy of it', async ({ page }, testInfo) => {
     await openStudio(page, DESKTOP);
     await page.getByTestId('welcome-tutorial-book').click();
     await expect(page.getByTestId('project-title')).toHaveText(TUTORIAL_TITLE, { timeout: 30_000 });
-    if (!isNative(testInfo.project.name)) await waitForDraftSaved(page, TUTORIAL_TITLE);
+    await keepTutorialBook(page, testInfo.project.name);
     await closeBookToShelf(page);
     await expectOneTutorialBook(page, 'after the first run');
 
     await page.getByTestId('welcome-tutorial-restart').click();
     await page.getByTestId('confirm-open-tutorial').click();
     await expect(page.getByTestId('project-title')).toHaveText(TUTORIAL_TITLE, { timeout: 30_000 });
-    await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-quire-tour-step', '1');
-    if (!isNative(testInfo.project.name)) await waitForDraftSaved(page, TUTORIAL_TITLE);
+    await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-tutorial-step', '1');
+    await expect(page.getByTestId('tutorial-dock')).toBeVisible();
+    await keepTutorialBook(page, testInfo.project.name);
     await closeBookToShelf(page);
     await expectOneTutorialBook(page, 'after Restart');
 
@@ -554,12 +609,12 @@ test.describe('Studio landing bookshelf', () => {
     await openStudio(page, DESKTOP);
     await page.getByTestId('welcome-tutorial-book').click();
     await expect(page.getByTestId('project-title')).toHaveText(TUTORIAL_TITLE, { timeout: 30_000 });
-    const tourBar = page.getByTestId('tour-bar');
-    await expect(tourBar).toHaveAttribute('data-quire-tour-step', '1');
-    await page.getByTestId('tour-next').click();
-    await expect(tourBar).toHaveAttribute('data-quire-tour-step', '2');
-    await page.getByTestId('tour-next').click();
-    await expect(tourBar).toHaveAttribute('data-quire-tour-step', '3');
+    const studio = page.locator('[data-quire-studio]');
+    await expect(studio).toHaveAttribute('data-quire-tutorial-step', '1');
+    await page.getByTestId('tutorial-next').click();
+    await expect(studio).toHaveAttribute('data-quire-tutorial-step', '2');
+    await page.getByTestId('tutorial-next').click();
+    await expect(studio).toHaveAttribute('data-quire-tutorial-step', '3');
     await waitForDraftSaved(page, TUTORIAL_TITLE);
 
     await page.reload();
@@ -568,8 +623,8 @@ test.describe('Studio landing bookshelf', () => {
 
     await page.getByTestId('welcome-tutorial-resume').click();
     await expect(page.getByTestId('project-title')).toHaveText(TUTORIAL_TITLE, { timeout: 30_000 });
-    await expect(tourBar).toHaveAttribute('data-quire-tour-step', '3');
-    await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-tour-step', '3');
+    await expect(studio).toHaveAttribute('data-quire-tutorial-step', '3');
+    await expect(page.getByTestId('tutorial-step-button')).toHaveText(`Step 3 of ${TUTORIAL_STEPS}`);
   });
 
   test('the empty shell header holds the runtime-specific control and no book chrome', async ({ page }, testInfo) => {

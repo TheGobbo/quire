@@ -56,6 +56,7 @@ export type UiSliceActions = Pick<
   | 'setInspectorTab'
   | 'openInspector'
   | 'toggleInspectorSection'
+  | 'setInspectorSections'
   | 'clearInspectorReveal'
   | 'setInspectorNudgeLimits'
   | 'setInspectorNudgeState'
@@ -81,7 +82,6 @@ export type UiSliceActions = Pick<
   | 'patchEditTool'
   | 'triggerEditToolRescan'
   | 'setCommandPaletteOpen'
-  | 'noteCommandPaletteSearch'
   | 'pulseSpotlight'
   | 'clearSpotlight'
   | 'setSelectedImageAssetId'
@@ -91,7 +91,7 @@ export type UiSliceActions = Pick<
   | 'openSplitEditor'
   | 'closeSplitEditor'
   | 'setTutorialConfirmOpen'
-  | 'setTourStep'
+  | 'setTutorialStep'
   | 'setDismissedOversize'
   | 'setLatestRelease'
   | 'pushToast'
@@ -424,6 +424,8 @@ export function createUiSlice(
         };
       });
     },
+    setInspectorSections: (sections: InspectorTabId[]) =>
+      set({ inspectorHasOpened: true, inspectorOpenSections: [...new Set(sections)] }),
     clearInspectorReveal: () => set({ inspectorReveal: null }),
     setInspectorNudgeLimits: (maxLeading, maxTracking) =>
       set({
@@ -549,7 +551,7 @@ export function createUiSlice(
 
     setBookOptionsOpen: (open: boolean) => {
       if (open) {
-        set({ activeModal: { kind: 'bookOptions' }, sawBookOptions: true });
+        set({ activeModal: { kind: 'bookOptions' } });
         return;
       }
       if (closeModal('bookOptions')) flushDeferredPreview();
@@ -557,7 +559,7 @@ export function createUiSlice(
 
     setImposeOptionsOpen: (open: boolean) => {
       if (open) {
-        set({ activeModal: { kind: 'imposeOptions' }, sawImposeOptions: true });
+        set({ activeModal: { kind: 'imposeOptions' } });
         return;
       }
       // Handing off to the Signatures Map replaces this dialog first, so this close is then a
@@ -695,9 +697,6 @@ export function createUiSlice(
           ? { activeModal: { kind: 'commandPalette' }, ribbonSheetOpen: false }
           : closeModalPatch(s, 'commandPalette'),
       ),
-    noteCommandPaletteSearch: () => {
-      if (!get().sawCommandPaletteSearch) set({ sawCommandPaletteSearch: true });
-    },
 
     clearSpotlight: () => {
       if (rt.spotlightTimer !== null) {
@@ -741,16 +740,27 @@ export function createUiSlice(
       set((s) =>
         open ? { activeModal: { kind: 'tutorialConfirm' } } : closeModalPatch(s, 'tutorialConfirm'),
       ),
-    setTourStep: (step: number | null) => {
-      set({ tourStep: step });
+    setTutorialStep: (step: number | null) => {
+      set({ tutorialStep: step });
       const progress = get().tutorialProgress;
       if (step === null || progress?.status !== 'active') return;
-      const next = Math.min(Math.max(step + 1, 1), progress.total);
+      // The finish card ends the tutorial: the record is done from there on, so closing it or
+      // reloading on it never offers to continue the last step again.
+      if (step >= progress.total) {
+        commitTutorialProgress(deps.localStorage, set, {
+          ...progress,
+          step: progress.total,
+          status: 'done',
+          updatedAt: Date.now(),
+        });
+        return;
+      }
+      const next = Math.max(step + 1, 1);
       if (next === progress.step) return;
       commitTutorialProgress(deps.localStorage, set, { ...progress, step: next, updatedAt: Date.now() });
     },
     finishTutorial: () => {
-      set({ tourStep: null });
+      set({ tutorialStep: null });
       const progress = get().tutorialProgress;
       if (!progress) return;
       commitTutorialProgress(deps.localStorage, set, {

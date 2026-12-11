@@ -231,7 +231,6 @@ describe('L7 dialog dirty-guard and window/document keydown modal-guard contract
     'features/canvas/TestPrintDialog.tsx': 'Instant-apply calibration/test-print generator dialog',
     'features/panels/CommandPalette.tsx': 'Ephemeral keyboard command search dialog',
     'features/panels/ExportPreflightDialog.tsx': 'Export preflight confirmation dialog',
-    'features/panels/GuidedTour.tsx': 'Guided tour completion/confirmation dialog',
     'features/panels/SettingsDialog.tsx': 'Instant-apply preferences and MCP snippet dialog',
     'features/panels/SignaturesMapDialog.tsx': 'Instant-apply signature layout inspection dialog',
     'features/bookOptions/BookOptionsDialog.tsx': 'Instant-apply commit-on-blur typography dialog (flushes on close)',
@@ -242,6 +241,7 @@ describe('L7 dialog dirty-guard and window/document keydown modal-guard contract
     'features/exportManuscript/ExportManuscriptDialog.tsx': 'Stateless manuscript export launcher dialog (no unsaved document edits to discard on close)',
     'features/panels/FontQuarantine.tsx': 'Confirmation alert dialog for removing a quarantined font',
     'features/landing/FormatGuide.tsx': 'Read-only list of the formats Import accepts',
+    'features/tutorial/TutorialConfirmDialog.tsx': 'Tutorial start/restart confirmation dialog',
   };
 
   // Window/document keydown listeners that are strictly passive observers, ephemeral dismissers, or active-drag cancellers.

@@ -53,6 +53,7 @@ export {
   type SingleFlightDryRunState,
 } from './useSingleFlightDryRun';
 export { useTopLayer } from './topLayer';
+export { useTrackedRect, type TrackedBox, type TrackedRectOptions } from './useTrackedRect';
 export { QInput, QTextarea, type QInputProps, type QTextareaProps } from './QInput';
 export { QNumberInput, type QNumberInputProps } from './QNumberInput';
 export {

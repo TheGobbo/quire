@@ -1,7 +1,7 @@
 import { type ReactNode, useRef } from 'react';
 import { resolveShelfUsage } from '@/client/shelf';
 import { useI18n } from '@/i18n';
-import { MANUSCRIPT_ACCEPT } from '@/state/store/helpers';
+import { IMPORT_ACCEPT } from '@/state/store/helpers';
 import { useStudioShallow } from '@/state/studioStore';
 import { QButton } from '@/ui';
 import { BookMarked, GraduationCap, TriangleAlert } from '@/ui/icons';
@@ -11,8 +11,6 @@ import { deriveLanding } from './landingModel';
 import { RecoveryBar } from './RecoveryBar';
 import { ShelfGrid } from './ShelfGrid';
 import styles from './StudioLanding.module.css';
-
-const IMPORT_ACCEPT = `${MANUSCRIPT_ACCEPT},.pdf,application/pdf,.quire`;
 
 /**
  * The empty-shell home: the bookshelf, or the first-visit pair. It owns the one file picker and no

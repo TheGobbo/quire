@@ -1,0 +1,478 @@
+import type { ReactNode, Ref } from 'react';
+import { type Translate, useI18n } from '@/i18n';
+import { QButton, type TrackedBox } from '@/ui';
+import {
+  ArrowRight,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Fleuron,
+  GraduationCap,
+  Search,
+  Upload,
+  X,
+} from '@/ui/icons';
+import { STEPS, type TutorialRow, type TutorialStep } from './steps';
+import styles from './Tutorial.module.css';
+
+/**
+ * Presentational pieces of the tutorial guide. Every piece renders from props alone, so the
+ * dock, the pinned card, the strip and the phone sheet share one body and the invariants (no
+ * numbered marks, no callouts) can be checked without a browser.
+ */
+
+export type MarkState = 'done' | 'current' | 'upcoming';
+
+/** Item states for a list where the first `current` items are done. */
+export function markStates(count: number, current: number): MarkState[] {
+  return Array.from({ length: count }, (_, i) =>
+    i < current ? 'done' : i === current ? 'current' : 'upcoming',
+  );
+}
+
+export function rowLabel(t: Translate, row: TutorialRow): string {
+  const params = row.labelParams
+    ? Object.fromEntries(Object.entries(row.labelParams).map(([name, key]) => [name, t(key)]))
+    : undefined;
+  return t(row.label, params);
+}
+
+/** What the guide shows: `index === STEPS.length` is the finish card. */
+export interface GuideState {
+  index: number;
+  /** Rows of the current step that passed, in order. */
+  latched: number;
+  listOpen: boolean;
+  /** Touch input: the finish tip names the Search button instead of Ctrl+K. */
+  coarse: boolean;
+}
+
+export interface GuideActions {
+  back: () => void;
+  next: () => void;
+  close: () => void;
+  toggleList: () => void;
+  jump: (index: number) => void;
+  done: () => void;
+  importFile: () => void;
+}
+
+function stepAt(index: number): TutorialStep | null {
+  return STEPS[index] ?? null;
+}
+
+/** 1-based step number for "Step n of 6"; the finish card counts as the last step. */
+function stepNumber(index: number): number {
+  return Math.min(index + 1, STEPS.length);
+}
+
+/** Done is a tick in a ring, current a filled dot, upcoming a hollow circle: never a number. */
+export function StepMark({ state, small = false }: { state: MarkState; small?: boolean }) {
+  return (
+    <span
+      className={`${styles.mark} ${small ? styles.markSmall : ''}`}
+      data-state={state}
+      aria-hidden="true"
+    >
+      {state === 'done' && <Check size={small ? 9 : 11} strokeWidth={3} />}
+    </span>
+  );
+}
+
+/** The current step's rows. Screen readers hear the state in words, never a position. */
+export function RowChecklist({ step, latched }: { step: TutorialStep; latched: number }) {
+  const { t } = useI18n();
+  const states = markStates(step.rows.length, latched);
+  return (
+    <ul className={styles.checks}>
+      {step.rows.map((row, i) => (
+        <li
+          key={row.id}
+          className={styles.check}
+          data-state={states[i]}
+          data-testid={`tutorial-row-${row.id}`}
+          aria-current={states[i] === 'current' ? 'step' : undefined}
+        >
+          <StepMark state={states[i]} />
+          <span className={styles.checkLabel}>{rowLabel(t, row)}</span>
+          {states[i] === 'done' && <span className="q-sr-only">{t('tutorial.rowDone')}</span>}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+export function RowPips({ step, latched }: { step: TutorialStep; latched: number }) {
+  return (
+    <span className={styles.pips} data-testid="tutorial-pips" aria-hidden="true">
+      {markStates(step.rows.length, latched).map((state, i) => (
+        <StepMark key={i} state={state} small />
+      ))}
+    </span>
+  );
+}
+
+/** Label of the row the learner is on, or of the last row once every row passed. */
+export function currentRowLabel(t: Translate, step: TutorialStep, latched: number): string {
+  const row = step.rows[Math.min(latched, step.rows.length - 1)];
+  return row ? rowLabel(t, row) : t(step.title);
+}
+
+/** Task copy marks studio labels with `**…**`; they render bold, never as HTML. */
+export function TaskText({ text }: { text: string }) {
+  const parts = text.split('**');
+  return (
+    <p className={styles.taskText}>
+      {parts.map((part, i) => (i % 2 === 1 ? <strong key={i}>{part}</strong> : part))}
+    </p>
+  );
+}
+
+function StepButton({ state, actions }: { state: GuideState; actions: GuideActions }) {
+  const { t } = useI18n();
+  return (
+    <QButton
+      variant="ghost"
+      size="xs"
+      className={styles.stepButton}
+      title={t('tutorial.allSteps')}
+      ariaExpanded={state.listOpen}
+      testId="tutorial-step-button"
+      onClick={actions.toggleList}
+    >
+      {t('tutorial.stepOf', { n: stepNumber(state.index), total: STEPS.length })}
+      <ChevronDown size={13} />
+    </QButton>
+  );
+}
+
+function CloseButton({ actions }: { actions: GuideActions }) {
+  const { t } = useI18n();
+  return (
+    <QButton
+      variant="ghost"
+      size="xs"
+      icon={<X size={14} />}
+      ariaLabel={t('common.close')}
+      title={t('tutorial.closeTip')}
+      testId="tutorial-close"
+      onClick={actions.close}
+    />
+  );
+}
+
+/** Every step by title; any one is a click away. */
+export function StepList({ index, onJump }: { index: number; onJump: (index: number) => void }) {
+  const { t } = useI18n();
+  const states = markStates(STEPS.length, index);
+  const move = (from: HTMLElement, delta: number) => {
+    const options = Array.from(
+      from.parentElement?.querySelectorAll<HTMLElement>('[role="option"]') ?? [],
+    );
+    options[(options.indexOf(from) + delta + options.length) % options.length]?.focus();
+  };
+  return (
+    <ul
+      className={styles.stepList}
+      role="listbox"
+      aria-label={t('tutorial.allSteps')}
+      data-testid="tutorial-step-list"
+    >
+      {STEPS.map((step, i) => (
+        <li
+          key={step.id}
+          role="option"
+          tabIndex={i === Math.min(index, STEPS.length - 1) ? 0 : -1}
+          aria-selected={i === index}
+          className={styles.stepOption}
+          data-state={states[i]}
+          onClick={() => onJump(i)}
+          onKeyDown={(e) => {
+            if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+              e.preventDefault();
+              move(e.currentTarget, e.key === 'ArrowDown' ? 1 : -1);
+            } else if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              onJump(i);
+            }
+          }}
+        >
+          <StepMark state={states[i]} />
+          <span>{t(step.title)}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function ProgressLine({ index }: { index: number }) {
+  const { t } = useI18n();
+  const n = stepNumber(index);
+  return (
+    <div
+      className={styles.progress}
+      role="progressbar"
+      aria-label={t('file.tutorialBook')}
+      aria-valuemin={0}
+      aria-valuemax={STEPS.length}
+      aria-valuenow={n}
+    >
+      <span style={{ width: `${(n / STEPS.length) * 100}%` }} />
+    </div>
+  );
+}
+
+function NextButton({ ready, size, actions }: { ready: boolean; size: 'sm' | 'md'; actions: GuideActions }) {
+  const { t } = useI18n();
+  return (
+    <QButton
+      variant={ready ? 'primary' : 'secondary'}
+      size={size}
+      className={ready ? `${styles.next} ${styles.nextReady}` : styles.next}
+      testId="tutorial-next"
+      onClick={actions.next}
+    >
+      {t('tour.next')}
+      <ArrowRight size={14} />
+    </QButton>
+  );
+}
+
+function BackButton({ index, actions }: { index: number; actions: GuideActions }) {
+  const { t } = useI18n();
+  return (
+    <QButton
+      variant="ghost"
+      size="sm"
+      disabled={index === 0}
+      testId="tutorial-prev"
+      onClick={actions.back}
+    >
+      {t('tour.prev')}
+    </QButton>
+  );
+}
+
+function FinishButtons({ actions }: { actions: GuideActions }) {
+  const { t } = useI18n();
+  return (
+    <>
+      <QButton variant="ghost" size="sm" testId="tutorial-finish-done" onClick={actions.done}>
+        {t('tutorial.finish.done')}
+      </QButton>
+      <QButton
+        variant="primary"
+        size="md"
+        icon={<Upload size={15} />}
+        className={styles.next}
+        testId="tutorial-finish-import"
+        onClick={actions.importFile}
+      >
+        {t('tutorial.finish.importFile')}
+      </QButton>
+    </>
+  );
+}
+
+export function FinishCard({ coarse }: { coarse: boolean }) {
+  const { t } = useI18n();
+  return (
+    <div className={styles.finish} data-testid="tutorial-finish">
+      <Fleuron size={28} strokeWidth={1.5} className={styles.fleuron} />
+      <h2 className={styles.title} tabIndex={-1} data-testid="tutorial-title">
+        {t('tutorial.finish.title')}
+      </h2>
+      <p className={styles.tipLine}>
+        {coarse ? (
+          <Search size={14} className={styles.tipIcon} />
+        ) : (
+          <kbd className={styles.kbd}>{t('palette.shortcut')}</kbd>
+        )}
+        <span>{t('palette.title')}</span>
+      </p>
+    </div>
+  );
+}
+
+/** Folds the dock to the strip; the strip's own Expand button brings it back. */
+function FoldButton({ onFold }: { onFold: () => void }) {
+  const { t } = useI18n();
+  return (
+    <QButton
+      variant="ghost"
+      size="xs"
+      icon={<ChevronDown size={15} />}
+      ariaLabel={t('tutorial.fold')}
+      title={t('tutorial.fold')}
+      ariaExpanded
+      testId="tutorial-expand"
+      onClick={onFold}
+    />
+  );
+}
+
+/**
+ * The full guide: header, step copy, task, checklist and the Back / Next foot. `onFold` adds the
+ * fold control where the body is the dock itself, not a sheet raised from the strip.
+ */
+export function GuideBody({
+  state,
+  actions,
+  onFold,
+}: {
+  state: GuideState;
+  actions: GuideActions;
+  onFold?: () => void;
+}) {
+  const { t } = useI18n();
+  const step = stepAt(state.index);
+  return (
+    <>
+      <div className={styles.scroll}>
+        <div className={styles.head}>
+          <StepButton state={state} actions={actions} />
+          <span className={styles.headEnd}>
+            {onFold && <FoldButton onFold={onFold} />}
+            <CloseButton actions={actions} />
+          </span>
+        </div>
+        {state.listOpen && <StepList index={state.index} onJump={actions.jump} />}
+        <ProgressLine index={state.index} />
+        {step ? (
+          <>
+            <span className={styles.eyebrow}>{t(step.eyebrow)}</span>
+            <h2 className={styles.title} tabIndex={-1} data-testid="tutorial-title">
+              {t(step.title)}
+            </h2>
+            <p className={styles.text}>{t(step.body)}</p>
+            <div className={styles.task}>
+              <span className={styles.taskLabel}>{t('tutorial.yourTask')}</span>
+              <TaskText text={t(step.task)} />
+            </div>
+            <RowChecklist step={step} latched={state.latched} />
+          </>
+        ) : (
+          <FinishCard coarse={state.coarse} />
+        )}
+      </div>
+      <div className={styles.foot} data-finish={step ? undefined : ''}>
+        {step ? (
+          <>
+            <BackButton index={state.index} actions={actions} />
+            <NextButton ready={state.latched >= step.rows.length} size="md" actions={actions} />
+          </>
+        ) : (
+          <FinishButtons actions={actions} />
+        )}
+      </div>
+    </>
+  );
+}
+
+/** The compact card pinned above the Craft Inspector: header, title, current row, Back / Next. */
+export function PinCard({ state, actions }: { state: GuideState; actions: GuideActions }) {
+  const { t } = useI18n();
+  const step = stepAt(state.index);
+  return (
+    <>
+      <div className={styles.head}>
+        <StepButton state={state} actions={actions} />
+        <span className={styles.headEnd}>
+          <CloseButton actions={actions} />
+        </span>
+      </div>
+      {state.listOpen && <StepList index={state.index} onJump={actions.jump} />}
+      <ProgressLine index={state.index} />
+      <h2 className={styles.pinTitle} tabIndex={-1} data-testid="tutorial-title">
+        {t(step ? step.title : 'tutorial.finish.title')}
+      </h2>
+      {step && (
+        <div className={styles.pinRow}>
+          <span className={styles.pinTask}>{currentRowLabel(t, step, state.latched)}</span>
+          <RowPips step={step} latched={state.latched} />
+        </div>
+      )}
+      <div className={styles.pinFoot} data-finish={step ? undefined : ''}>
+        {step ? (
+          <>
+            <BackButton index={state.index} actions={actions} />
+            <NextButton ready={state.latched >= step.rows.length} size="sm" actions={actions} />
+          </>
+        ) : (
+          <FinishButtons actions={actions} />
+        )}
+      </div>
+    </>
+  );
+}
+
+/** One line: step, current row, pips, Back / Next and Expand. `sheet` is the raised guide body. */
+export function StripBar({
+  state,
+  actions,
+  phone,
+  expanded,
+  onExpand,
+  sheet,
+}: {
+  state: GuideState;
+  actions: GuideActions;
+  phone: boolean;
+  expanded: boolean;
+  onExpand: () => void;
+  sheet?: ReactNode;
+}) {
+  const { t } = useI18n();
+  const step = stepAt(state.index);
+  const n = stepNumber(state.index);
+  return (
+    <>
+      {sheet}
+      <GraduationCap size={15} className={styles.stripCap} />
+      <span className={styles.stripStep}>
+        {phone ? `${n}/${STEPS.length}` : t('tutorial.stepOf', { n, total: STEPS.length })}
+      </span>
+      <span className={styles.stripTask}>
+        {step ? currentRowLabel(t, step, state.latched) : t('tutorial.finish.title')}
+      </span>
+      {step && <RowPips step={step} latched={state.latched} />}
+      {!expanded && (
+        <span className={styles.stripNav}>
+          {step ? (
+            <>
+              {!phone && <BackButton index={state.index} actions={actions} />}
+              <NextButton ready={state.latched >= step.rows.length} size="sm" actions={actions} />
+            </>
+          ) : (
+            <QButton variant="primary" size="sm" testId="tutorial-finish-done" onClick={actions.done}>
+              {t('tutorial.finish.done')}
+            </QButton>
+          )}
+        </span>
+      )}
+      <QButton
+        variant="ghost"
+        size="xs"
+        icon={expanded ? <ChevronDown size={15} /> : <ChevronUp size={15} />}
+        ariaLabel={t('tutorial.expand')}
+        title={t('tutorial.expand')}
+        ariaExpanded={expanded}
+        testId="tutorial-expand"
+        onClick={onExpand}
+      />
+    </>
+  );
+}
+
+/** The ring around the control to touch next: an empty frame that never takes a click. */
+export function RingFrame({ box, ref }: { box: TrackedBox; ref?: Ref<HTMLDivElement> }) {
+  return (
+    <div
+      ref={ref}
+      className={styles.ring}
+      data-testid="tutorial-ring"
+      aria-hidden="true"
+      style={{ top: box.top, left: box.left, width: box.width, height: box.height }}
+    />
+  );
+}

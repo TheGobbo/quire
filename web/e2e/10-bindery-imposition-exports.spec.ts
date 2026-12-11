@@ -1,6 +1,7 @@
 import { expect, type Page, test } from './test';
 import { buildSampleEpub, buildSamplePdf, loadGrandChronicleEpub } from './fixtures';
 import {
+  closeTutorialGuide,
   expectValidPdfBuffer,
   expectValidSignaturesZip,
   importEpubFromWelcome,
@@ -309,13 +310,12 @@ test.describe('Pass 3 — Bindery Marks, Test Print, Signatures Map Dialog & Bat
   });
 });
 
-/** Tutorial book open, tour closed, Impose tab shown; the fold is picked on the ribbon. */
+/** Tutorial book open, tutorial closed, Impose tab shown; the fold is picked on the ribbon. */
 async function openTutorialImpose(page: Page, viewport: { width: number; height: number }, fold?: RegExp) {
   await openStudio(page, viewport);
   await startTutorialFromWelcome(page);
   await expect(page.getByTestId('preview-svg-page-1')).toBeVisible({ timeout: 30_000 });
-  await page.getByTestId('tour-exit').click();
-  await expect(page.getByTestId('tour-bar')).toHaveCount(0);
+  await closeTutorialGuide(page);
   await page.getByTestId('ribbon-tab-impose').click();
   if (fold) {
     await page.getByTestId('select-impose-format').click();

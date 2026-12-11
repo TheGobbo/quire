@@ -1,0 +1,107 @@
+import { describe, expect, it } from 'vitest';
+import {
+  CONCEPT_LEXICON,
+  type LocaleCode,
+  type LocaleMessageMap,
+  scanMentions,
+  validateLedger,
+} from './ledger';
+import { STEPS } from './steps';
+
+type JsonModule = { default: LocaleMessageMap };
+
+const modules = import.meta.glob<JsonModule>('../../i18n/locales/*.json', { eager: true });
+const MESSAGES = Object.fromEntries(
+  Object.entries(modules).map(([path, mod]) => [
+    path.replace(/^.*\//, '').replace(/\.json$/, ''),
+    mod.default,
+  ]),
+) as Record<LocaleCode, LocaleMessageMap>;
+const LOCALES = Object.keys(MESSAGES) as LocaleCode[];
+
+describe('tutorial concept ledger', () => {
+  it('loads all five catalogs', () => {
+    expect([...LOCALES].sort()).toEqual(['de', 'en', 'es', 'fr', 'pt-BR']);
+  });
+
+  it('teaches every required concept before a step needs it, and each concept once', () => {
+    expect(validateLedger(STEPS)).toEqual([]);
+  });
+
+  it('names no concept before its step, in any locale (title, body, task, rows, finish)', () => {
+    expect(scanMentions(STEPS, MESSAGES, CONCEPT_LEXICON)).toEqual([]);
+  });
+
+  it('names every taught concept in the step body, in every locale', () => {
+    const missing: string[] = [];
+    for (const locale of LOCALES) {
+      for (const step of STEPS) {
+        const body = MESSAGES[locale][step.body].replace(/\*\*/g, '');
+        for (const concept of step.teaches) {
+          if (!CONCEPT_LEXICON[concept][locale].test(body)) {
+            missing.push(`${locale}:${step.id}:${concept}`);
+          }
+        }
+      }
+    }
+    expect(missing).toEqual([]);
+  });
+
+  it('keeps learner copy free of studio jargon the tutorial never teaches', () => {
+    const jargon = /\b(?:dpi|duplex|creep|spine|kettle|toc)\b|—/i;
+    const hits: string[] = [];
+    for (const locale of LOCALES) {
+      for (const [key, text] of Object.entries(MESSAGES[locale])) {
+        if (key.startsWith('tutorial.') && jargon.test(text)) hits.push(`${locale}:${key}`);
+      }
+    }
+    expect(hits).toEqual([]);
+  });
+
+  it('reports a forward reference when impose and export swap places (the gate is not vacuous)', () => {
+    const swapped = [...STEPS];
+    [swapped[4], swapped[5]] = [swapped[5], swapped[4]];
+    expect(validateLedger(swapped)).toContainEqual({
+      kind: 'forwardReference',
+      step: 'export',
+      concept: 'imposition',
+    });
+  });
+
+  it('reports a concept taught twice', () => {
+    const repeated = [STEPS[0], { ...STEPS[1], teaches: [...STEPS[1].teaches, 'spread' as const] }];
+    expect(validateLedger(repeated)).toContainEqual({
+      kind: 'taughtTwice',
+      step: 'edit',
+      concept: 'spread',
+    });
+  });
+
+  it('reports a forward mention when the impose body moves into step 1 (the scan is not vacuous)', () => {
+    const impose = STEPS.find((s) => s.id === 'impose');
+    if (!impose) throw new Error('impose step missing');
+    const moved = [{ ...STEPS[0], body: impose.body }, ...STEPS.slice(1)];
+    const issues = scanMentions(moved, MESSAGES, CONCEPT_LEXICON);
+    for (const locale of LOCALES) {
+      expect(issues).toContainEqual({
+        kind: 'forwardMention',
+        step: 'spreads',
+        concept: 'imposition',
+        locale,
+        key: impose.body,
+      });
+    }
+  });
+
+  it('resolves row placeholders from the studio labels before scanning', () => {
+    const early = STEPS.map((s) =>
+      s.id === 'spreads'
+        ? { ...s, rows: [...s.rows, STEPS.find((x) => x.id === 'impose')!.rows[1]] }
+        : s,
+    );
+    const issues = scanMentions(early, MESSAGES, CONCEPT_LEXICON);
+    expect(issues).toContainEqual(
+      expect.objectContaining({ step: 'spreads', concept: 'sewing_marks', locale: 'de' }),
+    );
+  });
+});

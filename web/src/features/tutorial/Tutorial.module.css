@@ -1,0 +1,615 @@
+/*
+ * Tutorial guide: the rail beside the workspace, the pinned card above the Craft Inspector, the
+ * strip, the phone dock and the ring. Tokens only, so every accent preset works in both themes:
+ * current dot, ring and progress use --q-accent; done marks --q-ok; upcoming marks
+ * --q-border-strong.
+ */
+
+/* Rail */
+
+.railSlot {
+  flex: none;
+  width: 284px;
+  min-height: 0;
+  display: flex;
+}
+
+@media (max-width: 1200px) {
+  .railSlot {
+    width: 264px;
+  }
+}
+
+.rail {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  color: var(--q-ink-primary);
+  background: var(--q-bg-surface);
+  border: 0;
+  border-inline-start: 1px solid var(--q-border-strong);
+}
+
+/* Beside an open dialog the rail sits in the top layer at its column's box (set inline). */
+.rail[data-lit] {
+  position: fixed;
+  inset: auto;
+  box-shadow: var(--q-shadow-lg);
+}
+
+.rail::backdrop,
+.strip::backdrop,
+.ring::backdrop {
+  display: none;
+}
+
+/* Phone dock: the guide body as a sheet above the status bar. */
+.phoneDock {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  max-height: min(58dvh, calc(100dvh - 190px));
+  color: var(--q-ink-primary);
+  background: var(--q-bg-surface);
+  border-block-start: 1px solid var(--q-border-strong);
+  border-radius: var(--q-radius-lg) var(--q-radius-lg) 0 0;
+  box-shadow: var(--q-shadow-lg);
+}
+
+/* Pinned card: the top of the Craft Inspector column. */
+.pin {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 12px 10px;
+  background: var(--q-bg-surface);
+  border-block-end: 1px solid var(--q-border-strong);
+  box-shadow: inset 3px 0 0 var(--q-accent);
+}
+
+/* Shared body */
+
+.scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.scroll > * {
+  flex-shrink: 0;
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 28px;
+}
+
+.pin .head {
+  min-height: 24px;
+}
+
+.headEnd {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.head .stepButton {
+  gap: 4px;
+  margin-inline-start: -6px;
+  padding-inline: 6px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  font-variant-numeric: tabular-nums;
+  color: var(--q-accent);
+}
+
+.head .stepButton[aria-expanded='true'] {
+  background: color-mix(in oklch, var(--q-accent) 8%, transparent);
+}
+
+.stepList {
+  list-style: none;
+  margin: 0;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  border: 1px solid var(--q-border-subtle);
+  border-radius: var(--q-radius-md);
+  background: var(--q-bg-surface);
+}
+
+.stepOption {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 30px;
+  padding: 3px 8px;
+  border-radius: var(--q-radius-sm);
+  font-size: var(--q-text-sm);
+  line-height: 1.3;
+  color: var(--q-ink-secondary);
+  cursor: pointer;
+}
+
+.stepOption:hover {
+  background: var(--q-bg-hover);
+}
+
+.stepOption[aria-selected='true'] {
+  color: var(--q-ink-primary);
+  font-weight: 600;
+}
+
+.stepOption:focus-visible {
+  outline: 2px solid var(--q-border-focus);
+  outline-offset: -2px;
+}
+
+.progress {
+  flex: none;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--q-border-subtle);
+  overflow: hidden;
+  margin-block-end: 4px;
+}
+
+.pin .progress {
+  margin: 0;
+}
+
+.progress > span {
+  display: block;
+  height: 100%;
+  background: var(--q-accent);
+  border-radius: 2px;
+}
+
+.eyebrow {
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--q-ink-secondary);
+}
+
+.title {
+  margin: -4px 0 0;
+  font-family: var(--q-font-serif);
+  font-size: 1.32rem;
+  font-weight: 700;
+  line-height: 1.18;
+  color: var(--q-ink-primary);
+}
+
+/* The title takes focus on a step change only so screen readers announce it; it is not a control. */
+.title:focus,
+.pinTitle:focus {
+  outline: none;
+}
+
+.text {
+  margin: 0;
+  font-size: var(--q-text-sm);
+  line-height: 1.45;
+  color: var(--q-ink-secondary);
+}
+
+.task {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 9px 11px 10px;
+  border-radius: var(--q-radius-md);
+  background: color-mix(in oklch, var(--q-accent) 6%, var(--q-bg-surface));
+  border: 1px solid color-mix(in oklch, var(--q-accent) 20%, transparent);
+}
+
+.taskLabel {
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--q-accent);
+}
+
+.taskText {
+  margin: 0;
+  font-size: var(--q-text-sm);
+  line-height: 1.4;
+  color: var(--q-ink-primary);
+}
+
+.taskText strong {
+  font-weight: 650;
+}
+
+/* Row checklist and marks */
+
+.checks {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.check {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 28px;
+  padding: 3px 8px;
+  margin-inline: -8px;
+  border-radius: var(--q-radius-sm);
+  font-size: var(--q-text-sm);
+  line-height: 1.3;
+  color: var(--q-ink-muted);
+}
+
+.check[data-state='done'] {
+  color: var(--q-ok);
+}
+
+.check[data-state='current'] {
+  color: var(--q-ink-primary);
+  font-weight: 600;
+  background: color-mix(in oklch, var(--q-accent) 8%, transparent);
+}
+
+.checkLabel {
+  min-width: 0;
+}
+
+.mark {
+  position: relative;
+  width: 17px;
+  height: 17px;
+  flex: none;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+}
+
+.mark[data-state='upcoming']::before,
+.mark[data-state='current']::before {
+  content: '';
+  box-sizing: border-box;
+  border-radius: 50%;
+}
+
+.mark[data-state='upcoming']::before {
+  width: 9px;
+  height: 9px;
+  border: 1.5px solid var(--q-border-strong);
+}
+
+.mark[data-state='current']::before {
+  width: 10px;
+  height: 10px;
+  background: var(--q-accent);
+  box-shadow: 0 0 0 3px color-mix(in oklch, var(--q-accent) 16%, transparent);
+}
+
+.mark[data-state='done'] {
+  border: 1.5px solid var(--q-ok);
+  background: var(--q-ok-subtle);
+  color: var(--q-ok);
+}
+
+.markSmall {
+  width: 15px;
+  height: 15px;
+}
+
+.markSmall[data-state='upcoming']::before {
+  width: 8px;
+  height: 8px;
+}
+
+.markSmall[data-state='current']::before {
+  width: 8px;
+  height: 8px;
+  box-shadow: 0 0 0 2px color-mix(in oklch, var(--q-accent) 16%, transparent);
+}
+
+.pips {
+  display: inline-flex;
+  gap: 2px;
+  flex: none;
+}
+
+/* Foot */
+
+.foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 16px 12px;
+  border-block-start: 1px solid var(--q-border-subtle);
+}
+
+.next {
+  flex: 1;
+  justify-content: center;
+}
+
+.next.nextReady {
+  box-shadow: 0 0 0 4px color-mix(in oklch, var(--q-accent) 16%, transparent);
+}
+
+/* Pinned card body */
+
+.pinTitle {
+  margin: 0;
+  font-family: var(--q-font-serif);
+  font-size: 1.02rem;
+  font-weight: 700;
+  line-height: 1.2;
+  color: var(--q-ink-primary);
+}
+
+.pinRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: var(--q-text-sm);
+  font-weight: 600;
+  color: var(--q-ink-primary);
+}
+
+.pinTask {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pinFoot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pinFoot .next {
+  flex: none;
+}
+
+/* The finish footer wraps: when both labels do not fit the rail they stack full width. */
+.foot[data-finish],
+.pinFoot[data-finish] {
+  flex-wrap: wrap;
+}
+
+.foot[data-finish] > *,
+.pinFoot[data-finish] > * {
+  flex: 1 1 auto;
+  min-width: 7rem;
+  justify-content: center;
+  white-space: normal;
+}
+
+/* Finish card */
+
+.finish {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 12px;
+  padding: 28px 6px 6px;
+}
+
+.finish .title {
+  margin: 0;
+  font-size: 1.28rem;
+}
+
+.fleuron {
+  color: var(--q-accent);
+}
+
+.tipLine {
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: center;
+  font-size: var(--q-text-sm);
+  color: var(--q-ink-secondary);
+}
+
+.tipIcon {
+  flex: none;
+  color: var(--q-ink-secondary);
+}
+
+.kbd {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border: 1px solid var(--q-border-strong);
+  border-bottom-width: 2px;
+  border-radius: var(--q-radius-sm);
+  font-family: var(--q-font-mono);
+  font-size: var(--q-text-xs);
+  color: var(--q-ink-primary);
+  background: var(--q-bg-surface);
+}
+
+/* Strip */
+
+.strip {
+  position: relative;
+  z-index: 60;
+  flex: none;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 42px;
+  min-width: 0;
+  margin: 0;
+  padding: 0 6px 0 14px;
+  overflow: visible;
+  white-space: nowrap;
+  color: var(--q-ink-primary);
+  background: var(--q-bg-surface);
+  border: 0;
+  border-block-start: 1px solid var(--q-border-strong);
+  box-shadow: 0 -2px 10px color-mix(in oklch, var(--q-ink-primary) 8%, transparent);
+}
+
+/* At a dialog's foot the strip sits in the top layer along the bottom of the window. */
+.strip[data-layered] {
+  position: fixed;
+  inset: auto 0 var(--q-kb-inset, 0px) 0;
+  width: auto;
+}
+
+.strip[data-phone] {
+  height: 48px;
+  gap: 8px;
+  padding: 0 4px 0 12px;
+}
+
+.stripSpacer {
+  flex: none;
+  height: 42px;
+}
+
+.stripSpacer[data-phone] {
+  height: 48px;
+}
+
+.stripCap {
+  flex: none;
+  color: var(--q-accent);
+}
+
+.strip[data-phone] .stripCap {
+  display: none;
+}
+
+.stripStep {
+  flex: none;
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  font-variant-numeric: tabular-nums;
+  color: var(--q-accent);
+}
+
+.stripTask {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: var(--q-text-sm);
+  font-weight: 600;
+  color: var(--q-ink-primary);
+}
+
+.stripNav {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.stripNav .next {
+  flex: none;
+}
+
+/* The full guide raised above the strip. */
+.sheet {
+  position: absolute;
+  bottom: 100%;
+  inset-inline-end: 0;
+  width: 284px;
+  max-height: min(70dvh, 560px);
+  display: flex;
+  flex-direction: column;
+  white-space: normal;
+  background: var(--q-bg-surface);
+  border: 1px solid var(--q-border-strong);
+  border-block-end: 0;
+  border-radius: var(--q-radius-lg) var(--q-radius-lg) 0 0;
+  box-shadow: var(--q-shadow-lg);
+}
+
+.strip[data-phone] .sheet {
+  inset-inline-start: 0;
+  width: auto;
+  max-height: min(58dvh, calc(100dvh - 190px));
+}
+
+/* Ring: an empty frame in the top layer; geometry is set inline. */
+.ring {
+  position: fixed;
+  inset: auto;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  overflow: visible;
+  background: transparent;
+  pointer-events: none;
+  border-radius: 9px;
+  outline: 2px solid var(--q-accent);
+  box-shadow: 0 0 0 5px color-mix(in oklch, var(--q-accent) 16%, transparent);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .ring {
+    animation: tutorial-breathe 2.6s ease-in-out infinite;
+  }
+
+  .progress > span {
+    transition: width 320ms ease;
+  }
+}
+
+@keyframes tutorial-breathe {
+  0%,
+  100% {
+    box-shadow: 0 0 0 5px color-mix(in oklch, var(--q-accent) 16%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 0 9px color-mix(in oklch, var(--q-accent) 8%, transparent);
+  }
+}
+
+/* Confirm dialog */
+
+.confirmBody {
+  margin: 0;
+  font-size: var(--q-text-md);
+  color: var(--q-ink-secondary);
+}

@@ -337,7 +337,6 @@ export function createStructureSlice(
           const gen = get().projectGen;
           await client.updateNode(nodeId, title, kind, excluded);
           if (gen !== get().projectGen) return false;
-          set((s) => ({ renamedNodeCount: s.renamedNodeCount + 1 }));
           const refreshed = await internals.refreshStructureAndSettings();
           if (!refreshed || gen !== get().projectGen) return false;
           // Text view shows a leaf chapter; re-read it only when that is what was renamed.

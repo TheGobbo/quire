@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { expect, type Page, test } from './test';
-import { startTutorialFromWelcome } from './helpers';
+import { closeTutorialGuide, startTutorialFromWelcome } from './helpers';
 
 /**
  * Locale coverage for `en`, `pt-BR`, `es`, `fr`, and `de`: static localized landing pages, the
@@ -339,8 +339,7 @@ test.describe('Locale: Studio Settings and Command Palette', () => {
     // With a book open in German, `ausschiessen` (ss) matches `Ausschießen` (ß) and `satzprufer` matches `Satzprüfer`.
     await startTutorialFromWelcome(page);
     await expect(page.getByTestId('project-title')).toHaveText('The Canterville Ghost');
-    await page.getByTestId('tour-exit').click();
-    await expect(page.getByTestId('tour-bar')).toBeHidden();
+    await closeTutorialGuide(page);
 
     await page.keyboard.press('Control+k');
     await expect(palette).toBeVisible();
@@ -385,11 +384,10 @@ test.describe('Locale: pt-BR Studio completeness and error framing', () => {
     await toastDismiss.click();
     await expect(toast).toBeHidden();
 
-    // Open the tutorial book and close the tour.
+    // Open the tutorial book and close the tutorial.
     await startTutorialFromWelcome(page);
     await expect(page.getByTestId('project-title')).toHaveText('The Canterville Ghost');
-    await page.getByTestId('tour-exit').click();
-    await expect(page.getByTestId('tour-bar')).toBeHidden();
+    await closeTutorialGuide(page);
 
     // Ribbon units (Int, Ext, Sup, Inf, ent, L, A) render without clipping at 1366px and 1024px,
     // and QNumberInput steppers carry pt-BR aria-labels.
@@ -501,7 +499,7 @@ for (const locale of ['en-US', 'pt-BR', 'es', 'fr', 'de'] as const) {
       await page.goto('/studio');
       await startTutorialFromWelcome(page);
       await expect(page.getByTestId('project-title')).toHaveText('The Canterville Ghost');
-      await page.getByTestId('tour-exit').click();
+      await closeTutorialGuide(page);
       await page.getByTestId('ribbon-tab-impose').click();
       await page.getByTestId('ribbon-impose-options').click();
       await expect(page.getByTestId('impose-options-dialog')).toBeVisible();
@@ -584,7 +582,7 @@ for (const locale of ['en-US', 'pt-BR', 'es', 'fr', 'de'] as const) {
       await page.goto('/studio');
       await startTutorialFromWelcome(page);
       await expect(page.getByTestId('project-title')).toHaveText('The Canterville Ghost');
-      await page.getByTestId('tour-exit').click();
+      await closeTutorialGuide(page);
 
       for (const size of [
         { width: 1366, height: 768 },

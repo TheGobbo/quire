@@ -1,0 +1,158 @@
+import { createElement, type ReactElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it } from 'vitest';
+import { createTranslator, I18nProvider } from '@/i18n';
+import enMessages from '@/i18n/locales/en.json';
+import { TUTORIAL_STEP_COUNT } from './progress';
+import { STEPS } from './steps';
+import {
+  FinishCard,
+  type GuideActions,
+  type GuideState,
+  GuideBody,
+  PinCard,
+  RingFrame,
+  RowChecklist,
+  RowPips,
+  StepMark,
+  StripBar,
+} from './tutorialView';
+
+const { t } = createTranslator('en', null);
+const noop = () => {};
+const ACTIONS: GuideActions = {
+  back: noop,
+  next: noop,
+  close: noop,
+  toggleList: noop,
+  jump: noop,
+  done: noop,
+  importFile: noop,
+};
+/** Digits, and the circled and dingbat numerals a mark could smuggle a position in through. */
+const NUMERAL = /[0-9①-⓿❶-➓㉑-㉟㊱-㊿]/;
+/** Callouts, popovers and notes: the guide has none, so nothing ever covers the book. */
+const CALLOUT = /role="(note|tooltip|dialog|alertdialog)"|\spopover[=\s>]|callout/i;
+
+function render(node: ReactElement): string {
+  return renderToStaticMarkup(createElement(I18nProvider, { initialLocale: 'en', children: node }));
+}
+
+function text(html: string): string {
+  return html.replace(/<[^>]*>/g, '');
+}
+
+function state(index: number, latched: number, listOpen = false): GuideState {
+  return { index, latched, listOpen, coarse: false };
+}
+
+function flatKeys(obj: Record<string, unknown>, prefix = ''): Set<string> {
+  const keys = new Set<string>();
+  for (const [key, value] of Object.entries(obj)) {
+    const path = prefix ? `${prefix}.${key}` : key;
+    if (value && typeof value === 'object') {
+      for (const nested of flatKeys(value as Record<string, unknown>, path)) keys.add(nested);
+    } else {
+      keys.add(path);
+    }
+  }
+  return keys;
+}
+
+describe('tutorial steps', () => {
+  it('has as many steps as the landing and the stored record count', () => {
+    expect(STEPS.length).toBe(TUTORIAL_STEP_COUNT);
+  });
+
+  it('names every step and row with a key that exists in en.json', () => {
+    const en = flatKeys(enMessages as Record<string, unknown>);
+    const used = STEPS.flatMap((step) => [
+      step.eyebrow,
+      step.title,
+      step.body,
+      step.task,
+      ...step.rows.flatMap((row) => [row.label, ...Object.values(row.labelParams ?? {})]),
+    ]);
+    expect(used.filter((key) => !en.has(key))).toEqual([]);
+  });
+});
+
+describe('tutorial marks', () => {
+  it('draws every mark without a number', () => {
+    for (const mark of ['done', 'current', 'upcoming'] as const) {
+      expect(text(render(createElement(StepMark, { state: mark })))).toBe('');
+    }
+  });
+
+  it('keeps row checklists, pips and the strip free of numerals at every latched count', () => {
+    STEPS.forEach((step, index) => {
+      for (let latched = 0; latched <= step.rows.length; latched += 1) {
+        const rows = render(createElement(RowChecklist, { step, latched }));
+        expect(text(rows), `${step.id} rows, ${latched} latched`).not.toMatch(NUMERAL);
+        const current = rows.match(/aria-current="step"/g) ?? [];
+        expect(current.length).toBe(latched < step.rows.length ? 1 : 0);
+
+        expect(text(render(createElement(RowPips, { step, latched })))).toBe('');
+
+        const strip = text(
+          render(
+            createElement(StripBar, {
+              state: state(index, latched),
+              actions: ACTIONS,
+              phone: false,
+              expanded: false,
+              onExpand: noop,
+            }),
+          ),
+        );
+        const stepText = t('tutorial.stepOf', { n: index + 1, total: STEPS.length });
+        expect(strip.startsWith(stepText), strip).toBe(true);
+        expect(strip.slice(stepText.length), `${step.id} strip`).not.toMatch(NUMERAL);
+      }
+    });
+  });
+});
+
+describe('tutorial pieces', () => {
+  it('renders the ring as an empty, hidden frame', () => {
+    const html = render(
+      createElement(RingFrame, { box: { top: 10, left: 20, width: 120, height: 32 } }),
+    );
+    expect(html).toMatch(/^<div [^>]*><\/div>$/);
+    expect(html).toContain('aria-hidden="true"');
+    expect(html).toContain('data-testid="tutorial-ring"');
+    expect(text(html)).toBe('');
+  });
+
+  it('has no callout, note or popover in any piece', () => {
+    const pieces: ReactElement[] = [
+      createElement(FinishCard, { coarse: false }),
+      createElement(FinishCard, { coarse: true }),
+      createElement(RingFrame, { box: { top: 0, left: 0, width: 10, height: 10 } }),
+    ];
+    for (let index = 0; index <= STEPS.length; index += 1) {
+      for (const listOpen of [false, true]) {
+        const s = state(index, 0, listOpen);
+        pieces.push(createElement(GuideBody, { state: s, actions: ACTIONS, onFold: noop }));
+        pieces.push(createElement(PinCard, { state: s, actions: ACTIONS }));
+        for (const phone of [false, true]) {
+          for (const expanded of [false, true]) {
+            pieces.push(
+              createElement(StripBar, {
+                state: s,
+                actions: ACTIONS,
+                phone,
+                expanded,
+                onExpand: noop,
+                sheet: expanded
+                  ? createElement(GuideBody, { state: s, actions: ACTIONS })
+                  : undefined,
+              }),
+            );
+          }
+        }
+      }
+    }
+    for (const piece of pieces) expect(render(piece)).not.toMatch(CALLOUT);
+  });
+});

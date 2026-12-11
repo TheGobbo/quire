@@ -1,9 +1,31 @@
 import { readFile } from 'node:fs/promises';
 import { expect, type Locator, type Page, test } from './test';
 import { buildSampleEpub } from './fixtures';
-import { expectStill, startTutorialFromWelcome } from './helpers';
+import {
+  closeTutorialGuide,
+  expectRingOn,
+  expectValidPdfBuffer,
+  readDownloadBuffer,
+  startTutorialFromWelcome,
+  TUTORIAL_GUIDE_SURFACES,
+} from './helpers';
 
 const SAMPLE_EPUB = buildSampleEpub();
+
+/** `SAMPLE_MANIFEST.markerText`: the words the tutorial asks the learner to delete from Chapter I. */
+const MARKER_TEXT = 'REMOVE ME';
+/** `SAMPLE_MANIFEST.expected` for the tutorial book, as the telemetry attributes print them. */
+const SAMPLE = {
+  totalPages: '32',
+  totalSheets: '8',
+  shortTrailing: '2',
+  imageWarnings: 4,
+  centerfoldSheet: '4',
+  /** Imposed PDF pages: 8 sheets, front and back. */
+  imposedPdfPages: 16,
+};
+/** `TUTORIAL_STEP_COUNT`; the finish card reports one past it. */
+const STEP_COUNT = 6;
 
 async function expectInside(inner: Locator, outer: Locator) {
   const a = await inner.boundingBox();
@@ -15,127 +37,139 @@ async function expectInside(inner: Locator, outer: Locator) {
   expect(a!.y + a!.height).toBeLessThanOrEqual(b!.y + b!.height + 1);
 }
 
-/** Verifies the Guided Tour card sits completely inside the viewport with zero edge cropping. */
-async function expectTourInViewport(page: Page, context: string) {
-  const bounds = await page.evaluate(() => {
-    const card = document.querySelector<HTMLElement>('[data-testid="tour-bar"]');
-    if (!card) return null;
-    const r = card.getBoundingClientRect();
-    return {
-      left: r.left,
-      top: r.top,
-      right: r.right,
-      bottom: r.bottom,
-      vw: window.innerWidth,
-      vh: window.innerHeight,
-      placement: card.dataset.placement ?? null,
-    };
-  });
-  expect(bounds, `${context}: tour card visible`).not.toBeNull();
-  expect(bounds!.left, `${context}: left edge inside viewport`).toBeGreaterThanOrEqual(-0.5);
-  expect(bounds!.top, `${context}: top edge inside viewport`).toBeGreaterThanOrEqual(-0.5);
-  expect(bounds!.right, `${context}: right edge inside viewport`).toBeLessThanOrEqual(bounds!.vw + 0.5);
-  expect(bounds!.bottom, `${context}: bottom edge inside viewport`).toBeLessThanOrEqual(bounds!.vh + 0.5);
-}
-
-/**
- * Test ids of the navigation controls and the manuscript block in use (open in its editor or
- * focused) that the tour card overlaps. Each element counts by the part of it that its scroll
- * containers leave on screen.
- */
-async function tourCardOverlaps(page: Page): Promise<string[]> {
-  return page.evaluate(() => {
-    const card = document.querySelector('[data-testid="tour-bar"]')?.getBoundingClientRect();
-    if (!card) return ['tour-bar is missing'];
-    const shownRect = (el: HTMLElement) => {
-      let { left, top, right, bottom } = el.getBoundingClientRect();
-      for (let parent = el.parentElement; parent; parent = parent.parentElement) {
-        const style = getComputedStyle(parent);
-        if (!/auto|scroll|hidden|clip/.test(`${style.overflowX} ${style.overflowY}`)) continue;
-        const clip = parent.getBoundingClientRect();
-        left = Math.max(left, clip.left);
-        top = Math.max(top, clip.top);
-        right = Math.min(right, clip.right);
-        bottom = Math.min(bottom, clip.bottom);
-      }
-      return right > left && bottom > top ? { left, top, right, bottom } : null;
-    };
-    const guarded = document.querySelectorAll<HTMLElement>(
-      [
-        '[data-testid="left-tab-physical"]',
-        '[data-testid="left-tab-literary"]',
-        '[data-testid^="toggle-exclude-"]',
-        '[data-testid^="block-card-"]:has([data-testid^="block-editor-"])',
-        '[data-testid^="block-card-"]:focus-within',
-      ].join(', '),
-    );
-    return [...guarded]
-      .filter((el) => {
-        const r = el.checkVisibility() ? shownRect(el) : null;
-        return (
-          r !== null &&
-          r.left < card.right &&
-          r.right > card.left &&
-          r.top < card.bottom &&
-          r.bottom > card.top
-        );
-      })
-      .map((el) => el.dataset.testid ?? el.tagName);
-  });
-}
-
-/** The settled tour card covers no control, dialog chrome, navigation tab, or manuscript text. */
-async function expectTourCardClear(page: Page, context: string) {
-  await expectStill(page.getByTestId('tour-bar'));
-  await expectTourInViewport(page, context);
-  const audit = await page.evaluate(() =>
-    (
-      window as unknown as {
-        __quireAgent: {
-          auditLayout: () => { overlayOverlaps: unknown[]; occludedControls: unknown[] };
-        };
-      }
-    ).__quireAgent.auditLayout(),
-  );
-  expect(audit.occludedControls, `${context}: occluded controls`).toEqual([]);
-  expect(audit.overlayOverlaps, `${context}: overlay overlaps`).toEqual([]);
-  expect(await tourCardOverlaps(page), `${context}: tour card overlaps`).toEqual([]);
-}
-
-/** The tour card's placement data attributes and the boxes its layout is judged against. */
-async function tourCardGeometry(page: Page) {
-  return page.evaluate(() => {
-    const card = document.querySelector<HTMLElement>('[data-testid="tour-bar"]')!;
-    const c = card.getBoundingClientRect();
-    const shown = (sel: string) =>
-      [...document.querySelectorAll(sel)]
-        .map((el) => el.getBoundingClientRect())
-        .find((r) => r.width > 0 && r.height > 0) ?? null;
-    return {
-      placement: card.dataset.placement ?? null,
-      arrowEdge: card.dataset.arrowEdge ?? null,
-      arrow: parseFloat(getComputedStyle(card).getPropertyValue('--tour-arrow')),
-      card: { left: c.left, top: c.top, right: c.right, bottom: c.bottom, width: c.width, height: c.height },
-      ribbonBottom: shown('[data-testid^="ribbon-panel-"]')?.bottom ?? null,
-      paneRight: shown('[data-testid="left-pane"]')?.right ?? null,
-      vw: window.innerWidth,
-      vh: window.innerHeight,
-    };
-  });
-}
-
 async function bootStudio(page: Page) {
   await page.goto('/studio');
   await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
 }
 
-/** Tutorial book open on Quick Preview page 1 at `viewport`, tour still running on step 1. */
+/** Tutorial book open from the bookshelf's tutorial card at `viewport`, the guide on step 1. */
 async function openTutorialBook(page: Page, viewport: { width: number; height: number }) {
   await page.setViewportSize(viewport);
   await bootStudio(page);
   await startTutorialFromWelcome(page);
-  await expect(page.getByTestId('project-title')).toHaveText('The Canterville Ghost');
-  await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-quire-tour-step', '1');
+  await expect(page.getByTestId('project-title')).toHaveText('The Canterville Ghost', { timeout: 40_000 });
+  await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-tutorial-step', '1');
+}
+
+interface LayoutAudit {
+  clippedControls: Array<{ testId: string | null }>;
+  overlappingControls: unknown[];
+  occludedControls: Array<{ testId: string | null; coveredBy?: { testId: string | null } | null }>;
+  horizontalOverflows: Array<{ testId: string | null }>;
+}
+
+/** `auditLayout()` settles at zero clipped, overlapping, occluded and overflowing controls. */
+async function expectLayoutClean(page: Page, where: string) {
+  await expect
+    .poll(
+      async () => {
+        const report = await page.evaluate(() =>
+          (window as unknown as { __quireAgent: { auditLayout: () => LayoutAudit } }).__quireAgent.auditLayout(),
+        );
+        return {
+          clipped: report.clippedControls.map((c) => c.testId),
+          overlapping: report.overlappingControls,
+          occluded: report.occludedControls.map((c) => `${c.testId} under ${c.coveredBy?.testId ?? '?'}`),
+          overflow: report.horizontalOverflows.map((c) => c.testId),
+        };
+      },
+      { message: `${where}: layout audit` },
+    )
+    .toEqual({ clipped: [], overlapping: [], occluded: [], overflow: [] });
+}
+
+/**
+ * The guide adds no callout: its layer holds only the ring, the strip and its file input, no
+ * note or callout shows anywhere, and no row mark, pip or step-list mark carries a digit.
+ */
+async function expectQuietGuide(page: Page, where: string) {
+  const found = await page.evaluate((surfaces) => {
+    const host = document.querySelector('[data-testid="tutorial-layer-host"]');
+    const strays = Array.from(host?.children ?? [])
+      .filter((el) => !el.matches('[data-testid="tutorial-ring"], [data-testid="tutorial-strip"], input[type="file"]'))
+      .map((el) => el.outerHTML.slice(0, 80));
+    const guide = Array.from(document.querySelectorAll(surfaces));
+    const notes = guide.flatMap((el) =>
+      Array.from(el.querySelectorAll('[role="note"], [role="tooltip"], [role="dialog"]')).map((n) => n.outerHTML.slice(0, 80)),
+    );
+    const callouts = Array.from(document.querySelectorAll('[class*="callout" i], [data-testid*="callout"]')).map((el) =>
+      el.outerHTML.slice(0, 80),
+    );
+    const marks = Array.from(
+      document.querySelectorAll(
+        '[data-testid^="tutorial-row-"], [data-testid="tutorial-pips"], [data-testid="tutorial-step-list"] [role="option"] > [data-state]',
+      ),
+    )
+      .map((el) => el.textContent ?? '')
+      .filter((text) => /\d/.test(text));
+    return { strays, notes, callouts, marks };
+  }, TUTORIAL_GUIDE_SURFACES);
+  expect(found, `${where}: guide adds no callout and no numbered mark`).toEqual({
+    strays: [],
+    notes: [],
+    callouts: [],
+    marks: [],
+  });
+}
+
+/** The current step's checklist rows, in order, by `data-state`. */
+async function expectRows(page: Page, states: string[]) {
+  await expect
+    .poll(() =>
+      page
+        .locator('[data-testid="tutorial-dock"] [data-testid^="tutorial-row-"]')
+        .evaluateAll((els) => els.map((el) => el.getAttribute('data-state'))),
+    )
+    .toEqual(states);
+}
+
+/** The pinned card's or the strip's pips, in order, by `data-state`. */
+async function expectPips(page: Page, states: string[]) {
+  await expect
+    .poll(() =>
+      page
+        .locator('[data-testid="tutorial-pips"] [data-state]')
+        .evaluateAll((els) => els.map((el) => el.getAttribute('data-state'))),
+    )
+    .toEqual(states);
+}
+
+/** Every row of the step passed: the ring has nothing left to point at. */
+async function expectStepComplete(page: Page) {
+  await expect(page.getByTestId('tutorial-ring')).toHaveCount(0);
+}
+
+/** Opens the step list and jumps to the 1-based `step`; its starter puts the studio in place. */
+async function jumpToStep(page: Page, step: number) {
+  await page.getByTestId('tutorial-step-button').click();
+  await page.getByTestId('tutorial-step-list').getByRole('option').nth(step - 1).click();
+  await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-tutorial-step', String(step));
+}
+
+/** `testId`'s centre is not covered: the topmost element there sits inside `within`. */
+async function expectUncovered(page: Page, testId: string, within: string) {
+  const hit = await page.evaluate(
+    ({ testId, within }) => {
+      const el = document.querySelector(`[data-testid="${testId}"]`);
+      if (!el) return 'missing';
+      const r = el.getBoundingClientRect();
+      const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      return top?.closest(`[data-testid="${within}"]`) ? 'inside' : (top?.outerHTML.slice(0, 80) ?? 'nothing');
+    },
+    { testId, within },
+  );
+  expect(hit, `${testId} reachable`).toBe('inside');
+}
+
+async function pickOption(page: Page, selectTestId: string, option: string) {
+  await page.getByTestId(selectTestId).click();
+  await page.getByRole('option', { name: option, exact: true }).click();
+  await expect(page.getByTestId(selectTestId)).toContainText(option);
+}
+
+/** Imposed PDF page objects, counted from the page tree's leaf dictionaries. */
+function pdfPageCount(pdf: Buffer): number {
+  return (pdf.toString('latin1').match(/\/Type\s*\/Page(?![a-zA-Z])/g) ?? []).length;
 }
 
 /** How much of each page slot shows inside the stage's scroll viewport, and how centred it is. */
@@ -191,567 +225,413 @@ async function expectSoloPageFramedWhileZooming(page: Page, stageId: string, pag
   );
 }
 
-test.describe('Tutorial Mode, fitted spreads, command palette & UX polish', () => {
-  test('10-step Canterville Ghost tutorial stays crisp above dialogs, Back restores beacon, Smart Typography jumps to block, Impose Options, Signature Map & Quick Find complete their steps', async ({
+test.describe('Tutorial on the real engine, fitted spreads, command palette & UX polish', () => {
+  test('the tutorial walks the sample book to a print-ready PDF: the ring hops control to control, rows tick in order, and Escape never ends it', async ({
     page,
   }) => {
-    await bootStudio(page);
+    test.setTimeout(240_000);
+    await openTutorialBook(page, { width: 1366, height: 768 });
     const studio = page.locator('[data-quire-studio]');
+    const dock = page.getByTestId('tutorial-dock');
+    const step = (n: number) => expect(studio).toHaveAttribute('data-quire-tutorial-step', String(n));
 
-    // Welcome screen opens The Canterville Ghost on Step 1.
-    await startTutorialFromWelcome(page);
-    await expect(page.getByTestId('project-title')).toHaveText('The Canterville Ghost');
-    await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-quire-tour-step', '1');
-    await expect(page.getByTestId('tour-beacon')).toBeVisible();
-    // One calm footer on every step: Back (disabled on step 1) and Next. No "do it for me" buttons.
-    await expect(page.getByTestId('tour-prev')).toBeDisabled();
-    await expect(page.getByTestId('tour-next')).toHaveText('Next');
-    await expect(page.locator('[data-testid^="tour-action-"]')).toHaveCount(0);
+    // Step 1: Turn the pages. The rail stands right of the workspace.
+    await expect(dock).toBeVisible();
+    await expect(page.getByTestId('tutorial-step-button')).toHaveText(`Step 1 of ${STEP_COUNT}`);
+    await expect(page.getByTestId('tutorial-title')).toHaveText('Turn the pages');
+    await expectRows(page, ['current', 'upcoming', 'upcoming']);
+    await expectRingOn(page, 'btn-next-spread');
+    await expectQuietGuide(page, 'step 1');
+    await expectLayoutClean(page, 'step 1 rail at 1366');
 
-    // Step 1: click real Next Spread -> turns spread & auto-advances to Step 2.
-    const toolbar = page.getByTestId('preview-toolbar');
-    await expect(toolbar).toHaveAttribute('data-quire-spread-right-page', '1');
+    // The open step list names steps by title only, and Escape closes it back to its button.
+    await page.getByTestId('tutorial-step-button').click();
+    await expect(page.getByTestId('tutorial-step-list').getByRole('option')).toHaveCount(STEP_COUNT);
+    await expectQuietGuide(page, 'step list open');
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('tutorial-step-list')).toHaveCount(0);
+    await expect(page.getByTestId('tutorial-step-button')).toBeFocused();
+
+    // Escape with nothing open folds the rail to the strip; the tutorial stays on its step.
+    await page.keyboard.press('Escape');
+    const strip = page.getByTestId('tutorial-strip');
+    await expect(strip).toBeVisible();
+    await expect(dock).toHaveCount(0);
+    await step(1);
+    await strip.getByTestId('tutorial-expand').click();
+    await expect(dock).toBeVisible();
+    // Folding with the dock's own button hands focus to the strip's Expand button.
+    await dock.getByTestId('tutorial-expand').click();
+    await expect(strip.getByTestId('tutorial-expand')).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(dock).toBeVisible();
+
     await page.getByTestId('btn-next-spread').click();
-    await expect(toolbar).toHaveAttribute('data-quire-spread-left-page', '2');
-    await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-quire-tour-step', '2', {
-      timeout: 5_000,
-    });
-
-    // Step 2: switch to Text -> image blocks are non-editable cards (P0 guard!), delete REMOVE ME & save -> side-by-side Smart Typography (last card unblocked!) -> apply -> Step 3.
-    await expect(page.getByTestId('tour-beacon')).toBeVisible();
+    await expectRows(page, ['done', 'current', 'upcoming']);
+    await expectRingOn(page, 'view-mode-edit');
     await page.getByTestId('view-mode-edit').click();
-    await expect(page.getByTestId('text-edit-view')).toBeVisible();
-    const imgCard = page.locator('[data-testid^="image-block-card-"]').first();
-    await expect(imgCard).toBeVisible();
-    await expect(imgCard.locator('textarea')).toHaveCount(0);
-    // An inline image can be kept with the paragraph that follows it.
-    const imgBlockKey = (await imgCard.getAttribute('data-testid'))!.replace('image-block-card-', '');
-    await expect(page.getByTestId(`keep-with-next-${imgBlockKey}`)).toBeEnabled();
+    await expectRows(page, ['done', 'done', 'current']);
+    await expectRingOn(page, 'view-mode-spread');
+    await page.getByTestId('view-mode-spread').click();
+    await expectRows(page, ['done', 'done', 'done']);
+    await expectStepComplete(page);
+    await page.getByTestId('tutorial-next').click();
 
-    const firstBlock = page.locator('[data-testid^="block-editor-"]').first();
-    await expect(firstBlock).toHaveValue(/REMOVE ME/);
-    // Normal tutorial path (after Next Spread -> Text): REMOVE ME block must sit cleanly below
-    // the sticky chapter header, hide the dead Close button while clean, and keep focus on Discard.
-    await expect
-      .poll(async () =>
-        page.evaluate(() => {
-          const header = document.querySelector<HTMLElement>('[data-sticky-header]');
-          const card = document.querySelector<HTMLElement>('[data-testid^="block-card-"]');
-          if (!header || !card) return -999;
-          return Math.round(card.getBoundingClientRect().top - header.getBoundingClientRect().bottom);
-        }),
-      )
-      .toBeGreaterThanOrEqual(0);
-    await expect(page.locator('[data-testid^="cancel-block-"]')).toHaveCount(0);
-    const original = await firstBlock.inputValue();
-    await firstBlock.fill(`${original} temp`);
-    await page.locator('[data-testid^="cancel-block-"]').first().click();
-    await expect(firstBlock).toHaveValue(original);
-    await expect(page.locator(':focus')).toHaveAttribute('data-testid', /^block-editor-/);
-    await firstBlock.fill(original.replace('REMOVE ME ', ''));
-    await page.locator('[data-testid^="save-block-"]').first().click();
-    await expect(page.locator('[data-testid^="block-prose-"]').first()).not.toContainText(
-      /REMOVE ME/,
-    );
-
+    // Step 2: Fix a paragraph. The starter opens Chapter I; Text view opens on its marked paragraph.
+    await step(2);
+    await expectRows(page, ['current', 'upcoming']);
+    await expectRingOn(page, 'view-mode-edit');
+    await page.getByTestId('view-mode-edit').click();
+    const firstCard = page.locator('[data-testid^="block-card-"]').first();
+    const cardId = (await firstCard.getAttribute('data-testid'))!;
+    expect(cardId).toMatch(/^block-card-\d+-0$/);
+    await expectRingOn(page, cardId);
+    await firstCard.click();
+    const textarea = firstCard.locator('textarea');
+    const original = await textarea.inputValue();
+    expect(original).toContain(MARKER_TEXT);
+    await textarea.fill(original.replace(`${MARKER_TEXT} `, ''));
+    const saveId = cardId.replace('block-card-', 'save-block-');
+    await expectRingOn(page, saveId);
+    await page.getByTestId(saveId).click();
+    await expectRows(page, ['done', 'current']);
+    await expect(firstCard).not.toContainText(MARKER_TEXT);
+    // Text view brings the Edit tab forward, so the ring goes straight to its command.
+    await expect(page.getByTestId('ribbon-tab-edit')).toHaveAttribute('aria-selected', 'true');
+    await expectRingOn(page, 'ribbon-smart-typography');
     await page.getByTestId('ribbon-smart-typography').click();
-    const smartPanel = page.getByTestId('smart-typography-dialog');
-    await expect(smartPanel).toBeVisible();
-    // Auto-diff appears immediately, grouped by chapter; the chapter being edited opens on its
-    // Now/New cards, and clicking the LAST card is unblocked by the tour!
-    await expect(smartPanel).toContainText(/\d+ changes/);
-    await expect(smartPanel).toContainText(/Chapter/i);
-    await smartPanel.locator('[data-testid^="diff-card-"]').last().click();
-    // A chapter-only pass completes the step too, and the panel stays open for the next chapter.
-    await page.getByTestId('smart-scope-current').click();
-    await expect(smartPanel).toContainText(/\d+ changes/);
+    // Edit Review takes the right of the canvas, so the guide folds to its strip.
+    await expect(page.getByTestId('tutorial-strip')).toBeVisible();
+    await expectRingOn(page, 'btn-smart-apply');
     await page.getByTestId('btn-smart-apply').click();
-    await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-quire-tour-step', '3', {
-      timeout: 5_000,
-    });
-    await expect(smartPanel).toBeVisible();
-    // The whole-book pass curls the rest and closes the panel.
-    await page.getByTestId('smart-scope-current').click();
-    await page.getByTestId('btn-smart-apply').click();
-    await expect(smartPanel).toBeHidden();
+    await expectRows(page, ['done', 'done']);
+    await expectStepComplete(page);
+    await page.getByTestId('tutorial-next').click();
 
-    // Clicking Back returns to Step 2, keeps the beacon ring lit, and MUST NOT bounce back to Step 3!
-    await page.getByTestId('tour-prev').click();
-    await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-quire-tour-step', '2');
-    await expect(page.getByTestId('tour-beacon')).toBeVisible();
-    // A bounce starts as a celebration of the already-finished step; a settled card without one
-    // stays on Step 2.
-    await expectStill(page.getByTestId('tour-bar'));
-    await expect(page.getByTestId('tour-bar')).not.toHaveAttribute('data-celebrating', 'true');
-    await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-quire-tour-step', '2');
-    await page.getByTestId('tour-next').click();
-    await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-quire-tour-step', '3');
-
-    // Step 3: Structure -> open Rename dialog and verify tour stays in Top Layer above the dialog backdrop,
-    // ringing the dialog's exit (Save) with the card pointing at it.
-    await page.getByTestId('ribbon-tab-structure').click();
-    // The card beside the draft row in the sidebar faces it: its arrow sits on the left edge,
-    // level with the row's centre, and the card stays off the sidebar.
-    const draftRow = page.locator('[data-testid^="tree-node-"]', { hasText: '(draft)' }).first();
-    await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-placement', 'right');
-    await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-arrow-edge', 'left');
-    await expectStill(page.getByTestId('tour-bar'));
-    {
-      const row = (await draftRow.boundingBox())!;
-      const g = await tourCardGeometry(page);
-      expect(Math.abs(g.card.top + g.arrow - (row.y + row.height / 2))).toBeLessThanOrEqual(1);
-      expect(g.card.left).toBeGreaterThanOrEqual(row.x + row.width);
-      expect(g.card.left).toBeGreaterThanOrEqual(g.paneRight! - 0.5);
-    }
-    await page.getByTestId('ribbon-rename-node').click();
-    await expect(page.getByTestId('rename-node-dialog')).toBeVisible();
-    const tourInTopLayer = await page
-      .getByTestId('tour-bar')
-      .evaluate((el) => Boolean(el.closest('[popover]:popover-open')));
-    expect(tourInTopLayer).toBe(true);
-    const beacon = page.getByTestId('tour-beacon');
-    await expect(beacon).toBeVisible();
-    await expect(page.getByTestId('tour-bar')).not.toHaveAttribute('data-placement', 'corner');
-    const saveButton = page.getByTestId('confirm-rename-node');
-    // The ring glides into place, so poll until it surrounds the Save button.
-    await expect
-      .poll(async () => {
-        const save = await saveButton.boundingBox();
-        const ring = await beacon.boundingBox();
-        return Boolean(
-          save &&
-            ring &&
-            ring.x <= save.x &&
-            ring.y <= save.y &&
-            ring.x + ring.width >= save.x + save.width &&
-            ring.y + ring.height >= save.y + save.height,
-        );
-      })
-      .toBe(true);
-    // Clicking the tour card never closes the dialog.
-    await page.getByTestId('tour-title').click();
-    await expect(page.getByTestId('rename-node-dialog')).toBeVisible();
-    await page.getByTestId('rename-node-dialog').getByRole('button', { name: 'Cancel' }).click();
-
-    // Rename the draft chapter through the real dialog.
-    await page.locator('[data-testid^="tree-node-"]', { hasText: '(draft)' }).first().click();
-    await page.getByTestId('ribbon-rename-node').click();
-    const renameTitle = page.getByTestId('rename-node-title');
-    await renameTitle.fill((await renameTitle.inputValue()).replace(/\s*\(draft\)/i, ''));
-    await page.getByTestId('confirm-rename-node').click();
-    await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-celebrating', 'true');
-    await expectStill(page.getByTestId('tour-bar'));
-    await expectTourInViewport(page, 'step 3 celebration after rename dialog');
-    await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-quire-tour-step', '4', {
-      timeout: 5_000,
-    });
-
-    // Step 4: Typeset -> Book Options (tour docks cleanly above xl dialog; Headers clickable; real TOC chapters; independent Binding vs Text flow) -> Compile Book -> Step 5.
+    // Step 3: Style and compile.
+    await step(3);
+    await expectRows(page, ['current', 'upcoming', 'upcoming']);
+    await expectRingOn(page, 'ribbon-tab-typeset');
     await page.getByTestId('ribbon-tab-typeset').click();
+    await expectRingOn(page, 'btn-more-typeset-options');
     await page.getByTestId('btn-more-typeset-options').click();
-    await expect(page.getByTestId('typeset-craft-dialog')).toBeVisible();
-    await page.getByTestId('switch-headers').click();
-    await page.getByTestId('switch-headers').click();
-    await page.getByTestId('switch-toc-enabled').click();
-    await expect(page.getByTestId('book-options-preview')).toContainText(/Chapter I/i);
-    await page.getByTestId('switch-toc-enabled').click();
-    await page.getByTestId('typeset-craft-dialog').getByRole('button', { name: 'Close' }).click();
-    await expectTourInViewport(page, 'step 4 immediately after closing Book Options');
+    const bookOptions = page.getByTestId('typeset-craft-dialog');
+    await expect(bookOptions).toBeVisible();
+    await expectRows(page, ['done', 'current', 'upcoming']);
+    await expectRingOn(page, 'select-page-number-position');
+    // The dialog opens beside the rail, which stays lit above the backdrop and reachable.
+    await expect(dock).toHaveAttribute('data-lit', '');
+    const [railBox, dialogBox] = [(await dock.boundingBox())!, (await bookOptions.boundingBox())!];
+    expect(dialogBox.x + dialogBox.width).toBeLessThanOrEqual(railBox.x + 1);
+    await expectUncovered(page, 'tutorial-next', 'tutorial-dock');
+    await expectUncovered(page, 'tutorial-step-button', 'tutorial-dock');
+    await expectQuietGuide(page, 'step 3 Book Options');
+    await expectLayoutClean(page, 'step 3 Book Options at 1366');
+
+    // Escape inside Book Options closes the dialog only; the opened row stays ticked.
+    await page.keyboard.press('Escape');
+    await expect(bookOptions).toHaveCount(0);
+    await step(3);
+    await expect(dock).toBeVisible();
+    await expectRows(page, ['done', 'current', 'upcoming']);
+    await expectRingOn(page, 'btn-more-typeset-options');
+    await page.getByTestId('btn-more-typeset-options').click();
+    await expectRingOn(page, 'select-page-number-position');
+
+    await pickOption(page, 'select-page-number-position', 'Top outer');
+    await expectRows(page, ['done', 'done', 'current']);
+    await expectRingOn(page, 'book-options-close');
+    await page.getByTestId('book-options-close').click();
+    await expect(bookOptions).toHaveCount(0);
+    await expectRingOn(page, 'ribbon-compile-book');
     await page.getByTestId('ribbon-compile-book').click();
-    await expect(studio).toHaveAttribute('data-quire-compile-state', 'ready', { timeout: 40_000 });
-    await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-quire-tour-step', '5', {
-      timeout: 5_000,
-    });
+    await expectRows(page, ['done', 'done', 'done']);
+    await expect(studio).toHaveAttribute('data-quire-compile-state', 'ready');
+    // Top outer moves the folio without changing the page count.
+    await expect(studio).toHaveAttribute('data-quire-pages', SAMPLE.totalPages);
+    await expectStepComplete(page);
+    await page.getByTestId('tutorial-next').click();
 
-    // Step 5: Spacious Illustrations Studio preview -> close -> auto-advances to Step 6.
-    await page.getByTestId('ribbon-tab-edit').click();
-    await page.getByTestId('ribbon-open-images').click();
-    await expect(page.getByTestId('images-dialog')).toBeVisible();
-    await expect(page.getByTestId('image-page-preview')).toBeVisible();
-    await page.getByTestId('images-dialog').getByRole('radio', { name: 'Plate' }).click();
-    await expect(page.getByTestId('image-page-preview')).toHaveAttribute(
-      'data-placement',
-      'full_page_plate',
-    );
-    await page.getByTestId('images-dialog').getByRole('button', { name: 'Close' }).click();
-    await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-celebrating', 'true');
-    await expectStill(page.getByTestId('tour-bar'));
-    await expectTourInViewport(page, 'step 5 celebration after Images dialog');
-    await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-quire-tour-step', '6', {
-      timeout: 5_000,
-    });
-    await expectTourInViewport(page, 'step 6 arrival after Images celebration');
+    // Step 4: Tighten chapter endings. The inspector opens with every section closed.
+    await step(4);
+    await expectRows(page, ['current', 'upcoming', 'upcoming']);
+    await expect(studio).toHaveAttribute('data-quire-short-trailing', SAMPLE.shortTrailing);
+    await expectRingOn(page, 'status-inspector-toggle');
+    await page.getByTestId('status-inspector-toggle').click();
+    const inspector = page.getByTestId('craft-inspector');
+    await expect(inspector).toBeVisible();
+    // At 1280px and up the guide shares the inspector's column as a compact card above its header.
+    const pin = inspector.getByTestId('tutorial-pin');
+    await expect(pin).toBeVisible();
+    await expect(dock).toHaveCount(0);
+    const pinBox = (await pin.boundingBox())!;
+    const headerClose = (await page.getByTestId('craft-inspector-close').boundingBox())!;
+    expect(pinBox.y + pinBox.height).toBeLessThanOrEqual(headerClose.y + 1);
+    await expectInside(pin, inspector);
+    const trailingHead = page.getByTestId('inspector-tab-trailing');
+    await expect(trailingHead).toHaveAttribute('aria-expanded', 'false');
+    await expectPips(page, ['done', 'current', 'upcoming']);
+    await expectRingOn(page, 'inspector-tab-trailing');
+    await expectQuietGuide(page, 'step 4 pinned card');
+    await expectLayoutClean(page, 'step 4 pinned card at 1366');
 
-    // Step 6: Impose Sheets -> Impose Options -> Signatures Map (Text / Blank / Flyleaf), blank placement & flyleaves work live!
+    // Escape with the inspector open closes the inspector only.
+    await page.keyboard.press('Escape');
+    await expect(inspector).toHaveCount(0);
+    await step(4);
+    await expect(dock).toBeVisible();
+    await expectRingOn(page, 'status-inspector-toggle');
+    await page.getByTestId('status-inspector-toggle').click();
+    await expect(trailingHead).toHaveAttribute('aria-expanded', 'false');
+    await expectRingOn(page, 'inspector-tab-trailing');
+    await trailingHead.click();
+    await expectPips(page, ['done', 'done', 'current']);
+    await expectRingOn(page, 'inspector-nudge-apply');
+    await page.getByTestId('inspector-nudge-apply').click();
+    await expectPips(page, ['done', 'done', 'done']);
+    await expect(studio).toHaveAttribute('data-quire-short-trailing', '0');
+    await expect(studio).toHaveAttribute('data-quire-pages', SAMPLE.totalPages);
+    await expect(studio).toHaveAttribute('data-quire-sheets', SAMPLE.totalSheets);
+    await expectStepComplete(page);
+    await page.getByTestId('tutorial-pin').getByTestId('tutorial-next').click();
+
+    // Step 5: Prepare sheets for folding. Its starter closes the inspector, so the full rail
+    // comes back for the rest of the tutorial.
+    await step(5);
+    await expect(inspector).toHaveCount(0);
+    await expect(dock).toBeVisible();
+    await expect(page.getByTestId('tutorial-pin')).toHaveCount(0);
+    await expectRows(page, ['current', 'upcoming', 'upcoming']);
+    await expectRingOn(page, 'ribbon-tab-impose');
     await page.getByTestId('ribbon-tab-impose').click();
-    await page.getByTestId('ribbon-impose-view').click();
-    await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible({ timeout: 40_000 });
-    await expect(page.getByTestId('imposed-warnings-banner')).toHaveCount(0);
-    // Imposing alone does not finish the step: Impose Options and the Signatures Map are still to be opened.
-    await expect(page.getByTestId('tour-done-badge')).toHaveCount(0);
-
-    // Toggling an imposition mark auto-reimposes in place without resetting to an empty prompt.
-    await page.getByTestId('switch-fold-marks').click();
-    await expect(page.getByTestId('imposed-empty-stage')).toHaveCount(0);
-    await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible();
-    await expect(studio).toHaveAttribute('data-quire-compile-state', 'ready', { timeout: 20_000 });
-
-    // Impose Options gets its own guidance (never the generic "Close the dialog" hint), and
-    // turning sewing marks on scrolls the station fields it reveals into view.
+    await expectRingOn(page, 'ribbon-impose-options');
     await page.getByTestId('ribbon-impose-options').click();
     const imposeOptions = page.getByTestId('impose-options-dialog');
     await expect(imposeOptions).toBeVisible();
-    await expect(page.getByTestId('tour-body')).toContainText('Sewing station marks');
-    await page.getByTestId('select-sewing-mode').click();
-    await page.getByRole('option', { name: /Outside spine/i }).click();
-    await expect(page.getByTestId('input-sewing-stations')).toBeInViewport({ ratio: 1 });
-    await imposeOptions.getByRole('button', { name: 'Close' }).last().click();
-    await expect(imposeOptions).toBeHidden();
-    await expect(studio).toHaveAttribute('data-quire-compile-state', 'ready', { timeout: 20_000 });
-    await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-quire-tour-step', '6');
-    await expect(page.getByTestId('tour-done-badge')).toHaveCount(0);
+    await expectRows(page, ['done', 'current', 'upcoming']);
+    await expectRingOn(page, 'select-sewing-mode');
+    await expect(dock).toHaveAttribute('data-lit', '');
+    await expectQuietGuide(page, 'step 5 Impose Options');
+    await expectLayoutClean(page, 'step 5 Impose Options at 1366');
+    await pickOption(page, 'select-sewing-mode', 'Signature centerfold');
+    await expectRows(page, ['done', 'done', 'current']);
+    await expectRingOn(page, 'impose-options-close');
+    await page.getByTestId('impose-options-close').click();
+    await expect(imposeOptions).toHaveCount(0);
+    await expectRingOn(page, 'ribbon-impose-view');
+    await page.getByTestId('ribbon-impose-view').click();
+    await expectRows(page, ['done', 'done', 'done']);
+    await expect(studio).toHaveAttribute('data-quire-canvas-view', 'imposed');
+    await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible();
+    await expectStepComplete(page);
+    await page.getByTestId('tutorial-next').click();
 
-    // Add 1 front flyleaf in the Signatures Map and verify it reflects 2 flyleaf pages live.
-    await page.getByTestId('ribbon-signatures-map').click();
-    const sigMap = page.getByTestId('signatures-dialog');
-    await expect(sigMap).toBeVisible();
-    // With the map open the tour docks to it and rings its exit button.
-    await expect(page.getByTestId('tour-beacon')).toBeVisible();
-    await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-docked', 'true');
-    const legend = page.getByTestId('sig-dialog-legend');
-    await expect(legend).toContainText(/Flyleaf/i);
-    const frontFly = page.getByTestId('sig-dialog-front-flyleaves');
-    await frontFly.fill('1');
-    await frontFly.press('Enter');
-    await expect(legend).toContainText(/Flyleaf \(2\)/i, { timeout: 20_000 });
-    await sigMap.getByRole('button', { name: 'Close' }).last().click();
-    await expect(sigMap).toBeHidden();
-    await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-celebrating', 'true');
-    await expectStill(page.getByTestId('tour-bar'));
-    await expectTourInViewport(page, 'step 6 celebration after Signatures Map');
-    // Closing the map completes the step and the tour moves on by itself to the views (Step 7).
-    await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-quire-tour-step', '7', {
-      timeout: 5_000,
+    // Step 6: Export. The starter turns the Sheets view to the back of the centre-fold sheet,
+    // where the sewing marks print.
+    await step(6);
+    const sheetBar = page.getByTestId('imposed-toolbar');
+    await expect(sheetBar).toHaveAttribute('data-quire-sheet-index', SAMPLE.centerfoldSheet);
+    await expect(sheetBar).toHaveAttribute('data-quire-sheet-side', 'back');
+    await expectRows(page, ['current', 'upcoming']);
+    await expectRingOn(page, 'ribbon-impose-download');
+    await page.getByTestId('ribbon-impose-download').click();
+    const preflight = page.getByTestId('export-preflight-dialog');
+    await expect(preflight).toBeVisible();
+    // The sample's borderline illustrations are the only open notes.
+    await expect(preflight.locator('li')).toHaveCount(SAMPLE.imageWarnings);
+    await expect(studio).toHaveAttribute('data-quire-image-warnings', String(SAMPLE.imageWarnings));
+    await expectRows(page, ['done', 'current']);
+    await expectRingOn(page, 'preflight-download-anyway');
+    await expectQuietGuide(page, 'step 6 preflight');
+    await expectLayoutClean(page, 'step 6 preflight at 1366');
+    const download = page.waitForEvent('download');
+    await page.getByTestId('preflight-download-anyway').click();
+    const pdf = await readDownloadBuffer(await download);
+    expectValidPdfBuffer(pdf, 100_000);
+    expect(pdfPageCount(pdf), 'imposed PDF pages').toBe(SAMPLE.imposedPdfPages);
+    await expectRows(page, ['done', 'done']);
+    await expectStepComplete(page);
+    await page.getByTestId('tutorial-next').click();
+
+    // Finish: a quiet card, no animation and no confetti canvas.
+    await step(STEP_COUNT + 1);
+    const finish = page.getByTestId('tutorial-finish');
+    await expect(finish).toBeVisible();
+    await expect(page.getByTestId('tutorial-title')).toHaveText('Your book is ready to print.');
+    // A button's hover transition may still run; a keyframe animation would be the card's own.
+    const motion = await page.evaluate(() => ({
+      animations: document
+        .querySelector('[data-testid="tutorial-dock"]')!
+        .getAnimations({ subtree: true })
+        .filter((a) => !(a instanceof CSSTransition)).length,
+      fixedCanvases: Array.from(document.querySelectorAll('canvas')).filter(
+        (c) => getComputedStyle(c).position === 'fixed',
+      ).length,
+    }));
+    expect(motion).toEqual({ animations: 0, fixedCanvases: 0 });
+    await expectQuietGuide(page, 'finish');
+    await expectLayoutClean(page, 'finish card at 1366');
+    // Reaching the card finishes the tutorial; a reload or a close here never offers step 6 again.
+    const reached = await page.evaluate(() => JSON.parse(window.localStorage.getItem('quire.tutorial') ?? 'null'));
+    expect(reached).toMatchObject({ status: 'done', step: STEP_COUNT, total: STEP_COUNT });
+
+    // Done ends the tutorial for good: the record says done, and nothing offers to resume it.
+    await page.getByTestId('tutorial-finish-done').click();
+    await expect(page.locator(TUTORIAL_GUIDE_SURFACES)).toHaveCount(0);
+    await expect(page.getByTestId('btn-tutorial')).toHaveCount(0);
+    const progress = await page.evaluate(() => JSON.parse(window.localStorage.getItem('quire.tutorial') ?? 'null'));
+    expect(progress).toMatchObject({ status: 'done', step: STEP_COUNT, total: STEP_COUNT });
+
+    await page.getByTestId('ribbon-tab-file').click();
+    await page.getByTestId('ribbon-close-book').click();
+    const confirmClose = page.getByTestId('confirm-close-book');
+    const shell = page.getByTestId('welcome-dropzone');
+    await expect(shell.or(confirmClose)).toBeVisible();
+    if (await confirmClose.isVisible()) await confirmClose.click();
+    await expect(shell).toHaveAttribute('data-landing-state', 'shelf');
+    await expect(page.getByTestId('welcome-tutorial-card')).toHaveCount(0);
+    await expect(page.getByTestId('welcome-tutorial-replay')).toBeVisible();
+  });
+
+  test('the close button ends the tutorial at any step and the top-bar button reopens it there', async ({ page }) => {
+    await openTutorialBook(page, { width: 1366, height: 768 });
+    const studio = page.locator('[data-quire-studio]');
+    await page.getByTestId('tutorial-next').click();
+    await expect(studio).toHaveAttribute('data-quire-tutorial-step', '2');
+    await closeTutorialGuide(page);
+    const progress = await page.evaluate(() => JSON.parse(window.localStorage.getItem('quire.tutorial') ?? 'null'));
+    expect(progress).toMatchObject({ status: 'active', step: 2, total: STEP_COUNT });
+
+    await page.getByTestId('btn-tutorial').click();
+    await expect(studio).toHaveAttribute('data-quire-tutorial-step', '2');
+    await expect(page.getByTestId('tutorial-dock')).toBeVisible();
+    await expect(page.getByTestId('tutorial-title')).toHaveText('Fix a paragraph');
+  });
+
+  test('the finish card ends the tutorial: closing it leaves nothing to resume', async ({ page }) => {
+    test.setTimeout(180_000);
+    await openTutorialBook(page, { width: 1366, height: 768 });
+    await jumpToStep(page, STEP_COUNT);
+    await page.getByTestId('tutorial-next').click();
+    await expect(page.getByTestId('tutorial-finish')).toBeVisible();
+    await closeTutorialGuide(page);
+    await expect(page.getByTestId('btn-tutorial')).toHaveCount(0);
+    const progress = await page.evaluate(() => JSON.parse(window.localStorage.getItem('quire.tutorial') ?? 'null'));
+    expect(progress).toMatchObject({ status: 'done', step: STEP_COUNT, total: STEP_COUNT });
+  });
+
+  test('Import a file on the finish card ends the tutorial and opens the picked book', async ({ page }) => {
+    test.setTimeout(180_000);
+    await openTutorialBook(page, { width: 1366, height: 768 });
+    await jumpToStep(page, STEP_COUNT);
+    await page.getByTestId('tutorial-next').click();
+    await expect(page.getByTestId('tutorial-finish')).toBeVisible();
+
+    const chooser = page.waitForEvent('filechooser');
+    await page.getByTestId('tutorial-finish-import').click();
+    await expect(page.locator(TUTORIAL_GUIDE_SURFACES)).toHaveCount(0);
+    const progress = await page.evaluate(() => JSON.parse(window.localStorage.getItem('quire.tutorial') ?? 'null'));
+    expect(progress).toMatchObject({ status: 'done', step: STEP_COUNT });
+    await (await chooser).setFiles({
+      name: 'after-tutorial.epub',
+      mimeType: 'application/epub+zip',
+      buffer: buildSampleEpub({ title: 'After the Tutorial', chapters: 2, paragraphsPerChapter: 3 }),
     });
-    await expectTourInViewport(page, 'step 7 arrival after Signatures Map');
+    const replace = page.getByTestId('confirm-replace-book');
+    const imported = page.getByTestId('project-title').filter({ hasText: 'After the Tutorial' });
+    await expect(imported.or(replace)).toBeVisible({ timeout: 30_000 });
+    if (await replace.isVisible()) await replace.click();
+    await expect(imported).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId('btn-tutorial')).toHaveCount(0);
+  });
 
-    // Non-printing fold guides show while Guides is on, and the pill toggle hides them.
-    const foldGuides = page.getByTestId('sheet-fold-guides');
-    await expect(foldGuides).toHaveCount(1);
-    await expect(foldGuides).toBeVisible();
-    await expect(foldGuides.locator('line')).not.toHaveCount(0);
-    await page.getByTestId('toggle-print-guides').click();
-    await expect(foldGuides).toHaveCount(0);
-    await page.getByTestId('toggle-print-guides').click();
-    await expect(foldGuides).toHaveCount(1);
+  test('at 1024px the guide folds to a one-line strip under dialogs and beside the open inspector', async ({ page }) => {
+    await openTutorialBook(page, { width: 1024, height: 768 });
+    const dock = page.getByTestId('tutorial-dock');
+    const strip = page.getByTestId('tutorial-strip');
+    await expect(dock).toBeVisible();
+    await expectLayoutClean(page, 'step 1 rail at 1024');
 
-    // Step 7: Sheets is already showing; once Text and Spread were seen too the tour moves on.
-    await expect(page.getByTestId('tour-beacon')).toBeVisible();
-    await page.getByTestId('view-mode-edit').click();
-    await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-quire-tour-step', '7');
-    await page.getByTestId('view-mode-spread').click();
-    await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-quire-tour-step', '8', {
-      timeout: 5_000,
-    });
+    // Too narrow to keep a dialog beside the rail: the strip sits at the dialog's foot.
+    await jumpToStep(page, 3);
+    await page.getByTestId('ribbon-tab-typeset').click();
+    await page.getByTestId('btn-more-typeset-options').click();
+    const bookOptions = page.getByTestId('typeset-craft-dialog');
+    await expect(bookOptions).toBeVisible();
+    await expect(strip).toBeVisible();
+    await expect(dock).toHaveCount(0);
+    const dialogBox = (await bookOptions.boundingBox())!;
+    const footBox = (await strip.boundingBox())!;
+    expect(dialogBox.y + dialogBox.height).toBeLessThanOrEqual(footBox.y + 1);
+    expect(footBox.height).toBeLessThanOrEqual(48);
+    await expectRingOn(page, 'select-page-number-position');
+    await expectQuietGuide(page, 'step 3 Book Options at 1024');
+    await expectLayoutClean(page, 'step 3 Book Options at 1024');
+    await page.getByTestId('book-options-close').click();
+    await expect(dock).toBeVisible();
 
-    // Step 8: highlights live status telemetry separately from Craft Inspector; completes once closed.
-    await expect(page.getByTestId('tour-done-badge')).toHaveCount(0);
-    await expect(page.getByTestId('tour-info-beacon')).toBeVisible();
-    await expect(page.getByTestId('tour-beacon')).toBeVisible();
+    // The inspector takes the right of the canvas; under 1280px the guide is the strip, not a pin.
+    await jumpToStep(page, 4);
+    await expectRingOn(page, 'status-inspector-toggle');
     await page.getByTestId('status-inspector-toggle').click();
     await expect(page.getByTestId('craft-inspector')).toBeVisible();
-    await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-quire-tour-step', '8');
-    await expect(page.getByTestId('tour-info-beacon')).toHaveCount(0);
-    await page.getByTestId('craft-inspector-close').click();
-    await expect(page.getByTestId('craft-inspector')).toBeHidden();
-    await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-quire-tour-step', '9', {
-      timeout: 5_000,
-    });
-
-    // Tour card clears the open Impose ribbon panel vertically instead of covering ribbon controls.
-    await page.getByTestId('ribbon-tab-impose').click();
-    await expect
-      .poll(async () => {
-        const ribbonBox = await page.getByTestId('ribbon-panel-impose').boundingBox();
-        const tourBox = await page.getByTestId('tour-bar').boundingBox();
-        return Boolean(ribbonBox && tourBox && tourBox.y >= ribbonBox.y + ribbonBox.height - 1);
-      })
-      .toBe(true);
-
-    // Clicking Download Sheets PDF with active craft warnings opens the Preflight dialog.
-    await page.getByTestId('ribbon-impose-download').click();
-    await expect(page.getByTestId('export-preflight-dialog')).toBeVisible();
-    await page.getByTestId('preflight-inspect').click();
-    await expect(page.getByTestId('export-preflight-dialog')).toBeHidden();
-    await expect(page.getByTestId('craft-inspector')).toBeVisible();
-
-    // Step 9: Save .quire (File tab) -> Step 10: Quick Find.
-    await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-quire-tour-step', '9');
-    await page.getByTestId('ribbon-tab-file').click();
-    const hornResponsePromise = page.waitForResponse((res) =>
-      /\/assets\/party-horn-[^/]+\.mp3$/i.test(new URL(res.url()).pathname),
-    );
-    await page.getByTestId('tour-next').click();
-    await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-quire-tour-step', '10');
-    const hornResponse = await hornResponsePromise;
-    expect(hornResponse.status()).toBe(200);
-    expect(hornResponse.headers()['content-type']).toMatch(/^audio\/mpeg\b/i);
-    const finish = page.getByTestId('tour-next');
-    await expect(finish).toHaveText('Finish');
-
-    // Step 10 is not done on arrival: it rings the Quick Find button until a search is typed.
-    await expect(page.getByTestId('tour-done-badge')).toHaveCount(0);
-    await expect(finish).toHaveAttribute('data-q-variant', 'secondary');
-    await expect(page.getByTestId('tour-beacon')).toBeVisible();
-    await page.getByTestId('btn-command-palette').click();
-    const palette = page.getByTestId('command-palette');
-    await expect(palette).toBeVisible();
-    // The open palette gets its own guidance, and the tour never takes the keyboard from it.
-    await expect(page.getByTestId('tour-body')).toContainText('Type a setting');
-    const paletteInput = page.getByTestId('command-palette-input');
-    await expect(paletteInput).toBeFocused();
-    await page.keyboard.type('sewing');
-    await expect(paletteInput).toHaveValue('sewing');
-    await expect(page.getByTestId('palette-item-sewing-marks')).toBeVisible();
-    // Searching completes the step: Done badge, Finish highlighted, palette still usable.
-    await expect(page.getByTestId('tour-done-badge')).toBeVisible();
-    await expect(finish).toHaveAttribute('data-q-variant', 'primary');
-    await page.keyboard.press('Escape');
-    await expect(palette).toBeHidden();
-    await expect(page.getByTestId('tour-done-badge')).toBeVisible();
-    // With nothing left to point at, the last card sits centred in the viewport with no arrow.
-    await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-placement', 'center');
-    await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-arrow-edge', 'none');
-    await expect(page.getByTestId('tour-beacon')).toHaveCount(0);
-    await expectStill(page.getByTestId('tour-bar'));
-    {
-      const g = await tourCardGeometry(page);
-      expect(Math.abs(g.card.left + g.card.width / 2 - g.vw / 2)).toBeLessThanOrEqual(1);
-      expect(Math.abs(g.card.top + g.card.height / 2 - g.vh / 2)).toBeLessThanOrEqual(1);
-    }
-    await finish.click();
-    const burst = page.getByTestId('tour-finish-burst');
-    await expect(burst).toBeVisible();
-    expect(await burst.evaluate((el) => el.tagName.toLowerCase())).toBe('canvas');
-    await expect(page.getByTestId('tour-bar')).toBeHidden();
-    await expect(studio).toHaveAttribute('data-quire-tour-step', '');
-    // Canvas burst sits in the Top Layer with pointer-events: none and must add zero audit issues.
-    const burstAudit = await page.evaluate(() =>
-      (
-        window as unknown as {
-          __quireAgent: {
-            auditLayout: () => {
-              overlayOverlaps: unknown[];
-              occludedControls: unknown[];
-              horizontalOverflows: unknown[];
-              runtimeErrors: unknown[];
-            };
-          };
-        }
-      ).__quireAgent.auditLayout(),
-    );
-    expect(burstAudit.overlayOverlaps).toEqual([]);
-    expect(burstAudit.occludedControls).toEqual([]);
-    expect(burstAudit.horizontalOverflows).toEqual([]);
-    expect(burstAudit.runtimeErrors).toEqual([]);
-    await expect(burst).toBeHidden({ timeout: 4_500 });
+    await expect(strip).toBeVisible();
+    await expect(dock).toHaveCount(0);
+    await expect(page.getByTestId('tutorial-pin')).toHaveCount(0);
+    const stripBox = (await strip.boundingBox())!;
+    expect(stripBox.height).toBeLessThanOrEqual(48);
+    expect(stripBox.x).toBeGreaterThanOrEqual(0);
+    expect(stripBox.x + stripBox.width).toBeLessThanOrEqual(1024);
+    const statusBox = (await page.getByTestId('status-bar').boundingBox())!;
+    expect(stripBox.y + stripBox.height).toBeLessThanOrEqual(statusBox.y + 1);
+    await expectPips(page, ['done', 'current', 'upcoming']);
+    await expectRingOn(page, 'inspector-tab-trailing');
+    await page.getByTestId('inspector-tab-trailing').click();
+    await expectRingOn(page, 'inspector-nudge-apply');
+    await expectQuietGuide(page, 'step 4 strip at 1024');
+    await expectLayoutClean(page, 'step 4 strip at 1024');
   });
 
-  for (const viewport of [
-    { width: 1366, height: 768 },
-    { width: 1024, height: 768 },
-  ]) {
-    test(`tour Step 2 card floats clear of the navigation pane and the paragraph in use, then right under the ribbon for Smart Typography, at ${viewport.width}x${viewport.height}`, async ({
-      page,
-    }) => {
-      await openTutorialBook(page, viewport);
-      const tour = page.getByTestId('tour-bar');
-      await page.getByTestId('btn-next-spread').click();
-      await expect(tour).toHaveAttribute('data-quire-tour-step', '2', { timeout: 5_000 });
-
-      // Text view: the card points at the paragraph to fix.
-      await page.getByTestId('view-mode-edit').click();
-      await expect(page.getByTestId('text-edit-view')).toBeVisible();
-      const firstBlock = page.locator('[data-testid^="block-editor-"]').first();
-      await expect(firstBlock).toHaveValue(/REMOVE ME/);
-      await expectTourCardClear(page, 'step 2 on the paragraph to fix');
-      await expect(tour).not.toHaveAttribute('data-placement', 'banner');
-
-      // While the fix is unsaved, the card points at the block's Save button.
-      await firstBlock.fill((await firstBlock.inputValue()).replace('REMOVE ME ', ''));
-      await expectTourCardClear(page, 'step 2 on the Save button');
-      await expect(tour).not.toHaveAttribute('data-placement', 'banner');
-
-      // After the save, the card points at Smart Typography in the ribbon.
-      await page.locator('[data-testid^="save-block-"]').first().click();
-      await expect(page.locator('[data-testid^="block-prose-"]').first()).not.toContainText(
-        /REMOVE ME/,
-      );
-      await expect(tour).toHaveAttribute('data-quire-tour-step', '2');
-      const smart = page.getByTestId('ribbon-smart-typography');
-      await expect
-        .poll(async () => {
-          const ring = await page.getByTestId('tour-beacon').boundingBox();
-          const btn = await smart.boundingBox();
-          return Boolean(ring && btn && ring.x <= btn.x && ring.x + ring.width >= btn.x + btn.width);
-        })
-        .toBe(true);
-      // The card sits right under the ribbon, over the canvas and off the navigation pane, with
-      // its arrow on the top edge as close to the button as that edge allows. Staying that close
-      // to its target, it may cover the start of the paragraph just saved, and only that: the
-      // pointer moves onto the card, as a reader's does, and the paragraph tools fade out.
-      await expectStill(tour);
-      await page.getByTestId('tour-title').hover();
-      await expectStill(tour);
-      await expect(tour).toHaveAttribute('data-placement', 'below');
-      await expect(tour).toHaveAttribute('data-arrow-edge', 'top');
-      const g = await tourCardGeometry(page);
-      expect(Math.abs(g.card.top - (g.ribbonBottom! + 14)), 'card right under the ribbon').toBeLessThanOrEqual(1);
-      expect(g.card.left, 'card off the navigation pane').toBeGreaterThanOrEqual(g.paneRight! + 13);
-      const btn = (await smart.boundingBox())!;
-      const toward = Math.min(Math.max(20, btn.x + btn.width / 2 - g.card.left), g.card.width - 20);
-      expect(Math.abs(g.arrow - toward), 'arrow toward Smart Typography').toBeLessThanOrEqual(1);
-      await expectTourInViewport(page, 'step 2 on Smart Typography');
-      const audit = await page.evaluate(() =>
-        (
-          window as unknown as {
-            __quireAgent: {
-              auditLayout: () => {
-                overlayOverlaps: unknown[];
-                occludedControls: Array<{ testId?: string }>;
-              };
-            };
-          }
-        ).__quireAgent.auditLayout(),
-      );
-      const savedParagraph = /^block-card-\d+-0$/;
-      expect(audit.occludedControls.filter((c) => !savedParagraph.test(c.testId ?? ''))).toEqual([]);
-      expect(audit.overlayOverlaps).toEqual([]);
-      expect((await tourCardOverlaps(page)).filter((id) => !savedParagraph.test(id))).toEqual([]);
-    });
-  }
-
-  for (const viewport of [
-    { width: 1366, height: 768 },
-    { width: 1024, height: 768 },
-    { width: 900, height: 700 },
-    { width: 760, height: 700 },
-  ]) {
-    test(`tour Step 8 card stays off the Impose button, the navigation pane and the ribbon in an un-imposed Sheets view at ${viewport.width}x${viewport.height}`, async ({
-      page,
-    }) => {
-      await openTutorialBook(page, viewport);
-      const tour = page.getByTestId('tour-bar');
-      for (let step = 2; step <= 8; step++) {
-        await page.getByTestId('tour-next').click();
-        await expect(tour).toHaveAttribute('data-quire-tour-step', String(step));
-      }
-      await page.getByTestId('view-mode-imposed').click();
-      await expect(page.getByTestId('btn-impose-from-canvas')).toBeVisible();
-      await expectStill(tour);
-      await expectTourInViewport(page, 'step 8 over an un-imposed Sheets view');
-
-      // Shared area, in square pixels, of the card and each region it must leave free.
-      const covered = await page.evaluate(() => {
-        const card = document.querySelector('[data-testid="tour-bar"]')!.getBoundingClientRect();
-        const area = (selector: string) => {
-          let total = 0;
-          for (const el of document.querySelectorAll(selector)) {
-            const r = el.getBoundingClientRect();
-            total +=
-              Math.max(0, Math.min(card.right, r.right) - Math.max(card.left, r.left)) *
-              Math.max(0, Math.min(card.bottom, r.bottom) - Math.max(card.top, r.top));
-          }
-          return total;
-        };
-        return {
-          emptyCard: area('[data-q-empty-card]'),
-          imposeButton: area('[data-testid="btn-impose-from-canvas"]'),
-          leftPane: area('[data-testid="left-pane"]'),
-          ribbon: area('[data-testid^="ribbon-panel-"]'),
-        };
-      });
-      expect(covered).toEqual({ emptyCard: 0, imposeButton: 0, leftPane: 0, ribbon: 0 });
-      // The button the card stepped off still takes a real click.
-      await page.getByTestId('btn-impose-from-canvas').click({ trial: true });
-    });
-  }
-
-  for (const close of ['close button', 'Escape'] as const) {
-    test(`closing the tour with the ${close} on its last step finishes it like Finish`, async ({ page }) => {
-      await openTutorialBook(page, { width: 1366, height: 860 });
-      const tour = page.getByTestId('tour-bar');
-      for (let step = 2; step <= 10; step++) {
-        await page.getByTestId('tour-next').click();
-        await expect(tour).toHaveAttribute('data-quire-tour-step', String(step));
-      }
-      await expect(page.getByTestId('tour-next')).toHaveText('Finish');
-      if (close === 'Escape') await page.keyboard.press('Escape');
-      else await page.getByTestId('tour-exit').click();
-      await expect(page.getByTestId('tour-finish-burst')).toBeVisible();
-      await expect(tour).toBeHidden();
-      await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-tour-step', '');
-      await expect
-        .poll(() =>
-          page.evaluate(
-            () =>
-              (
-                window as unknown as { __quireAgent: { getCraftTelemetry: () => { lastToast: string | null } } }
-              ).__quireAgent.getCraftTelemetry().lastToast,
-          ),
-        )
-        .toMatch(/^Tutorial complete/);
-    });
-  }
-
-  test('closing the tour before its last step only exits it', async ({ page }) => {
-    await openTutorialBook(page, { width: 1366, height: 860 });
-    const tour = page.getByTestId('tour-bar');
-    await page.getByTestId('tour-next').click();
-    await expect(tour).toHaveAttribute('data-quire-tour-step', '2');
-    await page.getByTestId('tour-exit').click();
-    await expect(tour).toBeHidden();
-    await expect(page.getByTestId('tour-finish-burst')).toHaveCount(0);
-    expect(
-      await page.evaluate(
-        () =>
-          (
-            window as unknown as { __quireAgent: { getCraftTelemetry: () => { lastToast: string | null } } }
-          ).__quireAgent.getCraftTelemetry().lastToast,
-      ),
-    ).not.toMatch(/^Tutorial complete/);
-  });
-
-  test('Guided Tour skips finish confetti when prefers-reduced-motion is enabled', async ({
+  test('on a 390px phone the guide is a bottom dock, and a full-screen sheet keeps its strip at the foot', async ({
     page,
   }) => {
-    const hornRequests: string[] = [];
-    page.on('request', (req) => {
-      if (/party-horn.*\.mp3/i.test(req.url())) hornRequests.push(req.url());
-    });
-    await page.emulateMedia({ reducedMotion: 'reduce' });
-    await openTutorialBook(page, { width: 1366, height: 768 });
-    const tour = page.getByTestId('tour-bar');
-    for (let step = 2; step <= 10; step++) {
-      await page.getByTestId('tour-next').click();
-      await expect(tour).toHaveAttribute('data-quire-tour-step', String(step));
-    }
-    await page.getByTestId('tour-next').click();
-    await expect(tour).toBeHidden();
-    await expect(page.getByTestId('tour-finish-burst')).toHaveCount(0);
-    expect(hornRequests).toEqual([]);
-    await expect(page.locator('[data-quire-studio]')).toHaveAttribute(
-      'data-quire-last-toast',
-      /Tutorial complete/i,
-    );
+    await openTutorialBook(page, { width: 390, height: 844 });
+    const dock = page.getByTestId('tutorial-dock');
+    const strip = page.getByTestId('tutorial-strip');
+    await expect(dock).toBeVisible();
+    const dockBox = (await dock.boundingBox())!;
+    const statusBox = (await page.getByTestId('status-bar').boundingBox())!;
+    expect(dockBox.width).toBeGreaterThanOrEqual(389);
+    expect(Math.abs(dockBox.y + dockBox.height - statusBox.y)).toBeLessThanOrEqual(1);
+    await expectRingOn(page, 'btn-next-spread');
+    await expectQuietGuide(page, 'phone dock');
+    await expectLayoutClean(page, 'step 1 phone dock at 390');
+
+    // A phone ribbon command rings its tab until the tab's sheet shows it.
+    await jumpToStep(page, 3);
+    await expectRingOn(page, 'ribbon-tab-typeset');
+    await page.getByTestId('ribbon-tab-typeset').click();
+    await expect(page.getByTestId('phone-ribbon-sheet')).toBeVisible();
+    await expectRingOn(page, 'btn-more-typeset-options');
+    await page.getByTestId('btn-more-typeset-options').click();
+    const bookOptions = page.getByTestId('typeset-craft-dialog');
+    await expect(bookOptions).toBeVisible();
+    await expect(strip).toBeVisible();
+    await expect(dock).toHaveCount(0);
+    const sheetBox = (await bookOptions.boundingBox())!;
+    const footBox = (await strip.boundingBox())!;
+    expect(footBox.y + footBox.height).toBeGreaterThanOrEqual(843);
+    expect(sheetBox.y + sheetBox.height).toBeLessThanOrEqual(footBox.y + 1);
+    await expectRingOn(page, 'select-page-number-position');
+    await expectQuietGuide(page, 'phone Book Options sheet');
+    await expectLayoutClean(page, 'step 3 Book Options sheet at 390');
   });
 
   test('Spread zoom keeps a solo page 1 centred in Quick Preview and Compiled Spread, and a double spread reachable', async ({
     page,
   }) => {
     await openTutorialBook(page, { width: 1366, height: 768 });
-    await page.getByTestId('tour-exit').click();
-    await expect(page.getByTestId('tour-bar')).toBeHidden();
+    await closeTutorialGuide(page);
 
     const preview = page.getByTestId('preview-toolbar');
     await expect(preview).toHaveAttribute('data-quire-spread-right-page', '1');
@@ -815,177 +695,6 @@ test.describe('Tutorial Mode, fitted spreads, command palette & UX polish', () =
     expect(inspAudit.clippedControls).toEqual([]);
     await closeBtn.click();
   });
-
-  // Desktop viewports keep the floating card in a lane right of the dialog; at the full-screen
-  // sheet breakpoint (`<= 1120px` wide or `<= 700px` tall) it docks as a banner above the sheet.
-  for (const { viewport, placement, where } of [
-    { viewport: { width: 1366, height: 768 }, placement: 'right', where: 'right of' },
-    { viewport: { width: 1024, height: 768 }, placement: 'banner', where: 'as a banner over' },
-  ]) {
-    test(`Guided Tour docks ${where} live-preview dialogs at ${viewport.width}x${viewport.height}`, async ({
-      page,
-    }) => {
-      test.setTimeout(180_000);
-      await openTutorialBook(page, viewport);
-      const tour = page.getByTestId('tour-bar');
-      const beacon = page.getByTestId('tour-beacon');
-      for (let step = 2; step <= 4; step++) {
-        await page.getByTestId('tour-next').click();
-        await expect(tour).toHaveAttribute('data-quire-tour-step', String(step));
-      }
-      const rightLane = () =>
-        page.evaluate(() =>
-          document.documentElement.style.getPropertyValue('--q-tour-dock-right'),
-        );
-
-      const expectClearOf = async (dialogId: string) => {
-        const dialog = page.getByTestId(dialogId);
-        await expect(dialog).toBeVisible();
-        await expect(tour).toHaveAttribute('data-docked', 'true');
-        await expect(tour).toHaveAttribute('data-placement', placement);
-        await expect(beacon).toBeVisible();
-        await expect
-          .poll(async () => {
-            const report = await page.evaluate(() =>
-              (
-                window as unknown as {
-                  __quireAgent: {
-                    auditLayout: () => {
-                      overlayOverlaps: unknown[];
-                      occludedControls: unknown[];
-                      clippedControls: unknown[];
-                    };
-                  };
-                }
-              ).__quireAgent.auditLayout(),
-            );
-            return {
-              overlayOverlaps: report.overlayOverlaps,
-              occludedControls: report.occludedControls,
-              ...(placement === 'right' ? { clippedControls: report.clippedControls } : {}),
-            };
-          }, `${dialogId} unobstructed`)
-          .toEqual({
-            overlayOverlaps: [],
-            occludedControls: [],
-            ...(placement === 'right' ? { clippedControls: [] } : {}),
-          });
-        const close = dialog.getByRole('button', { name: 'Close' }).last();
-        await expect
-          .poll(async () => {
-            const card = (await tour.boundingBox())!;
-            const box = (await dialog.boundingBox())!;
-            const ring = (await beacon.boundingBox())!;
-            if (placement === 'banner') {
-              // The banner sits above the sheet, and the ring has followed the sheet down under it.
-              const cardBottom = card.y + card.height;
-              return box.y >= cardBottom - 1 && ring.y >= cardBottom - 1;
-            }
-            // The card floats right of the dialog, and the ring surrounds its Close button.
-            const target = (await close.boundingBox())!;
-            return (
-              card.x >= box.x + box.width &&
-              card.x + card.width <= viewport.width &&
-              ring.x <= target.x &&
-              ring.y <= target.y &&
-              ring.x + ring.width >= target.x + target.width &&
-              ring.y + ring.height >= target.y + target.height
-            );
-          }, `${dialogId} clear of the tour card`)
-          .toBe(true);
-        await close.click();
-        await expect(dialog).toBeHidden();
-        await expect(tour).not.toHaveAttribute('data-docked', 'true');
-        await expect.poll(rightLane).toBe('');
-      };
-
-      await page.getByTestId('ribbon-tab-typeset').click();
-      await page.getByTestId('btn-more-typeset-options').click();
-      await expectClearOf('typeset-craft-dialog');
-
-      await page.getByTestId('ribbon-compile-book').click();
-      await expect(page.locator('[data-quire-studio]')).toHaveAttribute(
-        'data-quire-compile-state',
-        'ready',
-        { timeout: 40_000 },
-      );
-
-      await page.getByTestId('ribbon-tab-edit').click();
-      await page.getByTestId('ribbon-open-images').click();
-      await expectClearOf('images-dialog');
-
-      await page.getByTestId('ribbon-tab-impose').click();
-      await page.getByTestId('ribbon-impose-view').click();
-      await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible({ timeout: 40_000 });
-      await page.getByTestId('ribbon-impose-options').click();
-      await expectClearOf('impose-options-dialog');
-    });
-  }
-
-  for (const { viewport, placement } of [
-    { viewport: { width: 1366, height: 800 }, placement: 'right' as const },
-    { viewport: { width: 1000, height: 680 }, placement: 'banner' as const },
-  ]) {
-    test(`Guided Tour immediately re-docks (${placement}) when a dialog opens during the celebration pause at ${viewport.width}x${viewport.height}`, async ({
-      page,
-    }) => {
-      await openTutorialBook(page, viewport);
-      await page.emulateMedia({ reducedMotion: 'reduce' });
-      const tour = page.getByTestId('tour-bar');
-      await expect(tour).toHaveAttribute('data-quire-tour-step', '1');
-
-      // Complete Step 1 to enter the 1.1 s celebration pause, then immediately open Illustrations.
-      await page.getByTestId('btn-next-spread').click();
-      await page.getByTestId('ribbon-tab-edit').click();
-      await page.getByTestId('ribbon-open-images').click();
-      const dialog = page.getByTestId('images-dialog');
-      await expect(dialog).toBeVisible();
-
-      // Verify docking and zero overlap atomically WHILE `data-celebrating="true"` is still active.
-      await expect
-        .poll(
-          () =>
-            page.evaluate((expectedPlacement) => {
-              const cardEl = document.querySelector<HTMLElement>('[data-testid="tour-bar"]');
-              const dialogEl = document.querySelector<HTMLElement>('[data-testid="images-dialog"]');
-              if (!cardEl || !dialogEl) return null;
-              const card = cardEl.getBoundingClientRect();
-              const box = dialogEl.getBoundingClientRect();
-              const overlapX = Math.min(card.right, box.right) - Math.max(card.left, box.left);
-              const overlapY = Math.min(card.bottom, box.bottom) - Math.max(card.top, box.top);
-              const overlaps = overlapX > 1 && overlapY > 1;
-              const clearPlacement =
-                expectedPlacement === 'banner'
-                  ? box.top >= card.bottom - 1
-                  : card.left >= box.right - 1 && card.right <= window.innerWidth + 1;
-              return {
-                celebrating: cardEl.dataset.celebrating === 'true',
-                docked: cardEl.dataset.docked === 'true',
-                placement: cardEl.dataset.placement,
-                overlaps,
-                clearPlacement,
-              };
-            }, placement),
-          `tour card docks (${placement}) during celebration pause`,
-        )
-        .toEqual({
-          celebrating: true,
-          docked: true,
-          placement,
-          overlaps: false,
-          clearPlacement: true,
-        });
-
-      // After the pause advances to Step 2, the card stays docked clear of the open dialog.
-      await expect(tour).toHaveAttribute('data-quire-tour-step', '2', { timeout: 5_000 });
-      await expect(tour).toHaveAttribute('data-docked', 'true');
-      await expect(tour).toHaveAttribute('data-placement', placement);
-
-      await dialog.getByRole('button', { name: 'Close' }).last().click();
-      await expect(dialog).toBeHidden();
-      await expect(tour).not.toHaveAttribute('data-docked', 'true');
-    });
-  }
 
   test('arrow keys turn pages after ribbon clicks, sidebar chapters navigate on every view, Ctrl+K finds RTL, and edge tooltips stay onscreen', async ({
     page,

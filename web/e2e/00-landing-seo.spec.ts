@@ -115,7 +115,9 @@ test.describe('SEO Static Landing Page & Route Split', () => {
     await expect(page.getByTestId('project-title')).toHaveText('The Canterville Ghost', {
       timeout: 40_000,
     });
-    await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-quire-tour-step', '1');
+    await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-tutorial-step', '1');
+    await expect(page.getByTestId('tutorial-dock')).toBeVisible();
+    await expect(page.getByTestId('tutorial-title')).toHaveText('Turn the pages');
     await expect(page).toHaveURL(/\/studio$/);
   });
 

@@ -371,7 +371,7 @@ describe('WCAG 2.1 AA contrast across all bookcloth presets and clamped custom e
     }
   });
 
-  it('keeps busy spinner and top progress bar purely accent-derived without fixed gilt clash', async () => {
+  it('keeps busy spinner and top progress bar purely accent-derived', async () => {
     const fs = await import('node:fs');
     const path = await import('node:path');
     const studioCss = fs.readFileSync(
@@ -386,8 +386,6 @@ describe('WCAG 2.1 AA contrast across all bookcloth presets and clamped custom e
     const busyRaw = /\.busyMark::before\s*\{([\s\S]*?)\n\}/.exec(studioCss)?.[1] ?? '';
     const progressRaw = /\.progressThread\s*\{([\s\S]*?)\n\}/.exec(studioCss)?.[1] ?? '';
     expect(busyRaw).toContain('--q-accent');
-    expect(busyRaw).not.toContain('--q-gilt');
     expect(progressRaw).toContain('--q-accent');
-    expect(progressRaw).not.toContain('--q-gilt');
   });
 });

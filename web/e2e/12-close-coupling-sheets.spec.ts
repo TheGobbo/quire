@@ -1,8 +1,6 @@
-import { readFile } from 'node:fs/promises';
 import { expect, test } from './test';
 import { buildSampleEpub } from './fixtures';
 import {
-  expectStill,
   importEpubFromWelcome,
   openStudio,
   settleEdit,
@@ -330,79 +328,87 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     await expect(excluded).toHaveCount(0, { timeout: 15_000 });
   });
 
-  test('tour footer is Back / Next only, and the Save .quire step completes on a real export', async ({
+  test('the guide offers navigation only, and a dialog opened mid-tutorial stays open beside the lit rail', async ({
     page,
   }) => {
     await openStudio(page, { width: 1366, height: 860 });
     await startTutorialFromWelcome(page);
-    const tour = page.getByTestId('tour-bar');
-    await expect(tour).toHaveAttribute('data-quire-tour-step', '1', { timeout: 40_000 });
-    await expect(page.getByTestId('tour-prev')).toBeDisabled();
-    await expect(page.getByTestId('tour-prev')).toHaveText('Back');
-    await expect(page.getByTestId('tour-next')).toHaveText('Next');
-    await expect(page.locator('[data-testid^="tour-action-"]')).toHaveCount(0);
+    const studio = page.locator('[data-quire-studio]');
+    await expect(studio).toHaveAttribute('data-quire-tutorial-step', '1', { timeout: 40_000 });
+    const dock = page.getByTestId('tutorial-dock');
+    // Navigation and the guide's own controls only: no button does a step's task for the learner.
+    const dockButtons = () =>
+      dock.locator('button').evaluateAll((els) => els.map((el) => el.getAttribute('data-testid')));
+    expect(await dockButtons()).toEqual([
+      'tutorial-step-button',
+      'tutorial-expand',
+      'tutorial-close',
+      'tutorial-prev',
+      'tutorial-next',
+    ]);
+    await expect(page.getByTestId('tutorial-prev')).toBeDisabled();
+    await expect(page.getByTestId('tutorial-prev')).toHaveText('Back');
+    await expect(page.getByTestId('tutorial-next')).toHaveText('Next');
 
-    // A dialog opened mid-tour keeps the card clear of its title bar, and the tour never closes it.
+    // A dialog opened mid-tutorial opens beside the rail, which stays lit and usable above the
+    // backdrop; the ring moves to the dialog's exit, and touching the guide never closes it.
     await page.getByTestId('btn-settings').click();
     const settings = page.getByTestId('settings-dialog');
     await expect(settings).toBeVisible();
-    await expect(tour).toHaveAttribute('data-docked', 'true');
-    // The card rings the dialog's exit (Close) and points at it.
-    await expect(page.getByTestId('tour-beacon')).toBeVisible();
-    await expect(tour).not.toHaveAttribute('data-placement', 'corner');
-    const overlapsHeader = await page.evaluate(() => {
-      const dialogs = Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"]')).filter(
-        (el) => el.getBoundingClientRect().width > 0,
-      );
-      const header = dialogs.at(-1)?.firstElementChild?.getBoundingClientRect();
-      const card = document.querySelector('[data-testid="tour-bar"]')!.getBoundingClientRect();
-      if (!header) return false;
-      const sideBySide = card.right <= header.left || card.left >= header.right;
-      return !sideBySide && card.top < header.bottom && card.bottom > header.top;
-    });
-    expect(overlapsHeader).toBe(false);
+    await expect(dock).toHaveAttribute('data-lit', '');
+    await expect
+      .poll(async () => {
+        const rail = (await dock.boundingBox())!;
+        const box = (await settings.boundingBox())!;
+        return box.x + box.width <= rail.x + 1;
+      }, 'settings dialog ends left of the rail')
+      .toBe(true);
+    const close = settings.getByRole('button', { name: 'Close' }).last();
+    await expect
+      .poll(async () => {
+        const ring = await page.getByTestId('tutorial-ring').boundingBox();
+        const target = (await close.boundingBox())!;
+        return (
+          ring !== null &&
+          ring.x <= target.x + 1 &&
+          ring.y <= target.y + 1 &&
+          ring.x + ring.width >= target.x + target.width - 1 &&
+          ring.y + ring.height >= target.y + target.height - 1
+        );
+      }, 'ring on the dialog exit')
+      .toBe(true);
+    await page.getByTestId('tutorial-title').click();
     await expect(settings).toBeVisible();
-    await settings.getByRole('button', { name: 'Close' }).click();
+    await expect(studio).toHaveAttribute('data-quire-tutorial-step', '1');
+    await close.click();
     await expect(settings).toBeHidden();
-    await expect(tour).toHaveAttribute('data-quire-tour-step', '1');
+    await expect(dock).not.toHaveAttribute('data-lit', '');
+    await expect(studio).toHaveAttribute('data-quire-tutorial-step', '1');
 
-    // Walk to the Save .quire step (9 of 10) with Next.
-    for (let step = 2; step <= 9; step++) {
-      await page.getByTestId('tour-next').click();
-      await expect(tour).toHaveAttribute('data-quire-tour-step', String(step));
-      await expect(page.locator('[data-testid^="tour-action-"]')).toHaveCount(0);
+    // A confirmation the step did not ask for gets no ring: its primary button replaces the book.
+    await page.keyboard.press('Control+k');
+    await page.getByTestId('command-palette-input').fill('Tutorial');
+    await page.getByTestId('palette-item-tutorial').click();
+    const confirmRestart = page.getByTestId('tutorial-confirm-dialog');
+    await expect(confirmRestart).toBeVisible();
+    await expect(page.getByTestId('confirm-open-tutorial')).toBeVisible();
+    await expect(page.getByTestId('tutorial-ring')).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(confirmRestart).toHaveCount(0);
+    await expect(studio).toHaveAttribute('data-quire-tutorial-step', '1');
+
+    // Next never waits on a step; the finish card trades Back / Next for Done and Import a file.
+    for (let step = 2; step <= 7; step++) {
+      await page.getByTestId('tutorial-next').click();
+      await expect(studio).toHaveAttribute('data-quire-tutorial-step', String(step));
     }
-    await expect(page.getByTestId('tour-prev')).toBeEnabled();
-
-    // A real export ticks the step and the tour moves on by itself.
-    await page.getByTestId('ribbon-tab-file').click();
-    // Let the card finish gliding to the File tab's Save button before the step completes.
-    await expectStill(tour);
-    const download = page.waitForEvent('download');
-    await page.getByTestId('ribbon-export-archive').click();
-    // The completed step holds still with its tick before the tour moves on.
-    await expect(tour).toHaveAttribute('data-celebrating', 'true');
-    await expect(page.getByTestId('tour-done-badge')).toBeVisible();
-    const heldStill = await tour.evaluate(
-      (card) =>
-        new Promise<boolean>((resolve) => {
-          const boxOf = () => {
-            const r = card.getBoundingClientRect();
-            return [r.x, r.y, r.width, r.height].join(',');
-          };
-          const held = boxOf();
-          const sample = () => {
-            if ((card as HTMLElement).dataset.celebrating !== 'true') resolve(true);
-            else if (boxOf() !== held) resolve(false);
-            else requestAnimationFrame(sample);
-          };
-          sample();
-        }),
-    );
-    expect(heldStill).toBe(true);
-    const archive = await readFile((await (await download).path())!);
-    expect(archive.byteLength).toBeGreaterThan(200);
-    await expect(tour).toHaveAttribute('data-quire-tour-step', '10', { timeout: 10_000 });
-    await expect(page.getByTestId('tour-next')).toHaveText('Finish');
+    await expect(page.getByTestId('tutorial-finish')).toBeVisible();
+    expect(await dockButtons()).toEqual([
+      'tutorial-step-button',
+      'tutorial-expand',
+      'tutorial-close',
+      'tutorial-finish-done',
+      'tutorial-finish-import',
+    ]);
   });
 });

@@ -1004,7 +1004,7 @@ export function ImposeOptionsDialog() {
           >
             {t('impose.resetDefaults')}
           </QButton>
-          <QButton variant="secondary" size="sm" onClick={requestClose}>
+          <QButton variant="secondary" size="sm" testId="impose-options-close" onClick={requestClose}>
             {t('common.close')}
           </QButton>
         </div>

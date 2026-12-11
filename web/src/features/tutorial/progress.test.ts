@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { StorageLike } from '@/state/store/types';
 import {
+  clearTutorialProgress,
   readTutorialProgress,
   TUTORIAL_PROGRESS_KEY,
+  TUTORIAL_STEP_COUNT,
   type TutorialProgress,
   writeTutorialProgress,
 } from './progress';
@@ -22,7 +24,7 @@ const VALID: TutorialProgress = {
   v: 1,
   bookId: 'doc-1',
   step: 3,
-  total: 10,
+  total: TUTORIAL_STEP_COUNT,
   status: 'active',
   updatedAt: 1_700_000_000_000,
 };
@@ -59,7 +61,7 @@ describe('tutorial progress persistence', () => {
   it('rejects steps outside 1..total and non-integer counts', () => {
     for (const patch of [
       { step: 0 },
-      { step: 11 },
+      { step: TUTORIAL_STEP_COUNT + 1 },
       { step: 2.5 },
       { total: 0, step: 0 },
       { total: 'x' },
@@ -77,8 +79,24 @@ describe('tutorial progress persistence', () => {
   });
 
   it('accepts a done record at its last step', () => {
-    const done = { ...VALID, status: 'done' as const, step: 10 };
+    const done = { ...VALID, status: 'done' as const, step: TUTORIAL_STEP_COUNT };
     expect(readTutorialProgress(memoryStorage(JSON.stringify(done)))).toEqual(done);
+  });
+
+  it('reads a record written for another step count as none', () => {
+    for (const total of [TUTORIAL_STEP_COUNT - 1, TUTORIAL_STEP_COUNT + 1, 10]) {
+      for (const status of ['active', 'done'] as const) {
+        const stale = withField({ total, step: Math.min(3, total), status });
+        expect(readTutorialProgress(memoryStorage(stale))).toBeNull();
+      }
+    }
+  });
+
+  it('clears the stored record', () => {
+    const storage = memoryStorage(JSON.stringify(VALID));
+    clearTutorialProgress(storage);
+    expect(readTutorialProgress(storage)).toBeNull();
+    expect(() => clearTutorialProgress(null)).not.toThrow();
   });
 
   it('never throws when storage is missing or its methods throw', () => {

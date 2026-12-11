@@ -9,7 +9,6 @@ import { type FitZoomState, PX_PER_PT } from './canvasHooks';
 /**
  * Floating control pill at the bottom centre of the canvas: the only page / zoom controls of the
  * Spread and Sheets views. `attrs` carries the telemetry `data-quire-*` attributes.
- * `data-q-canvas-pill` marks it for the guided tour (`TOUR_KEEP_CLEAR`).
  *
  * When `trailing` is provided (e.g. phone More button), the scrollable core stays inside
  * `.canvasPillTrack` so `trailing` remains pinned outside the scroll track.
@@ -35,7 +34,7 @@ export function CanvasPill({
       role="group"
       aria-label={ariaLabel}
       data-testid={testId}
-      data-q-canvas-pill=""
+      data-q-toast-float=""
       {...attrs}
     >
       <div

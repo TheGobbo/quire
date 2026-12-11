@@ -49,7 +49,6 @@ export function createExportSlice(
           const exported = await client.exportProjectArchiveWithReport();
           const fname = slugFile(get().structure?.title ?? 'project', 'project.quire');
           deps.triggerDownload(exported.bytes, fname, 'application/octet-stream');
-          set((s) => ({ exportedArchiveCount: s.exportedArchiveCount + 1 }));
           // The downloaded file is at least as new as any shelf copy, so that copy can go.
           rt.savedShelfId = null;
           h.markSaved(revAtStart, depthAtStart);
