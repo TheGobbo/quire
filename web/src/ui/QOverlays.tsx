@@ -15,7 +15,8 @@ import { useCoarsePointer, usePhoneLayout } from './useMediaQuery';
 import { useVerticalScrollEdges } from './useVerticalScrollEdges';
 import React from 'react';
 import { createPortal } from 'react-dom';
-import styles from './ui.module.css';
+import btnStyles from './buttons.module.css';
+import styles from './overlays.module.css';
 
 export interface QScrollCueProps {
   visible: boolean;
@@ -349,7 +350,7 @@ export function QDialog({
             type="button"
             aria-label={labels.dismissDialog}
             data-q-dialog-dismiss=""
-            className={`${styles.btn} ${styles['btn-ghost']} ${styles['btn-xs']} ${styles['btn-iconOnly']}`}
+            className={`${btnStyles.btn} ${btnStyles['btn-ghost']} ${btnStyles['btn-xs']} ${btnStyles['btn-iconOnly']}`}
             onClick={requestClose}
           >
             <X size={15} aria-hidden="true" />
@@ -599,7 +600,7 @@ export function QSheet({
           aria-label={backLabel ?? labels.back}
           data-q-tip={backLabel ?? undefined}
           data-testid="sheet-back"
-          className={`${styles.btn} ${styles['btn-ghost']} ${styles['btn-sm']} ${styles['btn-iconOnly']} ${styles.sheetHeaderBtn}`}
+          className={`${btnStyles.btn} ${btnStyles['btn-ghost']} ${btnStyles['btn-sm']} ${btnStyles['btn-iconOnly']} ${styles.sheetHeaderBtn}`}
           onClick={onBack}
         >
           <ArrowLeft size={16} aria-hidden="true" />
@@ -626,7 +627,7 @@ export function QSheet({
         aria-label={dismissLabel}
         data-q-dialog-dismiss=""
         data-testid={closeTestId}
-        className={`${styles.btn} ${styles['btn-ghost']} ${styles['btn-sm']} ${styles['btn-iconOnly']} ${styles.sheetHeaderBtn}`}
+        className={`${btnStyles.btn} ${btnStyles['btn-ghost']} ${btnStyles['btn-sm']} ${btnStyles['btn-iconOnly']} ${styles.sheetHeaderBtn}`}
         onClick={handleCloseButtonClick}
       >
         <X size={16} aria-hidden="true" />
@@ -781,7 +782,7 @@ export function QLightbox({
           {toolbar}
           <DialogClose
             aria-label={closeLabel}
-            className={`${styles.btn} ${styles['btn-ghost']} ${styles['btn-sm']} ${styles['btn-iconOnly']}`}
+            className={`${btnStyles.btn} ${btnStyles['btn-ghost']} ${btnStyles['btn-sm']} ${btnStyles['btn-iconOnly']}`}
           >
             <X size={16} aria-hidden="true" />
           </DialogClose>

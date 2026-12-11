@@ -13,7 +13,7 @@ import { Check, Minus } from './icons';
 import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { scrollElementIntoContainer } from './scroll';
 import { useMediaQuery } from './useMediaQuery';
-import styles from './ui.module.css';
+import styles from './inputs.module.css';
 
 export interface QSwitchProps {
   label: string;

@@ -1,0 +1,893 @@
+/* Quire Form Input, Select, Toggle, Slider & Segmented Control Styles: 100% semantic --q-* tokens */
+
+/* Field & Input */
+.field {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.fieldLabel {
+  font-family: var(--q-font-ui);
+  font-size: var(--q-text-sm);
+  color: var(--q-ink-secondary);
+  font-weight: 500;
+  line-height: 1.3;
+  overflow-wrap: break-word;
+}
+
+.field[data-disabled] .fieldLabel {
+  opacity: var(--q-disabled-opacity);
+  cursor: not-allowed;
+}
+
+.input,
+.textarea {
+  background: var(--q-bg-input);
+  color: var(--q-ink-primary);
+  border: 1px solid var(--q-border-strong);
+  border-radius: var(--q-radius-sm);
+  font-size: var(--q-text-md);
+  padding-block: 4px;
+  padding-inline: 9px;
+  min-height: 30px;
+  width: 100%;
+}
+
+.input::placeholder,
+.textarea::placeholder {
+  color: var(--q-ink-muted);
+  opacity: 1;
+}
+
+.input:disabled,
+.textarea:disabled {
+  opacity: var(--q-disabled-opacity);
+  cursor: not-allowed;
+  background: var(--q-bg-surface-subtle);
+  border-color: var(--q-border-subtle);
+}
+
+.input:focus,
+.textarea:focus {
+  border-color: var(--q-border-focus);
+  outline: none;
+  box-shadow: 0 0 0 2px var(--q-accent-subtle);
+}
+
+.textarea {
+  resize: vertical;
+  min-height: 76px;
+  line-height: 1.5;
+  padding-block: 8px;
+}
+
+/* Number Input */
+.numRoot {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.numGroup {
+  display: inline-flex;
+  align-items: stretch;
+  background: var(--q-bg-input);
+  border: 1px solid var(--q-border-strong);
+  border-radius: var(--q-radius-sm);
+  overflow: hidden;
+  height: 28px;
+  max-width: 132px;
+}
+
+.numGroup:focus-within {
+  border-color: var(--q-border-focus);
+  box-shadow: 0 0 0 2px var(--q-accent-subtle);
+}
+
+.numControl {
+  flex: 1 1 44px;
+  min-width: 34px;
+  width: 44px;
+  border: 0;
+  background: transparent;
+  padding-inline: 6px 3px;
+  font-family: var(--q-font-ui);
+  font-size: var(--q-text-sm);
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+  /* Full height, but baseline-aligned so the unit beside it sits on the same baseline. */
+  align-self: baseline;
+  height: 100%;
+}
+.numControl:focus {
+  outline: none;
+}
+
+.numUnit {
+  /* On the number's baseline (see .numControl), whatever the two font sizes. */
+  align-self: baseline;
+  padding-inline-end: 5px;
+  font-size: var(--q-text-xs);
+  color: var(--q-ink-secondary);
+  user-select: none;
+  min-width: 24px;
+  white-space: nowrap;
+}
+
+/* Word-style spinner: stacked ▴ / ▾ keeps number fields narrow in dense ribbon rows. */
+.numSteppers {
+  display: flex;
+  flex-direction: column;
+  border-inline-start: 1px solid var(--q-border-subtle);
+}
+
+.numStepBtn {
+  flex: 1;
+  border: 0;
+  background: var(--q-bg-surface-subtle);
+  color: var(--q-ink-secondary);
+  width: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+}
+.numStepBtn + .numStepBtn {
+  border-block-start: 1px solid var(--q-border-subtle);
+}
+.numStepBtn:hover:not(:disabled) {
+  background: var(--q-bg-hover);
+  color: var(--q-ink-primary);
+}
+.numStepBtn:disabled {
+  cursor: not-allowed;
+}
+.numRoot:not([data-disabled]):not(:has(input:disabled)) .numStepBtn:disabled {
+  opacity: var(--q-disabled-opacity);
+}
+
+.numRoot[data-readonly] .numSteppers {
+  display: none;
+}
+
+.numRoot[data-readonly] .numGroup {
+  background: var(--q-bg-surface-subtle);
+}
+
+.numRoot[data-disabled],
+.numRoot:has(input:disabled) {
+  opacity: var(--q-disabled-opacity);
+  cursor: not-allowed;
+}
+
+.numRoot[data-disabled] .numControl,
+.numControl:disabled {
+  cursor: not-allowed;
+}
+
+.numRoot[data-disabled] .numStepBtn:hover,
+.numRoot:has(input:disabled) .numStepBtn:hover {
+  background: var(--q-bg-surface-subtle);
+  color: var(--q-ink-secondary);
+}
+
+/* Select */
+.selectTrigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 30px;
+  min-width: 100px;
+  max-width: 100%;
+  padding-block: 4px;
+  padding-inline: 9px;
+  background: var(--q-bg-input);
+  color: var(--q-ink-primary);
+  border: 1px solid var(--q-border-strong);
+  border-radius: var(--q-radius-sm);
+  font-size: var(--q-text-md);
+  cursor: pointer;
+  text-align: start;
+}
+
+.selectTrigger > svg {
+  flex-shrink: 0;
+}
+
+.selectTrigger:hover:not(:disabled):not([data-disabled]) {
+  background: var(--q-bg-surface-subtle);
+}
+
+.selectTrigger:focus-visible {
+  border-color: var(--q-border-focus);
+  box-shadow: 0 0 0 2px var(--q-accent-subtle);
+  outline: none;
+}
+
+.selectTrigger:disabled,
+.selectTrigger[data-disabled] {
+  opacity: var(--q-disabled-opacity);
+  cursor: not-allowed;
+  background: var(--q-bg-surface-subtle);
+  border-color: var(--q-border-subtle);
+}
+
+.selectTriggerSm {
+  min-height: 28px;
+  font-size: var(--q-text-sm);
+  padding-block: 2px;
+  padding-inline: 8px;
+}
+
+.selectValue {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* fitOptions: every option label shares the value's grid cell, invisible, so the trigger is as
+   wide as the widest option whichever one is selected; when space is constrained it truncates
+   cleanly before the trailing chevron. */
+.selectSizer {
+  display: inline-grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: start;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+}
+.selectSizer > * {
+  grid-area: 1 / 1;
+  min-width: 0;
+  max-width: 100%;
+}
+.selectSizerItem {
+  visibility: hidden;
+  white-space: nowrap;
+  overflow: hidden;
+  pointer-events: none;
+}
+.selectSizerItem::after {
+  content: attr(data-label);
+}
+
+.selectContent {
+  z-index: 60;
+  min-width: 160px;
+  max-height: 280px;
+  overflow-y: auto;
+  background: var(--q-bg-surface);
+  color: var(--q-ink-primary);
+  border: 1px solid var(--q-border-strong);
+  border-radius: var(--q-radius-md);
+  box-shadow: var(--q-shadow-md);
+  padding: 4px;
+}
+
+.selectContent:focus-visible {
+  outline: none;
+}
+
+.selectItem {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-block: 5px;
+  padding-inline: 9px;
+  border-radius: var(--q-radius-xs);
+  font-size: var(--q-text-md);
+  cursor: pointer;
+  user-select: none;
+}
+
+.selectItem[data-highlighted]:not([data-disabled]),
+.selectItem:hover:not([data-disabled]) {
+  background: var(--q-bg-hover);
+}
+
+.selectItem[data-selected] {
+  background: var(--q-accent-subtle);
+  color: var(--q-accent);
+  font-weight: 500;
+}
+
+.selectItem[data-disabled] {
+  opacity: var(--q-disabled-opacity);
+  cursor: not-allowed;
+}
+
+.selectGroup + .selectGroup,
+.selectItem + .selectGroup {
+  margin-block-start: 4px;
+  padding-block-start: 4px;
+  border-block-start: 1px solid var(--q-border-subtle);
+}
+
+.selectGroupLabel {
+  padding-block: 4px 2px;
+  padding-inline: 9px;
+  font-size: var(--q-text-xs);
+  font-weight: 600;
+  color: var(--q-ink-muted);
+  user-select: none;
+}
+
+/* Switch */
+.switchRow {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 18px;
+  cursor: pointer;
+  font-size: var(--q-text-sm);
+  line-height: 18px;
+  color: var(--q-ink-primary);
+  user-select: none;
+}
+
+/* Warn bar in the gutter before the row, so the row keeps its size and alignment. */
+.switchRow[data-warn]::before {
+  content: '';
+  position: absolute;
+  inset-block: 2px;
+  inset-inline-start: -5px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--q-warn);
+}
+
+.switchRow[data-disabled],
+.checkboxRow[data-disabled] {
+  opacity: var(--q-disabled-opacity);
+  cursor: not-allowed;
+}
+
+.switchRow[data-disabled] .switchRoot,
+.switchRoot[data-disabled],
+.checkboxRow[data-disabled] .checkboxRoot,
+.checkboxRoot[data-disabled] {
+  cursor: not-allowed;
+}
+
+.switchRoot {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 28px;
+  height: 16px;
+  padding: 1px;
+  flex-shrink: 0;
+  border-radius: 999px;
+  border: 1px solid var(--q-border-strong);
+  background: var(--q-bg-active);
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.switchRoot[data-checked] {
+  background: var(--q-accent-fill);
+  border-color: var(--q-accent-fill);
+}
+
+.switchThumb {
+  width: 12px;
+  height: 12px;
+  box-shadow: var(--q-shadow-sm);
+  border-radius: 999px;
+  background: var(--q-bg-surface);
+  transition: transform 140ms ease;
+}
+
+.switchRoot[data-checked] .switchThumb {
+  transform: translateX(12px);
+}
+.switchRoot[data-checked]:dir(rtl) .switchThumb {
+  transform: translateX(-12px);
+}
+
+/* Checkbox */
+.checkboxRow {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  font-size: var(--q-text-sm);
+  color: var(--q-ink-primary);
+  user-select: none;
+}
+
+.checkboxRoot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  border-radius: var(--q-radius-xs);
+  border: 1px solid var(--q-border-strong);
+  background: var(--q-bg-input);
+  cursor: pointer;
+  padding: 0;
+  color: var(--q-ink-on-accent);
+}
+
+.checkboxRoot[data-checked],
+.checkboxRoot[data-indeterminate] {
+  background: var(--q-accent-fill);
+  border-color: var(--q-accent-fill);
+}
+
+/* Tiny filled toggles keep an outward ring so it never covers the thumb or checkmark.
+   scroll-margin-block keeps that 4px ring clear of scrollport edges on keyboard Tab. */
+.switchRoot,
+.checkboxRoot {
+  scroll-margin-block: 8px;
+}
+
+.switchRoot:focus-visible,
+.checkboxRoot:focus-visible {
+  outline: 2px solid var(--q-focus-ring);
+  outline-offset: 2px;
+}
+
+/* Slider */
+.sliderRoot {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 110px;
+}
+
+.sliderHeader {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-family: var(--q-font-ui);
+  font-size: var(--q-text-sm);
+  font-weight: 500;
+  line-height: 1.3;
+  color: var(--q-ink-secondary);
+}
+
+.sliderControl {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 18px;
+  cursor: pointer;
+}
+
+.sliderTrack {
+  position: relative;
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--q-border-strong);
+}
+
+.sliderIndicator {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  background: var(--q-accent);
+  border-radius: 999px;
+}
+
+.sliderThumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  background: var(--q-bg-surface);
+  border: 2px solid var(--q-accent);
+  box-shadow: var(--q-shadow-sm);
+  cursor: grab;
+  scroll-margin-block: 8px;
+}
+
+.sliderThumb[data-dragging] {
+  cursor: grabbing;
+}
+
+.sliderThumb:focus-visible,
+.sliderThumb:has(:focus-visible) {
+  outline: 2px solid var(--q-focus-ring);
+  outline-offset: 2px;
+  border-color: var(--q-border-focus);
+}
+
+.sliderThumb :focus-visible {
+  outline: none;
+}
+
+.sliderRoot[data-disabled] {
+  opacity: var(--q-disabled-opacity);
+  cursor: not-allowed;
+}
+
+.sliderRoot[data-disabled] .sliderControl,
+.sliderRoot[data-disabled] .sliderThumb {
+  cursor: not-allowed;
+  pointer-events: none;
+}
+
+/* Segmented Control */
+.segRoot {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+  background: var(--q-bg-active);
+  border: 1px solid var(--q-border-subtle);
+  border-radius: var(--q-radius-sm);
+  padding: 1px;
+  gap: 2px;
+}
+
+.segRoot::-webkit-scrollbar {
+  display: none;
+}
+
+.segRoot[data-disabled] {
+  cursor: not-allowed;
+}
+
+.segItem {
+  border: 0;
+  background: transparent;
+  color: var(--q-ink-secondary);
+  font-size: var(--q-text-sm);
+  font-weight: 500;
+  min-height: 24px;
+  padding-block: 2px;
+  padding-inline: 10px;
+  border-radius: var(--q-radius-xs);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.segItem:hover:not(:disabled):not([data-disabled]):not([aria-disabled='true']):not([data-checked]):not([aria-checked='true']) {
+  color: var(--q-ink-primary);
+}
+
+.segItem:disabled,
+.segItem[data-disabled],
+.segItem[aria-disabled='true'] {
+  opacity: var(--q-disabled-opacity);
+  cursor: not-allowed;
+}
+
+.segItem svg {
+  width: 15px;
+  height: 15px;
+}
+
+.segItem[data-checked],
+.segItem[aria-checked='true'] {
+  background: var(--q-bg-surface);
+  color: var(--q-accent);
+  font-weight: 600;
+  box-shadow: var(--q-shadow-sm);
+}
+
+.segItem[data-linked-offview] {
+  outline: 1.5px dashed var(--q-guide-nonprint-bench);
+  outline-offset: 1px;
+}
+
+.segItem > [data-q-slot='segmented-icon'] {
+  display: inline-flex;
+  align-items: center;
+}
+
+/* Labels that fold away on narrower windows (the control keeps its aria-label). */
+@media (max-width: 1365px) {
+  .collapsibleLabel {
+    display: none;
+  }
+}
+
+/* Text or icon: `fit` shows text until the control no longer fits its row; then it sets
+   data-q-compact and every unselected item that has an icon shows the icon only. The selected
+   item keeps its text. */
+.segFit {
+  display: flex;
+  align-items: flex-start;
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.segRoot[data-q-labels='fit'] [data-q-slot='segmented-icon'] {
+  display: none;
+}
+
+.segRoot[data-q-compact]
+  .segItem[data-has-icon]:not([data-checked], [aria-checked='true'])
+  [data-q-slot='segmented-icon'] {
+  display: inline-flex;
+}
+
+.segRoot[data-q-compact]
+  .segItem[data-has-icon]:not([data-checked], [aria-checked='true'])
+  [data-q-slot='segmented-label'] {
+  display: none;
+}
+
+.segRoot[data-q-labels='hide'] [data-q-slot='segmented-label'] {
+  display: none;
+}
+
+.segRoot[data-q-labels='hide'] .segItem {
+  padding-inline: 6px;
+}
+
+/* One field grid inside the ribbon toolbar: every ribbon number field has one width whatever its
+   unit (a fixed unit slot that fits the widest unit). */
+[data-q-slot='ribbon-toolbar'] .numControl {
+  flex: none;
+  width: 40px;
+}
+[data-q-slot='ribbon-toolbar'] .numUnit {
+  flex: none;
+  width: 26px;
+  min-width: 0;
+}
+
+/* Compact ribbon (e.g. 1024px): tighter field widths and switches inside the ribbon toolbar. */
+@media (max-width: 1180px) {
+  [data-q-slot='ribbon-toolbar'] .numControl {
+    min-width: 24px;
+    width: 33px;
+    padding-inline: 3px 2px;
+    font-size: var(--q-text-xs);
+  }
+  [data-q-slot='ribbon-toolbar'] .numUnit {
+    min-width: 21px;
+    padding-inline-end: 3px;
+    font-size: 0.66rem;
+  }
+  [data-q-slot='ribbon-toolbar'] .numStepBtn {
+    width: 13px;
+  }
+  [data-q-slot='ribbon-toolbar'] .selectTriggerSm {
+    min-width: 0 !important;
+    padding-inline: 6px;
+    gap: 4px;
+    font-size: var(--q-text-xs);
+  }
+  [data-q-slot='ribbon-toolbar'] .switchRow {
+    gap: 4px;
+    font-size: var(--q-text-xs);
+  }
+  [data-q-slot='ribbon-toolbar'] .switchRoot {
+    width: 24px;
+    height: 14px;
+  }
+  [data-q-slot='ribbon-toolbar'] .switchThumb {
+    width: 10px;
+    height: 10px;
+  }
+  [data-q-slot='ribbon-toolbar'] .switchRoot[data-checked] .switchThumb {
+    transform: translateX(10px);
+  }
+  [data-q-slot='ribbon-toolbar'] .switchRoot[data-checked]:dir(rtl) .switchThumb {
+    transform: translateX(-10px);
+  }
+}
+
+/* Coarse touch pointers: larger tap targets and 16px input font floor to avoid iOS focus zoom.
+   Desktop fine-pointer sizing is left completely untouched. */
+@media (pointer: coarse) {
+  .input,
+  .textarea {
+    min-height: 40px;
+    font-size: max(16px, var(--q-text-md));
+  }
+
+  .numGroup {
+    height: 40px;
+    max-width: 148px;
+  }
+
+  .numControl {
+    font-size: max(16px, var(--q-text-sm));
+  }
+
+  .numStepBtn {
+    width: 24px;
+  }
+
+  .selectTrigger {
+    min-height: 40px;
+    font-size: max(16px, var(--q-text-md));
+  }
+
+  .selectTriggerSm {
+    min-height: 36px;
+    font-size: max(16px, var(--q-text-sm));
+  }
+
+  .segItem {
+    min-height: 36px;
+  }
+
+  .segRoot[data-q-labels='hide'] .segItem,
+  .segRoot[data-q-compact] .segItem {
+    min-width: 36px;
+    justify-content: center;
+  }
+
+  [data-q-slot='ribbon-toolbar'] .segItem {
+    min-height: 28px;
+    min-width: 32px;
+  }
+
+  /* Ribbon tracks fit two stacked field rows inside --q-ribbon-panel-h (96px). */
+  [data-q-slot='ribbon-toolbar'] .numGroup {
+    height: 32px;
+  }
+
+  [data-q-slot='ribbon-toolbar'] .numControl {
+    width: 46px;
+    font-size: max(16px, var(--q-text-sm));
+  }
+
+  [data-q-slot='ribbon-toolbar'] .numStepBtn {
+    width: 24px;
+  }
+
+  [data-q-slot='ribbon-toolbar'] .selectTriggerSm {
+    min-height: 32px;
+  }
+
+  .switchRow,
+  .checkboxRow {
+    min-height: 36px;
+  }
+
+  [data-q-slot='ribbon-toolbar'] .switchRow,
+  [data-q-slot='ribbon-toolbar'] .checkboxRow {
+    min-height: 28px;
+  }
+}
+
+/* Full-width stacked fields inside phone QToolbar variant="sheet" groups. */
+[data-q-slot='sheet-group-body'] .switchRow {
+  width: 100%;
+  min-height: 36px;
+  justify-content: space-between;
+  flex-direction: row-reverse;
+}
+
+[data-q-slot='sheet-group-body'] .numRoot,
+[data-q-slot='sheet-group-body'] .field {
+  width: 100%;
+  min-width: 0;
+}
+
+[data-q-slot='sheet-group-body'] .numGroup {
+  width: 100%;
+}
+
+[data-q-slot='sheet-group-body'] .numControl {
+  flex: 1 1 auto;
+  width: 0;
+  min-width: 44px;
+}
+
+/* Case picker: full-width segments whose glyphs show the case. */
+.caseField {
+  display: flex;
+}
+
+.caseField .segRoot {
+  display: flex;
+  width: 100%;
+}
+
+.caseField .segItem {
+  flex: 1 1 0;
+  justify-content: center;
+  min-height: 26px;
+}
+
+.caseField[data-disabled] .fieldLabel {
+  opacity: var(--q-disabled-opacity);
+}
+
+.caseGlyph {
+  font-family: var(--q-font-serif);
+  font-size: var(--q-text-md);
+  line-height: 1;
+}
+
+/* Toggle chip: pressed state shown by fill, border, and a dot in the applied ink. */
+.toggleChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 30px;
+  min-width: 0;
+  padding-block: 3px;
+  padding-inline: 9px;
+  border: 1px solid var(--q-border-strong);
+  border-radius: var(--q-radius-sm);
+  background: var(--q-bg-input);
+  color: var(--q-ink-secondary);
+  font-family: var(--q-font-ui);
+  font-size: var(--q-text-sm);
+  font-weight: 500;
+  text-align: start;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.toggleChip:focus-visible {
+  outline: 2px solid var(--q-focus-ring);
+  outline-offset: 2px;
+}
+
+.toggleChip:hover:not([aria-disabled='true']):not(:disabled) {
+  border-color: var(--q-ink-muted);
+  color: var(--q-ink-primary);
+}
+
+.toggleChip[aria-pressed='true'] {
+  background: var(--q-accent-subtle);
+  border-color: var(--q-accent);
+  color: var(--q-ink-primary);
+}
+
+.toggleChip:disabled,
+.toggleChip[aria-disabled='true'] {
+  opacity: var(--q-disabled-opacity);
+  cursor: not-allowed;
+}
+
+.toggleChip[data-glyph] {
+  justify-content: center;
+  min-width: 34px;
+  padding-inline: 8px;
+  font-family: var(--q-font-serif);
+  font-size: var(--q-text-md);
+}
+
+.toggleChipDot {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 1px solid var(--q-border-strong);
+  background: transparent;
+}
+
+.toggleChip[aria-pressed='true'] .toggleChipDot {
+  border-color: transparent;
+  background: var(--q-chip-swatch, var(--q-accent));
+}
+
+.toggleChipLabel {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  line-height: 1.25;
+}
+
+@media (pointer: coarse) {
+  .toggleChip {
+    min-height: 40px;
+  }
+}

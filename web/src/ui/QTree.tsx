@@ -1,7 +1,7 @@
 import { Tree, TreeGroup, TreeItem, TreeItemIndicator, TreeItemLabel } from '@ui-sdk/react/tree';
 import { ChevronRight } from './icons';
 import React from 'react';
-import styles from './ui.module.css';
+import styles from './navigation.module.css';
 
 export interface QTreeProps {
   value: string | null;

@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTopLayer } from './topLayer';
-import styles from './ui.module.css';
+import styles from './overlays.module.css';
 
 interface TipAnchor {
   text: string;

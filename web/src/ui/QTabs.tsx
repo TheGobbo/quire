@@ -2,7 +2,7 @@ import { Tabs, TabsList, TabsPanel, TabsTab } from '@ui-sdk/react/tabs';
 import React, { useEffect, useRef } from 'react';
 import { scrollElementIntoContainer } from './scroll';
 import { useHorizontalScrollEdges } from './useHorizontalScrollEdges';
-import styles from './ui.module.css';
+import styles from './navigation.module.css';
 
 const ActiveTabContext = React.createContext<string | null>(null);
 

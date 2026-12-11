@@ -1,5 +1,5 @@
 import { BRAND_MARK_PATHS, BRAND_PAPER, BRAND_TILE_RADIUS } from './brandMarkSvg';
-import styles from './ui.module.css';
+import styles from './buttons.module.css';
 
 export interface BrandMarkProps {
   /** `tile`: the mark on a bookcloth tile. `glyph`: the unboxed mark in accent ink. */

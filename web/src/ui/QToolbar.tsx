@@ -5,7 +5,8 @@ import { QScrollCue } from './QOverlays';
 import { QSectionHeading } from './QPrimitives';
 import { matchesMedia } from './useMediaQuery';
 import { useVerticalScrollEdges } from './useVerticalScrollEdges';
-import styles from './ui.module.css';
+import styles from './buttons.module.css';
+import overlayStyles from './overlays.module.css';
 
 /** Share of the visible track one scroll button click moves. */
 const SCROLL_STEP = 0.7;
@@ -154,7 +155,7 @@ function QSheetToolbar({
         data-q-slot="sheet-toolbar"
         className={styles.sheetToolbar}
       >
-        <div className={styles.dialogBodyWrap}>
+        <div className={overlayStyles.dialogBodyWrap}>
           <div ref={setBodyEl} className={styles.sheetToolbarBody}>
             {bodyNodes}
           </div>
@@ -162,8 +163,8 @@ function QSheetToolbar({
         </div>
         {footerNodes.length > 0 && (
           <div
-            className={`${styles.sheetFooter} ${
-              footerNodes.length === 1 ? styles.sheetFooterSingle : styles.sheetFooterSplit
+            className={`${overlayStyles.sheetFooter} ${
+              footerNodes.length === 1 ? overlayStyles.sheetFooterSingle : overlayStyles.sheetFooterSplit
             }`}
             data-q-dialog-footer=""
             data-q-sheet-footer-actions=""

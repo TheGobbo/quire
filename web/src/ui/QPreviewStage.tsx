@@ -1,7 +1,7 @@
 import React from 'react';
 import { QSegmentedControl, type QSegmentedOption } from './QToggles';
 import { PREVIEW_SPINNER_DELAY_MS, useDelayedPending } from './useDelayedPending';
-import styles from './ui.module.css';
+import styles from './overlays.module.css';
 
 export { PREVIEW_SPINNER_DELAY_MS };
 

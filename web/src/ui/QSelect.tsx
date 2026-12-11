@@ -16,7 +16,7 @@ import { useState } from 'react';
 import { Check, ChevronDown } from './icons';
 import { useToolbarContext } from './QToolbar';
 import { useCtrlWheelStep } from './scroll';
-import styles from './ui.module.css';
+import styles from './inputs.module.css';
 
 export interface QSelectOption<T extends string = string> {
   value: T;

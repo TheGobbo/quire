@@ -1,0 +1,789 @@
+/* Quire Dialog, Sheet, Lightbox, Tooltip, Toast & Preview Stage Styles: 100% semantic --q-* tokens */
+
+/* Dialog */
+.dialogBackdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  background: var(--q-bg-backdrop);
+}
+
+.dialogContent {
+  position: fixed;
+  /* --q-guide-lane: width of the tutorial rail beside the dialog, set only while it shows there. */
+  /* --q-guide-dock-bottom: height of the tutorial strip at the dialog foot, set only while shown. */
+  top: calc(50% - var(--q-guide-dock-bottom, 0px) / 2);
+  left: calc(50% - var(--q-guide-lane, 0px) / 2);
+  transform: translate(-50%, -50%);
+  z-index: 90;
+  width: min(640px, calc(100vw - 32px - var(--q-guide-lane, 0px)));
+  max-height: calc(100dvh - 32px - var(--q-guide-dock-bottom, 0px));
+  display: flex;
+  flex-direction: column;
+  background: var(--q-bg-surface);
+  color: var(--q-ink-primary);
+  border: 1px solid var(--q-border-strong);
+  border-radius: var(--q-radius-lg);
+  box-shadow: var(--q-shadow-lg);
+  overflow: clip;
+}
+
+.dialogContent:focus-visible,
+.lightboxContent:focus-visible {
+  outline: none;
+}
+
+.dialogSm {
+  width: min(460px, calc(100vw - 32px - var(--q-guide-lane, 0px)));
+}
+
+.dialogWide {
+  width: min(960px, calc(100vw - 32px - var(--q-guide-lane, 0px)));
+  max-height: min(88dvh, 820px, calc(100dvh - 32px - var(--q-guide-dock-bottom, 0px)));
+}
+
+.dialogXl {
+  width: min(1240px, calc(100vw - 32px - var(--q-guide-lane, 0px)));
+  height: min(88dvh, 840px, calc(100dvh - 32px - var(--q-guide-dock-bottom, 0px)));
+  max-height: calc(100dvh - 32px - var(--q-guide-dock-bottom, 0px));
+}
+
+/* On smaller monitors / laptops, promote large workspace dialogs to clean full-screen sheets. */
+@media (max-width: 1120px), (max-height: 700px) {
+  .dialogWide,
+  .dialogXl {
+    top: 0;
+    left: 0;
+    transform: none;
+    width: 100vw;
+    height: calc(100dvh - var(--q-guide-dock-bottom, 0px));
+    max-height: calc(100dvh - var(--q-guide-dock-bottom, 0px));
+    border-radius: 0;
+    border: 0;
+    box-shadow: none;
+  }
+}
+
+.dialogHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-block: 12px;
+  padding-inline: 16px;
+  border-block-end: 1px solid var(--q-border-subtle);
+  background: var(--q-bg-chrome);
+}
+
+.dialogHeaderText {
+  min-width: 0;
+  flex: 1;
+}
+
+.lightboxBackdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  background: var(--q-bg-lightbox);
+}
+
+.lightboxContent {
+  position: fixed;
+  inset: 0 0 var(--q-guide-dock-bottom, 0px) 0;
+  z-index: 130;
+  display: flex;
+  flex-direction: column;
+  color: var(--q-ink-primary);
+}
+
+.lightboxBar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  background: var(--q-bg-chrome);
+  border-block-end: 1px solid var(--q-border-subtle);
+}
+
+.lightboxTitle {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: var(--q-text-sm);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lightboxBody {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  align-items: safe center;
+  justify-content: safe center;
+  padding: 24px;
+}
+
+.dialogTitle {
+  margin: 0;
+  font-family: var(--q-font-serif);
+  font-size: 1.2857rem;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: -0.01em;
+  color: var(--q-ink-primary);
+}
+
+.dialogDesc {
+  margin: 4px 0 0;
+  font-family: var(--q-font-ui);
+  font-size: var(--q-text-sm);
+  font-weight: 400;
+  line-height: 1.4;
+  color: var(--q-ink-muted);
+}
+
+.dialogBodyWrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.dialogBody {
+  flex: 1;
+  min-height: 0;
+  padding: 16px;
+  padding-block-end: 28px;
+  overflow-y: auto;
+  scroll-padding-block: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.scrollCue {
+  position: absolute;
+  inset-inline: 0;
+  inset-block-end: 0;
+  height: 36px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding-block-end: 5px;
+  pointer-events: none;
+  background: linear-gradient(to bottom, transparent, var(--q-bg-surface) 40%);
+}
+
+.scrollCueSubtle {
+  background: linear-gradient(to bottom, transparent, var(--q-bg-surface-subtle) 40%);
+}
+
+.scrollCuePill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 16px;
+  border-radius: 999px;
+  background: var(--q-bg-surface-subtle);
+  border: 1px solid var(--q-border-strong);
+  color: var(--q-ink-secondary);
+  box-shadow: var(--q-shadow-sm);
+}
+
+/* Wraps so a three-button footer keeps every action on screen at phone widths. */
+.dialogFooter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-block: 10px;
+  padding-inline: 16px;
+  border-block-start: 1px solid var(--q-border-subtle);
+  background: var(--q-bg-surface-subtle);
+}
+
+.dialogFooterGuard {
+  position: relative;
+}
+
+.dialogDirtyGuard {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding-block: 6px;
+  padding-inline: 12px;
+  border: 1px solid var(--q-warn-border);
+  border-inline-start-width: 3px;
+  border-radius: var(--q-radius-sm);
+  /* Chrome, not the warn surface: the danger button keeps 4.5:1 on it in both themes. */
+  background: var(--q-bg-chrome);
+  color: var(--q-ink-primary);
+  font-size: var(--q-text-sm);
+}
+
+.dialogDirtyGuardText {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.dialogDirtyGuardActions {
+  display: flex;
+  gap: 8px;
+  margin-inline-start: auto;
+}
+
+.hoverTip {
+  position: fixed;
+  z-index: 220;
+  inset: auto;
+  margin: 0;
+  border: 0;
+  max-width: 240px;
+  padding: 5px 9px;
+  border-radius: var(--q-radius-xs);
+  background: var(--q-ink-primary);
+  color: var(--q-bg-surface);
+  font-size: var(--q-text-xs);
+  line-height: 1.35;
+  text-align: center;
+  box-shadow: var(--q-shadow-md);
+  pointer-events: none;
+  overflow: visible;
+  animation: q-tip-in 110ms ease-out;
+}
+
+.hoverTip::backdrop {
+  display: none;
+}
+
+@keyframes q-tip-in {
+  from {
+    opacity: 0;
+  }
+}
+
+/* Toast Stack */
+.toastStack {
+  /* The stack's width cap. QToastStack reads it to size the docked cap, --q-toast-max-w. */
+  --q-toast-w: 400px;
+  position: fixed;
+  inset: auto;
+  /* --q-toast-lift: set by QToastStack to clear an open bottom sheet, or to sit in a dialog's
+     reserved band (see .toastStack[data-q-toast-docked]). */
+  inset-block-end: max(calc(var(--q-statusbar-h) + 12px), var(--q-toast-lift, 0px));
+  /* Bottom-start keeps notices off the facing pages (they land over the navigation pane). While a
+     modal dialog is open the stack stays bottom-start inside the band that dialog reserves above its
+     footer, so it never covers a dialog control. */
+  inset-inline-start: var(--q-toast-inline-start, 14px);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  overflow: visible;
+  z-index: 240;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  /* Wide enough for readable validation messages while staying anchored at the start edge. */
+  max-width: min(var(--q-toast-max-w, var(--q-toast-w)), calc(100vw - 28px));
+}
+
+/* Clear the bottom canvas pill on phones, landscape screens, and narrow desktop windows so
+   notices never block page navigation buttons. While a modal dialog is open, the canvas pill is
+   covered by the backdrop, so anchor directly above the bottom edge (or sit in the dialog's band). */
+@media (max-width: 900px), (max-height: 500px) {
+  .toastStack:not([data-q-dialog-open]) {
+    inset-block-end: max(
+      calc(var(--q-statusbar-h) + var(--q-canvas-pill-h, 32px) + 20px),
+      var(--q-toast-lift, 0px)
+    );
+  }
+
+  .toastStack[data-q-dialog-open] {
+    inset-block-end: max(8px, var(--q-toast-lift, 0px));
+  }
+}
+
+/* On phone widths or short landscape screens with a modal or bottom sheet open, cap visible notices
+   to the newest one so a 3-notice stack cannot take over a dialog body or rise into the top bar.
+   Dismissing the newest reveals any older active notice. */
+@media (max-width: 640px), (max-height: 500px) {
+  .toastStack:is([data-q-dialog-open], [data-q-sheet-open]) > .toastItem:not(:last-child) {
+    display: none;
+  }
+
+  .toastStack:is([data-q-dialog-open], [data-q-sheet-open]) > .toastItem {
+    padding-block: 7px;
+  }
+}
+
+/* Docked in an open dialog's band: the exact place, ahead of the viewport-edge minimums above. */
+.toastStack[data-q-toast-docked] {
+  inset-block-end: var(--q-toast-lift);
+}
+
+/* A band too short for the whole stack holds one notice: the newest error, else the newest.
+   Dismissing it reveals the next. Ahead of the phone rule above, which shows only the newest. */
+.toastStack[data-q-toast-dock-one]:not(:has(> .toast-danger)) > .toastItem:not(:last-child),
+.toastStack[data-q-toast-dock-one]:has(> .toast-danger) > .toastItem:not(.toast-danger),
+.toastStack[data-q-toast-dock-one] > .toast-danger:has(~ .toast-danger) {
+  display: none;
+}
+
+.toastStack[data-q-toast-dock-one] > .toast-danger:not(:has(~ .toast-danger)) {
+  display: flex;
+}
+
+.toastStack:empty {
+  display: none;
+}
+
+/* Band reserved for a docked toast stack (QToastStack sets --q-toast-dock and pins the frame
+   height to --q-toast-dock-frame, so the band comes out of the body and the dialog stays put). */
+.dialogContent[data-q-toast-dock],
+.sheet[data-q-toast-dock] {
+  height: var(--q-toast-dock-frame);
+}
+
+.dialogContent[data-q-toast-dock] > .dialogFooter,
+.sheet[data-q-toast-dock] > .sheetFooter {
+  margin-block-start: var(--q-toast-dock);
+}
+
+.dialogContent[data-q-toast-dock][data-q-toast-dock-end],
+.sheet[data-q-toast-dock][data-q-toast-dock-end] {
+  padding-block-end: var(--q-toast-dock);
+}
+
+.toastStack::backdrop {
+  display: none;
+}
+
+.toastItem {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  align-items: center;
+  padding-block: 10px;
+  padding-inline: 14px 8px;
+  border-radius: var(--q-radius-md);
+  background: var(--q-bg-surface);
+  color: var(--q-ink-primary);
+  border: 1px solid var(--q-border-strong);
+  box-shadow: var(--q-shadow-lg);
+  font-size: var(--q-text-sm);
+  line-height: 1.4;
+  animation: q-toast-in 180ms ease-out;
+}
+
+@keyframes q-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+.toast-danger {
+  border-inline-start: 4px solid var(--q-danger);
+}
+
+@media (pointer: coarse) {
+  .previewRow {
+    min-height: 40px;
+  }
+}
+
+/* Shared fixed-height preview stage (QPreviewStage) */
+.previewPane {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  min-height: 0;
+}
+
+.previewRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  min-height: 28px;
+  flex-shrink: 0;
+}
+
+.previewRowStart {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.previewTools {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.previewStage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.previewCorner {
+  position: absolute;
+  inset-block-start: 4px;
+  inset-inline-end: 4px;
+  z-index: 2;
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.previewCornerSlot {
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.previewCornerBottom {
+  inset-block-start: auto;
+  inset-block-end: 4px;
+}
+
+.previewSpinnerChip {
+  width: 24px;
+  height: 24px;
+  border-radius: var(--q-radius-sm);
+  background: var(--q-bg-surface);
+  border: 1px solid var(--q-border-subtle);
+  box-shadow: var(--q-shadow-sm);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+@keyframes q-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.previewSpinner {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid var(--q-accent);
+  border-inline-end-color: transparent;
+  animation: q-spin 0.8s linear infinite;
+}
+
+.previewSpinnerCompactWrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.previewSpinnerCompact {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  border: 2px solid var(--q-accent);
+  border-inline-end-color: transparent;
+  animation: q-spin 0.8s linear infinite;
+}
+
+.previewReasonSlot {
+  min-height: 24px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.toast-ok {
+  border-inline-start: 4px solid var(--q-ok);
+}
+
+.toast-warn {
+  border-inline-start: 4px solid var(--q-warn);
+}
+
+.toastItem:focus-visible {
+  outline: 2px solid var(--q-focus-ring);
+  outline-offset: 2px;
+}
+
+/* Phone QSheet primitive (full-screen modal sheet & bottom-anchored auto sheet, §2.1.3) */
+@keyframes q-sheet-in {
+  from {
+    transform: translateY(20px);
+  }
+  to {
+    transform: translateY(0);
+  }
+}
+
+.sheetCatcher {
+  position: fixed;
+  top: 83px;
+  inset-inline: 0;
+  bottom: var(--q-kb-inset, 0px);
+  z-index: 68;
+  background: transparent;
+}
+
+.sheetCatcherModal {
+  position: fixed;
+  inset: 0;
+  z-index: 94;
+  background: var(--q-bg-backdrop);
+}
+
+.sheet {
+  position: fixed;
+  inset-inline: 0;
+  /* --q-guide-dock-bottom: the tutorial strip at the sheet's foot, set only while shown. */
+  bottom: max(var(--q-kb-inset, 0px), var(--q-guide-dock-bottom, 0px));
+  display: flex;
+  flex-direction: column;
+  background: var(--q-bg-surface);
+  color: var(--q-ink-primary);
+  border-block-start: 1px solid var(--q-border-subtle);
+  box-shadow: var(--q-shadow-lg);
+  overflow: clip;
+  animation: q-sheet-in 180ms ease-out;
+}
+
+.sheet[hidden],
+.sheet[data-state='closed'] {
+  display: none;
+}
+
+.sheet:focus-visible {
+  outline: none;
+}
+
+.sheetFull {
+  top: 0;
+  bottom: max(var(--q-kb-inset, 0px), var(--q-guide-dock-bottom, 0px));
+  z-index: 90;
+  border-block-start: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.sheetAuto {
+  z-index: 70;
+  border-radius: var(--q-radius-lg) var(--q-radius-lg) 0 0;
+  max-height: min(432px, calc(100dvh - 83px - 120px));
+}
+
+.sheetAutoModal {
+  z-index: 96;
+  max-height: min(432px, calc(100dvh - 96px));
+}
+
+.sheetHeader {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 48px;
+  min-height: 48px;
+  flex-shrink: 0;
+  padding-inline: 10px 6px;
+  background: var(--q-bg-chrome);
+  border-block-end: 1px solid var(--q-border-subtle);
+}
+
+.sheetHeaderIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  color: var(--q-ink-secondary);
+  flex-shrink: 0;
+}
+
+.sheetTitle {
+  margin: 0;
+  flex: 1;
+  min-width: 0;
+  font-family: var(--q-font-serif);
+  font-size: var(--q-text-lg);
+  font-weight: 700;
+  line-height: 1.2;
+  color: var(--q-ink-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sheetReadout {
+  min-width: 88px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
+  font-size: var(--q-text-sm);
+  font-variant-numeric: tabular-nums;
+  color: var(--q-ink-secondary);
+  white-space: nowrap;
+}
+
+.sheetHeaderActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+/* Scoped through .sheet .sheetHeader so its specificity beats buttons.module.css size modifiers
+   regardless of stylesheet bundle order. */
+.sheet .sheetHeader .sheetHeaderBtn {
+  width: 40px;
+  height: 40px;
+  min-width: 40px;
+  min-height: 40px;
+  padding: 0;
+}
+
+.sheetBody {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.sheetBodyFlex {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.sheetFooter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: nowrap;
+  min-height: 56px;
+  flex-shrink: 0;
+  padding: 8px 12px calc(8px + env(safe-area-inset-bottom, 0px));
+  background: var(--q-bg-surface-subtle);
+  border-block-start: 1px solid var(--q-border-subtle);
+}
+
+.sheetFooterSingle > * {
+  flex: 1;
+}
+
+.sheetFooterSplit {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+/* Portrait phone framing for wide/xl QDialog (§2.9.1) */
+@media (max-width: 640px) and (min-height: 501px) {
+  .dialogWide,
+  .dialogXl {
+    height: calc(100dvh - var(--q-guide-dock-bottom, 0px) - var(--q-kb-inset, 0px));
+    max-height: calc(100dvh - var(--q-guide-dock-bottom, 0px) - var(--q-kb-inset, 0px));
+  }
+
+  .dialogWide .dialogHeader,
+  .dialogXl .dialogHeader {
+    min-height: 48px;
+    height: 48px;
+    padding-block: 4px;
+    padding-inline: 12px 6px;
+  }
+
+  .dialogWide .dialogTitle,
+  .dialogXl .dialogTitle {
+    font-size: var(--q-text-lg);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .dialogWide .dialogDesc,
+  .dialogXl .dialogDesc {
+    display: none;
+  }
+
+  .dialogWide .dialogHeader [data-q-dialog-dismiss],
+  .dialogXl .dialogHeader [data-q-dialog-dismiss] {
+    width: 40px;
+    height: 40px;
+    min-width: 40px;
+    min-height: 40px;
+  }
+
+  .dialogWide .dialogFooter,
+  .dialogXl .dialogFooter {
+    min-height: 56px;
+    flex-wrap: wrap;
+    padding: 8px 12px calc(8px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .dialogWide .dialogFooterGuard,
+  .dialogXl .dialogFooterGuard {
+    overflow: visible;
+  }
+
+  .dialogWide .dialogFooterGuard > .dialogDirtyGuard,
+  .dialogXl .dialogFooterGuard > .dialogDirtyGuard {
+    position: absolute;
+    inset-inline: 8px;
+    inset-block-end: calc(8px + env(safe-area-inset-bottom, 0px));
+    z-index: 10;
+    box-shadow: var(--q-shadow-md);
+  }
+}
+
+/* Keyboard open on portrait phone: dialogs end at keyboard and hide footer (§2.9.1) */
+:global(:root[data-kb-open]) .dialogWide .dialogFooter,
+:global(:root[data-kb-open]) .dialogXl .dialogFooter {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sheet {
+    animation: none;
+  }
+  .hoverTip {
+    animation: none;
+  }
+}

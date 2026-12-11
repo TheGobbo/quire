@@ -6,7 +6,7 @@ import {
   type ResizableController,
 } from '@ui-sdk/react/resizable';
 import React, { createContext, useContext, useRef, useState } from 'react';
-import styles from './ui.module.css';
+import styles from './navigation.module.css';
 
 const SplitOrientationContext = createContext<'horizontal' | 'vertical'>('horizontal');
 

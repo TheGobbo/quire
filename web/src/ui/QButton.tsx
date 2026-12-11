@@ -1,7 +1,7 @@
 import { Button } from '@ui-sdk/react/button';
 import React from 'react';
 import { useToolbarContext } from './QToolbar';
-import styles from './ui.module.css';
+import styles from './buttons.module.css';
 
 /** `ribbonPrimary` is reserved for a tab's single output action (Compile Book, Download PDF). */
 export type QButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger' | 'ribbon' | 'ribbonPrimary';

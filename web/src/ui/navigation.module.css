@@ -1,0 +1,546 @@
+/* Quire Tabs, Tree, Split Pane, Section & Badge Styles: 100% semantic --q-* tokens */
+
+/* Tabs */
+.tabsRoot {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.tabsList {
+  display: flex;
+  align-items: flex-end;
+  align-self: flex-end;
+  flex: none;
+  gap: 2px;
+  height: var(--q-ribbon-tabs-h);
+  padding-inline: 4px;
+}
+
+.tabsListCompact {
+  padding-inline: 6px;
+}
+
+.tabsList[data-scroll-start] {
+  --q-tabs-fade-start: 16px;
+}
+.tabsList[data-scroll-end] {
+  --q-tabs-fade-end: 16px;
+}
+.tabsList:is([data-scroll-start], [data-scroll-end]) {
+  --q-tabs-fade-dir: to right;
+  mask-image: linear-gradient(
+    var(--q-tabs-fade-dir),
+    transparent,
+    black var(--q-tabs-fade-start, 0px),
+    black calc(100% - var(--q-tabs-fade-end, 0px)),
+    transparent
+  );
+}
+.tabsList:is([data-scroll-start], [data-scroll-end]):dir(rtl) {
+  --q-tabs-fade-dir: to left;
+}
+
+.tabsTab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  border: 0;
+  background: transparent;
+  color: var(--q-ink-secondary);
+  font-size: var(--q-text-md);
+  font-weight: 500;
+  height: var(--q-ribbon-tabs-h);
+  padding-block: 0;
+  padding-inline: 12px;
+  cursor: pointer;
+  border-radius: var(--q-radius-sm) var(--q-radius-sm) 0 0;
+  white-space: nowrap;
+  user-select: none;
+}
+
+/* Tab icons stay hidden on desktop/tablet so headers remain calm text-only; phone widths reveal them on inactive tabs. */
+.tabsTabIcon {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.tabsList[data-q-compact]
+  .tabsTab[data-has-icon]:not([data-selected], [aria-selected='true'])
+  [data-q-slot='tabs-tab-icon'] {
+  display: inline-flex;
+}
+
+.tabsList[data-q-compact]
+  .tabsTab[data-has-icon]:not([data-selected], [aria-selected='true'])
+  [data-q-slot='tabs-tab-label'] {
+  display: none;
+}
+
+.tabsTab:hover:not([disabled]):not([aria-disabled='true']):not([data-disabled]) {
+  color: var(--q-ink-primary);
+  background: var(--q-bg-hover);
+}
+
+.tabsTab[disabled],
+.tabsTab[aria-disabled='true'],
+.tabsTab[data-disabled] {
+  opacity: var(--q-disabled-opacity);
+  cursor: not-allowed;
+}
+
+.tabsTab[data-selected],
+.tabsTab[aria-selected='true'] {
+  color: var(--q-accent);
+  font-weight: 600;
+}
+
+/* A zero-height bold copy under the label sets its width, so a tab is as wide selected as not. */
+.tabsTabLabel {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+}
+.tabsTabLabel::after {
+  content: attr(data-label);
+  font-weight: 600;
+  visibility: hidden;
+  height: 0;
+  overflow: hidden;
+  user-select: none;
+  pointer-events: none;
+}
+
+/* Underline indicator sitting on the hairline below the tab row. */
+.tabsTab[data-selected]::after,
+.tabsTab[aria-selected='true']::after {
+  content: '';
+  position: absolute;
+  inset-inline: 10px;
+  inset-block-end: 0;
+  height: 2px;
+  background: var(--q-accent);
+  border-radius: 2px 2px 0 0;
+}
+
+.tabsPanel {
+  min-height: 0;
+}
+
+.tabsPanel:focus-visible {
+  outline: none;
+}
+
+/* Hide inert outgoing tab panels immediately so flex rows (e.g. ribbon) never split width during exit frames. */
+.tabsPanel[data-ending-style] {
+  display: none;
+}
+
+/* Tree */
+.treeRoot {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px;
+  outline: none;
+}
+
+.treeItem {
+  display: flex;
+  flex-direction: column;
+}
+
+/* Paint the focus ring on the item's own row so expanded parents do not outline their subtree. */
+.treeItem:focus-visible {
+  outline: none;
+}
+
+.treeItem:focus-visible > .treeRow {
+  outline: 2px solid var(--q-focus-ring);
+  outline-offset: -2px;
+}
+
+.treeRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: var(--q-tree-row-h);
+  padding-block: 3px;
+  padding-inline: 8px 10px;
+  border-radius: var(--q-radius-sm);
+  font-size: var(--q-text-md);
+  cursor: pointer;
+  user-select: none;
+  min-width: 0;
+}
+
+.treeRow > svg {
+  flex-shrink: 0;
+  width: 15px;
+  height: 15px;
+  color: var(--q-ink-muted);
+}
+
+.treeRow:hover {
+  background: var(--q-bg-hover);
+}
+
+.treeItem[data-selected] > .treeRow,
+.treeRowActive {
+  background: var(--q-accent-subtle);
+  color: var(--q-accent);
+  font-weight: 600;
+  box-shadow: inset 3px 0 0 var(--q-accent);
+}
+
+.treeItem[data-selected] > .treeRow > svg,
+.treeRowActive > svg {
+  color: var(--q-accent);
+}
+
+.treeIndicator {
+  width: 16px;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--q-ink-muted);
+  flex-shrink: 0;
+  transition: transform 120ms ease;
+}
+
+.treeItem[data-expanded] > .treeRow .treeIndicator {
+  transform: rotate(90deg);
+}
+
+.treeLabel {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.treeGroup {
+  padding-inline-start: 18px;
+}
+
+@container left-pane (max-width: 210px) {
+  .treeRow {
+    height: auto;
+    min-height: var(--q-tree-row-h);
+    padding-block: 3px;
+    padding-inline: 4px;
+    gap: 4px;
+  }
+
+  .treeLabel {
+    white-space: normal;
+    line-height: 1.25;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+  }
+
+  .treeGroup {
+    padding-inline-start: 12px;
+  }
+}
+
+/* Resizable Split Pane */
+.splitRoot {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.splitVertical {
+  flex-direction: column;
+}
+
+.splitPanel {
+  min-width: 0;
+  min-height: 0;
+  overflow: clip;
+  display: flex;
+  flex-direction: column;
+}
+
+.splitHandle {
+  flex-shrink: 0;
+  background: var(--q-border-subtle);
+  transition: background-color 120ms ease;
+}
+
+.splitHandleHorizontal {
+  width: 1px;
+  cursor: col-resize;
+  position: relative;
+}
+
+/* Wide invisible grab area around the 1px hairline. */
+.splitHandleHorizontal::before {
+  content: '';
+  position: absolute;
+  inset-block: 0;
+  inset-inline: -4px;
+}
+
+.splitHandleVertical {
+  height: 1px;
+  cursor: row-resize;
+  position: relative;
+  z-index: 2;
+  background: var(--q-border-strong);
+}
+
+/* Wide invisible grab area around the 1px hairline. */
+.splitHandleVertical::before {
+  content: '';
+  position: absolute;
+  inset-inline: 0;
+  inset-block: -4px;
+}
+
+.splitHandle:hover,
+.splitHandle[data-dragging] {
+  background: var(--q-accent);
+}
+
+.splitHandle:focus-visible {
+  background: var(--q-focus-ring);
+  outline: none;
+}
+
+.splitHandleHorizontal:focus-visible::before {
+  background: var(--q-accent-strong-subtle);
+  box-shadow: inset 0 0 0 2px var(--q-focus-ring);
+}
+
+.splitHandleVertical:focus-visible::before {
+  background: var(--q-accent-strong-subtle);
+  box-shadow: inset 0 0 0 2px var(--q-focus-ring);
+}
+
+/* Badges & Separator */
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 18px;
+  padding-block: 1px;
+  padding-inline: 7px;
+  border-radius: 999px;
+  font-size: var(--q-text-xs);
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.badge-neutral {
+  background: var(--q-bg-hover);
+  color: var(--q-ink-secondary);
+}
+
+.badge-accent {
+  background: var(--q-accent-subtle);
+  color: var(--q-accent);
+}
+
+.badge-ok {
+  background: var(--q-ok-subtle);
+  color: var(--q-ok);
+}
+
+.badge-warn {
+  background: var(--q-warn-subtle);
+  color: var(--q-warn);
+}
+
+.badge-danger {
+  background: var(--q-danger-subtle);
+  color: var(--q-danger);
+}
+
+.separator {
+  background: var(--q-border-subtle);
+  height: 1px;
+  width: 100%;
+  margin-block: 4px;
+}
+
+/* S2 Dialog Section Header: serif heading with optional leading icon and trailing hairline rule. */
+.sectionHeading {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-family: var(--q-font-serif);
+  font-size: var(--q-text-lg);
+  font-weight: 700;
+  line-height: 1.25;
+  color: var(--q-ink-primary);
+}
+
+.sectionHeading > svg {
+  flex-shrink: 0;
+}
+
+.sectionHeading[data-ruled] {
+  display: flex;
+  width: 100%;
+  gap: 10px;
+}
+
+.sectionHeading[data-ruled]::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--q-border-subtle);
+}
+
+@media (pointer: coarse) {
+  .panelSectionHead {
+    min-height: 44px;
+  }
+
+  .badgeFocusable {
+    min-height: 36px;
+    padding-inline: 8px;
+  }
+}
+
+/* Focusable tip-carrying badges & section heading badge slot */
+.badgeFocusable {
+  cursor: help;
+}
+
+.badgeFocusable:focus-visible {
+  outline: 2px solid var(--q-focus-ring);
+  outline-offset: 2px;
+}
+
+.sectionHeadingBadge {
+  margin-inline-start: auto;
+  display: inline-flex;
+  align-items: center;
+}
+
+/* Shared collapsible panel section (Craft Inspector dock, phone sheet, tool panels) */
+.panelSection {
+  border-block-end: 1px solid var(--q-border-subtle);
+}
+
+.panelSectionHead {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  width: 100%;
+  min-height: 36px;
+  padding: 0 12px;
+  border: 0;
+  background: var(--q-bg-chrome);
+  color: var(--q-ink-primary);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-align: start;
+  cursor: pointer;
+  user-select: none;
+}
+
+.panelSectionHead:hover {
+  background: var(--q-bg-hover);
+}
+
+.panelSectionHead:focus-visible {
+  outline: 2px solid var(--q-focus-ring);
+  outline-offset: -2px;
+}
+
+.panelSectionChevron {
+  flex-shrink: 0;
+  color: var(--q-ink-muted);
+  transition: transform 120ms ease;
+}
+
+.panelSectionChevronOpen {
+  transform: rotate(90deg);
+}
+
+.panelSectionTitle {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--q-font-ui);
+  font-size: var(--q-text-sm);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.panelSectionCount {
+  width: 32px;
+  flex-shrink: 0;
+  display: inline-flex;
+  justify-content: flex-end;
+  font-variant-numeric: tabular-nums;
+}
+
+.panelSectionBody {
+  padding: 8px 12px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  background: var(--q-bg-surface);
+}
+
+/* Disabled collapsible section head (e.g. uncompiled Inspector categories on phone). */
+.panelSectionHead[aria-disabled='true'] {
+  opacity: var(--q-disabled-opacity);
+  cursor: not-allowed;
+}
+
+.panelSectionHead[aria-disabled='true']:hover {
+  background: var(--q-bg-chrome);
+}
+
+@media (max-width: 640px) and (min-height: 501px) {
+  .panelSectionHead {
+    min-height: 44px;
+  }
+
+  .panelSectionCount {
+    width: 36px;
+  }
+}
+
+/* Sub-group: a quiet indent with a hairline start rule and a muted label. */
+.subGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  padding-inline-start: 12px;
+  border-inline-start: 1px solid var(--q-border-subtle);
+}
+
+.subGroupLabel {
+  font-family: var(--q-font-ui);
+  font-size: var(--q-text-xs);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--q-ink-secondary);
+  line-height: 1.3;
+}
+
+.subGroup[data-off] .subGroupLabel {
+  color: var(--q-ink-muted);
+}

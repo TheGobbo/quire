@@ -1,7 +1,7 @@
 import { Input } from '@ui-sdk/react/input';
 import { Textarea } from '@ui-sdk/react/textarea';
 import { useId } from 'react';
-import styles from './ui.module.css';
+import styles from './inputs.module.css';
 
 export interface QInputProps {
   /** Id for the input, for a `<label htmlFor>` the caller renders itself. */

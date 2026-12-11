@@ -11,7 +11,7 @@ import { ChevronDown, ChevronUp } from './icons';
 import { useUiLabels } from './labels';
 import { useToolbarContext } from './QToolbar';
 import { useCtrlWheelStep } from './scroll';
-import styles from './ui.module.css';
+import styles from './inputs.module.css';
 
 const formatCache = new Map<number, Intl.NumberFormatOptions>();
 

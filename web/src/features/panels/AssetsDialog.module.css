@@ -6,7 +6,7 @@
   min-width: 0;
 }
 
-/* Mirrors the ghost xs QButton (ui.module.css .btn-xs.btn-ghost) so it sits level with Add Font. */
+/* Mirrors the ghost xs QButton (buttons.module.css .btn-xs.btn-ghost) so it sits level with Add Font. */
 .externalLink {
   display: inline-flex;
   align-items: center;

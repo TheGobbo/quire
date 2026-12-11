@@ -2,7 +2,9 @@ import { ChevronRight, X } from './icons';
 import React, { useEffect, useLayoutEffect, useRef } from 'react';
 import { useUiLabels } from './labels';
 import { useTopLayer } from './topLayer';
-import styles from './ui.module.css';
+import btnStyles from './buttons.module.css';
+import styles from './navigation.module.css';
+import overlayStyles from './overlays.module.css';
 
 export type QBadgeTone = 'neutral' | 'accent' | 'ok' | 'warn' | 'danger';
 
@@ -196,7 +198,7 @@ function boxesOverlap(a: Box, b: Box): boolean {
 
 /**
  * Width cap for a toast stack docked inside a dialog `dialogWidth` px wide. `restingMaxWidth` is the
- * stack's own cap (`--q-toast-w` in ui.module.css).
+ * stack's own cap (`--q-toast-w` in overlays.module.css).
  */
 export function toastDockMaxWidth(dialogWidth: number, restingMaxWidth: number): number {
   return Math.max(0, Math.min(restingMaxWidth, Math.floor(dialogWidth - 2 * TOAST_DOCK_INSET_PX)));
@@ -626,7 +628,7 @@ export function QToastStack({
   return (
     <div
       ref={stackRef}
-      className={styles.toastStack}
+      className={overlayStyles.toastStack}
       role="region"
       aria-live="polite"
       data-testid="toast-stack"
@@ -661,7 +663,7 @@ export function QToastStack({
           data-testid={`toast-${toast.tone}`}
           // Marked on each toast (not the stack) so clicks keep modals open and layoutAudit keeps its TOAST_QUERY check.
           data-q-persistent-overlay=""
-          className={`${styles.toastItem} ${toast.tone !== 'neutral' ? styles[`toast-${toast.tone}`] : ''}`}
+          className={`${overlayStyles.toastItem} ${toast.tone !== 'neutral' ? overlayStyles[`toast-${toast.tone}`] : ''}`}
         >
           <span>{toast.message}</span>
           {toast.action && (
@@ -672,7 +674,7 @@ export function QToastStack({
                 toast.action?.onClick();
                 dismissOne(toast.id);
               }}
-              className={`${styles.btn} ${styles['btn-ghost']} ${styles['btn-xs']}`}
+              className={`${btnStyles.btn} ${btnStyles['btn-ghost']} ${btnStyles['btn-xs']}`}
             >
               {toast.action.label}
             </button>
@@ -681,7 +683,7 @@ export function QToastStack({
             type="button"
             aria-label={labels.dismissNotice}
             onClick={() => dismissOne(toast.id)}
-            className={`${styles.btn} ${styles['btn-ghost']} ${styles['btn-xs']} ${styles['btn-iconOnly']}`}
+            className={`${btnStyles.btn} ${btnStyles['btn-ghost']} ${btnStyles['btn-xs']} ${btnStyles['btn-iconOnly']}`}
           >
             <X size={13} aria-hidden="true" />
           </button>

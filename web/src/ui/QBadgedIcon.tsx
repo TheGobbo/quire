@@ -1,5 +1,5 @@
 import React from 'react';
-import styles from './ui.module.css';
+import styles from './buttons.module.css';
 
 export interface QBadgedIconProps {
   icon: React.ReactNode;
