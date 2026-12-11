@@ -49,6 +49,22 @@ a:where(:not([data-q-slot])):focus-visible {
   font-variant-numeric: tabular-nums;
 }
 
+/* Soft 1.5px icon grammar: round caps & joins, constant rendered stroke weight at every size. */
+.q-icon {
+  display: inline-block;
+  flex-shrink: 0;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: var(--q-icon-stroke);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  overflow: visible;
+}
+
+.q-icon * {
+  vector-effect: non-scaling-stroke;
+}
+
 .q-sr-only {
   position: absolute;
   width: 1px;

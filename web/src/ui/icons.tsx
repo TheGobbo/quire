@@ -2,6 +2,7 @@ import React from 'react';
 
 export interface IconProps {
   size?: number;
+  /** Optional stroke override; omitted by default so `.q-icon` renders constant `--q-icon-stroke` (1.5px). */
   strokeWidth?: number;
   color?: string;
   className?: string;
@@ -11,7 +12,7 @@ export interface IconProps {
 function makeIcon(paths: React.ReactNode) {
   return function QIcon({
     size = 16,
-    strokeWidth = 2,
+    strokeWidth,
     color = 'currentColor',
     className,
     'aria-hidden': ariaHidden = true,
@@ -23,11 +24,12 @@ function makeIcon(paths: React.ReactNode) {
         viewBox="0 0 24 24"
         fill="none"
         stroke={color}
-        strokeWidth={strokeWidth}
         strokeLinecap="round"
         strokeLinejoin="round"
-        className={className}
+        style={strokeWidth !== undefined ? { strokeWidth } : undefined}
+        className={className ? `q-icon ${className}` : 'q-icon'}
         aria-hidden={ariaHidden}
+        focusable="false"
       >
         {paths}
       </svg>
@@ -68,6 +70,13 @@ export const ArrowRight = makeIcon(
     <path d="m12 5 7 7-7 7" />
   </>,
 );
+/** Letterform beside a diamond ornament: Assets library (fonts, initials, ornaments). */
+export const Assets = makeIcon(
+  <>
+    <path d="M3 19 7.5 5 12 19M4.7 14h5.6" />
+    <path d="M17.5 8 21.5 12l-4 4-4-4Z" />
+  </>,
+);
 export const Book = makeIcon(
   <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20" />,
 );
@@ -83,7 +92,21 @@ export const BookOpen = makeIcon(
     <path d="M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z" />
   </>,
 );
+/** Portrait title page sheet: Book Pages (front matter, title, divider, and end pages). */
+export const BookPages = makeIcon(
+  <>
+    <rect x="5" y="2.5" width="14" height="19" rx="1.5" />
+    <path d="M8.5 8h7M10 11h4M9.5 16.5h5" />
+  </>,
+);
 export const Check = makeIcon(<path d="M20 6 9 17l-5-5" />);
+/** Three checkmarks beside lines: Craft Inspector. */
+export const Checklist = makeIcon(
+  <>
+    <path d="m3.5 6 1.75 1.75L8.5 4.5M3.5 12.5l1.75 1.75L8.5 11M3.5 19l1.75 1.75L8.5 17.5" />
+    <path d="M12 6.5h8.5M12 13h8.5M12 19.5h6" />
+  </>,
+);
 export const ChevronDown = makeIcon(<path d="m6 9 6 6 6-6" />);
 export const ChevronLeft = makeIcon(<path d="m15 18-6-6 6-6" />);
 export const ChevronRight = makeIcon(<path d="m9 18 6-6-6-6" />);
@@ -95,6 +118,12 @@ export const Code2 = makeIcon(
     <path d="m14.5 4-5 16" />
   </>,
 );
+export const Copy = makeIcon(
+  <>
+    <rect width="14" height="14" x="8" y="8" rx="2" />
+    <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+  </>,
+);
 export const Creep = makeIcon(
   <>
     <path d="M21 5H10a5 5 0 0 0 0 10h11" />
@@ -102,15 +131,7 @@ export const Creep = makeIcon(
     <path d="M3 20h18" />
   </>,
 );
-
 export const CropMarks = makeIcon(<path d="M2 7h5V2M22 7h-5V2M2 17h5v5M22 17h-5v5" />);
-
-export const Copy = makeIcon(
-  <>
-    <rect width="14" height="14" x="8" y="8" rx="2" />
-    <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
-  </>,
-);
 export const Download = makeIcon(
   <>
     <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
@@ -130,28 +151,6 @@ export const DropCap = makeIcon(
     <line x1="3" x2="17" y1="20" y2="20" />
   </>,
 );
-/** Printer's centered diamond ornament flanked by rules: scene-break ornaments. */
-export const Fleuron = makeIcon(
-  <>
-    <path d="M2 12h4" />
-    <path d="M18 12h4" />
-    <path d="M12 6.5 16.5 12 12 17.5 7.5 12Z" />
-    <circle cx="12" cy="12" r="1.2" fill="currentColor" />
-  </>,
-);
-/** Converging arrows around a rule: pull trailing lines onto the prior page. */
-export const FoldVertical = makeIcon(
-  <>
-    <path d="M12 22v-6" />
-    <path d="M12 8V2" />
-    <path d="M4 12H2" />
-    <path d="M10 12H8" />
-    <path d="M16 12h-2" />
-    <path d="M22 12h-2" />
-    <path d="m15 19-3-3-3 3" />
-    <path d="m15 5-3 3-3-3" />
-  </>,
-);
 export const Eraser = makeIcon(
   <>
     <path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21" />
@@ -164,6 +163,20 @@ export const ExternalLink = makeIcon(
     <path d="M15 3h6v6" />
     <path d="M10 14 21 3" />
     <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+  </>,
+);
+export const Eye = makeIcon(
+  <>
+    <path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0" />
+    <circle cx="12" cy="12" r="3" />
+  </>,
+);
+export const EyeOff = makeIcon(
+  <>
+    <path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49" />
+    <path d="M14.084 14.158a3 3 0 0 1-4.242-4.242" />
+    <path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143" />
+    <path d="m2 2 20 20" />
   </>,
 );
 export const FileDown = makeIcon(
@@ -190,13 +203,42 @@ export const FileText = makeIcon(
     <path d="M16 17H8" />
   </>,
 );
+/** Magnifying lens over lines of text: Find & Replace. */
+export const FindReplace = makeIcon(
+  <>
+    <path d="M3.25 3.75h12M3.25 7.75h8M3.25 11.75h5" />
+    <circle cx="14.25" cy="13.75" r="4.5" />
+    <path d="m17.55 17.05 3.2 3.2" />
+  </>,
+);
+/** Printer's centered diamond ornament flanked by rules: scene-break ornaments. */
+export const Fleuron = makeIcon(
+  <>
+    <path d="M2 12h4" />
+    <path d="M18 12h4" />
+    <path d="M12 6.5 16.5 12 12 17.5 7.5 12Z" />
+    <circle cx="12" cy="12" r=".5" />
+  </>,
+);
 export const FlipSide = makeIcon(
   <>
     <path d="M4 8h13l-3-3" />
     <path d="M20 16H7l3 3" />
   </>,
 );
-
+/** Converging arrows around a rule: pull trailing lines onto the prior page. */
+export const FoldVertical = makeIcon(
+  <>
+    <path d="M12 22v-6" />
+    <path d="M12 8V2" />
+    <path d="M4 12H2" />
+    <path d="M10 12H8" />
+    <path d="M16 12h-2" />
+    <path d="M22 12h-2" />
+    <path d="m15 19-3-3-3 3" />
+    <path d="m15 5-3 3-3-3" />
+  </>,
+);
 export const FolderMinus = makeIcon(
   <>
     <path d="M9 13h6" />
@@ -244,11 +286,29 @@ export const Image = makeIcon(
 );
 /** A drop of ink: the accent (second) ink. */
 export const InkDrop = makeIcon(<path d="M12 3c3 4 6 7.5 6 11a6 6 0 0 1-12 0c0-3.5 3-7 6-11Z" />);
+export const Languages = makeIcon(
+  <>
+    <path d="m5 8 6 6" />
+    <path d="m4 14 6-6 2-3" />
+    <path d="M2 5h12" />
+    <path d="M7 2h1" />
+    <path d="m22 22-5-10-5 10" />
+    <path d="M14 18h6" />
+  </>,
+);
+/** Stacked sheets: Sheets view. */
 export const Layers = makeIcon(
   <>
     <path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z" />
     <path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65" />
     <path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65" />
+  </>,
+);
+export const Link2 = makeIcon(
+  <>
+    <path d="M9 17H7A5 5 0 0 1 7 7h2" />
+    <path d="M15 7h2a5 5 0 1 1 0 10h-2" />
+    <line x1="8" x2="16" y1="12" y2="12" />
   </>,
 );
 export const Maximize = makeIcon(
@@ -259,8 +319,24 @@ export const Maximize = makeIcon(
     <path d="M16 21h3a2 2 0 0 0 2-2v-3" />
   </>,
 );
+/** Two converging streams joining into one: merge a physical book into the previous book. */
+export const Merge = makeIcon(
+  <>
+    <path d="m8 6 4-4 4 4" />
+    <path d="M12 2v10.3a4 4 0 0 1-1.172 2.872L4 22" />
+    <path d="m20 22-5-5" />
+  </>,
+);
 export const Minus = makeIcon(<path d="M5 12h14" />);
 export const Moon = makeIcon(<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />);
+/** Three horizontal dots: overflow / More menu. */
+export const More = makeIcon(
+  <>
+    <circle cx="5" cy="12" r="1.25" />
+    <circle cx="12" cy="12" r="1.25" />
+    <circle cx="19" cy="12" r="1.25" />
+  </>,
+);
 export const MoveHorizontal = makeIcon(
   <>
     <path d="m18 8 4 4-4 4" />
@@ -268,24 +344,30 @@ export const MoveHorizontal = makeIcon(
     <path d="m6 8-4 4 4 4" />
   </>,
 );
+export const OrientLandscape = makeIcon(<rect x="3" y="6" width="18" height="12" rx="1.5" />);
+export const OrientPortrait = makeIcon(<rect x="6" y="3" width="12" height="18" rx="1.5" />);
+export const Package = makeIcon(
+  <>
+    <path d="M11 21.73a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73z" />
+    <path d="M12 22V12" />
+    <polyline points="3.29 7 12 12 20.71 7" />
+    <path d="m7.5 4.27 9 5.15" />
+  </>,
+);
 /** Portrait page sheet with an inset artwork frame: custom title, divider, and end pages. */
 export const PageFrame = makeIcon(
   <>
-    <rect x="4" y="2.5" width="16" height="19" rx="2" />
+    <rect x="4" y="2.5" width="16" height="19" rx="1.5" />
     <rect x="7.5" y="6" width="9" height="10" rx="1" />
     <line x1="9" x2="15" y1="18.5" y2="18.5" />
   </>,
 );
-export const OrientLandscape = makeIcon(<rect x="3" y="6" width="18" height="12" rx="1" />);
-
-export const OrientPortrait = makeIcon(<rect x="6" y="3" width="12" height="18" rx="1" />);
-
 export const Palette = makeIcon(
   <>
-    <circle cx="13.5" cy="6.5" r=".5" fill="currentColor" />
-    <circle cx="17.5" cy="10.5" r=".5" fill="currentColor" />
-    <circle cx="8.5" cy="7.5" r=".5" fill="currentColor" />
-    <circle cx="6.5" cy="12.5" r=".5" fill="currentColor" />
+    <circle cx="13.5" cy="6.5" r=".5" />
+    <circle cx="17.5" cy="10.5" r=".5" />
+    <circle cx="8.5" cy="7.5" r=".5" />
+    <circle cx="6.5" cy="12.5" r=".5" />
     <path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.93 0 1.65-.75 1.65-1.69 0-.43-.18-.83-.44-1.12-.29-.29-.44-.65-.44-1.13a1.64 1.64 0 0 1 1.67-1.67h2c3.05 0 5.55-2.5 5.55-5.55C21.97 6.01 17.46 2 12 2Z" />
   </>,
 );
@@ -314,6 +396,13 @@ export const Power = makeIcon(
     <path d="M18.4 6.6a9 9 0 1 1-12.77.04" />
   </>,
 );
+export const Printer = makeIcon(
+  <>
+    <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" />
+    <path d="M6 9V3a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v6" />
+    <rect x="6" y="14" width="12" height="8" rx="1" />
+  </>,
+);
 /** Curly typographic quotation marks: Smart Typography. */
 export const Quote = makeIcon(
   <>
@@ -333,6 +422,18 @@ export const RefreshCw = makeIcon(
     <path d="M21 3v5h-5" />
     <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" />
     <path d="M8 16H3v5" />
+  </>,
+);
+export const Replace = makeIcon(
+  <>
+    <path d="M14 4a2 2 0 0 1 2-2" />
+    <path d="M16 10a2 2 0 0 1-2-2" />
+    <path d="M20 2a2 2 0 0 1 2 2" />
+    <path d="M22 8a2 2 0 0 1-2 2" />
+    <path d="m3 7 3 3 3-3" />
+    <path d="M6 10V5a3 3 0 0 1 3-3h1" />
+    <rect width="8" height="8" x="2" y="14" rx="2" />
+    <rect width="8" height="8" x="14" y="14" rx="2" />
   </>,
 );
 export const RotateCcw = makeIcon(
@@ -355,18 +456,6 @@ export const RotateSheet = makeIcon(
     <path d="m15 10.5 3 3 3-3" />
   </>,
 );
-export const Replace = makeIcon(
-  <>
-    <path d="M14 4a2 2 0 0 1 2-2" />
-    <path d="M16 10a2 2 0 0 1-2-2" />
-    <path d="M20 2a2 2 0 0 1 2 2" />
-    <path d="M22 8a2 2 0 0 1-2 2" />
-    <path d="m3 7 3 3 3-3" />
-    <path d="M6 10V5a3 3 0 0 1 3-3h1" />
-    <rect width="8" height="8" x="2" y="14" rx="2" />
-    <rect width="8" height="8" x="14" y="14" rx="2" />
-  </>,
-);
 export const Ruler = makeIcon(
   <>
     <path d="M21.3 15.3a2.4 2.4 0 0 1 0 3.4l-2.6 2.6a2.4 2.4 0 0 1-3.4 0L2.7 8.7a2.4 2.4 0 0 1 0-3.4l2.6-2.6a2.4 2.4 0 0 1 3.4 0Z" />
@@ -383,13 +472,6 @@ export const Save = makeIcon(
     <path d="M7 3v4a1 1 0 0 0 1 1h7" />
   </>,
 );
-export const SheetFold = makeIcon(
-  <>
-    <rect x="3" y="5" width="18" height="14" rx="1" />
-    <path d="M12 5v14" strokeDasharray="2 2" />
-  </>,
-);
-
 export const Scissors = makeIcon(
   <>
     <circle cx="6" cy="6" r="3" />
@@ -406,11 +488,19 @@ export const Search = makeIcon(
   </>,
 );
 export const Settings = makeIcon(
-  <>
+  <g transform="translate(12 12) scale(.909) translate(-12 -12)">
     <circle cx="12" cy="12" r="3" />
     <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" />
+  </g>,
+);
+export const SheetFold = makeIcon(
+  <>
+    <rect x="3" y="5" width="18" height="14" rx="1.5" />
+    <path d="M12 5v14" />
   </>,
 );
+/** One plain portrait sheet: Single page view. */
+export const SinglePage = makeIcon(<rect x="6" y="3" width="12" height="18" rx="1.5" />);
 export const SlidersHorizontal = makeIcon(
   <>
     <line x1="21" x2="14" y1="4" y2="4" />
@@ -424,6 +514,16 @@ export const SlidersHorizontal = makeIcon(
     <line x1="16" x2="16" y1="18" y2="22" />
   </>,
 );
+/** Curly quotation marks with a checkmark: Smart Typography. */
+export const SmartTypography = makeIcon(
+  <>
+    <circle cx="5" cy="8.75" r="1" />
+    <path d="M4 8.75C4 6.25 5.2 4.95 7 4.25" />
+    <circle cx="10" cy="8.75" r="1" />
+    <path d="M9 8.75C9 6.25 10.2 4.95 12 4.25" />
+    <path d="m8 16.25 3.5 3.5L20 11.25" />
+  </>,
+);
 export const Split = makeIcon(
   <>
     <path d="M16 3h5v5" />
@@ -434,12 +534,11 @@ export const Split = makeIcon(
 );
 export const StackedPages = makeIcon(
   <>
-    <rect x="3" y="8" width="12" height="13" rx="1" />
+    <rect x="3" y="8" width="12" height="13" rx="1.5" />
     <path d="M6 5h12v13" />
     <path d="M9 2h12v13" />
   </>,
 );
-
 export const Sun = makeIcon(
   <>
     <circle cx="12" cy="12" r="4" />
@@ -487,50 +586,6 @@ export const Upload = makeIcon(
     <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
     <polyline points="17 8 12 3 7 8" />
     <line x1="12" x2="12" y1="3" y2="15" />
-  </>,
-);
-export const Eye = makeIcon(
-  <>
-    <path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0" />
-    <circle cx="12" cy="12" r="3" />
-  </>,
-);
-export const EyeOff = makeIcon(
-  <>
-    <path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49" />
-    <path d="M14.084 14.158a3 3 0 0 1-4.242-4.242" />
-    <path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143" />
-    <path d="m2 2 20 20" />
-  </>,
-);
-export const Link2 = makeIcon(
-  <>
-    <path d="M9 17H7A5 5 0 0 1 7 7h2" />
-    <path d="M15 7h2a5 5 0 1 1 0 10h-2" />
-    <line x1="8" x2="16" y1="12" y2="12" />
-  </>,
-);
-/** Two converging streams joining into one: merge a physical book into the previous book. */
-export const Merge = makeIcon(
-  <>
-    <path d="m8 6 4-4 4 4" />
-    <path d="M12 2v10.3a4 4 0 0 1-1.172 2.872L4 22" />
-    <path d="m20 22-5-5" />
-  </>,
-);
-export const Package = makeIcon(
-  <>
-    <path d="M11 21.73a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73z" />
-    <path d="M12 22V12" />
-    <polyline points="3.29 7 12 12 20.71 7" />
-    <path d="m7.5 4.27 9 5.15" />
-  </>,
-);
-export const Printer = makeIcon(
-  <>
-    <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" />
-    <path d="M6 9V3a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v6" />
-    <rect x="6" y="14" width="12" height="8" rx="1" />
   </>,
 );
 export const X = makeIcon(
