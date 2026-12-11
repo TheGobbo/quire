@@ -181,6 +181,7 @@ export function createProjectLifecycleSlice(
     diagnostics: null,
     compiledPdfBytes: null,
     imposedOutput: null,
+    reimposeOwed: false,
     chapterPreview: null,
     lastError: null,
     lastOversizeError: null,
@@ -315,6 +316,7 @@ export function createProjectLifecycleSlice(
         set((s) => ({
           compiledPdfBytes: s.memoryProfile === 'low_memory' ? null : s.compiledPdfBytes,
           imposedOutput: imposed,
+          reimposeOwed: false,
           compileState: 'ready',
         }));
       } catch (err) {
@@ -974,6 +976,7 @@ export function createProjectLifecycleSlice(
             diagnostics: cachedTarget?.diagnostics ?? null,
             compiledPdfBytes: cachedTarget?.compiledPdfBytes ?? null,
             imposedOutput: null,
+            reimposeOwed: false,
             compileState: cachedTarget ? 'ready' : 'idle',
             activeSpreadPage: cachedTarget?.activeSpreadPage ?? 1,
             activeSheetIndex: 0,
@@ -1061,7 +1064,7 @@ export function createProjectLifecycleSlice(
             ) {
               return;
             }
-            set({ imposedOutput: imposed, compileState: 'ready' });
+            set({ imposedOutput: imposed, reimposeOwed: false, compileState: 'ready' });
             return;
           }
           if (targetStillCompiled) {

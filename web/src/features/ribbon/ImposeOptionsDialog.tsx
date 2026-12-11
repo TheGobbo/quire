@@ -1,6 +1,6 @@
 import { CropMarks, Creep, Layers, Printer, RotateCcw, SheetFold } from '@/ui/icons';
 import { useState } from 'react';
-import { formatStructuredWarning, toStructuredList } from '@/client/humanizeError';
+import { formatStructuredWarning, isInformationalWarning, toStructuredList } from '@/client/humanizeError';
 import type {
   CreepMode,
   DuplexMode,
@@ -1023,10 +1023,11 @@ export function ImposeOptionsDialog() {
             caliperMm={volumeSettings?.paper_caliper_mm ?? DEFAULT_PAPER_CALIPER_MM}
             marginInnerMm={capabilities.can_typeset && layout ? layout.margin_inner_mm : null}
             compiledTotalPages={diagnostics?.total_pages ?? structure?.pdf_source?.page_count ?? null}
+            // Informational notes ask nothing of the binder, so the warning banner leaves them out.
             planWarnings={toStructuredList(
               volumeSettings?.structured_warnings,
               volumeSettings?.warnings,
-            )}
+            ).filter((w) => !isInformationalWarning(w))}
             resetNonce={resetNonce}
             onCustomSigsDirtyChange={setCustomSigsDirty}
             onPageRangeDirtyChange={setPageRangeDirty}

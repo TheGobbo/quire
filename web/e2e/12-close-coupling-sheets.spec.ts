@@ -1,4 +1,4 @@
-import { expect, test } from './test';
+import { expect, type Locator, type Page, test } from './test';
 import { buildSampleEpub } from './fixtures';
 import {
   importEpubFromWelcome,
@@ -17,6 +17,46 @@ const MANY_CHAPTERS_EPUB = buildSampleEpub({
 });
 
 const RIBBON_BOOK_TABS = ['structure', 'edit', 'typeset', 'impose'] as const;
+
+/** Disabled because a run would change nothing, and saying so in its tip. */
+async function expectUpToDate(button: Locator) {
+  await expect(button).toHaveAttribute('data-q-tip', 'Up to date', { timeout: 40_000 });
+  await expect(button).toBeDisabled();
+}
+
+/** Every `auditLayout()` finding list is empty once the import toast has gone. */
+async function expectCleanAudit(page: Page, where: string) {
+  await expect
+    .poll(
+      () =>
+        page.evaluate(() => {
+          const a = window.__quireAgent.auditLayout();
+          return {
+            clipped: a.clippedControls,
+            overflows: a.horizontalOverflows,
+            belowFold: a.belowFoldControls,
+            contrast: a.contrastIssues,
+            disabledParity: a.disabledParityIssues,
+            overlapping: a.overlappingControls,
+            overlays: a.overlayOverlaps,
+            occluded: a.occludedControls,
+            errors: a.runtimeErrors,
+          };
+        }),
+      { message: where },
+    )
+    .toEqual({
+      clipped: [],
+      overflows: [],
+      belowFold: [],
+      contrast: [],
+      disabledParity: [],
+      overlapping: [],
+      overlays: [],
+      occluded: [],
+      errors: [],
+    });
+}
 
 test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical Book folders', () => {
   test('the Ribbon exists only with a book; Close Book returns to the empty shell with and without unsaved changes', async ({
@@ -164,6 +204,102 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible({ timeout: 40_000 });
     await expect(imposeSheets).toHaveAttribute('data-q-variant', 'ribbon');
     await expect(download).toHaveAttribute('data-q-variant', 'ribbonPrimary');
+  });
+
+  test('Compile Book and Impose Sheets disable only while running them would change nothing; Download PDF never does', async ({
+    page,
+  }) => {
+    await openStudio(page, { width: 1366, height: 768 });
+    await importEpubFromWelcome(page, 'current.epub', SAMPLE_EPUB, 'The Close Book Test');
+    const compile = page.getByTestId('ribbon-compile-book');
+    const imposeSheets = page.getByTestId('ribbon-impose-view');
+    const download = page.getByTestId('ribbon-impose-download');
+
+    await page.getByTestId('ribbon-tab-typeset').click();
+    await expect(compile).toBeEnabled();
+    await compile.click();
+    await expectUpToDate(compile);
+
+    // Each layout change makes the compile stale, so Compile Book is available again.
+    const edits = [
+      ['input-font-size', '12.5'],
+      ['input-margin-inner', '22'],
+    ] as const;
+    for (const [testId, value] of edits) {
+      const field = page.getByTestId(testId);
+      await field.fill(value);
+      await field.press('Enter');
+      await expect(compile, testId).toBeEnabled();
+      await expect(compile, testId).toHaveAttribute('data-q-tip', /./);
+      await expect(compile, testId).not.toHaveAttribute('data-q-tip', 'Up to date');
+      await compile.click();
+      await expectUpToDate(compile);
+    }
+
+    // Before any sheets exist, Download PDF already exports the imposed book.
+    await page.getByTestId('ribbon-tab-impose').click();
+    await expect(page.getByTestId('imposed-empty-stage')).toBeVisible();
+    await expect(download).toBeEnabled();
+    await expect(imposeSheets).toBeEnabled();
+    await imposeSheets.click();
+    await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible({ timeout: 40_000 });
+    await expectUpToDate(imposeSheets);
+    await expect(download).toBeEnabled();
+    await expect(download).not.toHaveAttribute('data-q-tip', 'Up to date');
+  });
+
+  test('a portrait Quarto sheet on a wide stage shows front and back side by side and turns whole sheets', async ({
+    page,
+  }) => {
+    await openStudio(page, { width: 1366, height: 768 });
+    await importEpubFromWelcome(page, 'quarto.epub', SAMPLE_EPUB, 'The Close Book Test');
+    const studio = page.locator('[data-quire-studio]');
+    const toolbar = page.getByTestId('imposed-toolbar');
+
+    await page.getByTestId('ribbon-tab-impose').click();
+    await page.getByTestId('select-impose-format').click();
+    await page.getByRole('option', { name: /Quarto/ }).click();
+    await page.getByTestId('sheet-orientation-portrait').click();
+    await page.getByTestId('ribbon-impose-view').click();
+    await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible({ timeout: 40_000 });
+    await expectUpToDate(page.getByTestId('ribbon-impose-view'));
+
+    await expect(toolbar).toHaveAttribute('data-quire-sheet-sides', 'both');
+    await expect(page.getByTestId('sheet-side-switch')).toHaveCount(0);
+    const frames = page.locator('[data-testid^="imposed-side-"]');
+    await expect(frames).toHaveCount(2);
+    await expect(frames.locator('canvas')).toHaveCount(2);
+
+    // Front left of back on one row, each with fold guides that cover exactly its own side.
+    const [front, back] = [(await frames.nth(0).boundingBox())!, (await frames.nth(1).boundingBox())!];
+    expect(Math.abs(front.y - back.y)).toBeLessThanOrEqual(1);
+    expect(back.x).toBeGreaterThanOrEqual(front.x + front.width);
+    expect(front.height).toBeGreaterThan(front.width);
+    for (let i = 0; i < 2; i++) {
+      const frame = (await frames.nth(i).boundingBox())!;
+      const guides = (await frames.nth(i).getByTestId('sheet-fold-guides').boundingBox())!;
+      expect(guides).toEqual(frame);
+    }
+
+    // Next and Previous move a whole sheet, and the pair stays on screen.
+    const sheets = Number(await studio.getAttribute('data-quire-sheets'));
+    expect(sheets).toBeGreaterThan(1);
+    await expect(toolbar).toHaveAttribute('data-quire-sheet-index', '1');
+    for (let sheet = 2; sheet <= sheets; sheet++) {
+      await page.getByTestId('btn-next-sheet').click();
+      await expect(toolbar).toHaveAttribute('data-quire-sheet-index', String(sheet));
+      await expect(toolbar).toHaveAttribute('data-quire-sheet-sides', 'both');
+      await expect(frames).toHaveCount(2);
+    }
+    await expect(page.getByTestId('btn-next-sheet')).toBeDisabled();
+    await page.getByTestId('btn-prev-sheet').click();
+    await expect(toolbar).toHaveAttribute('data-quire-sheet-index', String(sheets - 1));
+
+    for (const scheme of ['light', 'dark'] as const) {
+      await page.emulateMedia({ colorScheme: scheme });
+      await expect(page.locator('html')).toHaveAttribute('data-theme', scheme);
+      await expectCleanAudit(page, `Quarto front and back, ${scheme}`);
+    }
   });
 
   test('Signatures Map opens from the ribbon and from the Status Bar on Spread view; Guides hide non-printing guides', async ({

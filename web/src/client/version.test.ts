@@ -9,6 +9,7 @@ import {
   compareCalVer,
   fetchReleaseManifest,
   GITHUB_DIAGNOSTICS_TRUNCATED_NOTE,
+  RELEASE_MANIFEST_TIMEOUT_MS,
   type GithubIssueRuntime,
   MAX_GITHUB_ISSUE_URL_LEN,
   parseCalVer,
@@ -167,10 +168,58 @@ describe('fetchReleaseManifest', () => {
     });
   });
 
-  it('rejects an HTTP error and an invalid version', async () => {
+  it('rejects an HTTP error, an invalid version, and a body that is not JSON', async () => {
     respond(404, {});
     await expect(fetchReleaseManifest('/release.json')).rejects.toThrow('HTTP 404');
+    respond(500, {});
+    await expect(fetchReleaseManifest('/release.json')).rejects.toThrow('HTTP 500');
     respond(200, { version: 'nightly' });
     await expect(fetchReleaseManifest('/release.json')).rejects.toThrow('Invalid release.json');
+    respond(200, null);
+    await expect(fetchReleaseManifest('/release.json')).rejects.toThrow('Invalid release.json');
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response('<!doctype html>', { status: 200 })),
+    );
+    await expect(fetchReleaseManifest('/release.json')).rejects.toThrow(SyntaxError);
+  });
+
+  it('gives up on a stalled server after the timeout and clears its timer when done', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(
+          (_url: string, init?: RequestInit) =>
+            new Promise<Response>((_resolve, reject) => {
+              init?.signal?.addEventListener('abort', () =>
+                reject(new DOMException('The operation was aborted.', 'AbortError')),
+              );
+            }),
+        ),
+      );
+      const pending = fetchReleaseManifest('/release.json');
+      const settled = expect(pending).rejects.toThrow(/abort/i);
+      await vi.advanceTimersByTimeAsync(RELEASE_MANIFEST_TIMEOUT_MS - 1);
+      expect(vi.getTimerCount()).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await settled;
+      expect(vi.getTimerCount()).toBe(0);
+
+      respond(200, { version: '2026.12.01' });
+      await fetchReleaseManifest('/release.json');
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('is served cross-origin and uncached, so the native Studio always reads the current release', () => {
+    const headers = fs.readFileSync(new URL('../../public/_headers', import.meta.url), 'utf8');
+    const block = headers.split(/\n(?=\S)/).find((b) => b.split('\n')[0].trim() === '/release.json');
+    expect(block).toBeDefined();
+    const rules = block!.split('\n').slice(1).map((line) => line.trim());
+    expect(rules).toContain('Access-Control-Allow-Origin: *');
+    expect(rules).toContain('Cache-Control: no-cache');
   });
 });

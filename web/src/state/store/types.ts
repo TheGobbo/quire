@@ -301,6 +301,8 @@ export interface StudioState {
   inspectorOverrideDrafts: Record<number, InspectorOverrideDraft>;
   /** True while the single-flight typography patch queue is flushing. */
   typographyPending: boolean;
+  /** True when a differing imposition patch landed over existing sheets not yet re-imposed. */
+  reimposeOwed: boolean;
   /** The open workspace dialog, if any (see `StudioModal`). */
   activeModal: StudioModal | null;
   /** App-level; may stack over `activeModal` when an error toast's "Details" opens it. */

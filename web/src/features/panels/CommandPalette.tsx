@@ -312,6 +312,8 @@ export function CommandPalette() {
         requiresCapability: 'can_typeset',
         run: () => goTab('typeset', '[data-testid="select-font-family"]', t('palette.cmd.font.beacon')),
       },
+      // Compile and Impose stay available here even when the ribbon disables them as up to date:
+      // the palette is the manual way to force a fresh run.
       {
         id: 'compile',
         label: t('palette.cmd.compile.label'),

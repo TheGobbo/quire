@@ -28,8 +28,6 @@ export interface QButtonProps {
   reserveBusyWidth?: boolean;
   /** In `QToolbar variant="sheet"`, lift this command into the pinned sheet footer. */
   sheetFooter?: boolean;
-  /** In `QToolbar variant="sheet"`, override button style when lifted into the footer (`primary` | `secondary`). */
-  sheetFooterTone?: 'primary' | 'secondary';
   type?: 'button' | 'submit' | 'reset';
   href?: string;
   title?: string;
@@ -55,7 +53,6 @@ export function QButton({
   held = false,
   reserveBusyWidth = false,
   sheetFooter = false,
-  sheetFooterTone,
   type = 'button',
   href,
   title,
@@ -76,7 +73,8 @@ export function QButton({
   let cls: string;
   let effectiveVariant: QButtonVariant = variant;
   if (inSheet && sheetFooter) {
-    const tone = sheetFooterTone ?? (variant === 'ribbonPrimary' ? 'primary' : 'secondary');
+    // The footer keeps the ribbon's accent: phone and desktop agree on the primary command.
+    const tone = variant === 'ribbonPrimary' ? 'primary' : 'secondary';
     effectiveVariant = tone;
     cls = [
       styles.btn,

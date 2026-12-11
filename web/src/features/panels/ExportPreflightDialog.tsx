@@ -6,8 +6,8 @@ import { QBadge, QButton, QDialog } from '@/ui';
 import styles from '@/components/studio.module.css';
 import {
   activeImageWarnings,
-  collectCountedEngineWarnings,
   dpiSeverityLabel,
+  exportPreflightEngineWarnings,
   imageRoleLabel,
 } from './inspectorWarnings';
 
@@ -46,7 +46,6 @@ export function ExportPreflightDialog() {
 
   if (!exportPreflight) return null;
 
-  const isImposed = exportPreflight.kind === 'imposed';
   const shortItems = diagnostics?.short_trailing_pages ?? [];
   const widowItems = diagnostics?.widows_and_orphans ?? [];
   const activeVol = structure?.volumes.find((v) => v.volume_id === activeVolumeId);
@@ -58,12 +57,9 @@ export function ExportPreflightDialog() {
     isPdfProject,
     volumeNodeIds,
   );
-  const engineWarnings = collectCountedEngineWarnings(
-    {
-      diagnostics,
-      volumeSettings: isImposed ? volumeSettings : null,
-      imposedOutput: isImposed ? imposedOutput : null,
-    },
+  const engineWarnings = exportPreflightEngineWarnings(
+    exportPreflight.kind,
+    { diagnostics, volumeSettings, imposedOutput },
     i18n,
   );
 

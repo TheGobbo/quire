@@ -64,6 +64,7 @@ make help    # every target
 - [FOUNDATION.md](FOUNDATION.md): what Quire is and why, architecture, versioning, and decision anchors.
 - [CONTRIBUTING.md](.github/CONTRIBUTING.md): setup, make targets, contract changes, debugging, and scope.
 - [AGENTS.md](AGENTS.md): rules for coding and QA agents.
+- [docs/BINDING_STRUCTURES.md](docs/BINDING_STRUCTURES.md): hand-binding structures and the Quire settings for each.
 - [TODO.md](TODO.md): deferred work and known gaps.
 
 ## Inspiration & Thanks

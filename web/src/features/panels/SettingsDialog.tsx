@@ -163,7 +163,7 @@ export function SettingsDialog() {
     | { kind: 'idle' }
     | { kind: 'up_to_date'; latest: string }
     | { kind: 'available'; manifest: ReleaseManifest }
-    | { kind: 'error'; message: string }
+    | { kind: 'error' }
   >({ kind: 'idle' });
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const copiedTimerRef = useRef<number | null>(null);
@@ -338,15 +338,10 @@ export function SettingsDialog() {
       } else {
         setUpdateState({ kind: 'up_to_date', latest: manifest.version });
       }
-    } catch (err) {
-      const raw = err instanceof Error ? err.message : String(err);
-      const friendly = /Failed to fetch|NetworkError|Load failed/i.test(raw)
-        ? t('settings.updateOffline')
-        : raw;
-      setUpdateState({
-        kind: 'error',
-        message: friendly,
-      });
+    } catch {
+      // Offline, a timeout, an HTTP error, and a malformed manifest all mean the same to the
+      // user: no current release could be read. The raw error is English and stays out.
+      setUpdateState({ kind: 'error' });
     } finally {
       setChecking(false);
     }
@@ -854,7 +849,7 @@ export function SettingsDialog() {
           {updateState.kind === 'error' && (
             <div className={studioStyles.diagRow} data-testid="settings-update-result">
               <span className={styles.errorText}>
-                {t('settings.updateError', { error: updateState.message })}
+                {t('settings.updateOffline')}
               </span>
             </div>
           )}

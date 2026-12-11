@@ -510,10 +510,6 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
         blanks: fi(detail.extra_blank_pages),
         needed: fi(detail.needed_sheets),
       });
-    case 'leading_blanks_verso_start':
-      return tp('warn.leadingBlanksVersoStart', detail.leading_blank_pages, {
-        count: fi(detail.leading_blank_pages),
-      });
     case 'sheet_orientation_mismatch':
       return t('warn.sheetOrientationMismatch', {
         format: formatImpositionFormatName(detail.format, t),

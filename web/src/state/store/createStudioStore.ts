@@ -284,6 +284,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       diagnostics: null,
       compiledPdfBytes: null,
       imposedOutput: null,
+      reimposeOwed: false,
       chapterPreview: null,
       activeSpreadPage: 1,
       activeSheetIndex: 0,

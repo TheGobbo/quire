@@ -10,7 +10,8 @@ use crate::error::{ErrorReason, SpecError};
 use crate::images::sanitize_mime_type;
 use crate::model::{
     AssetId, AssetStore, ImageSpec, MAX_SOURCE_PDF_BYTES, PdfProject, PdfSourceInfo, PhysicalBook,
-    Project, ProjectSource, SourceKind, Work, WorkMetadata,
+    Project, ProjectSource, QUIRE_VERSION, SourceKind, Work, WorkMetadata,
+    is_future_archive_version,
 };
 use crate::typeset::{validate_font_container_bytes, validate_font_for_typst};
 
@@ -28,6 +29,16 @@ pub enum ArchiveError {
     Io(#[from] std::io::Error),
     #[error("project manifest serialization error")]
     Json(#[from] serde_json::Error),
+    /// The manifest did not parse and declares a version this release cannot read.
+    #[error(
+        "project archive version '{found}' is newer than this Quire release ({supported}) can read"
+    )]
+    UnsupportedFutureVersion {
+        found: String,
+        supported: String,
+        #[source]
+        source: serde_json::Error,
+    },
     #[error("missing project.json in archive")]
     MissingManifest,
     #[error("missing asset entry in archive")]
@@ -53,6 +64,7 @@ impl ArchiveError {
         Some(match self {
             Self::Zip(_) => ErrorReason::CorruptZip,
             Self::Json(_) => ErrorReason::BadManifest,
+            Self::UnsupportedFutureVersion { .. } => ErrorReason::UnsupportedVersion,
             Self::MissingManifest => ErrorReason::MissingManifest,
             Self::MissingAsset | Self::MissingSourcePdf | Self::MissingPdfMetadata => {
                 ErrorReason::MissingAsset
@@ -102,6 +114,31 @@ struct ImportManifest {
     custom_fonts: AssetStore,
     #[serde(default)]
     image_overrides: BTreeMap<AssetId, ImageSpec>,
+}
+
+/// The one manifest field read again when the strict parse fails, so an archive from a later
+/// release reports its version rather than the field or variant this release does not know.
+#[derive(Deserialize)]
+struct ManifestVersionHeader {
+    version: String,
+}
+
+/// Parses `project.json`. A manifest that parses loads whatever version it declares, as before;
+/// one that fails is reported as unsupported when its version is a valid CalVer newer than this
+/// release. Malformed or non-CalVer versions stay `Json` (`BadManifest`).
+fn parse_import_manifest(bytes: &[u8]) -> Result<ImportManifest, ArchiveError> {
+    serde_json::from_slice(bytes).map_err(|source| {
+        match serde_json::from_slice::<ManifestVersionHeader>(bytes) {
+            Ok(header) if is_future_archive_version(&header.version) => {
+                ArchiveError::UnsupportedFutureVersion {
+                    found: header.version,
+                    supported: QUIRE_VERSION.to_string(),
+                    source,
+                }
+            }
+            _ => ArchiveError::Json(source),
+        }
+    })
 }
 
 /// Exports a complete `Project` (literary tree or pre-typeset PDF, physical splits,
@@ -259,7 +296,7 @@ pub fn import_project_archive(bytes: &[u8]) -> Result<Project, ArchiveError> {
         Err(err) => return Err(ArchiveError::Zip(err)),
     };
 
-    let mut manifest: ImportManifest = serde_json::from_slice(&manifest_bytes)?;
+    let mut manifest = parse_import_manifest(&manifest_bytes)?;
     manifest
         .work
         .validate_tree_depth()
@@ -718,5 +755,156 @@ mod tests {
             import_project_archive(&bomb_zip).is_err(),
             "TTC container bomb must remain a hard archive error"
         );
+    }
+
+    /// Rewrites `project.json` inside an exported archive, keeping every other entry.
+    fn with_manifest_bytes(zip_bytes: &[u8], manifest: &[u8]) -> Vec<u8> {
+        use std::io::{Cursor, Read, Write};
+
+        let mut src = zip::ZipArchive::new(Cursor::new(zip_bytes)).unwrap();
+        let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for i in 0..src.len() {
+            let mut entry = src.by_index(i).unwrap();
+            let name = entry.name().unwrap().into_owned();
+            let mut bytes = Vec::new();
+            entry.read_to_end(&mut bytes).unwrap();
+            if name == "project.json" {
+                bytes = manifest.to_vec();
+            }
+            out.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            out.write_all(&bytes).unwrap();
+        }
+        out.finish().unwrap().into_inner()
+    }
+
+    fn with_manifest(zip_bytes: &[u8], edit: impl FnOnce(&mut serde_json::Value)) -> Vec<u8> {
+        let mut src = zip::ZipArchive::new(std::io::Cursor::new(zip_bytes)).unwrap();
+        let mut manifest: serde_json::Value =
+            serde_json::from_reader(src.by_name("project.json").unwrap()).unwrap();
+        edit(&mut manifest);
+        with_manifest_bytes(zip_bytes, &serde_json::to_vec(&manifest).unwrap())
+    }
+
+    /// A manifest that parses loads whatever version it declares. A manifest that fails to parse
+    /// is reported as an unsupported version when its version is not this release or earlier, and
+    /// as a bad manifest otherwise.
+    #[test]
+    fn manifest_parse_failures_name_a_newer_archive_version_and_readable_archives_load_as_before() {
+        use super::ArchiveError;
+        use crate::error::{ErrorCode, ErrorReason, SessionError};
+        use crate::model::QUIRE_VERSION;
+
+        let base = export_project_archive(&Project::from_work(Work {
+            metadata: WorkMetadata {
+                title: "Versions".into(),
+                ..Default::default()
+            },
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Ch 1".into(),
+                blocks: vec![Block::paragraph(vec![Inline::Text("Body.".into())])],
+                children: Vec::new(),
+            }],
+            ..Default::default()
+        }))
+        .unwrap();
+        let set_version = |v: &str| {
+            let v = v.to_string();
+            move |m: &mut serde_json::Value| m["version"] = serde_json::Value::String(v)
+        };
+        let next_year = format!("{}.01.01", QUIRE_VERSION[..4].parse::<u32>().unwrap() + 1);
+
+        // Readable archives, including a later one whose manifest this release still parses.
+        for version in ["2026.11.24", QUIRE_VERSION, next_year.as_str()] {
+            let project = import_project_archive(&with_manifest(&base, set_version(version)))
+                .unwrap_or_else(|e| panic!("{version} must load: {e}"));
+            assert_eq!(project.version, version);
+        }
+
+        let unknown_field = |m: &mut serde_json::Value| {
+            m["spreads"] = serde_json::json!({ "facing": true });
+        };
+        let unknown_format = |m: &mut serde_json::Value| {
+            m["volumes"][0]["imposition"]["format"] = "duodecimo".into();
+        };
+        let edits: [&dyn Fn(&mut serde_json::Value); 2] = [&unknown_field, &unknown_format];
+
+        let next_hotfix = format!("{QUIRE_VERSION}.2");
+        for version in [next_hotfix.as_str(), next_year.as_str(), "2040.12.31"] {
+            for edit in edits {
+                let zip = with_manifest(&base, |m| {
+                    set_version(version)(m);
+                    edit(m);
+                });
+                let err = import_project_archive(&zip).unwrap_err();
+                match &err {
+                    ArchiveError::UnsupportedFutureVersion {
+                        found, supported, ..
+                    } => {
+                        assert_eq!(found, version);
+                        assert_eq!(supported, QUIRE_VERSION);
+                    }
+                    other => panic!("{version}: expected UnsupportedFutureVersion, got {other:?}"),
+                }
+                assert_eq!(err.reason(), Some(ErrorReason::UnsupportedVersion));
+                assert!(
+                    std::error::Error::source(&err).is_some(),
+                    "the parse error stays attached as the cause"
+                );
+                let structured = SessionError::from(err).to_structured();
+                assert_eq!(structured.code, ErrorCode::ArchiveFailed);
+                assert_eq!(structured.reason, Some(ErrorReason::UnsupportedVersion));
+                assert!(
+                    structured.message.contains(version),
+                    "{}",
+                    structured.message
+                );
+            }
+        }
+
+        // The same damage under a readable version, non-CalVer string, or no usable version is a
+        // bad manifest.
+        let bad_manifests: Vec<Vec<u8>> = vec![
+            with_manifest(&base, |m| {
+                set_version("2026.11.24")(m);
+                unknown_field(m);
+            }),
+            with_manifest(&base, |m| {
+                set_version(QUIRE_VERSION)(m);
+                unknown_format(m);
+            }),
+            with_manifest(&base, |m| {
+                set_version("")(m);
+                unknown_field(m);
+            }),
+            with_manifest(&base, |m| {
+                set_version("abc\n\x1b[31m")(m);
+                unknown_field(m);
+            }),
+            with_manifest(&base, |m| {
+                set_version("2.0")(m);
+                unknown_format(m);
+            }),
+            with_manifest(&base, |m| {
+                m.as_object_mut().unwrap().remove("version");
+                unknown_field(m);
+            }),
+            with_manifest(&base, |m| {
+                m["version"] = serde_json::json!(2);
+                unknown_format(m);
+            }),
+            with_manifest_bytes(&base, br#"{"version":"2.0","work":"#),
+            with_manifest_bytes(&base, b"not json"),
+        ];
+        for (idx, zip) in bad_manifests.iter().enumerate() {
+            let err = import_project_archive(zip).unwrap_err();
+            assert!(
+                matches!(err, ArchiveError::Json(_)),
+                "case {idx}: expected Json, got {err:?}"
+            );
+            assert_eq!(err.reason(), Some(ErrorReason::BadManifest), "case {idx}");
+        }
     }
 }

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { BookDiagnostics, StructuredWarning } from '@/client/generated/core';
 import { createStudioStore } from './createStudioStore';
+import { isCompileCurrent, isImposedViewCurrent } from './helpers';
 import { BASE_SIGNATURE_PLAN } from './testFixtures';
 import { createMockClient, makeEpubReport, makeFile } from './testHarness';
 import type { StudioStore } from './types';
@@ -292,6 +293,179 @@ describe('export toasts count warnings, never informational notes', () => {
 
     await store.getState().exportArchive();
     expect(store.getState().toasts.at(-1)?.tone).toBe(warnings > 0 ? 'warn' : 'ok');
+    handle.dispose();
+  });
+});
+
+describe('Compile Book and Impose Sheets read as up to date only while running them changes nothing', () => {
+  const setup = async () => {
+    const { client } = versionedEngine();
+    const handle = createStudioStore({
+      createClient: async () => client,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    await handle.store.getState().connectClient();
+    await handle.store
+      .getState()
+      .importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+    return { client, handle, store: handle.store };
+  };
+
+  it('tracks the compile through compile, setting change, failure, and retry', async () => {
+    const { client, handle, store } = await setup();
+    expect(isCompileCurrent(store.getState())).toBe(false);
+
+    await store.getState().compileActiveVolume();
+    expect(isCompileCurrent(store.getState())).toBe(true);
+
+    // A queued typography patch makes the compile stale before it lands.
+    const pending = store.getState().updateTypography({ font_size_pt: 12.5 });
+    expect(isCompileCurrent(store.getState())).toBe(false);
+    await pending;
+    expect(isCompileCurrent(store.getState())).toBe(false);
+
+    // A failed compile leaves Compile Book available to retry.
+    vi.mocked(client.compileBook).mockRejectedValueOnce(new Error('Typst failed'));
+    await store.getState().compileActiveVolume();
+    expect(store.getState().compileState).toBe('error');
+    expect(isCompileCurrent(store.getState())).toBe(false);
+
+    await store.getState().compileActiveVolume();
+    expect(isCompileCurrent(store.getState())).toBe(true);
+    handle.dispose();
+  });
+
+  it('keeps Impose Sheets useful from another view and after a failed impose', async () => {
+    const { client, handle, store } = await setup();
+    await store.getState().compileActiveVolume();
+    expect(isImposedViewCurrent(store.getState())).toBe(false);
+
+    await store.getState().imposeActiveVolume(false);
+    store.getState().setCanvasView('imposed');
+    expect(isImposedViewCurrent(store.getState())).toBe(true);
+
+    // From Spread or Text, imposing navigates to Sheets.
+    store.getState().setCanvasView('spread');
+    expect(isImposedViewCurrent(store.getState())).toBe(false);
+    store.getState().setCanvasView('imposed');
+
+    vi.mocked(client.imposePdf).mockRejectedValueOnce(new Error('impose failed'));
+    await store.getState().imposeActiveVolume(false);
+    expect(store.getState().compileState).toBe('error');
+    expect(isImposedViewCurrent(store.getState())).toBe(false);
+
+    // Export preflight over valid diagnostics under a failed impose settles without flashing compile.
+    const states: string[] = [];
+    const unsub = store.subscribe((s) => states.push(s.compileState));
+    await store.getState().requestExportPdf('reading');
+    unsub();
+    expect(states).not.toContain('compiling');
+    expect(store.getState().compileState).toBe('ready');
+    handle.dispose();
+  });
+
+  it('keeps sheets stale and flushes auto-impose when a queued imposition patch collapses back to the in-flight value', async () => {
+    vi.useFakeTimers();
+    try {
+      const base = createMockClient();
+      let currentSettings = await base.getVolumeSettings(1);
+      let resolveFirstPatch!: () => void;
+      let patchCall = 0;
+      const client = createMockClient({
+        getVolumeSettings: vi.fn(async () => currentSettings),
+        setImposition: vi.fn(async (_volId, patch) => {
+          patchCall += 1;
+          if (patchCall === 1) {
+            await new Promise<void>((r) => {
+              resolveFirstPatch = r;
+            });
+          }
+          currentSettings = {
+            ...currentSettings,
+            imposition: {
+              ...currentSettings.imposition,
+              ...(patch.fold_marks !== undefined ? { fold_marks: patch.fold_marks } : {}),
+            },
+          };
+          return currentSettings;
+        }),
+      });
+      const handle = createStudioStore({
+        createClient: async () => client,
+        localStorage: null,
+        sessionStorage: null,
+        triggerDownload: vi.fn(),
+      });
+      const { store } = handle;
+      await store.getState().connectClient();
+      await store.getState().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+      await store.getState().compileActiveVolume();
+      await store.getState().imposeActiveVolume(false);
+      store.getState().setCanvasView('imposed');
+      expect(isImposedViewCurrent(store.getState())).toBe(true);
+      vi.mocked(client.imposePdf).mockClear();
+
+      // Toggle fold marks off (in flight), then back on and off again so the queued patch merges
+      // to the same final state as the in-flight patch.
+      const p1 = store.getState().updateImposition({ fold_marks: false });
+      const p2 = store.getState().updateImposition({ fold_marks: true });
+      const p3 = store.getState().updateImposition({ fold_marks: false });
+      resolveFirstPatch();
+      await Promise.all([p1, p2, p3]);
+
+      // Until the scheduled auto-impose finishes, sheets are owed a re-impose and the button stays enabled.
+      expect(store.getState().reimposeOwed).toBe(true);
+      expect(isImposedViewCurrent(store.getState())).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(200);
+      expect(client.imposePdf).toHaveBeenCalledTimes(1);
+      expect(store.getState().reimposeOwed).toBe(false);
+      expect(isImposedViewCurrent(store.getState())).toBe(true);
+      handle.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('export preflight lists imposition warnings only for the Imposed PDF', () => {
+  const CREEP: StructuredWarning = {
+    code: 'creep_excessive',
+    message: 'creep exceeds the inner margin',
+    informational: false,
+    detail: { kind: 'creep_excessive', creep_mm: 6.5, margin_inner_mm: 8 },
+  };
+
+  it.each(['reading', 'imposed'] as const)('%s export', async (kind) => {
+    const base = createMockClient();
+    const client = createMockClient({
+      compileBook: vi.fn(async () => {
+        const out = await base.compileBook(1);
+        return { ...out, diagnostics: { ...out.diagnostics, structured_warnings: [CREEP] } };
+      }),
+    });
+    const triggerDownload = vi.fn();
+    const handle = createStudioStore({
+      createClient: async () => client,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload,
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    await store.getState().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+
+    await store.getState().requestExportPdf(kind);
+    if (kind === 'reading') {
+      // A Reading PDF is never imposed: a creep warning is no reason to stop its download.
+      expect(store.getState().exportPreflight).toBeNull();
+      expect(triggerDownload).toHaveBeenCalledTimes(1);
+    } else {
+      expect(store.getState().exportPreflight?.kind).toBe('imposed');
+      expect(triggerDownload).not.toHaveBeenCalled();
+    }
     handle.dispose();
   });
 });

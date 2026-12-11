@@ -89,9 +89,17 @@ test.describe('Direct PDF Import & Imposition Workflow (Dual Runtime)', () => {
     await page.getByTestId('ribbon-tab-file').click();
     await expect(page.getByTestId('ribbon-export-reading-pdf')).toBeDisabled();
     await page.getByTestId('ribbon-tab-impose').click();
+    // Impose Sheets reads as up to date only on the Sheets view it would show; from Spread it
+    // still navigates there. A PDF keeps the Impose tab on Spread, so both are on screen.
+    const imposeSheets = page.getByTestId('ribbon-impose-view');
+    await expect(imposeSheets).toHaveAttribute('data-q-tip', 'Up to date');
+    await expect(imposeSheets).toBeDisabled();
 
     // 3. Spread view renders source PDF pages and double-click does NOT open Text editor
     await page.getByTestId('view-mode-spread').click();
+    await expect(page.getByTestId('ribbon-tab-impose')).toHaveAttribute('aria-selected', 'true');
+    await expect(imposeSheets).toBeEnabled();
+    await expect(page.getByTestId('ribbon-impose-download')).toBeEnabled();
     const spreadCanvas = page.getByTestId('spread-stage').locator('canvas').first();
     await expect(spreadCanvas).toBeVisible({ timeout: 20_000 });
     const box = await spreadCanvas.boundingBox();

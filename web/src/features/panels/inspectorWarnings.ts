@@ -166,18 +166,6 @@ export function warningActionsFor(
           },
         ],
       };
-    case 'leading_blanks_verso_start':
-      return {
-        text: formatStructuredWarning(warn, i18n),
-        actions: [
-          {
-            label: t('impose.signaturesMap'),
-            tab: 'impose',
-            selector: '[data-testid="ribbon-signatures-map"]',
-            beaconLabel: t('inspector.beaconBlankPlacement'),
-          },
-        ],
-      };
     case 'sheet_orientation_mismatch':
       return {
         text: formatStructuredWarning(warn, i18n),
@@ -279,6 +267,53 @@ export function collectCountedEngineWarnings(
   i18n: WarningI18n,
 ): InspectorWarning[] {
   return countedWarnings(collectEngineWarnings(sources, i18n));
+}
+
+/**
+ * Warnings that apply only to laying pages onto imposed printer sheets. The Reading PDF is never
+ * imposed, so its export preflight leaves these out while keeping layout/binding warnings such as
+ * `inner_gutter_narrow` and `spine_thick`. Typed exhaustively so any new `WarningCode` forces an
+ * explicit decision at compile time.
+ */
+const SHEET_IMPOSITION_ONLY_WARNING_CODES: Record<WarningCode, boolean> = {
+  trim_marks_suppressed: true,
+  pages_scaled_down: true,
+  inner_gutter_narrow: false,
+  outer_margins_narrow: false,
+  missing_glyphs: false,
+  creep_excessive: true,
+  page_range_applied: true,
+  page_range_invalid: true,
+  custom_signatures_mismatch: true,
+  sheet_orientation_mismatch: true,
+  spine_thick: false,
+  collation_marks_dense: true,
+  vertical_writing_fallback: false,
+  static_index_pages: false,
+  line_overflow: false,
+  source_pdf_damaged: false,
+  mixed_page_sizes: false,
+  dropped_content: false,
+  general: false,
+};
+
+export function isSheetImpositionOnlyWarning(warn: Pick<InspectorWarning, 'code'>): boolean {
+  return SHEET_IMPOSITION_ONLY_WARNING_CODES[warn.code];
+}
+
+/**
+ * The counted engine warnings an export preflight lists for `kind`. The export gate and the
+ * preflight dialog both read this, so a Reading PDF never stops on a warning it does not list.
+ */
+export function exportPreflightEngineWarnings(
+  kind: 'reading' | 'imposed',
+  sources: Pick<EngineWarningSources, 'diagnostics' | 'volumeSettings' | 'imposedOutput'>,
+  i18n: WarningI18n,
+): InspectorWarning[] {
+  if (kind === 'imposed') return collectCountedEngineWarnings(sources, i18n);
+  return collectCountedEngineWarnings({ diagnostics: sources.diagnostics }, i18n).filter(
+    (w) => !isSheetImpositionOnlyWarning(w),
+  );
 }
 
 export interface StatusWarningTally {

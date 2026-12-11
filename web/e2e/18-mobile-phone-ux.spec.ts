@@ -756,6 +756,50 @@ test.describe('Mobile & phone UX invariants', () => {
     expect(audit.horizontalOverflows.filter((o) => o.testId === 'document')).toEqual([]);
   });
 
+  test('390x844 Impose sheet leads with Download PDF, and a portrait Quarto sheet shows one side at a time', async ({
+    page,
+  }) => {
+    await openStudio(page, { width: 390, height: 844 });
+    await startTutorialFromWelcome(page);
+    await expect(page.getByTestId('preview-svg-page-1')).toBeVisible({ timeout: 30_000 });
+    await closeTutorialGuide(page);
+    const sheet = page.getByTestId('phone-ribbon-sheet');
+    const footer = sheet.locator('[data-q-sheet-footer-actions]');
+    const download = footer.getByTestId('ribbon-impose-download');
+    const imposeSheets = footer.getByTestId('ribbon-impose-view');
+
+    // The footer keeps the ribbon's accent: Download PDF is the primary command, before any
+    // sheets exist.
+    await page.getByTestId('ribbon-tab-impose').click();
+    await expect(sheet).toBeVisible();
+    await expect(download).toHaveAttribute('data-q-variant', 'primary');
+    await expect(imposeSheets).toHaveAttribute('data-q-variant', 'secondary');
+    await expect(download).toBeEnabled();
+    await expect(imposeSheets).toBeEnabled();
+
+    await page.getByTestId('select-impose-format').click();
+    await page.getByRole('option', { name: /Quarto/ }).click();
+    await page.getByTestId('sheet-orientation-portrait').click();
+    await imposeSheets.click();
+    await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible({ timeout: 40_000 });
+
+    // A phone stage is too narrow to show both sides at full scale: one side and the switch.
+    const toolbar = page.getByTestId('imposed-toolbar');
+    await expect(toolbar).toHaveAttribute('data-quire-sheet-sides', 'one');
+    await expect(page.locator('[data-testid^="imposed-side-"]')).toHaveCount(1);
+    await expect(page.getByTestId('sheet-side-switch')).toBeVisible();
+    await page.getByTestId('btn-next-sheet').click();
+    await expect(toolbar).toHaveAttribute('data-quire-sheet-side', 'back');
+    await expect(toolbar).toHaveAttribute('data-quire-sheet-index', '1');
+
+    await page.getByTestId('ribbon-tab-impose').click();
+    await expect(sheet).toBeVisible();
+    await expect(imposeSheets).toHaveAttribute('data-q-tip', 'Up to date');
+    await expect(imposeSheets).toBeDisabled();
+    await expect(download).toBeEnabled();
+    await expect(download).toHaveAttribute('data-q-variant', 'primary');
+  });
+
   test('390x844 Settings toast stays clear of footer buttons and body controls', async ({ page }) => {
     await openStudio(page, { width: 390, height: 844 });
     // Loading the tutorial book queues an import toast; opening Settings and triggering Copy Report

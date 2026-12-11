@@ -18,7 +18,6 @@ pub enum WarningCode {
     PageRangeApplied,
     PageRangeInvalid,
     CustomSignaturesMismatch,
-    LeadingBlanksVersoStart,
     SheetOrientationMismatch,
     SpineThick,
     CollationMarksDense,
@@ -180,9 +179,6 @@ pub enum WarningDetail {
         extra_sheets: usize,
         extra_blank_pages: usize,
         needed_sheets: usize,
-    },
-    LeadingBlanksVersoStart {
-        leading_blank_pages: usize,
     },
     SheetOrientationMismatch {
         format: ImpositionFormat,
@@ -564,7 +560,6 @@ impl WarningDetail {
             | Self::PageRangeInvalid { .. }
             | Self::CustomSignaturesShort { .. }
             | Self::CustomSignaturesExtra { .. }
-            | Self::LeadingBlanksVersoStart { .. }
             | Self::SheetOrientationMismatch { .. }
             | Self::SpineThick { .. }
             | Self::CollationMarksDense { .. }
@@ -1770,18 +1765,6 @@ impl StructuredWarning {
         )
     }
 
-    pub(crate) fn leading_blanks_verso_start(leading_blank_pages: usize) -> Self {
-        Self::new(
-            WarningCode::LeadingBlanksVersoStart,
-            format!(
-                "blank placement puts {leading_blank_pages} leading blank page(s) before page 1, starting page 1 on a verso page; adjust blank placement to keep page 1 on a recto"
-            ),
-            Some(WarningDetail::LeadingBlanksVersoStart {
-                leading_blank_pages,
-            }),
-        )
-    }
-
     pub(crate) fn sheet_orientation_mismatch(
         format: ImpositionFormat,
         sheet_w_mm: f64,
@@ -2332,7 +2315,6 @@ mod tests {
         ImpositionSpec, creep_excessive_structured_warning, imposition_plan_structured_warnings,
         plan_signatures_for_document, sheet_orientation_mismatch_structured_warning,
     };
-    use crate::model::BlankPlacement;
 
     /// Builds a sample of `kind` from serde's own errors: each missing field is added and its
     /// value tried as a number, a string, a boolean, a list, and the first variant an enum names.
@@ -2458,7 +2440,6 @@ mod tests {
             ("import_structure_summary", true),
             ("import_untitled_headings", false),
             ("inner_gutter_narrow", false),
-            ("leading_blanks_verso_start", false),
             ("line_overflow", false),
             ("line_overflow_summary", false),
             ("markdown_code_blocks_flattened", false),
@@ -2601,21 +2582,12 @@ mod tests {
             })
         );
 
-        let verso_spec = ImpositionSpec {
-            blank_placement: BlankPlacement::AllAtFront,
-            custom_signatures: Some(vec![3]),
-            ..Default::default()
-        };
-        let verso_plan = plan_signatures_for_document(9, &verso_spec);
-        let verso = imposition_plan_structured_warnings(9, &verso_spec)
-            .into_iter()
-            .find(|w| w.code == WarningCode::LeadingBlanksVersoStart)
-            .expect("odd leading blanks");
-        assert_eq!(
-            verso.detail,
-            Some(WarningDetail::LeadingBlanksVersoStart {
-                leading_blank_pages: 3,
-            })
+        let three_sheet_plan = plan_signatures_for_document(
+            9,
+            &ImpositionSpec {
+                custom_signatures: Some(vec![3]),
+                ..Default::default()
+            },
         );
 
         let quarto_land = ImpositionSpec {
@@ -2655,7 +2627,7 @@ mod tests {
             creep_mm: 6.5,
             ..Default::default()
         };
-        let creep = creep_excessive_structured_warning(&creep_spec, 0.105, &verso_plan, 8.0)
+        let creep = creep_excessive_structured_warning(&creep_spec, 0.105, &three_sheet_plan, 8.0)
             .expect("excessive creep");
         assert_eq!(
             creep.detail,
@@ -2906,7 +2878,6 @@ mod tests {
             "font_fallback",
             "font_missing_style_face",
             "inner_gutter_narrow",
-            "leading_blanks_verso_start",
             "line_overflow",
             "line_overflow_summary",
             "missing_glyphs",

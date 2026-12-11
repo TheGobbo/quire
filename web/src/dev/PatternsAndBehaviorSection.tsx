@@ -577,7 +577,7 @@ export function PatternsAndBehaviorSection({ onRaiseToast }: PatternsAndBehavior
               options={[
                 { value: 'a4', label: 'A4 (297 x 210 mm)', group: 'ISO' },
                 { value: 'a3', label: 'A3 (420 x 297 mm)', group: 'ISO' },
-                { value: 'letter', label: 'Letter (279 x 216 mm)', group: 'US' },
+                { value: 'letter', label: 'Letter (8.5 × 11 in)', group: 'US' },
                 { value: 'tabloid', label: 'Tabloid (disabled)', group: 'US', disabled: true },
               ]}
             />
@@ -805,7 +805,7 @@ export function PatternsAndBehaviorSection({ onRaiseToast }: PatternsAndBehavior
               options={[
                 { value: 'a4', label: 'A4 (297 x 210 mm)' },
                 { value: 'a3', label: 'A3 (420 x 297 mm)' },
-                { value: 'letter', label: 'Letter (279 x 216 mm)' },
+                { value: 'letter', label: 'Letter (8.5 × 11 in)' },
               ]}
             />
             <QNumberInput

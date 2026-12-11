@@ -171,6 +171,7 @@ export function createExportSlice(
               diagnostics: out.diagnostics,
               compiledPdfBytes: out.pdfBytes,
               imposedOutput: null,
+              reimposeOwed: false,
               compileState: 'ready',
             });
           }

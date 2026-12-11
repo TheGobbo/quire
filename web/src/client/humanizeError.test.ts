@@ -534,8 +534,6 @@ describe('humanizeError', () => {
       { kind: 'custom_signatures_short', requested_sheets: 3, needed_sheets: 5 },
       { kind: 'custom_signatures_extra', requested_sheets: 6, extra_sheets: 1, extra_blank_pages: 4, needed_sheets: 5 },
       { kind: 'custom_signatures_extra', requested_sheets: 6, extra_sheets: 2, extra_blank_pages: 8, needed_sheets: 4 },
-      { kind: 'leading_blanks_verso_start', leading_blank_pages: 1 },
-      { kind: 'leading_blanks_verso_start', leading_blank_pages: 3 },
       { kind: 'sheet_orientation_mismatch', format: 'quarto', sheet_w_mm: 297, sheet_h_mm: 210, page_w_mm: 105, page_h_mm: 148 },
       { kind: 'spine_thick', spine_mm: 48.2, limit_mm: 45, is_pdf: false },
       { kind: 'spine_thick', spine_mm: 48.2, limit_mm: 45, is_pdf: true },
@@ -789,18 +787,6 @@ describe('humanizeError', () => {
         en,
       ),
     ).toContain('3 distinct characters');
-    expect(
-      formatStructuredWarning(
-        { code: 'leading_blanks_verso_start', message: '', detail: { kind: 'leading_blanks_verso_start', leading_blank_pages: 1 } },
-        en,
-      ),
-    ).toContain('1 leading blank page');
-    expect(
-      formatStructuredWarning(
-        { code: 'leading_blanks_verso_start', message: '', detail: { kind: 'leading_blanks_verso_start', leading_blank_pages: 3 } },
-        en,
-      ),
-    ).toContain('3 leading blank pages');
   });
 
   it('takes informational from the core flag, never from the detail kind', () => {

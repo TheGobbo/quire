@@ -55,6 +55,7 @@ export function createAssetsSlice(
         diagnostics: null,
         compiledPdfBytes: null,
         imposedOutput: null,
+        reimposeOwed: false,
         compileState: 'idle',
       });
     } else {

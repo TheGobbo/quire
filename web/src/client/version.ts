@@ -149,16 +149,29 @@ export function buildGithubIssueUrl(
   };
 }
 
+/** An update check gives up after this long, so a stalled connection never leaves it spinning. */
+export const RELEASE_MANIFEST_TIMEOUT_MS = 10_000;
+
+/**
+ * Reads the release manifest at `url`. Rejects on a network error, a timeout, an HTTP error, or a
+ * body that is not a manifest with a CalVer `version`.
+ */
 export async function fetchReleaseManifest(
   url = DEFAULT_RELEASE_MANIFEST_URL,
 ): Promise<ReleaseManifest> {
-  const resp = await fetch(url, { cache: 'no-store' });
-  if (!resp.ok) {
-    throw new Error(`HTTP ${resp.status}`);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), RELEASE_MANIFEST_TIMEOUT_MS);
+  try {
+    const resp = await fetch(url, { cache: 'no-store', signal: controller.signal });
+    if (!resp.ok) {
+      throw new Error(`HTTP ${resp.status}`);
+    }
+    const data = (await resp.json()) as Partial<ReleaseManifest> | null;
+    if (!data || typeof data.version !== 'string' || !parseCalVer(data.version)) {
+      throw new Error('Invalid release.json manifest');
+    }
+    return data as ReleaseManifest;
+  } finally {
+    clearTimeout(timer);
   }
-  const data = (await resp.json()) as Partial<ReleaseManifest>;
-  if (!data || typeof data.version !== 'string' || !parseCalVer(data.version)) {
-    throw new Error('Invalid release.json manifest');
-  }
-  return data as ReleaseManifest;
 }

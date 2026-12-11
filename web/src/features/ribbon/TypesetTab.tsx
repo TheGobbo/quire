@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { DEFAULT_FONT_FAMILY } from '@/client/fontSummary';
 import styles from '@/components/studio.module.css';
 import { useI18n } from '@/i18n';
+import { isCompileCurrent } from '@/state/store/helpers';
 import { useStudioShallow } from '@/state/studioStore';
 import {
   QButton,
@@ -26,6 +27,7 @@ export function TypesetTab({ fontFamilies }: { fontFamilies: string[] }) {
   const {
     layout,
     compileState,
+    compileCurrent,
     structuralBusy,
     setBookOptionsOpen,
     updateTypography,
@@ -33,6 +35,7 @@ export function TypesetTab({ fontFamilies }: { fontFamilies: string[] }) {
   } = useStudioShallow((s) => ({
     layout: s.volumeSettings?.layout,
     compileState: s.compileState,
+    compileCurrent: isCompileCurrent(s),
     structuralBusy: s.structuralBusy,
     setBookOptionsOpen: s.setBookOptionsOpen,
     updateTypography: s.updateTypography,
@@ -295,8 +298,8 @@ export function TypesetTab({ fontFamilies }: { fontFamilies: string[] }) {
             variant="ribbonPrimary"
             sheetFooter
             icon={<Play size={15} />}
-            title={t('tip.compileBook')}
-            disabled={disabled || structuralBusy}
+            title={compileCurrent ? t('common.upToDate') : t('tip.compileBook')}
+            disabled={disabled || structuralBusy || compileCurrent}
             busy={compileState === 'compiling'}
             testId="ribbon-compile-book"
             onClick={() => void compileActiveVolume()}

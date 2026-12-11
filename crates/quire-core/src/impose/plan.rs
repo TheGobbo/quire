@@ -96,15 +96,6 @@ pub fn plan_signatures_for_document(total_pages: usize, spec: &ImpositionSpec) -
     plan_signatures_for_spec(effective_logical_pages(total_pages, spec), spec)
 }
 
-/// Emits a structured core imposition diagnostic when `leading_blank_pages` is odd, which places
-/// logical page 1 on a verso (back) page instead of a recto.
-pub(crate) fn leading_blanks_verso_structured_warning(
-    plan: &SignaturePlan,
-) -> Option<StructuredWarning> {
-    (plan.logical_pages > 0 && plan.leading_blank_pages % 2 == 1)
-        .then(|| StructuredWarning::leading_blanks_verso_start(plan.leading_blank_pages))
-}
-
 /// Computes non-fatal structured imposition planning warnings directly at the source.
 pub(crate) fn imposition_plan_structured_warnings(
     total_pages: usize,
@@ -152,9 +143,6 @@ pub(crate) fn imposition_plan_structured_warnings(
                 min_needed,
             ));
         }
-    }
-    if let Some(w) = leading_blanks_verso_structured_warning(&plan) {
-        warnings.push(w);
     }
     warnings
 }
@@ -227,16 +215,16 @@ pub fn plan_signatures_for_spec(logical_pages: usize, spec: &ImpositionSpec) -> 
 
     let padded_pages = total_sheets * pps;
     let blank_pages = padded_pages.saturating_sub(placed_pages);
-    // Keep page 1 on a recto for split/balanced placements by allocating leading blanks in whole
-    // leaves (even page counts); `AllAtFront` stays exact so odd-page PDFs still place every blank
-    // at the front and trigger `leading_blanks_verso_warning`.
+    // Leading blanks come in whole leaves, so page 1 always lands on a recto and mirrored
+    // inside and outside margins keep their sides. On an odd-page book the one blank page that
+    // does not fill a leaf goes to the back, where it becomes the final verso.
     let blank_leaves = blank_pages / 2;
     let leading_blank_pages = match spec.blank_placement {
         BlankPlacement::AllAtBack => 0,
         BlankPlacement::MoreInBack => (blank_leaves / 3) * 2,
         BlankPlacement::Split => (blank_leaves / 2) * 2,
         BlankPlacement::MoreInFront => (blank_leaves * 2).div_ceil(3).min(blank_leaves) * 2,
-        BlankPlacement::AllAtFront => blank_pages,
+        BlankPlacement::AllAtFront => blank_leaves * 2,
     };
     let trailing_blank_pages = blank_pages.saturating_sub(leading_blank_pages);
 

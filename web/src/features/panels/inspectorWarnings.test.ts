@@ -48,7 +48,6 @@ describe('inspectorWarnings', () => {
       { code: 'page_range_applied', expectedTabs: ['impose'], openImposeOptions: true },
       { code: 'page_range_invalid', expectedTabs: ['impose'], openImposeOptions: true },
       { code: 'custom_signatures_mismatch', expectedTabs: ['impose'], openImposeOptions: true },
-      { code: 'leading_blanks_verso_start', expectedTabs: ['impose'] },
       { code: 'sheet_orientation_mismatch', expectedTabs: ['impose'] },
       { code: 'general', expectedTabs: [] },
     ];

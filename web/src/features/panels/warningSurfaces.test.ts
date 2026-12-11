@@ -9,6 +9,8 @@ import {
   collectCountedEngineWarnings,
   collectEngineWarnings,
   countedWarnings,
+  exportPreflightEngineWarnings,
+  isSheetImpositionOnlyWarning,
   statusWarningTally,
 } from './inspectorWarnings';
 
@@ -22,7 +24,6 @@ const EVERY_CODE: Record<WarningCode, true> = {
   page_range_applied: true,
   page_range_invalid: true,
   custom_signatures_mismatch: true,
-  leading_blanks_verso_start: true,
   sheet_orientation_mismatch: true,
   spine_thick: true,
   collation_marks_dense: true,
@@ -177,11 +178,15 @@ describe('warning surfaces', () => {
       expect(withImages.total).toBe(n + 2);
       expect(withImages.reveal).toBe(counted ? 'warnings' : 'images');
 
-      // Export preflight and the export gate read compile diagnostics through the same helper.
+      // Export preflight and the export gate read compile diagnostics through the same helper;
+      // the Reading PDF is never imposed, so it leaves imposition warnings out.
       const asDiagnostic = { warnings: [warn.message], structured_warnings: [warn] };
       expect(
-        collectCountedEngineWarnings({ diagnostics: asDiagnostic }, defaultTranslator),
+        exportPreflightEngineWarnings('imposed', { diagnostics: asDiagnostic }, defaultTranslator),
       ).toHaveLength(n);
+      expect(
+        exportPreflightEngineWarnings('reading', { diagnostics: asDiagnostic }, defaultTranslator),
+      ).toHaveLength(isSheetImpositionOnlyWarning(warn) ? 0 : n);
 
       // The first plain Inspector open picks the warnings section only for a counted warning.
       store.getState().openInspector();

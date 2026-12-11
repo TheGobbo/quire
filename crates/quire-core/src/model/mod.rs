@@ -252,28 +252,42 @@ pub struct Project {
     pub image_overrides: BTreeMap<AssetId, ImageSpec>,
 }
 
-fn is_supported_archive_version(version: &str) -> bool {
+/// Parses an archive's CalVer version (`YYYY.MM.DD` or `YYYY.MM.DD.N`) into comparable parts,
+/// with a missing hotfix read as 0.
+fn parse_archive_version(version: &str) -> Option<(u32, u32, u32, u32)> {
+    if version.len() > 32 {
+        return None;
+    }
     let mut parts = version.split('.');
     let (Some(y), Some(m), Some(d)) = (parts.next(), parts.next(), parts.next()) else {
-        return false;
+        return None;
     };
-    let hotfix_ok = match parts.next() {
-        None => true,
-        Some(h) => !h.is_empty() && h.chars().all(|c| c.is_ascii_digit()) && parts.next().is_none(),
+    let hotfix = match parts.next() {
+        None => 0,
+        Some(h) if !h.is_empty() && h.chars().all(|c| c.is_ascii_digit()) => h.parse().ok()?,
+        Some(_) => return None,
     };
-    if !hotfix_ok {
-        return false;
+    if parts.next().is_some() {
+        return None;
     }
-    let Ok(year) = y.parse::<u32>() else {
-        return false;
-    };
-    let Ok(month) = m.parse::<u32>() else {
-        return false;
-    };
-    let Ok(day) = d.parse::<u32>() else {
-        return false;
-    };
-    (2024..=2040).contains(&year) && (1..=12).contains(&month) && (1..=31).contains(&day)
+    let year = y.parse::<u32>().ok()?;
+    let month = m.parse::<u32>().ok()?;
+    let day = d.parse::<u32>().ok()?;
+    ((2024..=2040).contains(&year) && (1..=12).contains(&month) && (1..=31).contains(&day))
+        .then_some((year, month, day, hotfix))
+}
+
+fn is_supported_archive_version(version: &str) -> bool {
+    parse_archive_version(version).is_some()
+}
+
+/// Whether `version` parses as a valid Quire CalVer strictly newer than this release.
+/// Non-CalVer or malformed strings return `false` so corrupt manifests stay `BadManifest`.
+pub(crate) fn is_future_archive_version(version: &str) -> bool {
+    matches!(
+        (parse_archive_version(version), parse_archive_version(QUIRE_VERSION)),
+        (Some(found), Some(current)) if found > current
+    )
 }
 
 impl Project {
@@ -991,6 +1005,52 @@ mod tests {
         assert_eq!(parts[1].len(), 2);
         assert_eq!(parts[2].len(), 2);
         assert!(parts.iter().all(|p| p.bytes().all(|b| b.is_ascii_digit())));
+        assert!(!super::is_future_archive_version(QUIRE_VERSION));
+    }
+
+    /// Archive versions order as dates with the hotfix last, and only valid CalVer strings
+    /// strictly newer than this release count as future archive versions.
+    #[test]
+    fn future_archive_versions_require_valid_calver_newer_than_current() {
+        use super::{is_future_archive_version, parse_archive_version};
+
+        let current = parse_archive_version(QUIRE_VERSION).expect("current version parses");
+        let (y, m, d, h) = current;
+        for older_or_current in [
+            "2026.11.24",
+            "2026.11.25",
+            "2026.11.29",
+            QUIRE_VERSION,
+            "2026.1.5",
+            "2024.01.01",
+        ] {
+            assert!(
+                !is_future_archive_version(older_or_current),
+                "{older_or_current}"
+            );
+        }
+        assert!(parse_archive_version("2026.11.29") < parse_archive_version("2026.11.29.2"));
+        assert!(parse_archive_version("2026.11.29.9") < parse_archive_version("2026.12.01"));
+        assert!(parse_archive_version("2026.12.1") == parse_archive_version("2026.12.01"));
+        for newer in [
+            format!("{y}.{m:02}.{d:02}.{}", h + 2),
+            format!("{}.01.01", y + 1),
+            "2040.12.31".to_string(),
+        ] {
+            assert!(is_future_archive_version(&newer), "{newer}");
+        }
+        for not_calver in [
+            "",
+            "2.0",
+            "1.99",
+            "abc",
+            "2026.11",
+            "2026.11.29.x",
+            "2099.01.01",
+            "2027.01.01.000000000000000000000000000000000",
+        ] {
+            assert!(!is_future_archive_version(not_calver), "{not_calver}");
+        }
     }
 
     #[test]

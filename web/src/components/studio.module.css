@@ -672,6 +672,12 @@
   padding-inline: 24px;
 }
 
+/* Front and back side by side: a portrait sheet on a wide stage (see sheetSides.ts). */
+.sheetBook[data-arrangement='row'] {
+  flex-direction: row;
+  align-items: flex-start;
+}
+
 /* Imposed A4 Sheet */
 .sheetFrame {
   direction: ltr;
@@ -1313,6 +1319,18 @@
   .npGuide {
     animation: none;
   }
+}
+
+/* Sits in the stage's top pad (or the gap between stacked sides), so it costs the sheet no scale. */
+.sheetSideLabel {
+  position: absolute;
+  inset-block-end: 100%;
+  inset-inline-start: 0;
+  font-size: var(--q-text-xs);
+  line-height: 14px;
+  color: var(--q-ink-secondary);
+  white-space: nowrap;
+  pointer-events: none;
 }
 
 /* Sheet fold lines over the imposed sheet (positions come from engine FoldLayout fractions). */

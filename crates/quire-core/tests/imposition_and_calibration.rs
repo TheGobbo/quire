@@ -492,6 +492,112 @@ fn blank_placement_and_flyleaves_preserve_physical_page_sequence() {
     }
 }
 
+/// Every blank placement, format, signature shape, page count, and flyleaf count keeps leading
+/// blanks in whole leaves, so page 1 starts on a recto, and accounts for every padded page.
+#[test]
+fn leading_blanks_fill_whole_leaves_so_page_one_is_always_a_recto() {
+    let placements = [
+        BlankPlacement::AllAtBack,
+        BlankPlacement::MoreInBack,
+        BlankPlacement::Split,
+        BlankPlacement::MoreInFront,
+        BlankPlacement::AllAtFront,
+    ];
+    let formats = [
+        ImpositionFormat::Folio,
+        ImpositionFormat::Quarto,
+        ImpositionFormat::Octavo,
+        ImpositionFormat::Sextodecimo,
+    ];
+    let shapes: [fn(ImpositionSpec) -> ImpositionSpec; 4] = [
+        |s| s,
+        |s| ImpositionSpec {
+            balance_signatures: true,
+            ..s
+        },
+        |s| ImpositionSpec {
+            uniform_signatures: true,
+            ..s
+        },
+        |s| ImpositionSpec {
+            custom_signatures: Some(vec![2, 3]),
+            ..s
+        },
+    ];
+    for format in formats {
+        let pps = format.pages_per_sheet();
+        for (shape_idx, shape) in shapes.iter().enumerate() {
+            for logical_pages in 1..=41usize {
+                for front_flyleaves in 0..=8usize {
+                    for back_flyleaves in [0usize, 1, 8] {
+                        let mut leading_by_placement = Vec::with_capacity(placements.len());
+                        for blank_placement in placements {
+                            let spec = shape(ImpositionSpec {
+                                format,
+                                sheets_per_signature: 3,
+                                blank_placement,
+                                front_flyleaves,
+                                back_flyleaves,
+                                ..Default::default()
+                            });
+                            let plan = plan_signatures_for_spec(logical_pages, &spec);
+                            let ctx = format!(
+                                "{format:?} shape {shape_idx} {blank_placement:?} pages {logical_pages} flyleaves {front_flyleaves}+{back_flyleaves}: {plan:?}"
+                            );
+                            assert_eq!(plan.leading_blank_pages % 2, 0, "{ctx}");
+                            assert_eq!(
+                                (plan.front_flyleaf_pages + plan.leading_blank_pages) % 2,
+                                0,
+                                "page 1 must land on a recto: {ctx}"
+                            );
+                            assert_eq!(plan.pages_per_sheet, pps, "{ctx}");
+                            assert_eq!(plan.front_flyleaf_pages, front_flyleaves * 2, "{ctx}");
+                            assert_eq!(plan.back_flyleaf_pages, back_flyleaves * 2, "{ctx}");
+                            assert_eq!(plan.padded_pages, plan.total_sheets * pps, "{ctx}");
+                            assert_eq!(
+                                plan.sheets_per_sig.iter().sum::<usize>(),
+                                plan.total_sheets,
+                                "{ctx}"
+                            );
+                            let placed =
+                                plan.front_flyleaf_pages + logical_pages + plan.back_flyleaf_pages;
+                            assert_eq!(plan.blank_pages, plan.padded_pages - placed, "{ctx}");
+                            assert_eq!(
+                                plan.leading_blank_pages + plan.trailing_blank_pages,
+                                plan.blank_pages,
+                                "{ctx}"
+                            );
+                            if shape_idx < 2 {
+                                assert_eq!(
+                                    plan.total_sheets,
+                                    placed.div_ceil(pps),
+                                    "plain and balanced signatures add no extra sheet: {ctx}"
+                                );
+                            }
+                            match blank_placement {
+                                BlankPlacement::AllAtBack => {
+                                    assert_eq!(plan.leading_blank_pages, 0, "{ctx}");
+                                }
+                                BlankPlacement::AllAtFront => assert_eq!(
+                                    plan.trailing_blank_pages,
+                                    plan.blank_pages % 2,
+                                    "every whole blank leaf goes to the front: {ctx}"
+                                ),
+                                _ => {}
+                            }
+                            leading_by_placement.push(plan.leading_blank_pages);
+                        }
+                        assert!(
+                            leading_by_placement.is_sorted(),
+                            "leading blanks grow from AllAtBack to AllAtFront: {leading_by_placement:?} for {format:?} shape {shape_idx} pages {logical_pages}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// 3D rigid-body frame of a single printed face on a sheet cell:
 /// `u` = page right vector, `v` = page up vector, `n` = outward normal (`+1` faces front/+z, `-1` faces back/-z).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2339,122 +2445,37 @@ fn single_bifolium_manual_creep_reports_zero_effective_creep_and_no_warning() {
 }
 
 #[test]
-fn odd_leading_blanks_and_landscape_quarto_emit_structured_core_diagnostics() {
-    use quire_core::diagnostics::{WarningCode, WarningDetail};
-    use quire_core::impose::plan_signatures_for_document;
+fn whole_leaf_leading_blanks_and_landscape_quarto_structured_core_diagnostics() {
+    use quire_core::diagnostics::WarningCode;
+    use quire_core::diagnostics::WarningDetail;
 
-    // 1a. Split / MoreInBack / MoreInFront round leading_blank_pages to whole leaves (even)
-    //     so page 1 always starts on a recto without emitting LeadingBlanksVersoStart.
-    for format in [
-        ImpositionFormat::Folio,
-        ImpositionFormat::Quarto,
-        ImpositionFormat::Octavo,
-        ImpositionFormat::Sextodecimo,
-    ] {
-        for placement in [
-            BlankPlacement::AllAtBack,
-            BlankPlacement::MoreInBack,
-            BlankPlacement::Split,
-            BlankPlacement::MoreInFront,
-        ] {
-            let spec = ImpositionSpec {
-                format,
-                sheets_per_signature: 4,
-                blank_placement: placement,
-                ..Default::default()
-            };
-            for pages in 1..=33 {
-                let plan = plan_signatures_for_document(pages, &spec);
-                assert_eq!(
-                    plan.leading_blank_pages % 2,
-                    0,
-                    "leading blanks must be even for {format:?} / {placement:?} / {pages} pages: {:?}",
-                    plan
-                );
-                assert_eq!(
-                    plan.leading_blank_pages + plan.trailing_blank_pages,
-                    plan.blank_pages
-                );
-            }
-        }
-    }
-
-    let split_spec = ImpositionSpec {
-        format: ImpositionFormat::Folio,
-        sheets_per_signature: 4,
-        blank_placement: BlankPlacement::Split,
-        ..Default::default()
-    };
-    let preview_split = preview_imposition(
-        &split_spec,
-        &ImpositionPreviewQuery {
-            logical_pages: Some(10),
-            ..Default::default()
-        },
-    )
-    .expect("preview split leading blanks");
-    assert_eq!(preview_split.plan.leading_blank_pages, 0);
-    assert_eq!(preview_split.plan.trailing_blank_pages, 2);
-    assert!(
-        !preview_split
-            .structured_warnings
-            .iter()
-            .any(|w| w.code == WarningCode::LeadingBlanksVersoStart),
-        "Split must keep page 1 on a recto: {:?}",
-        preview_split.structured_warnings
-    );
-
-    // 1b. AllAtFront stays exact: 9 logical pages on Folio (3 sheets = 12 padded -> 3 leading
-    //     blanks, odd) explicitly warns via LeadingBlanksVersoStart.
-    let odd_blank_spec = ImpositionSpec {
+    // 1. AllAtFront on 9 logical pages (Folio, 3 sheets = 12 padded, 3 blanks) puts one whole
+    //    blank leaf before page 1 and the leftover blank page at the back, so page 1 stays on a
+    //    recto and no imposition diagnostic fires.
+    let front_blank_spec = ImpositionSpec {
         format: ImpositionFormat::Folio,
         sheets_per_signature: 4,
         blank_placement: BlankPlacement::AllAtFront,
         ..Default::default()
     };
-    let preview_odd = preview_imposition(
-        &odd_blank_spec,
-        &ImpositionPreviewQuery {
-            logical_pages: Some(9),
-            ..Default::default()
-        },
-    )
-    .expect("preview odd leading blanks");
-    assert_eq!(preview_odd.plan.leading_blank_pages, 3);
-    assert!(
-        preview_odd.structured_warnings.iter().any(|w| {
-            w.code == WarningCode::LeadingBlanksVersoStart
-                && matches!(
-                    w.detail,
-                    Some(WarningDetail::LeadingBlanksVersoStart {
-                        leading_blank_pages: 3
-                    })
-                )
-        }),
-        "expected LeadingBlanksVersoStart in preview: {:?}",
-        preview_odd.structured_warnings
+    let plan = plan_signatures_for_document(9, &front_blank_spec);
+    assert_eq!(
+        (plan.leading_blank_pages, plan.trailing_blank_pages),
+        (2, 1)
     );
-
-    // Same spec with AllAtBack has 0 leading blanks -> no LeadingBlanksVersoStart.
-    let even_blank_spec = ImpositionSpec {
-        blank_placement: BlankPlacement::AllAtBack,
-        ..odd_blank_spec.clone()
-    };
-    let preview_even = preview_imposition(
-        &even_blank_spec,
+    let preview_front = preview_imposition(
+        &front_blank_spec,
         &ImpositionPreviewQuery {
             logical_pages: Some(9),
             ..Default::default()
         },
     )
-    .expect("preview even leading blanks");
+    .expect("preview front blanks");
+    assert_eq!(preview_front.plan, plan);
     assert!(
-        !preview_even
-            .structured_warnings
-            .iter()
-            .any(|w| w.code == WarningCode::LeadingBlanksVersoStart),
+        preview_front.structured_warnings.is_empty(),
         "{:?}",
-        preview_even.structured_warnings
+        preview_front.structured_warnings
     );
 
     // 2. Quarto & Sextodecimo on a landscape A4 sheet with portrait pages emit SheetOrientationMismatch;
@@ -2515,15 +2536,13 @@ fn odd_leading_blanks_and_landscape_quarto_emit_structured_core_diagnostics() {
         );
     }
 
-    // 3. Rendered PDF imposition also emits LeadingBlanksVersoStart directly on `imp.structured_warnings`
-    //    for 9 pages + AllAtFront (3 leading blanks), and out-of-range signature_index maps to
-    //    `ErrorCode::InvalidInput`.
+    // 3. Rendered PDF imposition of the same 9 pages + AllAtFront reports the same clean plan,
+    //    and out-of-range signature_index maps to `ErrorCode::InvalidInput`.
     let pdf = synthetic_pdf(9, 148.0, 210.0);
-    let imp = impose_folio_pdf(&pdf, &odd_blank_spec).expect("impose odd leading blanks");
+    let imp = impose_folio_pdf(&pdf, &front_blank_spec).expect("impose front blanks");
+    assert_eq!(imp.plan, plan);
     assert!(
-        imp.structured_warnings
-            .iter()
-            .any(|w| w.code == WarningCode::LeadingBlanksVersoStart),
+        imp.structured_warnings.is_empty(),
         "{:?}",
         imp.structured_warnings
     );

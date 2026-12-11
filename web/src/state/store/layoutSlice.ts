@@ -224,6 +224,7 @@ export function createLayoutSlice(
                   diagnostics: out.diagnostics,
                   compiledPdfBytes: out.pdfBytes,
                   imposedOutput: null,
+                  reimposeOwed: false,
                   compileState: 'ready',
                   activeSpreadPage: nextPage,
                   volumeSettings: h.withQueuedOptimistic(volId, compiledSettings),
@@ -235,6 +236,7 @@ export function createLayoutSlice(
                 diagnostics: null,
                 compiledPdfBytes: null,
                 imposedOutput: null,
+                reimposeOwed: false,
               });
 
               const state = get();
@@ -260,6 +262,7 @@ export function createLayoutSlice(
                     diagnostics: null,
                     compiledPdfBytes: null,
                     imposedOutput: null,
+                    reimposeOwed: false,
                     compileState: 'error',
                   });
                 } else {
@@ -351,7 +354,27 @@ export function createLayoutSlice(
               if (get().activeVolumeId === volId) {
                 set({ volumeSettings: h.withQueuedOptimistic(volId, updated) });
               }
-              if (prior && !impositionStateDiffers(prior, updated)) return true;
+              if (prior && !impositionStateDiffers(prior, updated)) {
+                // An earlier in-flight patch may have deferred auto-impose while this coalesced
+                // patch was queued; if the two collapsed back to the prior value, still flush it.
+                if (
+                  get().reimposeOwed &&
+                  get().activeVolumeId === volId &&
+                  get().imposedOutput !== null &&
+                  rt.impPendingByVol.get(volId)?.gen !== entryGen
+                ) {
+                  const st = get();
+                  const modalDeferred =
+                    st.activeModal?.kind === 'imposeOptions' ||
+                    st.activeModal?.kind === 'signatures';
+                  if (modalDeferred) {
+                    rt.pendingReimpose = true;
+                  } else {
+                    internals.scheduleAutoImpose(volId, updated.paper_caliper_mm, 160);
+                  }
+                }
+                return true;
+              }
 
               const report = await client.inspectStructure(0, get().treeLimit);
               if (get().projectGen !== entryGen) return false;
@@ -414,6 +437,8 @@ export function createLayoutSlice(
               // Re-impose only sheets that exist; before the first explicit impose the Sheets view
               // keeps showing its "Impose onto printer sheets" card.
               if (get().imposedOutput === null) return true;
+
+              set({ reimposeOwed: true });
 
               if (modalDeferred) {
                 // Keep the background sheet calm while tweaking options in Impose Options or Signatures Map; re-impose once on close.
@@ -489,6 +514,7 @@ export function createLayoutSlice(
                 diagnostics: compiled.diagnostics,
                 compiledPdfBytes: compiled.pdfBytes,
                 imposedOutput: null,
+                reimposeOwed: false,
                 compileState: 'ready',
                 activeSpreadPage: nextPage,
                 volumeSettings: settings,

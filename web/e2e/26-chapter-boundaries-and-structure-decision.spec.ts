@@ -74,14 +74,14 @@ test.describe('Chapter Boundaries, Untitled Labels & Structure Decision', () => 
       timeout: 30_000,
     });
 
-    // 1. Canonical untitled chapters render localized ordinal labels (Prologue is chapter 1, so
-    //    the two untitled chapters render as Chapter 2 and Chapter 3), empty subheading was
-    //    dropped, and Colophon has no raw Pandoc `{#colophon .unnumbered}`.
+    // 1. Canonical untitled chapters render localized ordinal labels (the Prologue is front
+    //    matter, so the two untitled chapters render as Chapter 1 and Chapter 2), empty
+    //    subheading was dropped, and Colophon has no raw Pandoc `{#colophon .unnumbered}`.
     const treeNodes = page.locator('[data-testid^="tree-node-"]');
     await expect(treeNodes).toHaveCount(4);
     await expect(treeNodes.nth(0)).toContainText('Prologue');
-    await expect(treeNodes.nth(1)).toContainText('Chapter 2');
-    await expect(treeNodes.nth(2)).toContainText('Chapter 3');
+    await expect(treeNodes.nth(1)).toContainText('Chapter 1');
+    await expect(treeNodes.nth(2)).toContainText('Chapter 2');
     await expect(treeNodes.nth(3)).toContainText('Colophon');
     await expect(treeNodes.nth(3)).not.toContainText('{#colophon');
 
@@ -129,7 +129,7 @@ test.describe('Chapter Boundaries, Untitled Labels & Structure Decision', () => 
     await page.getByTestId('btn-undo').click();
     await expect(treeNodes).toHaveCount(4);
 
-    // 4. Structure ribbon: Merge untitled Chapter 3 into untitled Chapter 2, verify compile,
+    // 4. Structure ribbon: Merge untitled Chapter 2 into untitled Chapter 1, verify compile,
     //    then Undo back to 4 chapters.
     await page.getByTestId('ribbon-tab-structure').click();
     const mergeBtn = page.getByTestId('ribbon-merge-previous');
@@ -139,7 +139,7 @@ test.describe('Chapter Boundaries, Untitled Labels & Structure Decision', () => 
     await treeNodes.nth(0).click();
     await expect(mergeBtn).toBeDisabled();
 
-    // Untitled Chapter 3 merges cleanly into Chapter 2.
+    // Untitled Chapter 2 merges cleanly into Chapter 1.
     await treeNodes.nth(2).click();
     await expect(mergeBtn).toBeEnabled();
     await expectCleanAudit(page, 'structure-ribbon-merge-enabled');

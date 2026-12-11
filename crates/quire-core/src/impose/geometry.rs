@@ -13,9 +13,7 @@ use super::fold::{
     bifolium_creeps, bifolium_index, build_side_cells_from_layout, cell_creep, creep_step,
     primary_spine_fold_x,
 };
-use super::plan::{
-    leading_blanks_verso_structured_warning, parse_page_range, plan_signatures_for_document,
-};
+use super::plan::{parse_page_range, plan_signatures_for_document};
 
 pub(super) fn compute_placement_scale(
     src_w: f64,
@@ -1222,9 +1220,6 @@ pub fn preview_imposition(
     if let Some(m) = query.margin_inner_mm
         && let Some(w) = creep_excessive_structured_warning(spec, caliper, &plan, m)
     {
-        structured_warnings.push(w);
-    }
-    if let Some(w) = leading_blanks_verso_structured_warning(&plan) {
         structured_warnings.push(w);
     }
     if let Some(w) =

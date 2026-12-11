@@ -1,10 +1,11 @@
 import type { BookDiagnostics } from '@/client/generated/core';
 import type { ImposedOutput, QuireClient } from '@/client/types';
-import { activeImageWarnings, collectCountedEngineWarnings } from '@/features/panels/inspectorWarnings';
+import { activeImageWarnings, exportPreflightEngineWarnings } from '@/features/panels/inspectorWarnings';
 import { DEFAULT_PAPER_CALIPER_MM } from '@/features/ribbon/caliperStack';
 import {
   cacheCompiledVolume,
   imposedFilenameSuffix,
+  isCompileCurrent,
   MEMORY_PROFILE_VIEW,
   sheetSizeSlug,
   slugFile,
@@ -138,6 +139,7 @@ export function createRenderSlice(
       diagnostics: null,
       compiledPdfBytes: null,
       imposedOutput: null,
+      reimposeOwed: false,
     });
     if (!refreshPreview) return;
     await refreshQuickPreview(volId, nodeId);
@@ -162,6 +164,7 @@ export function createRenderSlice(
           set((s) => ({
             compiledPdfBytes: dropReading ? null : s.compiledPdfBytes,
             imposedOutput: imposed,
+            reimposeOwed: false,
             activeSheetIndex: imposed.outputPdfPages
               ? Math.max(0, Math.min(imposed.outputPdfPages - 1, s.activeSheetIndex))
               : s.activeSheetIndex,
@@ -233,7 +236,12 @@ export function createRenderSlice(
       get().memoryProfile,
       get().isPdfProject,
     );
-    set({ diagnostics: out.diagnostics, compiledPdfBytes: out.pdfBytes, imposedOutput: null });
+    set({
+      diagnostics: out.diagnostics,
+      compiledPdfBytes: out.pdfBytes,
+      imposedOutput: null,
+      reimposeOwed: false,
+    });
     await refreshCompiledVolumeSettings(client, volId, stillCurrent);
     return stillCurrent() ? out : null;
   };
@@ -252,7 +260,14 @@ export function createRenderSlice(
     for (let round = 0; round < MAX_EXPORT_COMPILE_ROUNDS; round += 1) {
       await h.waitForPendingPatches();
       if (!stillCurrent()) return false;
-      if (get().diagnostics) return true;
+      if (isCompileCurrent(get())) return true;
+      // Diagnostics present once patches have flushed are already current (for example under a
+      // failed impose or an in-flight auto-impose), so settle error status without flashing a
+      // redundant "Compiling" busy label.
+      if (get().diagnostics !== null && !get().typographyPending) {
+        if (get().compileState === 'error') set({ compileState: 'ready' });
+        return true;
+      }
       set({ compileState: 'compiling' });
       const compiled = await h.runAction(
         (client) => compileIfStale(client, volId, stillCurrent),
@@ -271,7 +286,6 @@ export function createRenderSlice(
   /** True when the current state has warnings the export preflight lists for `kind`. */
   const exportHasWarnings = (kind: 'reading' | 'imposed') => {
     const s = get();
-    const isImposed = kind === 'imposed';
     const activeVol = s.structure?.volumes.find((v) => v.volume_id === s.activeVolumeId);
     const volumeNodeIds = activeVol?.node_ids?.length ? new Set(activeVol.node_ids) : null;
     const imgWarns = activeImageWarnings(
@@ -281,12 +295,9 @@ export function createRenderSlice(
       s.isPdfProject,
       volumeNodeIds,
     );
-    const engineWarns = collectCountedEngineWarnings(
-      {
-        diagnostics: s.diagnostics,
-        volumeSettings: isImposed ? s.volumeSettings : null,
-        imposedOutput: isImposed ? s.imposedOutput : null,
-      },
+    const engineWarns = exportPreflightEngineWarnings(
+      kind,
+      { diagnostics: s.diagnostics, volumeSettings: s.volumeSettings, imposedOutput: s.imposedOutput },
       deps.i18n,
     );
     return (
@@ -323,6 +334,7 @@ export function createRenderSlice(
       !held ||
       !h.isStillActive(held.gen, held.volId) ||
       get().imposedOutput !== held.output ||
+      get().reimposeOwed ||
       rt.imposeTimer !== null ||
       rt.pendingReimpose
     ) {
@@ -474,6 +486,7 @@ export function createRenderSlice(
             // Drop the reading PDF from React/pdf.js while viewing imposed sheets to halve JS RAM.
             compiledPdfBytes: dropReading ? null : s.compiledPdfBytes,
             imposedOutput: imposed,
+            reimposeOwed: false,
             diagnostics:
               s.diagnostics && imposed.plan
                 ? {

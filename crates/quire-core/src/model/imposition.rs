@@ -292,7 +292,7 @@ pub enum BlankPlacement {
     MoreInFront,
     /// Place up to ~1/3 of blank leaves at the front (rounded down to even whole leaves so page 1 starts on a recto) and the remainder at the back.
     MoreInBack,
-    /// Place all printer padding blanks at the front of the book (exact count; odd blank counts place page 1 on a verso).
+    /// Place every whole blank leaf at the front of the book so page 1 starts on a recto; an odd leftover blank page goes at the back.
     AllAtFront,
 }
 

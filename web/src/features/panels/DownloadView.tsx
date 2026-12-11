@@ -169,15 +169,9 @@ export function DownloadView() {
           text: t('settings.upToDate', { version: latest.version }),
         });
       }
-    } catch (err) {
-      const raw = err instanceof Error ? err.message : String(err);
-      const friendly = /Failed to fetch|NetworkError|Load failed/i.test(raw)
-        ? t('settings.updateOffline')
-        : raw;
-      setStatusNotice({
-        tone: 'warn',
-        text: t('settings.updateError', { error: friendly }),
-      });
+    } catch {
+      // Every failure (offline, timeout, HTTP, malformed manifest) reads as one localized notice.
+      setStatusNotice({ tone: 'warn', text: t('settings.updateOffline') });
     } finally {
       setChecking(false);
     }

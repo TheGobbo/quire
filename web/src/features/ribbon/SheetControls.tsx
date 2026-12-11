@@ -6,14 +6,19 @@ import { flushFocusedNumberInput, QNumberInput, QSegmentedControl, QSelect, useT
 import { OrientLandscape, OrientPortrait } from '@/ui/icons';
 import styles from './OptionsDialog.module.css';
 
-/** One entry per paper size, stored landscape; the orientation pair picks how the sheet lies. */
+/**
+ * One entry per paper size, stored landscape in mm; the orientation pair picks how the sheet
+ * lies. US sizes are whole or half inches and are labelled in the unit they are sold in.
+ */
 export const SHEET_PRESETS = [
-  { id: 'a4', name: 'A4', long: 297, short: 210 },
-  { id: 'letter', name: 'Letter', long: 279.4, short: 215.9 },
-  { id: 'legal', name: 'Legal', long: 355.6, short: 215.9 },
-  { id: 'a3', name: 'A3', long: 420, short: 297 },
-  { id: 'tabloid', name: 'Tabloid', long: 431.8, short: 279.4 },
+  { id: 'a4', name: 'A4', long: 297, short: 210, inches: false },
+  { id: 'letter', name: 'Letter', long: 279.4, short: 215.9, inches: true },
+  { id: 'legal', name: 'Legal', long: 355.6, short: 215.9, inches: true },
+  { id: 'a3', name: 'A3', long: 420, short: 297, inches: false },
+  { id: 'tabloid', name: 'Tabloid', long: 431.8, short: 279.4, inches: true },
 ] as const;
+
+const MM_PER_INCH = 25.4;
 
 type Orientation = 'portrait' | 'landscape';
 
@@ -36,7 +41,7 @@ export interface SheetControlsProps {
  * ribbon stays mounted behind the modal.
  */
 export function SheetControls({ variant, imp, disabled = false, onPatch, onEdit, foldFieldProps }: SheetControlsProps) {
-  const { t } = useI18n();
+  const { t, formatNumber } = useI18n();
   const { variant: toolbarVariant } = useToolbarContext();
   const inSheet = variant === 'ribbon' && toolbarVariant === 'sheet';
   // Scope forced "Custom (mm)" to the sheet dimensions active when picked, so changing to a preset
@@ -74,7 +79,10 @@ export function SheetControls({ variant, imp, disabled = false, onPatch, onEdit,
   const sheetOptions = [
     ...SHEET_PRESETS.map((p) => {
       const { w, h } = oriented(p);
-      const size = t('pane.pdfSize', { w: Math.round(w), h: Math.round(h) });
+      const inch = (mm: number) => formatNumber(mm / MM_PER_INCH, 2);
+      const size = p.inches
+        ? t('impose.sheetSizeIn', { w: inch(w), h: inch(h) })
+        : t('pane.pdfSize', { w: Math.round(w), h: Math.round(h) });
       return { value: p.id as string, label: `${p.name} (${size})` };
     }),
     { value: 'custom', label: t('common.customMm') },

@@ -127,6 +127,33 @@ export function selectPageDesignTarget(s: Pick<StudioState, 'activeModal'>): Pag
   return activeModalOf(s, 'pageDesign')?.target ?? null;
 }
 
+/**
+ * The compile in the store matches the current project state, so compiling again would produce
+ * the same book. Every change that invalidates a compile clears `diagnostics`; a running or
+ * failed compile or impose and a typography patch still flushing each read as not current, so a
+ * retry stays possible.
+ */
+export function isCompileCurrent(
+  s: Pick<StudioState, 'diagnostics' | 'compileState' | 'typographyPending'>,
+): boolean {
+  return s.diagnostics !== null && s.compileState === 'ready' && !s.typographyPending;
+}
+
+/**
+ * The Sheets view already shows sheets imposed from the current state, so imposing again would
+ * show the same sheets. From another view, imposing also navigates to Sheets, so it stays useful.
+ */
+export function isImposedViewCurrent(
+  s: Pick<StudioState, 'imposedOutput' | 'canvasView' | 'compileState' | 'reimposeOwed'>,
+): boolean {
+  return (
+    s.imposedOutput !== null &&
+    s.canvasView === 'imposed' &&
+    s.compileState === 'ready' &&
+    !s.reimposeOwed
+  );
+}
+
 /** Closes `kind` only while it is the active dialog, so a late close never closes its replacement. */
 export function closeModalPatch(
   s: Pick<StudioState, 'activeModal'>,

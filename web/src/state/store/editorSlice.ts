@@ -441,13 +441,14 @@ export function createEditorSlice(
             set((s) => ({
               compiledPdfBytes: dropReading ? null : s.compiledPdfBytes,
               imposedOutput: imposed,
+              reimposeOwed: false,
               activeSheetIndex: imposed.outputPdfPages
                 ? Math.max(0, Math.min(imposed.outputPdfPages - 1, s.activeSheetIndex))
                 : s.activeSheetIndex,
               compileState: 'ready',
             }));
           } else {
-            set({ imposedOutput: null });
+            set({ imposedOutput: null, reimposeOwed: false });
           }
         } else {
           const leafId =

@@ -1,5 +1,6 @@
 import { Download, Layers, Play, Ruler, SlidersHorizontal } from '@/ui/icons';
 import { useI18n } from '@/i18n';
+import { isImposedViewCurrent } from '@/state/store/helpers';
 import { useStudioShallow } from '@/state/studioStore';
 import { QButton, QToolbar, QToolbarGroup, QToolbarSeparator } from '@/ui';
 import styles from '@/components/studio.module.css';
@@ -17,6 +18,7 @@ export function ImpositionTab() {
   const {
     volumeSettings,
     compileState,
+    sheetsCurrent,
     busyLabel,
     setImposeOptionsOpen,
     setSignaturesDialogOpen,
@@ -27,6 +29,7 @@ export function ImpositionTab() {
   } = useStudioShallow((s) => ({
     volumeSettings: s.volumeSettings,
     compileState: s.compileState,
+    sheetsCurrent: isImposedViewCurrent(s),
     busyLabel: s.busyLabel,
     setImposeOptionsOpen: s.setImposeOptionsOpen,
     setSignaturesDialogOpen: s.setSignaturesDialogOpen,
@@ -107,19 +110,18 @@ export function ImpositionTab() {
           <QButton
             variant="ribbon"
             sheetFooter
-            sheetFooterTone="primary"
             icon={<Play />}
-            title={t('tip.imposeView')}
-            disabled={disabled || working}
+            title={sheetsCurrent ? t('common.upToDate') : t('tip.imposeView')}
+            disabled={disabled || working || sheetsCurrent}
             testId="ribbon-impose-view"
             onClick={() => void imposeActiveVolume(false)}
           >
             {t('impose.imposeAndView')}
           </QButton>
+          {/* Download PDF never disables for being current: it is the one-click export. */}
           <QButton
             variant="ribbonPrimary"
             sheetFooter
-            sheetFooterTone="secondary"
             icon={<Download />}
             title={t('tip.imposeDownload')}
             disabled={disabled || working}
