@@ -96,28 +96,53 @@ describe('plainWheelDirection', () => {
 });
 
 describe('createWheelRest', () => {
-  it('rests only once the pointer has stayed on the field for the rest time', () => {
+  /** Plain wheel notches every `gapMs` from `from` to `to`; returns the times that stepped. */
+  const rollFrom = (rest: ReturnType<typeof createWheelRest>, from: number, to: number, gapMs = 50) => {
+    const stepped: number[] = [];
+    for (let now = from; now <= to; now += gapMs) if (rest.wheel(now)) stepped.push(now);
+    return stepped;
+  };
+
+  it('steps once the pointer has moved onto the field and then stayed still for the rest time', () => {
     const rest = createWheelRest(350);
-    expect(rest.restsAt(10_000)).toBe(false);
-    rest.enter(1000);
+    rest.moved(1000);
     expect(rest.restsAt(1349)).toBe(false);
     expect(rest.restsAt(1350)).toBe(true);
-    rest.leave();
-    expect(rest.restsAt(5000)).toBe(false);
+    expect(rollFrom(rest, 1400, 1600)).toEqual([1400, 1450, 1500, 1550, 1600]);
   });
 
-  it('starts the rest over whenever the page scrolls under the pointer', () => {
+  it('never rests without a real move, so a field a scroll brought under a still pointer stays put', () => {
     const rest = createWheelRest(350);
-    rest.enter(1000);
-    expect(rest.scrolled(1300)).toBe(true);
-    expect(rest.restsAt(1400)).toBe(false);
-    expect(rest.restsAt(1650)).toBe(true);
+    expect(rest.restsAt(10_000)).toBe(false);
+    expect(rest.wheel(10_000)).toBe(false);
   });
 
-  it('ignores scrolling while the pointer is off the field', () => {
+  it('treats a wheel before the rest as a scroll and waits for the pointer to move again', () => {
     const rest = createWheelRest(350);
-    expect(rest.scrolled(1000)).toBe(false);
+    rest.moved(1000);
+    expect(rest.wheel(1200)).toBe(false);
     expect(rest.restsAt(5000)).toBe(false);
+    rest.moved(6000);
+    expect(rest.wheel(6400)).toBe(true);
+  });
+
+  it('never steps while the wheel rolls on after the sheet has bottomed out under the pointer', () => {
+    const rest = createWheelRest(350);
+    // The pointer moved onto the field mid-scroll; the sheet stops scrolling, the wheel keeps going.
+    rest.moved(1000);
+    expect(rollFrom(rest, 1100, 3000)).toEqual([]);
+    // Touchpad inertia that outlives the scroll, with gaps longer than the rest, still never steps.
+    expect(rollFrom(rest, 3500, 6000, 400)).toEqual([]);
+  });
+
+  it('ends the rest when the page scrolls or the pointer leaves, even after a pause to read', () => {
+    const rest = createWheelRest(350);
+    rest.moved(1000);
+    rest.clear();
+    expect(rest.wheel(2000)).toBe(false);
+    rest.moved(3000);
+    expect(rest.wheel(3400)).toBe(true);
+    rest.clear();
+    expect(rest.wheel(3450)).toBe(false);
   });
 });
-

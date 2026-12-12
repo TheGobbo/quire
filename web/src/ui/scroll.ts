@@ -313,28 +313,32 @@ export function useCtrlWheelStep(
 }
 
 /**
- * Whether the pointer rests on a field: it came onto the field at least `restMs` ago and nothing
- * on the page has scrolled since. A wheel that scrolls a sheet past a field never rests on it.
+ * Whether a plain wheel over a field should step it. The field takes the wheel only once the
+ * pointer itself has moved onto or within it and then stayed still for `restMs`, with no wheel
+ * and no scroll since. A wheel before then is a scroll, and so is everything after it until the
+ * pointer moves again: rolling on after a sheet bottoms out, touchpad inertia, or a pause to read
+ * after a scroll brought a field under a still pointer never change a value in passing.
  */
 export function createWheelRest(restMs = WHEEL_REST_MS) {
-  // When the current rest began, or null while the pointer is off the field.
+  // When the pointer last moved on the field, or null while no rest is under way.
   let since: number | null = null;
+  const restsAt = (now: number) => since !== null && now - since >= restMs;
   return {
     restMs,
-    enter(now: number) {
+    /** The pointer itself moved onto or within the field: a rest begins. */
+    moved(now: number) {
       since = now;
     },
-    leave() {
+    /** The pointer left the field, or a scroll moved the field under it: no rest until it moves. */
+    clear() {
       since = null;
     },
-    /** Something on the page scrolled. Returns true when the pointer is on the field, whose rest starts over. */
-    scrolled(now: number): boolean {
-      if (since === null) return false;
-      since = now;
-      return true;
-    },
-    restsAt(now: number): boolean {
-      return since !== null && now - since >= restMs;
+    restsAt,
+    /** A plain wheel over the field. True when it steps; otherwise it scrolls and ends the rest. */
+    wheel(now: number): boolean {
+      if (restsAt(now)) return true;
+      since = null;
+      return false;
     },
   };
 }
@@ -343,9 +347,10 @@ export function createWheelRest(restMs = WHEEL_REST_MS) {
 export const WHEEL_ARMED_ATTRIBUTE = 'data-wheel-armed';
 
 /**
- * Steps a field with the plain wheel once the pointer has rested on `el` (see `createWheelRest`),
+ * Steps a field with the plain wheel once the mouse has rested on `el` (see `createWheelRest`),
  * marking `el` with `data-wheel-armed` while it would. Until then the wheel scrolls the page as
- * usual, so scrolling past a field never changes it. Ctrl+wheel is left to `useCtrlWheelStep`.
+ * usual, so scrolling past or over a field never changes it. Ctrl+wheel is left to
+ * `useCtrlWheelStep`.
  */
 export function useRestingWheelStep(
   el: HTMLElement | null,
@@ -375,31 +380,40 @@ export function useRestingWheelStep(
       disarm();
       armTimer = window.setTimeout(() => el.setAttribute(WHEEL_ARMED_ATTRIBUTE, ''), rest.restMs);
     };
-    const onEnter = () => {
-      rest.enter(performance.now());
+    // Only a real mouse move starts a rest: touch has no wheel, and the hover update a browser
+    // makes after a scroll moves nothing.
+    const onMove = (e: PointerEvent) => {
+      if (e.pointerType !== 'mouse' || (e.movementX === 0 && e.movementY === 0)) return;
+      rest.moved(performance.now());
       startRest();
     };
-    const onLeave = () => {
-      rest.leave();
+    const stopRest = () => {
+      rest.clear();
       disarm();
     };
-    const onScroll = () => {
-      if (rest.scrolled(performance.now())) startRest();
+    // Only a scroll of the page or of a container holding the field moves it under the pointer.
+    const onScroll = (e: Event) => {
+      const target = e.target;
+      if (target === document || (target instanceof Node && target.contains(el))) stopRest();
     };
     const onWheel = (e: WheelEvent) => {
-      if (plainWheelDirection(e) === 0 || !rest.restsAt(performance.now())) return;
+      if (plainWheelDirection(e) === 0) return;
+      if (!rest.wheel(performance.now())) {
+        disarm();
+        return;
+      }
       e.preventDefault();
       const step = accumulator.push(e, performance.now());
       if (step !== 0) onStepRef.current(step, e);
     };
-    el.addEventListener('pointerenter', onEnter);
-    el.addEventListener('pointerleave', onLeave);
+    el.addEventListener('pointermove', onMove);
+    el.addEventListener('pointerleave', stopRest);
     el.addEventListener('wheel', onWheel, { passive: false });
     document.addEventListener('scroll', onScroll, true);
     return () => {
       disarm();
-      el.removeEventListener('pointerenter', onEnter);
-      el.removeEventListener('pointerleave', onLeave);
+      el.removeEventListener('pointermove', onMove);
+      el.removeEventListener('pointerleave', stopRest);
       el.removeEventListener('wheel', onWheel);
       document.removeEventListener('scroll', onScroll, true);
     };
