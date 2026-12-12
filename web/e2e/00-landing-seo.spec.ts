@@ -197,6 +197,35 @@ test.describe('SEO Static Landing Page & Route Split', () => {
     }
   });
 
+  test('a desktop window that can hold the page once its gaps shrink shows it without a vertical scroll, in every locale (Browser Mode)', async ({
+    page,
+  }, testInfo) => {
+    test.skip(testInfo.project.name !== 'browser-wasm', 'Landing page is hosted on web/Cloudflare Pages');
+
+    // Each window is at least the tallest locale's natural page height less half its vertical
+    // gaps, the most the page gives up. A tall window keeps the full 64px bench band.
+    const windows = [
+      { width: 1920, height: 960 },
+      { width: 1440, height: 900 },
+      { width: 1150, height: 940 },
+      { width: 1024, height: 940 },
+      { width: 950, height: 960 },
+    ];
+    for (const path of ['/', '/pt-br/', '/es/', '/fr/', '/de/']) {
+      for (const size of [...windows, { width: 1920, height: 1200 }]) {
+        await page.setViewportSize(size);
+        await page.goto(path);
+        const fit = await page.evaluate(() => ({
+          overflow: document.documentElement.scrollHeight - window.innerHeight,
+          band: getComputedStyle(document.querySelector('.hero-band')!).paddingTop,
+        }));
+        const label = `${path} ${size.width}x${size.height}`;
+        expect(fit.overflow, `${label}: no vertical scroll`).toBeLessThanOrEqual(0);
+        if (size.height === 1200) expect(fit.band, `${label}: full gaps in a tall window`).toBe('64px');
+      }
+    }
+  });
+
   test('hero plates are flat paper in one frame and the spread folds on a single hairline (Browser Mode)', async ({
     page,
   }, testInfo) => {
@@ -262,6 +291,49 @@ test.describe('SEO Static Landing Page & Route Split', () => {
     ]);
   });
 
+  test('hero seam reaches both ends of its range by pointer and by keyboard (Browser Mode)', async ({
+    page,
+  }, testInfo) => {
+    test.skip(testInfo.project.name !== 'browser-wasm', 'Landing page is hosted on web/Cloudflare Pages');
+
+    await page.setViewportSize({ width: 1366, height: 768 });
+    await page.goto('/');
+    const stage = page.locator('[data-wipe]');
+    const frame = page.locator('[data-wipe-frame]');
+    const handle = page.locator('[data-wipe-handle]');
+    const grip = handle.locator('.seam-grip');
+    const min = Number(await handle.getAttribute('aria-valuemin'));
+    const max = Number(await handle.getAttribute('aria-valuemax'));
+    expect([min, max]).toEqual([10, 90]);
+
+    const valueNow = () => handle.evaluate((el) => Number(el.getAttribute('aria-valuenow')));
+    const wipe = () => stage.evaluate((el) => el.style.getPropertyValue('--wipe'));
+    const paper = (await frame.boundingBox())!;
+    // Drag well past each paper edge: the seam stops exactly at the end of its range.
+    for (const [past, end] of [
+      [paper.x - paper.width, min],
+      [paper.x + paper.width * 2, max],
+    ] as const) {
+      const box = (await grip.boundingBox())!;
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(past, box.y + box.height / 2, { steps: 8 });
+      await page.mouse.up();
+      expect(await valueNow(), `pointer reaches ${end}`).toBe(end);
+      expect(await wipe()).toBe(`${end}%`);
+    }
+
+    await handle.focus();
+    await page.keyboard.press('Home');
+    expect(await valueNow(), 'Home reaches the minimum').toBe(min);
+    for (let i = 0; i < 20; i++) await page.keyboard.press('ArrowRight');
+    expect(await valueNow(), 'arrow steps stop at the maximum').toBe(max);
+    for (let i = 0; i < 20; i++) await page.keyboard.press('ArrowLeft');
+    expect(await valueNow(), 'arrow steps stop at the minimum').toBe(min);
+    await page.keyboard.press('End');
+    expect(await valueNow(), 'End reaches the maximum').toBe(max);
+  });
+
   test('hero seam slider moves only by click-and-drag or keyboard and shows focus ring for keyboard only (Browser Mode)', async ({
     page,
   }, testInfo) => {
@@ -286,8 +358,8 @@ test.describe('SEO Static Landing Page & Route Split', () => {
     await expect(handle).toHaveAttribute('role', 'slider');
     await expect(handle).toHaveAttribute('tabindex', '0');
     await expect(handle).toHaveAttribute('aria-orientation', 'horizontal');
-    await expect(handle).toHaveAttribute('aria-valuemin', '24');
-    await expect(handle).toHaveAttribute('aria-valuemax', '76');
+    await expect(handle).toHaveAttribute('aria-valuemin', '10');
+    await expect(handle).toHaveAttribute('aria-valuemax', '90');
     await expect(handle).toHaveAttribute('aria-valuenow', '50');
     await expect(handle).toHaveAttribute('aria-valuetext', `${spreadAlt} ${sheetAlt}`);
     await expect(handle).toHaveAccessibleName('Compare spread and sheet');
@@ -351,19 +423,19 @@ test.describe('SEO Static Landing Page & Route Split', () => {
     await page.keyboard.press('ArrowDown');
     expect(await valueNow()).toBeCloseTo(afterDrag, 1);
 
-    // Home and End clamp to 24 and 76 and update aria-valuetext; slider keys do not scroll.
+    // Home and End clamp to 10 and 90 and update aria-valuetext; slider keys do not scroll.
     await page.keyboard.press('Home');
-    expect(await valueNow()).toBe(24);
+    expect(await valueNow()).toBe(10);
     await expect(handle).toHaveAttribute('aria-valuetext', sheetAlt!);
 
     await page.keyboard.press('End');
-    expect(await valueNow()).toBe(76);
+    expect(await valueNow()).toBe(90);
     await expect(handle).toHaveAttribute('aria-valuetext', spreadAlt!);
     expect(await page.evaluate(() => window.scrollY), 'Slider keys do not scroll the page').toBe(0);
 
     // Space is not handled by the slider (no Space-cycle).
     await page.keyboard.press('Space');
-    expect(await valueNow()).toBe(76);
+    expect(await valueNow()).toBe(90);
 
     // Escape releases focus cleanly.
     await page.keyboard.press('Escape');
