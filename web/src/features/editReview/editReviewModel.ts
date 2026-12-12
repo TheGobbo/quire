@@ -339,6 +339,29 @@ export function collectOccurrenceKeys(samples: readonly TypographyDiffSample[]):
   return keys;
 }
 
+/** One page of a node's dry-run samples, with the node's sample total. */
+export interface SamplePage<T> {
+  samples: T[];
+  total: number;
+}
+
+/**
+ * Reads every page of a sample window, so a caller that needs the whole node (Text view marks,
+ * skip validation) never acts on the first page alone. `null` when any page fails.
+ */
+export async function fetchAllSamplePages<T>(
+  fetchPage: (offset: number) => Promise<SamplePage<T> | null>,
+  isCancelled: () => boolean = () => false,
+): Promise<T[] | null> {
+  const all: T[] = [];
+  while (true) {
+    const page = await fetchPage(all.length);
+    if (isCancelled() || !page) return null;
+    all.push(...page.samples);
+    if (page.samples.length === 0 || all.length >= page.total) return all;
+  }
+}
+
 /** Returns the distinct node IDs referenced by `skippedKeys`. */
 export function skippedNodeIds(skippedKeys: readonly string[]): number[] {
   const seen = new Set<number>();

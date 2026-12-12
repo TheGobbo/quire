@@ -7,6 +7,7 @@ import {
   buildReviewGroups,
   collectOccurrenceKeys,
   extractSampleOccurrences,
+  fetchAllSamplePages,
   findNoEffectCase,
   findNoEffectWholeWord,
   isGlyphChange,
@@ -136,5 +137,40 @@ describe('editReviewModel', () => {
     const afterDelete = pruneSkippedKeysFromBlockIndex(skipped, 1, 2);
     expect(afterDelete.prunedCount).toBe(3);
     expect(afterDelete.nextSkipped).toEqual(['1:0:0', '1:title:0', '2:2:0']);
+  });
+});
+
+describe('fetchAllSamplePages', () => {
+  const pager = (total: number, pageSize: number, failAt?: number) => {
+    const calls: number[] = [];
+    const items = Array.from({ length: total }, (_, i) => i);
+    const fetchPage = async (offset: number) => {
+      calls.push(offset);
+      if (failAt !== undefined && offset >= failAt) return null;
+      return { samples: items.slice(offset, offset + pageSize), total };
+    };
+    return { calls, fetchPage, items };
+  };
+
+  it('returns every sample of the node in order, whatever the page size', async () => {
+    for (const total of [0, 1, 19, 20, 21, 199, 200, 201, 450]) {
+      for (const pageSize of [1, 7, 20, 200]) {
+        const { fetchPage, items, calls } = pager(total, pageSize);
+        await expect(fetchAllSamplePages(fetchPage)).resolves.toEqual(items);
+        expect(calls.length).toBe(Math.max(1, Math.ceil(total / pageSize)));
+      }
+    }
+  });
+
+  it('returns null when a page fails or the read is cancelled, never a partial node', async () => {
+    await expect(fetchAllSamplePages(pager(50, 20, 20).fetchPage)).resolves.toBeNull();
+    let cancelled = false;
+    const { fetchPage } = pager(50, 20);
+    const result = fetchAllSamplePages(async (offset) => {
+      const page = await fetchPage(offset);
+      cancelled = offset >= 20;
+      return page;
+    }, () => cancelled);
+    await expect(result).resolves.toBeNull();
   });
 });

@@ -39,6 +39,7 @@ import {
   buildReviewGroups,
   collectOccurrenceKeys,
   extractSampleOccurrences,
+  fetchAllSamplePages,
   formatRulePair,
   isGlyphChange,
   parseOccurrenceKey,
@@ -54,7 +55,8 @@ import { EditRulesPane } from './EditRulesPane';
 import styles from './EditReview.module.css';
 
 const GROUP_PAGE_SIZE = 20;
-const VALIDATION_PAGE_SIZE = 200;
+/** The core's sample window cap: whole-node reads (marks, skip validation) page at this size. */
+const NODE_PAGE_SIZE = 200;
 const GROUP_ROW_HEIGHT = 38;
 const CHANGE_ROW_HEIGHT = 36;
 
@@ -485,21 +487,12 @@ export function EditReviewBody({
     void (async () => {
       const validByNode = new Map<number, ReadonlySet<string> | null>();
       for (const nid of toValidate) {
-        const allSamples: TypographyDiffSample[] = [];
-        let offset = 0;
-        let failed = false;
-        while (true) {
-          const page = await fetchNodeSamples(nid, offset, VALIDATION_PAGE_SIZE);
-          if (cancelled || !mountedRef.current) return;
-          if (!page) {
-            failed = true;
-            break;
-          }
-          allSamples.push(...page.samples);
-          offset += page.samples.length;
-          if (page.samples.length === 0 || offset >= page.total) break;
-        }
-        if (!failed) {
+        const allSamples = await fetchAllSamplePages(
+          (offset) => fetchNodeSamples(nid, offset, NODE_PAGE_SIZE),
+          () => cancelled || !mountedRef.current,
+        );
+        if (cancelled || !mountedRef.current) return;
+        if (allSamples) {
           validByNode.set(nid, collectOccurrenceKeys(allSamples));
         }
       }
@@ -552,50 +545,51 @@ export function EditReviewBody({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scanKey, openNodes, groups, fetchNodeSamples]);
 
-  // Also ensure the active chapter's samples are loaded for ED-2 inline highlighting in Text view.
+  // Text view marks every change of the active chapter, so it reads the whole chapter, not the
+  // review list's first page.
+  const [chapterSamples, setChapterSamples] = useState<{
+    key: string;
+    samples: TypographyDiffSample[];
+  } | null>(null);
+  const chapterSamplesKey = scan && scanKey && activeNodeId !== null ? `${activeNodeId}:${scanKey}` : null;
   useEffect(() => {
-    if (!scan || !scanKey || activeNodeId === null) {
+    if (chapterSamplesKey === null || activeNodeId === null) return;
+    let cancelled = false;
+    void fetchAllSamplePages(
+      (offset) => fetchNodeSamples(activeNodeId, offset, NODE_PAGE_SIZE),
+      () => cancelled || !mountedRef.current,
+    ).then((samples) => {
+      if (cancelled || !mountedRef.current || !samples) return;
+      setChapterSamples({ key: chapterSamplesKey, samples });
+    });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chapterSamplesKey]);
+
+  useEffect(() => {
+    if (chapterSamplesKey === null) {
       patchEditTool({ activeChapterMarks: {} });
       return;
     }
-    const page = nodePages[activeNodeId];
-    if (page && page.scanKey === scanKey && !page.loading) {
-      const marks = buildChapterMarks(
-        page.samples,
+    // Keep the previous marks until this chapter's samples arrive, so a rescan does not flicker.
+    if (chapterSamples?.key !== chapterSamplesKey) return;
+    patchEditTool({
+      activeChapterMarks: buildChapterMarks(
+        chapterSamples.samples,
         activeNodeId,
         editTool.currentOccurrenceKey,
         new Set(editTool.skippedKeys),
-      );
-      patchEditTool({ activeChapterMarks: marks });
-      return;
-    }
-    if (!openNodes.has(activeNodeId)) {
-      let cancelled = false;
-      void fetchNodeSamples(activeNodeId, 0).then((fetched) => {
-        if (cancelled || !mountedRef.current || !fetched) return;
-        const marks = buildChapterMarks(
-          fetched.samples,
-          activeNodeId,
-          storeApi.getState().editTool.currentOccurrenceKey,
-          new Set(storeApi.getState().editTool.skippedKeys),
-        );
-        patchEditTool({ activeChapterMarks: marks });
-      });
-      return () => {
-        cancelled = true;
-      };
-    }
+      ),
+    });
   }, [
-    scan,
-    scanKey,
+    chapterSamplesKey,
+    chapterSamples,
     activeNodeId,
-    nodePages,
-    openNodes,
     editTool.currentOccurrenceKey,
     editTool.skippedKeys,
-    fetchNodeSamples,
     patchEditTool,
-    storeApi,
   ]);
 
   const skippedSet = useMemo(() => new Set(editTool.skippedKeys), [editTool.skippedKeys]);

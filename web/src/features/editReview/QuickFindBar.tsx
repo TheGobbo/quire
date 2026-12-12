@@ -17,11 +17,15 @@ import {
   buildChapterMarks,
   buildNodeMatchCounts,
   extractSampleOccurrences,
+  fetchAllSamplePages,
   parseOccurrenceKey,
   type SampleOccurrenceItem,
 } from './editReviewModel';
 import { FindOptionsBar } from './FindOptionsBar';
 import styles from './EditReview.module.css';
+
+/** The core's sample window cap. */
+const CHAPTER_PAGE_SIZE = 200;
 
 interface QuickFindResult {
   query: Omit<ReplaceTextOptions, 'dryRun' | 'samples'>;
@@ -192,16 +196,24 @@ export function QuickFindBar() {
   >({
     generation: projectGen,
     execute: async ({ query, chapterId }) => {
-      const report = await replaceText({
-        ...query,
-        dryRun: true,
-        samples:
-          chapterId !== null
-            ? { node_id: chapterId, offset: 0, limit: 200 }
-            : { limit: 0 },
+      if (chapterId === null) {
+        const report = await replaceText({ ...query, dryRun: true, samples: { limit: 0 } });
+        return report ? { query, report } : null;
+      }
+      // Every match of the open chapter, so Text view marks and stepping reach past one page.
+      const first: { report: ReplaceReport | null } = { report: null };
+      const samples = await fetchAllSamplePages(async (offset) => {
+        const report = await replaceText({
+          ...query,
+          dryRun: true,
+          samples: { node_id: chapterId, offset, limit: CHAPTER_PAGE_SIZE },
+        });
+        if (!report) return null;
+        first.report ??= report;
+        return { samples: report.samples, total: report.samples_total ?? report.samples.length };
       });
-      if (!report) return null;
-      return { query, report };
+      if (!first.report || !samples) return null;
+      return { query, report: { ...first.report, samples } };
     },
   });
 

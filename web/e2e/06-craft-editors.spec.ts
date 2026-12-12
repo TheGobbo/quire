@@ -335,6 +335,34 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await expect(lateBlock).not.toContainText(/craftsperson/);
   });
 
+  test('Text view marks every changed paragraph of the open chapter, past the review list page', async ({
+    page,
+  }) => {
+    await openStudio(page, { width: 1366, height: 860 });
+    await importEpubFromWelcome(page, 'long-chapter.epub', LONG_CHAPTER_EPUB, 'Long Chapter Chronicle');
+    await page.getByTestId('view-mode-edit').click();
+    await page.getByTestId('btn-load-more-blocks').click();
+    await expect(page.getByTestId('block-prose-1-85')).toBeVisible({ timeout: 15_000 });
+
+    await page.getByTestId('ribbon-tab-edit').click();
+    await page.getByTestId('ribbon-smart-typography').click();
+    const smart = page.getByTestId('smart-typography-dialog');
+    await expect(smart.getByTestId('edit-totals')).toContainText(/changes/, { timeout: 20_000 });
+
+    // Every paragraph holds straight quotes, so each one carries a mark, the last ones included.
+    const proseBlocks = page.locator('[data-testid^="block-prose-1-"]');
+    await expect(page.getByTestId('block-prose-1-85').locator('mark[data-ed-mark-key]').first()).toBeVisible({
+      timeout: 20_000,
+    });
+    const unmarked = await proseBlocks.evaluateAll(
+      (blocks) =>
+        blocks
+          .filter((b) => /["']/.test(b.textContent ?? '') && !b.querySelector('mark[data-ed-mark-key]'))
+          .map((b) => b.getAttribute('data-testid')),
+    );
+    expect(unmarked).toEqual([]);
+  });
+
   test('Google Fonts link, font .zip archive upload with conflict prompt, and vertically resizable Craft Inspector', async ({
     page,
   }) => {
