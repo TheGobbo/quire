@@ -124,7 +124,6 @@ export function QOptionsDialog<
   dirtyGuard,
   float,
   sideTop,
-  sideBottom,
   stageAfter,
   workspaceTestId,
   ariaBusy,
@@ -749,7 +748,6 @@ export function QOptionsDialog<
         </div>
         <QScrollCue visible={sideScroll.canScrollBottom} />
       </div>
-      {sideBottom && <div className={styles.optSideBottom}>{sideBottom}</div>}
     </div>
   );
 

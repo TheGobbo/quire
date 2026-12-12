@@ -396,8 +396,6 @@ export interface OptionsDialogConfig<
   float?: ReactNode;
   /** Optional content rendered at the top of the settings scroller above the active section. */
   sideTop?: ReactNode;
-  /** Optional content pinned at the bottom of the settings column below the scroll region. */
-  sideBottom?: ReactNode;
   /** Optional content rendered immediately after the preview stage (e.g. phone readout strip). */
   stageAfter?: ReactNode;
   /** Optional `data-testid` placed on the dialog body wrapper. */
