@@ -13,16 +13,9 @@ import {
   rectoMarginRectPx,
 } from '@/features/panels/artworkFraming';
 import { useAssetObjectUrl } from '@/features/useAssetObjectUrl';
-import { useI18n } from '@/i18n';
+import { type Translate, useI18n } from '@/i18n';
 import { type PageDesignTarget, useStudioShallow } from '@/state/studioStore';
-import {
-  QBadge,
-  QPreviewStage,
-  useDragFrame,
-  useMediaQuery,
-  useSingleFlightDryRun,
-} from '@/ui';
-import { BookOpen, PageFrame } from '@/ui/icons';
+import { useDragFrame, useMediaQuery, useSingleFlightDryRun } from '@/ui';
 import {
   type BookPagesTab,
   type BookPagesView,
@@ -40,6 +33,27 @@ const CORNERS: readonly { id: CornerId; cursor: string }[] = [
   { id: 'sw', cursor: 'nesw-resize' },
 ];
 
+export function formatBookPagesCaption(
+  activeEntry: BookPageEntry | null,
+  layout: LayoutSpec,
+  t: Translate,
+  formatNumber: (n: number, digits?: number) => string,
+): string {
+  const trimW = Math.max(40, layout.trim_width_mm);
+  const trimH = Math.max(40, layout.trim_height_mm);
+  return [
+    activeEntry?.page != null
+      ? `${activeEntry.exact ? '' : '~'}${t('canvas.pageNum', { page: activeEntry.page })}`
+      : null,
+    t('pageDesign.trimSize', {
+      width: formatNumber(trimW, 0),
+      height: formatNumber(trimH, 0),
+    }),
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
 export interface BookPagesStageProps {
   activeTarget: PageDesignTarget;
   activeEntry: BookPageEntry | null;
@@ -51,11 +65,10 @@ export interface BookPagesStageProps {
   framing: PageArtworkFraming;
   rev: number;
   view: BookPagesView;
-  onViewChange: (view: BookPagesView) => void;
   activeTab: BookPagesTab;
-  exactNumbers: boolean;
   /** Signature bumped when page text/settings commit so core SVG preview refreshes cleanly. */
   renderSignature: string;
+  onPendingChange?: (pending: boolean) => void;
   onDraftFraming: (next: Partial<PageArtworkFraming>, boundHit?: 'min' | 'max' | null) => void;
   onCommitFraming: (next: Partial<PageArtworkFraming>) => void;
   onCancelFraming: () => void;
@@ -111,8 +124,7 @@ function CornerHandle({
 }
 
 /**
- * Book Pages live center stage (`bookpages/spec.md` §§2.5, 2.7):
- * Built on shared `QPreviewStage`, `useSingleFlightDryRun`, and `useDragFrame`.
+ * Book Pages live direct-manipulation stage mounted inside `QOptionsDialog`'s preview figure.
  * Renders core Typst SVG via `previewChapterSvg(..., pageKind, addedPageId)` for text pages
  * and interactive corner-handle + pan framing for pages with artwork.
  */
@@ -127,16 +139,15 @@ export function BookPagesStage({
   framing,
   rev,
   view,
-  onViewChange,
   activeTab,
-  exactNumbers,
   renderSignature,
+  onPendingChange,
   onDraftFraming,
   onCommitFraming,
   onCancelFraming,
   onStepFraming,
 }: BookPagesStageProps) {
-  const { t, formatNumber } = useI18n();
+  const { t } = useI18n();
   const isCoarse = useMediaQuery('(pointer: coarse)');
   const { client, activeVolumeId, projectGen } = useStudioShallow((s) => ({
     client: s.client,
@@ -183,6 +194,10 @@ export function BookPagesStage({
     },
   });
 
+  useEffect(() => {
+    onPendingChange?.(svgRunner.pending);
+  }, [onPendingChange, svgRunner.pending]);
+
   const cachedSvg = svgCache[pageCacheKey] ?? svgRunner.data ?? null;
 
   useEffect(() => {
@@ -195,20 +210,26 @@ export function BookPagesStage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pageCacheKey, assetId, isBlankLeaf]);
 
-  // Fixed paper scale from stage size (spec 2.5)
+  // Fixed paper scale from stage size (adapts cleanly to compact phone figure height).
   const trimW = Math.max(40, layout.trim_width_mm);
   const trimH = Math.max(40, layout.trim_height_mm);
   const stageW = stageSize.width || 560;
-  const stageH = stageSize.height || 460;
+  const stageH = stageSize.height || 420;
+  const padPx = isCoarse ? 8 : 12;
   const pxPerMm =
     view === 'page'
       ? Math.max(
-          0.6,
-          Math.floor(Math.min((stageW - 32) / trimW, (stageH - 68) / trimH) * 20) / 20,
+          0.35,
+          Math.floor(
+            Math.min((stageW - padPx * 2) / trimW, (stageH - padPx * 2) / trimH) * 20,
+          ) / 20,
         )
       : Math.max(
-          0.5,
-          Math.floor(Math.min((stageW - 32) / (2 * trimW), (stageH - 90) / trimH) * 20) / 20,
+          0.3,
+          Math.floor(
+            Math.min((stageW - padPx * 2 - 8) / (2 * trimW), (stageH - padPx * 2 - 24) / trimH) *
+              20,
+          ) / 20,
         );
   const paperW = Math.round(trimW * pxPerMm);
   const paperH = Math.round(trimH * pxPerMm);
@@ -223,7 +244,12 @@ export function BookPagesStage({
   const natural = loadedSize && loadedSize.url === artworkUrl ? loadedSize : null;
   const frameRect =
     framing.fit === 'margins'
-      ? { left: marginRect.left, top: marginRect.top, width: marginRect.width, height: marginRect.height }
+      ? {
+          left: marginRect.left,
+          top: marginRect.top,
+          width: marginRect.width,
+          height: marginRect.height,
+        }
       : { left: 0, top: 0, width: paperW, height: paperH };
 
   const placement = computePreviewPlacement({
@@ -352,7 +378,6 @@ export function BookPagesStage({
     height: placement.visH,
   };
 
-  // Pin handles 10px inside stage edges when artwork extends past paper
   const pinX = (val: number) => Math.max(-24, Math.min(paperW + 24, val));
   const pinY = (val: number) => Math.max(-24, Math.min(paperH + 24, val));
   const cornerCoords: Record<CornerId, { x: number; y: number }> = {
@@ -472,18 +497,6 @@ export function BookPagesStage({
   const facing = activeEntry?.facing ?? 'none';
   const facingPageNum = selectedOnRight ? pageNum - 1 : pageNum + 1;
 
-  const captionStr = [
-    activeEntry?.page != null
-      ? `${activeEntry.exact ? '' : '~'}${t('canvas.pageNum', { page: activeEntry.page })}`
-      : null,
-    t('pageDesign.trimSize', {
-      width: formatNumber(trimW, 0),
-      height: formatNumber(trimH, 0),
-    }),
-  ]
-    .filter(Boolean)
-    .join(' · ');
-
   const renderFacingStandIn = () => {
     if (facing === 'none') return null;
     return (
@@ -521,85 +534,44 @@ export function BookPagesStage({
   };
 
   return (
-    <div className={styles.stageCol}>
-      <QPreviewStage<BookPagesView>
-        testId="book-pages-stage"
-        stageTestId="book-pages-stage-surface"
-        className={styles.stagePane}
-        stageClassName={styles.stageSurface}
-        pending={svgRunner.pending}
-        pendingLabel={t('common.loading')}
-        cornerExtra={
-          pageOff ? (
-            <QBadge tone="neutral" testId="book-pages-not-printed-badge">
-              {t('pageDesign.notPrinted')}
-            </QBadge>
-          ) : undefined
-        }
-        viewSwitch={{
-          value: view,
-          onChange: onViewChange,
-          ariaLabel: t('impose.preview.tabsLabel'),
-          testId: 'book-pages-view-switch',
-          options: [
-            { value: 'page', label: t('images.viewPage'), icon: <PageFrame size={13} /> },
-            { value: 'spread', label: t('topbar.viewSpread'), icon: <BookOpen size={13} /> },
-          ],
-        }}
-        headerEnd={
-          <span
-            className={styles.estimatedSlot}
-            style={{ visibility: exactNumbers ? 'hidden' : 'visible' }}
-          >
-            <QBadge tone="neutral" title={t('bookOpt.previewEstimatedTip')}>
-              {t('bookOpt.previewEstimated')}
-            </QBadge>
-          </span>
-        }
-      >
-        <div
-          ref={stageRef}
-          className={styles.stageInner}
-          style={{ padding: isCoarse ? 12 : 16 }}
-        >
-          {view === 'page' ? (
-            <div className={styles.singlePageWrap}>
-              {renderPaperContent()}
-              <span className={`${styles.pageCaption} q-mono`}>{captionStr}</span>
-            </div>
+    <div
+      ref={stageRef}
+      className={styles.stageInner}
+      style={{ padding: padPx }}
+    >
+      {view === 'page' ? (
+        <div className={styles.singlePageWrap}>{renderPaperContent()}</div>
+      ) : (
+        <div className={styles.spreadWrap} data-testid="book-pages-spread-view">
+          {selectedOnRight ? (
+            <>
+              {renderFacingStandIn()}
+              {facing !== 'none' && <span className={styles.spreadSpine} aria-hidden="true" />}
+              <div className={styles.spreadSide}>
+                {renderPaperContent()}
+                <span className={`${styles.pageCaption} q-mono`}>
+                  {activeEntry?.page != null
+                    ? `${activeEntry.exact ? '' : '~'}${t('canvas.pageNum', { page: activeEntry.page })}`
+                    : ''}
+                </span>
+              </div>
+            </>
           ) : (
-            <div className={styles.spreadWrap} data-testid="book-pages-spread-view">
-              {selectedOnRight ? (
-                <>
-                  {renderFacingStandIn()}
-                  {facing !== 'none' && <span className={styles.spreadSpine} aria-hidden="true" />}
-                  <div className={styles.spreadSide}>
-                    {renderPaperContent()}
-                    <span className={`${styles.pageCaption} q-mono`}>
-                      {activeEntry?.page != null
-                        ? `${activeEntry.exact ? '' : '~'}${t('canvas.pageNum', { page: activeEntry.page })}`
-                        : ''}
-                    </span>
-                  </div>
-                </>
-              ) : (
-                <>
-                  <div className={styles.spreadSide}>
-                    {renderPaperContent()}
-                    <span className={`${styles.pageCaption} q-mono`}>
-                      {activeEntry?.page != null
-                        ? `${activeEntry.exact ? '' : '~'}${t('canvas.pageNum', { page: activeEntry.page })}`
-                        : ''}
-                    </span>
-                  </div>
-                  {facing !== 'none' && <span className={styles.spreadSpine} aria-hidden="true" />}
-                  {renderFacingStandIn()}
-                </>
-              )}
-            </div>
+            <>
+              <div className={styles.spreadSide}>
+                {renderPaperContent()}
+                <span className={`${styles.pageCaption} q-mono`}>
+                  {activeEntry?.page != null
+                    ? `${activeEntry.exact ? '' : '~'}${t('canvas.pageNum', { page: activeEntry.page })}`
+                    : ''}
+                </span>
+              </div>
+              {facing !== 'none' && <span className={styles.spreadSpine} aria-hidden="true" />}
+              {renderFacingStandIn()}
+            </>
           )}
         </div>
-      </QPreviewStage>
+      )}
     </div>
   );
 }

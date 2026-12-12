@@ -1,60 +1,6 @@
-/* Book Pages Studio: 3-column fixed-stage layout (DA-10, 100% --q-* tokens) */
+/* Book Pages feature styles layered over QOptionsDialog (100% --q-* tokens) */
 
-.studioHost {
-  container-type: inline-size;
-  width: 100%;
-  height: 100%;
-  min-height: 0;
-  flex: 1 1 0;
-}
-
-.studioBody {
-  display: grid;
-  grid-template-columns: 208px minmax(0, 1fr) 340px;
-  grid-template-rows: minmax(0, 1fr);
-  gap: 16px;
-  width: 100%;
-  height: 100%;
-  min-height: 0;
-  position: relative;
-}
-
-.controlsTabs {
-  min-height: 0;
-  width: 100%;
-}
-
-.controlsTabs [data-q-slot='tabs-list'] {
-  align-self: stretch;
-  width: 100%;
-  border-block-end: 1px solid var(--q-border-subtle);
-}
-
-@container (max-width: 1060px) {
-  .studioBody {
-    grid-template-columns: 176px minmax(0, 1fr) 288px;
-    gap: 12px;
-  }
-}
-
-@container (max-width: 720px) {
-  .studioBody {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto 280px auto;
-    gap: 10px;
-    overflow-y: auto;
-  }
-}
-
-/* Left Rail */
-.rail {
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
-  gap: 8px;
-  min-height: 0;
-  position: relative;
-}
-
+/* Rail top, inline rows, and Add Page popover */
 .railAddWrap {
   position: relative;
 }
@@ -67,7 +13,7 @@
 .addPopover {
   position: absolute;
   inset-block-start: 0;
-  inset-inline-start: calc(100% + 8px);
+  inset-inline-start: calc(var(--q-opt-rail-w) + var(--q-space-3));
   width: 300px;
   padding: 12px;
   display: flex;
@@ -80,11 +26,11 @@
   z-index: 20;
 }
 
-@container (max-width: 720px) {
+@media (max-width: 1024px) {
   .addPopover {
     inset-inline-start: 0;
-    inset-block-start: calc(100% + 6px);
-    width: 100%;
+    inset-block-start: 44px;
+    max-width: 100%;
   }
 }
 
@@ -144,7 +90,7 @@
 
 .addImpactLine {
   min-height: 16px;
-  font-size: 11px;
+  font-size: var(--q-text-xs);
   color: var(--q-ink-muted);
 }
 
@@ -167,7 +113,7 @@
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
 }
 
 .blankCountRow {
@@ -188,8 +134,8 @@
 }
 
 .fixedPaperMark {
-  width: 14px;
-  height: 20px;
+  width: 12px;
+  height: 18px;
   border: 1px dashed var(--q-border-strong);
   border-radius: 2px;
   background: var(--q-bg-surface-subtle);
@@ -197,7 +143,7 @@
 }
 
 .contentsRow {
-  height: 28px;
+  min-height: max(var(--q-control-h), var(--q-hit-min));
   display: flex;
   align-items: center;
   gap: 6px;
@@ -233,7 +179,7 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 11px;
+  font-size: var(--q-text-xs);
   color: var(--q-ink-muted);
 }
 
@@ -263,176 +209,11 @@
   background: var(--q-accent);
 }
 
-.pageCard {
-  height: 52px;
-  width: 100%;
-  display: grid;
-  grid-template-columns: 30px minmax(0, 1fr);
-  gap: 8px;
-  align-items: center;
-  padding: 4px 8px;
-  border: 1px solid var(--q-border-subtle);
-  border-radius: var(--q-radius-md);
-  background: var(--q-bg-surface);
-  color: var(--q-ink-primary);
-  text-align: start;
-  cursor: pointer;
-}
-
-.pageCard:hover {
-  background: var(--q-bg-hover);
-}
-
-.pageCardSelected {
-  border-color: var(--q-accent);
-  background: var(--q-accent-subtle);
-}
-
-.pageCardIndented {
-  width: calc(100% - 12px);
-  margin-inline-start: 12px;
-}
-
-.pageCard:focus-visible {
-  outline: var(--q-focus-w) solid var(--q-focus-ring);
-  outline-offset: var(--q-focus-offset-inset);
-  box-shadow: var(--q-focus-shadow-inset);
-}
-
-.pageCardBody {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.pageCardTitle {
-  font-size: var(--q-text-xs);
-  font-weight: 600;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.pageCardMeta {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 11px;
-  color: var(--q-ink-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
 .morePagesBtn {
   width: 100%;
 }
 
-/* Rail Thumbnail Glyphs */
-.thumbGlyph {
-  width: 30px;
-  height: 42px;
-  border-radius: 2px;
-  border: 1px solid var(--q-paper-border);
-  background: var(--q-bg-paper);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  overflow: hidden;
-  padding: 4px 3px;
-}
-
-.thumbGlyphOff {
-  opacity: 0.4;
-  border-style: dashed;
-}
-
-.thumbGlyphImg {
-  width: 100%;
-  height: 100%;
-  display: block;
-}
-
-.glyphTitle,
-.glyphCenter,
-.glyphUpper,
-.glyphRight,
-.glyphFoot {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  width: 100%;
-}
-
-.glyphTitle,
-.glyphCenter,
-.glyphUpper {
-  align-items: center;
-}
-
-.glyphUpper {
-  align-self: flex-start;
-  margin-top: 6px;
-}
-
-.glyphRight {
-  align-items: flex-end;
-  align-self: flex-start;
-  margin-top: 6px;
-}
-
-.glyphFoot {
-  align-items: flex-start;
-  align-self: flex-end;
-  margin-bottom: 2px;
-}
-
-.glyphTitle span,
-.glyphCenter span,
-.glyphUpper span,
-.glyphRight span,
-.glyphFoot span {
-  display: block;
-  height: 2px;
-  background: var(--q-paper-ink-muted);
-  opacity: 0.45;
-  border-radius: 1px;
-}
-
-.glyphCenter i {
-  display: block;
-  height: 1px;
-  background: var(--q-paper-ink-muted);
-  opacity: 0.45;
-}
-
 /* Center Stage */
-.stageCol {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  min-height: 0;
-}
-
-.stagePane {
-  flex: 1;
-  min-height: 0;
-}
-
-.stageSurface {
-  background: var(--q-bg-workbench);
-  border: 1px solid var(--q-border-subtle);
-  border-radius: var(--q-radius-md);
-  overflow: clip;
-}
-
-.estimatedSlot {
-  min-width: 90px;
-  display: inline-flex;
-  justify-content: flex-end;
-}
-
 .stageInner {
   width: 100%;
   height: 100%;
@@ -448,7 +229,7 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
 }
 
 .spreadWrap {
@@ -460,7 +241,7 @@
 .spreadSpine {
   width: 4px;
   align-self: stretch;
-  margin-bottom: 24px;
+  margin-bottom: 22px;
   background: linear-gradient(90deg, var(--q-gutter-shade), transparent);
 }
 
@@ -505,7 +286,7 @@
 }
 
 .blankLeafStageLabel {
-  font-size: 11px;
+  font-size: var(--q-text-xs);
   color: var(--q-guide-nonprint);
   font-style: italic;
 }
@@ -593,34 +374,19 @@
   border-color: var(--q-danger);
 }
 
-/* Right Controls Column */
-.controlsCol {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: 44px minmax(0, 1fr);
-  gap: 10px;
-  padding: 12px 14px;
-  background: var(--q-bg-surface-subtle);
-  border: 1px solid var(--q-border-subtle);
-  border-radius: var(--q-radius-md);
-  min-width: 0;
-  min-height: 0;
-  overflow: clip;
-}
-
+/* Right side identity header & property controls */
 .identityHeader {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  height: 44px;
+  gap: var(--q-space-1);
 }
 
 .identityLine1 {
   display: flex;
-  align-items: center;
+  align-items: baseline;
   justify-content: space-between;
-  gap: 8px;
-  min-height: 24px;
+  gap: var(--q-space-2);
+  min-width: 0;
 }
 
 .identityTitle {
@@ -628,8 +394,8 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: var(--q-text-sm);
-  font-weight: 600;
+  font-size: var(--q-text-md);
+  font-weight: var(--q-weight-strong);
   color: var(--q-ink-primary);
   min-width: 0;
 }
@@ -641,34 +407,30 @@
 }
 
 .identityLine2 {
-  font-size: 11px;
+  font-size: var(--q-text-xs);
   color: var(--q-ink-muted);
-  height: 16px;
+  flex-shrink: 0;
 }
 
-.tabsList {
-  border-block-end: 1px solid var(--q-border-subtle);
+.includeRow {
+  display: grid;
+  grid-template-columns: var(--q-opt-label-w) minmax(0, 1fr);
+  column-gap: var(--q-space-3);
+  align-items: center;
+  min-height: max(var(--q-control-h), var(--q-hit-min));
 }
 
-.tabPanelScroll {
-  overflow-y: auto;
-  min-height: 0;
-  padding: 8px 4px 4px;
-}
-
-.tabPanel {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
+.includeLabel {
+  font-size: var(--q-text-md);
+  line-height: var(--q-leading-md);
+  color: var(--q-ink-secondary);
 }
 
 .reasonSlot {
   min-height: 16px;
   font-size: var(--q-text-xs);
+  line-height: var(--q-leading-xs);
   color: var(--q-ink-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .reasonSlotError {
@@ -677,28 +439,15 @@
 }
 
 .artworkPickerRow {
+  width: 100%;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 6px;
-  align-items: end;
+  align-items: center;
 }
 
 .uploadAlignBtn {
-  height: 30px;
-}
-
-.inlineRow {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-height: 28px;
-}
-
-.rowLabel {
-  font-size: var(--q-text-xs);
-  font-weight: 600;
-  color: var(--q-ink-secondary);
+  height: var(--q-control-h);
 }
 
 .rotGroup {
@@ -713,22 +462,14 @@
   font-size: var(--q-text-xs);
 }
 
-.frameNumbersGrid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
-}
-
-.frameReasonRow {
+.frameActionCell,
+.dpiCell {
   display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 26px;
-}
-
-.frameReasonGrow {
-  flex: 1;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
   min-width: 0;
+  width: 100%;
 }
 
 .generatedPlacementSummary {
@@ -739,6 +480,7 @@
 }
 
 .orderRow {
+  width: 100%;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -762,18 +504,11 @@
 }
 
 /* Footer */
-.dialogFooterSpread {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
 .metricsGroup {
   display: inline-flex;
   align-items: center;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 6px 12px;
   font-size: var(--q-text-xs);
   color: var(--q-ink-secondary);
   border-radius: var(--q-radius-xs);
@@ -793,22 +528,8 @@
 }
 
 .deltaSlot {
-  min-width: 34px;
+  min-width: 30px;
   display: inline-flex;
-}
-
-.footerEndGroup {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.removeConfirmBar {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
 }
 
 .removeConfirmText {
@@ -817,7 +538,7 @@
   color: var(--q-ink-primary);
 }
 
-/* Portrait phone Book Pages studio (§2.11) */
+/* Portrait phone picker bar & sheets */
 .phonePickerBar {
   display: flex;
   align-items: center;
@@ -862,79 +583,60 @@
   white-space: nowrap;
 }
 
+.phoneSheetOption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-height: 44px;
+  padding: 6px 10px;
+  border: 1px solid var(--q-border-subtle);
+  border-radius: var(--q-radius-sm);
+  background: var(--q-bg-surface);
+  color: var(--q-ink-primary);
+  font: inherit;
+  font-size: var(--q-text-sm);
+  text-align: start;
+  cursor: pointer;
+}
+
+.phoneSheetOptionSelected {
+  border-color: var(--q-accent);
+  background: var(--q-accent-subtle);
+  font-weight: 600;
+}
+
+.phoneSheetOptionIndented {
+  width: calc(100% - 12px);
+  margin-inline-start: 12px;
+}
+
+.phoneSheetOptionText {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.phoneSheetOptionMeta {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  font-size: var(--q-text-xs);
+  color: var(--q-ink-muted);
+}
+
 .phoneAddSheetBody {
   display: flex;
   flex-direction: column;
   gap: 10px;
 }
 
-@media (max-width: 640px) and (min-height: 501px) {
-  .studioBody {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    height: 100%;
-    overflow: hidden;
-  }
-
-  .stageCol {
-    height: clamp(220px, calc(100dvh - 483px), 320px);
-    flex-shrink: 0;
-  }
-
-  .controlsCol {
-    flex: 1 1 0;
-    min-height: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    padding: 8px 10px;
-    overflow: hidden;
-  }
-
-  .identityHeader {
-    height: auto;
-    min-height: 36px;
-    flex-shrink: 0;
-  }
-
-  .controlsTabs {
-    flex: 1 1 0;
-    min-height: 0;
-    display: flex;
-    flex-direction: column;
-  }
-
-  .controlsTabs [data-q-slot='tabs-list'] > * {
-    flex: 1 1 0;
-  }
-
-  .tabPanelScroll {
-    flex: 1 1 0;
-    min-height: 0;
-    overflow-y: auto;
-  }
-
-  .dialogFooterSpread {
-    flex-wrap: nowrap;
-    gap: 6px;
-  }
-
+@media (max-width: 640px) {
   .metricsGroup {
-    gap: 6px;
-    overflow: hidden;
-  }
-
-  :global(:root[data-kb-open='true']) .studioBody {
-    overflow-y: auto;
-  }
-
-  :global(:root[data-kb-open='true']) .controlsCol {
-    flex: none;
-    overflow: visible;
-  }
-
-  :global(:root[data-kb-open='true']) .tabPanelScroll {
-    overflow: visible;
+    gap: 4px 6px;
   }
 }

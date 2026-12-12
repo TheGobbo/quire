@@ -946,7 +946,7 @@ describe('quire-core mirror parity', () => {
     const widthTrackSrc = readRust('web/src/features/illustrations/WidthTrackControl.tsx');
     expect(widthTrackSrc).toContain('widthBounds.min');
     expect(widthTrackSrc).toContain('widthBounds.max');
-    const bookPagesControlsSrc = readRust('web/src/features/bookPages/BookPagesControls.tsx');
+    const bookPagesControlsSrc = readRust('web/src/features/bookPages/bookPages.options.ts');
     expect(bookPagesControlsSrc).toContain('bounds.page_artwork');
 
     // Parse `crates/quire-core/src/impose/plan.rs::sheet_size_slug` directly so every Rust branch

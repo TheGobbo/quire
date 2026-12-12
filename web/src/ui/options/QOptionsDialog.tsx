@@ -666,6 +666,7 @@ export function QOptionsDialog<
         )}
 
         {previewResult.below && <div className={styles.optBelow}>{previewResult.below}</div>}
+        {stageAfter && <div className={styles.optStageAfter}>{stageAfter}</div>}
       </div>
     );
   };
@@ -808,7 +809,6 @@ export function QOptionsDialog<
         {float}
         {renderRail()}
         {renderStage()}
-        {stageAfter}
         {renderSide()}
       </div>
     </QDialog>
