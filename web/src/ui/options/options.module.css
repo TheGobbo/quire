@@ -886,13 +886,6 @@
   scroll-padding-block: var(--q-space-3);
 }
 
-.optSideBottom {
-  flex: none;
-  min-width: 0;
-  padding-block-start: var(--q-space-2);
-  border-block-start: var(--q-border-w) solid var(--q-border-subtle);
-}
-
 .optScroll::-webkit-scrollbar {
   display: none;
 }
