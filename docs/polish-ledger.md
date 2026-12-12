@@ -69,7 +69,7 @@ Design picks that apply across surfaces. Add a line when the owner decides one.
 | TYPO-1 | Smart typography rules are too small to read ("→" against curly quotes is barely visible) | G-TYPO | `web/src/features/editReview/**` (Edit → Smart Typography), `web/src/features/canvas/InlineRuns.tsx`, `.edHit*` rules in `TextEditView.module.css`, `EditTextMark` in `web/src/state/store/types.ts`, `web/src/dev/polish/topics/typo-*` | candidates ready | 5 candidates at `/polish?topic=typo-rules`; waiting for the owner |
 | TYPO-2 | The chapter preview should show the text with the rule on, not as it is now | G-TYPO | as TYPO-1 | candidates ready | 5 candidates at `/polish?topic=typo-preview`; waiting for the owner. Landed: every change of the open chapter is marked, not only the first 20 paragraphs (`dfc0e2e`) |
 | ILLUS-1 | Layout, Crop and Tone hold very few settings each; the fixed Width and Resolution strip feels out of place | G-ILLUS | `web/src/features/illustrations/**`, `web/src/dev/polish/topics/illus-*` | candidates ready | 5 arrangements at `/polish?topic=illus-layout`; waiting for the owner |
-| SETTINGS-1 | Studio Settings is too split and very narrow; merge into larger categories, fixed dialog size with no height change between sections | G-SETTINGS | Studio Settings feature files, `web/src/dev/polish/topics/settings-*`; lease: `web/src/ui/options/**` if the fixed size belongs to the shell | working | |
+| SETTINGS-1 | Studio Settings is too split and very narrow; merge into larger categories, fixed dialog size with no height change between sections | G-SETTINGS | Studio Settings feature files, `web/src/dev/polish/topics/settings-*`; lease: `web/src/ui/options/**` if the fixed size belongs to the shell | candidates ready | 5 groupings at `/polish?topic=settings-layout` and 5 fixed sizes at `/polish?topic=settings-size`; waiting for the owner. If the fixed size becomes a shell rule, it needs a `web/src/ui/options/**` lease |
 | SMALL-1 | The notification in the bottom-left corner feels hidden | G-SMALL | `web/src/dev/polish/topics/small-*`; lease: toast files in `web/src/ui/` | queued | |
 | SMALL-2 | The Signatures Map is missing its icon | G-SMALL | Signatures Map feature files; lease: `web/src/ui/icons.tsx` | queued | bug |
 
@@ -98,6 +98,7 @@ for a lease before editing one, and reports when it is released.
 | File or folder | Held by | Since | For |
 |---|---|---|---|
 | `web/src/features/illustrations/IllustrationsDialog.tsx` (own path) | G-ILLUS | 2026-12-12 | behaviour candidates: temporary `data-polish-illus-layout` read, working tree only |
+| `web/src/features/panels/SettingsDialog.tsx` (own path) | G-SETTINGS | 2026-12-12 | behaviour candidates: temporary `data-polish-settings-layout` read, working tree only |
 | `web/src/ui/QNumberInput.tsx` | G-FIELDS | 2026-12-12 | FIELDS-2 behaviour candidates: temporary `data-polish-fields-wheel` read, working tree only (`polishLeak.test.ts` is red until the owner picks) |
 
 ## Gates
