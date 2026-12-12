@@ -74,12 +74,12 @@ Design picks that apply across surfaces. Add a line when the owner decides one.
 | TYPO-2 | The chapter preview should show the text with the rule on, not as it is now | G-TYPO | as TYPO-1 | candidates ready | 5 candidates at `/polish?topic=typo-preview`; waiting for the owner. Landed: every change of the open chapter is marked, not only the first 20 paragraphs (`dfc0e2e`) |
 | ILLUS-1 | Layout, Crop and Tone hold very few settings each; the fixed Width and Resolution strip feels out of place | G-ILLUS | `web/src/features/illustrations/**`, `web/src/dev/polish/topics/illus-*` | candidates ready | 5 arrangements at `/polish?topic=illus-layout`; waiting for the owner |
 | SETTINGS-1 | Studio Settings is too split and very narrow; merge into larger categories, fixed dialog size with no height change between sections | G-SETTINGS | Studio Settings feature files, `web/src/dev/polish/topics/settings-*`; lease: `web/src/ui/options/**` if the fixed size belongs to the shell | candidates ready | 5 groupings at `/polish?topic=settings-layout` and 5 fixed sizes at `/polish?topic=settings-size`; waiting for the owner. If the fixed size becomes a shell rule, it needs a `web/src/ui/options/**` lease |
-| SMALL-1 | The notification in the bottom-left corner feels hidden | G-SMALL | `web/src/dev/polish/topics/small-*`; lease: toast files in `web/src/ui/` | queued | |
-| SMALL-2 | The Signatures Map is missing its icon | G-SMALL | Signatures Map feature files; lease: `web/src/ui/icons.tsx` | queued | bug |
+| SMALL-1 | The notification in the bottom-left corner feels hidden | G-SMALL | `web/src/dev/polish/topics/small-*`; lease: toast files in `web/src/ui/` | working | |
+| SMALL-2 | The Signatures Map is missing its icon | G-SMALL | Signatures Map feature files; lease: `web/src/ui/icons.tsx` | working | bug |
 
 ## Generals
 
-At most 5 topics are open at once; a slot frees when its topic is landed.
+At most 5 generals work at once. A general waiting for the owner's pick is not working, so the next topic can start; picks are forwarded five at a time.
 
 | General | Thread | Topic | Wave |
 |---|---|---|---|
@@ -90,7 +90,7 @@ At most 5 topics are open at once; a slot frees when its topic is landed.
 | G-FIELDS | Polish · Dialogs and fields | Dialog behaviour and inputs | 1 (running) |
 | G-TYPO | Polish · Smart typography | Smart typography (Edit → Smart Typography, not Book Options) | 2 (running) |
 | G-ILLUS | Polish · Illustration settings | Illustration settings layout | 2 (running) |
-| G-SMALL | (queued) | Notification placement, Signatures Map icon | 2 |
+| G-SMALL | Polish · Notifications and small fixes | Notification placement, Signatures Map icon | 2 (running) |
 | G-SETTINGS | Polish · Studio Settings | Studio Settings | 2 (running) |
 
 ## Leases
