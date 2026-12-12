@@ -6,7 +6,7 @@ import {
   buildSamplePng,
   buildShortTrailingEpub,
 } from './fixtures';
-import { importEpubFromWelcome, openAssetsFromPalette, openStudio } from './helpers';
+import { importEpubFromWelcome, openAssetsFromPalette, openOptionsSection, openStudio } from './helpers';
 
 const SAMPLE_EPUB = buildSampleEpub({ chapters: 4, paragraphsPerChapter: 4 });
 const SAMPLE_PNG = buildSamplePng(48, 48);
@@ -154,6 +154,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
 
     // Settings → Memory & Performance switcher + hover-tip hints work cleanly
     await page.getByTestId('btn-settings').click();
+    await openOptionsSection(page, 'memory', 'settings-dialog');
     await expect(page.getByTestId('settings-memory-profile')).toBeVisible();
     await expect(page.getByTestId('settings-memory-hint')).toHaveCount(0);
     const lowMemBtn = page.getByTestId('memory-profile-low');

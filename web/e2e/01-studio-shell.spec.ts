@@ -1,5 +1,6 @@
 import { readWorkspaceMeta } from '../scripts/workspace-meta.mjs';
 import { expect, type Locator, type Page, test } from './test';
+import { openOptionsSection } from './helpers';
 
 const { calVer: currentVersion } = readWorkspaceMeta();
 const futureVersion = '2099.01.01';
@@ -101,11 +102,13 @@ test.describe('Studio Shell, Theme & Explicit Updates', () => {
     await page.getByTestId('btn-settings').click();
     await expect(page.getByTestId('settings-dialog')).toBeVisible();
     if (expectedMode === 'local_native') {
+      await openOptionsSection(page, 'mcp', 'settings-dialog');
       await expect(page.getByTestId('settings-mcp-url-block')).toContainText(
         'http://127.0.0.1:7429/mcp',
       );
     }
 
+    await openOptionsSection(page, 'version', 'settings-dialog');
     await page.getByTestId('settings-check-updates').click();
     await expect(page.getByTestId('settings-update-result')).toContainText(/up to date/i);
     expect(releaseFetches).toBe(1);
@@ -150,6 +153,7 @@ test.describe('Studio Shell, Theme & Explicit Updates', () => {
       await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
       await page.getByTestId('btn-settings').click();
       await expect(page.getByTestId('settings-dialog')).toBeVisible();
+      await openOptionsSection(page, 'version', 'settings-dialog');
       await page
         .getByTestId('settings-dialog')
         .getByRole('button', { name: 'Native App' })

@@ -16,10 +16,10 @@ const SETTINGS_SLOT = '{settings}';
  */
 export function RecoveryBar({ draft, native }: { draft: ShelfEntry; native: boolean }) {
   const { t, formatNumber, formatAge } = useI18n();
-  const { restoreDraft, discardDraft, setSettingsOpen } = useStudioShallow((s) => ({
+  const { restoreDraft, discardDraft, openSettingsAt } = useStudioShallow((s) => ({
     restoreDraft: s.restoreDraft,
     discardDraft: s.discardDraft,
-    setSettingsOpen: s.setSettingsOpen,
+    openSettingsAt: s.openSettingsAt,
   }));
   const [beforeSlot, afterSlot = ''] = t('canvas.oomNote').split(SETTINGS_SLOT);
   const details = joinMeta([entryFact(draft, t, formatNumber), formatAge(draft.savedAtUnix)]);
@@ -49,7 +49,7 @@ export function RecoveryBar({ draft, native }: { draft: ShelfEntry; native: bool
                 type="button"
                 className={styles.textLink}
                 data-testid="welcome-oom-settings"
-                onClick={() => setSettingsOpen(true)}
+                onClick={() => openSettingsAt('memory')}
               >
                 {t('topbar.settings')}
               </button>

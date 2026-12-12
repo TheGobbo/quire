@@ -98,6 +98,7 @@ export type UiSliceActions = Pick<
   | 'dismissToast'
   | 'setToastsPaused'
   | 'openDiagnostics'
+  | 'openSettingsAt'
   | 'setSettingsFocus'
   | 'clearProblemLog'
   | 'saveCustomThemeCss'
@@ -778,7 +779,8 @@ export function createUiSlice(
     setToastsPaused: h.setToastsPaused,
 
     openDiagnostics: () => set({ settingsFocus: 'diagnostics', settingsOpen: true }),
-    setSettingsFocus: (focus: 'diagnostics' | null) => set({ settingsFocus: focus }),
+    openSettingsAt: (focus) => set({ settingsFocus: focus, settingsOpen: true, ribbonSheetOpen: false }),
+    setSettingsFocus: (focus) => set({ settingsFocus: focus }),
     clearProblemLog: () => {
       writeStoredProblems(deps.sessionStorage, []);
       set({ problemLog: [] });

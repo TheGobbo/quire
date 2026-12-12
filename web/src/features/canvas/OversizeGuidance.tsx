@@ -161,7 +161,7 @@ export function OversizeGuidance() {
     activeVolumeId,
     openSplitEditor,
     structuralBusy,
-    setSettingsOpen,
+    openSettingsAt,
     dismissedOversize,
     setDismissedOversize,
   } = useStudioShallow((s) => ({
@@ -169,7 +169,7 @@ export function OversizeGuidance() {
     activeVolumeId: s.activeVolumeId,
     openSplitEditor: s.openSplitEditor,
     structuralBusy: s.structuralBusy,
-    setSettingsOpen: s.setSettingsOpen,
+    openSettingsAt: s.openSettingsAt,
     dismissedOversize: s.dismissedOversize,
     setDismissedOversize: s.setDismissedOversize,
   }));
@@ -230,7 +230,7 @@ export function OversizeGuidance() {
           size="xs"
           title={t('oversize.raiseLimitTip')}
           testId="oversize-open-settings"
-          onClick={() => setSettingsOpen(true)}
+          onClick={() => openSettingsAt('memory')}
         >
           {t('oversize.raiseLimit')}
         </QButton>

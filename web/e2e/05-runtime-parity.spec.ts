@@ -1,6 +1,6 @@
 import { expect, test } from './test';
 import { buildSampleEpub } from './fixtures';
-import { openAssetsFromPalette, waitForDraftSaved } from './helpers';
+import { openAssetsFromPalette, openOptionsSection, waitForDraftSaved } from './helpers';
 
 const SAMPLE_EPUB = buildSampleEpub({
   title: 'Parity Verification Book',
@@ -115,6 +115,7 @@ test.describe('Dual-Runtime Parity (Browser WASM vs Local Native)', () => {
 
     // Problem log from before reload survived inside Settings → Diagnostics!
     await page.getByTestId('btn-settings').click();
+    await openOptionsSection(page, 'diagnostics', 'settings-dialog');
     await expect(page.getByTestId('settings-dialog')).toContainText('corrupt.epub');
   });
 

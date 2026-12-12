@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { expect, test } from './test';
 import { buildSampleEpub } from './fixtures';
-import { waitForDraftSaved } from './helpers';
+import { openOptionsSection, waitForDraftSaved } from './helpers';
 
 const SAMPLE_EPUB = buildSampleEpub();
 
@@ -69,6 +69,7 @@ test.describe('Craft Bookbinding Workflow (Dual Runtime)', () => {
 
     // Settings → Diagnostics saves a plain-text report that includes the engine traces.
     await page.getByTestId('btn-settings').click();
+    await openOptionsSection(page, 'diagnostics', 'settings-dialog');
     const reportDownload = page.waitForEvent('download');
     await page.getByTestId('settings-save-report').click();
     const report = await readFile((await (await reportDownload).path())!, 'utf8');
