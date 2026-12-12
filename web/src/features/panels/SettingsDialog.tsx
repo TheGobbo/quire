@@ -454,7 +454,7 @@ export function SettingsDialog() {
           </QButton>
         )}
       </div>
-      <span className={styles.metaText}>
+      <span className={styles.metaText} data-testid="settings-theme-path">
         {runtime?.customThemeCssPresent
           ? t('settings.customThemePresent', {
               path: runtime.customThemeCssPath ?? 'theme.css',

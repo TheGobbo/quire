@@ -236,25 +236,69 @@ test.describe('Pass 1 — Layout Invariants, Dialog Geometry & Unsaved-Work Guar
       { width: 1024, height: 768 },
       { width: 390, height: 844 },
     ]) {
+      const at = `${viewport.width}x${viewport.height}`;
       await openStudio(page, viewport);
       await page.getByTestId('btn-settings').click();
       const dialog = page.getByTestId('settings-dialog');
       await expect(dialog).toBeVisible();
       const tabs = dialog.locator('[data-section-tab]');
+      expect(await tabs.count(), at).toBeGreaterThan(1);
       const first = await dialog.boundingBox();
-      expect(first, `${viewport.width}x${viewport.height}`).not.toBeNull();
+      if (!first) throw new Error(`no Settings box at ${at}`);
+      // 800 x 560 where the window has room for it; inside the window everywhere.
+      if (viewport.width === 1366) {
+        expect(first.width, at).toBeCloseTo(800, 0);
+        expect(first.height, at).toBeCloseTo(560, 0);
+      }
+      expect(first.x, at).toBeGreaterThanOrEqual(0);
+      expect(first.y, at).toBeGreaterThanOrEqual(0);
+      expect(first.x + first.width, at).toBeLessThanOrEqual(viewport.width);
+      expect(first.y + first.height, at).toBeLessThanOrEqual(viewport.height);
       for (let i = 0; i < (await tabs.count()); i++) {
         const tab = tabs.nth(i);
         await tab.click();
         await expect(tab).toHaveAttribute('aria-selected', 'true');
         const box = await dialog.boundingBox();
-        const where = `${viewport.width}x${viewport.height} ${await tab.getAttribute('data-section-tab')}`;
-        expect(box?.width, where).toBe(first?.width);
-        expect(box?.height, where).toBe(first?.height);
-        expect(box?.y, where).toBe(first?.y);
+        const where = `${at} ${await tab.getAttribute('data-section-tab')}`;
+        expect(box?.width, where).toBe(first.width);
+        expect(box?.height, where).toBe(first.height);
+        expect(box?.y, where).toBe(first.y);
       }
       await page.keyboard.press('Escape');
       await expect(dialog).toBeHidden();
+    }
+  });
+
+  test('Local Native Settings wraps a long theme.css path inside the Advanced section', async ({
+    page,
+  }, testInfo) => {
+    test.skip(testInfo.project.name !== 'local-native', 'Custom theme.css exists only in Local Native');
+    const longPath =
+      'C:\\Users\\Maria-Fernanda.Albuquerque-Goncalves\\AppData\\Roaming\\quire\\profiles\\bindery-workshop\\theme.css';
+    await page.route('**/api/info', async (route) => {
+      const response = await route.fetch();
+      const info = (await response.json()) as Record<string, unknown>;
+      await route.fulfill({ response, json: { ...info, custom_theme_css_path: longPath } });
+    });
+    for (const viewport of [
+      { width: 1024, height: 768 },
+      { width: 390, height: 844 },
+    ]) {
+      const at = `${viewport.width}x${viewport.height}`;
+      await openStudio(page, viewport);
+      await page.getByTestId('btn-settings').click();
+      await openOptionsSection(page, 'advanced', 'settings-dialog');
+      const pathNote = page.getByTestId('settings-theme-path');
+      await expect(pathNote).toContainText('bindery-workshop');
+      const scroller = page.locator('[data-testid="settings-dialog"] [data-q-slot="options-scroll"]');
+      const [note, pane] = await Promise.all([pathNote.boundingBox(), scroller.boundingBox()]);
+      expect(note && pane && note.x + note.width <= pane.x + pane.width + 0.5, at).toBe(true);
+      expect(
+        await scroller.evaluate((el) => el.scrollWidth - el.clientWidth),
+        at,
+      ).toBeLessThanOrEqual(0);
+      await page.keyboard.press('Escape');
+      await expect(page.getByTestId('settings-dialog')).toBeHidden();
     }
   });
 

@@ -59,9 +59,11 @@
   display: none;
 }
 
+/* Paths (theme.css, often Windows-style with no spaces) break anywhere rather than widen the row. */
 .metaText {
   font-size: var(--q-text-xs);
   color: var(--q-ink-muted);
+  overflow-wrap: anywhere;
 }
 
 .errorText {
