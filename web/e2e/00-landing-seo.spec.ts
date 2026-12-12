@@ -34,7 +34,7 @@ test.describe('SEO Static Landing Page & Route Split', () => {
     const missingAssetResp = await request.get('/assets/nonexistent-chunk-seo-check.js');
     expect(missingAssetResp.status()).toBe(404);
 
-    // 2. Landing page at / renders pure static HTML with zero JS execution.
+    // 2. Landing page at / renders pure static HTML with zero inline scripts.
     await page.goto('/');
     await expect(page).toHaveTitle(/Quire.*Bookbinding.*Bookbinder-JS/i);
 
@@ -73,6 +73,10 @@ test.describe('SEO Static Landing Page & Route Split', () => {
     expect(seoMeta.ldTypes).toContain('SoftwareApplication');
     expect(seoMeta.ldTypes).toContain('FAQPage');
 
+    // Hero carries exactly two actions; Try the Tutorial lives in the footer after Download.
+    await expect(page.locator('.cta-row a')).toHaveCount(2);
+    await expect(page.locator('footer nav [data-testid="landing-try-tutorial"]')).toHaveCount(1);
+
     // Landing copy naturally covers Bookbinder-JS / bookbinding js / bookbind js comparison.
     await expect(page.locator('body')).toContainText(/bookbinder-js/i);
     await expect(page.locator('body')).toContainText(/bookbinding js/i);
@@ -110,7 +114,7 @@ test.describe('SEO Static Landing Page & Route Split', () => {
     await expect(page).toHaveURL(/\/$/);
     await expect(page.getByTestId('landing-open-studio')).toBeVisible();
 
-    // 5. CTA: Try the Tutorial -> /studio?tutorial=1 auto-loads tutorial & strips query string.
+    // 5. Footer CTA: Try the Tutorial -> /studio?tutorial=1 auto-loads tutorial & strips query string.
     await page.getByTestId('landing-try-tutorial').click();
     await expect(page.getByTestId('project-title')).toHaveText('The Canterville Ghost', {
       timeout: 40_000,
@@ -121,7 +125,7 @@ test.describe('SEO Static Landing Page & Route Split', () => {
     await expect(page).toHaveURL(/\/studio$/);
   });
 
-  test('hero stage keeps both drawings on one paper box, blurs only the seam sliver, and fits above the fold (Browser Mode)', async ({
+  test('hero stage keeps both drawings on one flat paper box with endpaper band, hard seam without blur, and fits above the fold (Browser Mode)', async ({
     page,
   }, testInfo) => {
     test.skip(testInfo.project.name !== 'browser-wasm', 'Landing page is hosted on web/Cloudflare Pages');
@@ -139,7 +143,9 @@ test.describe('SEO Static Landing Page & Route Split', () => {
       const papers = page.locator('[data-paper]');
       await expect(papers).toHaveCount(2);
       await expect
-        .poll(async () => papers.evaluateAll((imgs) => imgs.every((img) => (img as HTMLImageElement).naturalWidth > 0)))
+        .poll(async () =>
+          papers.evaluateAll((imgs) => imgs.every((img) => (img as HTMLImageElement).naturalWidth > 0)),
+        )
         .toBe(true);
 
       const layout = await page.evaluate(() => {
@@ -157,9 +163,10 @@ test.describe('SEO Static Landing Page & Route Split', () => {
           }),
           pills: document.querySelectorAll('[data-wipe-to], .wp-pill, [data-wipe] [aria-pressed]').length,
           blurred,
+          hasEndpaper: !!document.querySelector('.hero-band.q-ground-endpaper'),
           stage: box(document.querySelector('[data-wipe]')),
           copy: ['h1', '.lead', '.note'].map((s) => box(document.querySelector(s))),
-          ctas: ['landing-open-studio', 'landing-download-app', 'landing-try-tutorial'].map((id) =>
+          ctas: ['landing-open-studio', 'landing-download-app'].map((id) =>
             box(document.querySelector(`[data-testid="${id}"]`)),
           ),
           scrollWidth: document.documentElement.scrollWidth,
@@ -176,7 +183,8 @@ test.describe('SEO Static Landing Page & Route Split', () => {
         expect(Math.abs(spread![key] - sheet![key]), `${label}: paper ${key}`).toBeLessThanOrEqual(0.5);
       }
       expect(layout.pills, `${label}: no seam buttons`).toBe(0);
-      expect(layout.blurred, `${label}: only the seam sliver is blurred`).toEqual(['wp-sliver']);
+      expect(layout.blurred, `${label}: hard seam uses no backdrop blur`).toEqual([]);
+      expect(layout.hasEndpaper, `${label}: bench band carries endpaper ground`).toBe(true);
       expect(layout.scrollWidth, `${label}: no horizontal scroll`).toBeLessThanOrEqual(width);
       if (stageAboveFold) {
         expect(layout.stage!.bottom, `${label}: stage above the fold`).toBeLessThanOrEqual(height);
@@ -189,69 +197,149 @@ test.describe('SEO Static Landing Page & Route Split', () => {
     }
   });
 
-  test('hero stage is one keyboard stop whose arrows and Space move the seam and announce it (Browser Mode)', async ({
+  test('hero seam slider moves only by click-and-drag or keyboard and shows focus ring for keyboard only (Browser Mode)', async ({
     page,
   }, testInfo) => {
     test.skip(testInfo.project.name !== 'browser-wasm', 'Landing page is hosted on web/Cloudflare Pages');
 
-    await page.clock.install();
+    await page.setViewportSize({ width: 1366, height: 768 });
     await page.goto('/');
     const stage = page.locator('[data-wipe]');
-    const status = stage.locator('[role="status"][aria-live="polite"]');
+    const frame = page.locator('[data-wipe-frame]');
+    const handle = page.locator('[data-wipe-handle]');
+    const grip = handle.locator('.seam-grip');
     const spreadAlt = await page.locator('figure.shot-frame img').getAttribute('alt');
     const sheetAlt = await page.locator('figure.sheet-frame img').getAttribute('alt');
     expect(spreadAlt).toBeTruthy();
     expect(sheetAlt).toBeTruthy();
-    await expect(stage).toHaveAttribute('role', 'group');
-    await expect(stage).toHaveAttribute('tabindex', '0');
-    await expect(stage).toHaveAccessibleName(spreadAlt!);
 
-    // The idle sweep starts once the stage has rested.
-    await page.clock.runFor(1_500);
-    await expect(stage).toHaveClass(/\bis-idle\b/);
+    // Stage is not focusable and has no live status region; the seam handle is the slider stop.
+    await expect(stage).not.toHaveAttribute('role');
+    await expect(stage).not.toHaveAttribute('tabindex');
+    await expect(page.locator('[data-wipe-status]')).toHaveCount(0);
 
-    const seam = () => stage.evaluate((el) => Number.parseFloat((el as HTMLElement).style.getPropertyValue('--wipe')));
-    await stage.focus();
-    await expect(stage).toBeFocused();
+    await expect(handle).toHaveAttribute('role', 'slider');
+    await expect(handle).toHaveAttribute('tabindex', '0');
+    await expect(handle).toHaveAttribute('aria-orientation', 'horizontal');
+    await expect(handle).toHaveAttribute('aria-valuemin', '24');
+    await expect(handle).toHaveAttribute('aria-valuemax', '76');
+    await expect(handle).toHaveAttribute('aria-valuenow', '50');
+    await expect(handle).toHaveAttribute('aria-valuetext', `${spreadAlt} ${sheetAlt}`);
+    await expect(handle).toHaveAccessibleName('Compare spread and sheet');
+    await expect(handle).toHaveAttribute('title', 'Drag to compare');
+
+    const valueNow = () => handle.evaluate((el) => Number(el.getAttribute('aria-valuenow')));
+    const focusRings = () =>
+      handle.evaluate((el) => {
+        const g = el.querySelector('.seam-grip')!;
+        return {
+          isPointer: el.classList.contains('is-pointer'),
+          hitOutline: getComputedStyle(el).outlineStyle,
+          gripOutline: getComputedStyle(g).outlineStyle,
+          gripOutlineWidth: getComputedStyle(g).outlineWidth,
+        };
+      });
+
+    // Hover across the stage moves nothing; press off the seam moves nothing.
+    const paperBox = (await frame.boundingBox())!;
+    await page.mouse.move(paperBox.x + paperBox.width * 0.2, paperBox.y + paperBox.height * 0.5);
+    await page.mouse.move(paperBox.x + paperBox.width * 0.8, paperBox.y + paperBox.height * 0.5);
+    expect(await valueNow()).toBe(50);
+
+    await page.mouse.move(paperBox.x + paperBox.width * 0.2, paperBox.y + paperBox.height * 0.5);
+    await page.mouse.down();
+    await page.mouse.move(paperBox.x + paperBox.width * 0.1, paperBox.y + paperBox.height * 0.5);
+    await page.mouse.up();
+    expect(await valueNow()).toBe(50);
+
+    // Dragging the handle left moves the seam and leaves it there without a stuck focus ring.
+    const gripBox = (await grip.boundingBox())!;
+    const cx = gripBox.x + gripBox.width / 2;
+    const cy = gripBox.y + gripBox.height / 2;
+    await page.mouse.move(cx, cy);
+    await page.mouse.down();
+    await page.mouse.move(cx - paperBox.width * 0.15, cy + 120);
+    await page.mouse.up();
+
+    const afterDrag = await valueNow();
+    expect(afterDrag).toBeCloseTo(35, 0);
+    expect(await focusRings()).toMatchObject({
+      isPointer: true,
+      hitOutline: 'none',
+      gripOutline: 'none',
+    });
+
+    // Pressing an arrow key after a drag clears is-pointer and shows the focus ring on the grip only.
     await page.keyboard.press('ArrowRight');
-    const right = await seam();
-    await expect(stage).not.toHaveClass(/\bis-idle\b/);
-    await page.keyboard.press('ArrowLeft');
-    expect(await seam()).toBeCloseTo(right - 8, 5);
-    await expect(status).not.toBeEmpty();
-    // The seam never leaves 24-76 %, so neither drawing is hidden whole.
-    for (let i = 0; i < 5; i += 1) await page.keyboard.press('ArrowRight');
-    expect(await seam()).toBe(76);
+    expect(await valueNow()).toBeCloseTo(afterDrag + 8, 1);
+    expect(await focusRings()).toMatchObject({
+      isPointer: false,
+      hitOutline: 'none',
+      gripOutline: 'solid',
+      gripOutlineWidth: '2px',
+    });
 
-    // Space cycles the three stops: back to the middle, then Imposed (24 %), then Spread (76 %).
+    await page.keyboard.press('ArrowLeft');
+    expect(await valueNow()).toBeCloseTo(afterDrag, 1);
+    await page.keyboard.press('ArrowUp');
+    expect(await valueNow()).toBeCloseTo(afterDrag + 8, 1);
+    await page.keyboard.press('ArrowDown');
+    expect(await valueNow()).toBeCloseTo(afterDrag, 1);
+
+    // Home and End clamp to 24 and 76 and update aria-valuetext; slider keys do not scroll.
+    await page.keyboard.press('Home');
+    expect(await valueNow()).toBe(24);
+    await expect(handle).toHaveAttribute('aria-valuetext', sheetAlt!);
+
+    await page.keyboard.press('End');
+    expect(await valueNow()).toBe(76);
+    await expect(handle).toHaveAttribute('aria-valuetext', spreadAlt!);
+    expect(await page.evaluate(() => window.scrollY), 'Slider keys do not scroll the page').toBe(0);
+
+    // Space is not handled by the slider (no Space-cycle).
     await page.keyboard.press('Space');
-    expect(await seam()).toBe(50);
-    await expect(status).toHaveText(`${spreadAlt} ${sheetAlt}`);
-    await page.keyboard.press('Space');
-    expect(await seam()).toBe(24);
-    await expect(status).toHaveText(sheetAlt!);
-    await page.keyboard.press('Space');
-    expect(await seam()).toBe(76);
-    await expect(status).toHaveText(spreadAlt!);
-    expect(await page.evaluate(() => window.scrollY), 'Space and arrows do not scroll the page').toBe(0);
+    expect(await valueNow()).toBe(76);
+
+    // Escape releases focus cleanly.
+    await page.keyboard.press('Escape');
+    await expect(handle).not.toBeFocused();
+    expect(await focusRings()).toMatchObject({
+      isPointer: false,
+      hitOutline: 'none',
+      gripOutline: 'none',
+    });
+
+    // Tabbing from Download reaches the slider with its keyboard focus ring visible on the grip.
+    await page.getByTestId('landing-download-app').focus();
+    await page.keyboard.press('Tab');
+    await expect(handle).toBeFocused();
+    expect(await focusRings()).toMatchObject({
+      isPointer: false,
+      hitOutline: 'none',
+      gripOutline: 'solid',
+      gripOutlineWidth: '2px',
+    });
   });
 
-  test('hero stage rests at 50 % with no animation under reduced motion (Browser Mode)', async ({
+  test('hero stage rests still at 50 % with no animation at rest or under reduced motion (Browser Mode)', async ({
     page,
   }, testInfo) => {
     test.skip(testInfo.project.name !== 'browser-wasm', 'Landing page is hosted on web/Cloudflare Pages');
 
-    await page.emulateMedia({ reducedMotion: 'reduce' });
-    await page.clock.install();
-    await page.goto('/');
-    const stage = page.locator('[data-wipe]');
-    await page.clock.runFor(5_000);
-    await expect(stage).not.toHaveClass(/\bis-idle\b/);
-    const rest = await stage.evaluate((el) => ({
-      wipe: getComputedStyle(el).getPropertyValue('--wipe').trim(),
-      animations: el.getAnimations().length,
-    }));
-    expect(rest).toEqual({ wipe: '50%', animations: 0 });
+    for (const reducedMotion of ['no-preference', 'reduce'] as const) {
+      await page.emulateMedia({ reducedMotion });
+      await page.clock.install();
+      await page.goto('/');
+      const stage = page.locator('[data-wipe]');
+      const handle = page.locator('[data-wipe-handle]');
+      await page.clock.runFor(5_000);
+      const rest = await stage.evaluate((el) => ({
+        wipe: getComputedStyle(el).getPropertyValue('--wipe').trim(),
+        animations: el.getAnimations().length,
+      }));
+      expect(rest, `reducedMotion=${reducedMotion}`).toEqual({ wipe: '50%', animations: 0 });
+      await expect(handle).toHaveAttribute('aria-valuenow', '50');
+    }
   });
 
   test('landing pages and the Studio share one saved theme (Browser Mode)', async ({ page }, testInfo) => {
@@ -284,6 +372,27 @@ test.describe('SEO Static Landing Page & Route Split', () => {
     await page.goto('/');
     await expect(html).toHaveAttribute('data-theme', 'light');
     await expect(page.locator('#theme')).not.toBeChecked();
+  });
+
+  test('404 page shares the landing masthead, theme sync, and recovery navigation (Browser Mode)', async ({
+    page,
+  }, testInfo) => {
+    test.skip(testInfo.project.name !== 'browser-wasm', '404 page is hosted on web/Cloudflare Pages');
+
+    await page.emulateMedia({ colorScheme: 'light' });
+    await page.goto('/404.html');
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+    await expect(page.locator('#err-heading')).toHaveText(/binding/i);
+    await expect(page.locator('#err-studio')).toHaveAttribute('href', '/studio');
+    await expect(page.locator('#err-overview')).toHaveAttribute('href', '/');
+    await expect(page.locator('#err-download')).toHaveAttribute('href', '/download');
+    await expect(page.getByTestId('landing-lang-switcher').locator('a')).toHaveCount(5);
+
+    const topBorder = await page.evaluate(() => getComputedStyle(document.body).borderTopWidth);
+    expect(topBorder).toBe('0px');
+
+    await page.locator('label.theme').click();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
   });
 
   test('Local Native mode opens directly into Studio at / without the marketing landing page', async ({
