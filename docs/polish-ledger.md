@@ -13,6 +13,8 @@ States: `queued` → `working` → `candidates ready` → `owner picked` → `ap
   [web/src/dev/polish/README.md](../web/src/dev/polish/README.md).
 - One general owns one topic and commits only its owned paths. The owner makes every design
   pick, talking to the general directly.
+- Every question for the owner goes on the board as a topic with candidates, a design
+  question asked in a thread included. The owner reads the board, not the threads.
 - A pick applies to every surface and is defined once, in the shared token or primitive that
   owns it. Settled picks are listed below so nobody asks twice.
 - Shared production files are leased, one general at a time (see Leases). Building candidates
@@ -65,17 +67,17 @@ Design picks that apply across surfaces. Add a line when the owner decides one.
 | TUT-2 | The target focus teleports | G-TUTORIAL | as TUT-1 | landed | the ring glides to the next target and pings on landing; it takes the target's own corner radii; reduced motion jumps with no ping (`6ba2605`) |
 | TUT-3 | Step 2 of 6 is hidden instead of docked; the tutorial should stay docked and take priority while it runs | G-TUTORIAL | as TUT-1 | landed | guide stays docked: rail beside Edit Review from 1121px, pinned above the inspector at every desktop width (`8d529fb`) |
 | TUT-4 | Steps do not advance on their own when the user completes them | G-TUTORIAL | as TUT-1 | landed | a completed step advances by itself after about a second (`8d529fb`) |
-| TUT-5 | "Nudge" is unclear and does an invisible action; no magic actions. The tutorial never has the user open the problem page | G-TUTORIAL | as TUT-1 | candidates ready | proposal with the owner in the Tutorial thread: view the problem page, then flow A (preview and apply), B (one button) or C (by hand); rename for Nudge |
+| TUT-5 | "Nudge" is unclear and does an invisible action; no magic actions. The tutorial never has the user open the problem page | G-TUTORIAL | as TUT-1 | queued | proposal written in the Tutorial thread; to be put on the board as candidates when a general's slot frees |
 | TUT-6 | The end-of-tutorial confetti and sounds were removed; restore them | G-TUTORIAL | as TUT-1 | landed | confetti and horn restored from history, same audio bytes (`8d529fb`) |
 | FIELDS-1 | Opening a dialog from a dialog and closing the second resets the first dialog's position | G-FIELDS | `web/src/dev/polish/topics/fields-*`; lease: `web/src/ui/options/**`, `web/src/ui/QOverlays.tsx`, `web/src/ui/QNumberInput.tsx`, `web/src/ui/inputs.module.css` | landed | a parent dialog stays mounted and suspended while its child is open, so section, view, scroll, focus and drafts are there on return (`60d3dd1`). Open with the owner: prompt before a hand-off that can close the stack (Signatures Map jump drops an invalid Impose draft, as on main) |
-| FIELDS-2 | Scroll over number fields to step the value (Ctrl+wheel exists since `8ea606c`; a plain wheel would fight dialog scrolling) | G-FIELDS | as FIELDS-1 | candidates ready | 4 options at `/polish?topic=fields-wheel`; the owner picks later (needs a mouse) |
+| FIELDS-2 | Scroll over number fields to step the value (Ctrl+wheel exists since `8ea606c`; a plain wheel would fight dialog scrolling) | G-FIELDS | as FIELDS-1 | owner picked | C: rest, then wheel. Being applied |
 | FIELDS-3 | Ink and colour accents are shown poorly in Settings and Book Options → Accent ink; Custom has no colour picker | G-FIELDS | as FIELDS-1 | landed | B: discs + name through one shared `QSwatchPicker` (Settings accent, Book Options Accent ink, Kitchen Sink); the plus disc opens the system colour picker beside a hex box (`499e6c1`). Open with the owner: system or in-app picker, keep or drop the hex box |
-| TYPO-1 | Smart typography rules are too small to read ("→" against curly quotes is barely visible) | G-TYPO | `web/src/features/editReview/**` (Edit → Smart Typography), `web/src/features/canvas/InlineRuns.tsx`, `.edHit*` rules in `TextEditView.module.css`, `EditTextMark` in `web/src/state/store/types.ts`, `web/src/dev/polish/topics/typo-*` | candidates ready | 5 candidates at `/polish?topic=typo-rules`; waiting for the owner |
-| TYPO-2 | The chapter preview should show the text with the rule on, not as it is now | G-TYPO | as TYPO-1 | candidates ready | 5 candidates at `/polish?topic=typo-preview`; waiting for the owner. Landed: every change of the open chapter is marked, not only the first 20 paragraphs (`dfc0e2e`) |
-| ILLUS-1 | Layout, Crop and Tone hold very few settings each; the fixed Width and Resolution strip feels out of place | G-ILLUS | `web/src/features/illustrations/**`, `web/src/dev/polish/topics/illus-*` | candidates ready | 5 arrangements at `/polish?topic=illus-layout`; waiting for the owner |
-| SETTINGS-1 | Studio Settings is too split and very narrow; merge into larger categories, fixed dialog size with no height change between sections | G-SETTINGS | Studio Settings feature files, `web/src/dev/polish/topics/settings-*`; lease: `web/src/ui/options/**` if the fixed size belongs to the shell | candidates ready | 5 groupings at `/polish?topic=settings-layout` and 5 fixed sizes at `/polish?topic=settings-size`; waiting for the owner. If the fixed size becomes a shell rule, it needs a `web/src/ui/options/**` lease |
-| SMALL-1 | The notification in the bottom-left corner feels hidden | G-SMALL | `web/src/dev/polish/topics/small-*`; lease when applying: `web/src/ui/QPrimitives.tsx`, `web/src/ui/overlays.module.css` | candidates ready | 5 placements at `/polish?topic=small-notice`; waiting for the owner |
-| SMALL-2 | The Signatures Map is missing its icon | G-SMALL | Signatures Map feature files; lease: `web/src/ui/icons.tsx` | candidates ready | the Impose ribbon's Signatures Map button is the only ribbon command with an empty glyph slot (`0577eeb` removed `Layers`, which already means the Sheets view). Question with the owner in the thread: restore `Layers` or draw a dedicated glyph |
+| TYPO-1 | Smart typography rules are too small to read ("→" against curly quotes is barely visible) | G-TYPO | `web/src/features/editReview/**` (Edit → Smart Typography), `web/src/features/canvas/InlineRuns.tsx`, `.edHit*` rules in `TextEditView.module.css`, `EditTextMark` in `web/src/state/store/types.ts`, `web/src/dev/polish/topics/typo-*` | owner picked | B: chips in the book face. Being applied |
+| TYPO-2 | The chapter preview should show the text with the rule on, not as it is now | G-TYPO | as TYPO-1 | owner picked | E: Now / After switch. Being applied. The colour of the change mark is a new decision: candidates to come at `/polish?topic=typo-mark`. Landed earlier: every change of the open chapter is marked (`dfc0e2e`) |
+| ILLUS-1 | Layout, Crop and Tone hold very few settings each; the fixed Width and Resolution strip feels out of place | G-ILLUS | `web/src/features/illustrations/**`, `web/src/dev/polish/topics/illus-*` | owner picked | C: Page and Image. Being applied. Where the print resolution notice sits, so its arrival moves nothing, is a new decision: candidates to come at `/polish?topic=illus-notice` |
+| SETTINGS-1 | Studio Settings is too split and very narrow; merge into larger categories, fixed dialog size with no height change between sections | G-SETTINGS | Studio Settings feature files, `web/src/dev/polish/topics/settings-*`; lease: `web/src/ui/options/**` if the fixed size belongs to the shell | owner picked | C: Appearance · Performance · Help, and D: compact 800 × 560, for Studio Settings only. Being applied |
+| SMALL-1 | The notification in the bottom-left corner feels hidden | G-SMALL | `web/src/dev/polish/topics/small-*`; lease when applying: `web/src/ui/QPrimitives.tsx`, `web/src/ui/overlays.module.css` | owner picked | D: bottom centre, louder. Being applied |
+| SMALL-2 | The Signatures Map is missing its icon | G-SMALL | Signatures Map feature files; lease: `web/src/ui/icons.tsx` | working | the Impose ribbon's Signatures Map button is the only ribbon command with an empty glyph slot (`0577eeb` removed `Layers`, which already means the Sheets view). Candidates to come at `/polish?topic=small-sigmap-icon`: `Layers` restored, or a dedicated glyph |
 
 ## Generals
 
@@ -103,7 +105,11 @@ for a lease before editing one, and reports when it is released.
 |---|---|---|---|
 | `web/src/features/illustrations/IllustrationsDialog.tsx` (own path) | G-ILLUS | 2026-12-12 | behaviour candidates: temporary `data-polish-illus-layout` read, working tree only |
 | `web/src/features/panels/SettingsDialog.tsx` (own path) | G-SETTINGS | 2026-12-12 | behaviour candidates: temporary `data-polish-settings-layout` read, working tree only |
-| `web/src/ui/QNumberInput.tsx` | G-FIELDS | 2026-12-12 | FIELDS-2 behaviour candidates: temporary `data-polish-fields-wheel` read, working tree only (`polishLeak.test.ts` is red until the owner picks) |
+| `web/src/ui/QNumberInput.tsx` | G-FIELDS | 2026-12-12 | applying the wheel pick |
+| `web/src/ui/QPrimitives.tsx`, `web/src/ui/overlays.module.css` | G-SMALL | 2026-12-12 | applying the notice placement pick (notice dock only) |
+| `web/src/ui/options/**` | G-SETTINGS | 2026-12-12 | the Settings size, only if the shell needs it; every other dialog stays as it is |
+| `web/e2e/06-craft-editors.spec.ts` | G-TYPO, then G-SMALL | 2026-12-12 | Smart typography tests first; the notice placement test after |
+| `web/src/i18n/locales/*` | free; ask late, hold briefly | | G-ILLUS, G-SETTINGS and G-TYPO may each need it |
 
 ## Gates
 
