@@ -321,6 +321,51 @@ test.describe('SEO Static Landing Page & Route Split', () => {
     });
   });
 
+  test.describe('coarse pointer seam slider', () => {
+    test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
+
+    test('widens hit strip to 44px on coarse pointers and drags by touch without stuck focus ring (Browser Mode)', async ({
+      page,
+    }, testInfo) => {
+      test.skip(testInfo.project.name !== 'browser-wasm', 'Landing page is hosted on web/Cloudflare Pages');
+
+      await page.goto('/');
+      const frame = page.locator('[data-wipe-frame]');
+      const handle = page.locator('[data-wipe-handle]');
+      const grip = handle.locator('.seam-grip');
+
+      const hitWidth = await handle.evaluate((el) => getComputedStyle(el).width);
+      expect(hitWidth).toBe('44px');
+
+      const paperBox = (await frame.boundingBox())!;
+      const gripBox = (await grip.boundingBox())!;
+      const startX = Math.round(gripBox.x + gripBox.width / 2);
+      const startY = Math.round(gripBox.y + gripBox.height / 2);
+      const endX = Math.round(startX - paperBox.width * 0.15);
+
+      const cdp = await page.context().newCDPSession(page);
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchStart',
+        touchPoints: [{ x: startX, y: startY, id: 1 }],
+      });
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchMove',
+        touchPoints: [{ x: endX, y: startY, id: 1 }],
+      });
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchEnd',
+        touchPoints: [],
+      });
+
+      const afterTouch = await handle.evaluate((el) => ({
+        value: Number(el.getAttribute('aria-valuenow')),
+        gripOutline: getComputedStyle(el.querySelector('.seam-grip')!).outlineStyle,
+      }));
+      expect(afterTouch.value).toBeCloseTo(35, 0);
+      expect(afterTouch.gripOutline).toBe('none');
+    });
+  });
+
   test('hero stage rests still at 50 % with no animation at rest or under reduced motion (Browser Mode)', async ({
     page,
   }, testInfo) => {

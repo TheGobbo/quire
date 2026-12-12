@@ -95,14 +95,18 @@ describe('HTML shell palette single source of truth (tokens.css)', () => {
 
     // Landing additionally injects bench, endpaper marks, and flat paper shadow tokens.
     const renderedLanding = injectHtmlPalette(indexHtml, palette);
-    expect(renderedLanding).toContain(
+    const normalizedLanding = renderedLanding
+      .replace(/\s+/g, ' ')
+      .replace(/\(\s+/g, '(')
+      .replace(/\s+\)/g, ')');
+    expect(normalizedLanding).toContain(
       `--q-bg-workbench: light-dark(${palette.light['--q-bg-workbench']}, ${palette.dark['--q-bg-workbench']});`,
     );
-    expect(renderedLanding).toContain(
+    expect(normalizedLanding).toContain(
       `--q-ground-mark: light-dark(${palette.light['--q-ground-mark']}, ${palette.dark['--q-ground-mark']});`,
     );
-    expect(renderedLanding).toContain(
-      `--q-ground-mark-strong: light-dark(\n          ${palette.light['--q-ground-mark-strong']},\n          ${palette.dark['--q-ground-mark-strong']}\n        );`,
+    expect(normalizedLanding).toContain(
+      `--q-ground-mark-strong: light-dark(${palette.light['--q-ground-mark-strong']}, ${palette.dark['--q-ground-mark-strong']});`,
     );
     expect(renderedLanding).toContain(`--q-bg-paper: ${palette.light['--q-bg-paper']};`);
     expect(renderedLanding).toContain(`--q-grad-bench: ${palette.light['--q-grad-bench']};`);

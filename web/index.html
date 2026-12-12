@@ -212,6 +212,8 @@
         --q-dur-in: %QUIRE_TOKEN_LIGHT:--q-dur-in%;
         --q-dur-move: %QUIRE_TOKEN_LIGHT:--q-dur-move%;
         --q-ease: %QUIRE_TOKEN_LIGHT:--q-ease%;
+        --q-space-6: %QUIRE_TOKEN_LIGHT:--q-space-6%;
+        --q-space-8: %QUIRE_TOKEN_LIGHT:--q-space-8%;
         --q-hit-min: %QUIRE_TOKEN_LIGHT:--q-hit-min%;
 
         /* Landing type ramp (rem on the browser's 16px root). */
@@ -678,15 +680,16 @@
         );
       }
 
-      /* Seam slider: tilted hit strip carrying the 1px cut line and upright circular grip. */
+      /* Seam slider: tilted hit strip carrying the 1px cut line and upright circular grip.
+         Uses physical left coordinates to stay aligned with clip-path polygon() and clientX drag. */
       .seam-hit {
         position: absolute;
-        inset-inline-start: var(--wipe);
-        inset-block-start: 50%;
+        left: var(--wipe);
+        top: 50%;
         z-index: 1;
         display: grid;
         place-items: center;
-        width: max(24px, var(--q-hit-min));
+        width: max(var(--q-space-6), var(--q-hit-min));
         height: calc(100% / cos(var(--x-tilt)));
         transform: translate(-50%, -50%) rotate(var(--x-tilt));
         cursor: ew-resize;
@@ -702,7 +705,7 @@
       .seam-line {
         position: absolute;
         inset-block: 0;
-        inset-inline-start: 50%;
+        left: 50%;
         width: var(--q-border-w);
         background-color: var(--q-paper-spine);
         transform: translateX(-50%);
@@ -713,8 +716,8 @@
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        width: 32px;
-        height: 32px;
+        width: var(--q-space-8);
+        height: var(--q-space-8);
         border: var(--q-border-w) solid var(--q-paper-spine);
         border-radius: var(--q-radius-round);
         background-color: var(--q-bg-paper);
