@@ -571,7 +571,7 @@
 }
 
 .optRailItem[aria-selected='true'] {
-  background-image: var(--q-grad-selected);
+  background-color: var(--q-selected-bg);
   color: var(--q-ink-primary);
   font-weight: var(--q-weight-strong);
 }
@@ -579,11 +579,10 @@
 .optRailItem[aria-selected='true']::before {
   content: '';
   position: absolute;
-  inset-inline-start: 0;
-  inset-block: var(--q-space-1);
-  width: var(--q-border-w-strong);
-  border-radius: var(--q-radius-round);
-  background-color: var(--q-accent);
+  inset: 0;
+  border: var(--q-border-w) solid var(--q-selected-edge);
+  border-radius: inherit;
+  pointer-events: none;
 }
 
 .optRailItem:focus-visible {
@@ -1179,18 +1178,6 @@
     white-space: nowrap;
     min-height: max(var(--q-control-h), var(--q-hit-min));
     padding-inline: var(--q-space-3);
-  }
-
-  .optRailItem[aria-selected='true'] {
-    background-image: none;
-    background-color: var(--q-bg-active);
-  }
-
-  .optRailItem[aria-selected='true']::before {
-    inset-inline: var(--q-space-3);
-    inset-block: auto 0;
-    width: auto;
-    height: var(--q-border-w-strong);
   }
 
   .optRailLabel {

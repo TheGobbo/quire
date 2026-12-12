@@ -246,7 +246,6 @@
   --q-accent-active-subtle: color-mix(in oklch, var(--q-accent-fill) 24%, transparent);
   --q-accent-fill-hover: color-mix(in oklch, var(--q-accent-fill) 86%, black);
   --q-accent-fill-active: color-mix(in oklch, var(--q-accent-fill) 72%, black);
-  --q-accent-wash: color-mix(in oklch, var(--q-accent-fill) 20%, transparent);
   --q-focus-glow: color-mix(in srgb, var(--q-accent) 75%, transparent);
   --q-focus-glow-soft: color-mix(in srgb, var(--q-accent) 22%, transparent);
   --q-focus-glow-on-fill: color-mix(in srgb, var(--q-ink-on-accent) 82%, transparent);
@@ -265,7 +264,7 @@
   --q-danger-fill-hover: color-mix(in oklch, var(--q-danger-fill) 86%, black);
   --q-danger-fill-active: color-mix(in oklch, var(--q-danger-fill) 72%, black);
 
-  /* Gradients: four jobs laid over flat tokens (Bench pool of light, bar tone, primary fill, selected row) */
+  /* Gradients: three jobs laid over flat tokens (Bench pool of light, bar tone, primary fill) */
   --q-pool-lit: rgb(255 236 210 / 0.55);
   --q-pool-near: color-mix(in srgb, var(--q-pool-lit) 55%, transparent);
   --q-pool-edge: rgb(90 60 30 / 0.05);
@@ -278,8 +277,10 @@
   --q-fill-shade: rgb(0 0 0 / 0.08);
   --q-grad-fill: linear-gradient(to bottom, var(--q-fill-lit), var(--q-fill-shade));
   --q-grad-primary: var(--q-grad-fill);
-  --q-grad-selected-dir: to right;
-  --q-grad-selected: linear-gradient(var(--q-grad-selected-dir), var(--q-accent-wash), transparent);
+  /* Selected row (chapters tree, book folders, volume cards, options rails): a flat accent tint
+     with a thin accent edge drawn inside the row */
+  --q-selected-bg: var(--q-accent-subtle);
+  --q-selected-edge: color-mix(in srgb, var(--q-accent) 55%, transparent);
 
   /* Elevation: float, overlay, and paper */
   --q-shadow-md: 0 4px 12px rgba(38, 37, 36, 0.1);
@@ -301,10 +302,6 @@
   /* Landing endpaper ground marks */
   --q-ground-mark: rgb(255 250 240 / 0.3);
   --q-ground-mark-strong: rgb(255 250 240 / 0.42);
-}
-
-:root:dir(rtl) {
-  --q-grad-selected-dir: to left;
 }
 
 /* Touch devices: comfortably sized controls without altering desktop fine-pointer geometry. */
@@ -410,7 +407,6 @@
   --q-accent-active-subtle: color-mix(in oklch, var(--q-accent-fill) 38%, transparent);
   --q-accent-fill-hover: color-mix(in oklch, var(--q-accent-fill) 93%, white);
   --q-accent-fill-active: color-mix(in oklch, var(--q-accent-fill) 86%, black);
-  --q-accent-wash: color-mix(in oklch, var(--q-accent-fill) 30%, transparent);
   --q-focus-glow: color-mix(in srgb, var(--q-accent) 80%, transparent);
   --q-focus-glow-soft: color-mix(in srgb, var(--q-accent) 26%, transparent);
   --mk-mull-glyph: color-mix(in oklch, currentColor 45%, #3a2418);

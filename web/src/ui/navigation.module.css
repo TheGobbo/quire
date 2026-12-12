@@ -218,8 +218,8 @@
 }
 
 .treeItem[data-selected] > .treeRow,
-.treeRowActive {
-  background-image: var(--q-grad-selected);
+.treeRow.treeRowActive {
+  background-color: var(--q-selected-bg);
   color: var(--q-ink-primary);
   font-weight: var(--q-weight-strong);
 }
@@ -228,16 +228,15 @@
 .treeRowActive::before {
   content: '';
   position: absolute;
-  inset-inline-start: 0;
-  inset-block: var(--q-space-1);
-  width: var(--q-border-w-strong);
-  border-radius: var(--q-radius-round);
-  background-color: var(--q-accent);
+  inset: 0;
+  border: var(--q-border-w) solid var(--q-selected-edge);
+  border-radius: inherit;
+  pointer-events: none;
 }
 
 .treeItem[data-selected] > .treeRow > svg,
 .treeRowActive > svg {
-  color: var(--q-ink-primary);
+  color: var(--q-accent);
 }
 
 .treeIndicator {
