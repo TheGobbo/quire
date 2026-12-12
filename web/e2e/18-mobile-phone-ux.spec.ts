@@ -2,6 +2,7 @@ import { expect, type Page, test } from './test';
 import {
   closeTutorialGuide,
   expectRingOn,
+  expectTutorialStepDone,
   openOptionsSection,
   openStudio,
   startTutorialFromWelcome,
@@ -185,7 +186,7 @@ test.describe('Mobile & phone UX invariants', () => {
     expect(applyBox.y + applyBox.height).toBeLessThanOrEqual(stripBox.y + 1);
     await applyBtn.click();
     await expect(dock).toBeVisible();
-    await expect.poll(rows).toEqual(['done', 'done']);
+    await expectTutorialStepDone(page, 2);
 
     // Step 2 is complete, so step 3 opens by itself meanwhile; its starter changes nothing.
     // The sidebar opens as an overlay drawer that keeps the canvas wide; picking a chapter closes
@@ -251,7 +252,7 @@ test.describe('Mobile & phone UX invariants', () => {
     await expectRingOn(page, 'ribbon-compile-book');
     await page.getByTestId('ribbon-compile-book').click();
     await expect(dock).toBeVisible({ timeout: 30_000 });
-    await expect.poll(rows, { timeout: 30_000 }).toEqual(['done', 'done', 'done']);
+    await expectTutorialStepDone(page, 3);
 
     // Step 4 opens by itself once step 3 is complete. The Craft Inspector is a full sheet with
     // the strip at its foot.
@@ -303,10 +304,16 @@ test.describe('Mobile & phone UX invariants', () => {
     await expectRingOn(page, 'ribbon-impose-view');
     await page.getByTestId('ribbon-impose-view').click();
     await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible({ timeout: 30_000 });
-    await expect.poll(rows, { timeout: 30_000 }).toEqual(['done', 'done', 'done']);
+    await expectTutorialStepDone(page, 5);
+
+    // Step 6 opens by itself once step 5 is complete: its starter turns to the back of the
+    // centre-fold sheet.
+    await step(6);
+    const sheetBar = page.getByTestId('imposed-toolbar');
+    await expect(sheetBar).toHaveAttribute('data-quire-sheet-index', '4', { timeout: 30_000 });
+    await expect(sheetBar).toHaveAttribute('data-quire-sheet-side', 'back');
 
     // Sheets swipe works at 390x844 (fit zoom never overflows the stage) and pill items never collide.
-    await expect(page.getByTestId('imposed-toolbar')).toHaveAttribute('data-quire-sheet-side', 'front');
     const pillGeom = await page.evaluate(() => {
       const toolbar = document.querySelector('[data-testid="imposed-toolbar"]');
       const ind = toolbar?.querySelector('[class*="pageIndicator"]')?.getBoundingClientRect();
@@ -326,7 +333,8 @@ test.describe('Mobile & phone UX invariants', () => {
     expect(pillGeom.swHeight).toBeGreaterThanOrEqual(26);
     expect(pillGeom.swWidth).toBeGreaterThanOrEqual(36);
     await swipeTouch(page, '[data-testid="imposed-sheet-stage"]', -120, 2);
-    await expect(page.getByTestId('imposed-toolbar')).toHaveAttribute('data-quire-sheet-side', 'back');
+    await expect(sheetBar).toHaveAttribute('data-quire-sheet-index', '5');
+    await expect(sheetBar).toHaveAttribute('data-quire-sheet-side', 'front');
 
     // Signatures Map rows keep title and actions apart.
     await page.getByTestId('ribbon-tab-impose').click();
@@ -355,12 +363,7 @@ test.describe('Mobile & phone UX invariants', () => {
       expect(wBox.height).toBeLessThanOrEqual(28);
     }
 
-    // Step 6: the starter turns to the centre-fold sheet; the download notice covers nothing.
-    await page.getByTestId('tutorial-next').click();
-    await step(6);
-    await expect(page.getByTestId('imposed-toolbar')).toHaveAttribute('data-quire-sheet-side', 'back', {
-      timeout: 30_000,
-    });
+    // Step 6: the download notice covers nothing.
     await expectNoticesCoverNothing(page, 'step 6 sheets');
     await expectRingOn(page, 'ribbon-tab-impose');
     await page.getByTestId('ribbon-tab-impose').click();
@@ -369,8 +372,8 @@ test.describe('Mobile & phone UX invariants', () => {
     await expect(page.getByTestId('export-preflight-dialog')).toBeVisible();
     const download = page.waitForEvent('download');
     await page.getByTestId('preflight-download-anyway').click();
+    await expectTutorialStepDone(page, 6);
     await download;
-    await expect.poll(rows, { timeout: 30_000 }).toEqual(['done', 'done']);
     await expectNoticesCoverNothing(page, 'step 6 downloaded');
     // The finish card opens by itself once step 6 is complete.
     await expect(page.getByTestId('tutorial-finish')).toBeVisible();

@@ -4,6 +4,7 @@ import { buildSampleEpub } from './fixtures';
 import {
   closeTutorialGuide,
   expectRingOn,
+  expectTutorialStepDone,
   expectValidPdfBuffer,
   readDownloadBuffer,
   startTutorialFromWelcome,
@@ -160,11 +161,6 @@ async function expectPips(page: Page, states: string[]) {
     .toEqual(states);
 }
 
-/** Every row of the step passed: the ring has nothing left to point at. */
-async function expectStepComplete(page: Page) {
-  await expect(page.getByTestId('tutorial-ring')).toHaveCount(0);
-}
-
 /** Opens the step list and jumps to the 1-based `step`; its starter puts the studio in place. */
 async function jumpToStep(page: Page, step: number) {
   await page.getByTestId('tutorial-step-button').click();
@@ -300,8 +296,7 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await expectRows(page, ['done', 'done', 'current']);
     await expectRingOn(page, 'view-mode-spread');
     await page.getByTestId('view-mode-spread').click();
-    await expectRows(page, ['done', 'done', 'done']);
-    await expectStepComplete(page);
+    await expectTutorialStepDone(page, 1);
 
     // Step 2: Fix a paragraph. The starter opens Chapter I; Text view opens on its marked paragraph.
     await step(2);
@@ -332,8 +327,7 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await expect(page.getByTestId('tutorial-strip')).toHaveCount(0);
     await expectRingOn(page, 'btn-smart-apply');
     await page.getByTestId('btn-smart-apply').click();
-    await expectRows(page, ['done', 'done']);
-    await expectStepComplete(page);
+    await expectTutorialStepDone(page, 2);
 
     // Step 3: Style and compile.
     await step(3);
@@ -377,11 +371,10 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await expect(bookOptions).toHaveCount(0);
     await expectRingOn(page, 'ribbon-compile-book');
     await page.getByTestId('ribbon-compile-book').click();
-    await expectRows(page, ['done', 'done', 'done']);
+    await expectTutorialStepDone(page, 3);
     await expect(studio).toHaveAttribute('data-quire-compile-state', 'ready');
     // Bottom outer moves the folio without changing the page count.
     await expect(studio).toHaveAttribute('data-quire-pages', SAMPLE.totalPages);
-    await expectStepComplete(page);
 
     // Step 4: Tighten chapter endings. The inspector opens with every section closed.
     await step(4);
@@ -419,11 +412,10 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await expectPips(page, ['done', 'done', 'current']);
     await expectRingOn(page, 'inspector-nudge-apply');
     await page.getByTestId('inspector-nudge-apply').click();
-    await expectPips(page, ['done', 'done', 'done']);
+    await expectTutorialStepDone(page, 4);
     await expect(studio).toHaveAttribute('data-quire-short-trailing', '0');
     await expect(studio).toHaveAttribute('data-quire-pages', SAMPLE.totalPages);
     await expect(studio).toHaveAttribute('data-quire-sheets', SAMPLE.totalSheets);
-    await expectStepComplete(page);
 
     // Step 5: Prepare sheets for folding. Its starter closes the inspector, so the full rail
     // comes back for the rest of the tutorial.
@@ -450,10 +442,9 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await expect(imposeOptions).toHaveCount(0);
     await expectRingOn(page, 'ribbon-impose-view');
     await page.getByTestId('ribbon-impose-view').click();
-    await expectRows(page, ['done', 'done', 'done']);
+    await expectTutorialStepDone(page, 5);
     await expect(studio).toHaveAttribute('data-quire-canvas-view', 'imposed');
     await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible();
-    await expectStepComplete(page);
 
     // Step 6: Export. The starter turns the Sheets view to the back of the centre-fold sheet,
     // where the sewing marks print. The last step fetches the horn ahead of the finish.
@@ -478,11 +469,10 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await expectLayoutClean(page, 'step 6 preflight at 1366');
     const download = page.waitForEvent('download');
     await page.getByTestId('preflight-download-anyway').click();
+    await expectTutorialStepDone(page, 6);
     const pdf = await readDownloadBuffer(await download);
     expectValidPdfBuffer(pdf, 100_000);
     expect(pdfPageCount(pdf), 'imposed PDF pages').toBe(SAMPLE.imposedPdfPages);
-    await expectRows(page, ['done', 'done']);
-    await expectStepComplete(page);
 
     // Finish: completing the last step opens the finish card with one confetti burst and the horn,
     // which then clear away.

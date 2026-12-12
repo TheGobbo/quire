@@ -355,3 +355,31 @@ export async function failNextWorkerCallWithOom(page: Page, method: string) {
     (window as unknown as { __quireOomMethod?: string }).__quireOomMethod = m;
   }, method);
 }
+
+/**
+ * Tutorial step `step` (1-based) is complete: on that step every checklist row or pip is done and
+ * the ring has nothing left to point at, or the tutorial has already moved past it, which it does
+ * only once every row is done. A completed step opens the next one after about a second, so the
+ * done marks show only that long; this holds however slow the actions around it are.
+ */
+export async function expectTutorialStepDone(page: Page, step: number) {
+  await expect
+    .poll(
+      () =>
+        page.evaluate((n) => {
+          const now = Number(document.querySelector('[data-quire-studio]')?.getAttribute('data-quire-tutorial-step'));
+          if (now > n) return 'done';
+          if (now !== n) return `on step ${now}`;
+          const marks = Array.from(
+            document.querySelectorAll(
+              '[data-testid="tutorial-dock"] [data-testid^="tutorial-row-"], [data-testid="tutorial-pips"] [data-state]',
+            ),
+          ).map((el) => el.getAttribute('data-state'));
+          if (marks.length === 0) return 'no rows shown';
+          if (marks.some((state) => state !== 'done')) return marks.join(',');
+          return document.querySelector('[data-testid="tutorial-ring"]') ? 'ring still shown' : 'done';
+        }, step),
+      { message: `tutorial step ${step} done`, timeout: 30_000 },
+    )
+    .toBe('done');
+}
