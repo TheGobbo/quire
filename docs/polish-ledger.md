@@ -58,7 +58,7 @@ Design picks that apply across surfaces. Add a line when the owner decides one.
 | TUT-4 | Steps do not advance on their own when the user completes them | G-TUTORIAL | as TUT-1 | landed | a completed step advances by itself after about a second (`8d529fb`) |
 | TUT-5 | "Nudge" is unclear and does an invisible action; no magic actions. The tutorial never has the user open the problem page | G-TUTORIAL | as TUT-1 | working | |
 | TUT-6 | The end-of-tutorial confetti and sounds were removed; restore them | G-TUTORIAL | as TUT-1 | landed | confetti and horn restored from history, same audio bytes (`8d529fb`) |
-| FIELDS-1 | Opening a dialog from a dialog and closing the second resets the first dialog's position | G-FIELDS | `web/src/dev/polish/topics/fields-*`; lease: `web/src/ui/options/**`, `web/src/ui/QOverlays.tsx`, `web/src/ui/QNumberInput.tsx`, `web/src/ui/inputs.module.css` | working | bug |
+| FIELDS-1 | Opening a dialog from a dialog and closing the second resets the first dialog's position | G-FIELDS | `web/src/dev/polish/topics/fields-*`; lease: `web/src/ui/options/**`, `web/src/ui/QOverlays.tsx`, `web/src/ui/QNumberInput.tsx`, `web/src/ui/inputs.module.css` | landed | a parent dialog stays mounted and suspended while its child is open, so section, view, scroll, focus and drafts are there on return (`60d3dd1`). Open with the owner: prompt before a hand-off that can close the stack (Signatures Map jump drops an invalid Impose draft, as on main) |
 | FIELDS-2 | Scroll over number fields to step the value (Ctrl+wheel exists since `8ea606c`; a plain wheel would fight dialog scrolling) | G-FIELDS | as FIELDS-1 | working | |
 | FIELDS-3 | Ink and colour accents are shown poorly in Settings and Book Options → Accent ink; Custom has no colour picker | G-FIELDS | as FIELDS-1 | working | |
 | TYPO-1 | Smart typography rules are too small to read ("→" against curly quotes is barely visible) | G-TYPO | `web/src/features/bookOptions/**` (smart typography parts), `web/src/dev/polish/topics/typo-*` | queued | |
@@ -92,7 +92,6 @@ for a lease before editing one, and reports when it is released.
 
 | File or folder | Held by | Since | For |
 |---|---|---|---|
-| `web/src/ui/QOverlays.tsx`, `web/src/ui/options/QOptionsDialog.tsx`, `QOptionsField.tsx`, `optionsTypes.ts`; also `web/src/state/store/helpers.ts`, `Ribbon.tsx` mount lines, Book Options and Impose Options dialog wiring, `web/e2e/08-layout-and-dialogs.spec.ts` | G-FIELDS | 2026-12-12 | FIELDS-1: keep the parent dialog mounted and suspended while its child is open |
 | `web/src/ui/QNumberInput.tsx` | G-FIELDS | 2026-12-12 | FIELDS-2 behaviour candidates: temporary `data-polish-fields-wheel` read, working tree only (`polishLeak.test.ts` is red until the owner picks) |
 
 ## Gates
