@@ -342,7 +342,7 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await page.getByTestId('options-section-heads').click();
     await expectRingOn(page, 'select-page-number-position');
 
-    await pickOption(page, 'select-page-number-position', 'Top outer');
+    await pickOption(page, 'select-page-number-position', 'Bottom outer');
     await expectRows(page, ['done', 'done', 'current']);
     await expectRingOn(page, 'book-options-close');
     await page.getByTestId('book-options-close').click();
@@ -351,7 +351,7 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await page.getByTestId('ribbon-compile-book').click();
     await expectRows(page, ['done', 'done', 'done']);
     await expect(studio).toHaveAttribute('data-quire-compile-state', 'ready');
-    // Top outer moves the folio without changing the page count.
+    // Bottom outer moves the folio without changing the page count.
     await expect(studio).toHaveAttribute('data-quire-pages', SAMPLE.totalPages);
     await expectStepComplete(page);
     await page.getByTestId('tutorial-next').click();

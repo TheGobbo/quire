@@ -33,7 +33,7 @@ export const SAMPLE_MANIFEST: SampleManifest = {
   markerText: 'REMOVE ME',
   targets: { markerBlock: 0 },
   expected: {
-    pageNumberPosition: 'top_outer',
+    pageNumberPosition: 'bottom_outer',
     shortTrailing: 2,
     sewingMode: 'signature_center',
     centerfoldSheet: 4,

@@ -244,7 +244,7 @@ export const STEPS: readonly TutorialStep[] = [
       {
         id: 'typeset.setPageNumbers',
         label: 'tutorial.row.setPageNumbers',
-        labelParams: { field: 'typeset.pageNumberPosition', value: 'typeset.pageNumberTopOuter' },
+        labelParams: { field: 'typeset.pageNumberPosition', value: 'typeset.pageNumberBottomOuter' },
         done: (s, { manifest }) =>
           s.volumeSettings?.layout.page_number_position === manifest.expected.pageNumberPosition,
         ring: (s, env) =>
