@@ -46,8 +46,9 @@ import styles from './ImposeOptions.module.css';
 const INNER_SHEET_IN_SIG = 1024;
 
 /**
- * Reports the view the shell drew. `onViewChange` covers tab clicks and section follows; the shell
- * picks the view on open and on a reveal without calling it, so this catches those two.
+ * Reports the view the shell drew. The shell calls `onViewChange` only for tab clicks; it sets the
+ * view without calling it on open, on a reveal and when a focused field follows its section, so
+ * this effect catches those, one render late.
  */
 function PreviewViewSync({
   view,
