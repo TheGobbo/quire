@@ -52,7 +52,7 @@ Design picks that apply across surfaces. Add a line when the owner decides one.
 | LANDING-1 | A small unneeded scroll remains although the page almost fits the screen | G-LANDING | `web/index.html`, `web/public/**`, `web/src/features/landing/**`, `web/src/i18n/landing/**`, `web/e2e/00-landing-seo.spec.ts` | working | bug |
 | LANDING-2 | The drag split (seam) cannot be dragged far enough to the sides | G-LANDING | as LANDING-1 | working | bug |
 | LANDING-3 | The spread preview shows simulated depth instead of the flat book decided earlier | G-LANDING | as LANDING-1 | working | bug |
-| TUT-1 | Goal is "Bottom outer", not "Top outer"; highlight in the step text the value the user must pick | G-TUTORIAL | `web/src/features/tutorial/**`, `web/e2e/04-tutorial-spreads-guidance.spec.ts`, `web/src/dev/polish/topics/tutorial-*` | working | |
+| TUT-1 | Goal is "Bottom outer", not "Top outer"; highlight in the step text the value the user must pick | G-TUTORIAL | `web/src/features/tutorial/**`, `web/e2e/04-tutorial-spreads-guidance.spec.ts`, `web/src/dev/polish/topics/tutorial-*` | working | goal is Bottom outer (`5260628`); value highlight: candidates pending |
 | TUT-2 | The target focus teleports | G-TUTORIAL | as TUT-1 | working | |
 | TUT-3 | Step 2 of 6 is hidden instead of docked; the tutorial should stay docked and take priority while it runs | G-TUTORIAL | as TUT-1 | working | bug |
 | TUT-4 | Steps do not advance on their own when the user completes them | G-TUTORIAL | as TUT-1 | working | bug |
