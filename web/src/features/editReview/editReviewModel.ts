@@ -217,7 +217,7 @@ export function extractSampleOccurrences(sample: TypographyDiffSample): SampleOc
     const marks: EditTextMark[] = [];
     if (blockIndex !== null) {
       if (seg.marks && seg.marks.length > 0) {
-        for (const m of seg.marks) {
+        for (const [i, m] of seg.marks.entries()) {
           marks.push({
             key,
             nodeId: sample.node_id,
@@ -228,6 +228,7 @@ export function extractSampleOccurrences(sample: TypographyDiffSample): SampleOc
             end: m.end,
             plainStart: seg.plain_start,
             plainEnd: seg.plain_end,
+            after: i === 0 ? seg.after : '',
             skipped: false,
             current: false,
           });
@@ -242,6 +243,7 @@ export function extractSampleOccurrences(sample: TypographyDiffSample): SampleOc
           end: seg.plain_end,
           plainStart: seg.plain_start,
           plainEnd: seg.plain_end,
+          after: seg.after,
           skipped: false,
           current: false,
         });

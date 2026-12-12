@@ -109,7 +109,9 @@ export function EditRulesPane({ mode }: { mode: 'smart' | 'find' }) {
                   </button>
                 </span>
                 <span className={styles.rulePair} aria-hidden="true">
-                  {pair.before} → {pair.after}
+                  <span className={styles.glyphBoxBefore}>{pair.before}</span>
+                  <span className={styles.changeArrow}>→</span>
+                  <span className={styles.glyphBoxAfter}>{pair.after}</span>
                 </span>
                 <span className={styles.ruleCount}>{formatNumber(count, 0)}</span>
               </div>

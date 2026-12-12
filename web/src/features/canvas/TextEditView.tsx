@@ -35,6 +35,7 @@ import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import {
   QButton,
   QCheckbox,
+  QSegmentedControl,
   QTextarea,
   scrollElementIntoContainer,
   usePhoneLayout,
@@ -269,6 +270,7 @@ export function TextEditView({
     editPeeking,
     inspectorPeekActive,
     setPhoneKeyBarActive,
+    reviewPanel,
   } = useStudioShallow((s) => ({
     runtime: s.runtime,
     canTypeset: s.capabilities.can_typeset,
@@ -308,9 +310,21 @@ export function TextEditView({
     loadMoreBlocks: s.loadMoreBlocks,
     images: s.images,
     editPeeking: s.rightToolPanel !== null && s.editTool.peeking,
+    reviewPanel: s.rightToolPanel,
     inspectorPeekActive: s.inspectorPeek !== null,
     setPhoneKeyBarActive: s.setPhoneKeyBarActive,
   }));
+
+  // While a review (Smart Typography or Find & Replace) is open, Text view shows the chapter as
+  // the changes leave it (After) or as it is (Now). Each opening starts on that review's default.
+  const resultViewDefault = reviewPanel === 'find' ? 'now' : 'after';
+  const [resultView, setResultView] = useState<'now' | 'after'>(resultViewDefault);
+  const [resultViewPanel, setResultViewPanel] = useState(reviewPanel);
+  if (resultViewPanel !== reviewPanel) {
+    setResultViewPanel(reviewPanel);
+    setResultView(resultViewDefault);
+  }
+  const showResult = reviewPanel !== null && resultView === 'after';
 
   const isPhone = usePhoneLayout();
   const keyBarHost = useSyncExternalStore(
@@ -709,6 +723,20 @@ export function TextEditView({
             </span>
 
             <div className={styles.editorHeaderActions}>
+              {reviewPanel !== null && (
+                <span data-q-tip={t('edit.resultViewTip')}>
+                  <QSegmentedControl
+                    value={resultView}
+                    onChange={setResultView}
+                    options={[
+                      { value: 'now', label: t('edit.resultViewNow') },
+                      { value: 'after', label: t('edit.resultViewAfter') },
+                    ]}
+                    ariaLabel={t('edit.resultView')}
+                    testId="text-result-view"
+                  />
+                </span>
+              )}
               <QButton
                 variant={textEditFormat === 'markup' ? 'secondary' : 'ghost'}
                 size="xs"
@@ -1580,6 +1608,7 @@ export function TextEditView({
                           fallbackText={block.text}
                           footnoteLabel={footnoteLabel}
                           marks={blockMarks}
+                          showAfter={showResult}
                           onClickMark={handleMarkClick}
                         />
                       </div>

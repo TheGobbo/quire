@@ -8,6 +8,8 @@ export interface InlineRunsProps {
   fallbackText: string;
   footnoteLabel: string;
   marks?: readonly EditTextMark[];
+  /** Draws each mark's `after` text in place of the current text: the result of the changes. */
+  showAfter?: boolean;
   onClickMark?: (key: string) => void;
 }
 
@@ -17,6 +19,8 @@ interface TextMarkSpan {
   end: number;
   current: boolean;
   skipped: boolean;
+  /** Text drawn in place of the span; `''` draws nothing (a later leaf of a multi-leaf change). */
+  after?: string;
 }
 
 function renderMarkedText(
@@ -45,6 +49,13 @@ function renderMarkedText(
     if (span.start > cursor) {
       out.push(<Fragment key={`${keyPrefix}-t-${i}`}>{text.slice(cursor, span.start)}</Fragment>);
     }
+    // An unticked change keeps its text: it will not apply.
+    const isResult = span.after !== undefined && !span.skipped;
+    const shown = isResult ? span.after! : text.slice(span.start, span.end);
+    if (shown.length === 0) {
+      cursor = span.end;
+      continue;
+    }
     const cls = span.current
       ? `${styles.edHit} ${styles.edHitCurrent}`
       : span.skipped
@@ -55,6 +66,7 @@ function renderMarkedText(
         key={`${keyPrefix}-m-${i}`}
         className={cls}
         data-ed-mark-key={span.key}
+        data-ed-result={isResult ? '' : undefined}
         onClick={
           onClickMark
             ? (e) => {
@@ -64,7 +76,7 @@ function renderMarkedText(
             : undefined
         }
       >
-        {text.slice(span.start, span.end)}
+        {shown}
       </mark>,
     );
     cursor = span.end;
@@ -85,6 +97,7 @@ export function InlineRuns({
   fallbackText,
   footnoteLabel,
   marks,
+  showAfter = false,
   onClickMark,
 }: InlineRunsProps) {
   if (!inlines || inlines.length === 0) {
@@ -96,6 +109,7 @@ export function InlineRuns({
         end: m.plainEnd!,
         current: m.current,
         skipped: m.skipped,
+        after: showAfter ? m.after : undefined,
       }));
     return <>{renderMarkedText(fallbackText, plainSpans, 'fb', onClickMark)}</>;
   }
@@ -112,6 +126,7 @@ export function InlineRuns({
       end: m.end,
       current: m.current,
       skipped: m.skipped,
+      after: showAfter ? m.after : undefined,
     });
     byPath.set(pathKey, list);
   }

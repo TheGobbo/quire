@@ -76,10 +76,11 @@
   border-radius: var(--q-radius-xs);
 }
 
+/* A rule's example uses the change list's glyph chips, so both read the same. */
 .rulePair {
-  font-family: var(--q-font-mono);
-  font-size: 0.7rem;
-  color: var(--q-ink-muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   white-space: nowrap;
   flex-shrink: 0;
 }
@@ -685,17 +686,21 @@
   overflow: hidden;
 }
 
+/* Glyph chips set the marks in the book face at a size where a straight and a curly quote differ
+   at a glance. */
 .glyphBoxBefore,
 .glyphBoxAfter {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 18px;
-  padding: 1px 5px;
+  min-width: 24px;
+  height: 24px;
+  box-sizing: border-box;
+  padding: 0 6px;
   border-radius: var(--q-radius-xs);
-  font-family: var(--q-font-mono);
-  font-size: 0.72rem;
-  line-height: 1.25;
+  font-family: var(--q-font-serif);
+  font-size: var(--q-text-lg);
+  line-height: 1;
   white-space: nowrap;
 }
 
@@ -719,7 +724,7 @@
 
 .changeArrow {
   color: var(--q-ink-muted);
-  font-size: 0.7rem;
+  font-size: var(--q-text-sm);
   flex-shrink: 0;
 }
 

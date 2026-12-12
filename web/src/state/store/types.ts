@@ -127,6 +127,11 @@ export interface EditTextMark {
   end: number;
   plainStart?: number | null;
   plainEnd?: number | null;
+  /**
+   * The core's replacement for this span, so Text view can show the result of a review. A change
+   * that spans several inline leaves carries it on its first mark; the others carry `''`.
+   */
+  after?: string;
   skipped: boolean;
   current: boolean;
 }
