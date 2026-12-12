@@ -110,7 +110,7 @@ for a lease before editing one, and reports when it is released.
 | Group | Topics | `make check` | e2e | Review | `origin/main` |
 |---|---|---|---|---|---|
 | Bootstrap | harness, docs (`ff65c07`) | web checks pass | not needed (dev only) | at the first group gate | not yet |
-| Gate 1 | Landing, Room, focus and selection states, tutorial fixes and picks, dialog return, swatches, Text view marks | pass at `85ab304` on a clean export (Rust, typecheck, 994 unit tests, lint) | browser project at `85ab304`: 211 pass, 5 fail, and the same 5 fail on `origin/main` (see below). Native project: stopped after 55 failures, all the font 404 that `origin/main` has too. Full rerun on the fixed HEAD to follow | read-only review: 0 High, 1 Medium, 9 Low. Fixes with G-TYPO, G-TUTORIAL, G-STATES, G-FIELDS; wording fixes in `587f5d5` | after the fixes and the rerun |
+| Gate 1 | Landing, Room, focus and selection states, tutorial fixes and picks, dialog return, swatches, Text view marks | pass at `c2d77b7` on a clean export (Rust, typecheck, 1000 unit tests, lint) | full matrix at `c2d77b7`: browser 210 pass, 6 fail; native 192 pass, 5 fail (native test binary with the fonts embedded, export only). Ten of the eleven also fail on `origin/main` (see below). The eleventh, the tutorial walk in `04:255`, failed once and passed 6 of 6 on repeat: a race in the test, with G-TUTORIAL | read-only review at `85ab304`: 0 High, 1 Medium, 9 Low, all fixed (`587f5d5`, `62fb8bc`, `16ebc57`, `2adc6bc`, `266dc27`, `63009c0`). The fix commits were not reviewed again | after the tutorial test fix and its repeat run |
 
 ### Failing on `origin/main` before this pass
 
@@ -120,5 +120,6 @@ bizarro. None comes from a polish commit.
 | What | Where | State |
 |---|---|---|
 | Local Native Studio asks for `/fonts/*` and gets 404: `web/src/styles/fonts.css` loads the self-hosted faces (since `eec6fac`) but `crates/quire-cli/build.rs` leaves `fonts/` out of the binary. Every native e2e test fails on the console error | `crates/quire-cli/build.rs`, `web/src/styles/fonts.css` | owner decides the fix. The gate reruns native with the fonts embedded in its own test binary only |
-| `ribbon-panel-file` scrolls sideways at 1024x768 with a dialog open | `e2e/21-manuscript-bridges.spec.ts:390`, `:561`, `25-export-manuscript.spec.ts:213`, `27-browser-shelf-and-recovery.spec.ts:353` (de light) | already listed in `TODO.md` (Theme Refresh Slice 5 follow-ups) |
+| `ribbon-panel-file` scrolls sideways at 1024x768 with a dialog open | `e2e/21-manuscript-bridges.spec.ts:390`, `:561`, `25-export-manuscript.spec.ts:213`, `27-browser-shelf-and-recovery.spec.ts:353` (de light); both runtimes | already listed in `TODO.md` (Theme Refresh Slice 5 follow-ups) |
 | Bulk A to Z initials: the Assets dialog still says "None added yet" after the upload | `e2e/06-craft-editors.spec.ts:27` | not looked into |
+| Short Trailing Pages: Test Print ends at 767px in a 760px window, measured straight after the resize. Flaky on the native runtime: 3 of 8 on `origin/main`, 2 of 4 on this branch | `e2e/06-craft-editors.spec.ts`, "Short Trailing Pages preview breakdown" | not looked into |
