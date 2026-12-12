@@ -93,6 +93,7 @@ for a lease before editing one, and reports when it is released.
 | File or folder | Held by | Since | For |
 |---|---|---|---|
 | `web/src/ui/QOverlays.tsx`, `web/src/ui/options/QOptionsDialog.tsx`, `QOptionsField.tsx`, `optionsTypes.ts`; also `web/src/state/store/helpers.ts`, `Ribbon.tsx` mount lines, Book Options and Impose Options dialog wiring, `web/e2e/08-layout-and-dialogs.spec.ts` | G-FIELDS | 2026-12-12 | FIELDS-1: keep the parent dialog mounted and suspended while its child is open |
+| `web/src/ui/QNumberInput.tsx` | G-FIELDS | 2026-12-12 | FIELDS-2 behaviour candidates: temporary `data-polish-fields-wheel` read, working tree only (`polishLeak.test.ts` is red until the owner picks) |
 
 ## Gates
 
