@@ -157,8 +157,9 @@
 }
 
 .railCard:focus-visible {
-  outline: 2px solid var(--q-focus-ring);
-  outline-offset: 1px;
+  outline: var(--q-focus-w) solid var(--q-focus-ring);
+  outline-offset: var(--q-focus-offset-inset);
+  box-shadow: var(--q-focus-shadow-inset);
 }
 
 .railThumb {
@@ -326,8 +327,9 @@
 }
 
 .cropFrame:focus-visible {
-  outline: 2px solid var(--q-focus-ring);
-  outline-offset: 2px;
+  outline: var(--q-focus-w) solid var(--q-focus-ring);
+  outline-offset: var(--q-focus-offset);
+  box-shadow: var(--q-focus-shadow);
 }
 
 /* 8 crop handles: 24px fine / 36px coarse hit target centered on edge/corner */
@@ -396,8 +398,9 @@
 }
 
 .pageInsetBtn:focus-visible {
-  outline: 2px solid var(--q-focus-ring);
-  outline-offset: 2px;
+  outline: var(--q-focus-w) solid var(--q-focus-ring);
+  outline-offset: var(--q-focus-offset);
+  box-shadow: var(--q-focus-shadow);
 }
 
 .pageInsetMargin {
@@ -841,8 +844,9 @@
 }
 
 .compactNote:focus-visible {
-  outline: 2px solid var(--q-focus-ring);
-  outline-offset: 1px;
+  outline: var(--q-focus-w) solid var(--q-focus-ring);
+  outline-offset: var(--q-focus-offset);
+  box-shadow: var(--q-focus-shadow);
 }
 
 .compactNoteError {
@@ -1036,8 +1040,9 @@
 
 .widthControl:has(.widthRangeInput:focus-visible) .widthThumb {
   border-color: var(--q-border-focus);
-  outline: 2px solid var(--q-focus-ring);
-  outline-offset: 2px;
+  outline: var(--q-focus-w) solid var(--q-focus-ring);
+  outline-offset: var(--q-focus-offset-mark);
+  box-shadow: var(--q-focus-shadow);
 }
 
 .widthNumerals {
@@ -1094,8 +1099,9 @@
 }
 
 .dpiBadgeWrap:focus-visible {
-  outline: 2px solid var(--q-focus-ring);
-  outline-offset: 2px;
+  outline: var(--q-focus-w) solid var(--q-focus-ring);
+  outline-offset: var(--q-focus-offset);
+  box-shadow: var(--q-focus-shadow);
 }
 
 .meterWrap {
@@ -1231,8 +1237,9 @@
 }
 
 .statusWarnLink:focus-visible {
-  outline: 2px solid var(--q-focus-ring);
-  outline-offset: 2px;
+  outline: var(--q-focus-w) solid var(--q-focus-ring);
+  outline-offset: var(--q-focus-offset);
+  box-shadow: var(--q-focus-shadow);
 }
 
 /* Lightbox */
@@ -1359,8 +1366,9 @@
 }
 
 .raStatusWrap:focus-visible {
-  outline: 2px solid var(--q-focus-ring);
-  outline-offset: 2px;
+  outline: var(--q-focus-w) solid var(--q-focus-ring);
+  outline-offset: var(--q-focus-offset);
+  box-shadow: var(--q-focus-shadow);
 }
 
 .raMetaCell {
@@ -1410,8 +1418,9 @@
 }
 
 .phonePickerTrigger:focus-visible {
-  outline: 2px solid var(--q-focus-ring);
-  outline-offset: 2px;
+  outline: var(--q-focus-w) solid var(--q-focus-ring);
+  outline-offset: var(--q-focus-offset);
+  box-shadow: var(--q-focus-shadow);
 }
 
 .phonePickerThumb {
@@ -1489,8 +1498,9 @@
 }
 
 .phoneReadoutStrip:focus-visible {
-  outline: 2px solid var(--q-focus-ring);
-  outline-offset: 2px;
+  outline: var(--q-focus-w) solid var(--q-focus-ring);
+  outline-offset: var(--q-focus-offset);
+  box-shadow: var(--q-focus-shadow);
 }
 
 .phoneReadoutWidth {

@@ -168,14 +168,17 @@ describe('tutorial pieces', () => {
     expect(html).not.toContain('nextReady');
   });
 
-  it('keeps Halo target styling, natural-width Next, and clean done marks in Tutorial.module.css', () => {
+  it('keeps Ring target styling, focus composition, natural-width Next, and clean done marks in Tutorial.module.css', () => {
     const css = readFileSync(
       resolve(dirname(fileURLToPath(import.meta.url)), 'Tutorial.module.css'),
       'utf8',
     );
     const ringBlock = css.match(/\.ring\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(ringBlock).toContain('outline: var(--q-border-w-strong) solid var(--q-target-ring)');
+    expect(ringBlock).toContain('outline-offset: var(--q-target-offset)');
     expect(ringBlock).toContain('box-shadow: var(--q-target-shadow)');
-    expect(ringBlock).toContain('outline: none');
+    const focusedRingBlock = css.match(/\.ring\[data-target-focused='outside'\]\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(focusedRingBlock).toContain('box-shadow: inset 0 0 0 var(--q-border-w-strong) var(--q-target-ring)');
     expect(css).not.toContain('tutorial-breathe');
 
     const nextBlock = css.match(/\.next\s*\{[^}]*\}/)?.[0] ?? '';

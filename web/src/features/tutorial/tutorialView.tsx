@@ -464,12 +464,21 @@ export function StripBar({
 }
 
 /** The ring around the control to touch next: an empty frame that never takes a click. */
-export function RingFrame({ box, ref }: { box: TrackedBox; ref?: Ref<HTMLDivElement> }) {
+export function RingFrame({
+  box,
+  focusOutside = false,
+  ref,
+}: {
+  box: TrackedBox;
+  focusOutside?: boolean;
+  ref?: Ref<HTMLDivElement>;
+}) {
   return (
     <div
       ref={ref}
       className={styles.ring}
       data-testid="tutorial-ring"
+      data-target-focused={focusOutside ? 'outside' : undefined}
       aria-hidden="true"
       style={{ top: box.top, left: box.left, width: box.width, height: box.height }}
     />

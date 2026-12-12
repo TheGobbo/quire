@@ -80,14 +80,67 @@ function mixOklch(c1: Rgba, p1: number, c2: Rgba): Rgba {
   return oklchToRgba(L, C, H, alpha);
 }
 
+function rgbaToOklab([r, g, b, a]: Rgba): [number, number, number, number] {
+  const lr = srgbByteToLin(r);
+  const lg = srgbByteToLin(g);
+  const lb = srgbByteToLin(b);
+  const l = Math.cbrt(0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb);
+  const m = Math.cbrt(0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb);
+  const s = Math.cbrt(0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb);
+  const L = 0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s;
+  const A = 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s;
+  const B = 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s;
+  return [L, A, B, a];
+}
+
+function oklabToRgba(L: number, A: number, B: number, a: number): Rgba {
+  const l = (L + 0.3963377774 * A + 0.2158037573 * B) ** 3;
+  const m = (L - 0.1055613458 * A - 0.0638541728 * B) ** 3;
+  const s = (L - 0.0894841775 * A - 1.291485548 * B) ** 3;
+  const lr = +4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s;
+  const lg = -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s;
+  const lb = -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s;
+  return [linToSrgbByte(lr), linToSrgbByte(lg), linToSrgbByte(lb), Math.max(0, Math.min(1, a))];
+}
+
+function mixOklab(c1: Rgba, p1: number, c2: Rgba): Rgba {
+  const p2 = 1 - p1;
+  if (c2[3] === 0) return [c1[0], c1[1], c1[2], c1[3] * p1];
+  if (c1[3] === 0) return [c2[0], c2[1], c2[2], c2[3] * p2];
+  const [L1, A1, B1, a1] = rgbaToOklab(c1);
+  const [L2, A2, B2, a2] = rgbaToOklab(c2);
+  const alpha = a1 * p1 + a2 * p2;
+  if (alpha <= 0) return [0, 0, 0, 0];
+  const w1 = a1 * p1;
+  const w2 = a2 * p2;
+  return oklabToRgba(
+    (L1 * w1 + L2 * w2) / alpha,
+    (A1 * w1 + A2 * w2) / alpha,
+    (B1 * w1 + B2 * w2) / alpha,
+    alpha,
+  );
+}
+
+function splitTopLevelCommas(expr: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < expr.length; i += 1) {
+    const ch = expr[i];
+    if (ch === '(') depth += 1;
+    else if (ch === ')') depth -= 1;
+    else if (ch === ',' && depth === 0) {
+      parts.push(expr.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  parts.push(expr.slice(start).trim());
+  return parts;
+}
+
 function oklabDistance(x: Rgba, y: Rgba): number {
-  const lab = (c: Rgba) => {
-    const [L, C, H] = rgbaToOklch(c);
-    const h = Number.isNaN(H) ? 0 : (H * Math.PI) / 180;
-    return [L, C * Math.cos(h), C * Math.sin(h)];
-  };
-  const [L1, a1, b1] = lab(x);
-  const [L2, a2, b2] = lab(y);
+  const [L1, a1, b1] = rgbaToOklab(x);
+  const [L2, a2, b2] = rgbaToOklab(y);
   return Math.hypot(L1 - L2, a1 - a2, b1 - b2);
 }
 
@@ -105,25 +158,43 @@ function resolveTokenColor(value: string, tokens: Record<string, string>, depth 
     return resolveTokenColor(target, tokens, depth + 1);
   }
 
-  const mixMatch =
-    /^color-mix\(\s*in\s+(oklch|srgb)\s*,\s*(.+)\s+([0-9.]+)%\s*,\s*([^,]+)\s*\)$/.exec(trimmed);
-  if (mixMatch) {
-    const space = mixMatch[1];
-    const c1 = resolveTokenColor(mixMatch[2], tokens, depth + 1);
-    const p1 = Number(mixMatch[3]) / 100;
-    const c2 = resolveTokenColor(mixMatch[4], tokens, depth + 1);
-    if (space === 'srgb') {
-      const p2 = 1 - p1;
-      if (c2[3] === 0) return [c1[0], c1[1], c1[2], c1[3] * p1];
-      if (c1[3] === 0) return [c2[0], c2[1], c2[2], c2[3] * p2];
-      return [
-        c1[0] * p1 + c2[0] * p2,
-        c1[1] * p1 + c2[1] * p2,
-        c1[2] * p1 + c2[2] * p2,
-        c1[3] * p1 + c2[3] * p2,
-      ];
+  const relOklchMatch =
+    /^oklch\(\s*from\s+(var\(--q-[a-z0-9-]+\)|#[0-9a-f]{3,6})\s+([0-9.]+)\s+min\(\s*c\s*,\s*([0-9.]+)\s*\)\s+h(?:\s*\/\s*([0-9.]+))?\s*\)$/i.exec(
+      trimmed,
+    );
+  if (relOklchMatch) {
+    const src = resolveTokenColor(relOklchMatch[1], tokens, depth + 1);
+    const [, srcC, srcH] = rgbaToOklch(src);
+    const targetL = Number(relOklchMatch[2]);
+    const targetC = Math.min(srcC, Number(relOklchMatch[3]));
+    const targetA = relOklchMatch[4] !== undefined ? Number(relOklchMatch[4]) : src[3];
+    return oklchToRgba(targetL, targetC, srcH, targetA);
+  }
+
+  if (trimmed.startsWith('color-mix(') && trimmed.endsWith(')')) {
+    const args = splitTopLevelCommas(trimmed.slice('color-mix('.length, -1));
+    const spaceMatch = args.length === 3 ? /^in\s+(oklch|oklab|srgb)$/i.exec(args[0]) : null;
+    if (spaceMatch) {
+      const space = spaceMatch[1].toLowerCase();
+      const firstPart = /^(.+?)\s+([0-9.]+)%$/.exec(args[1]);
+      if (!firstPart) throw new Error(`Unsupported color-mix first arg: ${value}`);
+      const c1 = resolveTokenColor(firstPart[1], tokens, depth + 1);
+      const p1 = Number(firstPart[2]) / 100;
+      const c2 = resolveTokenColor(args[2], tokens, depth + 1);
+      if (space === 'srgb') {
+        const p2 = 1 - p1;
+        if (c2[3] === 0) return [c1[0], c1[1], c1[2], c1[3] * p1];
+        if (c1[3] === 0) return [c2[0], c2[1], c2[2], c2[3] * p2];
+        return [
+          c1[0] * p1 + c2[0] * p2,
+          c1[1] * p1 + c2[1] * p2,
+          c1[2] * p1 + c2[2] * p2,
+          c1[3] * p1 + c2[3] * p2,
+        ];
+      }
+      if (space === 'oklab') return mixOklab(c1, p1, c2);
+      return mixOklch(c1, p1, c2);
     }
-    return mixOklch(c1, p1, c2);
   }
 
   const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(trimmed);
@@ -437,13 +508,60 @@ describe('semantic token contrast invariants (WCAG AA >= 4.5:1)', () => {
       expect(secondary).toBeGreaterThan(muted);
     });
 
-    it(`${themeName} keeps paper uniform and brightest, and focus ring neutral ink`, () => {
+    it(`${themeName} keeps paper uniform and brightest, Pool: Picked bench contrast, and Halo focus + Ring target contrast`, () => {
       expect(tokens['--q-bg-paper']).toBe('#f7f2e7');
       expect(tokens['--q-paper-filter']).toBe('none');
-      expect(color('--q-focus-ring')).toEqual(color('--q-ink-primary'));
-      expect(oklabDistance(color('--q-focus-ring'), color('--q-danger'))).toBeGreaterThanOrEqual(
-        MIN_STATUS_ACCENT_DELTA_E,
-      );
+      expect(tokens['--q-paper-halo']).toBe('0 0 0 0 transparent');
+      expect(tokens['--q-focus-ring']).toBe('transparent');
+      expect(tokens['--q-target-ring']).toBe('var(--q-accent)');
+
+      // Focus: Halo glow clears >= 3:1 WCAG AA UI contrast on every accent-tinted resting surface.
+      const focusGlow = color('--q-focus-glow');
+      for (const surface of RESTING_SURFACES) {
+        const bg = color(surface);
+        expect(
+          contrastRatio(composite(focusGlow, bg), bg),
+          `${themeName}: --q-focus-glow on ${surface}`,
+        ).toBeGreaterThanOrEqual(3);
+      }
+      const focusGlowOnFill = color('--q-focus-glow-on-fill');
+      for (const fill of ['--q-accent-fill', '--q-danger-fill'] as const) {
+        const bg = color(fill);
+        expect(
+          contrastRatio(composite(focusGlowOnFill, bg), bg),
+          `${themeName}: --q-focus-glow-on-fill on ${fill}`,
+        ).toBeGreaterThanOrEqual(3);
+      }
+
+      // Tutorial target: Ring uses --q-accent and clears >= 3:1 on every resting surface.
+      const targetRing = color('--q-target-ring');
+      for (const surface of RESTING_SURFACES) {
+        expect(
+          contrastRatio(targetRing, color(surface)),
+          `${themeName}: --q-target-ring on ${surface}`,
+        ).toBeGreaterThanOrEqual(3);
+      }
+
+      // Pool: Picked bench stops (--q-pool-lit, --q-pool-edge) preserve ink and guide contrast.
+      const bench = color('--q-bg-workbench');
+      const poolLit = composite(color('--q-pool-lit'), bench);
+      const poolEdge = composite(color('--q-pool-edge'), bench);
+      for (const [label, bg] of [
+        ['pool-lit', poolLit],
+        ['pool-edge', poolEdge],
+      ] as const) {
+        for (const ink of INK_TOKENS) {
+          expect(
+            contrastRatio(color(ink), bg),
+            `${themeName}: ${ink} on bench ${label}`,
+          ).toBeGreaterThanOrEqual(4.5);
+        }
+        expect(
+          contrastRatio(color('--q-guide-nonprint-bench'), bg),
+          `${themeName}: --q-guide-nonprint-bench on bench ${label}`,
+        ).toBeGreaterThanOrEqual(3);
+      }
+
       if (themeName.endsWith('light')) {
         const paper = color('--q-bg-paper');
         const white: Rgba = [255, 255, 255, 1];

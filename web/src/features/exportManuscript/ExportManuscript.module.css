@@ -44,8 +44,9 @@
 }
 
 .formatCard:focus-visible {
-  outline: 2px solid var(--q-focus-ring);
-  outline-offset: 2px;
+  outline: var(--q-focus-w) solid var(--q-focus-ring);
+  outline-offset: var(--q-focus-offset);
+  box-shadow: var(--q-focus-shadow);
 }
 
 .formatCard:disabled {
@@ -57,6 +58,10 @@
   border-color: var(--q-accent);
   background: var(--q-accent-subtle);
   box-shadow: inset 0 0 0 1px var(--q-accent);
+}
+
+.formatCardSelected:focus-visible {
+  box-shadow: inset 0 0 0 1px var(--q-accent), var(--q-focus-shadow);
 }
 
 .formatCardSelected:hover:not(:disabled) {

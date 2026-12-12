@@ -184,7 +184,8 @@
 
 .stepOption:focus-visible {
   outline: var(--q-focus-w) solid var(--q-focus-ring);
-  outline-offset: -2px;
+  outline-offset: var(--q-focus-offset-inset);
+  box-shadow: var(--q-focus-shadow-inset);
 }
 
 .progress {
@@ -581,8 +582,9 @@
   max-height: min(58dvh, calc(100dvh - 190px));
 }
 
-/* Halo tutorial target (T3): soft accent wash + blurred outer glow in the top layer, still and
-   distinct from Ink keyboard focus so a target that also has keyboard focus shows both cleanly. */
+/* Ring tutorial target: crisp 2px solid --q-accent at 2px offset, zero halo wash.
+   When the target itself carries an outward Halo keyboard focus mark, the ring steps inside
+   the control's edge so both marks stay legible without colliding. */
 .ring {
   position: fixed;
   inset: auto;
@@ -594,8 +596,15 @@
   background: transparent;
   pointer-events: none;
   border-radius: var(--q-radius-md);
-  outline: none;
+  outline: var(--q-border-w-strong) solid var(--q-target-ring);
+  outline-offset: var(--q-target-offset);
   box-shadow: var(--q-target-shadow);
+}
+
+.ring[data-target-focused='outside'] {
+  outline-color: transparent;
+  outline-offset: 0;
+  box-shadow: inset 0 0 0 var(--q-border-w-strong) var(--q-target-ring);
 }
 
 @media (prefers-reduced-motion: no-preference) {

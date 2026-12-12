@@ -2,18 +2,28 @@ import { expect, type Locator, type Page, test } from './test';
 import { closeTutorialGuide, openStudio, startTutorialFromWelcome } from './helpers';
 
 /**
- * Focus-ring geometry and contrast invariants across the Studio shell and dialogs.
+ * Halo focus-ring geometry and contrast invariants across the Studio shell and dialogs.
  * Pressing Shift (or any keyboard key) turns on `:focus-visible` for the active element:
- * - Interactive controls inside clipping ancestors (`overflow !== 'visible'`) paint their entire
- *   focus ring within every ancestor's clip box (no sliced brackets).
- * - Non-interactive modal dialog shells (`[data-q-slot="dialog"]`) never paint a focus outline.
- * - Filled primary buttons paint an outline distinct from their background in both themes.
+ * - Interactive controls paint a visible Halo `box-shadow` and retain a transparent 2px solid
+ *   `outline` for Windows forced-colors mode.
+ * - Controls inside clipping ancestors (`overflow !== 'visible'`) paint their entire Halo ring
+ *   within every ancestor's clip box (inset Halo or outward spread clearing ancestor padding).
+ * - Non-interactive modal dialog shells (`[data-q-slot="dialog"]`) never paint a focus frame.
+ * - Filled primary buttons paint a distinct Halo in both themes (inset light glow inside the
+ *   clipping ribbon; outward accent Halo in dialog footers).
  */
 
 interface ClipViolation {
   ancestor: string;
   edge: 'left' | 'top' | 'right' | 'bottom';
   clippedPx: number;
+}
+
+interface ParsedShadowLayer {
+  inset: boolean;
+  color: string;
+  blurPx: number;
+  spreadPx: number;
 }
 
 interface FocusRingReport {
@@ -24,6 +34,11 @@ interface FocusRingReport {
   outlineOffset: number;
   outlineColor: string;
   backgroundColor: string;
+  boxShadow: string;
+  haloLayers: ParsedShadowLayer[];
+  isInsetHalo: boolean;
+  hasVisibleHalo: boolean;
+  haloColor: string;
   clipViolations: ClipViolation[];
 }
 
@@ -52,17 +67,54 @@ async function inspectFocusRing(
     const outlineStyle = cs.outlineStyle;
     const outlineWidth = parseFloat(cs.outlineWidth) || 0;
     const outlineOffset = parseFloat(cs.outlineOffset) || 0;
+    const boxShadow = cs.boxShadow;
     const clipViolations: ClipViolation[] = [];
 
-    if (outlineStyle !== 'none' && outlineWidth > 0) {
+    const splitLayers = (raw: string): string[] => {
+      const t = raw.trim();
+      if (!t || t === 'none') return [];
+      const out: string[] = [];
+      let depth = 0;
+      let start = 0;
+      for (let i = 0; i < t.length; i += 1) {
+        const ch = t[i];
+        if (ch === '(') depth += 1;
+        else if (ch === ')') depth = Math.max(0, depth - 1);
+        else if (ch === ',' && depth === 0) {
+          out.push(t.slice(start, i).trim());
+          start = i + 1;
+        }
+      }
+      out.push(t.slice(start).trim());
+      return out.filter(Boolean);
+    };
+
+    const haloLayers: ParsedShadowLayer[] = [];
+    for (const layer of splitLayers(boxShadow)) {
+      const colorMatch = /^(rgba?\([^)]+\)|color\([^)]+\)|oklch\([^)]+\)|oklab\([^)]+\))/i.exec(layer);
+      const color = colorMatch ? colorMatch[1] : '';
+      const rest = colorMatch ? layer.slice(colorMatch[0].length) : layer;
+      const inset = /\binset\b/i.test(rest);
+      const lengths = [...rest.matchAll(/-?\d+(?:\.\d+)?px/g)].map((m) => parseFloat(m[0]));
+      const [ox = 0, oy = 0, blurPx = 0, spreadPx = 0] = lengths;
+      const transparent = /rgba\(\s*0,\s*0,\s*0,\s*0\s*\)|\/\s*0\s*\)/i.test(color);
+      if (ox === 0 && oy === 0 && spreadPx > 0 && !transparent) {
+        haloLayers.push({ inset, color, blurPx, spreadPx });
+      }
+    }
+
+    const hasVisibleHalo = haloLayers.length > 0;
+    const isInsetHalo = hasVisibleHalo && haloLayers.every((l) => l.inset);
+    const haloColor = haloLayers[0]?.color ?? '';
+    const outwardSpread = haloLayers.reduce((max, l) => (l.inset ? max : Math.max(max, l.spreadPx)), 0);
+
+    if (outwardSpread > 0) {
       const rect = el.getBoundingClientRect();
-      // Outward protrusion beyond the element's border box (0 for inset outlines where offset <= -width).
-      const protrude = Math.max(0, outlineOffset + outlineWidth);
       const painted = {
-        left: rect.left - protrude,
-        top: rect.top - protrude,
-        right: rect.right + protrude,
-        bottom: rect.bottom + protrude,
+        left: rect.left - outwardSpread,
+        top: rect.top - outwardSpread,
+        right: rect.right + outwardSpread,
+        bottom: rect.bottom + outwardSpread,
       };
       const tol = 0.5;
 
@@ -111,6 +163,11 @@ async function inspectFocusRing(
       outlineOffset,
       outlineColor: cs.outlineColor,
       backgroundColor: cs.backgroundColor,
+      boxShadow,
+      haloLayers,
+      isInsetHalo,
+      hasVisibleHalo,
+      haloColor,
       clipViolations,
     };
   });
@@ -120,9 +177,11 @@ async function expectUnclippedFocusRing(page: Page, locator: Locator, label: str
   const report = await inspectFocusRing(page, locator);
   expect(report.isActive, `${label}: element received focus`).toBe(true);
   expect(report.focusVisible, `${label}: Shift activated :focus-visible`).toBe(true);
-  expect(report.outlineStyle, `${label}: visible outline style`).not.toBe('none');
-  expect(report.outlineWidth, `${label}: visible outline width`).toBeGreaterThanOrEqual(2);
-  expect(report.clipViolations, `${label}: focus ring stays inside every clipping ancestor`).toEqual([]);
+  expect(report.outlineStyle, `${label}: transparent forced-colors outline kept`).toBe('solid');
+  expect(report.outlineWidth, `${label}: transparent forced-colors outline width`).toBeGreaterThanOrEqual(2);
+  expect(report.outlineColor, `${label}: Halo mode keeps transparent outline`).toBe('rgba(0, 0, 0, 0)');
+  expect(report.hasVisibleHalo, `${label}: visible Halo box-shadow (${report.boxShadow})`).toBe(true);
+  expect(report.clipViolations, `${label}: Halo focus ring stays inside every clipping ancestor`).toEqual([]);
   return report;
 }
 
@@ -141,14 +200,14 @@ test('focus-visible rings never clip in ribbons, segmented controls, filmstrips,
   await expectUnclippedFocusRing(page, page.getByTestId('ribbon-find-replace'), 'Edit leftmost button');
   await expectUnclippedFocusRing(page, page.getByTestId('ribbon-open-images'), 'Edit rightmost button');
 
-  // Typeset tab: top-row outward switch ring inside .toolbarTrack.
+  // Typeset tab: top-row outward switch Halo inside .toolbarTrack.
   await page.getByTestId('ribbon-tab-typeset').click();
   const topSwitch = await expectUnclippedFocusRing(
     page,
     page.getByTestId('switch-justify'),
     'Typeset top-row switch',
   );
-  expect(topSwitch.outlineOffset, 'switch keeps an outward focus ring').toBeGreaterThan(0);
+  expect(topSwitch.isInsetHalo, 'switch keeps an outward Halo focus ring').toBe(false);
 
   // Header segmented control items inside .segRoot (overflow-x: auto) and .topBar (overflow-x: hidden).
   await expectUnclippedFocusRing(page, page.getByTestId('view-mode-edit'), 'View switch Edit');
@@ -202,7 +261,7 @@ test('focus-visible rings never clip in ribbons, segmented controls, filmstrips,
     bookOptions.getByTestId('switch-headers'),
     'Book Options switch',
   );
-  expect(optSwitch.outlineOffset, 'dialog switch keeps an outward focus ring').toBeGreaterThan(0);
+  expect(optSwitch.isInsetHalo, 'dialog switch keeps an outward Halo focus ring').toBe(false);
   await bookOptions.locator('[data-q-dialog-dismiss]').click();
   await expect(bookOptions).toBeHidden();
 
@@ -253,9 +312,10 @@ test('modal dialog shells suppress focus-visible outline on Shift', async ({ pag
   expect(report.isActive, 'dialog shell received programmatic focus').toBe(true);
   expect(report.focusVisible, 'Shift activated :focus-visible on dialog shell').toBe(true);
   expect(report.outlineStyle, 'dialog shell must not paint a focus frame').toBe('none');
+  expect(report.hasVisibleHalo, 'dialog shell must not paint a focus Halo').toBe(false);
 });
 
-test('primary buttons paint a distinct inset focus outline in both light and dark mode', async ({
+test('primary buttons paint a distinct Halo focus mark in both light and dark mode', async ({
   page,
 }) => {
   await openTutorial(page);
@@ -272,10 +332,10 @@ test('primary buttons paint a distinct inset focus outline in both light and dar
       `ribbonPrimary (${theme})`,
     );
     expect(
-      ribbonPrimary.outlineColor,
-      `ribbonPrimary (${theme}): outline color must contrast with fill background`,
+      ribbonPrimary.haloColor,
+      `ribbonPrimary (${theme}): Halo color must contrast with fill background`,
     ).not.toBe(ribbonPrimary.backgroundColor);
-    expect(ribbonPrimary.outlineOffset, `ribbonPrimary (${theme}): inset outline`).toBeLessThan(0);
+    expect(ribbonPrimary.isInsetHalo, `ribbonPrimary (${theme}): inset Halo inside ribbon`).toBe(true);
 
     // Check a standard .btn-primary in a dialog footer (Split into Books commit action).
     await page.getByTestId('ribbon-tab-structure').click();
@@ -292,10 +352,10 @@ test('primary buttons paint a distinct inset focus outline in both light and dar
       `dialog footer primary (${theme})`,
     );
     expect(
-      footerPrimary.outlineColor,
-      `dialog footer primary (${theme}): outline color must contrast with fill background`,
+      footerPrimary.haloColor,
+      `dialog footer primary (${theme}): Halo color must contrast with fill background`,
     ).not.toBe(footerPrimary.backgroundColor);
-    expect(footerPrimary.outlineOffset, `dialog footer primary (${theme}): inset outline`).toBeLessThan(0);
+    expect(footerPrimary.isInsetHalo, `dialog footer primary (${theme}): outward Halo`).toBe(false);
 
     await splitDialog.locator('[data-q-dialog-dismiss]').click();
     if (await splitDialog.getByTestId('dialog-dirty-discard').isVisible()) {

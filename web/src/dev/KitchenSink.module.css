@@ -99,14 +99,21 @@
 }
 
 .swatch:focus-visible {
-  outline: 2px solid var(--q-focus-ring);
-  outline-offset: 2px;
+  outline: var(--q-focus-w) solid var(--q-focus-ring);
+  outline-offset: var(--q-focus-offset-mark);
+  box-shadow: var(--q-focus-shadow);
 }
 
 .swatchActive {
   box-shadow:
     0 0 0 2px var(--q-bg-chrome),
     0 0 0 4px var(--q-accent);
+}
+
+.swatchActive:focus-visible {
+  box-shadow:
+    0 0 0 2px var(--q-bg-chrome),
+    var(--q-focus-shadow);
 }
 
 .customWell {
@@ -139,8 +146,9 @@
 }
 
 .customWell:has(:focus-visible) {
-  outline: 2px solid var(--q-focus-ring);
-  outline-offset: 2px;
+  outline: var(--q-focus-w) solid var(--q-focus-ring);
+  outline-offset: var(--q-focus-offset-mark);
+  box-shadow: var(--q-focus-shadow);
 }
 
 .customInput {
@@ -152,6 +160,11 @@
   border: 0;
   opacity: 0;
   cursor: pointer;
+}
+
+.customInput:focus-visible {
+  outline: none;
+  box-shadow: none;
 }
 
 .main {

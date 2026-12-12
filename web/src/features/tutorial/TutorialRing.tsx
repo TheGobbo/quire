@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { type StudioStore, useStudioShallow } from '@/state/studioStore';
 import {
   dialogExitButton,
@@ -84,6 +84,38 @@ export function resolveRingTarget(testIds: readonly string[]): HTMLElement | nul
   );
 }
 
+/** Splits a CSS box-shadow value at top-level commas (outside rgb()/color-mix() parens). */
+export function splitShadowLayers(shadow: string): string[] {
+  const trimmed = shadow.trim();
+  if (!trimmed || trimmed === 'none') return [];
+  const layers: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const ch = trimmed[i];
+    if (ch === '(') depth += 1;
+    else if (ch === ')') depth = Math.max(0, depth - 1);
+    else if (ch === ',' && depth === 0) {
+      layers.push(trimmed.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  layers.push(trimmed.slice(start).trim());
+  return layers.filter(Boolean);
+}
+
+/** True when a focused tutorial target currently paints a visible outward focus Halo. */
+export function hasOutwardFocusHalo(el: Element | null): boolean {
+  if (!el || !el.isConnected) return false;
+  const focused = el.matches(':focus-visible') || el.querySelector(':focus-visible') !== null;
+  if (!focused) return false;
+  const shadow = getComputedStyle(el).boxShadow;
+  const layers = splitShadowLayers(shadow);
+  return layers.some(
+    (layer) => !/\binset\b/i.test(layer) && !/rgba\(\s*0,\s*0,\s*0,\s*0\s*\)|transparent/i.test(layer),
+  );
+}
+
 /**
  * Rings the control the current row asks for. It has no content, takes no clicks, and sits in
  * the top layer, so it shows on controls inside dialogs and full-screen sheets too.
@@ -95,27 +127,48 @@ export function TutorialRing() {
   const testIds = row ? row.ring(slice, { phone }) : [];
   const key = row && testIds.length > 0 ? `${arrivalKey}:${row.id}:${testIds.join(' ')}` : null;
   const ringRef = useRef<HTMLDivElement | null>(null);
+  const targetRef = useRef<Element | null>(null);
+  const [focusOutside, setFocusOutside] = useState(false);
   // The ring keeps its target scrolled into view inside its own scroller (a dialog that opens
   // may reset its scroll after the first measure) until the learner wheels, touches, clicks or
   // types; from then on the learner owns the scroll for this row.
   const ownedRef = useRef<string | null>(null);
   useEffect(() => {
-    if (key === null) return;
+    if (key === null) {
+      targetRef.current = null;
+      return;
+    }
     const own = () => {
       ownedRef.current = key;
     };
+    const syncFocus = () => {
+      setFocusOutside(hasOutwardFocusHalo(targetRef.current));
+    };
     const events = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
     for (const type of events) window.addEventListener(type, own, { capture: true, passive: true });
+    const focusEvents = ['focusin', 'focusout', 'keydown', 'pointerdown'] as const;
+    for (const type of focusEvents) window.addEventListener(type, syncFocus, { capture: true, passive: true });
     return () => {
       for (const type of events) window.removeEventListener(type, own, { capture: true });
+      for (const type of focusEvents) window.removeEventListener(type, syncFocus, { capture: true });
     };
   }, [key]);
-  const box = useTrackedRect(key, () => resolveRingTarget(testIds), {
-    ignore: ringRef,
-    onResolve: (el) => {
-      if (ownedRef.current !== key) scrollElementIntoContainer(el, { block: 'center', inline: 'nearest' });
+  const box = useTrackedRect(
+    key,
+    () => {
+      const target = resolveRingTarget(testIds);
+      targetRef.current = target;
+      return target;
     },
-  });
+    {
+      ignore: ringRef,
+      onResolve: (el) => {
+        targetRef.current = el;
+        setFocusOutside(hasOutwardFocusHalo(el));
+        if (ownedRef.current !== key) scrollElementIntoContainer(el, { block: 'center', inline: 'nearest' });
+      },
+    },
+  );
   useTopLayer(ringRef, box !== null, 1);
-  return box ? <RingFrame ref={ringRef} box={box} /> : null;
+  return box ? <RingFrame ref={ringRef} box={box} focusOutside={focusOutside} /> : null;
 }

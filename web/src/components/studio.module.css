@@ -28,6 +28,11 @@
   overflow-x: hidden;
 }
 
+.topBar :focus-visible {
+  outline-offset: var(--q-focus-offset-inset);
+  box-shadow: var(--q-focus-shadow-inset);
+}
+
 .topGroup {
   display: flex;
   align-items: center;
@@ -116,8 +121,9 @@
 }
 
 .topGroup > .projectTitle:focus-visible {
-  outline: 2px solid var(--q-focus-ring);
-  outline-offset: -2px;
+  outline: var(--q-focus-w) solid var(--q-focus-ring);
+  outline-offset: var(--q-focus-offset-inset);
+  box-shadow: var(--q-focus-shadow-inset);
 }
 
 .topDivider {
@@ -492,8 +498,9 @@
 }
 
 .pillMoreRow:focus-visible {
-  outline: 2px solid var(--q-focus-ring);
-  outline-offset: -2px;
+  outline: var(--q-focus-w) solid var(--q-focus-ring);
+  outline-offset: var(--q-focus-offset-inset);
+  box-shadow: var(--q-focus-shadow-inset);
 }
 
 .pillMoreRowAccent .pillMoreRowIcon {
@@ -1596,8 +1603,9 @@
 }
 
 .splitCardToggle:focus-visible {
-  outline: 2px solid var(--q-focus-ring);
-  outline-offset: -2px;
+  outline: var(--q-focus-w) solid var(--q-focus-ring);
+  outline-offset: var(--q-focus-offset-inset);
+  box-shadow: var(--q-focus-shadow-inset);
 }
 
 .splitCardToggle > svg {

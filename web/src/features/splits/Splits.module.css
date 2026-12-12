@@ -306,11 +306,13 @@
 
 .handle:focus-visible {
   outline: none;
+  box-shadow: none;
 }
 
 .handle:focus-visible .handlePill {
-  outline: 2px solid var(--q-focus-ring);
-  outline-offset: 1px;
+  outline: var(--q-focus-w) solid var(--q-focus-ring);
+  outline-offset: var(--q-focus-offset);
+  box-shadow: var(--q-focus-shadow);
 }
 
 .handle:focus-visible .handleLine {
@@ -534,8 +536,9 @@
 
 .bookRow:focus-visible,
 .chapterRow:focus-visible {
-  outline: 2px solid var(--q-focus-ring);
-  outline-offset: -2px;
+  outline: var(--q-focus-w) solid var(--q-focus-ring);
+  outline-offset: var(--q-focus-offset-inset);
+  box-shadow: var(--q-focus-shadow-inset);
 }
 
 .rowFlash {

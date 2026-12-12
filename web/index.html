@@ -204,6 +204,7 @@
         --q-press-shift: %QUIRE_TOKEN_LIGHT:--q-press-shift%;
         --q-focus-w: %QUIRE_TOKEN_LIGHT:--q-focus-w%;
         --q-focus-offset: %QUIRE_TOKEN_LIGHT:--q-focus-offset%;
+        --q-focus-offset-inset: %QUIRE_TOKEN_LIGHT:--q-focus-offset-inset%;
         --q-focus-offset-mark: %QUIRE_TOKEN_LIGHT:--q-focus-offset-mark%;
         --q-focus-offset-link: %QUIRE_TOKEN_LIGHT:--q-focus-offset-link%;
         --q-icon-stroke: %QUIRE_TOKEN_LIGHT:--q-icon-stroke%;
@@ -241,6 +242,8 @@
         --q-grad-fill: %QUIRE_TOKEN_LIGHT:--q-grad-fill%;
         --q-shadow-md: %QUIRE_TOKEN_LIGHT:--q-shadow-md%;
         --q-shadow-paper-bench: %QUIRE_TOKEN_LIGHT:--q-shadow-paper-bench%;
+        --q-focus-shadow: %QUIRE_TOKEN_LIGHT:--q-focus-shadow%;
+        --q-focus-shadow-inset: %QUIRE_TOKEN_LIGHT:--q-focus-shadow-inset%;
         --moon: block;
         --sun: none;
       }
@@ -261,6 +264,8 @@
         --q-grad-fill: %QUIRE_TOKEN_DARK:--q-grad-fill%;
         --q-shadow-md: %QUIRE_TOKEN_DARK:--q-shadow-md%;
         --q-shadow-paper-bench: %QUIRE_TOKEN_DARK:--q-shadow-paper-bench%;
+        --q-focus-shadow: %QUIRE_TOKEN_DARK:--q-focus-shadow%;
+        --q-focus-shadow-inset: %QUIRE_TOKEN_DARK:--q-focus-shadow-inset%;
         --moon: none;
         --sun: block;
       }
@@ -270,6 +275,8 @@
           --q-grad-fill: %QUIRE_TOKEN_DARK:--q-grad-fill%;
           --q-shadow-md: %QUIRE_TOKEN_DARK:--q-shadow-md%;
           --q-shadow-paper-bench: %QUIRE_TOKEN_DARK:--q-shadow-paper-bench%;
+          --q-focus-shadow: %QUIRE_TOKEN_DARK:--q-focus-shadow%;
+          --q-focus-shadow-inset: %QUIRE_TOKEN_DARK:--q-focus-shadow-inset%;
           --moon: none;
           --sun: block;
         }
@@ -279,6 +286,8 @@
           --q-grad-fill: %QUIRE_TOKEN_LIGHT:--q-grad-fill%;
           --q-shadow-md: %QUIRE_TOKEN_LIGHT:--q-shadow-md%;
           --q-shadow-paper-bench: %QUIRE_TOKEN_LIGHT:--q-shadow-paper-bench%;
+          --q-focus-shadow: %QUIRE_TOKEN_LIGHT:--q-focus-shadow%;
+          --q-focus-shadow-inset: %QUIRE_TOKEN_LIGHT:--q-focus-shadow-inset%;
           --moon: block;
           --sun: none;
         }
@@ -290,6 +299,8 @@
           --q-grad-fill: %QUIRE_TOKEN_DARK:--q-grad-fill%;
           --q-shadow-md: %QUIRE_TOKEN_DARK:--q-shadow-md%;
           --q-shadow-paper-bench: %QUIRE_TOKEN_DARK:--q-shadow-paper-bench%;
+          --q-focus-shadow: %QUIRE_TOKEN_DARK:--q-focus-shadow%;
+          --q-focus-shadow-inset: %QUIRE_TOKEN_DARK:--q-focus-shadow-inset%;
           --moon: none;
           --sun: block;
         }
@@ -323,11 +334,12 @@
         margin: 0;
       }
 
-      /* Keyboard focus: Ink ring on every interactive control except the tilted seam strip. */
+      /* Keyboard focus: Halo glow on every interactive control except the tilted seam strip. */
       a:focus-visible,
       summary:focus-visible {
         outline: var(--q-focus-w) solid var(--q-focus-ring);
         outline-offset: var(--q-focus-offset);
+        box-shadow: var(--q-focus-shadow);
       }
 
       /* Soft 1.5px icon grammar matching web/src/ui/icons.tsx. */
@@ -506,6 +518,7 @@
       .theme:has(:focus-visible) {
         outline: var(--q-focus-w) solid var(--q-focus-ring);
         outline-offset: var(--q-focus-offset);
+        box-shadow: var(--q-focus-shadow);
       }
       .theme .moon {
         display: var(--moon);
@@ -565,7 +578,8 @@
         color: var(--q-ink-primary);
       }
       .lang-list a:focus-visible {
-        outline-offset: -2px;
+        outline-offset: var(--q-focus-offset-inset);
+        box-shadow: var(--q-focus-shadow-inset);
       }
 
       /* Hero: five-track grid so the bench band runs from the stage track to the window's right

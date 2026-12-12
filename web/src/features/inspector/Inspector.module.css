@@ -242,8 +242,9 @@
 }
 
 .rowLink:focus-visible {
-  outline: 2px solid var(--q-focus-ring);
-  outline-offset: 2px;
+  outline: var(--q-focus-w) solid var(--q-focus-ring);
+  outline-offset: var(--q-focus-offset);
+  box-shadow: var(--q-focus-shadow);
 }
 
 .rowDelta {
@@ -493,8 +494,9 @@
 }
 
 .showMoreBtn:focus-visible {
-  outline: 2px solid var(--q-focus-ring);
-  outline-offset: 2px;
+  outline: var(--q-focus-w) solid var(--q-focus-ring);
+  outline-offset: var(--q-focus-offset);
+  box-shadow: var(--q-focus-shadow);
 }
 
 .showMoreLeft {

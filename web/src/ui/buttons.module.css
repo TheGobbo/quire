@@ -99,12 +99,25 @@
 .btn-primary:active:not(:disabled):not([aria-disabled='true']) {
   background-color: var(--q-accent-fill-active);
 }
-/* Filled accent/danger surfaces keep a high-contrast inset light ring so scrollers never clip it. */
+/* Filled buttons keep Halo focus: outward outside clipping chrome, light inset inside the ribbon. */
 .btn-primary:focus-visible,
-.btn-ribbon.btn-primary:focus-visible,
 .btn-danger:hover:not(:disabled):not([aria-disabled='true']):focus-visible {
+  outline: var(--q-focus-w) solid var(--q-focus-ring-on-fill);
+  outline-offset: var(--q-focus-offset-on-fill);
+  box-shadow: var(--q-focus-shadow-on-fill);
+}
+
+.toolbar :focus-visible {
+  outline-offset: var(--q-focus-offset-inset);
+  box-shadow: var(--q-focus-shadow-inset);
+}
+
+.btn-ribbon.btn-primary:focus-visible,
+.toolbar .btn-primary:focus-visible,
+.toolbar .btn-danger:hover:not(:disabled):not([aria-disabled='true']):focus-visible {
   outline: var(--q-focus-w) solid var(--q-focus-ring-on-fill-inset);
-  outline-offset: -3px;
+  outline-offset: var(--q-focus-offset-inset);
+  box-shadow: var(--q-focus-shadow-on-fill-inset);
 }
 
 .btn-secondary {
@@ -361,7 +374,8 @@
 }
 .toolbarScroll:focus-visible {
   outline: var(--q-focus-w) solid var(--q-focus-ring);
-  outline-offset: -2px;
+  outline-offset: var(--q-focus-offset-inset);
+  box-shadow: var(--q-focus-shadow-inset);
 }
 .toolbarScroll:dir(rtl) svg {
   transform: scaleX(-1);

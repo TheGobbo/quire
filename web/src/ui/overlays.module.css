@@ -28,9 +28,13 @@
   overflow: clip;
 }
 
-.dialogContent:focus-visible,
+.dialogContent:focus-visible {
+  outline: none;
+}
+
 .lightboxContent:focus-visible {
   outline: none;
+  box-shadow: none;
 }
 
 .dialogSm {
@@ -552,8 +556,9 @@
 }
 
 .toastItem:focus-visible {
-  outline: 2px solid var(--q-focus-ring);
-  outline-offset: 2px;
+  outline: var(--q-focus-w) solid var(--q-focus-ring);
+  outline-offset: var(--q-focus-offset);
+  box-shadow: var(--q-shadow-md), var(--q-focus-shadow);
 }
 
 /* Phone QSheet primitive (full-screen modal sheet & bottom-anchored auto sheet, §2.1.3) */
@@ -604,6 +609,11 @@
 
 .sheet:focus-visible {
   outline: none;
+  box-shadow: var(--q-shadow-lg);
+}
+
+.sheetFull:focus-visible {
+  box-shadow: none;
 }
 
 .sheetFull {

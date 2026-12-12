@@ -106,8 +106,9 @@
 }
 
 .primary:focus-visible {
-  outline: 2px solid var(--q-ink-on-accent);
-  outline-offset: -3px;
+  outline: var(--q-focus-w) solid var(--q-focus-ring-on-fill);
+  outline-offset: var(--q-focus-offset-on-fill);
+  box-shadow: var(--q-focus-shadow-on-fill);
 }
 
 .secondary {
@@ -122,8 +123,9 @@
 }
 
 .secondary:focus-visible {
-  outline: 2px solid var(--q-focus-ring);
-  outline-offset: 2px;
+  outline: var(--q-focus-w) solid var(--q-focus-ring);
+  outline-offset: var(--q-focus-offset);
+  box-shadow: var(--q-focus-shadow);
 }
 
 .danger {
@@ -139,6 +141,7 @@
 }
 
 .danger:focus-visible {
-  outline: 2px solid var(--q-ink-on-accent);
-  outline-offset: -3px;
+  outline: var(--q-focus-w) solid var(--q-focus-ring-on-fill);
+  outline-offset: var(--q-focus-offset-on-fill);
+  box-shadow: var(--q-focus-shadow-on-fill);
 }

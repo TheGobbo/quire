@@ -39,6 +39,14 @@ describe('HTML shell palette single source of truth (tokens.css)', () => {
     expect(palette.dark['--q-accent-fill-hover']).toContain(palette.dark['--q-accent-fill']);
     expect(palette.light['--q-shadow-paper-bench']).not.toContain('var(');
     expect(palette.dark['--q-shadow-paper-bench']).not.toContain('var(');
+    expect(palette.light['--q-focus-shadow']).not.toContain('var(');
+    expect(palette.dark['--q-focus-shadow']).not.toContain('var(');
+    expect(palette.light['--q-focus-shadow-inset']).not.toContain('var(');
+    expect(palette.dark['--q-focus-shadow-inset']).not.toContain('var(');
+    expect(palette.light['--q-bg-surface']).toMatch(/^#[0-9a-f]{6}$/i);
+    expect(palette.dark['--q-bg-surface']).toMatch(/^#[0-9a-f]{6}$/i);
+    expect(palette.light['--q-bg-workbench']).toMatch(/^#[0-9a-f]{6}$/i);
+    expect(palette.dark['--q-bg-workbench']).toMatch(/^#[0-9a-f]{6}$/i);
   });
 
   it('injects every placeholder cleanly in index.html, studio.html, and public/404.html without drift', () => {
@@ -90,6 +98,12 @@ describe('HTML shell palette single source of truth (tokens.css)', () => {
       );
       expect(rendered, `${name} --q-grad-fill`).toContain(
         `--q-grad-fill: ${palette.light['--q-grad-fill']};`,
+      );
+      expect(rendered, `${name} --q-focus-shadow`).toContain(
+        `--q-focus-shadow: ${palette.light['--q-focus-shadow']};`,
+      );
+      expect(rendered, `${name} --q-focus-shadow-inset`).toContain(
+        `--q-focus-shadow-inset: ${palette.light['--q-focus-shadow-inset']};`,
       );
     }
 

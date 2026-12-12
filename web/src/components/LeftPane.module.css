@@ -213,8 +213,9 @@
 
 .bookFolderChevron:focus-visible,
 .bookFolderSelect:focus-visible {
-  outline: 2px solid var(--q-focus-ring);
-  outline-offset: -2px;
+  outline: var(--q-focus-w) solid var(--q-focus-ring);
+  outline-offset: var(--q-focus-offset-inset);
+  box-shadow: var(--q-focus-shadow-inset);
 }
 
 .bookFolderTitle {
@@ -342,6 +343,7 @@
 .treeExcludeBtn:focus-visible {
   outline: var(--q-focus-w) solid var(--q-focus-ring);
   outline-offset: var(--q-focus-offset-mark);
+  box-shadow: var(--q-focus-shadow);
 }
 
 .treeExcludeBtn:disabled {
