@@ -30,6 +30,30 @@ import { decodeOutputSide, encodeOutputSide } from './spreadMath';
 const A4_LANDSCAPE_PT = { width: 841.89, height: 595.28 };
 
 /**
+ * Computes the output PDF page index for toggling the active sheet between front and back,
+ * respecting duplex mode and manual-duplex back-pass ordering.
+ */
+export function toggleSheetBackIndex(
+  sheetNum: number,
+  currentSide: 'front' | 'back',
+  totalSheets: number,
+  numPages: number,
+  duplexMode: 'duplex' | 'manual_duplex' | 'fronts_only' | 'backs_only',
+  reverseManualBacks: boolean,
+): number {
+  return Math.min(
+    numPages - 1,
+    encodeOutputSide(
+      sheetNum,
+      currentSide === 'back' ? 'front' : 'back',
+      totalSheets,
+      duplexMode,
+      reverseManualBacks,
+    ),
+  );
+}
+
+/**
  * Project generation whose book has been imposed at least once. The view never imposes on first
  * show; once a book has sheets, a later invalidation (page direction, undo) re-imposes on its own.
  * Module scope because the view unmounts whenever the canvas switches away from Sheets.
@@ -87,14 +111,17 @@ export function ImposedSheetView() {
     updateImposition: s.updateImposition,
     lowMemory: s.memoryProfile === 'low_memory',
   }));
-  const [moreOpen, setMoreOpen] = usePillMoreSheet(isPhone, ribbonSheetOpen, leftPaneOpen);
+  const [stageRef, stage] = useElementSize();
+  // Fold word tools (Guides + Zoom) into More on phones and narrow desktop stages (e.g. 760px
+  // with LeftPane or 1024px with TutorialRail) so the canvas bar never clips or overflows.
+  const foldTools = isPhone || (stage.width > 0 && stage.width < 560);
+  const [moreOpen, setMoreOpen] = usePillMoreSheet(foldTools, ribbonSheetOpen, isPhone && leftPaneOpen);
   const oversize = useOversizeInfo() !== null;
   // A PDF whose pages would print larger turned 90°: this view's scale banner carries the action.
   const turn = useSourceTurnSuggestion();
   const reimposeRequested = useRef(false);
   const [dismissedScaleKey, setDismissedScaleKey] = useState<string | null>(null);
   const zoomState = useFitZoom();
-  const [stageRef, stage] = useElementSize();
   const scrollStageRef = useRef<HTMLDivElement | null>(null);
   const { doc, numPages, error: pdfError } = usePdfDocument(imposedOutput?.pdfBytes ?? null);
   const sheetSize = usePdfPageSize(doc) ?? A4_LANDSCAPE_PT;
@@ -368,7 +395,7 @@ export function ImposedSheetView() {
             'data-quire-sheet-sides': pair ? 'both' : 'one',
           }}
           trailing={
-            isPhone ? (
+            foldTools ? (
               <>
                 <PillDivider />
                 <PillMoreButton open={moreOpen} onClick={() => setMoreOpen((v) => !v)} />
@@ -429,15 +456,13 @@ export function ImposedSheetView() {
                   testId="sheet-side-switch"
                   onClick={() =>
                     setActiveSheetIndex(
-                      Math.min(
-                        numPages - 1,
-                        encodeOutputSide(
-                          sheetNum,
-                          side === 'back' ? 'front' : 'back',
-                          totalSheets,
-                          duplexMode,
-                          reverseManualBacks,
-                        ),
+                      toggleSheetBackIndex(
+                        sheetNum,
+                        side,
+                        totalSheets,
+                        numPages,
+                        duplexMode,
+                        reverseManualBacks,
                       ),
                     )
                   }
@@ -449,14 +474,14 @@ export function ImposedSheetView() {
                   {duplexMode === 'fronts_only' ? t('impose.duplexFronts') : t('impose.duplexBacks')}
                 </QBadge>
               )}
-              {!isPhone && duplexMode === 'manual_duplex' && (
+              {!foldTools && duplexMode === 'manual_duplex' && (
                 <QBadge tone="neutral">
                   {side === 'front' ? t('canvas.passFronts') : t('canvas.passBacks')}
                 </QBadge>
               )}
             </>
           )}
-          {!isPhone && isScaled && imposedOutput?.scaleFactor !== undefined && (
+          {!foldTools && isScaled && imposedOutput?.scaleFactor !== undefined && (
             <>
               {pair && <PillDivider />}
               <QBadge tone="warn">
@@ -464,7 +489,7 @@ export function ImposedSheetView() {
               </QBadge>
             </>
           )}
-          {!isPhone && (
+          {!foldTools && (
             <>
               <PillDivider />
               <GuidesToggle />
@@ -478,7 +503,7 @@ export function ImposedSheetView() {
             </>
           )}
         </CanvasPill>
-        {isPhone && (
+        {foldTools && (
           <QSheet
             open={moreOpen}
             onOpenChange={setMoreOpen}

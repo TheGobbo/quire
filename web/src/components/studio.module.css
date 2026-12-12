@@ -216,6 +216,14 @@
   --q-ribbon-cmd-w: var(--q-ribbon-btn-w-wide);
 }
 
+/* Word-only desktop ribbon commands keep a glyph-sized box so their label stays on the shared baseline. */
+.ribbonGlyphSlot {
+  display: block;
+  width: var(--q-icon-size-command);
+  height: var(--q-icon-size-command);
+  flex: none;
+}
+
 /* Indeterminate progress thread along the bottom edge of the top bar. */
 .progressTrack {
   position: absolute;

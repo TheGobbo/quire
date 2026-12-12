@@ -4,7 +4,8 @@ import { closeTutorialGuide, openStudio, startTutorialFromWelcome } from './help
 
 /**
  * The ribbon grammar (web/src/ui/QToolbar.tsx), measured on every tab with a book open:
- * one-line command labels, one icon row and one label baseline for every command in every tab,
+ * uniform-width commands (`--q-ribbon-btn-w` or `--q-ribbon-btn-w-wide`) with up to two-line
+ * labels, one icon row and one first-line top + label baseline for every command in every tab,
  * one group-label baseline, equal clear space on both sides of each separator (measured both box
  * to box and ink to ink: a plain command's ink is its icon and label, a field's or a segmented
  * control's is its box),
@@ -20,7 +21,17 @@ const INK_TOLERANCE = 2;
 interface TabMetrics {
   tab: string;
   overflow: number;
-  commands: { id: string; iconTop: number; labelBottom: number; lines: number; clipped: boolean }[];
+  btnW: number;
+  btnWWide: number;
+  commands: {
+    id: string;
+    width: number;
+    iconTop: number;
+    firstLineTop: number;
+    labelBottom: number;
+    lines: number;
+    clipped: boolean;
+  }[];
   groupLabelBottoms: number[];
   bodies: { top: number; height: number }[];
   separators: { before: number; after: number }[];
@@ -36,6 +47,9 @@ function measureTab(page: Page, tab: string): Promise<TabMetrics> {
   return page.evaluate((tabId) => {
     const toolbar = document.querySelector<HTMLElement>(`[data-testid="ribbon-panel-${tabId}"]`)!;
     const rect = (el: Element) => el.getBoundingClientRect();
+    const rootStyle = getComputedStyle(document.documentElement);
+    const btnW = parseFloat(rootStyle.getPropertyValue('--q-ribbon-btn-w')) || 92;
+    const btnWWide = parseFloat(rootStyle.getPropertyValue('--q-ribbon-btn-w-wide')) || 104;
     const commands = [
       ...toolbar.querySelectorAll<HTMLElement>(
         '[data-q-slot="button"][data-q-variant="ribbon"], [data-q-slot="button"][data-q-variant="ribbonPrimary"]',
@@ -45,10 +59,15 @@ function measureTab(page: Page, tab: string): Promise<TabMetrics> {
       const icon = btn.firstElementChild!;
       const range = document.createRange();
       range.selectNodeContents(label);
-      const lineTops = new Set([...range.getClientRects()].map((r) => Math.round(r.top)));
+      const clientRects = [...range.getClientRects()].filter((r) => r.width > 0 && r.height > 0);
+      const lineTops = new Set(clientRects.map((r) => Math.round(r.top)));
+      const firstLineTop =
+        clientRects.length > 0 ? Math.min(...clientRects.map((r) => r.top)) : rect(label).top;
       return {
         id: btn.dataset.testid ?? label.textContent ?? '',
+        width: rect(btn).width,
         iconTop: rect(icon).top,
+        firstLineTop,
         labelBottom: rect(label).bottom,
         lines: lineTops.size,
         clipped: label.scrollWidth > label.clientWidth + 1 || btn.scrollWidth > btn.clientWidth + 1,
@@ -133,6 +152,8 @@ function measureTab(page: Page, tab: string): Promise<TabMetrics> {
     return {
       tab: tabId,
       overflow,
+      btnW,
+      btnWWide,
       commands,
       groupLabelBottoms: groups.map((g) => rect(g.querySelector('[data-q-slot="ribbon-group-label"]')!).bottom),
       bodies: groups.map((g) => {
@@ -161,6 +182,7 @@ for (const viewport of [
 
     let reference: {
       iconTop: number;
+      firstLineTop: number;
       labelBottom: number;
       groupLabelBottom: number;
       body: { top: number; height: number };
@@ -187,11 +209,19 @@ for (const viewport of [
 
       expect(m.commands.length, `${tab}: ribbon commands`).toBeGreaterThan(0);
       for (const c of m.commands) {
-        expect(c.lines, `${tab}/${c.id}: label on one line`).toBe(1);
+        expect(c.lines, `${tab}/${c.id}: label at least one line`).toBeGreaterThanOrEqual(1);
+        expect(c.lines, `${tab}/${c.id}: label within two lines`).toBeLessThanOrEqual(2);
         expect(c.clipped, `${tab}/${c.id}: label not clipped`).toBe(false);
+        const matchesTokenWidth =
+          Math.abs(c.width - m.btnW) <= 1 || Math.abs(c.width - m.btnWWide) <= 1;
+        expect(
+          matchesTokenWidth,
+          `${tab}/${c.id}: width ${c.width}px matches --q-ribbon-btn-w (${m.btnW}px) or --q-ribbon-btn-w-wide (${m.btnWWide}px)`,
+        ).toBe(true);
       }
       reference ??= {
         iconTop: m.commands[0].iconTop,
+        firstLineTop: m.commands[0].firstLineTop,
         labelBottom: m.commands[0].labelBottom,
         groupLabelBottom: m.groupLabelBottoms[0],
         body: m.bodies[0],
@@ -201,6 +231,10 @@ for (const viewport of [
       };
       for (const c of m.commands) {
         expect(Math.abs(c.iconTop - reference.iconTop), `${tab}/${c.id}: icon row`).toBeLessThanOrEqual(1);
+        expect(
+          Math.abs(c.firstLineTop - reference.firstLineTop),
+          `${tab}/${c.id}: first label line top`,
+        ).toBeLessThanOrEqual(1);
         expect(Math.abs(c.labelBottom - reference.labelBottom), `${tab}/${c.id}: label baseline`).toBeLessThanOrEqual(1);
       }
       for (const bottom of m.groupLabelBottoms) {

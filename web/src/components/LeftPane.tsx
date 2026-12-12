@@ -967,11 +967,7 @@ const ChapterRow = memo(function ChapterRow({
               role="checkbox"
               aria-checked={!excluded}
               className={`${styles.treeExcludeBtn} ${!excluded ? styles.treeExcludeBtnChecked : ''}`}
-              aria-label={
-                excluded
-                  ? t('pane.includeChapterAria', { title: nodeDisplayTitle(node) })
-                  : t('pane.excludeChapterAria', { title: nodeDisplayTitle(node) })
-              }
+              aria-label={t('pane.includeChapterAria', { title: nodeDisplayTitle(node) })}
               aria-busy={pending ? true : undefined}
               disabled={pending}
               data-q-tip={excluded ? t('pane.includeChapterTip') : t('pane.excludeChapterTip')}

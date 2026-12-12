@@ -415,9 +415,12 @@
   min-height: 0;
 }
 
-/* An icon button in a ribbon field row matches the field height (field widths live in inputs.module.css). */
+/* An icon button or segmented pair in a ribbon field row matches the 28px compact field height. */
 .toolbar .btn-xs.btn-iconOnly {
   min-height: 28px;
+}
+.toolbar [data-q-slot='segmented-item'] {
+  min-height: 22px;
 }
 
 /* A field block or switch stack before a command: its ragged text edge needs more air than the
@@ -533,6 +536,9 @@
   .toolbar .btn-xs.btn-iconOnly {
     min-height: 32px;
     min-width: 32px;
+  }
+  .toolbar [data-q-slot='segmented-item'] {
+    min-height: 28px;
   }
 
   .toolbarScroll {

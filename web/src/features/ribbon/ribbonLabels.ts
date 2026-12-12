@@ -61,6 +61,22 @@ function primaryLanguage(locale: string): string {
   return locale.trim().toLowerCase().split(/[-_]/)[0] || 'en';
 }
 
+function bindPhraseAtWordBoundaries(text: string, phrase: string): string {
+  const [first, second] = phrase.split(' ');
+  if (!first || !second) return text;
+  const words = text.split(' ');
+  const out: string[] = [];
+  for (let i = 0; i < words.length; i++) {
+    if (words[i] === first && words[i + 1] === second) {
+      out.push(`${first}${NBSP}${second}`);
+      i++;
+    } else {
+      out.push(words[i]);
+    }
+  }
+  return out.join(' ');
+}
+
 export function formatRibbonLabel(label: string, locale: string): FormattedRibbonLabel {
   const lang = primaryLanguage(locale);
   const shyMap = SHY_WORDS[lang];
@@ -74,9 +90,7 @@ export function formatRibbonLabel(label: string, locale: string): FormattedRibbo
   }
 
   for (const phrase of KEEP_PHRASES[lang] ?? []) {
-    if (text.includes(phrase)) {
-      text = text.split(phrase).join(phrase.replace(' ', NBSP));
-    }
+    text = bindPhraseAtWordBoundaries(text, phrase);
   }
 
   const wide = WIDE_LABELS[lang]?.has(label) ?? false;

@@ -234,10 +234,24 @@ export function CanvasViewSwitch() {
     };
 
     measure();
-    let observer: ResizeObserver | null = null;
+    let resizeObserver: ResizeObserver | null = null;
     if (typeof ResizeObserver !== 'undefined') {
-      observer = new ResizeObserver(measure);
-      observer.observe(bar);
+      resizeObserver = new ResizeObserver(measure);
+      resizeObserver.observe(bar);
+    }
+    let mutationObserver: MutationObserver | null = null;
+    if (typeof MutationObserver !== 'undefined') {
+      mutationObserver = new MutationObserver((records) => {
+        if (records.every((r) => wrap.contains(r.target))) return;
+        measure();
+      });
+      mutationObserver.observe(bar, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+        attributes: true,
+        attributeFilter: ['hidden'],
+      });
     }
     let cancelled = false;
     const fonts = document.fonts;
@@ -248,7 +262,8 @@ export function CanvasViewSwitch() {
     }
     return () => {
       cancelled = true;
-      observer?.disconnect();
+      resizeObserver?.disconnect();
+      mutationObserver?.disconnect();
     };
   }, [hasStructure, locale, canvasView, canEditText]);
 

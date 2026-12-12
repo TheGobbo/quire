@@ -81,8 +81,6 @@ export interface TutorialRow {
 
 export interface TutorialStep {
   id: StepId;
-  /** A reused studio label naming where the step happens. */
-  eyebrow: MessageKey;
   title: MessageKey;
   body: MessageKey;
   task: MessageKey;
@@ -156,7 +154,6 @@ async function ensureCompiled(get: () => StudioStore) {
 export const STEPS: readonly TutorialStep[] = [
   {
     id: 'spreads',
-    eyebrow: 'topbar.viewSpread',
     title: 'tutorial.step.spreads.title',
     body: 'tutorial.step.spreads.body',
     task: 'tutorial.step.spreads.task',
@@ -195,7 +192,6 @@ export const STEPS: readonly TutorialStep[] = [
   },
   {
     id: 'edit',
-    eyebrow: 'ribbon.tab.edit',
     title: 'tutorial.step.edit.title',
     body: 'tutorial.step.edit.body',
     task: 'tutorial.step.edit.task',
@@ -232,7 +228,6 @@ export const STEPS: readonly TutorialStep[] = [
   },
   {
     id: 'typeset',
-    eyebrow: 'ribbon.tab.typeset',
     title: 'tutorial.step.typeset.title',
     body: 'tutorial.step.typeset.body',
     task: 'tutorial.step.typeset.task',
@@ -276,7 +271,6 @@ export const STEPS: readonly TutorialStep[] = [
   },
   {
     id: 'inspect',
-    eyebrow: 'status.inspectorToggle',
     title: 'tutorial.step.inspect.title',
     body: 'tutorial.step.inspect.body',
     task: 'tutorial.step.inspect.task',
@@ -326,7 +320,6 @@ export const STEPS: readonly TutorialStep[] = [
   },
   {
     id: 'impose',
-    eyebrow: 'ribbon.tab.impose',
     title: 'tutorial.step.impose.title',
     body: 'tutorial.step.impose.body',
     task: 'tutorial.step.impose.task',
@@ -374,7 +367,6 @@ export const STEPS: readonly TutorialStep[] = [
   },
   {
     id: 'export',
-    eyebrow: 'impose.group.output',
     title: 'tutorial.step.export.title',
     body: 'tutorial.step.export.body',
     task: 'tutorial.step.export.task',

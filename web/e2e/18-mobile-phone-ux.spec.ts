@@ -311,10 +311,19 @@ test.describe('Mobile & phone UX invariants', () => {
       const ind = toolbar?.querySelector('[class*="pageIndicator"]')?.getBoundingClientRect();
       const next = toolbar?.querySelector('[data-testid="btn-next-sheet"]')?.getBoundingClientRect();
       const sw = toolbar?.querySelector('[data-testid="sheet-side-switch"]')?.getBoundingClientRect();
-      return { indRight: ind?.right ?? 0, nextLeft: next?.left ?? 0, swWidth: sw?.width ?? 0 };
+      return {
+        indRight: ind?.right ?? 0,
+        nextLeft: next?.left ?? 0,
+        nextRight: next?.right ?? 0,
+        swLeft: sw?.left ?? 0,
+        swWidth: sw?.width ?? 0,
+        swHeight: sw?.height ?? 0,
+      };
     });
     expect(pillGeom.indRight).toBeLessThanOrEqual(pillGeom.nextLeft + 1);
-    expect(pillGeom.swWidth).toBeGreaterThanOrEqual(72);
+    expect(pillGeom.nextRight).toBeLessThanOrEqual(pillGeom.swLeft + 1);
+    expect(pillGeom.swHeight).toBeGreaterThanOrEqual(26);
+    expect(pillGeom.swWidth).toBeGreaterThanOrEqual(36);
     await swipeTouch(page, '[data-testid="imposed-sheet-stage"]', -120, 2);
     await expect(page.getByTestId('imposed-toolbar')).toHaveAttribute('data-quire-sheet-side', 'back');
 
@@ -783,11 +792,20 @@ test.describe('Mobile & phone UX invariants', () => {
     await imposeSheets.click();
     await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible({ timeout: 40_000 });
 
-    // A phone stage is too narrow to show both sides at full scale: one side and the switch.
+    // A phone stage is too narrow to show both sides at full scale: one side and the Back toggle.
     const toolbar = page.getByTestId('imposed-toolbar');
+    const backToggle = page.getByTestId('sheet-side-switch');
     await expect(toolbar).toHaveAttribute('data-quire-sheet-sides', 'one');
     await expect(page.locator('[data-testid^="imposed-side-"]')).toHaveCount(1);
-    await expect(page.getByTestId('sheet-side-switch')).toBeVisible();
+    await expect(backToggle).toBeVisible();
+    await expect(backToggle).toHaveAttribute('aria-pressed', 'false');
+    await expect(toolbar).toHaveAttribute('data-quire-sheet-side', 'front');
+    await backToggle.click();
+    await expect(backToggle).toHaveAttribute('aria-pressed', 'true');
+    await expect(toolbar).toHaveAttribute('data-quire-sheet-side', 'back');
+    await backToggle.click();
+    await expect(backToggle).toHaveAttribute('aria-pressed', 'false');
+    await expect(toolbar).toHaveAttribute('data-quire-sheet-side', 'front');
     await page.getByTestId('btn-next-sheet').click();
     await expect(toolbar).toHaveAttribute('data-quire-sheet-side', 'back');
     await expect(toolbar).toHaveAttribute('data-quire-sheet-index', '1');

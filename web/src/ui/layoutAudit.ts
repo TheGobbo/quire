@@ -604,7 +604,7 @@ export function measureLayout(): LayoutMeasurements {
     if (!shown(el) || el.clientWidth === 0) continue;
     const lines = el.dataset.qSlot === 'ribbon-label' ? lineCount(el) : 1;
     const reason =
-      el.scrollWidth > el.clientWidth + 1 ? 'content' : lines > 1 ? 'wrap' : cutByViewport(el) ? 'viewport' : null;
+      el.scrollWidth > el.clientWidth + 1 ? 'content' : lines > 2 ? 'wrap' : cutByViewport(el) ? 'viewport' : null;
     if (reason) {
       clippedControls.push({
         ...target(el),

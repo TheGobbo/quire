@@ -70,7 +70,6 @@ describe('tutorial steps', () => {
   it('names every step and row with a key that exists in en.json', () => {
     const en = flatKeys(enMessages as Record<string, unknown>);
     const used = STEPS.flatMap((step) => [
-      step.eyebrow,
       step.title,
       step.body,
       step.task,

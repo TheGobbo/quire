@@ -112,6 +112,8 @@ describe('ribbon two-line label formatting', () => {
     expect(formatRibbonLabel(esMessages['impose.signaturesMap'], 'es').text).toBe(
       'Mapa de cuadernillos',
     );
+    // Function-word binding respects word boundaries ("e substituir" must not match inside "de substituir").
+    expect(formatRibbonLabel('Modo de substituir', 'pt-BR').text).toBe('Modo de substituir');
   });
 
   it('marks wide commands and preserves explicit ariaLabel overrides', () => {
