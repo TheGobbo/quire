@@ -340,7 +340,7 @@ test.describe('RTL Isolation & @ui-sdk/react/agent Bridge', () => {
       document.querySelector('[data-testid="top-bar"]')!.append(overlap);
 
       const dialogBody = document.querySelector<HTMLElement>(
-        '[data-testid="settings-dialog"] [data-q-dialog-body]',
+        '[data-testid="settings-dialog"] [data-q-slot="options-scroll"]',
       )!;
       const watch = document.createElement('div');
       watch.dataset.testid = 'qa-watch';
@@ -378,7 +378,7 @@ test.describe('RTL Isolation & @ui-sdk/react/agent Bridge', () => {
       expect.stringMatching(/^top-bar:(btn-settings:qa-overlap-button|qa-overlap-button:btn-settings)$/),
     ]);
     expect(planted.belowFold).toEqual(
-      expect.objectContaining({ container: 'dialog-body', hiddenPx: expect.any(Number) }),
+      expect.objectContaining({ containerScrollable: true, hiddenPx: expect.any(Number) }),
     );
     expect(planted.belowFold!.hiddenPx).toBeGreaterThan(1000);
     expect(planted.overlays).toContainEqual({

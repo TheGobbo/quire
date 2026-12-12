@@ -345,11 +345,13 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
     await page.getByTestId('btn-settings').click();
     await expect(page.getByTestId('settings-dialog')).toBeVisible();
     if (testInfo.project.name === 'local-native') {
+      await openOptionsSection(page, 'mcp', 'settings-dialog');
       await expect(page.getByTestId('settings-mcp-url-block')).toContainText('codex mcp add quire');
       await page.getByTestId('mcp-provider-antigravity').click();
       await expect(page.getByTestId('settings-mcp-url-block')).toContainText('serverUrl');
       await page.getByTestId('mcp-provider-claude').click();
       await expect(page.getByTestId('settings-mcp-url-block')).toContainText('claude mcp add');
+      await openOptionsSection(page, 'customTheme', 'settings-dialog');
       await expect(page.getByTestId('settings-upload-theme-css')).toBeVisible();
       await expect(page.getByTestId('settings-download-theme-template')).toBeVisible();
     }
@@ -598,11 +600,13 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
     ].join('\n');
 
     try {
+      await openOptionsSection(page, 'customTheme', 'settings-dialog');
       await page.getByTestId('settings-theme-file-input').setInputFiles({
         name: 'theme.css',
         mimeType: 'text/css',
         buffer: Buffer.from(customCss, 'utf8'),
       });
+      await openOptionsSection(page, 'appearance', 'settings-dialog');
       await expect(page.getByTestId('settings-accent-theme-override-hint')).toBeVisible({
         timeout: 10_000,
       });
@@ -616,13 +620,16 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
         .poll(async () => readResolvedAccent())
         .toEqual({ color: 'rgb(144, 202, 249)', fill: 'rgb(21, 101, 192)' });
     } finally {
+      await openOptionsSection(page, 'customTheme', 'settings-dialog');
       const resetBtn = page.getByTestId('settings-reset-theme-css');
       if (await resetBtn.isVisible().catch(() => false)) {
         await resetBtn.click();
+        await openOptionsSection(page, 'appearance', 'settings-dialog');
         await expect(page.getByTestId('settings-accent-theme-override-hint')).toHaveCount(0, {
           timeout: 10_000,
         });
       }
+      await openOptionsSection(page, 'appearance', 'settings-dialog');
       await page.getByTestId('settings-accent-garnet').click().catch(() => {});
     }
   });

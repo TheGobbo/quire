@@ -511,6 +511,14 @@
   grid-template-columns: var(--q-opt-rail-w) minmax(0, 1fr);
 }
 
+/* Below xl the dialog sets only a max-height: the body and the scroller take their content's
+   height up to it, then scroll. */
+.optFitContent,
+.optFitContent .optScrollWrap,
+.optFitContent .optScroll {
+  flex: 1 1 auto;
+}
+
 /* ---- Left section / subject rail -------------------------------------------------------------- */
 
 .optRail {

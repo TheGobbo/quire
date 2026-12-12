@@ -268,6 +268,7 @@ test.describe('Locale: Studio Settings and Command Palette', () => {
       await page.getByTestId('btn-settings').click();
       const settings = page.getByTestId('settings-dialog');
       await expect(settings).toBeVisible();
+      await openOptionsSection(page, 'language', 'settings-dialog');
       await page.getByTestId('settings-locale-select').click();
       await page.getByRole('option', { name: label, exact: true }).click();
       await expect(page.locator('html')).toHaveAttribute('lang', code);

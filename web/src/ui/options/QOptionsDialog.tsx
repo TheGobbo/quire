@@ -333,6 +333,7 @@ export function QOptionsDialog<
     styles.optBody,
     hasRail ? styles.optHasRail : '',
     !preview ? styles.optPlain : '',
+    size !== 'xl' ? styles.optFitContent : '',
   ]
     .filter(Boolean)
     .join(' ');

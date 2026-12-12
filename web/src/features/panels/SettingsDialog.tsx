@@ -6,7 +6,7 @@ import {
   type DiagnosticReportInput,
   splitStructureWarnings,
 } from '@/client/diagnosticReport';
-import type { MemoryProfile, RuntimeInfo } from '@/client/types';
+import type { RuntimeInfo } from '@/client/types';
 import {
   APP_VERSION,
   buildGithubIssueUrl,
@@ -19,11 +19,17 @@ import studioStyles from '@/components/studio.module.css';
 import { useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
 import { ACCENT_PRESETS, customAccentHex, makeCustomAccent } from '@/theme/accents';
-import { type ThemePreference, useTheme } from '@/theme/ThemeProvider';
-import { QBadge, QButton, QDialog, QSectionHeading, QSegmentedControl, QSelect, scrollElementIntoContainer } from '@/ui';
+import { useTheme } from '@/theme/ThemeProvider';
+import { QBadge, QButton, QOptionsDialog } from '@/ui';
+import {
+  buildSettingsDialogSections,
+  SETTINGS_FOCUS_SELECTORS,
+  settingsCompileLimitChoice,
+  settingsCompileLimitOverride,
+  type SettingsDialogValues,
+  type SettingsMcpProvider,
+} from './settingsDialog.options';
 import styles from './SettingsDialog.module.css';
-
-type McpProviderId = 'codex' | 'antigravity' | 'claude' | 'json';
 
 export interface McpConnectionConfig {
   mcpUrl: string;
@@ -156,7 +162,7 @@ export function SettingsDialog() {
     ready: false,
     value: undefined,
   });
-  const [mcpProvider, setMcpProvider] = useState<McpProviderId>('codex');
+  const [mcpProvider, setMcpProvider] = useState<SettingsMcpProvider>('codex');
   const [themeBusy, setThemeBusy] = useState(false);
 
   const [checking, setChecking] = useState(false);
@@ -230,16 +236,11 @@ export function SettingsDialog() {
     }
   };
 
-  // Opening from an error toast's "Details" scrolls straight to Diagnostics.
+  // Opening on a section (an error toast's "Details", "Raise limit") reveals it through
+  // `revealSelector`; the request is spent once the dialog has rendered with it.
   useEffect(() => {
-    if (!settingsOpen || settingsFocus !== 'diagnostics') return;
-    const frame = window.requestAnimationFrame(() => {
-      const target = document.querySelector('[data-testid="settings-diagnostics"]');
-      if (target) {
-        scrollElementIntoContainer(target, { block: 'start', behavior: 'smooth' });
-      }
-      setSettingsFocus(null);
-    });
+    if (!settingsOpen || settingsFocus === null) return;
+    const frame = window.requestAnimationFrame(() => setSettingsFocus(null));
     return () => window.cancelAnimationFrame(frame);
   }, [settingsOpen, settingsFocus, setSettingsFocus]);
 
@@ -348,514 +349,376 @@ export function SettingsDialog() {
     }
   };
 
+
+  const values: SettingsDialogValues = {
+    theme: preference,
+    locale,
+    memoryProfile,
+    compileLimit: settingsCompileLimitChoice(maxCompilePagesOverride),
+    mcpProvider,
+  };
+
+  const handleChange = (patch: Partial<SettingsDialogValues>) => {
+    if (patch.theme !== undefined) setPreference(patch.theme);
+    if (patch.locale !== undefined) void setLocale(patch.locale);
+    if (patch.memoryProfile !== undefined) setMemoryProfile(patch.memoryProfile);
+    if (patch.compileLimit !== undefined) {
+      void setMaxCompilePagesOverride(settingsCompileLimitOverride(patch.compileLimit));
+    }
+    if (patch.mcpProvider !== undefined) setMcpProvider(patch.mcpProvider);
+  };
+
+  const openDownloadView = () => {
+    setSettingsOpen(false);
+    setRoute('download');
+  };
+
+  const renderAccent = () => (
+    <div
+      className={styles.swatchGroup}
+      role="group"
+      aria-label={t('settings.accent')}
+      data-testid="settings-accent-group"
+    >
+      {ACCENT_PRESETS.map((preset) => {
+        const selected = accent === preset.id;
+        const label = t(preset.labelKey);
+        return (
+          <button
+            key={preset.id}
+            type="button"
+            aria-pressed={selected}
+            aria-label={label}
+            data-q-tip={label}
+            data-testid={`settings-accent-${preset.id}`}
+            className={`${styles.swatch} ${selected ? styles.swatchActive : ''}`}
+            style={{ background: resolved === 'dark' ? preset.darkFill : preset.lightFill }}
+            onClick={() => setAccent(preset.id)}
+          >
+            {selected && <Check size={12} color="var(--q-ink-on-accent)" aria-hidden="true" />}
+          </button>
+        );
+      })}
+      <label
+        className={`${styles.customWell} ${customHex ? `${styles.customWellActive} ${styles.swatchActive}` : ''}`}
+        data-q-tip={t('settings.accentCustomTip')}
+      >
+        <input
+          type="color"
+          className={styles.customInput}
+          value={customHex ?? (resolved === 'dark' ? ACCENT_PRESETS[0].darkFill : ACCENT_PRESETS[0].lightFill)}
+          aria-label={t('settings.accentCustom')}
+          data-testid="settings-accent-custom"
+          onChange={(e) => {
+            setAccent(makeCustomAccent(e.target.value));
+          }}
+        />
+        {customHex ? (
+          <Check size={12} color="var(--q-ink-on-accent)" aria-hidden="true" />
+        ) : (
+          <Palette size={12} aria-hidden="true" />
+        )}
+      </label>
+    </div>
+  );
+
+  const renderCustomTheme = () => (
+    <div className={styles.stack}>
+      <div className={styles.actionsRow}>
+        <QBadge tone={runtime?.customThemeCssPresent ? 'ok' : 'neutral'}>
+          {runtime?.customThemeCssPresent ? t('settings.themeActive') : t('settings.themeDefault')}
+        </QBadge>
+        <input
+          ref={themeFileInputRef}
+          type="file"
+          accept=".css,text/css"
+          className={styles.hiddenInput}
+          data-testid="settings-theme-file-input"
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            if (f) void handleUploadThemeCss(f);
+            e.currentTarget.value = '';
+          }}
+        />
+        <QButton
+          variant="secondary"
+          size="xs"
+          icon={<Upload size={12} />}
+          busy={themeBusy}
+          title={t('settings.themeUploadTip')}
+          testId="settings-upload-theme-css"
+          onClick={() => themeFileInputRef.current?.click()}
+        >
+          {t('settings.themeUpload')}
+        </QButton>
+        <QButton
+          variant="ghost"
+          size="xs"
+          icon={<Download size={12} />}
+          title={t('settings.themeTemplateTip')}
+          testId="settings-download-theme-template"
+          onClick={handleDownloadThemeTemplate}
+        >
+          {t('settings.themeTemplate')}
+        </QButton>
+        {runtime?.customThemeCssPresent && (
+          <QButton
+            variant="ghost"
+            size="xs"
+            icon={<Trash2 size={12} />}
+            disabled={themeBusy}
+            title={t('settings.themeResetTip')}
+            testId="settings-reset-theme-css"
+            onClick={() => void handleResetThemeCss()}
+          >
+            {t('settings.themeReset')}
+          </QButton>
+        )}
+      </div>
+      <span className={styles.metaText}>
+        {runtime?.customThemeCssPresent
+          ? t('settings.customThemePresent', {
+              path: runtime.customThemeCssPath ?? 'theme.css',
+            })
+          : t('settings.customThemeHint', {
+              path: runtime?.customThemeCssPath ?? '~/.local/share/quire/theme.css',
+            })}
+      </span>
+    </div>
+  );
+
+  const mcpSnippetFor = (provider: SettingsMcpProvider) =>
+    provider === 'codex'
+      ? codexCmd
+      : provider === 'antigravity'
+        ? antigravityJson
+        : provider === 'claude'
+          ? claudeCmd
+          : mcpJsonSnippet;
+
+  const renderMcpActions = ({ mcpProvider: provider }: SettingsDialogValues) => (
+    <div className={styles.actionsRow}>
+      <QButton
+        variant="ghost"
+        size="xs"
+        testId="settings-copy-mcp-url"
+        icon={copiedKey === 'url' ? <Check size={12} /> : <Copy size={12} />}
+        onClick={() => void copyText('url', mcpUrl)}
+      >
+        {t('settings.copyMcpUrl')}
+      </QButton>
+      <QButton
+        variant="secondary"
+        size="xs"
+        testId="settings-copy-mcp-snippet"
+        icon={copiedKey === provider ? <Check size={12} /> : <Copy size={12} />}
+        onClick={() => void copyText(provider, mcpSnippetFor(provider))}
+      >
+        {provider === 'codex'
+          ? t('settings.copyCodexCli')
+          : provider === 'claude'
+            ? t('settings.copyClaudeCmd')
+            : t('settings.copyConfig')}
+      </QButton>
+    </div>
+  );
+
+  const renderMcpSnippet = ({ mcpProvider: provider }: SettingsDialogValues) => (
+    <div className={styles.stack}>
+      {provider === 'antigravity' && (
+        <span className={styles.metaText}>{t('settings.mcpAntigravityHint')}</span>
+      )}
+      <pre className={styles.codeBlock} data-testid="settings-mcp-url-block">
+        {mcpSnippetFor(provider)}
+      </pre>
+      {provider === 'codex' && (
+        <>
+          <span className={styles.metaText}>{t('settings.mcpCodexTomlHint')}</span>
+          <pre className={styles.codeBlock}>{codexToml}</pre>
+        </>
+      )}
+    </div>
+  );
+
+  const renderDiagnosticsActions = () => (
+    <div className={styles.diagActionsGrid}>
+      <QButton
+        variant="secondary"
+        size="xs"
+        testId="settings-copy-report"
+        icon={copiedKey === 'report' ? <Check size={13} /> : <Copy size={13} />}
+        onClick={() => void handleCopyReport()}
+      >
+        {t('settings.copyReport')}
+      </QButton>
+      <QButton
+        variant="secondary"
+        size="xs"
+        testId="settings-save-report"
+        icon={<Download size={13} />}
+        onClick={() => void handleSaveReport()}
+      >
+        {t('settings.saveReport')}
+      </QButton>
+      <QButton
+        variant="secondary"
+        size="xs"
+        testId="settings-github-issues"
+        title={t('settings.reportOnGithubTip')}
+        icon={<ExternalLink size={13} />}
+        className={styles.diagGithubBtn}
+        onClick={handleReportOnGithub}
+      >
+        {t('settings.reportOnGithub')}
+      </QButton>
+    </div>
+  );
+
+  const renderDiagnosticsLog = () => (
+    <>
+      <div className={styles.metaText}>{t('settings.diagnosticsHint')}</div>
+      <div className={styles.metaText}>
+        {problemLog.length > 0
+          ? tp('settings.diagnosticsCount', problemLog.length)
+          : t('settings.diagnosticsEmpty')}
+        {importWarningCount > 0 && <> · {tp('settings.diagnosticsWarnings', importWarningCount)}</>}
+      </div>
+      {problemLog.length > 0 && (
+        <div className={styles.diffList} data-testid="settings-problem-log">
+          {problemLog.slice(0, 8).map((p) => (
+            <div key={p.id} className={styles.diffItem}>
+              <span>
+                <span className="q-mono">{formatDate(Math.floor(p.at / 1000))}</span>
+                {p.context ? ` · ${p.context}` : ''}
+              </span>
+              <strong>{p.message}</strong>
+              <details open={p.rawIsCause}>
+                <summary>{t('settings.diagnosticsEngineText')}</summary>
+                <pre className={`${styles.codeBlock} ${styles.codeBlockWrap}`}>{p.raw}</pre>
+              </details>
+            </div>
+          ))}
+          <div>
+            <QButton
+              variant="ghost"
+              size="xs"
+              icon={<Trash2 size={13} />}
+              testId="settings-clear-problems"
+              onClick={clearProblemLog}
+            >
+              {t('settings.clearProblems')}
+            </QButton>
+          </div>
+        </div>
+      )}
+    </>
+  );
+
+  const renderRuntime = () => (
+    <div className={styles.actionsRow}>
+      <QBadge tone="accent">
+        {isNative ? t('settings.runtimeNative') : t('settings.runtimeBrowser')}
+      </QBadge>
+      {!isNative && (
+        <QButton
+          variant="secondary"
+          size="xs"
+          icon={<Download size={13} />}
+          onClick={openDownloadView}
+        >
+          {t('file.downloadNative')}
+        </QButton>
+      )}
+    </div>
+  );
+
+  const renderVersion = () => (
+    <div className={studioStyles.blockCardHeader}>
+      <span className={styles.metaText}>
+        {t('settings.currentVersion', { version: currentVersion })} · {t('settings.noPhoneHome')}
+      </span>
+      <QButton
+        variant="secondary"
+        size="sm"
+        disabled={checking}
+        testId="settings-check-updates"
+        icon={<RefreshCw size={13} />}
+        onClick={() => void handleCheckUpdates()}
+      >
+        {checking ? t('settings.checkingUpdates') : t('settings.checkUpdates')}
+      </QButton>
+    </div>
+  );
+
+  const renderUpdateResult = () => {
+    if (updateState.kind === 'up_to_date') {
+      return (
+        <div className={studioStyles.diagRow} data-testid="settings-update-result">
+          <span>{t('settings.upToDateShort')}</span>
+          <QBadge tone="ok">{updateState.latest}</QBadge>
+        </div>
+      );
+    }
+    if (updateState.kind === 'available') {
+      return (
+        <div
+          className={`${studioStyles.banner} ${studioStyles.bannerAccent}`}
+          data-testid="settings-update-result"
+        >
+          <span>
+            {isNative
+              ? t('settings.updateAvailable', {
+                  latest: updateState.manifest.version,
+                  current: currentVersion,
+                })
+              : t('settings.desktopReleaseAvailable', {
+                  latest: updateState.manifest.version,
+                })}
+          </span>
+          <QButton variant="primary" size="xs" onClick={openDownloadView}>
+            {t('common.download')}
+          </QButton>
+        </div>
+      );
+    }
+    if (updateState.kind === 'error') {
+      return (
+        <div className={studioStyles.diagRow} data-testid="settings-update-result">
+          <span className={styles.errorText}>{t('settings.updateOffline')}</span>
+        </div>
+      );
+    }
+    return null;
+  };
+
+  const sections = buildSettingsDialogSections({
+    t,
+    locales,
+    isNative,
+    customThemeCssPresent: Boolean(runtime?.customThemeCssPresent),
+    renderAccent,
+    renderRuntime,
+    renderCustomTheme,
+    renderMcpActions,
+    renderMcpSnippet,
+    renderDiagnosticsActions,
+    renderDiagnosticsLog,
+    renderVersion,
+    renderUpdateResult,
+  });
+
   return (
-    <QDialog
+    <QOptionsDialog<SettingsDialogValues>
       open={settingsOpen}
       onOpenChange={setSettingsOpen}
       title={t('settings.title')}
-      wide
+      size="lg"
       testId="settings-dialog"
-      footer={
-        <QButton variant="secondary" size="sm" onClick={() => setSettingsOpen(false)}>
-          {t('common.close')}
-        </QButton>
-      }
-    >
-      <div className={styles.stack}>
-        {/* Runtime Mode */}
-        <section className={styles.section}>
-          <QSectionHeading
-            ruled
-            badge={
-              <QBadge tone="accent">
-                {isNative ? t('settings.runtimeNative') : t('settings.runtimeBrowser')}
-              </QBadge>
-            }
-          >
-            {t('settings.runtime')}
-          </QSectionHeading>
-          {!isNative && (
-            <div className={`${studioStyles.banner} ${studioStyles.bannerWarn}`}>
-              <span className={styles.bannerText}>{t('settings.browserDisclaimer')}</span>
-              <QButton
-                variant="secondary"
-                size="xs"
-                icon={<Download size={13} />}
-                onClick={() => {
-                  setSettingsOpen(false);
-                  setRoute('download');
-                }}
-              >
-                {t('file.downloadNative')}
-              </QButton>
-            </div>
-          )}
-        </section>
-
-        {/* Appearance & Language */}
-        <section className={studioStyles.formGrid}>
-          <div className={styles.sectionTight}>
-            <QSectionHeading ruled>{t('settings.appearance')}</QSectionHeading>
-            <div>
-              <QSegmentedControl<ThemePreference>
-                value={preference}
-                label={t('settings.appearance')}
-                ariaLabel={t('settings.appearance')}
-                testId="settings-theme-control"
-                options={[
-                  { value: 'light', label: t('settings.themeLight') },
-                  { value: 'dark', label: t('settings.themeDark') },
-                  { value: 'system', label: t('settings.themeSystem') },
-                ]}
-                onChange={setPreference}
-              />
-            </div>
-
-            <div className={styles.accentRow}>
-              <span className={studioStyles.optLabel}>{t('settings.accent')}</span>
-              <div
-                className={styles.swatchGroup}
-                role="group"
-                aria-label={t('settings.accent')}
-                data-testid="settings-accent-group"
-              >
-                {ACCENT_PRESETS.map((preset) => {
-                  const selected = accent === preset.id;
-                  const label = t(preset.labelKey);
-                  return (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      aria-pressed={selected}
-                      aria-label={label}
-                      data-q-tip={label}
-                      data-testid={`settings-accent-${preset.id}`}
-                      className={`${styles.swatch} ${selected ? styles.swatchActive : ''}`}
-                      style={{ background: resolved === 'dark' ? preset.darkFill : preset.lightFill }}
-                      onClick={() => setAccent(preset.id)}
-                    >
-                      {selected && <Check size={12} color="var(--q-ink-on-accent)" aria-hidden="true" />}
-                    </button>
-                  );
-                })}
-                <label
-                  className={`${styles.customWell} ${customHex ? `${styles.customWellActive} ${styles.swatchActive}` : ''}`}
-                  data-q-tip={t('settings.accentCustomTip')}
-                >
-                  <input
-                    type="color"
-                    className={styles.customInput}
-                    value={customHex ?? (resolved === 'dark' ? ACCENT_PRESETS[0].darkFill : ACCENT_PRESETS[0].lightFill)}
-                    aria-label={t('settings.accentCustom')}
-                    data-testid="settings-accent-custom"
-                    onChange={(e) => {
-                      setAccent(makeCustomAccent(e.target.value));
-                    }}
-                  />
-                  {customHex ? (
-                    <Check size={12} color="var(--q-ink-on-accent)" aria-hidden="true" />
-                  ) : (
-                    <Palette size={12} aria-hidden="true" />
-                  )}
-                </label>
-              </div>
-              {runtime?.customThemeCssPresent && (
-                <span
-                  className={studioStyles.optHint}
-                  data-testid="settings-accent-theme-override-hint"
-                >
-                  {t('settings.accentThemeOverrideHint')}
-                </span>
-              )}
-            </div>
-          </div>
-
-          <div className={styles.sectionTight}>
-            <QSectionHeading ruled>{t('settings.language')}</QSectionHeading>
-            <QSelect
-              value={locale}
-              ariaLabel={t('settings.language')}
-              testId="settings-locale-select"
-              options={locales.map((l) => ({ value: l.code, label: l.label }))}
-              onChange={(code) => void setLocale(code)}
-            />
-          </div>
-        </section>
-
-        {/* Memory & Performance tradeoff */}
-        <section className={styles.section}>
-          <QSectionHeading ruled>{t('settings.memoryTitle')}</QSectionHeading>
-          <div>
-            <QSegmentedControl<MemoryProfile>
-              value={memoryProfile}
-              label={t('settings.memoryTitle')}
-              ariaLabel={t('settings.memoryTitle')}
-              testId="settings-memory-profile"
-              options={[
-                {
-                  value: 'low_memory',
-                  label: t('settings.memoryLow'),
-                  title: t('settings.memoryLowHint'),
-                  testId: 'memory-profile-low',
-                },
-                {
-                  value: 'balanced',
-                  label: t('settings.memoryBalanced'),
-                  title: t('settings.memoryBalancedHint'),
-                  testId: 'memory-profile-balanced',
-                },
-                {
-                  value: 'fast',
-                  label: t('settings.memoryFast'),
-                  title: t('settings.memoryFastHint'),
-                  testId: 'memory-profile-fast',
-                },
-              ]}
-              onChange={setMemoryProfile}
-            />
-          </div>
-
-          <div className={styles.fieldBlock}>
-            <QSelect<string>
-              label={t('settings.compileLimitTitle')}
-              ariaLabel={t('settings.compileLimitTitle')}
-              value={maxCompilePagesOverride === null ? 'default' : String(maxCompilePagesOverride)}
-              testId="settings-compile-limit"
-              options={[
-                {
-                  value: 'default',
-                  label:
-                    memoryProfile === 'low_memory'
-                      ? t('settings.compileLimitDefaultLow')
-                      : t('settings.compileLimitDefault'),
-                },
-                { value: '3000', label: t('settings.compileLimit3000') },
-                { value: '5000', label: t('settings.compileLimit5000') },
-                { value: '0', label: t('settings.compileLimitUnlimited') },
-              ]}
-              onChange={(val) => {
-                if (val === 'default') void setMaxCompilePagesOverride(null);
-                else void setMaxCompilePagesOverride(Number(val));
-              }}
-            />
-            {maxCompilePagesOverride !== null && (
-              <div
-                className={`${studioStyles.banner} ${studioStyles.bannerWarn}`}
-                data-testid="settings-compile-limit-warning"
-              >
-                <span className={styles.bannerText}>
-                  {isNative
-                    ? t('settings.compileLimitWarnNative')
-                    : t('settings.compileLimitWarnWasm')}
-                </span>
-              </div>
-            )}
-          </div>
-        </section>
-
-        {/* Custom Theme CSS (Local Native) */}
-        {isNative && (
-          <section className={styles.section} data-testid="settings-custom-theme">
-            <QSectionHeading
-              ruled
-              badge={
-                <QBadge tone={runtime.customThemeCssPresent ? 'ok' : 'neutral'}>
-                  {runtime.customThemeCssPresent ? t('settings.themeActive') : t('settings.themeDefault')}
-                </QBadge>
-              }
-            >
-              {t('settings.customTheme')}
-            </QSectionHeading>
-            <div className={styles.actionsRow}>
-              <input
-                ref={themeFileInputRef}
-                type="file"
-                accept=".css,text/css"
-                className={styles.hiddenInput}
-                data-testid="settings-theme-file-input"
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  if (f) void handleUploadThemeCss(f);
-                  e.currentTarget.value = '';
-                }}
-              />
-              <QButton
-                variant="secondary"
-                size="xs"
-                icon={<Upload size={12} />}
-                busy={themeBusy}
-                title={t('settings.themeUploadTip')}
-                testId="settings-upload-theme-css"
-                onClick={() => themeFileInputRef.current?.click()}
-              >
-                {t('settings.themeUpload')}
-              </QButton>
-              <QButton
-                variant="ghost"
-                size="xs"
-                icon={<Download size={12} />}
-                title={t('settings.themeTemplateTip')}
-                testId="settings-download-theme-template"
-                onClick={handleDownloadThemeTemplate}
-              >
-                {t('settings.themeTemplate')}
-              </QButton>
-              {runtime.customThemeCssPresent && (
-                <QButton
-                  variant="ghost"
-                  size="xs"
-                  icon={<Trash2 size={12} />}
-                  disabled={themeBusy}
-                  title={t('settings.themeResetTip')}
-                  testId="settings-reset-theme-css"
-                  onClick={() => void handleResetThemeCss()}
-                >
-                  {t('settings.themeReset')}
-                </QButton>
-              )}
-            </div>
-            <span className={studioStyles.optHint}>
-              {runtime.customThemeCssPresent
-                ? t('settings.customThemePresent', {
-                    path: runtime.customThemeCssPath ?? 'theme.css',
-                  })
-                : t('settings.customThemeHint', {
-                    path: runtime.customThemeCssPath ?? '~/.local/share/quire/theme.css',
-                  })}
-            </span>
-          </section>
-        )}
-
-        {/* Local MCP Server */}
-        {isNative && (
-          <section className={styles.section} data-testid="settings-mcp-section">
-            <QSectionHeading ruled>{t('settings.mcpTitle')}</QSectionHeading>
-            <div className={styles.actionsRow}>
-              <QButton
-                variant="ghost"
-                size="xs"
-                testId="settings-copy-mcp-url"
-                icon={copiedKey === 'url' ? <Check size={12} /> : <Copy size={12} />}
-                onClick={() => void copyText('url', mcpUrl)}
-              >
-                {t('settings.copyMcpUrl')}
-              </QButton>
-              <QButton
-                variant="secondary"
-                size="xs"
-                testId="settings-copy-mcp-snippet"
-                icon={copiedKey === mcpProvider ? <Check size={12} /> : <Copy size={12} />}
-                onClick={() => {
-                  const snippet =
-                    mcpProvider === 'codex'
-                      ? codexCmd
-                      : mcpProvider === 'antigravity'
-                        ? antigravityJson
-                        : mcpProvider === 'claude'
-                          ? claudeCmd
-                          : mcpJsonSnippet;
-                  void copyText(mcpProvider, snippet);
-                }}
-              >
-                {mcpProvider === 'codex'
-                  ? t('settings.copyCodexCli')
-                  : mcpProvider === 'claude'
-                    ? t('settings.copyClaudeCmd')
-                    : t('settings.copyConfig')}
-              </QButton>
-            </div>
-
-            <div>
-              <QSegmentedControl<McpProviderId>
-                value={mcpProvider}
-                label={t('settings.mcpProviderAria')}
-                ariaLabel={t('settings.mcpProviderAria')}
-                testId="settings-mcp-provider"
-                onChange={setMcpProvider}
-                options={[
-                  { value: 'codex', label: t('settings.mcpProviderCodex'), testId: 'mcp-provider-codex' },
-                  {
-                    value: 'antigravity',
-                    label: t('settings.mcpProviderAntigravity'),
-                    testId: 'mcp-provider-antigravity',
-                  },
-                  { value: 'claude', label: t('settings.mcpProviderClaude'), testId: 'mcp-provider-claude' },
-                  { value: 'json', label: t('settings.mcpProviderJson'), testId: 'mcp-provider-json' },
-                ]}
-              />
-            </div>
-
-            {mcpProvider === 'codex' && (
-              <>
-                <pre className={styles.codeBlock} data-testid="settings-mcp-url-block">
-                  {codexCmd}
-                </pre>
-                <span className={studioStyles.optHint}>{t('settings.mcpCodexTomlHint')}</span>
-                <pre className={styles.codeBlock}>{codexToml}</pre>
-              </>
-            )}
-
-            {mcpProvider === 'antigravity' && (
-              <>
-                <span className={studioStyles.optHint}>
-                  {t('settings.mcpAntigravityHint')}
-                </span>
-                <pre className={styles.codeBlock} data-testid="settings-mcp-url-block">
-                  {antigravityJson}
-                </pre>
-              </>
-            )}
-
-            {mcpProvider === 'claude' && (
-              <pre className={styles.codeBlock} data-testid="settings-mcp-url-block">
-                {claudeCmd}
-              </pre>
-            )}
-
-            {mcpProvider === 'json' && (
-              <pre className={styles.codeBlock} data-testid="settings-mcp-url-block">
-                {mcpJsonSnippet}
-              </pre>
-            )}
-          </section>
-        )}
-
-        {/* Diagnostics: copyable report for failed imports / compiles */}
-        <section className={styles.sectionTight} data-testid="settings-diagnostics">
-          <QSectionHeading ruled>{t('settings.diagnostics')}</QSectionHeading>
-          <div className={styles.diagActionsGrid}>
-            <QButton
-              variant="secondary"
-              size="xs"
-              testId="settings-copy-report"
-              icon={copiedKey === 'report' ? <Check size={13} /> : <Copy size={13} />}
-              onClick={() => void handleCopyReport()}
-            >
-              {t('settings.copyReport')}
-            </QButton>
-            <QButton
-              variant="secondary"
-              size="xs"
-              testId="settings-save-report"
-              icon={<Download size={13} />}
-              onClick={() => void handleSaveReport()}
-            >
-              {t('settings.saveReport')}
-            </QButton>
-            <QButton
-              variant="secondary"
-              size="xs"
-              testId="settings-github-issues"
-              title={t('settings.reportOnGithubTip')}
-              icon={<ExternalLink size={13} />}
-              className={styles.diagGithubBtn}
-              onClick={handleReportOnGithub}
-            >
-              {t('settings.reportOnGithub')}
-            </QButton>
-          </div>
-          <div className={styles.metaText}>{t('settings.diagnosticsHint')}</div>
-
-          <div className={styles.metaText}>
-            {problemLog.length > 0
-              ? tp('settings.diagnosticsCount', problemLog.length)
-              : t('settings.diagnosticsEmpty')}
-            {importWarningCount > 0 && <> · {tp('settings.diagnosticsWarnings', importWarningCount)}</>}
-          </div>
-
-          {problemLog.length > 0 && (
-            <div className={styles.diffList} data-testid="settings-problem-log">
-              {problemLog.slice(0, 8).map((p) => (
-                <div key={p.id} className={styles.diffItem}>
-                  <span>
-                    <span className="q-mono">{formatDate(Math.floor(p.at / 1000))}</span>
-                    {p.context ? ` · ${p.context}` : ''}
-                  </span>
-                  <strong>{p.message}</strong>
-                  <details open={p.rawIsCause}>
-                    <summary>{t('settings.diagnosticsEngineText')}</summary>
-                    <pre className={`${styles.codeBlock} ${styles.codeBlockWrap}`}>{p.raw}</pre>
-                  </details>
-                </div>
-              ))}
-              <div>
-                <QButton
-                  variant="ghost"
-                  size="xs"
-                  icon={<Trash2 size={13} />}
-                  testId="settings-clear-problems"
-                  onClick={clearProblemLog}
-                >
-                  {t('settings.clearProblems')}
-                </QButton>
-              </div>
-            </div>
-          )}
-        </section>
-
-        {/* Version & Explicit Check for Updates */}
-        <section className={styles.section}>
-          <QSectionHeading ruled>{t('settings.versionTitle')}</QSectionHeading>
-          <div className={studioStyles.blockCardHeader}>
-            <div className={styles.metaText}>
-              {t('settings.currentVersion', { version: currentVersion })} · {t('settings.noPhoneHome')}
-            </div>
-            <QButton
-              variant="secondary"
-              size="sm"
-              disabled={checking}
-              testId="settings-check-updates"
-              icon={<RefreshCw size={13} />}
-              onClick={() => void handleCheckUpdates()}
-            >
-              {checking ? t('settings.checkingUpdates') : t('settings.checkUpdates')}
-            </QButton>
-          </div>
-
-          {updateState.kind === 'up_to_date' && (
-            <div className={studioStyles.diagRow} data-testid="settings-update-result">
-              <span>{t('settings.upToDateShort')}</span>
-              <QBadge tone="ok">{updateState.latest}</QBadge>
-            </div>
-          )}
-
-          {updateState.kind === 'available' && (
-            <div
-              className={`${studioStyles.banner} ${studioStyles.bannerAccent}`}
-              data-testid="settings-update-result"
-            >
-              <span>
-                {isNative
-                  ? t('settings.updateAvailable', {
-                      latest: updateState.manifest.version,
-                      current: currentVersion,
-                    })
-                  : t('settings.desktopReleaseAvailable', {
-                      latest: updateState.manifest.version,
-                    })}
-              </span>
-              <QButton
-                variant="primary"
-                size="xs"
-                onClick={() => {
-                  setSettingsOpen(false);
-                  setRoute('download');
-                }}
-              >
-                {t('common.download')}
-              </QButton>
-            </div>
-          )}
-
-          {updateState.kind === 'error' && (
-            <div className={studioStyles.diagRow} data-testid="settings-update-result">
-              <span className={styles.errorText}>
-                {t('settings.updateOffline')}
-              </span>
-            </div>
-          )}
-        </section>
-      </div>
-    </QDialog>
+      sections={sections}
+      values={values}
+      onChange={handleChange}
+      revealSelector={settingsFocus ? SETTINGS_FOCUS_SELECTORS[settingsFocus] : null}
+      footer={{ closeLabel: t('common.close'), closeTestId: 'settings-close' }}
+    />
   );
 }

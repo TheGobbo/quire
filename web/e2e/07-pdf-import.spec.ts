@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { expect, test } from './test';
 import { buildSampleEpub, buildSamplePdf } from './fixtures';
+import { openOptionsSection } from './helpers';
 
 const SAMPLE_EPUB = buildSampleEpub({
   title: 'Crossmode Test Book',
@@ -289,6 +290,7 @@ test.describe('Direct PDF Import & Imposition Workflow (Dual Runtime)', () => {
 
     // P3-13: Diagnostic report prints PDF page/size info instead of "0 chapters · 0 words"
     await page.getByTestId('btn-settings').click();
+    await openOptionsSection(page, 'diagnostics', 'settings-dialog');
     const reportDl = page.waitForEvent('download');
     await page.getByTestId('settings-save-report').click();
     const reportText = await readFile((await (await reportDl).path())!, 'utf8');

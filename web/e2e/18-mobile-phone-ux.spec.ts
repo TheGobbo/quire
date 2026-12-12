@@ -2,6 +2,7 @@ import { expect, type Page, test } from './test';
 import {
   closeTutorialGuide,
   expectRingOn,
+  openOptionsSection,
   openStudio,
   startTutorialFromWelcome,
   TUTORIAL_GUIDE_SURFACES,
@@ -849,6 +850,7 @@ test.describe('Mobile & phone UX invariants', () => {
     await page.getByTestId('btn-settings').click();
     const settingsDialog = page.getByTestId('settings-dialog');
     await expect(settingsDialog).toBeVisible();
+    await openOptionsSection(page, 'diagnostics', 'settings-dialog');
     await page.getByTestId('settings-copy-report').click();
 
     const visibleToasts = page.locator('[data-testid="toast-stack"] > [data-q-persistent-overlay]:visible');

@@ -59,6 +59,9 @@ export type RightToolPanel = 'smart' | 'find' | null;
 export type AppRoute = 'studio' | 'download';
 export type BusyKind = 'structural' | 'preview';
 
+/** A Settings section another surface can open directly. */
+export type SettingsFocus = 'diagnostics' | 'memory';
+
 export interface SpotlightTarget {
   selector: string;
   label?: string;
@@ -394,7 +397,7 @@ export interface StudioState {
   /** Failed operations this session, newest first (in memory only; shown in Settings → Diagnostics). */
   problemLog: ProblemEntry[];
   /** Settings section to reveal when the dialog opens (e.g. from an error toast's "Details"). */
-  settingsFocus: 'diagnostics' | null;
+  settingsFocus: SettingsFocus | null;
   /** `volumeId:words` of an oversize warning the user dismissed (reappears if the volume changes). */
   dismissedOversize: string | null;
   /** Last `release.json` fetched this session (Settings update check or `/download`). */
@@ -538,7 +541,9 @@ export interface StudioActions {
   setLatestRelease: (manifest: ReleaseManifest | null) => void;
   pushToast: (tone: ToastNotice['tone'], message: string, action?: ToastNotice['action']) => void;
   openDiagnostics: () => void;
-  setSettingsFocus: (focus: 'diagnostics' | null) => void;
+  /** Opens Settings on the section that holds `focus`. */
+  openSettingsAt: (focus: SettingsFocus) => void;
+  setSettingsFocus: (focus: SettingsFocus | null) => void;
   clearProblemLog: () => void;
   dismissToast: (id: number) => void;
   setToastsPaused: (paused: boolean) => void;
