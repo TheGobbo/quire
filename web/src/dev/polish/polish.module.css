@@ -128,16 +128,36 @@
 }
 
 .pair {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 480px), 1fr));
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
   gap: 12px;
 }
 
-.frame {
-  width: 100%;
-  min-height: 120px;
+.stage {
+  margin: 0;
+  min-width: 0;
+}
+
+.stageLabel {
+  margin-block-end: 4px;
+  font-size: var(--q-text-sm);
+  color: var(--q-ink-secondary);
+}
+
+/* The box takes the scaled size; the frame inside keeps the screen's real size. */
+.stageBox {
+  box-sizing: content-box;
+  overflow: hidden;
   border: 1px solid var(--q-border-subtle);
   border-radius: var(--q-radius-md);
+  background: var(--q-bg-workbench);
+}
+
+.frame {
+  display: block;
+  border: 0;
+  transform-origin: 0 0;
 }
 
 .picks {

@@ -33,11 +33,32 @@ export default topic;
 - `a` is always the app as it is now and has no styles.
 - `render` is the specimen. It gets the candidate, so candidates may differ in markup as well
   as in styles.
-- `accents` adds an Accent choice. `layout: 'frames'` shows one candidate at a time with the
-  attribute on the frame's `<html>`, for dialogs, portals and whole-page variants; set
-  `frameHeight` with it.
+- `layout: 'frames'` shows one candidate at a time with the attribute on the frame's `<html>`,
+  for dialogs, portals and whole-page variants.
+- `screen` is the screen the board opens the topic on (`wide`, `tight` or `phone`; default
+  `wide`). Set it when the decision is about one size, for example `phone` for a sheet.
+- `judgeIn: 'app'` opens the board on the Live app view. Set it when the specimen can only
+  describe the change and the owner has to try it in the running app (a flow, a behaviour).
+  `appPath` is the page that view opens (default `/studio`).
 - `url` replaces the specimen with a real page for each candidate, for a decision on a static
   page outside React (the landing): `url: (candidate) => \`/?fit=${candidate.id}\``.
+
+## Every topic gets the same board
+
+The board gives every topic the same controls, and a topic cannot turn one off:
+
+- **Screen**: Web wide (1366 × 768), Web tight (1024 × 768), Phone (390 × 844). The frame is
+  exactly that size, so media and container queries answer as in the app, and the board scales
+  it down to fit. The height is the screen's height and never follows the content: what does
+  not fit scrolls, as in a window. A specimen must therefore work at all three sizes: fill the
+  frame the way the real surface fills a window, and never set a height for the frame.
+- **Accent**: every preset. Build candidates from tokens so each accent shows them truthfully.
+- **Theme**: Light, Dark, or both.
+- **View**: Specimen, or Live app, which is the real app in the frame with the candidate
+  switched on and every other open topic left as the app is now. Live app is offered unless the
+  topic sets `inApp: false`.
+
+`/polish?topic=<topic>&screen=phone&accent=indigo&theme=dark&view=app` opens a given view.
 
 ## Candidate styles
 
@@ -62,8 +83,8 @@ at the moment of the action so the switcher takes effect without a reload.
 ## Where the owner looks
 
 - `/polish?topic=<topic>`: the decision board. Tabs are grouped by thread; buttons (or the
-  Left and Right keys) step through the candidates, accents and themes without a reload; a
-  `cells` topic can also show every candidate side by side. **Pick** records the choice, with an
+  Left and Right keys) step through the candidates, and the screen, accent and theme switch
+  without a reload; a `cells` topic can also show every candidate side by side. **Pick** records the choice, with an
   optional note, and **Copy picks** gives the owner every pick as text to paste to the Major.
 - Any real screen: the floating **Polish** panel (bottom right) lists the open topics with one
   button per candidate, and **Pick** records the variant on screen. The variant on screen

@@ -1,17 +1,19 @@
-import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
-import type { PolishFrameView } from './PolishFrame';
+import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react';
+import { ACCENT_PRESETS } from '@/theme/accents';
 import styles from './polish.module.css';
+import { polishStageName } from './polishStage';
 import {
   POLISH_DECISION_EVENT,
+  POLISH_SCREENS,
   POLISH_TOPICS,
   polishDecisionsText,
   readPolishDecision,
   writePolishDecision,
   type PolishCandidate,
+  type PolishFrameView,
+  type PolishScreenId,
   type PolishTopic,
 } from './topic';
-
-type ThemeView = 'both' | 'light' | 'dark';
 
 /** Re-renders when a pick or note changes, here or in another tab (the in-app switcher). */
 function useDecisionChanges(): void {
@@ -26,42 +28,114 @@ function useDecisionChanges(): void {
   }, []);
 }
 
-/** One specimen document. Switching candidate, accent or theme posts to it; nothing reloads. */
-function SpecimenFrame({ topic, view }: { topic: PolishTopic; view: PolishFrameView }) {
+type ThemeView = 'both' | 'light' | 'dark';
+type StageKind = 'specimen' | 'app';
+type Screen = (typeof POLISH_SCREENS)[number];
+
+/** What the owner last chose on the board. It carries over from topic to topic. */
+interface BoardRoom {
+  accent: string;
+  themeView: ThemeView;
+  /** `null` until the owner picks a screen: each topic then opens on its own default. */
+  screenId: PolishScreenId | null;
+}
+
+function oneOf<T extends string>(value: string | null, allowed: readonly T[]): T | null {
+  return allowed.includes(value as T) ? (value as T) : null;
+}
+
+/** The width an element has to offer, kept current as the window changes. */
+function useAvailableWidth(): [React.RefObject<HTMLDivElement | null>, number] {
+  const ref = useRef<HTMLDivElement>(null);
+  const [width, setWidth] = useState(0);
+  useLayoutEffect(() => {
+    const element = ref.current;
+    if (!element) return;
+    const measure = () => setWidth(element.clientWidth);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+  return [ref, width];
+}
+
+/**
+ * One document at exactly the screen's size, scaled down to fit the board. Its height is the
+ * screen's height and never follows the content: what does not fit scrolls, as in a window.
+ * Switching candidate, accent or theme posts to the document; nothing reloads.
+ */
+function Stage({
+  label,
+  src,
+  name,
+  screen,
+  scale,
+  view,
+}: {
+  label: string;
+  src: string;
+  /** The window name, for a Live app frame. */
+  name?: string;
+  screen: Screen;
+  scale: number;
+  view: PolishFrameView;
+}) {
   const ref = useRef<HTMLIFrameElement>(null);
-  // The URL carries only the first view; later views arrive by message.
-  const [src] = useState(() => {
-    const params = new URLSearchParams({ frame: topic.id, theme: view.theme, accent: view.accent });
-    if (view.candidate) params.set('v', view.candidate);
-    return `/polish.html?${params.toString()}`;
-  });
   const { theme, accent, candidate } = view;
   const post = useCallback(() => {
     ref.current?.contentWindow?.postMessage({ polishView: { theme, accent, candidate } }, window.location.origin);
   }, [theme, accent, candidate]);
   useEffect(post, [post]);
 
+  // A Live app frame says when it is ready to listen, which may be after its `load` event.
+  useEffect(() => {
+    const onMessage = (event: MessageEvent) => {
+      if (event.source !== ref.current?.contentWindow || event.origin !== window.location.origin) return;
+      if ((event.data as { polishStageReady?: unknown } | null)?.polishStageReady) post();
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [post]);
+
+  const percent = Math.round(scale * 100);
   return (
-    <iframe
-      ref={ref}
-      className={styles.frame}
-      src={src}
-      title={`${topic.title}, ${theme}`}
-      style={topic.frameHeight ? { height: topic.frameHeight } : undefined}
-      onLoad={(event) => {
-        post();
-        if (topic.frameHeight) return;
-        const frame = event.currentTarget;
-        const doc = frame.contentDocument;
-        if (!doc) return;
-        const fit = () => {
-          frame.style.height = `${doc.documentElement.scrollHeight}px`;
-        };
-        new ResizeObserver(fit).observe(doc.body);
-        fit();
-      }}
-    />
+    <figure className={styles.stage}>
+      <figcaption className={styles.stageLabel}>
+        {label} · {screen.label} {screen.width} × {screen.height}
+        {percent < 100 ? ` · shown at ${percent}%` : ''}
+      </figcaption>
+      <div className={styles.stageBox} style={{ width: screen.width * scale, height: screen.height * scale }}>
+        <iframe
+          ref={ref}
+          className={styles.frame}
+          src={src}
+          name={name}
+          title={label}
+          style={{ width: screen.width, height: screen.height, transform: `scale(${scale})` }}
+          onLoad={post}
+        />
+      </div>
+    </figure>
   );
+}
+
+/** The real app in a frame. The window name is fixed at mount: it only carries the first view. */
+function AppStage(props: { topic: PolishTopic; label: string; screen: Screen; scale: number; view: PolishFrameView }) {
+  const { topic, view } = props;
+  const [name] = useState(() => polishStageName(topic.id, view));
+  return <Stage {...props} src={topic.appPath ?? '/studio'} name={name} />;
+}
+
+/** A topic's specimen document. Its URL carries only the first view; later ones arrive by message. */
+function SpecimenStage(props: { topic: PolishTopic; label: string; screen: Screen; scale: number; view: PolishFrameView }) {
+  const { topic, view } = props;
+  const [src] = useState(() => {
+    const params = new URLSearchParams({ frame: topic.id, theme: view.theme, accent: view.accent });
+    if (view.candidate) params.set('v', view.candidate);
+    return `/polish.html?${params.toString()}`;
+  });
+  return <Stage {...props} src={src} />;
 }
 
 function Choice<T extends string>({
@@ -95,15 +169,31 @@ function Choice<T extends string>({
   );
 }
 
-function TopicBoard({ topic }: { topic: PolishTopic }) {
-  const accents = topic.accents ?? ['garnet'];
+function TopicBoard({
+  topic,
+  room,
+  onRoom,
+}: {
+  topic: PolishTopic;
+  room: BoardRoom;
+  onRoom: (change: Partial<BoardRoom>) => void;
+}) {
+  const hasSpecimen = Boolean(topic.render) || Boolean(topic.url);
+  const hasApp = topic.inApp !== false;
   const oneOnly = topic.layout === 'frames' || Boolean(topic.url);
   const [candidateId, setCandidateId] = useState(() => readPolishDecision(topic).pick ?? topic.candidates[0].id);
-  const [accent, setAccent] = useState<string>(accents[0]);
-  const [themeView, setThemeView] = useState<ThemeView>('both');
+  const [kind, setKind] = useState<StageKind>(() => {
+    const asked = oneOf(new URLSearchParams(window.location.search).get('view'), ['specimen', 'app'] as const);
+    const wanted = asked ?? topic.judgeIn ?? 'specimen';
+    if (wanted === 'app') return hasApp ? 'app' : 'specimen';
+    return hasSpecimen ? 'specimen' : 'app';
+  });
   const [sideBySide, setSideBySide] = useState(!oneOnly);
+  const [pairRef, available] = useAvailableWidth();
   const decision = readPolishDecision(topic);
   const candidate: PolishCandidate = topic.candidates.find((c) => c.id === candidateId) ?? topic.candidates[0];
+  const screen = POLISH_SCREENS.find((s) => s.id === (room.screenId ?? topic.screen ?? 'wide')) ?? POLISH_SCREENS[0];
+  const { accent, themeView } = room;
 
   // Left and Right step through the candidates, unless the owner is typing a note.
   useEffect(() => {
@@ -118,8 +208,14 @@ function TopicBoard({ topic }: { topic: PolishTopic }) {
     return () => window.removeEventListener('keydown', onKey);
   }, [topic, candidate.id]);
 
-  const themes = themeView === 'both' ? (['light', 'dark'] as const) : ([themeView] as const);
+  // The app runs once: two copies would contend for the same browser storage.
+  const appTheme: PolishFrameView['theme'] = themeView === 'dark' ? 'dark' : 'light';
+  const themes: readonly PolishFrameView['theme'][] =
+    kind === 'app' ? [appTheme] : themeView === 'both' ? ['light', 'dark'] : [themeView];
+  // The stage box has a 1px border on each side.
+  const scale = available > 0 ? Math.min(1, (available - 2) / screen.width) : 1;
   const picked = decision.pick === candidate.id;
+  const themeLabel = (theme: 'light' | 'dark') => `${topic.title}, ${theme === 'dark' ? 'Dark' : 'Light'}`;
 
   return (
     <>
@@ -136,25 +232,43 @@ function TopicBoard({ topic }: { topic: PolishTopic }) {
             mark: decision.pick === c.id,
           }))}
         />
-        {accents.length > 1 ? (
-          <Choice
-            label="Accent"
-            value={accent}
-            onChange={setAccent}
-            options={accents.map((id) => ({ id: id as string, text: id[0].toUpperCase() + id.slice(1) }))}
-          />
-        ) : null}
+        <Choice
+          label="Screen"
+          value={screen.id}
+          onChange={(id) => onRoom({ screenId: id })}
+          options={POLISH_SCREENS.map((s) => ({ id: s.id, text: s.label, title: `${s.width} × ${s.height}` }))}
+        />
+        <Choice
+          label="Accent"
+          value={accent}
+          onChange={(id) => onRoom({ accent: id })}
+          options={ACCENT_PRESETS.map((preset) => ({
+            id: preset.id as string,
+            text: preset.id[0].toUpperCase() + preset.id.slice(1),
+          }))}
+        />
         <Choice
           label="Theme"
-          value={themeView}
-          onChange={setThemeView}
+          value={kind === 'app' ? appTheme : themeView}
+          onChange={(id) => onRoom({ themeView: id })}
           options={[
-            { id: 'both', text: 'Both' },
-            { id: 'light', text: 'Light' },
-            { id: 'dark', text: 'Dark' },
+            ...(kind === 'app' ? [] : [{ id: 'both' as const, text: 'Both' }]),
+            { id: 'light' as const, text: 'Light' },
+            { id: 'dark' as const, text: 'Dark' },
           ]}
         />
-        {oneOnly ? null : (
+        {hasSpecimen && hasApp ? (
+          <Choice
+            label="View"
+            value={kind}
+            onChange={setKind}
+            options={[
+              { id: 'specimen', text: 'Specimen', title: 'The part in question, on its own' },
+              { id: 'app', text: 'Live app', title: 'The real app with this candidate switched on' },
+            ]}
+          />
+        ) : null}
+        {oneOnly || kind === 'app' ? null : (
           <Choice
             label="Show"
             value={sideBySide ? 'all' : 'one'}
@@ -188,24 +302,24 @@ function TopicBoard({ topic }: { topic: PolishTopic }) {
           onChange={(event) => writePolishDecision(topic, { note: event.target.value })}
         />
       </div>
-      <div className={styles.pair}>
-        {themes.map((theme) =>
-          topic.url ? (
-            <iframe
+      <div ref={pairRef} className={styles.pair}>
+        {themes.map((theme) => {
+          const shared = { topic, label: themeLabel(theme), screen, scale };
+          if (kind === 'app') {
+            return <AppStage key="app" {...shared} view={{ theme, accent, candidate: candidate.id }} />;
+          }
+          if (topic.url) {
+            const view = { theme, accent, candidate: candidate.id };
+            return <Stage key={theme} {...shared} src={topic.url(candidate, { theme, accent })} view={view} />;
+          }
+          return (
+            <SpecimenStage
               key={theme}
-              className={styles.frame}
-              src={topic.url(candidate, { theme, accent })}
-              title={`${topic.title}, ${theme}`}
-              style={{ height: topic.frameHeight ?? 720 }}
-            />
-          ) : (
-            <SpecimenFrame
-              key={theme}
-              topic={topic}
+              {...shared}
               view={{ theme, accent, candidate: sideBySide ? null : candidate.id }}
             />
-          ),
-        )}
+          );
+        })}
       </div>
     </>
   );
@@ -247,12 +361,23 @@ function Picks() {
   );
 }
 
-/** `/polish`: every open decision of every general, one candidate at a time or side by side. */
+/**
+ * `/polish`: every open decision of every general. Every topic gets the same controls: candidate,
+ * screen, accent and theme. `?topic=`, `screen=`, `accent=`, `theme=` and `view=` open it on a given view.
+ */
 export function PolishPage() {
   useDecisionChanges();
   const [topicId, setTopicId] = useState(
     () => new URLSearchParams(window.location.search).get('topic') ?? POLISH_TOPICS[0]?.id,
   );
+  const [room, setRoom] = useState<BoardRoom>(() => {
+    const params = new URLSearchParams(window.location.search);
+    return {
+      accent: oneOf(params.get('accent'), ACCENT_PRESETS.map((preset) => preset.id)) ?? 'garnet',
+      themeView: oneOf(params.get('theme'), ['both', 'light', 'dark'] as const) ?? 'both',
+      screenId: oneOf(params.get('screen'), POLISH_SCREENS.map((screen) => screen.id)),
+    };
+  });
   const topic = POLISH_TOPICS.find((item) => item.id === topicId);
   const owners = [...new Set(POLISH_TOPICS.map((item) => item.owner ?? 'Polish'))];
 
@@ -289,7 +414,16 @@ export function PolishPage() {
         </nav>
       </header>
       <main className={styles.main}>
-        {topic ? <TopicBoard key={topic.id} topic={topic} /> : <p className={styles.finding}>No open decisions.</p>}
+        {topic ? (
+          <TopicBoard
+            key={topic.id}
+            topic={topic}
+            room={room}
+            onRoom={(change) => setRoom((prev) => ({ ...prev, ...change }))}
+          />
+        ) : (
+          <p className={styles.finding}>No open decisions.</p>
+        )}
         <Picks />
       </main>
     </div>

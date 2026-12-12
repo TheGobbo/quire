@@ -1,5 +1,16 @@
 import type { ReactNode } from 'react';
-import type { AccentPresetId } from '@/theme/accents';
+
+/**
+ * The windows the board shows every topic in. A frame is exactly this size, so media and
+ * container queries answer as they do in the app; the board scales it down to fit.
+ */
+export const POLISH_SCREENS = [
+  { id: 'wide', label: 'Web wide', width: 1366, height: 768 },
+  { id: 'tight', label: 'Web tight', width: 1024, height: 768 },
+  { id: 'phone', label: 'Phone', width: 390, height: 844 },
+] as const;
+
+export type PolishScreenId = (typeof POLISH_SCREENS)[number]['id'];
 
 /** One option for a visual decision. See `README.md` in this folder. */
 export interface PolishCandidate {
@@ -36,20 +47,28 @@ export interface PolishTopic {
    * candidate. The page shows that URL in the frame instead of a specimen.
    */
   url?: (candidate: PolishCandidate, room: PolishRoom) => string;
-  /** Accents to show, one pair of Light and Dark frames each. Default: Garnet only. */
-  accents?: readonly AccentPresetId[];
   /**
-   * `cells` (default): one frame per theme and accent, with the candidates side by side inside
-   * it. `frames`: one frame per candidate, with the attribute on that frame's `<html>` exactly
+   * `cells` (default): one frame per theme, with the candidates side by side inside it.
+   * `frames`: one frame per candidate, with the attribute on that frame's `<html>` exactly
    * as the in-app switcher sets it. Use `frames` for portals, dialogs and whole-page variants.
    */
   layout?: 'cells' | 'frames';
   /** Minimum width of one candidate cell, in px. Default 300. */
   cellMinWidth?: number;
-  /** Fixed frame height in px, for specimens with no height of their own (`frames` layout). */
-  frameHeight?: number;
-  /** `false` keeps the topic off the in-app switcher (a specimen-only decision). */
+  /** The screen the board opens the topic on. Default `wide`. The owner can always switch. */
+  screen?: PolishScreenId;
+  /**
+   * `false` keeps the topic off the in-app switcher and the board's Live app view (a
+   * specimen-only decision).
+   */
   inApp?: boolean;
+  /**
+   * Where the owner should judge the topic first. `app` opens the board on the Live app view:
+   * use it when the specimen only describes a change that has to be tried in the running app.
+   */
+  judgeIn?: 'specimen' | 'app';
+  /** The app page the Live app view opens. Default `/studio`. */
+  appPath?: string;
 }
 
 const modules = import.meta.glob<{ default: PolishTopic }>('./topics/*.tsx', { eager: true });
@@ -61,6 +80,53 @@ export const POLISH_TOPICS: readonly PolishTopic[] = Object.keys(modules)
 
 export function polishAttribute(topicId: string): string {
   return `data-polish-${topicId}`;
+}
+
+/** What a frame shows. The board posts a new one as `{ polishView }` when the owner switches. */
+export interface PolishFrameView extends PolishRoom {
+  /** One candidate, with its attribute on `<html>`; `null` shows every candidate in cells. */
+  candidate: string | null;
+}
+
+/** Reads a view from untrusted data (a message, a URL, a window name). */
+export function parsePolishView(data: unknown): PolishFrameView | null {
+  if (!data || typeof data !== 'object') return null;
+  const view = data as Partial<Record<keyof PolishFrameView, unknown>>;
+  return {
+    theme: view.theme === 'dark' ? 'dark' : 'light',
+    accent: typeof view.accent === 'string' ? view.accent : 'garnet',
+    candidate: typeof view.candidate === 'string' ? view.candidate : null,
+  };
+}
+
+/** The `<html>` attributes that show a view of one topic. `null` means "remove". */
+export function polishRootAttributes(topicId: string | null, view: PolishFrameView): Record<string, string | null> {
+  return {
+    'data-theme': view.theme,
+    'data-accent': view.accent === 'garnet' ? null : view.accent,
+    ...(topicId ? { [polishAttribute(topicId)]: view.candidate && view.candidate !== 'a' ? view.candidate : null } : {}),
+  };
+}
+
+/**
+ * Pins attributes on `<html>`. `ThemeProvider` writes the stored preference there after every
+ * render, so the pin is re-applied whenever it drifts. Returns the release.
+ */
+export function lockPolishRoot(attributes: Record<string, string | null>): () => void {
+  const root = document.documentElement;
+  const apply = () => {
+    for (const [name, value] of Object.entries(attributes)) {
+      if (value === null) {
+        if (root.hasAttribute(name)) root.removeAttribute(name);
+      } else if (root.getAttribute(name) !== value) {
+        root.setAttribute(name, value);
+      }
+    }
+  };
+  apply();
+  const observer = new MutationObserver(apply);
+  observer.observe(root, { attributes: true, attributeFilter: Object.keys(attributes) });
+  return () => observer.disconnect();
 }
 
 function storageKey(topicId: string): string {

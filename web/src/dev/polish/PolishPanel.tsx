@@ -2,6 +2,7 @@ import { useEffect, useReducer, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { useTopLayer } from '@/ui';
 import styles from './polish.module.css';
+import { followPolishBoard } from './polishStage';
 import {
   applyPolishPick,
   POLISH_DECISION_EVENT,
@@ -104,6 +105,8 @@ function PolishPanel() {
  * bundle carries a candidate. Stored picks reach `<html>` before the panel mounts.
  */
 export function mountPolishPanel(): void {
+  // Inside the board's Live app view the board switches the variant, so no panel is shown.
+  if (followPolishBoard()) return;
   if (switchable.length === 0) return;
   for (const topic of switchable) applyPolishPick(topic, readPolishPick(topic), false);
   const host = document.createElement('div');
