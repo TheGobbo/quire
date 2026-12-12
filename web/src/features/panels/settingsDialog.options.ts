@@ -47,13 +47,13 @@ export interface SettingsDialogBuilderContext {
   renderMcpSnippet: (values: SettingsDialogValues) => ReactNode;
   renderDiagnosticsActions: () => ReactNode;
   renderDiagnosticsLog: () => ReactNode;
+  /** The installed version, Check for Updates, and the result of the last check. */
   renderVersion: () => ReactNode;
-  renderUpdateResult: () => ReactNode;
 }
 
 export type SettingsDialogSection = OptionsSectionDef<SettingsDialogValues>;
 
-/** Opens the Diagnostics section when Settings is opened from an error toast's Details. */
+/** Opens Help on the diagnostics report when Settings is opened from an error toast's Details. */
 export const SETTINGS_DIAGNOSTICS_SELECTOR = '[data-testid="settings-copy-report"]';
 
 /** The control each `SettingsFocus` reveals when another surface opens Settings on it. */
@@ -63,8 +63,9 @@ export const SETTINGS_FOCUS_SELECTORS: Record<SettingsFocus, string> = {
 };
 
 /**
- * Studio Settings as an options dialog without a preview. A section whose one control is named
- * by its heading leaves the row label out. The Runtime badge is a row of Version, not a section.
+ * Studio Settings as an options dialog without a preview, in a few large sections: how the
+ * Studio looks, how hard the engine works, help (runtime, version, diagnostics), and the
+ * Local Native tools for tinkerers. Every row carries its own label, distinct from its section.
  */
 export function buildSettingsDialogSections(ctx: SettingsDialogBuilderContext): SettingsDialogSection[] {
   const { t, isNative } = ctx;
@@ -75,7 +76,7 @@ export function buildSettingsDialogSections(ctx: SettingsDialogBuilderContext): 
       items: [
         {
           id: 'theme',
-          ariaLabel: t('settings.appearance'),
+          label: t('settings.theme'),
           control: 'segment',
           testId: 'settings-theme-control',
           options: [
@@ -98,15 +99,9 @@ export function buildSettingsDialogSections(ctx: SettingsDialogBuilderContext): 
                 }
               : null,
         },
-      ],
-    },
-    {
-      id: 'language',
-      label: t('settings.language'),
-      items: [
         {
           id: 'locale',
-          ariaLabel: t('settings.language'),
+          label: t('settings.language'),
           control: 'select',
           testId: 'settings-locale-select',
           options: ctx.locales.map((l) => ({ value: l.code, label: l.label })),
@@ -114,12 +109,12 @@ export function buildSettingsDialogSections(ctx: SettingsDialogBuilderContext): 
       ],
     },
     {
-      id: 'memory',
-      label: t('settings.memoryTitle'),
+      id: 'performance',
+      label: t('settings.performance'),
       items: [
         {
           id: 'memoryProfile',
-          ariaLabel: t('settings.memoryTitle'),
+          label: t('settings.memory'),
           control: 'segment',
           testId: 'settings-memory-profile',
           options: [
@@ -174,76 +169,9 @@ export function buildSettingsDialogSections(ctx: SettingsDialogBuilderContext): 
       ],
     },
     {
-      id: 'customTheme',
-      label: t('settings.customTheme'),
-      testId: 'settings-custom-theme',
-      show: () => isNative,
-      items: [
-        {
-          id: 'customThemeCss',
-          control: 'custom',
-          wide: true,
-          testId: 'settings-upload-theme-css',
-          render: ctx.renderCustomTheme,
-        },
-      ],
-    },
-    {
-      id: 'mcp',
-      label: t('settings.mcpTitle'),
-      testId: 'settings-mcp-section',
-      show: () => isNative,
-      items: [
-        {
-          id: 'mcpActions',
-          control: 'custom',
-          wide: true,
-          testId: 'settings-copy-mcp-url',
-          render: ({ values }) => ctx.renderMcpActions(values),
-        },
-        {
-          id: 'mcpProvider',
-          ariaLabel: t('settings.mcpProviderAria'),
-          control: 'segment',
-          testId: 'settings-mcp-provider',
-          options: [
-            { value: 'codex', label: t('settings.mcpProviderCodex'), testId: 'mcp-provider-codex' },
-            {
-              value: 'antigravity',
-              label: t('settings.mcpProviderAntigravity'),
-              testId: 'mcp-provider-antigravity',
-            },
-            { value: 'claude', label: t('settings.mcpProviderClaude'), testId: 'mcp-provider-claude' },
-            { value: 'json', label: t('settings.mcpProviderJson'), testId: 'mcp-provider-json' },
-          ],
-        },
-        {
-          id: 'mcpSnippet',
-          control: 'custom',
-          wide: true,
-          testId: 'settings-mcp-url-block',
-          render: ({ values }) => ctx.renderMcpSnippet(values),
-        },
-      ],
-    },
-    {
-      id: 'diagnostics',
-      label: t('settings.diagnostics'),
+      id: 'help',
+      label: t('settings.help'),
       testId: 'settings-diagnostics',
-      items: [
-        {
-          id: 'diagnosticsActions',
-          control: 'custom',
-          wide: true,
-          testId: 'settings-copy-report',
-          render: ctx.renderDiagnosticsActions,
-        },
-      ],
-      after: ctx.renderDiagnosticsLog,
-    },
-    {
-      id: 'version',
-      label: t('settings.versionTitle'),
       items: [
         {
           id: 'runtime',
@@ -257,13 +185,77 @@ export function buildSettingsDialogSections(ctx: SettingsDialogBuilderContext): 
         },
         {
           id: 'version',
+          label: t('settings.versionTitle'),
           control: 'custom',
-          wide: true,
           testId: 'settings-check-updates',
           render: ctx.renderVersion,
         },
+        {
+          id: 'diagnosticsActions',
+          label: t('settings.diagnostics'),
+          control: 'custom',
+          testId: 'settings-copy-report',
+          render: ctx.renderDiagnosticsActions,
+        },
+        {
+          id: 'diagnosticsLog',
+          control: 'custom',
+          wide: true,
+          render: ctx.renderDiagnosticsLog,
+        },
       ],
-      after: ctx.renderUpdateResult,
+    },
+    {
+      id: 'advanced',
+      label: t('settings.advanced'),
+      show: () => isNative,
+      items: [
+        {
+          id: 'customThemeCss',
+          label: t('settings.customTheme'),
+          control: 'custom',
+          testId: 'settings-upload-theme-css',
+          render: ctx.renderCustomTheme,
+        },
+        {
+          kind: 'group',
+          id: 'mcp',
+          label: t('settings.mcpTitle'),
+          testId: 'settings-mcp-section',
+          fields: [
+            {
+              id: 'mcpProvider',
+              label: t('settings.mcpClient'),
+              control: 'segment',
+              testId: 'settings-mcp-provider',
+              options: [
+                { value: 'codex', label: t('settings.mcpProviderCodex'), testId: 'mcp-provider-codex' },
+                {
+                  value: 'antigravity',
+                  label: t('settings.mcpProviderAntigravity'),
+                  testId: 'mcp-provider-antigravity',
+                },
+                { value: 'claude', label: t('settings.mcpProviderClaude'), testId: 'mcp-provider-claude' },
+                { value: 'json', label: t('settings.mcpProviderJson'), testId: 'mcp-provider-json' },
+              ],
+            },
+            {
+              id: 'mcpSnippet',
+              control: 'custom',
+              wide: true,
+              testId: 'settings-mcp-url-block',
+              render: ({ values }) => ctx.renderMcpSnippet(values),
+            },
+            {
+              id: 'mcpActions',
+              control: 'custom',
+              wide: true,
+              testId: 'settings-copy-mcp-url',
+              render: ({ values }) => ctx.renderMcpActions(values),
+            },
+          ],
+        },
+      ],
     },
   ];
 }

@@ -34,6 +34,7 @@ const CUSTOM_FIELDS = new Set([
   'mcpActions',
   'mcpSnippet',
   'diagnosticsActions',
+  'diagnosticsLog',
   'runtime',
   'version',
 ]);
@@ -56,7 +57,6 @@ function makeSections(isNative: boolean) {
     renderDiagnosticsActions: none,
     renderDiagnosticsLog: none,
     renderVersion: none,
-    renderUpdateResult: none,
   });
 }
 
@@ -102,51 +102,43 @@ describe('Studio Settings definition contract', () => {
     ).toEqual([]);
   });
 
-  it('keeps Runtime as a row of Version and never as a section of its own', () => {
-    const sections = makeSections(true);
-    expect(sections.some((s) => s.id === 'runtime')).toBe(false);
-    const owner = sections.find((s) =>
-      s.items.some((item) => !('kind' in item) && item.id === 'runtime'),
-    );
-    expect(owner?.id).toBe('version');
+  it('labels every row apart from its section heading', () => {
+    for (const section of makeSections(true)) {
+      for (const item of section.items) {
+        if ('kind' in item) {
+          expect(item.label).not.toBe(section.label);
+          continue;
+        }
+        if (item.wide) continue;
+        expect(item.label, `${section.id}.${item.id}`).toBeTruthy();
+        expect(item.label).not.toBe(section.label);
+      }
+    }
   });
 
-  it('shows the Custom theme and Local MCP sections only in the Local Native runtime', () => {
-    expect(visibleSectionIds(true)).toEqual([
-      'appearance',
-      'language',
-      'memory',
-      'customTheme',
-      'mcp',
-      'diagnostics',
-      'version',
-    ]);
-    expect(visibleSectionIds(false)).toEqual([
-      'appearance',
-      'language',
-      'memory',
-      'diagnostics',
-      'version',
-    ]);
+  it('shows the Advanced section (custom theme, Local MCP) only in the Local Native runtime', () => {
+    expect(visibleSectionIds(true)).toEqual(['appearance', 'performance', 'help', 'advanced']);
+    expect(visibleSectionIds(false)).toEqual(['appearance', 'performance', 'help']);
   });
 
   it('routes the Diagnostics reveal and the e2e control selectors to their sections', () => {
     const cases = [
-      [SETTINGS_DIAGNOSTICS_SELECTOR, 'diagnostics', ''],
+      [SETTINGS_DIAGNOSTICS_SELECTOR, 'help', ''],
       ['[data-testid="settings-theme-control"]', 'appearance', ''],
       ['[data-testid="settings-accent-group"]', 'appearance', ''],
-      ['[data-testid="settings-locale-select"]', 'language', ''],
-      ['[data-testid="memory-profile-low"]', 'memory', ''],
-      ['[data-testid="settings-compile-limit"]', 'memory', ''],
-      ['[data-testid="settings-upload-theme-css"]', 'customTheme', ''],
-      ['[data-testid="mcp-provider-claude"]', 'mcp', ''],
-      ['[data-testid="settings-mcp-url-block"]', 'mcp', ''],
-      ['[data-testid="settings-check-updates"]', 'version', ''],
+      ['[data-testid="settings-locale-select"]', 'appearance', ''],
+      ['[data-testid="memory-profile-low"]', 'performance', ''],
+      ['[data-testid="settings-compile-limit"]', 'performance', ''],
+      ['[data-testid="settings-upload-theme-css"]', 'advanced', ''],
+      ['[data-testid="mcp-provider-claude"]', 'advanced', ''],
+      ['[data-testid="settings-mcp-url-block"]', 'advanced', ''],
+      ['[data-testid="settings-check-updates"]', 'help', ''],
     ] as const;
     expect(verifyOptionsRevealSelectors(makeSections(true), values, [], '', cases)).toEqual([]);
-    // Each surface that opens Settings on a section lands on the section of the same name.
+    // Each surface that opens Settings on a control lands on the section that holds it.
+    const focusSection = { diagnostics: 'help', memory: 'performance' } as const;
     const focusCases = Object.entries(SETTINGS_FOCUS_SELECTORS).map(
-      ([focus, selector]) => [selector, focus, ''] as const,
+      ([focus, selector]) => [selector, focusSection[focus as keyof typeof focusSection], ''] as const,
     );
     expect(verifyOptionsRevealSelectors(makeSections(true), values, [], '', focusCases)).toEqual([]);
     // In the browser the native-only sections are hidden, so their controls cannot be revealed.

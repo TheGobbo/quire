@@ -611,24 +611,6 @@ export function SettingsDialog() {
     </div>
   );
 
-  const renderVersion = () => (
-    <div className={studioStyles.blockCardHeader}>
-      <span className={styles.metaText}>
-        {t('settings.currentVersion', { version: currentVersion })} · {t('settings.noPhoneHome')}
-      </span>
-      <QButton
-        variant="secondary"
-        size="sm"
-        disabled={checking}
-        testId="settings-check-updates"
-        icon={<RefreshCw size={13} />}
-        onClick={() => void handleCheckUpdates()}
-      >
-        {checking ? t('settings.checkingUpdates') : t('settings.checkUpdates')}
-      </QButton>
-    </div>
-  );
-
   const renderUpdateResult = () => {
     if (updateState.kind === 'up_to_date') {
       return (
@@ -670,6 +652,27 @@ export function SettingsDialog() {
     return null;
   };
 
+  const renderVersion = () => (
+    <div className={styles.stack}>
+      <div className={styles.actionsRow}>
+        <span className={styles.metaText}>
+          {t('settings.currentVersion', { version: currentVersion })} · {t('settings.noPhoneHome')}
+        </span>
+        <QButton
+          variant="secondary"
+          size="xs"
+          disabled={checking}
+          testId="settings-check-updates"
+          icon={<RefreshCw size={13} />}
+          onClick={() => void handleCheckUpdates()}
+        >
+          {checking ? t('settings.checkingUpdates') : t('settings.checkUpdates')}
+        </QButton>
+      </div>
+      {renderUpdateResult()}
+    </div>
+  );
+
   const sections = buildSettingsDialogSections({
     t,
     locales,
@@ -683,7 +686,6 @@ export function SettingsDialog() {
     renderDiagnosticsActions,
     renderDiagnosticsLog,
     renderVersion,
-    renderUpdateResult,
   });
 
   return (
