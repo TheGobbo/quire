@@ -114,11 +114,11 @@ for a lease before editing one, and reports when it is released.
 
 | File or folder | Held by | Since | For |
 |---|---|---|---|
-| `web/src/i18n/locales/*.json` | G-TUTORIAL | 2026-12-12 | the new name of Nudge in 5 locales. Next holder: whoever asks the Major first |
+| `web/src/i18n/locales/*.json` | G-FIELDS, then back to G-TUTORIAL | 2026-12-12 | G-FIELDS removes the two hex box keys with the colour pick; G-TUTORIAL then adds the new name of Nudge in 5 locales |
 | `web/src/features/inspector/InspectorTrailingSection.tsx`, `InspectorBody.tsx` | G-TUTORIAL | 2026-12-12 | the action's new name and the step 4 flow |
 | `web/src/features/tutorial/**` (own path) | G-TUTORIAL | 2026-12-12 | applying the picked flow; the temporary `data-polish-tutorial-nudge-flow` read in `steps.ts` goes with it |
 | `web/src/ui/QSwatchPicker.tsx`, `web/src/ui/swatch.module.css` | G-FIELDS | 2026-12-12 | the plus disc opens the system picker, no hex box |
-| `web/src/ui/options/QOptionsDialog.tsx`, `optionsTypes.ts`, `QOptionsSheet.test.tsx` | G-ILLUS | 2026-12-12 | removing the unused `sideBottom` slot. G-FIELDS is next if the Map prompt needs the shell |
+| `web/src/ui/options/optionsTypes.ts`, `QOptionsDialog.tsx`, `QOptionsField.tsx` | G-FIELDS | 2026-12-12 | a field action gets the dialog's actions, so the jump to the Map passes the same guard as Close. Released by G-ILLUS after the `sideBottom` removal (`d6a6c7d`) |
 | `web/src/features/illustrations/**` (own path) | G-ILLUS | 2026-12-12 | applying the badge; the temporary `data-polish-illus-notice` read goes with it |
 | `web/src/ui/QPrimitives.tsx`, `web/src/ui/overlays.module.css`, `web/src/ui/icons.tsx` | G-SMALL | 2026-12-12 | the notice over the body edge (the temporary `data-polish-small-notice-dialog` read goes with it) and the Signatures Map glyph |
 | `web/src/styles/tokens.css` | G-TYPO | 2026-12-12 | only if the red / green mark needs a token |
