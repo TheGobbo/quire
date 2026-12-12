@@ -51,8 +51,8 @@ Design picks that apply across surfaces. Add a line when the owner decides one.
 | STATES-1 | Preview highlights and guides do not follow the selected accent; hover over a preview shows a different focus colour | G-STATES | `web/src/dev/polish/topics/states-*`; lease: `web/src/ui/diagram/**`, `web/src/ui/*.module.css` | landed | hover and linked highlights use `--q-figure-accent` (`741e56f`); fold, trim, margin and crop guides are ink (`d809f0d`) |
 | STATES-2 | Focus disappears on checked switches; compare live options for field and button focus and highlight | G-STATES | as STATES-1 | owner picked | E: quiet fields |
 | STATES-3 | Dislikes the sidebar Selected style (vertical bar and fading gradient) in the chapters list and the new dialogs | G-STATES | as STATES-1; lease: `web/src/ui/navigation.module.css`, `web/src/ui/options/options.module.css` | owner picked | F: tint with edge |
-| LANDING-1 | A small unneeded scroll remains although the page almost fits the screen | G-LANDING | `web/index.html`, `web/public/**`, `web/src/features/landing/**`, `web/src/i18n/landing/**`, `web/e2e/00-landing-seo.spec.ts` | owner picked | C: gaps follow the window height |
-| LANDING-2 | The drag split (seam) cannot be dragged far enough to the sides | G-LANDING | as LANDING-1 | owner picked | B: seam travels 10 to 90% |
+| LANDING-1 | A small unneeded scroll remains although the page almost fits the screen | G-LANDING | `web/index.html`, `web/public/**`, `web/src/features/landing/**`, `web/src/i18n/landing/**`, `web/e2e/00-landing-seo.spec.ts` | landed | C: gaps follow the window height; all 5 locales fit from about 900px tall (`30aacfe`) |
+| LANDING-2 | The drag split (seam) cannot be dragged far enough to the sides | G-LANDING | as LANDING-1 | landed | B: the seam travels 10 to 90% (`30aacfe`) |
 | LANDING-3 | The spread preview shows simulated depth instead of the flat book decided earlier | G-LANDING | as LANDING-1 | landed | spread plate re-rendered flat from the Studio (`0f0b672`) |
 | TUT-1 | Goal is "Bottom outer", not "Top outer"; highlight in the step text the value the user must pick | G-TUTORIAL | `web/src/features/tutorial/**`, `web/e2e/04-tutorial-spreads-guidance.spec.ts`, `web/src/dev/polish/topics/tutorial-*` | landed | goal is Bottom outer (`5260628`); the value to pick is in accent ink in the task, rows, pin and strip (`6ba2605`) |
 | TUT-2 | The target focus teleports | G-TUTORIAL | as TUT-1 | landed | the ring glides to the next target and pings on landing; it takes the target's own corner radii; reduced motion jumps with no ping (`6ba2605`) |
@@ -65,7 +65,7 @@ Design picks that apply across surfaces. Add a line when the owner decides one.
 | FIELDS-3 | Ink and colour accents are shown poorly in Settings and Book Options → Accent ink; Custom has no colour picker | G-FIELDS | as FIELDS-1 | owner picked | B: discs + name; the plus disc opens a colour picker for Custom |
 | TYPO-1 | Smart typography rules are too small to read ("→" against curly quotes is barely visible) | G-TYPO | `web/src/features/editReview/**` (Edit → Smart Typography), `web/src/features/canvas/InlineRuns.tsx`, `.edHit*` rules in `TextEditView.module.css`, `EditTextMark` in `web/src/state/store/types.ts`, `web/src/dev/polish/topics/typo-*` | working | |
 | TYPO-2 | The chapter preview should show the text with the rule on, not as it is now | G-TYPO | as TYPO-1 | working | |
-| ILLUS-1 | Layout, Crop and Tone hold very few settings each; the fixed Width and Resolution strip feels out of place | G-ILLUS | `web/src/features/illustrations/**`, `web/src/dev/polish/topics/illus-*` | queued | |
+| ILLUS-1 | Layout, Crop and Tone hold very few settings each; the fixed Width and Resolution strip feels out of place | G-ILLUS | `web/src/features/illustrations/**`, `web/src/dev/polish/topics/illus-*` | working | |
 | SETTINGS-1 | Studio Settings is too split and very narrow; merge into larger categories, fixed dialog size with no height change between sections | G-SETTINGS | Studio Settings feature files, `web/src/dev/polish/topics/settings-*`; lease: `web/src/ui/options/**` if the fixed size belongs to the shell | queued | |
 | SMALL-1 | The notification in the bottom-left corner feels hidden | G-SMALL | `web/src/dev/polish/topics/small-*`; lease: toast files in `web/src/ui/` | queued | |
 | SMALL-2 | The Signatures Map is missing its icon | G-SMALL | Signatures Map feature files; lease: `web/src/ui/icons.tsx` | queued | bug |
@@ -76,13 +76,13 @@ At most 5 topics are open at once; a slot frees when its topic is landed.
 
 | General | Thread | Topic | Wave |
 |---|---|---|---|
-| G-LANDING | Polish · Landing | Public landing | 1 (running) |
+| G-LANDING | Polish · Landing | Public landing | 1 (landed; open for follow-up notes) |
 | G-TUTORIAL | Polish · Tutorial | Tutorial | 1 (running) |
 | G-ROOM | Polish · Room accent | Room accent atmosphere | 1 (landed; open for follow-up notes) |
 | G-STATES | Polish · Focus and selection states | Focus, selection, preview highlights | 1 (running) |
 | G-FIELDS | Polish · Dialogs and fields | Dialog behaviour and inputs | 1 (running) |
 | G-TYPO | Polish · Smart typography | Smart typography (Edit → Smart Typography, not Book Options) | 2 (running) |
-| G-ILLUS | (queued) | Illustration settings layout | 2 |
+| G-ILLUS | Polish · Illustration settings | Illustration settings layout | 2 (running) |
 | G-SMALL | (queued) | Notification placement, Signatures Map icon | 2 |
 | G-SETTINGS | (queued) | Studio Settings; starts after G-FIELDS settles the dialog shell | 2 |
 
