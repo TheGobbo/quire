@@ -113,7 +113,7 @@ export function TutorialPhoneDock() {
 }
 
 /**
- * The compact guide pinned at the top of the Craft Inspector column (1280px and up), so the
+ * The compact guide pinned at the top of the Craft Inspector column, so the
  * guide and the inspector share one right-hand rail.
  */
 export function TutorialPin() {

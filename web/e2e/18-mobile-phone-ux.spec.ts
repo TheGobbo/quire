@@ -187,6 +187,7 @@ test.describe('Mobile & phone UX invariants', () => {
     await expect(dock).toBeVisible();
     await expect.poll(rows).toEqual(['done', 'done']);
 
+    // Step 2 is complete, so step 3 opens by itself meanwhile; its starter changes nothing.
     // The sidebar opens as an overlay drawer that keeps the canvas wide; picking a chapter closes
     // it, and the Structure tab sheet renames that chapter.
     await page.getByTestId('toggle-left-pane').click();
@@ -209,8 +210,6 @@ test.describe('Mobile & phone UX invariants', () => {
     ).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(page.getByTestId('left-pane-drawer')).toHaveCount(0);
-    await step(2);
-    await page.getByTestId('tutorial-next').click();
 
     // Step 3: Typeset tab sheet, then Book Options as a full sheet with its preview pinned short.
     await step(3);
@@ -243,7 +242,7 @@ test.describe('Mobile & phone UX invariants', () => {
     await page.getByTestId('options-section-heads').click();
     await expectRingOn(page, 'select-page-number-position');
     await page.getByTestId('select-page-number-position').click();
-    await page.getByRole('option', { name: 'Top outer', exact: true }).click();
+    await page.getByRole('option', { name: 'Bottom outer', exact: true }).click();
     await expectRingOn(page, 'book-options-close');
     await page.getByTestId('book-options-close').click();
     await expect(page.getByTestId('typeset-craft-dialog')).toHaveCount(0);
@@ -253,9 +252,9 @@ test.describe('Mobile & phone UX invariants', () => {
     await page.getByTestId('ribbon-compile-book').click();
     await expect(dock).toBeVisible({ timeout: 30_000 });
     await expect.poll(rows, { timeout: 30_000 }).toEqual(['done', 'done', 'done']);
-    await page.getByTestId('tutorial-next').click();
 
-    // Step 4: the Craft Inspector is a full sheet with the strip at its foot.
+    // Step 4 opens by itself once step 3 is complete. The Craft Inspector is a full sheet with
+    // the strip at its foot.
     await step(4);
     await expectRingOn(page, 'status-inspector-toggle');
     await page.getByTestId('status-inspector-toggle').click();
@@ -277,10 +276,9 @@ test.describe('Mobile & phone UX invariants', () => {
       })
       .toBeLessThanOrEqual(0);
     await expectNoticesCoverNothing(page, 'step 4 inspector sheet');
-    await strip.getByTestId('tutorial-next').click();
 
-    // Step 5: its starter closes the inspector sheet and the dock comes back. The Impose tab
-    // sheet carries its readout; Impose Options is a full sheet.
+    // Step 5 opens by itself once step 4 is complete: its starter closes the inspector sheet and
+    // the dock comes back. The Impose tab sheet carries its readout; Impose Options is a full sheet.
     await step(5);
     await expect(page.getByTestId('craft-inspector')).toHaveCount(0);
     await expect(dock).toBeVisible();
@@ -374,7 +372,7 @@ test.describe('Mobile & phone UX invariants', () => {
     await download;
     await expect.poll(rows, { timeout: 30_000 }).toEqual(['done', 'done']);
     await expectNoticesCoverNothing(page, 'step 6 downloaded');
-    await page.getByTestId('tutorial-next').click();
+    // The finish card opens by itself once step 6 is complete.
     await expect(page.getByTestId('tutorial-finish')).toBeVisible();
     await expectNoticesCoverNothing(page, 'finish card');
 

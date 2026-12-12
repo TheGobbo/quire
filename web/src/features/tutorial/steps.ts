@@ -137,7 +137,7 @@ function overrideCount(s: TutorialSlice): number {
 
 /**
  * Steps 5 and 6 and the finish card need the full guide, which the Craft Inspector folds into a
- * card pinned above it (1280px and up) or into the strip.
+ * card pinned above it.
  */
 function closeInspector(get: () => StudioStore) {
   if (get().inspectorOpen) get().setInspectorOpen(false);

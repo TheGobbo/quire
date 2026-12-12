@@ -44,8 +44,32 @@
 
 .rail::backdrop,
 .strip::backdrop,
-.ring::backdrop {
+.ring::backdrop,
+.burst::backdrop {
   display: none;
+}
+
+/* Finish confetti: the whole window, above dialogs, never taking a click. */
+.burst {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  display: block;
+  overflow: visible;
+  background: transparent;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .burst {
+    display: none;
+  }
 }
 
 /* Phone dock: the guide body as a sheet above the status bar. */
