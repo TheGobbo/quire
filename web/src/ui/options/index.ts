@@ -39,12 +39,14 @@ export {
 export {
   extractTestIdFromSelector,
   findFieldOwner,
+  findOwnerForSelector,
   findSectionForSelector,
   resolveTargetView,
   useOptionsState,
   walkSectionFields,
   type FieldWalkEntry,
   type OptionsState,
+  type SelectorOwnerMatch,
   type UseOptionsStateOptions,
 } from './useOptionsState';
 export {

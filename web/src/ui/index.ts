@@ -136,6 +136,7 @@ export { QTree, QTreeItem, type QTreeItemProps, type QTreeProps } from './QTree'
 export {
   extractTestIdFromSelector,
   findFieldOwner,
+  findOwnerForSelector,
   findSectionForSelector,
   getOptionsBound,
   isOptionsBound,

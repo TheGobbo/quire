@@ -83,15 +83,20 @@ export type OptionsLinkResolver<TPart extends string = string> = (
   target?: boolean,
 ) => OptionsLinkAttrs;
 
-export interface OptionsChipItem<V, TPart extends string = string> {
+export interface OptionsChipItem<
+  V,
+  TPart extends string = string,
+  TView extends string = string,
+> {
   id: string;
   label: string;
   title?: string | ((values: V, disabled: boolean) => string | undefined);
   pressed: (values: V) => boolean;
   swatch?: string | null | ((values: V) => string | null | undefined);
-  onToggle: (pressed: boolean, values: V) => void;
+  onToggle: (pressed: boolean, values: V) => Partial<V> | void;
   part?: TPart;
   partTarget?: boolean;
+  view?: OptionsViewResolver<V, TView>;
   testId?: string;
 }
 
@@ -134,8 +139,8 @@ export interface OptionsFieldDef<
   caseLabels?: OptionsCaseLabels;
   /** Toggle chips for `control: 'chips'`. */
   chips?:
-    | readonly OptionsChipItem<V, TPart>[]
-    | ((values: V) => readonly OptionsChipItem<V, TPart>[]);
+    | readonly OptionsChipItem<V, TPart, TView>[]
+    | ((values: V) => readonly OptionsChipItem<V, TPart, TView>[]);
   /** Accessible `id` placed on the field label for `aria-labelledby` groups. */
   labelId?: string;
   /** Numeric or slider UI step (`min` and `max` always come from `bounds[boundKey ?? id]`). */
@@ -225,8 +230,6 @@ export interface OptionsSectionDef<
   view?: OptionsViewResolver<V, TView>;
   /** Dynamic visibility predicate for the whole section. */
   show?: (values: V) => boolean;
-  /** Legacy layout hint retained while callers migrate to property-sheet rows. */
-  layout?: 'grid' | 'stack';
   items: readonly OptionsSheetItem<V, TPart, TView>[];
   /** Optional content rendered at the bottom of the section sheet. */
   after?: (values: V) => ReactNode;
@@ -257,7 +260,7 @@ export interface OptionsPreviewRenderContext<
   box: { w: number; h: number };
   phone: boolean;
   activePart: TPart | null;
-  isLinked: (part: TPart) => boolean;
+  isLinked: (part: TPart | readonly TPart[]) => boolean;
   onPartClick: (part: TPart) => void;
   linkPartProps: (part: TPart) => OptionsPreviewPartAttrs<TPart>;
 }
@@ -291,6 +294,11 @@ export interface OptionsPreviewConfig<
   viewSwitchTestId?: string;
   testId?: string;
   stageTestId?: string;
+  /** True while an async preview or typography reply is in flight (400ms delayed corner spinner). */
+  pending?: boolean;
+  pendingLabel?: string;
+  /** Optional resolver returning another view id to outline when a hovered part prints elsewhere. */
+  offViewForPart?: (part: TPart, currentView: TView, values: V) => TView | null;
   render: (
     ctx: OptionsPreviewRenderContext<V, TPart, TView>,
   ) => OptionsPreviewRenderResult;
@@ -319,6 +327,7 @@ export interface OptionsSubjectsConfig<V> {
 
 export interface OptionsResetConfig {
   label: string;
+  icon?: ReactNode;
   onReset: () => void | Promise<void>;
   /** Disabled while every setting is at its default (owner decision: no per-row changed dots). */
   atDefaults: boolean;

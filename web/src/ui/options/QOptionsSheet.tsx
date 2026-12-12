@@ -7,6 +7,7 @@ import {
   type OptionsGroupDef,
   type OptionsLinkResolver,
   type OptionsSectionDef,
+  type OptionsViewResolver,
   resolveOffState,
 } from './optionsTypes';
 import styles from './options.module.css';
@@ -25,7 +26,11 @@ export interface QOptionsSheetProps<
   ) => void;
   linkProps?: OptionsLinkResolver<TPart>;
   onPartHover?: (part: TPart | null) => void;
-  onFieldFocus?: (field: OptionsFieldDef<NoInfer<V>, TPart, TView>) => void;
+  onFieldFocus?: (
+    field: OptionsFieldDef<NoInfer<V>, TPart, TView>,
+    partOverride?: TPart,
+    viewOverride?: OptionsViewResolver<NoInfer<V>, TView>,
+  ) => void;
   onFieldBlur?: () => void;
   /** Omit the section heading when an outer shell renders it instead. */
   hideHeading?: boolean;
@@ -39,7 +44,13 @@ function renderGroup<V extends object, TPart extends string, TView extends strin
   onChange: (patch: Partial<V>, field: OptionsFieldDef<V, TPart, TView>) => void,
   linkProps: OptionsLinkResolver<TPart> | undefined,
   onPartHover: ((part: TPart | null) => void) | undefined,
-  onFieldFocus: ((field: OptionsFieldDef<V, TPart, TView>) => void) | undefined,
+  onFieldFocus:
+    | ((
+        field: OptionsFieldDef<V, TPart, TView>,
+        partOverride?: TPart,
+        viewOverride?: OptionsViewResolver<V, TView>,
+      ) => void)
+    | undefined,
   onFieldBlur: (() => void) | undefined,
 ) {
   if (group.show && !group.show(values)) return null;

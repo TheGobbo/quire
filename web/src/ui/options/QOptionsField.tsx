@@ -18,6 +18,7 @@ import {
   type OptionsLinkAttrs,
   type OptionsLinkResolver,
   type OptionsNote,
+  type OptionsViewResolver,
   resolveOffState,
 } from './optionsTypes';
 import inputStyles from '../inputs.module.css';
@@ -59,7 +60,11 @@ export interface QOptionsFieldProps<
   suppressOffNote?: boolean;
   linkProps?: OptionsLinkResolver<TPart>;
   onPartHover?: (part: TPart | null) => void;
-  onFieldFocus?: (field: OptionsFieldDef<V, TPart, TView>) => void;
+  onFieldFocus?: (
+    field: OptionsFieldDef<V, TPart, TView>,
+    partOverride?: TPart,
+    viewOverride?: OptionsViewResolver<V, TView>,
+  ) => void;
   onFieldBlur?: () => void;
 }
 
@@ -314,6 +319,14 @@ export function QOptionsField<
                   data-part={chip.part}
                   onMouseEnter={chip.part && onPartHover ? () => onPartHover(chip.part!) : undefined}
                   onMouseLeave={chip.part && onPartHover ? () => onPartHover(null) : undefined}
+                  onFocus={
+                    onFieldFocus
+                      ? (ev) => {
+                          ev.stopPropagation();
+                          onFieldFocus(field, chip.part, chip.view);
+                        }
+                      : undefined
+                  }
                 >
                   <QToggleChip
                     label={chip.label}
@@ -322,7 +335,14 @@ export function QOptionsField<
                     swatch={chipSwatch}
                     disabled={disabled}
                     testId={chip.testId}
-                    onChange={(on) => chip.onToggle(on, values)}
+                    onChange={(on) => {
+                      const patch = chip.onToggle(on, values);
+                      if (patch) {
+                        const targetField =
+                          chip.view !== undefined ? { ...field, view: chip.view } : field;
+                        onChange(patch, targetField);
+                      }
+                    }}
                   />
                 </div>
               );
@@ -415,7 +435,11 @@ export function QOptionsField<
       }
     >
       {labelText && (
-        <span className={styles.optLabel} id={field.labelId}>
+        <span
+          className={styles.optLabel}
+          id={field.labelId}
+          data-disabled={disabled ? '' : undefined}
+        >
           {labelText}
         </span>
       )}

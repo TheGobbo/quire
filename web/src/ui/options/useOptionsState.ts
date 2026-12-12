@@ -63,15 +63,22 @@ export function extractTestIdFromSelector(selector: string | null | undefined): 
   return m ? m[1] : null;
 }
 
-/** Finds the visible section that contains a field or chip matching `selector`. */
-export function findSectionForSelector<V, TPart extends string, TView extends string>(
+export interface SelectorOwnerMatch<V, TPart extends string, TView extends string> {
+  section: OptionsSectionDef<V, TPart, TView>;
+  field: OptionsFieldDef<V, TPart, TView>;
+  chipView?: OptionsViewResolver<V, TView>;
+}
+
+/** Finds the visible section and field (or chip) matching `selector`. */
+export function findOwnerForSelector<V, TPart extends string, TView extends string>(
   sections: readonly OptionsSectionDef<V, TPart, TView>[],
   values: V,
   selector: string | null | undefined,
-): OptionsSectionDef<V, TPart, TView> | null {
+): SelectorOwnerMatch<V, TPart, TView> | null {
   const testId = extractTestIdFromSelector(selector);
   if (!testId) return null;
   const visible = sections.filter((s) => !s.show || s.show(values));
+  let matchedChipView: OptionsViewResolver<V, TView> | undefined;
   const hit = findFieldOwner(visible, ({ field }) => {
     if (field.testId === testId || field.rowTestId === testId || field.subTestId === testId) {
       return true;
@@ -81,7 +88,11 @@ export function findSectionForSelector<V, TPart extends string, TView extends st
     }
     if (field.chips) {
       const chips = typeof field.chips === 'function' ? field.chips(values) : field.chips;
-      if (chips.some((c) => c.testId === testId)) return true;
+      const chip = chips.find((c) => c.testId === testId);
+      if (chip) {
+        matchedChipView = chip.view;
+        return true;
+      }
     }
     if (field.options) {
       const opts = typeof field.options === 'function' ? field.options(values) : field.options;
@@ -89,7 +100,16 @@ export function findSectionForSelector<V, TPart extends string, TView extends st
     }
     return false;
   });
-  return hit?.section ?? null;
+  return hit ? { section: hit.section, field: hit.field, chipView: matchedChipView } : null;
+}
+
+/** Finds the visible section that contains a field or chip matching `selector`. */
+export function findSectionForSelector<V, TPart extends string, TView extends string>(
+  sections: readonly OptionsSectionDef<V, TPart, TView>[],
+  values: V,
+  selector: string | null | undefined,
+): OptionsSectionDef<V, TPart, TView> | null {
+  return findOwnerForSelector(sections, values, selector)?.section ?? null;
 }
 
 /** Resolves the preview view requested by a field or section, clamped to available views. */
@@ -135,6 +155,8 @@ export interface OptionsState<V, TPart extends string, TView extends string> {
   handleFieldFocus: (
     field: OptionsFieldDef<V, TPart, TView>,
     section: OptionsSectionDef<V, TPart, TView>,
+    partOverride?: TPart,
+    viewOverride?: OptionsViewResolver<V, TView>,
   ) => void;
   handleFieldChange: (
     patch: Partial<V>,
@@ -192,9 +214,16 @@ export function useOptionsState<V, TPart extends string = string, TView extends 
   const computeInitialView = useCallback(
     (sec: OptionsSectionDef<V, TPart, TView>): TView => {
       const first = availableViewIds[0] ?? ('' as TView);
-      return resolveTargetView(values, first, sec, null, availableViewIds) ?? first;
+      const revealed = findOwnerForSelector(sections, values, revealSelector);
+      const revealField =
+        revealed && revealed.section.id === sec.id
+          ? revealed.chipView !== undefined
+            ? { ...revealed.field, view: revealed.chipView }
+            : revealed.field
+          : null;
+      return resolveTargetView(values, first, sec, revealField, availableViewIds) ?? first;
     },
-    [availableViewIds, values],
+    [availableViewIds, sections, values, revealSelector],
   );
 
   const [viewState, setViewState] = useState<TView>(() => computeInitialView(activeSection));
@@ -214,12 +243,18 @@ export function useOptionsState<V, TPart extends string = string, TView extends 
   if (revealSelector !== prevReveal) setPrevReveal(revealSelector);
 
   if (openedNow || revealChanged) {
-    const targetSecId = computeInitialSectionId();
+    const revealed = findOwnerForSelector(sections, values, revealSelector);
+    const targetSecId = revealed ? revealed.section.id : computeInitialSectionId();
     const targetSec = visibleSections.find((s) => s.id === targetSecId) ?? fallbackSection;
     if (targetSec.id !== sectionIdState) setSectionIdState(targetSec.id);
     if (availableViewIds.length > 0) {
+      const revealField = revealed
+        ? revealed.chipView !== undefined
+          ? { ...revealed.field, view: revealed.chipView }
+          : revealed.field
+        : null;
       const nextView =
-        resolveTargetView(values, availableViewIds[0], targetSec, null, availableViewIds) ??
+        resolveTargetView(values, availableViewIds[0], targetSec, revealField, availableViewIds) ??
         availableViewIds[0];
       if (nextView !== viewState) setViewState(nextView);
     }
@@ -258,10 +293,16 @@ export function useOptionsState<V, TPart extends string = string, TView extends 
     (
       field: OptionsFieldDef<V, TPart, TView>,
       section: OptionsSectionDef<V, TPart, TView>,
+      partOverride?: TPart,
+      viewOverride?: OptionsViewResolver<V, TView>,
     ) => {
       const parts = normalizeLinkParts(field.part);
-      setFocusedPart(parts[0] ?? null);
-      followFieldView(field, section);
+      setFocusedPart(partOverride ?? parts[0] ?? null);
+      if (viewOverride !== undefined) {
+        followFieldView({ ...field, view: viewOverride }, section);
+      } else {
+        followFieldView(field, section);
+      }
     },
     [followFieldView],
   );

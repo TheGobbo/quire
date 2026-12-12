@@ -646,16 +646,20 @@ export function DiagramPart({
 export interface DiagramFleuronProps {
   imgSrc?: string | null;
   imgTestId?: string;
+  align?: 'center' | 'start' | 'end';
 }
 
 /** Vector fleuron placeholder or uploaded artwork preview image. */
-export function DiagramFleuron({ imgSrc, imgTestId }: DiagramFleuronProps) {
+export function DiagramFleuron({ imgSrc, imgTestId, align = 'center' }: DiagramFleuronProps) {
   if (imgSrc) {
+    const objectPosition =
+      align === 'start' ? 'left center' : align === 'end' ? 'right center' : 'center';
     return (
       <img
         src={imgSrc}
         alt=""
         className={styles.dgOrnamentImg}
+        style={{ objectPosition }}
         data-testid={imgTestId}
       />
     );

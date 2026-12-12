@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp } from '../icons';
 import { QButton } from '../QButton';
-import { QDialog } from '../QOverlays';
+import { QDialog, QScrollCue } from '../QOverlays';
+import { QPendingSpinner } from '../QPreviewStage';
 import { QBadge } from '../QPrimitives';
 import { QSegmentedControl } from '../QToggles';
 import { scrollElementIntoContainer } from '../scroll';
@@ -178,7 +179,12 @@ export function QOptionsDialog<
   );
 
   const isLinked = useCallback(
-    (part: TPart) => state.activePart === part,
+    (part: TPart | readonly TPart[]) => {
+      if (state.activePart === null) return false;
+      return Array.isArray(part)
+        ? (part as readonly TPart[]).includes(state.activePart)
+        : state.activePart === part;
+    },
     [state.activePart],
   );
 
@@ -334,6 +340,11 @@ export function QOptionsDialog<
     );
   };
 
+  const offViewTab =
+    preview?.offViewForPart && state.hoveredPart
+      ? preview.offViewForPart(state.hoveredPart, state.activeView, values)
+      : null;
+
   const renderStage = () => {
     if (!preview || !previewResult) return null;
     const hasFoot = Boolean(
@@ -359,6 +370,7 @@ export function QOptionsDialog<
               onChange={state.setActiveView}
               ariaLabel={preview.viewSwitchAriaLabel ?? preview.ariaLabel}
               testId={preview.viewSwitchTestId}
+              linkedValue={offViewTab}
               options={state.availableViews.map((v) => ({
                 value: v.id,
                 label: v.label,
@@ -399,8 +411,19 @@ export function QOptionsDialog<
           className={styles.optFigure}
           data-agent-watch=""
           data-testid={preview.stageTestId}
+          data-active-link={state.activePart ?? undefined}
+          aria-busy={preview.pending ? true : undefined}
         >
           {previewResult.figure}
+          {preview.pending !== undefined && (
+            <span className={styles.optStagePending}>
+              <QPendingSpinner
+                pending={preview.pending}
+                label={preview.pendingLabel}
+                testId="preview-pending-spinner"
+              />
+            </span>
+          )}
         </div>
 
         {hasFoot && (
@@ -469,21 +492,13 @@ export function QOptionsDialog<
             else onChange(patch);
           }}
           onPartHover={state.setHoveredPart}
-          onFieldFocus={(field) => state.handleFieldFocus(field, state.activeSection)}
+          onFieldFocus={(field, partOverride, viewOverride) =>
+            state.handleFieldFocus(field, state.activeSection, partOverride, viewOverride)
+          }
           onFieldBlur={() => state.setFocusedPart(null)}
         />
       </div>
-      {sideScroll.canScrollBottom && (
-        <div
-          className={styles.optScrollCueBar}
-          aria-hidden="true"
-          data-testid="dialog-scroll-cue"
-        >
-          <span className={styles.optScrollCuePill}>
-            <ChevronDown size={12} aria-hidden="true" />
-          </span>
-        </div>
-      )}
+      <QScrollCue visible={sideScroll.canScrollBottom} />
     </div>
   );
 
@@ -507,6 +522,7 @@ export function QOptionsDialog<
                     <QButton
                       variant="ghost"
                       size="sm"
+                      icon={footer.reset.icon}
                       disabled={footer.reset.atDefaults}
                       title={footer.reset.title}
                       testId={footer.reset.testId}
