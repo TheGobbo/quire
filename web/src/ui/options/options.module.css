@@ -735,6 +735,11 @@
   min-height: 0;
 }
 
+.optStageAfter {
+  flex: none;
+  min-width: 0;
+}
+
 .optStageFoot {
   display: flex;
   flex-wrap: wrap;
