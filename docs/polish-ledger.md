@@ -108,6 +108,7 @@ for a lease before editing one, and reports when it is released.
 | `web/src/ui/QNumberInput.tsx`, `web/src/ui/scroll.ts`, `web/src/ui/scroll.test.ts`, `web/src/ui/inputs.module.css` | G-FIELDS | 2026-12-12 | applying the wheel pick |
 | `web/src/ui/QPrimitives.tsx`, `web/src/ui/overlays.module.css` | G-SMALL | 2026-12-12 | applying the notice placement pick (notice dock only) |
 | `web/src/ui/options/**` | G-SETTINGS | 2026-12-12 | the Settings size, only if the shell needs it; every other dialog stays as it is |
+| `web/src/features/canvas/TextEditView.tsx` | G-TYPO | 2026-12-12 | the Now / After switch in the chapter header, until the pick lands |
 | `web/e2e/06-craft-editors.spec.ts` | G-TYPO, then G-SMALL | 2026-12-12 | Smart typography tests first; the notice placement test after |
 | `web/src/i18n/locales/*` | free; ask late, hold briefly | | G-ILLUS, G-SETTINGS and G-TYPO may each need it |
 
