@@ -109,8 +109,9 @@ for a lease before editing one, and reports when it is released.
 | `web/src/ui/QPrimitives.tsx`, `web/src/ui/overlays.module.css` | G-SMALL | 2026-12-12 | applying the notice placement pick (notice dock only) |
 | `web/src/ui/options/**` | G-SETTINGS | 2026-12-12 | the Settings size, only if the shell needs it; every other dialog stays as it is |
 | `web/src/features/canvas/TextEditView.tsx` | G-TYPO | 2026-12-12 | the Now / After switch in the chapter header, until the pick lands |
-| `web/e2e/06-craft-editors.spec.ts` | G-TYPO, then G-SMALL | 2026-12-12 | Smart typography tests first; the notice placement test after |
+| `web/e2e/06-craft-editors.spec.ts` | G-SMALL, then G-TYPO, then G-SETTINGS | 2026-12-12 | Smart typography tests first; the notice placement test after |
 | `web/src/i18n/locales/*` | G-SETTINGS | 2026-12-12 | the new Settings section names; next in line: G-TYPO, G-ILLUS |
+| `web/e2e/15-focus-rings.spec.ts` (one line), then `web/e2e/02-bookbinding-workflow.spec.ts` (one line) after G-SETTINGS | G-ILLUS | 2026-12-12 | the Page and Image tabs replace the tab the tests click |
 | `web/e2e/02`, `05`, `07`, `09`, `18` (section id rename only) | G-SETTINGS | 2026-12-12 | the renamed Settings sections; specs 06 and 11 follow when G-TYPO, G-SMALL and G-FIELDS are out of them |
 
 ## Gates
