@@ -69,23 +69,6 @@ const DARK_TOKENS = [
   '--q-page-edge',
 ] as const;
 
-const FALLBACK_LIGHT_COLORS: readonly string[] = [
-  '#b5832a',
-  '#83291d',
-  '#1e593e',
-  '#7a4405',
-  '#a08c70',
-];
-
-const FALLBACK_DARK_COLORS: readonly string[] = [
-  '#e0ac4e',
-  '#f6a27e',
-  '#6dd1a3',
-  '#ad4129',
-  '#f2be6b',
-  '#ddd5c6',
-];
-
 interface WaveSpec {
   count: number;
   spread: number;
@@ -136,20 +119,19 @@ export function computeSideCannons(
 
 /**
  * Resolves the active Studio theme's confetti palette via CSS custom properties, including
- * bookcloth accent presets, OKLCH custom accents, and Local Native `theme.css` overrides.
+ * bookcloth accent presets, OKLCH custom accents, and Local Native `theme.css` overrides. Returns
+ * no colours when fewer than three tokens resolve; the burst then does not run.
  */
 export function resolveConfettiColors(
   probeEl?: HTMLElement | null,
   rootEl?: HTMLElement | null,
 ): string[] {
   const root = rootEl ?? (typeof document !== 'undefined' ? document.documentElement : null);
-  const isDark = root?.dataset.theme === 'dark';
-  const fallback = isDark ? [...FALLBACK_DARK_COLORS] : [...FALLBACK_LIGHT_COLORS];
-
   if (!root || typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') {
-    return fallback;
+    return [];
   }
 
+  const isDark = root.dataset.theme === 'dark';
   const tokens = isDark ? DARK_TOKENS : LIGHT_TOKENS;
   const target = probeEl ?? root;
   const previousColor = probeEl ? probeEl.style.color : '';
@@ -176,14 +158,15 @@ export function resolveConfettiColors(
     }
   }
 
-  return resolved.length >= 3 ? resolved : fallback;
+  return resolved.length >= 3 ? resolved : [];
 }
 
 export function createConfettiParticles(
   options: Pick<ConfettiBurstOptions, 'viewportWidth' | 'viewportHeight' | 'colors'>,
   rng: () => number = Math.random,
 ): ConfettiParticle[] {
-  const palette = options.colors.length > 0 ? options.colors : FALLBACK_LIGHT_COLORS;
+  const palette = options.colors;
+  if (palette.length === 0) return [];
   const cannons = computeSideCannons(options.viewportWidth, options.viewportHeight);
   const particles: ConfettiParticle[] = [];
 
@@ -337,9 +320,14 @@ export function runConfettiCanvas(
     canvas.height = Math.round(viewportHeight * dpr);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   };
+  const colors = options.colors ?? resolveConfettiColors(canvas);
+  // Theme tokens that do not resolve leave no palette: skip the burst rather than invent colours.
+  if (colors.length === 0) {
+    finishNow();
+    return () => {};
+  }
   syncCanvasSize();
 
-  const colors = options.colors ?? resolveConfettiColors(canvas);
   const particles = createConfettiParticles({
     viewportWidth,
     viewportHeight,

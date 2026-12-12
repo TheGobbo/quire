@@ -111,14 +111,10 @@ describe('resolveConfettiColors', () => {
     vi.unstubAllGlobals();
   });
 
-  it('falls back to valid hex palettes when DOM styles are absent', () => {
-    const light = resolveConfettiColors(null, { dataset: {} } as unknown as HTMLElement);
-    const dark = resolveConfettiColors(null, { dataset: { theme: 'dark' } } as unknown as HTMLElement);
-    expect(light.length).toBeGreaterThanOrEqual(3);
-    expect(dark.length).toBeGreaterThanOrEqual(3);
-    expect(light.every((c) => /^#[0-9a-f]{6}$/i.test(c))).toBe(true);
-    expect(dark.every((c) => /^#[0-9a-f]{6}$/i.test(c))).toBe(true);
-    expect(light).not.toEqual(dark);
+  it('returns no colours, never invented literals, when the theme tokens do not resolve', () => {
+    expect(resolveConfettiColors(null, { dataset: {} } as unknown as HTMLElement)).toEqual([]);
+    expect(resolveConfettiColors(null, { dataset: { theme: 'dark' } } as unknown as HTMLElement)).toEqual([]);
+    expect(createConfettiParticles({ viewportWidth: 1000, viewportHeight: 700, colors: [] })).toEqual([]);
   });
 
   it('reads resolved CSS custom properties from the document theme', () => {
@@ -273,6 +269,13 @@ describe('runConfettiCanvas', () => {
     const onNoCtxDone = vi.fn();
     runConfettiCanvas(noCtx.canvas, { onComplete: onNoCtxDone });
     expect(onNoCtxDone).toHaveBeenCalledTimes(1);
+
+    // No palette: no frame is scheduled and the burst completes at once.
+    const noPalette = makeFakeCanvas(true);
+    const onNoPaletteDone = vi.fn();
+    runConfettiCanvas(noPalette.canvas, { colors: [], onComplete: onNoPaletteDone });
+    expect(onNoPaletteDone).toHaveBeenCalledTimes(1);
+    expect(callbacks).toHaveLength(0);
 
     const { canvas } = makeFakeCanvas(true);
     const onComplete = vi.fn();

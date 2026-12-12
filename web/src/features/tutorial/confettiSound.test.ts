@@ -10,6 +10,7 @@ import {
   playConfettiSound,
   preloadConfettiSound,
   primeConfettiSound,
+  releaseConfettiSound,
   resetConfettiSoundForTests,
   stopConfettiSound,
 } from './confettiSound';
@@ -166,7 +167,8 @@ describe('confettiSound invariants', () => {
     });
 
     playConfettiSound();
-    // AudioContext must be constructed and resumed synchronously inside the user gesture.
+    // The context is constructed and resumed synchronously in the call, so a call made inside a
+    // gesture counts as one.
     expect(Ctor).toHaveBeenCalledTimes(1);
     expect(resume).toHaveBeenCalledTimes(1);
     await flushMicrotasks();
@@ -251,6 +253,53 @@ describe('confettiSound invariants', () => {
     expect(sources[0].start).toHaveBeenCalledWith(12.25 + CONFETTI_SOUND_LEAD_S);
     expect(CONFETTI_SOUND_LEAD_S).toBeGreaterThan(0);
     expect(fetchSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves no audio output running once released, even when a resume lands after the release', async () => {
+    const fetchSpy = vi.fn(async () => ({
+      ok: true,
+      arrayBuffer: async () => new Uint8Array([1, 2, 3, 4]).buffer,
+    }));
+    const { Ctor, ctx, sources } = makeFakeAudioContext();
+    const suspend = vi.fn(() => {
+      ctx.state = 'suspended';
+      return Promise.resolve();
+    });
+    Object.assign(ctx, { suspend });
+    vi.stubGlobal('fetch', fetchSpy);
+    vi.stubGlobal('window', { matchMedia: vi.fn(() => ({ matches: false })), AudioContext: Ctor });
+
+    // Primed on the last step, then the learner leaves it: the running output is suspended.
+    primeConfettiSound();
+    await flushMicrotasks();
+    expect(ctx.state).toBe('running');
+    releaseConfettiSound();
+    expect(ctx.state).toBe('suspended');
+
+    // A resume still in flight when the release comes suspends again when it lands.
+    let land: () => void = () => {};
+    ctx.resume = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          land = () => {
+            ctx.state = 'running';
+            resolve();
+          };
+        }),
+    );
+    primeConfettiSound();
+    releaseConfettiSound();
+    land();
+    await flushMicrotasks();
+    expect(ctx.state).toBe('suspended');
+
+    // A horn still loading when released never starts, and the output ends suspended.
+    playConfettiSound();
+    releaseConfettiSound();
+    land();
+    await flushMicrotasks();
+    expect(sources.every((src) => src.start.mock.calls.length === 0)).toBe(true);
+    expect(ctx.state).toBe('suspended');
   });
 
   it('schedules nothing until a suspended context is running, then starts with the cold-start lead', async () => {

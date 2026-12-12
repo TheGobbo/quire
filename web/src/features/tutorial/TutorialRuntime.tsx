@@ -13,7 +13,7 @@ import type { StoreApi } from 'zustand/vanilla';
 import { type StudioStore, useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import { modalDialogOpen, useCoarsePointer, useMediaQuery, usePhoneLayout } from '@/ui';
 import { prefersReducedMotion } from './confetti';
-import { preloadConfettiSound, primeConfettiSound, stopConfettiSound } from './confettiSound';
+import { preloadConfettiSound, primeConfettiSound, releaseConfettiSound } from './confettiSound';
 import { useModalDialogShown } from './dialogPresence';
 import { SAMPLE_MANIFEST } from './manifest';
 import { type CheckContext, impositionKey, latchRows, STEPS, type TutorialStep } from './steps';
@@ -238,7 +238,9 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
 
   // The horn's output opens and its sample decodes on the last step, inside the learner's
   // gestures there, so the finish plays it whole on a running context and never as a surprise
-  // before any gesture.
+  // before any gesture. Leaving the last step any other way than to the finish card (Back, a
+  // jump, closing the tutorial) releases the output again; the burst's own playback suspends it
+  // once the horn ends.
   const lastStep = active && index === STEPS.length - 1;
   useEffect(() => {
     if (!lastStep || prefersReducedMotion()) return;
@@ -249,9 +251,13 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
     return () => {
       window.removeEventListener('pointerdown', primeConfettiSound, true);
       window.removeEventListener('keydown', primeConfettiSound, true);
+      if (store.getState().tutorialStep !== STEPS.length) releaseConfettiSound();
     };
-  }, [lastStep]);
-  useEffect(() => () => stopConfettiSound(), []);
+  }, [lastStep, store]);
+  useEffect(() => {
+    if (!active) releaseConfettiSound();
+  }, [active]);
+  useEffect(() => () => releaseConfettiSound(), []);
 
   const arrivalKey = `${tutorialRunId}:${openCount}:${index}`;
   const [arrival, setArrival] = useState<Arrival | null>(null);

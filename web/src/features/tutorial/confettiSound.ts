@@ -2,7 +2,8 @@ import { prefersReducedMotion } from './confetti';
 import partyHornUrl from './party-horn.mp3';
 
 /**
- * Bundled party-horn celebration sound played when the Guided Tour finish confetti fires.
+ * Bundled party-horn celebration sound played with the confetti when the tutorial reaches its
+ * finish card.
  *
  * Loudness is bounded at two layers so high system volume never startles the user:
  * 1. The bundled mono MP3 is pre-mastered -10 dB below the source recording (-15.2 dBFS true
@@ -35,6 +36,13 @@ let cachedBuffer: AudioBuffer | null = null;
 let decodePromise: Promise<AudioBuffer | null> | null = null;
 let stopActivePlayback: (() => void) | null = null;
 let playbackToken = 0;
+/** False once released: a resume that lands afterwards suspends the context again. */
+let audioWanted = false;
+
+function suspendIfReleased(ctx: AudioContext): void {
+  if (audioWanted || ctx.state !== 'running' || typeof ctx.suspend !== 'function') return;
+  void Promise.resolve(ctx.suspend()).catch(() => {});
+}
 
 function getAudioContextCtor(): typeof AudioContext | null {
   if (typeof window === 'undefined') return null;
@@ -250,13 +258,27 @@ export function primeConfettiSound(): void {
   if (typeof window === 'undefined' || prefersReducedMotion()) return;
   // Invalidate any stale pending resume from an earlier run so priming never fires an old horn.
   playbackToken += 1;
+  audioWanted = true;
   const ctx = getSharedAudioContext();
   if (!ctx) {
     void fetchSoundBytes();
     return;
   }
-  void runningContext(ctx);
+  void runningContext(ctx).then(() => suspendIfReleased(ctx));
   decodedBuffer(ctx).catch(() => {});
+}
+
+/**
+ * Suspends the audio output that priming opened, so leaving the last step or closing the
+ * tutorial never leaves an output running for the rest of the session. A horn already playing
+ * ends on its own and suspends the output then; a resume still in flight suspends it when it
+ * lands, and a horn still loading never starts.
+ */
+export function releaseConfettiSound(): void {
+  audioWanted = false;
+  if (stopActivePlayback) return;
+  playbackToken += 1;
+  if (sharedContext) suspendIfReleased(sharedContext);
 }
 
 /** Stops any currently playing celebration horn and cancels any in-flight decode. */
@@ -268,11 +290,14 @@ export function stopConfettiSound(): void {
 }
 
 /**
- * Plays the celebration horn once at speaker-safe volume. Call synchronously inside the user
- * click handler so browsers honor the user gesture for Web Audio / media autoplay policies.
+ * Plays the celebration horn once at speaker-safe volume. It may run outside a gesture (the
+ * finish card's burst starts it from an effect): `primeConfettiSound` has already resumed the
+ * context and decoded the horn in the learner's gestures on the last step, and a context that
+ * still cannot run falls back to the media element, which the page's earlier gestures allow.
  */
 export function playConfettiSound(): void {
   if (typeof window === 'undefined' || prefersReducedMotion()) return;
+  audioWanted = true;
   stopConfettiSound();
   const token = playbackToken;
 
@@ -296,6 +321,7 @@ export function playConfettiSound(): void {
     ([isRunning, buffer]) => {
       if (isRunning && buffer) startDecodedBuffer(ctx, buffer, token, lead);
       else if (!isRunning) playWithHtmlAudio(token);
+      suspendIfReleased(ctx);
     },
     () => {
       if (token === playbackToken && !prefersReducedMotion()) playWithHtmlAudio(token);
@@ -306,6 +332,7 @@ export function playConfettiSound(): void {
 /** Resets cached audio state between unit tests. */
 export function resetConfettiSoundForTests(): void {
   stopConfettiSound();
+  audioWanted = false;
   sharedContext = null;
   cachedBytesPromise = null;
   cachedBuffer = null;
