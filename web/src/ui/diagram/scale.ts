@@ -13,8 +13,6 @@ export const DIAGRAM_EDGE_PX = 4;
 export const DIAGRAM_DIM_PX = 10;
 /** Minimum vertical part height in CSS px so a dimension label fits cleanly beside the line. */
 export const DIAGRAM_LABEL_PX = 16;
-/** Minimum visible part extent in CSS px so any active part can be seen and pointed at. */
-export const DIAGRAM_PART_PX = 6;
 /** CSS reference pixels per millimetre (96 DPI / 25.4). */
 export const DIAGRAM_PX_PER_MM = 96 / 25.4;
 /** Default vertical bar pitch in schematic drawing units. */
@@ -71,7 +69,7 @@ export interface DiagramScale {
 }
 
 export function clamp(value: number, lo: number, hi: number): number {
-  if (!Number.isFinite(value)) return lo;
+  if (Number.isNaN(value)) return lo;
   return Math.max(lo, Math.min(hi, value));
 }
 
@@ -102,7 +100,10 @@ export function createDiagramScale(box: DiagramStageBox, w: number, h: number): 
     scaled: (spec, value, hiOverride) =>
       mapSchematic(value, {
         lo: u(spec.lo),
-        hi: hiOverride === undefined ? spec.hi : Math.min(spec.hi, hiOverride),
+        hi:
+          hiOverride === undefined || !Number.isFinite(hiOverride)
+            ? spec.hi
+            : Math.min(spec.hi, hiOverride),
         max: spec.max,
         curve: spec.curve,
       }),
@@ -117,11 +118,15 @@ export function createDiagramScale(box: DiagramStageBox, w: number, h: number): 
  */
 export function mapSchematic(value: number, spec: DiagramScaleSpec): number {
   if (!Number.isFinite(value) || !(value > 0)) return 0;
+  if (!Number.isFinite(spec.lo) || !Number.isFinite(spec.hi) || !Number.isFinite(spec.max)) {
+    return 0;
+  }
   const lo = Math.max(0, spec.lo);
   if (!(spec.max > 0)) return lo;
   const hi = Math.max(spec.hi, lo * 1.4);
   const ratio = Math.min(1, value / spec.max);
-  return lo + (hi - lo) * Math.pow(ratio, spec.curve ?? 0.6);
+  const curve = spec.curve !== undefined && Number.isFinite(spec.curve) && spec.curve > 0 ? spec.curve : 0.6;
+  return lo + (hi - lo) * Math.pow(ratio, curve);
 }
 
 /**

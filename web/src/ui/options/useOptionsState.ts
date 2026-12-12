@@ -297,7 +297,11 @@ export function useOptionsState<V, TPart extends string = string, TView extends 
       viewOverride?: OptionsViewResolver<V, TView>,
     ) => {
       const parts = normalizeLinkParts(field.part);
-      setFocusedPart(partOverride ?? parts[0] ?? null);
+      setFocusedPart((prev) => {
+        if (partOverride !== undefined) return partOverride;
+        if (prev && parts.includes(prev)) return prev;
+        return parts[0] ?? null;
+      });
       if (viewOverride !== undefined) {
         followFieldView({ ...field, view: viewOverride }, section);
       } else {

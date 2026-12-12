@@ -50,8 +50,11 @@ import {
   chapterLabelText,
   labelLineType,
   labelWordFor,
+  measurePreviewText,
+  packMeasuredText,
   PREVIEW_CHAPTER_NUMBER,
   PT_MM,
+  type TextMeasure,
 } from './previewType';
 import styles from './BookOptions.module.css';
 
@@ -190,8 +193,8 @@ function runningHeadText(layout: LayoutSpec, texts: BookPreviewTexts, side: 'ver
 }
 
 /**
- * Evaluates true-millimetre consequence notes (`titleWide`, `openerFull`, `headWide`) from real
- * book dimensions and type sizes, never from schematic pixel sizes.
+ * Evaluates true-millimetre consequence notes (`titleWide`, `openerFull`, `headWide`) measured in
+ * the preview serif against the real trim size, never from schematic pixel sizes.
  * // mirrors crates/quire-core/src/typeset/markup/mod.rs (build_heading_rules, quire-fit-head)
  */
 export function computeBookPreviewNotes(
@@ -201,6 +204,7 @@ export function computeBookPreviewNotes(
   effectiveChapterBreakSpaceMm: number,
   texts: BookPreviewTexts,
   singlePage: boolean,
+  measure: TextMeasure = measurePreviewText,
 ): readonly BookPreviewNoteKey[] {
   if (view === 'pages') return [];
 
@@ -211,14 +215,16 @@ export function computeBookPreviewNotes(
 
   const isHeadWide = (side: 'verso' | 'recto'): boolean => {
     if (!layout.running_headers) return false;
-    const em = layout.running_head_size_pt * PT_MM;
-    const room = trueBlockW - (layout.page_number_position === 'top_outer' ? 4 * em : 0);
+    const sizeMm = layout.running_head_size_pt * PT_MM;
+    // Mirrors `quire-fit-head`: fits down to 85% before clipping at the text-block edge.
+    const room = trueBlockW - (layout.page_number_position === 'top_outer' ? 4 * sizeMm : 0);
     const text = applyTextCase(runningHeadText(layout, texts, side), layout.running_head_case);
-    const cw = letterWidth(em, {
-      caps: layout.running_head_case,
-      track: rtlText ? 0 : layout.running_head_tracking_em,
+    const width = measure(text, sizeMm, {
+      italic: layout.running_head_italic,
+      smallCaps: layout.running_head_case === 'small_caps',
+      trackEm: rtlText ? 0 : layout.running_head_tracking_em,
     });
-    return packText(text, cw, room).lines > 1;
+    return width * 0.85 > room + 0.05;
   };
 
   if (view === 'body') {
@@ -226,16 +232,18 @@ export function computeBookPreviewNotes(
     return notes;
   }
 
-  // Chapter view consequences computed in true mm.
+  // Chapter view consequences measured in true mm using the preview serif.
   const titleText = applyTextCase(texts.chapterTitle, layout.chapter_title_case);
   const titleTrack = rtlText ? 0 : layout.chapter_title_tracking_em;
-  const trueTitle = packText(
+  const trueTitle = packMeasuredText(
     titleText,
-    letterWidth(layout.chapter_title_size_pt * PT_MM, {
-      caps: layout.chapter_title_case,
-      track: titleTrack,
-    }),
+    layout.chapter_title_size_pt * PT_MM,
     trueBlockW,
+    {
+      smallCaps: layout.chapter_title_case === 'small_caps',
+      trackEm: titleTrack,
+    },
+    measure,
   );
   if (trueTitle.wide) notes.push('titleWide');
 
@@ -611,14 +619,10 @@ function renderChapterDiagram({
   const titleDisplay = applyTextCase(texts.chapterTitle, layout.chapter_title_case);
   const titleTrackTrue = rtlText ? 0 : layout.chapter_title_tracking_em;
   const trueBlockW = Math.max(20, layout.trim_width_mm - layout.margin_inner_mm - layout.margin_outer_mm);
-  const trueTitle = packText(
-    titleDisplay,
-    letterWidth(layout.chapter_title_size_pt * PT_MM, {
-      caps: layout.chapter_title_case,
-      track: titleTrackTrue,
-    }),
-    trueBlockW,
-  );
+  const trueTitle = packMeasuredText(titleDisplay, layout.chapter_title_size_pt * PT_MM, trueBlockW, {
+    smallCaps: layout.chapter_title_case === 'small_caps',
+    trackEm: titleTrackTrue,
+  });
   let ttrack = titleTrackTrue;
   const packTitle = () =>
     packText(

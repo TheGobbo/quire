@@ -123,11 +123,35 @@ export const BOOK_OPTIONS_ENUM_DEFAULTS = {
 export type BookOptionsFormValues = LayoutSpec & { toc: TocConfig };
 
 const NUM_EPS = 1e-6;
-function sameNum(a: number | null | undefined, b: number): boolean {
-  return typeof a === 'number' && Math.abs(a - b) <= NUM_EPS;
+function sameResetValue(actual: unknown, expected: unknown, key: string): boolean {
+  if (typeof expected === 'number') {
+    const num = typeof actual === 'number' ? actual : undefined;
+    return num !== undefined && Math.abs(num - expected) <= NUM_EPS;
+  }
+  if (expected === null) {
+    if (key === 'chapter_label_text' && typeof actual === 'string') {
+      return actual.trim() === '';
+    }
+    return actual === null || actual === undefined;
+  }
+  if (typeof expected === 'boolean') {
+    return Boolean(actual) === expected;
+  }
+  if (typeof expected === 'object') {
+    if (typeof actual !== 'object' || actual === null) return false;
+    const actObj = actual as Record<string, unknown>;
+    for (const [k, v] of Object.entries(expected as Record<string, unknown>)) {
+      if (!sameResetValue(actObj[k], v, `${key}.${k}`)) return false;
+    }
+    return true;
+  }
+  return actual === expected;
 }
 
-/** True while every Book Options setting matches the core default (disables Reset Defaults). */
+/**
+ * True while every Book Options setting matches `buildBookOptionsResetPatch(...)` (disables Reset
+ * Defaults). Derived directly from the reset patch so no key can drift out of sync.
+ */
 export function isBookOptionsAtDefaults(
   layout: LayoutSpec,
   toc: TocConfig,
@@ -135,54 +159,17 @@ export function isBookOptionsAtDefaults(
   bookHasGroups: boolean,
 ): boolean {
   const def = buildBookOptionsResetPatch(bounds, bookHasGroups);
-  const defTargets = BOOK_OPTIONS_ENUM_DEFAULTS.accent_targets;
-  const defTocDepth = bookHasGroups ? Math.min(2, bounds.toc_depth.max) : bounds.toc_depth.default;
-  return (
-    layout.chapter_start === BOOK_OPTIONS_ENUM_DEFAULTS.chapter_start &&
-    sameNum(layout.chapter_top_space_mm, def.chapter_top_space_mm ?? bounds.chapter_top_space_mm.default) &&
-    sameNum(layout.chapter_break_space_mm, def.chapter_break_space_mm ?? bounds.chapter_break_space_mm.default) &&
-    sameNum(layout.chapter_after_space_mm, def.chapter_after_space_mm ?? bounds.chapter_after_space_mm.default) &&
-    layout.chapter_heading_style === BOOK_OPTIONS_ENUM_DEFAULTS.chapter_heading_style &&
-    (layout.chapter_heading_font ?? null) === BOOK_OPTIONS_ENUM_DEFAULTS.chapter_heading_font &&
-    (layout.monospace_font ?? null) === BOOK_OPTIONS_ENUM_DEFAULTS.monospace_font &&
-    layout.chapter_title_case === BOOK_OPTIONS_ENUM_DEFAULTS.chapter_title_case &&
-    sameNum(layout.chapter_title_size_pt, bounds.chapter_title_size_pt.default) &&
-    sameNum(layout.chapter_title_tracking_em, bounds.chapter_title_tracking_em.default) &&
-    (layout.accent_color ?? null) === BOOK_OPTIONS_ENUM_DEFAULTS.accent_color &&
-    layout.accent_targets.headings === defTargets.headings &&
-    layout.accent_targets.drop_cap === defTargets.drop_cap &&
-    layout.accent_targets.rules === defTargets.rules &&
-    layout.accent_targets.running_head === defTargets.running_head &&
-    layout.chapter_label_mode === BOOK_OPTIONS_ENUM_DEFAULTS.chapter_label_mode &&
-    ((layout.chapter_label_text ?? '').trim() || null) === BOOK_OPTIONS_ENUM_DEFAULTS.chapter_label_text &&
-    layout.opening_lead_in === BOOK_OPTIONS_ENUM_DEFAULTS.opening_lead_in &&
-    layout.opening_lead_in_style === BOOK_OPTIONS_ENUM_DEFAULTS.opening_lead_in_style &&
-    sameNum(layout.opening_lead_in_words, bounds.opening_lead_in_words.default) &&
-    (layout.chapter_heading_ornament_asset ?? null) === BOOK_OPTIONS_ENUM_DEFAULTS.chapter_heading_ornament_asset &&
-    layout.chapter_heading_ornament_position === BOOK_OPTIONS_ENUM_DEFAULTS.chapter_heading_ornament_position &&
-    sameNum(layout.chapter_heading_ornament_height_mm, bounds.chapter_heading_ornament_height_mm.default) &&
-    sameNum(layout.chapter_heading_ornament_opacity, bounds.chapter_heading_ornament_opacity.default) &&
-    sameNum(layout.chapter_ornament_gap_mm, bounds.chapter_ornament_gap_mm.default) &&
-    layout.page_direction === BOOK_OPTIONS_ENUM_DEFAULTS.page_direction &&
-    layout.text_direction === BOOK_OPTIONS_ENUM_DEFAULTS.text_direction &&
-    layout.page_number_position === BOOK_OPTIONS_ENUM_DEFAULTS.page_number_position &&
-    layout.running_headers === BOOK_OPTIONS_ENUM_DEFAULTS.running_headers &&
-    layout.running_head_recto === BOOK_OPTIONS_ENUM_DEFAULTS.running_head_recto &&
-    sameNum(layout.running_head_size_pt, bounds.running_head_size_pt.default) &&
-    layout.running_head_case === BOOK_OPTIONS_ENUM_DEFAULTS.running_head_case &&
-    sameNum(layout.running_head_tracking_em, bounds.running_head_tracking_em.default) &&
-    layout.running_head_italic === BOOK_OPTIONS_ENUM_DEFAULTS.running_head_italic &&
-    layout.drop_cap.mode === 'none' &&
-    (layout.scene_break_asset ?? null) === BOOK_OPTIONS_ENUM_DEFAULTS.scene_break_asset &&
-    layout.scene_break_glyph === BOOK_OPTIONS_ENUM_DEFAULTS.scene_break_glyph &&
-    sameNum(layout.scene_break_height_mm ?? bounds.scene_break_height_mm.default, bounds.scene_break_height_mm.default) &&
-    layout.include_title_page === BOOK_OPTIONS_ENUM_DEFAULTS.include_title_page &&
-    Boolean(layout.include_end_page) === BOOK_OPTIONS_ENUM_DEFAULTS.include_end_page &&
-    toc.enabled === BOOK_OPTIONS_ENUM_DEFAULTS.toc.enabled &&
-    toc.title === BOOK_OPTIONS_ENUM_DEFAULTS.toc.title &&
-    toc.style === BOOK_OPTIONS_ENUM_DEFAULTS.toc.style &&
-    toc.depth === defTocDepth
-  );
+  const current: Record<string, unknown> = {
+    ...layout,
+    // `scene_break_height_mm` is optional in `LayoutSpec` and defaults to core's bound default.
+    scene_break_height_mm: layout.scene_break_height_mm ?? bounds.scene_break_height_mm.default,
+    toc,
+  };
+  for (const [key, expected] of Object.entries(def)) {
+    if (expected === undefined) continue;
+    if (!sameResetValue(current[key], expected, key)) return false;
+  }
+  return true;
 }
 
 /** Builds the full Reset Defaults patch combining enum defaults with core `ContractBounds`. */

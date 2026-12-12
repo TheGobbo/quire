@@ -64,6 +64,11 @@ describe('schematic diagram scale invariants', () => {
     expect(mapSchematic(1, tight)).toBeGreaterThanOrEqual(30);
     expect(mapSchematic(50, tight)).toBeCloseTo(30 * 1.4, 6);
 
+    // Degenerate or non-finite spec inputs return 0 safely instead of NaN.
+    expect(mapSchematic(10, { lo: Number.NaN, hi: 60, max: 100 })).toBe(0);
+    expect(mapSchematic(10, { lo: 10, hi: Number.NaN, max: 100 })).toBe(0);
+    expect(mapSchematic(10, { lo: 10, hi: 60, max: Number.NaN })).toBe(0);
+
     // Sub-linear curve gives small values more visual headroom than linear proportion.
     const quarter = mapSchematic(25, spec);
     const linearQuarter = spec.lo + (spec.hi - spec.lo) * 0.25;
@@ -110,6 +115,20 @@ describe('schematic diagram scale invariants', () => {
     );
     expect(withZero.sizes[0]).toBe(0);
     expect(withZero.sizes[1] + withZero.sizes[2]).toBeCloseTo(60, 5);
+
+    // Unequal floors: when slack > 0, each item respects its own floor and sum equals room.
+    const unequal = budgetSchematic(
+      [
+        { d: 40, lo: 16 },
+        { d: 30, lo: 10 },
+      ],
+      48,
+    );
+    expect(unequal.factor).toBeGreaterThan(0);
+    expect(unequal.factor).toBeLessThan(1);
+    expect(unequal.sizes[0]).toBeGreaterThanOrEqual(16);
+    expect(unequal.sizes[1]).toBeGreaterThanOrEqual(10);
+    expect(unequal.sizes[0] + unequal.sizes[1]).toBeCloseTo(48, 5);
   });
 
   it('packs words accurately, flags overly wide unbroken words, and guards negative tracking', () => {
@@ -154,6 +173,8 @@ describe('schematic diagram scale invariants', () => {
     expect(clamp(5, 0, 10)).toBe(5);
     expect(clamp(-2, 0, 10)).toBe(0);
     expect(clamp(20, 0, 10)).toBe(10);
+    expect(clamp(Number.POSITIVE_INFINITY, 0, 10)).toBe(10);
+    expect(clamp(Number.NEGATIVE_INFINITY, 0, 10)).toBe(0);
     expect(clamp(Number.NaN, 3, 10)).toBe(3);
   });
 });

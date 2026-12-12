@@ -12,7 +12,11 @@ import {
 } from '@/features/canvas/spreadMath';
 import { MISSING_GLYPH_SAMPLE_CAP } from '@/features/canvas/textViewCues';
 import { imageResetDefaults } from '@/features/illustrations';
-import { BOOK_OPTIONS_ENUM_DEFAULTS, buildBookOptionsSections } from '@/features/bookOptions';
+import {
+  BOOK_OPTIONS_ENUM_DEFAULTS,
+  buildBookOptionsSections,
+  computeBookPreviewNotes,
+} from '@/features/bookOptions';
 import { accentPresetFor, customInkInput } from '@/features/bookOptions/bookOptionsModel';
 import { chapterLabelText, labelLineType, labelWordFor } from '@/features/bookOptions/previewType';
 import { makeTestVolumeSettings } from '@/state/store/testFixtures';
@@ -573,6 +577,49 @@ describe('quire-core mirror parity', () => {
     expect(derived2.sizePt).toBe(11);
     expect(derived2.textCase).toBe('small_caps');
     expect(derived2.trackEm).toBeCloseTo(0.3, 6);
+
+    // Behavioral parity for true-mm preview notes mirroring `quire-fit-head` (0.85 scale floor)
+    // and `build_heading_rules` chapter stack overflow in `crates/quire-core/src/typeset/markup/mod.rs`.
+    expect(markupRust).toContain('calc.max(0.85, region.width / w)');
+    const sampleTexts = {
+      bookTitle: 'The Canterville Ghost',
+      authorLine: 'Oscar Wilde',
+      versoHead: 'Oscar Wilde',
+      chapterTitle: 'The Ghost',
+      partTitle: null,
+      labelWord: { before: 'Chapter ', after: '' },
+      sampleDropLetter: 'T',
+    };
+    const bodyHeadFit = computeBookPreviewNotes(
+      'body',
+      { ...defaultLayout, trim_width_mm: 100, margin_inner_mm: 15, margin_outer_mm: 15, running_head_size_pt: 10 },
+      TEST_CONTRACT_BOUNDS.layout,
+      12,
+      { ...sampleTexts, versoHead: 'A Very Long Running Head Measuring Exactly Eighty Millimetres' },
+      false,
+      () => 80, // 80 * 0.85 = 68 <= 70mm block: fits cleanly after 85% shrink.
+    );
+    expect(bodyHeadFit).toEqual([]);
+    const bodyHeadClip = computeBookPreviewNotes(
+      'body',
+      { ...defaultLayout, trim_width_mm: 100, margin_inner_mm: 15, margin_outer_mm: 15, running_head_size_pt: 10 },
+      TEST_CONTRACT_BOUNDS.layout,
+      12,
+      { ...sampleTexts, versoHead: 'Overflowing Running Head' },
+      false,
+      () => 86, // 86 * 0.85 = 73.1 > 70mm block: exceeds 85% shrink floor -> warns.
+    );
+    expect(bodyHeadClip).toEqual(['headWide']);
+    const cjkWrappedTitle = computeBookPreviewNotes(
+      'chapter',
+      { ...defaultLayout, trim_width_mm: 100, margin_inner_mm: 15, margin_outer_mm: 15, chapter_title_size_pt: 16 },
+      TEST_CONTRACT_BOUNDS.layout,
+      12,
+      { ...sampleTexts, chapterTitle: '吾輩は猫である名前はまだ無いどこで生れたか' },
+      false,
+    );
+    // CJK breaks cleanly between glyphs rather than falsely firing `titleWide`.
+    expect(cjkWrappedTitle).not.toContain('titleWide');
 
     const impRust = readRust('crates/quire-core/src/model/imposition.rs');
     expect(impRust).toContain('Self::Black => 0.0');

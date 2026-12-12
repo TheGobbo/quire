@@ -8,6 +8,7 @@ import {
   normalizeNotes,
   type OptionsBoundsMap,
   type OptionsSectionDef,
+  QOptionsDialog,
   QOptionsSheet,
   resolveOffState,
   resolveTargetView,
@@ -486,5 +487,58 @@ describe('QOptionsSheet', () => {
     expect(html).toContain('Parent unavailable');
     expect(html).not.toContain('Sub unavailable');
     expect(html).toMatch(/data-testid="input-parent-off-child"[^>]*disabled=""/);
+  });
+
+  it('renders QOptionsDialog subjects rail with valid ARIA listbox groups, null-active tabbable fallback, and side tabs', () => {
+    const sections: readonly OptionsSectionDef<DemoValues>[] = [
+      {
+        id: 'art',
+        label: 'Artwork',
+        items: [{ id: 'enabled', label: 'Show artwork', control: 'switch', testId: 'sw-art' }],
+      },
+      {
+        id: 'text',
+        label: 'Text',
+        items: [{ id: 'extraText', label: 'Subtitle', control: 'text', testId: 'in-sub' }],
+      },
+    ];
+
+    const html = renderToStaticMarkup(
+      <QOptionsDialog
+        open
+        onOpenChange={() => {}}
+        title="Book Pages"
+        sections={sections}
+        values={BASE_VALUES}
+        onChange={() => {}}
+        sideTop={<div data-testid="demo-side-top">Custom side banner</div>}
+        subjects={{
+          label: 'Book pages',
+          tabsLabel: 'Page settings',
+          activeId: null,
+          onSelect: () => {},
+          top: <button type="button" data-testid="demo-add-page">Add page</button>,
+          items: () => [
+            { id: 'title', label: 'Title page', group: 'Front', testId: 'subj-title' },
+            { id: 'dedication', label: 'Dedication', group: 'Front', testId: 'subj-ded' },
+            { id: 'end', label: 'End page', group: 'Back', off: true, testId: 'subj-end' },
+            { customRow: <span data-testid="subj-custom">2 blank pages</span> },
+          ],
+        }}
+      />,
+    );
+
+    // Valid listbox semantics: `subjects.top` and `customRow` stay outside `role="listbox"`,
+    // groups use `role="group"`, and with `activeId: null` the first option receives `tabindex="0"`.
+    expect(html).toContain('role="listbox"');
+    expect(html).toContain('role="group"');
+    expect(html).toContain('data-testid="demo-add-page"');
+    expect(html).toContain('data-testid="demo-side-top"');
+    expect(html).toContain('data-testid="subj-custom"');
+    expect(html).toMatch(/tabindex="0"[^>]*data-subject-option="title"/);
+    expect(html).toMatch(/tabindex="-1"[^>]*data-subject-option="dedication"/);
+    expect(html).toMatch(/role="tablist"[^>]*aria-orientation="horizontal"/);
+    expect(html).toContain('data-side-tab="art"');
+    expect(html).toContain('data-side-tab="text"');
   });
 });

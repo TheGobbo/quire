@@ -2,20 +2,38 @@ import React, { createContext, useContext } from 'react';
 
 export interface QUiLabels {
   back: string;
+  close: string;
   dismissDialog: string;
   dismissNotice: string;
   increaseValue: (label: string) => string;
   decreaseValue: (label: string) => string;
   fallbackValueLabel: string;
+  showPreview: string;
+  hidePreview: string;
+  notToScale: string;
+  caseLabels: {
+    asWritten: string;
+    uppercase: string;
+    smallCaps: string;
+  };
 }
 
 const DEFAULT_UI_LABELS: QUiLabels = {
   back: 'Back',
+  close: 'Close',
   dismissDialog: 'Dismiss dialog',
   dismissNotice: 'Dismiss notification',
   increaseValue: (label: string) => `Increase ${label}`,
   decreaseValue: (label: string) => `Decrease ${label}`,
   fallbackValueLabel: 'value',
+  showPreview: 'Show preview',
+  hidePreview: 'Hide preview',
+  notToScale: 'Not to scale',
+  caseLabels: {
+    asWritten: 'As written',
+    uppercase: 'Uppercase',
+    smallCaps: 'Small caps',
+  },
 };
 
 const UiLabelsContext = createContext<QUiLabels>(DEFAULT_UI_LABELS);

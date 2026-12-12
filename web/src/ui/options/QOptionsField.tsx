@@ -1,3 +1,4 @@
+import { useUiLabels } from '../labels';
 import { QButton } from '../QButton';
 import { QInput } from '../QInput';
 import { QNumberInput } from '../QNumberInput';
@@ -89,6 +90,7 @@ export function QOptionsField<
   onFieldFocus,
   onFieldBlur,
 }: QOptionsFieldProps<V, TPart, TView>) {
+  const uiLabels = useUiLabels();
   if (field.show && !field.show(values)) return null;
 
   const ownOff = resolveOffState(field.off?.(values));
@@ -200,11 +202,7 @@ export function QOptionsField<
       }
 
       case 'case': {
-        const caseLabels = field.caseLabels ?? {
-          asWritten: 'As written',
-          uppercase: 'Uppercase',
-          smallCaps: 'Small caps',
-        };
+        const caseLabels = field.caseLabels ?? uiLabels.caseLabels;
         const glyph = (text: string) => <span className={inputStyles.caseGlyph}>{text}</span>;
         const opts: QSegmentedOption[] = [
           {

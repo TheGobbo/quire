@@ -1064,11 +1064,20 @@ function UiLabelsBridge({ children }: { children: ReactNode }) {
   const uiLabels = useMemo<QUiLabels>(
     () => ({
       back: t('common.back'),
+      close: t('common.close'),
       dismissDialog: t('common.dismissDialog'),
       dismissNotice: t('common.dismissNotice'),
       increaseValue: (label) => t('common.increaseValue', { label }),
       decreaseValue: (label) => t('common.decreaseValue', { label }),
       fallbackValueLabel: t('common.value'),
+      showPreview: t('bookOpt.showPreview'),
+      hidePreview: t('bookOpt.hidePreview'),
+      notToScale: t('impose.preview.notToScale'),
+      caseLabels: {
+        asWritten: t('bookOpt.caseAsWritten'),
+        uppercase: t('bookOpt.caseUppercase'),
+        smallCaps: t('bookOpt.caseSmallCaps'),
+      },
     }),
     [t],
   );

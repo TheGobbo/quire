@@ -57,6 +57,7 @@ export function DiagramBook({
     <div
       className={className ? `${styles.dg} ${className}` : styles.dg}
       style={style}
+      role={ariaLabel ? 'img' : undefined}
       data-testid={testId}
       aria-label={ariaLabel}
     >
@@ -677,31 +678,6 @@ export function DiagramFleuron({ imgSrc, imgTestId, align = 'center' }: DiagramF
     >
       <path d="M30 3c3 3 3 11 0 14c-3-3-3-11 0-14z" fill="currentColor" />
       <path d="M24 10C18 4 10 4 4 10M24 10C18 16 10 16 4 10M36 10C42 4 50 4 56 10M36 10C42 16 50 16 56 10" />
-    </svg>
-  );
-}
-
-export interface DiagramGuideLine {
-  readonly x1: number;
-  readonly y1: number;
-  readonly x2: number;
-  readonly y2: number;
-  readonly kind?: 'fold' | 'margin';
-}
-
-export function DiagramGuides({ lines }: { lines: readonly DiagramGuideLine[] }) {
-  return (
-    <svg className={styles.dgGuides} aria-hidden="true">
-      {lines.map((g, idx) => (
-        <line
-          key={idx}
-          className={g.kind === 'margin' ? styles.dgGuideMargin : styles.dgGuideFold}
-          x1={`${g.x1}%`}
-          y1={`${g.y1}%`}
-          x2={`${g.x2}%`}
-          y2={`${g.y2}%`}
-        />
-      ))}
     </svg>
   );
 }

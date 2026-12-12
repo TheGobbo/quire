@@ -278,7 +278,6 @@ export interface OptionsPreviewRenderResult {
   notToScaleTip?: string;
   notToScaleTestId?: string;
   below?: ReactNode;
-  lowStage?: boolean;
 }
 
 export interface OptionsPreviewConfig<

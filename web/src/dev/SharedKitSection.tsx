@@ -57,6 +57,8 @@ export function SharedKitSection() {
   const [sectionOpen, setSectionOpen] = useState(true);
   const [sheetDemo, setSheetDemo] = useState<'auto' | 'full' | null>(null);
   const [optionsDialogOpen, setOptionsDialogOpen] = useState(false);
+  const [optionsRailMode, setOptionsRailMode] = useState<'sections' | 'subjects'>('sections');
+  const [demoSubjectId, setDemoSubjectId] = useState<string>('title');
   const [checks, setChecks] = useState<[boolean, boolean]>([true, false]);
   const [textCase, setTextCase] = useState<QTextCase>('small_caps');
   const [chips, setChips] = useState({ headings: true, rules: false });
@@ -541,9 +543,23 @@ export function SharedKitSection() {
               variant="secondary"
               size="xs"
               testId="ks-open-options-dialog"
-              onClick={() => setOptionsDialogOpen(true)}
+              onClick={() => {
+                setOptionsRailMode('sections');
+                setOptionsDialogOpen(true);
+              }}
             >
               Open QOptionsDialog (Sections)
+            </QButton>
+            <QButton
+              variant="secondary"
+              size="xs"
+              testId="ks-open-options-subjects"
+              onClick={() => {
+                setOptionsRailMode('subjects');
+                setOptionsDialogOpen(true);
+              }}
+            >
+              Open QOptionsDialog (Subjects rail)
             </QButton>
           </div>
           <QOptionsSheet
@@ -555,12 +571,36 @@ export function SharedKitSection() {
           <QOptionsDialog
             open={optionsDialogOpen}
             onOpenChange={setOptionsDialogOpen}
-            title="Options Dialog Showcase"
+            title={
+              optionsRailMode === 'subjects'
+                ? 'Options Dialog Showcase (Subjects Rail)'
+                : 'Options Dialog Showcase'
+            }
             testId="ks-options-dialog"
             sections={optionsDialogSections}
             values={optValues}
             bounds={OPTIONS_DEMO_BOUNDS}
             onChange={(patch) => setOptValues((prev) => ({ ...prev, ...patch }))}
+            sideTop={
+              optionsRailMode === 'subjects' ? (
+                <QBadge tone="neutral">Editing subject: {demoSubjectId}</QBadge>
+              ) : undefined
+            }
+            subjects={
+              optionsRailMode === 'subjects'
+                ? {
+                    label: 'Demo pages',
+                    tabsLabel: 'Page controls',
+                    activeId: demoSubjectId,
+                    onSelect: setDemoSubjectId,
+                    items: () => [
+                      { id: 'title', label: 'Title page', group: 'Front', testId: 'ks-subj-title' },
+                      { id: 'contents', label: 'Contents', group: 'Front', testId: 'ks-subj-toc' },
+                      { id: 'end', label: 'End page', group: 'Back', off: true, testId: 'ks-subj-end' },
+                    ],
+                  }
+                : undefined
+            }
             preview={{
               ariaLabel: 'Showcase preview',
               views: [

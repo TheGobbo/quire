@@ -453,25 +453,48 @@
   inset-block-start: var(--q-space-1);
 }
 
-/* Non-printing SVG guides (fold, margin). */
-.dgGuides {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  pointer-events: none;
-}
+/* High-contrast / Windows forced-colors mode: preserve paper, bars, spine, rules, and linked focus. */
+@media (forced-colors: active) {
+  .dgPage {
+    border: 1px solid CanvasText;
+    background-color: Canvas;
+    forced-color-adjust: none;
+  }
 
-.dgGuideFold {
-  stroke: var(--q-guide-nonprint);
-  stroke-width: var(--q-guide-w);
-  stroke-dasharray: var(--q-guide-dash-fold);
-  vector-effect: non-scaling-stroke;
-}
+  .dgGhost {
+    border-color: GrayText;
+  }
 
-.dgGuideMargin {
-  stroke: var(--q-guide-nonprint);
-  stroke-width: var(--q-guide-w);
-  stroke-dasharray: var(--q-guide-dash-margin);
-  vector-effect: non-scaling-stroke;
+  .dgSpine {
+    background-color: CanvasText;
+  }
+
+  .dgBar {
+    background-color: GrayText;
+    forced-color-adjust: none;
+  }
+
+  .dgBarInk,
+  .dgBarStrong {
+    background-color: CanvasText;
+  }
+
+  .dgRule {
+    border-top-color: CanvasText;
+  }
+
+  .dgPart[data-linked] {
+    outline: 2px solid Highlight;
+    background-color: transparent;
+  }
+
+  .dgDim {
+    background-color: Highlight;
+  }
+
+  .dgDim > b {
+    background-color: Canvas;
+    color: Highlight;
+    border: 1px solid Highlight;
+  }
 }

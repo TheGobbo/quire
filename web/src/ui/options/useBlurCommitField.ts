@@ -35,6 +35,7 @@ export function useBlurCommitField<TScope = void>(
   const [draft, setDraftState] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const draftRef = useRef<string | null>(null);
+  const inFlightValRef = useRef<string | null>(null);
   const committedRef = useRef(committedValue);
   const saveRef = useRef(save);
   const fallbackErrorRef = useRef(fallbackError);
@@ -61,6 +62,7 @@ export function useBlurCommitField<TScope = void>(
   const commit = useCallback(async () => {
     const val = draftRef.current;
     if (val === null) return;
+    if (inFlightValRef.current === val) return;
     if (val === committedRef.current) {
       draftRef.current = null;
       setDraftState(null);
@@ -75,7 +77,13 @@ export function useBlurCommitField<TScope = void>(
     const scope = optsRef.current.captureScope
       ? optsRef.current.captureScope()
       : (undefined as TScope);
-    const ok = await saveRef.current(val, scope);
+    inFlightValRef.current = val;
+    let ok: boolean;
+    try {
+      ok = await saveRef.current(val, scope);
+    } finally {
+      if (inFlightValRef.current === val) inFlightValRef.current = null;
+    }
     if (optsRef.current.isScopeCurrent && !optsRef.current.isScopeCurrent(scope)) return;
     if (ok) {
       if (draftRef.current === val) {

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp } from '../icons';
+import { useUiLabels } from '../labels';
 import { QButton } from '../QButton';
 import { QDialog, QScrollCue } from '../QOverlays';
 import { QPendingSpinner } from '../QPreviewStage';
@@ -19,6 +20,36 @@ import { useOptionsState } from './useOptionsState';
 import styles from './options.module.css';
 
 const NARROW_RAIL_QUERY = '(max-width: 1024px)';
+
+function handleRovingKeyDown(
+  ev: React.KeyboardEvent<HTMLElement>,
+  ids: readonly string[],
+  activeId: string | null,
+  orientation: 'horizontal' | 'vertical',
+  onSelect: (id: string) => void,
+  selectorAttr: string,
+) {
+  if (ids.length < 2) return;
+  const prevKey = orientation === 'horizontal' ? 'ArrowLeft' : 'ArrowUp';
+  const nextKey = orientation === 'horizontal' ? 'ArrowRight' : 'ArrowDown';
+  const foundIdx = activeId ? ids.indexOf(activeId) : 0;
+  const currentIdx = foundIdx >= 0 ? foundIdx : 0;
+
+  let nextIdx = -1;
+  if (ev.key === nextKey) nextIdx = (currentIdx + 1) % ids.length;
+  else if (ev.key === prevKey) nextIdx = (currentIdx - 1 + ids.length) % ids.length;
+  else if (ev.key === 'Home') nextIdx = 0;
+  else if (ev.key === 'End') nextIdx = ids.length - 1;
+  if (nextIdx < 0) return;
+
+  ev.preventDefault();
+  const targetId = ids[nextIdx];
+  onSelect(targetId);
+  const btn = ev.currentTarget.querySelector<HTMLElement>(
+    `[${selectorAttr}="${CSS.escape(targetId)}"]`,
+  );
+  btn?.focus();
+}
 
 export type QOptionsDialogProps<
   V extends object,
@@ -60,6 +91,7 @@ export function QOptionsDialog<
 }: QOptionsDialogProps<V, TPart, TView>) {
   const phone = usePhoneLayout();
   const narrowRail = useMediaQuery(NARROW_RAIL_QUERY);
+  const uiLabels = useUiLabels();
 
   const state = useOptionsState({
     open,
@@ -87,7 +119,8 @@ export function QOptionsDialog<
   const [focusRequest, setFocusRequest] = useState<{ fieldId: string; seq: number } | null>(null);
   const handledFocusSeqRef = useRef(0);
   const primaryCloseRef = useRef<HTMLDivElement | null>(null);
-  const resetWasFocusedRef = useRef(false);
+  const resetBtnWrapRef = useRef<HTMLSpanElement | null>(null);
+  const resetClickedRef = useRef(false);
 
   const railScroll = useHorizontalScrollEdges(
     railRef,
@@ -134,11 +167,11 @@ export function QOptionsDialog<
     const scroller = scrollRef.current;
     if (!open || !scroller) return;
     if (focusRequest && focusRequest.seq !== handledFocusSeqRef.current) {
+      handledFocusSeqRef.current = focusRequest.seq;
       const row = scroller.querySelector<HTMLElement>(
         `[data-field="${CSS.escape(focusRequest.fieldId)}"]`,
       );
       if (row) {
-        handledFocusSeqRef.current = focusRequest.seq;
         scrollElementIntoContainer(row, { block: 'center', inline: 'nearest', container: scroller });
         const focusable = row.querySelector<HTMLElement>(
           'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])',
@@ -150,14 +183,22 @@ export function QOptionsDialog<
     scroller.scrollTo({ top: 0 });
   }, [open, state.sectionId, focusRequest]);
 
-  // When Reset Defaults becomes disabled right after clicking it, hand focus to the primary button.
+  // When Reset Defaults becomes disabled right after clicking it, hand focus to Close only if
+  // focus is still on the reset control or fell to document.body (never hijack mid-edit).
   useEffect(() => {
-    if (!resetWasFocusedRef.current) return;
+    if (!resetClickedRef.current) return;
     if (footer?.reset?.atDefaults) {
-      resetWasFocusedRef.current = false;
-      primaryCloseRef.current
-        ?.querySelector<HTMLElement>('button:not(:disabled)')
-        ?.focus({ preventScroll: true });
+      resetClickedRef.current = false;
+      const active = document.activeElement;
+      const onResetOrBody =
+        !active ||
+        active === document.body ||
+        Boolean(resetBtnWrapRef.current?.contains(active));
+      if (onResetOrBody) {
+        primaryCloseRef.current
+          ?.querySelector<HTMLElement>('button:not(:disabled)')
+          ?.focus({ preventScroll: true });
+      }
     }
   }, [footer?.reset?.atDefaults]);
 
@@ -199,27 +240,14 @@ export function QOptionsDialog<
   );
 
   const handleRailKeyDown = (ev: React.KeyboardEvent<HTMLDivElement>) => {
-    const items = state.visibleSections;
-    if (items.length < 2) return;
-    const prevKey = narrowRail ? 'ArrowLeft' : 'ArrowUp';
-    const nextKey = narrowRail ? 'ArrowRight' : 'ArrowDown';
-    const currentIdx = items.findIndex((s) => s.id === state.sectionId);
-    if (currentIdx < 0) return;
-
-    let nextIdx = -1;
-    if (ev.key === nextKey) nextIdx = (currentIdx + 1) % items.length;
-    else if (ev.key === prevKey) nextIdx = (currentIdx - 1 + items.length) % items.length;
-    else if (ev.key === 'Home') nextIdx = 0;
-    else if (ev.key === 'End') nextIdx = items.length - 1;
-    if (nextIdx < 0) return;
-
-    ev.preventDefault();
-    const target = items[nextIdx];
-    state.selectSection(target.id);
-    const btn = railRef.current?.querySelector<HTMLElement>(
-      `[data-section-tab="${CSS.escape(target.id)}"]`,
+    handleRovingKeyDown(
+      ev,
+      state.visibleSections.map((s) => s.id),
+      state.sectionId,
+      narrowRail ? 'horizontal' : 'vertical',
+      state.selectSection,
+      'data-section-tab',
     );
-    btn?.focus();
   };
 
   const hasSectionRail = !subjects && state.visibleSections.length > 1;
@@ -246,14 +274,14 @@ export function QOptionsDialog<
       testId={previewResult.notToScaleTestId}
       className={styles.optStageFootBadge}
     >
-      {previewResult.notToScaleLabel ?? 'Not to scale'}
+      {previewResult.notToScaleLabel ?? uiLabels.notToScale}
     </QBadge>
   ) : null;
 
   const scaleInFoot = Boolean(phone || previewResult?.tools);
   const toggleLabel = state.folded
-    ? (labels?.showPreview ?? 'Show preview')
-    : (labels?.hidePreview ?? 'Hide preview');
+    ? (labels?.showPreview ?? uiLabels.showPreview)
+    : (labels?.hidePreview ?? uiLabels.hidePreview);
 
   const bodyClassName = [
     styles.optBody,
@@ -266,40 +294,94 @@ export function QOptionsDialog<
   const renderRail = () => {
     if (subjects) {
       const items = subjects.items(values);
-      let lastGroup: string | undefined;
+      const selectableIds = items
+        .filter((it) => !it.customRow && Boolean(it.id))
+        .map((it) => it.id as string);
+      const tabbableId =
+        subjects.activeId && selectableIds.includes(subjects.activeId)
+          ? subjects.activeId
+          : (selectableIds[0] ?? null);
+
+      const customRows: React.ReactNode[] = [];
+      const groups: Array<{ label?: string; options: typeof items }> = [];
+      for (const item of items) {
+        if (item.customRow) {
+          customRows.push(<div key={`custom-${customRows.length}`}>{item.customRow}</div>);
+          continue;
+        }
+        const curGroup = groups[groups.length - 1];
+        if (!curGroup || curGroup.label !== item.group) {
+          groups.push({ label: item.group, options: [item] });
+        } else {
+          curGroup.options = [...curGroup.options, item];
+        }
+      }
+
+      const renderOption = (item: (typeof items)[number], idx: number) => {
+        const selected = item.id !== undefined && item.id === subjects.activeId;
+        const tabbable = item.id !== undefined && item.id === tabbableId;
+        return (
+          <button
+            key={item.id ?? idx}
+            type="button"
+            role="option"
+            aria-selected={selected}
+            tabIndex={tabbable ? 0 : -1}
+            data-subject-option={item.id}
+            data-testid={item.testId}
+            className={`${styles.optRailItem} ${item.off ? styles.optRailItemOff : ''}`}
+            onClick={() => item.id && subjects.onSelect(item.id)}
+          >
+            <span className={styles.optRailText}>{item.label}</span>
+            {item.meta && <span className={styles.optRailMeta}>{item.meta}</span>}
+          </button>
+        );
+      };
+
       return (
         <div
           ref={railRef}
           className={styles.optRail}
-          role="listbox"
-          aria-label={subjects.label}
+          data-q-slot="options-subject-rail"
           data-scroll-start={railScroll.canScrollStart ? '' : undefined}
           data-scroll-end={railScroll.canScrollEnd ? '' : undefined}
         >
           {subjects.top && <div className={styles.optRailTop}>{subjects.top}</div>}
-          {items.map((item, idx) => {
-            if (item.customRow) return <div key={`custom-${idx}`}>{item.customRow}</div>;
-            const showGroup = item.group && item.group !== lastGroup;
-            if (item.group) lastGroup = item.group;
-            const selected = item.id !== undefined && item.id === subjects.activeId;
-            return (
-              <div key={item.id ?? idx}>
-                {showGroup && <p className={styles.optRailLabel}>{item.group}</p>}
-                <button
-                  type="button"
-                  role="option"
-                  aria-selected={selected}
-                  tabIndex={selected ? 0 : -1}
-                  data-testid={item.testId}
-                  className={`${styles.optRailItem} ${item.off ? styles.optRailItemOff : ''}`}
-                  onClick={() => item.id && subjects.onSelect(item.id)}
+          <div
+            className={styles.optRailList}
+            role="listbox"
+            aria-label={subjects.label}
+            aria-orientation={narrowRail ? 'horizontal' : 'vertical'}
+            onKeyDown={(ev) =>
+              handleRovingKeyDown(
+                ev,
+                selectableIds,
+                tabbableId,
+                narrowRail ? 'horizontal' : 'vertical',
+                subjects.onSelect,
+                'data-subject-option',
+              )
+            }
+          >
+            {groups.map((grp, gIdx) =>
+              grp.label ? (
+                <div
+                  key={`grp-${grp.label}-${gIdx}`}
+                  className={styles.optRailGroup}
+                  role="group"
+                  aria-label={grp.label}
                 >
-                  <span className={styles.optRailText}>{item.label}</span>
-                  {item.meta && <span className={styles.optRailMeta}>{item.meta}</span>}
-                </button>
-              </div>
-            );
-          })}
+                  <p className={styles.optRailLabel} aria-hidden="true">
+                    {grp.label}
+                  </p>
+                  {grp.options.map(renderOption)}
+                </div>
+              ) : (
+                grp.options.map(renderOption)
+              ),
+            )}
+          </div>
+          {customRows}
         </div>
       );
     }
@@ -453,7 +535,18 @@ export function QOptionsDialog<
         <div
           className={styles.optSideTabs}
           role="tablist"
+          aria-orientation="horizontal"
           aria-label={subjects.tabsLabel ?? title}
+          onKeyDown={(ev) =>
+            handleRovingKeyDown(
+              ev,
+              state.visibleSections.map((s) => s.id),
+              state.sectionId,
+              'horizontal',
+              state.selectSection,
+              'data-side-tab',
+            )
+          }
         >
           {state.visibleSections.map((sec) => {
             const selected = sec.id === state.sectionId;
@@ -464,6 +557,7 @@ export function QOptionsDialog<
                 role="tab"
                 aria-selected={selected}
                 tabIndex={selected ? 0 : -1}
+                data-side-tab={sec.id}
                 data-testid={sec.railTestId ?? `options-section-${sec.id}`}
                 className={styles.optSideTab}
                 onClick={() => state.selectSection(sec.id)}
@@ -488,6 +582,7 @@ export function QOptionsDialog<
           bounds={bounds}
           hideHeading={Boolean(subjects) || state.visibleSections.length < 2}
           onChange={(patch, field?: OptionsFieldDef<V, TPart, TView>) => {
+            resetClickedRef.current = false;
             if (field) state.handleFieldChange(patch, field, state.activeSection);
             else onChange(patch);
           }}
@@ -519,20 +614,22 @@ export function QOptionsDialog<
                 <span className={styles.optFooterStart}>
                   {footer.start}
                   {footer.reset && (
-                    <QButton
-                      variant="ghost"
-                      size="sm"
-                      icon={footer.reset.icon}
-                      disabled={footer.reset.atDefaults}
-                      title={footer.reset.title}
-                      testId={footer.reset.testId}
-                      onClick={() => {
-                        resetWasFocusedRef.current = true;
-                        void footer.reset?.onReset();
-                      }}
-                    >
-                      {footer.reset.label}
-                    </QButton>
+                    <span ref={resetBtnWrapRef}>
+                      <QButton
+                        variant="ghost"
+                        size="sm"
+                        icon={footer.reset.icon}
+                        disabled={footer.reset.atDefaults}
+                        title={footer.reset.title}
+                        testId={footer.reset.testId}
+                        onClick={() => {
+                          resetClickedRef.current = true;
+                          void footer.reset?.onReset();
+                        }}
+                      >
+                        {footer.reset.label}
+                      </QButton>
+                    </span>
                   )}
                 </span>
                 <span ref={primaryCloseRef} className={styles.optFooterEnd}>
@@ -546,7 +643,7 @@ export function QOptionsDialog<
                       testId={footer.closeTestId}
                       onClick={actions.requestClose}
                     >
-                      {footer.closeLabel ?? 'Close'}
+                      {footer.closeLabel ?? uiLabels.close}
                     </QButton>
                   )}
                 </span>

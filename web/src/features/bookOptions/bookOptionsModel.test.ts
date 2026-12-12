@@ -94,31 +94,68 @@ describe('Reset Defaults', () => {
     }
   });
 
-  it('recognizes default state vs any mutated Book Options field for Reset Defaults disabling', () => {
+  it('returns false whenever any single key in buildBookOptionsResetPatch is perturbed from default', () => {
     const settings = makeTestVolumeSettings();
+    const resetPatch = buildBookOptionsResetPatch(bounds, false);
     const defLayout: LayoutSpec = {
       ...settings.layout,
-      ...buildBookOptionsResetPatch(bounds, false),
+      ...resetPatch,
     } as LayoutSpec;
     const defToc: TocConfig = {
       ...BOOK_OPTIONS_ENUM_DEFAULTS.toc,
       depth: bounds.toc_depth.default,
     };
     expect(isBookOptionsAtDefaults(defLayout, defToc, bounds, false)).toBe(true);
-    expect(isBookOptionsAtDefaults({ ...defLayout, chapter_start: 'same_page' }, defToc, bounds, false)).toBe(false);
-    expect(isBookOptionsAtDefaults({ ...defLayout, chapter_top_space_mm: bounds.chapter_top_space_mm.default + 4 }, defToc, bounds, false)).toBe(false);
-    expect(isBookOptionsAtDefaults({ ...defLayout, accent_color: '#8B2626' }, defToc, bounds, false)).toBe(false);
-    expect(
-      isBookOptionsAtDefaults(
-        { ...defLayout, accent_targets: { ...defLayout.accent_targets, running_head: true } },
-        defToc,
-        bounds,
-        false,
-      ),
-    ).toBe(false);
-    expect(isBookOptionsAtDefaults(defLayout, { ...defToc, enabled: true }, bounds, false)).toBe(false);
     expect(isBookOptionsAtDefaults(defLayout, { ...defToc, depth: 2 }, bounds, true)).toBe(true);
     expect(isBookOptionsAtDefaults(defLayout, { ...defToc, depth: 1 }, bounds, true)).toBe(false);
+
+    const mutateValue = (key: string, val: unknown): unknown => {
+      if (typeof val === 'number') return val + 1;
+      if (typeof val === 'boolean') return !val;
+      if (val === null) return key === 'accent_color' ? '#8B2626' : 'custom-value';
+      if (typeof val === 'string') return `${val}-alt`;
+      return val;
+    };
+
+    for (const [key, defVal] of Object.entries(resetPatch)) {
+      if (defVal === undefined) continue;
+      if (key === 'accent_targets') {
+        for (const [tKey, tVal] of Object.entries(defVal as Record<string, boolean>)) {
+          const mutatedLayout = {
+            ...defLayout,
+            accent_targets: { ...defLayout.accent_targets, [tKey]: !tVal },
+          };
+          expect(
+            isBookOptionsAtDefaults(mutatedLayout, defToc, bounds, false),
+            `accent_targets.${tKey}`,
+          ).toBe(false);
+        }
+        continue;
+      }
+      if (key === 'toc') {
+        for (const [tKey, tVal] of Object.entries(defVal as Record<string, unknown>)) {
+          const mutatedToc = { ...defToc, [tKey]: mutateValue(tKey, tVal) } as TocConfig;
+          expect(isBookOptionsAtDefaults(defLayout, mutatedToc, bounds, false), `toc.${tKey}`).toBe(
+            false,
+          );
+        }
+        continue;
+      }
+      if (key === 'drop_cap') {
+        const mutatedLayout: LayoutSpec = {
+          ...defLayout,
+          drop_cap: {
+            mode: 'typographic',
+            lines: bounds.drop_cap_lines.default,
+            gap_mm: bounds.drop_cap_gap_mm.default,
+          },
+        };
+        expect(isBookOptionsAtDefaults(mutatedLayout, defToc, bounds, false), 'drop_cap').toBe(false);
+        continue;
+      }
+      const mutatedLayout = { ...defLayout, [key]: mutateValue(key, defVal) } as LayoutSpec;
+      expect(isBookOptionsAtDefaults(mutatedLayout, defToc, bounds, false), key).toBe(false);
+    }
   });
 });
 

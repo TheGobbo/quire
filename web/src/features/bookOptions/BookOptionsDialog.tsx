@@ -178,12 +178,12 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
     [leaveFor, setPageDesignTarget],
   );
 
+  // `QOptionsDialog` flushes text drafts via `onFlushDrafts` before invoking `onOpenChange(false)`.
   const handleOpenChange = useCallback(
     (next: boolean) => {
-      if (!next) void flushAllTextDrafts();
       setBookOptionsOpen(next);
     },
-    [flushAllTextDrafts, setBookOptionsOpen],
+    [setBookOptionsOpen],
   );
 
   const handleChange = useCallback(

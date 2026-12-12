@@ -616,6 +616,14 @@
   margin-block-end: var(--q-space-2);
 }
 
+.optRailList,
+.optRailGroup {
+  display: flex;
+  flex-direction: column;
+  gap: var(--q-space-05);
+  min-width: 0;
+}
+
 /* ---- Middle preview stage --------------------------------------------------------------------- */
 
 .optStage {
@@ -1028,14 +1036,17 @@
   grid-template-columns: calc(var(--x-label) - var(--q-opt-indent)) minmax(0, 1fr);
 }
 
-/* Single dimming: in an off group each sub-row carries --q-disabled-opacity once, so disabled
-   controls inside it never dim twice. */
-.optGroup[data-off] > .optSubs > .optRow {
+/* Single dimming: in an off group each sub-row (or nested sub-group) carries --q-disabled-opacity
+   once, so disabled controls and nested labels inside it never dim twice. */
+.optGroup[data-off] > .optSubs > .optRow,
+.optGroup[data-off] > .optSubs > .optGroup {
   opacity: var(--q-disabled-opacity);
 }
 
 .optGroup[data-off] > .optSubs > .optRow > .optLabel,
-.optGroup[data-off] > .optSubs > .optRow :is(:disabled, [data-disabled], [aria-disabled='true']) {
+.optGroup[data-off] > .optSubs > .optGroup > .optRow > .optLabel,
+.optGroup[data-off] > .optSubs > .optGroup > .optSubs > .optRow,
+.optGroup[data-off] > .optSubs :is(:disabled, [data-disabled], [aria-disabled='true']) {
   opacity: 1;
 }
 
@@ -1131,11 +1142,19 @@
   .optRailTop {
     margin-block-end: 0;
   }
+
+  .optRailList,
+  .optRailGroup {
+    flex-direction: row;
+    align-items: center;
+    gap: var(--q-space-1);
+    flex: none;
+  }
 }
 
-/* ---- Phone (<= 640px): stage on top, rail strip, settings column below ------------------------ */
+/* ---- Portrait Phone (<= 640px, > 500px tall): stage on top, rail strip, settings below -------- */
 
-@media (max-width: 640px) {
+@media (max-width: 640px) and (min-height: 501px) {
   .optBody,
   .optHasRail {
     --x-label: var(--q-opt-label-w);
@@ -1193,8 +1212,8 @@
 
   /* Phone stage foot shows active notes and "Not to scale" only (hides static caption/legend). */
   .optStageFoot > .optCaption,
-  .optStageFoot > .optLegend:not([data-scale]),
-  .optStageFoot:not(:has(> .optCaptionNote, > .optLegend[data-scale], > .optStageFootBadge)) {
+  .optStageFoot > .optLegend,
+  .optStageFoot:not(:has(> .optCaptionNote, > .optStageFootBadge)) {
     display: none;
   }
 
@@ -1235,20 +1254,56 @@
   }
 }
 
-/* Phone landscape (<= 500px height): show fold button; if expanded, scroll the whole body as one. */
+/* Phone landscape (<= 500px height): show fold button; keep explicit figure height when expanded
+   so the diagram fits cleanly inside the single-scroller layout instead of collapsing to 0px. */
 @media (max-width: 900px) and (max-height: 500px) {
+  .optBody,
+  .optHasRail {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    gap: var(--q-space-2);
+  }
+
+  .optHasRail:not(.optPlain) {
+    grid-template-rows: auto auto minmax(0, 1fr);
+  }
+
+  .optPlain {
+    grid-template-rows: minmax(0, 1fr);
+  }
+
+  .optPlain.optHasRail {
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
   .optFoldBtn {
     display: inline-flex;
+  }
+
+  .optStage {
+    order: -1;
+    padding: var(--q-space-2) 10px;
+    gap: var(--q-space-2);
+  }
+
+  .optStage[data-collapsed='true'] {
+    padding-block: 6px;
   }
 
   .optStage[data-collapsed='true'] > :not(.optStageBar) {
     display: none;
   }
 
+  .optFigure {
+    flex: 0 0 auto;
+    height: 132px;
+  }
+
   .optBody:has(> .optStage:not([data-collapsed='true'])) {
     display: flex;
     flex-direction: column;
     overflow-y: auto;
+    gap: var(--q-space-2);
   }
 
   .optBody:has(> .optStage:not([data-collapsed='true'])) > .optStage {

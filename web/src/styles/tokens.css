@@ -83,7 +83,6 @@
   --q-border-w-strong: 2px;
   --q-press-shift: 1px;
   --q-focus-w: 2px;
-  --q-focus-gap: 2px;
   --q-focus-glow-w: 3px;
   --q-focus-glow-blur: 4px;
   --q-border-focus: var(--q-accent);
@@ -100,7 +99,6 @@
   --q-focus-ring-on-fill-inset: transparent;
   --q-focus-shadow-on-fill-inset: inset 0 0 0 var(--q-focus-glow-w) var(--q-focus-glow-on-fill);
   --q-focus-reach: calc(var(--q-focus-glow-w) + var(--q-focus-glow-blur));
-  --q-focus-outside: 1;
 
   /* Tutorial Target (Ring): 2px solid --q-accent at 2px offset, zero halo wash */
   --q-target-ring: var(--q-accent);
@@ -154,11 +152,9 @@
   --q-dock-w: 348px;
   --q-opt-rail-w: 168px;
   --q-opt-side-w: 344px;
-  --q-opt-form-w: 520px;
   --q-opt-label-w: 128px;
   --q-opt-label-w-wide: 176px;
   --q-opt-indent: var(--q-space-3);
-  --q-opt-callout-w: 176px;
   --q-tip-w-max: 224px;
   --q-dialog-w-sm: 460px;
   --q-dialog-w: 640px;

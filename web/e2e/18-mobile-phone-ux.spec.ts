@@ -582,10 +582,22 @@ test.describe('Mobile & phone UX invariants', () => {
     expect(statusBox2.y + statusBox2.height).toBeLessThanOrEqual(391);
     await page.getByTestId('craft-inspector-close').click();
 
-    // Book Options preview strip starts collapsed in landscape.
+    // Book Options preview strip starts collapsed in landscape, and expands to a bounded legible figure.
     await page.getByTestId('ribbon-tab-typeset').click();
     await page.getByTestId('btn-more-typeset-options').click();
-    await expect(page.getByTestId('book-options-preview')).toHaveAttribute('data-collapsed', 'true');
+    const landscapePreview = page.getByTestId('book-options-preview');
+    await expect(landscapePreview).toHaveAttribute('data-collapsed', 'true');
+    await page.getByTestId('btn-toggle-options-preview').click();
+    await expect(landscapePreview).not.toHaveAttribute('data-collapsed', 'true');
+    const landscapeStage = page.getByTestId('book-options-preview-stage');
+    await expect(landscapeStage).toBeVisible();
+    const stageBox = (await landscapeStage.boundingBox())!;
+    expect(stageBox.height, 'landscape expanded preview stage height').toBeGreaterThanOrEqual(100);
+    expect(stageBox.height, 'landscape expanded preview stage height').toBeLessThanOrEqual(180);
+    const diagramBox = (await landscapeStage.getByRole('img').boundingBox())!;
+    expect(diagramBox.height, 'landscape expanded diagram fits stage height').toBeLessThanOrEqual(
+      stageBox.height + 2,
+    );
     await page.keyboard.press('Escape');
 
     // Desktop 760x700 with docked LeftPane stays in 2-up spread mode and keeps text-only ribbon tabs.

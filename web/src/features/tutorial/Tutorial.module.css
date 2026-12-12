@@ -221,8 +221,11 @@
 
 /* The title takes focus on a step change only so screen readers announce it; it is not a control. */
 .title:focus,
-.pinTitle:focus {
+.title:focus-visible,
+.pinTitle:focus,
+.pinTitle:focus-visible {
   outline: none;
+  box-shadow: none;
 }
 
 .text {

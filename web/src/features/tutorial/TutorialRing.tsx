@@ -104,15 +104,19 @@ export function splitShadowLayers(shadow: string): string[] {
   return layers.filter(Boolean);
 }
 
-/** True when a focused tutorial target currently paints a visible outward focus Halo. */
+/** True when a focused tutorial target itself paints a visible outward Halo focus shadow. */
 export function hasOutwardFocusHalo(el: Element | null): boolean {
   if (!el || !el.isConnected) return false;
-  const focused = el.matches(':focus-visible') || el.querySelector(':focus-visible') !== null;
-  if (!focused) return false;
-  const shadow = getComputedStyle(el).boxShadow;
+  const focusEl = el.matches(':focus-visible') ? el : el.querySelector(':focus-visible');
+  if (!focusEl) return false;
+  // Inspect the actual focused element's shadow; ignore plain elevation shadows with non-zero offsets.
+  const shadow = getComputedStyle(focusEl).boxShadow;
   const layers = splitShadowLayers(shadow);
   return layers.some(
-    (layer) => !/\binset\b/i.test(layer) && !/rgba\(\s*0,\s*0,\s*0,\s*0\s*\)|transparent/i.test(layer),
+    (layer) =>
+      !/\binset\b/i.test(layer) &&
+      !/rgba\(\s*0,\s*0,\s*0,\s*0\s*\)|transparent/i.test(layer) &&
+      /\b0px\s+0px\s+\d+(?:\.\d+)?px\s+[1-9]\d*(?:\.\d+)?px/.test(layer),
   );
 }
 
