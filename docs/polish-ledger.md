@@ -70,7 +70,7 @@ Design picks that apply across surfaces. Add a line when the owner decides one.
 | TUT-2 | The target focus teleports | G-TUTORIAL | as TUT-1 | landed | the ring glides to the next target and pings on landing; it takes the target's own corner radii; reduced motion jumps with no ping (`6ba2605`) |
 | TUT-3 | Step 2 of 6 is hidden instead of docked; the tutorial should stay docked and take priority while it runs | G-TUTORIAL | as TUT-1 | landed | guide stays docked: rail beside Edit Review from 1121px, pinned above the inspector at every desktop width (`8d529fb`) |
 | TUT-4 | Steps do not advance on their own when the user completes them | G-TUTORIAL | as TUT-1 | landed | a completed step advances by itself after about a second (`8d529fb`) |
-| TUT-5 | "Nudge" is unclear and does an invisible action; no magic actions. The tutorial never has the user open the problem page | G-TUTORIAL | as TUT-1 | working | the proposal is being put on the board as candidates (flow, and the action's name) |
+| TUT-5 | "Nudge" is unclear and does an invisible action; no magic actions. The tutorial never has the user open the problem page | G-TUTORIAL | as TUT-1 | candidates ready | two decisions on the board, waiting for the owner: the flow of step 4 at `/polish?topic=tutorial-nudge-flow` (4 options) and the action's name at `/polish?topic=tutorial-nudge-name` (4 options) |
 | TUT-6 | The end-of-tutorial confetti and sounds were removed; restore them | G-TUTORIAL | as TUT-1 | landed | confetti and horn restored from history, same audio bytes (`8d529fb`) |
 | FIELDS-1 | Opening a dialog from a dialog and closing the second resets the first dialog's position | G-FIELDS | `web/src/dev/polish/topics/fields-*`; lease: `web/src/ui/options/**`, `web/src/ui/QOverlays.tsx`, `web/src/ui/QNumberInput.tsx`, `web/src/ui/inputs.module.css` | landed | a parent dialog stays mounted and suspended while its child is open, so section, view, scroll, focus and drafts are there on return (`60d3dd1`). Open with the owner: prompt before a hand-off that can close the stack (Signatures Map jump drops an invalid Impose draft, as on main) |
 | FIELDS-2 | Scroll over number fields to step the value (Ctrl+wheel exists since `8ea606c`; a plain wheel would fight dialog scrolling) | G-FIELDS | as FIELDS-1 | landed | C: rest, then wheel. The plain wheel steps a number field once the pointer has rested on it; Ctrl+wheel still steps at once; the armed field shows a faint outer accent ring and a resize cursor (`3a640ae`) |
@@ -111,6 +111,7 @@ for a lease before editing one, and reports when it is released.
 |---|---|---|---|
 | `web/src/features/illustrations/**` (own path) | G-ILLUS | 2026-12-12 | behaviour candidates for the resolution notice: temporary `data-polish-illus-notice` read, working tree only |
 | `web/src/ui/QPrimitives.tsx` | G-SMALL | 2026-12-12 | behaviour candidates for a notice over a dialog: temporary `data-polish-small-notice-dialog` read, working tree only |
+| `web/src/features/tutorial/**` (own path) | G-TUTORIAL | 2026-12-12 | behaviour candidates for the Nudge step: temporary `data-polish-tutorial-nudge-flow` read in `steps.ts`, working tree only |
 
 ## Gates
 
