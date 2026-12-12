@@ -107,6 +107,7 @@ export function QOptionsDialog<
 >({
   open,
   onOpenChange,
+  suspended = false,
   title,
   description,
   size = 'xl',
@@ -137,8 +138,10 @@ export function QOptionsDialog<
   const uiLabels = useUiLabels();
   const railUid = useId();
 
+  // Section, view, and fold state live across a suspension; only the visible parts remount.
+  const alive = open || suspended;
   const state = useOptionsState({
-    open,
+    open: alive,
     sections,
     values,
     preview,
@@ -211,7 +214,7 @@ export function QOptionsDialog<
   // Reset vertical scroll position on section switch, or scroll & focus the field jumped to from a part click.
   useEffect(() => {
     const scroller = scrollRef.current;
-    if (!open || !scroller) return;
+    if (!alive || !scroller) return;
     if (focusRequest && focusRequest.seq !== handledFocusSeqRef.current) {
       handledFocusSeqRef.current = focusRequest.seq;
       const row = scroller.querySelector<HTMLElement>(
@@ -227,7 +230,8 @@ export function QOptionsDialog<
       }
     }
     scroller.scrollTo({ top: 0 });
-  }, [open, state.sectionId, focusRequest]);
+    // Not on return from a suspension: QDialog puts the remounted scroller back where it was.
+  }, [alive, state.sectionId, focusRequest]);
 
   // When Reset Defaults becomes disabled right after clicking it, hand focus to Close only if
   // focus is still on the reset control or fell to document.body (never hijack mid-edit).
@@ -718,6 +722,7 @@ export function QOptionsDialog<
         <div
           ref={setScrollNode}
           className={styles.optScroll}
+          data-q-keep-scroll="options"
           role={hasTabs ? 'tabpanel' : undefined}
           aria-label={hasTabs ? state.activeSection.label : undefined}
           data-q-slot="options-scroll"
@@ -749,6 +754,7 @@ export function QOptionsDialog<
   return (
     <QDialog
       open={open}
+      suspended={suspended}
       onOpenChange={handleOpenChange}
       title={title}
       description={description}

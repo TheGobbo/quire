@@ -372,6 +372,8 @@ export interface OptionsDialogConfig<
 > {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /** Hidden while a dialog it handed off to is open; keeps its section, view, and scroll. */
+  suspended?: boolean;
   title: string;
   description?: string;
   size?: QDialogSize;

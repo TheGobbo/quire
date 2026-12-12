@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { TypographyPatch } from '@/client/types';
 import { useAssetObjectUrl } from '@/features/useAssetObjectUrl';
 import { useI18n } from '@/i18n';
+import { suspendedModalOf } from '@/state/store/helpers';
 import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import { QOptionsDialog, useBlurCommitField } from '@/ui';
 import { BookOpen, FileText, RotateCcw, StackedPages } from '@/ui/icons';
@@ -56,6 +57,7 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
     typographyPending,
     spotlight,
     bookOptionsOpen,
+    bookOptionsSuspended,
     setBookOptionsOpen,
     setAssetsOpen,
     setPageDesignTarget,
@@ -67,6 +69,7 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
     typographyPending: s.typographyPending,
     spotlight: s.spotlight,
     bookOptionsOpen: s.activeModal?.kind === 'bookOptions',
+    bookOptionsSuspended: suspendedModalOf(s) === 'bookOptions',
     setBookOptionsOpen: s.setBookOptionsOpen,
     setAssetsOpen: s.setAssetsOpen,
     setPageDesignTarget: s.setPageDesignTarget,
@@ -247,6 +250,7 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
   return (
     <QOptionsDialog<BookOptionsFormValues, BookPreviewLink, BookPreviewTab>
       open={bookOptionsOpen}
+      suspended={bookOptionsSuspended}
       onOpenChange={handleOpenChange}
       title={t('typeset.bookOptionsTitle')}
       size="xl"

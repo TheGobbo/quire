@@ -6,6 +6,7 @@ import { BookOptionsDialog } from '@/features/bookOptions';
 import { ImposeOptionsDialog } from '@/features/imposeOptions';
 import { TutorialToggle } from '@/features/tutorial';
 import { type MessageKey, useI18n } from '@/i18n';
+import { suspendedModalOf } from '@/state/store/helpers';
 import { type RibbonTabId, useStudioShallow } from '@/state/studioStore';
 import { ChevronUp, FolderOpen, FolderTree, Pencil, Printer, Type } from '@/ui/icons';
 import {
@@ -54,8 +55,8 @@ export function Ribbon() {
     imposedOutput,
     compileState,
     typographyPending,
-    bookOptionsOpen,
-    imposeOptionsOpen,
+    bookOptionsMounted,
+    imposeOptionsMounted,
     loadedStructureFonts,
     loadedAssetFonts,
     layoutFontFamily,
@@ -74,8 +75,10 @@ export function Ribbon() {
     imposedOutput: s.imposedOutput,
     compileState: s.compileState,
     typographyPending: s.typographyPending,
-    bookOptionsOpen: s.activeModal?.kind === 'bookOptions',
-    imposeOptionsOpen: s.activeModal?.kind === 'imposeOptions',
+    bookOptionsMounted:
+      s.activeModal?.kind === 'bookOptions' || suspendedModalOf(s) === 'bookOptions',
+    imposeOptionsMounted:
+      s.activeModal?.kind === 'imposeOptions' || suspendedModalOf(s) === 'imposeOptions',
     loadedStructureFonts: s.structure?.loaded_font_families,
     loadedAssetFonts: s.localAssets?.loaded_font_families,
     layoutFontFamily: s.volumeSettings?.layout.font_family,
@@ -236,8 +239,8 @@ export function Ribbon() {
         archiveRef={archiveInputRef}
       />
       {structureDialogs.dialogs}
-      {bookOptionsOpen && <BookOptionsDialog fontFamilies={fontFamilies} />}
-      {imposeOptionsOpen && <ImposeOptionsDialog />}
+      {bookOptionsMounted && <BookOptionsDialog fontFamilies={fontFamilies} />}
+      {imposeOptionsMounted && <ImposeOptionsDialog />}
 
       <QTabs<RibbonTabId>
         value={ribbonTab}

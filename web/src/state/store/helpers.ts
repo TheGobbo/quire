@@ -122,6 +122,21 @@ export function activeModalOf<K extends StudioModalKind>(
   return modal?.kind === kind ? (modal as Extract<StudioModal, { kind: K }>) : null;
 }
 
+/**
+ * The dialog that handed off to the active one and reopens when it closes. It stays mounted,
+ * hidden, until then, so the user comes back to the section, view, and scroll they left.
+ */
+export function suspendedModalOf(
+  s: Pick<StudioState, 'activeModal'>,
+): 'bookOptions' | 'imposeOptions' | null {
+  const modal = s.activeModal;
+  if (!modal) return null;
+  if (modal.kind === 'assets' && modal.returnToBookOptions) return 'bookOptions';
+  if (modal.kind === 'pageDesign' && modal.target.returnToBookOptions) return 'bookOptions';
+  if (modal.kind === 'signatures' && modal.returnToImposeOptions) return 'imposeOptions';
+  return null;
+}
+
 /** Book Pages target while Book Pages is the active dialog. */
 export function selectPageDesignTarget(s: Pick<StudioState, 'activeModal'>): PageDesignTarget | null {
   return activeModalOf(s, 'pageDesign')?.target ?? null;

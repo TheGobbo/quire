@@ -13,6 +13,7 @@ import { SHEET_PRESETS } from '@/features/ribbon/SheetControls';
 import { STEPS } from '@/features/tutorial/steps';
 import { useDirtyGuard, useDirtyState } from '@/features/useDirtyGuard';
 import { useI18n } from '@/i18n';
+import { suspendedModalOf } from '@/state/store/helpers';
 import { useStudioSelector, useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import { QOptionsDialog, useBlurCommitField } from '@/ui';
 import { RotateCcw } from '@/ui/icons';
@@ -82,6 +83,7 @@ export function ImposeOptionsDialog() {
     spotlight,
     tutorialStep,
     imposeOptionsOpen,
+    imposeOptionsSuspended,
     setImposeOptionsOpen,
     setSignaturesDialogOpen,
     updateImposition,
@@ -95,6 +97,7 @@ export function ImposeOptionsDialog() {
     spotlight: s.spotlight,
     tutorialStep: s.tutorialStep,
     imposeOptionsOpen: s.activeModal?.kind === 'imposeOptions',
+    imposeOptionsSuspended: suspendedModalOf(s) === 'imposeOptions',
     setImposeOptionsOpen: s.setImposeOptionsOpen,
     setSignaturesDialogOpen: s.setSignaturesDialogOpen,
     updateImposition: s.updateImposition,
@@ -537,6 +540,7 @@ export function ImposeOptionsDialog() {
   return (
     <QOptionsDialog<ImposeOptionsFormValues, ImposePreviewLink, ImposePreviewTab>
       open={imposeOptionsOpen}
+      suspended={imposeOptionsSuspended}
       onOpenChange={setImposeOptionsOpen}
       title={t('impose.optionsTitle')}
       size="xl"

@@ -176,12 +176,44 @@ test.describe('Pass 1 — Layout Invariants, Dialog Geometry & Unsaved-Work Guar
     await expect(page.getByTestId('book-options-reset')).toBeVisible();
     await expect(page.getByTestId('book-options-reset')).toBeDisabled();
     await openOptionsSection(page, 'openings');
-    await page.getByTestId('book-options-open-assets').click();
+    // A dialog that hands off to another comes back where the user left it: the same section
+    // and scroll, with focus on the control that opened the other dialog. Meanwhile it is gone
+    // from the page, so only the open dialog takes keys, dismissals and audits.
+    const openAssets = page.getByTestId('book-options-open-assets');
+    const sideScroll = bookOptDialog.locator('[data-q-slot="options-scroll"]');
+    // A short window, so the sheet scrolls.
+    await page.setViewportSize({ width: 1280, height: 480 });
+    // Scroll the sheet down as far as it goes while the button stays in view.
+    const leftAt = await sideScroll.evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+      el.querySelector('[data-testid="book-options-open-assets"]')!.scrollIntoView({ block: 'nearest' });
+      return el.scrollTop;
+    });
+    expect(leftAt).toBeGreaterThan(0);
+    await openAssets.click();
     await expect(bookOptDialog).toBeHidden();
     await expect(page.getByTestId('assets-dialog')).toBeVisible();
+    await expect(page.locator('[role="dialog"], [role="alertdialog"]')).toHaveCount(1);
+    const listed = await page.evaluate(() =>
+      (
+        window as unknown as {
+          __quireAgent: { auditLayout: () => { openDialogs: { testId: string | null }[] } };
+        }
+      ).__quireAgent
+        .auditLayout()
+        .openDialogs.map((d) => d.testId),
+    );
+    expect(listed).not.toContain('typeset-craft-dialog');
     await page.getByTestId('assets-dialog').getByRole('button', { name: 'Close' }).click();
     await expect(page.getByTestId('assets-dialog')).toBeHidden();
     await expect(bookOptDialog).toBeVisible();
+    await expect(bookOptDialog.getByTestId('options-section-openings')).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    await expect(openAssets).toBeFocused();
+    expect(await sideScroll.evaluate((el) => el.scrollTop)).toBe(leftAt);
+    await page.setViewportSize({ width: 1280, height: 800 });
     await bookOptDialog.getByRole('button', { name: 'Close' }).click();
     await expect(bookOptDialog).toBeHidden();
 
