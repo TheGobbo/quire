@@ -104,6 +104,11 @@ test.describe('Book Options chapter craft', () => {
     await expect(page.getByTestId('accent-custom-error')).toHaveCount(0);
     await expect(titleEl).toHaveAttribute('data-ink', '#7A1F5C');
     await expect(page.getByTestId('accent-ink-name')).toHaveText('Custom');
+    // The custom disc's colour picker commits through the same core check as the typed hex.
+    await page.getByTestId('accent-custom-picker').fill('#336699');
+    await expect(titleEl).toHaveAttribute('data-ink', '#336699');
+    await expect(custom).toHaveValue('#336699');
+    await expect(page.getByTestId('accent-swatch-venetianRed')).toHaveAttribute('aria-checked', 'false');
     await page.getByTestId('chip-accent-headings').click();
     await expect(titleEl).toHaveAttribute('data-ink', 'black');
 

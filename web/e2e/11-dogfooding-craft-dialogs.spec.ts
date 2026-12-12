@@ -916,6 +916,8 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
     await page.getByTestId('creep-mode-control').getByRole('radio', { name: /Auto/i }).click();
     const creepInput = page.getByTestId('input-creep-mm');
     await expect(creepInput).toHaveAttribute('readonly', '');
+    // Auto fills in the creep the core computes for this book; read the field once it has.
+    await expect(creepInput).not.toHaveValue('0');
     const beforeReadOnly = await creepInput.inputValue();
     expect(await dispatchWheel(creepInput, { deltaY: -120, ctrlKey: true })).toBe(false);
     await expect(creepInput).toHaveValue(beforeReadOnly);

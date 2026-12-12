@@ -2085,6 +2085,7 @@
   "bookOpt.inkCustom": "Custom",
   "bookOpt.inkCustomAria": "Custom ink hex color",
   "bookOpt.inkCustomHint": "Type a hex color such as #8B2626",
+  "bookOpt.inkCustomPick": "Pick a custom ink",
   "bookOpt.ink.venetianRed": "Venetian Red",
   "bookOpt.ink.rubricCrimson": "Rubric Crimson",
   "bookOpt.ink.deepOxblood": "Deep Oxblood",

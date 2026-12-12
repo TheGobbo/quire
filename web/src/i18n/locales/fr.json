@@ -2085,6 +2085,7 @@
   "bookOpt.inkCustom": "Personnalisée",
   "bookOpt.inkCustomAria": "Couleur hexadécimale de l’encre",
   "bookOpt.inkCustomHint": "Saisissez une couleur hexadécimale comme #8B2626",
+  "bookOpt.inkCustomPick": "Choisir une encre personnalisée",
   "bookOpt.ink.venetianRed": "Rouge de Venise",
   "bookOpt.ink.rubricCrimson": "Cramoisi de rubrique",
   "bookOpt.ink.deepOxblood": "Sang-de-bœuf",

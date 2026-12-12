@@ -1,8 +1,7 @@
-import type React from 'react';
 import type { ContractBounds, ImageDiagnostic } from '@/client/types';
 import { dpiSeverityLabel, imageWarningHint } from '@/features/panels/inspectorWarnings';
 import type { useI18n } from '@/i18n';
-import { QBadge, QButton, QInput, QNumberInput, type TextCommitField } from '@/ui';
+import { QBadge, QButton, QInput, QNumberInput, QSwatchPicker, type TextCommitField } from '@/ui';
 import { Palette } from '@/ui/icons';
 import {
   ACCENT_INK_PRESETS,
@@ -20,7 +19,11 @@ export interface AccentInkControlProps {
   onSelectInk: (hex: string | null) => void;
 }
 
-/** Fine-press second ink radio swatch strip + commit-on-blur custom hex input + ink name. */
+/**
+ * Fine-press second ink: the shared swatch row (black, the presets, and a custom disc that opens
+ * the system colour picker), the ink's name, and a commit-on-blur hex field. A picked or typed
+ * custom ink goes through `customField`, so core alone decides whether it is a valid colour.
+ */
 export function AccentInkControl({
   values,
   customField,
@@ -30,97 +33,63 @@ export function AccentInkControl({
   const ink = values.accent_color ?? null;
   const preset = accentPresetFor(ink);
   const inkOn = ink !== null;
-  const shownCustom = customField.draft ?? (inkOn && !preset ? (ink ?? '') : '');
+  const customInk = inkOn && !preset ? ink : null;
+  const shownCustom = customField.draft ?? customInk ?? '';
   const inkName = !inkOn
     ? t('bookOpt.inkBlack')
     : preset
       ? t(`bookOpt.ink.${preset}`)
       : t('bookOpt.inkCustom');
 
-  const pick = (accentColor: string | null) => {
+  const pickPreset = (id: string) => {
     customField.cancel();
-    onSelectInk(accentColor);
+    onSelectInk(ACCENT_INK_PRESETS.find((p) => p.id === id)?.hex ?? null);
   };
-
-  const swatches: ReadonlyArray<string | null> = [null, ...ACCENT_INK_PRESETS.map((p) => p.hex)];
-  const checkedIndex = !inkOn
-    ? 0
-    : preset
-      ? 1 + ACCENT_INK_PRESETS.findIndex((p) => p.id === preset)
-      : -1;
-  const tabStop = Math.max(0, checkedIndex);
-
-  const swatchKeys = (index: number) => ({
-    tabIndex: index === tabStop ? 0 : -1,
-    onKeyDown: (e: React.KeyboardEvent<HTMLButtonElement>) => {
-      const step =
-        e.key === 'ArrowRight' || e.key === 'ArrowDown'
-          ? 1
-          : e.key === 'ArrowLeft' || e.key === 'ArrowUp'
-            ? -1
-            : 0;
-      if (step === 0) return;
-      e.preventDefault();
-      const next = (index + step + swatches.length) % swatches.length;
-      const radios =
-        e.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="radio"]');
-      radios?.[next]?.focus();
-      pick(swatches[next] ?? null);
-    },
-  });
 
   return (
     <div className={styles.inkBlock}>
-      <div className={styles.inkStrip}>
-        <div
-          className={styles.inkSwatches}
-          role="radiogroup"
-          aria-labelledby="book-opt-ink-label"
-        >
-          <button
-            type="button"
-            role="radio"
-            aria-checked={!inkOn}
-            aria-label={t('bookOpt.inkBlack')}
-            data-q-tip={t('bookOpt.inkBlack')}
-            data-off=""
-            className={styles.swatch}
-            data-testid="accent-swatch-none"
-            onClick={() => pick(null)}
-            {...swatchKeys(0)}
+      <QSwatchPicker
+        ariaLabelledBy="book-opt-ink-label"
+        options={[
+          { id: 'none', label: t('bookOpt.inkBlack'), testId: 'accent-swatch-none' },
+          ...ACCENT_INK_PRESETS.map((p) => ({
+            id: p.id,
+            label: t(`bookOpt.ink.${p.id}`),
+            tip: `${t(`bookOpt.ink.${p.id}`)} ${p.hex}`,
+            color: p.hex,
+            testId: `accent-swatch-${p.id}`,
+          })),
+        ]}
+        value={!inkOn ? 'none' : preset}
+        onSelect={pickPreset}
+        custom={{
+          value: customInk,
+          seed: ink ?? ACCENT_INK_PRESETS[0].hex,
+          label: t('bookOpt.inkCustomPick'),
+          testId: 'accent-custom-picker',
+          onPick: (hex) => {
+            customField.setDraft(hex);
+            void customField.commit();
+          },
+        }}
+        name={inkName}
+        hex={preset ? ink : null}
+        nameTestId="accent-ink-name"
+        after={
+          <QInput
+            className={styles.inkHex}
+            ariaLabel={t('bookOpt.inkCustomAria')}
+            title={t('bookOpt.inkCustomHint')}
+            placeholder={t('bookOpt.inkCustom')}
+            value={shownCustom}
+            invalid={Boolean(customField.error)}
+            testId="input-accent-custom"
+            onChange={(val) => customField.setDraft(val)}
+            onBlur={() => void customField.commit()}
+            onEnter={() => void customField.commit()}
           />
-          {ACCENT_INK_PRESETS.map((p, i) => (
-            <button
-              key={p.id}
-              {...swatchKeys(i + 1)}
-              type="button"
-              role="radio"
-              aria-checked={preset === p.id}
-              aria-label={t(`bookOpt.ink.${p.id}`)}
-              data-q-tip={`${t(`bookOpt.ink.${p.id}`)} ${p.hex}`}
-              className={styles.swatch}
-              style={{ '--q-swatch': p.hex } as React.CSSProperties}
-              data-testid={`accent-swatch-${p.id}`}
-              onClick={() => pick(p.hex)}
-            />
-          ))}
-        </div>
-        <QInput
-          className={styles.inkHex}
-          ariaLabel={t('bookOpt.inkCustomAria')}
-          title={t('bookOpt.inkCustomHint')}
-          placeholder={t('bookOpt.inkCustom')}
-          value={shownCustom}
-          invalid={Boolean(customField.error)}
-          testId="input-accent-custom"
-          onChange={(val) => customField.setDraft(val)}
-          onBlur={() => void customField.commit()}
-          onEnter={() => void customField.commit()}
-        />
-        <span className={styles.inkName} data-testid="accent-ink-name">
-          {inkName}
-        </span>
-      </div>
+        }
+      />
       {customField.error && (
         <span className={styles.fieldError} role="alert" data-testid="accent-custom-error">
           {customField.error}

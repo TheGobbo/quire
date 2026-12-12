@@ -1,4 +1,4 @@
-/* Book Options specific controls: accent ink swatch strip, commit-on-blur error line, and inline accessories. */
+/* Book Options specific controls: accent ink block, commit-on-blur error line, and inline accessories. */
 
 .inkBlock {
   display: flex;
@@ -8,78 +8,10 @@
   min-width: 0;
 }
 
-.inkStrip {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--q-space-2);
-  min-width: 0;
-  padding: 6px 8px;
-  border: var(--q-border-w) solid var(--q-border-subtle);
-  border-radius: var(--q-radius-sm);
-  background: var(--q-bg-active);
-}
-
-.inkSwatches {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
-
-.swatch {
-  width: 24px;
-  height: 24px;
-  padding: 0;
-  border-radius: 50%;
-  border: var(--q-border-w) solid var(--q-border-strong);
-  background: var(--q-swatch, var(--q-paper-ink));
-  cursor: pointer;
-  box-shadow: inset 0 0 0 2px var(--q-bg-input);
-}
-
-/* Black ink (off): a paper disc struck through. */
-.swatch[data-off] {
-  background:
-    linear-gradient(135deg, transparent 46%, var(--q-paper-ink) 46% 54%, transparent 54%),
-    var(--q-paper-tint);
-}
-
-.swatch[aria-checked='true'] {
-  border-color: var(--q-ink-primary);
-  box-shadow:
-    inset 0 0 0 2px var(--q-bg-input),
-    0 0 0 2px var(--q-ink-primary);
-}
-
-.swatch:focus-visible {
-  outline: var(--q-focus-w) solid var(--q-focus-ring);
-  outline-offset: var(--q-focus-offset-mark);
-  box-shadow: inset 0 0 0 2px var(--q-bg-input), var(--q-focus-shadow);
-}
-
-.swatch[aria-checked='true']:focus-visible {
-  box-shadow:
-    inset 0 0 0 2px var(--q-bg-input),
-    0 0 0 2px var(--q-ink-primary),
-    var(--q-focus-shadow);
-}
-
 .inkHex {
   flex: 0 1 104px;
   min-width: 82px;
   font-family: var(--q-font-mono);
-}
-
-.inkName {
-  flex: 1 1 auto;
-  min-width: 0;
-  text-align: end;
-  font-family: var(--q-font-ui);
-  font-size: var(--q-text-sm);
-  font-weight: var(--q-weight-strong);
-  color: var(--q-ink-primary);
-  overflow-wrap: anywhere;
 }
 
 .textCommitWrap {
@@ -136,11 +68,4 @@
   outline: var(--q-focus-w) solid var(--q-focus-ring);
   outline-offset: var(--q-focus-offset);
   box-shadow: var(--q-focus-shadow);
-}
-
-@media (pointer: coarse) {
-  .swatch {
-    width: 32px;
-    height: 32px;
-  }
 }

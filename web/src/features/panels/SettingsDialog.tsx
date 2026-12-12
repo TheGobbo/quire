@@ -1,4 +1,4 @@
-import { Check, Copy, Download, ExternalLink, Palette, RefreshCw, Trash2, Upload } from '@/ui/icons';
+import { Check, Copy, Download, ExternalLink, RefreshCw, Trash2, Upload } from '@/ui/icons';
 import { useEffect, useRef, useState } from 'react';
 import {
   buildDiagnosticReport,
@@ -18,9 +18,9 @@ import {
 import studioStyles from '@/components/studio.module.css';
 import { useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
-import { ACCENT_PRESETS, customAccentHex, makeCustomAccent } from '@/theme/accents';
+import { ACCENT_PRESETS, type AccentPresetId, customAccentHex, makeCustomAccent } from '@/theme/accents';
 import { useTheme } from '@/theme/ThemeProvider';
-import { QBadge, QButton, QOptionsDialog } from '@/ui';
+import { QBadge, QButton, QOptionsDialog, QSwatchPicker } from '@/ui';
 import {
   buildSettingsDialogSections,
   SETTINGS_FOCUS_SELECTORS,
@@ -373,54 +373,33 @@ export function SettingsDialog() {
     setRoute('download');
   };
 
-  const renderAccent = () => (
-    <div
-      className={styles.swatchGroup}
-      role="group"
-      aria-label={t('settings.accent')}
-      data-testid="settings-accent-group"
-    >
-      {ACCENT_PRESETS.map((preset) => {
-        const selected = accent === preset.id;
-        const label = t(preset.labelKey);
-        return (
-          <button
-            key={preset.id}
-            type="button"
-            aria-pressed={selected}
-            aria-label={label}
-            data-q-tip={label}
-            data-testid={`settings-accent-${preset.id}`}
-            className={`${styles.swatch} ${selected ? styles.swatchActive : ''}`}
-            style={{ background: resolved === 'dark' ? preset.darkFill : preset.lightFill }}
-            onClick={() => setAccent(preset.id)}
-          >
-            {selected && <Check size={12} color="var(--q-ink-on-accent)" aria-hidden="true" />}
-          </button>
-        );
-      })}
-      <label
-        className={`${styles.customWell} ${customHex ? `${styles.customWellActive} ${styles.swatchActive}` : ''}`}
-        data-q-tip={t('settings.accentCustomTip')}
-      >
-        <input
-          type="color"
-          className={styles.customInput}
-          value={customHex ?? (resolved === 'dark' ? ACCENT_PRESETS[0].darkFill : ACCENT_PRESETS[0].lightFill)}
-          aria-label={t('settings.accentCustom')}
-          data-testid="settings-accent-custom"
-          onChange={(e) => {
-            setAccent(makeCustomAccent(e.target.value));
-          }}
-        />
-        {customHex ? (
-          <Check size={12} color="var(--q-ink-on-accent)" aria-hidden="true" />
-        ) : (
-          <Palette size={12} aria-hidden="true" />
-        )}
-      </label>
-    </div>
-  );
+  const renderAccent = () => {
+    const preset = ACCENT_PRESETS.find((p) => p.id === accent);
+    return (
+      <QSwatchPicker
+        ariaLabel={t('settings.accent')}
+        testId="settings-accent-group"
+        options={ACCENT_PRESETS.map((p) => ({
+          id: p.id,
+          label: t(p.labelKey),
+          color: resolved === 'dark' ? p.darkFill : p.lightFill,
+          testId: `settings-accent-${p.id}`,
+        }))}
+        value={preset?.id ?? null}
+        onSelect={(id) => setAccent(id as AccentPresetId)}
+        custom={{
+          value: customHex,
+          seed: resolved === 'dark' ? ACCENT_PRESETS[0].darkFill : ACCENT_PRESETS[0].lightFill,
+          label: t('settings.accentCustomTip'),
+          testId: 'settings-accent-custom',
+          onInput: (hex) => setAccent(makeCustomAccent(hex)),
+          onPick: (hex) => setAccent(makeCustomAccent(hex)),
+        }}
+        name={preset ? t(preset.labelKey) : t('settings.accentCustom')}
+        hex={customHex}
+      />
+    );
+  };
 
   const renderCustomTheme = () => (
     <div className={styles.stack}>

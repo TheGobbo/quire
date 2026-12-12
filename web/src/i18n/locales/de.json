@@ -2085,6 +2085,7 @@
   "bookOpt.inkCustom": "Eigene",
   "bookOpt.inkCustomAria": "Eigene Farbe als Hexwert",
   "bookOpt.inkCustomHint": "Hexfarbe wie #8B2626 eingeben",
+  "bookOpt.inkCustomPick": "Eigene Druckfarbe wählen",
   "bookOpt.ink.venetianRed": "Venezianischrot",
   "bookOpt.ink.rubricCrimson": "Rubrikenkarmin",
   "bookOpt.ink.deepOxblood": "Ochsenblut",
