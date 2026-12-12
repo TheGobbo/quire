@@ -483,9 +483,12 @@ describe('semantic token contrast invariants (WCAG AA >= 4.5:1)', () => {
     it(`${themeName} non-printing guides and preview accent ink clear contrast on paper and workbench`, () => {
       const onPaper = contrastRatio(color('--q-guide-nonprint'), color('--q-bg-paper'));
       expect(onPaper, `${themeName}: --q-guide-nonprint on --q-bg-paper`).toBeGreaterThanOrEqual(3);
-      // ImposePreview draws page-1 and linked numerals in --q-guide-nonprint on --q-paper-tint.
+      // Guide tags (`dgTagGuide`) are words drawn in guide ink on --q-paper-tint.
       const onPaperTint = contrastRatio(color('--q-guide-nonprint'), color('--q-paper-tint'));
       expect(onPaperTint, `${themeName}: --q-guide-nonprint on --q-paper-tint`).toBeGreaterThanOrEqual(4.5);
+      // ImposePreview draws page-1 and linked numerals in the paper accent on --q-paper-tint.
+      const accentOnPaperTint = contrastRatio(color('--q-figure-accent'), color('--q-paper-tint'));
+      expect(accentOnPaperTint, `${themeName}: --q-figure-accent on --q-paper-tint`).toBeGreaterThanOrEqual(4.5);
       const onBench = contrastRatio(color('--q-guide-nonprint-bench'), color('--q-bg-workbench'));
       expect(onBench, `${themeName}: --q-guide-nonprint-bench on --q-bg-workbench`).toBeGreaterThanOrEqual(3);
     });

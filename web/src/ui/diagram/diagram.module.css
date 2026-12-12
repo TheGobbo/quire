@@ -1,6 +1,6 @@
 /* Shared schematic diagram kit: flat cream paper, parts placed in schematic units (--x-l, -t, -w, -h
    multiplied by --pz), body prose as clean bars, readable >= 11px serif words and UI tags, and
-   Linked-part dimension lines in non-photo blue. Hover and link highlights take the paper accent
+   Linked-part dimension lines in guide ink. Hover and link highlights take the paper accent
    (--q-figure-accent), one pair on every preview. 100% --q-* tokens only. */
 
 .dg {

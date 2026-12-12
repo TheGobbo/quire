@@ -1322,7 +1322,7 @@
   background: var(--q-ink-primary);
 }
 
-/* Non-printing guides (fold, trim, margins): non-photo blue, 1px at any zoom, dashed 4 3. */
+/* Non-printing guides (fold, trim, margins): neutral guide ink, 1px at any zoom, dashed 4 3. */
 .npGuide {
   fill: none;
   stroke: var(--q-guide-nonprint);

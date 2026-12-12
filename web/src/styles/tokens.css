@@ -195,9 +195,10 @@
   --q-paper-edge: 0 0 0 var(--q-border-w) var(--q-paper-border);
   --q-figure-casing: rgba(255, 255, 255, 0.7);
   --q-figure-accent: var(--q-accent);
-  /* Non-printing guides (fold, trim, margin, crop frame): non-photo blue */
-  --q-guide-nonprint: #176490;
-  --q-guide-nonprint-bench: #145d87;
+  /* Non-printing guides (fold, trim, margin, crop frame, dimension lines): neutral ink, so only
+     hover and link highlights (--q-figure-accent) carry the accent on a preview */
+  --q-guide-nonprint: var(--q-paper-ink-muted);
+  --q-guide-nonprint-bench: var(--q-ink-muted);
   --q-guide-w: var(--q-border-w);
   --q-guide-dash-fold: 4 3;
   --q-guide-dash-margin: 1 3;
@@ -447,8 +448,6 @@
   --q-tip-bg: var(--q-bg-surface);
   --q-tip-ink: var(--q-ink-primary);
   --q-tip-line: var(--q-border-strong);
-
-  --q-guide-nonprint-bench: #7ebadd;
 
   --q-ground-mark: rgb(0 0 0 / 0.12);
   --q-ground-mark-strong: rgb(0 0 0 / 0.2);
