@@ -175,50 +175,13 @@ test.describe('Pass 1 — Layout Invariants, Dialog Geometry & Unsaved-Work Guar
     await expect(bookOptDialog).toBeVisible();
     await expect(page.getByTestId('book-options-reset')).toBeVisible();
     await expect(page.getByTestId('book-options-reset')).toBeDisabled();
-    await openOptionsSection(page, 'openings');
-    // A dialog that hands off to another comes back where the user left it: the same section
-    // and scroll, with focus on the control that opened the other dialog. Meanwhile it is gone
-    // from the page, so only the open dialog takes keys, dismissals and audits.
-    const openAssets = page.getByTestId('book-options-open-assets');
-    const sideScroll = bookOptDialog.locator('[data-q-slot="options-scroll"]');
-    // A short window, so the sheet scrolls.
-    await page.setViewportSize({ width: 1280, height: 480 });
-    // Scroll the sheet down as far as it goes while the button stays in view.
-    const leftAt = await sideScroll.evaluate((el) => {
-      el.scrollTop = el.scrollHeight;
-      el.querySelector('[data-testid="book-options-open-assets"]')!.scrollIntoView({ block: 'nearest' });
-      return el.scrollTop;
-    });
-    expect(leftAt).toBeGreaterThan(0);
-    await openAssets.click();
-    await expect(bookOptDialog).toBeHidden();
-    await expect(page.getByTestId('assets-dialog')).toBeVisible();
-    await expect(page.locator('[role="dialog"], [role="alertdialog"]')).toHaveCount(1);
-    const listed = await page.evaluate(() =>
-      (
-        window as unknown as {
-          __quireAgent: { auditLayout: () => { openDialogs: { testId: string | null }[] } };
-        }
-      ).__quireAgent
-        .auditLayout()
-        .openDialogs.map((d) => d.testId),
-    );
-    expect(listed).not.toContain('typeset-craft-dialog');
-    await page.getByTestId('assets-dialog').getByRole('button', { name: 'Close' }).click();
-    await expect(page.getByTestId('assets-dialog')).toBeHidden();
-    await expect(bookOptDialog).toBeVisible();
-    await expect(bookOptDialog.getByTestId('options-section-openings')).toHaveAttribute(
-      'aria-selected',
-      'true',
-    );
-    await expect(openAssets).toBeFocused();
-    expect(await sideScroll.evaluate((el) => el.scrollTop)).toBe(leftAt);
-    await page.setViewportSize({ width: 1280, height: 800 });
     await bookOptDialog.getByRole('button', { name: 'Close' }).click();
     await expect(bookOptDialog).toBeHidden();
+    for (const handOff of HAND_OFFS) await expectReturnWhereLeft(page, handOff);
 
     // Compact monitor (1000x650) -> full-screen responsive sheet
     await page.setViewportSize({ width: 1000, height: 650 });
+    await page.getByTestId('ribbon-tab-typeset').click();
     await page.getByTestId('btn-more-typeset-options').click();
     await expect(bookOptDialog).toBeVisible();
     const compactBox = await bookOptDialog.boundingBox();
@@ -373,6 +336,104 @@ test.describe('Pass 1 — Layout Invariants, Dialog Geometry & Unsaved-Work Guar
     });
   });
 });
+
+/** A dialog that hands off to another one, which returns to it when it closes. */
+interface HandOff {
+  openParent: (page: Page) => Promise<void>;
+  parent: string;
+  section: string;
+  opener: string;
+  child: string;
+  childCloseName: string;
+}
+
+const openBookOptions = async (page: Page) => {
+  await page.getByTestId('ribbon-tab-typeset').click();
+  await page.getByTestId('btn-more-typeset-options').click();
+};
+
+const HAND_OFFS: readonly HandOff[] = [
+  {
+    openParent: openBookOptions,
+    parent: 'typeset-craft-dialog',
+    section: 'openings',
+    opener: 'book-options-open-assets',
+    child: 'assets-dialog',
+    childCloseName: 'Close',
+  },
+  {
+    openParent: openBookOptions,
+    parent: 'typeset-craft-dialog',
+    section: 'pages',
+    opener: 'book-options-customize-pages',
+    child: 'page-design-dialog',
+    childCloseName: 'Close',
+  },
+  {
+    openParent: async (page) => {
+      await page.getByTestId('ribbon-tab-impose').click();
+      await page.getByTestId('ribbon-impose-options').click();
+    },
+    parent: 'impose-options-dialog',
+    section: 'signatures',
+    opener: 'impose-options-open-signatures-map',
+    child: 'signatures-dialog',
+    childCloseName: 'Close',
+  },
+];
+
+/**
+ * A dialog that hands off to another comes back where the user left it: the same section and
+ * scroll, with focus on the control that opened the other dialog. Meanwhile it is gone from the
+ * page, so only the open dialog takes keys, dismissals and audits.
+ */
+async function expectReturnWhereLeft(page: Page, handOff: HandOff) {
+  // A short window, so the sheet scrolls.
+  await page.setViewportSize({ width: 1280, height: 400 });
+  await handOff.openParent(page);
+  const parent = page.getByTestId(handOff.parent);
+  await expect(parent).toBeVisible();
+  await openOptionsSection(page, handOff.section, handOff.parent);
+  const opener = page.getByTestId(handOff.opener);
+  const sideScroll = parent.locator('[data-q-slot="options-scroll"]');
+  // Scroll the sheet down as far as it goes while the opener stays in view.
+  const leftAt = await sideScroll.evaluate((el, testId) => {
+    el.scrollTop = el.scrollHeight;
+    el.querySelector(`[data-testid="${testId}"]`)!.scrollIntoView({ block: 'nearest' });
+    return el.scrollTop;
+  }, handOff.opener);
+  expect(leftAt, handOff.opener).toBeGreaterThan(0);
+  await opener.click();
+
+  const child = page.getByTestId(handOff.child);
+  await expect(parent).toBeHidden();
+  await expect(child).toBeVisible();
+  await expect(page.locator('[role="dialog"], [role="alertdialog"]')).toHaveCount(1);
+  const listed = await page.evaluate(() =>
+    (
+      window as unknown as {
+        __quireAgent: { auditLayout: () => { openDialogs: { testId: string | null }[] } };
+      }
+    ).__quireAgent
+      .auditLayout()
+      .openDialogs.map((d) => d.testId),
+  );
+  expect(listed).not.toContain(handOff.parent);
+
+  await child.getByRole('button', { name: handOff.childCloseName, exact: true }).click();
+  await expect(child).toBeHidden();
+  await expect(parent).toBeVisible();
+  await expect(parent.getByTestId(`options-section-${handOff.section}`)).toHaveAttribute(
+    'aria-selected',
+    'true',
+  );
+  await expect(opener).toBeFocused();
+  expect(await sideScroll.evaluate((el) => el.scrollTop), handOff.opener).toBe(leftAt);
+
+  await parent.getByRole('button', { name: 'Close' }).click();
+  await expect(parent).toBeHidden();
+  await page.setViewportSize({ width: 1280, height: 800 });
+}
 
 interface DialogAudit {
   contrastIssues: unknown[];

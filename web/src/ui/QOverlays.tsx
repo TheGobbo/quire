@@ -222,11 +222,19 @@ function useSuspendedPlace(
   alive: boolean,
   suspended: boolean,
 ): (() => HTMLElement | null) | undefined {
-  const [focusKey, setFocusKey] = React.useState<string | null>(null);
+  // The focused control is a ref: recording it must not re-render the dialog on every focus move.
+  const focusKey = React.useRef<string | null>(null);
+  // State changes only when the dialog first suspends or closes, never while it is in use.
+  const [returning, setReturning] = React.useState(false);
+  const [wasSuspended, setWasSuspended] = React.useState(suspended);
+  if (wasSuspended !== suspended) {
+    setWasSuspended(suspended);
+    if (suspended) setReturning(true);
+  }
   const [wasAlive, setWasAlive] = React.useState(alive);
   if (wasAlive !== alive) {
     setWasAlive(alive);
-    if (!alive) setFocusKey(null);
+    if (!alive) setReturning(false);
   }
   const scrollTops = React.useRef(new Map<string, number>());
   const resumePending = React.useRef(false);
@@ -234,7 +242,7 @@ function useSuspendedPlace(
   React.useEffect(() => {
     if (!content || suspended) return;
     const onFocusIn = (event: FocusEvent) => {
-      if (event.target instanceof Element) setFocusKey(focusKeyOf(event.target, content));
+      if (event.target instanceof Element) focusKey.current = focusKeyOf(event.target, content);
     };
     const onScroll = (event: Event) => {
       const key = event.target instanceof HTMLElement && event.target.dataset.qKeepScroll;
@@ -250,7 +258,10 @@ function useSuspendedPlace(
 
   React.useLayoutEffect(() => {
     if (suspended) resumePending.current = true;
-    else if (!alive) scrollTops.current.clear();
+    else if (!alive) {
+      scrollTops.current.clear();
+      focusKey.current = null;
+    }
   }, [suspended, alive]);
 
   // The first content that mounts after a suspension is the return.
@@ -269,14 +280,16 @@ function useSuspendedPlace(
   React.useLayoutEffect(() => {
     contentRef.current = content;
   }, [content]);
-  return React.useMemo(() => {
-    if (!focusKey) return undefined;
-    return () => {
-      const hit = (contentRef.current ?? document).querySelector<HTMLElement>(focusKey);
-      if (!hit || hit.matches(FOCUSABLE_QUERY)) return hit;
-      return hit.querySelector<HTMLElement>(FOCUSABLE_QUERY);
-    };
-  }, [focusKey]);
+  const returnFocus = React.useCallback((): HTMLElement | null => {
+    const root = contentRef.current;
+    if (!root) return null;
+    const hit = focusKey.current ? root.querySelector<HTMLElement>(focusKey.current) : null;
+    if (hit?.matches(FOCUSABLE_QUERY)) return hit;
+    // No recorded control (or it is gone): the first control, as a fresh open would pick.
+    return (hit ?? root).querySelector<HTMLElement>(FOCUSABLE_QUERY);
+  }, []);
+  // A first open keeps the dialog primitive's own choice; only a return reads the recorded control.
+  return returning ? returnFocus : undefined;
 }
 
 export function QDialog({
