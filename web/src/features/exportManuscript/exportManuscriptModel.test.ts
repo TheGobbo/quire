@@ -12,7 +12,7 @@ import {
   localizeExportReportLines,
   resolveEffectiveScope,
   type ExportManuscriptFormState,
-} from './ExportManuscriptBody';
+} from './exportManuscriptModel';
 
 const CATALOGS: Record<'en' | 'pt-BR' | 'es' | 'fr' | 'de', LocaleMessages | null> = {
   en: null,
@@ -32,7 +32,7 @@ const baseState: ExportManuscriptFormState = {
   includeHiddenImages: true,
 };
 
-describe('ExportManuscriptBody helpers', () => {
+describe('Export Manuscript model', () => {
   it('forces volume scope for typst_bundle while honoring selected scope for manuscript formats', () => {
     expect(resolveEffectiveScope('typst_bundle', 'work')).toBe('volume');
     expect(resolveEffectiveScope('epub', 'work')).toBe('work');

@@ -3,14 +3,12 @@ import { countReportWarnings } from '@/client/humanizeError';
 import type { ManuscriptExportReport, NodeSummary, VolumeEstimate } from '@/client/types';
 import { useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
-import { QButton, QDialog, usePhoneLayout } from '@/ui';
+import { QButton, QOptionsDialog, usePhoneLayout } from '@/ui';
 import { Download } from '@/ui/icons';
+import { buildExportManuscriptSections } from './exportManuscript.options';
 import styles from './ExportManuscript.module.css';
-import {
-  buildExportPayload,
-  ExportManuscriptBody,
-  type ExportManuscriptFormState,
-} from './ExportManuscriptBody';
+import { ExportReportCard } from './ExportManuscriptControls';
+import { buildExportPayload, type ExportManuscriptFormState } from './exportManuscriptModel';
 
 function countExcludedLeaves(
   nodes: readonly NodeSummary[],
@@ -38,7 +36,7 @@ function countExcludedLeaves(
 }
 
 export function ExportManuscriptDialog() {
-  const { t } = useI18n();
+  const { t, tp, formatNumber } = useI18n();
   const isPhone = usePhoneLayout();
   const {
     open,
@@ -139,57 +137,89 @@ export function ExportManuscriptDialog() {
     }
   };
 
-  // Single responsive QDialog shell (DA-10): desktop md modal, phone xl full-screen sheet.
+  const noteKey =
+    currentState.format === 'epub'
+      ? 'exportManuscript.note.epub'
+      : currentState.format === 'docx'
+        ? 'exportManuscript.note.docx'
+        : currentState.format === 'markdown'
+          ? 'exportManuscript.note.markdown'
+          : 'exportManuscript.note.typst';
+
+  const sections = buildExportManuscriptSections({
+    t,
+    tp,
+    formatNumber,
+    volumes,
+    excludedCount,
+    showSystemFontsOption,
+    submitting,
+    renderNotes: () => (
+      <>
+        <p className={styles.transparencyNote} data-testid="export-manuscript-note">
+          {t(noteKey)}
+        </p>
+        {textDraftCount > 0 && (
+          <p className={styles.draftNotice} role="status" data-testid="export-manuscript-drafts-note">
+            {tp('edit.unsavedDraftsExcluded', textDraftCount)}
+          </p>
+        )}
+        {lastReport && (
+          <ExportReportCard
+            bookTitle={structure.title}
+            report={lastReport}
+            onCopyFailed={() => pushToast('warn', t('settings.clipboardUnavailable'))}
+          />
+        )}
+      </>
+    ),
+  });
+
+  // One responsive shell (DA-10): a desktop md modal, a full-screen sheet on a phone.
   return (
-    <QDialog
+    <QOptionsDialog<ExportManuscriptFormState>
       open={open}
       onOpenChange={(next) => {
         if (!next) handleClose();
       }}
       title={t('exportManuscript.title')}
       size={isPhone ? 'xl' : 'md'}
-      footer={({ requestClose }) => (
-        <div className={styles.footerActions}>
-          <QButton
-            variant="secondary"
-            size="sm"
-            disabled={submitting}
-            testId="export-manuscript-close"
-            onClick={() => {
-              if (!submitting) requestClose();
-            }}
-          >
-            {lastReport ? t('common.close') : t('common.cancel')}
-          </QButton>
-          <QButton
-            variant="primary"
-            size="sm"
-            icon={<Download size={14} />}
-            disabled={submitting}
-            testId="export-manuscript-submit"
-            onClick={() => void handleSubmit()}
-          >
-            {submitLabel}
-          </QButton>
-        </div>
-      )}
       testId="export-manuscript-dialog"
-    >
-      <ExportManuscriptBody
-        bookTitle={structure.title}
-        volumes={volumes}
-        excludedCount={excludedCount}
-        textDraftCount={textDraftCount}
-        state={currentState}
-        onChange={(next) => {
-          setFormState(next);
-          setReportEntry(null);
-        }}
-        lastReport={lastReport}
-        showSystemFontsOption={showSystemFontsOption}
-        onCopyFailed={() => pushToast('warn', t('settings.clipboardUnavailable'))}
-        disabled={submitting}
-      />
-    </QDialog>
+      workspaceTestId="export-manuscript-body"
+      ariaBusy={submitting}
+      sections={sections}
+      values={currentState}
+      onChange={(patch) => {
+        setFormState({ ...currentState, ...patch });
+        setReportEntry(null);
+      }}
+      footer={{
+        end: ({ requestClose }) => (
+          <>
+            <QButton
+              variant="secondary"
+              size="sm"
+              disabled={submitting}
+              testId="export-manuscript-close"
+              onClick={() => {
+                if (!submitting) requestClose();
+              }}
+            >
+              {lastReport ? t('common.close') : t('common.cancel')}
+            </QButton>
+            <QButton
+              variant="primary"
+              size="sm"
+              icon={<Download size={14} />}
+              disabled={submitting}
+              testId="export-manuscript-submit"
+              onClick={() => void handleSubmit()}
+            >
+              {submitLabel}
+            </QButton>
+          </>
+        ),
+      }}
+    />
   );
 }
