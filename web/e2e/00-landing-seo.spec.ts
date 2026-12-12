@@ -197,6 +197,71 @@ test.describe('SEO Static Landing Page & Route Split', () => {
     }
   });
 
+  test('hero plates are flat paper in one frame and the spread folds on a single hairline (Browser Mode)', async ({
+    page,
+  }, testInfo) => {
+    test.skip(testInfo.project.name !== 'browser-wasm', 'Landing page is hosted on web/Cloudflare Pages');
+
+    await page.goto('/');
+    const plates = await page.evaluate(async () => {
+      // Both plates share a 1480x1050 paper box at (20, 5) in a 1520x1065 frame (see .wp-shot).
+      const box = { x: 20, y: 5, w: 1480, h: 1050 };
+      const read = async (selector: string) => {
+        const img = new Image();
+        img.src = (document.querySelector(selector) as HTMLImageElement).currentSrc;
+        await img.decode();
+        const canvas = document.createElement('canvas');
+        canvas.width = img.naturalWidth;
+        canvas.height = img.naturalHeight;
+        const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
+        ctx.drawImage(img, 0, 0);
+        return ctx.getImageData(0, 0, canvas.width, canvas.height);
+      };
+      const frame = (data: ImageData) => {
+        let paintedOutside = 0;
+        let clearInside = 0;
+        for (let y = 0; y < data.height; y++) {
+          for (let x = 0; x < data.width; x++) {
+            const alpha = data.data[(y * data.width + x) * 4 + 3];
+            const inside = x >= box.x && x < box.x + box.w && y >= box.y && y < box.y + box.h;
+            if (inside && alpha < 255) clearInside++;
+            if (!inside && alpha > 0) paintedOutside++;
+          }
+        }
+        return { width: data.width, height: data.height, paintedOutside, clearInside };
+      };
+      // A baked gutter shade darkens a band of columns around the fold; flat paper leaves one.
+      const fold = (data: ImageData) => {
+        const centre = box.x + box.w / 2;
+        const inked: Array<{ x: number; rows: number }> = [];
+        for (let x = centre - 20; x < centre + 20; x++) {
+          let rows = 0;
+          for (let y = box.y; y < box.y + box.h; y++) {
+            const i = (y * data.width + x) * 4;
+            if (Math.min(data.data[i], data.data[i + 1], data.data[i + 2]) < 250) rows++;
+          }
+          if (rows > 0) inked.push({ x, rows });
+        }
+        return inked;
+      };
+      const spread = await read('figure.shot-frame img');
+      const sheet = await read('figure.sheet-frame img');
+      return { spread: frame(spread), sheet: frame(sheet), fold: fold(spread), paperHeight: box.h };
+    });
+
+    for (const [name, plate] of Object.entries({ spread: plates.spread, sheet: plates.sheet })) {
+      expect(plate, `${name}: one frame, paper inside, nothing outside`).toEqual({
+        width: 1520,
+        height: 1065,
+        paintedOutside: 0,
+        clearInside: 0,
+      });
+    }
+    expect(plates.fold, 'spread: one full-height hairline at the fold, blank paper beside it').toEqual([
+      { x: expect.any(Number), rows: plates.paperHeight },
+    ]);
+  });
+
   test('hero seam slider moves only by click-and-drag or keyboard and shows focus ring for keyboard only (Browser Mode)', async ({
     page,
   }, testInfo) => {
