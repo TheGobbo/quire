@@ -12,6 +12,9 @@ export type ImposePreviewSide = 'front' | 'back';
  * clicking a part takes the user to its field.
  */
 export type ImposePreviewLink =
+  | 'sheet'
+  | 'sheetMargin'
+  | 'cells'
   | 'creep'
   | 'registration'
   | 'flip'
@@ -25,6 +28,9 @@ export type ImposePreviewLink =
   | 'sewing';
 
 export const IMPOSE_PREVIEW_LINKS: readonly ImposePreviewLink[] = [
+  'sheet',
+  'sheetMargin',
+  'cells',
   'creep',
   'registration',
   'flip',

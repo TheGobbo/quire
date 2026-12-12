@@ -715,19 +715,20 @@ test.describe('Mobile & phone UX invariants', () => {
     ).toBeLessThan(Math.min(...row.map((r) => r.bottom)));
 
     // The strip stays pinned while the form scrolls under it.
+    await openOptionsSection(page, 'marks', 'impose-options-dialog');
     const top = (await pane.boundingBox())!.y;
     await page.getByTestId('select-mark-tone').scrollIntoViewIfNeeded();
     await expect(page.getByTestId('select-mark-tone')).toBeInViewport();
     expect((await pane.boundingBox())!.y, 'strip top while the form scrolls').toBe(top);
 
-    // Collapse hides the figure and keeps the row.
+    // Collapse hides the figure and its tools and keeps the view switch.
     const stage = pane.locator('[data-tab]');
     await expect(stage).toBeVisible();
     await page.getByTestId('btn-toggle-options-preview').click();
     await expect(pane).toHaveAttribute('data-collapsed', 'true');
     await expect(stage).toBeHidden();
     await expect(page.getByTestId('impose-preview-mode')).toBeVisible();
-    await expect(page.getByTestId('toggle-print-guides-dialog')).toBeDisabled();
+    await expect(page.getByTestId('toggle-print-guides-dialog')).toHaveCount(0);
   });
 
   test('coarse touch Impose & Sewing Options: preview tools, tabs and orientation options are 36px targets', async ({
@@ -739,6 +740,7 @@ test.describe('Mobile & phone UX invariants', () => {
     const page = await context.newPage();
     try {
       await openImposeOptions(page, viewport);
+      await openOptionsSection(page, 'layout', 'impose-options-dialog');
       await expect(page.getByTestId('impose-preview-side')).toBeVisible();
       const ids = [
         'toggle-print-guides-dialog',

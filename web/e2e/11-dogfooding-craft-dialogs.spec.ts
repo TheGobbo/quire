@@ -718,7 +718,7 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
     await page.getByTestId(firstBlockTestId).fill(origText);
     await expect(draftPill).toHaveCount(0);
 
-    // 2. Impose Options: scroll cue below fold, Signatures Map round-trip handoff, and 0 ms
+    // 2. Impose Options: sections fit without a scroll cue, Signatures Map round-trip handoff, and 0 ms
     //    edit-to-Escape dirty guard.
     // Dismiss any transient compile toast before opening the modal so it doesn't sit over the dialog footer.
     const toastDismiss = page.locator('[data-testid^="toast-"] button');
@@ -730,29 +730,24 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
     const imposeDialog = page.getByTestId('impose-options-dialog');
     await expect(imposeDialog).toBeVisible();
 
+    // Each section fits its pane at this size, so no scroll cue shows and no control is covered.
     const scrollCue = imposeDialog.getByTestId('dialog-scroll-cue');
-    await expect(scrollCue).toBeVisible();
-    const imposeAudit = await page.evaluate(() =>
-      (
-        window as unknown as {
-          __quireAgent: {
-            auditLayout: () => { occludedControls: unknown[]; runtimeErrors: string[] };
-          };
-        }
-      ).__quireAgent.auditLayout(),
-    );
-    expect(imposeAudit.occludedControls).toEqual([]);
-    expect(imposeAudit.runtimeErrors).toEqual([]);
-
-    // Scrolling the controls pane to the bottom hides the scroll cue.
-    await imposeDialog.evaluate((dlg) => {
-      const scrollable = [...dlg.querySelectorAll<HTMLElement>('div')].find((el) => {
-        const oy = getComputedStyle(el).overflowY;
-        return (oy === 'auto' || oy === 'scroll') && el.scrollHeight > el.clientHeight + 20;
-      });
-      if (scrollable) scrollable.scrollTop = scrollable.scrollHeight;
-    });
-    await expect(scrollCue).toHaveCount(0);
+    for (const section of ['signatures', 'layout', 'duplex', 'creep', 'marks']) {
+      await openOptionsSection(page, section, 'impose-options-dialog');
+      await expect(scrollCue, section).toHaveCount(0);
+      const imposeAudit = await page.evaluate(() =>
+        (
+          window as unknown as {
+            __quireAgent: {
+              auditLayout: () => { occludedControls: unknown[]; runtimeErrors: string[] };
+            };
+          }
+        ).__quireAgent.auditLayout(),
+      );
+      expect(imposeAudit.occludedControls, section).toEqual([]);
+      expect(imposeAudit.runtimeErrors, section).toEqual([]);
+    }
+    await openOptionsSection(page, 'signatures', 'impose-options-dialog');
 
     // Gathering-mode summary banner + round-trip Open Signatures Map handoff.
     const gatheringBanner = page.getByTestId('impose-gathering-banner');
@@ -767,13 +762,13 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
     await expect(imposeDialog).toBeVisible();
     await expect(gatheringBanner).toContainText('Gatherings: Uniform');
 
-    // 0 ms edit-to-Escape dirty guard in Impose Options (Custom signatures field).
+    // 0 ms edit-to-Escape dirty guard in Impose Options: a refused Custom signatures draft asks.
     const customSigsInput = page.getByTestId('input-custom-signatures');
     await customSigsInput.focus();
     await customSigsInput.evaluate((node) => {
       const input = node as HTMLInputElement;
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
-      setter.call(input, '4, 4, 2');
+      setter.call(input, '4, 4, x');
       input.dispatchEvent(new Event('input', { bubbles: true }));
       input.dispatchEvent(
         new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
@@ -909,6 +904,7 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
     await page.getByTestId('ribbon-impose-options').click();
     const imposeDialog = page.getByTestId('impose-options-dialog');
     await expect(imposeDialog).toBeVisible();
+    await openOptionsSection(page, 'layout', 'impose-options-dialog');
     const sourceRot = page.getByTestId('select-source-rotation');
     await expect(sourceRot).toBeDisabled();
     const beforeDisabled = (await sourceRot.textContent()) ?? '';
@@ -916,6 +912,7 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
     await expect(sourceRot).toHaveText(beforeDisabled);
 
     // Read-only QNumberInput (`input-creep-mm` in Auto creep mode) also ignores Ctrl+wheel.
+    await openOptionsSection(page, 'creep', 'impose-options-dialog');
     await page.getByTestId('creep-mode-control').getByRole('radio', { name: /Auto/i }).click();
     const creepInput = page.getByTestId('input-creep-mm');
     await expect(creepInput).toHaveAttribute('readonly', '');

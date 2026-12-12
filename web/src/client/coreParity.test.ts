@@ -24,9 +24,11 @@ import { getOptionsBound, walkSectionFields } from '@/ui';
 import {
   buildDefaultSewing,
   buildImposeDialogResetPatch,
+  buildImposeOptionsSections,
 } from '@/features/imposeOptions';
 import { markDash, markInk } from '@/features/imposeOptions/ImposePreview';
 import { frameAt } from '@/features/imposeOptions/imposePreviewStage';
+import { buildSignaturesMapSettingsSections } from '@/features/panels/SignaturesMapDialog';
 import { SHEET_PRESETS } from '@/features/ribbon/SheetControls';
 import {
   DEFAULT_IMPORT_BOUNDS,
@@ -874,8 +876,8 @@ describe('quire-core mirror parity', () => {
       /\b(?:value|min|max)=\{[^}]*?\b\d+(?:\.\d+)?\}/,
     );
 
-    // SheetControls.tsx vs ImpositionSpec::validate(), and ImposeOptionsDialog.tsx /
-    // ImposeDraftFields.tsx read numeric bounds directly from ContractBounds['imposition'].
+    // SheetControls.tsx vs ImpositionSpec::validate(), while Impose Options & Signatures Map bind
+    // every core numeric field through QOptionsField + ContractBounds['imposition'].
     assertWithin(
       readBounds('web/src/features/ribbon/SheetControls.tsx', 'input-sheet-width'),
       validatedRange(impRust, 'sheet_width_mm', 'SHEET_DIM_MIN_MM', 'SHEET_DIM_MAX_MM'),
@@ -886,51 +888,77 @@ describe('quire-core mirror parity', () => {
       validatedRange(impRust, 'sheet_height_mm', 'SHEET_DIM_MIN_MM', 'SHEET_DIM_MAX_MM'),
       'sheet_height_mm',
     );
-    assertReadsContractBound(
-      'web/src/features/imposeOptions/ImposeOptionsDialog.tsx',
-      'input-sheets-per-sig',
-      'bounds.sheets_per_signature',
+    const imposeSections = buildImposeOptionsSections({
+      bounds: TEST_CONTRACT_BOUNDS.imposition,
+      summary: null,
+      totalSheets: 8,
+      previewFresh: true,
+      uprightSource: true,
+      customSheetForced: false,
+      stackSheets: 500,
+      stackMm: 52.5,
+      stackRangeError: null,
+      customSigsField: noopTextField,
+      pageRangeField: noopTextField,
+      t: (k) => k,
+      formatNumber: (n) => String(n),
+      onSelectPreset: () => {},
+      onSelectSheetPreset: () => {},
+      onSelectOrientation: () => {},
+      onEditStack: () => {},
+      onCaliperChange: () => {},
+      onCustomSigsDraftChange: () => {},
+      onPageRangeDraftChange: () => {},
+      onOpenSignaturesMap: () => {},
+    });
+    const numericImposeBounds: string[] = [];
+    walkSectionFields(imposeSections, ({ field }) => {
+      if (field.control === 'number' || field.boundKey) {
+        const key = field.boundKey ?? field.id;
+        expect(
+          getOptionsBound(TEST_CONTRACT_BOUNDS.imposition, key),
+          `Impose Options bound ${key}`,
+        ).toBeDefined();
+        numericImposeBounds.push(key);
+      }
+    });
+    expect(numericImposeBounds).toEqual(
+      expect.arrayContaining([
+        'sheets_per_signature',
+        'sheet_width_mm',
+        'sheet_height_mm',
+        'sheet_margin_mm',
+        'back_offset_x_mm',
+        'back_offset_y_mm',
+        'paper_caliper_mm',
+        'creep_mm',
+        'sewing_stations',
+        'sewing_margin_mm',
+        'sewing_tape_width_mm',
+      ]),
     );
-    expect(readRust('web/src/features/imposeOptions/ImposeDraftFields.tsx')).toContain(
+    const sigMapSections = buildSignaturesMapSettingsSections((k) => k);
+    const numericSigMapBounds: string[] = [];
+    walkSectionFields(sigMapSections, ({ field }) => {
+      if (field.control === 'number' || field.boundKey) {
+        const key = field.boundKey ?? field.id;
+        expect(
+          getOptionsBound(TEST_CONTRACT_BOUNDS.imposition, key),
+          `Signatures Map bound ${key}`,
+        ).toBeDefined();
+        numericSigMapBounds.push(key);
+      }
+    });
+    expect(numericSigMapBounds).toEqual(
+      expect.arrayContaining(['front_flyleaves', 'back_flyleaves']),
+    );
+    const imposeControlsSrc = readRust('web/src/features/imposeOptions/ImposeOptionsControls.tsx');
+    expect(imposeControlsSrc).toContain('min={bounds.creep_mm.min}');
+    expect(imposeControlsSrc).toContain('max={bounds.creep_mm.max}');
+    expect(readRust('web/src/features/imposeOptions/imposeOptionsModel.ts')).toContain(
       'if (n < sheetsBounds.min || n > sheetsBounds.max)',
     );
-    assertReadsContractBound(
-      'web/src/features/imposeOptions/ImposeOptionsDialog.tsx',
-      'input-sheet-margin',
-      'bounds.sheet_margin_mm',
-    );
-    assertReadsContractBound(
-      'web/src/features/imposeOptions/ImposeOptionsDialog.tsx',
-      'input-offset-x',
-      'bounds.back_offset_x_mm',
-    );
-    assertReadsContractBound(
-      'web/src/features/imposeOptions/ImposeOptionsDialog.tsx',
-      'input-offset-y',
-      'bounds.back_offset_y_mm',
-    );
-    assertReadsContractBound(
-      'web/src/features/imposeOptions/ImposeOptionsDialog.tsx',
-      '"input-caliper"',
-      'bounds.paper_caliper_mm',
-    );
-    assertReadsContractBound(
-      'web/src/features/imposeOptions/ImposeOptionsDialog.tsx',
-      'input-creep-mm',
-      'bounds.creep_mm',
-    );
-    assertReadsContractBound(
-      'web/src/features/imposeOptions/ImposeOptionsDialog.tsx',
-      'input-sewing-margin',
-      'bounds.sewing_margin_mm',
-    );
-    assertReadsContractBound(
-      'web/src/features/imposeOptions/ImposeOptionsDialog.tsx',
-      'input-sewing-tape',
-      'bounds.sewing_tape_width_mm',
-    );
     const imposeDialogSrc = readRust('web/src/features/imposeOptions/ImposeOptionsDialog.tsx');
-    expect(imposeDialogSrc).toContain('min={bounds.sewing_stations.min}');
     expect(imposeDialogSrc).toContain('summary?.max_sewing_stations ?? bounds.sewing_stations.max');
 
     // Illustrations & Book Pages read numeric bounds from ContractBounds (no hardcoded mirrors).

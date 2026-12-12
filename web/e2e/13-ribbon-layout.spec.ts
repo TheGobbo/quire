@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { expect, type Page, test } from './test';
-import { closeTutorialGuide, openStudio, startTutorialFromWelcome } from './helpers';
+import { closeTutorialGuide, openOptionsSection, openStudio, startTutorialFromWelcome } from './helpers';
 
 /**
  * The ribbon grammar (web/src/ui/QToolbar.tsx), measured on every tab with a book open:
@@ -439,17 +439,23 @@ for (const locale of ['pt-BR', 'es', 'fr', 'de'] as const) {
       const dialog = page.getByTestId('impose-options-dialog');
       await expect(dialog).toBeVisible();
       expect((await auditLayout(page)).clippedControls, 'impose options: clipped controls').toEqual([]);
+      await openOptionsSection(page, 'layout', 'impose-options-dialog');
+      expect((await auditLayout(page)).clippedControls, 'impose sheet layout: clipped controls').toEqual([]);
       // A segmented control scrolls instead of clipping, so the audit cannot see it overflow.
       const orientation = dialog.getByTestId('sheet-orientation-control-dialog');
       await expect
         .poll(() => orientation.evaluate((el) => el.scrollWidth - el.clientWidth), 'orientation pair fits its field')
         .toBeLessThanOrEqual(0);
-      const custom = (await dialog.locator('label', { hasText: cat['impose.customSigs'] }).boundingBox())!;
-      const range = (await dialog.locator('label', { hasText: cat['impose.pageRange'] }).boundingBox())!;
-      expect(
-        custom.x + custom.width <= range.x || range.x + range.width <= custom.x,
-        'custom signatures label stays out of the page range column',
-      ).toBe(true);
+      // The longest labels wrap in the label column and never reach their field.
+      await openOptionsSection(page, 'signatures', 'impose-options-dialog');
+      for (const [key, input] of [
+        ['impose.customSigs', 'input-custom-signatures'],
+        ['impose.pageRange', 'input-page-range'],
+      ] as const) {
+        const label = (await dialog.getByText(cat[key], { exact: true }).boundingBox())!;
+        const field = (await dialog.getByTestId(input).boundingBox())!;
+        expect(label.x + label.width, `${key} label stays in its column`).toBeLessThanOrEqual(field.x);
+      }
     });
   });
 }
@@ -542,6 +548,7 @@ test.describe('sheet orientation pair', () => {
     await page.getByTestId('ribbon-impose-options').click();
     const dialog = page.getByTestId('impose-options-dialog');
     await expect(dialog).toBeVisible();
+    await openOptionsSection(page, 'layout', 'impose-options-dialog');
     await expect(page.getByTestId('sheet-orientation-portrait-dialog')).toHaveAttribute('aria-checked', 'true');
     await page.getByTestId('sheet-orientation-landscape-dialog').click();
     await expect(page.getByTestId('sheet-orientation-landscape-dialog')).toHaveAttribute('aria-checked', 'true');

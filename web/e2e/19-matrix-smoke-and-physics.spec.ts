@@ -153,32 +153,33 @@ test.describe('L6 Matrix Smoke & Interaction Physics @matrix-smoke', () => {
     const imposeDialog = page.getByTestId('impose-options-dialog');
     await expect(imposeDialog).toBeVisible();
 
-    // Switch to Sheet preview so `[data-testid="impose-preview-stage"] > svg` is the live figure.
+    // Switch to Sheet preview so `[data-testid="impose-preview-stage"] > [data-tab]` is the live figure.
     await page.getByTestId('impose-preview-sheet').click();
     const stage = page.getByTestId('impose-preview-stage');
-    const figureSvg = stage.locator('> svg');
-    await expect(figureSvg).toBeVisible();
-    const figBox = await figureSvg.boundingBox();
-    expect(figBox, 'real preview SVG figure must be rendered').not.toBeNull();
-    expect(figBox!.width, 'target must be the real figure SVG, not a 15px tab icon').toBeGreaterThanOrEqual(
+    const figure = stage.locator('> [data-tab]');
+    await expect(figure).toBeVisible();
+    const figBox = await figure.boundingBox();
+    expect(figBox, 'real preview figure must be rendered').not.toBeNull();
+    expect(figBox!.width, 'target must be the real figure, not a 15px tab icon').toBeGreaterThanOrEqual(
       150,
     );
 
     // Anti-flicker zero-dim contract (D9): `aria-busy="true"` on the stage never dims or drops
-    // contrast of `> svg` (pending indicator is a delayed corner spinner, not opacity fade).
+    // contrast of the figure (pending indicator is a delayed corner spinner, not opacity fade).
     const busyOpacity = await stage.evaluate((el) => {
-      const svg = el.querySelector<SVGSVGElement>(':scope > svg');
-      if (!svg) return -1;
+      const fig = el.querySelector<HTMLElement>(':scope > [data-tab]');
+      if (!fig) return -1;
       const prev = el.getAttribute('aria-busy');
       el.setAttribute('aria-busy', 'true');
-      const op = Number.parseFloat(window.getComputedStyle(svg).opacity);
+      const op = Number.parseFloat(window.getComputedStyle(fig).opacity);
       if (prev === null) el.removeAttribute('aria-busy');
       else el.setAttribute('aria-busy', prev);
       return Number.isNaN(op) ? -1 : op;
     });
-    expect(busyOpacity, 'aria-busy stage must never dim the figure SVG').toBeGreaterThanOrEqual(0.99);
+    expect(busyOpacity, 'aria-busy stage must never dim the figure').toBeGreaterThanOrEqual(0.99);
 
-    // Causality + live fast-reply opacity check on the real figure SVG.
+    // Causality + live fast-reply opacity check on the real figure.
+    await openOptionsSection(page, 'marks', 'impose-options-dialog');
     const sheetFace = page.getByTestId('impose-preview-sheet-face');
     const markupBefore = await sheetFace.innerHTML();
     const minOpacityPromise = stage.evaluate((el) => {
@@ -186,9 +187,9 @@ test.describe('L6 Matrix Smoke & Interaction Physics @matrix-smoke', () => {
         let minOpacity = 1;
         const start = performance.now();
         const sample = () => {
-          const svg = el.querySelector<SVGSVGElement>(':scope > svg');
-          if (svg) {
-            const op = Number.parseFloat(window.getComputedStyle(svg).opacity);
+          const fig = el.querySelector<HTMLElement>(':scope > [data-tab]');
+          if (fig) {
+            const op = Number.parseFloat(window.getComputedStyle(fig).opacity);
             if (!Number.isNaN(op)) minOpacity = Math.min(minOpacity, op);
           }
           if (performance.now() - start >= 150) {
@@ -216,24 +217,35 @@ test.describe('L6 Matrix Smoke & Interaction Physics @matrix-smoke', () => {
     const targetBox = await pointerTipTarget.boundingBox();
     expect(targetBox).not.toBeNull();
 
-    const leftX = targetBox!.x + Math.min(24, targetBox!.width * 0.25);
-    const rightX = targetBox!.x + targetBox!.width - Math.min(24, targetBox!.width * 0.25);
-    const midY = targetBox!.y + targetBox!.height / 2;
+    // The tip follows the pointer along the target's long side and stays close to it.
+    const alongX = targetBox!.width >= targetBox!.height;
+    const inset = (len: number) => Math.min(24, len * 0.25);
+    const first = alongX
+      ? { x: targetBox!.x + inset(targetBox!.width), y: targetBox!.y + targetBox!.height / 2 }
+      : { x: targetBox!.x + targetBox!.width / 2, y: targetBox!.y + inset(targetBox!.height) };
+    const last = alongX
+      ? { x: targetBox!.x + targetBox!.width - inset(targetBox!.width), y: first.y }
+      : { x: first.x, y: targetBox!.y + targetBox!.height - inset(targetBox!.height) };
+    const centre = (box: { x: number; y: number; width: number; height: number }) =>
+      alongX ? box.x + box.width / 2 : box.y + box.height / 2;
 
-    await page.mouse.move(leftX, midY);
+    await page.mouse.move(first.x, first.y);
     const tooltip = page.getByRole('tooltip');
     await expect(tooltip).toBeVisible();
-    const leftTipBox = (await tooltip.boundingBox())!;
-    const leftDistY = Math.min(Math.abs(leftTipBox.y - midY), Math.abs(leftTipBox.y + leftTipBox.height - midY));
-    expect(leftDistY, 'pointer-local tip must stay close vertically').toBeLessThanOrEqual(48);
+    const firstTipBox = (await tooltip.boundingBox())!;
+    const firstDistY = Math.min(
+      Math.abs(firstTipBox.y - first.y),
+      Math.abs(firstTipBox.y + firstTipBox.height - first.y),
+    );
+    expect(firstDistY, 'pointer-local tip must stay close vertically').toBeLessThanOrEqual(48);
 
-    await page.mouse.move(rightX, midY);
+    await page.mouse.move(last.x, last.y);
     await expect
       .poll(async () => {
         const box = await tooltip.boundingBox();
-        return box ? box.x + box.width / 2 : 0;
+        return box ? centre(box) : 0;
       })
-      .toBeGreaterThan(leftTipBox.x + leftTipBox.width / 2 + 12);
+      .toBeGreaterThan(centre(firstTipBox) + 12);
 
     await imposeDialog.getByRole('button', { name: 'Close' }).click();
     await expect(imposeDialog).toBeHidden();

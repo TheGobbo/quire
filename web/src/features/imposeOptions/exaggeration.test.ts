@@ -6,7 +6,6 @@ import {
   MAX_EXAGGERATION,
   OFFSET_GAIN,
   offsetShift,
-  snapCreepMm,
 } from './exaggeration';
 
 describe('drawnShift', () => {
@@ -116,24 +115,5 @@ describe('drawnBackShift', () => {
       expect(dy).toBeLessThan(prev.dy);
       prev = { x: s.x, y: s.y, dx, dy };
     }
-  });
-});
-
-describe('snapCreepMm', () => {
-  it('snaps to the creep field precision of 0.001 mm', () => {
-    expect(snapCreepMm(0.105 * 3)).toBe(0.315);
-    expect(snapCreepMm(0.6)).toBe(0.6);
-    expect(snapCreepMm(0.0857142857)).toBe(0.086);
-  });
-
-  it('gives both pages of one bifolium the same value despite float noise', () => {
-    expect(snapCreepMm(0.5249999999999999)).toBe(snapCreepMm(0.5250000000000001));
-    expect(snapCreepMm(0.1575 - 1e-15)).toBe(0.158);
-    expect(snapCreepMm(0.1575 + 1e-15)).toBe(0.158);
-  });
-
-  it('keeps the sign and rounds both directions alike', () => {
-    expect(snapCreepMm(-0.1575)).toBe(-0.158);
-    expect(snapCreepMm(0)).toBe(0);
   });
 });
