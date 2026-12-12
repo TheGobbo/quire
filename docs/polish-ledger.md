@@ -26,7 +26,7 @@ Design picks that apply across surfaces. Add a line when the owner decides one.
 
 | Rule | Decided in | Defined in |
 |---|---|---|
-| (picks of 2026-12-12 are being applied; each becomes a line here when it lands) | | |
+| The room is constant: surfaces do not take the accent. The accent shows in hairlines only: `--q-border-subtle` leans to the accent for every reader, and dialogs and sheets wear a thin accent top edge | ROOM-1, `4e4b2a9` | `web/src/styles/tokens.css` (`--q-border-subtle`, `--q-overlay-edge`) |
 
 ## Standing design principles
 
@@ -45,7 +45,7 @@ Design picks that apply across surfaces. Add a line when the owner decides one.
 
 | Id | Finding (owner's words, short) | General | Owned paths | State | Decision |
 |---|---|---|---|---|---|
-| ROOM-1 | Room: Accent is too strong (default page looks pink all around); Room: Constant was too bland. Wanted: a constant room with small accent details | G-ROOM | `web/src/dev/polish/topics/room*`; lease: `web/src/styles/tokens.css`, `web/src/theme/accents.ts` | owner picked | D: constant room with accent hairlines (separators, bar rules, thin accent top edge on dialogs) |
+| ROOM-1 | Room: Accent is too strong (default page looks pink all around); Room: Constant was too bland. Wanted: a constant room with small accent details | G-ROOM | `web/src/dev/polish/topics/room*`; lease: `web/src/styles/tokens.css`, `web/src/theme/accents.ts` | landed | D: constant room with accent hairlines (`4e4b2a9`) |
 | STATES-1 | Preview highlights and guides do not follow the selected accent; hover over a preview shows a different focus colour | G-STATES | `web/src/dev/polish/topics/states-*`; lease: `web/src/ui/diagram/**`, `web/src/ui/*.module.css` | owner picked | highlights use `--q-figure-accent` (`741e56f`, landed); guides: D, ink |
 | STATES-2 | Focus disappears on checked switches; compare live options for field and button focus and highlight | G-STATES | as STATES-1 | owner picked | E: quiet fields |
 | STATES-3 | Dislikes the sidebar Selected style (vertical bar and fading gradient) in the chapters list and the new dialogs | G-STATES | as STATES-1; lease: `web/src/ui/navigation.module.css`, `web/src/ui/options/options.module.css` | owner picked | F: tint with edge |
@@ -76,7 +76,7 @@ At most 5 topics are open at once; a slot frees when its topic is landed.
 |---|---|---|---|
 | G-LANDING | Polish · Landing | Public landing | 1 (running) |
 | G-TUTORIAL | Polish · Tutorial | Tutorial | 1 (running) |
-| G-ROOM | Polish · Room accent | Room accent atmosphere | 1 (running) |
+| G-ROOM | Polish · Room accent | Room accent atmosphere | 1 (landed; open for follow-up notes) |
 | G-STATES | Polish · Focus and selection states | Focus, selection, preview highlights | 1 (running) |
 | G-FIELDS | Polish · Dialogs and fields | Dialog behaviour and inputs | 1 (running) |
 | G-TYPO | (queued) | Smart typography in Book Options | 2 |
@@ -92,7 +92,8 @@ for a lease before editing one, and reports when it is released.
 
 | File or folder | Held by | Since | For |
 |---|---|---|---|
-| `web/src/styles/tokens.css` (+ accents and palette tests) | G-ROOM | 2026-12-12 | apply Room D; G-STATES is next in line |
+| `web/src/styles/tokens.css`, focus and palette tests, `navigation.module.css`, `options/options.module.css`, `inputs.module.css`, `buttons.module.css`, `diagram.module.css`, `LeftPane.module.css`, `web/e2e/15-focus-rings.spec.ts` | G-STATES | 2026-12-12 | apply guides (ink), selected row (tint with edge), focus ring (quiet fields), one commit each |
+| new `web/src/ui/QSwatchPicker.tsx` + `swatch.module.css`, `ui/index.ts` export, accent control in `SettingsDialog.tsx`, Accent ink control in `bookOptions/` | G-FIELDS | 2026-12-12 | apply swatches B (discs + name, plus disc opens a picker) |
 | `web/src/ui/QNumberInput.tsx` | G-FIELDS | 2026-12-12 | FIELDS-2 behaviour candidates: temporary `data-polish-fields-wheel` read, working tree only (`polishLeak.test.ts` is red until the owner picks) |
 
 ## Gates
