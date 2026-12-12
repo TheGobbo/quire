@@ -53,7 +53,6 @@ const ACCEPTED_IMAGE_TYPES =
 const ACCEPTED_REPLACE_ALL_TYPES = `.zip,application/zip,${ACCEPTED_IMAGE_TYPES}`;
 const PREVIEW_LINK_KEYS = Object.keys(IMAGE_PREVIEW_LINKS) as ImagePreviewLink[];
 
-
 /**
  * Illustrations dialog on the shared `QOptionsDialog` shell: the images are the subjects rail,
  * the direct-manipulation stage is the preview figure, and the two sections are named after its
