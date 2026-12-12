@@ -110,7 +110,8 @@ for a lease before editing one, and reports when it is released.
 | `web/src/ui/options/**` | G-SETTINGS | 2026-12-12 | the Settings size, only if the shell needs it; every other dialog stays as it is |
 | `web/src/features/canvas/TextEditView.tsx` | G-TYPO | 2026-12-12 | the Now / After switch in the chapter header, until the pick lands |
 | `web/e2e/06-craft-editors.spec.ts` | G-TYPO, then G-SMALL | 2026-12-12 | Smart typography tests first; the notice placement test after |
-| `web/src/i18n/locales/*` | free; ask late, hold briefly | | G-ILLUS, G-SETTINGS and G-TYPO may each need it |
+| `web/src/i18n/locales/*` | G-SETTINGS | 2026-12-12 | the new Settings section names; next in line: G-TYPO, G-ILLUS |
+| `web/e2e/02`, `05`, `07`, `09`, `18` (section id rename only) | G-SETTINGS | 2026-12-12 | the renamed Settings sections; specs 06 and 11 follow when G-TYPO, G-SMALL and G-FIELDS are out of them |
 
 ## Gates
 
