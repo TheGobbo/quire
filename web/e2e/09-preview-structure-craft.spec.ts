@@ -217,7 +217,7 @@ test.describe('Pass 2 — Sliding Preview, Exclusion, Keep-with-Next, Auto-Split
     // & refuses compile until user raises the limit in Settings (opt-in override).
     await page.getByTestId('btn-settings').click();
     await expect(page.getByTestId('settings-dialog')).toBeVisible();
-    await openOptionsSection(page, 'memory', 'settings-dialog');
+    await openOptionsSection(page, 'performance', 'settings-dialog');
     await page.getByTestId('settings-memory-profile').getByRole('radio', { name: /Low/i }).click();
     await page.getByTestId('settings-dialog').getByRole('button', { name: 'Close' }).click();
 
@@ -246,7 +246,7 @@ test.describe('Pass 2 — Sliding Preview, Exclusion, Keep-with-Next, Auto-Split
 
     // Restore Balanced + Default limit so localStorage stays clean for subsequent specs
     await page.getByTestId('btn-settings').click();
-    await openOptionsSection(page, 'memory', 'settings-dialog');
+    await openOptionsSection(page, 'performance', 'settings-dialog');
     await page.getByTestId('settings-compile-limit').click();
     await page.getByRole('option', { name: /Default/i }).click();
     await expect(page.getByTestId('settings-compile-limit-warning')).toHaveCount(0);

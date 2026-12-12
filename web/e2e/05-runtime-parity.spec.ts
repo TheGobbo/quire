@@ -115,7 +115,7 @@ test.describe('Dual-Runtime Parity (Browser WASM vs Local Native)', () => {
 
     // Problem log from before reload survived inside Settings → Diagnostics!
     await page.getByTestId('btn-settings').click();
-    await openOptionsSection(page, 'diagnostics', 'settings-dialog');
+    await openOptionsSection(page, 'help', 'settings-dialog');
     await expect(page.getByTestId('settings-dialog')).toContainText('corrupt.epub');
   });
 

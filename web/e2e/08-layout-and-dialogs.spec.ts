@@ -104,7 +104,7 @@ test.describe('Pass 1 — Layout Invariants, Dialog Geometry & Unsaved-Work Guar
     await page.getByTestId('btn-settings').click();
     const settingsDialog = page.getByTestId('settings-dialog');
     await expect(settingsDialog).toBeVisible();
-    await openOptionsSection(page, 'diagnostics', 'settings-dialog');
+    await openOptionsSection(page, 'help', 'settings-dialog');
     // Dismissing a toast while a clean modal is open must not close the modal via outside-press.
     await page.getByTestId('settings-copy-report').click();
     const toastStack = page.getByTestId('toast-stack');
