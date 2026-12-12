@@ -41,8 +41,6 @@ export interface QSwatchPickerProps {
   /** Hex of the colour in use, shown after the name. */
   hex?: string | null;
   nameTestId?: string;
-  /** Content after the name, such as a hex field. */
-  after?: React.ReactNode;
   testId?: string;
 }
 
@@ -115,7 +113,6 @@ export function QSwatchPicker({
   name,
   hex,
   nameTestId,
-  after,
   testId,
 }: QSwatchPickerProps) {
   const checkedIndex = options.findIndex((o) => o.id === value);
@@ -176,7 +173,6 @@ export function QSwatchPicker({
         </span>
         {hex && <span className={styles.hex}>{hex.toUpperCase()}</span>}
       </span>
-      {after}
     </div>
   );
 }

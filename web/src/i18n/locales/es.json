@@ -2090,8 +2090,6 @@
   "bookOpt.ink": "Tinta",
   "bookOpt.inkBlack": "Tinta negra (desactivado)",
   "bookOpt.inkCustom": "Personalizada",
-  "bookOpt.inkCustomAria": "Color hexadecimal de la tinta",
-  "bookOpt.inkCustomHint": "Escribe un color hexadecimal como #8B2626",
   "bookOpt.inkCustomPick": "Elegir una tinta personalizada",
   "bookOpt.ink.venetianRed": "Rojo veneciano",
   "bookOpt.ink.rubricCrimson": "Carmesí de rúbrica",

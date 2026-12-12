@@ -94,21 +94,15 @@ test.describe('Book Options chapter craft', () => {
     await expect(page.getByTestId('accent-swatch-venetianRed')).toHaveAttribute('aria-checked', 'true');
     await expect(page.getByTestId('accent-swatch-venetianRed')).toHaveAttribute('tabindex', '0');
     await expect(titleEl).toHaveAttribute('data-ink', '#8B2626');
-    const custom = page.getByTestId('input-accent-custom');
-    await custom.fill('#12zz');
-    await custom.press('Enter');
-    await expect(page.getByTestId('accent-custom-error')).toHaveText('Use a 6-digit hex color such as #8B2626');
-    await expect(titleEl).toHaveAttribute('data-ink', '#8B2626');
-    await custom.fill('7a1f5c');
-    await custom.press('Enter');
-    await expect(page.getByTestId('accent-custom-error')).toHaveCount(0);
-    await expect(titleEl).toHaveAttribute('data-ink', '#7A1F5C');
-    await expect(page.getByTestId('accent-ink-name')).toHaveText('Custom');
-    // The custom disc's colour picker commits through the same core check as the typed hex.
+    const inkHex = page.locator('[data-testid="accent-ink-name"] + span');
+    await expect(inkHex).toHaveText('#8B2626');
+    // The custom disc opens the system colour picker; its colour commits through core's check.
     await page.getByTestId('accent-custom-picker').fill('#336699');
     await expect(titleEl).toHaveAttribute('data-ink', '#336699');
-    await expect(custom).toHaveValue('#336699');
+    await expect(page.getByTestId('accent-ink-name')).toHaveText('Custom');
+    await expect(inkHex).toHaveText('#336699');
     await expect(page.getByTestId('accent-swatch-venetianRed')).toHaveAttribute('aria-checked', 'false');
+    await expect(page.getByTestId('input-accent-custom')).toHaveCount(0);
     await page.getByTestId('chip-accent-headings').click();
     await expect(titleEl).toHaveAttribute('data-ink', 'black');
 

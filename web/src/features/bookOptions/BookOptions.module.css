@@ -8,12 +8,6 @@
   min-width: 0;
 }
 
-.inkHex {
-  flex: 0 1 104px;
-  min-width: 82px;
-  font-family: var(--q-font-mono);
-}
-
 .textCommitWrap {
   display: flex;
   flex-direction: column;

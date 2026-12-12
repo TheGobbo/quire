@@ -21,8 +21,8 @@ export interface AccentInkControlProps {
 
 /**
  * Fine-press second ink: the shared swatch row (black, the presets, and a custom disc that opens
- * the system colour picker), the ink's name, and a commit-on-blur hex field. A picked or typed
- * custom ink goes through `customField`, so core alone decides whether it is a valid colour.
+ * the system colour picker) with the ink's name and hex. A picked custom ink goes through
+ * `customField`, so core alone decides whether it is a valid colour.
  */
 export function AccentInkControl({
   values,
@@ -34,7 +34,6 @@ export function AccentInkControl({
   const preset = accentPresetFor(ink);
   const inkOn = ink !== null;
   const customInk = inkOn && !preset ? ink : null;
-  const shownCustom = customField.draft ?? customInk ?? '';
   const inkName = !inkOn
     ? t('bookOpt.inkBlack')
     : preset
@@ -73,22 +72,8 @@ export function AccentInkControl({
           },
         }}
         name={inkName}
-        hex={preset ? ink : null}
+        hex={ink}
         nameTestId="accent-ink-name"
-        after={
-          <QInput
-            className={styles.inkHex}
-            ariaLabel={t('bookOpt.inkCustomAria')}
-            title={t('bookOpt.inkCustomHint')}
-            placeholder={t('bookOpt.inkCustom')}
-            value={shownCustom}
-            invalid={Boolean(customField.error)}
-            testId="input-accent-custom"
-            onChange={(val) => customField.setDraft(val)}
-            onBlur={() => void customField.commit()}
-            onEnter={() => void customField.commit()}
-          />
-        }
       />
       {customField.error && (
         <span className={styles.fieldError} role="alert" data-testid="accent-custom-error">
