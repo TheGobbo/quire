@@ -866,47 +866,63 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
     await expect(headingSelect).toContainText(/Left/i);
 
     // A plain wheel scrolls past or over a QNumberInput, and steps it only once the mouse has
-    // moved onto it and rested; Ctrl+wheel steps by 1 step at once and clamps.
+    // travelled onto it and rested; Ctrl+wheel steps by 1 step at once and clamps.
     const topSpace = page.getByTestId('input-chapter-top-space');
     const armedTopSpace = page.locator('[data-wheel-armed]', { has: topSpace });
     await expect(topSpace).toHaveValue('14');
     expect(await dispatchWheel(topSpace, { deltaY: -120, ctrlKey: false })).toBe(false);
     await expect(topSpace).toHaveValue('14');
-    // Keep rolling over the field once the sheet has stopped scrolling (a dispatched wheel scrolls
-    // nothing): however long the rolling lasts, it never hands the field the wheel.
-    await topSpace.hover();
-    const stepsTaken = await topSpace.evaluate(async (el) => {
-      // One notch every 100 ms for 0.8 s, well past the rest time.
+    // The mouse travels onto the field and the wheel rolls on at once, as when a sheet bottoms out
+    // under the pointer (a dispatched wheel scrolls nothing): every notch stays a scroll.
+    const notchesTaken = await topSpace.evaluate((el) => {
+      const box = el.getBoundingClientRect();
+      const clientY = box.top + box.height / 2;
+      for (const clientX of [box.left + 4, box.left + 12]) {
+        el.dispatchEvent(
+          new PointerEvent('pointermove', { pointerType: 'mouse', clientX, clientY, bubbles: true }),
+        );
+      }
       let taken = 0;
-      for (let i = 0; i < 8; i += 1) {
+      for (let i = 0; i < 4; i += 1) {
         const ev = new WheelEvent('wheel', { deltaY: 120, bubbles: true, cancelable: true });
         el.dispatchEvent(ev);
         if (ev.defaultPrevented) taken += 1;
-        await new Promise((resolve) => setTimeout(resolve, 100));
       }
       return taken;
     });
-    expect(stepsTaken).toBe(0);
+    expect(notchesTaken).toBe(0);
     await expect(topSpace).toHaveValue('14');
     await expect(armedTopSpace).toHaveCount(0);
-    // A small move of the mouse within the field, then a rest, does.
+    // The mouse travels onto the field and rests: it takes the wheel.
     const topSpaceBox = (await topSpace.boundingBox())!;
     const onField = {
       x: topSpaceBox.x + topSpaceBox.width / 2,
       y: topSpaceBox.y + topSpaceBox.height / 2,
     };
-    await page.mouse.move(onField.x + 4, onField.y);
+    await page.mouse.move(topSpaceBox.x + 2, onField.y);
+    await page.mouse.move(onField.x, onField.y, { steps: 3 });
     await expect(armedTopSpace).toHaveCount(1);
     expect(await dispatchWheel(topSpace, { deltaY: -120, ctrlKey: false })).toBe(true);
     await expect(topSpace).toHaveValue('16');
     expect(await dispatchWheel(topSpace, { deltaY: 120, ctrlKey: false })).toBe(true);
     await expect(topSpace).toHaveValue('14');
-    // A scroll of the page under the pointer ends the rest until the mouse moves again.
-    await topSpace.evaluate(() => document.dispatchEvent(new Event('scroll')));
+    // A scroll that does not hold the field (the preview pane) leaves it armed.
+    await page
+      .getByTestId('book-options-preview')
+      .evaluate((el) => el.dispatchEvent(new Event('scroll')));
+    await expect(armedTopSpace).toHaveCount(1);
+    expect(await dispatchWheel(topSpace, { deltaY: -120, ctrlKey: false })).toBe(true);
+    await expect(topSpace).toHaveValue('16');
+    expect(await dispatchWheel(topSpace, { deltaY: 120, ctrlKey: false })).toBe(true);
+    await expect(topSpace).toHaveValue('14');
+    // A scroll of the sheet that holds the field ends the rest until the mouse travels again.
+    await bookDialog
+      .locator('[data-q-slot="options-scroll"]')
+      .evaluate((el) => el.dispatchEvent(new Event('scroll')));
     await expect(armedTopSpace).toHaveCount(0);
     expect(await dispatchWheel(topSpace, { deltaY: -120, ctrlKey: false })).toBe(false);
     await expect(topSpace).toHaveValue('14');
-    await page.mouse.move(onField.x, onField.y);
+    await page.mouse.move(onField.x + 6, onField.y, { steps: 3 });
     await expect(armedTopSpace).toHaveCount(1);
     await page.mouse.move(0, 0);
     await expect(armedTopSpace).toHaveCount(0);

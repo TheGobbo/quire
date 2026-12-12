@@ -202,6 +202,7 @@ const WHEEL_IDLE_NOTCH_MIN_PX = 16;
 const WHEEL_LINE_PX = 34;
 const WHEEL_IDLE_RESET_MS = 240;
 const WHEEL_REST_MS = 350;
+const WHEEL_REST_TRAVEL_PX = 3;
 
 export type CtrlWheelEventLike = Pick<
   WheelEvent,
@@ -312,35 +313,72 @@ export function useCtrlWheelStep(
   }, [el, enabled]);
 }
 
+/** A pointer position over a field, as `PointerEvent` reports it. */
+export interface WheelRestPointer {
+  pointerType: string;
+  clientX: number;
+  clientY: number;
+}
+
 /**
  * Whether a plain wheel over a field should step it. The field takes the wheel only once the
- * pointer itself has moved onto or within it and then stayed still for `restMs`, with no wheel
- * and no scroll since. A wheel before then is a scroll, and so is everything after it until the
- * pointer moves again: rolling on after a sheet bottoms out, touchpad inertia, or a pause to read
- * after a scroll brought a field under a still pointer never change a value in passing.
+ * mouse itself has travelled `travelPx` onto or within it and then stayed still for `restMs`,
+ * with no wheel and no scroll since. A wheel before then is a scroll, and so is everything after
+ * it until the mouse travels again: rolling on after a sheet bottoms out, touchpad inertia, a
+ * pause to read after a scroll brought a field under a still pointer, or a jitter of the mouse as
+ * the finger leaves the wheel never change a value in passing. Travel is measured from client
+ * coordinates, so the hover update a browser makes after a scroll (same place) adds nothing.
  */
-export function createWheelRest(restMs = WHEEL_REST_MS) {
-  // When the pointer last moved on the field, or null while no rest is under way.
+export function createWheelRest(restMs = WHEEL_REST_MS, travelPx = WHEEL_REST_TRAVEL_PX) {
+  // When the mouse last moved on the field after travelling far enough, or null with no rest.
   let since: number | null = null;
+  let travel = 0;
+  let last: { x: number; y: number } | null = null;
+  const end = () => {
+    since = null;
+    travel = 0;
+  };
   const restsAt = (now: number) => since !== null && now - since >= restMs;
   return {
     restMs,
-    /** The pointer itself moved onto or within the field: a rest begins. */
-    moved(now: number) {
+    /** The pointer moved over the field. True when a rest (re)starts. Touch never starts one. */
+    pointerMove(pointer: WheelRestPointer, now: number): boolean {
+      if (pointer.pointerType !== 'mouse') return false;
+      const step = last ? Math.hypot(pointer.clientX - last.x, pointer.clientY - last.y) : 0;
+      last = { x: pointer.clientX, y: pointer.clientY };
+      if (step === 0) return false;
+      travel += step;
+      if (travel < travelPx) return false;
       since = now;
+      return true;
     },
-    /** The pointer left the field, or a scroll moved the field under it: no rest until it moves. */
-    clear() {
-      since = null;
+    /** The pointer left the field: its travel there no longer counts. */
+    pointerLeave() {
+      end();
+      last = null;
+    },
+    /** A scroll that moved the field under the pointer (see `scrollMovesField`) ends the rest. */
+    scrolled() {
+      end();
     },
     restsAt,
     /** A plain wheel over the field. True when it steps; otherwise it scrolls and ends the rest. */
     wheel(now: number): boolean {
       if (restsAt(now)) return true;
-      since = null;
+      end();
       return false;
     },
   };
+}
+
+/**
+ * Whether a scroll event's target moved `field` under the pointer: the document or a container
+ * that holds the field. A scroll anywhere else (a preview pane, a list beside the sheet) did not.
+ */
+export function scrollMovesField(target: unknown, field: unknown): boolean {
+  if (typeof target !== 'object' || target === null || !('contains' in target)) return false;
+  const contains = (target as { contains: unknown }).contains;
+  return typeof contains === 'function' && Boolean(contains.call(target, field));
 }
 
 /** Set on the field while a plain wheel would step it, for the cue that says so. */
@@ -380,21 +418,17 @@ export function useRestingWheelStep(
       disarm();
       armTimer = window.setTimeout(() => el.setAttribute(WHEEL_ARMED_ATTRIBUTE, ''), rest.restMs);
     };
-    // Only a real mouse move starts a rest: touch has no wheel, and the hover update a browser
-    // makes after a scroll moves nothing.
     const onMove = (e: PointerEvent) => {
-      if (e.pointerType !== 'mouse' || (e.movementX === 0 && e.movementY === 0)) return;
-      rest.moved(performance.now());
-      startRest();
+      if (rest.pointerMove(e, performance.now())) startRest();
     };
-    const stopRest = () => {
-      rest.clear();
+    const onLeave = () => {
+      rest.pointerLeave();
       disarm();
     };
-    // Only a scroll of the page or of a container holding the field moves it under the pointer.
     const onScroll = (e: Event) => {
-      const target = e.target;
-      if (target === document || (target instanceof Node && target.contains(el))) stopRest();
+      if (!scrollMovesField(e.target, el)) return;
+      rest.scrolled();
+      disarm();
     };
     const onWheel = (e: WheelEvent) => {
       if (plainWheelDirection(e) === 0) return;
@@ -407,13 +441,13 @@ export function useRestingWheelStep(
       if (step !== 0) onStepRef.current(step, e);
     };
     el.addEventListener('pointermove', onMove);
-    el.addEventListener('pointerleave', stopRest);
+    el.addEventListener('pointerleave', onLeave);
     el.addEventListener('wheel', onWheel, { passive: false });
     document.addEventListener('scroll', onScroll, true);
     return () => {
       disarm();
       el.removeEventListener('pointermove', onMove);
-      el.removeEventListener('pointerleave', stopRest);
+      el.removeEventListener('pointerleave', onLeave);
       el.removeEventListener('wheel', onWheel);
       document.removeEventListener('scroll', onScroll, true);
     };
