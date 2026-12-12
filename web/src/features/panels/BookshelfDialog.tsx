@@ -328,8 +328,9 @@ export function BookshelfDialog() {
                               {t('bookshelf.downloadQuire')}
                             </QButton>
                           )}
+                          {/* Ghost: Save is this view's one filled button; carmine is the confirmation's. */}
                           <QButton
-                            variant="danger"
+                            variant="ghost"
                             size="xs"
                             icon={<Trash2 size={13} />}
                             testId={`bookshelf-delete-${entry.id}`}
