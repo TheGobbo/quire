@@ -328,7 +328,7 @@ describe('WCAG 2.1 AA contrast across all bookcloth presets and clamped custom e
 
   for (const preset of ACCENT_PRESETS) {
     it(`preset "${preset.id}" clears 4.5:1 on every Light and Dark surface, tint, and fill`, () => {
-      // Light mode derivations from 2 seeds (--q-accent for ink, --q-accent-fill for fills, tints, and Room: Accent surfaces)
+      // Light mode derivations from 2 seeds (--q-accent for ink, --q-accent-fill for fills and tints)
       const lAccent = hexToRgba(preset.light);
       const lFill = hexToRgba(preset.lightFill);
       const lightSurfaces = expandSurfaces(lightRoot, lFill);

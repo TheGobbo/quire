@@ -21,7 +21,7 @@ const topic: PolishTopic = {
   finding: 'Focus disappears on checked switches.',
   candidates: [
     { id: 'a', label: 'Now' },
-    { id: 'b', label: 'Halo 3px', note: 'Same ring on fills and fields' },
+    { id: 'b', label: 'Ring 3px', note: 'Same ring on fills and fields' },
   ],
   render: () => <QButton>Save</QButton>,
 };
@@ -45,7 +45,7 @@ Scope every rule to the attribute, with no `:root` or `html` in front:
 
 ```css
 [data-polish-focus-ring='b'] .someClass { ... }
-[data-polish-focus-ring='b'] { --q-focus-reach: 5px; }
+[data-polish-focus-ring='b'] { --q-focus-w: 3px; }
 ```
 
 The same rule then works in both places: on the polish page the attribute sits on the wrapper
