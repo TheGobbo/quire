@@ -4,6 +4,8 @@ import type {
   NodeMatchCount,
   NodeSummary,
   NodeTypographyCount,
+  ReplaceReport,
+  ReplaceTextOptions,
   RuleSamplePair,
   SampleLocationKind,
   SmartRule,
@@ -360,6 +362,54 @@ export async function fetchAllSamplePages<T>(
     all.push(...page.samples);
     if (page.samples.length === 0 || all.length >= page.total) return all;
   }
+}
+
+/**
+ * Quick Find's report with every match of the open chapter. The first read keeps the query's
+ * scope, because it carries the scope-wide counts; later pages are scoped to the chapter alone, so
+ * each costs one chapter, not the whole scope. A superseded run stops after its current page, and
+ * a run that stops or fails keeps the first page.
+ */
+export async function readChapterMatches(
+  replaceText: (opts: ReplaceTextOptions) => Promise<ReplaceReport | null>,
+  query: Omit<ReplaceTextOptions, 'dryRun' | 'samples'>,
+  chapterId: number,
+  pageSize: number,
+  isCancelled: () => boolean,
+): Promise<ReplaceReport | null> {
+  const first = await replaceText({
+    ...query,
+    dryRun: true,
+    samples: { node_id: chapterId, offset: 0, limit: pageSize },
+  });
+  if (!first) return null;
+  const total = first.samples_total ?? first.samples.length;
+  if (first.samples.length === 0 || first.samples.length >= total || isCancelled()) return first;
+  const rest = await fetchAllSamplePages(async (offset) => {
+    const page = await replaceText({
+      ...query,
+      scopeNodeIds: [chapterId],
+      dryRun: true,
+      samples: { node_id: chapterId, offset: first.samples.length + offset, limit: pageSize },
+    });
+    return page ? { samples: page.samples, total: total - first.samples.length } : null;
+  }, isCancelled);
+  return rest ? { ...first, samples: [...first.samples, ...rest] } : first;
+}
+
+/**
+ * What Text view does with its marks while the open chapter's samples load. Marks are keyed by
+ * block index, so another chapter's marks would land on this chapter's blocks: they go at once.
+ * The same chapter keeps its marks through a rescan, so they do not flicker.
+ */
+export function chapterMarksAction(
+  loaded: { key: string; nodeId: number } | null,
+  wantedKey: string | null,
+  activeNodeId: number | null,
+): 'build' | 'keep' | 'clear' {
+  if (wantedKey === null) return 'clear';
+  if (loaded?.key === wantedKey) return 'build';
+  return loaded !== null && loaded.nodeId === activeNodeId ? 'keep' : 'clear';
 }
 
 /** Returns the distinct node IDs referenced by `skippedKeys`. */

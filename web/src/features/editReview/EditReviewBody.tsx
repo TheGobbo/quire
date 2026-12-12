@@ -37,6 +37,7 @@ import {
   buildNodeMatchCounts,
   buildOccurrenceList,
   buildReviewGroups,
+  chapterMarksAction,
   collectOccurrenceKeys,
   extractSampleOccurrences,
   fetchAllSamplePages,
@@ -549,6 +550,7 @@ export function EditReviewBody({
   // review list's first page.
   const [chapterSamples, setChapterSamples] = useState<{
     key: string;
+    nodeId: number;
     samples: TypographyDiffSample[];
   } | null>(null);
   const chapterSamplesKey = scan && scanKey && activeNodeId !== null ? `${activeNodeId}:${scanKey}` : null;
@@ -560,7 +562,7 @@ export function EditReviewBody({
       () => cancelled || !mountedRef.current,
     ).then((samples) => {
       if (cancelled || !mountedRef.current || !samples) return;
-      setChapterSamples({ key: chapterSamplesKey, samples });
+      setChapterSamples({ key: chapterSamplesKey, nodeId: activeNodeId, samples });
     });
     return () => {
       cancelled = true;
@@ -569,12 +571,12 @@ export function EditReviewBody({
   }, [chapterSamplesKey]);
 
   useEffect(() => {
-    if (chapterSamplesKey === null) {
+    const action = chapterMarksAction(chapterSamples, chapterSamplesKey, activeNodeId);
+    if (action === 'clear') {
       patchEditTool({ activeChapterMarks: {} });
       return;
     }
-    // Keep the previous marks until this chapter's samples arrive, so a rescan does not flicker.
-    if (chapterSamples?.key !== chapterSamplesKey) return;
+    if (action === 'keep' || !chapterSamples) return;
     patchEditTool({
       activeChapterMarks: buildChapterMarks(
         chapterSamples.samples,

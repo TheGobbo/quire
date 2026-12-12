@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import type { TypographyDiffSample } from '@/client/types';
+import type { ReplaceReport, ReplaceTextOptions, TypographyDiffSample } from '@/client/types';
 import {
   buildChapterMarks,
   buildNodeMatchCounts,
   buildOccurrenceList,
   buildReviewGroups,
+  chapterMarksAction,
   collectOccurrenceKeys,
   extractSampleOccurrences,
   fetchAllSamplePages,
@@ -17,6 +18,7 @@ import {
   pruneSkippedKeysForNode,
   pruneSkippedKeysForNodes,
   pruneSkippedKeysFromBlockIndex,
+  readChapterMatches,
   skippedNodeIds,
   visibleWhitespace,
 } from './editReviewModel';
@@ -172,5 +174,80 @@ describe('fetchAllSamplePages', () => {
       return page;
     }, () => cancelled);
     await expect(result).resolves.toBeNull();
+  });
+});
+
+describe('readChapterMatches', () => {
+  const query = { scopeNodeIds: undefined, find: 'the', replace: 'a', caseSensitive: false, includeTitles: false };
+
+  /** A core stand-in: `chapterTotal` matches in chapter 7, `bookTotal` in the whole scope. */
+  const core = (chapterTotal: number, bookTotal = chapterTotal * 10) => {
+    const calls: ReplaceTextOptions[] = [];
+    const replaceText = async (opts: ReplaceTextOptions): Promise<ReplaceReport> => {
+      calls.push(opts);
+      const offset = opts.samples?.offset ?? 0;
+      const limit = opts.samples?.limit ?? 0;
+      const count = Math.max(0, Math.min(limit, chapterTotal - offset));
+      const samples = Array.from({ length: count }, (_, i) => ({ node_id: 7, block_index: offset + i }));
+      const scoped = opts.scopeNodeIds?.length === 1;
+      return {
+        dry_run: true,
+        replacements: scoped ? chapterTotal : bookTotal,
+        samples,
+        samples_total: chapterTotal,
+      } as unknown as ReplaceReport;
+    };
+    return { calls, replaceText };
+  };
+
+  it('reads every match of the chapter and keeps the scope-wide counts of the first read', async () => {
+    for (const total of [0, 1, 200, 201, 1000]) {
+      const { calls, replaceText } = core(total);
+      const report = await readChapterMatches(replaceText, query, 7, 200, () => false);
+      expect(report?.samples.map((s) => s.block_index)).toEqual(Array.from({ length: total }, (_, i) => i));
+      expect(report?.replacements).toBe(total * 10);
+      expect(calls.length).toBe(Math.max(1, Math.ceil(total / 200)));
+    }
+  });
+
+  it('runs the whole scope once and scopes every later page to the chapter', async () => {
+    const { calls, replaceText } = core(1000);
+    await readChapterMatches(replaceText, query, 7, 200, () => false);
+    expect(calls[0].scopeNodeIds).toBeUndefined();
+    for (const later of calls.slice(1)) expect(later.scopeNodeIds).toEqual([7]);
+  });
+
+  it('stops paging once superseded and keeps what the first read gave', async () => {
+    const { calls, replaceText } = core(1000);
+    let superseded = false;
+    const report = await readChapterMatches(
+      async (opts) => {
+        const page = await replaceText(opts);
+        superseded = calls.length >= 2;
+        return page;
+      },
+      query,
+      7,
+      200,
+      () => superseded,
+    );
+    expect(calls.length).toBe(2);
+    expect(report?.samples).toHaveLength(200);
+  });
+});
+
+describe('chapterMarksAction', () => {
+  it('builds marks from samples read for this chapter and scan', () => {
+    expect(chapterMarksAction({ key: '3:s1', nodeId: 3 }, '3:s1', 3)).toBe('build');
+  });
+
+  it('keeps the shown marks while the same chapter rescans', () => {
+    expect(chapterMarksAction({ key: '3:s1', nodeId: 3 }, '3:s2', 3)).toBe('keep');
+  });
+
+  it('clears marks at once when another chapter opens, so none land on its blocks', () => {
+    expect(chapterMarksAction({ key: '3:s1', nodeId: 3 }, '4:s1', 4)).toBe('clear');
+    expect(chapterMarksAction(null, '4:s1', 4)).toBe('clear');
+    expect(chapterMarksAction({ key: '3:s1', nodeId: 3 }, null, null)).toBe('clear');
   });
 });
