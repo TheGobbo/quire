@@ -26,7 +26,7 @@ Design picks that apply across surfaces. Add a line when the owner decides one.
 
 | Rule | Decided in | Defined in |
 |---|---|---|
-| (none yet) | | |
+| (picks of 2026-12-12 are being applied; each becomes a line here when it lands) | | |
 
 ## Standing design principles
 
@@ -45,22 +45,22 @@ Design picks that apply across surfaces. Add a line when the owner decides one.
 
 | Id | Finding (owner's words, short) | General | Owned paths | State | Decision |
 |---|---|---|---|---|---|
-| ROOM-1 | Room: Accent is too strong (default page looks pink all around); Room: Constant was too bland. Wanted: a constant room with small accent details | G-ROOM | `web/src/dev/polish/topics/room*`; lease: `web/src/styles/tokens.css`, `web/src/theme/accents.ts` | candidates ready | 6 candidates at `/polish?topic=room`; waiting for the owner |
-| STATES-1 | Preview highlights and guides do not follow the selected accent; hover over a preview shows a different focus colour | G-STATES | `web/src/dev/polish/topics/states-*`; lease: `web/src/ui/diagram/**`, `web/src/ui/*.module.css` | candidates ready | hover and linked highlights use `--q-figure-accent` (`741e56f`, landed); guide colour: 4 candidates at `/polish?topic=states-preview`, waiting for the owner |
-| STATES-2 | Focus disappears on checked switches; compare live options for field and button focus and highlight | G-STATES | as STATES-1 | candidates ready | 6 candidates at `/polish?topic=states-focus`; waiting for the owner |
-| STATES-3 | Dislikes the sidebar Selected style (vertical bar and fading gradient) in the chapters list and the new dialogs | G-STATES | as STATES-1; lease: `web/src/ui/navigation.module.css`, `web/src/ui/options/options.module.css` | candidates ready | 6 candidates at `/polish?topic=states-selected`; waiting for the owner |
-| LANDING-1 | A small unneeded scroll remains although the page almost fits the screen | G-LANDING | `web/index.html`, `web/public/**`, `web/src/features/landing/**`, `web/src/i18n/landing/**`, `web/e2e/00-landing-seo.spec.ts` | candidates ready | taste call: page-fit candidates on the landing via `?fit=`; waiting for the owner |
-| LANDING-2 | The drag split (seam) cannot be dragged far enough to the sides | G-LANDING | as LANDING-1 | candidates ready | taste call: seam-range candidates on the landing via `?seam=`; waiting for the owner |
+| ROOM-1 | Room: Accent is too strong (default page looks pink all around); Room: Constant was too bland. Wanted: a constant room with small accent details | G-ROOM | `web/src/dev/polish/topics/room*`; lease: `web/src/styles/tokens.css`, `web/src/theme/accents.ts` | owner picked | D: constant room with accent hairlines (separators, bar rules, thin accent top edge on dialogs) |
+| STATES-1 | Preview highlights and guides do not follow the selected accent; hover over a preview shows a different focus colour | G-STATES | `web/src/dev/polish/topics/states-*`; lease: `web/src/ui/diagram/**`, `web/src/ui/*.module.css` | owner picked | highlights use `--q-figure-accent` (`741e56f`, landed); guides: D, ink |
+| STATES-2 | Focus disappears on checked switches; compare live options for field and button focus and highlight | G-STATES | as STATES-1 | owner picked | E: quiet fields |
+| STATES-3 | Dislikes the sidebar Selected style (vertical bar and fading gradient) in the chapters list and the new dialogs | G-STATES | as STATES-1; lease: `web/src/ui/navigation.module.css`, `web/src/ui/options/options.module.css` | owner picked | F: tint with edge |
+| LANDING-1 | A small unneeded scroll remains although the page almost fits the screen | G-LANDING | `web/index.html`, `web/public/**`, `web/src/features/landing/**`, `web/src/i18n/landing/**`, `web/e2e/00-landing-seo.spec.ts` | owner picked | C: gaps follow the window height |
+| LANDING-2 | The drag split (seam) cannot be dragged far enough to the sides | G-LANDING | as LANDING-1 | owner picked | B: seam travels 10 to 90% |
 | LANDING-3 | The spread preview shows simulated depth instead of the flat book decided earlier | G-LANDING | as LANDING-1 | landed | spread plate re-rendered flat from the Studio (`0f0b672`) |
-| TUT-1 | Goal is "Bottom outer", not "Top outer"; highlight in the step text the value the user must pick | G-TUTORIAL | `web/src/features/tutorial/**`, `web/e2e/04-tutorial-spreads-guidance.spec.ts`, `web/src/dev/polish/topics/tutorial-*` | working | goal is Bottom outer (`5260628`); value highlight: candidates pending |
-| TUT-2 | The target focus teleports | G-TUTORIAL | as TUT-1 | working | |
+| TUT-1 | Goal is "Bottom outer", not "Top outer"; highlight in the step text the value the user must pick | G-TUTORIAL | `web/src/features/tutorial/**`, `web/e2e/04-tutorial-spreads-guidance.spec.ts`, `web/src/dev/polish/topics/tutorial-*` | owner picked | goal is Bottom outer (`5260628`, landed); the value to pick is shown in accent ink (B) |
+| TUT-2 | The target focus teleports | G-TUTORIAL | as TUT-1 | owner picked | D: glide + ping; the ring takes the shape (corner radius) of the target so it never clips corners |
 | TUT-3 | Step 2 of 6 is hidden instead of docked; the tutorial should stay docked and take priority while it runs | G-TUTORIAL | as TUT-1 | landed | guide stays docked: rail beside Edit Review from 1121px, pinned above the inspector at every desktop width (`8d529fb`) |
 | TUT-4 | Steps do not advance on their own when the user completes them | G-TUTORIAL | as TUT-1 | landed | a completed step advances by itself after about a second (`8d529fb`) |
 | TUT-5 | "Nudge" is unclear and does an invisible action; no magic actions. The tutorial never has the user open the problem page | G-TUTORIAL | as TUT-1 | working | |
 | TUT-6 | The end-of-tutorial confetti and sounds were removed; restore them | G-TUTORIAL | as TUT-1 | landed | confetti and horn restored from history, same audio bytes (`8d529fb`) |
 | FIELDS-1 | Opening a dialog from a dialog and closing the second resets the first dialog's position | G-FIELDS | `web/src/dev/polish/topics/fields-*`; lease: `web/src/ui/options/**`, `web/src/ui/QOverlays.tsx`, `web/src/ui/QNumberInput.tsx`, `web/src/ui/inputs.module.css` | landed | a parent dialog stays mounted and suspended while its child is open, so section, view, scroll, focus and drafts are there on return (`60d3dd1`). Open with the owner: prompt before a hand-off that can close the stack (Signatures Map jump drops an invalid Impose draft, as on main) |
-| FIELDS-2 | Scroll over number fields to step the value (Ctrl+wheel exists since `8ea606c`; a plain wheel would fight dialog scrolling) | G-FIELDS | as FIELDS-1 | working | |
-| FIELDS-3 | Ink and colour accents are shown poorly in Settings and Book Options → Accent ink; Custom has no colour picker | G-FIELDS | as FIELDS-1 | working | |
+| FIELDS-2 | Scroll over number fields to step the value (Ctrl+wheel exists since `8ea606c`; a plain wheel would fight dialog scrolling) | G-FIELDS | as FIELDS-1 | candidates ready | 4 options at `/polish?topic=fields-wheel`; the owner picks later (needs a mouse) |
+| FIELDS-3 | Ink and colour accents are shown poorly in Settings and Book Options → Accent ink; Custom has no colour picker | G-FIELDS | as FIELDS-1 | owner picked | B: discs + name; the plus disc opens a colour picker for Custom |
 | TYPO-1 | Smart typography rules are too small to read ("→" against curly quotes is barely visible) | G-TYPO | `web/src/features/bookOptions/**` (smart typography parts), `web/src/dev/polish/topics/typo-*` | queued | |
 | TYPO-2 | The chapter preview should show the text with the rule on, not as it is now | G-TYPO | as TYPO-1 | queued | |
 | ILLUS-1 | Layout, Crop and Tone hold very few settings each; the fixed Width and Resolution strip feels out of place | G-ILLUS | `web/src/features/illustrations/**`, `web/src/dev/polish/topics/illus-*` | queued | |
@@ -92,6 +92,7 @@ for a lease before editing one, and reports when it is released.
 
 | File or folder | Held by | Since | For |
 |---|---|---|---|
+| `web/src/styles/tokens.css` (+ accents and palette tests) | G-ROOM | 2026-12-12 | apply Room D; G-STATES is next in line |
 | `web/src/ui/QNumberInput.tsx` | G-FIELDS | 2026-12-12 | FIELDS-2 behaviour candidates: temporary `data-polish-fields-wheel` read, working tree only (`polishLeak.test.ts` is red until the owner picks) |
 
 ## Gates
