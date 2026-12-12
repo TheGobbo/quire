@@ -10,7 +10,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp } from './icons';
 import { useUiLabels } from './labels';
 import { useToolbarContext } from './QToolbar';
-import { useCtrlWheelStep } from './scroll';
+import { useCtrlWheelStep, useRestingWheelStep } from './scroll';
 import styles from './inputs.module.css';
 
 const formatCache = new Map<number, Intl.NumberFormatOptions>();
@@ -237,9 +237,10 @@ export function QNumberInput({
   const maxFractionDigits = displayMaxFractionDigits(step, integer);
   const numberFormat = formatForFractionDigits(maxFractionDigits);
 
-  // Ctrl + wheel steps one `step` per notch (up = increment, down = decrement), clamped without
-  // wrap-around, only while the pointer is on the field and the field is neither disabled nor readOnly.
-  useCtrlWheelStep(groupEl, !disabled && !readOnly, (dir, event) => {
+  // The wheel steps one `step` per notch (up = increment, down = decrement), clamped without
+  // wrap-around, only while the pointer is on the field and the field is neither disabled nor
+  // readOnly: Ctrl + wheel at once, a plain wheel once the pointer has rested on the field.
+  const stepByWheel = (dir: -1 | 1, event: WheelEvent) => {
     if (dir < 0) {
       controller.increment({ reason: 'wheel', event });
     } else {
@@ -256,7 +257,9 @@ export function QNumberInput({
       rawTextRef.current = null;
       onPendingChange?.(false);
     }
-  });
+  };
+  useCtrlWheelStep(groupEl, !disabled && !readOnly, stepByWheel);
+  useRestingWheelStep(groupEl, !disabled && !readOnly, stepByWheel);
 
   useEffect(() => {
     if (!Object.is(prevValueRef.current, value)) {

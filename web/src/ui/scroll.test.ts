@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
   createWheelNotchAccumulator,
+  createWheelRest,
   type CtrlWheelEventLike,
   ctrlWheelDirection,
   normalizeWheelDeltaY,
+  plainWheelDirection,
 } from './scroll';
 
 const wheel = (over: Partial<CtrlWheelEventLike>): CtrlWheelEventLike => ({
@@ -69,3 +71,53 @@ describe('createWheelNotchAccumulator', () => {
     expect(acc.push(wheel({ deltaY: 75 }), 640)).toBe(1);
   });
 });
+
+describe('plainWheelDirection', () => {
+  it('reads a vertical wheel with no modifier and ignores every modified or sideways gesture', () => {
+    const plain = (over: Partial<CtrlWheelEventLike>) => wheel({ ctrlKey: false, ...over });
+    expect(plainWheelDirection(plain({ deltaY: -120 }))).toBe(-1);
+    expect(plainWheelDirection(plain({ deltaY: 120 }))).toBe(1);
+    expect(plainWheelDirection(plain({ ctrlKey: true, deltaY: -120 }))).toBe(0);
+    expect(plainWheelDirection(plain({ metaKey: true, deltaY: -120 }))).toBe(0);
+    expect(plainWheelDirection(plain({ altKey: true, deltaY: -120 }))).toBe(0);
+    expect(plainWheelDirection(plain({ shiftKey: true, deltaY: -120 }))).toBe(0);
+    expect(plainWheelDirection(plain({ deltaY: 0 }))).toBe(0);
+    expect(plainWheelDirection(plain({ deltaX: 80, deltaY: 20 }))).toBe(0);
+  });
+
+  it('drives the notch accumulator for the plain wheel while Ctrl+wheel stays the default', () => {
+    const plainAcc = createWheelNotchAccumulator(80, 240, 16, plainWheelDirection);
+    expect(plainAcc.push(wheel({ ctrlKey: false, deltaY: -120 }), 1000)).toBe(-1);
+    expect(plainAcc.push(wheel({ ctrlKey: true, deltaY: -120 }), 2000)).toBe(0);
+    const ctrlAcc = createWheelNotchAccumulator(80, 240, 16);
+    expect(ctrlAcc.push(wheel({ ctrlKey: false, deltaY: -120 }), 1000)).toBe(0);
+    expect(ctrlAcc.push(wheel({ ctrlKey: true, deltaY: -120 }), 2000)).toBe(-1);
+  });
+});
+
+describe('createWheelRest', () => {
+  it('rests only once the pointer has stayed on the field for the rest time', () => {
+    const rest = createWheelRest(350);
+    expect(rest.restsAt(10_000)).toBe(false);
+    rest.enter(1000);
+    expect(rest.restsAt(1349)).toBe(false);
+    expect(rest.restsAt(1350)).toBe(true);
+    rest.leave();
+    expect(rest.restsAt(5000)).toBe(false);
+  });
+
+  it('starts the rest over whenever the page scrolls under the pointer', () => {
+    const rest = createWheelRest(350);
+    rest.enter(1000);
+    expect(rest.scrolled(1300)).toBe(true);
+    expect(rest.restsAt(1400)).toBe(false);
+    expect(rest.restsAt(1650)).toBe(true);
+  });
+
+  it('ignores scrolling while the pointer is off the field', () => {
+    const rest = createWheelRest(350);
+    expect(rest.scrolled(1000)).toBe(false);
+    expect(rest.restsAt(5000)).toBe(false);
+  });
+});
+

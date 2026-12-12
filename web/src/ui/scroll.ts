@@ -201,6 +201,7 @@ const WHEEL_NOTCH_PX = 80;
 const WHEEL_IDLE_NOTCH_MIN_PX = 16;
 const WHEEL_LINE_PX = 34;
 const WHEEL_IDLE_RESET_MS = 240;
+const WHEEL_REST_MS = 350;
 
 export type CtrlWheelEventLike = Pick<
   WheelEvent,
@@ -213,6 +214,19 @@ export type CtrlWheelEventLike = Pick<
  */
 export function ctrlWheelDirection(e: CtrlWheelEventLike): -1 | 0 | 1 {
   if (!e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return 0;
+  return verticalWheelDirection(e);
+}
+
+/**
+ * Returns `-1` for a vertical wheel up notch with no modifier, `1` for down, or `0` for any
+ * modifier, a horizontal-dominant gesture or a zero delta.
+ */
+export function plainWheelDirection(e: CtrlWheelEventLike): -1 | 0 | 1 {
+  if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return 0;
+  return verticalWheelDirection(e);
+}
+
+function verticalWheelDirection(e: CtrlWheelEventLike): -1 | 0 | 1 {
   if (e.deltaY === 0 || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return 0;
   return e.deltaY < 0 ? -1 : 1;
 }
@@ -228,22 +242,24 @@ export function normalizeWheelDeltaY(
 }
 
 /**
- * Accumulates fine/trackpad Ctrl+wheel deltas into discrete notches while stepping immediately on:
+ * Accumulates fine/trackpad wheel deltas into discrete notches while stepping immediately on:
  * - any single discrete notch `>= thresholdPx` (e.g. 120px at 100% zoom, 96px at 125% zoom, 3 lines), or
  * - the first notch `>= idleNotchMinPx` after an idle gap (covering 200% zoom and small macOS clicks),
  * while holding tiny trackpad pinch ticks (`1..8px`) until accumulated past `thresholdPx`.
+ * `direction` decides which gestures count; by default only Ctrl+wheel does.
  */
 export function createWheelNotchAccumulator(
   thresholdPx = WHEEL_NOTCH_PX,
   resetIdleMs = WHEEL_IDLE_RESET_MS,
   idleNotchMinPx = WHEEL_IDLE_NOTCH_MIN_PX,
+  direction: (e: CtrlWheelEventLike) => -1 | 0 | 1 = ctrlWheelDirection,
 ) {
   let acc = 0;
   let lastTs = -Infinity;
 
   return {
     push(e: CtrlWheelEventLike, now = performance.now()): -1 | 0 | 1 {
-      const dir = ctrlWheelDirection(e);
+      const dir = direction(e);
       if (dir === 0) return 0;
       const px = normalizeWheelDeltaY(e, thresholdPx);
       const absPx = Math.abs(px);
@@ -293,5 +309,99 @@ export function useCtrlWheelStep(
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
+  }, [el, enabled]);
+}
+
+/**
+ * Whether the pointer rests on a field: it came onto the field at least `restMs` ago and nothing
+ * on the page has scrolled since. A wheel that scrolls a sheet past a field never rests on it.
+ */
+export function createWheelRest(restMs = WHEEL_REST_MS) {
+  // When the current rest began, or null while the pointer is off the field.
+  let since: number | null = null;
+  return {
+    restMs,
+    enter(now: number) {
+      since = now;
+    },
+    leave() {
+      since = null;
+    },
+    /** Something on the page scrolled. Returns true when the pointer is on the field, whose rest starts over. */
+    scrolled(now: number): boolean {
+      if (since === null) return false;
+      since = now;
+      return true;
+    },
+    restsAt(now: number): boolean {
+      return since !== null && now - since >= restMs;
+    },
+  };
+}
+
+/** Set on the field while a plain wheel would step it, for the cue that says so. */
+export const WHEEL_ARMED_ATTRIBUTE = 'data-wheel-armed';
+
+/**
+ * Steps a field with the plain wheel once the pointer has rested on `el` (see `createWheelRest`),
+ * marking `el` with `data-wheel-armed` while it would. Until then the wheel scrolls the page as
+ * usual, so scrolling past a field never changes it. Ctrl+wheel is left to `useCtrlWheelStep`.
+ */
+export function useRestingWheelStep(
+  el: HTMLElement | null,
+  enabled: boolean,
+  onStep: (direction: -1 | 1, event: WheelEvent) => void,
+): void {
+  const onStepRef = useRef(onStep);
+  useLayoutEffect(() => {
+    onStepRef.current = onStep;
+  }, [onStep]);
+
+  useEffect(() => {
+    if (!el || !enabled) return;
+    const rest = createWheelRest();
+    const accumulator = createWheelNotchAccumulator(
+      WHEEL_NOTCH_PX,
+      WHEEL_IDLE_RESET_MS,
+      WHEEL_IDLE_NOTCH_MIN_PX,
+      plainWheelDirection,
+    );
+    let armTimer = 0;
+    const disarm = () => {
+      window.clearTimeout(armTimer);
+      el.removeAttribute(WHEEL_ARMED_ATTRIBUTE);
+    };
+    const startRest = () => {
+      disarm();
+      armTimer = window.setTimeout(() => el.setAttribute(WHEEL_ARMED_ATTRIBUTE, ''), rest.restMs);
+    };
+    const onEnter = () => {
+      rest.enter(performance.now());
+      startRest();
+    };
+    const onLeave = () => {
+      rest.leave();
+      disarm();
+    };
+    const onScroll = () => {
+      if (rest.scrolled(performance.now())) startRest();
+    };
+    const onWheel = (e: WheelEvent) => {
+      if (plainWheelDirection(e) === 0 || !rest.restsAt(performance.now())) return;
+      e.preventDefault();
+      const step = accumulator.push(e, performance.now());
+      if (step !== 0) onStepRef.current(step, e);
+    };
+    el.addEventListener('pointerenter', onEnter);
+    el.addEventListener('pointerleave', onLeave);
+    el.addEventListener('wheel', onWheel, { passive: false });
+    document.addEventListener('scroll', onScroll, true);
+    return () => {
+      disarm();
+      el.removeEventListener('pointerenter', onEnter);
+      el.removeEventListener('pointerleave', onLeave);
+      el.removeEventListener('wheel', onWheel);
+      document.removeEventListener('scroll', onScroll, true);
+    };
   }, [el, enabled]);
 }

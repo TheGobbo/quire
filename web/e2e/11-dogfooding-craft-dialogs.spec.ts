@@ -865,9 +865,31 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
     expect(await dispatchWheel(headingSelect, { deltaY: -120, ctrlKey: true })).toBe(true);
     await expect(headingSelect).toContainText(/Left/i);
 
-    // Plain wheel on QNumberInput must not change value or preventDefault; Ctrl+wheel steps by 1 step and clamps.
+    // A plain wheel scrolls past a QNumberInput until the pointer rests on it, then steps it;
+    // Ctrl+wheel steps by 1 step at once and clamps.
     const topSpace = page.getByTestId('input-chapter-top-space');
+    const armedTopSpace = page.locator('[data-wheel-armed]', { has: topSpace });
     await expect(topSpace).toHaveValue('14');
+    expect(await dispatchWheel(topSpace, { deltaY: -120, ctrlKey: false })).toBe(false);
+    await expect(topSpace).toHaveValue('14');
+    await topSpace.hover();
+    // The page scrolls under the pointer, so the wheel that follows is still a scroll.
+    expect(
+      await topSpace.evaluate((el) => {
+        document.dispatchEvent(new Event('scroll'));
+        const ev = new WheelEvent('wheel', { deltaY: -120, bubbles: true, cancelable: true });
+        el.dispatchEvent(ev);
+        return ev.defaultPrevented;
+      }),
+    ).toBe(false);
+    await expect(topSpace).toHaveValue('14');
+    await expect(armedTopSpace).toHaveCount(1);
+    expect(await dispatchWheel(topSpace, { deltaY: -120, ctrlKey: false })).toBe(true);
+    await expect(topSpace).toHaveValue('16');
+    expect(await dispatchWheel(topSpace, { deltaY: 120, ctrlKey: false })).toBe(true);
+    await expect(topSpace).toHaveValue('14');
+    await page.mouse.move(0, 0);
+    await expect(armedTopSpace).toHaveCount(0);
     expect(await dispatchWheel(topSpace, { deltaY: -120, ctrlKey: false })).toBe(false);
     await expect(topSpace).toHaveValue('14');
 
