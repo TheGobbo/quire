@@ -61,8 +61,8 @@ Design picks that apply across surfaces. Add a line when the owner decides one.
 | FIELDS-1 | Opening a dialog from a dialog and closing the second resets the first dialog's position | G-FIELDS | `web/src/dev/polish/topics/fields-*`; lease: `web/src/ui/options/**`, `web/src/ui/QOverlays.tsx`, `web/src/ui/QNumberInput.tsx`, `web/src/ui/inputs.module.css` | landed | a parent dialog stays mounted and suspended while its child is open, so section, view, scroll, focus and drafts are there on return (`60d3dd1`). Open with the owner: prompt before a hand-off that can close the stack (Signatures Map jump drops an invalid Impose draft, as on main) |
 | FIELDS-2 | Scroll over number fields to step the value (Ctrl+wheel exists since `8ea606c`; a plain wheel would fight dialog scrolling) | G-FIELDS | as FIELDS-1 | candidates ready | 4 options at `/polish?topic=fields-wheel`; the owner picks later (needs a mouse) |
 | FIELDS-3 | Ink and colour accents are shown poorly in Settings and Book Options → Accent ink; Custom has no colour picker | G-FIELDS | as FIELDS-1 | owner picked | B: discs + name; the plus disc opens a colour picker for Custom |
-| TYPO-1 | Smart typography rules are too small to read ("→" against curly quotes is barely visible) | G-TYPO | `web/src/features/bookOptions/**` (smart typography parts), `web/src/dev/polish/topics/typo-*` | queued | |
-| TYPO-2 | The chapter preview should show the text with the rule on, not as it is now | G-TYPO | as TYPO-1 | queued | |
+| TYPO-1 | Smart typography rules are too small to read ("→" against curly quotes is barely visible) | G-TYPO | `web/src/features/bookOptions/**` (smart typography parts), `web/src/dev/polish/topics/typo-*` | working | |
+| TYPO-2 | The chapter preview should show the text with the rule on, not as it is now | G-TYPO | as TYPO-1 | working | |
 | ILLUS-1 | Layout, Crop and Tone hold very few settings each; the fixed Width and Resolution strip feels out of place | G-ILLUS | `web/src/features/illustrations/**`, `web/src/dev/polish/topics/illus-*` | queued | |
 | SETTINGS-1 | Studio Settings is too split and very narrow; merge into larger categories, fixed dialog size with no height change between sections | G-SETTINGS | Studio Settings feature files, `web/src/dev/polish/topics/settings-*`; lease: `web/src/ui/options/**` if the fixed size belongs to the shell | queued | |
 | SMALL-1 | The notification in the bottom-left corner feels hidden | G-SMALL | `web/src/dev/polish/topics/small-*`; lease: toast files in `web/src/ui/` | queued | |
@@ -79,7 +79,7 @@ At most 5 topics are open at once; a slot frees when its topic is landed.
 | G-ROOM | Polish · Room accent | Room accent atmosphere | 1 (landed; open for follow-up notes) |
 | G-STATES | Polish · Focus and selection states | Focus, selection, preview highlights | 1 (running) |
 | G-FIELDS | Polish · Dialogs and fields | Dialog behaviour and inputs | 1 (running) |
-| G-TYPO | (queued) | Smart typography in Book Options | 2 |
+| G-TYPO | Polish · Smart typography | Smart typography in Book Options | 2 (running) |
 | G-ILLUS | (queued) | Illustration settings layout | 2 |
 | G-SMALL | (queued) | Notification placement, Signatures Map icon | 2 |
 | G-SETTINGS | (queued) | Studio Settings; starts after G-FIELDS settles the dialog shell | 2 |
