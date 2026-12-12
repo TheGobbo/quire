@@ -14,11 +14,12 @@
  * `--q-accent` and `--q-accent-fill` when overriding a non-default preset
  * because filled controls and accent tints derive from `--q-accent-fill`.
  *
- * Resting surfaces lean toward `--q-accent-fill` in OKLab (`Room: Accent`); inks, lines,
- * accent seeds, status seeds, and paper stay 6-digit hex in both root blocks so contrast
- * ratchets evaluate them cleanly alongside the OKLab surface mixes. `--q-bg-hover` and
- * `--q-bg-active` are translucent ink overlays composited over the resting surface beneath
- * each control.
+ * The room is constant: resting surfaces, inks, accent seeds, status seeds, and paper are
+ * 6-digit hex in both root blocks so contrast ratchets read them directly. The accent reaches
+ * the room only through its hairlines: `--q-border-subtle` leans toward `--q-accent-fill` in
+ * OKLab, and `--q-overlay-edge` draws an accent top edge on every dialog and sheet header.
+ * `--q-bg-hover` and `--q-bg-active` are translucent ink overlays composited over the resting
+ * surface beneath each control.
  */
 
 :root {
@@ -207,14 +208,14 @@
   --q-stage-glow: transparent;
   --q-paper-filter: none;
 
-  /* Surfaces (Light, Room: Accent): warm neutrals leaning toward --q-accent-fill in OKLab; paper stays constant */
-  --q-bg-workbench: color-mix(in oklab, #e2d8cf 91%, oklch(from var(--q-accent-fill) 0.8877 min(c, 0.1) h));
-  --q-bg-chrome: color-mix(in oklab, #f4ece4 92%, oklch(from var(--q-accent-fill) 0.9471 min(c, 0.1) h));
-  --q-bg-ribbon: color-mix(in oklab, #f5ede5 92%, oklch(from var(--q-accent-fill) 0.9502 min(c, 0.1) h));
-  --q-bg-surface: color-mix(in oklab, #f8f0e9 92%, oklch(from var(--q-accent-fill) 0.9594 min(c, 0.1) h));
-  --q-bg-surface-subtle: color-mix(in oklab, #f5ede5 92%, oklch(from var(--q-accent-fill) 0.9502 min(c, 0.1) h));
-  --q-bg-input: color-mix(in oklab, #f8f0e9 92%, oklch(from var(--q-accent-fill) 0.9594 min(c, 0.1) h));
-  --q-bg-card: color-mix(in oklab, #f2e9e1 92%, oklch(from var(--q-accent-fill) 0.9389 min(c, 0.1) h));
+  /* Surfaces (Light): warm neutrals (hue 68, warmth 2 lifted), the same for every accent; paper stays the brightest surface */
+  --q-bg-workbench: #e2d8cf;
+  --q-bg-chrome: #f4ece4;
+  --q-bg-ribbon: #f5ede5;
+  --q-bg-surface: #f8f0e9;
+  --q-bg-surface-subtle: #f5ede5;
+  --q-bg-input: #f8f0e9;
+  --q-bg-card: #f2e9e1;
   --q-bg-hover: color-mix(in srgb, var(--q-ink-primary) 8%, transparent);
   --q-bg-active: color-mix(in srgb, var(--q-ink-primary) 14%, transparent);
   --q-bg-backdrop: rgba(30, 29, 28, 0.45);
@@ -227,9 +228,12 @@
   --q-ink-muted: #575451;
   --q-ink-on-accent: #fffdf9;
 
-  /* Lines */
-  --q-border-subtle: color-mix(in oklab, #e2d8cf 91%, oklch(from var(--q-accent-fill) 0.8877 min(c, 0.1) h));
+  /* Lines: hairlines (separators, bar rules, card edges) carry the accent; strong lines stay neutral */
+  --q-border-subtle: color-mix(in oklab, #e2d8cf 70%, oklch(from var(--q-accent-fill) 0.82 min(c, 0.12) h));
   --q-border-strong: #797570;
+  /* The accent top edge of every dialog and sheet header, inside the header (both themes) */
+  --q-overlay-edge-w: 3px;
+  --q-overlay-edge: inset 0 var(--q-overlay-edge-w) 0 var(--q-accent-fill);
   --q-border-card-pool: color-mix(in oklab, var(--q-border-strong) 25%, var(--q-border-subtle));
 
   /* Accent (Light): Bright two-seed system (--q-accent for ink/lines, --q-accent-fill for fills/tints) */
@@ -260,8 +264,8 @@
   --q-danger-fill-hover: color-mix(in oklch, var(--q-danger-fill) 86%, black);
   --q-danger-fill-active: color-mix(in oklch, var(--q-danger-fill) 72%, black);
 
-  /* Gradients: four jobs laid over flat tokens (Picked bench pool of light, bar tone, primary fill, selected row) */
-  --q-pool-lit: color-mix(in oklab, rgb(255 236 210 / 0.55) 88%, oklch(from var(--q-accent-fill) 0.9516 min(c, 0.1) h / 0.55));
+  /* Gradients: four jobs laid over flat tokens (Bench pool of light, bar tone, primary fill, selected row) */
+  --q-pool-lit: rgb(255 236 210 / 0.55);
   --q-pool-near: color-mix(in srgb, var(--q-pool-lit) 55%, transparent);
   --q-pool-edge: rgb(90 60 30 / 0.05);
   --q-grad-bench: radial-gradient(ellipse 86% 84% at 50% 46%, var(--q-pool-lit) 0%, transparent 62%, var(--q-pool-edge) 100%);
@@ -373,14 +377,14 @@
 :root[data-theme='dark'] {
   color-scheme: dark;
 
-  /* Surfaces (Dark, Room: Accent): warm graphite leaning toward --q-accent-fill in OKLab; bench sits lighter under paper */
-  --q-bg-workbench: color-mix(in oklab, #3d3833 91%, oklch(from var(--q-accent-fill) 0.3441 min(c, 0.1) h));
-  --q-bg-chrome: color-mix(in oklab, #332e29 92%, oklch(from var(--q-accent-fill) 0.3048 min(c, 0.1) h));
-  --q-bg-ribbon: color-mix(in oklab, #36312c 92%, oklch(from var(--q-accent-fill) 0.3167 min(c, 0.1) h));
-  --q-bg-surface: color-mix(in oklab, #39342f 92%, oklch(from var(--q-accent-fill) 0.3285 min(c, 0.1) h));
-  --q-bg-surface-subtle: color-mix(in oklab, #35302b 92%, oklch(from var(--q-accent-fill) 0.3127 min(c, 0.1) h));
-  --q-bg-input: color-mix(in oklab, #312c27 92%, oklch(from var(--q-accent-fill) 0.2968 min(c, 0.1) h));
-  --q-bg-card: color-mix(in oklab, #45403b 92%, oklch(from var(--q-accent-fill) 0.3748 min(c, 0.1) h));
+  /* Surfaces (Dark): warm graphite (hue 64, warmth 2 lifted), the same for every accent; bench sits lighter under paper */
+  --q-bg-workbench: #3d3833;
+  --q-bg-chrome: #332e29;
+  --q-bg-ribbon: #36312c;
+  --q-bg-surface: #39342f;
+  --q-bg-surface-subtle: #35302b;
+  --q-bg-input: #312c27;
+  --q-bg-card: #45403b;
   --q-bg-hover: color-mix(in srgb, var(--q-ink-primary) 5%, transparent);
   --q-bg-active: color-mix(in srgb, var(--q-ink-primary) 8%, transparent);
   --q-bg-backdrop: rgba(12, 11, 10, 0.62);
@@ -393,7 +397,7 @@
   --q-ink-on-accent: #fffaf5;
 
   /* Lines */
-  --q-border-subtle: color-mix(in oklab, #4b453f 91%, oklch(from var(--q-accent-fill) 0.3944 min(c, 0.1) h));
+  --q-border-subtle: color-mix(in oklab, #4b453f 66%, oklch(from var(--q-accent-fill) 0.5 min(c, 0.1) h));
   --q-border-strong: #938f8a;
 
   /* Accent (Dark): salmon ink, crimson bookcloth fill */
@@ -424,7 +428,7 @@
   --q-danger-subtle: color-mix(in oklch, var(--q-danger-fill) 24%, transparent);
 
   /* Gradient stops (Dark) */
-  --q-pool-lit: color-mix(in oklab, rgb(240 160 80 / 0.1) 88%, oklch(from var(--q-accent-fill) 0.7703 min(c, 0.1) h / 0.1));
+  --q-pool-lit: rgb(240 160 80 / 0.1);
   --q-pool-near: color-mix(in srgb, var(--q-pool-lit) 80%, transparent);
   --q-pool-edge: rgb(0 0 0 / 0.065);
   --q-bar-lit: rgb(255 235 210 / 0.025);

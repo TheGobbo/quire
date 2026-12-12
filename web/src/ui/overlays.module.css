@@ -78,6 +78,7 @@
   border-block-end: var(--q-border-w) solid var(--q-border-subtle);
   background-color: var(--q-bg-chrome);
   background-image: var(--q-grad-bar);
+  box-shadow: var(--q-overlay-edge);
 }
 
 .dialogHeaderText {
@@ -653,6 +654,7 @@
   background-color: var(--q-bg-chrome);
   background-image: var(--q-grad-bar);
   border-block-end: var(--q-border-w) solid var(--q-border-subtle);
+  box-shadow: var(--q-overlay-edge);
 }
 
 .sheetHeaderIcon {
