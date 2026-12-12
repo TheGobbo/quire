@@ -129,21 +129,6 @@ export function IllustrationsDialog() {
   const singleFileInputRef = useRef<HTMLInputElement | null>(null);
   const replaceAllInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Each opening starts on Layout and the Page view, like a fresh dialog.
-  const [prevOpen, setPrevOpen] = useState(open);
-  if (prevOpen !== open) {
-    setPrevOpen(open);
-    if (open) {
-      setTab('layout');
-      setView('page');
-      setPinnedView(false);
-      setShowOriginal(false);
-      setInspectOpen(false);
-      setDrafts({});
-      setCropHitMax(false);
-    }
-  }
-
   const captions = useIllustrationCaptions({
     selected,
     maxCaptionChars: bounds?.image.max_caption_chars,

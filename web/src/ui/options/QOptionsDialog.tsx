@@ -418,7 +418,6 @@ export function QOptionsDialog<
           styles.optRailItem,
           item.off ? styles.optRailItemOff : '',
           item.indented ? styles.optRailItemIndented : '',
-          item.className ?? '',
         ]
           .filter(Boolean)
           .join(' ');
@@ -436,7 +435,6 @@ export function QOptionsDialog<
             className={optionCls}
             onClick={() => item.id && subjects.onSelect(item.id)}
           >
-            {item.leading && <span className={styles.optRailLeading}>{item.leading}</span>}
             <span className={styles.optRailText}>{item.label}</span>
             {item.meta && <span className={styles.optRailMeta}>{item.meta}</span>}
           </button>
@@ -563,8 +561,10 @@ export function QOptionsDialog<
 
   const renderStage = () => {
     if (!preview || !previewResult) return null;
+    // Phones can fold the stage, and the fold toggle lives in the bar.
     const hasBar = Boolean(
       phone ||
+        state.landscapePhone ||
         state.availableViews.length > 1 ||
         previewResult.tools ||
         (!scaleInFoot && scaleBadge),

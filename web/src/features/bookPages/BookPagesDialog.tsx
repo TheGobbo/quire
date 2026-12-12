@@ -300,6 +300,13 @@ export function BookPagesDialog() {
     if (!layout || !overrideSnapshot) return true;
     const d = { ...savedText, ...overrideSnapshot };
 
+    // A refused field may sit in a section that is not mounted (the commit runs on blur, tab or
+    // rail switch, and close): show the Text section first, then focus the field once it mounts.
+    const showTextError = (focusRef: React.RefObject<HTMLInputElement | null>) => {
+      setActiveTab('text');
+      window.requestAnimationFrame(() => focusRef.current?.focus());
+    };
+
     const clearDraftIfUnchanged = () => {
       if (textDraftOverrideRef.current === overrideSnapshot) {
         textDraftOverrideRef.current = null;
@@ -318,7 +325,7 @@ export function BookPagesDialog() {
         if (!ok) {
           const raw = storeApi.getState().lastError;
           setTextError(raw ? humanizeError(raw, t).message : t('errors.invalidSettings'));
-          focusRef.current?.focus();
+          showTextError(focusRef);
           return false;
         }
         onSuccess?.();
@@ -339,7 +346,7 @@ export function BookPagesDialog() {
       const nextTitle = d.title.trim();
       if (!nextTitle) {
         setTextError(t('pageDesign.titleEmpty'));
-        titleInputRef.current?.focus();
+        showTextError(titleInputRef);
         return false;
       }
       const nextSub = d.subtitle.trim() || null;
@@ -367,7 +374,7 @@ export function BookPagesDialog() {
       const next = d.dividerTitle.trim();
       if (!next) {
         setTextError(t('pageDesign.dividerEmpty'));
-        dividerInputRef.current?.focus();
+        showTextError(dividerInputRef);
         return false;
       }
       if (next === savedText.dividerTitle.trim()) {
@@ -414,7 +421,7 @@ export function BookPagesDialog() {
       const nextName = d.addedName.trim();
       if (!nextName) {
         setTextError(t('pageDesign.titleEmpty'));
-        addedNameInputRef.current?.focus();
+        showTextError(addedNameInputRef);
         return false;
       }
       const nextText = d.addedText.trim() ? d.addedText : null;
@@ -580,8 +587,11 @@ export function BookPagesDialog() {
       framingTimerRef.current = null;
       const toSend = pendingFramingRef.current;
       pendingFramingRef.current = {};
+      // Read the latest layout: an added page's patch rebuilds `added_pages`, and a toggle made
+      // while the timer ran must not be reverted by the snapshot from when it was scheduled.
+      const latestLayout = layoutRef.current ?? layout;
       if (Object.keys(toSend).length > 0) {
-        void updateTypography(framingPatchForTarget(layout, activeTarget, toSend)).then(() => {
+        void updateTypography(framingPatchForTarget(latestLayout, activeTarget, toSend)).then(() => {
           setFramingDraft(null);
         });
       }

@@ -602,12 +602,6 @@
   margin-inline-start: var(--q-space-3);
 }
 
-.optRailLeading {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-}
-
 .optRailText {
   flex: 1;
   min-width: 0;
