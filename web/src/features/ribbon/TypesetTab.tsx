@@ -14,6 +14,7 @@ import {
   QToolbarGroup,
   QToolbarSeparator,
 } from '@/ui';
+import { ribbonCmdProps } from './ribbonLabels';
 
 const TRIM_PRESETS = [
   { id: 'a5', labelKey: 'typeset.trimA5', w: 148, h: 210 },
@@ -23,7 +24,8 @@ const TRIM_PRESETS = [
 ] as const;
 
 export function TypesetTab({ fontFamilies }: { fontFamilies: string[] }) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
+  const cmdLabel = (label: string) => ribbonCmdProps(label, locale, styles.ribbonBtnWide);
   const {
     layout,
     compileState,
@@ -286,9 +288,8 @@ export function TypesetTab({ fontFamilies }: { fontFamilies: string[] }) {
             disabled={disabled}
             testId="btn-more-typeset-options"
             onClick={() => setBookOptionsOpen(true)}
-          >
-            {t('typeset.bookOptions')}
-          </QButton>
+            {...cmdLabel(t('typeset.bookOptions'))}
+          />
         </QToolbarGroup>
 
         <QToolbarSeparator />
@@ -297,15 +298,14 @@ export function TypesetTab({ fontFamilies }: { fontFamilies: string[] }) {
           <QButton
             variant="ribbonPrimary"
             sheetFooter
-            icon={<Play size={15} />}
+            icon={<Play />}
             title={compileCurrent ? t('common.upToDate') : t('tip.compileBook')}
             disabled={disabled || structuralBusy || compileCurrent}
             busy={compileState === 'compiling'}
             testId="ribbon-compile-book"
             onClick={() => void compileActiveVolume()}
-          >
-            {compileState === 'compiling' ? t('typeset.compiling') : t('typeset.compileBook')}
-          </QButton>
+            {...cmdLabel(compileState === 'compiling' ? t('typeset.compiling') : t('typeset.compileBook'))}
+          />
         </QToolbarGroup>
       </QToolbar>
   );

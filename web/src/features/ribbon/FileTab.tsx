@@ -1,11 +1,11 @@
 import {
+  Assets,
   BookMarked,
   FileDown,
   FileText,
   FolderOpen,
   GraduationCap,
   Package,
-  Palette,
   Replace,
   Save,
   SlidersHorizontal,
@@ -13,10 +13,12 @@ import {
   X,
 } from '@/ui/icons';
 import { type RefObject } from 'react';
+import styles from '@/components/studio.module.css';
 import { useI18n } from '@/i18n';
 import { MANUSCRIPT_ACCEPT } from '@/state/store/helpers';
 import { useStudioShallow } from '@/state/studioStore';
 import { QButton, QToolbar, QToolbarGroup, QToolbarSeparator } from '@/ui';
+import { ribbonCmdProps } from './ribbonLabels';
 
 export interface FileImportRefs {
   epub: RefObject<HTMLInputElement | null>;
@@ -111,7 +113,8 @@ export function FileImportInputs({
 }
 
 export function FileTab({ importRefs }: { importRefs: FileImportRefs }) {
-  const { t, tp } = useI18n();
+  const { locale, t, tp } = useI18n();
+  const cmdLabel = (label: string) => ribbonCmdProps(label, locale, styles.ribbonBtnWide);
   const {
     hasProject,
     canTypeset,
@@ -158,27 +161,24 @@ export function FileTab({ importRefs }: { importRefs: FileImportRefs }) {
           title={t('tip.importEpub')}
           testId="ribbon-import-epub"
           onClick={() => importRefs.epub.current?.click()}
-        >
-          {t('file.importEpub')}
-        </QButton>
+          {...cmdLabel(t('file.importEpub'))}
+        />
         <QButton
           variant="ribbon"
           icon={<FileText />}
           title={t('tip.importPdf')}
           testId="ribbon-import-pdf"
           onClick={() => importRefs.pdf.current?.click()}
-        >
-          {t('file.importPdf')}
-        </QButton>
+          {...cmdLabel(t('file.importPdf'))}
+        />
         <QButton
           variant="ribbon"
           icon={<FolderOpen />}
           title={t('tip.openArchive')}
           testId="ribbon-open-archive"
           onClick={() => importRefs.archive.current?.click()}
-        >
-          {t('file.openArchive')}
-        </QButton>
+          {...cmdLabel(t('file.openArchive'))}
+        />
         <QButton
           variant="ribbon"
           icon={<GraduationCap />}
@@ -186,9 +186,8 @@ export function FileTab({ importRefs }: { importRefs: FileImportRefs }) {
           disabled={structuralBusy}
           testId="ribbon-tutorial-book"
           onClick={requestTutorial}
-        >
-          {t('file.tutorialBook')}
-        </QButton>
+          {...cmdLabel(t('file.tutorialBook'))}
+        />
       </QToolbarGroup>
 
       <QToolbarSeparator />
@@ -205,9 +204,8 @@ export function FileTab({ importRefs }: { importRefs: FileImportRefs }) {
           disabled={!hasProject}
           testId="ribbon-export-archive"
           onClick={exportArchive}
-        >
-          {t('file.exportArchive')}
-        </QButton>
+          {...cmdLabel(t('file.exportArchive'))}
+        />
         <QButton
           variant="ribbon"
           icon={<Replace />}
@@ -219,9 +217,8 @@ export function FileTab({ importRefs }: { importRefs: FileImportRefs }) {
           disabled={!hasProject || !canTypeset}
           testId="ribbon-replace-source"
           onClick={() => setReplaceSourceOpen(true)}
-        >
-          {t('file.replaceSource')}
-        </QButton>
+          {...cmdLabel(t('file.replaceSource'))}
+        />
         <QButton
           variant="ribbon"
           icon={<SlidersHorizontal />}
@@ -229,9 +226,8 @@ export function FileTab({ importRefs }: { importRefs: FileImportRefs }) {
           disabled={!hasProject}
           testId="ribbon-style-presets"
           onClick={() => setPresetDialogOpen(true)}
-        >
-          {t('file.stylePresets')}
-        </QButton>
+          {...cmdLabel(t('file.stylePresets'))}
+        />
         <QButton
           variant="ribbon"
           icon={<FileDown />}
@@ -239,9 +235,8 @@ export function FileTab({ importRefs }: { importRefs: FileImportRefs }) {
           disabled={!hasProject || !canTypeset}
           testId="ribbon-export-reading-pdf"
           onClick={() => void requestExportPdf('reading')}
-        >
-          {t('file.exportReadingPdf')}
-        </QButton>
+          {...cmdLabel(t('file.exportReadingPdf'))}
+        />
         <QButton
           variant="ribbon"
           icon={<Package />}
@@ -253,9 +248,8 @@ export function FileTab({ importRefs }: { importRefs: FileImportRefs }) {
           disabled={!hasProject || !canTypeset}
           testId="ribbon-export-manuscript"
           onClick={() => setExportManuscriptOpen(true)}
-        >
-          {t('file.exportManuscript')}
-        </QButton>
+          {...cmdLabel(t('file.exportManuscript'))}
+        />
         <QButton
           variant="ribbon"
           icon={<X />}
@@ -263,9 +257,8 @@ export function FileTab({ importRefs }: { importRefs: FileImportRefs }) {
           disabled={!hasProject}
           testId="ribbon-close-book"
           onClick={requestCloseProject}
-        >
-          {t('file.closeBook')}
-        </QButton>
+          {...cmdLabel(t('file.closeBook'))}
+        />
       </QToolbarGroup>
 
       <QToolbarSeparator />
@@ -277,18 +270,16 @@ export function FileTab({ importRefs }: { importRefs: FileImportRefs }) {
           title={t(isLocalBookshelf ? 'tip.bookshelf' : 'tip.browserShelf')}
           testId="ribbon-open-bookshelf"
           onClick={() => setBookshelfOpen(true)}
-        >
-          {t('file.bookshelfOpen')}
-        </QButton>
+          {...cmdLabel(t('file.bookshelfOpen'))}
+        />
         <QButton
           variant="ribbon"
-          icon={<Palette />}
+          icon={<Assets />}
           title={t('tip.assets')}
           testId="ribbon-manage-assets"
           onClick={() => setAssetsOpen(true)}
-        >
-          {t('file.manageAssets')}
-        </QButton>
+          {...cmdLabel(t('file.manageAssets'))}
+        />
       </QToolbarGroup>
     </QToolbar>
   );

@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useMemo, useRef } from 'react';
+import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { DEFAULT_FONT_FAMILY } from '@/client/fontSummary';
 import { CanvasViewSwitch, TopBarEnd, TopBarStart } from '@/components/TopBar';
 import styles from '@/components/studio.module.css';
@@ -41,7 +41,7 @@ const TABS: { id: RibbonTabId; label: MessageKey; icon: ReactNode }[] = [
  * tapping a tab opens its bottom sheet with full-size labelled controls (`DA-10` shared tab JSX).
  */
 export function Ribbon() {
-  const { t, tp, formatNumber } = useI18n();
+  const { locale, t, tp, formatNumber } = useI18n();
   const {
     structure,
     isPdfProject,
@@ -92,6 +92,7 @@ export function Ribbon() {
   const phoneJustSwitched = useRef(false);
   const compactTabs = useMediaQuery('(max-width: 560px)');
   const isPhone = usePhoneLayout();
+  const ribbonPanelsRef = useRef<HTMLDivElement | null>(null);
 
   // Shell-mounted file inputs and Structure dialogs so closing a phone tab sheet never drops a pick or dialog.
   const epubInputRef = useRef<HTMLInputElement | null>(null);
@@ -121,6 +122,49 @@ export function Ribbon() {
       setRibbonSheetOpen(false);
     }
   }, [isPhone, ribbonSheetOpen, setRibbonSheetOpen]);
+
+  // Dynamic font-metrics guard: if any desktop ribbon command label still overflows two lines or
+  // its 82px box after static formatting, widen that command to --q-ribbon-btn-w-wide.
+  useLayoutEffect(() => {
+    if (isPhone || ribbonCollapsed) return;
+    const panels = ribbonPanelsRef.current;
+    if (!panels) return;
+
+    const fitRibbonLabels = () => {
+      const buttons = panels.querySelectorAll<HTMLElement>('[data-q-slot="button"]');
+      for (const button of buttons) {
+        const label = button.querySelector<HTMLElement>('[data-q-slot="ribbon-label"]');
+        if (!label) continue;
+        if (button.classList.contains(styles.ribbonBtnWide)) {
+          button.removeAttribute('data-ribbon-wide');
+          continue;
+        }
+        button.removeAttribute('data-ribbon-wide');
+        if (!label.getClientRects().length) continue;
+        const style = getComputedStyle(label);
+        if (style.whiteSpace === 'nowrap') continue;
+        const lineHeight = parseFloat(style.lineHeight);
+        if (
+          (Number.isFinite(lineHeight) && lineHeight > 0 && label.scrollHeight > 2 * lineHeight + 1) ||
+          label.scrollWidth > label.clientWidth + 1
+        ) {
+          button.setAttribute('data-ribbon-wide', '');
+        }
+      }
+    };
+
+    fitRibbonLabels();
+    let cancelled = false;
+    const fonts = document.fonts;
+    if (fonts && typeof fonts.ready?.then === 'function') {
+      void fonts.ready.then(() => {
+        if (!cancelled) fitRibbonLabels();
+      });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [isPhone, ribbonCollapsed, ribbonTab, locale, hasStructure, compileState]);
 
   const activeEstimate = structure?.volumes.find((v) => v.volume_id === activeVolumeId);
   const pages =
@@ -298,7 +342,7 @@ export function Ribbon() {
         </header>
 
         {!isPhone && (
-          <div className={styles.ribbonPanels} hidden={ribbonCollapsed}>
+          <div ref={ribbonPanelsRef} className={styles.ribbonPanels} hidden={ribbonCollapsed}>
             <QTabsPanel value="file">
               <FileTab importRefs={fileImportRefs} />
             </QTabsPanel>

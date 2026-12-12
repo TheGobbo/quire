@@ -1,12 +1,16 @@
-import { Image as ImageIcon, PageFrame, Quote, Replace } from '@/ui/icons';
+import { BookPages, FindReplace, Image as ImageIcon, SmartTypography } from '@/ui/icons';
+import styles from '@/components/studio.module.css';
 import { resolveDefaultBookPagesTarget } from '@/features/bookPages';
 import { filterImagesForVolume } from '@/features/panels/inspectorWarnings';
 import { useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
 import { QBadgedIcon, QButton, QToolbar, QToolbarGroup } from '@/ui';
+import { ribbonCmdProps } from './ribbonLabels';
 
 export function EditTab() {
-  const { t, tp } = useI18n();
+  const { locale, t, tp } = useI18n();
+  const cmdLabel = (label: string, explicitAriaLabel?: string) =>
+    ribbonCmdProps(label, locale, styles.ribbonBtnWide, explicitAriaLabel);
   const {
     structure,
     activeVolumeId,
@@ -74,7 +78,7 @@ export function EditTab() {
       <QToolbarGroup label={t('edit.group.tools')} disabled={!hasProject}>
         <QButton
           variant="ribbon"
-          icon={<Replace />}
+          icon={<FindReplace />}
           title={t('tip.findReplace')}
           active={findActive}
           pressed={findActive}
@@ -88,12 +92,11 @@ export function EditTab() {
               openQuickFind();
             }
           }}
-        >
-          {t('edit.findReplace')}
-        </QButton>
+          {...cmdLabel(t('edit.findReplace'))}
+        />
         <QButton
           variant="ribbon"
-          icon={<Quote />}
+          icon={<SmartTypography />}
           title={t('tip.smartTypography')}
           active={rightToolPanel === 'smart'}
           pressed={rightToolPanel === 'smart'}
@@ -106,9 +109,8 @@ export function EditTab() {
               setRightToolPanel('smart');
             }
           }}
-        >
-          {t('edit.smartTypography')}
-        </QButton>
+          {...cmdLabel(t('edit.smartTypography'))}
+        />
         <QButton
           variant="ribbon"
           icon={
@@ -123,25 +125,23 @@ export function EditTab() {
               ? t('tip.illustrationsLowDpi', { lowDpi: lowDpiText })
               : t('tip.illustrations')
           }
-          ariaLabel={
-            lowDpiCount > 0 ? `${t('edit.openIllustrations')} (${lowDpiText})` : undefined
-          }
           disabled={!hasProject}
           testId="ribbon-open-images"
           onClick={() => setImagesModalOpen(true)}
-        >
-          {t('edit.openIllustrations')}
-        </QButton>
+          {...cmdLabel(
+            t('edit.openIllustrations'),
+            lowDpiCount > 0 ? `${t('edit.openIllustrations')} (${lowDpiText})` : undefined,
+          )}
+        />
         <QButton
           variant="ribbon"
-          icon={<PageFrame />}
+          icon={<BookPages />}
           title={t('tip.bookPages')}
           disabled={!hasProject || !canTypeset}
           testId="ribbon-book-pages"
           onClick={openBookPages}
-        >
-          {t('pageDesign.dialogTitle')}
-        </QButton>
+          {...cmdLabel(t('pageDesign.dialogTitle'))}
+        />
       </QToolbarGroup>
     </QToolbar>
   );

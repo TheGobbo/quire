@@ -5,6 +5,7 @@ import { useStudioShallow } from '@/state/studioStore';
 import { QButton, QToolbar, QToolbarGroup, QToolbarSeparator } from '@/ui';
 import styles from '@/components/studio.module.css';
 import { MarkSwitches } from './MarkSwitches';
+import { ribbonCmdProps } from './ribbonLabels';
 import { SheetControls } from './SheetControls';
 
 /**
@@ -14,7 +15,8 @@ import { SheetControls } from './SheetControls';
  * Signatures Map, the rest (sheets per signature among them) in Impose & Sewing Options.
  */
 export function ImpositionTab() {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
+  const cmdLabel = (label: string) => ribbonCmdProps(label, locale, styles.ribbonBtnWide);
   const {
     volumeSettings,
     compileState,
@@ -79,9 +81,8 @@ export function ImpositionTab() {
             disabled={disabled}
             testId="ribbon-impose-options"
             onClick={() => setImposeOptionsOpen(true)}
-          >
-            {t('impose.optionsButton')}
-          </QButton>
+            {...cmdLabel(t('impose.optionsButton'))}
+          />
           <QButton
             variant="ribbon"
             icon={<Layers />}
@@ -89,9 +90,8 @@ export function ImpositionTab() {
             disabled={disabled}
             testId="ribbon-signatures-map"
             onClick={() => setSignaturesDialogOpen(true)}
-          >
-            {t('impose.signaturesMap')}
-          </QButton>
+            {...cmdLabel(t('impose.signaturesMap'))}
+          />
         </QToolbarGroup>
 
         <QToolbarSeparator />
@@ -104,9 +104,8 @@ export function ImpositionTab() {
             disabled={busyLabel !== null}
             testId="ribbon-calibration-btn"
             onClick={downloadCalibrationSheet}
-          >
-            {t('impose.calibrationSheet')}
-          </QButton>
+            {...cmdLabel(t('impose.calibrationSheet'))}
+          />
           <QButton
             variant="ribbon"
             sheetFooter
@@ -115,9 +114,8 @@ export function ImpositionTab() {
             disabled={disabled || working || sheetsCurrent}
             testId="ribbon-impose-view"
             onClick={() => void imposeActiveVolume(false)}
-          >
-            {t('impose.imposeAndView')}
-          </QButton>
+            {...cmdLabel(t('impose.imposeAndView'))}
+          />
           {/* Download PDF never disables for being current: it is the one-click export. */}
           <QButton
             variant="ribbonPrimary"
@@ -127,9 +125,8 @@ export function ImpositionTab() {
             disabled={disabled || working}
             testId="ribbon-impose-download"
             onClick={() => void requestExportPdf('imposed')}
-          >
-            {t('impose.downloadImposed')}
-          </QButton>
+            {...cmdLabel(t('impose.downloadImposed'))}
+          />
         </QToolbarGroup>
       </QToolbar>
   );

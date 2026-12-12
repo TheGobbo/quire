@@ -141,30 +141,44 @@
   color: var(--q-ink-on-accent);
 }
 
-/* Large ribbon command: fills the ribbon body and centres icon over a one-line label, so every
-   command in every tab has its icon on one row and its label on one baseline. The label sets the
-   width: never wrapped, clamped or truncated. */
+/* Large ribbon command: uniform width with a two-line label slot, so every command's glyph sits on
+   one row and every first line sits on one baseline across tabs and locales. Labels wrap only at
+   spaces and explicit soft hyphens; commands whose label would need a third line widen via
+   --q-ribbon-cmd-w or [data-ribbon-wide]. */
 .btn-ribbon {
+  flex: none;
   flex-direction: column;
   justify-content: center;
   align-self: stretch;
-  flex-shrink: 0;
-  gap: 4px;
-  min-width: 52px;
-  padding-block: 4px;
-  padding-inline: var(--q-ribbon-cmd-pad, 6px);
+  gap: var(--q-space-1);
+  width: var(--q-ribbon-cmd-w, var(--q-ribbon-btn-w));
+  min-width: 0;
+  padding-block: 0;
+  padding-inline: var(--q-ribbon-btn-pad);
   background-color: transparent;
   color: var(--q-ink-primary);
-  font-size: var(--q-text-sm);
+  font-size: var(--q-text-md);
   font-weight: var(--q-weight-medium);
-  line-height: 1.15;
-  white-space: nowrap;
+  line-height: var(--q-ribbon-label-leading);
+  white-space: normal;
   text-align: center;
+}
+
+.btn-ribbon[data-ribbon-wide] {
+  --q-ribbon-cmd-w: var(--q-ribbon-btn-w-wide);
 }
 
 .ribbonLabel {
   display: block;
-  white-space: nowrap;
+  width: 100%;
+  min-height: calc(2 * var(--q-ribbon-label-leading));
+  line-height: var(--q-ribbon-label-leading);
+  white-space: normal;
+  text-align: center;
+  text-wrap: balance;
+  hyphens: manual;
+  overflow-wrap: normal;
+  word-break: normal;
 }
 .btn-ribbon svg {
   width: var(--q-icon-size-command);
@@ -439,8 +453,8 @@
   flex-shrink: 0;
 }
 
-/* Compact ribbon (e.g. 1024px): tighter spacing, type and command widths so every tab still fits
-   with one-line labels. A tab that cannot fit scrolls its track beside the pinned output group; it never wraps. */
+/* Compact ribbon (e.g. 1024px): tighter group spacing while keeping uniform two-line ribbon command
+   widths and type size. A tab that cannot fit scrolls its track beside the pinned output group. */
 @media (max-width: 1180px) {
   .toolbar {
     --q-ribbon-sep-space: 8px;
@@ -452,10 +466,6 @@
   }
   .toolbarGroupBody > :not(.btn-ribbon) + .btn-ribbon {
     margin-inline-start: 6px;
-  }
-  .toolbar .btn-ribbon {
-    min-width: 44px;
-    font-size: var(--q-text-xs);
   }
   .toolbar .btn-xs.btn-iconOnly {
     min-width: 0;

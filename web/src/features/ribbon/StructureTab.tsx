@@ -26,6 +26,7 @@ import {
   useMediaQuery,
 } from '@/ui';
 import styles from '@/components/studio.module.css';
+import { ribbonCmdProps } from './ribbonLabels';
 
 /**
  * One run at a time for a ribbon or dialog command: a rapid double click must not nest twice,
@@ -423,7 +424,9 @@ export function StructureTab({
 }: {
   dialogController: Pick<StructureDialogController, 'openGroup' | 'openRename'>;
 }) {
-  const { t, tp } = useI18n();
+  const { locale, t, tp } = useI18n();
+  const cmdLabel = (label: string, explicitAriaLabel?: string) =>
+    ribbonCmdProps(label, locale, styles.ribbonBtnWide, explicitAriaLabel);
   const {
     structure,
     canSplitVolumes,
@@ -513,9 +516,8 @@ export function StructureTab({
             held={hasProject && structuralBusy}
             testId="ribbon-split-books"
             onClick={() => openSplitEditor()}
-          >
-            {t('structure.editSplits')}
-          </QButton>
+            {...cmdLabel(t('structure.editSplits'))}
+          />
           <QButton
             variant="ribbon"
             icon={<BookMarked />}
@@ -526,9 +528,8 @@ export function StructureTab({
             onClick={() => {
               if (selectedNodeId !== null) void runSplit(() => splitVolumeAtNode(selectedNodeId));
             }}
-          >
-            {t('structure.splitAtCurrent')}
-          </QButton>
+            {...cmdLabel(t('structure.splitAtCurrent'))}
+          />
           {/* Always present, so the ribbon never reflows when the last candidate is excluded. */}
           <QButton
             variant="ribbon"
@@ -547,18 +548,17 @@ export function StructureTab({
                   })
                 : t('tip.excludeBoilerplateNone')
             }
-            ariaLabel={
-              boilerplateCount > 0
-                ? `${t('structure.excludeBoilerplate')} (${tp('structure.boilerplateCount', boilerplateCount)})`
-                : undefined
-            }
             disabled={boilerplateCount === 0 || structuralBusy}
             busy={excludePending}
             testId="ribbon-exclude-boilerplate"
             onClick={() => void runExclude(excludeBoilerplate)}
-          >
-            {t('structure.excludeBoilerplate')}
-          </QButton>
+            {...cmdLabel(
+              t('structure.excludeBoilerplate'),
+              boilerplateCount > 0
+                ? `${t('structure.excludeBoilerplate')} (${tp('structure.boilerplateCount', boilerplateCount)})`
+                : undefined,
+            )}
+          />
         </QToolbarGroup>
 
         <QToolbarSeparator />
@@ -571,9 +571,8 @@ export function StructureTab({
             disabled={!hasProject || structuralBusy}
             testId="ribbon-group-nodes"
             onClick={openGroup}
-          >
-            {t('structure.groupSelected')}
-          </QButton>
+            {...cmdLabel(t('structure.groupSelected'))}
+          />
           <QButton
             variant="ribbon"
             icon={<FolderMinus />}
@@ -584,9 +583,8 @@ export function StructureTab({
             onClick={() => {
               if (selectedNodeId !== null) void runUngroup(() => ungroupLiterary(selectedNodeId));
             }}
-          >
-            {t('structure.ungroupSelected')}
-          </QButton>
+            {...cmdLabel(t('structure.ungroupSelected'))}
+          />
           <QButton
             variant="ribbon"
             icon={<Merge />}
@@ -599,9 +597,8 @@ export function StructureTab({
                 void runMerge(() => mergeNodeWithPrevious(selectedNodeId));
               }
             }}
-          >
-            {t('structure.mergePrevious')}
-          </QButton>
+            {...cmdLabel(t('structure.mergePrevious'))}
+          />
           <QButton
             variant="ribbon"
             icon={<Pencil />}
@@ -609,9 +606,8 @@ export function StructureTab({
             disabled={!selectedNode || structuralBusy}
             testId="ribbon-rename-node"
             onClick={openRename}
-          >
-            {t('structure.renameNode')}
-          </QButton>
+            {...cmdLabel(t('structure.renameNode'))}
+          />
         </QToolbarGroup>
       </QToolbar>
   );
