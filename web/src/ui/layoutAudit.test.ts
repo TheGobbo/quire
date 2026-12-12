@@ -515,18 +515,24 @@ describe('semantic token contrast invariants (WCAG AA >= 4.5:1)', () => {
       expect(tokens['--q-bg-paper']).toBe('#f7f2e7');
       expect(tokens['--q-paper-filter']).toBe('none');
       expect(tokens['--q-paper-halo']).toBe('0 0 0 0 transparent');
-      expect(tokens['--q-focus-ring']).toBe('var(--q-accent)');
       expect(tokens['--q-target-ring']).toBe('var(--q-accent)');
 
-      // Focus: the ring clears >= 3:1 WCAG AA UI contrast on every resting surface, and stands
-      // apart from an accent fill by its gap (offset > 0) outside and its light ink inside.
-      const focusRing = color('--q-focus-ring');
-      for (const surface of RESTING_SURFACES) {
-        expect(
-          contrastRatio(focusRing, color(surface)),
-          `${themeName}: --q-focus-ring on ${surface}`,
-        ).toBeGreaterThanOrEqual(3);
+      // Focus: every focus mark drawn on a surface is the accent (the ring, the ring outside a
+      // filled button, and the field line inside its border), so the accent's own per-preset
+      // contrast ratchet holds them all; each clears >= 3:1 WCAG AA UI contrast on every resting
+      // surface. The ring stands apart from an accent fill by its gap (offset > 0) outside and its
+      // light ink inside.
+      const ACCENT_FOCUS_MARKS = ['--q-focus-ring', '--q-focus-ring-on-fill', '--q-border-focus'] as const;
+      for (const mark of ACCENT_FOCUS_MARKS) {
+        expect(tokens[mark], `${themeName}: ${mark}`).toBe('var(--q-accent)');
+        for (const surface of RESTING_SURFACES) {
+          expect(
+            contrastRatio(color(mark), color(surface)),
+            `${themeName}: ${mark} on ${surface}`,
+          ).toBeGreaterThanOrEqual(3);
+        }
       }
+      expect(tokens['--q-focus-shadow-field']).toContain('var(--q-border-focus)');
       expect(parseFloat(tokens['--q-focus-offset-mark'])).toBeGreaterThan(0);
       expect(parseFloat(tokens['--q-focus-offset-on-fill'])).toBeGreaterThan(0);
       const focusRingOnFill = color('--q-focus-ring-on-fill-inset');
