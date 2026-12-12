@@ -2,12 +2,112 @@ import { useState } from 'react';
 import type { ImageDiagnostic } from '@/client/types';
 import { shortAssetName } from '@/features/panels/assetNames';
 import { useAssetObjectUrl } from '@/features/useAssetObjectUrl';
-import { useI18n } from '@/i18n';
-import { QBadge, type QBadgeTone, QButton, QSheet, QWindowedList } from '@/ui';
+import { type Translate, useI18n } from '@/i18n';
+import {
+  type OptionsSubjectItem,
+  QBadge,
+  type QBadgeTone,
+  QButton,
+  QSheet,
+  QWindowedList,
+} from '@/ui';
 import { ChevronDown, Download, Upload } from '@/ui/icons';
 import styles from './Illustrations.module.css';
 
 const RAIL_PITCH_PX = 64;
+
+/** Saved resolution badge for one image in the list (Hidden, Vector, or its effective DPI). */
+function railBadge(item: ImageDiagnostic, t: Translate): { tone: QBadgeTone; label: string } {
+  const isHidden = item.placement === 'hidden';
+  const tone: QBadgeTone = isHidden
+    ? 'neutral'
+    : item.severity === 'critical'
+      ? 'danger'
+      : item.severity === 'low'
+        ? 'warn'
+        : 'ok';
+  const label = isHidden
+    ? t('images.placementHidden')
+    : item.mime.toLowerCase() === 'image/svg+xml'
+      ? t('images.vector')
+      : item.effective_dpi != null
+        ? t('images.dpiValue', { dpi: Math.floor(item.effective_dpi) })
+        : t('images.dpiLow');
+  return { tone, label };
+}
+
+/** Subject rows for the `QOptionsDialog` rail: one per image, its name and resolution badge. */
+export function illustrationsRailItems(
+  images: readonly ImageDiagnostic[],
+  t: Translate,
+): OptionsSubjectItem[] {
+  return images.map((item) => {
+    const badge = railBadge(item, t);
+    return {
+      id: item.asset_id,
+      label: shortAssetName(item.export_name || item.asset_id),
+      meta: <QBadge tone={badge.tone}>{badge.label}</QBadge>,
+      testId: `image-rail-card-${item.asset_id}`,
+    };
+  });
+}
+
+export interface IllustrationsRailActionsProps {
+  /** `rail`: stacked full-width buttons above the list; `sheet`: the phone picker sheet footer. */
+  placement: 'rail' | 'sheet';
+  structuralBusy: boolean;
+  /** True while a Replace All batch is staging or applying. */
+  batchBusy: boolean;
+  busyLabel: string | null;
+  onDownloadAll: () => void;
+  /** Commits pending caption drafts and opens the Replace All file picker. */
+  onReplaceAll: () => void;
+}
+
+/** Download All and Replace All, shared by the desktop rail and the phone picker sheet. */
+export function IllustrationsRailActions({
+  placement,
+  structuralBusy,
+  batchBusy,
+  busyLabel,
+  onDownloadAll,
+  onReplaceAll,
+}: IllustrationsRailActionsProps) {
+  const { t } = useI18n();
+  const held = structuralBusy || batchBusy;
+  const size = placement === 'rail' ? 'xs' : 'sm';
+  const iconSize = placement === 'rail' ? 12 : 13;
+  const btnClass = placement === 'rail' ? styles.railActionBtn : undefined;
+  return (
+    <>
+      <QButton
+        variant="secondary"
+        size={size}
+        icon={<Download size={iconSize} />}
+        held={held}
+        title={held && busyLabel ? busyLabel : t('images.downloadAllTip')}
+        testId="images-download-all"
+        className={btnClass}
+        onClick={onDownloadAll}
+      >
+        {t('images.downloadAll')}
+      </QButton>
+      <QButton
+        variant="secondary"
+        size={size}
+        icon={<Upload size={iconSize} />}
+        busy={batchBusy}
+        held={!batchBusy && structuralBusy}
+        title={held && busyLabel ? busyLabel : t('images.replaceAllTip')}
+        testId="images-replace-all"
+        className={btnClass}
+        onClick={onReplaceAll}
+      >
+        {t('images.replaceAll')}
+      </QButton>
+    </>
+  );
+}
 
 function RailCard({
   item,
@@ -20,23 +120,7 @@ function RailCard({
 }) {
   const { t } = useI18n();
   const thumbUrl = useAssetObjectUrl(item.asset_id);
-  const displayName = shortAssetName(item.export_name || item.asset_id);
-  const isSvg = item.mime.toLowerCase() === 'image/svg+xml';
-  const isHidden = item.placement === 'hidden';
-  const badgeTone = isHidden
-    ? 'neutral'
-    : item.severity === 'critical'
-      ? 'danger'
-      : item.severity === 'low'
-        ? 'warn'
-        : 'ok';
-  const badgeLabel = isHidden
-    ? t('images.placementHidden')
-    : isSvg
-      ? t('images.vector')
-      : item.effective_dpi != null
-        ? t('images.dpiValue', { dpi: Math.floor(item.effective_dpi) })
-        : t('images.dpiLow');
+  const badge = railBadge(item, t);
 
   return (
     <div className={styles.railCardWrap} role="listitem">
@@ -51,9 +135,11 @@ function RailCard({
           {thumbUrl ? <img src={thumbUrl} alt="" /> : null}
         </span>
         <span className={styles.railCardBody}>
-          <span className={styles.railCardName}>{displayName}</span>
+          <span className={styles.railCardName}>
+            {shortAssetName(item.export_name || item.asset_id)}
+          </span>
           <span className={styles.railCardMeta}>
-            <QBadge tone={badgeTone}>{badgeLabel}</QBadge>
+            <QBadge tone={badge.tone}>{badge.label}</QBadge>
             {item.placement === 'full_page_plate' && (
               <span className={styles.railPlateTag}>{t('images.placementPlateShort')}</span>
             )}
@@ -64,193 +150,106 @@ function RailCard({
   );
 }
 
-export interface IllustrationsRailProps {
+export interface IllustrationsPhoneRailProps
+  extends Omit<IllustrationsRailActionsProps, 'placement' | 'onReplaceAll'> {
   images: ImageDiagnostic[];
   selected: ImageDiagnostic;
-  isPhone: boolean;
-  /** Selected image's object URL for the phone picker trigger thumbnail. */
+  /** Selected image's object URL for the picker trigger thumbnail. */
   previewUrl: string | null;
   dpiBadgeTone: QBadgeTone;
   dpiBadgeText: string;
-  structuralBusy: boolean;
-  /** True while a Replace All batch is staging or applying. */
-  batchBusy: boolean;
-  busyLabel: string | null;
   onSelect: (assetId: string) => void;
-  onDownloadAll: () => void;
   /** Commits pending caption drafts; resolves false when a draft was refused. */
   commitCaption: () => Promise<boolean>;
   onOpenReplaceAllPicker: () => void;
 }
 
 /**
- * Image list with Download All and Replace All: a left rail on desktop and tablet, a picker
- * trigger plus full-height sheet on phone (§2.10).
+ * Phone replacement for the subjects rail (§2.10): a picker trigger showing the selected image,
+ * and a full-height sheet listing every image with Download All and Replace All.
  */
-export function IllustrationsRail({
+export function IllustrationsPhoneRail({
   images,
   selected,
-  isPhone,
   previewUrl,
   dpiBadgeTone,
   dpiBadgeText,
-  structuralBusy,
-  batchBusy,
-  busyLabel,
   onSelect,
-  onDownloadAll,
   commitCaption,
   onOpenReplaceAllPicker,
-}: IllustrationsRailProps) {
+  ...actions
+}: IllustrationsPhoneRailProps) {
   const { t, formatNumber } = useI18n();
   const [pickerOpen, setPickerOpen] = useState(false);
-  const railHeld = structuralBusy || batchBusy;
-
-  if (isPhone) {
-    return (
-      <>
-        <button
-          type="button"
-          className={styles.phonePickerTrigger}
-          data-testid="images-phone-picker-trigger"
-          onClick={() => setPickerOpen(true)}
-        >
-          <span className={styles.phonePickerThumb}>
-            {previewUrl ? <img src={previewUrl} alt="" /> : null}
-          </span>
-          <span className={styles.phonePickerText}>
-            <span className={styles.phonePickerName}>
-              {shortAssetName(selected.export_name || selected.asset_id)}
-            </span>
-            <span className={`${styles.phonePickerPos} q-mono`}>
-              {formatNumber(
-                Math.max(1, images.findIndex((i) => i.asset_id === selected.asset_id) + 1),
-                0,
-              )}
-              /{formatNumber(images.length, 0)}
-            </span>
-          </span>
-          <QBadge tone={dpiBadgeTone}>{dpiBadgeText}</QBadge>
-          <ChevronDown size={15} aria-hidden="true" />
-        </button>
-
-        <QSheet
-          open={pickerOpen}
-          size="full"
-          layer="modal"
-          onOpenChange={setPickerOpen}
-          title={t('images.openGallery')}
-          testId="images-picker-sheet"
-          bodyScrollable={false}
-          footer={
-            <div className={styles.phonePickerFooter}>
-              <QButton
-                variant="secondary"
-                size="sm"
-                icon={<Download size={13} />}
-                held={railHeld}
-                title={railHeld && busyLabel ? busyLabel : t('images.downloadAllTip')}
-                testId="images-download-all"
-                onClick={onDownloadAll}
-              >
-                {t('images.downloadAll')}
-              </QButton>
-              <QButton
-                variant="secondary"
-                size="sm"
-                icon={<Upload size={13} />}
-                busy={batchBusy}
-                held={!batchBusy && structuralBusy}
-                title={railHeld && busyLabel ? busyLabel : t('images.replaceAllTip')}
-                testId="images-replace-all"
-                onClick={async () => {
-                  const ok = await commitCaption();
-                  if (!ok) return;
-                  setPickerOpen(false);
-                  onOpenReplaceAllPicker();
-                }}
-              >
-                {t('images.replaceAll')}
-              </QButton>
-            </div>
-          }
-        >
-          <QWindowedList
-            items={images}
-            rowHeight={RAIL_PITCH_PX}
-            initialHeight={440}
-            role="list"
-            ariaLabel={t('images.openGallery')}
-            className={styles.railList}
-            testId="images-rail-list"
-            itemKey={(img) => img.asset_id}
-            renderItem={(img) => (
-              <RailCard
-                item={img}
-                selected={img.asset_id === selected.asset_id}
-                onSelect={(id) => {
-                  setPickerOpen(false);
-                  onSelect(id);
-                }}
-              />
-            )}
-          />
-        </QSheet>
-      </>
-    );
-  }
+  const position = Math.max(1, images.findIndex((i) => i.asset_id === selected.asset_id) + 1);
 
   return (
-    <aside className={styles.rail} aria-label={t('images.openGallery')}>
-      <div className={styles.railActions}>
-        <QButton
-          variant="secondary"
-          size="xs"
-          icon={<Download size={12} />}
-          held={railHeld}
-          title={railHeld && busyLabel ? busyLabel : t('images.downloadAllTip')}
-          testId="images-download-all"
-          className={styles.railActionBtn}
-          onClick={onDownloadAll}
-        >
-          {t('images.downloadAll')}
-        </QButton>
-        <QButton
-          variant="secondary"
-          size="xs"
-          icon={<Upload size={12} />}
-          busy={batchBusy}
-          held={!batchBusy && structuralBusy}
-          title={railHeld && busyLabel ? busyLabel : t('images.replaceAllTip')}
-          testId="images-replace-all"
-          className={styles.railActionBtn}
-          onClick={async () => {
-            const ok = await commitCaption();
-            if (!ok) return;
-            onOpenReplaceAllPicker();
-          }}
-        >
-          {t('images.replaceAll')}
-        </QButton>
-      </div>
+    <>
+      <button
+        type="button"
+        className={styles.phonePickerTrigger}
+        data-testid="images-phone-picker-trigger"
+        onClick={() => setPickerOpen(true)}
+      >
+        <span className={styles.phonePickerThumb}>
+          {previewUrl ? <img src={previewUrl} alt="" /> : null}
+        </span>
+        <span className={styles.phonePickerText}>
+          <span className={styles.phonePickerName}>
+            {shortAssetName(selected.export_name || selected.asset_id)}
+          </span>
+          <span className={`${styles.phonePickerPos} q-mono`}>
+            {formatNumber(position, 0)}/{formatNumber(images.length, 0)}
+          </span>
+        </span>
+        <QBadge tone={dpiBadgeTone}>{dpiBadgeText}</QBadge>
+        <ChevronDown size={15} aria-hidden="true" />
+      </button>
 
-      <QWindowedList
-        items={images}
-        rowHeight={RAIL_PITCH_PX}
-        initialHeight={440}
-        role="list"
-        ariaLabel={t('images.openGallery')}
-        className={styles.railList}
-        testId="images-rail-list"
-        itemKey={(img) => img.asset_id}
-        renderItem={(img) => (
-          <RailCard
-            item={img}
-            selected={img.asset_id === selected.asset_id}
-            onSelect={onSelect}
-          />
-        )}
-      />
-    </aside>
+      <QSheet
+        open={pickerOpen}
+        size="full"
+        layer="modal"
+        onOpenChange={setPickerOpen}
+        title={t('images.openGallery')}
+        testId="images-picker-sheet"
+        bodyScrollable={false}
+        footer={
+          <div className={styles.phonePickerFooter}>
+            <IllustrationsRailActions
+              {...actions}
+              placement="sheet"
+              onReplaceAll={async () => {
+                const ok = await commitCaption();
+                if (!ok) return;
+                setPickerOpen(false);
+                onOpenReplaceAllPicker();
+              }}
+            />
+          </div>
+        }
+      >
+        <QWindowedList
+          items={images}
+          rowHeight={RAIL_PITCH_PX}
+          initialHeight={440}
+          role="list"
+          ariaLabel={t('images.openGallery')}
+          className={styles.railList}
+          testId="images-rail-list"
+          itemKey={(img) => img.asset_id}
+          renderItem={(img) => (
+            <RailCard
+              item={img}
+              selected={img.asset_id === selected.asset_id}
+              onSelect={(id) => {
+                setPickerOpen(false);
+                onSelect(id);
+              }}
+            />
+          )}
+        />
+      </QSheet>
+    </>
   );
 }
