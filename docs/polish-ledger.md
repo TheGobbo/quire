@@ -92,7 +92,7 @@ for a lease before editing one, and reports when it is released.
 
 | File or folder | Held by | Since | For |
 |---|---|---|---|
-| (none held) | | | |
+| `web/src/ui/QOverlays.tsx`, `web/src/ui/options/QOptionsDialog.tsx`; also `web/src/state/store/helpers.ts`, `Ribbon.tsx` mount lines, Book Options and Impose Options dialog wiring, `web/e2e/08-layout-and-dialogs.spec.ts` | G-FIELDS | 2026-12-12 | FIELDS-1: keep the parent dialog mounted and suspended while its child is open |
 
 ## Gates
 
