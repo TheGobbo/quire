@@ -1,9 +1,23 @@
 import { Download, Package } from '@/ui/icons';
 import { useCallback, useMemo, useState } from 'react';
-import type { BlankPlacement, ImpositionFormat, SignaturePlan } from '@/client/types';
-import { pageRefFormatter, useI18n } from '@/i18n';
+import type {
+  BlankPlacement,
+  ImpositionFormat,
+  ImpositionPatch,
+  ImpositionSpec,
+  SignaturePlan,
+} from '@/client/types';
+import { pageRefFormatter, useI18n, type Translate } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
-import { QBadge, QButton, QDialog, QNumberInput, QScrollCue, QSelect, QSwitch, useVerticalScrollEdges } from '@/ui';
+import {
+  type OptionsSectionDef,
+  QBadge,
+  QButton,
+  QDialog,
+  QOptionsSheet,
+  QScrollCue,
+  useVerticalScrollEdges,
+} from '@/ui';
 import studioStyles from '@/components/studio.module.css';
 import styles from './SignaturesMapDialog.module.css';
 import { buildSignatureRuns, type SignatureSlot } from '@/features/canvas/signatureRuns';
@@ -45,6 +59,112 @@ const FORMAT_BADGE_KEY = {
   octavo: 'impose.preview.formatOctavo',
   sextodecimo: 'impose.preview.formatSextodecimo',
 } as const satisfies Record<ImpositionFormat, string>;
+
+/**
+ * Property-sheet sections for the Signatures Map top settings strip: two named groups rendered
+ * side by side with `QOptionsSheet`, using labelled number rows for flyleaves and core bounds.
+ */
+export function buildSignaturesMapSettingsSections(
+  t: Translate,
+): readonly [OptionsSectionDef<ImpositionSpec>, OptionsSectionDef<ImpositionSpec>] {
+  const blankOptions: Array<{ value: BlankPlacement; label: string }> = [
+    { value: 'all_at_back', label: t('impose.blanksBack') },
+    { value: 'more_in_back', label: t('impose.blanksMoreBack') },
+    { value: 'split', label: t('impose.blanksSplit') },
+    { value: 'more_in_front', label: t('impose.blanksMoreFront') },
+    { value: 'all_at_front', label: t('impose.blanksFront') },
+  ];
+
+  const gatheringsSection: OptionsSectionDef<ImpositionSpec> = {
+    id: 'gatherings',
+    label: t('sig.groupGatherings'),
+    items: [
+      {
+        kind: 'group',
+        id: 'gatherings',
+        label: t('sig.groupGatherings'),
+        off: (v) => (v.custom_signatures?.length ? t('sig.customSizesActive') : false),
+        fields: [
+          {
+            id: 'uniform_signatures',
+            label: t('sig.uniform'),
+            title: (v) =>
+              v.custom_signatures?.length ? t('sig.customSizesActive') : t('sig.uniformTip'),
+            control: 'switch',
+            testId: 'sig-dialog-uniform-sigs',
+            get: (v) => Boolean(v.uniform_signatures),
+            set: (next) => ({ uniform_signatures: Boolean(next) }),
+          },
+          {
+            id: 'balance_signatures',
+            label: t('impose.balanceSigs'),
+            title: (v) =>
+              v.custom_signatures?.length
+                ? t('sig.customSizesActive')
+                : v.uniform_signatures
+                  ? t('sig.balanceOffUniform')
+                  : t('sig.balanceTip'),
+            control: 'switch',
+            testId: 'sig-dialog-balance-sigs',
+            off: (v) => (v.uniform_signatures ? t('sig.balanceOffUniform') : false),
+            get: (v) => !v.uniform_signatures && (v.balance_signatures ?? true),
+            set: (next) => ({ balance_signatures: Boolean(next) }),
+          },
+        ],
+      },
+    ],
+  };
+
+  const blanksSection: OptionsSectionDef<ImpositionSpec> = {
+    id: 'blanks',
+    label: t('impose.group.blanks'),
+    items: [
+      {
+        kind: 'group',
+        id: 'blanks',
+        label: t('impose.group.blanks'),
+        fields: [
+          {
+            id: 'blank_placement',
+            label: t('sig.blankPlacementLabel'),
+            title: t('tip.blankPlacement'),
+            control: 'select',
+            testId: 'sig-map-blank-placement',
+            options: blankOptions,
+            get: (v) => v.blank_placement ?? 'all_at_back',
+            set: (next) => ({ blank_placement: next as BlankPlacement }),
+          },
+          {
+            id: 'front_flyleaves',
+            boundKey: 'front_flyleaves',
+            label: t('impose.frontFlyleaves'),
+            title: t('tip.frontFlyleaves'),
+            control: 'number',
+            step: 1,
+            integer: true,
+            testId: 'sig-dialog-front-flyleaves',
+            get: (v) => v.front_flyleaves ?? 0,
+            set: (next) => ({ front_flyleaves: Number(next) }),
+          },
+          {
+            id: 'back_flyleaves',
+            boundKey: 'back_flyleaves',
+            label: t('impose.backFlyleaves'),
+            title: t('tip.backFlyleaves'),
+            control: 'number',
+            step: 1,
+            integer: true,
+            testId: 'sig-dialog-back-flyleaves',
+            get: (v) => v.back_flyleaves ?? 0,
+            set: (next) => ({ back_flyleaves: Number(next) }),
+          },
+        ],
+      },
+    ],
+  };
+
+  return [gatheringsSection, blanksSection];
+}
 
 /** 1-based signature that holds 1-based `sheetNum`, or 0 when the sheet is outside the plan. */
 export function signatureOfSheet(plan: SignaturePlan | null | undefined, sheetNum: number): number {
@@ -177,6 +297,13 @@ export function SignaturesMapDialog() {
     () => (plan ? buildSigRows(plan, labels, sourcePages) : []),
     [plan, labels, sourcePages],
   );
+  const settingsSections = useMemo(() => buildSignaturesMapSettingsSections(t), [t]);
+  const handleSettingsChange = useCallback(
+    (patch: Partial<ImpositionSpec>) => {
+      void updateImposition(patch as ImpositionPatch);
+    },
+    [updateImposition],
+  );
 
   const handleDownloadAllZip = useCallback(async () => {
     if (zipExporting) return;
@@ -191,13 +318,12 @@ export function SignaturesMapDialog() {
   if (!structure || !plan) return null;
 
   const imp = volumeSettings?.imposition;
+  const impBounds = volumeSettings?.bounds.imposition;
   const format = imp?.format ?? 'folio';
   const duplexMode = imp?.duplex_mode ?? 'duplex';
   const reverseManualBacks = imp?.reverse_manual_backs ?? true;
   const totalSheets = plan.total_sheets;
   const busy = compileState === 'imposing' || compileState === 'compiling';
-  const hasCustom = Boolean(imp?.custom_signatures?.length);
-  const uniform = Boolean(imp?.uniform_signatures);
   const flyleafPages = (plan.front_flyleaf_pages ?? 0) + (plan.back_flyleaf_pages ?? 0);
 
   // The highlighted row follows the sheet on the canvas once the book has been imposed.
@@ -237,14 +363,6 @@ export function SignaturesMapDialog() {
     setActiveSheetIndex(outputPages ? Math.min(outputPages - 1, idx) : idx);
   };
 
-  const blankOptions: Array<{ value: BlankPlacement; label: string }> = [
-    { value: 'all_at_back', label: t('impose.blanksBack') },
-    { value: 'more_in_back', label: t('impose.blanksMoreBack') },
-    { value: 'split', label: t('impose.blanksSplit') },
-    { value: 'more_in_front', label: t('impose.blanksMoreFront') },
-    { value: 'all_at_front', label: t('impose.blanksFront') },
-  ];
-
   return (
     <QDialog
       open={signaturesDialogOpen}
@@ -276,75 +394,17 @@ export function SignaturesMapDialog() {
       <div className={styles.sigDialogLayout}>
         {imp && (
           <div className={styles.sigDialogToolbar}>
-            <div className={styles.sigDialogGroup} role="group" aria-label={t('sig.groupGatherings')}>
-              <h3 className={styles.sigDialogGroupTitle}>{t('sig.groupGatherings')}</h3>
-              <div className={styles.sigDialogGroupRow}>
-                <QSwitch
-                  label={t('sig.uniform')}
-                  title={hasCustom ? t('sig.customSizesActive') : t('sig.uniformTip')}
-                  checked={uniform}
-                  disabled={hasCustom}
-                  testId="sig-dialog-uniform-sigs"
-                  onChange={(uniform_signatures) => void updateImposition({ uniform_signatures })}
-                />
-                <QSwitch
-                  label={t('impose.balanceSigs')}
-                  title={
-                    hasCustom
-                      ? t('sig.customSizesActive')
-                      : uniform
-                        ? t('sig.balanceOffUniform')
-                        : t('sig.balanceTip')
-                  }
-                  checked={!uniform && (imp.balance_signatures ?? true)}
-                  disabled={hasCustom || uniform}
-                  testId="sig-dialog-balance-sigs"
-                  onChange={(balance_signatures) => void updateImposition({ balance_signatures })}
-                />
-              </div>
-            </div>
-
-            <div className={styles.sigDialogGroup} role="group" aria-label={t('impose.group.blanks')}>
-              <h3 className={styles.sigDialogGroupTitle}>{t('impose.group.blanks')}</h3>
-              <div className={styles.sigDialogGroupRow}>
-                <QSelect<BlankPlacement>
-                  compact
-                  ariaLabel={t('sig.blankPlacementLabel')}
-                  title={t('tip.blankPlacement')}
-                  value={imp.blank_placement ?? 'all_at_back'}
-                  testId="sig-map-blank-placement"
-                  minWidth={142}
-                  options={blankOptions}
-                  onChange={(blank_placement) => void updateImposition({ blank_placement })}
-                />
-                <QNumberInput
-                  ariaLabel={t('impose.frontFlyleaves')}
-                  title={t('tip.frontFlyleaves')}
-                  value={imp.front_flyleaves ?? 0}
-                  min={0}
-                  max={8}
-                  step={1}
-                  integer
-                  unit={t('sig.flyleafFront')}
-                  width={36}
-                  testId="sig-dialog-front-flyleaves"
-                  onChange={(front_flyleaves) => void updateImposition({ front_flyleaves })}
-                />
-                <QNumberInput
-                  ariaLabel={t('impose.backFlyleaves')}
-                  title={t('tip.backFlyleaves')}
-                  value={imp.back_flyleaves ?? 0}
-                  min={0}
-                  max={8}
-                  step={1}
-                  integer
-                  unit={t('sig.flyleafBack')}
-                  width={36}
-                  testId="sig-dialog-back-flyleaves"
-                  onChange={(back_flyleaves) => void updateImposition({ back_flyleaves })}
-                />
-              </div>
-            </div>
+            {settingsSections.map((section) => (
+              <QOptionsSheet<ImpositionSpec>
+                key={section.id}
+                section={section}
+                values={imp}
+                bounds={impBounds}
+                onChange={handleSettingsChange}
+                hideHeading
+                className={styles.sigDialogSheet}
+              />
+            ))}
           </div>
         )}
 

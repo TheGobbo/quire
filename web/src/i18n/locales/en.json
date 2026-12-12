@@ -816,8 +816,6 @@
   "sig.balanceOffUniform": "Off while Uniform is on; the extra blanks follow Blank placement",
   "sig.customSizesActive": "Off while custom signature sizes are set in Impose & Sewing Options",
   "sig.blankPlacementLabel": "Blank page placement",
-  "sig.flyleafFront": "front",
-  "sig.flyleafBack": "back",
   "sig.openMapTip": "Open the Signatures Map",
   "warn.fixTrim": "Adjust Trim",
   "warn.fixImpose": "Impose Options",

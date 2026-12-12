@@ -816,8 +816,6 @@
   "sig.balanceOffUniform": "Inactif lorsque Uniformes est coché ; les blanches suivent la position choisie",
   "sig.customSizesActive": "Inactif tant qu'une répartition personnalisée est définie dans Options d'imposition et de couture",
   "sig.blankPlacementLabel": "Placement des pages blanches",
-  "sig.flyleafFront": "début",
-  "sig.flyleafBack": "fin",
   "sig.openMapTip": "Ouvrir le Plan des cahiers",
   "warn.fixTrim": "Ajuster le format",
   "warn.fixImpose": "Options d'imposition",
