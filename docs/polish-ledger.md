@@ -45,7 +45,7 @@ Design picks that apply across surfaces. Add a line when the owner decides one.
 
 | Id | Finding (owner's words, short) | General | Owned paths | State | Decision |
 |---|---|---|---|---|---|
-| ROOM-1 | Room: Accent is too strong (default page looks pink all around); Room: Constant was too bland. Wanted: a constant room with small accent details | G-ROOM | `web/src/dev/polish/topics/room*`; lease: `web/src/styles/tokens.css`, `web/src/theme/accents.ts` | working | |
+| ROOM-1 | Room: Accent is too strong (default page looks pink all around); Room: Constant was too bland. Wanted: a constant room with small accent details | G-ROOM | `web/src/dev/polish/topics/room*`; lease: `web/src/styles/tokens.css`, `web/src/theme/accents.ts` | candidates ready | 6 candidates at `/polish?topic=room`; waiting for the owner |
 | STATES-1 | Preview highlights and guides do not follow the selected accent; hover over a preview shows a different focus colour | G-STATES | `web/src/dev/polish/topics/states-*`; lease: `web/src/ui/diagram/**`, `web/src/ui/*.module.css` | working | |
 | STATES-2 | Focus disappears on checked switches; compare live options for field and button focus and highlight | G-STATES | as STATES-1 | working | |
 | STATES-3 | Dislikes the sidebar Selected style (vertical bar and fading gradient) in the chapters list and the new dialogs | G-STATES | as STATES-1; lease: `web/src/ui/navigation.module.css`, `web/src/ui/options/options.module.css` | working | |
@@ -92,7 +92,7 @@ for a lease before editing one, and reports when it is released.
 
 | File or folder | Held by | Since | For |
 |---|---|---|---|
-| `web/src/ui/QOverlays.tsx`, `web/src/ui/options/QOptionsDialog.tsx`; also `web/src/state/store/helpers.ts`, `Ribbon.tsx` mount lines, Book Options and Impose Options dialog wiring, `web/e2e/08-layout-and-dialogs.spec.ts` | G-FIELDS | 2026-12-12 | FIELDS-1: keep the parent dialog mounted and suspended while its child is open |
+| `web/src/ui/QOverlays.tsx`, `web/src/ui/options/QOptionsDialog.tsx`, `QOptionsField.tsx`, `optionsTypes.ts`; also `web/src/state/store/helpers.ts`, `Ribbon.tsx` mount lines, Book Options and Impose Options dialog wiring, `web/e2e/08-layout-and-dialogs.spec.ts` | G-FIELDS | 2026-12-12 | FIELDS-1: keep the parent dialog mounted and suspended while its child is open |
 
 ## Gates
 
