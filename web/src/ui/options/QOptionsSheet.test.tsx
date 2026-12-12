@@ -4,6 +4,7 @@ import {
   extractTestIdFromSelector,
   findFieldOwner,
   findSectionForSelector,
+  handleRovingKeyDown,
   normalizeLinkParts,
   normalizeNotes,
   type OptionsBoundsMap,
@@ -12,6 +13,7 @@ import {
   QOptionsSheet,
   resolveOffState,
   resolveTargetView,
+  type RovingKeyEvent,
   walkSectionFields,
 } from './index';
 
@@ -489,7 +491,7 @@ describe('QOptionsSheet', () => {
     expect(html).toMatch(/data-testid="input-parent-off-child"[^>]*disabled=""/);
   });
 
-  it('renders QOptionsDialog subjects rail with valid ARIA listbox groups, null-active tabbable fallback, and side tabs', () => {
+  it('renders QOptionsDialog subjects rail with inline customRow ordering and valid ARIA listbox ownership', () => {
     const sections: readonly OptionsSectionDef<DemoValues>[] = [
       {
         id: 'art',
@@ -512,6 +514,7 @@ describe('QOptionsSheet', () => {
         values={BASE_VALUES}
         onChange={() => {}}
         sideTop={<div data-testid="demo-side-top">Custom side banner</div>}
+        sideBottom={<div data-testid="demo-side-bottom">Pinned readout</div>}
         subjects={{
           label: 'Book pages',
           tabsLabel: 'Page settings',
@@ -519,26 +522,187 @@ describe('QOptionsSheet', () => {
           onSelect: () => {},
           top: <button type="button" data-testid="demo-add-page">Add page</button>,
           items: () => [
-            { id: 'title', label: 'Title page', group: 'Front', testId: 'subj-title' },
-            { id: 'dedication', label: 'Dedication', group: 'Front', testId: 'subj-ded' },
-            { id: 'end', label: 'End page', group: 'Back', off: true, testId: 'subj-end' },
-            { customRow: <span data-testid="subj-custom">2 blank pages</span> },
+            { id: 'front-blanks', customRow: <span data-testid="subj-front-blanks">2 blank pages</span> },
+            { id: 'title', label: 'Title page', testId: 'subj-title' },
+            {
+              id: 'contents',
+              customRow: (
+                <div data-testid="subj-contents">
+                  Contents <button type="button">Book Options</button>
+                </div>
+              ),
+            },
+            { id: 'end', label: 'End page', off: true, testId: 'subj-end' },
           ],
         }}
       />,
     );
 
-    // Valid listbox semantics: `subjects.top` and `customRow` stay outside `role="listbox"`,
-    // groups use `role="group"`, and with `activeId: null` the first option receives `tabindex="0"`.
-    expect(html).toContain('role="listbox"');
-    expect(html).toContain('role="group"');
+    // Inline physical book order is preserved: front-blanks -> title -> contents -> end.
+    const idxFront = html.indexOf('data-testid="subj-front-blanks"');
+    const idxTitle = html.indexOf('data-testid="subj-title"');
+    const idxContents = html.indexOf('data-testid="subj-contents"');
+    const idxEnd = html.indexOf('data-testid="subj-end"');
+    expect(idxFront).toBeGreaterThan(-1);
+    expect(idxTitle).toBeGreaterThan(idxFront);
+    expect(idxContents).toBeGreaterThan(idxTitle);
+    expect(idxEnd).toBeGreaterThan(idxContents);
+
+    // Valid ARIA listbox semantics: listbox owns ONLY the role="option" IDs via aria-owns;
+    // customRows and interactive buttons inside customRows are NOT owned by the listbox.
+    const ownsMatch = /role="listbox"[^>]*aria-owns="([^"]+)"/.exec(html);
+    expect(ownsMatch).not.toBeNull();
+    const ownedIds = ownsMatch![1].split(/\s+/);
+    expect(ownedIds).toHaveLength(2);
+    for (const id of ownedIds) {
+      expect(html).toContain(`id="${id}"`);
+      const optRegex = new RegExp(`id="${id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"[^>]*role="option"`);
+      expect(html).toMatch(optRegex);
+    }
+
     expect(html).toContain('data-testid="demo-add-page"');
     expect(html).toContain('data-testid="demo-side-top"');
-    expect(html).toContain('data-testid="subj-custom"');
+    expect(html).toContain('data-testid="demo-side-bottom"');
     expect(html).toMatch(/tabindex="0"[^>]*data-subject-option="title"/);
-    expect(html).toMatch(/tabindex="-1"[^>]*data-subject-option="dedication"/);
+    expect(html).toMatch(/tabindex="-1"[^>]*data-subject-option="end"/);
     expect(html).toMatch(/role="tablist"[^>]*aria-orientation="horizontal"/);
     expect(html).toContain('data-side-tab="art"');
     expect(html).toContain('data-side-tab="text"');
+  });
+
+  it('handles roving arrow/Home/End keyboard navigation from the focused item and ignores modified chords', () => {
+    const ids = ['opener', 'heads', 'openings', 'pages'] as const;
+    const focusedCalls: string[] = [];
+    const selectedCalls: string[] = [];
+
+    const makeElement = (attr: string, value: string | null) => ({
+      getAttribute: (a: string) => (a === attr ? value : null),
+      closest: (sel: string) => (value && sel === `[${attr}]` ? { getAttribute: () => value } : null),
+      focus: () => {
+        if (value) focusedCalls.push(value);
+      },
+    });
+
+    const makeContainer = (attr: string) => ({
+      querySelector: (sel: string) => {
+        const m = new RegExp(`\\[${attr}="([^"]+)"\\]`).exec(sel);
+        return m ? (makeElement(attr, m[1]) as unknown as HTMLElement) : null;
+      },
+    });
+
+    const fire = (
+      opts: {
+        key: string;
+        focusedId?: string | null;
+        activeId?: string | null;
+        orientation?: 'horizontal' | 'vertical';
+        attr?: string;
+        altKey?: boolean;
+        ctrlKey?: boolean;
+        metaKey?: boolean;
+        shiftKey?: boolean;
+        fromCustomRow?: boolean;
+      },
+    ) => {
+      const attr = opts.attr ?? 'data-section-tab';
+      const container = makeContainer(attr);
+      let prevented = false;
+      const target = opts.fromCustomRow
+        ? ({ closest: () => null } as unknown as EventTarget)
+        : opts.focusedId !== undefined
+          ? (makeElement(attr, opts.focusedId) as unknown as EventTarget)
+          : (container as unknown as EventTarget);
+      const ev: RovingKeyEvent = {
+        key: opts.key,
+        altKey: opts.altKey,
+        ctrlKey: opts.ctrlKey,
+        metaKey: opts.metaKey,
+        shiftKey: opts.shiftKey,
+        target,
+        currentTarget: container,
+        preventDefault: () => {
+          prevented = true;
+        },
+      };
+      const next = handleRovingKeyDown(
+        ev,
+        ids,
+        opts.activeId ?? 'opener',
+        opts.orientation ?? 'vertical',
+        (id) => selectedCalls.push(id),
+        attr,
+      );
+      return { next, prevented };
+    };
+
+    // Indexes from the focused item ('openings') rather than selected activeId ('opener').
+    const step = fire({ key: 'ArrowDown', focusedId: 'openings', activeId: 'opener' });
+    expect(step).toEqual({ next: 'pages', prevented: true });
+    expect(selectedCalls.at(-1)).toBe('pages');
+    expect(focusedCalls.at(-1)).toBe('pages');
+
+    // Wraps around from last to first and first to last.
+    expect(fire({ key: 'ArrowDown', focusedId: 'pages', activeId: 'opener' })).toEqual({
+      next: 'opener',
+      prevented: true,
+    });
+    expect(fire({ key: 'ArrowUp', focusedId: 'opener', activeId: 'pages' })).toEqual({
+      next: 'pages',
+      prevented: true,
+    });
+
+    // Home and End jump to ends on horizontal side tabs.
+    expect(
+      fire({
+        key: 'End',
+        focusedId: 'opener',
+        orientation: 'horizontal',
+        attr: 'data-side-tab',
+      }),
+    ).toEqual({ next: 'pages', prevented: true });
+    expect(
+      fire({
+        key: 'Home',
+        focusedId: 'pages',
+        orientation: 'horizontal',
+        attr: 'data-side-tab',
+      }),
+    ).toEqual({ next: 'opener', prevented: true });
+    expect(
+      fire({
+        key: 'ArrowRight',
+        focusedId: 'heads',
+        orientation: 'horizontal',
+        attr: 'data-side-tab',
+      }),
+    ).toEqual({ next: 'openings', prevented: true });
+
+    // Modified arrows/Home/End (Alt+ArrowLeft, Ctrl+ArrowDown, Meta+Home, Shift+End) are ignored.
+    const beforeSelected = selectedCalls.length;
+    expect(
+      fire({ key: 'ArrowLeft', focusedId: 'heads', orientation: 'horizontal', altKey: true }),
+    ).toEqual({ next: null, prevented: false });
+    expect(fire({ key: 'ArrowDown', focusedId: 'opener', ctrlKey: true })).toEqual({
+      next: null,
+      prevented: false,
+    });
+    expect(fire({ key: 'Home', focusedId: 'pages', metaKey: true })).toEqual({
+      next: null,
+      prevented: false,
+    });
+    expect(fire({ key: 'End', focusedId: 'opener', shiftKey: true })).toEqual({
+      next: null,
+      prevented: false,
+    });
+
+    // Events originating inside a non-option inline customRow are ignored.
+    expect(
+      fire({
+        key: 'ArrowDown',
+        attr: 'data-subject-option',
+        fromCustomRow: true,
+      }),
+    ).toEqual({ next: null, prevented: false });
+    expect(selectedCalls.length).toBe(beforeSelected);
   });
 });

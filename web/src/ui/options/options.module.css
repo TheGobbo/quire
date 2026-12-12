@@ -589,13 +589,29 @@
   font-weight: var(--q-weight-regular);
 }
 
+.optRailItemIndented {
+  width: calc(100% - var(--q-space-3));
+  margin-inline-start: var(--q-space-3);
+}
+
+.optRailLeading {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+}
+
 .optRailText {
   flex: 1;
   min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .optRailMeta {
   flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--q-space-1);
   font-size: var(--q-text-xs);
   line-height: var(--q-leading-xs);
   font-weight: var(--q-weight-regular);
@@ -613,14 +629,33 @@
 
 .optRailTop {
   flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--q-space-1);
   margin-block-end: var(--q-space-2);
 }
 
+.optRailBottom {
+  flex: none;
+  margin-block-start: var(--q-space-1);
+}
+
+.optPhoneRail {
+  flex: none;
+  min-width: 0;
+}
+
 .optRailList,
-.optRailGroup {
+.optRailGroup,
+.optRailItemStack {
   display: flex;
   flex-direction: column;
   gap: var(--q-space-05);
+  min-width: 0;
+}
+
+.optRailCustomRow {
+  flex: none;
   min-width: 0;
 }
 
@@ -816,6 +851,15 @@
 }
 
 /* Keep --q-bleed around the settings scroller so outward Focus Halo (3px + 4px) never clips. */
+.optScrollWrap {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+}
+
 .optScroll {
   flex: 1 1 0;
   min-height: 0;
@@ -827,6 +871,13 @@
   padding-inline: var(--q-bleed);
   padding-block: var(--q-bleed) var(--q-space-4);
   scroll-padding-block: var(--q-space-3);
+}
+
+.optSideBottom {
+  flex: none;
+  min-width: 0;
+  padding-block-start: var(--q-space-2);
+  border-block-start: var(--q-border-w) solid var(--q-border-subtle);
 }
 
 .optScroll::-webkit-scrollbar {
@@ -1140,11 +1191,18 @@
   }
 
   .optRailTop {
+    flex-direction: row;
     margin-block-end: 0;
   }
 
+  .optRailItemIndented {
+    width: auto;
+    margin-inline-start: 0;
+  }
+
   .optRailList,
-  .optRailGroup {
+  .optRailGroup,
+  .optRailItemStack {
     flex-direction: row;
     align-items: center;
     gap: var(--q-space-1);
@@ -1203,6 +1261,10 @@
     height: 116px;
   }
 
+  .optStage[data-low-stage] > .optFigure {
+    height: auto;
+  }
+
   .optStageFoot {
     gap: var(--q-space-1) var(--q-space-2);
     min-height: 0;
@@ -1232,6 +1294,10 @@
   .optFigure {
     height: 138px;
   }
+
+  .optStage[data-low-stage] > .optFigure {
+    height: auto;
+  }
 }
 
 /* Portrait phone with soft keyboard open: single vertical scroller, stage unpinned. */
@@ -1252,6 +1318,7 @@
   }
 
   :global(:root[data-kb-open='true']) .optSide,
+  :global(:root[data-kb-open='true']) .optScrollWrap,
   :global(:root[data-kb-open='true']) .optScroll {
     flex: none;
     overflow: visible;
@@ -1303,6 +1370,10 @@
     height: 132px;
   }
 
+  .optStage[data-low-stage] > .optFigure {
+    height: auto;
+  }
+
   .optBody:has(> .optStage:not([data-collapsed='true'])) {
     display: flex;
     flex-direction: column;
@@ -1320,6 +1391,7 @@
   }
 
   .optBody:has(> .optStage:not([data-collapsed='true'])) > .optSide,
+  .optBody:has(> .optStage:not([data-collapsed='true'])) .optScrollWrap,
   .optBody:has(> .optStage:not([data-collapsed='true'])) .optScroll {
     flex: none;
     overflow: visible;

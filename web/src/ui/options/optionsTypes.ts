@@ -298,6 +298,14 @@ export interface OptionsPreviewConfig<
   pendingLabel?: string;
   /** Optional resolver returning another view id to outline when a hovered part prints elsewhere. */
   offViewForPart?: (part: TPart, currentView: TView, values: V) => TView | null;
+  /** Lets the preview stage take its natural content height on phone (e.g. Split volume bar). */
+  low?: boolean;
+  /** Controlled active view id (optional; defaults to internal `useOptionsState`). */
+  view?: TView;
+  /** Called whenever the active view changes (manual tab click or focus/section follow). */
+  onViewChange?: (view: TView) => void;
+  /** Optional external active link part merged ahead of sheet hover/focus (e.g. pinned footer controls). */
+  activePartOverride?: TPart | null;
   render: (
     ctx: OptionsPreviewRenderContext<V, TPart, TView>,
   ) => OptionsPreviewRenderResult;
@@ -306,12 +314,18 @@ export interface OptionsPreviewConfig<
 export interface OptionsSubjectItem {
   id?: string;
   label?: string;
+  ariaLabel?: string;
+  leading?: ReactNode;
   meta?: ReactNode;
   group?: string;
   off?: boolean;
+  indented?: boolean;
+  className?: string;
   testId?: string;
-  /** Non-selectable custom row inside the subject rail (e.g. blank-page readout). */
+  /** Non-selectable custom row rendered inline in physical order (outside ARIA listbox ownership). */
   customRow?: ReactNode;
+  /** Optional decorative sibling rendered immediately after this option (e.g. chapter gap, insert mark). */
+  afterRow?: ReactNode;
 }
 
 export interface OptionsSubjectsConfig<V> {
@@ -320,8 +334,12 @@ export interface OptionsSubjectsConfig<V> {
   activeId: string | null;
   onSelect: (id: string) => void;
   top?: ReactNode;
+  bottom?: ReactNode;
   head?: ReactNode;
   tabsLabel?: string;
+  listTestId?: string;
+  /** Optional phone-only rail replacement (e.g. picker bar + modal QSheet for long subject lists). */
+  phoneRail?: ReactNode;
 }
 
 export interface OptionsResetConfig {
@@ -373,8 +391,20 @@ export interface OptionsDialogConfig<
   float?: ReactNode;
   /** Optional content rendered at the top of the settings scroller above the active section. */
   sideTop?: ReactNode;
+  /** Optional content pinned at the bottom of the settings column below the scroll region. */
+  sideBottom?: ReactNode;
+  /** Optional content rendered immediately after the preview stage (e.g. phone readout strip). */
+  stageAfter?: ReactNode;
+  /** Optional `data-testid` placed on the dialog body wrapper. */
+  workspaceTestId?: string;
+  /** Marks the dialog workspace `aria-busy` while an async batch mutation runs. */
+  ariaBusy?: boolean;
   /** Initial section id when opening the dialog. */
   initialSectionId?: string;
+  /** Controlled active section id (optional; defaults to internal `useOptionsState`). */
+  sectionId?: string;
+  /** Called whenever the active section changes. */
+  onSectionChange?: (id: string) => void;
   /** Optional CSS selector (e.g. from Command Palette spotlight) whose owning section should open. */
   revealSelector?: string | null;
   /** Called right before switching sections or closing so callers can flush buffered text drafts. */

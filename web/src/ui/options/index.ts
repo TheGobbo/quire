@@ -1,4 +1,9 @@
-export { QOptionsDialog, type QOptionsDialogProps } from './QOptionsDialog';
+export {
+  handleRovingKeyDown,
+  QOptionsDialog,
+  type QOptionsDialogProps,
+  type RovingKeyEvent,
+} from './QOptionsDialog';
 export { QOptionsField, QOptionsNote, type QOptionsFieldProps, type QOptionsNoteProps } from './QOptionsField';
 export { QOptionsSheet, type QOptionsSheetProps } from './QOptionsSheet';
 export {

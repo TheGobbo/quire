@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp } from '../icons';
 import { useUiLabels } from '../labels';
 import { QButton } from '../QButton';
@@ -14,6 +14,7 @@ import {
   type OptionsDialogConfig,
   type OptionsFieldDef,
   type OptionsPreviewPartAttrs,
+  type OptionsSubjectItem,
 } from './optionsTypes';
 import { QOptionsSheet } from './QOptionsSheet';
 import { useOptionsState } from './useOptionsState';
@@ -21,18 +22,53 @@ import styles from './options.module.css';
 
 const NARROW_RAIL_QUERY = '(max-width: 1024px)';
 
-function handleRovingKeyDown(
-  ev: React.KeyboardEvent<HTMLElement>,
+export interface RovingKeyEvent {
+  key: string;
+  altKey?: boolean;
+  ctrlKey?: boolean;
+  metaKey?: boolean;
+  shiftKey?: boolean;
+  target: EventTarget | null;
+  currentTarget: Pick<HTMLElement, 'querySelector'>;
+  preventDefault: () => void;
+}
+
+function escapeAttrValue(value: string): string {
+  if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') {
+    return CSS.escape(value);
+  }
+  return value.replace(/["\\]/g, '\\$&');
+}
+
+/**
+ * Roving arrow / `Home` / `End` keyboard navigation for `QOptionsDialog` rails and side tabs.
+ * Ignores modified chords (`Alt+ArrowLeft`, etc.), indexes from the currently focused item
+ * (falling back to `activeId`), and never hijacks keys inside inline custom rail rows.
+ */
+export function handleRovingKeyDown(
+  ev: RovingKeyEvent,
   ids: readonly string[],
   activeId: string | null,
   orientation: 'horizontal' | 'vertical',
   onSelect: (id: string) => void,
   selectorAttr: string,
-) {
-  if (ids.length < 2) return;
+): string | null {
+  if (ids.length < 2) return null;
+  if (ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey) return null;
+
+  const targetEl = ev.target as {
+    closest?: (sel: string) => { getAttribute?: (attr: string) => string | null } | null;
+  } | null;
+  const focusedItem = targetEl?.closest?.(`[${selectorAttr}]`) ?? null;
+  if (!focusedItem && ev.target && (ev.target as unknown) !== (ev.currentTarget as unknown)) {
+    return null;
+  }
+
+  const focusedId = focusedItem?.getAttribute?.(selectorAttr) ?? null;
+  const anchorId = focusedId && ids.includes(focusedId) ? focusedId : activeId;
   const prevKey = orientation === 'horizontal' ? 'ArrowLeft' : 'ArrowUp';
   const nextKey = orientation === 'horizontal' ? 'ArrowRight' : 'ArrowDown';
-  const foundIdx = activeId ? ids.indexOf(activeId) : 0;
+  const foundIdx = anchorId ? ids.indexOf(anchorId) : 0;
   const currentIdx = foundIdx >= 0 ? foundIdx : 0;
 
   let nextIdx = -1;
@@ -40,15 +76,16 @@ function handleRovingKeyDown(
   else if (ev.key === prevKey) nextIdx = (currentIdx - 1 + ids.length) % ids.length;
   else if (ev.key === 'Home') nextIdx = 0;
   else if (ev.key === 'End') nextIdx = ids.length - 1;
-  if (nextIdx < 0) return;
+  if (nextIdx < 0) return null;
 
   ev.preventDefault();
   const targetId = ids[nextIdx];
   onSelect(targetId);
   const btn = ev.currentTarget.querySelector<HTMLElement>(
-    `[${selectorAttr}="${CSS.escape(targetId)}"]`,
+    `[${selectorAttr}="${escapeAttrValue(targetId)}"]`,
   );
   btn?.focus();
+  return targetId;
 }
 
 export type QOptionsDialogProps<
@@ -85,13 +122,20 @@ export function QOptionsDialog<
   dirtyGuard,
   float,
   sideTop,
+  sideBottom,
+  stageAfter,
+  workspaceTestId,
+  ariaBusy,
   initialSectionId,
+  sectionId: controlledSectionId,
+  onSectionChange,
   revealSelector,
   onFlushDrafts,
 }: QOptionsDialogProps<V, TPart, TView>) {
   const phone = usePhoneLayout();
   const narrowRail = useMediaQuery(NARROW_RAIL_QUERY);
   const uiLabels = useUiLabels();
+  const railUid = useId();
 
   const state = useOptionsState({
     open,
@@ -99,6 +143,8 @@ export function QOptionsDialog<
     values,
     preview,
     initialSectionId,
+    controlledSectionId,
+    onSectionChange,
     revealSelector,
     onChange,
     onFlushDrafts,
@@ -293,6 +339,14 @@ export function QOptionsDialog<
 
   const renderRail = () => {
     if (subjects) {
+      if (phone && subjects.phoneRail) {
+        return (
+          <div className={styles.optPhoneRail} data-q-slot="options-phone-rail">
+            {subjects.phoneRail}
+          </div>
+        );
+      }
+
       const items = subjects.items(values);
       const selectableIds = items
         .filter((it) => !it.customRow && Boolean(it.id))
@@ -302,39 +356,108 @@ export function QOptionsDialog<
           ? subjects.activeId
           : (selectableIds[0] ?? null);
 
-      const customRows: React.ReactNode[] = [];
-      const groups: Array<{ label?: string; options: typeof items }> = [];
+      const hasInlineNonOptions = items.some((it) => Boolean(it.customRow || it.afterRow));
+      type RailSegment =
+        | { kind: 'custom'; key: string; node: React.ReactNode }
+        | {
+            kind: 'group';
+            key: string;
+            domId: string;
+            label: string;
+            options: Array<{ item: OptionsSubjectItem; domId: string }>;
+          }
+        | { kind: 'option'; key: string; domId: string; item: OptionsSubjectItem };
+
+      const segments: RailSegment[] = [];
+      const ownedIds: string[] = [];
+      let optSeq = 0;
+      let grpSeq = 0;
+      let customSeq = 0;
+
       for (const item of items) {
         if (item.customRow) {
-          customRows.push(<div key={`custom-${customRows.length}`}>{item.customRow}</div>);
+          segments.push({
+            kind: 'custom',
+            key: item.id ?? `custom-${customSeq++}`,
+            node: item.customRow,
+          });
           continue;
         }
-        const curGroup = groups[groups.length - 1];
-        if (!curGroup || curGroup.label !== item.group) {
-          groups.push({ label: item.group, options: [item] });
+        const optDomId = `${railUid}-opt-${optSeq++}`;
+        if (item.group && !item.afterRow) {
+          const prev = segments[segments.length - 1];
+          if (prev && prev.kind === 'group' && prev.label === item.group) {
+            prev.options.push({ item, domId: optDomId });
+          } else {
+            const grpDomId = `${railUid}-grp-${grpSeq++}`;
+            ownedIds.push(grpDomId);
+            segments.push({
+              kind: 'group',
+              key: `grp-${item.group}-${grpSeq}`,
+              domId: grpDomId,
+              label: item.group,
+              options: [{ item, domId: optDomId }],
+            });
+          }
         } else {
-          curGroup.options = [...curGroup.options, item];
+          ownedIds.push(optDomId);
+          segments.push({
+            kind: 'option',
+            key: item.id ?? optDomId,
+            domId: optDomId,
+            item,
+          });
         }
       }
 
-      const renderOption = (item: (typeof items)[number], idx: number) => {
+      const renderOption = (item: OptionsSubjectItem, domId: string) => {
         const selected = item.id !== undefined && item.id === subjects.activeId;
         const tabbable = item.id !== undefined && item.id === tabbableId;
-        return (
+        const optionCls = [
+          styles.optRailItem,
+          item.off ? styles.optRailItemOff : '',
+          item.indented ? styles.optRailItemIndented : '',
+          item.className ?? '',
+        ]
+          .filter(Boolean)
+          .join(' ');
+        const btn = (
           <button
-            key={item.id ?? idx}
+            key={domId}
+            id={domId}
             type="button"
             role="option"
             aria-selected={selected}
+            aria-label={item.ariaLabel}
             tabIndex={tabbable ? 0 : -1}
             data-subject-option={item.id}
             data-testid={item.testId}
-            className={`${styles.optRailItem} ${item.off ? styles.optRailItemOff : ''}`}
+            className={optionCls}
             onClick={() => item.id && subjects.onSelect(item.id)}
           >
+            {item.leading && <span className={styles.optRailLeading}>{item.leading}</span>}
             <span className={styles.optRailText}>{item.label}</span>
             {item.meta && <span className={styles.optRailMeta}>{item.meta}</span>}
           </button>
+        );
+        if (!item.afterRow) return btn;
+        return (
+          <div key={`${domId}-wrap`} className={styles.optRailItemStack}>
+            {btn}
+            {item.afterRow}
+          </div>
+        );
+      };
+
+      const orientation = narrowRail ? 'horizontal' : 'vertical';
+      const onListKeyDown = (ev: React.KeyboardEvent<HTMLDivElement>) => {
+        handleRovingKeyDown(
+          ev,
+          selectableIds,
+          tabbableId,
+          orientation,
+          subjects.onSelect,
+          'data-subject-option',
         );
       };
 
@@ -349,39 +472,49 @@ export function QOptionsDialog<
           {subjects.top && <div className={styles.optRailTop}>{subjects.top}</div>}
           <div
             className={styles.optRailList}
-            role="listbox"
-            aria-label={subjects.label}
-            aria-orientation={narrowRail ? 'horizontal' : 'vertical'}
-            onKeyDown={(ev) =>
-              handleRovingKeyDown(
-                ev,
-                selectableIds,
-                tabbableId,
-                narrowRail ? 'horizontal' : 'vertical',
-                subjects.onSelect,
-                'data-subject-option',
-              )
-            }
+            role={hasInlineNonOptions ? undefined : 'listbox'}
+            aria-label={hasInlineNonOptions ? undefined : subjects.label}
+            aria-orientation={hasInlineNonOptions ? undefined : orientation}
+            data-testid={subjects.listTestId}
+            onKeyDown={onListKeyDown}
           >
-            {groups.map((grp, gIdx) =>
-              grp.label ? (
-                <div
-                  key={`grp-${grp.label}-${gIdx}`}
-                  className={styles.optRailGroup}
-                  role="group"
-                  aria-label={grp.label}
-                >
-                  <p className={styles.optRailLabel} aria-hidden="true">
-                    {grp.label}
-                  </p>
-                  {grp.options.map(renderOption)}
-                </div>
-              ) : (
-                grp.options.map(renderOption)
-              ),
+            {hasInlineNonOptions && (
+              <div
+                role="listbox"
+                aria-label={subjects.label}
+                aria-orientation={orientation}
+                aria-owns={ownedIds.length > 0 ? ownedIds.join(' ') : undefined}
+                className="q-sr-only"
+              />
             )}
+            {segments.map((seg) => {
+              if (seg.kind === 'custom') {
+                return (
+                  <div key={seg.key} className={styles.optRailCustomRow}>
+                    {seg.node}
+                  </div>
+                );
+              }
+              if (seg.kind === 'group') {
+                return (
+                  <div
+                    key={seg.key}
+                    id={seg.domId}
+                    className={styles.optRailGroup}
+                    role="group"
+                    aria-label={seg.label}
+                  >
+                    <p className={styles.optRailLabel} aria-hidden="true">
+                      {seg.label}
+                    </p>
+                    {seg.options.map((opt) => renderOption(opt.item, opt.domId))}
+                  </div>
+                );
+              }
+              return renderOption(seg.item, seg.domId);
+            })}
           </div>
-          {customRows}
+          {subjects.bottom && <div className={styles.optRailBottom}>{subjects.bottom}</div>}
         </div>
       );
     }
@@ -429,6 +562,12 @@ export function QOptionsDialog<
 
   const renderStage = () => {
     if (!preview || !previewResult) return null;
+    const hasBar = Boolean(
+      phone ||
+        state.availableViews.length > 1 ||
+        previewResult.tools ||
+        (!scaleInFoot && scaleBadge),
+    );
     const hasFoot = Boolean(
       previewResult.caption ||
         previewResult.note ||
@@ -442,47 +581,50 @@ export function QOptionsDialog<
         aria-label={preview.ariaLabel}
         data-view={state.activeView}
         data-collapsed={state.folded ? 'true' : undefined}
+        data-low-stage={preview.low ? '' : undefined}
         data-testid={preview.testId}
         data-q-slot="options-stage"
       >
-        <div className={styles.optStageBar} data-q-slot="preview-row">
-          {state.availableViews.length > 1 && (
-            <QSegmentedControl<TView>
-              value={state.activeView}
-              onChange={state.setActiveView}
-              ariaLabel={preview.viewSwitchAriaLabel ?? preview.ariaLabel}
-              testId={preview.viewSwitchTestId}
-              linkedValue={offViewTab}
-              options={state.availableViews.map((v) => ({
-                value: v.id,
-                label: v.label,
-                icon: v.icon,
-                testId: v.testId,
-              }))}
-            />
-          )}
-          <span className={styles.optStageTools}>
-            {!phone && previewResult.tools}
-            {!scaleInFoot && scaleBadge}
-            <QButton
-              variant="ghost"
-              size="xs"
-              className={styles.optFoldBtn}
-              icon={
-                state.folded ? (
-                  <ChevronDown size={14} aria-hidden="true" />
-                ) : (
-                  <ChevronUp size={14} aria-hidden="true" />
-                )
-              }
-              ariaLabel={toggleLabel}
-              title={toggleLabel}
-              ariaExpanded={!state.folded}
-              testId={labels?.previewToggleTestId ?? 'btn-toggle-options-preview'}
-              onClick={state.toggleFolded}
-            />
-          </span>
-        </div>
+        {hasBar && (
+          <div className={styles.optStageBar} data-q-slot="preview-row">
+            {state.availableViews.length > 1 && (
+              <QSegmentedControl<TView>
+                value={state.activeView}
+                onChange={state.setActiveView}
+                ariaLabel={preview.viewSwitchAriaLabel ?? preview.ariaLabel}
+                testId={preview.viewSwitchTestId}
+                linkedValue={offViewTab}
+                options={state.availableViews.map((v) => ({
+                  value: v.id,
+                  label: v.label,
+                  icon: v.icon,
+                  testId: v.testId,
+                }))}
+              />
+            )}
+            <span className={styles.optStageTools}>
+              {!phone && previewResult.tools}
+              {!scaleInFoot && scaleBadge}
+              <QButton
+                variant="ghost"
+                size="xs"
+                className={styles.optFoldBtn}
+                icon={
+                  state.folded ? (
+                    <ChevronDown size={14} aria-hidden="true" />
+                  ) : (
+                    <ChevronUp size={14} aria-hidden="true" />
+                  )
+                }
+                ariaLabel={toggleLabel}
+                title={toggleLabel}
+                ariaExpanded={!state.folded}
+                testId={labels?.previewToggleTestId ?? 'btn-toggle-options-preview'}
+                onClick={state.toggleFolded}
+              />
+            </span>
+          </div>
+        )}
 
         {phone && previewResult.phoneTools && !state.folded && (
           <div className={styles.optPhoneTools}>{previewResult.phoneTools}</div>
@@ -528,6 +670,8 @@ export function QOptionsDialog<
     );
   };
 
+  const hasTabs = hasSectionRail || Boolean(subjects && state.visibleSections.length > 1);
+
   const renderSide = () => (
     <div className={styles.optSide}>
       {subjects?.head && <div className={styles.optSideHead}>{subjects.head}</div>}
@@ -568,32 +712,35 @@ export function QOptionsDialog<
           })}
         </div>
       )}
-      <div
-        ref={setScrollNode}
-        className={styles.optScroll}
-        role="tabpanel"
-        aria-label={state.activeSection.label}
-        data-q-slot="options-scroll"
-      >
-        {sideTop}
-        <QOptionsSheet<V, TPart, TView>
-          section={state.activeSection}
-          values={values}
-          bounds={bounds}
-          hideHeading={Boolean(subjects) || state.visibleSections.length < 2}
-          onChange={(patch, field?: OptionsFieldDef<V, TPart, TView>) => {
-            resetClickedRef.current = false;
-            if (field) state.handleFieldChange(patch, field, state.activeSection);
-            else onChange(patch);
-          }}
-          onPartHover={state.setHoveredPart}
-          onFieldFocus={(field, partOverride, viewOverride) =>
-            state.handleFieldFocus(field, state.activeSection, partOverride, viewOverride)
-          }
-          onFieldBlur={() => state.setFocusedPart(null)}
-        />
+      <div className={styles.optScrollWrap}>
+        <div
+          ref={setScrollNode}
+          className={styles.optScroll}
+          role={hasTabs ? 'tabpanel' : undefined}
+          aria-label={hasTabs ? state.activeSection.label : undefined}
+          data-q-slot="options-scroll"
+        >
+          {sideTop}
+          <QOptionsSheet<V, TPart, TView>
+            section={state.activeSection}
+            values={values}
+            bounds={bounds}
+            hideHeading={Boolean(subjects) || state.visibleSections.length < 2}
+            onChange={(patch, field?: OptionsFieldDef<V, TPart, TView>) => {
+              resetClickedRef.current = false;
+              if (field) state.handleFieldChange(patch, field, state.activeSection);
+              else onChange(patch);
+            }}
+            onPartHover={state.setHoveredPart}
+            onFieldFocus={(field, partOverride, viewOverride) =>
+              state.handleFieldFocus(field, state.activeSection, partOverride, viewOverride)
+            }
+            onFieldBlur={() => state.setFocusedPart(null)}
+          />
+        </div>
+        <QScrollCue visible={sideScroll.canScrollBottom} />
       </div>
-      <QScrollCue visible={sideScroll.canScrollBottom} />
+      {sideBottom && <div className={styles.optSideBottom}>{sideBottom}</div>}
     </div>
   );
 
@@ -652,10 +799,16 @@ export function QOptionsDialog<
           : undefined
       }
     >
-      <div className={bodyClassName} data-q-slot="options-dialog-body">
+      <div
+        className={bodyClassName}
+        data-q-slot="options-dialog-body"
+        data-testid={workspaceTestId}
+        aria-busy={ariaBusy ? true : undefined}
+      >
         {float}
         {renderRail()}
         {renderStage()}
+        {stageAfter}
         {renderSide()}
       </div>
     </QDialog>
