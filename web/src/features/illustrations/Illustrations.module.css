@@ -135,7 +135,7 @@
 }
 
 .imageCropCanvas[data-link-accent] {
-  outline: 2px solid var(--q-guide-nonprint);
+  outline: 2px solid var(--q-figure-accent);
   outline-offset: 2px;
 }
 
@@ -189,6 +189,7 @@
 
 .cropFrame[data-link-accent] {
   border-width: 2px;
+  border-color: var(--q-figure-accent);
 }
 
 .cropFrame[data-refused] {
@@ -340,7 +341,7 @@
 }
 
 .mockPaper[data-link-accent] {
-  outline: 2px solid var(--q-guide-nonprint);
+  outline: 2px solid var(--q-figure-accent);
   outline-offset: 2px;
 }
 
@@ -353,6 +354,7 @@
 .pageMarginGuide[data-link-accent] {
   opacity: 1 !important;
   border-width: 2px;
+  border-color: var(--q-figure-accent);
 }
 
 .plateContainer {
@@ -405,6 +407,7 @@
 
 .askedOutline[data-link-accent] {
   border-width: 2px;
+  border-color: var(--q-figure-accent);
 }
 
 .pageImageFrame {
@@ -414,7 +417,7 @@
 }
 
 .pageImageFrame[data-link-accent] {
-  outline: 2px solid var(--q-guide-nonprint);
+  outline: 2px solid var(--q-figure-accent);
   outline-offset: 1px;
 }
 
@@ -443,7 +446,7 @@
 }
 
 .pageCaption[data-link-accent] {
-  outline: 1.5px solid var(--q-guide-nonprint);
+  outline: 1.5px solid var(--q-figure-accent);
   outline-offset: 2px;
   border-radius: 2px;
 }

@@ -55,8 +55,10 @@ export const PAPER = 'var(--q-paper-tint)';
 export const PAPER_RULE = 'var(--q-paper-border)';
 export const PAGE_INK = 'var(--q-paper-ink)';
 export const PAGE_INK_2 = 'var(--q-paper-ink-muted)';
-/* The accent on paper: `--q-accent` is too pale on cream paper in the dark theme. */
-export const PAPER_ACCENT = 'var(--q-guide-nonprint)';
+/* The accent on paper (`--q-accent` is too pale on cream paper in the dark theme): every mark,
+   hover and link highlight drawn on paper. Non-printing guides keep their own token. */
+export const PAPER_ACCENT = 'var(--q-figure-accent)';
+export const PAPER_GUIDE = 'var(--q-guide-nonprint)';
 export const BENCH_INK = 'var(--q-ink-primary)';
 export const BENCH_INK_2 = 'var(--q-ink-secondary)';
 export const BENCH_INK_3 = 'var(--q-ink-muted)';
@@ -408,7 +410,7 @@ export function SheetFigureLegend({
         <span className={styles.sheetLegendItem}>
           <svg width="18" height="12" viewBox="0 0 18 12" aria-hidden="true">
             <rect x="0.5" y="0.5" width="17" height="11" rx="1.5" fill={PAPER} stroke={PAPER_RULE} strokeWidth="0.7" />
-            <line x1="2.5" y1="6" x2="15.5" y2="6" stroke={PAPER_ACCENT} strokeWidth="1.3" strokeDasharray="4 2.5" />
+            <line x1="2.5" y1="6" x2="15.5" y2="6" stroke={PAPER_GUIDE} strokeWidth="1.3" strokeDasharray="4 2.5" />
           </svg>
           {t('impose.preview.legendFoldGuide')}
         </span>

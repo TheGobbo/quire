@@ -210,8 +210,8 @@
 }
 
 .leafCellLinked {
-  background: color-mix(in srgb, var(--q-guide-nonprint) 18%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--q-guide-nonprint) 55%, transparent);
+  background: color-mix(in srgb, var(--q-figure-accent) 18%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--q-figure-accent) 55%, transparent);
 }
 
 .excludedNotch {

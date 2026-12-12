@@ -668,7 +668,7 @@ test.describe('Impose & Sewing Options figures', () => {
     };
 
     // A drawn part is a named box over what it shows. Hovering the bench around the paper outlines
-    // no part; hovering a part outlines it.
+    // no part; hovering a part outlines it in the paper accent, the colour a linked part takes.
     const expectHoverOutlines = async (figure: Locator, part: Locator) => {
       await expect(part).toHaveCount(1);
       await figure.hover({ position: { x: 1, y: 1 } });
@@ -678,7 +678,7 @@ test.describe('Impose & Sewing Options figures', () => {
         );
       await expect.poll(outlined, 'parts outlined over the bench').toEqual([]);
       await hoverCenter(part);
-      await expect.poll(() => outlineIn(part, '--q-guide-nonprint')).toBe(true);
+      await expect.poll(() => outlineIn(part, '--q-figure-accent')).toBe(true);
       await page.mouse.move(1, 1);
     };
 

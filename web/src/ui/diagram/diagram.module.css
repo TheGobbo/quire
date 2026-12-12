@@ -1,6 +1,7 @@
 /* Shared schematic diagram kit: flat cream paper, parts placed in schematic units (--x-l, -t, -w, -h
    multiplied by --pz), body prose as clean bars, readable >= 11px serif words and UI tags, and
-   Linked-part dimension lines in non-photo blue. 100% --q-* tokens only. */
+   Linked-part dimension lines in non-photo blue. Hover and link highlights take the paper accent
+   (--q-figure-accent), one pair on every preview. 100% --q-* tokens only. */
 
 .dg {
   position: relative;
@@ -311,7 +312,7 @@
 }
 
 .dgPartClickable:hover:not([data-linked]) {
-  outline: var(--q-border-w) solid var(--q-guide-nonprint);
+  outline: var(--q-border-w) solid var(--q-figure-accent);
   outline-offset: var(--q-space-05);
 }
 
