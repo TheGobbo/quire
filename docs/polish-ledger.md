@@ -36,7 +36,7 @@ Design picks that apply across surfaces. Add a line when the owner decides one.
 | Preview highlights (hover, linked) use `--q-figure-accent`; guides (fold, trim, margin, crop) are muted ink, never blue | STATES-1, `741e56f`, `d809f0d` | `web/src/styles/tokens.css` (`--q-figure-accent`, `--q-guide-nonprint`), `web/src/styles/previewHighlights.test.ts` |
 | A spotlight or tutorial ring takes the shape of its target (the target's corner radii plus the ring inset); it never clips a corner | TUT-2, `6ba2605` | `web/src/features/tutorial/TutorialRing.tsx` |
 | A review that rewrites text (Smart Typography, Find & Replace) offers one Now / After switch in the Text view header; After shows the replacement in place | TYPO-2, `1045101` | `web/src/features/canvas/TextEditView.tsx`, `web/src/features/canvas/InlineRuns.tsx` |
-| A number field steps with the plain wheel only after the mouse pointer has moved onto it and then rested, with no wheel and no scroll since, so scrolling a dialog never changes a value in passing; Ctrl+wheel steps at once | FIELDS-2, `3a640ae`, `19633af` | `web/src/ui/scroll.ts`, `web/src/ui/QNumberInput.tsx` |
+| A number field steps with the plain wheel only after the mouse pointer has travelled at least 3px over it and then rested, with no wheel and no scroll since, so scrolling a dialog never changes a value in passing; Ctrl+wheel steps at once | FIELDS-2, `3a640ae`, `19633af`, `ce747c0` | `web/src/ui/scroll.ts`, `web/src/ui/QNumberInput.tsx` |
 | A notice sits bottom centre and is tinted by its tone, on every surface; with a dialog open it centres in that dialog's band | SMALL-1, `6333efa` | `web/src/ui/QPrimitives.tsx`, `web/src/ui/overlays.module.css` |
 | A selected row is a tint with an edge, the same everywhere (tree, book folders, volume cards, options rails, tutorial lists); no bar, no fading gradient | STATES-3, `e24eac1` | `web/src/styles/tokens.css` (`--q-selected-bg`, `--q-selected-edge`) |
 | A colour choice is a row of discs with the name of the picked one, through `QSwatchPicker`; the plus disc picks a custom colour | FIELDS-3, `499e6c1` | `web/src/ui/QSwatchPicker.tsx` |
@@ -111,7 +111,6 @@ for a lease before editing one, and reports when it is released.
 | File or folder | Held by | Since | For |
 |---|---|---|---|
 | `web/src/features/illustrations/**` (own path) | G-ILLUS | 2026-12-12 | behaviour candidates for the resolution notice: temporary `data-polish-illus-notice` read, working tree only |
-| `web/src/ui/scroll.ts`, `web/src/ui/scroll.test.ts`, `web/e2e/11-dogfooding-craft-dialogs.spec.ts` | G-FIELDS | 2026-12-12 | second review: a travel threshold before a field arms, tests |
 | `web/e2e/06-craft-editors.spec.ts` | G-TYPO | 2026-12-12 | second review: whole-block mark check, deletions as `<del>` |
 | `web/src/ui/QPrimitives.tsx` | G-SMALL | 2026-12-12 | behaviour candidates for a notice over a dialog: temporary `data-polish-small-notice-dialog` read, working tree only |
 | `web/src/features/tutorial/**` (own path) | G-TUTORIAL | 2026-12-12 | behaviour candidates for the Nudge step: temporary `data-polish-tutorial-nudge-flow` read in `steps.ts`, working tree only |
