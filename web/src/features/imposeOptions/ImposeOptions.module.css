@@ -273,43 +273,27 @@
   background-color: var(--q-figure-accent);
 }
 
-.dgTick {
-  position: absolute;
-  left: calc(var(--x-l) * var(--pz));
-  top: calc(var(--x-t) * var(--pz));
-  width: 0;
-  height: 0;
-  border: 0 solid var(--q-paper-ink);
-  pointer-events: none;
+/* Printed mark stroke (fold, trim, spine bounds) at the core's position; the dash comes from
+   `markDash`. */
+.markStroke {
+  stroke: var(--q-paper-ink);
+  stroke-width: var(--q-border-w-strong);
+  fill: none;
 }
 
-.dgTickV {
-  height: calc(var(--x-len) * var(--pz));
-  border-inline-start-width: var(--q-border-w-strong);
+.markStrokeDark {
+  stroke: var(--q-paper-ink-muted);
 }
 
-.dgTickHz {
-  width: calc(var(--x-len) * var(--pz));
-  border-block-start-width: var(--q-border-w-strong);
+.markStrokeLight {
+  stroke: var(--q-paper-shade-deep);
 }
 
-.dgTickDashed {
-  border-style: dashed;
-}
-
-.dgTickDotted {
-  border-style: dotted;
-}
-
-.dgTickDark,
 .dgCrossDark {
-  border-color: var(--q-paper-ink-muted);
   color: var(--q-paper-ink-muted);
 }
 
-.dgTickLight,
 .dgCrossLight {
-  border-color: var(--q-paper-shade-deep);
   color: var(--q-paper-shade-deep);
 }
 
@@ -502,10 +486,10 @@
     background-color: CanvasText;
   }
 
-  .dgTick,
-  .dgTickDark,
-  .dgTickLight {
-    border-color: CanvasText;
+  .markStroke,
+  .markStrokeDark,
+  .markStrokeLight {
+    stroke: CanvasText;
   }
 
   .dgCross,

@@ -132,7 +132,9 @@ export function renderCreepDiagram({
   const suggestedCreepMm = summary?.suggested_creep_mm ?? null;
   const perSheet = Math.max(1, summary?.spine_fold_layers ?? 1);
   const values = ladder.length > 0 ? ladder : [0];
-  const bifolia = Math.max(values.length, imp.sheets_per_signature * perSheet);
+  // The ladder holds one entry per bifolium of the largest real signature; the spec's estimate
+  // stands in only until the engine replies.
+  const bifolia = ladder.length > 0 ? ladder.length : imp.sheets_per_signature * perSheet;
   const hasCreep = effectiveCreepMm > 0 && bifolia > 1;
   const mmUnit = t('unit.mm');
   const creepDimValue = formatDimMm(effectiveCreepMm, mmUnit, formatNumber, 2);
@@ -291,7 +293,6 @@ export function renderCreepDiagram({
   if (creepView === 'stacked') {
     const sampled = sampleBifoliumLadder(values, MAX_STACKED_SHEETS);
     const n = Math.max(1, sampled.length);
-    const folioSpec: ImpositionSpec = { ...imp, format: 'folio' };
     const realW = Math.max(1, model?.sheet_w ?? imp.sheet_width_mm);
     const realH = Math.max(1, model?.sheet_h ?? imp.sheet_height_mm);
     const K = IMPOSE_SHEET_LONG / Math.max(realW, realH);
@@ -301,24 +302,29 @@ export function renderCreepDiagram({
     const W = sheetW + (n - 1) * off;
     const H = sheetH + (n - 1) * off;
     const scale = createDiagramScale(ctx.box, W, H);
-    const g = computeSheetDiagramGeo(folioSpec, null, summary, ctx.box, specs, {
-      rotated: false,
-      side: 'front',
-      fitBox: { w: W * scale.pz + 20, h: H * scale.pz + 20 },
-    });
-    const drawn = hasCreep ? scale.scaled(specs.creep, effectiveCreepMm, g.cw * 0.24) : 0;
+    // Each layer is one bifolium: two pages side by side inside the sheet margin.
+    const realMargin = Math.max(0, imp.sheet_margin_mm ?? 0);
+    const mg =
+      realMargin > 0
+        ? scale.scaled(specs.sheetMargin, realMargin, Math.min(sheetW, sheetH) * 0.12)
+        : 0;
+    const pageW = Math.max(1, sheetW - 2 * mg) / 2;
+    const pageH = Math.max(1, sheetH - 2 * mg);
+    const leftCell: SheetRect = { l: mg, t: mg, w: pageW, h: pageH };
+    const rightCell: SheetRect = { l: mg + pageW, t: mg, w: pageW, h: pageH };
+    const drawn = hasCreep ? scale.scaled(specs.creep, effectiveCreepMm, pageW * 0.24) : 0;
     const maxLadder = values[values.length - 1] ?? effectiveCreepMm;
     const k = hasCreep && effectiveCreepMm * K > 0 ? drawn / (effectiveCreepMm * K) : 1;
     const scaleNoteText = hasCreep ? formatScaleNote({ t, formatNumber }, k) : null;
 
-    // Derive upright innermost spread labels from the engine model when available.
+    // The innermost spread's page numbers come from the engine; until it replies none are drawn.
     const validCells = (model?.cells ?? []).filter((c) => c.w > 0 && c.h > 0);
     const innerBifolium = Math.max(-1, ...validCells.map((c) => c.bifolium));
     const innerPair = validCells
       .filter((c) => c.bifolium === innerBifolium)
       .sort((a, b) => a.page_x - b.page_x);
-    const leftLabel = innerPair[0]?.label ?? g.cells[0]?.label ?? 4;
-    const rightLabel = innerPair[innerPair.length - 1]?.label ?? g.cells[1]?.label ?? 1;
+    const leftLabel = innerPair[0]?.label ?? null;
+    const rightLabel = innerPair.length > 1 ? innerPair[innerPair.length - 1].label : null;
 
     const frontOx = (n - 1) * off;
     const frontOy = (n - 1) * off;
@@ -349,13 +355,6 @@ export function renderCreepDiagram({
                   : 0;
             const shift = drawn * ratio;
             const innermost = layerIdx === n - 1;
-            const leftCell = g.cells[0]?.rect ?? { l: g.mg, t: g.mg, w: g.cw, h: g.ch };
-            const rightCell = g.cells[1]?.rect ?? {
-              l: g.mg + g.cw,
-              t: g.mg,
-              w: g.cw,
-              h: g.ch,
-            };
             const lb = pageTextBlock(leftCell);
             const rb = pageTextBlock(rightCell);
             return (
@@ -403,7 +402,7 @@ export function renderCreepDiagram({
                     h={lb.h}
                     testId={innermost ? 'impose-preview-creep-block' : undefined}
                   />
-                  {innermost && (
+                  {innermost && leftLabel !== null && (
                     <div
                       className={styles.dgBlockLabel}
                       style={boxVars({ l: ox + lb.l, t: oy + lb.t, w: lb.w, h: lb.h })}
@@ -424,7 +423,7 @@ export function renderCreepDiagram({
                     h={rb.h}
                     testId={innermost ? 'impose-preview-creep-block' : undefined}
                   />
-                  {innermost && (
+                  {innermost && rightLabel !== null && (
                     <div
                       className={styles.dgBlockLabel}
                       style={boxVars({ l: ox + rb.l, t: oy + rb.t, w: rb.w, h: rb.h })}
@@ -469,10 +468,7 @@ export function renderCreepDiagram({
   }
 
   // Sub-view: Creep Sheet (all cells on the innermost sheet of the largest signature).
-  const g = computeSheetDiagramGeo(imp, model, summary, ctx.box, specs, {
-    rotated,
-    side: 'front',
-  });
+  const g = computeSheetDiagramGeo(imp, model, ctx.box, specs, { rotated });
   const { scale } = g;
   const maxCellCreep = Math.max(0, ...g.cells.map((c) => Math.abs(c.creepDxMm)));
   const maxRefMm = maxCellCreep > 0 ? maxCellCreep : effectiveCreepMm;
@@ -490,8 +486,8 @@ export function renderCreepDiagram({
   const partL = partBlock
     ? hasCreep
       ? partBlock.l - drawnMax
-      : Math.max(0, g.spineX - scale.u(20))
-    : g.spineX - scale.u(20);
+      : Math.max(0, g.midX - scale.u(20))
+    : g.midX - scale.u(20);
   const partW = hasCreep
     ? Math.max(scale.u(DIAGRAM_DIM_PX), drawnMax)
     : scale.u(40);

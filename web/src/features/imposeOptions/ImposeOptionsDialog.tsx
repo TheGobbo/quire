@@ -23,10 +23,7 @@ import {
 } from './caliperStack';
 import { buildImposeOptionsSections } from './imposeOptions.options';
 import {
-  buildDefaultSewing,
   buildImposeDialogResetPatch,
-  IMPOSE_DIALOG_ENUM_DEFAULTS,
-  IMPOSE_SEWING_ENUM_DEFAULTS,
   type ImposeOptionsFormValues,
   type ImposePreviewLink,
   type ImposePreviewSide,
@@ -44,17 +41,14 @@ import { type CreepView, renderImposeOptionsPreview } from './ImposePreview';
 import { useImpositionPreview } from './useImpositionPreview';
 import styles from './ImposeOptions.module.css';
 
-export {
-  buildDefaultSewing,
-  buildImposeDialogResetPatch,
-  IMPOSE_DIALOG_ENUM_DEFAULTS,
-  IMPOSE_SEWING_ENUM_DEFAULTS,
-};
-
 // `preview_imposition` clamps `sheet_in_sig` to `sheets_in_sig - 1`, so any large index
 // always selects the exact innermost sheet of the newly planned signature.
 const INNER_SHEET_IN_SIG = 1024;
 
+/**
+ * Reports the view the shell drew. `onViewChange` covers tab clicks and section follows; the shell
+ * picks the view on open and on a reveal without calling it, so this catches those two.
+ */
 function PreviewViewSync({
   view,
   onView,
@@ -209,15 +203,13 @@ export function ImposeOptionsDialog() {
 
   const customSigsField = useBlurCommitField(
     imp?.custom_signatures?.join(', ') ?? '',
-    async (raw) => {
+    // `validate` has already refused a malformed draft before `save` runs.
+    async (raw, scope) => {
       if (!bounds) return false;
-      const parsed = parseCustomSigDraft(raw, bounds.sheets_per_signature, t);
-      if (parsed.error) {
-        setCustomSigsInvalid(true);
-        return false;
-      }
-      const ok = await updateImposition({ custom_signatures: parsed.list });
-      setCustomSigsInvalid(!ok);
+      const { list } = parseCustomSigDraft(raw, bounds.sheets_per_signature, t);
+      const ok = await updateImposition({ custom_signatures: list });
+      // A reply for another book or volume must not mark this dialog dirty.
+      if (studioCommitOpts.isScopeCurrent(scope)) setCustomSigsInvalid(!ok);
       return ok;
     },
     fallbackFieldError,
@@ -233,14 +225,10 @@ export function ImposeOptionsDialog() {
 
   const pageRangeField = useBlurCommitField(
     imp?.page_range ?? '',
-    async (raw) => {
-      const parsed = validatePageRangeDraft(raw, compiledTotalPages, t);
-      if (parsed.error) {
-        setPageRangeInvalid(true);
-        return false;
-      }
-      const ok = await updateImposition({ page_range: parsed.normalized });
-      setPageRangeInvalid(!ok);
+    async (raw, scope) => {
+      const { normalized } = validatePageRangeDraft(raw, compiledTotalPages, t);
+      const ok = await updateImposition({ page_range: normalized });
+      if (studioCommitOpts.isScopeCurrent(scope)) setPageRangeInvalid(!ok);
       return ok;
     },
     fallbackFieldError,
@@ -581,6 +569,7 @@ export function ImposeOptionsDialog() {
         testId: 'impose-options-preview',
         stageTestId: 'impose-preview-stage',
         pending: stale,
+        onViewChange: setRenderedView,
         pendingLabel: t('status.updating'),
         offViewForPart: (part, currentView) => viewForImposeLink(part, currentView),
         views: [

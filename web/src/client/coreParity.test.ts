@@ -633,7 +633,8 @@ describe('quire-core mirror parity', () => {
     expect(impRust).toContain('Self::Solid => "[] 0 d"');
     expect(impRust).toContain('Self::Dashed => "[2.5 2] 0 d"');
     expect(impRust).toContain('Self::Dotted => "[0.7 1.5] 0 d"');
-    // SVG preview dash patterns are scaled up for viewBox legibility, but variant semantics match:
+    // The preview draws its mark strokes with these CSS px dashes, scaled up for legibility; the
+    // variant semantics match the PDF:
     // solid has no dasharray, dashed has dash > gap, dotted has dash < gap.
     expect(markDash('solid')).toBeUndefined();
     const parseDash = (pattern: string | undefined) => {
