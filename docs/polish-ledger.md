@@ -29,6 +29,7 @@ Design picks that apply across surfaces. Add a line when the owner decides one.
 | The room is constant: surfaces do not take the accent. The accent shows in hairlines only: `--q-border-subtle` leans to the accent for every reader, and dialogs and sheets wear a thin accent top edge | ROOM-1, `4e4b2a9` | `web/src/styles/tokens.css` (`--q-border-subtle`, `--q-overlay-edge`) |
 | Preview highlights (hover, linked) use `--q-figure-accent`; guides (fold, trim, margin, crop) are muted ink, never blue | STATES-1, `741e56f`, `d809f0d` | `web/src/styles/tokens.css` (`--q-figure-accent`, `--q-guide-nonprint`), `web/src/styles/previewHighlights.test.ts` |
 | A spotlight or tutorial ring takes the shape of its target (the target's corner radii plus the ring inset); it never clips a corner | TUT-2, `6ba2605` | `web/src/features/tutorial/TutorialRing.tsx` |
+| A selected row is a tint with an edge, the same everywhere (tree, book folders, volume cards, options rails, tutorial lists); no bar, no fading gradient | STATES-3, `e24eac1` | `web/src/styles/tokens.css` (`--q-selected-bg`, `--q-selected-edge`) |
 
 ## Standing design principles
 
@@ -50,7 +51,7 @@ Design picks that apply across surfaces. Add a line when the owner decides one.
 | ROOM-1 | Room: Accent is too strong (default page looks pink all around); Room: Constant was too bland. Wanted: a constant room with small accent details | G-ROOM | `web/src/dev/polish/topics/room*`; lease: `web/src/styles/tokens.css`, `web/src/theme/accents.ts` | landed | D: constant room with accent hairlines (`4e4b2a9`) |
 | STATES-1 | Preview highlights and guides do not follow the selected accent; hover over a preview shows a different focus colour | G-STATES | `web/src/dev/polish/topics/states-*`; lease: `web/src/ui/diagram/**`, `web/src/ui/*.module.css` | landed | hover and linked highlights use `--q-figure-accent` (`741e56f`); fold, trim, margin and crop guides are ink (`d809f0d`) |
 | STATES-2 | Focus disappears on checked switches; compare live options for field and button focus and highlight | G-STATES | as STATES-1 | owner picked | E: quiet fields |
-| STATES-3 | Dislikes the sidebar Selected style (vertical bar and fading gradient) in the chapters list and the new dialogs | G-STATES | as STATES-1; lease: `web/src/ui/navigation.module.css`, `web/src/ui/options/options.module.css` | owner picked | F: tint with edge |
+| STATES-3 | Dislikes the sidebar Selected style (vertical bar and fading gradient) in the chapters list and the new dialogs | G-STATES | as STATES-1; lease: `web/src/ui/navigation.module.css`, `web/src/ui/options/options.module.css` | landed | F: tint with an edge, one rule for the tree, book folders, volume cards, options rails and the tutorial lists (`e24eac1`) |
 | LANDING-1 | A small unneeded scroll remains although the page almost fits the screen | G-LANDING | `web/index.html`, `web/public/**`, `web/src/features/landing/**`, `web/src/i18n/landing/**`, `web/e2e/00-landing-seo.spec.ts` | landed | C: gaps follow the window height; all 5 locales fit from about 900px tall (`30aacfe`) |
 | LANDING-2 | The drag split (seam) cannot be dragged far enough to the sides | G-LANDING | as LANDING-1 | landed | B: the seam travels 10 to 90% (`30aacfe`) |
 | LANDING-3 | The spread preview shows simulated depth instead of the flat book decided earlier | G-LANDING | as LANDING-1 | landed | spread plate re-rendered flat from the Studio (`0f0b672`) |
@@ -94,7 +95,7 @@ for a lease before editing one, and reports when it is released.
 
 | File or folder | Held by | Since | For |
 |---|---|---|---|
-| `web/src/styles/tokens.css`, focus and palette tests, `navigation.module.css`, `options/options.module.css`, `inputs.module.css`, `buttons.module.css`, `diagram.module.css`, `LeftPane.module.css`, `web/e2e/15-focus-rings.spec.ts` | G-STATES | 2026-12-12 | apply guides (ink), selected row (tint with edge), focus ring (quiet fields), one commit each |
+| `web/src/styles/tokens.css`, focus and palette tests, `inputs.module.css`, `buttons.module.css`, `global.css`, `web/e2e/15-focus-rings.spec.ts` | G-STATES | 2026-12-12 | apply focus ring (quiet fields) |
 | new `web/src/ui/QSwatchPicker.tsx` + `swatch.module.css`, `ui/index.ts` export, accent control in `SettingsDialog.tsx`, Accent ink control in `bookOptions/` | G-FIELDS | 2026-12-12 | apply swatches B (discs + name, plus disc opens a picker) |
 | `web/src/ui/QNumberInput.tsx` | G-FIELDS | 2026-12-12 | FIELDS-2 behaviour candidates: temporary `data-polish-fields-wheel` read, working tree only (`polishLeak.test.ts` is red until the owner picks) |
 
