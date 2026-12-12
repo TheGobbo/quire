@@ -856,7 +856,7 @@
   box-shadow: var(--q-focus-shadow-inset);
 }
 
-/* Keep --q-bleed around the settings scroller so outward Focus Halo (3px + 4px) never clips. */
+/* Keep --q-bleed around the settings scroller so the outward focus ring (2px gap + 2px) never clips. */
 .optScrollWrap {
   position: relative;
   display: flex;

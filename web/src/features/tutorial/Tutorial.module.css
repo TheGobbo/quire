@@ -613,7 +613,7 @@
 
 /* Ring tutorial target: crisp 2px solid --q-accent at 2px offset, zero halo wash. Its corners
    follow the target's own (set from script), so the ring never clips a rounded control or rounds
-   a square one. When the target itself carries an outward Halo keyboard focus mark, the ring
+   a square one. When the target itself carries its outward keyboard focus ring, the tutorial ring
    steps inside the control's edge so both marks stay legible without colliding. */
 .ring {
   position: fixed;
