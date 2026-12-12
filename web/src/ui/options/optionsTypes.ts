@@ -377,6 +377,11 @@ export interface OptionsDialogConfig<
   title: string;
   description?: string;
   size?: QDialogSize;
+  /**
+   * `compact`: one size whatever section is open (800 x 560, smaller only when the window is);
+   * a long section scrolls inside. Without it a dialog below `xl` takes its content's height.
+   */
+  fixedSize?: 'compact';
   testId?: string;
   sections: readonly OptionsSectionDef<V, TPart, TView>[];
   values: V;

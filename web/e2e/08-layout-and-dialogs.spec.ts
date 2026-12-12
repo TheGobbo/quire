@@ -228,6 +228,36 @@ test.describe('Pass 1 — Layout Invariants, Dialog Geometry & Unsaved-Work Guar
     await expect(page.getByTestId('imposed-sheet-stage')).toHaveCount(0);
   });
 
+  test('Studio Settings keeps one size on every section at desktop, laptop and phone widths', async ({
+    page,
+  }) => {
+    for (const viewport of [
+      { width: 1366, height: 768 },
+      { width: 1024, height: 768 },
+      { width: 390, height: 844 },
+    ]) {
+      await openStudio(page, viewport);
+      await page.getByTestId('btn-settings').click();
+      const dialog = page.getByTestId('settings-dialog');
+      await expect(dialog).toBeVisible();
+      const tabs = dialog.locator('[data-section-tab]');
+      const first = await dialog.boundingBox();
+      expect(first, `${viewport.width}x${viewport.height}`).not.toBeNull();
+      for (let i = 0; i < (await tabs.count()); i++) {
+        const tab = tabs.nth(i);
+        await tab.click();
+        await expect(tab).toHaveAttribute('aria-selected', 'true');
+        const box = await dialog.boundingBox();
+        const where = `${viewport.width}x${viewport.height} ${await tab.getAttribute('data-section-tab')}`;
+        expect(box?.width, where).toBe(first?.width);
+        expect(box?.height, where).toBe(first?.height);
+        expect(box?.y, where).toBe(first?.y);
+      }
+      await page.keyboard.press('Escape');
+      await expect(dialog).toBeHidden();
+    }
+  });
+
   test('unsaved-work red paths: beforeunload arms on edits, Cancel preserves book, Save .quire First exports archive, Replace proceeds', async ({
     page,
   }) => {

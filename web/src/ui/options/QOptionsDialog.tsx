@@ -111,6 +111,7 @@ export function QOptionsDialog<
   title,
   description,
   size = 'xl',
+  fixedSize,
   testId,
   sections,
   values,
@@ -337,7 +338,8 @@ export function QOptionsDialog<
     styles.optBody,
     hasRail ? styles.optHasRail : '',
     !preview ? styles.optPlain : '',
-    size !== 'xl' ? styles.optFitContent : '',
+    size !== 'xl' && !fixedSize ? styles.optFitContent : '',
+    fixedSize === 'compact' ? styles.optFixedCompact : '',
   ]
     .filter(Boolean)
     .join(' ');

@@ -519,6 +519,13 @@
   flex: 1 1 auto;
 }
 
+/* fixedSize="compact": the dialog keeps one size whatever section is open; only the window makes
+   it smaller. The body fills that height and the settings column scrolls inside it. */
+:global([data-q-slot='dialog']):has(.optFixedCompact) {
+  width: min(800px, calc(100vw - 32px - var(--q-guide-lane, 0px)));
+  height: min(560px, calc(100dvh - 32px - var(--q-guide-dock-bottom, 0px)));
+}
+
 /* ---- Left section / subject rail -------------------------------------------------------------- */
 
 .optRail {

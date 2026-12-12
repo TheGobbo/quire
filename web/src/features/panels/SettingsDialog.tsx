@@ -693,7 +693,8 @@ export function SettingsDialog() {
       open={settingsOpen}
       onOpenChange={setSettingsOpen}
       title={t('settings.title')}
-      size="lg"
+      size="md"
+      fixedSize="compact"
       testId="settings-dialog"
       sections={sections}
       values={values}
