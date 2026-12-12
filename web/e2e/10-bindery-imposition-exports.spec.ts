@@ -1,4 +1,4 @@
-import { expect, type Page, test } from './test';
+import { expect, type Locator, type Page, test } from './test';
 import { buildSampleEpub, buildSamplePdf, loadGrandChronicleEpub } from './fixtures';
 import {
   closeTutorialGuide,
@@ -6,6 +6,7 @@ import {
   expectValidSignaturesZip,
   importEpubFromWelcome,
   importPdfFromWelcome,
+  openOptionsSection,
   openStudio,
   readDownloadBuffer,
   startTutorialFromWelcome,
@@ -70,6 +71,7 @@ test.describe('Pass 3 — Bindery Marks, Test Print, Signatures Map Dialog & Bat
     const impDialog = page.getByTestId('impose-options-dialog');
     await expect(impDialog).toBeVisible();
 
+    await openOptionsSection(page, 'marks', 'impose-options-dialog');
     await page.getByTestId('select-mark-tone').click();
     await page.getByRole('option', { name: /Light gray/i }).click();
     await page.getByTestId('select-mark-line-style').click();
@@ -83,14 +85,14 @@ test.describe('Pass 3 — Bindery Marks, Test Print, Signatures Map Dialog & Bat
     await page.getByTestId('select-sewing-style').click();
     await page.getByRole('option', { name: /Micro-dot/i }).click();
 
-    // Live schematic preview renders SVG with updated marks; Reset Defaults clears unapplied drafts
-    // without colliding keys or duplicating either draft field.
-    await expect(page.getByTestId('impose-options-preview').locator('[data-tab] > svg').first()).toBeVisible();
+    // Live schematic preview renders the figure with updated marks; Reset Defaults drops refused
+    // drafts at once, as Book Options does, without colliding keys or duplicating either field.
+    await expect(page.getByTestId('impose-options-preview').locator('[data-tab]').first()).toBeVisible();
+    await openOptionsSection(page, 'signatures', 'impose-options-dialog');
     await page.getByTestId('input-custom-signatures').fill('999-bad');
     await page.getByTestId('input-page-range').fill('999-bad');
     await page.getByTestId('impose-options-reset').click();
-    await expect(impDialog.getByTestId('dialog-dirty-guard')).toBeVisible();
-    await impDialog.getByTestId('dialog-dirty-discard').click();
+    await expect(impDialog.getByTestId('dialog-dirty-guard')).toHaveCount(0);
     await expect(page.getByTestId('input-custom-signatures')).toHaveCount(1);
     await expect(page.getByTestId('input-page-range')).toHaveCount(1);
     await expect(page.getByTestId('input-custom-signatures')).toHaveValue('');
@@ -147,7 +149,7 @@ test.describe('Pass 3 — Bindery Marks, Test Print, Signatures Map Dialog & Bat
     // Page range (10-25) updates Signatures Map Dialog labels to reflect true source page numbers (pp. 10–25)
     await page.getByTestId('ribbon-impose-options').click();
     await page.getByTestId('input-page-range').fill('10-25');
-    await page.getByTestId('btn-apply-page-range').click();
+    await page.getByTestId('input-page-range').press('Enter');
     await page.getByTestId('impose-options-dialog').getByRole('button', { name: 'Close' }).click();
     await page.getByTestId('ribbon-signatures-map').click();
     await expect(page.getByTestId('sig-dialog-legend')).toContainText('Text (16)', { timeout: 20_000 });
@@ -193,13 +195,8 @@ test.describe('Pass 3 — Bindery Marks, Test Print, Signatures Map Dialog & Bat
     const expectStackedUpright = async () => {
       await page.getByTestId('impose-preview-creep-view-stacked').click();
       const stacked = page.getByTestId('impose-preview-creep-stacked');
-      await expect(stacked.locator('text').first()).toBeVisible();
-      const turns = await stacked.locator('text').evaluateAll((els) =>
-        els.map((el) => {
-          const m = (el as SVGGraphicsElement).getScreenCTM();
-          return m ? Math.round((Math.atan2(m.b, m.a) * 180) / Math.PI + 360) % 360 : -1;
-        }),
-      );
+      await expect(pageLabels(stacked).first()).toBeVisible();
+      const turns = await turnsOf(pageLabels(stacked));
       expect(turns.length).toBeGreaterThan(0);
       expect(turns.every((t) => t === 0)).toBe(true);
       await expect(stacked.getByTestId('impose-preview-turned-baseline')).toHaveCount(0);
@@ -246,6 +243,7 @@ test.describe('Pass 3 — Bindery Marks, Test Print, Signatures Map Dialog & Bat
     await expect(creep).toHaveAttribute('data-bifolia-per-sheet', '8');
     await expect(creep).toHaveAttribute('data-drawn-bifolia', '8');
     // Each page carries the engine's own shift: nested bifolia on one sheet creep by different amounts.
+    await openOptionsSection(page, 'creep', 'impose-options-dialog');
     const creepMm = page.getByTestId('input-creep-mm');
     await creepMm.fill('0.6');
     await creepMm.press('Enter');
@@ -273,6 +271,7 @@ test.describe('Pass 3 — Bindery Marks, Test Print, Signatures Map Dialog & Bat
     await page.getByTestId('ribbon-tab-impose').click();
     await page.getByTestId('ribbon-impose-options').click();
     await expect(page.getByTestId('impose-options-dialog')).toBeVisible();
+    await openOptionsSection(page, 'creep', 'impose-options-dialog');
 
     const creepMm = page.getByTestId('input-creep-mm');
     await creepMm.fill('0.3');
@@ -309,6 +308,25 @@ test.describe('Pass 3 — Bindery Marks, Test Print, Signatures Map Dialog & Bat
     await expect(creepMm).toHaveValue('0.3');
   });
 });
+
+/** The page numbers a figure draws. */
+function pageLabels(figure: Locator) {
+  return figure.locator('[data-page-label]');
+}
+
+/** Each element's turn on screen in whole degrees, from the CSS transforms on it and its ancestors. */
+function turnsOf(elements: Locator) {
+  return elements.evaluateAll((els) =>
+    els.map((el) => {
+      let m = new DOMMatrixReadOnly();
+      for (let node: Element | null = el; node; node = node.parentElement) {
+        const t = getComputedStyle(node).transform;
+        if (t && t !== 'none') m = new DOMMatrixReadOnly(t).multiply(m);
+      }
+      return Math.round((Math.atan2(m.b, m.a) * 180) / Math.PI + 360) % 360;
+    }),
+  );
+}
 
 /** Tutorial book open, tutorial closed, Impose tab shown; the fold is picked on the ribbon. */
 async function openTutorialImpose(page: Page, viewport: { width: number; height: number }, fold?: RegExp) {
@@ -347,6 +365,19 @@ async function translateOf(page: Page, testId: string) {
   });
 }
 
+/** Whether the element is outlined in the color of the CSS custom property `token`. */
+function outlineIn(target: Locator, token: string) {
+  return target.evaluate((el, name) => {
+    const probe = document.createElement('i');
+    probe.style.color = `var(${name})`;
+    el.append(probe);
+    const color = getComputedStyle(probe).color;
+    probe.remove();
+    const style = getComputedStyle(el);
+    return style.outlineStyle !== 'none' && style.outlineColor === color;
+  }, token);
+}
+
 /** Waits two animation frames, so style changes made now have been recalculated and painted. */
 async function nextFrames(page: Page) {
   await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
@@ -354,18 +385,21 @@ async function nextFrames(page: Page) {
 
 test.describe('Impose & Sewing Options figures', () => {
   const preview = (page: Page) => page.getByTestId('impose-options-preview');
-  const figure = (page: Page) => preview(page).locator('[data-tab] > svg');
+  const figure = (page: Page) => preview(page).locator('[data-tab]');
+  const stage = (page: Page) => page.getByTestId('impose-preview-stage');
 
-  test('figures label pages with numbers only, keep one viewBox per paper size, and swap without gliding', async ({
+  test('figures label pages with numbers only, draw each sheet in its own orientation, and swap without gliding', async ({
     page,
   }) => {
     await openTutorialImpose(page, { width: 1366, height: 800 });
-    // The dialog opens on the front of the first sheet, where the book's page 1 carries its mark.
+    // Front / Back opens on the front of the first sheet, where the book's page 1 carries its mark.
+    await page.getByTestId('impose-preview-sheet').click();
     await expect(page.getByTestId('impose-preview-sheet-face')).toHaveAttribute('data-side', 'front');
     await expect(page.getByTestId('impose-preview-sheet-face').getByTestId('impose-preview-page-one')).toHaveCount(1);
+    await openOptionsSection(page, 'creep', 'impose-options-dialog');
     await setField(page, 'input-creep-mm', '0.6');
 
-    // Every text in the Front/Back, Duplex and three Creep figures is a page number; the rest is in tips.
+    // Every page in the Front/Back, Duplex and three Creep figures is labelled with its number alone.
     const views: Array<[string, string | null]> = [
       ['impose-preview-sheet', null],
       ['impose-preview-duplex', null],
@@ -377,43 +411,46 @@ test.describe('Impose & Sewing Options figures', () => {
       await page.getByTestId(tab).click();
       if (view) await page.getByTestId(view).click();
       await expect(figure(page)).toBeVisible();
-      const texts = await figure(page).locator('text').allTextContents();
-      for (const text of texts) expect(text, `${view ?? tab}: figure text`).toMatch(/^\d+$/);
+      const labels = await pageLabels(figure(page)).allTextContents();
+      for (const label of labels) expect(label, `${view ?? tab}: page label`).toMatch(/^\d+$/);
     }
 
-    // One paper size keeps one viewBox in both orientations; Rotate view swaps it.
+    // A portrait sheet is drawn standing, so its frame is the landscape frame turned; Rotate view
+    // turns it back.
+    await openOptionsSection(page, 'layout', 'impose-options-dialog');
     await page.getByTestId('impose-preview-sheet').click();
     const face = page.getByTestId('impose-preview-sheet-face');
     await expect(face).toHaveAttribute('data-sheet-portrait', 'false');
-    const landscapeBox = await face.getAttribute('viewBox');
+    const landscapeFrame = (await face.getAttribute('data-frame'))!;
+    const [w, h] = landscapeFrame.split(' ');
     await page.getByTestId('sheet-orientation-portrait-dialog').click();
     await expect(face).toHaveAttribute('data-sheet-portrait', 'true');
     // The new layout swaps at once: nothing glides after an orientation change. Two frames give
     // a transition the style recalculation it needs to start, so a zero count is not luck.
     await nextFrames(page);
-    const transitions = await preview(page)
-      .locator('[data-tab]')
-      .evaluate((stage) => stage.getAnimations({ subtree: true }).filter((a) => a instanceof CSSTransition).length);
+    const transitions = await stage(page).evaluate(
+      (el) => el.getAnimations({ subtree: true }).filter((a) => a instanceof CSSTransition).length,
+    );
     expect(transitions, 'transitions after an orientation change').toBe(0);
-    expect(await face.getAttribute('viewBox')).toBe(landscapeBox);
+    await expect(face).toHaveAttribute('data-frame', `${h} ${w}`);
     await page.getByTestId('btn-rotate-preview').click();
     await expect(page.getByTestId('btn-rotate-preview')).toHaveAttribute('aria-pressed', 'true');
-    const [, , w, h] = landscapeBox!.split(' ');
-    await expect(face).toHaveAttribute('viewBox', `0 0 ${h} ${w}`);
+    await expect(face).toHaveAttribute('data-frame', landscapeFrame);
     await page.getByTestId('btn-rotate-preview').click();
-    await expect(face).toHaveAttribute('viewBox', landscapeBox!);
+    await expect(face).toHaveAttribute('data-frame', `${h} ${w}`);
     await page.getByTestId('sheet-orientation-landscape-dialog').click();
     await expect(face).toHaveAttribute('data-sheet-portrait', 'false');
+    await expect(face).toHaveAttribute('data-frame', landscapeFrame);
   });
 
   test('a creep change glides the blocks, and reduced motion moves them without a transition', async ({ page }) => {
     await openTutorialImpose(page, { width: 1366, height: 800 }, /Quarto/);
+    await openOptionsSection(page, 'creep', 'impose-options-dialog');
     await page.getByTestId('impose-preview-creep-tab').click();
     const sheet = page.getByTestId('impose-preview-creep-sheet');
     await expect(sheet).toBeVisible();
-    const stage = preview(page).locator('[data-tab]');
     const listen = () =>
-      stage.evaluate((el) => {
+      stage(page).evaluate((el) => {
         const w = window as unknown as { __glides: number };
         w.__glides = 0;
         el.addEventListener('transitionrun', (e) => {
@@ -445,10 +482,10 @@ test.describe('Impose & Sewing Options figures', () => {
         ['impose-preview-creep-tab', 'impose-preview-creep-sheet'],
       ] as const) {
         await page.getByTestId(tab).click();
-        const svg = page.getByTestId(svgId);
-        await expect(svg.locator('text')).toHaveCount(16);
+        const labels = pageLabels(page.getByTestId(svgId));
+        await expect(labels).toHaveCount(16);
         const c = (await corner.boundingBox())!;
-        const hits = await svg.locator('text').evaluateAll(
+        const hits = await labels.evaluateAll(
           (els, box) =>
             els
               .map((el) => ({ label: el.textContent, r: el.getBoundingClientRect() }))
@@ -488,25 +525,26 @@ test.describe('Impose & Sewing Options figures', () => {
       await page.getByTestId(tab).click();
       if (view) await page.getByTestId(view).click();
       await expect(paper).toHaveCount(1);
-      fills.add(await paper.getAttribute('fill'));
+      fills.add(await paper.evaluate((el) => getComputedStyle(el).backgroundColor));
     }
     expect([...fills], 'paper fill per figure').toHaveLength(1);
 
     // Under the text blocks lies only the paper: no page areas that move or shrink with creep.
+    await openOptionsSection(page, 'creep', 'impose-options-dialog');
     await page.getByTestId('impose-preview-creep-view-sheet').click();
     const sheet = page.getByTestId('impose-preview-creep-sheet');
     const background = () =>
-      sheet.evaluate((svg) =>
-        [...svg.querySelectorAll('rect')]
-          .filter((r) => !['none', 'transparent', null].includes(r.getAttribute('fill')))
-          .map((r) => {
-            const b = r.getBoundingClientRect();
-            return [r.getAttribute('fill'), ...[b.x, b.y, b.width, b.height].map(Math.round)].join();
-          }),
+      sheet.evaluate((root) =>
+        [...root.querySelectorAll('*')]
+          .map((el) => ({ fill: getComputedStyle(el).backgroundColor, b: el.getBoundingClientRect() }))
+          .filter(({ fill, b }) => b.width > 0 && b.height > 0 && fill !== 'transparent' && !/^rgba\(.*,\s*0\)$/.test(fill))
+          .map(({ fill, b }) => [fill, ...[b.x, b.y, b.width, b.height].map(Math.round)].join()),
       );
     const before = await background();
     expect(before, 'filled shapes on the Creep Sheet').toHaveLength(1);
     await setField(page, 'input-creep-mm', '6');
+    // The field hands back focus, so its linked part shows no accent while the shapes are compared.
+    await page.getByTestId('input-creep-mm').blur();
     await expect
       .poll(() => sheet.locator('[data-creep-mm]').evaluateAll((els) => Math.max(...els.map((e) => Number(e.getAttribute('data-creep-mm'))))))
       .toBeGreaterThan(1);
@@ -516,9 +554,10 @@ test.describe('Impose & Sewing Options figures', () => {
   test('the Not to scale chip shows only while a figure draws a shift larger than life', async ({ page }) => {
     await openTutorialImpose(page, { width: 390, height: 844 }, /Sextodecimo/);
     const chip = page.getByTestId('impose-preview-not-to-scale');
+    await openOptionsSection(page, 'duplex', 'impose-options-dialog');
     await page.getByTestId('impose-preview-duplex').click();
     const table = page.getByTestId('impose-preview-light-table');
-    await expect(table.locator('text').first()).toBeVisible();
+    await expect(pageLabels(table).first()).toBeVisible();
     await expect(chip).toHaveCount(0);
     const paperAt = async () => (await page.getByTestId('impose-preview-paper').boundingBox())!;
     const paperBefore = await paperAt();
@@ -529,7 +568,7 @@ test.describe('Impose & Sewing Options figures', () => {
     // The chip moves nothing and covers no page number.
     expect(await paperAt(), 'paper box after the chip appears').toEqual(paperBefore);
     const c = (await chip.boundingBox())!;
-    const hits = await table.locator('text').evaluateAll(
+    const hits = await pageLabels(table).evaluateAll(
       (els, box) =>
         els
           .map((el) => ({ label: el.textContent, r: el.getBoundingClientRect() }))
@@ -544,6 +583,7 @@ test.describe('Impose & Sewing Options figures', () => {
     await page.getByTestId('impose-preview-sheet').click();
     await expect(page.getByTestId('impose-preview-sheet-face')).toBeVisible();
     await expect(chip).toHaveCount(0);
+    await openOptionsSection(page, 'creep', 'impose-options-dialog');
     await page.getByTestId('impose-preview-creep-tab').click();
     await expect(page.getByTestId('impose-preview-creep-sheet')).toBeVisible();
     await expect(chip).toHaveCount(0);
@@ -555,14 +595,15 @@ test.describe('Impose & Sewing Options figures', () => {
     page,
   }) => {
     await openTutorialImpose(page, { width: 1366, height: 800 });
+    await openOptionsSection(page, 'duplex', 'impose-options-dialog');
     await page.getByTestId('impose-preview-duplex').click();
     const table = page.getByTestId('impose-preview-light-table');
     await expect(table).toHaveAttribute('data-sheet-portrait', 'false');
     const edge = page.getByTestId('impose-preview-turn-edge');
     await expect(edge).toHaveAttribute('data-edge', 'left');
-    await pickOption(page, 'select-flip-edge', 'Long edge');
+    await page.getByTestId('flip-edge-long').click();
     await expect(edge).toHaveAttribute('data-edge', 'top');
-    await pickOption(page, 'select-flip-edge', 'Short edge');
+    await page.getByTestId('flip-edge-short').click();
     await expect(edge).toHaveAttribute('data-edge', 'left');
 
     // The core says which way each offset moves the back seen through the paper.
@@ -596,14 +637,15 @@ test.describe('Impose & Sewing Options figures', () => {
       pane?.scrollTo({ top: pane.scrollHeight });
     });
     await edge.click();
-    await expect(flip).toBeFocused();
+    await expect(flip.locator(':focus')).toHaveCount(1);
     await expect(flip).toBeInViewport({ ratio: 1 });
 
     // A field accents the figure parts that show its effect; the field itself stays plain.
-    const backRects = page.getByTestId('impose-preview-back-blocks').locator('rect');
+    const registration = table.locator('[data-part="registration"]');
     await page.getByTestId('input-offset-x').hover();
     await expect(page.getByTestId('impose-preview-back-blocks')).toHaveAttribute('data-linked', '');
-    await expect(backRects.first()).toHaveAttribute('stroke', 'var(--q-guide-nonprint)');
+    await expect(registration).toHaveAttribute('data-linked', '');
+    await expect.poll(() => outlineIn(registration, '--q-figure-accent')).toBe(true);
 
     // Printer mode: Fronts only draws no back layer, Backs only no front blocks.
     await pickOption(page, 'select-duplex-mode', 'Fronts only');
@@ -625,43 +667,42 @@ test.describe('Impose & Sewing Options figures', () => {
       await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
     };
 
-    // Front / Back draws one solid page-usage contour per placed page cell; hovering the empty
-    // margin/canvas leaves it plain, while hovering a drawn page block highlights it.
+    // A drawn part is a named box over what it shows. Hovering the bench around the paper outlines
+    // no part; hovering a part outlines it.
+    const expectHoverOutlines = async (figure: Locator, part: Locator) => {
+      await expect(part).toHaveCount(1);
+      await figure.hover({ position: { x: 1, y: 1 } });
+      const outlined = () =>
+        figure.locator('[data-part]').evaluateAll((els) =>
+          els.filter((el) => getComputedStyle(el).outlineStyle !== 'none').map((el) => el.getAttribute('data-part')),
+        );
+      await expect.poll(outlined, 'parts outlined over the bench').toEqual([]);
+      await hoverCenter(part);
+      await expect.poll(() => outlineIn(part, '--q-guide-nonprint')).toBe(true);
+      await page.mouse.move(1, 1);
+    };
+
+    // Front / Back draws one page block per placed page cell; the page cells' part lies on one of them.
+    await page.getByTestId('impose-preview-sheet').click();
     const sheetFace = page.getByTestId('impose-preview-sheet-face');
     const pageBlocks = sheetFace.getByTestId('impose-preview-page-block');
     await expect(pageBlocks).toHaveCount(2);
-    await sheetFace.hover({ position: { x: 4, y: 4 } });
-    await expect(pageBlocks.first()).toHaveAttribute('stroke', 'var(--q-paper-ink)');
-    await hoverCenter(pageBlocks.first());
-    await expect(pageBlocks.first()).toHaveAttribute('stroke', 'var(--q-guide-nonprint)');
-    await page.mouse.move(1, 1);
+    const cellsPart = sheetFace.locator('[data-part="cells"]');
+    expect(await cellsPart.boundingBox(), 'page cells part over a page block').toEqual(
+      await pageBlocks.last().boundingBox(),
+    );
+    await expectHoverOutlines(sheetFace, cellsPart);
 
-    // Creep (Sheet, Stacked, Edge): hovering empty canvas leaves blocks plain; hovering drawn
-    // creep blocks highlights them.
+    // Creep (Stacked, Sheet, Edge): the creep part outlines under the pointer.
     await page.getByTestId('impose-preview-creep-tab').click();
     const creepStacked = page.getByTestId('impose-preview-creep-stacked');
-    const stackedBlock = creepStacked.getByTestId('impose-preview-creep-block').first();
-    await creepStacked.hover({ position: { x: 4, y: 4 } });
-    await expect(stackedBlock).toHaveAttribute('stroke', 'var(--q-paper-ink)');
-    await hoverCenter(stackedBlock);
-    await expect(stackedBlock).toHaveAttribute('stroke', 'var(--q-guide-nonprint)');
-
+    await expectHoverOutlines(creepStacked, creepStacked.locator('[data-part="creep"]'));
     await page.getByTestId('impose-preview-creep-view-sheet').click();
     const creepSheet = page.getByTestId('impose-preview-creep-sheet');
-    const sheetCreepBlock = creepSheet.getByTestId('impose-preview-creep-block').first();
-    await creepSheet.hover({ position: { x: 4, y: 4 } });
-    await expect(sheetCreepBlock).toHaveAttribute('stroke', 'var(--q-paper-ink)');
-    await hoverCenter(sheetCreepBlock);
-    await expect(sheetCreepBlock).toHaveAttribute('stroke', 'var(--q-guide-nonprint)');
-
+    await expectHoverOutlines(creepSheet, creepSheet.locator('[data-part="creep"]'));
     await page.getByTestId('impose-preview-creep-view-edge').click();
     const creepEdge = page.getByTestId('impose-preview-creep');
-    const edgeBlock = creepEdge.getByTestId('impose-preview-creep-edge-block').first();
-    await creepEdge.hover({ position: { x: 4, y: 4 } });
-    await expect(edgeBlock).toHaveAttribute('stroke', 'var(--q-ink-primary)');
-    await hoverCenter(edgeBlock);
-    await expect(edgeBlock).toHaveAttribute('stroke', 'var(--q-accent)');
-    await page.mouse.move(1, 1);
+    await expectHoverOutlines(creepEdge, creepEdge.locator('[data-part="creep"]'));
 
     // Signatures: hovering empty canvas does not highlight; hovering or clicking the drawn
     // signature itself highlights it and focuses Sheets per signature.
@@ -678,6 +719,9 @@ test.describe('Impose & Sewing Options figures', () => {
     await expect(gatherings).toHaveAttribute('data-linked', '');
 
     // Staying on Signatures: editing printed marks or fold keeps Signatures active and syncs live.
+    // A section opens on its own view, so Signatures is picked again after each section change.
+    await openOptionsSection(page, 'marks', 'impose-options-dialog');
+    await page.getByTestId('impose-preview-folding').click();
     await pickOption(page, 'select-mark-tone', 'Light gray (subtle)');
     await expect(gatherings).toBeVisible();
     const collationMark = page.getByTestId('impose-preview-sig-collation');
@@ -693,25 +737,30 @@ test.describe('Impose & Sewing Options figures', () => {
     await setField(page, 'input-sewing-tape', '16');
     await expect(gatherings).toBeVisible();
     await expect(page.getByTestId('impose-preview-sewing-tape').first()).toBeVisible();
+    await openOptionsSection(page, 'layout', 'impose-options-dialog');
+    await page.getByTestId('impose-preview-folding').click();
     await pickOption(page, 'select-impose-format-dialog', 'Quarto (4-up)');
     await expect(gatherings).toBeVisible();
     await expect(gatherings).toHaveAttribute('data-bifolia-per-sheet', '2');
     // Even as a single-signature gathering (Quarto on tutorial book), the collation mark renders with the chosen tone.
     await expect(collationMark).toHaveAttribute('fill', 'rgb(158, 158, 158)');
 
-    // Front / Back: clicking a switch never leaves its preview mark stuck highlighted once the
-    // pointer leaves the dialog, while clicking the mark itself focuses and highlights the switch.
+    // Front / Back: a switch marks its preview part while it holds focus, the mark rests once focus
+    // leaves, and clicking the mark itself focuses the switch and marks the part again.
+    await openOptionsSection(page, 'marks', 'impose-options-dialog');
     await page.getByTestId('impose-preview-sheet').click();
     await page.getByTestId('switch-fold-marks-dialog').click();
     const foldMarks = page.getByTestId('schematic-printed-fold-marks');
     await expect(foldMarks).toHaveCount(1);
     await page.mouse.move(1, 1);
+    await expect(foldMarks).toHaveAttribute('data-linked', '');
+    await page.getByTestId('switch-fold-marks-dialog').blur();
     await expect(foldMarks).not.toHaveAttribute('data-linked', '');
-    const tick = (await foldMarks.locator('line').first().boundingBox())!;
-    await page.mouse.click(tick.x + tick.width / 2, tick.y + tick.height / 2);
+    const mark = (await foldMarks.boundingBox())!;
+    await page.mouse.click(mark.x + mark.width / 2, mark.y + mark.height / 2);
     await expect(page.getByTestId('switch-fold-marks-dialog')).toBeFocused();
     await expect(foldMarks).toHaveAttribute('data-linked', '');
-    await expect(foldMarks.locator('line').first()).toHaveAttribute('stroke', 'var(--q-guide-nonprint)');
+    await expect.poll(() => outlineIn(foldMarks, '--q-figure-accent')).toBe(true);
   });
 });
 

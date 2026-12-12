@@ -289,6 +289,7 @@ test('focus-visible rings never clip on the sheet orientation pair and the Impos
   await page.getByTestId('ribbon-impose-options').click();
   const dialog = page.getByTestId('impose-options-dialog');
   await expect(dialog).toBeVisible();
+  await openOptionsSection(page, 'layout', 'impose-options-dialog');
   await page.getByTestId('impose-preview-sheet').click();
   for (const id of [
     'toggle-print-guides-dialog',

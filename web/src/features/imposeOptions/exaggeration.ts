@@ -58,12 +58,3 @@ export function drawnBackShift(
     y: offsetShift(offset.y * perOffset.y, room),
   };
 }
-
-/**
- * A creep shift in mm as the preview prints it: snapped to the 0.001 mm the creep field shows.
- * Float noise goes first (at 1e-6 mm), so the two pages of one bifolium never round apart.
- */
-export function snapCreepMm(mm: number): number {
-  const micro = Math.round(Math.abs(mm) * 1e6);
-  return Math.sign(mm) * (Math.round(micro / 1000) / 1000);
-}

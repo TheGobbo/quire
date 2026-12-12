@@ -112,6 +112,7 @@ test.describe('Direct PDF Import & Imposition Workflow (Dual Runtime)', () => {
     // 4. Binding direction toggle (LTR -> RTL) inside Impose Options flips spread & sheets
     await page.getByTestId('ribbon-impose-options').click();
     await expect(page.getByTestId('impose-options-dialog')).toBeVisible();
+    await openOptionsSection(page, 'layout', 'impose-options-dialog');
     await page.getByTestId('select-impose-page-direction').click();
     await page.getByRole('option', { name: /Right-bound/i }).click();
     await page.getByTestId('impose-options-dialog').getByRole('button', { name: 'Close' }).click();
@@ -281,7 +282,7 @@ test.describe('Direct PDF Import & Imposition Workflow (Dual Runtime)', () => {
     // P2-6: Applying page_range 17-32 updates sidebar signature labels & Spread view jump target
     await page.getByTestId('ribbon-impose-options').click();
     await page.getByTestId('input-page-range').fill('17-32');
-    await page.getByTestId('btn-apply-page-range').click();
+    await page.getByTestId('input-page-range').press('Enter');
     await page.getByTestId('impose-options-dialog').getByRole('button', { name: 'Close' }).click();
     await expect(page.getByTestId('pdf-sig-jump-1')).toContainText('pp. 17–32');
     await page.getByTestId('view-mode-spread').click();
@@ -330,6 +331,7 @@ test.describe('Direct PDF Import & Imposition Workflow (Dual Runtime)', () => {
     await page.getByTestId('ribbon-impose-options').click();
     const epubDialog = page.getByTestId('impose-options-dialog');
     await expect(epubDialog).toBeVisible();
+    await openOptionsSection(page, 'layout', 'impose-options-dialog');
     const epubRotation = epubDialog.getByTestId('select-source-rotation');
     await expect(epubRotation).toBeDisabled();
     await expect(epubRotation.locator('xpath=ancestor::*[@data-q-tip][1]')).toHaveAttribute(
@@ -358,6 +360,7 @@ test.describe('Direct PDF Import & Imposition Workflow (Dual Runtime)', () => {
 
     await page.getByTestId('ribbon-impose-options').click();
     const pdfDialog = page.getByTestId('impose-options-dialog');
+    await openOptionsSection(page, 'layout', 'impose-options-dialog');
     await expect(pdfDialog.getByTestId('select-source-rotation')).toBeEnabled();
     await expect(pdfDialog.getByTestId('select-source-rotation')).toContainText('None');
     await page.keyboard.press('Escape');
@@ -368,6 +371,7 @@ test.describe('Direct PDF Import & Imposition Workflow (Dual Runtime)', () => {
     await expect(warnBanner).toBeHidden({ timeout: 30_000 });
     await expect(page.getByTestId('source-turn-guidance')).toHaveCount(0);
     await page.getByTestId('ribbon-impose-options').click();
+    await openOptionsSection(page, 'layout', 'impose-options-dialog');
     await expect(
       page.getByTestId('impose-options-dialog').getByTestId('select-source-rotation'),
     ).toContainText('90° clockwise');

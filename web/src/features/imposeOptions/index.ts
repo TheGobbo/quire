@@ -1,7 +1,45 @@
+export { ImposeOptionsDialog } from './ImposeOptionsDialog';
+export {
+  buildImposeOptionsSections,
+  matchedSheetPresetId,
+  type ImposeOptionsBuilderContext,
+  type ImposeOptionsField,
+  type ImposeOptionsSection,
+} from './imposeOptions.options';
 export {
   buildDefaultSewing,
   buildImposeDialogResetPatch,
+  hasCustomSignatures,
   IMPOSE_DIALOG_ENUM_DEFAULTS,
+  IMPOSE_PREVIEW_LINKS,
   IMPOSE_SEWING_ENUM_DEFAULTS,
-  ImposeOptionsDialog,
-} from './ImposeOptionsDialog';
+  isImposeOptionsAtDefaults,
+  parseCustomSigDraft,
+  PRESET_PERFECT_SHEETS,
+  PRESET_STANDARD_SHEETS,
+  resolveSigPreset,
+  snapCreepMm,
+  validatePageRangeDraft,
+  viewForImposeLink,
+  type ImposeOptionsFormValues,
+  type ImposePreviewLink,
+  type ImposePreviewSide,
+  type ImposePreviewTab,
+  type SigPresetId,
+} from './imposeOptionsModel';
+export {
+  buildImposeScaleSpecs,
+  computeSchematicDuplexShift,
+  computeSchematicSewingStations,
+  computeSheetDiagramGeo,
+  formatDimMm,
+  formatScaleNote,
+  IMPOSE_SHEET_LONG,
+  sampleBifoliumLadder,
+  type ImposeScaleSpecs,
+  type SchematicDuplexShift,
+  type SchematicSewingLayout,
+  type SheetDiagramCell,
+  type SheetDiagramGeo,
+  type SheetRect,
+} from './imposeDiagramGeometry';

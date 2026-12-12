@@ -3,6 +3,12 @@
 export const DEFAULT_PAPER_CALIPER_MM = 0.105;
 export const DEFAULT_STACK_SHEETS = 500;
 
+/** Ruler-calculator helper bounds (UI aid only; computed caliper is validated against core bounds). */
+export const STACK_SHEETS_MIN = 10;
+export const STACK_SHEETS_MAX = 5000;
+export const STACK_HEIGHT_MIN_MM = 0.5;
+export const STACK_HEIGHT_MAX_MM = 2000;
+
 export interface StackCaliperResult {
   /** Computed single-sheet thickness rounded to 0.001 mm (1 micrometre). */
   caliperMm: number;

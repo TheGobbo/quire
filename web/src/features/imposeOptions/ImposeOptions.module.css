@@ -1,0 +1,516 @@
+/* Impose Options specific controls and schematic sheet diagram primitives. 100% --q-* tokens only. */
+
+.textCommitWrap,
+.stackHeightWrap {
+  display: flex;
+  flex-direction: column;
+  gap: var(--q-space-1);
+  flex: 1 1 100%;
+  min-width: 0;
+}
+
+.textCommitWrap > [data-q-slot='input'] {
+  width: 100%;
+  min-width: 0;
+}
+
+.stackHeightWrap > [data-q-slot='number-input'] {
+  width: var(--q-num-w);
+  min-width: var(--q-num-w);
+}
+
+.fieldError {
+  font-size: var(--q-text-xs);
+  line-height: var(--q-leading-xs);
+  color: var(--q-danger);
+}
+
+.warningsBanner {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--q-space-1);
+  margin-block-end: var(--q-space-3);
+  padding: var(--q-space-2) var(--q-space-3);
+  border-radius: var(--q-radius-sm);
+  border: var(--q-border-w) solid var(--q-warn-border);
+  background-color: var(--q-warn-surface);
+  color: var(--q-ink-primary);
+  font-size: var(--q-text-xs);
+  line-height: var(--q-leading-xs);
+}
+
+/* Root of one preview figure: as large as its schematic book, so the stage still centres the book. */
+.figure {
+  position: relative;
+  flex: none;
+}
+
+/* Quarter-turn wrapper for "Rotate view" on sheet, duplex, and creep-sheet figures. */
+.rot {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-start: 0;
+  width: calc(var(--x-w) * var(--pz));
+  height: calc(var(--x-h) * var(--pz));
+  transform-origin: 0 0;
+}
+
+.rotOn {
+  transform: translateX(calc(var(--x-h) * var(--pz))) rotate(90deg);
+}
+
+/* Untouched 3D Signatures SVG wrapper sized cleanly inside QOptionsDialog's stage. */
+.sig3dWrap {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  min-height: 0;
+}
+
+.sig3dSvg {
+  width: 100%;
+  height: 100%;
+  max-width: 100%;
+  max-height: 100%;
+  display: block;
+}
+
+.sig3dWrap [data-link] {
+  cursor: pointer;
+}
+
+/* Non-printing fold guide overlay (non-photo blue). */
+.guideSvg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.guideLine {
+  stroke: var(--q-guide-nonprint);
+  stroke-width: var(--q-guide-w);
+  stroke-dasharray: var(--q-guide-dash-fold);
+  fill: none;
+}
+
+.guideBench {
+  stroke: var(--q-guide-nonprint-bench);
+}
+
+/* Imposed sheet page cell: subtle bars + centered serif page number + turned orientation. */
+.dgCell {
+  position: absolute;
+  left: calc(var(--x-l) * var(--pz));
+  top: calc(var(--x-t) * var(--pz));
+  width: calc(var(--x-w) * var(--pz));
+  height: calc(var(--x-h) * var(--pz));
+  display: grid;
+  place-items: center;
+  border: var(--q-border-w) solid var(--q-paper-rule);
+  pointer-events: none;
+}
+
+.dgCellIn {
+  position: absolute;
+  inset: 0;
+}
+
+.dgCellTurned > .dgCellIn {
+  transform: rotate(180deg);
+}
+
+.dgCellCw > .dgCellIn {
+  transform: rotate(90deg);
+}
+
+.dgCellCcw > .dgCellIn {
+  transform: rotate(-90deg);
+}
+
+.dgCellNo {
+  position: absolute;
+  inset-inline: 0;
+  inset-block-start: 50%;
+  transform: translateY(-50%);
+  display: grid;
+  place-items: center;
+  font-family: var(--q-font-serif);
+  font-size: var(--q-text-xl);
+  line-height: var(--q-leading-xl);
+  color: var(--q-paper-ink);
+  font-variant-numeric: lining-nums tabular-nums;
+}
+
+.dgCellNo > b {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  min-width: var(--q-control-h);
+  padding-inline: var(--q-space-1);
+  border-radius: var(--q-radius-xs);
+  background-color: var(--q-bg-paper);
+  font-weight: var(--q-weight-regular);
+}
+
+.dgCellMedium .dgCellNo {
+  font-size: var(--q-text-lg);
+  line-height: var(--q-leading-lg);
+}
+
+.dgCellSmall .dgCellNo {
+  font-size: var(--q-text-md);
+  line-height: var(--q-leading-md);
+}
+
+.dgCellMedium .dgCellNo > b,
+.dgCellSmall .dgCellNo > b {
+  min-width: var(--q-space-4);
+  padding-inline: var(--q-space-05);
+}
+
+.dgCellOne .dgCellNo > b {
+  background-color: var(--q-figure-accent);
+  color: var(--q-ink-on-accent);
+  font-weight: var(--q-weight-strong);
+}
+
+/* Printer's baseline rule under a turned page number so 6 never reads as 9. */
+.dgCellBaseline {
+  display: block;
+  width: 70%;
+  height: 0;
+  margin-block-start: 1px;
+  border-block-start: var(--q-border-w) solid currentColor;
+}
+
+/* Duplex / Creep block overlay (absolute positioned with optional CSS glide). */
+.dgLayer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.previewGlide {
+  transition: transform var(--q-dur-move) ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .previewGlide {
+    transition: none;
+  }
+}
+
+.dgBlockLabel {
+  position: absolute;
+  left: calc(var(--x-l) * var(--pz));
+  top: calc(var(--x-t) * var(--pz));
+  width: calc(var(--x-w) * var(--pz));
+  height: calc(var(--x-h) * var(--pz));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--q-font-serif);
+  font-size: var(--q-text-md);
+  line-height: var(--q-leading-md);
+  font-weight: var(--q-weight-strong);
+  color: var(--q-paper-ink);
+  font-variant-numeric: lining-nums tabular-nums;
+  pointer-events: none;
+}
+
+.dgBlockLabelFront {
+  justify-content: flex-start;
+  padding-block-start: 10%;
+  font-weight: var(--q-weight-regular);
+  color: var(--q-paper-ink-muted);
+}
+
+.dgBlockLabelBack {
+  justify-content: flex-end;
+  padding-block-end: 10%;
+}
+
+.dgBlockLabelSmall {
+  font-size: var(--q-text-xs);
+  line-height: var(--q-leading-xs);
+}
+
+.dgBlockLabelTurned > span {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  transform: rotate(180deg);
+}
+
+/* Printed marks (collation block, turn-edge accent bar, fold/trim/spine ticks, sewing stations). */
+.dgMark {
+  position: absolute;
+  left: calc(var(--x-l) * var(--pz));
+  top: calc(var(--x-t) * var(--pz));
+  width: calc(var(--x-w) * var(--pz));
+  height: calc(var(--x-h) * var(--pz));
+  background-color: var(--q-paper-ink);
+  pointer-events: none;
+}
+
+.dgMarkDark {
+  background-color: var(--q-paper-ink-muted);
+}
+
+.dgMarkLight {
+  background-color: var(--q-paper-shade-deep);
+}
+
+.dgMarkAccent {
+  background-color: var(--q-figure-accent);
+}
+
+.dgTick {
+  position: absolute;
+  left: calc(var(--x-l) * var(--pz));
+  top: calc(var(--x-t) * var(--pz));
+  width: 0;
+  height: 0;
+  border: 0 solid var(--q-paper-ink);
+  pointer-events: none;
+}
+
+.dgTickV {
+  height: calc(var(--x-len) * var(--pz));
+  border-inline-start-width: var(--q-border-w-strong);
+}
+
+.dgTickHz {
+  width: calc(var(--x-len) * var(--pz));
+  border-block-start-width: var(--q-border-w-strong);
+}
+
+.dgTickDashed {
+  border-style: dashed;
+}
+
+.dgTickDotted {
+  border-style: dotted;
+}
+
+.dgTickDark,
+.dgCrossDark {
+  border-color: var(--q-paper-ink-muted);
+  color: var(--q-paper-ink-muted);
+}
+
+.dgTickLight,
+.dgCrossLight {
+  border-color: var(--q-paper-shade-deep);
+  color: var(--q-paper-shade-deep);
+}
+
+.dgCross {
+  position: absolute;
+  left: calc(var(--x-l) * var(--pz) - var(--q-space-2));
+  top: calc(var(--x-t) * var(--pz) - var(--q-space-2));
+  width: var(--q-space-4);
+  height: var(--q-space-4);
+  color: var(--q-paper-ink);
+  pointer-events: none;
+}
+
+.dgCross::before,
+.dgCross::after {
+  content: '';
+  position: absolute;
+  background-color: currentColor;
+}
+
+.dgCross::before {
+  inset-block: 0;
+  inset-inline-start: calc(50% - var(--q-border-w) / 2);
+  width: var(--q-border-w);
+}
+
+.dgCross::after {
+  inset-inline: 0;
+  inset-block-start: calc(50% - var(--q-border-w) / 2);
+  height: var(--q-border-w);
+}
+
+.dgCross > i {
+  position: absolute;
+  inset: calc(50% - var(--q-space-05) - var(--q-border-w));
+  border-radius: var(--q-radius-round);
+  background-color: currentColor;
+}
+
+.dgCrossSmall {
+  left: calc(var(--x-l) * var(--pz) - var(--q-space-1));
+  top: calc(var(--x-t) * var(--pz) - var(--q-space-1));
+  width: var(--q-space-2);
+  height: var(--q-space-2);
+}
+
+.dgCrossSmall > i {
+  inset: calc(50% - var(--q-border-w));
+}
+
+.dgCrossTick::before,
+.dgCrossTick > i,
+.dgCrossDot::before,
+.dgCrossDot::after {
+  display: none;
+}
+
+/* Pointer-local tip hit band on the Creep Edge fore-edge line. */
+.edgeGuideHit {
+  position: absolute;
+  left: calc(var(--x-l) * var(--pz) - var(--q-space-2));
+  top: calc(var(--x-t) * var(--pz));
+  width: var(--q-space-4);
+  height: calc(var(--x-h) * var(--pz));
+  cursor: help;
+}
+
+/* Stage foot legend (diagram grammar). */
+/* The stage foot sets the Not to scale chip (18px tall) on this row; reserving its height keeps the
+   figure still when the chip comes and goes. */
+.legendRow {
+  min-height: 18px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--q-space-1) var(--q-space-3);
+  font-size: var(--q-text-xs);
+  line-height: var(--q-leading-xs);
+  color: var(--q-ink-secondary);
+}
+
+.legendItem {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--q-space-1);
+  white-space: nowrap;
+}
+
+.legendFold {
+  width: var(--q-space-4);
+  height: var(--q-border-w-strong);
+  overflow: visible;
+}
+
+.legendLine {
+  display: inline-block;
+  width: var(--q-space-4);
+  height: 0;
+  border-block-start: var(--q-border-w-strong) solid var(--q-paper-ink-secondary);
+}
+
+.legendLineDotted {
+  border-block-start-style: dotted;
+  border-block-start-color: var(--q-guide-nonprint-bench);
+}
+
+.legendLineAccent {
+  border-block-start-color: var(--q-figure-accent);
+}
+
+.legendOne {
+  display: inline-grid;
+  place-items: center;
+  min-width: var(--q-check-size);
+  height: var(--q-check-size);
+  border-radius: var(--q-radius-xs);
+  background-color: var(--q-figure-accent);
+  color: var(--q-ink-on-accent);
+  font-size: var(--q-text-xs);
+  line-height: var(--q-leading-xs);
+  font-weight: var(--q-weight-strong);
+}
+
+.legendTurned {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--q-check-size);
+  height: var(--q-check-size);
+  border-radius: var(--q-radius-xs);
+  border: var(--q-border-w) solid var(--q-border-strong);
+  font-family: var(--q-font-serif);
+  font-size: var(--q-text-xs);
+  line-height: 1;
+  color: var(--q-ink-primary);
+  transform: rotate(180deg);
+}
+
+/* Active warning note in stage foot (stays visible on phone). */
+.previewNoteWarn {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-inline-start: var(--q-border-w-strong) solid var(--q-warn);
+  border-radius: var(--q-radius-xs);
+  background-color: var(--q-warn-subtle);
+  color: var(--q-ink-primary);
+  font-size: var(--q-text-xs);
+  line-height: var(--q-leading-xs);
+  cursor: help;
+}
+
+.previewNoteWarn:focus-visible {
+  outline: var(--q-focus-w) solid var(--q-focus-ring);
+  outline-offset: var(--q-focus-offset);
+  box-shadow: var(--q-focus-shadow);
+}
+
+.previewError {
+  padding: var(--q-space-2) var(--q-space-3);
+  border-radius: var(--q-radius-sm);
+  background-color: var(--q-danger-subtle);
+  color: var(--q-danger);
+  font-size: var(--q-text-xs);
+  line-height: var(--q-leading-xs);
+}
+
+/* Stage bar tool groups. */
+.toolRow {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--q-space-1);
+}
+
+@media (forced-colors: active) {
+  .dgCell {
+    border-color: CanvasText;
+  }
+
+  .dgCellOne .dgCellNo > b {
+    background-color: Highlight;
+    color: HighlightText;
+  }
+
+  .dgMark,
+  .dgMarkDark,
+  .dgMarkLight,
+  .dgMarkAccent {
+    background-color: CanvasText;
+  }
+
+  .dgTick,
+  .dgTickDark,
+  .dgTickLight {
+    border-color: CanvasText;
+  }
+
+  .dgCross,
+  .dgCrossDark,
+  .dgCrossLight {
+    color: CanvasText;
+  }
+}

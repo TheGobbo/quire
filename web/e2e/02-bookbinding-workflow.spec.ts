@@ -122,7 +122,10 @@ test.describe('Craft Bookbinding Workflow (Dual Runtime)', () => {
 
     // Regression check: Arrow navigation on Sheets stays active after opening & closing a ribbon Select
     await page.getByTestId('select-impose-format').click();
+    // Escape must reach an open list, or it closes nothing and the list keeps the arrow keys.
+    await expect(page.getByRole('listbox')).toBeVisible();
     await page.keyboard.press('Escape');
+    await expect(page.getByRole('listbox')).toBeHidden();
     await page.getByTestId('imposed-sheet-stage').focus();
     await page.keyboard.press('ArrowLeft');
     await expect(page.getByTestId('imposed-toolbar')).toHaveAttribute('data-quire-sheet-side', 'front');
@@ -140,19 +143,26 @@ test.describe('Craft Bookbinding Workflow (Dual Runtime)', () => {
     await expect
       .poll(() => page.getByTestId('impose-preview-turned-baseline').count())
       .toBeGreaterThan(0);
-    await page.getByTestId('input-page-range').fill('8-4');
+    // The page range commits on Enter; a refused range keeps its text with the reason.
+    const pageRange = page.getByTestId('input-page-range');
+    await pageRange.fill('8-4');
+    await pageRange.press('Enter');
     await expect(page.getByTestId('page-range-error')).toBeVisible();
-    await expect(page.getByTestId('btn-apply-page-range')).toBeDisabled();
-    await page.getByTestId('input-page-range').fill('1-999');
+    await expect(pageRange).toHaveValue('8-4');
+    await pageRange.fill('1-999');
+    await pageRange.press('Enter');
     await expect(page.getByTestId('page-range-error')).toContainText('exceeds');
-    await expect(page.getByTestId('btn-apply-page-range')).toBeDisabled();
-    await page.getByTestId('input-page-range').fill('');
-    await expect(page.getByTestId('btn-apply-page-range')).toBeEnabled();
+    await pageRange.fill('');
+    await pageRange.press('Enter');
+    await expect(page.getByTestId('page-range-error')).toHaveCount(0);
 
+    await openOptionsSection(page, 'layout', 'impose-options-dialog');
     await expect(page.getByTestId('select-impose-format-dialog')).toContainText('Quarto');
+    await openOptionsSection(page, 'marks', 'impose-options-dialog');
     await page.getByTestId('select-sewing-mode').click();
     await page.getByRole('option', { name: /Signature centerfold/ }).click();
     await expect(page.getByTestId('input-sewing-stations')).toBeVisible();
+    await openOptionsSection(page, 'duplex', 'impose-options-dialog');
     await page.getByTestId('select-duplex-mode').click();
     await page.getByRole('option', { name: /Manual duplex/ }).click();
     await expect(page.getByTestId('switch-reverse-manual-backs')).toBeVisible();

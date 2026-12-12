@@ -521,6 +521,7 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await page.getByTestId('ribbon-impose-options').click();
     const impose = page.getByTestId('impose-options-dialog');
     await expect(impose).toBeVisible();
+    await openOptionsSection(page, 'creep', 'impose-options-dialog');
     const caliper = page.getByTestId('input-caliper');
     await caliper.fill('0.108');
     await caliper.blur();
@@ -533,6 +534,7 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
 
     await page.getByTestId('ribbon-impose-options').click();
     await expect(impose).toBeVisible();
+    await openOptionsSection(page, 'creep', 'impose-options-dialog');
     await expect(caliper).toHaveValue('0.107');
 
     // Stack fields and caliper stay linked both ways; an out-of-range stack only alerts.
@@ -659,19 +661,27 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await images.getByRole('button', { name: 'Close' }).click();
     await expect(images).toBeHidden();
 
-    // Impose Options (hybrid): a custom signatures draft asks on Close and on a backdrop press.
+    // Impose Options (hybrid): a refused custom signatures draft asks on Close and on a backdrop
+    // press; a valid draft commits on close instead.
     await page.getByTestId('ribbon-tab-impose').click();
     await page.getByTestId('ribbon-impose-options').click();
     const impose = page.getByTestId('impose-options-dialog');
     await expect(impose).toBeVisible();
     const customSigs = page.getByTestId('input-custom-signatures');
-    await customSigs.fill('4, 4');
+    await customSigs.fill('4, x');
     await impose.getByRole('button', { name: 'Close' }).click();
-    await expectGuardKeeps(page, impose, customSigs, '4, 4');
+    await expectGuardKeeps(page, impose, customSigs, '4, x');
     await clickBackdrop(page, impose);
     await discardFromGuard(impose);
     await page.getByTestId('ribbon-impose-options').click();
     await expect(customSigs).toHaveValue('');
+    await customSigs.fill('4, 4');
+    await impose.getByRole('button', { name: 'Close' }).click();
+    await expect(impose).toBeHidden();
+    await page.getByTestId('ribbon-impose-options').click();
+    await expect(customSigs).toHaveValue('4, 4');
+    await customSigs.fill('');
+    await customSigs.press('Enter');
     await impose.getByRole('button', { name: 'Close' }).click();
     await expect(impose).toBeHidden();
 
