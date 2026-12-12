@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { formatByteLimit, humanizeError } from '@/client/humanizeError';
 import type { AddedPage, BookPageEntry, PageArtworkFraming } from '@/client/types';
 import { computePreviewPlacement, DEFAULT_PAGE_FRAMING } from '@/features/panels/artworkFraming';
@@ -130,6 +130,14 @@ export function BookPagesDialog() {
   const dividerInputRef = useRef<HTMLInputElement | null>(null);
   const endTitleInputRef = useRef<HTMLInputElement | null>(null);
   const addedNameInputRef = useRef<HTMLInputElement | null>(null);
+  const pendingTextFocusRef = useRef<React.RefObject<HTMLInputElement | null> | null>(null);
+  // Focuses a refused text field once the Text section has mounted it (see `showTextError`).
+  useLayoutEffect(() => {
+    const el = pendingTextFocusRef.current?.current;
+    if (!el) return;
+    pendingTextFocusRef.current = null;
+    el.focus();
+  });
   const registerInput = useCallback((field: BookPagesFocusField, el: HTMLInputElement | null) => {
     if (field === 'title') titleInputRef.current = el;
     else if (field === 'divider') dividerInputRef.current = el;
@@ -300,11 +308,14 @@ export function BookPagesDialog() {
     if (!layout || !overrideSnapshot) return true;
     const d = { ...savedText, ...overrideSnapshot };
 
-    // A refused field may sit in a section that is not mounted (the commit runs on blur, tab or
-    // rail switch, and close): show the Text section first, then focus the field once it mounts.
+    // A refused field may sit in a section that is not mounted (a save the server refuses after
+    // the user moved on, rail select, close): show the Text section, and focus the field now or,
+    // if it is not mounted yet, in the layout effect after the section renders.
     const showTextError = (focusRef: React.RefObject<HTMLInputElement | null>) => {
       setActiveTab('text');
-      window.requestAnimationFrame(() => focusRef.current?.focus());
+      const el = focusRef.current;
+      if (el?.isConnected) el.focus();
+      else pendingTextFocusRef.current = focusRef;
     };
 
     const clearDraftIfUnchanged = () => {
