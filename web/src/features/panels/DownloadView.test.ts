@@ -1,5 +1,10 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { detectVisitorPlatform } from './DownloadView';
+
+const PANELS_DIR = path.dirname(fileURLToPath(import.meta.url));
 
 describe('detectVisitorPlatform', () => {
   it('returns null on mobile, tablet, and unsupported Linux ARM browsers', () => {
@@ -73,5 +78,47 @@ describe('detectVisitorPlatform', () => {
         maxTouchPoints: 0,
       }),
     ).toBe('macos_arm64');
+  });
+});
+
+describe('DownloadView surface and test-id invariants', () => {
+  const css = readFileSync(path.join(PANELS_DIR, 'DownloadView.module.css'), 'utf8');
+  const tsx = readFileSync(path.join(PANELS_DIR, 'DownloadView.tsx'), 'utf8');
+
+  it('uses a flat workbench ground with card tokens, kit focus tokens, and zero raw colors', () => {
+    expect(css).toContain('background-color: var(--q-bg-workbench)');
+    expect(css).not.toContain('--q-grad-bench');
+    expect(tsx).not.toContain('q-ground-endpaper');
+    expect(css).toContain('background-color: var(--q-bg-card)');
+    expect(css).toContain('var(--q-focus-ring)');
+    expect(css).toContain('var(--q-focus-ring-on-fill)');
+    expect(css).not.toMatch(/border-top:\s*3px/);
+    expect(css).not.toMatch(/#[0-9a-fA-F]{3,8}\b|\b(?:rgba?|hsla?|oklch|lab|lch)\(/);
+  });
+
+  it('preserves every stable download view test id', () => {
+    for (const id of [
+      'download-view',
+      'download-back-studio',
+      'download-home-link',
+      'download-version-badge',
+      'download-check-updates',
+      'download-pwa-section',
+      'download-pwa-standalone',
+      'download-pwa-installed',
+      'download-pwa-install',
+      'download-pwa-device',
+      'download-pwa-device-desktop',
+      'download-pwa-device-ios',
+      'download-pwa-device-android',
+      'download-native-section',
+      'download-native-perks',
+      'download-manifest-fallback',
+      'download-releases-fallback-link',
+      'download-update-status',
+      'download-first-run',
+    ]) {
+      expect(tsx, `missing test id ${id}`).toContain(id);
+    }
   });
 });

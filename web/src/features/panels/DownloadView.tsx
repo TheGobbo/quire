@@ -8,7 +8,6 @@ import {
   fetchReleaseManifest,
   QUIRE_GITHUB_REPO_URL,
 } from '@/client/version';
-import studioStyles from '@/components/studio.module.css';
 import { landingHrefFor, type MessageKey, useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
 import { QBadge, QButton, QSegmentedControl } from '@/ui';
@@ -201,12 +200,13 @@ export function DownloadView() {
   return (
     <main className={styles.downloadPage} data-testid="download-view">
       <div className={styles.downloadInner}>
-        <div className={studioStyles.blockCardHeader}>
-          <div className={studioStyles.ribbonRow}>
+        <div className={styles.topBar}>
+          <div className={styles.barRow}>
             <QButton
               variant="secondary"
               size="sm"
-              icon={showBackToStudio ? <ArrowLeft size={14} /> : <BookOpen size={14} />}
+              className={styles.barBtn}
+              icon={showBackToStudio ? <ArrowLeft size={16} /> : <BookOpen size={16} />}
               testId="download-back-studio"
               onClick={() => setRoute('studio')}
             >
@@ -216,6 +216,7 @@ export function DownloadView() {
               <QButton
                 variant="ghost"
                 size="sm"
+                className={styles.barBtn}
                 testId="download-home-link"
                 onClick={() => {
                   window.location.assign(landingHrefFor(locale));
@@ -225,8 +226,8 @@ export function DownloadView() {
               </QButton>
             )}
           </div>
-          <div className={studioStyles.ribbonRow}>
-            <QBadge tone="accent" testId="download-version-badge">
+          <div className={styles.barRow}>
+            <QBadge tone="neutral" className={styles.plainBadge} testId="download-version-badge">
               {manifest
                 ? t('download.versionBadge', { version: manifest.version })
                 : t(isNative ? 'download.installedVersionBadge' : 'download.versionBadge', {
@@ -236,8 +237,9 @@ export function DownloadView() {
             <QButton
               variant="secondary"
               size="sm"
+              className={styles.barBtn}
               disabled={checking}
-              icon={<RefreshCw size={13} />}
+              icon={<RefreshCw size={16} />}
               testId="download-check-updates"
               onClick={() => void handleCheckUpdates()}
             >
@@ -246,11 +248,11 @@ export function DownloadView() {
           </div>
         </div>
 
-        <div>
-          <h1 className={studioStyles.welcomeTitle}>
+        <div className={styles.pageIntro}>
+          <h1 className={styles.pageTitle}>
             {isNative ? t('download.nativePageTitle') : t('download.title')}
           </h1>
-          <p className={`${studioStyles.welcomeBody} ${styles.pageSubtitle}`}>
+          <p className={styles.prose}>
             {isNative ? t('download.nativePageSubtitle') : t('download.subtitle')}
           </p>
         </div>
@@ -259,13 +261,17 @@ export function DownloadView() {
           <section className={styles.pwaCard} data-testid="download-pwa-section">
             <div className={styles.sectionHeader}>
               <h2 className={styles.sectionTitle}>{t('download.pwaTitle')}</h2>
-              <QBadge tone={pwa.isStandalone ? 'ok' : 'accent'}>
+              <QBadge
+                tone={pwa.isStandalone ? 'ok' : 'neutral'}
+                className={`${styles.plainBadge} ${pwa.isStandalone ? styles.plainBadgeOk : ''}`}
+              >
+                {pwa.isStandalone && <Check size={16} aria-hidden="true" />}
                 {pwa.isStandalone
                   ? t('download.pwaBadgeInstalled')
                   : t('download.pwaBadgeRecommended')}
               </QBadge>
             </div>
-            <p className={styles.sectionLead}>{t('download.pwaSubtitle')}</p>
+            <p className={styles.prose}>{t('download.pwaSubtitle')}</p>
 
             {pwa.isStandalone ? (
               <div
@@ -274,7 +280,7 @@ export function DownloadView() {
                 aria-live="polite"
                 data-testid="download-pwa-standalone"
               >
-                <Check size={15} aria-hidden="true" />
+                <Check size={16} aria-hidden="true" />
                 <span>{t('download.pwaAlreadyInstalled')}</span>
               </div>
             ) : pwa.outcome === 'accepted' ? (
@@ -284,7 +290,7 @@ export function DownloadView() {
                 aria-live="polite"
                 data-testid="download-pwa-installed"
               >
-                <Check size={15} aria-hidden="true" />
+                <Check size={16} aria-hidden="true" />
                 <span>{t('download.pwaInstalledNow')}</span>
               </div>
             ) : pwa.canPrompt || pwa.prompting ? (
@@ -292,7 +298,7 @@ export function DownloadView() {
                 <QButton
                   variant="primary"
                   size="md"
-                  icon={<Download size={15} />}
+                  icon={<Download size={16} />}
                   busy={pwa.prompting}
                   disabled={pwa.prompting}
                   testId="download-pwa-install"
@@ -348,9 +354,11 @@ export function DownloadView() {
                 <h2 className={styles.sectionTitle}>
                   {renderWithCode(t('download.nativeTitle'), 'quire')}
                 </h2>
-                <QBadge tone="neutral">{t('download.nativeBadge')}</QBadge>
+                <QBadge tone="neutral" className={styles.plainBadge}>
+                  {t('download.nativeBadge')}
+                </QBadge>
               </div>
-              <p className={styles.sectionLead}>{t('download.nativeSubtitle')}</p>
+              <p className={styles.prose}>{t('download.nativeSubtitle')}</p>
               <ul className={styles.nativePerks} data-testid="download-native-perks">
                 {NATIVE_PERKS.map((perk) => (
                   <li key={perk.titleKey} className={styles.nativePerkItem}>
@@ -370,7 +378,7 @@ export function DownloadView() {
 
           {manifestFailed && !manifest && (
             <div
-              className={`${studioStyles.banner} ${studioStyles.bannerWarn}`}
+              className={`${styles.banner} ${styles.bannerWarn}`}
               data-testid="download-manifest-fallback"
             >
               <span>{t('download.manifestFallback')}</span>
@@ -381,7 +389,7 @@ export function DownloadView() {
                 className={styles.downloadLinkBtn}
                 data-testid="download-releases-fallback-link"
               >
-                <ExternalLink size={14} aria-hidden="true" />
+                <ExternalLink size={16} aria-hidden="true" />
                 <span>{t('download.openReleases')}</span>
               </a>
             </div>
@@ -390,12 +398,12 @@ export function DownloadView() {
           <div role="status" aria-live="polite" aria-atomic="true">
             {statusNotice && (
               <div
-                className={`${studioStyles.banner} ${
+                className={`${styles.banner} ${
                   statusNotice.tone === 'ok'
-                    ? studioStyles.bannerOk
+                    ? styles.bannerOk
                     : statusNotice.tone === 'accent'
-                      ? studioStyles.bannerAccent
-                      : studioStyles.bannerWarn
+                      ? styles.bannerAccent
+                      : styles.bannerWarn
                 }`}
                 data-tone={statusNotice.tone}
                 data-testid="download-update-status"
@@ -415,9 +423,14 @@ export function DownloadView() {
                   className={styles.downloadCard}
                   data-testid={`download-card-${card.key}`}
                 >
-                  <div className={studioStyles.blockCardHeader}>
-                    <strong>{t(card.labelKey)}</strong>
-                    {isRecommended && <QBadge tone="ok">{t('download.recommended')}</QBadge>}
+                  <div className={styles.cardHeader}>
+                    <strong className={styles.platformTitle}>{t(card.labelKey)}</strong>
+                    {isRecommended && (
+                      <QBadge tone="ok" className={`${styles.plainBadge} ${styles.plainBadgeOk}`}>
+                        <Check size={16} aria-hidden="true" />
+                        {t('download.recommended')}
+                      </QBadge>
+                    )}
                   </div>
                   <span className={styles.cardNote}>{renderWithCode(t(card.noteKey), card.file)}</span>
                   {asset ? (
@@ -434,7 +447,7 @@ export function DownloadView() {
                           rel="noopener noreferrer"
                           className={styles.downloadLinkBtn}
                         >
-                          <Download size={14} aria-hidden="true" />
+                          <Download size={16} aria-hidden="true" />
                           <span>{t('common.download')}</span>
                         </a>
                       </div>
@@ -447,7 +460,7 @@ export function DownloadView() {
                         rel="noopener noreferrer"
                         className={styles.downloadLinkBtnSecondary}
                       >
-                        <ExternalLink size={13} aria-hidden="true" />
+                        <ExternalLink size={16} aria-hidden="true" />
                         <span>{t('download.openReleases')}</span>
                       </a>
                     </div>
