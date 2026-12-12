@@ -8,6 +8,7 @@ import {
 import {
   expectValidPdfBuffer,
   importEpubFromWelcome,
+  openOptionsSection,
   openStudio,
   readDownloadBuffer,
 } from './helpers';
@@ -142,6 +143,7 @@ test.describe('Book Options code font', () => {
       await page.getByTestId('ribbon-tab-typeset').click();
       await page.getByTestId('btn-more-typeset-options').click();
       await expect(page.getByTestId('typeset-craft-dialog')).toBeVisible();
+      await openOptionsSection(page, 'pre');
     };
     await openBookOptions();
     const select = page.getByTestId('select-code-font');
@@ -260,6 +262,7 @@ for (const locale of ['en-US', 'pt-BR', 'es', 'fr', 'de'] as const) {
           await page.getByTestId('btn-more-typeset-options').click();
           const dialog = page.getByTestId('typeset-craft-dialog');
           await expect(dialog).toBeVisible();
+          await openOptionsSection(page, 'pre');
           await page.getByTestId('select-code-font').scrollIntoViewIfNeeded();
           await auditClean(page, `Book Options ${at}`);
           await page.keyboard.press('Escape');

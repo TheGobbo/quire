@@ -1,16 +1,22 @@
-export { BookOptionsBody, type BookOptionsBodyHandle, type BookOptionsBodyProps } from './BookOptionsBody';
 export { BookOptionsDialog } from './BookOptionsDialog';
-export { BookOptionsPreview, type BookOptionsPreviewProps } from './BookOptionsPreview';
+export { buildBookOptionsSections, MATCH_BODY } from './bookOptions.options';
 export {
   BOOK_OPTIONS_ENUM_DEFAULTS,
   BOOK_PREVIEW_LINKS,
+  type BookOptionsFormValues,
+  type BookPreviewLink,
+  type BookPreviewTab,
   buildBookOptionsResetPatch,
   cutText,
   hasBookContainers,
   highestTocLevel,
-  linkForBookOptionsSelector,
+  isBookOptionsAtDefaults,
   viewForBookLink,
-  wrapTitleLines,
-  type BookPreviewLink,
-  type BookPreviewTab,
 } from './bookOptionsModel';
+export {
+  buildBookScaleSpecs,
+  computeBookPreviewNotes,
+  renderBookOptionsPreview,
+  resolveBookOffView,
+  resolveBookPreviewTexts,
+} from './BookOptionsPreview';

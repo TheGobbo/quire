@@ -1,5 +1,5 @@
 import { buildSamplePng } from './fixtures';
-import { closeTutorialGuide, openStudio, startTutorialFromWelcome } from './helpers';
+import { closeTutorialGuide, openOptionsSection, openStudio, startTutorialFromWelcome } from './helpers';
 import { expect, test } from './test';
 
 test.describe('Image framing, rotation, alignment, and full-page artwork fit', () => {
@@ -15,6 +15,7 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
     await page.getByTestId('ribbon-tab-typeset').click();
     await page.getByTestId('btn-more-typeset-options').click();
     await expect(page.getByTestId('typeset-craft-dialog')).toBeVisible();
+    await openOptionsSection(page, 'pages');
     await page.getByTestId('book-options-customize-pages').click();
     const dialog = page.getByTestId('page-design-dialog');
     await expect(dialog).toBeVisible();

@@ -238,6 +238,8 @@ test.describe('Mobile & phone UX invariants', () => {
     await togglePreview.click();
     await expect(previewPane).not.toHaveAttribute('data-collapsed', 'true');
 
+    await expectRingOn(page, 'options-section-heads');
+    await page.getByTestId('options-section-heads').click();
     await expectRingOn(page, 'select-page-number-position');
     await page.getByTestId('select-page-number-position').click();
     await page.getByRole('option', { name: 'Top outer', exact: true }).click();

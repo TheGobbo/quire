@@ -3,7 +3,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, test } from './test';
 import { buildSampleEpub, buildSamplePdf, buildSamplePng, loadGrandChronicleEpub } from './fixtures';
-import { importEpubFromWelcome, importPdfFromWelcome, openStudio } from './helpers';
+import { importEpubFromWelcome, importPdfFromWelcome, openOptionsSection, openStudio } from './helpers';
 
 const TUTORIAL_EPUB = readFileSync(
   resolve(dirname(fileURLToPath(import.meta.url)), '../public/samples/canterville-ghost.epub'),
@@ -192,21 +192,24 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
     const bookOpt = page.getByTestId('typeset-craft-dialog');
     await expect(bookOpt).toBeVisible();
 
-    // Enable Drop Cap -> Lines & Gap share the exact same top Y alignment as the Drop Cap field
+    // Enable Drop Cap -> Lines & Gap stack on one shared left control edge under the Drop Cap field
+    await openOptionsSection(page, 'openings');
     await page.getByTestId('select-drop-cap').click();
     await page.getByRole('option', { name: /Typographic/i }).click();
     const linesBox = await page.getByTestId('input-drop-cap-lines').boundingBox();
     const gapBox = await page.getByTestId('input-drop-cap-gap').boundingBox();
     expect(linesBox && gapBox).toBeTruthy();
-    expect(Math.abs(linesBox!.y - gapBox!.y)).toBeLessThanOrEqual(2);
+    expect(Math.abs(linesBox!.x - gapBox!.x)).toBeLessThanOrEqual(2);
+    expect(gapBox!.y).toBeGreaterThan(linesBox!.y);
 
-    // Select custom ornament -> renders real <image> in preview & reveals Ornament height control
+    // Select custom ornament -> renders real <img> in preview & reveals Ornament height control
     await page.getByTestId('select-scene-break-ornament').click();
     await page.getByRole('option', { name: 'hat-fleuron' }).click();
     await expect(page.getByTestId('input-scene-break-height')).toBeVisible();
     await expect(page.getByTestId('book-preview-ornament-img')).toBeVisible({ timeout: 10_000 });
 
-    // Toggling Running headers switches to Body Spread and visibly toggles headers on the SVG spread
+    // Toggling Running headers switches to Body Spread and visibly toggles headers on the spread
+    await openOptionsSection(page, 'heads');
     await expect(page.getByTestId('book-preview-running-header-left')).toBeVisible();
     await page.getByTestId('switch-headers').click();
     await expect(page.getByTestId('book-preview-running-header-left')).toHaveCount(0);
@@ -214,6 +217,7 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
     await expect(page.getByTestId('book-preview-running-header-left')).toBeVisible();
 
     // Enabling TOC on a grouped book automatically selects Level 2 (Books & Chapters)
+    await openOptionsSection(page, 'pages');
     await page.getByTestId('switch-toc-enabled').click();
     await expect(page.getByTestId('select-toc-depth')).toContainText(/2: Books & Chapters/i);
 
@@ -391,6 +395,7 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
     // 2. Low-resolution 96x96 PNG on Title Page warns in Page Design, Status Bar, Inspector, and Reading PDF preflight.
     await page.getByTestId('ribbon-tab-typeset').click();
     await page.getByTestId('btn-more-typeset-options').click();
+    await openOptionsSection(page, 'pages');
     await page.getByTestId('book-options-customize-pages').click();
     const pageDialog = page.getByTestId('page-design-dialog');
     await expect(pageDialog).toBeVisible();
@@ -456,12 +461,12 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
 
     await page.getByTestId('ribbon-tab-typeset').click();
     await page.getByTestId('btn-more-typeset-options').click();
+    await openOptionsSection(page, 'pages');
     await page.getByTestId('switch-toc-enabled').click();
-    const preview = page.getByTestId('book-options-preview');
-    await expect(page.getByTestId('book-options-preview-fidelity')).toHaveText('Not to scale');
-    await expect(preview).toContainText('~5');
-    await expect(preview).toContainText('~9');
-    await expect(preview).toContainText('~13');
+    const fidelityBadge = page.getByTestId('book-options-preview-fidelity');
+    await expect(fidelityBadge).toHaveText('Not to scale');
+    await expect(fidelityBadge).toHaveAttribute('data-q-tip', /estimates/i);
+    await expect(page.getByTestId('book-preview-toc-heading')).toBeVisible();
     await page.getByTestId('typeset-craft-dialog').getByRole('button', { name: 'Close' }).click();
 
     await page.getByTestId('ribbon-compile-book').click();
@@ -472,12 +477,11 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
     await expect(telemetry).not.toContainText('~34 pp');
 
     await page.getByTestId('btn-more-typeset-options').click();
+    await openOptionsSection(page, 'pages');
     await page.getByTestId('book-preview-toc').click();
-    await expect(page.getByTestId('book-options-preview-fidelity')).toHaveText('Not to scale');
-    await expect(preview).not.toContainText('~5');
-    await expect(preview).toContainText('5');
-    await expect(preview).toContainText('9');
-    await expect(preview).toContainText('13');
+    await expect(fidelityBadge).toHaveText('Not to scale');
+    await expect(fidelityBadge).not.toHaveAttribute('data-q-tip', /estimates/i);
+    await expect(page.getByTestId('book-preview-toc-heading')).toBeVisible();
     await page.getByTestId('typeset-craft-dialog').getByRole('button', { name: 'Close' }).click();
   });
 
@@ -810,20 +814,22 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
     await headingSelect.hover();
     await expect(previewStage).toHaveAttribute('data-active-link', 'chapterHeading');
 
-    // Click a figure part in the preview to focus its controlling field (Chapter tab + TOC tab).
+    // Click a figure part in the preview to switch section & focus its controlling field (Chapter tab + Pages tab).
     await page
-      .locator('[data-testid="book-options-preview"] svg [data-link="pageNumbers"]')
+      .locator('[data-testid="book-options-preview"] [data-link="pageNumbers"]')
       .first()
       .click();
     await expect(page.getByTestId('select-page-number-position')).toBeFocused();
 
+    await openOptionsSection(page, 'pages');
     await page.getByTestId('switch-toc-enabled').click();
     await page.getByTestId('book-preview-toc').click();
     await page
-      .locator('[data-testid="book-options-preview"] svg [data-link="tocTitle"]')
+      .locator('[data-testid="book-options-preview"] [data-link="tocTitle"]')
       .first()
       .click();
     await expect(page.getByTestId('input-toc-title')).toBeFocused();
+    await openOptionsSection(page, 'opener');
     await page.getByTestId('book-preview-chapter').click();
 
     const dispatchWheel = (
@@ -883,7 +889,7 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
     await page.getByTestId('input-chapter-break-space').hover();
     await expect(previewStage).toHaveAttribute('data-active-link', 'inlineGap');
     await page
-      .locator('[data-testid="book-options-preview"] svg [data-link="inlineGap"]')
+      .locator('[data-testid="book-options-preview"] [data-link="inlineGap"]')
       .first()
       .click();
     await expect(page.getByTestId('input-chapter-break-space')).toBeFocused();

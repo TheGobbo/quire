@@ -136,8 +136,11 @@ multi-alternative writeup (or this list grows past ~15 entries), graduate it to
   frame/handle manipulation, fixed-height non-shifting preview stages with corner pending spinners,
   single-flight dry runs, keyboard/long-press tips, unified Escape order, and `ContractBounds` from
   `quire-core`) live once in `web/src/ui/` (verified in the Kitchen Sink) and are reused across
-  screens. *Revisit when:* a phone surface needs genuinely different domain semantics rather than
-  container layout.
+  screens. Options dialogs built on `QOptionsDialog` and `web/src/ui/diagram/` render schematic,
+  markedly "Not to scale" diagrams whose linked dimension lines print true values and whose
+  consequence warnings (overflow, wide titles, clipped heads) are computed in true millimetres.
+  *Revisit when:* a phone surface needs genuinely different domain semantics rather than container
+  layout.
 - **`DA-11` Upstream-aligned parser boundary & crash quarantine (`L2`, `L3`, `L5`, `L8`):**
   Quire does not re-implement a third-party dependency's binary parser (such as `skrifa`,
   `read-fonts`, or `ttf-parser`) to predict its failures. Hand-rolled pre-checks stay strictly

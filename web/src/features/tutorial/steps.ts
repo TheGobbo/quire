@@ -249,7 +249,7 @@ export const STEPS: readonly TutorialStep[] = [
           s.volumeSettings?.layout.page_number_position === manifest.expected.pageNumberPosition,
         ring: (s, env) =>
           s.activeModal?.kind === 'bookOptions'
-            ? ['select-page-number-position']
+            ? ['select-page-number-position', 'options-section-heads']
             : ribbonCommand(s, env, 'typeset', 'btn-more-typeset-options'),
       },
       {

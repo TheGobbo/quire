@@ -318,6 +318,8 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     const bookOptions = page.getByTestId('typeset-craft-dialog');
     await expect(bookOptions).toBeVisible();
     await expectRows(page, ['done', 'current', 'upcoming']);
+    await expectRingOn(page, 'options-section-heads');
+    await page.getByTestId('options-section-heads').click();
     await expectRingOn(page, 'select-page-number-position');
     // The dialog opens beside the rail, which stays lit above the backdrop and reachable.
     await expect(dock).toHaveAttribute('data-lit', '');
@@ -336,6 +338,8 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await expectRows(page, ['done', 'current', 'upcoming']);
     await expectRingOn(page, 'btn-more-typeset-options');
     await page.getByTestId('btn-more-typeset-options').click();
+    await expectRingOn(page, 'options-section-heads');
+    await page.getByTestId('options-section-heads').click();
     await expectRingOn(page, 'select-page-number-position');
 
     await pickOption(page, 'select-page-number-position', 'Top outer');
@@ -564,6 +568,8 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     const footBox = (await strip.boundingBox())!;
     expect(dialogBox.y + dialogBox.height).toBeLessThanOrEqual(footBox.y + 1);
     expect(footBox.height).toBeLessThanOrEqual(48);
+    await expectRingOn(page, 'options-section-heads');
+    await page.getByTestId('options-section-heads').click();
     await expectRingOn(page, 'select-page-number-position');
     await expectQuietGuide(page, 'step 3 Book Options at 1024');
     await expectLayoutClean(page, 'step 3 Book Options at 1024');
@@ -622,6 +628,8 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     const footBox = (await strip.boundingBox())!;
     expect(footBox.y + footBox.height).toBeGreaterThanOrEqual(843);
     expect(sheetBox.y + sheetBox.height).toBeLessThanOrEqual(footBox.y + 1);
+    await expectRingOn(page, 'options-section-heads');
+    await page.getByTestId('options-section-heads').click();
     await expectRingOn(page, 'select-page-number-position');
     await expectQuietGuide(page, 'phone Book Options sheet');
     await expectLayoutClean(page, 'step 3 Book Options sheet at 390');

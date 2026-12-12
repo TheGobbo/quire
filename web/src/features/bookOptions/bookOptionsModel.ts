@@ -119,6 +119,72 @@ export const BOOK_OPTIONS_ENUM_DEFAULTS = {
   },
 } as const satisfies TypographyPatch & { toc: TocConfig };
 
+/** Combined form values bound by Book Options (`LayoutSpec` + `TocConfig`). */
+export type BookOptionsFormValues = LayoutSpec & { toc: TocConfig };
+
+const NUM_EPS = 1e-6;
+function sameNum(a: number | null | undefined, b: number): boolean {
+  return typeof a === 'number' && Math.abs(a - b) <= NUM_EPS;
+}
+
+/** True while every Book Options setting matches the core default (disables Reset Defaults). */
+export function isBookOptionsAtDefaults(
+  layout: LayoutSpec,
+  toc: TocConfig,
+  bounds: ContractBounds['layout'],
+  bookHasGroups: boolean,
+): boolean {
+  const def = buildBookOptionsResetPatch(bounds, bookHasGroups);
+  const defTargets = BOOK_OPTIONS_ENUM_DEFAULTS.accent_targets;
+  const defTocDepth = bookHasGroups ? Math.min(2, bounds.toc_depth.max) : bounds.toc_depth.default;
+  return (
+    layout.chapter_start === BOOK_OPTIONS_ENUM_DEFAULTS.chapter_start &&
+    sameNum(layout.chapter_top_space_mm, def.chapter_top_space_mm ?? bounds.chapter_top_space_mm.default) &&
+    sameNum(layout.chapter_break_space_mm, def.chapter_break_space_mm ?? bounds.chapter_break_space_mm.default) &&
+    sameNum(layout.chapter_after_space_mm, def.chapter_after_space_mm ?? bounds.chapter_after_space_mm.default) &&
+    layout.chapter_heading_style === BOOK_OPTIONS_ENUM_DEFAULTS.chapter_heading_style &&
+    (layout.chapter_heading_font ?? null) === BOOK_OPTIONS_ENUM_DEFAULTS.chapter_heading_font &&
+    (layout.monospace_font ?? null) === BOOK_OPTIONS_ENUM_DEFAULTS.monospace_font &&
+    layout.chapter_title_case === BOOK_OPTIONS_ENUM_DEFAULTS.chapter_title_case &&
+    sameNum(layout.chapter_title_size_pt, bounds.chapter_title_size_pt.default) &&
+    sameNum(layout.chapter_title_tracking_em, bounds.chapter_title_tracking_em.default) &&
+    (layout.accent_color ?? null) === BOOK_OPTIONS_ENUM_DEFAULTS.accent_color &&
+    layout.accent_targets.headings === defTargets.headings &&
+    layout.accent_targets.drop_cap === defTargets.drop_cap &&
+    layout.accent_targets.rules === defTargets.rules &&
+    layout.accent_targets.running_head === defTargets.running_head &&
+    layout.chapter_label_mode === BOOK_OPTIONS_ENUM_DEFAULTS.chapter_label_mode &&
+    ((layout.chapter_label_text ?? '').trim() || null) === BOOK_OPTIONS_ENUM_DEFAULTS.chapter_label_text &&
+    layout.opening_lead_in === BOOK_OPTIONS_ENUM_DEFAULTS.opening_lead_in &&
+    layout.opening_lead_in_style === BOOK_OPTIONS_ENUM_DEFAULTS.opening_lead_in_style &&
+    sameNum(layout.opening_lead_in_words, bounds.opening_lead_in_words.default) &&
+    (layout.chapter_heading_ornament_asset ?? null) === BOOK_OPTIONS_ENUM_DEFAULTS.chapter_heading_ornament_asset &&
+    layout.chapter_heading_ornament_position === BOOK_OPTIONS_ENUM_DEFAULTS.chapter_heading_ornament_position &&
+    sameNum(layout.chapter_heading_ornament_height_mm, bounds.chapter_heading_ornament_height_mm.default) &&
+    sameNum(layout.chapter_heading_ornament_opacity, bounds.chapter_heading_ornament_opacity.default) &&
+    sameNum(layout.chapter_ornament_gap_mm, bounds.chapter_ornament_gap_mm.default) &&
+    layout.page_direction === BOOK_OPTIONS_ENUM_DEFAULTS.page_direction &&
+    layout.text_direction === BOOK_OPTIONS_ENUM_DEFAULTS.text_direction &&
+    layout.page_number_position === BOOK_OPTIONS_ENUM_DEFAULTS.page_number_position &&
+    layout.running_headers === BOOK_OPTIONS_ENUM_DEFAULTS.running_headers &&
+    layout.running_head_recto === BOOK_OPTIONS_ENUM_DEFAULTS.running_head_recto &&
+    sameNum(layout.running_head_size_pt, bounds.running_head_size_pt.default) &&
+    layout.running_head_case === BOOK_OPTIONS_ENUM_DEFAULTS.running_head_case &&
+    sameNum(layout.running_head_tracking_em, bounds.running_head_tracking_em.default) &&
+    layout.running_head_italic === BOOK_OPTIONS_ENUM_DEFAULTS.running_head_italic &&
+    layout.drop_cap.mode === 'none' &&
+    (layout.scene_break_asset ?? null) === BOOK_OPTIONS_ENUM_DEFAULTS.scene_break_asset &&
+    layout.scene_break_glyph === BOOK_OPTIONS_ENUM_DEFAULTS.scene_break_glyph &&
+    sameNum(layout.scene_break_height_mm ?? bounds.scene_break_height_mm.default, bounds.scene_break_height_mm.default) &&
+    layout.include_title_page === BOOK_OPTIONS_ENUM_DEFAULTS.include_title_page &&
+    Boolean(layout.include_end_page) === BOOK_OPTIONS_ENUM_DEFAULTS.include_end_page &&
+    toc.enabled === BOOK_OPTIONS_ENUM_DEFAULTS.toc.enabled &&
+    toc.title === BOOK_OPTIONS_ENUM_DEFAULTS.toc.title &&
+    toc.style === BOOK_OPTIONS_ENUM_DEFAULTS.toc.style &&
+    toc.depth === defTocDepth
+  );
+}
+
 /** Builds the full Reset Defaults patch combining enum defaults with core `ContractBounds`. */
 export function buildBookOptionsResetPatch(
   bounds: ContractBounds['layout'],
@@ -157,7 +223,10 @@ export function ornamentPositionPatch(
   position: ChapterHeadingOrnamentPosition,
   currentOpacity: number,
   bounds: ContractBounds['layout'],
-): TypographyPatch {
+): {
+  chapter_heading_ornament_position: ChapterHeadingOrnamentPosition;
+  chapter_heading_ornament_opacity?: number;
+} {
   const fullStrength = currentOpacity >= bounds.chapter_heading_ornament_opacity.max;
   if (position !== 'behind' || !fullStrength) {
     return { chapter_heading_ornament_position: position };
@@ -280,71 +349,4 @@ export function cutText(text: string, maxChars: number): string {
   const clean = text.trim();
   if (clean.length <= maxChars) return clean;
   return `${clean.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`;
-}
-
-/** Wraps a title into at most `maxLines` lines of at most `maxChars` characters each. */
-export function wrapTitleLines(text: string, maxChars = 14, maxLines = 3): string[] {
-  const words = text.trim().split(/\s+/).filter(Boolean);
-  if (words.length === 0) return [];
-  const lines: string[] = [];
-  let cur = '';
-  for (let i = 0; i < words.length; i += 1) {
-    const word = words[i];
-    const next = cur ? `${cur} ${word}` : word;
-    if (next.length <= maxChars) {
-      cur = next;
-    } else {
-      if (lines.length === maxLines - 1) {
-        const rest = cur ? `${cur} ${words.slice(i).join(' ')}` : words.slice(i).join(' ');
-        lines.push(cutText(rest, maxChars));
-        return lines;
-      }
-      if (cur) {
-        lines.push(cur);
-        cur = word.length > maxChars ? cutText(word, maxChars) : word;
-      } else {
-        lines.push(cutText(word, maxChars));
-        cur = '';
-      }
-    }
-  }
-  if (cur) lines.push(cur);
-  return lines.slice(0, maxLines);
-}
-
-/** Maps a Command Palette spotlight selector inside Book Options to its preview link key. */
-export function linkForBookOptionsSelector(selector: string): BookPreviewLink | null {
-  const rules: ReadonlyArray<[string, BookPreviewLink]> = [
-    ['select-chapter-start', 'chapterStart'],
-    ['select-heading-style', 'chapterHeading'],
-    ['select-heading-font', 'chapterHeading'],
-    ['chapter-title', 'chapterTitle'],
-    ['chapter-label', 'chapterLabel'],
-    ['chapter-ornament-gap', 'chapterGap'],
-    ['heading-ornament', 'chapterHeadingOrnament'],
-    ['input-chapter-after-space', 'chapterAfter'],
-    ['select-page-direction', 'binding'],
-    ['select-text-direction', 'textFlow'],
-    ['select-page-number-position', 'pageNumbers'],
-    ['input-chapter-top-space', 'chapterSink'],
-    ['input-chapter-break-space', 'inlineGap'],
-    ['accent-swatch', 'accentInk'],
-    ['input-accent-custom', 'accentInk'],
-    ['chip-accent-headings', 'accentHeadings'],
-    ['chip-accent-drop-cap', 'accentDropCap'],
-    ['chip-accent-rules', 'accentRules'],
-    ['chip-accent-running-head', 'accentRunningHead'],
-    ['drop-cap', 'dropCap'],
-    ['lead-in', 'leadIn'],
-    ['scene-break', 'sceneBreak'],
-    ['switch-headers', 'runningHeaders'],
-    ['running-head', 'runningHeaders'],
-    ['switch-title-page', 'titlePage'],
-    ['switch-toc-enabled', 'toc'],
-    ['input-toc-title', 'tocTitle'],
-    ['select-toc-style', 'tocStyle'],
-    ['select-toc-depth', 'tocDepth'],
-    ['switch-end-page', 'endPage'],
-  ];
-  return rules.find(([needle]) => selector.includes(needle))?.[1] ?? null;
 }

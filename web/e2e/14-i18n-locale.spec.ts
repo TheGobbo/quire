@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { expect, type Page, test } from './test';
-import { closeTutorialGuide, startTutorialFromWelcome } from './helpers';
+import { closeTutorialGuide, openOptionsSection, startTutorialFromWelcome } from './helpers';
 
 /**
  * Locale coverage for `en`, `pt-BR`, `es`, `fr`, and `de`: static localized landing pages, the
@@ -447,6 +447,7 @@ test.describe('Locale: pt-BR Studio completeness and error framing', () => {
     await expect(bookOpts).toBeVisible();
     const bookOptsDismiss = bookOpts.locator('[data-q-dialog-dismiss]');
     await expect(bookOptsDismiss).toHaveAttribute('aria-label', 'Fechar janela');
+    await openOptionsSection(page, 'pages');
     const tocSwitch = page.getByTestId('switch-toc-enabled');
     if ((await tocSwitch.getAttribute('aria-checked')) !== 'true') {
       await tocSwitch.click();

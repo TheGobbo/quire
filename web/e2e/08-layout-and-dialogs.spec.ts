@@ -3,6 +3,7 @@ import { buildSampleEpub, buildSamplePdf, loadGrandChronicleEpub } from './fixtu
 import {
   expectShellPinned,
   importEpubFromWelcome,
+  openOptionsSection,
   openStudio,
   readDownloadBuffer,
   settleEdit,
@@ -172,6 +173,8 @@ test.describe('Pass 1 — Layout Invariants, Dialog Geometry & Unsaved-Work Guar
     const bookOptDialog = page.getByTestId('typeset-craft-dialog');
     await expect(bookOptDialog).toBeVisible();
     await expect(page.getByTestId('book-options-reset')).toBeVisible();
+    await expect(page.getByTestId('book-options-reset')).toBeDisabled();
+    await openOptionsSection(page, 'openings');
     await page.getByTestId('book-options-open-assets').click();
     await expect(bookOptDialog).toBeHidden();
     await expect(page.getByTestId('assets-dialog')).toBeVisible();
@@ -571,6 +574,7 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await page.getByTestId('ribbon-tab-typeset').click();
     await page.getByTestId('btn-more-typeset-options').click();
     const bookOptions = page.getByTestId('typeset-craft-dialog');
+    await openOptionsSection(page, 'pages');
     await page.getByTestId('book-options-customize-pages').click();
     const pageDesign = page.getByTestId('page-design-dialog');
     await expect(pageDesign).toBeVisible();
@@ -580,6 +584,7 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await pageDesign.getByRole('button', { name: 'Close', exact: true }).click();
     await expect(pageDesign).toBeHidden();
     await expect(bookOptions).toBeVisible();
+    await openOptionsSection(page, 'pages');
     await page.getByTestId('book-options-customize-pages').click();
     await expect(subtitle).toHaveValue('Committed Subtitle');
     await subtitle.fill(savedSubtitle);
@@ -588,6 +593,7 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await expect(bookOptions).toBeVisible();
 
     // Fonts & Ornaments: a typed craft ID asks on Escape; guard bar stays clean in Light/Dark across viewports.
+    await openOptionsSection(page, 'openings');
     await page.getByTestId('book-options-open-assets').click();
     const assets = page.getByTestId('assets-dialog');
     await expect(assets).toBeVisible();
@@ -627,6 +633,7 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await dismissButton(assets).click();
     await discardFromGuard(assets);
     await expect(bookOptions).toBeVisible();
+    await openOptionsSection(page, 'openings');
     await page.getByTestId('book-options-open-assets').click();
     await expect(page.getByTestId('assets-craft-id')).toHaveValue('');
     await assets.getByRole('button', { name: 'Close' }).click();
@@ -841,6 +848,7 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await page.getByTestId('btn-more-typeset-options').click();
     const bookOptions = page.getByTestId('typeset-craft-dialog');
     const pageDesign = page.getByTestId('page-design-dialog');
+    await openOptionsSection(page, 'pages');
     await page.getByTestId('book-options-customize-pages').click();
     await expect(pageDesign).toBeVisible();
     await expect(bookOptions).toBeHidden();
@@ -852,6 +860,7 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await expect(pageDesign).toBeHidden();
     await expect(bookOptions).toBeVisible();
 
+    await openOptionsSection(page, 'pages');
     await page.getByTestId('book-options-customize-pages').click();
     await pageDesign.getByRole('button', { name: 'Close', exact: true }).click();
     await expect(bookOptions).toBeVisible();

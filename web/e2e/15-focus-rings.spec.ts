@@ -1,5 +1,5 @@
 import { expect, type Locator, type Page, test } from './test';
-import { closeTutorialGuide, openStudio, startTutorialFromWelcome } from './helpers';
+import { closeTutorialGuide, openOptionsSection, openStudio, startTutorialFromWelcome } from './helpers';
 
 /**
  * Halo focus-ring geometry and contrast invariants across the Studio shell and dialogs.
@@ -251,11 +251,12 @@ test('focus-visible rings never clip in ribbons, segmented controls, filmstrips,
   await imagesDialog.getByRole('button', { name: 'Close' }).click();
   await expect(imagesDialog).toBeHidden();
 
-  // Book Options dialog: outward switch ring inside .bookOptControls (overflow-y: auto).
+  // Book Options dialog: outward switch ring inside .optScroll (overflow-y: auto).
   await page.getByTestId('ribbon-tab-typeset').click();
   await page.getByTestId('btn-more-typeset-options').click();
   const bookOptions = page.getByTestId('typeset-craft-dialog');
   await expect(bookOptions).toBeVisible();
+  await openOptionsSection(page, 'heads');
   const optSwitch = await expectUnclippedFocusRing(
     page,
     bookOptions.getByTestId('switch-headers'),

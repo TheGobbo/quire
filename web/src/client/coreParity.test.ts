@@ -12,9 +12,11 @@ import {
 } from '@/features/canvas/spreadMath';
 import { MISSING_GLYPH_SAMPLE_CAP } from '@/features/canvas/textViewCues';
 import { imageResetDefaults } from '@/features/illustrations';
-import { BOOK_OPTIONS_ENUM_DEFAULTS } from '@/features/bookOptions';
+import { BOOK_OPTIONS_ENUM_DEFAULTS, buildBookOptionsSections } from '@/features/bookOptions';
 import { accentPresetFor, customInkInput } from '@/features/bookOptions/bookOptionsModel';
-import { chapterLabelText, labelWordFor } from '@/features/bookOptions/previewType';
+import { chapterLabelText, labelLineType, labelWordFor } from '@/features/bookOptions/previewType';
+import { makeTestVolumeSettings } from '@/state/store/testFixtures';
+import { getOptionsBound, walkSectionFields } from '@/ui';
 import {
   buildDefaultSewing,
   buildImposeDialogResetPatch,
@@ -539,34 +541,38 @@ describe('quire-core mirror parity', () => {
   it('matches ImposePreview marks, back-side CTM, and BookOptionsPreview declared mirrors against quire-core', () => {
     const markupRust = readRust('crates/quire-core/src/typeset/markup/mod.rs');
     const bookPreviewSrc = [
-      'web/src/features/bookOptions/previewPage.ts',
-      'web/src/features/bookOptions/PagesPreview.tsx',
+      'web/src/features/bookOptions/BookOptionsPreview.tsx',
+      'web/src/features/bookOptions/previewType.ts',
     ]
       .map(readRust)
       .join('\n');
     expect(bookPreviewSrc).toContain('// mirrors crates/quire-core/src/typeset/markup/mod.rs');
-    // Declared mirrors (BO-C2): chapter-opening header suppression, top-outer folio -> bottom-center,
-    // and dotted TOC leaders for Classic & Compact (none for Clean).
+    expect(bookPreviewSrc).toContain('// mirrors crates/quire-core/src/typeset/toc.rs');
+    // Declared mirrors: chapter-opening header suppression, top-outer folio -> bottom-center,
+    // and dotted TOC leaders for Classic (none for Clean).
     expect(markupRust).toContain('TocStyle::Clean');
     expect(markupRust).toContain('PageNumberPosition::TopOuter');
     expect(markupRust).toContain('running_headers');
 
-    // Declared mirrors in the Book Options type preview: the label line derived from the title,
-    // the heading stack rule, and running-head fitting and margins.
+    // Declared mirror in Book Options type helpers: label line derived from title settings.
     expect(markupRust).toContain('let label_size = (title_size * 0.52).clamp(8.0, 11.0);');
     expect(markupRust).toContain('TextCase::AsWritten | TextCase::Uppercase => TextCase::Uppercase');
     expect(markupRust).toContain('(title_tracking_em + 0.12).min(CHAPTER_TITLE_TRACKING_MAX_EM)');
-    expect(markupRust).toContain('"#line(length: 28mm, stroke: {})",\n            rule_stroke(l, 0.45)');
-    expect(markupRust).toContain('calc.max(0.85, region.width / w)');
-    expect(markupRust).toContain('header-ascent: 28%');
-    expect(markupRust).toContain('footer-descent: 32%');
-    const pageSrc = readRust('web/src/features/bookOptions/previewPage.ts');
-    expect(pageSrc).toContain('const HEADER_ASCENT = 0.28;');
-    expect(pageSrc).toContain('const FOOTER_DESCENT = 0.32;');
-    expect(pageSrc).toContain('const HEAD_MIN_SCALE = 0.85;');
-    const chapterSrc = readRust('web/src/features/bookOptions/chapterPreview.ts');
-    expect(chapterSrc).toContain('const HEADING_RULE_MM = 28;');
-    expect(chapterSrc).toContain('const HEADING_RULE_PT = 0.45;');
+    const defaultLayout = makeTestVolumeSettings().layout;
+    const derived1 = labelLineType(
+      { ...defaultLayout, chapter_title_size_pt: 20, chapter_title_case: 'as_written', chapter_title_tracking_em: 0.05 },
+      0.3,
+    );
+    expect(derived1.sizePt).toBeCloseTo(10.4, 6);
+    expect(derived1.textCase).toBe('uppercase');
+    expect(derived1.trackEm).toBeCloseTo(0.17, 6);
+    const derived2 = labelLineType(
+      { ...defaultLayout, chapter_title_size_pt: 30, chapter_title_case: 'small_caps', chapter_title_tracking_em: 0.25 },
+      0.3,
+    );
+    expect(derived2.sizePt).toBe(11);
+    expect(derived2.textCase).toBe('small_caps');
+    expect(derived2.trackEm).toBeCloseTo(0.3, 6);
 
     const impRust = readRust('crates/quire-core/src/model/imposition.rs');
     expect(impRust).toContain('Self::Black => 0.0');
@@ -710,8 +716,60 @@ describe('quire-core mirror parity', () => {
       expect(b.max, tid).toBeLessThanOrEqual((trimWidthBounds[1] - minTextMm) / 2);
     }
 
-    // Wave 1B ContractBounds: Book Options, Craft Inspector, and Split into Books read numeric
-    // min/max directly from ContractBounds instead of duplicating literals.
+    // ContractBounds binding: Book Options binds every numeric field through QOptionsField +
+    // ContractBounds['layout'], while Inspector and Split bind them directly on their inputs.
+    const optionsFieldSrc = readRust('web/src/ui/options/QOptionsField.tsx');
+    expect(optionsFieldSrc).toContain('min={bound?.min}');
+    expect(optionsFieldSrc).toContain('max={bound?.max}');
+    const bookControlsSrc = readRust('web/src/features/bookOptions/BookOptionsControls.tsx');
+    expect(bookControlsSrc).toContain('bounds.chapter_heading_ornament_opacity.min');
+    expect(bookControlsSrc).toContain('bounds.chapter_heading_ornament_opacity.max');
+    const noopTextField = { draft: null, error: null, setDraft: () => {}, commit: async () => {}, cancel: () => {} };
+    const bookSections = buildBookOptionsSections({
+      bounds: TEST_CONTRACT_BOUNDS.layout,
+      fontFamilies: ['Liberation Serif'],
+      ornaments: ['vine'],
+      initials: ['A'],
+      artworkDiagnostics: [],
+      defaultChapterLabel: { before: 'Chapter ', after: '' },
+      bookHasGroups: false,
+      maxTocLevel: 2,
+      customPageCount: 0,
+      labelTextField: noopTextField,
+      inkField: noopTextField,
+      sceneBreakField: noopTextField,
+      tocTitleField: noopTextField,
+      t: (k) => k,
+      tp: (k) => k,
+      onOpenAssets: () => {},
+      onOpenBookPages: () => {},
+    });
+    const numericBookBounds: string[] = [];
+    walkSectionFields(bookSections, ({ field }) => {
+      if (field.control === 'number' || field.boundKey) {
+        const key = field.boundKey ?? field.id;
+        expect(getOptionsBound(TEST_CONTRACT_BOUNDS.layout, key), `Book Options bound ${key}`).toBeDefined();
+        numericBookBounds.push(key);
+      }
+    });
+    expect(numericBookBounds).toEqual(
+      expect.arrayContaining([
+        'chapter_top_space_mm',
+        'chapter_break_space_mm',
+        'chapter_heading_ornament_height_mm',
+        'chapter_heading_ornament_opacity',
+        'scene_break_height_mm',
+        'drop_cap_lines',
+        'drop_cap_gap_mm',
+        'chapter_after_space_mm',
+        'chapter_title_size_pt',
+        'chapter_title_tracking_em',
+        'chapter_ornament_gap_mm',
+        'running_head_size_pt',
+        'running_head_tracking_em',
+        'opening_lead_in_words',
+      ]),
+    );
     const assertReadsContractBound = (relPath: string, testId: string, boundExpr: string) => {
       const src = readRust(relPath);
       const idx = src.indexOf(testId);
@@ -725,71 +783,6 @@ describe('quire-core mirror parity', () => {
         `max={${boundExpr}.max}`,
       );
     };
-    assertReadsContractBound(
-      'web/src/features/bookOptions/ChapterOpenerSection.tsx',
-      'input-chapter-top-space',
-      'bounds.chapter_top_space_mm',
-    );
-    assertReadsContractBound(
-      'web/src/features/bookOptions/ChapterOpenerSection.tsx',
-      'input-chapter-break-space',
-      'bounds.chapter_break_space_mm',
-    );
-    assertReadsContractBound(
-      'web/src/features/bookOptions/ChapterOpenerSection.tsx',
-      'input-heading-ornament-height',
-      'bounds.chapter_heading_ornament_height_mm',
-    );
-    assertReadsContractBound(
-      'web/src/features/bookOptions/OpeningsSection.tsx',
-      'input-scene-break-height',
-      'bounds.scene_break_height_mm',
-    );
-    assertReadsContractBound(
-      'web/src/features/bookOptions/OpeningsSection.tsx',
-      'input-drop-cap-lines',
-      'bounds.drop_cap_lines',
-    );
-    assertReadsContractBound(
-      'web/src/features/bookOptions/OpeningsSection.tsx',
-      'input-drop-cap-gap',
-      'bounds.drop_cap_gap_mm',
-    );
-    assertReadsContractBound(
-      'web/src/features/bookOptions/ChapterOpenerSection.tsx',
-      'input-chapter-after-space',
-      'bounds.chapter_after_space_mm',
-    );
-    assertReadsContractBound(
-      'web/src/features/bookOptions/ChapterOpenerSection.tsx',
-      'input-chapter-title-size',
-      'bounds.chapter_title_size_pt',
-    );
-    assertReadsContractBound(
-      'web/src/features/bookOptions/ChapterOpenerSection.tsx',
-      'input-chapter-title-tracking',
-      'bounds.chapter_title_tracking_em',
-    );
-    assertReadsContractBound(
-      'web/src/features/bookOptions/ChapterOpenerSection.tsx',
-      'input-chapter-ornament-gap',
-      'bounds.chapter_ornament_gap_mm',
-    );
-    assertReadsContractBound(
-      'web/src/features/bookOptions/RunningHeadSection.tsx',
-      'input-running-head-size',
-      'bounds.running_head_size_pt',
-    );
-    assertReadsContractBound(
-      'web/src/features/bookOptions/RunningHeadSection.tsx',
-      'input-running-head-tracking',
-      'bounds.running_head_tracking_em',
-    );
-    assertReadsContractBound(
-      'web/src/features/bookOptions/OpeningsSection.tsx',
-      'input-lead-in-words',
-      'bounds.opening_lead_in_words',
-    );
     assertReadsContractBound(
       'web/src/features/inspector/InspectorTrailingSection.tsx',
       'inspector-max-leading',

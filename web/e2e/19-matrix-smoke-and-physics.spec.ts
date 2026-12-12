@@ -1,6 +1,6 @@
 import { expect, type Page, test } from './test';
 import { buildSampleEpub } from './fixtures';
-import { importEpubFromWelcome } from './helpers';
+import { importEpubFromWelcome, openOptionsSection } from './helpers';
 
 const SMOKE_EPUB = buildSampleEpub({
   title: 'Matrix Smoke Monograph',
@@ -135,8 +135,8 @@ test.describe('L6 Matrix Smoke & Interaction Physics @matrix-smoke', () => {
       .poll(async () => Number(await openingGroup.getAttribute('data-shift-y')))
       .toBeGreaterThan(shiftBefore);
 
-    // Switch to Body tab and confirm toggling Running Headers visibly removes/adds the header SVG group.
-    await page.getByTestId('book-preview-body').click();
+    // Switch to Running Heads section (auto-switches preview to Body Spread) and confirm toggling Running Headers removes/adds the header.
+    await openOptionsSection(page, 'heads');
     const runningHeader = page.getByTestId('book-preview-running-header-left');
     await expect(runningHeader).toBeVisible();
     await page.getByTestId('switch-headers').click();

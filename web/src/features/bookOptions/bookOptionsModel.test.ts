@@ -1,7 +1,8 @@
-import { readdirSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import type { LayoutSpec } from '@/client/types';
+import type { LayoutSpec, TocConfig } from '@/client/types';
 import { makeTestVolumeSettings, TEST_CONTRACT_BOUNDS } from '@/state/store/testFixtures';
+import { findOwnerForSelector, walkSectionFields } from '@/ui';
+import { buildBookOptionsSections } from './bookOptions.options';
 import {
   ACCENT_INK_PRESETS,
   accentPresetFor,
@@ -9,9 +10,9 @@ import {
   BOOK_OPTIONS_ENUM_DEFAULTS,
   BOOK_PREVIEW_LINKS,
   buildBookOptionsResetPatch,
-  headingStackHasGap,
   customInkInput,
-  linkForBookOptionsSelector,
+  headingStackHasGap,
+  isBookOptionsAtDefaults,
   ornamentPositionPatch,
   viewForBookLink,
 } from './bookOptionsModel';
@@ -91,6 +92,33 @@ describe('Reset Defaults', () => {
       if (notReset.has(field)) continue;
       expect(patch, field).toHaveProperty(field);
     }
+  });
+
+  it('recognizes default state vs any mutated Book Options field for Reset Defaults disabling', () => {
+    const settings = makeTestVolumeSettings();
+    const defLayout: LayoutSpec = {
+      ...settings.layout,
+      ...buildBookOptionsResetPatch(bounds, false),
+    } as LayoutSpec;
+    const defToc: TocConfig = {
+      ...BOOK_OPTIONS_ENUM_DEFAULTS.toc,
+      depth: bounds.toc_depth.default,
+    };
+    expect(isBookOptionsAtDefaults(defLayout, defToc, bounds, false)).toBe(true);
+    expect(isBookOptionsAtDefaults({ ...defLayout, chapter_start: 'same_page' }, defToc, bounds, false)).toBe(false);
+    expect(isBookOptionsAtDefaults({ ...defLayout, chapter_top_space_mm: bounds.chapter_top_space_mm.default + 4 }, defToc, bounds, false)).toBe(false);
+    expect(isBookOptionsAtDefaults({ ...defLayout, accent_color: '#8B2626' }, defToc, bounds, false)).toBe(false);
+    expect(
+      isBookOptionsAtDefaults(
+        { ...defLayout, accent_targets: { ...defLayout.accent_targets, running_head: true } },
+        defToc,
+        bounds,
+        false,
+      ),
+    ).toBe(false);
+    expect(isBookOptionsAtDefaults(defLayout, { ...defToc, enabled: true }, bounds, false)).toBe(false);
+    expect(isBookOptionsAtDefaults(defLayout, { ...defToc, depth: 2 }, bounds, true)).toBe(true);
+    expect(isBookOptionsAtDefaults(defLayout, { ...defToc, depth: 1 }, bounds, true)).toBe(false);
   });
 });
 
@@ -197,26 +225,45 @@ describe('preview link routing', () => {
     expect(viewForBookLink('leadIn', 'body', false)).toBe('chapter');
   });
 
-  it('maps every control test id in the Book Options sections to its preview link', () => {
-    const dir = new URL('.', import.meta.url);
-    const sources = readdirSync(dir)
-      .filter((f) => /Section\.tsx$/.test(f))
-      .map((f) => readFileSync(new URL(f, dir), 'utf8'))
-      .join('\n');
-    const controlIds = [...sources.matchAll(/testId="((?:select|input|switch|case|chip|toggle)-[a-z-]+)"/g)]
-      .map((m) => m[1])
-      // The monospace font has no part in the preview.
-      .filter((id) => id !== 'select-code-font');
+  it('resolves every Book Options control test id back to its owning section via definitions', () => {
+    const settings = makeTestVolumeSettings();
+    const values = { ...settings.layout, toc: settings.toc };
+    const noopText = { draft: null, error: null, setDraft: () => {}, commit: async () => {}, cancel: () => {} };
+    const sections = buildBookOptionsSections({
+      bounds,
+      fontFamilies: ['Liberation Serif'],
+      ornaments: ['vine'],
+      initials: ['A'],
+      artworkDiagnostics: [],
+      defaultChapterLabel: { before: 'Chapter ', after: '' },
+      bookHasGroups: false,
+      maxTocLevel: 2,
+      customPageCount: 0,
+      labelTextField: noopText,
+      inkField: noopText,
+      sceneBreakField: noopText,
+      tocTitleField: noopText,
+      t: (k) => k,
+      tp: (k) => k,
+      onOpenAssets: () => {},
+      onOpenBookPages: () => {},
+    });
+
+    const controlIds: string[] = [];
+    walkSectionFields(sections, ({ field }) => {
+      if (field.testId) controlIds.push(field.testId);
+      if (field.chips) {
+        const chips = typeof field.chips === 'function' ? field.chips(values) : field.chips;
+        for (const c of chips) if (c.testId) controlIds.push(c.testId);
+      }
+    });
     expect(controlIds.length).toBeGreaterThan(30);
     for (const id of controlIds) {
-      const link = linkForBookOptionsSelector(`[data-testid="${id}"]`);
-      expect(link, id).not.toBeNull();
-      expect(BOOK_PREVIEW_LINKS).toContain(link);
+      const owner = findOwnerForSelector(sections, values, `[data-testid="${id}"]`);
+      expect(owner, id).not.toBeNull();
     }
-    expect(linkForBookOptionsSelector('[data-testid="chip-accent-drop-cap"]')).toBe('accentDropCap');
-    expect(linkForBookOptionsSelector('[data-testid="input-chapter-ornament-gap"]')).toBe('chapterGap');
-    expect(linkForBookOptionsSelector('[data-testid="input-heading-ornament-opacity"]')).toBe(
-      'chapterHeadingOrnament',
-    );
+    expect(findOwnerForSelector(sections, values, '[data-testid="chip-accent-running-head"]')?.section.id).toBe('accent');
+    expect(findOwnerForSelector(sections, values, '[data-testid="select-page-number-position"]')?.section.id).toBe('heads');
+    expect(findOwnerForSelector(sections, values, '[data-testid="select-code-font"]')?.section.id).toBe('pre');
   });
 });

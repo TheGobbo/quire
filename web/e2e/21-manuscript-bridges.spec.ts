@@ -3,6 +3,7 @@ import { buildSampleEpub, buildSamplePdf } from './fixtures';
 import {
   importEpubFromWelcome,
   importPdfFromWelcome,
+  openOptionsSection,
   openStudio,
   readDownloadBuffer,
 } from './helpers';
@@ -144,6 +145,7 @@ test.describe('Wave 4F: Style & Imposition Presets and Staged Replace Manuscript
 
     await page.getByTestId('ribbon-tab-typeset').click();
     await page.getByTestId('btn-more-typeset-options').click();
+    await openOptionsSection(page, 'pages');
     await page.getByTestId('select-page-direction').click();
     await page.getByRole('option', { name: /RTL|Right/i }).click();
     await expect

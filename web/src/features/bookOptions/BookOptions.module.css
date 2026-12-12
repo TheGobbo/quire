@@ -1,118 +1,21 @@
-/* Book Options: 2-column layout, linked control tint, reason slots, and flat-paper preview */
+/* Book Options specific controls: accent ink swatch strip, commit-on-blur error line, and inline accessories. */
 
-.linkField {
+.inkBlock {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-  border-radius: var(--q-radius-sm);
-  transition: background-color 120ms ease;
-}
-
-.linkFieldRow {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-  align-items: start;
-}
-
-.linkFieldActive {
-  background: var(--q-accent-subtle);
-  box-shadow: 0 0 0 3px var(--q-accent-subtle);
-}
-
-.fieldReason {
-  display: inline-flex;
-  align-items: center;
-  min-height: 18px;
-  font-size: var(--q-text-xs);
-  line-height: 1.35;
-  color: var(--q-ink-muted);
-  cursor: help;
-  width: fit-content;
-  border-radius: var(--q-radius-xs);
-}
-
-.fieldReason:focus-visible {
-  outline: 2px solid var(--q-focus-ring);
-  outline-offset: 2px;
-}
-
-.fieldReasonCellTop {
-  display: flex;
-  flex-direction: column;
-  justify-content: flex-start;
-  align-items: flex-start;
-  padding-block-start: 2px;
+  gap: var(--q-space-1);
+  flex: 1 1 100%;
   min-width: 0;
 }
 
-.fieldReasonCellBottom {
-  display: flex;
-  flex-direction: column;
-  justify-content: flex-end;
-  align-items: flex-start;
-  padding-block-end: 4px;
-  min-width: 0;
-}
-
-/* Three equal columns inside a sub-group (size, case, tracking). */
-.grid3 {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
-  align-items: start;
-}
-
-/* Reserved line under a control for its reason, so a reason appearing never moves the form. */
-.reasonSlot {
-  display: flex;
-  align-items: center;
-  min-height: 18px;
-  min-width: 0;
-}
-
-.fieldReason[data-tone='warn'] {
-  color: var(--q-warn);
-}
-
-/* A segmented choice that fills its cell, like the selects beside it. */
-.segFill [data-q-slot='segmented-control'] {
-  display: flex;
-  width: 100%;
-}
-
-.segFill [data-q-slot='segmented-item'] {
-  flex: 1 1 0;
-  justify-content: center;
-  min-height: 26px;
-}
-
-/* A switch beside a select, sitting on the select's baseline. */
-.switchCell {
-  display: flex;
-  align-items: flex-end;
-  padding-block-end: 4px;
-  min-width: 0;
-}
-
-.inkLabel {
-  font-family: var(--q-font-ui);
-  font-size: var(--q-text-sm);
-  font-weight: 500;
-  line-height: 1.3;
-  color: var(--q-ink-secondary);
-}
-
-/* Accent ink: swatches, the custom hex box, and the ink's name in one bordered strip. */
 .inkStrip {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px 10px;
+  gap: var(--q-space-2);
   min-width: 0;
   padding: 6px 8px;
-  border: 1px solid var(--q-border-subtle);
+  border: var(--q-border-w) solid var(--q-border-subtle);
   border-radius: var(--q-radius-sm);
   background: var(--q-bg-active);
 }
@@ -129,7 +32,7 @@
   height: 24px;
   padding: 0;
   border-radius: 50%;
-  border: 1px solid var(--q-border-strong);
+  border: var(--q-border-w) solid var(--q-border-strong);
   background: var(--q-swatch, var(--q-paper-ink));
   cursor: pointer;
   box-shadow: inset 0 0 0 2px var(--q-bg-input);
@@ -150,13 +53,21 @@
 }
 
 .swatch:focus-visible {
-  outline: 2px solid var(--q-focus-ring);
-  outline-offset: 3px;
+  outline: var(--q-focus-w) solid var(--q-focus-ring);
+  outline-offset: var(--q-focus-offset-mark);
+  box-shadow: inset 0 0 0 2px var(--q-bg-input), var(--q-focus-shadow);
+}
+
+.swatch[aria-checked='true']:focus-visible {
+  box-shadow:
+    inset 0 0 0 2px var(--q-bg-input),
+    0 0 0 2px var(--q-ink-primary),
+    var(--q-focus-shadow);
 }
 
 .inkHex {
-  flex: 0 1 108px;
-  min-width: 84px;
+  flex: 0 1 104px;
+  min-width: 82px;
   font-family: var(--q-font-mono);
 }
 
@@ -166,40 +77,35 @@
   text-align: end;
   font-family: var(--q-font-ui);
   font-size: var(--q-text-sm);
-  font-weight: 600;
+  font-weight: var(--q-weight-strong);
   color: var(--q-ink-primary);
   overflow-wrap: anywhere;
 }
 
-/* A toggle chip with its own label, aligned with the fields beside it. */
-.chipField {
+.textCommitWrap {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
-  gap: 3px;
+  gap: var(--q-space-1);
+  flex: 1 1 100%;
+  min-width: 0;
 }
 
-.chipField[data-disabled] .inkLabel {
-  opacity: var(--q-disabled-opacity);
-}
-
-.previewNotes {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
+.textCommitWrap > [data-q-slot='input'] {
+  width: 100%;
+  min-width: 0;
 }
 
 .fieldError {
   font-size: var(--q-text-xs);
-  line-height: 1.35;
+  line-height: var(--q-leading-xs);
   color: var(--q-danger);
 }
 
-.actionRow {
+.inlineAccessory {
+  flex: 1 1 100%;
   display: flex;
   align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
+  gap: var(--q-space-2);
 }
 
 .artworkCountHint {
@@ -207,93 +113,34 @@
   color: var(--q-ink-muted);
 }
 
-.notToScaleChip {
+.previewNotes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--q-space-1) var(--q-space-2);
+}
+
+.previewNoteItem {
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  height: 26px;
-  padding: 0 8px;
-  border-radius: var(--q-radius-sm);
-  background: var(--q-bg-surface);
-  border: 1px solid var(--q-border-subtle);
-  font-family: var(--q-font-ui);
+  padding: 2px 7px;
+  border-inline-start: var(--q-border-w-strong) solid var(--q-warn);
+  border-radius: var(--q-radius-xs);
+  background: var(--q-warn-subtle);
+  color: var(--q-ink-primary);
   font-size: var(--q-text-xs);
-  font-weight: 600;
-  color: var(--q-ink-secondary);
-  white-space: nowrap;
+  line-height: var(--q-leading-xs);
   cursor: help;
 }
 
-.notToScaleChip:focus-visible {
-  outline: 2px solid var(--q-focus-ring);
-  outline-offset: 2px;
-}
-
-.previewSvg {
-  width: 100%;
-  height: 100%;
-  max-width: 100%;
-  max-height: 100%;
-  display: block;
-}
-
-.previewSvg [data-link] {
-  cursor: pointer;
-}
-
-.previewGlide {
-  transition: transform 250ms ease-out;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .previewGlide {
-    transition: none;
-  }
-}
-
-@media (max-width: 900px) {
-  .bookOptPreviewStage {
-    gap: 6px;
-  }
-
-  .bookOptPreviewStage > svg {
-    flex: 1 1 0;
-    min-width: 0;
-  }
-
-  /* Match ImposePreview's narrow corner grammar: beside the figure, never crowding the mode switch. */
-  .bookOptPreviewStage > [data-q-slot='preview-corner'] {
-    position: static;
-    flex: none;
-    align-self: flex-start;
-    flex-direction: column;
-    align-items: flex-end;
-    max-width: 88px;
-  }
-
-  .bookOptPreviewStage .notToScaleChip {
-    pointer-events: auto;
-    height: auto;
-    min-height: 26px;
-    padding: 3px 6px;
-    font-size: 11px;
-    line-height: 1.2;
-    white-space: normal;
-    text-align: center;
-    hyphens: auto;
-    overflow-wrap: anywhere;
-  }
+.previewNoteItem:focus-visible {
+  outline: var(--q-focus-w) solid var(--q-focus-ring);
+  outline-offset: var(--q-focus-offset);
+  box-shadow: var(--q-focus-shadow);
 }
 
 @media (pointer: coarse) {
   .swatch {
     width: 32px;
     height: 32px;
-  }
-  .fieldReason {
-    min-height: 36px;
-  }
-  .notToScaleChip {
-    min-height: 36px;
   }
 }

@@ -2,6 +2,16 @@ import { readFileSync } from 'node:fs';
 import { type Download, expect, type Locator, type Page } from '@playwright/test';
 import { extractZipEntries } from './fixtures';
 
+/** Opens a section tab in a `QOptionsDialog` section rail and waits for it to be selected. */
+export async function openOptionsSection(page: Page, sectionId: string, dialogTestId = 'typeset-craft-dialog') {
+  const tab = page.getByTestId(dialogTestId).getByTestId(`options-section-${sectionId}`);
+  await expect(tab).toBeVisible();
+  if ((await tab.getAttribute('aria-selected')) !== 'true') {
+    await tab.click();
+  }
+  await expect(tab).toHaveAttribute('aria-selected', 'true');
+}
+
 export async function openStudio(
   page: Page,
   viewport: { width: number; height: number } = { width: 1280, height: 800 },

@@ -198,7 +198,7 @@ test.describe('Wave 4B: Book-Wide Chapter Heading Craft Hooks', () => {
       await expect(ornImg).toBeVisible({ timeout: 10_000 });
       await expect(ornGroup).toHaveAttribute('data-position', 'below');
       await expect(ornGroup).toHaveAttribute('data-align', 'center');
-      await expect(ornImg).toHaveAttribute('preserveAspectRatio', 'xMidYMid meet');
+      expect(await ornImg.evaluate((el) => getComputedStyle(el).objectPosition)).toBe('50% 50%');
 
       const belowOrnBox = await ornImg.boundingBox();
       const belowHeadBox = await headingRect.boundingBox();
@@ -211,18 +211,18 @@ test.describe('Wave 4B: Book-Wide Chapter Heading Craft Hooks', () => {
       await page.getByTestId('heading-ornament-position-above').click();
       await expect(ornGroup).toHaveAttribute('data-position', 'above');
       await expect(ornGroup).toHaveAttribute('data-align', 'start');
-      await expect(ornImg).toHaveAttribute('preserveAspectRatio', 'xMinYMid meet');
+      expect(await ornImg.evaluate((el) => getComputedStyle(el).objectPosition)).toBe('0% 50%');
 
       const aboveOrnBox = await ornImg.boundingBox();
       const aboveHeadBox = await headingRect.boundingBox();
       expect(aboveOrnBox && aboveHeadBox).toBeTruthy();
       expect(aboveOrnBox!.y + aboveOrnBox!.height).toBeLessThanOrEqual(aboveHeadBox!.y + 2);
       expect(Math.abs(aboveOrnBox!.x - aboveHeadBox!.x)).toBeLessThanOrEqual(2);
-      // Ornament width must fit its 4:1 aspect ratio at 8mm (~32mm) instead of spanning the whole text area.
-      const spreadBox = await page.getByTestId('book-options-preview-svg').boundingBox();
+      // Ornament width fits its aspect ratio instead of spanning the whole text block.
+      const spreadBox = await page.getByTestId('book-options-preview-stage').boundingBox();
       await expect
         .poll(async () => (await ornImg.boundingBox())?.width ?? 999)
-        .toBeLessThan(spreadBox!.width * 0.2);
+        .toBeLessThan(spreadBox!.width * 0.4);
 
       // 4. Ornamental + Above keeps hairline rule; Ornamental + Below replaces hairline rule cleanly!
       await page.getByTestId('select-heading-style').click();
@@ -243,27 +243,30 @@ test.describe('Wave 4B: Book-Wide Chapter Heading Craft Hooks', () => {
       await expect(ornGroup).toHaveAttribute('data-align', 'center');
       await expect(opacity).toBeEnabled();
       await expect(opacity).toHaveValue('30');
-      await expect(ornImg).toHaveAttribute('opacity', '0.3');
+      await expect(ornGroup).toHaveAttribute('data-opacity', '0.3');
       await expect(page.getByTestId('book-preview-heading-rule')).toHaveCount(1);
       await page.getByTestId('heading-ornament-position-below').click();
       await expect(opacity).toBeDisabled();
       await expect(page.getByTestId('book-preview-heading-rule')).toHaveCount(0);
 
-      // 5. Extreme height (30mm) visibly scales ornament inside preview stage without overflow.
+      // 5. Extreme height (30mm) visibly scales ornament monotonically inside schematic preview and prints true 30 mm dimension.
       const heightBefore = (await ornImg.boundingBox())!.height;
       const heightInput = page.getByTestId('input-heading-ornament-height');
       await heightInput.fill('30');
       await heightInput.press('Enter');
       await expect
         .poll(async () => (await ornImg.boundingBox())?.height ?? 0)
-        .toBeGreaterThan(heightBefore * 2);
+        .toBeGreaterThan(heightBefore * 1.2);
+      await expect(
+        page.locator('[data-testid="book-options-preview"] [data-dim="chapterHeadingOrnament"]'),
+      ).toHaveText('30 mm');
 
       // 6. Bidirectional preview link: hover control highlights ornament, click ornament focuses select.
       const previewStage = page.locator('[data-testid="book-options-preview"] [data-active-link]');
       await page.getByTestId('select-heading-ornament').hover();
       await expect(previewStage).toHaveAttribute('data-active-link', 'chapterHeadingOrnament');
       await page
-        .locator('[data-testid="book-options-preview"] svg rect[data-link="chapterHeadingOrnament"]')
+        .locator('[data-testid="book-options-preview"] [data-link="chapterHeadingOrnament"]')
         .click();
       await expect(page.getByTestId('select-heading-ornament')).toBeFocused();
 

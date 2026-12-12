@@ -1,5 +1,6 @@
-import { useEffect, useId, useMemo, useState } from 'react';
+import type { ReactNode } from 'react';
 import type {
+  AccentTargets,
   ChapterLabelWord,
   ContractBounds,
   LayoutSpec,
@@ -7,353 +8,1867 @@ import type {
   TocConfig,
   TocPreviewEntry,
 } from '@/client/types';
-import optStyles from '@/ui/options/options.module.css';
+import type { useI18n } from '@/i18n';
+import type { OptionsPreviewRenderContext, OptionsPreviewRenderResult } from '@/ui';
 import {
-  HitArea,
-  PAPER,
-  PAPER_ACCENT,
-  PAPER_RULE,
-  STAGE_W,
-} from '@/features/imposeOptions/imposePreviewStage';
-import { useAssetObjectUrl } from '@/features/useAssetObjectUrl';
-import { useI18n } from '@/i18n';
-import { isPreviewLinkActive, matchesMedia, QButton, QPreviewStage, useMediaQuery } from '@/ui';
-import { BookOpen, ChevronDown, ChevronUp, FileText, StackedPages } from '@/ui/icons';
-import { layoutBodyView } from './bodySpreadPreview';
+  budgetSchematic,
+  clamp,
+  createDiagramScale,
+  DIAGRAM_BAR,
+  DIAGRAM_DIM_PX,
+  DIAGRAM_LABEL_PX,
+  DIAGRAM_PITCH,
+  DiagramBar,
+  DiagramBars,
+  DiagramBook,
+  DiagramBox,
+  DiagramFleuron,
+  DiagramGhost,
+  DiagramPaper,
+  DiagramPart,
+  DiagramRule,
+  DiagramSpine,
+  DiagramTag,
+  DiagramWord,
+  DiagramWordOrBars,
+  type DiagramScale,
+  type DiagramScaleSpec,
+  type DiagramStageBox,
+  letterWidth,
+  mapSchematic,
+  packText,
+} from '@/ui/diagram';
 import {
+  type BookOptionsFormValues,
   type BookPreviewLink,
   type BookPreviewTab,
   cutText,
   viewForBookLink,
 } from './bookOptionsModel';
-import { layoutChapterView } from './chapterPreview';
-import { PagesPreview } from './PagesPreview';
-import { offViewForLink, type PreviewViewModel } from './previewLinkParts';
-import { PreviewMarks } from './PreviewMarks';
-import { buildSpreadContext } from './previewPage';
-import { labelWordFor, measurePreviewText } from './previewType';
+import {
+  applyTextCase,
+  chapterLabelText,
+  labelLineType,
+  labelWordFor,
+  PREVIEW_CHAPTER_NUMBER,
+  PT_MM,
+} from './previewType';
 import styles from './BookOptions.module.css';
 
-const STAGE_PAD = 8;
+type Translate = ReturnType<typeof useI18n>['t'];
+type Locale = ReturnType<typeof useI18n>['locale'];
 
-/** Width and height ratio of an image asset once it loads, or `null` before. */
-function useImageAspect(url: string | null): number | null {
-  const [meta, setMeta] = useState<{ url: string; ratio: number } | null>(null);
-  useEffect(() => {
-    if (!url) return;
-    let cancelled = false;
-    const img = new Image();
-    img.onload = () => {
-      if (!cancelled && img.naturalWidth > 0 && img.naturalHeight > 0) {
-        setMeta({ url, ratio: img.naturalWidth / img.naturalHeight });
-      }
-    };
-    img.src = url;
-    return () => {
-      cancelled = true;
-    };
-  }, [url]);
-  return meta && meta.url === url ? meta.ratio : null;
-}
+export type BookPreviewNoteKey = 'openerFull' | 'titleWide' | 'headWide';
 
-/** Re-renders once web fonts finish loading so measured type uses the preview serif. */
-function useFontsReady(): number {
-  const [tick, setTick] = useState(0);
-  useEffect(() => {
-    let cancelled = false;
-    void document.fonts?.ready.then(() => {
-      if (!cancelled) setTick((n) => n + 1);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-  return tick;
-}
+/** Canonical height of one schematic book page in drawing units. */
+const PAGE_H = 210;
 
-export interface BookOptionsPreviewProps {
-  layout: LayoutSpec;
-  toc: TocConfig;
-  tocPreview: readonly TocPreviewEntry[];
-  bounds: ContractBounds['layout'];
-  effectiveChapterBreakSpaceMm: number;
-  /** Words the label line prints around its numeral in the book's language, from core. */
-  defaultChapterLabel: ChapterLabelWord;
-  titlePageLines: TitlePageLines | null;
-  pending: boolean;
-  mode: BookPreviewTab;
-  onModeChange: (mode: BookPreviewTab) => void;
-  linked: BookPreviewLink | null;
-  hoverLink: BookPreviewLink | null;
-  stageHandlers: React.HTMLAttributes<HTMLDivElement>;
+export interface BookScaleSpecs {
+  readonly sink: DiagramScaleSpec;
+  readonly inlineGap: DiagramScaleSpec;
+  readonly after: DiagramScaleSpec;
+  readonly gap: DiagramScaleSpec;
+  readonly art: DiagramScaleSpec;
+  readonly scene: DiagramScaleSpec;
+  readonly dropGap: DiagramScaleSpec;
 }
 
 /**
- * Live flat-paper Book Options preview (`QPreviewStage`) with `Chapter`, `Body Spread`, and
- * `Pages` views. Real type shows wherever a setting styles it; hovering a control rings or
- * measures the parts it changes without recoloring printed ink.
+ * Schematic scale specs bound directly to core `ContractBounds['layout']` (zero hardcoded maxes).
+ * `lo` is in CSS px (floor readable at any zoom), `hi` is in page drawing units, `max` is core's max.
  */
-export function BookOptionsPreview({
-  layout,
-  toc,
-  tocPreview,
+export function buildBookScaleSpecs(bounds: ContractBounds['layout']): BookScaleSpecs {
+  return {
+    sink: {
+      lo: DIAGRAM_LABEL_PX,
+      hi: 44,
+      max: bounds.chapter_top_space_mm.max,
+      curve: 0.6,
+    },
+    inlineGap: {
+      lo: DIAGRAM_LABEL_PX,
+      hi: 40,
+      max: bounds.chapter_break_space_mm.max,
+      curve: 0.6,
+    },
+    after: {
+      lo: DIAGRAM_LABEL_PX,
+      hi: 18,
+      max: bounds.chapter_after_space_mm.max,
+      curve: 0.7,
+    },
+    gap: {
+      lo: DIAGRAM_LABEL_PX,
+      hi: 14,
+      max: bounds.chapter_ornament_gap_mm.max,
+      curve: 0.6,
+    },
+    art: {
+      lo: DIAGRAM_LABEL_PX,
+      hi: 30,
+      max: bounds.chapter_heading_ornament_height_mm.max,
+      curve: 0.6,
+    },
+    scene: {
+      lo: DIAGRAM_LABEL_PX,
+      hi: 30,
+      max: bounds.scene_break_height_mm.max,
+      curve: 0.7,
+    },
+    dropGap: {
+      lo: DIAGRAM_DIM_PX,
+      hi: 14,
+      max: bounds.drop_cap_gap_mm.max,
+      curve: 0.6,
+    },
+  };
+}
+
+function lerp(a: number, b: number, t: number): number {
+  return a + (b - a) * clamp(t, 0, 1);
+}
+
+function boundProgress(value: number, bound: { min: number; max: number }): number {
+  const span = bound.max - bound.min;
+  return span > 0 ? clamp((value - bound.min) / span, 0, 1) : 0;
+}
+
+function formatMm(value: number, unit: string, locale: Locale): string {
+  const rounded = Math.round(value * 10) / 10;
+  const formatted = new Intl.NumberFormat(locale, {
+    maximumFractionDigits: rounded % 1 === 0 ? 0 : 1,
+  }).format(rounded);
+  return `${formatted} ${unit}`;
+}
+
+export interface BookPreviewTexts {
+  readonly bookTitle: string;
+  readonly authorLine: string;
+  readonly versoHead: string;
+  readonly chapterTitle: string;
+  readonly partTitle: string | null;
+  readonly labelWord: ChapterLabelWord;
+  readonly sampleDropLetter: string;
+}
+
+/** Resolves sample strings from the active book's metadata/TOC with localized fallbacks. */
+export function resolveBookPreviewTexts(
+  layout: LayoutSpec,
+  tocPreview: readonly TocPreviewEntry[],
+  titlePageLines: TitlePageLines | null,
+  defaultChapterLabel: ChapterLabelWord,
+  t: Translate,
+): BookPreviewTexts {
+  const chapter = tocPreview.find((e) => !e.is_divider && !e.added_page_id);
+  const part = tocPreview.find((e) => e.is_divider);
+  const bookTitle = titlePageLines?.title?.trim() || t('bookOpt.previewBookTitle');
+  const authorLine = titlePageLines?.author?.trim() || '';
+  const sampleText = t('bookOpt.previewSampleText').trim();
+  const sampleDropLetter = [...sampleText][0] || 'T';
+  return {
+    bookTitle,
+    authorLine,
+    versoHead: authorLine || bookTitle,
+    chapterTitle: cutText(chapter?.title || t('bookOpt.previewChapterHeading'), 60),
+    partTitle: part ? cutText(part.title, 40) : null,
+    labelWord: labelWordFor(layout.chapter_label_text, defaultChapterLabel),
+    sampleDropLetter,
+  };
+}
+
+/**
+ * Running head string for verso or recto, mirroring core's header snippet.
+ * // mirrors crates/quire-core/src/typeset/markup/mod.rs (build_header_snippet)
+ */
+function runningHeadText(layout: LayoutSpec, texts: BookPreviewTexts, side: 'verso' | 'recto'): string {
+  if (side === 'verso') return texts.versoHead;
+  if (layout.running_head_recto === 'book') return texts.bookTitle;
+  if (layout.running_head_recto === 'part_and_chapter' && texts.partTitle) {
+    return `${texts.partTitle} · ${texts.chapterTitle}`;
+  }
+  return texts.chapterTitle;
+}
+
+/**
+ * Evaluates true-millimetre consequence notes (`titleWide`, `openerFull`, `headWide`) from real
+ * book dimensions and type sizes, never from schematic pixel sizes.
+ * // mirrors crates/quire-core/src/typeset/markup/mod.rs (build_heading_rules, quire-fit-head)
+ */
+export function computeBookPreviewNotes(
+  view: BookPreviewTab,
+  layout: LayoutSpec,
+  bounds: ContractBounds['layout'],
+  effectiveChapterBreakSpaceMm: number,
+  texts: BookPreviewTexts,
+  singlePage: boolean,
+): readonly BookPreviewNoteKey[] {
+  if (view === 'pages') return [];
+
+  const trueBlockW = Math.max(20, layout.trim_width_mm - layout.margin_inner_mm - layout.margin_outer_mm);
+  const trueBlockH = Math.max(30, layout.trim_height_mm - layout.margin_top_mm - layout.margin_bottom_mm);
+  const rtlText = layout.text_direction === 'rtl';
+  const notes: BookPreviewNoteKey[] = [];
+
+  const isHeadWide = (side: 'verso' | 'recto'): boolean => {
+    if (!layout.running_headers) return false;
+    const em = layout.running_head_size_pt * PT_MM;
+    const room = trueBlockW - (layout.page_number_position === 'top_outer' ? 4 * em : 0);
+    const text = applyTextCase(runningHeadText(layout, texts, side), layout.running_head_case);
+    const cw = letterWidth(em, {
+      caps: layout.running_head_case,
+      track: rtlText ? 0 : layout.running_head_tracking_em,
+    });
+    return packText(text, cw, room).lines > 1;
+  };
+
+  if (view === 'body') {
+    if (isHeadWide('verso') || isHeadWide('recto')) notes.push('headWide');
+    return notes;
+  }
+
+  // Chapter view consequences computed in true mm.
+  const titleText = applyTextCase(texts.chapterTitle, layout.chapter_title_case);
+  const titleTrack = rtlText ? 0 : layout.chapter_title_tracking_em;
+  const trueTitle = packText(
+    titleText,
+    letterWidth(layout.chapter_title_size_pt * PT_MM, {
+      caps: layout.chapter_title_case,
+      track: titleTrack,
+    }),
+    trueBlockW,
+  );
+  if (trueTitle.wide) notes.push('titleWide');
+
+  const same = layout.chapter_start === 'same_page';
+  const hasLabel = layout.chapter_label_mode !== 'none';
+  const hasArt = Boolean(layout.chapter_heading_ornament_asset);
+  const behind = hasArt && layout.chapter_heading_ornament_position === 'behind';
+  const hasRule =
+    layout.chapter_heading_style === 'ornamental' &&
+    !(hasArt && layout.chapter_heading_ornament_position === 'below');
+  const labelInfo = labelLineType(layout, bounds.chapter_title_tracking_em.max);
+  const leadingMm = Math.max(layout.leading_pt * PT_MM, 4);
+  const inlineGapMm =
+    layout.chapter_break_space_mm > 0 ? layout.chapter_break_space_mm : effectiveChapterBreakSpaceMm;
+
+  const trueStack =
+    (same ? 4 * leadingMm + inlineGapMm : layout.chapter_top_space_mm) +
+    (hasLabel ? labelInfo.sizePt * PT_MM * 1.4 + layout.chapter_ornament_gap_mm : 0) +
+    trueTitle.lines * layout.chapter_title_size_pt * PT_MM * 1.25 +
+    (hasArt && !behind ? layout.chapter_heading_ornament_height_mm + layout.chapter_ornament_gap_mm : 0) +
+    (hasRule ? 3 : 0) +
+    layout.chapter_after_space_mm;
+
+  if (trueStack > trueBlockH - 10) notes.push('openerFull');
+
+  const showsRectoHead = same;
+  const showsVersoHead = layout.chapter_start !== 'recto' && !singlePage;
+  if ((showsRectoHead && isHeadWide('recto')) || (showsVersoHead && isHeadWide('verso'))) {
+    notes.push('headWide');
+  }
+
+  return notes;
+}
+
+/**
+ * Resolves the off-view tab to outline with `data-linked-offview=""` while hovering a control whose
+ * linked parts are drawn only on another preview view.
+ */
+export function resolveBookOffView(
+  part: BookPreviewLink,
+  currentView: BookPreviewTab,
+  values: BookOptionsFormValues,
+): BookPreviewTab | null {
+  if (part === 'accentRunningHead' || part === 'runningHeaders') {
+    if (currentView === 'body') return null;
+    if (currentView === 'chapter' && values.chapter_start === 'recto') return 'body';
+    if (currentView === 'pages') return 'body';
+    return null;
+  }
+  if (part === 'accentRules') {
+    if (currentView === 'pages') return 'chapter';
+    if (currentView === 'chapter') {
+      const hasChapterRule =
+        values.chapter_heading_style === 'ornamental' ||
+        Boolean(values.chapter_heading_ornament_asset);
+      return hasChapterRule ? null : 'body';
+    }
+    return null;
+  }
+  if (part === 'pageNumbers') {
+    return currentView === 'pages' ? 'body' : null;
+  }
+  const owner = viewForBookLink(part, currentView, values.toc.enabled);
+  return owner && owner !== currentView ? owner : null;
+}
+
+interface SpreadGeometry {
+  readonly PW: number;
+  readonly single: boolean;
+  readonly rtlBook: boolean;
+  readonly top: number;
+  readonly bottom: number;
+  readonly inner: number;
+  readonly outer: number;
+  readonly BW: number;
+  readonly spineX: number;
+  readonly versoX: number;
+  readonly rectoX: number;
+  readonly BOTTOM: number;
+  readonly BH: number;
+  readonly headH: number;
+  readonly headY: number;
+  readonly folioY: number;
+}
+
+function buildSpreadGeometry(
+  layout: LayoutSpec,
+  scale: DiagramScale,
+  PW: number,
+  single: boolean,
+): SpreadGeometry {
+  const s = PAGE_H / Math.max(60, layout.trim_height_mm);
+  const line = scale.u(26);
+  const edge = scale.u(8);
+  const top = clamp(
+    layout.margin_top_mm * s,
+    layout.running_headers || layout.page_number_position === 'top_outer' ? line : edge,
+    PAGE_H * 0.26,
+  );
+  const bottom = clamp(layout.margin_bottom_mm * s, line, PAGE_H * 0.26);
+  const inner = clamp(layout.margin_inner_mm * s, edge, PW * 0.28);
+  const outer = clamp(layout.margin_outer_mm * s, edge, PW * 0.28);
+  const BW = Math.max(24, PW - inner - outer);
+  const rtlBook = layout.page_direction === 'rtl';
+
+  // Left-to-right binding: verso on left [0..PW], recto on right [PW..2*PW].
+  // Right-to-left binding: recto on left [0..PW], verso on right [PW..2*PW].
+  let spineX: number;
+  let rectoX: number;
+  let versoX: number;
+  if (single) {
+    spineX = rtlBook ? PW : 0;
+    rectoX = rtlBook ? outer : inner;
+    versoX = 0;
+  } else {
+    spineX = PW;
+    if (rtlBook) {
+      rectoX = outer;
+      versoX = PW + inner;
+    } else {
+      versoX = outer;
+      rectoX = PW + inner;
+    }
+  }
+
+  const BOTTOM = PAGE_H - bottom;
+  const BH = Math.max(30, BOTTOM - top);
+  const headH = scale.u(16);
+  const headY = top / 2 - headH / 2;
+  const folioY = PAGE_H - bottom / 2 - headH / 2;
+
+  return {
+    PW,
+    single,
+    rtlBook,
+    top,
+    bottom,
+    inner,
+    outer,
+    BW,
+    spineX,
+    versoX,
+    rectoX,
+    BOTTOM,
+    BH,
+    headH,
+    headY,
+    folioY,
+  };
+}
+
+function isInked(layout: LayoutSpec, target: keyof AccentTargets): boolean {
+  return Boolean(layout.accent_color) && layout.accent_targets[target];
+}
+
+function headPx(layout: LayoutSpec, bounds: ContractBounds['layout']): number {
+  const p = boundProgress(layout.running_head_size_pt, bounds.running_head_size_pt);
+  return Math.round(lerp(11, 14, p)) + (layout.running_head_case === 'small_caps' ? 1 : 0);
+}
+
+function renderRunningHead(
+  key: string,
+  layout: LayoutSpec,
+  bounds: ContractBounds['layout'],
+  texts: BookPreviewTexts,
+  scale: DiagramScale,
+  g: SpreadGeometry,
+  side: 'verso' | 'recto',
+  x: number,
+  testId: string,
+): ReactNode {
+  if (!layout.running_headers) return null;
+  const topOuter = layout.page_number_position === 'top_outer';
+  const folioReserve = topOuter ? scale.u(26) : 0;
+  const px = headPx(layout, bounds);
+  const text = applyTextCase(runningHeadText(layout, texts, side), layout.running_head_case);
+  const inked = isInked(layout, 'running_head');
+  const trackEm = layout.text_direction === 'rtl' ? 0 : layout.running_head_tracking_em;
+  return (
+    <DiagramWord
+      key={key}
+      text={text}
+      l={x + folioReserve}
+      t={g.headY}
+      w={Math.max(12, g.BW - folioReserve * 2)}
+      h={g.headH}
+      align="center"
+      caps={layout.running_head_case}
+      italic={layout.running_head_italic}
+      inked={inked}
+      quiet
+      clip
+      fsPx={px}
+      lhPx={Math.round(px * 1.3)}
+      trackEm={trackEm}
+      testId={testId}
+      dataAttrs={{ 'data-ink': inked ? (layout.accent_color ?? 'black') : 'black' }}
+    />
+  );
+}
+
+/**
+ * Renders a page number folio. On a chapter opening page, `top_outer` drops to `bottom_center`.
+ * // mirrors crates/quire-core/src/typeset/markup/mod.rs (build_footer_snippet)
+ */
+function renderFolio(
+  key: string,
+  layout: LayoutSpec,
+  g: SpreadGeometry,
+  side: 'verso' | 'recto',
+  x: number,
+  num: number,
+  opener: boolean,
+): ReactNode {
+  const pos =
+    opener && layout.page_number_position === 'top_outer'
+      ? 'bottom_center'
+      : layout.page_number_position;
+  const top = pos === 'top_outer';
+  const outer = pos !== 'bottom_center';
+  const outerIsStart = g.rtlBook ? side === 'recto' : side === 'verso';
+  const align = outer ? (outerIsStart ? 'start' : 'end') : 'center';
+  return (
+    <DiagramWord
+      key={key}
+      text={String(num)}
+      l={x}
+      t={top ? g.headY : g.folioY}
+      w={g.BW}
+      h={g.headH}
+      align={align}
+      quiet
+    />
+  );
+}
+
+function renderFolioPart(
+  key: string,
+  layout: LayoutSpec,
+  scale: DiagramScale,
+  g: SpreadGeometry,
+  side: 'verso' | 'recto',
+  x: number,
+  opener: boolean,
+  linked: boolean,
+  onClick: () => void,
+): ReactNode {
+  const pos =
+    opener && layout.page_number_position === 'top_outer'
+      ? 'bottom_center'
+      : layout.page_number_position;
+  const top = pos === 'top_outer';
+  const w = scale.u(26);
+  const outerIsStart = g.rtlBook ? side === 'recto' : side === 'verso';
+  const l =
+    pos === 'bottom_center'
+      ? x + g.BW / 2 - w / 2
+      : outerIsStart
+        ? x - scale.u(4)
+        : x + g.BW - w + scale.u(4);
+  return (
+    <DiagramPart
+      key={key}
+      part="pageNumbers"
+      l={l}
+      t={(top ? g.headY : g.folioY) - scale.u(2)}
+      w={w}
+      h={g.headH + scale.u(4)}
+      linked={linked}
+      onClick={onClick}
+    />
+  );
+}
+
+function renderHeadingArt(
+  key: string,
+  l: number,
+  t: number,
+  w: number,
+  h: number,
+  layout: LayoutSpec,
+  headingArtUrl: string | null,
+  align: 'center' | 'start' | 'end',
+  behind: boolean,
+): ReactNode {
+  const inked = isInked(layout, 'rules');
+  const pos = layout.chapter_heading_ornament_position;
+  const opacity = behind ? layout.chapter_heading_ornament_opacity : undefined;
+  return (
+    <DiagramBox
+      key={key}
+      l={l}
+      t={t}
+      w={w}
+      h={h}
+      variant="art"
+      inked={inked}
+      opacity={opacity}
+      testId="book-preview-heading-ornament"
+      dataAttrs={{
+        'data-position': pos,
+        'data-align': align,
+        'data-opacity': behind ? String(layout.chapter_heading_ornament_opacity) : undefined,
+        'data-ink': inked ? (layout.accent_color ?? 'black') : 'black',
+      }}
+    >
+      <DiagramFleuron
+        imgSrc={headingArtUrl}
+        imgTestId="book-preview-heading-ornament-img"
+        align={align}
+      />
+    </DiagramBox>
+  );
+}
+
+interface RenderChapterArgs {
+  ctx: OptionsPreviewRenderContext<BookOptionsFormValues, BookPreviewLink, BookPreviewTab>;
+  bounds: ContractBounds['layout'];
+  specs: BookScaleSpecs;
+  effectiveChapterBreakSpaceMm: number;
+  texts: BookPreviewTexts;
+  scale: DiagramScale;
+  g: SpreadGeometry;
+  headingArtUrl: string | null;
+  headingAspect: number | null;
+  notes: readonly BookPreviewNoteKey[];
+  t: Translate;
+  locale: Locale;
+}
+
+/**
+ * Chapter opener diagram (`Chapter` view): mirrors core's chapter stack (sink/inline gap, label,
+ * title, ornament above/below/behind, ornamental rule, space below, drop cap, lead-in, folios).
+ * // mirrors crates/quire-core/src/typeset/markup/mod.rs (build_heading_rules chapter stack)
+ */
+function renderChapterDiagram({
+  ctx,
+  bounds,
+  specs,
+  effectiveChapterBreakSpaceMm,
+  texts,
+  scale,
+  g,
+  headingArtUrl,
+  headingAspect,
+  notes,
+  t,
+  locale,
+}: RenderChapterArgs): ReactNode {
+  const layout = ctx.values;
+  const rtlText = layout.text_direction === 'rtl';
+  const same = layout.chapter_start === 'same_page';
+  const leftHeading = layout.chapter_heading_style === 'left';
+  const headingAlign: 'center' | 'start' | 'end' = leftHeading ? (rtlText ? 'end' : 'start') : 'center';
+  const hasArt = Boolean(layout.chapter_heading_ornament_asset);
+  const artPos = layout.chapter_heading_ornament_position;
+  const behind = hasArt && artPos === 'behind';
+  const hasLabel = layout.chapter_label_mode !== 'none';
+  const hasRule = layout.chapter_heading_style === 'ornamental' && !(hasArt && artPos === 'below');
+  const beforeLines = same ? (ctx.phone ? 2 : 4) : 0;
+  const unitMm = t('unit.mm');
+
+  const inkLinks = (target: keyof AccentTargets, base: readonly BookPreviewLink[]): readonly BookPreviewLink[] =>
+    layout.accent_targets[target] ? [...base, 'accentInk'] : base;
+
+  const { BW, rectoX: RX, versoX: VX } = g;
+  const P = DIAGRAM_PITCH;
+
+  // Title typography: readable floor -> ceiling, preserving true-page wrapping behavior.
+  const tfloor = ctx.phone ? 12 : 13;
+  const tceil = ctx.phone ? 18 : 24;
+  let tpx = Math.round(lerp(tfloor, tceil, boundProgress(layout.chapter_title_size_pt, bounds.chapter_title_size_pt)));
+  const titleDisplay = applyTextCase(texts.chapterTitle, layout.chapter_title_case);
+  const titleTrackTrue = rtlText ? 0 : layout.chapter_title_tracking_em;
+  const trueBlockW = Math.max(20, layout.trim_width_mm - layout.margin_inner_mm - layout.margin_outer_mm);
+  const trueTitle = packText(
+    titleDisplay,
+    letterWidth(layout.chapter_title_size_pt * PT_MM, {
+      caps: layout.chapter_title_case,
+      track: titleTrackTrue,
+    }),
+    trueBlockW,
+  );
+  let ttrack = titleTrackTrue;
+  const packTitle = () =>
+    packText(
+      titleDisplay,
+      letterWidth(tpx, { caps: layout.chapter_title_case, track: ttrack }),
+      BW * scale.pz,
+    );
+  let tm = packTitle();
+  const isBroken = () => tm.wide && !trueTitle.wide;
+  while ((tm.lines > 3 || isBroken()) && tpx > tfloor) {
+    tpx -= 1;
+    tm = packTitle();
+  }
+  while (isBroken() && ttrack > 0) {
+    ttrack = Math.max(0, Math.round((ttrack - 0.05) * 100) / 100);
+    tm = packTitle();
+  }
+  const maxTitleLines = clamp(Math.floor((g.BH * scale.pz * 0.34) / Math.round(tpx * 1.25)), 2, 5);
+  const drawnTitleLines = Math.min(tm.lines, maxTitleLines);
+  const tlh = Math.round(tpx * 1.25);
+  const titleH = scale.u(tlh * drawnTitleLines) + scale.u(4);
+  const labelH = hasLabel ? scale.u(18) : 0;
+  const ruleH = hasRule ? scale.u(10) : 0;
+
+  const inlineGapMm =
+    layout.chapter_break_space_mm > 0 ? layout.chapter_break_space_mm : effectiveChapterBreakSpaceMm;
+  const sinkRaw = same
+    ? scale.scaled(specs.inlineGap, inlineGapMm)
+    : scale.scaled(specs.sink, layout.chapter_top_space_mm);
+  const sinkLo = scale.u(same ? specs.inlineGap.lo : specs.sink.lo);
+  const artRaw = hasArt ? scale.scaled(specs.art, layout.chapter_heading_ornament_height_mm) : 0;
+  const gap1Raw = hasLabel ? scale.scaled(specs.gap, layout.chapter_ornament_gap_mm) : 0;
+  const gap2Raw = hasArt && !behind ? scale.scaled(specs.gap, layout.chapter_ornament_gap_mm) : 0;
+  const afterRaw = scale.scaled(specs.after, layout.chapter_after_space_mm);
+
+  const capLines = layout.drop_cap.mode === 'none' ? 0 : layout.drop_cap.lines;
+  const minLines = Math.max(ctx.phone ? 3 : 5, capLines + 1);
+  const fixed = beforeLines * P + labelH + titleH + ruleH;
+
+  const budgeted = budgetSchematic(
+    [
+      { d: sinkRaw, lo: sinkLo },
+      { d: artRaw, lo: scale.u(specs.art.lo) },
+      { d: gap1Raw, lo: scale.u(specs.gap.lo) },
+      { d: gap2Raw, lo: scale.u(specs.gap.lo) },
+      { d: afterRaw, lo: scale.u(specs.after.lo) },
+    ],
+    g.BH - fixed - minLines * P,
+  );
+  let [sinkD, artD, gap1D, gap2D, afterD] = budgeted.sizes;
+  const totalStack = fixed + sinkD + artD + gap1D + gap2D + afterD;
+  if (totalStack > g.BH && totalStack > fixed) {
+    const k = Math.max(0, (g.BH - fixed) / (totalStack - fixed));
+    sinkD *= k;
+    artD *= k;
+    gap1D *= k;
+    gap2D *= k;
+    afterD *= k;
+  }
+
+  let turn = 0;
+  const nextDimSide = (): 'start' | 'end' => (leftHeading || turn++ % 2 === 1 ? 'end' : 'start');
+
+  const elements: ReactNode[] = [];
+  const parts: ReactNode[] = [];
+
+  // Facing verso page (omitted when single-page phone zoom is active).
+  const vLines = Math.floor(g.BH / P);
+  if (!g.single) {
+    if (layout.chapter_start === 'recto') {
+      elements.push(
+        <DiagramTag
+          key="blank-verso"
+          text={t('bookOpt.previewBlankVerso')}
+          l={VX}
+          t={PAGE_H / 2 - scale.u(8)}
+          w={BW}
+          h={scale.u(16)}
+        />,
+      );
+    } else {
+      elements.push(
+        renderRunningHead(
+          'verso-head',
+          layout,
+          bounds,
+          texts,
+          scale,
+          g,
+          'verso',
+          VX,
+          g.rtlBook ? 'book-preview-running-header-right' : 'book-preview-running-header-left',
+        ),
+        <DiagramBars
+          key="verso-bars"
+          l={VX}
+          t={g.top}
+          w={BW}
+          lines={same ? vLines : Math.min(8, vLines)}
+          paras={same ? [6, 7, 6] : [5, 3]}
+          rtl={rtlText}
+        />,
+        renderFolio('verso-folio', layout, g, 'verso', VX, 12, false),
+      );
+    }
+  }
+
+  let y = g.top;
+  if (same) {
+    elements.push(
+      renderRunningHead(
+        'recto-head',
+        layout,
+        bounds,
+        texts,
+        scale,
+        g,
+        'recto',
+        RX,
+        g.rtlBook ? 'book-preview-running-header-left' : 'book-preview-running-header-right',
+      ),
+      <DiagramBars
+        key="same-before"
+        l={RX}
+        t={y}
+        w={BW}
+        lines={beforeLines}
+        paras={[beforeLines]}
+        noIndentFirst
+        rtl={rtlText}
+      />,
+    );
+    y += beforeLines * P;
+    if (sinkD > 0) {
+      parts.push(
+        <DiagramPart
+          key="part-inline-gap"
+          part="inlineGap chapterStart"
+          l={RX}
+          t={y}
+          w={BW}
+          h={sinkD}
+          linked={ctx.isLinked(['inlineGap', 'chapterStart'])}
+          dim="v"
+          dimPlacement={nextDimSide()}
+          dimValue={formatMm(inlineGapMm, unitMm, locale)}
+          onClick={() => ctx.onPartClick('inlineGap')}
+        />,
+      );
+    }
+  } else {
+    const rectoPageX = g.single ? 0 : g.rtlBook ? 0 : g.PW;
+    parts.push(
+      <DiagramPart
+        key="part-chapter-start"
+        part="chapterStart"
+        l={rectoPageX + scale.u(5)}
+        t={scale.u(5)}
+        w={g.PW - scale.u(10)}
+        h={PAGE_H - scale.u(10)}
+        linked={ctx.isLinked('chapterStart')}
+        onClick={() => ctx.onPartClick('chapterStart')}
+      />,
+    );
+    if (sinkD > 0) {
+      parts.push(
+        <DiagramPart
+          key="part-sink"
+          part="chapterSink"
+          l={RX}
+          t={y}
+          w={BW}
+          h={sinkD}
+          linked={ctx.isLinked('chapterSink')}
+          dim="v"
+          dimPlacement={nextDimSide()}
+          dimValue={formatMm(layout.chapter_top_space_mm, unitMm, locale)}
+          onClick={() => ctx.onPartClick('chapterSink')}
+        />,
+      );
+    }
+  }
+  y += sinkD;
+
+  // Heading stack: optional art above, label line, chapter title, optional ornamental rule / art below, or art behind.
+  const artAspect = headingAspect ?? 3;
+  const aw = Math.min(BW, artD * artAspect);
+  const artAlign: 'center' | 'start' | 'end' = behind ? 'center' : headingAlign;
+  const ax =
+    artAlign === 'start' ? RX : artAlign === 'end' ? RX + BW - aw : RX + (BW - aw) / 2;
+  const headingTop = y;
+  const artLinked = ctx.isLinked(inkLinks('rules', ['chapterHeadingOrnament', 'accentRules']));
+
+  const pushArtPart = (ay: number, isBehind: boolean) => {
+    parts.push(
+      <DiagramPart
+        key="part-heading-art"
+        part="chapterHeadingOrnament accentRules"
+        l={ax}
+        t={ay}
+        w={aw}
+        h={artD}
+        linked={artLinked}
+        dim="v"
+        dimPlacement={isBehind ? 'out' : nextDimSide()}
+        dimValue={formatMm(layout.chapter_heading_ornament_height_mm, unitMm, locale)}
+        onClick={() => ctx.onPartClick('chapterHeadingOrnament')}
+      />,
+    );
+  };
+
+  if (hasArt && artPos === 'above') {
+    elements.push(renderHeadingArt('art-above', ax, y, aw, artD, layout, headingArtUrl, artAlign, false));
+    pushArtPart(y, false);
+    y += artD;
+    if (gap2D > 0) {
+      parts.push(
+        <DiagramPart
+          key="part-gap-above"
+          part="chapterGap"
+          l={RX + BW / 2 - scale.u(40)}
+          t={y}
+          w={scale.u(80)}
+          h={gap2D}
+          linked={ctx.isLinked('chapterGap')}
+          dim="v"
+          dimPlacement={nextDimSide()}
+          dimValue={formatMm(layout.chapter_ornament_gap_mm, unitMm, locale)}
+          onClick={() => ctx.onPartClick('chapterGap')}
+        />,
+      );
+    }
+    y += gap2D;
+  }
+
+  const textStackTop = y;
+  const boxW = Math.min(BW, scale.u(ctx.phone ? 84 : 110));
+  const boxX =
+    headingAlign === 'start'
+      ? RX - scale.u(3)
+      : headingAlign === 'end'
+        ? RX + BW - boxW + scale.u(3)
+        : RX + BW / 2 - boxW / 2;
+  const headingsInked = isInked(layout, 'headings');
+  const headingElements: ReactNode[] = [];
+
+  if (hasLabel) {
+    const labelInfo = labelLineType(layout, bounds.chapter_title_tracking_em.max);
+    const rawLabel =
+      chapterLabelText(layout.chapter_label_mode, texts.labelWord, PREVIEW_CHAPTER_NUMBER) ?? '';
+    const displayLabel = applyTextCase(rawLabel, labelInfo.textCase);
+    headingElements.push(
+      <DiagramWord
+        key="chapter-label"
+        text={displayLabel}
+        l={RX}
+        t={y}
+        w={BW}
+        h={labelH}
+        align={headingAlign}
+        caps={labelInfo.textCase}
+        trackEm={rtlText ? 0 : labelInfo.trackEm}
+        inked={headingsInked}
+        quiet
+        clip
+        testId="book-preview-chapter-label"
+        dataAttrs={{ 'data-ink': headingsInked ? (layout.accent_color ?? 'black') : 'black' }}
+      />,
+    );
+    parts.push(
+      <DiagramPart
+        key="part-label"
+        part="chapterLabel"
+        l={boxX}
+        t={y}
+        w={boxW}
+        h={labelH}
+        linked={ctx.isLinked(inkLinks('headings', ['chapterLabel', 'accentHeadings']))}
+        onClick={() => ctx.onPartClick('chapterLabel')}
+      />,
+    );
+    y += labelH;
+    if (gap1D > 0) {
+      parts.push(
+        <DiagramPart
+          key="part-gap-label"
+          part="chapterGap"
+          l={RX + BW / 2 - scale.u(40)}
+          t={y}
+          w={scale.u(80)}
+          h={gap1D}
+          linked={ctx.isLinked('chapterGap')}
+          dim="v"
+          dimPlacement={nextDimSide()}
+          dimValue={formatMm(layout.chapter_ornament_gap_mm, unitMm, locale)}
+          onClick={() => ctx.onPartClick('chapterGap')}
+        />,
+      );
+    }
+    y += gap1D;
+  }
+
+  const tw = drawnTitleLines > 1 ? BW : Math.min(BW, Math.max(boxW, scale.u(tm.need) + scale.u(20)));
+  const tx =
+    headingAlign === 'start'
+      ? RX - scale.u(3)
+      : headingAlign === 'end'
+        ? RX + BW - tw + scale.u(3)
+        : RX + BW / 2 - tw / 2;
+
+  headingElements.push(
+    <DiagramWord
+      key="chapter-title"
+      text={titleDisplay}
+      l={RX}
+      t={y}
+      w={BW}
+      h={titleH}
+      size="title"
+      align={headingAlign}
+      caps={layout.chapter_title_case}
+      inked={headingsInked}
+      wrap
+      fsPx={tpx}
+      lhPx={tlh}
+      trackEm={ttrack}
+      lines={drawnTitleLines}
+      testId="book-preview-chapter-title"
+      dataAttrs={{
+        'data-ink': headingsInked ? (layout.accent_color ?? 'black') : 'black',
+        'data-size-px': String(tpx),
+        'data-case': layout.chapter_title_case,
+      }}
+    />,
+  );
+  parts.push(
+    <DiagramPart
+      key="part-title"
+      part="chapterTitle accentHeadings"
+      l={tx}
+      t={y}
+      w={Math.min(tw, BW + scale.u(6))}
+      h={titleH}
+      linked={ctx.isLinked(inkLinks('headings', ['chapterTitle', 'accentHeadings']))}
+      onClick={() => ctx.onPartClick('chapterTitle')}
+    />,
+  );
+  y += titleH;
+  const textStackBottom = y;
+
+  // Non-overlapping text heading box for geometric assertions (ornament above/below vs heading text).
+  elements.push(
+    <DiagramBox
+      key="chapter-heading-box"
+      l={RX}
+      t={textStackTop}
+      w={BW}
+      h={Math.max(1, textStackBottom - textStackTop)}
+      testId="book-preview-chapter-heading"
+    />,
+    ...headingElements,
+  );
+
+  if (hasRule) {
+    elements.push(
+      <DiagramRule
+        key="heading-rule"
+        l={RX + BW / 2 - 16}
+        t={y + ruleH / 2}
+        w={32}
+        tone={isInked(layout, 'rules') ? 'inked' : 'default'}
+        testId="book-preview-heading-rule"
+      />,
+    );
+    y += ruleH;
+  }
+
+  if (hasArt && artPos === 'below') {
+    if (gap2D > 0) {
+      parts.push(
+        <DiagramPart
+          key="part-gap-below"
+          part="chapterGap"
+          l={RX + BW / 2 - scale.u(40)}
+          t={y}
+          w={scale.u(80)}
+          h={gap2D}
+          linked={ctx.isLinked('chapterGap')}
+          dim="v"
+          dimPlacement={nextDimSide()}
+          dimValue={formatMm(layout.chapter_ornament_gap_mm, unitMm, locale)}
+          onClick={() => ctx.onPartClick('chapterGap')}
+        />,
+      );
+    }
+    y += gap2D;
+    elements.push(renderHeadingArt('art-below', ax, y, aw, artD, layout, headingArtUrl, artAlign, false));
+    pushArtPart(y, false);
+    y += artD;
+  }
+
+  if (behind) {
+    const by = Math.max(g.top, (textStackTop + y) / 2 - artD / 2);
+    elements.unshift(renderHeadingArt('art-behind', ax, by, aw, artD, layout, headingArtUrl, artAlign, true));
+    pushArtPart(by, true);
+    y = Math.max(y, by + artD);
+  }
+
+  parts.unshift(
+    <DiagramPart
+      key="part-heading"
+      part="chapterHeading"
+      l={RX - scale.u(3)}
+      t={headingTop - scale.u(2)}
+      w={BW + scale.u(6)}
+      h={Math.max(1, y - headingTop + scale.u(4))}
+      linked={ctx.isLinked('chapterHeading')}
+      onClick={() => ctx.onPartClick('chapterHeading')}
+    />,
+  );
+
+  if (afterD > 0) {
+    parts.push(
+      <DiagramPart
+        key="part-after"
+        part="chapterAfter"
+        l={RX}
+        t={y}
+        w={BW}
+        h={afterD}
+        linked={ctx.isLinked('chapterAfter')}
+        dim="v"
+        dimPlacement="end"
+        dimValue={formatMm(layout.chapter_after_space_mm, unitMm, locale)}
+        onClick={() => ctx.onPartClick('chapterAfter')}
+      />,
+    );
+  }
+  y += afterD;
+
+  // Opening paragraph: drop cap, lead-in, and schematic text bars (absent when true opener overflows).
+  const openerFull = notes.includes('openerFull');
+  const openLines = openerFull ? 0 : Math.max(0, Math.floor((g.BOTTOM - y) / P));
+  if (openLines > 0) {
+    const openingChildren: ReactNode[] = [];
+    let capW = 0;
+    let gapW = 0;
+    let skip: { lines: number; width: number } | undefined;
+
+    if (layout.drop_cap.mode !== 'none' && openLines >= 2) {
+      const shownCap = Math.min(layout.drop_cap.lines, openLines);
+      const capH = shownCap * P - (P - DIAGRAM_BAR);
+      capW = Math.min(BW * 0.36, capH * 0.94);
+      gapW = scale.scaled(specs.dropGap, layout.drop_cap.gap_mm);
+      const cy = y + (P - DIAGRAM_BAR) / 2;
+      const capX = rtlText ? RX + BW - capW : RX;
+      skip = { lines: shownCap, width: capW + gapW };
+      const dropInked = isInked(layout, 'drop_cap');
+
+      if (layout.drop_cap.mode === 'woodcut_images') {
+        openingChildren.push(
+          <DiagramBox key="cap-woodcut" l={capX} t={cy} w={capW} h={capH} variant="image" />,
+        );
+      }
+      openingChildren.push(
+        <DiagramWord
+          key="cap-letter"
+          text={texts.sampleDropLetter}
+          l={capX}
+          t={cy}
+          w={capW}
+          h={capH}
+          size="cap"
+          inked={dropInked}
+          testId="book-preview-drop-cap"
+          dataAttrs={{
+            'data-mode': layout.drop_cap.mode,
+            'data-lines': String(shownCap),
+            'data-ink': dropInked ? (layout.accent_color ?? 'black') : 'black',
+          }}
+        />,
+      );
+      const dropLinked = ctx.isLinked(inkLinks('drop_cap', ['dropCap', 'accentDropCap']));
+      parts.push(
+        <DiagramPart
+          key="part-drop-cap"
+          part="dropCap accentDropCap"
+          l={capX - scale.u(2)}
+          t={cy - scale.u(2)}
+          w={capW + scale.u(2)}
+          h={capH + scale.u(4)}
+          linked={dropLinked}
+          onClick={() => ctx.onPartClick('dropCap')}
+        />,
+      );
+      if (gapW > 0) {
+        const gapX = rtlText ? capX - gapW : capX + capW;
+        parts.push(
+          <DiagramPart
+            key="part-drop-gap"
+            part="dropCap"
+            l={gapX}
+            t={cy}
+            w={gapW}
+            h={capH}
+            linked={dropLinked}
+            dim="h"
+            dimPlacement="in"
+            dimAnchor={rtlText ? 'end' : 'start'}
+            dimValue={formatMm(layout.drop_cap.gap_mm, unitMm, locale)}
+            onClick={() => ctx.onPartClick('dropCap')}
+          />,
+        );
+      }
+    }
+
+    let firstLineStyle:
+      | { readonly width: number; readonly tone: 'ink' | 'strong'; readonly bar: number }
+      | undefined;
+    if (layout.opening_lead_in !== 'none') {
+      const room = Math.max(8, BW - capW - gapW);
+      const lw =
+        layout.opening_lead_in === 'first_line'
+          ? room
+          : mapSchematic(layout.opening_lead_in_words, {
+              lo: Math.min(room * 0.2, 14),
+              hi: Math.max(14, room - 8),
+              max: bounds.opening_lead_in_words.max,
+              curve: 1,
+            });
+      firstLineStyle = {
+        width: lw,
+        tone: layout.opening_lead_in_style === 'bold_uppercase' ? 'strong' : 'ink',
+        bar:
+          layout.opening_lead_in_style === 'small_caps'
+            ? 2.6
+            : layout.opening_lead_in_style === 'bold_uppercase'
+              ? 4
+              : DIAGRAM_BAR,
+      };
+      const lx = rtlText ? RX + BW - capW - gapW - lw : RX + capW + gapW;
+      parts.push(
+        <DiagramPart
+          key="part-lead-in"
+          part="leadIn"
+          l={lx - scale.u(2)}
+          t={y}
+          w={lw + scale.u(4)}
+          h={P}
+          linked={ctx.isLinked('leadIn')}
+          onClick={() => ctx.onPartClick('leadIn')}
+          testId="book-preview-lead-in"
+          dataAttrs={{
+            'data-lead-mode': layout.opening_lead_in,
+            'data-lead-style': layout.opening_lead_in_style,
+            'data-lead-words': String(layout.opening_lead_in_words),
+          }}
+        />,
+      );
+    }
+
+    openingChildren.push(
+      <DiagramBars
+        key="opening-bars"
+        l={RX}
+        t={y}
+        w={BW}
+        lines={openLines}
+        paras={[Math.min(openLines, 6), 5, 6]}
+        noIndentFirst
+        rtl={rtlText}
+        skip={skip}
+        first={firstLineStyle}
+      />,
+    );
+
+    elements.push(
+      <div
+        key="opening-group"
+        style={{ display: 'contents' }}
+        data-testid="book-preview-opening-group"
+        data-shift-y={String(Math.round(y * 100) / 100)}
+      >
+        {openingChildren}
+      </div>,
+    );
+  }
+
+  elements.push(renderFolio('recto-folio', layout, g, 'recto', RX, same ? 13 : 1, !same));
+  parts.push(
+    renderFolioPart(
+      'part-recto-folio',
+      layout,
+      scale,
+      g,
+      'recto',
+      RX,
+      !same,
+      ctx.isLinked('pageNumbers'),
+      () => ctx.onPartClick('pageNumbers'),
+    ),
+  );
+
+  return (
+    <>
+      {elements}
+      {parts}
+    </>
+  );
+}
+
+interface RenderBodyArgs {
+  ctx: OptionsPreviewRenderContext<BookOptionsFormValues, BookPreviewLink, BookPreviewTab>;
+  bounds: ContractBounds['layout'];
+  specs: BookScaleSpecs;
+  texts: BookPreviewTexts;
+  scale: DiagramScale;
+  g: SpreadGeometry;
+  sceneArtUrl: string | null;
+  sceneAspect: number | null;
+  t: Translate;
+  locale: Locale;
+}
+
+/** Body spread diagram (`Body Spread` view): verso + recto running heads, folios, and scene break. */
+function renderBodyDiagram({
+  ctx,
+  bounds,
+  specs,
+  texts,
+  scale,
+  g,
+  sceneArtUrl,
+  sceneAspect,
+  t,
+  locale,
+}: RenderBodyArgs): ReactNode {
+  const layout = ctx.values;
+  const rtlText = layout.text_direction === 'rtl';
+  const { BW, rectoX: RX, versoX: VX } = g;
+  const P = DIAGRAM_PITCH;
+  const lines = Math.floor(g.BH / P);
+  const unitMm = t('unit.mm');
+
+  const inkLinks = (target: keyof AccentTargets, base: readonly BookPreviewLink[]): readonly BookPreviewLink[] =>
+    layout.accent_targets[target] ? [...base, 'accentInk'] : base;
+
+  const isGlyph = !layout.scene_break_asset;
+  const sceneH = isGlyph
+    ? 0
+    : Math.min(
+        scale.scaled(specs.scene, layout.scene_break_height_mm ?? bounds.scene_break_height_mm.default),
+        Math.max(P, g.BH - 8 * P),
+      );
+  const breakH = isGlyph
+    ? Math.max(P, Math.ceil(scale.u(20) / P) * P)
+    : Math.ceil((sceneH + scale.u(8)) / P) * P;
+  const before = Math.max(2, Math.min(7, Math.floor((lines - breakH / P) / 2)));
+  const by = g.top + before * P;
+  const after = Math.max(0, Math.floor((g.BOTTOM - by - breakH) / P));
+
+  const rulesInked = isInked(layout, 'rules');
+  const sceneLinked = ctx.isLinked(inkLinks('rules', ['sceneBreak', 'accentRules']));
+  const headsLinked = ctx.isLinked(inkLinks('running_head', ['runningHeaders', 'accentRunningHead']));
+  const folioLinked = ctx.isLinked('pageNumbers');
+  const headReserve = layout.page_number_position === 'top_outer' ? scale.u(26) : 0;
+
+  let sceneEl: ReactNode;
+  let scenePart: ReactNode;
+  if (isGlyph) {
+    const gw = Math.min(BW, scale.u(ctx.phone ? 84 : 110));
+    sceneEl = (
+      <DiagramWord
+        key="scene-glyph"
+        text={layout.scene_break_glyph || '* * *'}
+        l={RX + BW / 2 - gw / 2}
+        t={by}
+        w={gw}
+        h={breakH}
+        inked={rulesInked}
+        clip
+        testId="book-preview-scene-break"
+      />
+    );
+    scenePart = (
+      <DiagramPart
+        key="part-scene"
+        part="sceneBreak accentRules"
+        l={RX + BW / 2 - gw / 2}
+        t={by + scale.u(1)}
+        w={gw}
+        h={Math.max(1, breakH - scale.u(2))}
+        linked={sceneLinked}
+        onClick={() => ctx.onPartClick('sceneBreak')}
+      />
+    );
+  } else {
+    const sw = Math.min(BW, sceneH * (sceneAspect ?? 3));
+    const sy = by + (breakH - sceneH) / 2;
+    sceneEl = (
+      <DiagramBox
+        key="scene-art"
+        l={RX + (BW - sw) / 2}
+        t={sy}
+        w={sw}
+        h={sceneH}
+        variant="art"
+        inked={rulesInked}
+        testId="book-preview-scene-break"
+      >
+        <DiagramFleuron imgSrc={sceneArtUrl} imgTestId="book-preview-ornament-img" />
+      </DiagramBox>
+    );
+    scenePart = (
+      <DiagramPart
+        key="part-scene"
+        part="sceneBreak accentRules"
+        l={RX + (BW - sw) / 2}
+        t={sy}
+        w={sw}
+        h={sceneH}
+        linked={sceneLinked}
+        dim="v"
+        dimValue={formatMm(
+          layout.scene_break_height_mm ?? bounds.scene_break_height_mm.default,
+          unitMm,
+          locale,
+        )}
+        onClick={() => ctx.onPartClick('sceneBreak')}
+      />
+    );
+  }
+
+  return (
+    <>
+      {renderRunningHead(
+        'body-verso-head',
+        layout,
+        bounds,
+        texts,
+        scale,
+        g,
+        'verso',
+        VX,
+        g.rtlBook ? 'book-preview-running-header-right' : 'book-preview-running-header-left',
+      )}
+      {renderRunningHead(
+        'body-recto-head',
+        layout,
+        bounds,
+        texts,
+        scale,
+        g,
+        'recto',
+        RX,
+        g.rtlBook ? 'book-preview-running-header-left' : 'book-preview-running-header-right',
+      )}
+      <DiagramBars l={VX} t={g.top} w={BW} lines={lines} paras={[6, 7, 6]} rtl={rtlText} />
+      <DiagramBars l={RX} t={g.top} w={BW} lines={before} paras={[3, 4]} noIndentFirst rtl={rtlText} />
+      {sceneEl}
+      <DiagramBars
+        l={RX}
+        t={by + breakH}
+        w={BW}
+        lines={after}
+        paras={[5, 6]}
+        noIndentFirst
+        rtl={rtlText}
+      />
+      {renderFolio('body-verso-folio', layout, g, 'verso', VX, 24, false)}
+      {renderFolio('body-recto-folio', layout, g, 'recto', RX, 25, false)}
+
+      {layout.running_headers && (
+        <>
+          <DiagramPart
+            part="runningHeaders accentRunningHead"
+            l={VX + headReserve}
+            t={g.headY - scale.u(2)}
+            w={Math.max(12, BW - headReserve * 2)}
+            h={g.headH + scale.u(4)}
+            linked={headsLinked}
+            onClick={() => ctx.onPartClick('runningHeaders')}
+          />
+          <DiagramPart
+            part="runningHeaders accentRunningHead"
+            l={RX + headReserve}
+            t={g.headY - scale.u(2)}
+            w={Math.max(12, BW - headReserve * 2)}
+            h={g.headH + scale.u(4)}
+            linked={headsLinked}
+            onClick={() => ctx.onPartClick('runningHeaders')}
+          />
+        </>
+      )}
+      {scenePart}
+      {renderFolioPart('part-body-verso-folio', layout, scale, g, 'verso', VX, false, folioLinked, () =>
+        ctx.onPartClick('pageNumbers'),
+      )}
+      {renderFolioPart('part-body-recto-folio', layout, scale, g, 'recto', RX, false, folioLinked, () =>
+        ctx.onPartClick('pageNumbers'),
+      )}
+    </>
+  );
+}
+
+/**
+ * Miniature TOC rows inside the `Pages` diagram (Classic dotted leaders vs Clean vs Compact).
+ * // mirrors crates/quire-core/src/typeset/toc.rs (TocStyle::Classic dotted leaders, depth)
+ */
+function renderTocRows(
+  toc: TocConfig,
+  scale: DiagramScale,
+  x: number,
+  y: number,
+  w: number,
+  maxY: number,
+  rtlText: boolean,
+): ReactNode {
+  const compact = toc.style === 'compact';
+  const pitch = Math.max(compact ? 7 : 9.5, scale.u(compact ? 7 : 9));
+  const depth = toc.depth;
+  const rows: number[] = [];
+  for (let i = 0; i < 5; i += 1) {
+    rows.push(0);
+    if (depth >= 2 && i % 2 === 0) rows.push(1);
+    if (depth >= 3 && i === 2) rows.push(2);
+  }
+  const nodes: ReactNode[] = [];
+  rows.forEach((lvl, i) => {
+    const yy = y + i * pitch;
+    if (yy > maxY) return;
+    const ind = lvl * 8;
+    const tw = Math.max(10, (w - 30) * (0.5 + 0.11 * ((i * 5) % 4)) - ind);
+    const barH = lvl ? 2.6 : 3.2;
+    const textX = rtlText ? x + w - ind - tw : x + ind;
+    nodes.push(
+      <DiagramBar key={`t-${i}`} l={textX} t={yy} w={tw} h={barH} tone={lvl ? 'rule' : 'ink'} />,
+    );
+    if (toc.style === 'classic') {
+      const dotW = Math.max(4, w - ind - tw - 14);
+      const dotX = rtlText ? x + 11 : x + ind + tw + 3;
+      nodes.push(<DiagramRule key={`d-${i}`} l={dotX} t={yy + 2.4} w={dotW} tone="dots" />);
+    }
+    const pageW = compact ? 6 : 8;
+    const pageX = compact
+      ? rtlText
+        ? textX - 4 - pageW
+        : textX + tw + 4
+      : rtlText
+        ? x
+        : x + w - pageW;
+    nodes.push(<DiagramBar key={`p-${i}`} l={pageX} t={yy} w={pageW} h={barH} tone="shade" />);
+  });
+  return <>{nodes}</>;
+}
+
+interface PagesDiagramArgs {
+  ctx: OptionsPreviewRenderContext<BookOptionsFormValues, BookPreviewLink, BookPreviewTab>;
+  texts: BookPreviewTexts;
+  PW: number;
+  t: Translate;
+}
+
+/** Book pages sequence diagram (`Pages` view): Title, Contents, Chapter, End in binding order. */
+function renderPagesDiagram({ ctx, texts, PW, t }: PagesDiagramArgs): ReactNode {
+  const layout = ctx.values;
+  const toc = layout.toc;
+  const rtlBook = layout.page_direction === 'rtl';
+  const rtlText = layout.text_direction === 'rtl';
+
+  interface PageCard {
+    readonly id: 'titlePage' | 'toc' | 'textFlow' | 'endPage';
+    readonly part: string;
+    readonly links: readonly BookPreviewLink[];
+    readonly primary: BookPreviewLink;
+    readonly on: boolean;
+    readonly name: string;
+  }
+
+  const list: PageCard[] = [
+    {
+      id: 'titlePage',
+      part: 'titlePage binding',
+      links: ['titlePage', 'binding'],
+      primary: 'titlePage',
+      on: layout.include_title_page,
+      name: t('typeset.titlePage'),
+    },
+    {
+      id: 'toc',
+      part: 'toc tocTitle tocStyle tocDepth binding',
+      links: ['toc', 'tocTitle', 'tocStyle', 'tocDepth', 'binding'],
+      primary: 'toc',
+      on: toc.enabled,
+      name: t('typeset.toc'),
+    },
+    {
+      id: 'textFlow',
+      part: 'textFlow binding',
+      links: ['textFlow', 'binding'],
+      primary: 'textFlow',
+      on: true,
+      name: t('bookOpt.previewChapter'),
+    },
+    {
+      id: 'endPage',
+      part: 'endPage binding',
+      links: ['endPage', 'binding'],
+      primary: 'endPage',
+      on: Boolean(layout.include_end_page),
+      name: t('bookOpt.endPageLabel'),
+    },
+  ];
+  if (rtlBook) list.reverse();
+
+  const gap = Math.max(22, PW * 0.14);
+  let best: { cols: number; rows: number; W: number; nameH: number; scale: DiagramScale } | null = null;
+  for (const cols of [4, 2] as const) {
+    const rows = list.length / cols;
+    const W = cols * PW + (cols - 1) * gap;
+    let nameH = 14;
+    let sc = createDiagramScale(ctx.box, W, rows * (PAGE_H + nameH));
+    for (let round = 0; round < 3; round += 1) {
+      nameH = sc.u(34);
+      sc = createDiagramScale(ctx.box, W, rows * (PAGE_H + nameH));
+    }
+    if (!best || sc.pz > best.scale.pz * 1.1) {
+      best = { cols, rows, W, nameH, scale: sc };
+    }
+  }
+  const { cols, rows, W, nameH, scale } = best!;
+  const g = buildSpreadGeometry(layout, scale, PW, true);
+  const headingsInked = isInked(layout, 'headings');
+  const rulesInked = isInked(layout, 'rules');
+
+  const offSuffix = ` · ${t('pageDesign.off')}`;
+  const estNamePx = (p: PageCard) => (p.name.length + (p.on ? 0 : offSuffix.length)) * 6.2;
+  const turns = list.some((p) => estNamePx(p) > (PW + gap) * scale.pz - 8);
+
+  return (
+    <DiagramBook
+      scale={scale}
+      w={W}
+      h={rows * (PAGE_H + nameH)}
+      bookInk={layout.accent_color}
+      ariaLabel={t('bookOpt.previewLabel')}
+    >
+      {list.map((card, i) => {
+        const x = (i % cols) * (PW + gap);
+        const y0 = Math.floor(i / cols) * (PAGE_H + nameH);
+        const bx = x + (rtlBook ? g.outer : g.inner);
+        const BW = g.BW;
+
+        let inner: ReactNode = null;
+        if (card.on) {
+          if (card.id === 'titlePage') {
+            inner = (
+              <>
+                <DiagramWordOrBars
+                  scale={scale}
+                  text={texts.bookTitle}
+                  l={x + scale.u(5)}
+                  t={y0 + 52}
+                  w={PW - scale.u(10)}
+                  h={scale.u(38)}
+                  maxPx={15}
+                  maxLines={2}
+                  inked={headingsInked}
+                />
+                <DiagramRule
+                  l={x + PW / 2 - 14}
+                  t={y0 + 52 + scale.u(38) + 5}
+                  w={28}
+                  tone={rulesInked ? 'inked' : 'default'}
+                />
+                {texts.authorLine && (
+                  <DiagramWordOrBars
+                    scale={scale}
+                    text={texts.authorLine}
+                    l={x + scale.u(5)}
+                    t={y0 + 52 + scale.u(38) + 9}
+                    w={PW - scale.u(10)}
+                    h={scale.u(16)}
+                    maxPx={12}
+                    maxLines={1}
+                    quiet
+                    barTone="rule"
+                  />
+                )}
+              </>
+            );
+          } else if (card.id === 'toc') {
+            const tocHeading = toc.title.trim() || t('bookOpt.previewTocHeading');
+            inner = (
+              <>
+                <DiagramWordOrBars
+                  scale={scale}
+                  text={tocHeading}
+                  l={x + scale.u(5)}
+                  t={y0 + g.top}
+                  w={PW - scale.u(10)}
+                  h={scale.u(19)}
+                  maxPx={15}
+                  maxLines={1}
+                  inked={headingsInked}
+                  testId="book-preview-toc-heading"
+                />
+                {renderTocRows(toc, scale, bx, y0 + g.top + scale.u(19) + 8, BW, y0 + g.BOTTOM - 6, rtlText)}
+              </>
+            );
+          } else if (card.id === 'textFlow') {
+            const ty = g.top + 10 + scale.u(19) + 6;
+            const bodyLines = Math.max(0, Math.floor((g.BOTTOM - ty) / DIAGRAM_PITCH));
+            inner = (
+              <>
+                <DiagramWordOrBars
+                  scale={scale}
+                  text={texts.chapterTitle}
+                  l={x + scale.u(5)}
+                  t={y0 + g.top + 10}
+                  w={PW - scale.u(10)}
+                  h={scale.u(19)}
+                  maxPx={15}
+                  maxLines={1}
+                  inked={headingsInked}
+                />
+                <DiagramBars
+                  l={bx}
+                  t={y0 + ty}
+                  w={BW}
+                  lines={bodyLines}
+                  paras={[5, 4, 4]}
+                  noIndentFirst
+                  rtl={rtlText}
+                />
+              </>
+            );
+          } else {
+            inner = (
+              <DiagramWordOrBars
+                scale={scale}
+                text={t('bookOpt.endPageLabel')}
+                l={x + scale.u(5)}
+                t={y0 + 84}
+                w={PW - scale.u(10)}
+                h={scale.u(19)}
+                maxPx={15}
+                maxLines={1}
+                italic
+              />
+            );
+          }
+        }
+
+        const low = turns && i % 2 === 1;
+        const nw = turns
+          ? PW + gap + PW * 0.9
+          : estNamePx(card) > PW * scale.pz - 4
+            ? PW + gap - 4
+            : PW;
+        const nx = Math.max(0, Math.min(W - nw, x + PW / 2 - nw / 2));
+        const tagAlign = nx === 0 && turns ? 'start' : nx === W - nw && turns ? 'end' : 'center';
+
+        return (
+          <div key={card.id} style={{ display: 'contents' }}>
+            {card.on ? (
+              <>
+                <DiagramPaper l={x} t={y0} w={PW} h={PAGE_H} />
+                {inner}
+                <DiagramSpine l={rtlBook ? x + PW : x} t={y0} h={PAGE_H} />
+              </>
+            ) : (
+              <DiagramGhost l={x} t={y0} w={PW} h={PAGE_H} />
+            )}
+            <DiagramPart
+              part={card.part}
+              l={x}
+              t={y0}
+              w={PW}
+              h={PAGE_H}
+              linked={ctx.isLinked(card.links)}
+              onClick={() => ctx.onPartClick(card.primary)}
+            />
+            {card.id === 'toc' && card.on && (
+              <DiagramPart
+                part="tocTitle"
+                l={x + scale.u(4)}
+                t={y0 + g.top - scale.u(2)}
+                w={PW - scale.u(8)}
+                h={scale.u(23)}
+                linked={ctx.isLinked('tocTitle')}
+                onClick={() => ctx.onPartClick('tocTitle')}
+              />
+            )}
+            <DiagramTag
+              text={`${card.name}${card.on ? '' : offSuffix}`}
+              l={nx}
+              t={y0 + PAGE_H + scale.u(low ? 18 : 3)}
+              w={nw}
+              h={scale.u(15)}
+              align={tagAlign}
+              bench
+            />
+          </div>
+        );
+      })}
+    </DiagramBook>
+  );
+}
+
+export interface BookOptionsPreviewRendererInput {
+  ctx: OptionsPreviewRenderContext<BookOptionsFormValues, BookPreviewLink, BookPreviewTab>;
+  bounds: ContractBounds['layout'];
+  effectiveChapterBreakSpaceMm: number;
+  defaultChapterLabel: ChapterLabelWord;
+  titlePageLines: TitlePageLines | null;
+  tocPreview: readonly TocPreviewEntry[];
+  headingArtUrl: string | null;
+  headingAspect: number | null;
+  sceneArtUrl: string | null;
+  sceneAspect: number | null;
+  t: Translate;
+  locale: Locale;
+}
+
+/**
+ * Pure renderer passed to `QOptionsDialog`'s `preview.render`: produces the schematic Book Options
+ * diagram (`Chapter`, `Body Spread`, or `Pages`), true-mm warning notes, and "Not to scale" badge.
+ */
+export function renderBookOptionsPreview({
+  ctx,
   bounds,
   effectiveChapterBreakSpaceMm,
   defaultChapterLabel,
   titlePageLines,
-  pending,
-  mode,
-  onModeChange,
-  linked,
-  hoverLink,
-  stageHandlers,
-}: BookOptionsPreviewProps) {
-  const { t } = useI18n();
-  const uid = `bo${useId().replace(/:/g, '')}`;
-  const narrowPreview = useMediaQuery('(max-width: 900px)');
-  const phone = useMediaQuery('(max-width: 519px)');
-  const [collapsed, setCollapsed] = useState(() => matchesMedia('(max-height: 500px)'));
-  const isCollapsed = narrowPreview && collapsed;
-  const fontsTick = useFontsReady();
-
-  const sceneArtUrl = useAssetObjectUrl(layout.scene_break_asset ?? null, 'ornaments');
-  const headingArtUrl = useAssetObjectUrl(layout.chapter_heading_ornament_asset ?? null, 'ornaments');
-  const sceneAspect = useImageAspect(sceneArtUrl);
-  const headingAspect = useImageAspect(headingArtUrl);
-
-  const accent = layout.accent_color ?? null;
-  const inkTargets = layout.accent_targets;
-
-  const texts = useMemo(() => {
-    const chapter = tocPreview.find((e) => !e.is_divider && !e.added_page_id);
-    const part = tocPreview.find((e) => e.is_divider);
-    const bookTitle = titlePageLines?.title?.trim() || t('bookOpt.previewBookTitle');
-    return {
-      bookTitle,
-      versoHead: titlePageLines?.author?.trim() || bookTitle,
-      chapterTitle: cutText(chapter?.title || t('bookOpt.previewChapterHeading'), 60),
-      partTitle: part ? cutText(part.title, 40) : null,
-      labelWord: labelWordFor(layout.chapter_label_text, defaultChapterLabel),
-      sampleWords: t('bookOpt.previewSampleText').split(/\s+/).filter(Boolean),
-    };
-  }, [tocPreview, titlePageLines, layout.chapter_label_text, defaultChapterLabel, t]);
-
-  const ctx = useMemo(
-    () => buildSpreadContext(layout, bounds, measurePreviewText, texts),
-    // `fontsTick` re-measures once the preview serif has loaded.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [layout, bounds, texts, fontsTick],
-  );
-  const chapterModel = useMemo<PreviewViewModel>(
-    () =>
-      layoutChapterView(
-        ctx,
-        effectiveChapterBreakSpaceMm,
-        { aspect: headingAspect },
-        t('bookOpt.previewBlankVerso'),
-      ),
-    [ctx, effectiveChapterBreakSpaceMm, headingAspect, t],
-  );
-  const bodyModel = useMemo<PreviewViewModel>(
-    () => layoutBodyView(ctx, { aspect: sceneAspect }),
-    [ctx, sceneAspect],
-  );
-
-  const { tw, th } = ctx;
-  const s = (STAGE_W - 2 * STAGE_PAD) / (2 * tw);
-  const viewH = th * s + 2 * STAGE_PAD;
-  const X = (mm: number) => STAGE_PAD + mm * s;
-
-  // On a phone, a recto opener with a blank verso frames the opener page alone so its type
-  // stays legible.
-  const zoomOpener = phone && mode === 'chapter' && layout.chapter_start === 'recto';
-  const zoomBox = { x: X(ctx.recto.pageX) - 4, y: STAGE_PAD - 4, w: tw * s + 8, h: th * s + 8 };
-  const viewBox = zoomOpener
-    ? `${zoomBox.x} ${zoomBox.y} ${zoomBox.w} ${zoomBox.h}`
-    : `0 0 ${STAGE_W} ${viewH}`;
-
-  const model = mode === 'chapter' ? chapterModel : mode === 'body' ? bodyModel : null;
-
-  // Outline the other view's tab while a hovered control changes only parts that view draws.
-  const offViewLinkedTab = useMemo<BookPreviewTab | null>(() => {
-    if (!hoverLink) return null;
-    const owner = viewForBookLink(hoverLink, mode, toc.enabled);
-    if (owner === 'pages' || mode === 'pages') return owner && owner !== mode ? owner : null;
-    const other = mode === 'chapter' ? 'body' : 'chapter';
-    return offViewForLink<BookPreviewTab>(
-      hoverLink,
-      { view: mode, model: mode === 'chapter' ? chapterModel : bodyModel },
-      { view: other, model: other === 'chapter' ? chapterModel : bodyModel },
-      inkTargets,
-    );
-  }, [hoverLink, mode, toc.enabled, chapterModel, bodyModel, inkTargets]);
+  tocPreview,
+  headingArtUrl,
+  headingAspect,
+  sceneArtUrl,
+  sceneAspect,
+  t,
+  locale,
+}: BookOptionsPreviewRendererInput): OptionsPreviewRenderResult {
+  const layout = ctx.values;
+  const specs = buildBookScaleSpecs(bounds);
+  const texts = resolveBookPreviewTexts(layout, tocPreview, titlePageLines, defaultChapterLabel, t);
+  const ratio = clamp(layout.trim_width_mm / Math.max(60, layout.trim_height_mm), 0.5, 1.42);
+  const PW = Math.round(PAGE_H * ratio);
 
   const tocHasEstimates = tocPreview.length === 0 || tocPreview.some((e) => !e.exact);
   const notToScaleTip = tocHasEstimates
     ? `${t('bookOpt.previewSchematicTip')} ${t('bookOpt.previewEstimatedTip')}`
     : t('bookOpt.previewSchematicTip');
 
-  const notToScaleChip = (
-    <span
-      className={styles.notToScaleChip}
-      role="note"
-      tabIndex={0}
-      data-q-tip={notToScaleTip}
-      data-testid="book-options-preview-fidelity"
-    >
-      {t('impose.preview.notToScale')}
-    </span>
+  if (ctx.view === 'pages') {
+    return {
+      figure: renderPagesDiagram({ ctx, texts, PW, t }),
+      notToScale: true,
+      notToScaleLabel: t('impose.preview.notToScale'),
+      notToScaleTip,
+      notToScaleTestId: 'book-options-preview-fidelity',
+    };
+  }
+
+  const box: DiagramStageBox = ctx.box;
+  const single =
+    ctx.view === 'chapter' && ctx.phone && PW * 2 * box.h > PAGE_H * box.w * 1.15;
+  const W = single ? PW : PW * 2;
+  const scale = createDiagramScale(box, W, PAGE_H);
+  const g = buildSpreadGeometry(layout, scale, PW, single);
+
+  const notes = computeBookPreviewNotes(
+    ctx.view,
+    layout,
+    bounds,
+    effectiveChapterBreakSpaceMm,
+    texts,
+    single,
   );
 
-  const noteText = {
+  const noteLabels: Record<BookPreviewNoteKey, string> = {
     openerFull: t('bookOpt.previewNoteOpenerFull'),
     titleWide: t('bookOpt.previewNoteTitleWide'),
     headWide: t('bookOpt.previewNoteHeadWide'),
-  } as const;
-  const notes = model?.notes ?? [];
-  const bindingLinked = isPreviewLinkActive(linked, 'binding');
+  };
 
-  return (
-    <QPreviewStage<BookPreviewTab>
-      className={optStyles.bookOptPreviewPane}
-      stageClassName={styles.bookOptPreviewStage}
-      testId="book-options-preview"
-      stageTestId="book-options-preview-stage"
-      pending={pending}
-      pendingLabel={t('status.updating')}
-      collapsed={isCollapsed}
-      cornerExtra={narrowPreview ? notToScaleChip : undefined}
-      reasonSlot={
-        notes.length > 0 ? (
-          <div className={styles.previewNotes} data-testid="book-preview-notes">
-            {notes.map((key) => (
-              <span
-                key={key}
-                className={optStyles.bookOptNote}
-                role="note"
-                tabIndex={0}
-                data-q-tip={t('bookOpt.previewNoteTip')}
-                data-testid={`book-preview-note-${key}`}
-              >
-                {noteText[key]}
-              </span>
-            ))}
-          </div>
-        ) : undefined
-      }
-      stageProps={{
-        ...stageHandlers,
-        'data-active-link': linked ?? undefined,
-      } as React.HTMLAttributes<HTMLDivElement>}
-      viewSwitch={{
-        value: mode,
-        onChange: onModeChange,
-        ariaLabel: t('bookOpt.previewModeAria'),
-        testId: 'book-preview-mode',
-        linkedValue: offViewLinkedTab,
-        options: [
-          {
-            value: 'chapter',
-            label: t('bookOpt.previewChapter'),
-            icon: <FileText size={15} />,
-            testId: 'book-preview-chapter',
-          },
-          {
-            value: 'body',
-            label: t('bookOpt.previewBody'),
-            icon: <BookOpen size={15} />,
-            testId: 'book-preview-body',
-          },
-          {
-            value: 'pages',
-            label: t('bookOpt.previewPages'),
-            icon: <StackedPages size={15} />,
-            testId: 'book-preview-toc',
-          },
-        ],
-      }}
-      headerEnd={
-        <>
-          {!narrowPreview && notToScaleChip}
-          {narrowPreview && (
-            <QButton
-              variant="ghost"
-              size="xs"
-              icon={isCollapsed ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
-              ariaLabel={isCollapsed ? t('bookOpt.showPreview') : t('bookOpt.hidePreview')}
-              title={isCollapsed ? t('bookOpt.showPreview') : t('bookOpt.hidePreview')}
-              pressed={!isCollapsed}
-              testId="btn-toggle-options-preview"
-              className={optStyles.bookOptPreviewToggle}
-              onClick={() => setCollapsed((v) => !v)}
-            />
-          )}
-        </>
-      }
+  const figure = (
+    <DiagramBook
+      scale={scale}
+      w={W}
+      h={PAGE_H}
+      bookInk={layout.accent_color}
+      ariaLabel={t('bookOpt.previewLabel')}
     >
-      <svg
-        viewBox={viewBox}
-        className={styles.previewSvg}
-        role="img"
-        aria-label={t('bookOpt.previewLabel')}
-        data-testid="book-options-preview-svg"
-        data-mode={mode}
-        data-zoom={zoomOpener ? 'opener' : undefined}
-      >
-        {zoomOpener && (
-          <defs>
-            <clipPath id={`${uid}-zoom`}>
-              <rect x={zoomBox.x} y={zoomBox.y} width={zoomBox.w} height={zoomBox.h} />
-            </clipPath>
-          </defs>
-        )}
-        {model ? (
-          <g clipPath={zoomOpener ? `url(#${uid}-zoom)` : undefined}>
-            {/* Flat paper surface and fold */}
-            <g data-link="binding">
-              <rect
-                x={STAGE_PAD}
-                y={STAGE_PAD}
-                width={2 * tw * s}
-                height={th * s}
-                rx={2}
-                fill={PAPER}
-                stroke={PAPER_RULE}
-                strokeWidth={1.1}
-              />
-              <line
-                x1={X(tw)}
-                y1={STAGE_PAD - 4}
-                x2={X(tw)}
-                y2={STAGE_PAD + th * s + 4}
-                stroke={PAPER_ACCENT}
-                strokeWidth={bindingLinked ? 1.8 : 1.1}
-                strokeDasharray="4 2.5"
-                aria-hidden="true"
-              />
-              <HitArea r={{ x: X(tw) - 7, y: STAGE_PAD, w: 14, h: th * s }} band={6} inside />
-            </g>
-            <PreviewMarks
-              model={model}
-              map={{ s, pad: STAGE_PAD }}
-              linked={linked}
-              accent={accent}
-              inkTargets={inkTargets}
-              artUrls={{ heading: headingArtUrl, scene: sceneArtUrl }}
-              uid={uid}
-            />
-          </g>
-        ) : (
-          <PagesPreview
-            layout={layout}
-            toc={toc}
-            tocPreview={tocPreview}
-            titlePageLines={titlePageLines}
-            linked={linked}
-            viewH={viewH}
-          />
-        )}
-      </svg>
-    </QPreviewStage>
+      <DiagramPaper l={0} t={0} w={W} h={PAGE_H} />
+      <DiagramSpine l={g.spineX} t={0} h={PAGE_H} />
+      {ctx.view === 'body'
+        ? renderBodyDiagram({
+            ctx,
+            bounds,
+            specs,
+            texts,
+            scale,
+            g,
+            sceneArtUrl,
+            sceneAspect,
+            t,
+            locale,
+          })
+        : renderChapterDiagram({
+            ctx,
+            bounds,
+            specs,
+            effectiveChapterBreakSpaceMm,
+            texts,
+            scale,
+            g,
+            headingArtUrl,
+            headingAspect,
+            notes,
+            t,
+            locale,
+          })}
+    </DiagramBook>
   );
+
+  const noteNode =
+    notes.length > 0 ? (
+      <div className={styles.previewNotes} data-testid="book-preview-notes">
+        {notes.map((key) => (
+          <span
+            key={key}
+            className={styles.previewNoteItem}
+            role="note"
+            tabIndex={0}
+            data-q-tip={t('bookOpt.previewNoteTip')}
+            data-testid={`book-preview-note-${key}`}
+          >
+            {noteLabels[key]}
+          </span>
+        ))}
+      </div>
+    ) : undefined;
+
+  return {
+    figure,
+    note: noteNode,
+    notToScale: true,
+    notToScaleLabel: t('impose.preview.notToScale'),
+    notToScaleTip,
+    notToScaleTestId: 'book-options-preview-fidelity',
+  };
 }
