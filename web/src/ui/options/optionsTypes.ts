@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import type { QDialogActions, QDialogDirtyGuard, QDialogSize } from '../QOverlays';
 import type { QSelectOption } from '../QSelect';
 import type { QSegmentedOption } from '../QToggles';
 
@@ -8,13 +9,41 @@ export interface OptionsBound {
   max: number;
   default: number;
 }
-export type OptionsBoundsMap<V> = Partial<Record<keyof V, OptionsBound>>;
+
+export function isOptionsBound(value: unknown): value is OptionsBound {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    typeof (value as OptionsBound).min === 'number' &&
+    typeof (value as OptionsBound).max === 'number' &&
+    typeof (value as OptionsBound).default === 'number'
+  );
+}
+
+/**
+ * Map of contract bounds accepted by `QOptionsDialog` / `QOptionsSheet`.
+ * Accepts both plain `Partial<Record<string, OptionsBound>>` and core `ContractBounds[slice]`
+ * objects (which may also carry non-range scalars like `chapter_label_max_chars: number`).
+ */
+export type OptionsBoundsMap<B = Record<string, unknown>> = {
+  readonly [K in keyof B]?: OptionsBound | B[K];
+} & Record<string, unknown>;
+
+export function getOptionsBound(
+  bounds: OptionsBoundsMap | undefined,
+  key: string,
+): OptionsBound | undefined {
+  if (!bounds) return undefined;
+  const candidate = bounds[key];
+  return isOptionsBound(candidate) ? candidate : undefined;
+}
 
 export type OptionsControlKind =
   | 'select'
   | 'number'
   | 'text'
   | 'segment'
+  | 'case'
   | 'switch'
   | 'chips'
   | 'slider'
@@ -30,49 +59,86 @@ export interface OptionsNote {
 
 export type OptionsOffResult = string | OptionsNote | boolean;
 
+export type OptionsLinkPart<TPart extends string = string> = TPart | readonly TPart[];
+
+export function normalizeLinkParts<TPart extends string>(
+  part: OptionsLinkPart<TPart> | undefined,
+): readonly TPart[] {
+  if (!part) return [];
+  return Array.isArray(part) ? (part as readonly TPart[]) : [part as TPart];
+}
+
+export type OptionsViewResolver<V, TView extends string = string> =
+  | TView
+  | ((values: V, currentView: TView) => TView | null);
+
 export interface OptionsLinkAttrs {
   className?: string;
   'data-link'?: string;
   'data-link-target'?: '' | undefined;
 }
 
-export type OptionsLinkResolver = (part: string, target?: boolean) => OptionsLinkAttrs;
+export type OptionsLinkResolver<TPart extends string = string> = (
+  part: TPart,
+  target?: boolean,
+) => OptionsLinkAttrs;
 
-export interface OptionsChipItem<V> {
+export interface OptionsChipItem<V, TPart extends string = string> {
   id: string;
   label: string;
   title?: string | ((values: V, disabled: boolean) => string | undefined);
   pressed: (values: V) => boolean;
   swatch?: string | null | ((values: V) => string | null | undefined);
   onToggle: (pressed: boolean, values: V) => void;
-  part?: string;
+  part?: TPart;
   partTarget?: boolean;
   testId?: string;
 }
 
-export interface OptionsCustomRenderContext<V> {
+export interface OptionsCustomRenderContext<V, TPart extends string = string> {
   values: V;
   disabled: boolean;
   onChange: (patch: Partial<V>) => void;
-  linkAttrs: (part?: string, target?: boolean) => OptionsLinkAttrs;
+  linkAttrs: (part?: TPart, target?: boolean) => OptionsLinkAttrs;
+  onPartHover?: (part: TPart | null) => void;
 }
 
-export interface OptionsFieldDef<V, K extends keyof V & string = keyof V & string> {
-  id: K;
-  label?: string;
+export interface OptionsCaseLabels {
+  asWritten: string;
+  uppercase: string;
+  smallCaps: string;
+}
+
+export interface OptionsFieldDef<
+  V,
+  TPart extends string = string,
+  TView extends string = string,
+> {
+  id: string;
+  label?: string | ((values: V) => string);
   ariaLabel?: string;
   title?: string | ((values: V, disabled: boolean) => string | undefined);
   control: OptionsControlKind;
+  /** Key in `bounds` for numeric/slider controls (defaults to `id`). */
+  boundKey?: string;
+  /** Custom value getter for nested DTO fields (defaults to `values[id]`). */
+  get?: (values: V) => unknown;
+  /** Custom patch builder for nested DTO fields (defaults to `{ [id]: next }`). */
+  set?: (next: unknown, values: V) => Partial<V>;
   /** Select or segmented options (static or derived from current values). */
   options?:
     | readonly QSelectOption[]
     | readonly QSegmentedOption[]
     | ((values: V) => readonly QSelectOption[] | readonly QSegmentedOption[]);
+  /** Localized labels for `control: 'case'` (`Aa / AA / Aᴀ`). */
+  caseLabels?: OptionsCaseLabels;
   /** Toggle chips for `control: 'chips'`. */
-  chips?: readonly OptionsChipItem<V>[] | ((values: V) => readonly OptionsChipItem<V>[]);
+  chips?:
+    | readonly OptionsChipItem<V, TPart>[]
+    | ((values: V) => readonly OptionsChipItem<V, TPart>[]);
   /** Accessible `id` placed on the field label for `aria-labelledby` groups. */
   labelId?: string;
-  /** Numeric or slider UI step (`min` and `max` always come from `bounds[id]`). */
+  /** Numeric or slider UI step (`min` and `max` always come from `bounds[boundKey ?? id]`). */
   step?: number;
   integer?: boolean;
   unit?: string;
@@ -81,62 +147,235 @@ export interface OptionsFieldDef<V, K extends keyof V & string = keyof V & strin
   displayValue?: (value: number, values: V) => string;
   /** For `control: 'select'`, maps `null` / `undefined` spec values to this sentinel option value. */
   nullOptionValue?: string;
+  /** For `control: 'button'`, visible text inside the button (defaults to `label ?? id`). */
+  buttonLabel?: string;
+  /** For `control: 'button'`, optional leading icon. */
+  buttonIcon?: ReactNode;
   /** For `control: 'button'`, button action handler. */
   onAction?: (values: V) => void;
-  /** For `control: 'custom'`, custom renderer inside the field wrapper. */
-  render?: (ctx: OptionsCustomRenderContext<V>) => ReactNode;
-  /** Preview link key tied to this field. */
-  part?: string;
-  /** True when clicking the linked preview part focuses/scrolls to this field. */
+  /** For `control: 'custom'`, custom renderer inside the control cell. */
+  render?: (ctx: OptionsCustomRenderContext<V, TPart>) => ReactNode;
+  /** Optional inline accessory placed immediately after the control (e.g. DPI badge or shortcut). */
+  after?: (ctx: OptionsCustomRenderContext<V, TPart>) => ReactNode;
+  /** Preview link part(s) tied to this field. */
+  part?: OptionsLinkPart<TPart>;
+  /** True when clicking the linked preview part focuses/scrolls to this field first. */
   partTarget?: boolean;
+  /** Preview view to show when this field is focused or changed (overrides section view). */
+  view?: OptionsViewResolver<V, TView>;
   /** Dynamic visibility predicate. */
   show?: (values: V) => boolean;
   /** Disabled predicate: returns a reason string / `OptionsNote`, `true`, or `false`. */
   off?: (values: V) => OptionsOffResult;
   /** Inline note(s) shown beside or under the field (e.g. "Not in preview", warnings). */
   note?: (values: V) => OptionsNote | readonly OptionsNote[] | null;
-  /** Placement of field notes: `'beside'` (adjacent grid cell) or `'below'` (under the control). */
+  /** Placement of field notes: `'beside'` (adjacent to narrow control) or `'below'` (under control). */
   notePlacement?: 'beside' | 'below';
   /** Keeps the note slot height reserved even while empty so layout never jumps. */
   reserveNoteSlot?: boolean;
-  /** Spans all columns in a multi-column grid section. */
+  /** Stacks the label above the control for multi-row controls (chips, swatches). */
   wide?: boolean;
-  /** Sub-settings rendered inside a `QSubGroup` beneath this parent control. */
-  sub?: readonly OptionsFieldDef<V>[];
-  /** Heading label for the `sub` group. */
+  /** Sub-settings rendered on an indented thread beneath this parent control. */
+  sub?: readonly OptionsFieldDef<V, TPart, TView>[];
+  /** Heading label for the `sub` group (`aria-label`). */
   subLabel?: string;
   /** Test id for the `sub` group. */
   subTestId?: string;
-  /** Disables the entire `sub` group and states the reason once. */
+  /** Disables the entire `sub` group and states the reason once (or `true` for silent dim). */
   subOff?: (values: V) => OptionsOffResult;
   /** Primary control `data-testid`. */
   testId?: string;
+  /** Optional `data-testid` on the outer row wrapper. */
+  rowTestId?: string;
 }
 
-export interface OptionsGroupDef<V> {
+export interface OptionsGroupDef<
+  V,
+  TPart extends string = string,
+  TView extends string = string,
+> {
   kind: 'group';
   id: string;
   label: string;
   testId?: string;
   show?: (values: V) => boolean;
-  /** Disables every field in the group and states the reason once. */
+  /** Disables every field in the group and states the reason once (or `true` for silent dim). */
   off?: (values: V) => OptionsOffResult;
-  fields: readonly OptionsFieldDef<V>[];
+  fields: readonly OptionsFieldDef<V, TPart, TView>[];
 }
 
-export type OptionsSheetItem<V> = OptionsFieldDef<V> | OptionsGroupDef<V>;
+export type OptionsSheetItem<
+  V,
+  TPart extends string = string,
+  TView extends string = string,
+> = OptionsFieldDef<V, TPart, TView> | OptionsGroupDef<V, TPart, TView>;
 
-export interface OptionsSectionDef<V> {
+export interface OptionsSectionDef<
+  V,
+  TPart extends string = string,
+  TView extends string = string,
+> {
   id: string;
   label: string;
   icon?: ReactNode;
   testId?: string;
-  /** Layout for top-level fields in this section (`'grid'` 2-col or `'stack'` full-width). */
+  /** Test id for this section's rail button (defaults to `options-section-${id}`). */
+  railTestId?: string;
+  /** Preview view to activate when this section is selected or a field inside it changes. */
+  view?: OptionsViewResolver<V, TView>;
+  /** Dynamic visibility predicate for the whole section. */
+  show?: (values: V) => boolean;
+  /** Legacy layout hint retained while callers migrate to property-sheet rows. */
   layout?: 'grid' | 'stack';
-  items: readonly OptionsSheetItem<V>[];
+  items: readonly OptionsSheetItem<V, TPart, TView>[];
+  /** Optional content rendered at the bottom of the section sheet. */
+  after?: (values: V) => ReactNode;
 }
 
-export function isOptionsGroup<V>(item: OptionsSheetItem<V>): item is OptionsGroupDef<V> {
+export interface OptionsPreviewViewDef<TView extends string = string> {
+  id: TView;
+  label: string;
+  icon?: ReactNode;
+  testId?: string;
+}
+
+export interface OptionsPreviewPartAttrs<TPart extends string = string> {
+  'data-part': TPart;
+  'data-link': TPart;
+  'data-linked'?: '';
+  onClick: () => void;
+}
+
+export interface OptionsPreviewRenderContext<
+  V,
+  TPart extends string = string,
+  TView extends string = string,
+> {
+  view: TView;
+  values: V;
+  /** Measured content box of the preview figure in CSS pixels. */
+  box: { w: number; h: number };
+  phone: boolean;
+  activePart: TPart | null;
+  isLinked: (part: TPart) => boolean;
+  onPartClick: (part: TPart) => void;
+  linkPartProps: (part: TPart) => OptionsPreviewPartAttrs<TPart>;
+}
+
+export interface OptionsPreviewRenderResult {
+  figure: ReactNode;
+  tools?: ReactNode;
+  phoneTools?: ReactNode;
+  caption?: ReactNode;
+  /** Active note(s) true only for the current settings; stays visible on phone. */
+  note?: ReactNode;
+  legend?: ReactNode;
+  notToScale?: boolean;
+  notToScaleLabel?: string;
+  notToScaleTip?: string;
+  notToScaleTestId?: string;
+  below?: ReactNode;
+  lowStage?: boolean;
+}
+
+export interface OptionsPreviewConfig<
+  V,
+  TPart extends string = string,
+  TView extends string = string,
+> {
+  ariaLabel: string;
+  views:
+    | readonly OptionsPreviewViewDef<TView>[]
+    | ((values: V) => readonly OptionsPreviewViewDef<TView>[]);
+  viewSwitchAriaLabel?: string;
+  viewSwitchTestId?: string;
+  testId?: string;
+  stageTestId?: string;
+  render: (
+    ctx: OptionsPreviewRenderContext<V, TPart, TView>,
+  ) => OptionsPreviewRenderResult;
+}
+
+export interface OptionsSubjectItem {
+  id?: string;
+  label?: string;
+  meta?: ReactNode;
+  group?: string;
+  off?: boolean;
+  testId?: string;
+  /** Non-selectable custom row inside the subject rail (e.g. blank-page readout). */
+  customRow?: ReactNode;
+}
+
+export interface OptionsSubjectsConfig<V> {
+  label: string;
+  items: (values: V) => readonly OptionsSubjectItem[];
+  activeId: string | null;
+  onSelect: (id: string) => void;
+  top?: ReactNode;
+  head?: ReactNode;
+  tabsLabel?: string;
+}
+
+export interface OptionsResetConfig {
+  label: string;
+  onReset: () => void | Promise<void>;
+  /** Disabled while every setting is at its default (owner decision: no per-row changed dots). */
+  atDefaults: boolean;
+  testId?: string;
+  title?: string;
+}
+
+export interface OptionsFooterConfig {
+  reset?: OptionsResetConfig;
+  closeLabel?: string;
+  closeAriaLabel?: string;
+  closeTestId?: string;
+  start?: ReactNode;
+  end?: (actions: QDialogActions) => ReactNode;
+}
+
+export interface OptionsDialogLabels {
+  showPreview: string;
+  hidePreview: string;
+  previewToggleTestId?: string;
+}
+
+export interface OptionsDialogConfig<
+  V,
+  TPart extends string = string,
+  TView extends string = string,
+> {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  title: string;
+  description?: string;
+  size?: QDialogSize;
+  testId?: string;
+  sections: readonly OptionsSectionDef<V, TPart, TView>[];
+  values: V;
+  bounds?: OptionsBoundsMap;
+  onChange: (patch: Partial<V>) => void;
+  preview?: OptionsPreviewConfig<V, TPart, TView>;
+  subjects?: OptionsSubjectsConfig<V>;
+  footer?: OptionsFooterConfig;
+  labels?: OptionsDialogLabels;
+  dirtyGuard?: QDialogDirtyGuard;
+  /** Optional floating content anchored inside the dialog body (e.g. Book Pages Add popover). */
+  float?: ReactNode;
+  /** Optional content rendered at the top of the settings scroller above the active section. */
+  sideTop?: ReactNode;
+  /** Initial section id when opening the dialog. */
+  initialSectionId?: string;
+  /** Optional CSS selector (e.g. from Command Palette spotlight) whose owning section should open. */
+  revealSelector?: string | null;
+  /** Called right before switching sections or closing so callers can flush buffered text drafts. */
+  onFlushDrafts?: () => void;
+}
+
+export function isOptionsGroup<V, TPart extends string = string, TView extends string = string>(
+  item: OptionsSheetItem<V, TPart, TView>,
+): item is OptionsGroupDef<V, TPart, TView> {
   return 'kind' in item && item.kind === 'group';
 }
 

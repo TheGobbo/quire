@@ -149,6 +149,8 @@ export interface QDialogProps {
   description?: string;
   wide?: boolean;
   size?: QDialogSize;
+  /** `'scroll'` (default) scrolls the body vertically; `'fill'` gives children full clipped height. */
+  bodyLayout?: 'scroll' | 'fill';
   testId?: string;
   /**
    * Marks a confirmation: it asks before a destructive or replacing action. Window file drops
@@ -169,6 +171,7 @@ export function QDialog({
   description,
   wide = false,
   size,
+  bodyLayout = 'scroll',
   testId,
   confirm = false,
   footer,
@@ -178,7 +181,7 @@ export function QDialog({
   const labels = useUiLabels();
   const [content, setContent] = React.useState<HTMLDivElement | null>(null);
   const [bodyEl, setBodyEl] = React.useState<HTMLDivElement | null>(null);
-  const bodyScroll = useVerticalScrollEdges(bodyEl, open);
+  const bodyScroll = useVerticalScrollEdges(bodyEl, open && bodyLayout === 'scroll');
   const openerRef = React.useRef<HTMLElement | null>(null);
   const wasOpenRef = React.useRef(false);
 
@@ -357,10 +360,14 @@ export function QDialog({
           </Button>
         </div>
         <div className={styles.dialogBodyWrap}>
-          <div ref={setBodyEl} className={styles.dialogBody} data-q-dialog-body="">
+          <div
+            ref={setBodyEl}
+            className={`${styles.dialogBody} ${bodyLayout === 'fill' ? styles.dialogBodyFill : ''}`}
+            data-q-dialog-body=""
+          >
             {bodyContent}
           </div>
-          <QScrollCue visible={bodyScroll.canScrollBottom} />
+          {bodyLayout === 'scroll' && <QScrollCue visible={bodyScroll.canScrollBottom} />}
         </div>
         {(footerContent || showGuard) && (
           <div

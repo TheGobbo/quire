@@ -479,3 +479,802 @@
     overflow: visible;
   }
 }
+
+/* ===============================================================================================
+   Shared QOptionsDialog shell (Sections pattern, In-the-row cut) and property-sheet layout
+   =============================================================================================== */
+
+.optBody {
+  --x-side: var(--q-opt-side-w);
+  --x-label: var(--q-opt-label-w);
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--x-side);
+  grid-template-rows: minmax(0, 1fr);
+  gap: var(--q-space-4);
+  flex: 1 1 0;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+
+.optHasRail {
+  grid-template-columns: var(--q-opt-rail-w) minmax(0, 1fr) var(--x-side);
+}
+
+.optPlain {
+  --x-label: var(--q-opt-label-w-wide);
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.optPlain.optHasRail {
+  grid-template-columns: var(--q-opt-rail-w) minmax(0, 1fr);
+}
+
+/* ---- Left section / subject rail -------------------------------------------------------------- */
+
+.optRail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--q-space-05);
+  min-width: 0;
+  min-height: 0;
+  margin: calc(-1 * var(--q-bleed));
+  padding: var(--q-bleed);
+  overflow: auto;
+  scrollbar-width: none;
+}
+
+.optRail::-webkit-scrollbar {
+  display: none;
+}
+
+.optRailItem {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--q-space-2);
+  flex: none;
+  min-height: max(var(--q-control-h-lg), var(--q-hit-min));
+  padding: var(--q-space-1) var(--q-space-2) var(--q-space-1) var(--q-space-3);
+  border: 0;
+  border-radius: var(--q-radius-sm);
+  background-color: transparent;
+  color: var(--q-ink-secondary);
+  font: inherit;
+  font-size: var(--q-text-md);
+  line-height: var(--q-leading-md);
+  text-align: start;
+  cursor: pointer;
+  transition-property: background-color, color;
+  transition-duration: var(--q-dur-out);
+  transition-timing-function: var(--q-ease);
+}
+
+.optRailItem:hover {
+  background-color: var(--q-bg-hover);
+  color: var(--q-ink-primary);
+  transition-duration: var(--q-dur-in);
+}
+
+.optRailItem:active {
+  background-color: var(--q-bg-active);
+  transition-duration: var(--q-dur-press);
+}
+
+.optRailItem[aria-selected='true'] {
+  background-image: var(--q-grad-selected);
+  color: var(--q-ink-primary);
+  font-weight: var(--q-weight-strong);
+}
+
+.optRailItem[aria-selected='true']::before {
+  content: '';
+  position: absolute;
+  inset-inline-start: 0;
+  inset-block: var(--q-space-1);
+  width: var(--q-border-w-strong);
+  border-radius: var(--q-radius-round);
+  background-color: var(--q-accent);
+}
+
+.optRailItem:focus-visible {
+  outline: var(--q-focus-w) solid var(--q-focus-ring);
+  outline-offset: var(--q-focus-offset-inset);
+  box-shadow: var(--q-focus-shadow-inset);
+}
+
+.optRailItemOff > .optRailText {
+  color: var(--q-ink-secondary);
+  font-weight: var(--q-weight-regular);
+}
+
+.optRailText {
+  flex: 1;
+  min-width: 0;
+}
+
+.optRailMeta {
+  flex: none;
+  font-size: var(--q-text-xs);
+  line-height: var(--q-leading-xs);
+  font-weight: var(--q-weight-regular);
+  color: var(--q-ink-secondary);
+}
+
+.optRailLabel {
+  margin: var(--q-space-2) 0 var(--q-space-1);
+  padding-inline-start: var(--q-space-3);
+  font-size: var(--q-text-xs);
+  line-height: var(--q-leading-xs);
+  font-weight: var(--q-weight-medium);
+  color: var(--q-ink-secondary);
+}
+
+.optRailTop {
+  flex: none;
+  margin-block-end: var(--q-space-2);
+}
+
+/* ---- Middle preview stage --------------------------------------------------------------------- */
+
+.optStage {
+  display: flex;
+  flex-direction: column;
+  gap: var(--q-space-3);
+  padding: var(--q-space-4);
+  border-radius: var(--q-radius-md);
+  background-color: var(--q-bg-workbench);
+  background-image: var(--q-grad-bench);
+  border: var(--q-border-w) solid var(--q-border-subtle);
+  overflow: clip;
+  min-width: 0;
+  min-height: 0;
+}
+
+.optStageBar {
+  display: flex;
+  align-items: center;
+  gap: var(--q-space-2);
+  min-height: var(--q-control-h);
+  flex: none;
+  min-width: 0;
+}
+
+.optStageTools {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--q-space-2);
+  margin-inline-start: auto;
+  flex: none;
+}
+
+.optPhoneTools {
+  display: none;
+  align-items: center;
+  gap: var(--q-space-2);
+  min-height: var(--q-control-h);
+  flex: none;
+}
+
+.optFoldBtn {
+  display: none;
+  flex: none;
+}
+
+.optFigure {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: visible;
+}
+
+.optStage:has(> .optBelow) > .optFigure {
+  flex: none;
+}
+
+.optBelow {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-height: 0;
+}
+
+.optStageFoot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--q-space-1) var(--q-space-4);
+  flex: none;
+  min-height: var(--q-leading-md);
+  font-size: var(--q-text-sm);
+  line-height: var(--q-leading-sm);
+  color: var(--q-ink-secondary);
+}
+
+.optCaption {
+  margin: 0;
+  flex: 1 1 100%;
+  font-size: var(--q-text-sm);
+  line-height: var(--q-leading-sm);
+  color: var(--q-ink-secondary);
+}
+
+.optCaptionNote {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--q-space-1) var(--q-space-2);
+  flex: 1 1 0;
+  min-width: 0;
+  font-size: var(--q-text-xs);
+  line-height: var(--q-leading-xs);
+  color: var(--q-warn);
+  font-weight: var(--q-weight-medium);
+}
+
+.optStageFootBadge {
+  margin-inline-start: auto;
+  flex: none;
+}
+
+.optLegend {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--q-space-2);
+}
+
+/* ---- Right settings column -------------------------------------------------------------------- */
+
+.optSide {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--q-space-2);
+  min-width: 0;
+  min-height: 0;
+}
+
+.optSideHead {
+  flex: none;
+}
+
+.optSideTabs {
+  display: flex;
+  align-items: center;
+  gap: var(--q-space-1);
+  flex: none;
+  border-block-end: var(--q-border-w) solid var(--q-border-subtle);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.optSideTabs::-webkit-scrollbar {
+  display: none;
+}
+
+.optSideTab {
+  position: relative;
+  flex: none;
+  min-height: max(var(--q-control-h-lg), var(--q-hit-min));
+  padding-inline: var(--q-space-2);
+  border: 0;
+  border-radius: var(--q-radius-sm) var(--q-radius-sm) 0 0;
+  background: transparent;
+  color: var(--q-ink-secondary);
+  font: inherit;
+  font-size: var(--q-text-sm);
+  font-weight: var(--q-weight-medium);
+  cursor: pointer;
+}
+
+.optSideTab:hover {
+  color: var(--q-ink-primary);
+  background: var(--q-bg-hover);
+}
+
+.optSideTab[aria-selected='true'] {
+  color: var(--q-ink-primary);
+  font-weight: var(--q-weight-strong);
+}
+
+.optSideTab[aria-selected='true']::after {
+  content: '';
+  position: absolute;
+  inset-inline: var(--q-space-2);
+  inset-block-end: 0;
+  height: var(--q-border-w-strong);
+  background: var(--q-accent);
+  border-radius: 2px 2px 0 0;
+}
+
+.optSideTab:focus-visible {
+  outline: var(--q-focus-w) solid var(--q-focus-ring);
+  outline-offset: var(--q-focus-offset-inset);
+  box-shadow: var(--q-focus-shadow-inset);
+}
+
+/* Keep --q-bleed around the settings scroller so outward Focus Halo (3px + 4px) never clips. */
+.optScroll {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: none;
+  overscroll-behavior: contain;
+  margin-inline: calc(-1 * var(--q-bleed));
+  margin-block-start: calc(-1 * var(--q-bleed));
+  padding-inline: var(--q-bleed);
+  padding-block: var(--q-bleed) var(--q-space-4);
+  scroll-padding-block: var(--q-space-3);
+}
+
+.optScroll::-webkit-scrollbar {
+  display: none;
+}
+
+.optScrollCueBar {
+  display: flex;
+  justify-content: center;
+  flex: none;
+  padding-block-start: 2px;
+  pointer-events: none;
+}
+
+.optScrollCuePill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 16px;
+  border-radius: var(--q-radius-round);
+  background: var(--q-bg-chrome);
+  border: var(--q-border-w) solid var(--q-border-strong);
+  color: var(--q-ink-muted);
+}
+
+.optSection {
+  display: flex;
+  flex-direction: column;
+  gap: var(--q-space-3);
+  min-width: 0;
+}
+
+/* ---- Property sheet (aligned 128px label / 1fr control, In-the-row cut) ----------------------- */
+
+.optSheet {
+  --x-label: var(--q-opt-label-w);
+  display: flex;
+  flex-direction: column;
+  gap: var(--q-space-2);
+  min-width: 0;
+}
+
+.optBody .optSheet {
+  --x-label: inherit;
+}
+
+.optRow {
+  display: grid;
+  grid-template-columns: var(--x-label) minmax(0, 1fr);
+  column-gap: var(--q-space-3);
+  align-items: center;
+  min-height: max(var(--q-control-h), var(--q-hit-min));
+  min-width: 0;
+}
+
+.optRowWide {
+  grid-template-columns: minmax(0, 1fr);
+  row-gap: var(--q-space-1);
+  padding-block: var(--q-space-1);
+}
+
+.optRow:not(.optRowWide):has(> .optControl > .optWhyUnder) {
+  align-items: start;
+}
+
+.optRow:not(.optRowWide):has(> .optControl > .optWhyUnder) > .optLabel {
+  display: flex;
+  align-items: center;
+  min-height: max(var(--q-control-h), var(--q-hit-min));
+}
+
+.optLabel {
+  min-width: 0;
+  font-size: var(--q-text-md);
+  line-height: var(--q-leading-md);
+  color: var(--q-ink-secondary);
+  overflow-wrap: break-word;
+  hyphens: auto;
+}
+
+.optControl {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--q-space-1) var(--q-space-2);
+  min-width: 0;
+}
+
+/* In-the-row cut: selects, text inputs, and segmented controls fill the control column on one
+   left edge and truncate cleanly rather than dropping below their label. */
+.optControl > [data-q-slot='select'],
+.optControl > [data-q-slot='input'],
+.optControl > [data-q-slot='segmented-control'] {
+  flex: 1 1 100%;
+  width: 100%;
+  min-width: 0;
+}
+
+.optControl > [data-q-slot='select'] {
+  min-width: 0;
+}
+
+.optControl > [data-q-slot='segmented-control'] > [data-q-slot='segmented-item'] {
+  flex: 1 1 auto;
+  min-width: 0;
+  justify-content: center;
+  padding-inline: var(--q-space-1);
+}
+
+.optControl > [data-q-slot='segmented-control'] [data-q-slot='segmented-label'] {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.optControl > [data-q-slot='number-input'] {
+  flex: none;
+  width: var(--q-num-w);
+  min-width: var(--q-num-w);
+}
+
+.optControl > [data-q-slot='number-input'] > div {
+  width: 100%;
+  max-width: none;
+}
+
+.optControl > [data-q-slot='button'] {
+  flex: none;
+}
+
+.optChips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--q-space-1) var(--q-space-2);
+  min-width: 0;
+}
+
+.optChipWrap {
+  display: inline-flex;
+  min-width: 0;
+}
+
+.optWhy {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  font-size: var(--q-text-xs);
+  line-height: var(--q-leading-xs);
+  color: var(--q-ink-secondary);
+  border-radius: var(--q-radius-xs);
+  cursor: help;
+}
+
+.optWhyNoTip {
+  cursor: default;
+}
+
+.optWhy[data-tone='warn'] {
+  color: var(--q-warn);
+  font-weight: var(--q-weight-medium);
+}
+
+.optWhy:focus-visible {
+  outline: var(--q-focus-w) solid var(--q-focus-ring);
+  outline-offset: var(--q-focus-offset);
+  box-shadow: var(--q-focus-shadow);
+}
+
+.optWhyUnder {
+  flex: 1 1 100%;
+}
+
+.optReasonSlot {
+  flex: 1 1 100%;
+  min-height: 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 2px;
+}
+
+.optRow[data-off] > .optLabel {
+  opacity: var(--q-disabled-opacity);
+}
+
+/* ---- Groups & sub-settings thread ------------------------------------------------------------- */
+
+.optGroup {
+  display: flex;
+  flex-direction: column;
+  gap: var(--q-space-2);
+  min-width: 0;
+}
+
+.optSheet > .optGroup:not(:first-child) {
+  margin-block-start: var(--q-space-2);
+}
+
+.optGroupLabel {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  min-height: var(--q-control-h-sm);
+  font-size: var(--q-text-md);
+  line-height: var(--q-leading-md);
+  font-weight: var(--q-weight-strong);
+  color: var(--q-ink-primary);
+}
+
+.optGroup > .optRow:first-child > .optLabel {
+  font-weight: var(--q-weight-strong);
+  color: var(--q-ink-primary);
+}
+
+.optSubs {
+  display: flex;
+  flex-direction: column;
+  gap: var(--q-space-2);
+  margin-inline-start: var(--q-space-05);
+  padding-inline-start: calc(var(--q-opt-indent) - var(--q-space-05));
+  box-shadow: inset var(--q-border-w) 0 0 var(--q-border-strong);
+}
+
+.optSubs > .optRow:not(.optRowWide) {
+  grid-template-columns: calc(var(--x-label) - var(--q-opt-indent)) minmax(0, 1fr);
+}
+
+/* Single dimming: in an off group each sub-row carries --q-disabled-opacity once, so disabled
+   controls inside it never dim twice. */
+.optGroup[data-off] > .optSubs > .optRow {
+  opacity: var(--q-disabled-opacity);
+}
+
+.optGroup[data-off] > .optSubs > .optRow > .optLabel,
+.optGroup[data-off] > .optSubs > .optRow :is(:disabled, [data-disabled], [aria-disabled='true']) {
+  opacity: 1;
+}
+
+.optGroupWhy {
+  margin: 0;
+  margin-inline-start: calc(var(--x-label) + var(--q-space-3));
+}
+
+/* ---- Footer layout ---------------------------------------------------------------------------- */
+
+.optFooter {
+  width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--q-space-2);
+}
+
+.optFooterStart {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--q-space-2);
+}
+
+.optFooterEnd {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--q-space-2);
+  margin-inline-start: auto;
+}
+
+/* ---- Compact / Tablet (<= 1024px): rail collapses to a top horizontal strip ------------------- */
+
+@media (max-width: 1024px) {
+  .optHasRail {
+    grid-template-columns: minmax(0, 1fr) var(--x-side);
+    grid-template-rows: auto minmax(0, 1fr);
+    row-gap: var(--q-space-3);
+  }
+
+  .optPlain.optHasRail {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .optRail {
+    grid-column: 1 / -1;
+    flex-direction: row;
+    align-items: center;
+    gap: var(--q-space-1);
+    overflow-x: auto;
+    overflow-y: hidden;
+  }
+
+  .optRail[data-scroll-end] {
+    mask-image: linear-gradient(
+      to right,
+      var(--q-ink-primary) calc(100% - var(--q-scroll-fade)),
+      transparent
+    );
+  }
+
+  .optRail:dir(rtl)[data-scroll-end] {
+    mask-image: linear-gradient(
+      to left,
+      var(--q-ink-primary) calc(100% - var(--q-scroll-fade)),
+      transparent
+    );
+  }
+
+  .optRailItem {
+    white-space: nowrap;
+    min-height: max(var(--q-control-h), var(--q-hit-min));
+    padding-inline: var(--q-space-3);
+  }
+
+  .optRailItem[aria-selected='true'] {
+    background-image: none;
+    background-color: var(--q-bg-active);
+  }
+
+  .optRailItem[aria-selected='true']::before {
+    inset-inline: var(--q-space-3);
+    inset-block: auto 0;
+    width: auto;
+    height: var(--q-border-w-strong);
+  }
+
+  .optRailLabel {
+    display: none;
+  }
+
+  .optRailTop {
+    margin-block-end: 0;
+  }
+}
+
+/* ---- Phone (<= 640px): stage on top, rail strip, settings column below ------------------------ */
+
+@media (max-width: 640px) {
+  .optBody,
+  .optHasRail {
+    --x-label: var(--q-opt-label-w);
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    gap: var(--q-space-2);
+  }
+
+  .optHasRail:not(.optPlain) {
+    grid-template-rows: auto auto minmax(0, 1fr);
+  }
+
+  .optPlain {
+    grid-template-rows: minmax(0, 1fr);
+  }
+
+  .optPlain.optHasRail {
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  .optStage {
+    order: -1;
+    padding: var(--q-space-2) 10px;
+    gap: var(--q-space-2);
+  }
+
+  .optFoldBtn {
+    display: inline-flex;
+  }
+
+  .optPhoneTools {
+    display: flex;
+  }
+
+  .optStage[data-collapsed='true'] {
+    padding-block: 6px;
+  }
+
+  .optStage[data-collapsed='true'] > :not(.optStageBar) {
+    display: none;
+  }
+
+  /* Keep portrait phone preview height compact (<= 240px total) while keeping diagram legible. */
+  .optFigure {
+    flex: 0 0 auto;
+    height: 116px;
+  }
+
+  .optStageFoot {
+    gap: var(--q-space-1) var(--q-space-2);
+    min-height: 0;
+    font-size: var(--q-text-xs);
+    line-height: var(--q-leading-xs);
+  }
+
+  /* Phone stage foot shows active notes and "Not to scale" only (hides static caption/legend). */
+  .optStageFoot > .optCaption,
+  .optStageFoot > .optLegend:not([data-scale]),
+  .optStageFoot:not(:has(> .optCaptionNote, > .optLegend[data-scale], > .optStageFootBadge)) {
+    display: none;
+  }
+
+  .optStageBar > [data-q-slot='segmented-control'] {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+
+  .optStageBar > [data-q-slot='segmented-control'] > [data-q-slot='segmented-item'] {
+    flex: 1 0 auto;
+    padding-inline: var(--q-space-2);
+  }
+}
+
+@media (max-width: 640px) and (min-height: 701px) {
+  .optFigure {
+    height: 138px;
+  }
+}
+
+/* Portrait phone with soft keyboard open: single vertical scroller, stage unpinned. */
+@media (max-width: 640px) and (min-height: 501px) {
+  :global(:root[data-kb-open='true']) .optBody {
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+  }
+
+  :global(:root[data-kb-open='true']) .optStage {
+    position: static;
+    flex: none;
+  }
+
+  :global(:root[data-kb-open='true']) .optSide,
+  :global(:root[data-kb-open='true']) .optScroll {
+    flex: none;
+    overflow: visible;
+  }
+
+  :global(:root[data-kb-open='true']) .optScrollCueBar {
+    display: none;
+  }
+}
+
+/* Phone landscape (<= 500px height): show fold button; if expanded, scroll the whole body as one. */
+@media (max-width: 900px) and (max-height: 500px) {
+  .optFoldBtn {
+    display: inline-flex;
+  }
+
+  .optStage[data-collapsed='true'] > :not(.optStageBar) {
+    display: none;
+  }
+
+  .optBody:has(> .optStage:not([data-collapsed='true'])) {
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+  }
+
+  .optBody:has(> .optStage:not([data-collapsed='true'])) > .optStage {
+    order: -1;
+    flex: none;
+  }
+
+  .optBody:has(> .optStage:not([data-collapsed='true'])) > .optSide,
+  .optBody:has(> .optStage:not([data-collapsed='true'])) .optScroll {
+    flex: none;
+    overflow: visible;
+  }
+}

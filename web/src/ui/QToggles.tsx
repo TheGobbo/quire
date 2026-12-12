@@ -25,6 +25,8 @@ export interface QSwitchProps {
   testId?: string;
   /** Mark the row with a warn bar (the tip says why); takes no layout space. */
   warn?: boolean;
+  /** Keep the label for assistive tech and agents but do not draw it beside the track. */
+  hideLabel?: boolean;
 }
 
 export function QSwitch({
@@ -36,6 +38,7 @@ export function QSwitch({
   ariaDescribedBy,
   testId,
   warn = false,
+  hideLabel = false,
 }: QSwitchProps) {
   return (
     <label
@@ -56,7 +59,7 @@ export function QSwitch({
       >
         <SwitchThumb className={styles.switchThumb} />
       </Switch>
-      <span>{label}</span>
+      <span className={hideLabel ? 'q-sr-only' : undefined}>{label}</span>
     </label>
   );
 }
@@ -124,6 +127,8 @@ export interface QSliderProps {
   disabled?: boolean;
   title?: string;
   testId?: string;
+  /** Hide the stacked label above the track when an outer property-sheet row owns the label. */
+  hideLabel?: boolean;
 }
 
 export function QSlider({
@@ -137,6 +142,7 @@ export function QSlider({
   disabled = false,
   title,
   testId,
+  hideLabel = false,
 }: QSliderProps) {
   return (
     <Slider
@@ -151,14 +157,16 @@ export function QSlider({
           onChange(num);
         }
       }}
-      className={styles.sliderRoot}
+      className={`${styles.sliderRoot} ${hideLabel ? styles.sliderInline : ''}`}
       data-q-slot="slider"
       data-q-tip={title ?? undefined}
     >
-      <div className={styles.sliderHeader}>
-        <span>{label}</span>
-        <span className="q-mono">{displayValue ?? String(value)}</span>
-      </div>
+      {!hideLabel && (
+        <div className={styles.sliderHeader}>
+          <span>{label}</span>
+          <span className="q-mono">{displayValue ?? String(value)}</span>
+        </div>
+      )}
       <SliderControl className={styles.sliderControl}>
         <SliderTrack className={styles.sliderTrack}>
           <SliderIndicator className={styles.sliderIndicator} />
@@ -170,6 +178,9 @@ export function QSlider({
           />
         </SliderTrack>
       </SliderControl>
+      {hideLabel && (
+        <span className={`${styles.sliderValue} q-mono`}>{displayValue ?? String(value)}</span>
+      )}
     </Slider>
   );
 }

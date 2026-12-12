@@ -562,6 +562,27 @@
   min-width: 110px;
 }
 
+.sliderInline {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: var(--q-space-2);
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.sliderInline > .sliderControl {
+  flex: 1 1 0;
+  min-width: 72px;
+}
+
+.sliderValue {
+  flex: none;
+  font-size: var(--q-text-xs);
+  line-height: var(--q-leading-xs);
+  color: var(--q-ink-secondary);
+}
+
 .sliderHeader {
   display: flex;
   justify-content: space-between;

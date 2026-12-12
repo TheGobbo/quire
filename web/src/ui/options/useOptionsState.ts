@@ -1,0 +1,334 @@
+import { useCallback, useMemo, useState } from 'react';
+import { useMediaQuery } from '../useMediaQuery';
+import {
+  isOptionsGroup,
+  normalizeLinkParts,
+  type OptionsFieldDef,
+  type OptionsPreviewConfig,
+  type OptionsSectionDef,
+  type OptionsViewResolver,
+} from './optionsTypes';
+
+const LANDSCAPE_PHONE_QUERY = '(max-width: 900px) and (max-height: 500px)';
+
+export interface FieldWalkEntry<V, TPart extends string, TView extends string> {
+  field: OptionsFieldDef<V, TPart, TView>;
+  section: OptionsSectionDef<V, TPart, TView>;
+  parent: OptionsFieldDef<V, TPart, TView> | null;
+}
+
+/** Walks every field (including grouped and `sub` fields) across `sections` in document order. */
+export function walkSectionFields<V, TPart extends string, TView extends string>(
+  sections: readonly OptionsSectionDef<V, TPart, TView>[],
+  visit: (entry: FieldWalkEntry<V, TPart, TView>) => void,
+): void {
+  const walkList = (
+    list: readonly OptionsFieldDef<V, TPart, TView>[],
+    section: OptionsSectionDef<V, TPart, TView>,
+    parent: OptionsFieldDef<V, TPart, TView> | null,
+  ) => {
+    for (const field of list) {
+      visit({ field, section, parent });
+      if (field.sub) walkList(field.sub, section, field);
+    }
+  };
+
+  for (const section of sections) {
+    for (const item of section.items) {
+      if (isOptionsGroup(item)) {
+        walkList(item.fields, section, null);
+      } else {
+        walkList([item], section, null);
+      }
+    }
+  }
+}
+
+/** Returns the first field matching `predicate` together with its owning section. */
+export function findFieldOwner<V, TPart extends string, TView extends string>(
+  sections: readonly OptionsSectionDef<V, TPart, TView>[],
+  predicate: (entry: FieldWalkEntry<V, TPart, TView>) => boolean,
+): FieldWalkEntry<V, TPart, TView> | null {
+  let hit: FieldWalkEntry<V, TPart, TView> | null = null;
+  walkSectionFields(sections, (entry) => {
+    if (!hit && predicate(entry)) hit = entry;
+  });
+  return hit;
+}
+
+/** Extracts a `data-testid` value from a simple attribute selector such as `[data-testid="foo"]`. */
+export function extractTestIdFromSelector(selector: string | null | undefined): string | null {
+  if (!selector) return null;
+  const m = /\[data-testid=['"]?([^'"\]]+)['"]?\]/.exec(selector);
+  return m ? m[1] : null;
+}
+
+/** Finds the visible section that contains a field or chip matching `selector`. */
+export function findSectionForSelector<V, TPart extends string, TView extends string>(
+  sections: readonly OptionsSectionDef<V, TPart, TView>[],
+  values: V,
+  selector: string | null | undefined,
+): OptionsSectionDef<V, TPart, TView> | null {
+  const testId = extractTestIdFromSelector(selector);
+  if (!testId) return null;
+  const visible = sections.filter((s) => !s.show || s.show(values));
+  const hit = findFieldOwner(visible, ({ field }) => {
+    if (field.testId === testId || field.rowTestId === testId || field.subTestId === testId) {
+      return true;
+    }
+    if (field.control === 'case' && field.testId && testId.startsWith(`${field.testId}-`)) {
+      return true;
+    }
+    if (field.chips) {
+      const chips = typeof field.chips === 'function' ? field.chips(values) : field.chips;
+      if (chips.some((c) => c.testId === testId)) return true;
+    }
+    if (field.options) {
+      const opts = typeof field.options === 'function' ? field.options(values) : field.options;
+      if (opts.some((o) => 'testId' in o && o.testId === testId)) return true;
+    }
+    return false;
+  });
+  return hit?.section ?? null;
+}
+
+/** Resolves the preview view requested by a field or section, clamped to available views. */
+export function resolveTargetView<V, TPart extends string, TView extends string>(
+  values: V,
+  currentView: TView,
+  section: OptionsSectionDef<V, TPart, TView> | undefined,
+  field: OptionsFieldDef<V, TPart, TView> | null | undefined,
+  availableViews: readonly TView[],
+): TView | null {
+  const resolver: OptionsViewResolver<V, TView> | undefined =
+    field && field.view !== undefined ? field.view : section?.view;
+  if (!resolver) return null;
+  const resolved = typeof resolver === 'function' ? resolver(values, currentView) : resolver;
+  if (!resolved || !availableViews.includes(resolved)) return null;
+  return resolved;
+}
+
+export interface UseOptionsStateOptions<V, TPart extends string, TView extends string> {
+  open: boolean;
+  sections: readonly OptionsSectionDef<V, TPart, TView>[];
+  values: V;
+  preview?: OptionsPreviewConfig<V, TPart, TView>;
+  initialSectionId?: string;
+  revealSelector?: string | null;
+  onChange: (patch: Partial<V>) => void;
+  onFlushDrafts?: () => void;
+}
+
+export interface OptionsState<V, TPart extends string, TView extends string> {
+  visibleSections: readonly OptionsSectionDef<V, TPart, TView>[];
+  activeSection: OptionsSectionDef<V, TPart, TView>;
+  sectionId: string;
+  selectSection: (id: string) => void;
+  availableViews: readonly { id: TView; label: string; icon?: React.ReactNode; testId?: string }[];
+  activeView: TView;
+  setActiveView: (view: TView) => void;
+  activePart: TPart | null;
+  hoveredPart: TPart | null;
+  focusedPart: TPart | null;
+  setHoveredPart: (part: TPart | null) => void;
+  setFocusedPart: (part: TPart | null) => void;
+  handleFieldFocus: (
+    field: OptionsFieldDef<V, TPart, TView>,
+    section: OptionsSectionDef<V, TPart, TView>,
+  ) => void;
+  handleFieldChange: (
+    patch: Partial<V>,
+    field: OptionsFieldDef<V, TPart, TView>,
+    section: OptionsSectionDef<V, TPart, TView>,
+  ) => void;
+  /** Switches to the section owning `part` and returns a target field id to scroll/focus. */
+  locatePartOwner: (part: TPart) => { sectionId: string; fieldId: string } | null;
+  folded: boolean;
+  toggleFolded: () => void;
+}
+
+/**
+ * Shared state controller for `QOptionsDialog`: active section, view following (section switch,
+ * focus, and change move the preview; hover never does), linked preview part (`Linked part`
+ * dimensions), reveal-by-selector (Command Palette spotlight), and phone preview folding.
+ */
+export function useOptionsState<V, TPart extends string = string, TView extends string = string>({
+  open,
+  sections,
+  values,
+  preview,
+  initialSectionId,
+  revealSelector,
+  onChange,
+  onFlushDrafts,
+}: UseOptionsStateOptions<V, TPart, TView>): OptionsState<V, TPart, TView> {
+  const landscapePhone = useMediaQuery(LANDSCAPE_PHONE_QUERY);
+  const visibleSections = useMemo(
+    () => sections.filter((s) => !s.show || s.show(values)),
+    [sections, values],
+  );
+  const fallbackSection = visibleSections[0] ?? sections[0];
+
+  const availableViews = useMemo(() => {
+    if (!preview) return [] as const;
+    return typeof preview.views === 'function' ? preview.views(values) : preview.views;
+  }, [preview, values]);
+  const availableViewIds = useMemo(() => availableViews.map((v) => v.id), [availableViews]);
+
+  const computeInitialSectionId = useCallback((): string => {
+    const revealed = findSectionForSelector(sections, values, revealSelector);
+    if (revealed) return revealed.id;
+    if (initialSectionId && visibleSections.some((s) => s.id === initialSectionId)) {
+      return initialSectionId;
+    }
+    return fallbackSection.id;
+  }, [sections, values, revealSelector, initialSectionId, visibleSections, fallbackSection.id]);
+
+  const [sectionIdState, setSectionIdState] = useState<string>(computeInitialSectionId);
+  const activeSection =
+    visibleSections.find((s) => s.id === sectionIdState) ?? fallbackSection;
+  const sectionId = activeSection.id;
+
+  const computeInitialView = useCallback(
+    (sec: OptionsSectionDef<V, TPart, TView>): TView => {
+      const first = availableViewIds[0] ?? ('' as TView);
+      return resolveTargetView(values, first, sec, null, availableViewIds) ?? first;
+    },
+    [availableViewIds, values],
+  );
+
+  const [viewState, setViewState] = useState<TView>(() => computeInitialView(activeSection));
+  const activeView = availableViewIds.includes(viewState)
+    ? viewState
+    : (availableViewIds[0] ?? viewState);
+
+  const [hoveredPart, setHoveredPart] = useState<TPart | null>(null);
+  const [focusedPart, setFocusedPart] = useState<TPart | null>(null);
+  const [foldedOverride, setFoldedOverride] = useState<boolean | null>(null);
+  const [prevOpen, setPrevOpen] = useState(open);
+  const [prevReveal, setPrevReveal] = useState(revealSelector);
+
+  const openedNow = open && !prevOpen;
+  const revealChanged = open && Boolean(revealSelector) && revealSelector !== prevReveal;
+  if (open !== prevOpen) setPrevOpen(open);
+  if (revealSelector !== prevReveal) setPrevReveal(revealSelector);
+
+  if (openedNow || revealChanged) {
+    const targetSecId = computeInitialSectionId();
+    const targetSec = visibleSections.find((s) => s.id === targetSecId) ?? fallbackSection;
+    if (targetSec.id !== sectionIdState) setSectionIdState(targetSec.id);
+    if (availableViewIds.length > 0) {
+      const nextView =
+        resolveTargetView(values, availableViewIds[0], targetSec, null, availableViewIds) ??
+        availableViewIds[0];
+      if (nextView !== viewState) setViewState(nextView);
+    }
+    if (hoveredPart !== null) setHoveredPart(null);
+    if (focusedPart !== null) setFocusedPart(null);
+    if (openedNow && foldedOverride !== null) setFoldedOverride(null);
+  }
+
+  const selectSection = useCallback(
+    (id: string) => {
+      if (id === sectionId) return;
+      onFlushDrafts?.();
+      const target = visibleSections.find((s) => s.id === id);
+      if (!target) return;
+      setSectionIdState(target.id);
+      setHoveredPart(null);
+      setFocusedPart(null);
+      const nextView = resolveTargetView(values, activeView, target, null, availableViewIds);
+      if (nextView && nextView !== activeView) setViewState(nextView);
+    },
+    [sectionId, onFlushDrafts, visibleSections, values, activeView, availableViewIds],
+  );
+
+  const followFieldView = useCallback(
+    (
+      field: OptionsFieldDef<V, TPart, TView>,
+      section: OptionsSectionDef<V, TPart, TView>,
+    ) => {
+      const nextView = resolveTargetView(values, activeView, section, field, availableViewIds);
+      if (nextView && nextView !== activeView) setViewState(nextView);
+    },
+    [values, activeView, availableViewIds],
+  );
+
+  const handleFieldFocus = useCallback(
+    (
+      field: OptionsFieldDef<V, TPart, TView>,
+      section: OptionsSectionDef<V, TPart, TView>,
+    ) => {
+      const parts = normalizeLinkParts(field.part);
+      setFocusedPart(parts[0] ?? null);
+      followFieldView(field, section);
+    },
+    [followFieldView],
+  );
+
+  const handleFieldChange = useCallback(
+    (
+      patch: Partial<V>,
+      field: OptionsFieldDef<V, TPart, TView>,
+      section: OptionsSectionDef<V, TPart, TView>,
+    ) => {
+      onChange(patch);
+      const nextValues = { ...values, ...patch };
+      const nextView = resolveTargetView(nextValues, activeView, section, field, availableViewIds);
+      if (nextView && nextView !== activeView) setViewState(nextView);
+    },
+    [onChange, values, activeView, availableViewIds],
+  );
+
+  const locatePartOwner = useCallback(
+    (part: TPart): { sectionId: string; fieldId: string } | null => {
+      const matchesPart = (field: OptionsFieldDef<V, TPart, TView>): boolean => {
+        if (field.show && !field.show(values)) return false;
+        if (normalizeLinkParts(field.part).includes(part)) return true;
+        if (field.chips) {
+          const chips = typeof field.chips === 'function' ? field.chips(values) : field.chips;
+          if (chips.some((c) => c.part === part)) return true;
+        }
+        return false;
+      };
+      const preferred =
+        findFieldOwner(visibleSections, ({ field }) => Boolean(field.partTarget) && matchesPart(field)) ??
+        findFieldOwner(visibleSections, ({ field }) => matchesPart(field));
+      if (!preferred) return null;
+      if (preferred.section.id !== sectionId) {
+        onFlushDrafts?.();
+        setSectionIdState(preferred.section.id);
+      }
+      setFocusedPart(part);
+      return { sectionId: preferred.section.id, fieldId: preferred.field.id };
+    },
+    [visibleSections, values, sectionId, onFlushDrafts],
+  );
+
+  const folded = foldedOverride ?? landscapePhone;
+  const toggleFolded = useCallback(() => {
+    setFoldedOverride((prev) => !(prev ?? landscapePhone));
+  }, [landscapePhone]);
+
+  const activePart = hoveredPart ?? focusedPart;
+
+  return {
+    visibleSections,
+    activeSection,
+    sectionId,
+    selectSection,
+    availableViews,
+    activeView,
+    setActiveView: setViewState,
+    activePart,
+    hoveredPart,
+    focusedPart,
+    setHoveredPart,
+    setFocusedPart,
+    handleFieldFocus,
+    handleFieldChange,
+    locatePartOwner,
+    folded,
+    toggleFolded,
+  };
+}

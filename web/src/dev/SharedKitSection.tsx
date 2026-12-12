@@ -9,6 +9,7 @@ import {
   QCheckbox,
   QCollapsibleSection,
   QInput,
+  QOptionsDialog,
   QOptionsSheet,
   QPreviewStage,
   QSectionHeading,
@@ -39,6 +40,15 @@ const OPTIONS_DEMO_BOUNDS: OptionsBoundsMap<OptionsDemoValues> = {
   headSizePt: { min: 6.5, max: 12, default: 8 },
 };
 
+const OPTIONS_DEMO_DEFAULTS: OptionsDemoValues = {
+  style: 'classic',
+  runningHeads: true,
+  headSizePt: 8,
+  headCase: 'small_caps',
+  ornamentGlyph: '* * *',
+  accentTargets: { headings: true, rules: false },
+};
+
 export function SharedKitSection() {
   const [stageTab, setStageTab] = useState<StageTab>('chapter');
   const [stagePending, setStagePending] = useState(false);
@@ -46,20 +56,14 @@ export function SharedKitSection() {
   const [labelSeg, setLabelSeg] = useState<'a' | 'b' | 'c'>('a');
   const [sectionOpen, setSectionOpen] = useState(true);
   const [sheetDemo, setSheetDemo] = useState<'auto' | 'full' | null>(null);
+  const [optionsDialogOpen, setOptionsDialogOpen] = useState(false);
   const [checks, setChecks] = useState<[boolean, boolean]>([true, false]);
   const [textCase, setTextCase] = useState<QTextCase>('small_caps');
   const [chips, setChips] = useState({ headings: true, rules: false });
   const [dragPos, setDragPos] = useState(50);
   const [dragOrigin, setDragOrigin] = useState(50);
   const [dragStatus, setDragStatus] = useState('Idle (drag handle or use Arrow / Shift+Arrow / Home / End)');
-  const [optValues, setOptValues] = useState<OptionsDemoValues>({
-    style: 'classic',
-    runningHeads: true,
-    headSizePt: 8,
-    headCase: 'small_caps',
-    ornamentGlyph: '* * *',
-    accentTargets: { headings: true, rules: false },
-  });
+  const [optValues, setOptValues] = useState<OptionsDemoValues>(OPTIONS_DEMO_DEFAULTS);
   const ornamentCommit = useBlurCommitField(
     optValues.ornamentGlyph,
     async (next) => {
@@ -69,23 +73,24 @@ export function SharedKitSection() {
     },
     'Enter at least one visible glyph',
   );
-  const optionsDemoSection: OptionsSectionDef<OptionsDemoValues> = {
+  const optionsDemoSection: OptionsSectionDef<OptionsDemoValues, 'heading' | 'heads', 'chapter' | 'spread'> = {
     id: 'ks-options-demo',
-    label: 'QOptionsSheet & QOptionsField (pattern-agnostic sheet)',
+    label: 'QOptionsSheet & QOptionsField (property sheet, in-row cut)',
     icon: <SlidersHorizontal size={14} aria-hidden="true" />,
     testId: 'ks-options-sheet-demo',
-    layout: 'grid',
+    view: 'chapter',
     items: [
       {
         id: 'style',
         label: 'Sheet style',
         control: 'select',
+        part: 'heading',
         testId: 'ks-opt-style',
         options: [
-          { value: 'classic', label: 'Classic' },
-          { value: 'modern', label: 'Modern' },
+          { value: 'classic', label: 'Classic Editorial Centered Ornament' },
+          { value: 'modern', label: 'Modern Flush-Left' },
         ],
-        notePlacement: 'beside',
+        notePlacement: 'below',
         note: () => ({
           text: 'Reads bounds from ContractBounds',
           tip: 'Numeric fields inherit min/max from the bounds map without hardcoding literals.',
@@ -96,7 +101,8 @@ export function SharedKitSection() {
         id: 'runningHeads',
         label: 'Running heads',
         control: 'switch',
-        wide: true,
+        part: 'heads',
+        view: 'spread',
         testId: 'ks-opt-running-heads',
         subLabel: 'Running head typography',
         subTestId: 'ks-opt-running-heads-sub',
@@ -115,12 +121,16 @@ export function SharedKitSection() {
             control: 'number',
             step: 0.5,
             unit: 'pt',
+            part: 'heads',
+            view: 'spread',
             testId: 'ks-opt-head-size',
           },
           {
             id: 'headCase',
             label: 'Letter case',
             control: 'segment',
+            part: 'heads',
+            view: 'spread',
             testId: 'ks-opt-head-case',
             options: [
               { value: 'as_written', label: 'As written' },
@@ -131,11 +141,11 @@ export function SharedKitSection() {
       },
       {
         id: 'ornamentGlyph',
+        label: 'Scene break glyph',
         control: 'custom',
-        wide: true,
         render: () => (
           <QInput
-            label="Commit-on-blur glyph (useBlurCommitField)"
+            ariaLabel="Commit-on-blur glyph (useBlurCommitField)"
             value={ornamentCommit.draft ?? optValues.ornamentGlyph}
             invalid={Boolean(ornamentCommit.error)}
             title={ornamentCommit.error ?? 'Commits on blur or Enter; blank text is rejected.'}
@@ -156,6 +166,7 @@ export function SharedKitSection() {
             id: 'headings',
             label: 'Headings',
             pressed: (v) => v.accentTargets.headings,
+            part: 'heading',
             testId: 'ks-opt-chip-headings',
             onToggle: (headings) =>
               setOptValues((prev) => ({
@@ -178,6 +189,33 @@ export function SharedKitSection() {
       },
     ],
   };
+
+  const optionsDialogSections: readonly OptionsSectionDef<
+    OptionsDemoValues,
+    'heading' | 'heads',
+    'chapter' | 'spread'
+  >[] = [
+    {
+      id: 'opener',
+      label: 'Chapter Opener',
+      view: 'chapter',
+      items: [optionsDemoSection.items[0], optionsDemoSection.items[2], optionsDemoSection.items[3]],
+    },
+    {
+      id: 'heads',
+      label: 'Running Heads',
+      view: 'spread',
+      items: [optionsDemoSection.items[1]],
+    },
+  ];
+  const optAtDefaults =
+    optValues.style === OPTIONS_DEMO_DEFAULTS.style &&
+    optValues.runningHeads === OPTIONS_DEMO_DEFAULTS.runningHeads &&
+    optValues.headSizePt === OPTIONS_DEMO_DEFAULTS.headSizePt &&
+    optValues.headCase === OPTIONS_DEMO_DEFAULTS.headCase &&
+    optValues.ornamentGlyph === OPTIONS_DEMO_DEFAULTS.ornamentGlyph &&
+    optValues.accentTargets.headings === OPTIONS_DEMO_DEFAULTS.accentTargets.headings &&
+    optValues.accentTargets.rules === OPTIONS_DEMO_DEFAULTS.accentTargets.rules;
 
   const dryRun = useSingleFlightDryRun<number, { value: number; state_version: number }>({
     execute: (n) =>
@@ -498,11 +536,98 @@ export function SharedKitSection() {
         </div>
 
         <div className={`${styles.patternBox} ${styles.patternBoxFull}`}>
+          <div className={styles.chipRow}>
+            <QButton
+              variant="secondary"
+              size="xs"
+              testId="ks-open-options-dialog"
+              onClick={() => setOptionsDialogOpen(true)}
+            >
+              Open QOptionsDialog (Sections)
+            </QButton>
+          </div>
           <QOptionsSheet
             section={optionsDemoSection}
             values={optValues}
             bounds={OPTIONS_DEMO_BOUNDS}
             onChange={(patch) => setOptValues((prev) => ({ ...prev, ...patch }))}
+          />
+          <QOptionsDialog
+            open={optionsDialogOpen}
+            onOpenChange={setOptionsDialogOpen}
+            title="Options Dialog Showcase"
+            testId="ks-options-dialog"
+            sections={optionsDialogSections}
+            values={optValues}
+            bounds={OPTIONS_DEMO_BOUNDS}
+            onChange={(patch) => setOptValues((prev) => ({ ...prev, ...patch }))}
+            preview={{
+              ariaLabel: 'Showcase preview',
+              views: [
+                { id: 'chapter', label: 'Chapter' },
+                { id: 'spread', label: 'Body Spread' },
+              ],
+              render: ({ view, values: v, activePart, linkPartProps }) => ({
+                notToScale: true,
+                notToScaleLabel: 'Not to scale',
+                notToScaleTip: 'Schematic preview showing linked part state.',
+                caption: `View: ${view} · Style: ${v.style} · Linked part: ${activePart ?? 'none'}`,
+                figure: (
+                  <div
+                    style={{
+                      padding: '24px 28px',
+                      background: 'var(--q-bg-paper)',
+                      color: 'var(--q-paper-ink)',
+                      boxShadow: 'var(--q-shadow-paper-bench)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 12,
+                      minWidth: 220,
+                    }}
+                  >
+                    <div
+                      {...linkPartProps('heads')}
+                      style={{
+                        fontSize: `${v.headSizePt}pt`,
+                        opacity: v.runningHeads ? 1 : 0.35,
+                        cursor: 'pointer',
+                        outline:
+                          activePart === 'heads'
+                            ? '2px solid var(--q-figure-accent)'
+                            : 'none',
+                      }}
+                    >
+                      Running Head ({v.headCase})
+                    </div>
+                    <div
+                      {...linkPartProps('heading')}
+                      style={{
+                        fontFamily: 'var(--q-font-serif)',
+                        fontSize: 18,
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                        outline:
+                          activePart === 'heading'
+                            ? '2px solid var(--q-figure-accent)'
+                            : 'none',
+                      }}
+                    >
+                      Chapter One ({v.style})
+                    </div>
+                  </div>
+                ),
+              }),
+            }}
+            footer={{
+              reset: {
+                label: 'Reset Defaults',
+                atDefaults: optAtDefaults,
+                testId: 'ks-opt-dialog-reset',
+                onReset: () => setOptValues(OPTIONS_DEMO_DEFAULTS),
+              },
+              closeLabel: 'Close',
+              closeTestId: 'ks-opt-dialog-close',
+            }}
           />
         </div>
       </div>

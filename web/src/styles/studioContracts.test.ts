@@ -242,6 +242,7 @@ describe('L7 dialog dirty-guard and window/document keydown modal-guard contract
     'features/panels/FontQuarantine.tsx': 'Confirmation alert dialog for removing a quarantined font',
     'features/landing/FormatGuide.tsx': 'Read-only list of the formats Import accepts',
     'features/tutorial/TutorialConfirmDialog.tsx': 'Tutorial start/restart confirmation dialog',
+    'ui/options/QOptionsDialog.tsx': 'Shared options dialog shell forwarding caller dirtyGuard to QDialog',
   };
 
   // Window/document keydown listeners that are strictly passive observers, ephemeral dismissers, or active-drag cancellers.
@@ -260,7 +261,7 @@ describe('L7 dialog dirty-guard and window/document keydown modal-guard contract
 
     for (const file of prodFiles) {
       const src = stripTsComments(readFileSync(file, 'utf8'));
-      if (!/<QDialog\b/.test(src)) continue;
+      if (!/<(?:QDialog|QOptionsDialog)\b/.test(src)) continue;
       const rel = path.relative(SRC_DIR, file).replaceAll('\\', '/');
       dialogFiles.add(rel);
       const callsDirty = /\buseDirty(?:State|Guard)\s*\(/.test(src);

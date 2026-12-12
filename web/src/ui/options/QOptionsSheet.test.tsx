@@ -1,18 +1,28 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import {
+  extractTestIdFromSelector,
+  findFieldOwner,
+  findSectionForSelector,
+  normalizeLinkParts,
   normalizeNotes,
   type OptionsBoundsMap,
   type OptionsSectionDef,
   QOptionsSheet,
   resolveOffState,
+  resolveTargetView,
+  walkSectionFields,
 } from './index';
+
+type DemoPart = 'accentInk' | 'accentHeadings' | 'accentRules' | 'runningHeads';
+type DemoView = 'chapter' | 'body' | 'pages';
 
 interface DemoValues {
   font: string | null;
   enabled: boolean;
   sizePt: number;
   mode: 'a' | 'b';
+  textCase: 'as_written' | 'uppercase' | 'small_caps';
   extraText: string;
   customValue: string;
   targets: { headings: boolean; rules: boolean };
@@ -27,12 +37,13 @@ const BASE_VALUES: DemoValues = {
   enabled: true,
   sizePt: 11,
   mode: 'a',
+  textCase: 'as_written',
   extraText: 'Hello',
   customValue: '#8B2626',
   targets: { headings: true, rules: false },
 };
 
-describe('optionsTypes helpers', () => {
+describe('optionsTypes and useOptionsState helpers', () => {
   it('resolves boolean, string, and structured off states cleanly', () => {
     expect(resolveOffState(undefined)).toEqual({ disabled: false, note: null });
     expect(resolveOffState(false)).toEqual({ disabled: false, note: null });
@@ -47,7 +58,7 @@ describe('optionsTypes helpers', () => {
     });
   });
 
-  it('normalizes single, array, and empty notes', () => {
+  it('normalizes notes and single or multi-part preview link keys', () => {
     expect(normalizeNotes(null)).toEqual([]);
     expect(normalizeNotes(undefined)).toEqual([]);
     expect(normalizeNotes({ text: 'One' })).toEqual([{ text: 'One' }]);
@@ -55,12 +66,101 @@ describe('optionsTypes helpers', () => {
       { text: 'A' },
       { text: 'B', tone: 'warn' },
     ]);
+    expect(normalizeLinkParts(undefined)).toEqual([]);
+    expect(normalizeLinkParts<DemoPart>('accentInk')).toEqual(['accentInk']);
+    expect(normalizeLinkParts<DemoPart>(['accentHeadings', 'accentRules'])).toEqual([
+      'accentHeadings',
+      'accentRules',
+    ]);
+  });
+
+  it('walks nested sub-fields and resolves selector owners and preview views', () => {
+    const sections: readonly OptionsSectionDef<DemoValues, DemoPart, DemoView>[] = [
+      {
+        id: 'opener',
+        label: 'Opener',
+        view: 'chapter',
+        items: [
+          {
+            id: 'font',
+            label: 'Font',
+            control: 'select',
+            testId: 'select-font',
+            options: [{ value: 'a', label: 'A' }],
+          },
+          {
+            id: 'enabled',
+            label: 'Running heads',
+            control: 'switch',
+            testId: 'switch-heads',
+            view: 'body',
+            sub: [
+              {
+                id: 'sizePt',
+                label: 'Size',
+                control: 'number',
+                testId: 'input-size',
+                part: 'runningHeads',
+              },
+            ],
+          },
+        ],
+      },
+      {
+        id: 'pages',
+        label: 'Pages',
+        view: (v) => (v.enabled ? 'pages' : 'chapter'),
+        items: [
+          {
+            id: 'targets',
+            label: 'Apply to',
+            control: 'chips',
+            chips: [
+              {
+                id: 'headings',
+                label: 'Headings',
+                pressed: (v) => v.targets.headings,
+                part: 'accentHeadings',
+                testId: 'chip-headings',
+                onToggle: () => {},
+              },
+            ],
+          },
+        ],
+      },
+    ];
+
+    const visited: string[] = [];
+    walkSectionFields(sections, ({ field }) => visited.push(field.id));
+    expect(visited).toEqual(['font', 'enabled', 'sizePt', 'targets']);
+
+    const owner = findFieldOwner(sections, ({ field }) => field.id === 'sizePt');
+    expect(owner?.section.id).toBe('opener');
+    expect(owner?.parent?.id).toBe('enabled');
+
+    expect(extractTestIdFromSelector('[data-testid="input-size"]')).toBe('input-size');
+    expect(extractTestIdFromSelector('plain')).toBeNull();
+    expect(findSectionForSelector(sections, BASE_VALUES, '[data-testid="input-size"]')?.id).toBe(
+      'opener',
+    );
+    expect(findSectionForSelector(sections, BASE_VALUES, '[data-testid="chip-headings"]')?.id).toBe(
+      'pages',
+    );
+
+    const available: readonly DemoView[] = ['chapter', 'body', 'pages'];
+    expect(
+      resolveTargetView(BASE_VALUES, 'chapter', sections[0], sections[0].items[1] as never, available),
+    ).toBe('body');
+    expect(resolveTargetView(BASE_VALUES, 'chapter', sections[1], null, available)).toBe('pages');
+    expect(
+      resolveTargetView({ ...BASE_VALUES, enabled: false }, 'body', sections[1], null, available),
+    ).toBe('chapter');
   });
 });
 
 describe('QOptionsSheet', () => {
-  it('renders rows from a definition with bounds, custom renderers, chips, and preview links', () => {
-    const section: OptionsSectionDef<DemoValues> = {
+  it('renders aligned property-sheet rows with bounds, case control, custom renderers, chips, and preview links', () => {
+    const section: OptionsSectionDef<DemoValues, DemoPart, DemoView> = {
       id: 'demo',
       label: 'Demo Section',
       testId: 'sheet-demo',
@@ -75,13 +175,20 @@ describe('QOptionsSheet', () => {
             { value: '__body__', label: 'Match body' },
             { value: 'Mono', label: 'Mono' },
           ],
-          notePlacement: 'beside',
+          notePlacement: 'below',
           note: (v) => [
             ...(!v.font
               ? [{ text: 'May misalign columns', tone: 'warn' as const, testId: 'note-warn' }]
               : []),
             { text: 'Not in preview', tip: 'No code sample in preview', testId: 'note-info' },
           ],
+        },
+        {
+          id: 'textCase',
+          label: 'Case',
+          control: 'case',
+          testId: 'case-demo-title',
+          caseLabels: { asWritten: 'As written', uppercase: 'Uppercase', smallCaps: 'Small caps' },
         },
         {
           id: 'customValue',
@@ -95,6 +202,7 @@ describe('QOptionsSheet', () => {
           label: 'Apply to',
           labelId: 'demo-apply-label',
           control: 'chips',
+          wide: true,
           reserveNoteSlot: true,
           chips: [
             {
@@ -134,6 +242,10 @@ describe('QOptionsSheet', () => {
     expect(html).toContain('data-testid="sheet-demo"');
     expect(html).toContain('Demo Section');
     expect(html).toContain('data-testid="select-demo-font"');
+    expect(html).toContain('data-testid="case-demo-title"');
+    expect(html).toContain('data-testid="case-demo-title-as_written"');
+    expect(html).toContain('data-testid="case-demo-title-uppercase"');
+    expect(html).toContain('data-testid="case-demo-title-small_caps"');
     expect(html).toContain('data-testid="note-warn"');
     expect(html).toContain('data-tone="warn"');
     expect(html).toContain('data-testid="note-info"');
@@ -147,7 +259,7 @@ describe('QOptionsSheet', () => {
     expect(html).toContain('data-testid="chip-demo-rules"');
   });
 
-  it('disables all sub-settings when a parent is off and states the off reason exactly once', () => {
+  it('disables all sub-settings when a parent is off, states the reason once, and allows silent dim', () => {
     const section: OptionsSectionDef<DemoValues> = {
       id: 'sub-demo',
       label: 'Headers',
@@ -201,7 +313,7 @@ describe('QOptionsSheet', () => {
       />,
     );
 
-    // Off sub-group dims itself, states the reason once, and suppresses child-level off notes.
+    // Off sub-group dims itself once, states the reason once, and suppresses child-level off notes.
     expect(offHtml).toContain('data-testid="group-demo-heads"');
     expect(offHtml).toContain('data-off=""');
     expect(offHtml.match(/Turn on Running heads to edit/g)).toHaveLength(1);
@@ -209,6 +321,42 @@ describe('QOptionsSheet', () => {
     expect(offHtml).toContain('data-testid="input-demo-size"');
     expect(offHtml).toMatch(/data-testid="input-demo-size"[^>]*disabled=""/);
     expect(offHtml).toMatch(/data-testid="seg-demo-mode"[^>]*data-disabled=""/);
+
+    // Silent boolean `subOff: () => true` dims the sub-group cleanly without emitting a reason note.
+    const silentSection: OptionsSectionDef<DemoValues> = {
+      id: 'silent-sub',
+      label: 'Drop cap',
+      items: [
+        {
+          id: 'mode',
+          label: 'Drop cap',
+          control: 'select',
+          options: [{ value: 'a', label: 'None' }],
+          subTestId: 'group-silent',
+          subOff: () => true,
+          sub: [
+            {
+              id: 'sizePt',
+              label: 'Lines',
+              control: 'number',
+              testId: 'input-silent-lines',
+            },
+          ],
+        },
+      ],
+    };
+    const silentHtml = renderToStaticMarkup(
+      <QOptionsSheet
+        section={silentSection}
+        values={BASE_VALUES}
+        bounds={BOUNDS}
+        onChange={() => {}}
+      />,
+    );
+    expect(silentHtml).toContain('data-testid="group-silent"');
+    expect(silentHtml).toContain('data-off=""');
+    expect(silentHtml).not.toContain('role="note"');
+    expect(silentHtml).toMatch(/data-testid="input-silent-lines"[^>]*disabled=""/);
 
     // When enabled, the parent off reason disappears, child-level off reason surfaces, and enabled siblings unlock.
     const onHtml = renderToStaticMarkup(

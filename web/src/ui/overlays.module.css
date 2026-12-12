@@ -171,6 +171,12 @@
   gap: 12px;
 }
 
+.dialogBodyFill {
+  padding-block-end: 16px;
+  overflow: clip;
+  gap: 0;
+}
+
 .scrollCue {
   position: absolute;
   inset-inline: 0;
@@ -760,6 +766,11 @@
     height: 48px;
     padding-block: 4px;
     padding-inline: 12px 6px;
+  }
+
+  .dialogWide .dialogBodyFill,
+  .dialogXl .dialogBodyFill {
+    padding: 10px 12px;
   }
 
   .dialogWide .dialogTitle,
