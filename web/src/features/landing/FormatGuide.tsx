@@ -14,7 +14,7 @@ const FORMAT_ROWS: ReadonlyArray<{ ext: string; desc: MessageKey }> = [
   { ext: '.quire', desc: 'canvas.formatGuideQuire' },
 ];
 
-/** The first-visit head pill and the dialog that lists what Import accepts. */
+/** The first-visit head button and the dialog that lists what Import accepts. */
 export function FormatGuide() {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
@@ -23,8 +23,8 @@ export function FormatGuide() {
       <QButton
         variant="secondary"
         size="sm"
-        icon={<FileText size={15} />}
-        className={styles.pillButton}
+        icon={<FileText size={16} />}
+        className={styles.guideButton}
         ariaExpanded={open}
         testId="welcome-format-guide-toggle"
         onClick={() => setOpen(true)}

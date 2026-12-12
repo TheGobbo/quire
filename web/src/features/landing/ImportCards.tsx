@@ -1,4 +1,4 @@
-import { Plus, Upload } from '@/ui/icons';
+import { Upload } from '@/ui/icons';
 import { useI18n } from '@/i18n';
 import { useCoarsePointer } from '@/ui';
 import styles from './StudioLanding.module.css';
@@ -11,11 +11,29 @@ interface ImportCardProps {
   dragActive: boolean;
 }
 
+function ImportArt({ small = false }: { small?: boolean }) {
+  return (
+    <svg
+      className={`${styles.heroArt} ${small ? styles.heroArtSmall : ''}`}
+      viewBox="0 0 120 92"
+      aria-hidden="true"
+    >
+      <rect className={styles.artBack} x="30" y="12" width="46" height="60" rx="4" transform="rotate(-11 53 42)" />
+      <rect className={styles.artBack} x="44" y="12" width="46" height="60" rx="4" transform="rotate(9 67 42)" />
+      <path className={styles.artFront} d="M40 14h28l14 14v50a4 4 0 0 1-4 4H40a4 4 0 0 1-4-4V18a4 4 0 0 1 4-4Z" />
+      <path className={styles.artEar} d="M68 14v10a4 4 0 0 0 4 4h10Z" />
+      <path className={styles.artRule} d="M44 36h26M44 43h30M44 50h22M44 57h28" />
+      <circle className={styles.artBadge} cx="82" cy="76" r="13" />
+      <path className={styles.artPlus} d="M82 70v12M76 76h12" />
+    </svg>
+  );
+}
+
 function DropMessage() {
   const { t } = useI18n();
   return (
     <span className={styles.dropMessage} aria-hidden="true">
-      <Upload size={28} />
+      <Upload size={20} />
       {t('canvas.dropToImport')}
     </span>
   );
@@ -37,15 +55,7 @@ export function ImportHero({ onPick, dragActive }: ImportCardProps) {
       title={t(touch ? 'canvas.importCardTipTouch' : 'canvas.importCardTip')}
       onClick={onPick}
     >
-      <svg className={styles.heroArt} viewBox="0 0 120 92" aria-hidden="true">
-        <rect className={styles.artBack} x="30" y="12" width="46" height="60" rx="4" transform="rotate(-11 53 42)" />
-        <rect className={styles.artBack} x="44" y="12" width="46" height="60" rx="4" transform="rotate(9 67 42)" />
-        <path className={styles.artFront} d="M40 14h28l14 14v50a4 4 0 0 1-4 4H40a4 4 0 0 1-4-4V18a4 4 0 0 1 4-4Z" />
-        <path className={styles.artEar} d="M68 14v10a4 4 0 0 0 4 4h10Z" />
-        <path className={styles.artRule} d="M44 36h26M44 43h30M44 50h22M44 57h28" />
-        <circle className={styles.artBadge} cx="82" cy="76" r="13" />
-        <path className={styles.artPlus} d="M82 70v12M76 76h12" />
-      </svg>
+      <ImportArt />
       <span className={styles.heroTitle}>{t('canvas.importCardTitle')}</span>
       <span className={styles.importHint}>
         {t(touch ? 'canvas.importCardHintTouch' : 'canvas.importCardHint')}
@@ -77,9 +87,7 @@ export function ImportCell({ onPick, dragActive }: ImportCardProps) {
       title={t(touch ? 'canvas.importCardTipTouch' : 'canvas.importCardTip')}
       onClick={onPick}
     >
-      <span className={styles.plusBadge} aria-hidden="true">
-        <Plus size={20} />
-      </span>
+      <ImportArt small />
       <span className={styles.importTitle}>{t('canvas.importCardTitle')}</span>
       <span className={styles.importHint}>
         {t(touch ? 'canvas.importCardHintShelfTouch' : 'canvas.importCardHintShelf')}

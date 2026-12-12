@@ -73,7 +73,7 @@ export function TutorialCard({ progress }: { progress: TutorialProgress }) {
           <QButton
             variant="ghost"
             size="xs"
-            icon={<RotateCcw size={14} />}
+            icon={<RotateCcw size={16} />}
             className={styles.restart}
             ariaLabel={t('bookshelf.tutorialRestart')}
             title={t('bookshelf.tutorialRestart')}
@@ -93,7 +93,7 @@ export function TutorialCard({ progress }: { progress: TutorialProgress }) {
             onClick={() => void resumeTutorial()}
           >
             {t('bookshelf.tutorialContinue')}
-            <ArrowRight size={14} />
+            <ArrowRight size={16} />
           </button>
         </div>
       </div>
@@ -125,16 +125,16 @@ export function ShelfFullCell({ max }: { max: number }) {
   return (
     <button
       type="button"
-      className={`${styles.importCard} ${styles.fullCell}`}
+      className={styles.fullCell}
       aria-disabled="true"
       data-shelf-cell=""
       data-testid="welcome-shelf-full"
       title={t('canvas.shelfFullTip', { max })}
     >
-      <span className={styles.plusBadge} aria-hidden="true">
+      <span className={styles.fullBadge} aria-hidden="true">
         <BookMarked size={20} />
       </span>
-      <span className={styles.importTitle}>{t('canvas.shelfFullTitle')}</span>
+      <span className={styles.fullTitle}>{t('canvas.shelfFullTitle')}</span>
     </button>
   );
 }

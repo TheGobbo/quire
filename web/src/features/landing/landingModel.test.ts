@@ -1,7 +1,12 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import type { ShelfEntry } from '@/client/shelf';
 import type { TutorialProgress } from '@/features/tutorial/progress';
 import { deriveLanding, type LandingInput, SHELF_CELLS } from './landingModel';
+
+const LANDING_DIR = path.dirname(fileURLToPath(import.meta.url));
 
 const entry = (id: string): ShelfEntry => ({
   id,
@@ -213,5 +218,64 @@ describe('deriveLanding trailing cell and head actions', () => {
   it('offers no Manage without entries', () => {
     const m = deriveLanding(input({ recoveredDraft: entry('r') }));
     expect(m.head.manage).toBe(false);
+  });
+
+  it('never shows Start tutorial and the recovery bar simultaneously', () => {
+    for (let n = 0; n <= 4; n += 1) {
+      for (const withProgress of [false, true]) {
+        for (const withDraft of [false, true]) {
+          for (const atCapacity of [false, true]) {
+            const list = entries(n);
+            const m = deriveLanding(
+              input({
+                entries: list,
+                progress: withProgress ? progress('active', list[0]?.id ?? 'b1') : null,
+                recoveredDraft: withDraft ? (list[0] ?? entry('r')) : null,
+                usage: { atCapacity },
+              }),
+            );
+            expect(m.tutorial === 'start' && m.recovered !== null).toBe(false);
+          }
+        }
+      }
+    }
+  });
+});
+
+describe('Studio landing theme and interaction invariants', () => {
+  const css = readFileSync(path.join(LANDING_DIR, 'StudioLanding.module.css'), 'utf8');
+  const landingTsx = readFileSync(path.join(LANDING_DIR, 'StudioLanding.tsx'), 'utf8');
+  const importCardsTsx = readFileSync(path.join(LANDING_DIR, 'ImportCards.tsx'), 'utf8');
+  const titleLeafTsx = readFileSync(path.join(LANDING_DIR, 'TitleLeaf.tsx'), 'utf8');
+
+  it('uses only semantic tokens with endpaper ground, no bench paper halo in card wells, and no raw colors', () => {
+    expect(landingTsx).toContain("import '@/styles/endpaper.css'");
+    expect(landingTsx).toContain('q-ground-endpaper');
+    expect(css).toContain('background-color: var(--q-bg-workbench)');
+    expect(css).toContain('background-image: var(--q-grad-bench)');
+    expect(css).toContain('box-shadow: var(--q-shadow-paper)');
+    expect(css).not.toContain('--q-shadow-paper-bench');
+    expect(css).not.toContain('--q-paper-halo');
+    expect(css).not.toContain('inset 5px 0 8px');
+    expect(css).not.toMatch(/#[0-9a-fA-F]{3,8}\b|\b(?:rgba?|hsla?|oklch|lab|lch)\(/);
+  });
+
+  it('preserves drag-over border contract, inert dashed shelf-full cell, shared import drawing, and thumb hyphenation', () => {
+    const dropRule = /\.importCard\[data-drop-active\]\s*\{([^}]+)\}/.exec(css)?.[1] ?? '';
+    expect(dropRule).toContain('solid var(--q-accent)');
+    expect(dropRule).toContain('outline: none');
+    expect(dropRule).toContain('box-shadow: none');
+    expect(css).toContain('background-color: var(--q-accent-subtle)');
+
+    const fullRule = /\.fullCell\s*\{([^}]+)\}/.exec(css)?.[1] ?? '';
+    expect(fullRule).toContain('cursor: not-allowed');
+    expect(fullRule).toContain('dashed var(--q-border-strong)');
+    expect(css).not.toMatch(/\.fullCell(?::hover|\[data-drop-active\])/);
+
+    expect(importCardsTsx).toContain('<ImportArt />');
+    expect(importCardsTsx).toContain('<ImportArt small />');
+    expect(titleLeafTsx).toContain('lang={locale}');
+    expect(css).toContain('hyphens: auto');
+    expect(css).toContain('box-shadow: var(--q-paper-edge)');
   });
 });

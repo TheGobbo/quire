@@ -42,7 +42,7 @@ export function RecoveryBar({ draft, native }: { draft: ShelfEntry; native: bool
         </p>
         {draft.afterOom && (
           <p className={styles.recoveryHint} data-testid="welcome-oom-note">
-            <TriangleAlert size={14} />
+            <TriangleAlert size={16} />
             <span>
               {beforeSlot}
               <button
