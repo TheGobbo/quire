@@ -112,7 +112,6 @@ for a lease before editing one, and reports when it is released.
 |---|---|---|---|
 | `web/src/features/illustrations/**` (own path) | G-ILLUS | 2026-12-12 | behaviour candidates for the resolution notice: temporary `data-polish-illus-notice` read, working tree only |
 | `web/e2e/08-layout-and-dialogs.spec.ts` | G-SETTINGS | 2026-12-12 | Gate 2 review fix: the one-size test must assert |
-| `web/e2e/02-bookbinding-workflow.spec.ts` | G-SMALL | 2026-12-12 | Gate 2 review fix: e2e that a notice never covers the Edit Review footer's actions (the fix itself is in `d2aba72`) |
 | `web/src/ui/QPrimitives.tsx` | G-SMALL | 2026-12-12 | behaviour candidates for a notice over a dialog: temporary `data-polish-small-notice-dialog` read, working tree only |
 | `web/src/features/tutorial/**` (own path) | G-TUTORIAL | 2026-12-12 | behaviour candidates for the Nudge step: temporary `data-polish-tutorial-nudge-flow` read in `steps.ts`, working tree only |
 
