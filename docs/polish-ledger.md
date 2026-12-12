@@ -27,6 +27,7 @@ Design picks that apply across surfaces. Add a line when the owner decides one.
 | Rule | Decided in | Defined in |
 |---|---|---|
 | The room is constant: surfaces do not take the accent. The accent shows in hairlines only: `--q-border-subtle` leans to the accent for every reader, and dialogs and sheets wear a thin accent top edge | ROOM-1, `4e4b2a9` | `web/src/styles/tokens.css` (`--q-border-subtle`, `--q-overlay-edge`) |
+| Preview highlights (hover, linked) use `--q-figure-accent`; guides (fold, trim, margin, crop) are muted ink, never blue | STATES-1, `741e56f`, `d809f0d` | `web/src/styles/tokens.css` (`--q-figure-accent`, `--q-guide-nonprint`), `web/src/styles/previewHighlights.test.ts` |
 
 ## Standing design principles
 
@@ -46,7 +47,7 @@ Design picks that apply across surfaces. Add a line when the owner decides one.
 | Id | Finding (owner's words, short) | General | Owned paths | State | Decision |
 |---|---|---|---|---|---|
 | ROOM-1 | Room: Accent is too strong (default page looks pink all around); Room: Constant was too bland. Wanted: a constant room with small accent details | G-ROOM | `web/src/dev/polish/topics/room*`; lease: `web/src/styles/tokens.css`, `web/src/theme/accents.ts` | landed | D: constant room with accent hairlines (`4e4b2a9`) |
-| STATES-1 | Preview highlights and guides do not follow the selected accent; hover over a preview shows a different focus colour | G-STATES | `web/src/dev/polish/topics/states-*`; lease: `web/src/ui/diagram/**`, `web/src/ui/*.module.css` | owner picked | highlights use `--q-figure-accent` (`741e56f`, landed); guides: D, ink |
+| STATES-1 | Preview highlights and guides do not follow the selected accent; hover over a preview shows a different focus colour | G-STATES | `web/src/dev/polish/topics/states-*`; lease: `web/src/ui/diagram/**`, `web/src/ui/*.module.css` | landed | hover and linked highlights use `--q-figure-accent` (`741e56f`); fold, trim, margin and crop guides are ink (`d809f0d`) |
 | STATES-2 | Focus disappears on checked switches; compare live options for field and button focus and highlight | G-STATES | as STATES-1 | owner picked | E: quiet fields |
 | STATES-3 | Dislikes the sidebar Selected style (vertical bar and fading gradient) in the chapters list and the new dialogs | G-STATES | as STATES-1; lease: `web/src/ui/navigation.module.css`, `web/src/ui/options/options.module.css` | owner picked | F: tint with edge |
 | LANDING-1 | A small unneeded scroll remains although the page almost fits the screen | G-LANDING | `web/index.html`, `web/public/**`, `web/src/features/landing/**`, `web/src/i18n/landing/**`, `web/e2e/00-landing-seo.spec.ts` | owner picked | C: gaps follow the window height |
