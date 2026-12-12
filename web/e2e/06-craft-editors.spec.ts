@@ -596,7 +596,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     { width: 1366, height: 768 },
     { width: 390, height: 844 },
   ]) {
-    test(`a notice raised inside Craft Assets stays bottom-start and dismissable at ${viewport.width}x${viewport.height}`, async ({
+    test(`a notice raised inside Craft Assets sits centred on the dialog and dismissable at ${viewport.width}x${viewport.height}`, async ({
       page,
     }) => {
       await openStudio(page, viewport);
@@ -612,10 +612,11 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
       });
       await expect(page.getByTestId('toast-danger')).toBeVisible({ timeout: 15_000 });
 
-      // Same bottom-start place as without a dialog, inside the viewport.
+      // Bottom centre, centred on the dialog that holds it, inside the viewport.
       const stack = (await page.getByTestId('toast-stack').boundingBox())!;
-      expect(stack.x).toBeGreaterThanOrEqual(0);
-      expect(stack.x).toBeLessThan(viewport.width / 4);
+      const dialogBox = (await assetsDialog.boundingBox())!;
+      expect(stack.x).toBeGreaterThanOrEqual(dialogBox.x);
+      expect(Math.abs(stack.x + stack.width / 2 - (dialogBox.x + dialogBox.width / 2))).toBeLessThanOrEqual(2);
       expect(stack.y).toBeGreaterThan(viewport.height / 2);
       expect(stack.x + stack.width).toBeLessThanOrEqual(viewport.width);
       expect(stack.y + stack.height).toBeLessThanOrEqual(viewport.height);

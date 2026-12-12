@@ -202,7 +202,7 @@ export function toastDockMaxWidth(dialogWidth: number, restingMaxWidth: number):
   return Math.max(0, Math.min(restingMaxWidth, Math.floor(dialogWidth - 2 * TOAST_DOCK_INSET_PX)));
 }
 
-/** Whether the stack at its usual bottom-start place would cover part of the dialog. */
+/** Whether the stack at its usual bottom-centre place would cover part of the dialog. */
 export function toastStackTouchesDialog(stack: Box, dialog: Box): boolean {
   return boxesOverlap(stack, dialog);
 }
@@ -218,17 +218,18 @@ export function toastDockBand(stackHeight: number, bodyHeight: number): number |
 }
 
 /**
- * Stack offsets that put it inside a dialog's reserved band, which ends at `bandBottom` (the footer
- * top, or the dialog's inner bottom edge without a footer).
+ * Stack offsets that centre it in a dialog's reserved band, which ends at `bandBottom` (the footer
+ * top, or the dialog's inner bottom edge without a footer). The stack is centred between `leftPx`
+ * and `rightPx`, so the band reads the same in either writing direction.
  */
 export function toastDockPlacement(
   dialog: Box,
   bandBottom: number,
   viewport: { width: number; height: number },
-  rtl = false,
-): { insetInlineStartPx: number; insetBlockEndPx: number } {
+): { leftPx: number; rightPx: number; insetBlockEndPx: number } {
   return {
-    insetInlineStartPx: Math.round((rtl ? viewport.width - dialog.right : dialog.left) + TOAST_DOCK_INSET_PX),
+    leftPx: Math.round(dialog.left + TOAST_DOCK_INSET_PX),
+    rightPx: Math.round(viewport.width - dialog.right + TOAST_DOCK_INSET_PX),
     insetBlockEndPx: Math.ceil(viewport.height - bandBottom + TOAST_DOCK_GAP_PX),
   };
 }
@@ -325,8 +326,8 @@ function undockDialog(dialog: HTMLElement): void {
 }
 
 /**
- * Keeps the stack at its bottom-start place. While it would touch the top modal dialog, that
- * dialog reserves a band above its footer and the stack sits in it, so a notice never covers a
+ * Keeps the stack at its bottom-centre place. While it would touch the top modal dialog, that
+ * dialog reserves a band above its footer and the stack sits centred in it, so a notice never covers a
  * dialog control; the dialog keeps its size and place and its body gives up the height. When the
  * body cannot give up the whole stack, the band holds one notice (the newest error, else the
  * newest); when it cannot give up even that, the stack stays at its usual place. Otherwise the
@@ -374,7 +375,8 @@ function useToastPlacement(ref: React.RefObject<HTMLElement | null>, active: boo
       el.removeAttribute(TOAST_DOCK_ONE_ATTR);
       el.style.removeProperty('--q-toast-lift');
       el.style.removeProperty('--q-toast-max-w');
-      el.style.removeProperty('--q-toast-inline-start');
+      el.style.removeProperty('--q-toast-left');
+      el.style.removeProperty('--q-toast-right');
     };
     const liftAboveSheets = (sheets: HTMLElement[], floats: HTMLElement[] = []) => {
       if (sheets.length === 0 && floats.length === 0) return;
@@ -517,19 +519,18 @@ function useToastPlacement(ref: React.RefObject<HTMLElement | null>, active: boo
       // keeps its height and the body gives up exactly the band.
       const bandBottom =
         m.footerTop ?? m.rect.bottom - Number.parseFloat(getComputedStyle(dialog).borderBottomWidth || '0');
-      const place = toastDockPlacement(
-        m.rect,
-        bandBottom,
-        { width: window.innerWidth, height: window.innerHeight },
-        getComputedStyle(el).direction === 'rtl',
-      );
+      const place = toastDockPlacement(m.rect, bandBottom, {
+        width: window.innerWidth,
+        height: window.innerHeight,
+      });
       moveDock({ dialog, band, heightPx: frameHeightPx });
       const atEnd = footer === null;
       if (dialog.hasAttribute(TOAST_DOCK_END_ATTR) !== atEnd) {
         keepBodyScroll(dialog, () => dialog.toggleAttribute(TOAST_DOCK_END_ATTR, atEnd));
       }
       el.setAttribute('data-q-toast-docked', '');
-      el.style.setProperty('--q-toast-inline-start', `${place.insetInlineStartPx}px`);
+      el.style.setProperty('--q-toast-left', `${place.leftPx}px`);
+      el.style.setProperty('--q-toast-right', `${place.rightPx}px`);
       el.style.setProperty('--q-toast-lift', `${place.insetBlockEndPx}px`);
     };
     const schedule = () => {
