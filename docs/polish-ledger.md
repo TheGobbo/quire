@@ -15,6 +15,9 @@ States: `queued` → `working` → `candidates ready` → `owner picked` → `ap
   pick, talking to the general directly.
 - Every question for the owner goes on the board as a topic with candidates, a design
   question asked in a thread included. The owner reads the board, not the threads.
+- Every topic on the board has the same controls: Screen (Web wide 1366 × 768, Web tight
+  1024 × 768, Phone 390 × 844), Accent (all six), Theme, and a Live app view that shows the
+  real Studio in the frame with the candidate switched on. A topic cannot turn one off.
 - A pick applies to every surface and is defined once, in the shared token or primitive that
   owns it. Settled picks are listed below so nobody asks twice.
 - Shared production files are leased, one general at a time (see Leases). Building candidates
