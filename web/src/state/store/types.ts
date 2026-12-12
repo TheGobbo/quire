@@ -128,8 +128,10 @@ export interface EditTextMark {
   plainStart?: number | null;
   plainEnd?: number | null;
   /**
-   * The text this span held when the dry run read it. Text view draws the mark only while the span
-   * still holds it, so marks from an older scan never land on edited or applied text.
+   * The text this span held when the dry run read it. Text view draws a block's marks only while
+   * every one of them still finds its text, so an edit or apply that moves or changes a marked
+   * span hides the block's marks until the rescan. An edit that leaves the same characters at
+   * every marked offset (repeated text) still passes until then.
    */
   expect?: string;
   /**

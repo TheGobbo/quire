@@ -19,8 +19,6 @@ interface TextMarkSpan {
   end: number;
   current: boolean;
   skipped: boolean;
-  /** The text the span must still hold; a span that no longer holds it is stale and not drawn. */
-  expect?: string;
   /** The change's result, drawn in place of the span; `''` is a deletion, drawn struck through. */
   after?: string;
   /** A later leaf of a change whose result is drawn on its first leaf. */
@@ -40,7 +38,7 @@ function renderMarkedText(
       start: Math.max(0, Math.min(text.length, s.start)),
       end: Math.max(0, Math.min(text.length, s.end)),
     }))
-    .filter((s) => s.end > s.start && (s.expect === undefined || text.slice(s.start, s.end) === s.expect))
+    .filter((s) => s.end > s.start)
     .sort((a, b) => a.start - b.start || a.end - b.end);
 
   if (sorted.length === 0) return text;
@@ -54,7 +52,8 @@ function renderMarkedText(
       out.push(<Fragment key={`${keyPrefix}-t-${i}`}>{text.slice(cursor, span.start)}</Fragment>);
     }
     // An unticked change keeps its text: it will not apply. A deletion stays visible and clickable
-    // as its removed text struck through; a replacement is drawn once, on the change's first leaf.
+    // as its removed text struck through, inside `<del>` so it is also read as removed; a
+    // replacement is drawn once, on the change's first leaf.
     const isResult = span.after !== undefined && !span.skipped;
     const deleted = isResult && span.after === '';
     if (isResult && !deleted && span.continuation) {
@@ -86,7 +85,7 @@ function renderMarkedText(
             : undefined
         }
       >
-        {shown}
+        {deleted ? <del>{shown}</del> : shown}
       </mark>,
     );
     cursor = span.end;
@@ -95,6 +94,54 @@ function renderMarkedText(
     out.push(<Fragment key={`${keyPrefix}-tail`}>{text.slice(cursor)}</Fragment>);
   }
   return out;
+}
+
+/** The text of the leaf at `path` (`[1, 0]` is the first run inside the second inline), if any. */
+function leafText(inlines: readonly Inline[], path: readonly number[]): string | null {
+  let list: readonly Inline[] = inlines;
+  for (const [depth, index] of path.entries()) {
+    const node = list[index];
+    if (!node) return null;
+    const last = depth === path.length - 1;
+    switch (node.type) {
+      case 'text':
+      case 'superscript':
+      case 'subscript':
+        return last ? node.data : null;
+      case 'ruby':
+        return last ? node.data.base : null;
+      case 'strong':
+      case 'emphasis':
+      case 'footnote':
+        if (last) return null;
+        list = node.data;
+        break;
+      case 'line_break':
+        return null;
+    }
+  }
+  return null;
+}
+
+/**
+ * Whether every mark of the block still finds the text the scan read at its place. One stale
+ * mark means the block was edited or applied since the scan, so none of its marks is drawn:
+ * a half-drawn change or a quote curled the wrong way would read as the result.
+ */
+function marksHold(marks: readonly EditTextMark[], readAt: (m: EditTextMark) => string | null): boolean {
+  return marks.every((m) => {
+    if (m.expect === undefined) return true;
+    const text = readAt(m);
+    return text !== null && text.slice(m.start, m.end) === m.expect;
+  });
+}
+
+/** On the plain text, a change spanning several leaves is one span holding all their slices. */
+function plainExpect(m: EditTextMark, marks: readonly EditTextMark[]): string | undefined {
+  if (!m.leaf) return m.expect;
+  const leaves = marks.filter((other) => other.key === m.key && other.leaf);
+  if (leaves.some((leaf) => leaf.expect === undefined)) return undefined;
+  return leaves.map((leaf) => leaf.expect).join('');
 }
 
 /**
@@ -111,27 +158,29 @@ export function InlineRuns({
   onClickMark,
 }: InlineRunsProps) {
   if (!inlines || inlines.length === 0) {
-    const plainSpans: TextMarkSpan[] = (marks ?? [])
+    const placed = (marks ?? [])
       .filter((m) => m.plainStart != null && m.plainEnd != null)
-      .map((m) => ({
-        key: m.key,
-        start: m.plainStart!,
-        end: m.plainEnd!,
-        current: m.current,
-        skipped: m.skipped,
-        // A leaf mark's expected text is its leaf's slice, not the whole plain span.
-        expect: m.leaf ? undefined : m.expect,
-        after: showAfter ? m.after : undefined,
-        continuation: m.continuation,
-      }));
+      .map((m) => ({ ...m, start: m.plainStart!, end: m.plainEnd!, expect: plainExpect(m, marks ?? []) }));
+    const plainSpans: TextMarkSpan[] = marksHold(placed, () => fallbackText)
+      ? placed.map((m) => ({
+          key: m.key,
+          start: m.start,
+          end: m.end,
+          current: m.current,
+          skipped: m.skipped,
+          after: showAfter ? m.after : undefined,
+          continuation: m.continuation,
+        }))
+      : [];
     return <>{renderMarkedText(fallbackText, plainSpans, 'fb', onClickMark)}</>;
   }
 
   // Group AST-addressed marks by leaf path (`"0.2.1"`).
+  const leafMarks = (marks ?? []).filter((m) => m.leaf && m.leaf.length > 0);
+  const fresh = marksHold(leafMarks, (m) => leafText(inlines, m.leaf!));
   const byPath = new Map<string, TextMarkSpan[]>();
-  for (const m of marks ?? []) {
-    if (!m.leaf || m.leaf.length === 0) continue;
-    const pathKey = m.leaf.join('.');
+  for (const m of fresh ? leafMarks : []) {
+    const pathKey = m.leaf!.join('.');
     const list = byPath.get(pathKey) ?? [];
     list.push({
       key: m.key,
@@ -139,7 +188,6 @@ export function InlineRuns({
       end: m.end,
       current: m.current,
       skipped: m.skipped,
-      expect: m.expect,
       after: showAfter ? m.after : undefined,
       continuation: m.continuation,
     });

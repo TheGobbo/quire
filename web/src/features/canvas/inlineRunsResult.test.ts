@@ -136,7 +136,8 @@ describe('Text view result of Smart Typography marks', () => {
     expect(tags[0]).toContain('data-ed-mark-key="1:0:0"');
     expect(tags[0]).toContain('data-ed-result=""');
     expect(tags[0]).toContain('data-ed-deleted=""');
-    expect(tags[0]).toMatch(/>very <\/mark>$/);
+    // Struck through for the eye, and inside <del> so a screen reader reads it as removed too.
+    expect(tags[0]).toMatch(/><del>very <\/del><\/mark>$/);
   });
 
   it('strikes every leaf of a deletion that spans several leaves', () => {
@@ -165,7 +166,10 @@ describe('Text view result of Smart Typography marks', () => {
     const marks = buildChapterMarks([spanning], 1, null, new Set())[0];
     const tags = markTags(html(runs, 'a--b', marks, true));
     expect(tags).toHaveLength(2);
-    for (const tag of tags) expect(tag).toContain('data-ed-deleted=""');
+    for (const tag of tags) {
+      expect(tag).toContain('data-ed-deleted=""');
+      expect(tag).toContain('<del>-</del>');
+    }
   });
 
   it('never draws marks from an older scan on text that has changed since', () => {
@@ -178,12 +182,92 @@ describe('Text view result of Smart Typography marks', () => {
     ];
     const shifted: Inline[] = [{ type: 'text', data: 'Wait... "Wait," she said -- "no"' }];
     for (const showAfter of [true, false]) {
-      // Unchanged leaves keep their marks; a leaf whose text moved draws none.
-      expect(render(applied, '', marks, showAfter)).toBe(
-        showAfter ? '“Wait,” she said — “no”' : '“Wait,” she said -- "no"',
-      );
-      expect(markTags(html(shifted, '', marks, showAfter))).toEqual([]);
+      // One stale mark hides every mark of the block: the text reads as it is now.
+      for (const runs of [applied, shifted]) {
+        expect(markTags(html(runs, '', marks, showAfter))).toEqual([]);
+      }
+      expect(render(applied, '', marks, showAfter)).toBe('“Wait,” she said -- "no"');
       expect(render(shifted, '', marks, showAfter)).toBe('Wait... "Wait," she said -- "no"');
     }
+  });
+
+  it('never draws half of a change whose first leaf was edited since the scan', () => {
+    const spanning: TypographyDiffSample = {
+      ...SAMPLE,
+      before: 'a--b',
+      after: 'a—b',
+      count: 1,
+      segments: [
+        { text: 'a' },
+        {
+          text: '--',
+          after: '—',
+          ordinal: 0,
+          marks: [
+            { leaf: [0], start: 1, end: 2 },
+            { leaf: [1, 0], start: 0, end: 1 },
+          ],
+        },
+        { text: 'b' },
+      ],
+    };
+    const marks = buildChapterMarks([spanning], 1, null, new Set())[0];
+    // The later leaf still holds its dash, but the first leaf no longer holds its own.
+    const edited: Inline[] = [
+      { type: 'text', data: 'xa-' },
+      { type: 'emphasis', data: [{ type: 'text', data: '-b' }] },
+    ];
+    expect(markTags(html(edited, 'xa--b', marks, true))).toEqual([]);
+    expect(render(edited, 'xa--b', marks, true)).toBe('xa--b');
+  });
+
+  it('never curls quotes the wrong way after a quoted word was deleted', () => {
+    const quotes: TypographyDiffSample = {
+      ...SAMPLE,
+      before: '"a" "b"',
+      after: '“a” “b”',
+      count: 4,
+      segments: [
+        { text: '"', after: '“', ordinal: 0, marks: [{ leaf: [0], start: 0, end: 1 }] },
+        { text: 'a' },
+        { text: '"', after: '”', ordinal: 1, marks: [{ leaf: [0], start: 2, end: 3 }] },
+        { text: ' ' },
+        { text: '"', after: '“', ordinal: 2, marks: [{ leaf: [0], start: 4, end: 5 }] },
+        { text: 'b' },
+        { text: '"', after: '”', ordinal: 3, marks: [{ leaf: [0], start: 6, end: 7 }] },
+      ],
+    };
+    const marks = buildChapterMarks([quotes], 1, null, new Set())[0];
+    const edited = '" "b"';
+    expect(render([{ type: 'text', data: edited }], edited, marks, true)).toBe(edited);
+    expect(render([], edited, marks, true)).toBe(edited);
+  });
+
+  it('checks a change spanning several leaves on the plain-text fallback as one span', () => {
+    const spanning: TypographyDiffSample = {
+      ...SAMPLE,
+      before: 'a--b',
+      after: 'a—b',
+      count: 1,
+      segments: [
+        { text: 'a' },
+        {
+          text: '--',
+          after: '—',
+          ordinal: 0,
+          plain_start: 1,
+          plain_end: 3,
+          marks: [
+            { leaf: [0], start: 1, end: 2 },
+            { leaf: [1, 0], start: 0, end: 1 },
+          ],
+        },
+        { text: 'b' },
+      ],
+    };
+    const marks = buildChapterMarks([spanning], 1, null, new Set())[0];
+    expect(render([], 'a--b', marks, true)).toBe('a—b');
+    expect(markTags(html([], 'xa--b', marks, true))).toEqual([]);
+    expect(render([], 'xa--b', marks, true)).toBe('xa--b');
   });
 });

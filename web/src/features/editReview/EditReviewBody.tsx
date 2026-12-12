@@ -38,6 +38,7 @@ import {
   buildOccurrenceList,
   buildReviewGroups,
   chapterMarksAction,
+  createApplyEpoch,
   collectOccurrenceKeys,
   extractSampleOccurrences,
   fetchAllSamplePages,
@@ -554,14 +555,18 @@ export function EditReviewBody({
     samples: TypographyDiffSample[];
   } | null>(null);
   const chapterSamplesKey = scan && scanKey && activeNodeId !== null ? `${activeNodeId}:${scanKey}` : null;
+  // An apply keeps the scan key until the rescan, so a read already in flight is fenced by it.
+  const [applyEpoch] = useState(createApplyEpoch);
   useEffect(() => {
     if (chapterSamplesKey === null || activeNodeId === null) return;
     let cancelled = false;
+    const appliedSince = applyEpoch.guard();
+    const stale = () => cancelled || appliedSince() || !mountedRef.current;
     void fetchAllSamplePages(
       (offset) => fetchNodeSamples(activeNodeId, offset, NODE_PAGE_SIZE),
-      () => cancelled || !mountedRef.current,
+      stale,
     ).then((samples) => {
-      if (cancelled || !mountedRef.current || !samples) return;
+      if (stale() || !samples) return;
       setChapterSamples({ key: chapterSamplesKey, nodeId: activeNodeId, samples });
     });
     return () => {
@@ -814,6 +819,7 @@ export function EditReviewBody({
         // The applied text no longer matches the scan, so Text view drops its marks until the
         // rescan reads the new text.
         if (res && mountedRef.current) {
+          applyEpoch.bump();
           setChapterSamples(null);
           patchEditTool({ activeChapterMarks: {} });
         }
@@ -823,7 +829,7 @@ export function EditReviewBody({
         setApplying(false);
       }
     },
-    [patchEditTool],
+    [applyEpoch, patchEditTool],
   );
 
   const applyScope = useCallback(

@@ -479,6 +479,11 @@
   text-decoration-thickness: 1.5px;
 }
 
+/* The mark draws the strike; `<del>` inside it only says the text is removed. */
+.edHitDeleted del {
+  text-decoration: none;
+}
+
 .edHitSkipped {
   background: transparent;
   box-shadow: inset 0 -1.5px 0 var(--q-border-strong);

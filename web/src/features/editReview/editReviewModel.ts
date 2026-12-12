@@ -411,6 +411,23 @@ export async function readChapterMatches(
 }
 
 /**
+ * Counts applies. A chapter read that started before the latest apply read the text the apply
+ * changed, so `guard()` taken when the read starts says it is stale once another apply lands.
+ */
+export function createApplyEpoch(): { bump: () => void; guard: () => () => boolean } {
+  let epoch = 0;
+  return {
+    bump: () => {
+      epoch += 1;
+    },
+    guard: () => {
+      const startedAt = epoch;
+      return () => startedAt !== epoch;
+    },
+  };
+}
+
+/**
  * What Text view does with its marks while the open chapter's samples load. Marks are keyed by
  * block index, so another chapter's marks would land on this chapter's blocks: they go at once.
  * The same chapter keeps its marks through a rescan, so they do not flicker.
