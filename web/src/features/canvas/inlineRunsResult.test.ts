@@ -15,12 +15,19 @@ function visibleText(html: string): string {
     .replace(/&amp;/g, '&');
 }
 
-function render(inlines: Inline[], fallbackText: string, marks: EditTextMark[], showAfter: boolean): string {
-  return visibleText(
-    renderToStaticMarkup(
-      createElement(InlineRuns, { inlines, fallbackText, footnoteLabel: 'Note', marks, showAfter }),
-    ),
+function html(inlines: Inline[], fallbackText: string, marks: EditTextMark[], showAfter: boolean): string {
+  return renderToStaticMarkup(
+    createElement(InlineRuns, { inlines, fallbackText, footnoteLabel: 'Note', marks, showAfter }),
   );
+}
+
+function render(inlines: Inline[], fallbackText: string, marks: EditTextMark[], showAfter: boolean): string {
+  return visibleText(html(inlines, fallbackText, marks, showAfter));
+}
+
+/** Every `<mark>` element of the markup, opening tag and content. */
+function markTags(markup: string): string[] {
+  return markup.match(/<mark[^>]*>.*?<\/mark>/g) ?? [];
 }
 
 // A paragraph with straight quotes, a -- dash, and a quote inside an emphasis.
@@ -105,5 +112,78 @@ describe('Text view result of Smart Typography marks', () => {
     });
     const marks = buildChapterMarks([plain], 1, null, new Set())[0];
     expect(render([], SAMPLE.before, marks, true)).toBe(SAMPLE.after);
+  });
+
+  // Find & Replace with an empty Replace field: the core's replacement is ''.
+  const DELETION: TypographyDiffSample = {
+    node_id: 1,
+    block_index: 0,
+    location_kind: 'paragraph',
+    before: 'a very very old house',
+    after: 'a very old house',
+    count: 1,
+    segments: [
+      { text: 'a very ' },
+      { text: 'very ', after: '', ordinal: 0, marks: [{ leaf: [0], start: 7, end: 12 }] },
+      { text: 'old house' },
+    ],
+  };
+
+  it('draws a deletion as its removed text struck through, still a mark you can find and click', () => {
+    const marks = buildChapterMarks([DELETION], 1, '1:0:0', new Set())[0];
+    const tags = markTags(html([{ type: 'text', data: DELETION.before }], DELETION.before, marks, true));
+    expect(tags).toHaveLength(1);
+    expect(tags[0]).toContain('data-ed-mark-key="1:0:0"');
+    expect(tags[0]).toContain('data-ed-result=""');
+    expect(tags[0]).toContain('data-ed-deleted=""');
+    expect(tags[0]).toMatch(/>very <\/mark>$/);
+  });
+
+  it('strikes every leaf of a deletion that spans several leaves', () => {
+    const spanning: TypographyDiffSample = {
+      ...DELETION,
+      before: 'a--b',
+      after: 'ab',
+      segments: [
+        { text: 'a' },
+        {
+          text: '--',
+          after: '',
+          ordinal: 0,
+          marks: [
+            { leaf: [0], start: 1, end: 2 },
+            { leaf: [1, 0], start: 0, end: 1 },
+          ],
+        },
+        { text: 'b' },
+      ],
+    };
+    const runs: Inline[] = [
+      { type: 'text', data: 'a-' },
+      { type: 'emphasis', data: [{ type: 'text', data: '-b' }] },
+    ];
+    const marks = buildChapterMarks([spanning], 1, null, new Set())[0];
+    const tags = markTags(html(runs, 'a--b', marks, true));
+    expect(tags).toHaveLength(2);
+    for (const tag of tags) expect(tag).toContain('data-ed-deleted=""');
+  });
+
+  it('never draws marks from an older scan on text that has changed since', () => {
+    const marks = buildChapterMarks([SAMPLE], 1, null, new Set())[0];
+    // The first quote pair was applied, so every later change sits at other offsets now.
+    const applied: Inline[] = [
+      { type: 'text', data: '“Wait,” she said -- ' },
+      { type: 'emphasis', data: [{ type: 'text', data: '"no' }] },
+      { type: 'text', data: '"' },
+    ];
+    const shifted: Inline[] = [{ type: 'text', data: 'Wait... "Wait," she said -- "no"' }];
+    for (const showAfter of [true, false]) {
+      // Unchanged leaves keep their marks; a leaf whose text moved draws none.
+      expect(render(applied, '', marks, showAfter)).toBe(
+        showAfter ? '“Wait,” she said — “no”' : '“Wait,” she said -- "no"',
+      );
+      expect(markTags(html(shifted, '', marks, showAfter))).toEqual([]);
+      expect(render(shifted, '', marks, showAfter)).toBe('Wait... "Wait," she said -- "no"');
+    }
   });
 });

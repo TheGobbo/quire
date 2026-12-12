@@ -217,7 +217,13 @@ export function extractSampleOccurrences(sample: TypographyDiffSample): SampleOc
     const marks: EditTextMark[] = [];
     if (blockIndex !== null) {
       if (seg.marks && seg.marks.length > 0) {
+        // The leaves partition the change's text in order, so each leaf expects its own slice.
+        const leafTotal = seg.marks.reduce((sum, m) => sum + (m.end - m.start), 0);
+        let consumed = 0;
         for (const [i, m] of seg.marks.entries()) {
+          const expect =
+            leafTotal === seg.text.length ? seg.text.slice(consumed, consumed + (m.end - m.start)) : undefined;
+          consumed += m.end - m.start;
           marks.push({
             key,
             nodeId: sample.node_id,
@@ -228,7 +234,9 @@ export function extractSampleOccurrences(sample: TypographyDiffSample): SampleOc
             end: m.end,
             plainStart: seg.plain_start,
             plainEnd: seg.plain_end,
-            after: i === 0 ? seg.after : '',
+            expect,
+            after: seg.after,
+            continuation: i > 0,
             skipped: false,
             current: false,
           });
@@ -243,6 +251,7 @@ export function extractSampleOccurrences(sample: TypographyDiffSample): SampleOc
           end: seg.plain_end,
           plainStart: seg.plain_start,
           plainEnd: seg.plain_end,
+          expect: seg.text,
           after: seg.after,
           skipped: false,
           current: false,
@@ -278,6 +287,8 @@ export function buildChapterMarks(
   if (activeNodeId === null || samples.length === 0) return {};
   const out: Record<number, EditTextMark[]> = {};
   for (const sample of samples) {
+    // Titles get no marks: Text view draws the title in its header, outside the marked blocks, so
+    // the result view does not show title changes.
     if (sample.node_id !== activeNodeId || sample.block_index == null) continue;
     const occs = extractSampleOccurrences(sample);
     for (const occ of occs) {

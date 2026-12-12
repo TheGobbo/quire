@@ -19,8 +19,12 @@ interface TextMarkSpan {
   end: number;
   current: boolean;
   skipped: boolean;
-  /** Text drawn in place of the span; `''` draws nothing (a later leaf of a multi-leaf change). */
+  /** The text the span must still hold; a span that no longer holds it is stale and not drawn. */
+  expect?: string;
+  /** The change's result, drawn in place of the span; `''` is a deletion, drawn struck through. */
   after?: string;
+  /** A later leaf of a change whose result is drawn on its first leaf. */
+  continuation?: boolean;
 }
 
 function renderMarkedText(
@@ -36,7 +40,7 @@ function renderMarkedText(
       start: Math.max(0, Math.min(text.length, s.start)),
       end: Math.max(0, Math.min(text.length, s.end)),
     }))
-    .filter((s) => s.end > s.start)
+    .filter((s) => s.end > s.start && (s.expect === undefined || text.slice(s.start, s.end) === s.expect))
     .sort((a, b) => a.start - b.start || a.end - b.end);
 
   if (sorted.length === 0) return text;
@@ -49,24 +53,30 @@ function renderMarkedText(
     if (span.start > cursor) {
       out.push(<Fragment key={`${keyPrefix}-t-${i}`}>{text.slice(cursor, span.start)}</Fragment>);
     }
-    // An unticked change keeps its text: it will not apply.
+    // An unticked change keeps its text: it will not apply. A deletion stays visible and clickable
+    // as its removed text struck through; a replacement is drawn once, on the change's first leaf.
     const isResult = span.after !== undefined && !span.skipped;
-    const shown = isResult ? span.after! : text.slice(span.start, span.end);
-    if (shown.length === 0) {
+    const deleted = isResult && span.after === '';
+    if (isResult && !deleted && span.continuation) {
       cursor = span.end;
       continue;
     }
-    const cls = span.current
-      ? `${styles.edHit} ${styles.edHitCurrent}`
-      : span.skipped
-        ? `${styles.edHit} ${styles.edHitSkipped}`
-        : styles.edHit;
+    const shown = isResult && !deleted ? span.after : text.slice(span.start, span.end);
+    const cls = [
+      styles.edHit,
+      span.current ? styles.edHitCurrent : span.skipped ? styles.edHitSkipped : '',
+      deleted ? styles.edHitDeleted : '',
+    ]
+      .filter(Boolean)
+      .join(' ');
     out.push(
       <mark
         key={`${keyPrefix}-m-${i}`}
         className={cls}
         data-ed-mark-key={span.key}
         data-ed-result={isResult ? '' : undefined}
+        data-ed-deleted={deleted ? '' : undefined}
+        aria-current={span.current ? 'true' : undefined}
         onClick={
           onClickMark
             ? (e) => {
@@ -109,7 +119,10 @@ export function InlineRuns({
         end: m.plainEnd!,
         current: m.current,
         skipped: m.skipped,
+        // A leaf mark's expected text is its leaf's slice, not the whole plain span.
+        expect: m.leaf ? undefined : m.expect,
         after: showAfter ? m.after : undefined,
+        continuation: m.continuation,
       }));
     return <>{renderMarkedText(fallbackText, plainSpans, 'fb', onClickMark)}</>;
   }
@@ -126,7 +139,9 @@ export function InlineRuns({
       end: m.end,
       current: m.current,
       skipped: m.skipped,
+      expect: m.expect,
       after: showAfter ? m.after : undefined,
+      continuation: m.continuation,
     });
     byPath.set(pathKey, list);
   }

@@ -128,10 +128,17 @@ export interface EditTextMark {
   plainStart?: number | null;
   plainEnd?: number | null;
   /**
-   * The core's replacement for this span, so Text view can show the result of a review. A change
-   * that spans several inline leaves carries it on its first mark; the others carry `''`.
+   * The text this span held when the dry run read it. Text view draws the mark only while the span
+   * still holds it, so marks from an older scan never land on edited or applied text.
+   */
+  expect?: string;
+  /**
+   * The core's replacement for the whole change, so Text view can show the result of a review.
+   * `''` is a deletion.
    */
   after?: string;
+  /** A later leaf of a change that spans several inline leaves: the result is drawn on the first. */
+  continuation?: boolean;
   skipped: boolean;
   current: boolean;
 }

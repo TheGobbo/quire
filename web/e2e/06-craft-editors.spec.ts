@@ -385,6 +385,16 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await viewOption('Now').click();
     await expect(lateBlock).toContainText('craftsperson');
     await expect(lateBlock).not.toContainText('bookbinder');
+
+    // An empty Replace deletes the match: After keeps it visible, struck through, and clickable.
+    await viewOption('After').click();
+    await rulesPane.getByTestId('input-replace-text').fill('');
+    const deletion = lateBlock.locator('mark[data-ed-result][data-ed-deleted]');
+    await expect(deletion).toHaveText('craftsperson', { timeout: 20_000 });
+    await expect(deletion).toHaveCSS('text-decoration-line', 'line-through');
+    // The hovered paragraph's tool rail can sit over its first line, so fire the mark's own click.
+    await deletion.dispatchEvent('click');
+    await expect(deletion).toHaveAttribute('aria-current', 'true');
   });
 
   test('Google Fonts link, font .zip archive upload with conflict prompt, and vertically resizable Craft Inspector', async ({

@@ -810,13 +810,20 @@ export function EditReviewBody({
       applyingRef.current = true;
       setApplying(true);
       try {
-        return await fn();
+        const res = await fn();
+        // The applied text no longer matches the scan, so Text view drops its marks until the
+        // rescan reads the new text.
+        if (res && mountedRef.current) {
+          setChapterSamples(null);
+          patchEditTool({ activeChapterMarks: {} });
+        }
+        return res;
       } finally {
         applyingRef.current = false;
         setApplying(false);
       }
     },
-    [],
+    [patchEditTool],
   );
 
   const applyScope = useCallback(
@@ -1321,6 +1328,7 @@ export function EditReviewBody({
       <div
         className={`${styles.reviewFooter} ${phoneMode ? styles.reviewFooterPhone : ''}`}
         data-q-dialog-footer={phoneMode ? '' : undefined}
+        data-q-toast-float={phoneMode ? undefined : ''}
       >
         <QButton variant="secondary" size="sm" onClick={onClose}>
           {t('common.close')}
