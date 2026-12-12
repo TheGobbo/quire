@@ -19,6 +19,8 @@
   "hero.tryTutorial": "Tutorial starten",
   "hero.spreadAlt": "Seiten 2 und 3 aus The Canterville Ghost, von Quire gesetzt, mit Kolumnentiteln und Seitenzahlen",
   "hero.sheetAlt": "Dieselben Seiten auf der Rückseite eines ausgeschossenen Oktavbogens: acht Seiten in zwei Reihen, die obere kopfstehend, mit Falzlinien",
+  "hero.seam": "Doppelseite und Bogen vergleichen",
+  "hero.seamTip": "Zum Vergleichen ziehen",
 
   "faq.heading": "Fragen",
   "faq.q1": "Wie unterscheidet sich Quire von Bookbinder-JS (bookbinding.js / bookbind.js)?",

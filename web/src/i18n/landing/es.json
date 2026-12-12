@@ -19,6 +19,8 @@
   "hero.tryTutorial": "Probar el tutorial",
   "hero.spreadAlt": "Páginas 2 y 3 de The Canterville Ghost maquetadas por Quire, con cornisas y numeración de páginas",
   "hero.sheetAlt": "Las mismas páginas en el reverso de un pliego en Octavo impuesto: ocho páginas en dos filas, la superior invertida, con guías de plegado",
+  "hero.seam": "Comparar página doble y pliego",
+  "hero.seamTip": "Arrastra para comparar",
 
   "faq.heading": "Preguntas",
   "faq.q1": "¿En qué se diferencia Quire de Bookbinder-JS (bookbinding.js / bookbind.js)?",

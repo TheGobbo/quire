@@ -1,115 +1,94 @@
-/* The hero stage on the landing pages: the typeset spread and the imposed sheet share one frame,
-   mixed along a tilted seam at --wipe (percent of the stage width, 24 to 76 so neither image is
-   ever hidden whole). It is an external file because the CSP in `_headers` forbids inline
-   scripts. Without it the stage rests at 50%.
-     idle      after 1.2 s of rest the CSS class is-idle sweeps the seam slowly; not under
-               prefers-reduced-motion
-     mouse     the seam follows the pointer; leaving glides it back to 50%
-     touch     a horizontal drag moves the seam and it stays; a tap cycles 50, 24, 76, 50
-     keyboard  ArrowRight and ArrowLeft move the seam by 8, Space cycles like a tap; the stage
-               freezes while it has keyboard focus
-   The polite live region announces the alt text of the image or images in view. */
-/* global window, document, getComputedStyle, clearTimeout, setTimeout */
+/* The hero seam slider on the landing pages: the typeset spread and the imposed sheet share one
+   paper box, cut along a tilted 1px seam at --wipe (percent of the paper's width, 24 to 76 so
+   neither drawing is ever hidden whole). External file because the CSP in `_headers` forbids
+   inline scripts. Without script the seam rests still at 50%.
+     pointer   only a primary-button press on [data-wipe-handle] starts a drag (pointer capture
+               covers mouse, pen, and touch); the seam keeps the grab offset and stays where left.
+               Hover moves nothing and never leaves a stuck focus ring (.is-pointer).
+     keyboard  ArrowRight / ArrowUp +8, ArrowLeft / ArrowDown -8, Home 24, End 76, Escape blurs.
+               Key steps clear .is-pointer so the keyboard focus ring returns around the grip. */
+/* global document */
 (() => {
   'use strict';
   const LO = 24;
   const HI = 76;
   const STEP = 8;
-  const reduce = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+  const clamp = (v) => Math.min(HI, Math.max(LO, v));
+  const round = (v) => Math.round(v * 10) / 10;
 
   for (const stage of document.querySelectorAll('[data-wipe]')) {
-    const status = stage.querySelector('[data-wipe-status]');
     const frame = stage.querySelector('[data-wipe-frame]');
-    const spreadAlt = stage.querySelector('.shot-frame img').alt;
-    const sheetAlt = stage.querySelector('.sheet-frame img').alt;
-    let resume = 0;
-    let touch = null;
-    let target = 50; // The last seam position that was set, not the animated value.
+    const handle = stage.querySelector('[data-wipe-handle]');
+    const spread = stage.querySelector('.shot-frame [data-paper]');
+    const sheet = stage.querySelector('.sheet-frame [data-paper]');
+    if (!frame || !handle || !spread || !sheet) continue;
 
-    const clamp = (v) => Math.min(HI, Math.max(LO, v));
-    const current = () => parseFloat(getComputedStyle(stage).getPropertyValue('--wipe')) || 50;
-    function announce(v) {
-      status.textContent = v >= HI ? spreadAlt : v <= LO ? sheetAlt : `${spreadAlt} ${sheetAlt}`;
-    }
-    function set(v, mode) {
-      target = v;
-      stage.style.setProperty('--wipe', `${v}%`);
-      stage.setAttribute('data-mode', mode);
-    }
-    function freeze() {
-      clearTimeout(resume);
-      const v = current();
-      stage.classList.remove('is-idle');
-      stage.style.setProperty('--wipe', `${v}%`);
-    }
-    function rest() {
-      set(50, 'rest');
-      if (!reduce.matches) resume = setTimeout(() => stage.classList.add('is-idle'), 1200);
-    }
-    // From the middle go to the sheet, from the sheet to the spread, from anywhere else back.
-    function cycle() {
-      freeze();
-      const to = Math.abs(target - 50) < 1 ? LO : Math.abs(target - LO) < 1 ? HI : 50;
-      set(to, 'pinned');
-      announce(to);
-    }
-    function nudge(dir) {
-      freeze();
-      const base = stage.getAttribute('data-mode') === 'rest' ? current() : target;
-      const v = Math.round(clamp(base + dir * STEP) * 10) / 10;
-      set(v, 'pinned');
-      announce(v);
-    }
+    const spreadAlt = spread.getAttribute('alt') || spread.getAttribute('aria-label') || '';
+    const sheetAlt = sheet.getAttribute('alt') || sheet.getAttribute('aria-label') || '';
+    let drag = null;
 
-    stage.addEventListener('pointerenter', (e) => {
-      if (e.pointerType === 'mouse') freeze();
+    const value = () => Number(handle.getAttribute('aria-valuenow')) || 50;
+    const setWipe = (v) => {
+      stage.style.setProperty('--wipe', `${v}%`);
+      handle.setAttribute('aria-valuenow', String(v));
+      handle.setAttribute(
+        'aria-valuetext',
+        v >= HI ? spreadAlt : v <= LO ? sheetAlt : `${spreadAlt} ${sheetAlt}`,
+      );
+    };
+
+    handle.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      handle.classList.add('is-pointer');
+      handle.focus({ preventScroll: true });
+      const width = frame.getBoundingClientRect().width;
+      if (width <= 0) return;
+      handle.setPointerCapture(e.pointerId);
+      drag = { id: e.pointerId, x: e.clientX, from: value(), w: width };
+      stage.classList.add('is-dragging');
     });
-    stage.addEventListener('pointerdown', (e) => {
-      if (e.pointerType === 'mouse') return;
-      freeze();
-      touch = { x: e.clientX, y: e.clientY, moved: false };
+
+    handle.addEventListener('pointermove', (e) => {
+      if (!drag || e.pointerId !== drag.id) return;
+      setWipe(round(clamp(drag.from + ((e.clientX - drag.x) / drag.w) * 100)));
     });
-    stage.addEventListener('pointermove', (e) => {
-      if (e.pointerType !== 'mouse' && !e.buttons) return;
-      if (touch) {
-        if (Math.abs(e.clientX - touch.x) + Math.abs(e.clientY - touch.y) > 6) touch.moved = true;
-        if (!touch.moved) return; // A tap, not a drag.
+
+    const end = (e) => {
+      if (!drag || e.pointerId !== drag.id) return;
+      drag = null;
+      stage.classList.remove('is-dragging');
+    };
+    handle.addEventListener('pointerup', end);
+    handle.addEventListener('pointercancel', end);
+    handle.addEventListener('lostpointercapture', end);
+
+    handle.addEventListener('blur', () => {
+      handle.classList.remove('is-pointer');
+    });
+
+    handle.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        handle.blur();
+        return;
       }
-      const r = frame.getBoundingClientRect();
-      const x = (e.clientX - r.left) / r.width;
-      set(Math.round(clamp(50 + (x - 0.5) * 120) * 10) / 10, 'scrub');
+      const to =
+        e.key === 'ArrowRight' || e.key === 'ArrowUp'
+          ? value() + STEP
+          : e.key === 'ArrowLeft' || e.key === 'ArrowDown'
+            ? value() - STEP
+            : e.key === 'Home'
+              ? LO
+              : e.key === 'End'
+                ? HI
+                : null;
+      if (to === null) return;
+      e.preventDefault();
+      handle.classList.remove('is-pointer');
+      setWipe(round(clamp(to)));
     });
-    stage.addEventListener('pointerup', (e) => {
-      if (e.pointerType === 'mouse' || !touch) return;
-      const tap = !touch.moved;
-      touch = null;
-      if (tap) cycle();
-      else {
-        stage.setAttribute('data-mode', 'pinned');
-        announce(target);
-      }
-    });
-    stage.addEventListener('pointercancel', () => {
-      touch = null;
-    });
-    stage.addEventListener('pointerleave', (e) => {
-      if (e.pointerType === 'mouse' && !stage.matches(':focus-visible')) rest();
-    });
-    stage.addEventListener('focus', () => {
-      if (stage.matches(':focus-visible')) freeze();
-    });
-    stage.addEventListener('keydown', (e) => {
-      if (e.key === 'ArrowRight') {
-        e.preventDefault();
-        nudge(1);
-      } else if (e.key === 'ArrowLeft') {
-        e.preventDefault();
-        nudge(-1);
-      } else if (e.key === ' ' || e.key === 'Spacebar') {
-        e.preventDefault();
-        cycle();
-      }
-    });
-    rest();
+
+    setWipe(value());
   }
 })();

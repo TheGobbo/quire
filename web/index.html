@@ -27,7 +27,9 @@
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="apple-touch-icon" href="/icon-192.png" />
     <link rel="manifest" href="/manifest.webmanifest" />
-    <link rel="preload" href="/fonts/LiberationSerif-Regular.ttf" as="font" type="font/ttf" crossorigin />
+    <link rel="preload" href="/fonts/ibm-plex-sans-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/fonts/tinos-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="stylesheet" href="/src/styles/endpaper.css" />
     <script type="application/ld+json">
       {
         "@context": "https://schema.org",
@@ -99,57 +101,182 @@
     </script>
     <style>
       @font-face {
-        font-family: 'Liberation Serif';
-        src: url('/fonts/LiberationSerif-Regular.ttf') format('truetype');
-        font-weight: 400;
+        font-family: 'IBM Plex Sans Variable';
         font-style: normal;
         font-display: swap;
+        font-weight: 400 700;
+        src: url('/fonts/ibm-plex-sans-latin-ext-wght-normal.woff2') format('woff2-variations');
+        unicode-range:
+          U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329,
+          U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F,
+          U+A720-A7FF;
+      }
+      @font-face {
+        font-family: 'IBM Plex Sans Variable';
+        font-style: normal;
+        font-display: swap;
+        font-weight: 400 700;
+        src: url('/fonts/ibm-plex-sans-latin-wght-normal.woff2') format('woff2-variations');
+        unicode-range:
+          U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+          U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+      }
+      @font-face {
+        font-family: 'Tinos';
+        font-style: normal;
+        font-display: swap;
+        font-weight: 400;
+        src: url('/fonts/tinos-latin-ext-400-normal.woff2') format('woff2');
+        unicode-range:
+          U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329,
+          U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F,
+          U+A720-A7FF;
+      }
+      @font-face {
+        font-family: 'Tinos';
+        font-style: normal;
+        font-display: swap;
+        font-weight: 400;
+        src: url('/fonts/tinos-latin-400-normal.woff2') format('woff2');
+        unicode-range:
+          U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+          U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
       }
 
-      /* Palette is injected at build/dev time from web/src/styles/tokens.css by
-         quireHtmlPalettePlugin (vite.config.ts). Each colour is written once as
-         light-dark(light, dark) and resolves by color-scheme. */
+      @property --wipe {
+        syntax: '<percentage>';
+        inherits: true;
+        initial-value: 50%;
+      }
+
+      /* Palette and semantic tokens are injected at build/dev time from web/src/styles/tokens.css
+         by quireHtmlPalettePlugin (vite.config.ts). Colors use light-dark() and resolve by
+         color-scheme; gradients and shadows switch with data-theme and the no-JS fallback. */
       :root {
         color-scheme: light dark;
-        --ground: light-dark(%QUIRE_TOKEN_LIGHT:--q-bg-chrome%, %QUIRE_TOKEN_DARK:--q-bg-chrome%);
-        --bench: light-dark(%QUIRE_TOKEN_LIGHT:--q-bg-workbench%, %QUIRE_TOKEN_DARK:--q-bg-workbench%);
-        --ink: light-dark(%QUIRE_TOKEN_LIGHT:--q-ink-primary%, %QUIRE_TOKEN_DARK:--q-ink-primary%);
-        --ink-2: light-dark(%QUIRE_TOKEN_LIGHT:--q-ink-secondary%, %QUIRE_TOKEN_DARK:--q-ink-secondary%);
-        --ink-3: light-dark(%QUIRE_TOKEN_LIGHT:--q-ink-muted%, %QUIRE_TOKEN_DARK:--q-ink-muted%);
-        --rule: light-dark(%QUIRE_TOKEN_LIGHT:--q-border-subtle%, %QUIRE_TOKEN_DARK:--q-border-subtle%);
-        --rule-strong: light-dark(%QUIRE_TOKEN_LIGHT:--q-border-strong%, %QUIRE_TOKEN_DARK:--q-border-strong%);
-        --accent: light-dark(%QUIRE_TOKEN_LIGHT:--q-accent%, %QUIRE_TOKEN_DARK:--q-accent%);
-        --accent-fill: light-dark(%QUIRE_TOKEN_LIGHT:--q-accent-fill%, %QUIRE_TOKEN_DARK:--q-accent-fill%);
-        --accent-fill-hover: light-dark(
+        --q-bg-chrome: light-dark(%QUIRE_TOKEN_LIGHT:--q-bg-chrome%, %QUIRE_TOKEN_DARK:--q-bg-chrome%);
+        --q-bg-workbench: light-dark(%QUIRE_TOKEN_LIGHT:--q-bg-workbench%, %QUIRE_TOKEN_DARK:--q-bg-workbench%);
+        --q-bg-surface: light-dark(%QUIRE_TOKEN_LIGHT:--q-bg-surface%, %QUIRE_TOKEN_DARK:--q-bg-surface%);
+        --q-bg-hover: light-dark(%QUIRE_TOKEN_LIGHT:--q-bg-hover%, %QUIRE_TOKEN_DARK:--q-bg-hover%);
+        --q-bg-active: light-dark(%QUIRE_TOKEN_LIGHT:--q-bg-active%, %QUIRE_TOKEN_DARK:--q-bg-active%);
+        --q-ink-primary: light-dark(%QUIRE_TOKEN_LIGHT:--q-ink-primary%, %QUIRE_TOKEN_DARK:--q-ink-primary%);
+        --q-ink-secondary: light-dark(%QUIRE_TOKEN_LIGHT:--q-ink-secondary%, %QUIRE_TOKEN_DARK:--q-ink-secondary%);
+        --q-ink-muted: light-dark(%QUIRE_TOKEN_LIGHT:--q-ink-muted%, %QUIRE_TOKEN_DARK:--q-ink-muted%);
+        --q-ink-on-accent: light-dark(%QUIRE_TOKEN_LIGHT:--q-ink-on-accent%, %QUIRE_TOKEN_DARK:--q-ink-on-accent%);
+        --q-border-subtle: light-dark(%QUIRE_TOKEN_LIGHT:--q-border-subtle%, %QUIRE_TOKEN_DARK:--q-border-subtle%);
+        --q-border-strong: light-dark(%QUIRE_TOKEN_LIGHT:--q-border-strong%, %QUIRE_TOKEN_DARK:--q-border-strong%);
+        --q-accent: light-dark(%QUIRE_TOKEN_LIGHT:--q-accent%, %QUIRE_TOKEN_DARK:--q-accent%);
+        --q-accent-hover: light-dark(%QUIRE_TOKEN_LIGHT:--q-accent-hover%, %QUIRE_TOKEN_DARK:--q-accent-hover%);
+        --q-accent-fill: light-dark(%QUIRE_TOKEN_LIGHT:--q-accent-fill%, %QUIRE_TOKEN_DARK:--q-accent-fill%);
+        --q-accent-fill-hover: light-dark(
           %QUIRE_TOKEN_LIGHT:--q-accent-fill-hover%,
           %QUIRE_TOKEN_DARK:--q-accent-fill-hover%
         );
-        --on-accent: light-dark(%QUIRE_TOKEN_LIGHT:--q-ink-on-accent%, %QUIRE_TOKEN_DARK:--q-ink-on-accent%);
-        --serif: 'Liberation Serif', 'Times New Roman', Times, serif;
-        /* What light-dark() cannot carry: the shadow and dimming of the paper, and the theme icon. */
-        --shot-filter: drop-shadow(0 1px 2px rgba(40, 30, 18, 0.1)) drop-shadow(0 18px 44px rgba(40, 30, 18, 0.16));
+        --q-accent-fill-active: light-dark(
+          %QUIRE_TOKEN_LIGHT:--q-accent-fill-active%,
+          %QUIRE_TOKEN_DARK:--q-accent-fill-active%
+        );
+        --q-focus-ring: light-dark(%QUIRE_TOKEN_LIGHT:--q-focus-ring%, %QUIRE_TOKEN_DARK:--q-focus-ring%);
+        --q-ground-mark: light-dark(%QUIRE_TOKEN_LIGHT:--q-ground-mark%, %QUIRE_TOKEN_DARK:--q-ground-mark%);
+        --q-ground-mark-strong: light-dark(
+          %QUIRE_TOKEN_LIGHT:--q-ground-mark-strong%,
+          %QUIRE_TOKEN_DARK:--q-ground-mark-strong%
+        );
+
+        --q-bg-paper: %QUIRE_TOKEN_LIGHT:--q-bg-paper%;
+        --q-paper-rule: %QUIRE_TOKEN_LIGHT:--q-paper-rule%;
+        --q-paper-spine: %QUIRE_TOKEN_LIGHT:--q-paper-spine%;
+        --q-paper-ink: %QUIRE_TOKEN_LIGHT:--q-paper-ink%;
+        --q-paper-ink-secondary: %QUIRE_TOKEN_LIGHT:--q-paper-ink-secondary%;
+        --q-paper-ink-muted: %QUIRE_TOKEN_LIGHT:--q-paper-ink-muted%;
+
+        --q-font-ui: %QUIRE_TOKEN_LIGHT:--q-font-ui%;
+        --q-font-display: %QUIRE_TOKEN_LIGHT:--q-font-display%;
+        --q-font-wordmark: %QUIRE_TOKEN_LIGHT:--q-font-wordmark%;
+        --q-measure: %QUIRE_TOKEN_LIGHT:--q-measure%;
+
+        --q-radius-xs: %QUIRE_TOKEN_LIGHT:--q-radius-xs%;
+        --q-radius-sm: %QUIRE_TOKEN_LIGHT:--q-radius-sm%;
+        --q-radius-md: %QUIRE_TOKEN_LIGHT:--q-radius-md%;
+        --q-radius-round: %QUIRE_TOKEN_LIGHT:--q-radius-round%;
+        --q-radius-paper: %QUIRE_TOKEN_LIGHT:--q-radius-paper%;
+        --q-border-w: %QUIRE_TOKEN_LIGHT:--q-border-w%;
+        --q-press-shift: %QUIRE_TOKEN_LIGHT:--q-press-shift%;
+        --q-focus-w: %QUIRE_TOKEN_LIGHT:--q-focus-w%;
+        --q-focus-offset: %QUIRE_TOKEN_LIGHT:--q-focus-offset%;
+        --q-focus-offset-mark: %QUIRE_TOKEN_LIGHT:--q-focus-offset-mark%;
+        --q-focus-offset-link: %QUIRE_TOKEN_LIGHT:--q-focus-offset-link%;
+        --q-icon-stroke: %QUIRE_TOKEN_LIGHT:--q-icon-stroke%;
+        --q-dur-press: %QUIRE_TOKEN_LIGHT:--q-dur-press%;
+        --q-dur-out: %QUIRE_TOKEN_LIGHT:--q-dur-out%;
+        --q-dur-in: %QUIRE_TOKEN_LIGHT:--q-dur-in%;
+        --q-dur-move: %QUIRE_TOKEN_LIGHT:--q-dur-move%;
+        --q-ease: %QUIRE_TOKEN_LIGHT:--q-ease%;
+        --q-hit-min: %QUIRE_TOKEN_LIGHT:--q-hit-min%;
+
+        /* Landing type ramp (rem on the browser's 16px root). */
+        --q-land-text-small: 0.875rem;
+        --q-land-text-body: 1rem;
+        --q-land-text-lead: 1.25rem;
+        --q-land-text-h2: 2rem;
+        --q-land-text-h1: clamp(2.5rem, 1.25rem + 4cqi, 4rem);
+        --q-land-text-wordmark: 1.5625rem;
+        --q-land-leading-small: 1.4286;
+        --q-land-leading-body: 1.625;
+        --q-land-leading-lead: 1.5;
+        --q-land-leading-h2: 1.125;
+        --q-land-leading-h1: 1;
+        --q-land-tracking-h1: -0.02em;
+        --q-land-control-h: 44px;
+        --q-land-weight-wordmark: 400;
+        --q-land-weight-display: %QUIRE_TOKEN_LIGHT:--q-land-weight-display%;
+
+        --x-wrap: min(1120px, 100% - 48px);
+        --x-gap: 64px;
+
+        /* Non-color tokens that light-dark() cannot carry. */
+        --q-grad-bench: %QUIRE_TOKEN_LIGHT:--q-grad-bench%;
+        --q-grad-fill: %QUIRE_TOKEN_LIGHT:--q-grad-fill%;
+        --q-shadow-md: %QUIRE_TOKEN_LIGHT:--q-shadow-md%;
+        --q-shadow-paper-bench: %QUIRE_TOKEN_LIGHT:--q-shadow-paper-bench%;
         --moon: block;
         --sun: none;
       }
+
+      @media (pointer: coarse) {
+        :root {
+          --q-hit-min: 44px;
+        }
+      }
+
       /* theme-init.js sets data-theme before paint; :not([data-theme]) is the no-JS fallback. */
       :root[data-theme='light'] {
         color-scheme: light;
       }
       :root[data-theme='dark'] {
         color-scheme: dark;
-        --shot-filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.45)) drop-shadow(0 18px 44px rgba(0, 0, 0, 0.55)) brightness(0.9) sepia(0.08);
+        --q-grad-bench: %QUIRE_TOKEN_DARK:--q-grad-bench%;
+        --q-grad-fill: %QUIRE_TOKEN_DARK:--q-grad-fill%;
+        --q-shadow-md: %QUIRE_TOKEN_DARK:--q-shadow-md%;
+        --q-shadow-paper-bench: %QUIRE_TOKEN_DARK:--q-shadow-paper-bench%;
         --moon: none;
         --sun: block;
       }
       @media (prefers-color-scheme: dark) {
         :root:not([data-theme]) {
-          --shot-filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.45)) drop-shadow(0 18px 44px rgba(0, 0, 0, 0.55)) brightness(0.9) sepia(0.08);
+          --q-grad-bench: %QUIRE_TOKEN_DARK:--q-grad-bench%;
+          --q-grad-fill: %QUIRE_TOKEN_DARK:--q-grad-fill%;
+          --q-shadow-md: %QUIRE_TOKEN_DARK:--q-shadow-md%;
+          --q-shadow-paper-bench: %QUIRE_TOKEN_DARK:--q-shadow-paper-bench%;
           --moon: none;
           --sun: block;
         }
         :root:not([data-theme]):has(#theme:checked) {
           color-scheme: light;
-          --shot-filter: drop-shadow(0 1px 2px rgba(40, 30, 18, 0.1)) drop-shadow(0 18px 44px rgba(40, 30, 18, 0.16));
+          --q-grad-bench: %QUIRE_TOKEN_LIGHT:--q-grad-bench%;
+          --q-grad-fill: %QUIRE_TOKEN_LIGHT:--q-grad-fill%;
+          --q-shadow-md: %QUIRE_TOKEN_LIGHT:--q-shadow-md%;
+          --q-shadow-paper-bench: %QUIRE_TOKEN_LIGHT:--q-shadow-paper-bench%;
           --moon: block;
           --sun: none;
         }
@@ -157,7 +284,10 @@
       @media (prefers-color-scheme: light) {
         :root:not([data-theme]):has(#theme:checked) {
           color-scheme: dark;
-          --shot-filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.45)) drop-shadow(0 18px 44px rgba(0, 0, 0, 0.55)) brightness(0.9) sepia(0.08);
+          --q-grad-bench: %QUIRE_TOKEN_DARK:--q-grad-bench%;
+          --q-grad-fill: %QUIRE_TOKEN_DARK:--q-grad-fill%;
+          --q-shadow-md: %QUIRE_TOKEN_DARK:--q-shadow-md%;
+          --q-shadow-paper-bench: %QUIRE_TOKEN_DARK:--q-shadow-paper-bench%;
           --moon: none;
           --sun: block;
         }
@@ -173,159 +303,197 @@
       }
       body {
         margin: 0;
-        border-top: 3px solid var(--accent-fill);
-        background: var(--ground);
-        color: var(--ink);
-        font-family: system-ui, sans-serif;
-        font-size: 1rem;
-        line-height: 1.5;
+        background-color: var(--q-bg-chrome);
+        color: var(--q-ink-primary);
+        font-family: var(--q-font-ui);
+        font-size: var(--q-land-text-body);
+        line-height: var(--q-land-leading-body);
         font-kerning: normal;
         text-rendering: optimizeLegibility;
+        -webkit-font-smoothing: antialiased;
         overflow-x: clip;
       }
       ::selection {
-        background: var(--accent-fill);
-        color: var(--on-accent);
-      }
-      a {
-        color: inherit;
-        text-decoration-line: underline;
-        text-decoration-thickness: 1px;
-        text-decoration-color: var(--accent);
-        text-underline-offset: 0.2em;
-      }
-      a:hover {
-        color: var(--accent);
-      }
-      a:focus-visible,
-      summary:focus-visible {
-        outline: 2px solid var(--accent);
-        outline-offset: 3px;
-        border-radius: 2px;
+        background: var(--q-accent-fill);
+        color: var(--q-ink-on-accent);
       }
       p {
         margin: 0;
       }
+
+      /* Keyboard focus: Ink ring on every interactive control except the tilted seam strip. */
+      a:focus-visible,
+      summary:focus-visible {
+        outline: var(--q-focus-w) solid var(--q-focus-ring);
+        outline-offset: var(--q-focus-offset);
+      }
+
+      /* Soft 1.5px icon grammar matching web/src/ui/icons.tsx. */
+      .q-icon {
+        display: block;
+        flex: none;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: var(--q-icon-stroke);
+        stroke-linecap: round;
+        stroke-linejoin: round;
+        overflow: visible;
+      }
+      .q-icon * {
+        vector-effect: non-scaling-stroke;
+      }
+
       .wrap {
-        width: min(1120px, 100% - 48px);
+        width: var(--x-wrap);
         margin-inline: auto;
       }
-      .sr-only {
-        position: absolute;
-        width: 1px;
-        height: 1px;
-        margin: -1px;
-        padding: 0;
-        overflow: hidden;
-        clip-path: inset(50%);
-        white-space: nowrap;
+
+      /* Prose link: accent ink with strong-rule underline, accent on hover. */
+      .q-link {
+        color: var(--q-accent);
+        text-decoration: underline solid var(--q-border-strong);
+        text-decoration-thickness: var(--q-border-w);
+        text-underline-offset: 2px;
+        border-radius: var(--q-radius-xs);
+        transition-property: color, text-decoration-color, background-color;
+        transition-duration: var(--q-dur-out);
+        transition-timing-function: var(--q-ease);
       }
+      .q-link:hover {
+        color: var(--q-accent-hover);
+        text-decoration-color: currentColor;
+        transition-duration: var(--q-dur-in);
+      }
+      .q-link:active {
+        background-color: var(--q-bg-active);
+        transition-duration: var(--q-dur-press);
+      }
+      .q-link:focus-visible {
+        outline-offset: var(--q-focus-offset-link);
+      }
+
+      /* Hero action buttons */
       .btn {
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        gap: 7px;
-        min-height: 44px;
-        padding-inline: 20px;
-        border: 1px solid transparent;
-        border-radius: 6px;
-        font-size: 1rem;
-        font-weight: 600;
-        line-height: 1.2;
+        gap: 8px;
+        height: var(--q-land-control-h);
+        padding-inline: 24px;
+        border: var(--q-border-w) solid transparent;
+        border-radius: var(--q-radius-sm);
+        font-size: var(--q-land-text-body);
+        font-weight: 500;
+        line-height: var(--q-land-leading-body);
         text-decoration: none;
         white-space: nowrap;
-        transition:
-          background-color 120ms ease,
-          border-color 120ms ease;
+        cursor: pointer;
+        transition-property: background-color, border-color, color, transform;
+        transition-duration: var(--q-dur-out);
+        transition-timing-function: var(--q-ease);
       }
-      .btn svg {
-        flex: none;
-        width: 17px;
-        height: 17px;
+      .btn:active {
+        transform: translateY(var(--q-press-shift));
+        transition-duration: var(--q-dur-press);
       }
       .btn-primary {
-        border-color: var(--accent-fill);
-        background: var(--accent-fill);
-        color: var(--on-accent);
+        background-color: var(--q-accent-fill);
+        background-image: var(--q-grad-fill);
+        color: var(--q-ink-on-accent);
       }
       .btn-primary:hover {
-        border-color: var(--accent-fill-hover);
-        background: var(--accent-fill-hover);
-        color: var(--on-accent);
+        background-color: var(--q-accent-fill-hover);
+        color: var(--q-ink-on-accent);
+        transition-duration: var(--q-dur-in);
       }
-      .btn-primary:focus-visible {
-        box-shadow: inset 0 0 0 2px var(--on-accent);
+      .btn-primary:active {
+        background-color: var(--q-accent-fill-active);
       }
       .btn-secondary {
-        border-color: var(--rule-strong);
-        background: var(--ground);
-        color: var(--ink);
+        border-color: var(--q-border-strong);
+        background-color: transparent;
+        color: var(--q-ink-primary);
       }
       .btn-secondary:hover {
-        background: var(--bench);
-        color: var(--ink);
+        background-color: var(--q-bg-hover);
+        color: var(--q-ink-primary);
+        transition-duration: var(--q-dur-in);
       }
+      .btn-secondary:active {
+        background-color: var(--q-bg-active);
+      }
+      .btn-secondary > .q-icon {
+        color: currentColor;
+      }
+
       /* Masthead */
       .masthead {
-        border-bottom: 1px solid var(--rule);
+        border-block-end: var(--q-border-w) solid var(--q-border-subtle);
       }
       .masthead-in {
         display: flex;
-        flex-wrap: wrap;
         align-items: center;
         justify-content: space-between;
-        gap: 4px 20px;
+        gap: 4px 24px;
         min-height: 64px;
         padding-block: 8px;
       }
       .brand {
-        font-family: var(--serif);
         display: inline-flex;
         align-items: center;
-        gap: 11px;
-        font-size: 1.6rem;
+        gap: 12px;
+        color: var(--q-ink-primary);
+        font-family: var(--q-font-wordmark);
+        font-weight: var(--q-land-weight-wordmark);
+        font-size: var(--q-land-text-wordmark);
         line-height: 1;
-        letter-spacing: -0.01em;
         text-decoration: none;
+        border-radius: var(--q-radius-sm);
       }
       .brand:hover {
-        color: inherit;
+        color: var(--q-ink-primary);
       }
       .mark {
         display: block;
         flex: none;
+        width: 32px;
+        height: 32px;
       }
       .mark-tile {
-        fill: var(--accent-fill);
+        fill: var(--q-accent-fill);
       }
       /* Verso paper has a missing hue, so the mix keeps the tile's hue (buttons.module.css .brandTileMull). */
       .mark-mull {
-        fill: color-mix(in oklch, var(--accent-fill) 42%, oklch(0.9071 0.0293 none));
+        fill: color-mix(in oklch, var(--q-accent-fill) 42%, oklch(0.9071 0.0293 none));
       }
       .masthead-cta {
         display: flex;
         align-items: center;
-        gap: 22px;
-        margin-left: auto;
-        font-size: 1.0625rem;
+        gap: 4px;
+        margin-inline-end: -12px;
       }
-      .theme {
+      .icon-btn {
         position: relative;
         display: grid;
         place-items: center;
-        width: 36px;
-        height: 36px;
-        margin-right: -6px;
-        border-radius: 3px;
-        color: var(--ink-2);
+        width: var(--q-land-control-h);
+        height: var(--q-land-control-h);
+        border-radius: var(--q-radius-sm);
+        color: var(--q-ink-secondary);
         cursor: pointer;
+        list-style: none;
+        transition-property: background-color, color;
+        transition-duration: var(--q-dur-out);
+        transition-timing-function: var(--q-ease);
       }
-      .theme:hover {
-        color: var(--ink);
+      .icon-btn::-webkit-details-marker {
+        display: none;
       }
-      .theme:has(:focus-visible) {
-        outline: 2px solid var(--accent);
-        outline-offset: 2px;
+      .icon-btn:hover,
+      .lang-menu[open] > .icon-btn {
+        background-color: var(--q-bg-hover);
+        color: var(--q-ink-primary);
+        transition-duration: var(--q-dur-in);
       }
       .theme input {
         position: absolute;
@@ -333,398 +501,381 @@
         height: 1px;
         opacity: 0;
       }
+      .theme:has(:focus-visible) {
+        outline: var(--q-focus-w) solid var(--q-focus-ring);
+        outline-offset: var(--q-focus-offset);
+      }
       .theme .moon {
         display: var(--moon);
       }
       .theme .sun {
         display: var(--sun);
       }
-      /* Language menu: a native <details> of plain links, so it works with no script.
-         landing-locale.js only adds closing on Escape and on a click outside. */
+
+      /* Language menu: a native <details> of plain links, working without script.
+         landing-locale.js adds closing on Escape and on outside click. */
       .lang-menu {
         position: relative;
-        margin-left: -14px;
-        margin-right: -6px;
-      }
-      .lang-menu summary {
-        display: grid;
-        place-items: center;
-        width: 36px;
-        height: 36px;
-        border-radius: 3px;
-        color: var(--ink-2);
-        cursor: pointer;
-        list-style: none;
-      }
-      .lang-menu summary::-webkit-details-marker {
-        display: none;
-      }
-      .lang-menu summary:hover,
-      .lang-menu[open] summary {
-        color: var(--ink);
-      }
-      .lang-menu summary:focus-visible {
-        outline: 2px solid var(--accent);
-        outline-offset: 2px;
-        border-radius: 3px;
       }
       .lang-list {
         position: absolute;
-        top: calc(100% + 8px);
-        right: 0;
+        inset-block-start: calc(100% + 8px);
+        inset-inline-end: 0;
         z-index: 30;
-        min-width: 11em;
+        min-width: 176px;
         max-width: calc(100vw - 36px);
         margin: 0;
-        padding: 6px;
+        padding: 4px;
         list-style: none;
-        border: 1px solid var(--rule-strong);
-        border-radius: 4px;
-        background: var(--ground);
-        box-shadow:
-          0 1px 2px light-dark(rgba(40, 30, 18, 0.1), rgba(0, 0, 0, 0.45)),
-          0 10px 28px light-dark(rgba(40, 30, 18, 0.14), rgba(0, 0, 0, 0.5));
-        line-height: 1.3;
+        border: var(--q-border-w) solid var(--q-border-strong);
+        border-radius: var(--q-radius-md);
+        background-color: var(--q-bg-surface);
+        box-shadow: var(--q-shadow-md);
+        font-size: var(--q-land-text-small);
+        line-height: var(--q-land-leading-small);
       }
       .lang-list a {
         display: flex;
         align-items: center;
-        gap: 10px;
-        padding: 7px 14px 8px 10px;
-        border-radius: 3px;
-        color: var(--ink-2);
+        gap: 8px;
+        padding: 8px 12px;
+        border-radius: var(--q-radius-sm);
+        color: var(--q-ink-secondary);
         text-decoration: none;
         white-space: nowrap;
       }
-      /* The dot marks the language of this page. */
       .lang-list a::before {
         content: '';
         flex: none;
-        width: 5px;
-        height: 5px;
-        border-radius: 50%;
+        width: 4px;
+        height: 4px;
+        border-radius: var(--q-radius-round);
       }
       .lang-list a[aria-current='page'] {
-        color: var(--ink);
+        color: var(--q-ink-primary);
+        font-weight: 500;
       }
       .lang-list a[aria-current='page']::before {
-        background: var(--accent);
+        background-color: var(--q-accent);
       }
       .lang-list a:hover {
-        background: var(--bench);
-        color: var(--ink);
+        background-color: var(--q-bg-hover);
+        color: var(--q-ink-primary);
       }
       .lang-list a:focus-visible {
         outline-offset: -2px;
       }
 
+      /* Hero: five-track grid so the bench band runs from the stage track to the window's right
+         edge while the paper aligns to the content column's right edge. */
       .hero {
+        container-type: inline-size;
         display: grid;
-        grid-template-columns: minmax(0, 0.82fr) minmax(0, 1.18fr);
-        align-items: center;
-        gap: clamp(32px, 4.5vw, 64px);
-        padding-block: clamp(36px, 6vh, 72px) clamp(48px, 8vh, 88px);
+        grid-template-columns:
+          minmax(0, 1fr)
+          minmax(0, calc((var(--x-wrap) - var(--x-gap)) * 0.41))
+          var(--x-gap)
+          minmax(0, calc((var(--x-wrap) - var(--x-gap)) * 0.59))
+          minmax(0, 1fr);
+      }
+      .hero-copy {
+        grid-column: 2;
+        align-self: center;
+        padding-block: 48px 64px;
+        min-width: 0;
       }
       h1 {
-        font-family: var(--serif);
         margin: 0;
+        font-family: var(--q-font-display);
+        font-weight: var(--q-land-weight-display);
+        font-size: var(--q-land-text-h1);
+        line-height: var(--q-land-leading-h1);
+        letter-spacing: var(--q-land-tracking-h1);
         text-wrap: balance;
-        font-size: clamp(2.75rem, 5.3vw, 4.6rem);
-        font-weight: 400;
-        line-height: 1;
-        letter-spacing: -0.03em;
       }
       .lead {
         max-width: 34ch;
-        margin-top: 22px;
-        color: var(--ink-2);
-        font-size: 1.125rem;
-        line-height: 1.55;
+        margin-block-start: 24px;
+        color: var(--q-ink-secondary);
+        font-size: var(--q-land-text-lead);
+        line-height: var(--q-land-leading-lead);
         text-wrap: pretty;
       }
       .cta-row {
         display: flex;
         flex-wrap: wrap;
         align-items: center;
-        gap: 10px 12px;
-        margin-top: 28px;
-      }
-      .link-cta {
-        display: inline-flex;
-        align-items: center;
-        min-height: 44px;
-        padding-inline: 2px;
-        margin-left: 4px;
-        border-radius: 6px;
-        font-size: 1rem;
-        font-weight: 500;
-        text-underline-offset: 0.25em;
-      }
-      .link-cta:hover {
-        text-decoration-thickness: 2px;
+        gap: 12px;
+        margin-block-start: 32px;
       }
       .note {
-        margin-top: 18px;
-        color: var(--ink-3);
-        font-size: 0.9286rem;
+        margin-block-start: 16px;
+        color: var(--q-ink-muted);
+        font-size: var(--q-land-text-small);
+        line-height: var(--q-land-leading-small);
+        text-wrap: pretty;
       }
 
-      /* The stage: the typeset spread below, the imposed sheet above, mixed along a tilted seam at
-         --wipe (percent of the stage width). The top layer is masked by a 300%-wide gradient tile
-         whose centre line is the seam, so the feather keeps its width while the seam moves. The
-         sliver is the only backdrop-filter: a 1px blur over the already mixed pixels on the seam.
-         landing-wipe.js moves --wipe; without it the seam rests at 50%. */
-      @property --wipe {
-        syntax: '<percentage>';
-        inherits: true;
-        initial-value: 50%;
-      }
-      @keyframes wp-breathe {
-        0% {
-          --wipe: 50%;
-          animation-timing-function: cubic-bezier(0.61, 1, 0.88, 1);
-        }
-        25% {
-          --wipe: 64%;
-          animation-timing-function: cubic-bezier(0.37, 0, 0.63, 1);
-        }
-        75% {
-          --wipe: 36%;
-          animation-timing-function: cubic-bezier(0.12, 0, 0.39, 0);
-        }
-        100% {
-          --wipe: 50%;
-        }
-      }
-      .wp-stage {
-        /* Both images share one 1520 x 1065 frame with the paper box at the same place. */
-        --wp-ratio: 1520 / 1065;
-        --wp-pad-x: 28px;
-        --wp-pad-top: 26px;
-        --wp-pad-bottom: 36px;
-        --feather: 4.5cqw;
-        --tilt: 10deg;
-        --sliver: 3.5cqw;
-        --blur: 1px;
+      /* Bench band with static endpaper drawing (.q-ground-endpaper) and pool of light. */
+      .hero-band {
+        grid-column: 4 / 6;
         position: relative;
-        isolation: isolate;
+        display: grid;
+        place-items: center;
+        padding-block: 64px;
+        padding-inline: var(--x-gap) max(24px, (100cqi - 1120px) / 2);
         overflow: hidden;
+        min-width: 0;
+        background-color: var(--q-bg-workbench);
+        background-image: var(--q-grad-bench);
+      }
+
+      /* Hero stage: flat paper on --q-bg-paper, hard tilted seam, click-and-drag slider only. */
+      .wp-stage {
+        --x-tilt: 10deg;
+        position: relative;
+        width: 100%;
+        transition: --wipe var(--q-dur-move) var(--q-ease);
+      }
+      .wp-stage.is-dragging {
+        transition: none;
+      }
+      .wp-paper {
         container-type: inline-size;
-        border: 1px solid var(--rule);
-        border-radius: 10px;
-        background: var(--bench);
-        touch-action: pan-y;
-        cursor: ew-resize;
-        user-select: none;
-        -webkit-user-select: none;
-        transition: --wipe 480ms cubic-bezier(0.22, 0.61, 0.36, 1);
-      }
-      .wp-stage[data-mode='rest'] {
-        transition-duration: 1.2s;
-        transition-timing-function: cubic-bezier(0.37, 0, 0.63, 1);
-      }
-      .wp-stage[data-mode='pinned'] {
-        transition-duration: 720ms;
-      }
-      .wp-stage.is-idle {
-        animation: wp-breathe 14s infinite;
-      }
-      .wp-stage:focus-visible {
-        outline: 2px solid var(--accent);
-        outline-offset: 3px;
-      }
-      /* Sizer: the frame ratio plus the plate margins sets the stage height. */
-      .wp-stage::before {
-        content: '';
-        display: block;
-        aspect-ratio: var(--wp-ratio);
-        margin: var(--wp-pad-top) var(--wp-pad-x) var(--wp-pad-bottom);
-      }
-      .wp-frame {
-        position: absolute;
-        inset: 0;
-        overflow: hidden;
+        position: relative;
+        width: 100%;
+        aspect-ratio: 296 / 210;
+        background-color: var(--q-bg-paper);
+        border-radius: var(--q-radius-paper);
+        box-shadow: var(--q-shadow-paper-bench);
       }
       .wp-layer {
         position: absolute;
         inset: 0;
-        display: grid;
-        grid-template: minmax(0, 1fr) / minmax(0, 1fr);
-        padding: var(--wp-pad-top) var(--wp-pad-x) var(--wp-pad-bottom);
-      }
-      .wp-layer figure {
         margin: 0;
-        min-width: 0;
-        min-height: 0;
+        overflow: hidden;
+        background-color: var(--q-bg-paper);
       }
-      .wp-layer img {
-        display: block;
-        width: 100%;
+      /* Both 1520x1065 plates share a 1480x1050 (296:210) paper box starting at (20, 5), so
+         cropping to that box removes baked fore-edges and multiplies both cleanly onto cream. */
+      .wp-shot {
+        position: absolute;
+        inset-inline-start: calc(-20 / 1480 * 100%);
+        inset-block-start: calc(-5 / 1050 * 100%);
+        width: calc(1520 / 1480 * 100%);
+        max-width: none;
         height: auto;
-        filter: var(--shot-filter);
+        display: block;
+        mix-blend-mode: multiply;
       }
       .wp-top {
-        position: absolute;
-        inset: 0;
-        pointer-events: none;
-      }
-      .wp-top > .wp-layer {
-        background: var(--bench);
-        -webkit-mask: linear-gradient(calc(90deg + var(--tilt)), transparent calc(50% - var(--feather)), #000 calc(50% + var(--feather))) no-repeat;
-        mask: linear-gradient(calc(90deg + var(--tilt)), transparent calc(50% - var(--feather)), #000 calc(50% + var(--feather))) no-repeat;
-        -webkit-mask-size: 300% 100%;
-        mask-size: 300% 100%;
-        -webkit-mask-position: calc(75% - var(--wipe) / 2) 0;
-        mask-position: calc(75% - var(--wipe) / 2) 0;
-      }
-      .wp-sliver {
-        position: absolute;
-        inset: 0;
-        pointer-events: none;
-        -webkit-backdrop-filter: blur(var(--blur));
-        backdrop-filter: blur(var(--blur));
-        -webkit-mask: linear-gradient(calc(90deg + var(--tilt)), transparent calc(50% - var(--sliver) / 2), #000 50%, transparent calc(50% + var(--sliver) / 2)) no-repeat;
-        mask: linear-gradient(calc(90deg + var(--tilt)), transparent calc(50% - var(--sliver) / 2), #000 50%, transparent calc(50% + var(--sliver) / 2)) no-repeat;
-        -webkit-mask-size: 300% 100%;
-        mask-size: 300% 100%;
-        -webkit-mask-position: calc(75% - var(--wipe) / 2) 0;
-        mask-position: calc(75% - var(--wipe) / 2) 0;
+        --x-run: calc(tan(var(--x-tilt)) * 105 / 296 * 100%);
+        clip-path: polygon(
+          calc(var(--wipe) + var(--x-run)) 0,
+          100% 0,
+          100% 100%,
+          calc(var(--wipe) - var(--x-run)) 100%
+        );
       }
 
-      /* Questions */
+      /* Seam slider: tilted hit strip carrying the 1px cut line and upright circular grip. */
+      .seam-hit {
+        position: absolute;
+        inset-inline-start: var(--wipe);
+        inset-block-start: 50%;
+        z-index: 1;
+        display: grid;
+        place-items: center;
+        width: max(24px, var(--q-hit-min));
+        height: calc(100% / cos(var(--x-tilt)));
+        transform: translate(-50%, -50%) rotate(var(--x-tilt));
+        cursor: ew-resize;
+        touch-action: pan-y;
+        user-select: none;
+        -webkit-user-select: none;
+      }
+      .seam-hit:focus,
+      .seam-hit:focus-visible {
+        outline: none;
+        box-shadow: none;
+      }
+      .seam-line {
+        position: absolute;
+        inset-block: 0;
+        inset-inline-start: 50%;
+        width: var(--q-border-w);
+        background-color: var(--q-paper-spine);
+        transform: translateX(-50%);
+        pointer-events: none;
+      }
+      .seam-grip {
+        position: relative;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 32px;
+        height: 32px;
+        border: var(--q-border-w) solid var(--q-paper-spine);
+        border-radius: var(--q-radius-round);
+        background-color: var(--q-bg-paper);
+        color: var(--q-paper-ink-secondary);
+        transform: rotate(calc(-1 * var(--x-tilt)));
+        pointer-events: none;
+        transition-property: border-color, color, background-color;
+        transition-duration: var(--q-dur-out);
+        transition-timing-function: var(--q-ease);
+      }
+      .seam-hit:hover > .seam-grip {
+        border-color: var(--q-paper-ink-muted);
+        color: var(--q-paper-ink);
+        transition-duration: var(--q-dur-in);
+      }
+      .wp-stage.is-dragging .seam-grip {
+        border-color: var(--q-paper-ink);
+        color: var(--q-paper-ink);
+        transition-duration: var(--q-dur-press);
+      }
+      /* Keyboard-only focus ring around the grip in paper ink (pointer focus sets .is-pointer). */
+      .seam-hit:focus-visible:not(.is-pointer) > .seam-grip {
+        outline: var(--q-focus-w) solid var(--q-paper-ink);
+        outline-offset: var(--q-focus-offset-mark);
+      }
+
+      /* Questions: no top hairline (the bench band ends the hero). */
       .sec {
         display: grid;
         grid-template-columns: minmax(0, 0.82fr) minmax(0, 1.18fr);
-        gap: clamp(20px, 5vw, 72px);
-        padding-block: clamp(32px, 6vw, 64px);
-        border-top: 1px solid var(--rule);
+        gap: var(--x-gap);
+        padding-block: 64px;
       }
       h2 {
         margin: 0;
-        font-family: var(--serif);
-        font-size: clamp(1.8rem, 3.2vw, 2.5rem);
-        font-weight: 400;
-        line-height: 1.1;
+        font-family: var(--q-font-display);
+        font-weight: var(--q-land-weight-display);
+        font-size: var(--q-land-text-h2);
+        line-height: var(--q-land-leading-h2);
       }
       .faq {
         min-width: 0;
       }
       .faq details {
-        border-bottom: 1px solid var(--rule);
+        border-block-end: var(--q-border-w) solid var(--q-border-subtle);
       }
       .faq details:first-child {
-        border-top: 1px solid var(--rule);
+        border-block-start: var(--q-border-w) solid var(--q-border-subtle);
       }
       .faq summary {
         display: flex;
-        align-items: baseline;
+        align-items: center;
         justify-content: space-between;
         gap: 24px;
-        padding: 16px 2px 17px;
-        border-radius: 4px;
-        font-size: 1rem;
-        line-height: 1.35;
+        padding: 16px 2px;
+        border-radius: var(--q-radius-sm);
         cursor: pointer;
         list-style: none;
+        transition-property: color;
+        transition-duration: var(--q-dur-out);
+        transition-timing-function: var(--q-ease);
       }
       .faq summary::-webkit-details-marker {
         display: none;
       }
-      .faq summary::after {
-        content: '+';
-        flex: none;
-        width: 1em;
-        color: var(--accent);
-        font-size: 1.15rem;
-        line-height: 1;
-        text-align: center;
-        transition: transform 160ms ease;
+      .faq summary > .q-icon {
+        color: var(--q-ink-secondary);
+        transition: transform var(--q-dur-in) var(--q-ease);
       }
-      .faq details[open] summary::after {
+      .faq details[open] > summary > .q-icon {
         transform: rotate(45deg);
       }
       .faq summary:hover {
-        color: var(--accent);
+        color: var(--q-accent);
+        transition-duration: var(--q-dur-in);
       }
-      .faq details p {
-        max-width: 38em;
-        padding: 0 2px 22px;
-        color: var(--ink-2);
+      .faq details > p {
+        max-width: var(--q-measure);
+        padding: 0 2px 24px;
+        color: var(--q-ink-secondary);
       }
-      .faq details p + p {
-        margin-top: -12px;
+      .faq details > p + p {
+        margin-block-start: -12px;
       }
 
       /* Footer */
       .foot {
-        padding: 22px 0 44px;
-        border-top: 1px solid var(--rule);
-        font-size: 0.8125rem;
-        color: var(--ink-2);
+        padding-block: 24px 48px;
+        border-block-start: var(--q-border-w) solid var(--q-border-subtle);
+        color: var(--q-ink-secondary);
+        font-size: var(--q-land-text-small);
+        line-height: var(--q-land-leading-small);
       }
       .foot nav {
         display: flex;
         flex-wrap: wrap;
-        gap: 6px 24px;
+        gap: 8px 24px;
       }
+      .foot a {
+        color: inherit;
+        text-decoration-line: underline;
+        text-decoration-thickness: var(--q-border-w);
+        text-decoration-color: var(--q-border-strong);
+        text-underline-offset: 4px;
+        border-radius: var(--q-radius-xs);
+      }
+      .foot a:hover {
+        color: var(--q-accent);
+        text-decoration-color: currentColor;
+      }
+
       @media (max-width: 1100px) {
-        .link-cta {
-          margin-left: 0;
+        :root {
+          --x-gap: 48px;
+        }
+        .hero-band {
+          padding-block: 48px;
         }
       }
       @media (max-width: 760px) {
-        .wrap {
-          width: min(560px, 100% - 48px);
-        }
-        .hero,
-        .sec {
-          grid-template-columns: minmax(0, 1fr);
+        :root {
+          --x-wrap: min(560px, 100% - 48px);
         }
         .hero {
-          padding-block: 32px 48px;
-          gap: 32px;
+          grid-template-columns: minmax(0, 1fr) minmax(0, var(--x-wrap)) minmax(0, 1fr);
         }
-        .wp-stage {
-          --wp-pad-x: 18px;
-          --wp-pad-top: 18px;
-          --wp-pad-bottom: 28px;
+        .hero-copy {
+          padding-block: 32px;
+        }
+        .hero-band {
+          grid-column: 1 / -1;
+          padding: 24px;
+        }
+        .sec {
+          grid-template-columns: minmax(0, 1fr);
+          gap: 24px;
+          padding-block: 32px;
         }
       }
       @media (max-width: 420px) {
-        .wrap {
-          width: calc(100% - 40px);
-        }
-        .hero {
-          padding-block: 26px 40px;
-          gap: 26px;
+        .hero-copy {
+          padding-block: 24px;
         }
         .lead {
-          margin-top: 16px;
-          font-size: 1.0625rem;
+          margin-block-start: 16px;
         }
         .cta-row {
-          margin-top: 22px;
+          margin-block-start: 24px;
         }
-        .cta-row .btn {
+        .cta-row > .btn {
           flex: 1 1 auto;
         }
         .note {
-          margin-top: 12px;
-        }
-        .wp-stage {
-          --wp-pad-x: 12px;
-          --wp-pad-top: 14px;
-          --wp-pad-bottom: 22px;
-          --feather: 30px;
-          border-radius: 6px;
+          margin-block-start: 12px;
         }
       }
       @media (prefers-reduced-motion: reduce) {
-        * {
+        *,
+        *::before,
+        *::after {
           transition: none !important;
-        }
-        .wp-stage.is-idle {
-          animation: none;
         }
       }
     </style>
@@ -733,71 +884,92 @@
     <header class="masthead">
       <div class="wrap masthead-in">
         <a href="/" class="brand">
-          <svg class="mark" viewBox="0 0 64 64" width="30" height="30" aria-hidden="true" focusable="false"><rect class="mark-tile" width="64" height="64" rx="14" /><path d="M10 15 30 21V49L10 43Z" fill="#fff9f0" /><path d="M54 15 34 21V49L54 43Z" fill="#eadfcb" /><path class="mark-mull" d="M24 22.2 27 20.1 30 21H34L37 20.1 40 22.2V44.2L37 48.1 34 49H30L27 48.1 24 44.2Z" /></svg>
+          <svg class="mark" viewBox="0 0 64 64" width="32" height="32" aria-hidden="true" focusable="false"><rect class="mark-tile" width="64" height="64" rx="14" /><path d="M10 15 30 21V49L10 43Z" fill="#fff9f0" /><path d="M54 15 34 21V49L54 43Z" fill="#eadfcb" /><path class="mark-mull" d="M24 22.2 27 20.1 30 21H34L37 20.1 40 22.2V44.2L37 48.1 34 49H30L27 48.1 24 44.2Z" /></svg>
           <span>Quire</span>
         </a>
         <div class="masthead-cta">
-          <label class="theme" data-i18n-attr="title:nav.theme">
+          <label class="icon-btn theme" data-i18n-attr="title:nav.theme">
             <input type="checkbox" id="theme" autocomplete="off" data-i18n-attr="aria-label:nav.theme" />
-            <svg class="moon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M20 14.4A8.2 8.2 0 0 1 9.6 4 8.2 8.2 0 1 0 20 14.4Z" />
+            <svg class="q-icon moon" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">
+              <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
             </svg>
-            <svg class="sun" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <svg class="q-icon sun" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">
               <circle cx="12" cy="12" r="4" />
-              <path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.5 1.5M17.2 17.2l1.5 1.5M5.3 18.7l1.5-1.5M17.2 6.8l1.5-1.5" />
+              <path d="M12 2v2" />
+              <path d="M12 20v2" />
+              <path d="m4.93 4.93 1.41 1.41" />
+              <path d="m17.66 17.66 1.41 1.41" />
+              <path d="M2 12h2" />
+              <path d="M20 12h2" />
+              <path d="m6.34 17.66-1.41 1.41" />
+              <path d="m19.07 4.93-1.41 1.41" />
             </svg>
           </label>
           <details class="lang-menu" data-testid="landing-lang-switcher">
-            <summary data-i18n-attr="title:nav.language; aria-label:nav.language">
-              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="m5 8 6 6M4 14l6-6 2-3M2 5h12M7 2h1M22 22l-5-10-5 10M14 18h6" />
+            <summary class="icon-btn" data-i18n-attr="title:nav.language; aria-label:nav.language">
+              <svg class="q-icon" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">
+                <path d="m5 8 6 6" />
+                <path d="m4 14 6-6 2-3" />
+                <path d="M2 5h12" />
+                <path d="M7 2h1" />
+                <path d="m22 22-5-10-5 10" />
+                <path d="M14 18h6" />
               </svg>
             </summary>
             <ul class="lang-list">
               <!-- lang-switcher -->
             </ul>
           </details>
-
         </div>
       </div>
     </header>
 
     <main>
-      <div class="wrap hero">
-        <div>
+      <div class="hero">
+        <div class="hero-copy">
           <h1 data-i18n="hero.h1"></h1>
           <p class="lead" data-i18n="hero.lead"></p>
           <div class="cta-row">
             <a href="/studio" class="btn btn-primary" data-testid="landing-open-studio" data-i18n="hero.openStudio"></a>
             <a href="/download" class="btn btn-secondary" data-testid="landing-download-app">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <svg class="q-icon" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false">
                 <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                <path d="m7 10 5 5 5-5" />
-                <path d="M12 15V3" />
+                <polyline points="7 10 12 15 17 10" />
+                <line x1="12" x2="12" y1="15" y2="3" />
               </svg>
               <span data-i18n="hero.download"></span>
             </a>
-            <a href="/studio?tutorial=1" class="link-cta" data-testid="landing-try-tutorial" data-i18n="hero.tryTutorial"></a>
           </div>
           <p class="note" data-i18n="hero.note"></p>
         </div>
-        <div class="wp-stage" data-wipe role="group" tabindex="0" data-i18n-attr="aria-label:hero.spreadAlt">
-          <div class="wp-frame" data-wipe-frame>
-            <div class="wp-layer">
-              <figure class="shot-frame">
-                <img src="/screenshots/typeset-spread.webp?v=2" data-paper data-i18n-attr="alt:hero.spreadAlt" width="1520" height="1065" fetchpriority="high" />
+        <div class="hero-band q-ground-endpaper">
+          <div class="wp-stage" data-wipe>
+            <div class="wp-paper" data-wipe-frame>
+              <figure class="wp-layer shot-frame">
+                <img class="wp-shot" src="/screenshots/typeset-spread.webp?v=2" data-paper data-i18n-attr="alt:hero.spreadAlt" width="1520" height="1065" fetchpriority="high" />
               </figure>
-            </div>
-            <div class="wp-top">
-              <div class="wp-layer">
-                <figure class="sheet-frame">
-                  <img src="/screenshots/octavo-sheet.webp" data-paper data-i18n-attr="alt:hero.sheetAlt" width="1520" height="1065" />
-                </figure>
+              <figure class="wp-layer wp-top sheet-frame">
+                <img class="wp-shot" src="/screenshots/octavo-sheet.webp" data-paper data-i18n-attr="alt:hero.sheetAlt" width="1520" height="1065" />
+              </figure>
+              <div
+                class="seam-hit"
+                data-wipe-handle
+                role="slider"
+                tabindex="0"
+                aria-orientation="horizontal"
+                data-i18n-attr="aria-label:hero.seam; title:hero.seamTip"
+                aria-valuemin="24"
+                aria-valuemax="76"
+                aria-valuenow="50"
+              >
+                <span class="seam-line" aria-hidden="true"></span>
+                <span class="seam-grip" aria-hidden="true">
+                  <svg class="q-icon" viewBox="0 0 24 24" width="12" height="12" aria-hidden="true" focusable="false"><path d="m15 18-6-6 6-6" /></svg>
+                  <svg class="q-icon" viewBox="0 0 24 24" width="12" height="12" aria-hidden="true" focusable="false"><path d="m9 18 6-6-6-6" /></svg>
+                </span>
               </div>
             </div>
-            <div class="wp-sliver" aria-hidden="true"></div>
           </div>
-          <span class="sr-only" role="status" aria-live="polite" data-wipe-status></span>
         </div>
       </div>
 
@@ -805,21 +977,45 @@
         <h2 id="h-faq" data-i18n="faq.heading"></h2>
         <div class="faq">
           <details>
-            <summary data-i18n="faq.q1"></summary>
+            <summary>
+              <span data-i18n="faq.q1"></span>
+              <svg class="q-icon" viewBox="0 0 24 24" width="12" height="12" aria-hidden="true" focusable="false">
+                <path d="M5 12h14" />
+                <path d="M12 5v14" />
+              </svg>
+            </summary>
             <p data-i18n="faq.a1"></p>
           </details>
           <details>
-            <summary data-i18n="faq.q2"></summary>
+            <summary>
+              <span data-i18n="faq.q2"></span>
+              <svg class="q-icon" viewBox="0 0 24 24" width="12" height="12" aria-hidden="true" focusable="false">
+                <path d="M5 12h14" />
+                <path d="M12 5v14" />
+              </svg>
+            </summary>
             <p data-i18n="faq.a2"></p>
           </details>
           <details>
-            <summary data-i18n="faq.q3"></summary>
+            <summary>
+              <span data-i18n="faq.q3"></span>
+              <svg class="q-icon" viewBox="0 0 24 24" width="12" height="12" aria-hidden="true" focusable="false">
+                <path d="M5 12h14" />
+                <path d="M12 5v14" />
+              </svg>
+            </summary>
             <p data-i18n="faq.a3"></p>
           </details>
           <details>
-            <summary data-i18n="faq.q4"></summary>
+            <summary>
+              <span data-i18n="faq.q4"></span>
+              <svg class="q-icon" viewBox="0 0 24 24" width="12" height="12" aria-hidden="true" focusable="false">
+                <path d="M5 12h14" />
+                <path d="M12 5v14" />
+              </svg>
+            </summary>
             <p data-i18n="faq.a4"></p>
-            <p><a href="%QUIRE_REPO_URL%/issues/new/choose" rel="noopener" data-i18n="faq.a4Link"></a></p>
+            <p><a class="q-link" href="%QUIRE_REPO_URL%/issues/new/choose" rel="noopener" data-i18n="faq.a4Link"></a></p>
           </details>
         </div>
       </section>
@@ -829,6 +1025,7 @@
       <nav data-i18n-attr="aria-label:footer.navAria">
         <a href="/studio" data-i18n="hero.openStudio"></a>
         <a href="/download" data-i18n="hero.download"></a>
+        <a href="/studio?tutorial=1" data-testid="landing-try-tutorial" data-i18n="hero.tryTutorial"></a>
         <a href="%QUIRE_REPO_URL%" rel="noopener" data-i18n="footer.github"></a>
         <a href="https://www.slopmanifesto.com/" target="_blank" rel="noopener noreferrer" data-i18n="footer.manifesto"></a>
       </nav>

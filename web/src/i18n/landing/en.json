@@ -19,6 +19,8 @@
   "hero.tryTutorial": "Try the Tutorial",
   "hero.spreadAlt": "Pages 2 and 3 of The Canterville Ghost, typeset by Quire, with running heads and page numbers",
   "hero.sheetAlt": "The same pages on the back of an imposed Octavo sheet: eight pages in two rows, the top row upside down, with fold guides",
+  "hero.seam": "Compare spread and sheet",
+  "hero.seamTip": "Drag to compare",
 
   "faq.heading": "Questions",
   "faq.q1": "How is Quire different from Bookbinder-JS (bookbinding.js / bookbind.js)?",
