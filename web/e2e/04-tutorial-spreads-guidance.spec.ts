@@ -112,6 +112,32 @@ async function expectQuietGuide(page: Page, where: string) {
   });
 }
 
+/**
+ * The ring takes its target's shape: each ring corner is square where the target's is square and
+ * at least as round as the target's where it is rounded, so the outline never cuts a corner.
+ */
+async function expectRingShaped(page: Page, testId: string) {
+  await expect
+    .poll(() =>
+      page.evaluate((id) => {
+        const ring = document.querySelector<HTMLElement>('[data-testid="tutorial-ring"]');
+        const target = document.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+        if (!ring || !target) return 'missing';
+        const sides = ['TopLeft', 'TopRight', 'BottomRight', 'BottomLeft'] as const;
+        const px = (el: HTMLElement, side: (typeof sides)[number]) =>
+          Number.parseFloat(getComputedStyle(el)[`border${side}Radius`]);
+        return sides
+          .filter((side) => {
+            const t = px(target, side);
+            const r = px(ring, side);
+            return t > 0 ? r < t : r !== 0;
+          })
+          .join(',');
+      }, testId),
+    )
+    .toBe('');
+}
+
 /** The current step's checklist rows, in order, by `data-state`. */
 async function expectRows(page: Page, states: string[]) {
   await expect
@@ -241,6 +267,7 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await expect(page.getByTestId('tutorial-title')).toHaveText('Turn the pages');
     await expectRows(page, ['current', 'upcoming', 'upcoming']);
     await expectRingOn(page, 'btn-next-spread');
+    await expectRingShaped(page, 'btn-next-spread');
     await expectQuietGuide(page, 'step 1');
     await expectLayoutClean(page, 'step 1 rail at 1366');
 
@@ -321,6 +348,7 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await expectRingOn(page, 'options-section-heads');
     await page.getByTestId('options-section-heads').click();
     await expectRingOn(page, 'select-page-number-position');
+    await expectRingShaped(page, 'select-page-number-position');
     // The dialog opens beside the rail, which stays lit above the backdrop and reachable.
     await expect(dock).toHaveAttribute('data-lit', '');
     const [railBox, dialogBox] = [(await dock.boundingBox())!, (await bookOptions.boundingBox())!];

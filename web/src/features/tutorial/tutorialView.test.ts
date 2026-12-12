@@ -158,6 +158,19 @@ describe('tutorial pieces', () => {
     for (const piece of pieces) expect(render(piece)).not.toMatch(CALLOUT);
   });
 
+  it('marks exactly the setting values a step asks for, in its task and in its rows', () => {
+    const valueText = (html: string) =>
+      [...html.matchAll(/<(strong|span) class="[^"]*value[^"]*">([^<]*)<\/\1>/g)].map((m) => m[2]);
+    STEPS.forEach((step, index) => {
+      const values = step.rows.flatMap((row) => (row.labelParams?.value ? [t(row.labelParams.value)] : []));
+      const html = render(createElement(GuideBody, { state: state(index, 0), actions: ACTIONS }));
+      const marked = valueText(html);
+      // Each value shows marked once in the task and once in its row, and nothing else is marked.
+      expect([...new Set(marked)].sort(), step.id).toEqual([...new Set(values)].sort());
+      for (const value of values) expect(marked.filter((m) => m === value).length, value).toBe(2);
+    });
+  });
+
   it('renders plain task copy without a visible eyebrow or tinted task header', () => {
     const html = render(
       createElement(GuideBody, { state: state(0, 0), actions: ACTIONS, onFold: noop }),

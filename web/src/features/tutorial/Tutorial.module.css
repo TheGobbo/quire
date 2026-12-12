@@ -275,6 +275,12 @@
   font-weight: var(--q-weight-strong);
 }
 
+/* The setting value a row asks for, in the task and in every row label. */
+.value {
+  color: var(--q-accent);
+  font-weight: var(--q-weight-strong);
+}
+
 /* Row checklist and marks */
 
 .checks {
@@ -609,9 +615,10 @@
   max-height: min(58dvh, calc(100dvh - 190px));
 }
 
-/* Ring tutorial target: crisp 2px solid --q-accent at 2px offset, zero halo wash.
-   When the target itself carries an outward Halo keyboard focus mark, the ring steps inside
-   the control's edge so both marks stay legible without colliding. */
+/* Ring tutorial target: crisp 2px solid --q-accent at 2px offset, zero halo wash. Its corners
+   follow the target's own (set from script), so the ring never clips a rounded control or rounds
+   a square one. When the target itself carries an outward Halo keyboard focus mark, the ring
+   steps inside the control's edge so both marks stay legible without colliding. */
 .ring {
   position: fixed;
   inset: auto;
@@ -632,6 +639,35 @@
   outline-color: transparent;
   outline-offset: 0;
   box-shadow: inset 0 0 0 var(--q-border-w-strong) var(--q-target-ring);
+}
+
+/* One outward ping when the ring lands on a new target, after its glide (--ring-ping-delay). */
+.ring::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  outline: var(--q-border-w-strong) solid var(--q-target-ring);
+  outline-offset: var(--q-target-offset);
+  opacity: 0;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .ring::after {
+    animation: ringPing 900ms var(--q-ease) var(--ring-ping-delay, 0ms) 1 both;
+  }
+}
+
+@keyframes ringPing {
+  from {
+    outline-offset: var(--q-target-offset);
+    opacity: 0.85;
+  }
+  to {
+    outline-offset: 14px;
+    opacity: 0;
+  }
 }
 
 @media (prefers-reduced-motion: no-preference) {

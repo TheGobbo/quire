@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { type StudioStore, useStudioShallow } from '@/state/studioStore';
 import {
   dialogExitButton,
   scrollElementIntoContainer,
+  type TrackedBox,
   useTopLayer,
   useTrackedRect,
 } from '@/ui';
@@ -120,6 +121,130 @@ export function hasOutwardFocusHalo(el: Element | null): boolean {
   );
 }
 
+const GLIDE_MS = 320;
+/** A ring that left its target longer ago than this starts fresh at the next one. */
+const GLIDE_WINDOW_MS = 2000;
+
+/**
+ * Moves a ring that changed target from the old target's box to the new one, so the eye follows
+ * it instead of losing it, and holds its landing ping until it arrives. Only a change of `key`
+ * glides; a target that scrolls or resizes keeps its ring in step. Reduced motion jumps.
+ */
+export function useRingGlide(ringRef: RefObject<HTMLElement | null>, box: TrackedBox | null, key: string | null) {
+  const last = useRef<{ key: string; box: TrackedBox; leftAt: number | null } | null>(null);
+  useLayoutEffect(() => {
+    const el = ringRef.current;
+    if (!box || key === null || !el) {
+      if (last.current && last.current.leftAt === null) last.current.leftAt = performance.now();
+      return;
+    }
+    const prev = last.current;
+    last.current = { key, box, leftAt: null };
+    if (!prev || prev.key === key) return;
+    if (prev.leftAt !== null && performance.now() - prev.leftAt > GLIDE_WINDOW_MS) return;
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const frame = (b: TrackedBox) => ({
+      top: `${b.top}px`,
+      left: `${b.left}px`,
+      width: `${b.width}px`,
+      height: `${b.height}px`,
+    });
+    el.style.setProperty('--ring-ping-delay', `${GLIDE_MS}ms`);
+    el.animate([frame(prev.box), frame(box)], {
+      duration: GLIDE_MS,
+      easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)',
+    });
+  }, [ringRef, box, key]);
+}
+
+/** A box edge as `getBoundingClientRect` reports it. */
+export interface EdgeBox {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+/** One corner's horizontal and vertical radius, from a computed `border-*-radius` value. */
+function cornerRadius(value: string, width: number, height: number): [number, number] {
+  const parts = value.trim().split(/\s+/);
+  const length = (part: string | undefined, side: number) => {
+    if (!part) return 0;
+    const n = Number.parseFloat(part);
+    if (!Number.isFinite(n) || n <= 0) return 0;
+    return part.endsWith('%') ? (n / 100) * side : n;
+  };
+  return [length(parts[0], width), length(parts[1] ?? parts[0], height)];
+}
+
+/**
+ * The ring's `border-radius`, concentric with the target's own corners: each corner keeps the
+ * target's used radius (percentages resolved, oversized pill radii scaled down as CSS does) and
+ * grows by the ring's inset on that side, so the outline never clips a rounded control. A square
+ * corner stays square. Corners are given in CSS order: top-left, top-right, bottom-right,
+ * bottom-left.
+ */
+export function ringRadius(
+  target: EdgeBox,
+  ring: TrackedBox,
+  corners: readonly [string, string, string, string],
+): string {
+  const w = target.right - target.left;
+  const h = target.bottom - target.top;
+  if (w <= 0 || h <= 0) return '0px';
+  const [tl, tr, br, bl] = corners.map((c) => cornerRadius(c, w, h));
+  const fit = (side: number, a: number, b: number) => (a + b > side ? side / (a + b) : 1);
+  const scale = Math.min(
+    fit(w, tl[0], tr[0]),
+    fit(w, bl[0], br[0]),
+    fit(h, tl[1], bl[1]),
+    fit(h, tr[1], br[1]),
+  );
+  const inset = {
+    left: Math.max(0, target.left - ring.left),
+    top: Math.max(0, target.top - ring.top),
+    right: Math.max(0, ring.left + ring.width - target.right),
+    bottom: Math.max(0, ring.top + ring.height - target.bottom),
+  };
+  const grow = ([rx, ry]: [number, number], dx: number, dy: number) => {
+    const x = rx * scale;
+    const y = ry * scale;
+    if (x <= 0 || y <= 0) return '0px 0px';
+    return `${round(x + dx)}px ${round(y + dy)}px`;
+  };
+  const corner = [
+    grow(tl, inset.left, inset.top),
+    grow(tr, inset.right, inset.top),
+    grow(br, inset.right, inset.bottom),
+    grow(bl, inset.left, inset.bottom),
+  ].map((c) => c.split(' '));
+  return `${corner.map((c) => c[0]).join(' ')} / ${corner.map((c) => c[1]).join(' ')}`;
+}
+
+function round(n: number): number {
+  return Math.round(n * 100) / 100;
+}
+
+/** Gives the ring its target's corner shape whenever the ring's box changes. */
+function useRingShape(
+  ringRef: RefObject<HTMLElement | null>,
+  targetRef: RefObject<Element | null>,
+  box: TrackedBox | null,
+) {
+  useLayoutEffect(() => {
+    const ring = ringRef.current;
+    const target = targetRef.current;
+    if (!ring || !target || !box) return;
+    const cs = getComputedStyle(target);
+    ring.style.borderRadius = ringRadius(target.getBoundingClientRect(), box, [
+      cs.borderTopLeftRadius,
+      cs.borderTopRightRadius,
+      cs.borderBottomRightRadius,
+      cs.borderBottomLeftRadius,
+    ]);
+  }, [ringRef, targetRef, box]);
+}
+
 /**
  * Rings the control the current row asks for. It has no content, takes no clicks, and sits in
  * the top layer, so it shows on controls inside dialogs and full-screen sheets too.
@@ -174,5 +299,7 @@ export function TutorialRing() {
     },
   );
   useTopLayer(ringRef, box !== null, 1);
+  useRingGlide(ringRef, box, key);
+  useRingShape(ringRef, targetRef, box);
   return box ? <RingFrame ref={ringRef} box={box} focusOutside={focusOutside} /> : null;
 }

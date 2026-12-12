@@ -37,6 +37,35 @@ export function rowLabel(t: Translate, row: TutorialRow): string {
   return t(row.label, params);
 }
 
+/** Marks the setting value the learner must pick, apart from the control labels around it. */
+function ValueMark({ children }: { children: ReactNode }) {
+  return <span className={styles.value}>{children}</span>;
+}
+
+/** A row's label with its `{value}` placeholder rendered as the marked value. */
+function RowText({ row }: { row: TutorialRow }) {
+  const { t } = useI18n();
+  const valueKey = row.labelParams?.value;
+  if (!valueKey) return <>{rowLabel(t, row)}</>;
+  const slot = '\u0000';
+  const params = Object.fromEntries(
+    Object.entries(row.labelParams ?? {}).map(([name, key]) => [name, name === 'value' ? slot : t(key)]),
+  );
+  const [before, after = ''] = t(row.label, params).split(slot);
+  return (
+    <>
+      {before}
+      <ValueMark>{t(valueKey)}</ValueMark>
+      {after}
+    </>
+  );
+}
+
+/** Translated setting values the step's rows ask the learner to pick. */
+export function stepValues(t: Translate, step: TutorialStep): string[] {
+  return step.rows.flatMap((row) => (row.labelParams?.value ? [t(row.labelParams.value)] : []));
+}
+
 /** What the guide shows: `index === STEPS.length` is the finish card. */
 export interface GuideState {
   index: number;
@@ -94,7 +123,9 @@ export function RowChecklist({ step, latched }: { step: TutorialStep; latched: n
           aria-current={states[i] === 'current' ? 'step' : undefined}
         >
           <StepMark state={states[i]} />
-          <span className={styles.checkLabel}>{rowLabel(t, row)}</span>
+          <span className={styles.checkLabel}>
+            <RowText row={row} />
+          </span>
           {states[i] === 'done' && <span className="q-sr-only">{t('tutorial.rowDone')}</span>}
         </li>
       ))}
@@ -113,17 +144,29 @@ export function RowPips({ step, latched }: { step: TutorialStep; latched: number
 }
 
 /** Label of the row the learner is on, or of the last row once every row passed. */
-export function currentRowLabel(t: Translate, step: TutorialStep, latched: number): string {
+function CurrentRowText({ step, latched }: { step: TutorialStep; latched: number }) {
+  const { t } = useI18n();
   const row = step.rows[Math.min(latched, step.rows.length - 1)];
-  return row ? rowLabel(t, row) : t(step.title);
+  return row ? <RowText row={row} /> : <>{t(step.title)}</>;
 }
 
-/** Task copy marks studio labels with `**…**`; they render bold, never as HTML. */
-export function TaskText({ text }: { text: string }) {
+/**
+ * Task copy marks studio labels with `**…**`; they render bold, never as HTML. A label that is
+ * one of `values` is the setting value to pick and takes the accent ink.
+ */
+export function TaskText({ text, values = [] }: { text: string; values?: readonly string[] }) {
   const parts = text.split('**');
   return (
     <p className={styles.taskText}>
-      {parts.map((part, i) => (i % 2 === 1 ? <strong key={i}>{part}</strong> : part))}
+      {parts.map((part, i) =>
+        i % 2 === 1 ? (
+          <strong key={i} className={values.includes(part) ? styles.value : undefined}>
+            {part}
+          </strong>
+        ) : (
+          part
+        ),
+      )}
     </p>
   );
 }
@@ -346,7 +389,7 @@ export function GuideBody({
             <p className={styles.text}>{t(step.body)}</p>
             <div className={styles.task}>
               <span className="q-sr-only">{t('tutorial.yourTask')}</span>
-              <TaskText text={t(step.task)} />
+              <TaskText text={t(step.task)} values={stepValues(t, step)} />
             </div>
             <RowChecklist step={step} latched={state.latched} />
           </>
@@ -387,7 +430,9 @@ export function PinCard({ state, actions }: { state: GuideState; actions: GuideA
       </h2>
       {step && (
         <div className={styles.pinRow}>
-          <span className={styles.pinTask}>{currentRowLabel(t, step, state.latched)}</span>
+          <span className={styles.pinTask}>
+            <CurrentRowText step={step} latched={state.latched} />
+          </span>
           <RowPips step={step} latched={state.latched} />
         </div>
       )}
@@ -432,7 +477,7 @@ export function StripBar({
         {phone ? `${n}/${STEPS.length}` : t('tutorial.stepOf', { n, total: STEPS.length })}
       </span>
       <span className={styles.stripTask}>
-        {step ? currentRowLabel(t, step, state.latched) : t('tutorial.finish.title')}
+        {step ? <CurrentRowText step={step} latched={state.latched} /> : t('tutorial.finish.title')}
       </span>
       {step && <RowPips step={step} latched={state.latched} />}
       {!expanded && (
