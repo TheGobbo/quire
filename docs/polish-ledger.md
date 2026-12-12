@@ -104,3 +104,4 @@ for a lease before editing one, and reports when it is released.
 | Group | Topics | `make check` | e2e | Review | `origin/main` |
 |---|---|---|---|---|---|
 | Bootstrap | harness, docs (`ff65c07`) | web checks pass | not needed (dev only) | at the first group gate | not yet |
+| Gate 1 | Landing, Room, focus and selection states, tutorial fixes and picks, dialog return, swatches, Text view marks | running on a clean export of HEAD | to follow | running (read-only) | to follow |
