@@ -3,88 +3,514 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <script src="/theme-init.js"></script>
     <title>Page not found | Quire</title>
+    <script src="/landing-locale.js"></script>
     <meta name="theme-color" content="%QUIRE_TOKEN_LIGHT:--q-bg-chrome%" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="%QUIRE_TOKEN_DARK:--q-bg-chrome%" media="(prefers-color-scheme: dark)" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="preload" href="/fonts/ibm-plex-sans-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/fonts/tinos-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin />
     <style>
+      @font-face {
+        font-family: 'IBM Plex Sans Variable';
+        font-style: normal;
+        font-display: swap;
+        font-weight: 400 700;
+        src: url('/fonts/ibm-plex-sans-latin-ext-wght-normal.woff2') format('woff2-variations');
+        unicode-range:
+          U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329,
+          U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F,
+          U+A720-A7FF;
+      }
+      @font-face {
+        font-family: 'IBM Plex Sans Variable';
+        font-style: normal;
+        font-display: swap;
+        font-weight: 400 700;
+        src: url('/fonts/ibm-plex-sans-latin-wght-normal.woff2') format('woff2-variations');
+        unicode-range:
+          U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+          U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+      }
+      @font-face {
+        font-family: 'Tinos';
+        font-style: normal;
+        font-display: swap;
+        font-weight: 400;
+        src: url('/fonts/tinos-latin-ext-400-normal.woff2') format('woff2');
+        unicode-range:
+          U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329,
+          U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F,
+          U+A720-A7FF;
+      }
+      @font-face {
+        font-family: 'Tinos';
+        font-style: normal;
+        font-display: swap;
+        font-weight: 400;
+        src: url('/fonts/tinos-latin-400-normal.woff2') format('woff2');
+        unicode-range:
+          U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+          U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+      }
+
+      /* Palette and semantic tokens injected from web/src/styles/tokens.css by quireHtmlPalettePlugin. */
       :root {
         color-scheme: light dark;
-        --ground: light-dark(%QUIRE_TOKEN_LIGHT:--q-bg-chrome%, %QUIRE_TOKEN_DARK:--q-bg-chrome%);
-        --ink: light-dark(%QUIRE_TOKEN_LIGHT:--q-ink-primary%, %QUIRE_TOKEN_DARK:--q-ink-primary%);
-        --ink-2: light-dark(%QUIRE_TOKEN_LIGHT:--q-ink-secondary%, %QUIRE_TOKEN_DARK:--q-ink-secondary%);
-        --rule: light-dark(%QUIRE_TOKEN_LIGHT:--q-border-subtle%, %QUIRE_TOKEN_DARK:--q-border-subtle%);
-        --accent: light-dark(%QUIRE_TOKEN_LIGHT:--q-accent%, %QUIRE_TOKEN_DARK:--q-accent%);
-        --accent-fill: light-dark(%QUIRE_TOKEN_LIGHT:--q-accent-fill%, %QUIRE_TOKEN_DARK:--q-accent-fill%);
-        --on-accent: light-dark(%QUIRE_TOKEN_LIGHT:--q-ink-on-accent%, %QUIRE_TOKEN_DARK:--q-ink-on-accent%);
+        --q-bg-chrome: light-dark(%QUIRE_TOKEN_LIGHT:--q-bg-chrome%, %QUIRE_TOKEN_DARK:--q-bg-chrome%);
+        --q-bg-surface: light-dark(%QUIRE_TOKEN_LIGHT:--q-bg-surface%, %QUIRE_TOKEN_DARK:--q-bg-surface%);
+        --q-bg-hover: light-dark(%QUIRE_TOKEN_LIGHT:--q-bg-hover%, %QUIRE_TOKEN_DARK:--q-bg-hover%);
+        --q-bg-active: light-dark(%QUIRE_TOKEN_LIGHT:--q-bg-active%, %QUIRE_TOKEN_DARK:--q-bg-active%);
+        --q-ink-primary: light-dark(%QUIRE_TOKEN_LIGHT:--q-ink-primary%, %QUIRE_TOKEN_DARK:--q-ink-primary%);
+        --q-ink-secondary: light-dark(%QUIRE_TOKEN_LIGHT:--q-ink-secondary%, %QUIRE_TOKEN_DARK:--q-ink-secondary%);
+        --q-ink-muted: light-dark(%QUIRE_TOKEN_LIGHT:--q-ink-muted%, %QUIRE_TOKEN_DARK:--q-ink-muted%);
+        --q-ink-on-accent: light-dark(%QUIRE_TOKEN_LIGHT:--q-ink-on-accent%, %QUIRE_TOKEN_DARK:--q-ink-on-accent%);
+        --q-border-subtle: light-dark(%QUIRE_TOKEN_LIGHT:--q-border-subtle%, %QUIRE_TOKEN_DARK:--q-border-subtle%);
+        --q-border-strong: light-dark(%QUIRE_TOKEN_LIGHT:--q-border-strong%, %QUIRE_TOKEN_DARK:--q-border-strong%);
+        --q-accent: light-dark(%QUIRE_TOKEN_LIGHT:--q-accent%, %QUIRE_TOKEN_DARK:--q-accent%);
+        --q-accent-hover: light-dark(%QUIRE_TOKEN_LIGHT:--q-accent-hover%, %QUIRE_TOKEN_DARK:--q-accent-hover%);
+        --q-accent-fill: light-dark(%QUIRE_TOKEN_LIGHT:--q-accent-fill%, %QUIRE_TOKEN_DARK:--q-accent-fill%);
+        --q-accent-fill-hover: light-dark(
+          %QUIRE_TOKEN_LIGHT:--q-accent-fill-hover%,
+          %QUIRE_TOKEN_DARK:--q-accent-fill-hover%
+        );
+        --q-accent-fill-active: light-dark(
+          %QUIRE_TOKEN_LIGHT:--q-accent-fill-active%,
+          %QUIRE_TOKEN_DARK:--q-accent-fill-active%
+        );
+        --q-focus-ring: light-dark(%QUIRE_TOKEN_LIGHT:--q-focus-ring%, %QUIRE_TOKEN_DARK:--q-focus-ring%);
+
+        --q-font-ui: %QUIRE_TOKEN_LIGHT:--q-font-ui%;
+        --q-font-display: %QUIRE_TOKEN_LIGHT:--q-font-display%;
+        --q-font-wordmark: %QUIRE_TOKEN_LIGHT:--q-font-wordmark%;
+
+        --q-radius-xs: %QUIRE_TOKEN_LIGHT:--q-radius-xs%;
+        --q-radius-sm: %QUIRE_TOKEN_LIGHT:--q-radius-sm%;
+        --q-radius-md: %QUIRE_TOKEN_LIGHT:--q-radius-md%;
+        --q-radius-round: %QUIRE_TOKEN_LIGHT:--q-radius-round%;
+        --q-border-w: %QUIRE_TOKEN_LIGHT:--q-border-w%;
+        --q-press-shift: %QUIRE_TOKEN_LIGHT:--q-press-shift%;
+        --q-focus-w: %QUIRE_TOKEN_LIGHT:--q-focus-w%;
+        --q-focus-offset: %QUIRE_TOKEN_LIGHT:--q-focus-offset%;
+        --q-focus-offset-link: %QUIRE_TOKEN_LIGHT:--q-focus-offset-link%;
+        --q-icon-stroke: %QUIRE_TOKEN_LIGHT:--q-icon-stroke%;
+        --q-dur-press: %QUIRE_TOKEN_LIGHT:--q-dur-press%;
+        --q-dur-out: %QUIRE_TOKEN_LIGHT:--q-dur-out%;
+        --q-dur-in: %QUIRE_TOKEN_LIGHT:--q-dur-in%;
+        --q-ease: %QUIRE_TOKEN_LIGHT:--q-ease%;
+
+        --q-land-text-small: 0.875rem;
+        --q-land-text-body: 1rem;
+        --q-land-text-h2: 2rem;
+        --q-land-text-wordmark: 1.5625rem;
+        --q-land-leading-small: 1.4286;
+        --q-land-leading-body: 1.625;
+        --q-land-leading-h2: 1.125;
+        --q-land-control-h: 44px;
+        --q-land-weight-wordmark: 400;
+        --q-land-weight-display: %QUIRE_TOKEN_LIGHT:--q-land-weight-display%;
+
+        --x-wrap: min(1120px, 100% - 48px);
+
+        --q-grad-fill: %QUIRE_TOKEN_LIGHT:--q-grad-fill%;
+        --q-shadow-md: %QUIRE_TOKEN_LIGHT:--q-shadow-md%;
+        --moon: block;
+        --sun: none;
+      }
+
+      :root[data-theme='light'] {
+        color-scheme: light;
+      }
+      :root[data-theme='dark'] {
+        color-scheme: dark;
+        --q-grad-fill: %QUIRE_TOKEN_DARK:--q-grad-fill%;
+        --q-shadow-md: %QUIRE_TOKEN_DARK:--q-shadow-md%;
+        --moon: none;
+        --sun: block;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root:not([data-theme]) {
+          --q-grad-fill: %QUIRE_TOKEN_DARK:--q-grad-fill%;
+          --q-shadow-md: %QUIRE_TOKEN_DARK:--q-shadow-md%;
+          --moon: none;
+          --sun: block;
+        }
+        :root:not([data-theme]):has(#theme:checked) {
+          color-scheme: light;
+          --q-grad-fill: %QUIRE_TOKEN_LIGHT:--q-grad-fill%;
+          --q-shadow-md: %QUIRE_TOKEN_LIGHT:--q-shadow-md%;
+          --moon: block;
+          --sun: none;
+        }
+      }
+      @media (prefers-color-scheme: light) {
+        :root:not([data-theme]):has(#theme:checked) {
+          color-scheme: dark;
+          --q-grad-fill: %QUIRE_TOKEN_DARK:--q-grad-fill%;
+          --q-shadow-md: %QUIRE_TOKEN_DARK:--q-shadow-md%;
+          --moon: none;
+          --sun: block;
+        }
+      }
+
+      *,
+      *::before,
+      *::after {
+        box-sizing: border-box;
+      }
+      html {
+        -webkit-text-size-adjust: 100%;
       }
       body {
         margin: 0;
         min-height: 100vh;
-        display: grid;
-        place-items: center;
-        padding: 24px;
-        background: var(--ground);
-        color: var(--ink);
-        font-family: Georgia, 'Liberation Serif', 'Times New Roman', serif;
-        line-height: 1.5;
-        border-top: 3px solid var(--accent-fill);
-        box-sizing: border-box;
+        display: flex;
+        flex-direction: column;
+        background-color: var(--q-bg-chrome);
+        color: var(--q-ink-primary);
+        font-family: var(--q-font-ui);
+        font-size: var(--q-land-text-body);
+        line-height: var(--q-land-leading-body);
+        font-kerning: normal;
+        text-rendering: optimizeLegibility;
+        -webkit-font-smoothing: antialiased;
+        overflow-x: clip;
       }
-      main {
-        max-width: 30rem;
-      }
-      .code {
-        margin: 0;
-        font-size: 0.8rem;
-        letter-spacing: 0.14em;
-        text-transform: uppercase;
-        color: var(--accent);
-      }
-      h1 {
-        margin: 8px 0 12px;
-        font-size: 2.2rem;
-        font-weight: 400;
-        line-height: 1.15;
+      ::selection {
+        background: var(--q-accent-fill);
+        color: var(--q-ink-on-accent);
       }
       p {
         margin: 0;
-        color: var(--ink-2);
       }
-      nav {
+      a:focus-visible,
+      summary:focus-visible {
+        outline: var(--q-focus-w) solid var(--q-focus-ring);
+        outline-offset: var(--q-focus-offset);
+      }
+
+      .q-icon {
+        display: block;
+        flex: none;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: var(--q-icon-stroke);
+        stroke-linecap: round;
+        stroke-linejoin: round;
+        overflow: visible;
+      }
+      .q-icon * {
+        vector-effect: non-scaling-stroke;
+      }
+
+      .wrap {
+        width: var(--x-wrap);
+        margin-inline: auto;
+      }
+
+      /* Masthead */
+      .masthead {
+        border-block-end: var(--q-border-w) solid var(--q-border-subtle);
+      }
+      .masthead-in {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 4px 24px;
+        min-height: 64px;
+        padding-block: 8px;
+      }
+      .brand {
+        display: inline-flex;
+        align-items: center;
+        gap: 12px;
+        color: var(--q-ink-primary);
+        font-family: var(--q-font-wordmark);
+        font-weight: var(--q-land-weight-wordmark);
+        font-size: var(--q-land-text-wordmark);
+        line-height: 1;
+        text-decoration: none;
+        border-radius: var(--q-radius-sm);
+      }
+      .brand:hover {
+        color: var(--q-ink-primary);
+      }
+      .mark {
+        display: block;
+        flex: none;
+        width: 32px;
+        height: 32px;
+      }
+      .mark-tile {
+        fill: var(--q-accent-fill);
+      }
+      .mark-mull {
+        fill: color-mix(in oklch, var(--q-accent-fill) 42%, oklch(0.9071 0.0293 none));
+      }
+      .masthead-cta {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        margin-inline-end: -12px;
+      }
+      .icon-btn {
+        position: relative;
+        display: grid;
+        place-items: center;
+        width: var(--q-land-control-h);
+        height: var(--q-land-control-h);
+        border-radius: var(--q-radius-sm);
+        color: var(--q-ink-secondary);
+        cursor: pointer;
+        list-style: none;
+        transition-property: background-color, color;
+        transition-duration: var(--q-dur-out);
+        transition-timing-function: var(--q-ease);
+      }
+      .icon-btn::-webkit-details-marker {
+        display: none;
+      }
+      .icon-btn:hover,
+      .lang-menu[open] > .icon-btn {
+        background-color: var(--q-bg-hover);
+        color: var(--q-ink-primary);
+        transition-duration: var(--q-dur-in);
+      }
+      .theme input {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        opacity: 0;
+      }
+      .theme:has(:focus-visible) {
+        outline: var(--q-focus-w) solid var(--q-focus-ring);
+        outline-offset: var(--q-focus-offset);
+      }
+      .theme .moon {
+        display: var(--moon);
+      }
+      .theme .sun {
+        display: var(--sun);
+      }
+      .lang-menu {
+        position: relative;
+      }
+      .lang-list {
+        position: absolute;
+        inset-block-start: calc(100% + 8px);
+        inset-inline-end: 0;
+        z-index: 30;
+        min-width: 176px;
+        max-width: calc(100vw - 36px);
+        margin: 0;
+        padding: 4px;
+        list-style: none;
+        border: var(--q-border-w) solid var(--q-border-strong);
+        border-radius: var(--q-radius-md);
+        background-color: var(--q-bg-surface);
+        box-shadow: var(--q-shadow-md);
+        font-size: var(--q-land-text-small);
+        line-height: var(--q-land-leading-small);
+      }
+      .lang-list a {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 8px 12px;
+        border-radius: var(--q-radius-sm);
+        color: var(--q-ink-secondary);
+        text-decoration: none;
+        white-space: nowrap;
+      }
+      .lang-list a::before {
+        content: '';
+        flex: none;
+        width: 4px;
+        height: 4px;
+        border-radius: var(--q-radius-round);
+      }
+      .lang-list a:hover {
+        background-color: var(--q-bg-hover);
+        color: var(--q-ink-primary);
+      }
+      .lang-list a:focus-visible {
+        outline-offset: -2px;
+      }
+
+      /* 404 body */
+      .err {
+        flex: 1;
+        display: grid;
+        place-items: center;
+        padding: 24px;
+      }
+      .err-in {
+        max-width: 30rem;
+      }
+      .code {
+        color: var(--q-ink-muted);
+        font-size: var(--q-land-text-small);
+        line-height: var(--q-land-leading-small);
+        font-weight: 500;
+      }
+      h1 {
+        margin: 8px 0 12px;
+        font-family: var(--q-font-display);
+        font-weight: var(--q-land-weight-display);
+        font-size: var(--q-land-text-h2);
+        line-height: var(--q-land-leading-h2);
+        text-wrap: balance;
+      }
+      .err-body {
+        color: var(--q-ink-secondary);
+        text-wrap: pretty;
+      }
+      .err-nav {
         display: flex;
         flex-wrap: wrap;
-        gap: 14px 22px;
-        align-items: baseline;
-        margin-top: 24px;
-        padding-top: 18px;
-        border-top: 1px solid var(--rule);
-      }
-      a {
-        color: inherit;
-        text-decoration-color: var(--accent);
-        text-underline-offset: 0.2em;
+        align-items: center;
+        gap: 12px 24px;
+        margin-block-start: 24px;
+        padding-block-start: 24px;
+        border-block-start: var(--q-border-w) solid var(--q-border-subtle);
       }
       .btn {
-        display: inline-block;
-        padding: 0.55em 1.1em 0.6em;
-        border-radius: 3px;
-        background: var(--accent-fill);
-        color: var(--on-accent);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        height: var(--q-land-control-h);
+        padding-inline: 24px;
+        border: var(--q-border-w) solid transparent;
+        border-radius: var(--q-radius-sm);
+        font-size: var(--q-land-text-body);
+        font-weight: 500;
+        line-height: var(--q-land-leading-body);
         text-decoration: none;
+        white-space: nowrap;
+        cursor: pointer;
+        transition-property: background-color, border-color, color, transform;
+        transition-duration: var(--q-dur-out);
+        transition-timing-function: var(--q-ease);
+      }
+      .btn:active {
+        transform: translateY(var(--q-press-shift));
+        transition-duration: var(--q-dur-press);
+      }
+      .btn-primary {
+        background-color: var(--q-accent-fill);
+        background-image: var(--q-grad-fill);
+        color: var(--q-ink-on-accent);
+      }
+      .btn-primary:hover {
+        background-color: var(--q-accent-fill-hover);
+        color: var(--q-ink-on-accent);
+        transition-duration: var(--q-dur-in);
+      }
+      .btn-primary:active {
+        background-color: var(--q-accent-fill-active);
+      }
+      .q-link {
+        color: var(--q-accent);
+        text-decoration: underline solid var(--q-border-strong);
+        text-decoration-thickness: var(--q-border-w);
+        text-underline-offset: 2px;
+        border-radius: var(--q-radius-xs);
+        transition-property: color, text-decoration-color, background-color;
+        transition-duration: var(--q-dur-out);
+        transition-timing-function: var(--q-ease);
+      }
+      .q-link:hover {
+        color: var(--q-accent-hover);
+        text-decoration-color: currentColor;
+        transition-duration: var(--q-dur-in);
+      }
+      .q-link:active {
+        background-color: var(--q-bg-active);
+        transition-duration: var(--q-dur-press);
+      }
+      .q-link:focus-visible {
+        outline-offset: var(--q-focus-offset-link);
+      }
+      .err-link {
+        display: inline-flex;
+        align-items: center;
+        min-height: var(--q-land-control-h);
+      }
+
+      @media (max-width: 760px) {
+        :root {
+          --x-wrap: min(560px, 100% - 48px);
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        *,
+        *::before,
+        *::after {
+          transition: none !important;
+        }
       }
     </style>
   </head>
   <body>
-    <main>
-      <p class="code">404</p>
-      <h1 id="err-heading">This page isn&rsquo;t in the binding.</h1>
-      <p id="err-body">The link you followed doesn&rsquo;t exist on this site.</p>
-      <nav id="err-nav" aria-label="Recovery">
-        <a id="err-studio" href="/studio" class="btn">Open Studio &rarr;</a>
-        <a id="err-overview" href="/">Overview</a>
-        <a id="err-download" href="/download">Download App</a>
-      </nav>
+    <header class="masthead">
+      <div class="wrap masthead-in">
+        <a href="/" class="brand">
+          <svg class="mark" viewBox="0 0 64 64" width="32" height="32" aria-hidden="true" focusable="false"><rect class="mark-tile" width="64" height="64" rx="14" /><path d="M10 15 30 21V49L10 43Z" fill="#fff9f0" /><path d="M54 15 34 21V49L54 43Z" fill="#eadfcb" /><path class="mark-mull" d="M24 22.2 27 20.1 30 21H34L37 20.1 40 22.2V44.2L37 48.1 34 49H30L27 48.1 24 44.2Z" /></svg>
+          <span>Quire</span>
+        </a>
+        <div class="masthead-cta">
+          <label class="icon-btn theme" title="Switch light / dark theme">
+            <input type="checkbox" id="theme" autocomplete="off" aria-label="Switch light / dark theme" />
+            <svg class="q-icon moon" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">
+              <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+            </svg>
+            <svg class="q-icon sun" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">
+              <circle cx="12" cy="12" r="4" />
+              <path d="M12 2v2" />
+              <path d="M12 20v2" />
+              <path d="m4.93 4.93 1.41 1.41" />
+              <path d="m17.66 17.66 1.41 1.41" />
+              <path d="M2 12h2" />
+              <path d="M20 12h2" />
+              <path d="m6.34 17.66-1.41 1.41" />
+              <path d="m19.07 4.93-1.41 1.41" />
+            </svg>
+          </label>
+          <details class="lang-menu" data-testid="landing-lang-switcher">
+            <summary class="icon-btn" title="Language" aria-label="Language">
+              <svg class="q-icon" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">
+                <path d="m5 8 6 6" />
+                <path d="m4 14 6-6 2-3" />
+                <path d="M2 5h12" />
+                <path d="M7 2h1" />
+                <path d="m22 22-5-10-5 10" />
+                <path d="M14 18h6" />
+              </svg>
+            </summary>
+            <ul class="lang-list">
+              <li><a href="/" hreflang="en" lang="en" data-locale="en">English</a></li>
+              <li><a href="/pt-br/" hreflang="pt-BR" lang="pt-BR" data-locale="pt-BR">Português (Brasil)</a></li>
+              <li><a href="/es/" hreflang="es" lang="es" data-locale="es">Español</a></li>
+              <li><a href="/fr/" hreflang="fr" lang="fr" data-locale="fr">Français</a></li>
+              <li><a href="/de/" hreflang="de" lang="de" data-locale="de">Deutsch</a></li>
+            </ul>
+          </details>
+        </div>
+      </div>
+    </header>
+    <main class="err">
+      <div class="err-in">
+        <p class="code">404</p>
+        <h1 id="err-heading">This page isn&rsquo;t in the binding.</h1>
+        <p id="err-body" class="err-body">The link you followed doesn&rsquo;t exist on this site.</p>
+        <nav id="err-nav" class="err-nav" aria-label="Recovery">
+          <a id="err-studio" href="/studio" class="btn btn-primary">Open Studio &rarr;</a>
+          <a id="err-overview" href="/" class="q-link err-link">Overview</a>
+          <a id="err-download" href="/download" class="q-link err-link">Download App</a>
+        </nav>
+      </div>
     </main>
     <script src="/404-locale.js"></script>
   </body>
