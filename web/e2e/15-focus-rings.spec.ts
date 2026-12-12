@@ -250,7 +250,7 @@ test('focus-visible rings never clip in ribbons, segmented controls, filmstrips,
 
   // Compact viewport: focusing B&W Grayscale switch inside Tone tab keeps outward ring unclipped.
   await page.setViewportSize({ width: 760, height: 700 });
-  await imagesDialog.getByTestId('image-tab-tone').click();
+  await imagesDialog.getByTestId('image-tab-image').click();
   const bwSwitch = imagesDialog.getByTestId('image-grayscale-switch');
   const compactSwitchReport = await inspectFocusRing(page, bwSwitch, { center: false });
   expect(

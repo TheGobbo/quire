@@ -642,12 +642,6 @@
   color: var(--q-ink-muted);
 }
 
-.sectionNote {
-  display: flex;
-  align-items: center;
-  padding-block-start: var(--q-space-1);
-}
-
 /* Compact note badge (spec 2.8) */
 .compactNote {
   display: inline-block;
@@ -674,13 +668,6 @@
   color: var(--q-danger);
   border-color: var(--q-danger);
   background: var(--q-danger-subtle);
-}
-
-/* Pinned Width + Resolution Block */
-.pinnedBlock {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
 }
 
 /* Zoned Width Track */
@@ -1339,4 +1326,10 @@
   .raGridWrap {
     overflow-x: auto;
   }
+}
+
+/* Width and Resolution are wide rows of the Page section, filling the sheet column. */
+.sheetSlot {
+  width: 100%;
+  min-width: 0;
 }

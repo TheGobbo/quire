@@ -108,8 +108,17 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
     await expect(page.getByTestId('image-alignment-control')).toBeVisible();
     await expect(page.getByTestId('image-reset-defaults')).toBeDisabled();
 
-    // Rotate 90 degrees clockwise on the Crop tab, then align Left on the Layout tab.
-    await page.getByTestId('image-tab-crop').click();
+    // Each section shows its own stage view; Width and Resolution belong to the Page section.
+    const stage = page.getByTestId('image-preview-stage');
+    await expect(stage).toHaveAttribute('data-view', 'page');
+    await expect(page.getByTestId('image-slider-width')).toBeVisible();
+    await expect(page.getByTestId('image-cap-natural-switch')).toBeVisible();
+
+    // Rotate 90 degrees clockwise on the Image section, then align Left on the Page section.
+    await page.getByTestId('image-tab-image').click();
+    await expect(stage).toHaveAttribute('data-view', 'image');
+    await expect(page.getByTestId('image-slider-width')).toHaveCount(0);
+    await expect(page.getByTestId('image-grayscale-switch')).toBeVisible();
     const rotation = page.getByTestId('image-rotation-value');
     await expect(rotation).toHaveText('0°');
     const cropPx = page.getByTestId('image-crop-px');
@@ -117,12 +126,13 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
     const fullCrop = await cropPx.textContent();
     await page.getByTestId('image-rotate-cw').click();
     await expect(rotation).toHaveText('90°');
-    await page.getByTestId('image-tab-layout').click();
+    await page.getByTestId('image-tab-page').click();
+    await expect(stage).toHaveAttribute('data-view', 'page');
     await page.getByTestId('image-alignment-control').getByRole('radio', { name: 'Left' }).click();
     await expect(page.getByTestId('image-reset-defaults')).toBeEnabled();
 
     // Crop by dragging the south-east handle inward: the crop shrinks and Crop reset unlocks.
-    await page.getByTestId('image-tab-crop').click();
+    await page.getByTestId('image-tab-image').click();
     const rotatedFullCrop = await cropPx.textContent();
     const handle = (await page.getByTestId('image-crop-handle-se').boundingBox())!;
     await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2);
@@ -152,7 +162,7 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
       .toEqual([Math.round(croppedFrame.x), Math.round(croppedFrame.y)]);
 
     // Switch to Plate: the Plate fit control replaces alignment.
-    await page.getByTestId('image-tab-layout').click();
+    await page.getByTestId('image-tab-page').click();
     await page.getByTestId('image-placement-control').getByRole('radio', { name: 'Plate' }).click();
     await expect(page.getByTestId('image-plate-fit-control')).toBeVisible();
     await expect(page.getByTestId('image-alignment-control')).toHaveCount(0);
@@ -165,17 +175,17 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
 
     // Compact viewport (760x700): scrolling the controls keeps the live preview in view.
     await page.setViewportSize({ width: 760, height: 700 });
-    await page.getByTestId('image-tab-tone').click();
+    await page.getByTestId('image-tab-image').click();
     await page.getByTestId('image-grayscale-switch').scrollIntoViewIfNeeded();
     const previewBox = await page.getByTestId('image-preview-stage').boundingBox();
     expect(previewBox && previewBox.y >= 0 && previewBox.height > 40).toBe(true);
     await page.setViewportSize({ width: 1366, height: 768 });
 
     // Hidden placement marks the preview Hidden and disables rotation.
-    await page.getByTestId('image-tab-layout').click();
+    await page.getByTestId('image-tab-page').click();
     await page.getByTestId('image-placement-control').getByRole('radio', { name: 'Hidden' }).click();
     await expect(page.getByTestId('image-hidden-pill')).toBeVisible();
-    await page.getByTestId('image-tab-crop').click();
+    await page.getByTestId('image-tab-image').click();
     await expect(page.getByTestId('image-rotate-cw')).toBeDisabled();
 
     // Reset restores the defaults: 0 degrees, Inline with alignment, full crop.
@@ -183,11 +193,11 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
     await expect(rotation).toHaveText('0°');
     await expect(cropPx).toHaveText(fullCrop!);
     await expect(page.getByTestId('image-reset-defaults')).toBeDisabled();
-    await page.getByTestId('image-tab-layout').click();
+    await page.getByTestId('image-tab-page').click();
     await expect(page.getByTestId('image-alignment-control')).toBeVisible();
 
     // Rotate once more, close, and compile cleanly.
-    await page.getByTestId('image-tab-crop').click();
+    await page.getByTestId('image-tab-image').click();
     await page.getByTestId('image-rotate-ccw').click();
     await expect(rotation).toHaveText('270°');
     await page.getByTestId('images-close').click();

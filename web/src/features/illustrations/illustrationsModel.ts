@@ -14,7 +14,6 @@ import type {
 import { computePreviewPlacement } from '@/features/panels/artworkFraming';
 
 export type ImageStageView = 'image' | 'page';
-export type ImageControlTab = 'layout' | 'crop' | 'tone';
 
 export type ImagePreviewLink =
   | 'placement'
@@ -39,21 +38,20 @@ export const IMAGE_PREVIEW_LINKS: Record<ImagePreviewLink, { selector: string }>
   tone: { selector: '[data-testid="image-slider-contrast"]' },
 };
 
-export function tabForImageLink(link: ImagePreviewLink): ImageControlTab | null {
+/** The section (named after its stage view) that owns the control a stage part stands for. */
+export function sectionForImageLink(link: ImagePreviewLink): ImageStageView {
   switch (link) {
     case 'placement':
     case 'align':
     case 'fit':
-    case 'caption':
-      return 'layout';
-    case 'crop':
-    case 'rotation':
-      return 'crop';
-    case 'tone':
-      return 'tone';
     case 'width':
     case 'cap':
-      return null;
+    case 'caption':
+      return 'page';
+    case 'crop':
+    case 'rotation':
+    case 'tone':
+      return 'image';
   }
 }
 

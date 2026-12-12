@@ -8,6 +8,7 @@ import { useAssetObjectUrl } from '@/features/useAssetObjectUrl';
 import { useI18n } from '@/i18n';
 import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import {
+  QBadge,
   QButton,
   QDialog,
   previewLinkAttrs,
@@ -25,14 +26,13 @@ import { IllustrationsFooterEnd, IllustrationsFooterStart } from './Illustration
 import {
   computeLiveImageMetrics,
   IMAGE_PREVIEW_LINKS,
-  type ImageControlTab,
   type ImageDrafts,
   type ImagePreviewLink,
   imageResetDefaults,
   type ImageSpecValues,
   type ImageStageView,
   isImageModified,
-  tabForImageLink,
+  sectionForImageLink,
 } from './illustrationsModel';
 import {
   IllustrationsPhoneRail,
@@ -53,11 +53,13 @@ const ACCEPTED_IMAGE_TYPES =
 const ACCEPTED_REPLACE_ALL_TYPES = `.zip,application/zip,${ACCEPTED_IMAGE_TYPES}`;
 const PREVIEW_LINK_KEYS = Object.keys(IMAGE_PREVIEW_LINKS) as ImagePreviewLink[];
 
+
 /**
  * Illustrations dialog on the shared `QOptionsDialog` shell: the images are the subjects rail,
- * Layout, Crop, and Tone are the sections, and the direct-manipulation stage is the preview figure.
- * Width and Resolution stay pinned under every section. Every control applies live; captions
- * commit on blur, Enter, selection change, and close (no dirty guard, Decision 5).
+ * the direct-manipulation stage is the preview figure, and the two sections are named after its
+ * views: Page (placement, width, resolution, caption) and Image (crop and tone). Choosing a
+ * section shows its view. Every control applies live; captions commit on blur, Enter, selection
+ * change, and close (no dirty guard, Decision 5).
  */
 export function IllustrationsDialog() {
   const { t, tp, formatNumber } = useI18n();
@@ -118,14 +120,14 @@ export function IllustrationsDialog() {
     [scopedImages, selectedImageAssetId],
   );
 
-  const [tab, setTab] = useState<ImageControlTab>('layout');
+  const [tab, setTab] = useState<ImageStageView>('page');
   const [view, setView] = useState<ImageStageView>('page');
   const [pinnedView, setPinnedView] = useState(false);
   const [showOriginal, setShowOriginal] = useState(false);
   const [inspectOpen, setInspectOpen] = useState(false);
   const [drafts, setDrafts] = useState<ImageDrafts>({});
   const [cropHitMax, setCropHitMax] = useState(false);
-  const pinnedBlockRef = useRef<HTMLDivElement | null>(null);
+  const widthBlockRef = useRef<HTMLDivElement | null>(null);
   const singleFileInputRef = useRef<HTMLInputElement | null>(null);
   const replaceAllInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -136,7 +138,7 @@ export function IllustrationsDialog() {
   });
   const { commitCaption, clearAll: clearCaptions } = captions;
 
-  // Hover and focus on the pinned Width/Resolution block and on stage parts mark the linked part.
+  // Hover and focus on the Width and Resolution blocks and on stage parts mark the linked part.
   const { linked, controlsHandlers, stageHandlers } = usePreviewLinks<ImagePreviewLink>(
     PREVIEW_LINK_KEYS,
     null,
@@ -253,13 +255,11 @@ export function IllustrationsDialog() {
     [selected, commitCaption, commitPatchNow, setSelectedImageAssetId],
   );
 
-  // Stage view rules (spec 2.4, phone/spec.md §2.10): Layout shows the page, Crop the image, and
-  // Tone the image on a phone. A view picked by hand stays until the next section change.
-  const handleTabChange = (nextTab: ImageControlTab) => {
+  // Each section shows its own stage view. A view picked by hand stays until the next section change.
+  const handleTabChange = (nextTab: ImageStageView) => {
     setTab(nextTab);
     setPinnedView(false);
-    if (nextTab === 'crop' || (isPhone && nextTab === 'tone')) setView('image');
-    else if (nextTab === 'layout') setView('page');
+    setView(nextTab);
   };
 
   const followView = (home: ImageStageView) => {
@@ -354,8 +354,7 @@ export function IllustrationsDialog() {
 
   // A click on a stage part opens the section that owns it and focuses its control, keeping the view.
   const handleActivateLink = useCallback((link: ImagePreviewLink) => {
-    const ownerTab = tabForImageLink(link);
-    if (ownerTab) setTab(ownerTab);
+    setTab(sectionForImageLink(link));
     const selector = IMAGE_PREVIEW_LINKS[link].selector;
     window.requestAnimationFrame(() => {
       document.querySelector<HTMLElement>(selector)?.focus();
@@ -408,6 +407,36 @@ export function IllustrationsDialog() {
   });
   const assetId = selected.asset_id;
 
+  const widthTrack = (
+    <div {...previewLinkAttrs<ImagePreviewLink>('width')}>
+      <WidthTrackControl
+        askedPct={values.widthPercent}
+        metrics={metrics}
+        placement={values.placement}
+        capToNaturalSize={values.capToNaturalSize}
+        isSvg={isSvg}
+        isUnreadable={isUnreadable}
+        widthBounds={bounds.image.width_percent}
+        disabled={isPlate || isHidden || isUnreadable}
+        linkedCap={linked === 'cap'}
+        onDraft={(pct) => setDrafts((prev) => ({ ...prev, width_percent: pct }))}
+        onCommit={(pct) => void commitPatchNow(assetId, { width_percent: pct })}
+        onStepCommit={(pct) => scheduleStepPatch(assetId, { width_percent: pct })}
+      />
+    </div>
+  );
+  const resolutionBlock = (
+    <ResolutionBlock
+      item={selected}
+      values={values}
+      metrics={metrics}
+      flags={flags}
+      isPlate={isPlate}
+      dpiBadge={dpiBadge}
+      onCommit={(patch) => void commitPatchNow(assetId, patch)}
+    />
+  );
+
   const sectionsContext: IllustrationsOptionsContext = {
     item: selected,
     values,
@@ -423,6 +452,17 @@ export function IllustrationsDialog() {
     onStepCommit: (patch) => scheduleStepPatch(assetId, patch),
     onDraft: (next) => setDrafts((prev) => ({ ...prev, ...next })),
     onCropHitMaxChange: setCropHitMax,
+    widthTrack: (
+      <div ref={widthBlockRef} className={styles.sheetSlot} {...controlsHandlers}>
+        {widthTrack}
+      </div>
+    ),
+    resolution: (
+      <div className={styles.sheetSlot} {...controlsHandlers}>
+        {resolutionBlock}
+      </div>
+    ),
+    dpiBadge: <QBadge tone={dpiBadge.tone}>{dpiBadge.text}</QBadge>,
   };
 
   const openReplaceAllPicker = () => replaceAllInputRef.current?.click();
@@ -515,37 +555,6 @@ export function IllustrationsDialog() {
     </div>
   );
 
-  // Width and Resolution are pinned under every section: crop and tone edits move the DPI too.
-  const pinnedBlock = (
-    <div ref={pinnedBlockRef} className={styles.pinnedBlock} {...controlsHandlers}>
-      <div {...previewLinkAttrs<ImagePreviewLink>('width')}>
-        <WidthTrackControl
-          askedPct={values.widthPercent}
-          metrics={metrics}
-          placement={values.placement}
-          capToNaturalSize={values.capToNaturalSize}
-          isSvg={isSvg}
-          isUnreadable={isUnreadable}
-          widthBounds={bounds.image.width_percent}
-          disabled={isPlate || isHidden || isUnreadable}
-          linkedCap={linked === 'cap'}
-          onDraft={(pct) => setDrafts((prev) => ({ ...prev, width_percent: pct }))}
-          onCommit={(pct) => void commitPatchNow(assetId, { width_percent: pct })}
-          onStepCommit={(pct) => scheduleStepPatch(assetId, { width_percent: pct })}
-        />
-      </div>
-      <ResolutionBlock
-        item={selected}
-        values={values}
-        metrics={metrics}
-        flags={flags}
-        isPlate={isPlate}
-        dpiBadge={dpiBadge}
-        onCommit={(patch) => void commitPatchNow(assetId, patch)}
-      />
-    </div>
-  );
-
   return (
     <>
       <IllustrationsOptionsShell
@@ -563,7 +572,7 @@ export function IllustrationsDialog() {
         bounds={bounds.image}
         onChange={() => {}}
         sectionId={tab}
-        onSectionChange={(id) => handleTabChange(id as ImageControlTab)}
+        onSectionChange={(id) => handleTabChange(id as ImageStageView)}
         subjects={{
           label: t('images.openGallery'),
           tabsLabel: t('images.tabsLabel'),
@@ -696,13 +705,15 @@ export function IllustrationsDialog() {
               flags={flags}
               isPlate={isPlate}
               dpiBadge={dpiBadge}
-              onActivate={() =>
-                pinnedBlockRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
-              }
+              onActivate={() => {
+                handleTabChange('page');
+                window.requestAnimationFrame(() =>
+                  widthBlockRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }),
+                );
+              }}
             />
           ) : undefined
         }
-        sideBottom={pinnedBlock}
         footer={{
           start: (
             <IllustrationsFooterStart
