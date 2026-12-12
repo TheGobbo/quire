@@ -598,6 +598,12 @@ test.describe('Mobile & phone UX invariants', () => {
     expect(diagramBox.height, 'landscape expanded diagram fits stage height').toBeLessThanOrEqual(
       stageBox.height + 2,
     );
+    const landscapeRailBox = (await page
+      .locator('[data-testid="typeset-craft-dialog"] [data-q-slot="options-section-rail"]')
+      .boundingBox())!;
+    expect(landscapeRailBox.height, 'landscape expanded section rail keeps full height').toBeGreaterThanOrEqual(
+      28,
+    );
     await page.keyboard.press('Escape');
 
     // Desktop 760x700 with docked LeftPane stays in 2-up spread mode and keeps text-only ribbon tabs.

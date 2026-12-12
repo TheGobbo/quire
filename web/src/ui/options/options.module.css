@@ -1247,6 +1247,10 @@
     flex: none;
   }
 
+  :global(:root[data-kb-open='true']) .optRail {
+    flex: none;
+  }
+
   :global(:root[data-kb-open='true']) .optSide,
   :global(:root[data-kb-open='true']) .optScroll {
     flex: none;
@@ -1308,6 +1312,10 @@
 
   .optBody:has(> .optStage:not([data-collapsed='true'])) > .optStage {
     order: -1;
+    flex: none;
+  }
+
+  .optBody:has(> .optStage:not([data-collapsed='true'])) > .optRail {
     flex: none;
   }
 
