@@ -1,4 +1,4 @@
-import { Maximize, MoveHorizontal, Ruler, SlidersHorizontal, ZoomIn, ZoomOut } from '@/ui/icons';
+import { Maximize, More, MoveHorizontal, ZoomIn, ZoomOut } from '@/ui/icons';
 import { type Dispatch, type ReactNode, type SetStateAction, useRef, useState } from 'react';
 import { useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
@@ -86,7 +86,7 @@ export function PillMoreButton({
       <QButton
         variant="ghost"
         size="xs"
-        icon={<SlidersHorizontal size={15} />}
+        icon={<More size={15} />}
         ariaLabel={t('common.more')}
         title={t('common.more')}
         active={open}
@@ -154,15 +154,13 @@ export function GuidesToggle() {
     <QButton
       variant="ghost"
       size="xs"
-      icon={<Ruler />}
-      ariaLabel={t('canvas.guides')}
       title={t('canvas.guidesTip')}
       active={showPrintGuides}
       pressed={showPrintGuides}
       testId="toggle-print-guides"
       onClick={() => setShowPrintGuides(!showPrintGuides)}
     >
-      <span className={styles.pillBtnLabel}>{t('canvas.guides')}</span>
+      {t('canvas.guides')}
     </QButton>
   );
 }

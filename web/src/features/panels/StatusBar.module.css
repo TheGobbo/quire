@@ -7,11 +7,27 @@
   gap: 12px;
   height: var(--q-statusbar-h);
   padding-inline: 12px 6px;
-  background: var(--q-bg-chrome);
-  border-block-start: 1px solid var(--q-border-subtle);
+  background-color: var(--q-bg-chrome);
+  background-image: var(--q-grad-bar);
+  border-block-start: var(--q-border-w) solid var(--q-border-subtle);
   font-size: var(--q-text-sm);
   color: var(--q-ink-secondary);
   flex-shrink: 0;
+}
+
+/* Status state readout: plain strong word (W10), not a tinted pill. */
+.statusState {
+  color: var(--q-ink-primary);
+  font-weight: var(--q-weight-strong);
+  flex-shrink: 0;
+}
+
+.statusState[data-tone='warn'] {
+  color: var(--q-warn);
+}
+
+.statusState[data-tone='danger'] {
+  color: var(--q-danger);
 }
 
 .statusMetrics {
@@ -70,20 +86,29 @@
 }
 
 .statusLink {
-  background: none;
-  border: none;
+  background: transparent;
+  border: 0;
   padding: 2px 4px;
   margin-inline: -4px;
   border-radius: var(--q-radius-xs);
   font: inherit;
   color: inherit;
   cursor: pointer;
-  text-decoration: underline dotted transparent;
-  text-underline-offset: 3px;
+  text-decoration: underline dotted var(--q-border-strong);
+  text-underline-offset: var(--q-space-05);
+  transition-property: color, text-decoration-color, background-color;
+  transition-duration: var(--q-dur-out);
+  transition-timing-function: var(--q-ease);
 }
 
 .statusLink:hover {
   text-decoration-color: currentColor;
+  transition-duration: var(--q-dur-in);
+}
+
+.statusLink:active {
+  background-color: var(--q-bg-active);
+  transition-duration: var(--q-dur-press);
 }
 
 .statusActions {
@@ -93,48 +118,56 @@
   flex-shrink: 0;
 }
 
-.statusWarnings {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  flex-shrink: 0;
-  white-space: nowrap;
-  min-height: 20px;
-  padding-inline: 8px;
-  border: 1px solid transparent;
-  border-radius: 999px;
-  background: var(--q-warn-subtle);
-  color: var(--q-warn);
-  font: inherit;
-  font-size: var(--q-text-xs);
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.statusWarnings:hover {
-  border-color: var(--q-warn);
-}
-
+/* Calm ghost actions in primary ink with a small semantic cue (W10), replacing filled pills. */
+.statusWarnings,
 .statusDrafts {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: var(--q-space-1);
   flex-shrink: 0;
   white-space: nowrap;
-  min-height: 20px;
-  padding-inline: 8px;
-  border: 1px solid transparent;
-  border-radius: 999px;
-  background: var(--q-accent-subtle);
-  color: var(--q-accent);
+  height: var(--q-control-h-sm);
+  padding-block: 0;
+  padding-inline: var(--q-space-2);
+  border: 0;
+  border-radius: var(--q-radius-sm);
+  background-color: transparent;
+  color: var(--q-ink-primary);
   font: inherit;
-  font-size: var(--q-text-xs);
-  font-weight: 600;
+  font-size: var(--q-text-sm);
+  line-height: var(--q-leading-sm);
+  font-weight: var(--q-weight-medium);
   cursor: pointer;
+  transition-property: background-color, color, transform;
+  transition-duration: var(--q-dur-out);
+  transition-timing-function: var(--q-ease);
 }
 
+.statusWarnings:hover,
 .statusDrafts:hover {
-  border-color: var(--q-accent);
+  background-color: var(--q-bg-hover);
+  transition-duration: var(--q-dur-in);
+}
+
+.statusWarnings:active,
+.statusDrafts:active {
+  background-color: var(--q-bg-active);
+  transform: translateY(var(--q-press-shift));
+  transition-duration: var(--q-dur-press);
+}
+
+.statusWarnDot {
+  display: inline-block;
+  width: var(--q-space-2);
+  height: var(--q-space-2);
+  border-radius: var(--q-radius-round);
+  background-color: var(--q-warn);
+  flex-shrink: 0;
+}
+
+.statusDrafts svg {
+  color: var(--q-accent);
+  flex-shrink: 0;
 }
 
 .statusBusy {

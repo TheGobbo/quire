@@ -1,10 +1,10 @@
-import { ChevronLeft, ChevronRight, Layers, MoveHorizontal, X } from '@/ui/icons';
+import { ChevronLeft, ChevronRight, MoveHorizontal, Play, X } from '@/ui/icons';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { formatStructuredWarning } from '@/client/humanizeError';
 import { signatureOfSheet } from '@/features/panels/SignaturesMapDialog';
 import { useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
-import { QBadge, QButton, QSegmentedControl, QSheet, QSwitch, usePhoneLayout } from '@/ui';
+import { QBadge, QButton, QSheet, QSwitch, usePhoneLayout } from '@/ui';
 import styles from '@/components/studio.module.css';
 import {
   STAGE_PAD,
@@ -196,15 +196,12 @@ export function ImposedSheetView() {
     return (
       <div className={styles.canvasStage} data-testid="imposed-empty-stage">
         <div className={styles.emptyCard} data-q-empty-card="">
-          <span className={styles.emptyCardIcon}>
-            <Layers aria-hidden="true" />
-          </span>
           <h2 className={styles.emptyCardTitle}>{t('canvas.imposeTitle')}</h2>
           <p className={styles.emptyCardBody}>{t('canvas.imposePrompt')}</p>
           <QButton
             variant="primary"
             size="md"
-            icon={<Layers />}
+            icon={<Play />}
             busy={compileState === 'imposing'}
             disabled={compileState === 'compiling'}
             testId="btn-impose-from-canvas"
@@ -418,28 +415,35 @@ export function ImposedSheetView() {
             testId="btn-next-sheet"
             onClick={goNext}
           />
-          {/* Both sides on screen: the Front / Back switch would have nothing to switch. */}
+          {/* Both sides on screen: the Back toggle would have nothing to switch. */}
           {!pair && (
             <>
               <PillDivider />
               {canSwitchSide ? (
-                <QSegmentedControl<'front' | 'back'>
-                  ariaLabel={t('canvas.sheetSide')}
-                  value={side}
+                <QButton
+                  variant="ghost"
+                  size="xs"
+                  active={side === 'back'}
+                  pressed={side === 'back'}
+                  title={t('canvas.sheetSide')}
                   testId="sheet-side-switch"
-                  onChange={(next) =>
+                  onClick={() =>
                     setActiveSheetIndex(
                       Math.min(
                         numPages - 1,
-                        encodeOutputSide(sheetNum, next, totalSheets, duplexMode, reverseManualBacks),
+                        encodeOutputSide(
+                          sheetNum,
+                          side === 'back' ? 'front' : 'back',
+                          totalSheets,
+                          duplexMode,
+                          reverseManualBacks,
+                        ),
                       ),
                     )
                   }
-                  options={[
-                    { value: 'front', label: t('canvas.sheetFront'), testId: 'sheet-side-front' },
-                    { value: 'back', label: t('canvas.sheetBack'), testId: 'sheet-side-back' },
-                  ]}
-                />
+                >
+                  {t('canvas.sheetBack')}
+                </QButton>
               ) : (
                 <QBadge tone="neutral">
                   {duplexMode === 'fronts_only' ? t('impose.duplexFronts') : t('impose.duplexBacks')}

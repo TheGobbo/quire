@@ -11,7 +11,7 @@ import {
   Sun,
   Undo2,
 } from '@/ui/icons';
-import { type ReactNode, useEffect, useState } from 'react';
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { landingHrefFor, useI18n } from '@/i18n';
 import { type CanvasViewMode, useStudioShallow } from '@/state/studioStore';
 import { useTheme } from '@/theme/ThemeProvider';
@@ -115,8 +115,8 @@ export function TopBarStart({ bare = false }: { bare?: boolean }) {
           ariaLabel={t('pane.collapse')}
           title={t('tip.leftPane')}
           testId="toggle-left-pane"
-          active={leftPaneOpen && hasStructure}
-          pressed={leftPaneOpen && hasStructure}
+          active={hasStructure && leftPaneOpen}
+          pressed={hasStructure && leftPaneOpen}
           disabled={!hasStructure}
           onClick={() => setLeftPaneOpen(!leftPaneOpen)}
         />
@@ -181,13 +181,76 @@ export function TopBarStart({ bare = false }: { bare?: boolean }) {
  * pairs with the workflow tabs on Row 2 on compact phone widths.
  */
 export function CanvasViewSwitch() {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const { hasStructure, canEditText, canvasView, switchCanvasView } = useStudioShallow((s) => ({
     hasStructure: s.structure !== null,
     canEditText: s.capabilities.can_edit_text,
     canvasView: s.canvasView,
     switchCanvasView: s.switchCanvasView,
   }));
+  const switchWrapRef = useRef<HTMLDivElement | null>(null);
+
+  // Desktop compact widths (561px..1365px): keep view words visible whenever they fit without
+  // overflowing the top bar or shrinking neighboring controls (all three, else selected, else none).
+  useLayoutEffect(() => {
+    if (!hasStructure) return;
+    const wrap = switchWrapRef.current;
+    const bar = wrap?.closest<HTMLElement>('[data-testid="top-bar"]');
+    if (!wrap || !bar) return;
+
+    const measure = () => {
+      const barWidth = bar.clientWidth;
+      if (barWidth <= 560 || barWidth >= 1366) {
+        wrap.removeAttribute('data-view-words');
+        return;
+      }
+
+      wrap.removeAttribute('data-view-words');
+      const others = Array.from(bar.querySelectorAll<HTMLElement>('button, [role="tab"]')).filter(
+        (el) => !wrap.contains(el) && el.getClientRects().length > 0,
+      );
+      const baselineWidths = others.map((el) => el.getBoundingClientRect().width);
+
+      const fits = () => {
+        if (bar.scrollWidth > bar.clientWidth + 1) return false;
+        const segments = wrap.querySelectorAll<HTMLElement>('[data-q-slot="segmented-item"]');
+        for (const seg of segments) {
+          if (seg.scrollWidth > seg.clientWidth + 1) return false;
+        }
+        for (let i = 0; i < others.length; i++) {
+          const el = others[i];
+          if (el.getClientRects().length > 0 && el.getBoundingClientRect().width < baselineWidths[i] - 0.5) {
+            return false;
+          }
+        }
+        return true;
+      };
+
+      wrap.setAttribute('data-view-words', 'all');
+      if (fits()) return;
+      wrap.setAttribute('data-view-words', 'selected');
+      if (fits()) return;
+      wrap.setAttribute('data-view-words', 'none');
+    };
+
+    measure();
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(measure);
+      observer.observe(bar);
+    }
+    let cancelled = false;
+    const fonts = document.fonts;
+    if (fonts && typeof fonts.ready?.then === 'function') {
+      void fonts.ready.then(() => {
+        if (!cancelled) measure();
+      });
+    }
+    return () => {
+      cancelled = true;
+      observer?.disconnect();
+    };
+  }, [hasStructure, locale, canvasView, canEditText]);
 
   if (!hasStructure) return null;
 
@@ -221,7 +284,7 @@ export function CanvasViewSwitch() {
   ];
 
   return (
-    <div className={styles.topViewSwitch}>
+    <div ref={switchWrapRef} className={styles.topViewSwitch}>
       <QSegmentedControl<CanvasViewMode>
         ariaLabel={t('topbar.canvasViewAria')}
         value={canvasView}
@@ -281,9 +344,7 @@ export function TopBarEnd({
             title={t('palette.triggerHint')}
             testId="btn-command-palette"
             onClick={() => setCommandPaletteOpen(true)}
-          >
-            <span className={styles.kbdHint}>{t('palette.shortcut')}</span>
-          </QButton>
+          />
         )}
         <QButton
           variant="ghost"

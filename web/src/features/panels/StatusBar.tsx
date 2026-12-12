@@ -1,10 +1,10 @@
-import { ChevronUp, FileEdit, Ruler, TriangleAlert } from '@/ui/icons';
+import { Checklist, ChevronUp, FileEdit } from '@/ui/icons';
 import styles from './StatusBar.module.css';
 import { useI18n } from '@/i18n';
 import { useOversizeInfo } from '@/features/canvas/OversizeGuidance';
 import { parseDraftKey } from '@/features/canvas/readingSync';
 import { useStudioShallow } from '@/state/studioStore';
-import { QBadge, QButton, usePhoneLayout } from '@/ui';
+import { QButton, usePhoneLayout } from '@/ui';
 import {
   activeImageWarnings,
   collectCountedEngineWarnings,
@@ -173,9 +173,13 @@ export function StatusBar() {
             {busyLabel}
           </span>
         ) : (
-          <QBadge tone={stateTone} testId="status-compile-badge">
+          <span
+            className={styles.statusState}
+            data-tone={stateTone}
+            data-testid="status-compile-badge"
+          >
             {stateLabel}
-          </QBadge>
+          </span>
         )}
 
         {structure && (
@@ -314,7 +318,7 @@ export function StatusBar() {
             data-testid="status-oversize"
             onClick={() => setDismissedOversize(null)}
           >
-            <TriangleAlert size={14} aria-hidden="true" />
+            <span className={styles.statusWarnDot} aria-hidden="true" />
             {t('oversize.reopen')}
           </button>
         )}
@@ -328,7 +332,7 @@ export function StatusBar() {
               openInspector({ sections: warningTally.sections, reveal: warningTally.reveal })
             }
           >
-            <TriangleAlert size={14} aria-hidden="true" />
+            <span className={styles.statusWarnDot} aria-hidden="true" />
             {tp('status.warnings', warningCount)}
           </button>
         )}
@@ -342,7 +346,7 @@ export function StatusBar() {
             title={isPhone ? t('status.inspectorToggle') : t('tip.inspector')}
             testId="status-inspector-toggle"
             className={isPhone ? styles.statusInspectorPhoneBtn : undefined}
-            icon={<Ruler size={isPhone ? 14 : 13} />}
+            icon={<Checklist size={isPhone ? 15 : 14} />}
             onClick={() => setInspectorOpen(!inspectorOpen)}
           >
             {isPhone ? (

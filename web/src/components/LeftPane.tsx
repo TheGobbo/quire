@@ -1,4 +1,4 @@
-import { Book, ChevronRight, Eye, EyeOff, FileText, FolderTree, Layers, X } from '@/ui/icons';
+import { Book, Check, ChevronRight, EyeOff, FileText, FolderTree, Layers, X } from '@/ui/icons';
 import { memo, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { NodeSummary, StructureReport, VolumeEstimate } from '@/client/types';
 import { EditRulesPane } from '@/features/editReview';
@@ -964,7 +964,9 @@ const ChapterRow = memo(function ChapterRow({
           {!isContainer && (
             <button
               type="button"
-              className={`${styles.treeExcludeBtn} ${excluded ? styles.treeExcludeBtnActive : ''}`}
+              role="checkbox"
+              aria-checked={!excluded}
+              className={`${styles.treeExcludeBtn} ${!excluded ? styles.treeExcludeBtnChecked : ''}`}
               aria-label={
                 excluded
                   ? t('pane.includeChapterAria', { title: nodeDisplayTitle(node) })
@@ -987,7 +989,7 @@ const ChapterRow = memo(function ChapterRow({
                 void onToggleExclude(node.id, !excluded);
               }}
             >
-              {excluded ? <EyeOff size={12} aria-hidden="true" /> : <Eye size={12} aria-hidden="true" />}
+              <Check size={12} aria-hidden="true" className={styles.treeExcludeMark} />
             </button>
           )}
         </span>

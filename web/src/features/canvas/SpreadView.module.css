@@ -9,12 +9,19 @@
   flex-shrink: 0;
 }
 
+/* Paired facing spread casts one unified flat-paper edge, drop shadow, and bench light pool. */
+.spreadPaired {
+  border-radius: var(--q-radius-paper);
+  box-shadow: var(--q-shadow-paper-bench);
+}
+
 .paperSlot {
   position: relative;
   display: flex;
   align-items: center;
   justify-content: center;
   background: var(--q-bg-paper);
+  border-radius: var(--q-radius-paper);
   overflow: hidden;
   user-select: none;
   transition: opacity 160ms ease;
@@ -30,78 +37,20 @@
   display: block;
 }
 
-/* Rendered pages (PDF canvas / Typst SVG): dimmed slightly in dark mode so paper does not glare. */
-.paperSlot > * {
-  filter: var(--q-paper-filter);
-}
-
-/* Left page: stacked fore-edge on the outside, shaded gutter toward the spine. */
-.paperSlotLeft {
-  border-radius: 3px 0 0 3px;
-  box-shadow:
-    -1px 0 0 var(--q-page-edge-line),
-    -3px 1px 0 -1px var(--q-page-edge),
-    -4px 1px 0 -1px var(--q-page-edge-line),
-    -6px 2px 0 -2px var(--q-page-edge),
-    var(--q-shadow-paper);
-}
-
-.paperSlotRight {
-  border-radius: 0 3px 3px 0;
-  box-shadow:
-    1px 0 0 var(--q-page-edge-line),
-    3px 1px 0 -1px var(--q-page-edge),
-    4px 1px 0 -1px var(--q-page-edge-line),
-    6px 2px 0 -2px var(--q-page-edge),
-    var(--q-shadow-paper);
-}
-
+/* Solo page (page 1, lone end page, or 1-up mode) casts its own flat-paper bench shadow and pool. */
 .paperSlotSolo {
-  border-radius: 3px;
+  border-radius: var(--q-radius-paper);
+  box-shadow: var(--q-shadow-paper-bench);
 }
 
-.paperSlotLeft::after,
-.paperSlotRight::after {
-  content: '';
-  position: absolute;
-  inset-block: 0;
-  width: 9%;
-  pointer-events: none;
-}
-
-.paperSlotLeft::after {
-  right: 0;
-  background: linear-gradient(
-    to left,
-    var(--q-gutter-shade),
-    color-mix(in oklch, var(--q-gutter-shade) 30%, transparent) 35%,
-    transparent
-  );
-}
-
-.paperSlotRight::after {
-  left: 0;
-  background: linear-gradient(
-    to right,
-    var(--q-gutter-shade),
-    color-mix(in oklch, var(--q-gutter-shade) 30%, transparent) 35%,
-    transparent
-  );
-}
-
-/* Spine crease drawn between facing pages. */
+/* Flat spine gutter: a single 1px hairline where facing pages meet. */
 .spine {
   position: absolute;
   inset-block: 0;
   left: 50%;
-  width: 2px;
-  transform: translateX(-1px);
-  background: linear-gradient(
-    to bottom,
-    color-mix(in oklch, var(--q-paper-ink) 8%, transparent),
-    color-mix(in oklch, var(--q-paper-ink) 28%, transparent) 50%,
-    color-mix(in oklch, var(--q-paper-ink) 8%, transparent)
-  );
+  width: var(--q-border-w);
+  transform: translateX(-50%);
+  background-color: var(--q-paper-border);
   pointer-events: none;
   z-index: 2;
 }
@@ -164,10 +113,9 @@
   align-items: center;
   justify-content: center;
   padding: clamp(14px, 3%, 28px);
-  border-radius: 3px;
+  border-radius: var(--q-radius-md);
   border: 1.5px dashed var(--q-border-strong);
-  background: color-mix(in oklch, var(--q-bg-surface) 82%, var(--q-bg-workbench) 18%);
-  box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--q-border-subtle) 50%, transparent);
+  background: var(--q-bg-card);
   overflow: auto;
 }
 

@@ -19,7 +19,8 @@
   gap: 6px;
   min-height: var(--q-topbar-h);
   padding-inline: 8px;
-  background: var(--q-bg-chrome);
+  background-color: var(--q-bg-chrome);
+  background-image: var(--q-grad-bar);
   /* Hairline under the row; the ribbon panel (or the canvas, when folded) starts below it. */
   box-shadow: inset 0 -1px 0 var(--q-border-subtle);
   flex-shrink: 0;
@@ -69,20 +70,20 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-family: var(--q-font-serif);
+  font-family: var(--q-font-wordmark);
   font-size: var(--q-text-lg);
-  font-weight: 700;
-  letter-spacing: 0.01em;
+  font-weight: var(--q-weight-wordmark);
+  letter-spacing: var(--q-tracking-normal);
   color: var(--q-ink-primary);
   padding-inline: 2px 8px;
   border-inline-end: 1px solid var(--q-border-subtle);
 }
 
 .topGroup > .brandButton {
-  font-family: var(--q-font-serif);
+  font-family: var(--q-font-wordmark);
   font-size: var(--q-text-md);
-  font-weight: 700;
-  letter-spacing: 0.01em;
+  font-weight: var(--q-weight-wordmark);
+  letter-spacing: var(--q-tracking-normal);
   color: var(--q-ink-primary);
 }
 
@@ -135,10 +136,10 @@
   display: inline-flex;
   align-items: center;
   gap: 9px;
-  font-family: var(--q-font-serif);
+  font-family: var(--q-font-wordmark);
   font-size: var(--q-text-lg);
-  font-weight: 700;
-  letter-spacing: 0.01em;
+  font-weight: var(--q-weight-wordmark);
+  letter-spacing: var(--q-tracking-normal);
   color: var(--q-ink-primary);
 }
 
@@ -163,9 +164,9 @@
 .ribbonPanels {
   display: flex;
   align-items: stretch;
-  background: var(--q-bg-ribbon);
-  border-block-end: 1px solid var(--q-border-subtle);
-  box-shadow: 0 1px 0 color-mix(in oklch, var(--q-ink-primary) 4%, transparent);
+  background-color: var(--q-bg-ribbon);
+  background-image: var(--q-grad-bar);
+  border-block-end: var(--q-border-w) solid var(--q-border-subtle);
 }
 
 .ribbonPanels[hidden] {
@@ -193,11 +194,26 @@
   background: transparent;
   color: var(--q-ink-muted);
   cursor: pointer;
+  transition-property: background-color, color, transform;
+  transition-duration: var(--q-dur-out);
+  transition-timing-function: var(--q-ease);
 }
 
 .ribbonCollapse:hover {
   background: var(--q-bg-hover);
   color: var(--q-ink-primary);
+  transition-duration: var(--q-dur-in);
+}
+
+.ribbonCollapse:active {
+  background: var(--q-bg-active);
+  transform: translateY(var(--q-press-shift));
+  transition-duration: var(--q-dur-press);
+}
+
+/* Wide desktop ribbon command slot when a two-line label would wrap to a third line. */
+.ribbonBtnWide {
+  --q-ribbon-cmd-w: var(--q-ribbon-btn-w-wide);
 }
 
 /* Indeterminate progress thread along the bottom edge of the top bar. */
@@ -326,16 +342,6 @@
   background: var(--q-bg-workbench);
 }
 
-.kbdHint {
-  font-family: var(--q-font-mono);
-  font-size: 0.7rem;
-  color: var(--q-ink-muted);
-  padding: 1px 4px;
-  border-radius: 3px;
-  border: 1px solid var(--q-border-subtle);
-  background: var(--q-bg-surface);
-}
-
 .pageIndicator {
   min-width: 112px;
   padding-inline: 4px;
@@ -355,7 +361,8 @@
   color: var(--q-ink-secondary);
 }
 
-/* Floating page / zoom controls at the bottom centre of the canvas (zero layout cost). */
+/* Floating page / zoom canvas bar at the bottom centre of the canvas: opaque chrome with bar tone,
+   hairline, radius md, and no drop shadow so it sits quieter than the sheet above it. */
 .canvasPill {
   position: absolute;
   inset-block-end: 10px;
@@ -366,12 +373,13 @@
   z-index: 6;
   display: flex;
   align-items: center;
-  height: var(--q-canvas-pill-h, 32px);
-  padding-inline: 3px;
-  border-radius: 999px;
-  background: var(--q-bg-surface);
-  border: 1px solid var(--q-border-subtle);
-  box-shadow: var(--q-shadow-md);
+  height: var(--q-canvas-bar-h, 32px);
+  padding-inline: var(--q-space-1);
+  border-radius: var(--q-radius-md);
+  background-color: var(--q-bg-chrome);
+  background-image: var(--q-grad-bar);
+  border: var(--q-border-w) solid var(--q-border-subtle);
+  box-shadow: none;
   white-space: nowrap;
   overflow: hidden;
 }
@@ -420,7 +428,7 @@
 
 .canvasPillTrack > [data-q-slot='button'],
 .canvasPillTrailing [data-q-slot='button'] {
-  border-radius: 999px;
+  border-radius: var(--q-radius-sm);
 }
 
 .canvasPillTrailing {
@@ -444,7 +452,7 @@
   height: 8px;
   border-radius: 999px;
   background: var(--q-accent);
-  box-shadow: 0 0 0 1.5px var(--q-bg-surface);
+  box-shadow: 0 0 0 1.5px var(--q-bg-chrome);
   pointer-events: none;
 }
 
@@ -634,7 +642,7 @@
   background: var(--q-ok-subtle);
 }
 
-/* Shared Stage Chrome (Spread & Imposed Sheet views) */
+/* Shared Stage Chrome (Spread & Imposed Sheet views): lit workbench with subtle vignette pool. */
 .spreadStage {
   position: relative;
   flex: 1;
@@ -644,9 +652,8 @@
   align-items: safe center;
   justify-content: safe center;
   outline: none;
-  background:
-    radial-gradient(70% 60% at 50% 45%, var(--q-stage-glow), transparent 70%),
-    var(--q-bg-workbench);
+  background-color: var(--q-bg-workbench);
+  background-image: var(--q-grad-bench);
 }
 
 .spreadStage[data-swipe-turn='true'] {
@@ -678,15 +685,15 @@
   align-items: flex-start;
 }
 
-/* Imposed A4 Sheet */
+/* Imposed printer sheet: flat cream paper, square corners, paper edge + bench light pool halo. */
 .sheetFrame {
   direction: ltr;
   position: relative;
   margin: auto;
   flex-shrink: 0;
   background: var(--q-bg-paper);
-  box-shadow: var(--q-shadow-paper);
-  border-radius: 2px;
+  box-shadow: var(--q-shadow-paper-bench);
+  border-radius: var(--q-radius-paper);
 }
 
 .blockCard {
@@ -819,8 +826,8 @@
   color: var(--q-warn);
 }
 
-/* Compact header (e.g. 1024px, Native pt-BR with Quit): the Ctrl+K hint and the Settings label
-   fold away (both buttons keep their aria-label and title) so the title keeps room to be read. */
+/* Compact header (e.g. 1024px, Native pt-BR with Quit): the Settings label folds away (the button
+   keeps its aria-label and title) so the title keeps room to be read. */
 @media (max-width: 1200px) {
   .topBar {
     gap: 4px;
@@ -828,9 +835,19 @@
   .topSpacer {
     min-width: 4px;
   }
-  .kbdHint,
   .settingsLabel {
     display: none;
+  }
+}
+
+/* Desktop compact widths (561px..1365px): reveal view-switch labels when CanvasViewSwitch measures
+   that all three words (or the selected word) fit cleanly without crowding the top bar. */
+@media (max-width: 1365px) and (min-width: 561px) {
+  .topViewSwitch[data-view-words='all'] [data-q-slot='segmented-label'],
+  .topViewSwitch[data-view-words='selected']
+    [data-q-slot='segmented-item']:is([data-checked], [aria-checked='true'])
+    [data-q-slot='segmented-label'] {
+    display: inline;
   }
 }
 
@@ -1290,12 +1307,12 @@
   background: var(--q-ink-primary);
 }
 
-/* Non-printing guides (fold, trim, margins): the dashes march once when drawn, then rest. */
+/* Non-printing guides (fold, trim, margins): non-photo blue, 1px at any zoom, dashed 4 3. */
 .npGuide {
   fill: none;
   stroke: var(--q-guide-nonprint);
-  stroke-width: 1.25;
-  stroke-dasharray: 6 4;
+  stroke-width: var(--q-guide-w);
+  stroke-dasharray: var(--q-guide-dash-fold);
   vector-effect: non-scaling-stroke;
   pointer-events: none;
   animation: npGuideMarch 1.5s ease-out;
@@ -1343,7 +1360,7 @@
 }
 
 .foldGuides .npGuide {
-  stroke-width: 2;
+  stroke-width: var(--q-guide-w);
 }
 
 /* Canvas banners share the oversize band's slim padding, so a one-line notice is one band. */
@@ -1354,56 +1371,39 @@
   padding-inline: 12px 8px;
 }
 
-/* Centered empty-state card (imposed view before imposing, etc.). */
+/* Centered empty-state card (imposed view before imposing, etc.): flat card, hairline only, no pool halo. */
 .emptyCard {
   margin: auto;
   display: flex;
   flex-direction: column;
   align-items: center;
   text-align: center;
-  gap: 12px;
-  width: min(520px, 100%);
+  gap: var(--q-space-3);
+  width: min(var(--q-dialog-w-sm), 100%);
   max-width: 100%;
-  padding: clamp(18px, 4vw, 36px) clamp(16px, 4vw, 40px);
-  border-radius: var(--q-radius-lg);
-  background: var(--q-bg-surface);
-  border: 1px solid var(--q-border-subtle);
-  box-shadow: var(--q-shadow-md);
-}
-
-.emptyCardIcon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 56px;
-  height: 56px;
-  border-radius: 50%;
-  background: var(--q-accent-subtle);
-  color: var(--q-accent);
-}
-
-.emptyCardIcon svg {
-  width: 28px;
-  height: 28px;
+  padding: clamp(20px, 4vw, 32px) clamp(16px, 4vw, 24px);
+  border-radius: var(--q-radius-md);
+  background: var(--q-bg-card);
+  border: var(--q-border-w) solid var(--q-border-card-pool);
+  box-shadow: none;
 }
 
 .emptyCardTitle {
   margin: 0;
-  font-family: var(--q-font-serif);
+  font-family: var(--q-font-display);
   font-size: var(--q-text-xl);
+  line-height: var(--q-leading-xl);
+  font-weight: var(--q-weight-display);
+  letter-spacing: var(--q-tracking-display);
   color: var(--q-ink-primary);
 }
 
 .emptyCardBody {
   margin: 0 0 6px;
+  max-width: var(--q-measure);
   font-size: var(--q-text-md);
-  line-height: 1.55;
+  line-height: var(--q-leading-md);
   color: var(--q-ink-secondary);
-}
-
-/* Rendered imposed sheets: dimmed slightly in dark mode so paper does not glare. */
-.sheetFrame canvas {
-  filter: var(--q-paper-filter);
 }
 
 /* Preflight & Assets */
@@ -1767,8 +1767,9 @@
   height: var(--q-statusbar-h);
   min-height: var(--q-statusbar-h);
   padding-inline: 6px;
-  background: var(--q-bg-chrome);
-  border-block-start: 1px solid var(--q-border-subtle);
+  background-color: var(--q-bg-chrome);
+  background-image: var(--q-grad-bar);
+  border-block-start: var(--q-border-w) solid var(--q-border-subtle);
   flex-shrink: 0;
   overflow: hidden;
 }

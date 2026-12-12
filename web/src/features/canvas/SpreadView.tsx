@@ -1,12 +1,12 @@
 import {
   BookOpen,
+  BookPages,
   ChevronLeft,
   ChevronRight,
-  FileText,
   MoveHorizontal,
-  PageFrame,
   Play,
   Printer,
+  SinglePage,
   X,
 } from '@/ui/icons';
 import {
@@ -221,9 +221,7 @@ function SpreadBook({
     const caption = captionFor?.(p) ?? null;
     return (
       <div
-        className={`${styles.paperSlot} ${side === 'left' ? styles.paperSlotLeft : styles.paperSlotRight} ${
-          solo ? styles.paperSlotSolo : ''
-        }`}
+        className={`${styles.paperSlot} ${solo ? styles.paperSlotSolo : ''}`}
         style={{ width: pw, height: ph }}
         data-testid={pageTestId(p)}
         onDoubleClick={onPageDoubleClick ? () => onPageDoubleClick(p) : undefined}
@@ -243,7 +241,7 @@ function SpreadBook({
       {spread && scale > 0 && (
         <div className={styles.spreadBook}>
           <div
-            className={styles.spreadContainer}
+            className={`${styles.spreadContainer} ${!solo ? styles.spreadPaired : ''}`}
             style={{ width: collapseSpacer ? pw : pw * 2, height: ph }}
             data-testid="spread-book"
             data-layout-mode={singlePage ? 'single' : 'spread'}
@@ -441,7 +439,7 @@ function SpreadLayoutToggle({
     <QButton
       variant="ghost"
       size="xs"
-      icon={singlePage ? <BookOpen size={13} /> : <FileText size={13} />}
+      icon={singlePage ? <BookOpen size={13} /> : <SinglePage size={13} />}
       ariaLabel={label}
       title={label}
       pressed={singlePage}
@@ -659,7 +657,7 @@ function CompiledSpread({ doc, numPages }: { doc: PDFDocumentProxy; numPages: nu
                 <QButton
                   variant="secondary"
                   size="xs"
-                  icon={<PageFrame size={12} />}
+                  icon={<BookPages size={13} />}
                   ariaLabel={t('pageDesign.dialogTitle')}
                   title={t('tip.bookPages')}
                   testId="btn-customize-special-page"
@@ -698,7 +696,7 @@ function CompiledSpread({ doc, numPages }: { doc: PDFDocumentProxy; numPages: nu
           <div className={studioStyles.pillMoreList}>
             {!isPdfProject && visibleSpecialPage && (
               <PillMoreRow
-                icon={<PageFrame size={16} />}
+                icon={<BookPages size={16} />}
                 label={t('pageDesign.dialogTitle')}
                 tip={t('tip.bookPages')}
                 accent
@@ -710,7 +708,7 @@ function CompiledSpread({ doc, numPages }: { doc: PDFDocumentProxy; numPages: nu
               />
             )}
             <PillMoreRow
-              icon={singlePage ? <BookOpen size={16} /> : <FileText size={16} />}
+              icon={singlePage ? <BookOpen size={16} /> : <SinglePage size={16} />}
               label={singlePage ? t('canvas.switchToTwoPage') : t('canvas.switchToSinglePage')}
               testId="toggle-spread-layout"
               onClick={() => {
@@ -996,7 +994,7 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
             <QButton
               variant="secondary"
               size="xs"
-              icon={<PageFrame size={12} />}
+              icon={<BookPages size={13} />}
               title={t('tip.bookPages')}
               testId="btn-customize-divider-page"
               onClick={() =>
@@ -1264,7 +1262,7 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
               />
             )}
             <PillMoreRow
-              icon={singlePage ? <BookOpen size={16} /> : <FileText size={16} />}
+              icon={singlePage ? <BookOpen size={16} /> : <SinglePage size={16} />}
               label={singlePage ? t('canvas.switchToTwoPage') : t('canvas.switchToSinglePage')}
               testId="toggle-spread-layout"
               onClick={() => {

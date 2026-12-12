@@ -2,11 +2,11 @@ import {
   AlignCenter,
   AlignLeft,
   AlignRight,
+  BookPages,
   Check,
   Code2,
   Image as ImageIcon,
   Link2,
-  PageFrame,
   Pencil,
   Scissors,
   Trash2,
@@ -679,7 +679,7 @@ export function TextEditView({
               <QButton
                 variant="secondary"
                 size="xs"
-                icon={<PageFrame size={12} />}
+                icon={<BookPages size={13} />}
                 title={t('tip.bookPages')}
                 onClick={() =>
                   setPageDesignTarget({

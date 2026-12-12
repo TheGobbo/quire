@@ -13,9 +13,10 @@
   flex-direction: column;
   align-items: stretch;
   gap: 8px;
-  padding-block: 8px;
-  padding-inline: 10px;
-  border-block-end: 1px solid var(--q-border-subtle);
+  padding: var(--q-bar-gutter);
+  background-color: var(--q-bg-chrome);
+  background-image: var(--q-grad-bar);
+  border-block-end: var(--q-border-w) solid var(--q-border-subtle);
 }
 
 .leftPaneHeaderRow {
@@ -62,20 +63,25 @@
   gap: 4px;
   padding: 10px 12px;
   border-radius: var(--q-radius-md);
-  border: 1px solid var(--q-border-subtle);
-  background: var(--q-bg-surface);
+  border: var(--q-border-w) solid var(--q-border-subtle);
+  background-color: var(--q-bg-card);
   cursor: pointer;
   text-align: start;
-  transition: border-color 120ms ease, background-color 120ms ease;
+  transition-property: border-color, background-color;
+  transition-duration: var(--q-dur-out);
+  transition-timing-function: var(--q-ease);
 }
 
 .volumeCard:hover {
   border-color: var(--q-border-strong);
+  background-color: var(--q-bg-hover);
+  transition-duration: var(--q-dur-in);
 }
 
 .volumeCardActive {
   border-color: var(--q-accent);
-  background: var(--q-accent-subtle);
+  background-color: var(--q-bg-card);
+  background-image: var(--q-grad-selected);
 }
 
 .volumeCardTitle {
@@ -113,6 +119,7 @@
 }
 
 .bookFolderHead {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 2px;
@@ -120,18 +127,31 @@
   min-height: var(--q-tree-row-h);
   border-radius: var(--q-radius-sm);
   color: var(--q-ink-secondary);
-  transition: background-color 110ms ease, color 110ms ease;
+  transition-property: background-color, color;
+  transition-duration: var(--q-dur-out);
+  transition-timing-function: var(--q-ease);
 }
 
 .bookFolderHead:hover {
-  background: var(--q-bg-hover);
+  background-color: var(--q-bg-hover);
   color: var(--q-ink-primary);
+  transition-duration: var(--q-dur-in);
 }
 
 .bookFolderHeadActive {
-  background: var(--q-accent-subtle);
-  color: var(--q-accent);
-  box-shadow: inset 3px 0 0 var(--q-accent);
+  background-color: transparent;
+  background-image: var(--q-grad-selected);
+  color: var(--q-ink-primary);
+}
+
+.bookFolderHeadActive::before {
+  content: '';
+  position: absolute;
+  inset-block: var(--q-space-1);
+  inset-inline-start: 0;
+  width: var(--q-border-w-strong);
+  border-radius: var(--q-radius-round);
+  background-color: var(--q-accent);
 }
 
 .bookFolderChevron,
@@ -187,7 +207,7 @@
   padding-inline: 4px 10px;
   border-radius: var(--q-radius-sm);
   font-size: var(--q-text-sm);
-  font-weight: 650;
+  font-weight: var(--q-weight-strong);
   text-align: start;
 }
 
@@ -288,39 +308,66 @@
   padding: 8px;
 }
 
+/* "In print" ink checkbox (W1): membership mark in primary ink on --q-bg-active when checked. */
 .treeExcludeBtn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: var(--q-check-size);
+  height: var(--q-check-size);
   padding: 0;
-  border: 0;
+  border: var(--q-border-w) solid var(--q-border-strong);
   border-radius: var(--q-radius-xs);
-  background: transparent;
-  color: var(--q-ink-muted);
-  cursor: pointer;
-  opacity: 0.45;
-  transition: opacity 110ms ease, background-color 110ms ease, color 110ms ease;
-}
-
-.treeExcludeBtn:hover,
-.treeExcludeBtn:focus-visible {
-  opacity: 1;
-  background: var(--q-bg-hover);
+  background-color: transparent;
   color: var(--q-ink-primary);
+  cursor: pointer;
+  transition-property: background-color, border-color, color, transform;
+  transition-duration: var(--q-dur-out);
+  transition-timing-function: var(--q-ease);
 }
 
-.treeExcludeBtnActive {
-  opacity: 0.95;
-  color: var(--q-warn);
+.treeExcludeBtn:hover:not(:disabled) {
+  border-color: var(--q-ink-muted);
+  background-color: var(--q-bg-hover);
+  transition-duration: var(--q-dur-in);
+}
+
+.treeExcludeBtn:active:not(:disabled) {
+  background-color: var(--q-bg-active);
+  transform: translateY(var(--q-press-shift));
+  transition-duration: var(--q-dur-press);
+}
+
+.treeExcludeBtn:focus-visible {
+  outline: var(--q-focus-w) solid var(--q-focus-ring);
+  outline-offset: var(--q-focus-offset-mark);
+}
+
+.treeExcludeBtn:disabled {
+  opacity: var(--q-disabled-opacity);
+  cursor: not-allowed;
+}
+
+.treeExcludeBtnChecked {
+  background-color: var(--q-bg-active);
+}
+
+.treeExcludeMark {
+  visibility: hidden;
+  width: var(--q-icon-size-micro);
+  height: var(--q-icon-size-micro);
+}
+
+.treeExcludeBtnChecked .treeExcludeMark {
+  visibility: visible;
 }
 
 @media (pointer: coarse) {
-  .treeExcludeBtn {
-    width: 34px;
-    height: 34px;
-    opacity: 0.85;
+  .treeExcludeBtn::after {
+    content: '';
+    position: absolute;
+    inset: -9px;
   }
 
   .bookFolderChevron {
