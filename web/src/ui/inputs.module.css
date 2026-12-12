@@ -64,11 +64,12 @@
   outline: none;
 }
 
+/* Fields show keyboard focus inside their own border (transparent outline kept for forced-colors). */
 .input:focus-visible,
 .textarea:focus-visible {
-  outline: var(--q-focus-w) solid var(--q-focus-ring);
-  outline-offset: var(--q-focus-offset);
-  box-shadow: var(--q-focus-shadow);
+  outline: var(--q-focus-w) solid transparent;
+  outline-offset: 0px;
+  box-shadow: var(--q-focus-shadow-field);
 }
 
 .textarea {
@@ -109,9 +110,9 @@
 }
 
 .numGroup:focus-within:has(:focus-visible) {
-  outline: var(--q-focus-w) solid var(--q-focus-ring);
-  outline-offset: var(--q-focus-offset);
-  box-shadow: var(--q-focus-shadow);
+  outline: var(--q-focus-w) solid transparent;
+  outline-offset: 0px;
+  box-shadow: var(--q-focus-shadow-field);
 }
 
 .numControl:focus-visible,
@@ -260,9 +261,9 @@
 
 .selectTrigger:focus-visible {
   border-color: var(--q-border-focus);
-  outline: var(--q-focus-w) solid var(--q-focus-ring);
-  outline-offset: var(--q-focus-offset);
-  box-shadow: var(--q-focus-shadow);
+  outline: var(--q-focus-w) solid transparent;
+  outline-offset: 0px;
+  box-shadow: var(--q-focus-shadow-field);
 }
 
 .selectTrigger:disabled,
@@ -540,8 +541,9 @@
   transition-duration: var(--q-dur-press);
 }
 
-/* Tiny toggles keep an outward Ink focus ring so it never covers the thumb or checkmark.
-   scroll-margin-block keeps that 4px ring clear of scrollport edges on keyboard Tab. */
+/* Tiny toggles keep the ring outside, 2px off the track, so it never covers the thumb or the
+   checkmark and stays apart from an accent-filled (checked) track. scroll-margin-block keeps that
+   4px ring clear of scrollport edges on keyboard Tab. */
 .switchRoot,
 .checkboxRoot {
   scroll-margin-block: 8px;
@@ -798,15 +800,17 @@
   padding-inline: 6px;
 }
 
-/* Controls inside the clipping ribbon toolbar use inset Halo; small marks keep the 3px solid glow
-   outside so it never hides the switch thumb and clears the track's 4px top padding. */
-[data-q-slot='ribbon-toolbar'] .input:focus-visible,
-[data-q-slot='ribbon-toolbar'] .textarea:focus-visible,
-[data-q-slot='ribbon-toolbar'] .selectTrigger:focus-visible,
-[data-q-slot='ribbon-toolbar'] .numGroup:focus-within:has(:focus-visible),
+/* Chips inside the clipping ribbon toolbar draw the ring inside; fields already show focus inside
+   their border, and small marks keep the ring outside so it never hides the switch thumb. */
 [data-q-slot='ribbon-toolbar'] .toggleChip:focus-visible {
   outline-offset: var(--q-focus-offset-inset);
   box-shadow: var(--q-focus-shadow-inset);
+}
+/* The toolbars draw every focus ring inside; a field keeps its own focus inside its border. */
+:is([data-q-slot='ribbon-toolbar'], [data-q-slot='sheet-toolbar']) :is(.input, .textarea, .selectTrigger):focus-visible,
+:is([data-q-slot='ribbon-toolbar'], [data-q-slot='sheet-toolbar']) .numGroup:focus-within:has(:focus-visible) {
+  outline-offset: 0px;
+  box-shadow: var(--q-focus-shadow-field);
 }
 [data-q-slot='ribbon-toolbar'] .numControl:focus-visible,
 [data-q-slot='ribbon-toolbar'] .numStepBtn:focus-visible {
@@ -816,7 +820,7 @@
 [data-q-slot='ribbon-toolbar'] .switchRoot:focus-visible,
 [data-q-slot='ribbon-toolbar'] .checkboxRoot:focus-visible {
   outline-offset: var(--q-focus-offset-mark);
-  box-shadow: 0 0 0 var(--q-focus-glow-w) var(--q-focus-glow);
+  box-shadow: var(--q-focus-shadow);
 }
 
 /* One field grid inside the ribbon toolbar: every ribbon number field has one width whatever its

@@ -71,8 +71,10 @@
   box-shadow: var(--q-focus-shadow);
 }
 
+/* A checked swatch already wears a 4px ink ring; the focus ring sits outside it. */
 .swatch[aria-checked='true']:focus-visible,
 .swatch[data-checked]:has(:focus-visible) {
+  outline-offset: calc(4px + var(--q-focus-offset-mark));
   box-shadow:
     0 0 0 2px var(--q-swatch-gap),
     0 0 0 4px var(--q-ink-primary),

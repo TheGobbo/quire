@@ -79,27 +79,27 @@
   --q-radius-round: 999px;
   --q-radius-paper: 0;
 
-  /* Lines & Halo Keyboard Focus (soft 3px accent glow + 4px outer blur; transparent outline kept for forced-colors) */
+  /* Lines & Ring Keyboard Focus: a crisp 2px accent ring held 2px off the control, so it reads on
+     accent fills (checked switch, primary button); drawn inside rows and clipping toolbars. Fields
+     (text, select, number) show focus inside their own border instead and reach nothing outside. */
   --q-border-w: 1px;
   --q-border-w-strong: 2px;
   --q-press-shift: 1px;
   --q-focus-w: 2px;
-  --q-focus-glow-w: 3px;
-  --q-focus-glow-blur: 4px;
   --q-border-focus: var(--q-accent);
-  --q-focus-ring: transparent;
-  --q-focus-offset: 0px;
-  --q-focus-shadow: 0 0 0 var(--q-focus-glow-w) var(--q-focus-glow), 0 0 var(--q-focus-glow-blur) var(--q-focus-glow-w) var(--q-focus-glow-soft);
-  --q-focus-offset-inset: 0px;
-  --q-focus-shadow-inset: inset 0 0 0 var(--q-focus-glow-w) var(--q-focus-glow);
-  --q-focus-offset-mark: 0px;
-  --q-focus-offset-link: 0px;
-  --q-focus-ring-on-fill: transparent;
-  --q-focus-offset-on-fill: 0px;
-  --q-focus-shadow-on-fill: var(--q-focus-shadow);
-  --q-focus-ring-on-fill-inset: transparent;
-  --q-focus-shadow-on-fill-inset: inset 0 0 0 var(--q-focus-glow-w) var(--q-focus-glow-on-fill);
-  --q-focus-reach: calc(var(--q-focus-glow-w) + var(--q-focus-glow-blur));
+  --q-focus-ring: var(--q-accent);
+  --q-focus-offset: 2px;
+  --q-focus-shadow: 0 0 0 0 transparent;
+  --q-focus-offset-inset: -2px;
+  --q-focus-shadow-inset: 0 0 0 0 transparent;
+  --q-focus-offset-mark: 2px;
+  --q-focus-offset-link: 2px;
+  --q-focus-ring-on-fill: var(--q-accent);
+  --q-focus-offset-on-fill: 2px;
+  --q-focus-shadow-on-fill: 0 0 0 0 transparent;
+  --q-focus-ring-on-fill-inset: var(--q-ink-on-accent);
+  --q-focus-shadow-on-fill-inset: 0 0 0 0 transparent;
+  --q-focus-shadow-field: inset 0 0 0 var(--q-border-w) var(--q-border-focus);
 
   /* Tutorial Target (Ring): 2px solid --q-accent at 2px offset, zero halo wash */
   --q-target-ring: var(--q-accent);
@@ -246,9 +246,6 @@
   --q-accent-active-subtle: color-mix(in oklch, var(--q-accent-fill) 24%, transparent);
   --q-accent-fill-hover: color-mix(in oklch, var(--q-accent-fill) 86%, black);
   --q-accent-fill-active: color-mix(in oklch, var(--q-accent-fill) 72%, black);
-  --q-focus-glow: color-mix(in srgb, var(--q-accent) 75%, transparent);
-  --q-focus-glow-soft: color-mix(in srgb, var(--q-accent) 22%, transparent);
-  --q-focus-glow-on-fill: color-mix(in srgb, var(--q-ink-on-accent) 82%, transparent);
   --mk-mull-glyph: color-mix(in oklch, currentColor 62%, #2a1a10);
 
   /* Semantic Status: carmine danger (hue 4) stays distinct from Bright red accent (hue 24) */
@@ -407,8 +404,6 @@
   --q-accent-active-subtle: color-mix(in oklch, var(--q-accent-fill) 38%, transparent);
   --q-accent-fill-hover: color-mix(in oklch, var(--q-accent-fill) 93%, white);
   --q-accent-fill-active: color-mix(in oklch, var(--q-accent-fill) 86%, black);
-  --q-focus-glow: color-mix(in srgb, var(--q-accent) 80%, transparent);
-  --q-focus-glow-soft: color-mix(in srgb, var(--q-accent) 26%, transparent);
   --mk-mull-glyph: color-mix(in oklch, currentColor 45%, #3a2418);
 
   /* Semantic Status */

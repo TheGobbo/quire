@@ -511,28 +511,29 @@ describe('semantic token contrast invariants (WCAG AA >= 4.5:1)', () => {
       expect(secondary).toBeGreaterThan(muted);
     });
 
-    it(`${themeName} keeps paper uniform and brightest, Pool: Picked bench contrast, and Halo focus + Ring target contrast`, () => {
+    it(`${themeName} keeps paper uniform and brightest, Pool: Picked bench contrast, and Ring focus + Ring target contrast`, () => {
       expect(tokens['--q-bg-paper']).toBe('#f7f2e7');
       expect(tokens['--q-paper-filter']).toBe('none');
       expect(tokens['--q-paper-halo']).toBe('0 0 0 0 transparent');
-      expect(tokens['--q-focus-ring']).toBe('transparent');
+      expect(tokens['--q-focus-ring']).toBe('var(--q-accent)');
       expect(tokens['--q-target-ring']).toBe('var(--q-accent)');
 
-      // Focus: Halo glow clears >= 3:1 WCAG AA UI contrast on every accent-tinted resting surface.
-      const focusGlow = color('--q-focus-glow');
+      // Focus: the ring clears >= 3:1 WCAG AA UI contrast on every resting surface, and stands
+      // apart from an accent fill by its gap (offset > 0) outside and its light ink inside.
+      const focusRing = color('--q-focus-ring');
       for (const surface of RESTING_SURFACES) {
-        const bg = color(surface);
         expect(
-          contrastRatio(composite(focusGlow, bg), bg),
-          `${themeName}: --q-focus-glow on ${surface}`,
+          contrastRatio(focusRing, color(surface)),
+          `${themeName}: --q-focus-ring on ${surface}`,
         ).toBeGreaterThanOrEqual(3);
       }
-      const focusGlowOnFill = color('--q-focus-glow-on-fill');
+      expect(parseFloat(tokens['--q-focus-offset-mark'])).toBeGreaterThan(0);
+      expect(parseFloat(tokens['--q-focus-offset-on-fill'])).toBeGreaterThan(0);
+      const focusRingOnFill = color('--q-focus-ring-on-fill-inset');
       for (const fill of ['--q-accent-fill', '--q-danger-fill'] as const) {
-        const bg = color(fill);
         expect(
-          contrastRatio(composite(focusGlowOnFill, bg), bg),
-          `${themeName}: --q-focus-glow-on-fill on ${fill}`,
+          contrastRatio(focusRingOnFill, color(fill)),
+          `${themeName}: --q-focus-ring-on-fill-inset on ${fill}`,
         ).toBeGreaterThanOrEqual(3);
       }
 
