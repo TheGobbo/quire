@@ -1,7 +1,8 @@
 import { readFile } from 'node:fs/promises';
+import type { Page } from '@playwright/test';
 import { expect, test } from './test';
 import { buildSampleEpub } from './fixtures';
-import { openOptionsSection, waitForDraftSaved } from './helpers';
+import { openOptionsSection, openStudio, startTutorialFromWelcome, waitForDraftSaved } from './helpers';
 
 const SAMPLE_EPUB = buildSampleEpub();
 
@@ -232,4 +233,74 @@ test.describe('Craft Bookbinding Workflow (Dual Runtime)', () => {
       await expect(page.getByTestId('project-title')).toHaveText('The Bindery Chronicles');
     }
   });
+});
+
+/**
+ * Shown notices that overlap an action: the Edit Review footer buttons (found from its Apply
+ * button, so the check does not lean on how the footer opts into the notice lift) and the
+ * tutorial rail's Back and Next.
+ */
+function noticeOverlaps(page: Page, applyTestId: string) {
+  return page.evaluate((apply) => {
+    const shown = (el: Element) => {
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    };
+    const footer = document.querySelector(`[data-testid="${apply}"]`)?.parentElement;
+    const actions = [
+      ...(footer ? footer.querySelectorAll('button') : []),
+      ...document.querySelectorAll('[data-testid="tutorial-prev"], [data-testid="tutorial-next"]'),
+    ].filter(shown);
+    const notices = [...document.querySelectorAll('[data-testid="toast-stack"] > *')].filter(shown);
+    const hits: string[] = [];
+    for (const n of notices.map((el) => el.getBoundingClientRect())) {
+      for (const a of actions) {
+        const r = a.getBoundingClientRect();
+        if (n.left < r.right && r.left < n.right && n.top < r.bottom && r.top < n.bottom) {
+          hits.push(a.getAttribute('data-testid') ?? a.textContent?.trim() ?? '');
+        }
+      }
+    }
+    return { noticeShown: notices.length > 0, footerActions: footer ? footer.querySelectorAll('button').length : 0, hits };
+  }, applyTestId);
+}
+
+test.describe('Notices beside docked panels', () => {
+  for (const viewport of [
+    { width: 1024, height: 768 },
+    { width: 1366, height: 768 },
+  ]) {
+    test(`a notice never covers the Edit Review footer or the tutorial rail at ${viewport.width}x${viewport.height}`, async ({
+      page,
+    }) => {
+      await openStudio(page, viewport);
+      await startTutorialFromWelcome(page);
+      await expect(page.getByTestId('preview-svg-page-1')).toBeVisible({ timeout: 30_000 });
+      await expect(page.getByTestId('tutorial-next')).toBeVisible();
+      await page.getByTestId('view-mode-edit').click();
+
+      // Find & Replace opens its review panel from the Quick Find bar.
+      for (const { open, panel, apply } of [
+        { open: ['ribbon-smart-typography'], panel: 'smart-typography-dialog', apply: 'btn-smart-apply' },
+        { open: ['ribbon-find-replace', 'btn-quick-find-review'], panel: 'find-replace-dialog', apply: 'btn-replace-apply' },
+      ]) {
+        await page.getByTestId('ribbon-tab-edit').click();
+        for (const id of open) await page.getByTestId(id).click();
+        await expect(page.getByTestId(panel)).toBeVisible();
+        // Copy Report raises a notice; it outlives Settings and lands beside the open panel.
+        await page.getByTestId('btn-settings').click();
+        await openOptionsSection(page, 'help', 'settings-dialog');
+        await page.getByTestId('settings-copy-report').click();
+        await expect(page.locator('[data-testid="toast-stack"] > [data-testid^="toast-"]').last()).toBeVisible();
+        await page.keyboard.press('Escape');
+        await expect(page.getByTestId('settings-dialog')).toBeHidden();
+        await expect(page.getByTestId(panel)).toBeVisible();
+        await expect
+          .poll(() => noticeOverlaps(page, apply), { message: `${panel}: notice clear of the footer and the rail` })
+          .toEqual({ noticeShown: true, footerActions: 2, hits: [] });
+        await page.getByTestId(apply).locator('xpath=..').getByRole('button', { name: 'Close' }).click();
+        await expect(page.getByTestId(panel)).toBeHidden();
+      }
+    });
+  }
 });
