@@ -229,7 +229,8 @@
 .leafThumb {
   width: var(--x-thumb-w);
   height: auto;
-  padding: var(--q-space-1) var(--q-space-05) var(--q-space-1) var(--q-space-1);
+  padding-block: var(--q-space-1);
+  padding-inline: var(--q-space-1) var(--q-space-05);
   gap: var(--q-space-1);
   border-inline-start-width: var(--q-space-1);
   box-shadow: var(--q-paper-edge);
@@ -672,16 +673,6 @@
   padding: calc(var(--q-space-8) - var(--q-border-w));
 }
 
-.startCard {
-  /* Inherits .card layout; distinct hook for first-visit Start card overrides. */
-  isolation: auto;
-}
-
-.startCover {
-  /* Keeps the 4:5 cover frame on desktop and compact widths so Start matches a shelf card. */
-  flex: none;
-}
-
 .startFoot {
   grid-template-rows: auto;
   padding-block-end: var(--q-space-3);
@@ -708,7 +699,8 @@
   grid-template-areas: 'thumb text actions';
   align-items: center;
   gap: var(--q-space-2) var(--q-space-4);
-  padding: var(--q-space-3) var(--q-space-2) var(--q-space-3) var(--q-space-4);
+  padding-block: var(--q-space-3);
+  padding-inline: var(--q-space-4) var(--q-space-2);
   border: var(--q-border-w) solid var(--q-warn-border);
   border-radius: var(--q-radius-md);
   background-color: var(--q-warn-surface);
@@ -803,8 +795,8 @@
   .textLink::before {
     content: '';
     position: absolute;
-    inset-inline-start: 50%;
-    inset-block-start: 50%;
+    left: 50%;
+    top: 50%;
     width: max(100%, var(--q-hit-min));
     height: max(100%, var(--q-hit-min));
     transform: translate(-50%, -50%);

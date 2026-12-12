@@ -53,7 +53,8 @@
   font-weight: var(--q-weight-medium);
 }
 
-/* Quiet plain badges: muted text on the bench or cards, ok ink with tick for current OS / installed. */
+/* Quiet plain badges: muted text on the bench or cards, ok ink with tick for current OS / installed.
+   Retire these local overrides once QBadge exposes a plain kit variant. */
 .downloadPage .plainBadge {
   height: auto;
   min-height: 0;
@@ -254,37 +255,6 @@
   font-size: var(--q-text-md);
   line-height: var(--q-leading-md);
   color: var(--q-ink-secondary);
-}
-
-.banner {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: var(--q-space-2) var(--q-space-4);
-  min-height: var(--q-control-h-lg);
-  padding: var(--q-space-3) var(--q-space-4);
-  border: var(--q-border-w) solid var(--q-border-strong);
-  border-radius: var(--q-radius-md);
-  background-color: var(--q-bg-card);
-  color: var(--q-ink-primary);
-  font-size: var(--q-text-md);
-  line-height: var(--q-leading-md);
-}
-
-.bannerWarn {
-  border-color: var(--q-warn-border);
-  background-color: var(--q-warn-surface);
-}
-
-.bannerAccent {
-  border-color: var(--q-border-subtle);
-  background-color: var(--q-accent-subtle);
-}
-
-.bannerOk {
-  border-color: var(--q-ok);
-  background-color: var(--q-ok-subtle);
 }
 
 .downloadGrid {

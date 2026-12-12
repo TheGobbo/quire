@@ -8,6 +8,7 @@ import {
   fetchReleaseManifest,
   QUIRE_GITHUB_REPO_URL,
 } from '@/client/version';
+import studioStyles from '@/components/studio.module.css';
 import { landingHrefFor, type MessageKey, useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
 import { QBadge, QButton, QSegmentedControl } from '@/ui';
@@ -378,7 +379,7 @@ export function DownloadView() {
 
           {manifestFailed && !manifest && (
             <div
-              className={`${styles.banner} ${styles.bannerWarn}`}
+              className={`${studioStyles.banner} ${studioStyles.bannerWarn}`}
               data-testid="download-manifest-fallback"
             >
               <span>{t('download.manifestFallback')}</span>
@@ -398,12 +399,12 @@ export function DownloadView() {
           <div role="status" aria-live="polite" aria-atomic="true">
             {statusNotice && (
               <div
-                className={`${styles.banner} ${
+                className={`${studioStyles.banner} ${
                   statusNotice.tone === 'ok'
-                    ? styles.bannerOk
+                    ? studioStyles.bannerOk
                     : statusNotice.tone === 'accent'
-                      ? styles.bannerAccent
-                      : styles.bannerWarn
+                      ? studioStyles.bannerAccent
+                      : studioStyles.bannerWarn
                 }`}
                 data-tone={statusNotice.tone}
                 data-testid="download-update-status"

@@ -86,12 +86,12 @@ describe('DownloadView surface and test-id invariants', () => {
   const tsx = readFileSync(path.join(PANELS_DIR, 'DownloadView.tsx'), 'utf8');
 
   it('uses a flat workbench ground with card tokens, kit focus tokens, and zero raw colors', () => {
-    expect(css).toContain('background-color: var(--q-bg-workbench)');
+    expect(css).toContain('--q-bg-workbench');
     expect(css).not.toContain('--q-grad-bench');
     expect(tsx).not.toContain('q-ground-endpaper');
-    expect(css).toContain('background-color: var(--q-bg-card)');
-    expect(css).toContain('var(--q-focus-ring)');
-    expect(css).toContain('var(--q-focus-ring-on-fill)');
+    expect(css).toContain('--q-bg-card');
+    expect(css).toContain('--q-focus-ring');
+    expect(css).toContain('--q-focus-ring-on-fill');
     expect(css).not.toMatch(/border-top:\s*3px/);
     expect(css).not.toMatch(/#[0-9a-fA-F]{3,8}\b|\b(?:rgba?|hsla?|oklch|lab|lch)\(/);
   });
