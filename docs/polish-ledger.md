@@ -46,7 +46,7 @@ Design picks that apply across surfaces. Add a line when the owner decides one.
 | Id | Finding (owner's words, short) | General | Owned paths | State | Decision |
 |---|---|---|---|---|---|
 | ROOM-1 | Room: Accent is too strong (default page looks pink all around); Room: Constant was too bland. Wanted: a constant room with small accent details | G-ROOM | `web/src/dev/polish/topics/room*`; lease: `web/src/styles/tokens.css`, `web/src/theme/accents.ts` | candidates ready | 6 candidates at `/polish?topic=room`; waiting for the owner |
-| STATES-1 | Preview highlights and guides do not follow the selected accent; hover over a preview shows a different focus colour | G-STATES | `web/src/dev/polish/topics/states-*`; lease: `web/src/ui/diagram/**`, `web/src/ui/*.module.css` | working | |
+| STATES-1 | Preview highlights and guides do not follow the selected accent; hover over a preview shows a different focus colour | G-STATES | `web/src/dev/polish/topics/states-*`; lease: `web/src/ui/diagram/**`, `web/src/ui/*.module.css` | working | highlights use `--q-figure-accent` (applying); guide colour: candidates to follow |
 | STATES-2 | Focus disappears on checked switches; compare live options for field and button focus and highlight | G-STATES | as STATES-1 | candidates ready | 6 candidates at `/polish?topic=states-focus`; waiting for the owner |
 | STATES-3 | Dislikes the sidebar Selected style (vertical bar and fading gradient) in the chapters list and the new dialogs | G-STATES | as STATES-1; lease: `web/src/ui/navigation.module.css`, `web/src/ui/options/options.module.css` | candidates ready | 6 candidates at `/polish?topic=states-selected`; waiting for the owner |
 | LANDING-1 | A small unneeded scroll remains although the page almost fits the screen | G-LANDING | `web/index.html`, `web/public/**`, `web/src/features/landing/**`, `web/src/i18n/landing/**`, `web/e2e/00-landing-seo.spec.ts` | working | bug |
@@ -94,6 +94,7 @@ for a lease before editing one, and reports when it is released.
 |---|---|---|---|
 | `web/src/ui/QOverlays.tsx`, `web/src/ui/options/QOptionsDialog.tsx`, `QOptionsField.tsx`, `optionsTypes.ts`; also `web/src/state/store/helpers.ts`, `Ribbon.tsx` mount lines, Book Options and Impose Options dialog wiring, `web/e2e/08-layout-and-dialogs.spec.ts` | G-FIELDS | 2026-12-12 | FIELDS-1: keep the parent dialog mounted and suspended while its child is open |
 | `web/src/ui/QNumberInput.tsx` | G-FIELDS | 2026-12-12 | FIELDS-2 behaviour candidates: temporary `data-polish-fields-wheel` read, working tree only (`polishLeak.test.ts` is red until the owner picks) |
+| `web/src/ui/diagram/diagram.module.css`; also `imposePreviewStage.tsx`, `SignatureDiagram3D.tsx`, `Splits.module.css`, 5 link-accent lines in `Illustrations.module.css` | G-STATES | 2026-12-12 | STATES-1: linked and hover highlights on paper use `--q-figure-accent` |
 
 ## Gates
 
