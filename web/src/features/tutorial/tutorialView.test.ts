@@ -181,7 +181,7 @@ describe('tutorial pieces', () => {
     expect(html).not.toContain('nextReady');
   });
 
-  it('keeps Ring target styling, focus composition, natural-width Next, and clean done marks in Tutorial.module.css', () => {
+  it('keeps Ring target styling with no focus-state variant, natural-width Next, and clean done marks in Tutorial.module.css', () => {
     const css = readFileSync(
       resolve(dirname(fileURLToPath(import.meta.url)), 'Tutorial.module.css'),
       'utf8',
@@ -190,8 +190,7 @@ describe('tutorial pieces', () => {
     expect(ringBlock).toContain('outline: var(--q-border-w-strong) solid var(--q-target-ring)');
     expect(ringBlock).toContain('outline-offset: var(--q-target-offset)');
     expect(ringBlock).toContain('box-shadow: var(--q-target-shadow)');
-    const focusedRingBlock = css.match(/\.ring\[data-target-focused='outside'\]\s*\{[^}]*\}/)?.[0] ?? '';
-    expect(focusedRingBlock).toContain('box-shadow: inset 0 0 0 var(--q-border-w-strong) var(--q-target-ring)');
+    expect(css).not.toContain('data-target-focused');
     expect(css).not.toContain('tutorial-breathe');
 
     const nextBlock = css.match(/\.next\s*\{[^}]*\}/)?.[0] ?? '';

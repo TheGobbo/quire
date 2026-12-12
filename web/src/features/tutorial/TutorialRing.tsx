@@ -1,4 +1,4 @@
-import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { type RefObject, useEffect, useLayoutEffect, useRef } from 'react';
 import { type StudioStore, useStudioShallow } from '@/state/studioStore';
 import {
   dialogExitButton,
@@ -82,42 +82,6 @@ export function resolveRingTarget(testIds: readonly string[]): HTMLElement | nul
       confirmation: dialog.matches('[role="alertdialog"], [data-q-confirm="true"]'),
       exit: () => dialogExitButton(dialog),
     },
-  );
-}
-
-/** Splits a CSS box-shadow value at top-level commas (outside rgb()/color-mix() parens). */
-export function splitShadowLayers(shadow: string): string[] {
-  const trimmed = shadow.trim();
-  if (!trimmed || trimmed === 'none') return [];
-  const layers: string[] = [];
-  let depth = 0;
-  let start = 0;
-  for (let i = 0; i < trimmed.length; i += 1) {
-    const ch = trimmed[i];
-    if (ch === '(') depth += 1;
-    else if (ch === ')') depth = Math.max(0, depth - 1);
-    else if (ch === ',' && depth === 0) {
-      layers.push(trimmed.slice(start, i).trim());
-      start = i + 1;
-    }
-  }
-  layers.push(trimmed.slice(start).trim());
-  return layers.filter(Boolean);
-}
-
-/** True when a focused tutorial target itself paints a visible outward Halo focus shadow. */
-export function hasOutwardFocusHalo(el: Element | null): boolean {
-  if (!el || !el.isConnected) return false;
-  const focusEl = el.matches(':focus-visible') ? el : el.querySelector(':focus-visible');
-  if (!focusEl) return false;
-  // Inspect the actual focused element's shadow; ignore plain elevation shadows with non-zero offsets.
-  const shadow = getComputedStyle(focusEl).boxShadow;
-  const layers = splitShadowLayers(shadow);
-  return layers.some(
-    (layer) =>
-      !/\binset\b/i.test(layer) &&
-      !/rgba\(\s*0,\s*0,\s*0,\s*0\s*\)|transparent/i.test(layer) &&
-      /\b0px\s+0px\s+\d+(?:\.\d+)?px\s+[1-9]\d*(?:\.\d+)?px/.test(layer),
   );
 }
 
@@ -257,7 +221,6 @@ export function TutorialRing() {
   const key = row && testIds.length > 0 ? `${arrivalKey}:${row.id}:${testIds.join(' ')}` : null;
   const ringRef = useRef<HTMLDivElement | null>(null);
   const targetRef = useRef<Element | null>(null);
-  const [focusOutside, setFocusOutside] = useState(false);
   // The ring keeps its target scrolled into view inside its own scroller (a dialog that opens
   // may reset its scroll after the first measure) until the learner wheels, touches, clicks or
   // types; from then on the learner owns the scroll for this row.
@@ -270,16 +233,10 @@ export function TutorialRing() {
     const own = () => {
       ownedRef.current = key;
     };
-    const syncFocus = () => {
-      setFocusOutside(hasOutwardFocusHalo(targetRef.current));
-    };
     const events = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
     for (const type of events) window.addEventListener(type, own, { capture: true, passive: true });
-    const focusEvents = ['focusin', 'focusout', 'keydown', 'pointerdown'] as const;
-    for (const type of focusEvents) window.addEventListener(type, syncFocus, { capture: true, passive: true });
     return () => {
       for (const type of events) window.removeEventListener(type, own, { capture: true });
-      for (const type of focusEvents) window.removeEventListener(type, syncFocus, { capture: true });
     };
   }, [key]);
   const box = useTrackedRect(
@@ -293,7 +250,6 @@ export function TutorialRing() {
       ignore: ringRef,
       onResolve: (el) => {
         targetRef.current = el;
-        setFocusOutside(hasOutwardFocusHalo(el));
         if (ownedRef.current !== key) scrollElementIntoContainer(el, { block: 'center', inline: 'nearest' });
       },
     },
@@ -301,5 +257,5 @@ export function TutorialRing() {
   useTopLayer(ringRef, box !== null, 1);
   useRingGlide(ringRef, box, key);
   useRingShape(ringRef, targetRef, box);
-  return box ? <RingFrame ref={ringRef} box={box} focusOutside={focusOutside} /> : null;
+  return box ? <RingFrame ref={ringRef} box={box} /> : null;
 }

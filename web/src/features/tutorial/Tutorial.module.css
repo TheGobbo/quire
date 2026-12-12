@@ -613,8 +613,8 @@
 
 /* Ring tutorial target: crisp 2px solid --q-accent at 2px offset, zero halo wash. Its corners
    follow the target's own (set from script), so the ring never clips a rounded control or rounds
-   a square one. When the target itself carries its outward keyboard focus ring, the tutorial ring
-   steps inside the control's edge so both marks stay legible without colliding. */
+   a square one. A focused target's own focus ring (2 to 4px out) and the tutorial ring (its box
+   sits 4px out, the outline 6 to 8px out) are concentric and never overlap. */
 .ring {
   position: fixed;
   inset: auto;
@@ -629,12 +629,6 @@
   outline: var(--q-border-w-strong) solid var(--q-target-ring);
   outline-offset: var(--q-target-offset);
   box-shadow: var(--q-target-shadow);
-}
-
-.ring[data-target-focused='outside'] {
-  outline-color: transparent;
-  outline-offset: 0;
-  box-shadow: inset 0 0 0 var(--q-border-w-strong) var(--q-target-ring);
 }
 
 /* One outward ping when the ring lands on a new target, after its glide (--ring-ping-delay). */

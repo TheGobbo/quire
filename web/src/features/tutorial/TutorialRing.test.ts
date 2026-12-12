@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { chooseRing, ringRadius, type RingModal, splitShadowLayers } from './TutorialRing';
+import { chooseRing, ringRadius, type RingModal } from './TutorialRing';
 
 const modal = (inside: readonly string[], confirmation: boolean): RingModal<string> => ({
   contains: (el) => inside.includes(el),
@@ -26,20 +26,6 @@ describe('chooseRing', () => {
     expect(chooseRing(null, confirm)).toBeNull();
     // A row that asks for a control inside the confirmation still gets it.
     expect(chooseRing('modal-cancel', confirm)).toBe('modal-cancel');
-  });
-});
-
-describe('splitShadowLayers', () => {
-  it('splits multi-layer Halo shadows without breaking commas inside rgba()', () => {
-    expect(splitShadowLayers('none')).toEqual([]);
-    expect(
-      splitShadowLayers(
-        'rgba(154, 28, 35, 0.72) 0px 0px 0px 3px, rgba(154, 28, 35, 0.22) 0px 0px 4px 3px',
-      ),
-    ).toEqual([
-      'rgba(154, 28, 35, 0.72) 0px 0px 0px 3px',
-      'rgba(154, 28, 35, 0.22) 0px 0px 4px 3px',
-    ]);
   });
 });
 
