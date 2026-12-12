@@ -619,11 +619,13 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     // At 760x700 with docked LeftPane, CanvasPill collapses text labels so Customize Page and Test Print stay inside the viewport.
     await page.getByTestId('btn-prev-spread').click();
     await page.setViewportSize({ width: 760, height: 700 });
-    const customizeBox = await page.getByTestId('btn-customize-special-page').boundingBox();
-    const testPrintBox = await page.getByTestId('btn-open-test-print').boundingBox();
-    expect(customizeBox && testPrintBox).toBeTruthy();
-    expect(customizeBox!.x + customizeBox!.width).toBeLessThanOrEqual(760);
-    expect(testPrintBox!.x + testPrintBox!.width).toBeLessThanOrEqual(760);
+    // The layout settles after the resize, so the edges are read until it has.
+    const rightEdge = async (testId: string) => {
+      const box = await page.getByTestId(testId).boundingBox();
+      return box ? box.x + box.width : Number.POSITIVE_INFINITY;
+    };
+    await expect.poll(() => rightEdge('btn-customize-special-page')).toBeLessThanOrEqual(760);
+    await expect.poll(() => rightEdge('btn-open-test-print')).toBeLessThanOrEqual(760);
   });
 
   for (const viewport of [
