@@ -167,6 +167,8 @@ export interface OptionsState<V, TPart extends string, TView extends string> {
   ) => void;
   /** Switches to the section owning `part` and returns a target field id to scroll/focus. */
   locatePartOwner: (part: TPart) => { sectionId: string; fieldId: string } | null;
+  /** True on a landscape phone, where the stage starts folded and its bar must render. */
+  landscapePhone: boolean;
   folded: boolean;
   toggleFolded: () => void;
 }
@@ -388,6 +390,7 @@ export function useOptionsState<V, TPart extends string = string, TView extends 
   const activePart = preview?.activePartOverride ?? hoveredPart ?? focusedPart;
 
   return {
+    landscapePhone,
     visibleSections,
     activeSection,
     sectionId,

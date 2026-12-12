@@ -315,12 +315,10 @@ export interface OptionsSubjectItem {
   id?: string;
   label?: string;
   ariaLabel?: string;
-  leading?: ReactNode;
   meta?: ReactNode;
   group?: string;
   off?: boolean;
   indented?: boolean;
-  className?: string;
   testId?: string;
   /** Non-selectable custom row rendered inline in physical order (outside ARIA listbox ownership). */
   customRow?: ReactNode;

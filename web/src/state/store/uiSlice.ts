@@ -778,8 +778,8 @@ export function createUiSlice(
     dismissToast: h.dismissToast,
     setToastsPaused: h.setToastsPaused,
 
-    openDiagnostics: () => set({ settingsFocus: 'diagnostics', settingsOpen: true }),
     openSettingsAt: (focus) => set({ settingsFocus: focus, settingsOpen: true, ribbonSheetOpen: false }),
+    openDiagnostics: () => get().openSettingsAt('diagnostics'),
     setSettingsFocus: (focus) => set({ settingsFocus: focus }),
     clearProblemLog: () => {
       writeStoredProblems(deps.sessionStorage, []);

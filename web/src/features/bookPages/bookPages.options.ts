@@ -20,7 +20,6 @@ import { imageWarningHint } from '@/features/panels/inspectorWarnings';
 import type { Translate } from '@/i18n';
 import type { PageDesignTarget } from '@/state/store/types';
 import {
-  type OptionsFieldDef,
   type OptionsSectionDef,
   QBadge,
   QButton,
@@ -103,7 +102,6 @@ export interface BookPagesOptionsContext {
 }
 
 export type BookPagesSection = OptionsSectionDef<BookPagesFormValues, never, BookPagesView>;
-export type BookPagesField = OptionsFieldDef<BookPagesFormValues, never, BookPagesView>;
 
 /**
  * Pure Book Pages sections definition (`Text`, `Artwork`, `Placement`) for `QOptionsDialog`.
