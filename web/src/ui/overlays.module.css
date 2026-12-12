@@ -438,7 +438,6 @@
   flex-shrink: 0;
 }
 
-/* Lit bench stage: edge-shaded workbench carrying paper and its Paper pool halo. */
 .previewStage {
   position: relative;
   flex: 1;
@@ -446,14 +445,16 @@
   display: flex;
   align-items: center;
   justify-content: center;
+  overflow: hidden;
+}
+
+/* Lit bench stage for standalone paper previews: edge-shaded workbench carrying paper + halo. */
+.previewStagePaper {
+  padding: 20px;
   overflow: clip;
   border-radius: var(--q-radius-md);
   background-color: var(--q-bg-workbench);
   background-image: var(--q-grad-bench);
-}
-
-.previewStagePaper {
-  padding: 20px;
 }
 
 /* Uniform cream paper resting on a bench stage: square corners, edge, drop, and soft light pool. */

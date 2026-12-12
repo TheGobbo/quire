@@ -75,34 +75,34 @@ export function buildMcpConnectionConfig(
   };
 }
 
-const STARTER_THEME_CSS = `/* Quire Custom Theme Starter
+export const STARTER_THEME_CSS = `/* Quire Custom Theme Starter
  * Override Studio design tokens for light (:root) or dark (:root[data-theme='dark']).
- * Hover, subtle tint, and focus tokens derive automatically in OKLCH from --q-accent
+ * Hover and subtle tint tokens derive automatically in OKLCH from --q-accent
  * and --q-accent-fill.
  */
 :root {
-  /* Accent ink & filled controls (Garnet default) */
-  --q-accent: #83291d;
-  --q-accent-fill: #83291d;
-  /* --q-danger: #9b1c13; */
+  /* Accent ink & filled controls (Bright Garnet default) */
+  --q-accent: #9a1c23;
+  --q-accent-fill: #cc4343;
+  /* --q-danger: #9a124a; */
 
   /* Surfaces */
-  /* --q-bg-chrome: #f3eee5; */
-  /* --q-bg-workbench: #e8e1d3; */
-  /* --q-bg-surface: #fffefb; */
+  /* --q-bg-chrome: #f4ece4; */
+  /* --q-bg-workbench: #e2d8cf; */
+  /* --q-bg-surface: #f8f0e9; */
 }
 
 :root[data-theme='dark'] {
   /* Dark mode uses a lighter ink accent and a deeper filled-control accent. */
-  --q-accent: #f6a27e;
-  --q-accent-fill: #ad4129;
-  /* --q-danger: #ff968c; */
-  /* --q-danger-fill: #b42b22; */
+  --q-accent: #f7a597;
+  --q-accent-fill: #bc3231;
+  /* --q-danger: #fc93ae; */
+  /* --q-danger-fill: #b31450; */
 
   /* Surfaces */
-  /* --q-bg-chrome: #1e1915; */
-  /* --q-bg-workbench: #15110e; */
-  /* --q-bg-surface: #2c251f; */
+  /* --q-bg-chrome: #332e29; */
+  /* --q-bg-workbench: #3d3833; */
+  /* --q-bg-surface: #39342f; */
 }
 `;
 

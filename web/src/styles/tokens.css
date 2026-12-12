@@ -104,7 +104,7 @@
   --q-target-wash: color-mix(in oklch, var(--q-accent-fill) 12%, transparent);
   --q-target-halo: color-mix(in srgb, var(--q-accent) 72%, transparent);
   --q-target-shadow: inset 0 0 0 100vmax var(--q-target-wash), 0 0 var(--q-target-blur) var(--q-target-halo-w) var(--q-target-halo);
-  /* Legacy aliases retained for existing Tutorial.module.css until Slice 4 migrates to --q-target-*. */
+  /* Legacy aliases retained for Tutorial.module.css consumers of --q-tutorial-*. */
   --q-tutorial-ring: var(--q-accent);
   --q-tutorial-halo: color-mix(in oklch, var(--q-tutorial-ring) 16%, transparent);
   --q-tutorial-halo-soft: color-mix(in oklch, var(--q-tutorial-ring) 8%, transparent);
@@ -206,7 +206,7 @@
   --q-guide-w: var(--q-border-w);
   --q-guide-dash-fold: 4 3;
   --q-guide-dash-margin: 1 3;
-  /* Retired paper-chrome tokens kept defined for untouched consumers until later slices remove them. */
+  /* Retired paper-chrome aliases retained for existing consumers. */
   --q-gutter-shade: transparent;
   --q-page-edge: var(--q-bg-paper);
   --q-page-edge-line: transparent;
@@ -287,7 +287,7 @@
   --q-paper-drop: var(--q-paper-edge), 0 1px 2px rgb(60 45 30 / 0.08), 0 10px 28px -6px rgb(60 45 30 / 0.2);
   --q-shadow-paper: var(--q-paper-drop);
   --q-shadow-paper-bench: var(--q-paper-drop), var(--q-paper-halo);
-  /* Retired elevation tokens kept zeroed for untouched consumers until later slices remove them. */
+  /* Zeroed legacy elevation aliases retained for existing consumers. */
   --q-shadow-sm: 0 0 0 0 transparent;
   --q-shadow-inset-highlight: 0 0 0 0 transparent;
   --q-shadow-paper-drop: none;

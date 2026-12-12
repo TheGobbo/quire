@@ -74,7 +74,7 @@ export function StepMark({ state, small = false }: { state: MarkState; small?: b
       data-state={state}
       aria-hidden="true"
     >
-      {state === 'done' && <Check size={small ? 9 : 11} strokeWidth={3} />}
+      {state === 'done' && <Check size={small ? 9 : 11} />}
     </span>
   );
 }

@@ -1,5 +1,7 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { buildMcpConnectionConfig } from './SettingsDialog';
+import { buildMcpConnectionConfig, STARTER_THEME_CSS } from './SettingsDialog';
 
 describe('SettingsDialog MCP snippet helpers', () => {
   it('builds loopback MCP connection snippets for all supported clients', () => {
@@ -21,5 +23,27 @@ describe('SettingsDialog MCP snippet helpers', () => {
     expect(cfg.mcpUrl).toBe('http://127.0.0.1:7420/mcp');
     expect(cfg.codexToml).not.toContain('Authorization');
     expect(cfg.claudeCmd).not.toContain('--header');
+  });
+});
+
+describe('STARTER_THEME_CSS defaults', () => {
+  it('stays synced with tokens.css Light and Dark default Garnet seeds', () => {
+    const tokensCss = readFileSync(resolve(__dirname, '../../styles/tokens.css'), 'utf8');
+    const block = (css: string, sel: string) => {
+      const escaped = sel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const m = new RegExp(`^${escaped}\\s*\\{([\\s\\S]*?)\\n\\}`, 'm').exec(css);
+      return m?.[1] ?? '';
+    };
+    const tokenVal = (body: string, name: string) =>
+      new RegExp(`${name}\\s*:\\s*([^;]+);`).exec(body)?.[1]?.trim();
+
+    for (const sel of [':root', ":root[data-theme='dark']"]) {
+      const expected = block(tokensCss, sel);
+      const starter = block(STARTER_THEME_CSS, sel);
+      expect(tokenVal(starter, '--q-accent'), `${sel} --q-accent`).toBe(tokenVal(expected, '--q-accent'));
+      expect(tokenVal(starter, '--q-accent-fill'), `${sel} --q-accent-fill`).toBe(
+        tokenVal(expected, '--q-accent-fill'),
+      );
+    }
   });
 });

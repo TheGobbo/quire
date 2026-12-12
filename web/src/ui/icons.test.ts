@@ -28,4 +28,11 @@ describe('Soft 1.5px icon set grammar', () => {
       expect(svg, `${name}: unexpected inline stroke-width`).not.toContain('stroke-width');
     }
   });
+
+  it('forwards explicit color prop via inline style so .q-icon stroke: currentColor honors it', () => {
+    const svg = renderToStaticMarkup(createElement(Icons.Check, { size: 12, color: 'var(--q-ink-on-accent)' }));
+    expect(svg).toContain('style="color:var(--q-ink-on-accent)"');
+    const inherited = renderToStaticMarkup(createElement(Icons.Check, { size: 12 }));
+    expect(inherited).not.toContain('style=');
+  });
 });

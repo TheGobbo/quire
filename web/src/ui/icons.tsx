@@ -2,7 +2,10 @@ import React from 'react';
 
 export interface IconProps {
   size?: number;
-  /** Optional stroke override; omitted by default so `.q-icon` renders constant `--q-icon-stroke` (1.5px). */
+  /**
+   * Optional stroke width in rendered screen pixels (icons use `vector-effect: non-scaling-stroke`).
+   * Omitted by default so `.q-icon` renders constant `--q-icon-stroke` (1.5px).
+   */
   strokeWidth?: number;
   color?: string;
   className?: string;
@@ -17,6 +20,14 @@ function makeIcon(paths: React.ReactNode) {
     className,
     'aria-hidden': ariaHidden = true,
   }: IconProps) {
+    const customColor = color !== 'currentColor' ? color : undefined;
+    const inlineStyle: React.CSSProperties | undefined =
+      customColor !== undefined || strokeWidth !== undefined
+        ? {
+            ...(customColor !== undefined ? { color: customColor } : {}),
+            ...(strokeWidth !== undefined ? { strokeWidth } : {}),
+          }
+        : undefined;
     return (
       <svg
         width={size}
@@ -26,7 +37,7 @@ function makeIcon(paths: React.ReactNode) {
         stroke={color}
         strokeLinecap="round"
         strokeLinejoin="round"
-        style={strokeWidth !== undefined ? { strokeWidth } : undefined}
+        style={inlineStyle}
         className={className ? `q-icon ${className}` : 'q-icon'}
         aria-hidden={ariaHidden}
         focusable="false"
