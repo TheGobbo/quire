@@ -543,7 +543,6 @@ export function VolumeBar({
       aria-busy={pending ? true : undefined}
       data-overview={overview ? '' : undefined}
       data-testid="split-volume-bar"
-      data-agent-watch=""
     >
       {/* Top-level group strip */}
       <div className={styles.groupStrip} aria-hidden="true">
