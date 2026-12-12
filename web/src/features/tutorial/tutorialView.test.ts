@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createElement, type ReactElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
@@ -154,5 +157,36 @@ describe('tutorial pieces', () => {
       }
     }
     for (const piece of pieces) expect(render(piece)).not.toMatch(CALLOUT);
+  });
+
+  it('renders plain task copy without a visible eyebrow or tinted task header', () => {
+    const html = render(
+      createElement(GuideBody, { state: state(0, 0), actions: ACTIONS, onFold: noop }),
+    );
+    expect(html).not.toContain('eyebrow');
+    expect(html).not.toContain('taskLabel');
+    expect(html).toContain(`<span class="q-sr-only">${t('tutorial.yourTask')}</span>`);
+    expect(html).not.toContain('nextReady');
+  });
+
+  it('keeps Halo target styling, natural-width Next, and clean done marks in Tutorial.module.css', () => {
+    const css = readFileSync(
+      resolve(dirname(fileURLToPath(import.meta.url)), 'Tutorial.module.css'),
+      'utf8',
+    );
+    const ringBlock = css.match(/\.ring\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(ringBlock).toContain('box-shadow: var(--q-target-shadow)');
+    expect(ringBlock).toContain('outline: none');
+    expect(css).not.toContain('tutorial-breathe');
+
+    const nextBlock = css.match(/\.next\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(nextBlock).toContain('flex: none');
+    expect(nextBlock).toContain('min-width: var(--q-btn-min-w)');
+    expect(nextBlock).toContain('margin-inline-start: auto');
+
+    const doneMarkBlock = css.match(/\.mark\[data-state='done'\]\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(doneMarkBlock).toContain('color: var(--q-ok)');
+    expect(doneMarkBlock).not.toContain('border:');
+    expect(doneMarkBlock).not.toContain('--q-ok-subtle');
   });
 });

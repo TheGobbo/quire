@@ -66,7 +66,7 @@ function stepNumber(index: number): number {
   return Math.min(index + 1, STEPS.length);
 }
 
-/** Done is a tick in a ring, current a filled dot, upcoming a hollow circle: never a number. */
+/** Done is a clean check mark, current a filled dot, upcoming a hollow ring: never a number. */
 export function StepMark({ state, small = false }: { state: MarkState; small?: boolean }) {
   return (
     <span
@@ -74,7 +74,7 @@ export function StepMark({ state, small = false }: { state: MarkState; small?: b
       data-state={state}
       aria-hidden="true"
     >
-      {state === 'done' && <Check size={small ? 9 : 11} />}
+      {state === 'done' && <Check size={small ? 10 : 12} />}
     </span>
   );
 }
@@ -228,7 +228,7 @@ function NextButton({ ready, size, actions }: { ready: boolean; size: 'sm' | 'md
     <QButton
       variant={ready ? 'primary' : 'secondary'}
       size={size}
-      className={ready ? `${styles.next} ${styles.nextReady}` : styles.next}
+      className={styles.next}
       testId="tutorial-next"
       onClick={actions.next}
     >
@@ -340,13 +340,12 @@ export function GuideBody({
         <ProgressLine index={state.index} />
         {step ? (
           <>
-            <span className={styles.eyebrow}>{t(step.eyebrow)}</span>
             <h2 className={styles.title} tabIndex={-1} data-testid="tutorial-title">
               {t(step.title)}
             </h2>
             <p className={styles.text}>{t(step.body)}</p>
             <div className={styles.task}>
-              <span className={styles.taskLabel}>{t('tutorial.yourTask')}</span>
+              <span className="q-sr-only">{t('tutorial.yourTask')}</span>
               <TaskText text={t(step.task)} />
             </div>
             <RowChecklist step={step} latched={state.latched} />
