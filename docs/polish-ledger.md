@@ -1,0 +1,85 @@
+# Polish Ledger: Theme Slice 7
+
+The board for the owner's live polish pass. One row per finding. The Polish Major keeps it
+current; a general reads it before asking the owner anything.
+
+States: `queued` → `candidates ready` → `owner picked` → `applied` → `verified` → `landed`.
+A plain bug skips the two candidate states.
+
+## How this pass works
+
+- Visual decisions are compared inside the real app, never in a standalone copy: candidates go
+  on the dev polish page (`/polish`) or the in-app variant switcher. See
+  [web/src/dev/polish/README.md](../web/src/dev/polish/README.md).
+- One general owns one topic and commits only its owned paths. The owner makes every design
+  pick, talking to the general directly.
+- A pick applies to every surface and is defined once, in the shared token or primitive that
+  owns it. Settled picks are listed below so nobody asks twice.
+- Shared production files are leased, one general at a time (see Leases). Building candidates
+  needs no lease, because candidates live in the general's own polish files.
+- A general runs typecheck, unit tests, lint and the e2e specs of its own surface. The Major
+  runs `make check`, the full e2e matrix and the review at each group gate, then pushes.
+
+## Settled rules
+
+Design picks that apply across surfaces. Add a line when the owner decides one.
+
+| Rule | Decided in | Defined in |
+|---|---|---|
+| (none yet) | | |
+
+## Standing design principles
+
+- Paper first: the theme is the room around the paper; dark is a range and never hides the
+  paper; the workspace stays plain and still.
+- Welcoming, not blunt: hobbyist audience; soft, slightly thicker icons; small gradients only
+  where they have a job.
+- One rule, every surface: a pick applies everywhere and is defined once.
+- Previews are diagrams: readable schematics with bold labels, not realistic tiny type.
+- Direct manipulation over sliders for spatial edits.
+- UI copy is terse; explanations go in hover tips; every string costs a key in 5 locales.
+- The Signatures diagram layout stays; only fix what is broken.
+- The landing page says what, not how.
+
+## Findings
+
+| Id | Finding (owner's words, short) | General | Owned paths | State | Decision |
+|---|---|---|---|---|---|
+| ROOM-1 | Room: Accent is too strong (default page looks pink all around); Room: Constant was too bland. Wanted: a constant room with small accent details | G-ROOM | `web/src/dev/polish/topics/room*`; lease: `web/src/styles/tokens.css`, `web/src/theme/accents.ts` | queued | |
+| STATES-1 | Preview highlights and guides do not follow the selected accent; hover over a preview shows a different focus colour | G-STATES | `web/src/dev/polish/topics/states-*`; lease: `web/src/ui/diagram/**`, `web/src/ui/*.module.css` | queued | |
+| STATES-2 | Focus disappears on checked switches; compare live options for field and button focus and highlight | G-STATES | as STATES-1 | queued | |
+| STATES-3 | Dislikes the sidebar Selected style (vertical bar and fading gradient) in the chapters list and the new dialogs | G-STATES | as STATES-1; lease: `web/src/ui/navigation.module.css`, `web/src/ui/options/options.module.css` | queued | |
+| LANDING-1 | A small unneeded scroll remains although the page almost fits the screen | G-LANDING | `web/index.html`, `web/public/**`, `web/src/features/landing/**`, `web/src/i18n/landing/**`, `web/e2e/00-landing-seo.spec.ts` | queued | bug |
+| LANDING-2 | The drag split (seam) cannot be dragged far enough to the sides | G-LANDING | as LANDING-1 | queued | bug |
+| LANDING-3 | The spread preview shows simulated depth instead of the flat book decided earlier | G-LANDING | as LANDING-1 | queued | bug |
+| TUT-1 | Goal is "Bottom outer", not "Top outer"; highlight in the step text the value the user must pick | G-TUTORIAL | `web/src/features/tutorial/**`, `web/e2e/04-tutorial-spreads-guidance.spec.ts`, `web/src/dev/polish/topics/tutorial-*` | queued | |
+| TUT-2 | The target focus teleports | G-TUTORIAL | as TUT-1 | queued | |
+| TUT-3 | Step 2 of 6 is hidden instead of docked; the tutorial should stay docked and take priority while it runs | G-TUTORIAL | as TUT-1 | queued | bug |
+| TUT-4 | Steps do not advance on their own when the user completes them | G-TUTORIAL | as TUT-1 | queued | bug |
+| TUT-5 | "Nudge" is unclear and does an invisible action; no magic actions. The tutorial never has the user open the problem page | G-TUTORIAL | as TUT-1 | queued | |
+| TUT-6 | The end-of-tutorial confetti and sounds were removed; restore them | G-TUTORIAL | as TUT-1 | queued | bug |
+| FIELDS-1 | Opening a dialog from a dialog and closing the second resets the first dialog's position | G-FIELDS | `web/src/dev/polish/topics/fields-*`; lease: `web/src/ui/options/**`, `web/src/ui/QOverlays.tsx`, `web/src/ui/QNumberInput.tsx`, `web/src/ui/inputs.module.css` | queued | bug |
+| FIELDS-2 | Scroll over number fields to step the value (Ctrl+wheel exists since `8ea606c`; a plain wheel would fight dialog scrolling) | G-FIELDS | as FIELDS-1 | queued | |
+| FIELDS-3 | Ink and colour accents are shown poorly in Settings and Book Options → Accent ink; Custom has no colour picker | G-FIELDS | as FIELDS-1 | queued | |
+| TYPO-1 | Smart typography rules are too small to read ("→" against curly quotes is barely visible) | G-TYPO | `web/src/features/bookOptions/**` (smart typography parts), `web/src/dev/polish/topics/typo-*` | queued | |
+| TYPO-2 | The chapter preview should show the text with the rule on, not as it is now | G-TYPO | as TYPO-1 | queued | |
+| ILLUS-1 | Layout, Crop and Tone hold very few settings each; the fixed Width and Resolution strip feels out of place | G-ILLUS | `web/src/features/illustrations/**`, `web/src/dev/polish/topics/illus-*` | queued | |
+| SETTINGS-1 | Studio Settings is too split and very narrow; merge into larger categories, fixed dialog size with no height change between sections | G-SETTINGS | Studio Settings feature files, `web/src/dev/polish/topics/settings-*`; lease: `web/src/ui/options/**` if the fixed size belongs to the shell | queued | |
+| SMALL-1 | The notification in the bottom-left corner feels hidden | G-SMALL | `web/src/dev/polish/topics/small-*`; lease: toast files in `web/src/ui/` | queued | |
+| SMALL-2 | The Signatures Map is missing its icon | G-SMALL | Signatures Map feature files; lease: `web/src/ui/icons.tsx` | queued | bug |
+
+## Leases
+
+Shared production files: `web/src/styles/tokens.css`, `web/src/theme/accents.ts`,
+`web/src/ui/**`, and the locale catalogs in `web/src/i18n/locales/`. A general asks the Major
+for a lease before editing one, and reports when it is released.
+
+| File or folder | Held by | Since | For |
+|---|---|---|---|
+| (none held) | | | |
+
+## Gates
+
+| Group | Topics | `make check` | e2e | Review | `origin/main` |
+|---|---|---|---|---|---|
+| Bootstrap | harness, docs | | | | |

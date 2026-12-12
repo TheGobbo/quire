@@ -95,7 +95,7 @@ When your diff touches an area below, verify every listed lens before reporting 
 | `crates/quire-cli/` (HTTP, MCP, bookshelf, files, assets) | **L3, L4, L5**: panic-isolated wrapper, loopback bind + Host/Origin guards, cross-OS path validator, `_meta.quire_error`, check `web/src/client/quire.worker.ts` parity. |
 | `crates/quire-wasm/`, `web/src/client/` | **L3, L4, L8**: WASM/Native + PDF parity, structured `QuireError.code`, `make wasm` size budget. |
 | `web/src/styles/`, `*.module.css`, `web/src/i18n/` | **L2, L6**: verify opposing extremes (`en`/`de`/`fr`, `390x844` + `1024x768` + `1366x768`, Light + Dark), tokens only, all 5 catalogs. |
-| Dialogs, panels, previews, `web/src/state/store/` | **L4, L6, L7**: Sibling Sweep, visual grammar & setting-to-preview causality (mock first on visual redesigns), `can_typeset` PDF gating, checked return values before toast/clear, `useDirtyState`, `projectGen`, `useStudioSelector`/`useStudioShallow`. |
+| Dialogs, panels, previews, `web/src/state/store/` | **L4, L6, L7**: Sibling Sweep, visual grammar & setting-to-preview causality (compare candidates in the real app on visual redesigns), `can_typeset` PDF gating, checked return values before toast/clear, `useDirtyState`, `projectGen`, `useStudioSelector`/`useStudioShallow`. |
 | `.github/workflows/`, `Makefile`, `AGENTS.md`, `FOUNDATION.md`, `docs/` | **L3 + Decision Anchors**: check `git log -n 5 -- <file>` and [FOUNDATION.md §6](FOUNDATION.md#6-deliberate-tradeoffs--decision-anchors) before reversing prior policy; never change rules mid-stabilization. |
 
 ## Engineering Rules & Hard Contracts
@@ -118,9 +118,13 @@ When your diff touches an area below, verify every listed lens before reporting 
   accents, explicit "Not to scale" cue when enlarged or compressed, consistent section headers, and
   click/hover binding to controls in the same dialog). Every dialog control tied to a preview
   either visibly updates the figure without fast-reply flicker or shows an inline reason why it has
-  no effect. Before editing source for a new or redesigned visual preview or layout pattern, align
-  on an interactive HTML mock first, then inspect Light and Dark screenshots across resting,
-  stepped/extreme, and hovered states before handoff (see [docs/QA_PLAYBOOK.md](docs/QA_PLAYBOOK.md)).
+  no effect. Decide a new or redesigned visual preview or layout pattern by comparing candidates
+  inside the real app: build them on the dev polish page (`/polish`) or as variants for the in-app
+  switcher (see [web/src/dev/polish/README.md](web/src/dev/polish/README.md)), with real components
+  and tokens, never as a standalone copy of the app. A standalone HTML mock is only for a brand-new
+  concept with no code to build on, and then it is one file that answers one question. Inspect
+  Light and Dark across resting, stepped/extreme, and hovered states before handoff (see
+  [docs/QA_PLAYBOOK.md](docs/QA_PLAYBOOK.md)).
 - **Invariant-Over-Ball-of-Mud Test Rule (L2).** Test invariants: state-machine transitions,
   contract round trips, property/generalization generators, and layout grammar (see
   `web/e2e/13-ribbon-layout.spec.ts`). Do not mock large parts of the app to pin one output. Every
