@@ -154,7 +154,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
 
     // Settings → Memory & Performance switcher + hover-tip hints work cleanly
     await page.getByTestId('btn-settings').click();
-    await openOptionsSection(page, 'memory', 'settings-dialog');
+    await openOptionsSection(page, 'performance', 'settings-dialog');
     await expect(page.getByTestId('settings-memory-profile')).toBeVisible();
     await expect(page.getByTestId('settings-memory-hint')).toHaveCount(0);
     const lowMemBtn = page.getByTestId('memory-profile-low');
@@ -335,32 +335,56 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await expect(lateBlock).not.toContainText(/craftsperson/);
   });
 
-  test('Text view marks every changed paragraph of the open chapter, past the review list page', async ({
+  test('Text view marks every change of the open chapter and shows each review result through Now | After', async ({
     page,
   }) => {
     await openStudio(page, { width: 1366, height: 860 });
     await importEpubFromWelcome(page, 'long-chapter.epub', LONG_CHAPTER_EPUB, 'Long Chapter Chronicle');
     await page.getByTestId('view-mode-edit').click();
     await page.getByTestId('btn-load-more-blocks').click();
-    await expect(page.getByTestId('block-prose-1-85')).toBeVisible({ timeout: 15_000 });
+    const lateBlock = page.getByTestId('block-prose-1-85');
+    await expect(lateBlock).toBeVisible({ timeout: 15_000 });
 
+    const resultView = page.getByTestId('text-result-view');
+    const viewOption = (name: 'Now' | 'After') => resultView.getByRole('radio', { name, exact: true });
+    await expect(resultView).toHaveCount(0);
+
+    // Smart Typography opens on After: the chapter reads as the core will leave it.
     await page.getByTestId('ribbon-tab-edit').click();
     await page.getByTestId('ribbon-smart-typography').click();
     const smart = page.getByTestId('smart-typography-dialog');
     await expect(smart.getByTestId('edit-totals')).toContainText(/changes/, { timeout: 20_000 });
+    await expect(viewOption('After')).toBeChecked();
+    await expect(lateBlock).toContainText(/“Precision,” she noted —/, { timeout: 20_000 });
+    await expect(lateBlock.locator('mark[data-ed-result]').first()).toBeVisible();
 
-    // Every paragraph holds straight quotes, so each one carries a mark, the last ones included.
-    const proseBlocks = page.locator('[data-testid^="block-prose-1-"]');
-    await expect(page.getByTestId('block-prose-1-85').locator('mark[data-ed-mark-key]').first()).toBeVisible({
-      timeout: 20_000,
-    });
-    const unmarked = await proseBlocks.evaluateAll(
-      (blocks) =>
-        blocks
-          .filter((b) => /["']/.test(b.textContent ?? '') && !b.querySelector('mark[data-ed-mark-key]'))
-          .map((b) => b.getAttribute('data-testid')),
+    // Now shows the current text, and every paragraph with a straight quote carries a mark, the
+    // ones past the review list's first page included.
+    await viewOption('Now').click();
+    await expect(lateBlock).toContainText(/"Precision," she noted --/);
+    const unmarked = await page.locator('[data-testid^="block-prose-1-"]').evaluateAll((blocks) =>
+      blocks
+        .filter((b) => /["']/.test(b.textContent ?? '') && !b.querySelector('mark[data-ed-mark-key]'))
+        .map((b) => b.getAttribute('data-testid')),
     );
     expect(unmarked).toEqual([]);
+
+    // Find & Replace review opens on After as well, with the replacement drawn in place.
+    await page.getByTestId('ribbon-find-replace').click();
+    await expect(page.getByTestId('quick-find-bar')).toBeVisible();
+    await page.getByTestId('btn-quick-find-review').click();
+    const find = page.getByTestId('find-replace-dialog');
+    const rulesPane = page.getByTestId('edit-rules-pane');
+    await expect(find).toBeVisible();
+    await rulesPane.getByTestId('input-find-text').fill('craftsperson');
+    await rulesPane.getByTestId('input-replace-text').fill('bookbinder');
+    await expect(find.getByTestId('edit-totals')).toContainText(/changes/, { timeout: 20_000 });
+    await expect(viewOption('After')).toBeChecked();
+    await expect(lateBlock.locator('mark[data-ed-result]')).toContainText('bookbinder', { timeout: 20_000 });
+    await expect(lateBlock).not.toContainText('craftsperson');
+    await viewOption('Now').click();
+    await expect(lateBlock).toContainText('craftsperson');
+    await expect(lateBlock).not.toContainText('bookbinder');
   });
 
   test('Google Fonts link, font .zip archive upload with conflict prompt, and vertically resizable Craft Inspector', async ({
