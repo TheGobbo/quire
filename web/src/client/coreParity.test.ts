@@ -850,10 +850,11 @@ describe('quire-core mirror parity', () => {
       'override-tracking-input',
       'bounds.tracking_em',
     );
-    assertReadsContractBound(
-      'web/src/features/splits/SplitsBody.tsx',
-      'split-target-pages',
-      'targetBounds',
+    const splitsOptionsSrc = readRust('web/src/features/splits/splits.options.ts');
+    expect(splitsOptionsSrc).toContain("boundKey: 'split_target_pages'");
+    expect(splitsOptionsSrc).not.toMatch(/\b(?:min|max):\s*\d/);
+    expect(readRust('web/src/features/splits/SplitBooksDialog.tsx')).toContain(
+      'bounds={structure.bounds}',
     );
     assertReadsContractBound(
       'web/src/features/panels/AssetsDialog.tsx',

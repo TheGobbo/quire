@@ -1,30 +1,18 @@
-/* Unified Split into Books dialog (SplitsBody + VolumeBar) */
+/* Split into Books on the options shell: the Suggest row, the volume bar (the stage's figure),
+   the stage foot's status and legend, and the chapter list (under the bar, or after the settings
+   on a phone). */
 
-.root {
+/* Suggest and the suggestion it would apply; the summary keeps its height while empty. */
+.suggestRow {
   display: flex;
-  flex-direction: column;
-  gap: 12px;
-  min-height: 0;
-  flex: 1;
-}
-
-/* R1 Controls row: fixed height so nothing jumps */
-.controlsRow {
-  display: flex;
-  align-items: flex-end;
-  gap: 12px;
-  min-height: 52px;
-  flex-shrink: 0;
-  flex-wrap: wrap;
-}
-
-.targetWrap {
-  width: 168px;
-  flex-shrink: 0;
+  align-items: center;
+  gap: var(--q-space-3);
+  min-width: 0;
 }
 
 .sugSummary {
-  width: 124px;
+  flex: 1 1 0;
+  min-width: 0;
   min-height: 28px;
   display: flex;
   flex-direction: column;
@@ -33,7 +21,6 @@
   line-height: 1.3;
   color: var(--q-ink-secondary);
   font-variant-numeric: tabular-nums;
-  flex-shrink: 0;
 }
 
 .sugSummaryWarn {
@@ -44,19 +31,14 @@
   gap: 4px;
 }
 
-.patternWrap {
-  width: 200px;
-  margin-inline-start: auto;
-  flex-shrink: 0;
-}
-
 .pendingText[data-pending] {
   color: var(--q-ink-muted);
 }
 
-/* R2 Volume bar region: 96px fixed vertical stack */
+/* Volume bar: 96px fixed vertical stack across the stage's width */
 .barRegion {
   position: relative;
+  inline-size: 100%;
   height: 96px;
   flex-shrink: 0;
   display: flex;
@@ -391,27 +373,7 @@
   inset-inline-end: 0;
 }
 
-/* R3 Status line: 28px fixed, reserved */
-.statusRow {
-  min-height: 28px;
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  font-size: var(--q-text-xs);
-  color: var(--q-ink-muted);
-  font-variant-numeric: tabular-nums;
-}
-
-.statusLeft {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  flex: 1;
-}
-
+/* Stage foot: the draft's error or unassigned chapters */
 .statusWarn {
   color: var(--q-warn);
   font-weight: 600;
@@ -426,13 +388,6 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-}
-
-.statusRight {
-  display: inline-flex;
-  align-items: center;
-  gap: 12px;
-  flex-shrink: 0;
 }
 
 .legend {
@@ -470,27 +425,7 @@
   display: inline-block;
 }
 
-.notToScaleSlot {
-  min-width: 78px;
-  display: inline-flex;
-  justify-content: flex-end;
-}
-
-.notToScaleChip {
-  display: inline-flex;
-  align-items: center;
-  height: 22px;
-  padding: 0 7px;
-  border-radius: var(--q-radius-sm);
-  background: var(--q-bg-surface-subtle);
-  border: 1px solid var(--q-border-subtle);
-  color: var(--q-ink-secondary);
-  font-size: var(--q-text-xs);
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-/* R4 Chapter list */
+/* Chapter list */
 .listWrap {
   position: relative;
   flex: 1;
@@ -661,12 +596,6 @@
 }
 
 @media (pointer: coarse) {
-  .controlsRow {
-    min-height: 64px;
-  }
-  .statusRow {
-    min-height: 36px;
-  }
   .handle {
     width: 36px;
     margin-inline: -15px;
@@ -681,30 +610,6 @@
 }
 
 @media (max-width: 640px) {
-  .controlsRow {
-    gap: 8px 10px;
-  }
-  .targetWrap {
-    width: auto;
-    flex: 1 1 132px;
-    min-width: 0;
-  }
-  .sugSummary {
-    width: auto;
-    flex: 1 1 112px;
-    min-width: 0;
-  }
-  .patternWrap {
-    width: 100%;
-    margin-inline-start: 0;
-  }
-  .statusRow {
-    flex-wrap: wrap;
-    gap: 4px 8px;
-  }
-  .legend {
-    display: none;
-  }
   .listWrap {
     min-height: 180px;
   }

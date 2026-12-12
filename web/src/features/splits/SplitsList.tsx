@@ -1,0 +1,410 @@
+import { useEffect, useState } from 'react';
+import type { StructuredWarning } from '@/client/types';
+import { formatStructuredWarning } from '@/client/humanizeError';
+import { useI18n } from '@/i18n';
+import { nodeDisplayTitle } from '@/state/structureTree';
+import { QBadge, QButton, QScrollCue, QWindowedList, useMediaQuery, useVerticalScrollEdges } from '@/ui';
+import {
+  BookMarked,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Eye,
+  EyeOff,
+  Merge,
+  Pencil,
+  TriangleAlert,
+} from '@/ui/icons';
+import {
+  canSplitHereAtLeaf,
+  excludeBookFromDraft,
+  mergeBookIntoPrev,
+  splitAtLeaf,
+  toggleLeafPrint,
+} from './splitsModel';
+import type { SplitsEditor } from './useSplitsEditor';
+import styles from './Splits.module.css';
+
+const FINE_ROW_HEIGHT = 32;
+const COARSE_ROW_HEIGHT = 42;
+
+/**
+ * The books and their chapters as one windowed grid: rename, exclude, merge and split from each
+ * row. Rows report hover and focus to the editor so the volume bar marks the same book or chapter.
+ */
+export function SplitsList({ editor }: { editor: SplitsEditor }) {
+  const i18n = useI18n();
+  const { t, tp, formatNumber } = i18n;
+  const {
+    structure,
+    leaves,
+    boilerplateIds,
+    draft,
+    volumes,
+    groupMap,
+    leafPages,
+    keepGroups,
+    flatRows,
+    collapsedBooks,
+    editing,
+    focusedRowIdx,
+    flashRowKey,
+    applying,
+    draftPending,
+    hasDraftError,
+    listRef,
+  } = editor;
+
+  const coarsePointer = useMediaQuery('(pointer: coarse)');
+  const rowHeight = coarsePointer ? COARSE_ROW_HEIGHT : FINE_ROW_HEIGHT;
+  const [listScrollerEl, setListScrollerEl] = useState<HTMLDivElement | null>(null);
+  const { canScrollBottom } = useVerticalScrollEdges(listScrollerEl);
+
+  useEffect(() => {
+    setListScrollerEl(listRef.current?.element ?? null);
+  }, [listRef]);
+
+  const formatBookWarningsTip = (warnings: readonly StructuredWarning[]) => {
+    const ordered = [...warnings].sort((a, b) => {
+      const aLim = a.detail?.kind === 'split_compile_limit_exceeded' ? 0 : 1;
+      const bLim = b.detail?.kind === 'split_compile_limit_exceeded' ? 0 : 1;
+      return aLim - bLim;
+    });
+    return ordered
+      .map((w) => {
+        if (w.detail?.kind === 'split_compile_limit_exceeded') {
+          return t('warn.bookOverLimit', { max: formatNumber(w.detail.max_pages, 0) });
+        }
+        return formatStructuredWarning(w, i18n);
+      })
+      .join(' ');
+  };
+
+  // Roving tabindex across rows; Left and Right move between a row's buttons.
+  const handleGridKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (editing !== null) return;
+    if (flatRows.length === 0) return;
+
+    const moveFocusToRow = (nextIdx: number) => {
+      const clamped = Math.max(0, Math.min(flatRows.length - 1, nextIdx));
+      editor.setFocusedRowIdx(clamped);
+      listRef.current?.scrollToIndex(clamped, 'nearest');
+      window.requestAnimationFrame(() => {
+        const el = listRef.current?.element?.querySelector<HTMLElement>(
+          `[data-row-index="${clamped}"]`,
+        );
+        el?.focus();
+      });
+    };
+
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      moveFocusToRow(focusedRowIdx + 1);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      moveFocusToRow(focusedRowIdx - 1);
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      moveFocusToRow(0);
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      moveFocusToRow(flatRows.length - 1);
+    } else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+      const rowEl = (e.target as HTMLElement)?.closest<HTMLElement>('[role="row"]');
+      if (!rowEl) return;
+      const controls = [...rowEl.querySelectorAll<HTMLElement>('button, [role="note"][tabindex]')];
+      if (controls.length === 0) return;
+      const curIdx = controls.indexOf(document.activeElement as HTMLElement);
+      if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        controls[Math.min(controls.length - 1, curIdx + 1)]?.focus();
+      } else {
+        e.preventDefault();
+        if (curIdx <= 0) rowEl.focus();
+        else controls[curIdx - 1]?.focus();
+      }
+    }
+  };
+
+  const commitEditing = () => editor.edit(() => null);
+
+  return (
+    <div className={styles.listWrap}>
+      <QWindowedList
+        items={flatRows}
+        rowHeight={rowHeight}
+        initialHeight={316}
+        listRef={listRef}
+        role="grid"
+        ariaLabel={t('pane.literary')}
+        className={styles.listScroller}
+        testId="split-chapters-list"
+        onVisibleRangeChange={editor.setVisibleRowRange}
+        onKeyDown={handleGridKeyDown}
+        onPointerLeave={() => editor.setLinked(null, null)}
+        itemKey={(row) =>
+          row.kind === 'book' ? `book-${row.bookIdx}` : `leaf-${leaves[row.leafIdx].node.id}`
+        }
+        renderItem={(row, rowIndex) => {
+          const isTabStop = rowIndex === Math.min(focusedRowIdx, flatRows.length - 1);
+
+          if (row.kind === 'book') {
+            const b = row.bookIdx;
+            const book = draft.books[b];
+            const vol = volumes[b];
+            const bookNum = b + 1;
+            const collapsed = collapsedBooks.has(b);
+            const badgeText = t('pane.volBadge', { id: bookNum });
+            const shownTitle = vol?.title || book.title || t('structure.untitledVolume');
+            const shownSub = vol?.subtitle ?? (book.customSubtitle ? book.subtitle : '');
+            const showSub = Boolean(shownSub && shownSub !== badgeText);
+            const isEditingThis = editing?.bookIdx === b;
+            const bookWarns = vol?.structured_warnings ?? [];
+
+            return (
+              <div
+                role="row"
+                tabIndex={isEditingThis ? -1 : isTabStop ? 0 : -1}
+                data-row-index={rowIndex}
+                data-testid={`split-book-${bookNum}`}
+                className={`${styles.bookRow} ${flashRowKey === `book-${b}` ? styles.rowFlash : ''}`}
+                onPointerEnter={() => editor.setLinked(b, null)}
+                onFocus={() => {
+                  editor.setFocusedRowIdx(rowIndex);
+                  editor.setLinked(b, null);
+                  if (b > 0) editor.setActiveOverviewBookIdx(b);
+                }}
+                onKeyDown={(e) => {
+                  if (!isEditingThis && (e.key === 'Enter' || e.key === 'F2')) {
+                    e.preventDefault();
+                    editor.startEditing(b);
+                  }
+                }}
+              >
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  className={styles.bookChevron}
+                  aria-expanded={!collapsed}
+                  aria-label={badgeText}
+                  onClick={() => editor.toggleCollapsed(b)}
+                >
+                  {collapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
+                </button>
+
+                <QBadge tone="accent">{badgeText}</QBadge>
+
+                {isEditingThis ? (
+                  <div
+                    className={styles.editInlineRow}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        commitEditing();
+                      } else if (e.key === 'Escape') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        editor.cancelEditing();
+                      }
+                    }}
+                  >
+                    <input
+                      type="text"
+                      className={styles.editInlineInput}
+                      aria-label={t('structure.volumeTitle')}
+                      placeholder={t('structure.volumeTitle')}
+                      value={editing.title}
+                      autoFocus
+                      onChange={(e) => editor.setEditing({ ...editing, title: e.target.value })}
+                    />
+                    <input
+                      type="text"
+                      className={styles.editInlineInput}
+                      aria-label={t('structure.volumeSubtitle')}
+                      placeholder={t('structure.volumeSubtitle')}
+                      value={editing.subtitle}
+                      onChange={(e) => editor.setEditing({ ...editing, subtitle: e.target.value })}
+                    />
+                    <input
+                      type="text"
+                      className={styles.editInlineInput}
+                      aria-label={t('structure.volumeAuthor')}
+                      placeholder={t('structure.volumeAuthor')}
+                      value={editing.authorLine}
+                      onChange={(e) => editor.setEditing({ ...editing, authorLine: e.target.value })}
+                    />
+                    <QButton
+                      variant="primary"
+                      size="xs"
+                      icon={<Check size={12} />}
+                      ariaLabel={t('common.apply')}
+                      title={t('common.apply')}
+                      onClick={commitEditing}
+                    />
+                  </div>
+                ) : (
+                  <>
+                    <span className={styles.bookName} onDoubleClick={() => editor.startEditing(b)}>
+                      <span className={styles.bookTitleText}>{shownTitle}</span>
+                      {showSub && <span className={styles.bookSubtitleText}>{` · ${shownSub}`}</span>}
+                    </span>
+
+                    {bookWarns.length > 0 && (
+                      <QBadge
+                        tone="warn"
+                        focusable
+                        ariaLabel={tp('status.warnings', bookWarns.length)}
+                        title={formatBookWarningsTip(bookWarns)}
+                        testId={`split-book-warn-${bookNum}`}
+                      >
+                        <TriangleAlert size={12} aria-hidden="true" />
+                      </QBadge>
+                    )}
+
+                    {vol && (
+                      <span className={styles.bookStats}>
+                        <span>{tp('pane.chaptersCount', vol.chapter_count)}</span>
+                        <span aria-hidden="true">·</span>
+                        <button
+                          type="button"
+                          tabIndex={-1}
+                          className={`${styles.estPagesBtn} ${styles.pendingText}`}
+                          data-pending={draftPending ? '' : undefined}
+                          data-q-tip={t('status.estimatedTip')}
+                        >
+                          {t('pane.estPages', { pages: formatNumber(vol.estimated_pages, 0) })}
+                        </button>
+                        <span aria-hidden="true">·</span>
+                        <span>{tp('status.sigs', vol.estimated_signature_plan.sheets_per_sig.length)}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>{tp('status.blanksEst', vol.estimated_signature_plan.blank_pages)}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>{t('status.spine', { mm: formatNumber(vol.estimated_spine_mm, 1) })}</span>
+                      </span>
+                    )}
+
+                    <span className={styles.rowBtns}>
+                      <QButton
+                        variant="ghost"
+                        size="xs"
+                        icon={<Pencil size={12} />}
+                        ariaLabel={t('structure.renameNode')}
+                        title={t('structure.renameNode')}
+                        held={applying}
+                        testId={`split-rename-${bookNum}`}
+                        onClick={() => editor.startEditing(b)}
+                      />
+                      {draft.books.length > 1 && (
+                        <QButton
+                          variant="ghost"
+                          size="xs"
+                          icon={<EyeOff size={12} />}
+                          ariaLabel={t('pane.excludeChapterAria', { title: badgeText })}
+                          title={t('pane.excludeChapterTip')}
+                          held={applying}
+                          testId={`split-exclude-book-${bookNum}`}
+                          onClick={() => editor.edit((base) => excludeBookFromDraft(base, b, leaves))}
+                        />
+                      )}
+                      {b > 0 && (
+                        <QButton
+                          variant="ghost"
+                          size="xs"
+                          icon={<Merge size={12} />}
+                          ariaLabel={t('structure.splitMerge', { prev: b })}
+                          title={t('structure.splitMerge', { prev: b })}
+                          held={applying}
+                          testId={`split-merge-${bookNum}`}
+                          onClick={() => editor.edit((base) => mergeBookIntoPrev(base, b))}
+                        />
+                      )}
+                    </span>
+                  </>
+                )}
+              </div>
+            );
+          }
+
+          const leaf = leaves[row.leafIdx];
+          const leafId = leaf.node.id;
+          const excluded = draft.excludedIds.has(leafId);
+          const isBp = boilerplateIds.has(leafId);
+          const groupTitle = groupMap.get(leafId)?.groupTitle ?? null;
+          const estPages = leafPages.get(leafId) ?? 0;
+          const canSplitHere = canSplitHereAtLeaf(row.leafIdx, draft, leaves, keepGroups, groupMap);
+          const isSolePrinted = !excluded && leaves.length - draft.excludedIds.size <= 1;
+          const chapterTitle = nodeDisplayTitle(leaf.node);
+
+          return (
+            <div
+              role="row"
+              tabIndex={isTabStop ? 0 : -1}
+              data-row-index={rowIndex}
+              data-testid={`split-node-${leafId}`}
+              className={`${styles.chapterRow} ${excluded ? styles.chapterRowExcluded : ''} ${
+                flashRowKey === `leaf-${leafId}` ? styles.rowFlash : ''
+              }`}
+              onPointerEnter={() => editor.setLinked(row.bookIdx, row.leafIdx)}
+              onFocus={() => {
+                editor.setFocusedRowIdx(rowIndex);
+                editor.setLinked(row.bookIdx, row.leafIdx);
+              }}
+            >
+              <span className={styles.chapterTitle}>{chapterTitle}</span>
+              {groupTitle && <span className={styles.chapterGroup}>{groupTitle}</span>}
+              {isBp && <QBadge tone="warn">{t('pane.boilerplateTag')}</QBadge>}
+              {excluded && <QBadge tone="neutral">{t('pane.excludedTag')}</QBadge>}
+              <span
+                className={`${styles.chapterPages} ${styles.pendingText}`}
+                data-pending={draftPending ? '' : undefined}
+              >
+                {!excluded && !hasDraftError && estPages > 0
+                  ? t('pane.estPages', { pages: formatNumber(estPages, 0) })
+                  : ''}
+              </span>
+              <span className={styles.splitSlot}>
+                {canSplitHere && (
+                  <QButton
+                    variant="ghost"
+                    size="xs"
+                    icon={<BookMarked size={12} />}
+                    ariaLabel={t('structure.splitAtCurrent')}
+                    title={t('structure.splitAtCurrent')}
+                    held={applying}
+                    testId={`split-here-${leafId}`}
+                    onClick={() =>
+                      editor.edit((base) => splitAtLeaf(base, row.leafIdx, structure.title))
+                    }
+                  />
+                )}
+              </span>
+              <QButton
+                variant="ghost"
+                size="xs"
+                icon={excluded ? <EyeOff size={12} /> : <Eye size={12} />}
+                ariaLabel={
+                  excluded
+                    ? t('pane.includeChapterAria', { title: chapterTitle })
+                    : t('pane.excludeChapterAria', { title: chapterTitle })
+                }
+                title={
+                  isSolePrinted
+                    ? t('structure.splitMinOne')
+                    : excluded
+                      ? t('pane.includeChapterTip')
+                      : t('pane.excludeChapterTip')
+                }
+                disabled={isSolePrinted}
+                held={!isSolePrinted && applying}
+                testId={`split-toggle-${leafId}`}
+                onClick={() => editor.edit((base) => toggleLeafPrint(base, row.leafIdx, leaves))}
+              />
+            </div>
+          );
+        }}
+      />
+      <QScrollCue visible={canScrollBottom} />
+    </div>
+  );
+}
