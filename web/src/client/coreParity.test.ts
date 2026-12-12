@@ -933,16 +933,9 @@ describe('quire-core mirror parity', () => {
     expect(imposeDialogSrc).toContain('summary?.max_sewing_stations ?? bounds.sewing_stations.max');
 
     // Illustrations & Book Pages read numeric bounds from ContractBounds (no hardcoded mirrors).
-    assertReadsContractBound(
-      'web/src/features/illustrations/IllustrationsControls.tsx',
-      'image-slider-contrast',
-      'contrastBounds',
-    );
-    assertReadsContractBound(
-      'web/src/features/illustrations/IllustrationsControls.tsx',
-      'image-slider-brightness',
-      'brightnessBounds',
-    );
+    const illustrationsOptionsSrc = readRust('web/src/features/illustrations/illustrations.options.ts');
+    expect(illustrationsOptionsSrc).toContain("boundKey: 'contrast'");
+    expect(illustrationsOptionsSrc).toContain("boundKey: 'brightness'");
     const widthTrackSrc = readRust('web/src/features/illustrations/WidthTrackControl.tsx');
     expect(widthTrackSrc).toContain('widthBounds.min');
     expect(widthTrackSrc).toContain('widthBounds.max');

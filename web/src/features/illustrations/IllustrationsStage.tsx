@@ -22,18 +22,10 @@ import {
   QBadge,
   QButton,
   QLightbox,
-  QPreviewStage,
   useDragFrame,
   useMediaQuery,
 } from '@/ui';
-import {
-  Image as ImageIcon,
-  Maximize,
-  MoveHorizontal,
-  PageFrame,
-  ZoomIn,
-  ZoomOut,
-} from '@/ui/icons';
+import { Maximize, MoveHorizontal, ZoomIn, ZoomOut } from '@/ui/icons';
 import {
   computeBoundaryRect,
   computeCropRect,
@@ -64,10 +56,65 @@ const ALL_HANDLES: readonly {
   { id: 'w', cursor: 'ew-resize', edgeAxis: 'x' },
 ];
 
+export interface IllustrationsStageToolsProps {
+  toneApproximate: boolean;
+  showOriginal: boolean;
+  onToggleOriginal: () => void;
+  unreadable: boolean;
+  /** False while no preview image is loaded yet or the file cannot be read. */
+  canInspect: boolean;
+  onInspect: () => void;
+}
+
+/** Stage bar tools: the approximate-tone badge, Compare original, and Inspect original. */
+export function IllustrationsStageTools({
+  toneApproximate,
+  showOriginal,
+  onToggleOriginal,
+  unreadable,
+  canInspect,
+  onInspect,
+}: IllustrationsStageToolsProps) {
+  const { t } = useI18n();
+  return (
+    <>
+      <span
+        className={styles.approxSlot}
+        style={{ visibility: toneApproximate ? 'visible' : 'hidden' }}
+      >
+        <QBadge tone="neutral" title={t('images.toneApproxTip')}>
+          {t('images.toneApprox')}
+        </QBadge>
+      </span>
+      <QButton
+        variant="ghost"
+        size="xs"
+        active={showOriginal}
+        pressed={showOriginal}
+        disabled={unreadable}
+        title={t('images.compareOriginalTip')}
+        testId="image-toggle-original"
+        onClick={onToggleOriginal}
+      >
+        {t('images.compareOriginal')}
+      </QButton>
+      <QButton
+        variant="ghost"
+        size="xs"
+        icon={<ZoomIn size={14} />}
+        disabled={!canInspect}
+        ariaLabel={t('images.inspectOriginal')}
+        title={t('images.inspectOriginalTip')}
+        testId="image-inspect-original"
+        onClick={onInspect}
+      />
+    </>
+  );
+}
+
 export interface IllustrationsStageProps {
   item: ImageDiagnostic;
   previewUrl: string | null;
-  pendingUrl: boolean;
   values: ImageSpecValues;
   metrics: LiveImageMetrics;
   bounds: ContractBounds;
@@ -75,11 +122,9 @@ export interface IllustrationsStageProps {
   caption: string;
   hasCaption: boolean;
   filterCss: string;
-  toneApproximate: boolean;
   view: ImageStageView;
   onViewChange: (view: ImageStageView) => void;
   showOriginal: boolean;
-  onToggleOriginal: () => void;
   inspectOpen: boolean;
   onInspectOpenChange: (open: boolean) => void;
   linked: ImagePreviewLink | null;
@@ -139,13 +184,13 @@ function CropHandle({
 }
 
 /**
- * Fixed-height Illustrations stage (`illustrations/spec-r2.md` §§2.4–2.5) built on shared
- * `QPreviewStage` and `useDragFrame`.
+ * Illustrations direct-manipulation figure (`illustrations/spec-r2.md` §§2.4–2.5) mounted as the
+ * `QOptionsDialog` preview figure: crop frame and handles in Image view, pan in Page view, both
+ * on the shared `useDragFrame`.
  */
 export function IllustrationsStage({
   item,
   previewUrl,
-  pendingUrl,
   values,
   metrics,
   bounds,
@@ -153,11 +198,9 @@ export function IllustrationsStage({
   caption,
   hasCaption,
   filterCss,
-  toneApproximate,
   view,
   onViewChange,
   showOriginal,
-  onToggleOriginal,
   inspectOpen,
   onInspectOpenChange,
   linked,
@@ -511,308 +554,570 @@ export function IllustrationsStage({
       : Math.min(insetMargin.height * 0.65, insetImgW * (rotH / Math.max(1e-3, rotW)));
 
   return (
-    <div className={styles.stageColumn}>
-      <QPreviewStage<ImageStageView>
-        testId="image-preview-stage"
-        stageTestId="image-stage-surface"
-        className={styles.stagePane}
-        stageClassName={styles.stageSurface}
-        pending={pendingUrl}
-        pendingLabel={t('common.loading')}
-        stageProps={stageHandlers}
-        viewSwitch={{
-          value: view,
-          onChange: onViewChange,
-          ariaLabel: t('impose.preview.tabsLabel'),
-          testId: 'image-stage-view-switch',
-          options: [
-            { value: 'image', label: t('images.viewImage'), icon: <ImageIcon size={13} /> },
-            { value: 'page', label: t('images.viewPage'), icon: <PageFrame size={13} /> },
-          ],
-        }}
-        headerEnd={
-          <>
-            <span
-              className={styles.approxSlot}
-              style={{ visibility: toneApproximate ? 'visible' : 'hidden' }}
+    <>
+      <div ref={stageRef} className={styles.stageInner} {...stageHandlers}>
+        {view === 'image' ? (
+          <div className={styles.imageViewWrap}>
+            {isUnreadable || !shownUrl ? (
+              <div className={styles.unreadableFrame} data-testid="image-unreadable-frame">
+                <span>{item.mime || t('images.unreadable')}</span>
+              </div>
+            ) : (
+              <div
+                ref={imgBoxRef}
+                className={styles.imageCropCanvas}
+                style={{
+                  width: imageBox.w,
+                  height: imageBox.h,
+                  opacity: isHidden ? 0.22 : 1,
+                }}
+                {...previewLinkAttrs('rotation')}
+                data-link-accent={
+                  isPreviewLinkActive(linked, 'rotation') || isPreviewLinkActive(linked, 'tone')
+                    ? ''
+                    : undefined
+                }
+              >
+                {/* Rotated raster/vector image */}
+                <img
+                  src={shownUrl}
+                  alt={shortAssetName(item.asset_id)}
+                  draggable={false}
+                  className={styles.cropSourceImg}
+                  style={{
+                    width: swapped ? imageBox.h : imageBox.w,
+                    height: swapped ? imageBox.w : imageBox.h,
+                    left: swapped ? (imageBox.w - imageBox.h) / 2 : 0,
+                    top: swapped ? (imageBox.h - imageBox.w) / 2 : 0,
+                    transform: imgRotDeg ? `rotate(${imgRotDeg}deg)` : undefined,
+                    filter: showOriginal ? 'none' : filterCss,
+                  }}
+                  onLoad={(e) => {
+                    const img = e.currentTarget;
+                    if (img.naturalWidth > 0 && img.naturalHeight > 0 && shownUrl) {
+                      setLoadedSize({
+                        url: shownUrl,
+                        w: img.naturalWidth,
+                        h: img.naturalHeight,
+                      });
+                    }
+                  }}
+                />
+
+                {/* Dim mask outside crop frame + hatched/danger band when crop passes boundary */}
+                {!showOriginal && (
+                  <svg
+                    className={styles.cropOverlaySvg}
+                    viewBox={`0 0 ${imageBox.w} ${imageBox.h}`}
+                    aria-hidden="true"
+                  >
+                    <defs>
+                      <pattern
+                        id="il-crop-hatch"
+                        width="8"
+                        height="8"
+                        patternUnits="userSpaceOnUse"
+                        patternTransform="rotate(45)"
+                      >
+                        <rect
+                          x="0"
+                          y="0"
+                          width="3"
+                          height="8"
+                          fill="var(--q-ink-muted)"
+                          fillOpacity="0.4"
+                        />
+                      </pattern>
+                      <mask id="il-crop-dim-mask">
+                        <rect x="0" y="0" width={imageBox.w} height={imageBox.h} fill="var(--q-bg-paper)" />
+                        <rect
+                          x={crop.left * imageBox.w}
+                          y={crop.top * imageBox.h}
+                          width={crop.width * imageBox.w}
+                          height={crop.height * imageBox.h}
+                          fill="var(--q-ink-primary)"
+                          fillOpacity="0"
+                        />
+                      </mask>
+                    </defs>
+
+                    {/* 4 dim rectangles around crop frame (avoids mask color issues) */}
+                    {(crop.width < 0.999 || crop.height < 0.999) && (
+                      <>
+                        <rect
+                          x={0}
+                          y={0}
+                          width={imageBox.w}
+                          height={Math.max(0, crop.top * imageBox.h)}
+                          fill="var(--q-bg-workbench)"
+                          fillOpacity="0.6"
+                        />
+                        <rect
+                          x={0}
+                          y={(crop.top + crop.height) * imageBox.h}
+                          width={imageBox.w}
+                          height={Math.max(0, (1 - crop.top - crop.height) * imageBox.h)}
+                          fill="var(--q-bg-workbench)"
+                          fillOpacity="0.6"
+                        />
+                        <rect
+                          x={0}
+                          y={crop.top * imageBox.h}
+                          width={Math.max(0, crop.left * imageBox.w)}
+                          height={crop.height * imageBox.h}
+                          fill="var(--q-bg-workbench)"
+                          fillOpacity="0.6"
+                        />
+                        <rect
+                          x={(crop.left + crop.width) * imageBox.w}
+                          y={crop.top * imageBox.h}
+                          width={Math.max(0, (1 - crop.left - crop.width) * imageBox.w)}
+                          height={crop.height * imageBox.h}
+                          fill="var(--q-bg-workbench)"
+                          fillOpacity="0.6"
+                        />
+                      </>
+                    )}
+
+                    {/* Band between crop frame and dotted boundary when crop passes boundary */}
+                    {boundary && cropPastBoundary && (
+                      <path
+                        fillRule="evenodd"
+                        d={`M ${boundary.left * imageBox.w} ${boundary.top * imageBox.h} h ${boundary.width * imageBox.w} v ${boundary.height * imageBox.h} h ${-boundary.width * imageBox.w} Z M ${crop.left * imageBox.w} ${crop.top * imageBox.h} h ${crop.width * imageBox.w} v ${crop.height * imageBox.h} h ${-crop.width * imageBox.w} Z`}
+                        fill={
+                          values.placement === 'inline' && values.capToNaturalSize
+                            ? 'url(#il-crop-hatch)'
+                            : 'var(--q-danger)'
+                        }
+                        fillOpacity={
+                          values.placement === 'inline' && values.capToNaturalSize ? 1 : 0.45
+                        }
+                      />
+                    )}
+
+                    {/* Dotted 150 DPI boundary with casing */}
+                    {boundary && (
+                      <g
+                        {...previewLinkAttrs('cap')}
+                        data-link-accent={
+                          isPreviewLinkActive(linked, 'cap') || isPreviewLinkActive(linked, 'width')
+                            ? ''
+                            : undefined
+                        }
+                      >
+                        <rect
+                          x={boundary.left * imageBox.w + 1}
+                          y={boundary.top * imageBox.h + 1}
+                          width={Math.max(0, boundary.width * imageBox.w - 2)}
+                          height={Math.max(0, boundary.height * imageBox.h - 2)}
+                          fill="none"
+                          stroke="var(--q-figure-casing)"
+                          strokeWidth="2.75"
+                          strokeDasharray="1.5 3.2"
+                          strokeLinecap="round"
+                        />
+                        <rect
+                          x={boundary.left * imageBox.w + 1}
+                          y={boundary.top * imageBox.h + 1}
+                          width={Math.max(0, boundary.width * imageBox.w - 2)}
+                          height={Math.max(0, boundary.height * imageBox.h - 2)}
+                          fill="none"
+                          stroke="var(--q-guide-nonprint)"
+                          strokeWidth={
+                            isPreviewLinkActive(linked, 'cap') || isPreviewLinkActive(linked, 'width')
+                              ? '2.2'
+                              : '1.25'
+                          }
+                          strokeDasharray="1.5 3.2"
+                          strokeLinecap="round"
+                        />
+                      </g>
+                    )}
+                  </svg>
+                )}
+
+                {/* Boundary DPI numeral chip */}
+                {boundary && capDpi !== null && (
+                  <span
+                    className={`${styles.boundaryNumeral} q-mono`}
+                    style={{
+                      left: Math.min(imageBox.w - 36, Math.max(4, boundary.left * imageBox.w + 8)),
+                      top:
+                        (boundary.top + boundary.height) * imageBox.h + 18 < imageBox.h
+                          ? (boundary.top + boundary.height) * imageBox.h + 2
+                          : Math.max(4, (boundary.top + boundary.height) * imageBox.h - 18),
+                    }}
+                  >
+                    {capDpi}
+                  </span>
+                )}
+
+                {/* Focusable direct-manipulation crop frame */}
+                {!showOriginal && (
+                  <div
+                    role="group"
+                    tabIndex={cropDisabled ? -1 : 0}
+                    aria-label={t('images.cropFrame')}
+                    data-q-tip={t('images.cropFrameTip')}
+                    data-testid="image-crop-frame"
+                    data-refused={showAtMaxOutline ? '' : undefined}
+                    data-link-accent={isPreviewLinkActive(linked, 'crop') ? '' : undefined}
+                    className={`${styles.cropFrame} ${
+                      crop.canMoveX || crop.canMoveY ? styles.cropFrameMovable : ''
+                    } ${cropDragging ? styles.cropFrameDragging : ''}`}
+                    style={{
+                      left: `${crop.left * 100}%`,
+                      top: `${crop.top * 100}%`,
+                      width: `${crop.width * 100}%`,
+                      height: `${crop.height * 100}%`,
+                      opacity: isHidden ? 0.4 : 1,
+                    }}
+                    {...previewLinkAttrs('crop')}
+                    {...cropDragProps}
+                  >
+                    {ALL_HANDLES.map((h) => {
+                      // On touch/phone screens, hide edge midpoint handles when the side is too short
+                      // for 36px hit targets without overlapping the corner handles (§2.10).
+                      if (isCoarse && h.edgeAxis === 'x' && crop.height * imageBox.h < 108) {
+                        return null;
+                      }
+                      if (isCoarse && h.edgeAxis === 'y' && crop.width * imageBox.w < 108) {
+                        return null;
+                      }
+                      const inactive =
+                        (h.edgeAxis === 'x' && !crop.clipsX) ||
+                        (h.edgeAxis === 'y' && !crop.clipsY);
+                      return (
+                        <CropHandle
+                          key={h.id}
+                          handle={h.id}
+                          cursor={h.cursor}
+                          inactive={inactive}
+                          disabled={cropDisabled}
+                          onStart={handleResizeStart}
+                          onMove={handleResizeMove}
+                          onEnd={handleResizeEnd}
+                          onCancel={handleResizeCancel}
+                        />
+                      );
+                    })}
+                  </div>
+                )}
+
+                {isHidden && (
+                  <span className={styles.hiddenPill} data-testid="image-hidden-pill">
+                    {t('images.hiddenLabel')}
+                  </span>
+                )}
+              </div>
+            )}
+
+            {/* Live Page inset thumbnail button */}
+            <button
+              type="button"
+              className={styles.pageInsetBtn}
+              style={{ width: insetW, height: insetH }}
+              aria-label={t('images.viewPage')}
+              title={t('images.viewPage')}
+              data-testid="image-page-inset"
+              onClick={() => onViewChange('page')}
             >
-              <QBadge tone="neutral" title={t('images.toneApproxTip')}>
-                {t('images.toneApprox')}
-              </QBadge>
-            </span>
-            <QButton
-              variant="ghost"
-              size="xs"
-              active={showOriginal}
-              pressed={showOriginal}
-              disabled={isUnreadable}
-              title={t('images.compareOriginalTip')}
-              testId="image-toggle-original"
-              onClick={onToggleOriginal}
+              <div
+                className={styles.pageInsetMargin}
+                style={{
+                  left: insetMargin.left,
+                  top: insetMargin.top,
+                  width: insetMargin.width,
+                  height: insetMargin.height,
+                }}
+              >
+                {values.placement === 'inline' && (
+                  <div className={styles.pageInsetBars}>
+                    <span />
+                    <span />
+                    <span style={{ width: '62%' }} />
+                  </div>
+                )}
+                <div
+                  className={styles.pageInsetImgRow}
+                  style={{ justifyContent: pageAlignJustify }}
+                >
+                  <div
+                    className={styles.pageInsetImgBox}
+                    style={{
+                      width: Math.min(insetMargin.width, insetImgW),
+                      height: Math.max(8, insetImgH),
+                      opacity: isHidden ? 0.25 : 1,
+                    }}
+                  >
+                    {shownUrl && !isUnreadable && (
+                      <img
+                        src={shownUrl}
+                        alt=""
+                        style={{
+                          filter: showOriginal ? 'none' : filterCss,
+                          transform: imgRotDeg ? `rotate(${imgRotDeg}deg)` : undefined,
+                        }}
+                      />
+                    )}
+                  </div>
+                </div>
+                {hasCaption && <span className={styles.pageInsetCaptionBar} />}
+                {values.placement === 'inline' && (
+                  <div className={styles.pageInsetBars}>
+                    <span />
+                    <span />
+                    <span style={{ width: '62%' }} />
+                  </div>
+                )}
+              </div>
+            </button>
+          </div>
+        ) : (
+          /* Page View */
+          <div className={styles.pageViewWrap}>
+            <div
+              className={styles.mockPaper}
+              style={{ width: mockW, height: mockH }}
+              data-testid="image-page-preview"
+              data-placement={values.placement}
+              data-plate-fit={values.plateFit}
+              data-link-accent={
+                isPreviewLinkActive(linked, 'placement') ||
+                (values.placement === 'full_page_plate' &&
+                  values.plateFit !== 'margins' &&
+                  isPreviewLinkActive(linked, 'fit'))
+                  ? ''
+                  : undefined
+              }
+              {...previewLinkAttrs('placement')}
+              onClick={(e) => {
+                if (e.target === e.currentTarget) onActivateLink('placement');
+              }}
             >
-              {t('images.compareOriginal')}
-            </QButton>
-            <QButton
-              variant="ghost"
-              size="xs"
-              icon={<ZoomIn size={14} />}
-              disabled={!shownUrl || isUnreadable}
-              ariaLabel={t('images.inspectOriginal')}
-              title={t('images.inspectOriginalTip')}
-              testId="image-inspect-original"
-              onClick={() => onInspectOpenChange(true)}
-            />
-          </>
-        }
-      >
-        <div ref={stageRef} className={styles.stageInner}>
-          {view === 'image' ? (
-            <div className={styles.imageViewWrap}>
-              {isUnreadable || !shownUrl ? (
-                <div className={styles.unreadableFrame} data-testid="image-unreadable-frame">
-                  <span>{item.mime || t('images.unreadable')}</span>
+              {/* Margin guide */}
+              <div
+                className={styles.pageMarginGuide}
+                style={{
+                  left: marginRect.left,
+                  top: marginRect.top,
+                  width: marginRect.width,
+                  height: marginRect.height,
+                  opacity:
+                    values.placement === 'full_page_plate' && values.plateFit === 'margins'
+                      ? 0.5
+                      : 0.28,
+                }}
+                data-link-accent={
+                  values.placement === 'full_page_plate' &&
+                  values.plateFit === 'margins' &&
+                  isPreviewLinkActive(linked, 'fit')
+                    ? ''
+                    : undefined
+                }
+                {...previewLinkAttrs('fit')}
+              />
+
+              {values.placement === 'full_page_plate' ? (
+                <div
+                  className={styles.plateContainer}
+                  style={{
+                    left: values.plateFit === 'margins' ? marginRect.left : 0,
+                    top: values.plateFit === 'margins' ? marginRect.top : 0,
+                    width: controlsFrame.frameW,
+                    height: controlsFrame.frameH,
+                  }}
+                >
+                  <div
+                    className={`${styles.pageImageFrame} ${
+                      canPanPage ? styles.pageImagePannable : ''
+                    } ${pagePanning ? styles.pageImagePanning : ''}`}
+                    style={{
+                      width: controlsFrame.frameW,
+                      height: controlsFrame.frameH,
+                    }}
+                    data-q-tip={canPanPage ? t('images.dragToPanHint') : undefined}
+                    data-link-accent={
+                      isPreviewLinkActive(linked, 'crop') ||
+                      isPreviewLinkActive(linked, 'tone') ||
+                      isPreviewLinkActive(linked, 'rotation')
+                        ? ''
+                        : undefined
+                    }
+                    {...previewLinkAttrs('crop')}
+                    {...(canPanPage ? pagePanProps : {})}
+                    onClick={() => {
+                      if (!pagePanMovedRef.current) onActivateLink('crop');
+                    }}
+                  >
+                    {isUnreadable || !shownUrl ? (
+                      <div className={styles.unreadableFrame}>
+                        <span>{item.mime || t('images.unreadable')}</span>
+                      </div>
+                    ) : (
+                      <img
+                        src={shownUrl}
+                        alt={shortAssetName(item.asset_id)}
+                        draggable={false}
+                        className={styles.framedImg}
+                        style={{
+                          width: controlsFrame.placement.preW,
+                          height: controlsFrame.placement.preH,
+                          left: controlsFrame.placement.left,
+                          top: controlsFrame.placement.top,
+                          transform: controlsFrame.placement.deg
+                            ? `rotate(${controlsFrame.placement.deg}deg)`
+                            : undefined,
+                          filter: showOriginal ? 'none' : filterCss,
+                        }}
+                      />
+                    )}
+                  </div>
+                  {hasCaption && (
+                    <div
+                      className={styles.pageCaption}
+                      style={{
+                        ...previewCaptionStyle(scale, layout),
+                        marginTop: Math.max(
+                          2,
+                          2.5 * (mockH / Math.max(1, layout.trim_height_mm)),
+                        ),
+                      }}
+                      data-testid="image-preview-caption"
+                      data-link-accent={isPreviewLinkActive(linked, 'caption') ? '' : undefined}
+                      {...previewLinkAttrs('caption')}
+                      onClick={() => onActivateLink('caption')}
+                    >
+                      {caption}
+                    </div>
+                  )}
                 </div>
               ) : (
+                /* Inline or Hidden page layout */
                 <div
-                  ref={imgBoxRef}
-                  className={styles.imageCropCanvas}
+                  className={styles.inlineTextBlock}
                   style={{
-                    width: imageBox.w,
-                    height: imageBox.h,
-                    opacity: isHidden ? 0.22 : 1,
+                    left: marginRect.left,
+                    top: marginRect.top,
+                    width: marginRect.width,
+                    height: marginRect.height,
                   }}
-                  {...previewLinkAttrs('rotation')}
-                  data-link-accent={
-                    isPreviewLinkActive(linked, 'rotation') || isPreviewLinkActive(linked, 'tone')
-                      ? ''
-                      : undefined
-                  }
                 >
-                  {/* Rotated raster/vector image */}
-                  <img
-                    src={shownUrl}
-                    alt={shortAssetName(item.asset_id)}
-                    draggable={false}
-                    className={styles.cropSourceImg}
-                    style={{
-                      width: swapped ? imageBox.h : imageBox.w,
-                      height: swapped ? imageBox.w : imageBox.h,
-                      left: swapped ? (imageBox.w - imageBox.h) / 2 : 0,
-                      top: swapped ? (imageBox.h - imageBox.w) / 2 : 0,
-                      transform: imgRotDeg ? `rotate(${imgRotDeg}deg)` : undefined,
-                      filter: showOriginal ? 'none' : filterCss,
-                    }}
-                    onLoad={(e) => {
-                      const img = e.currentTarget;
-                      if (img.naturalWidth > 0 && img.naturalHeight > 0 && shownUrl) {
-                        setLoadedSize({
-                          url: shownUrl,
-                          w: img.naturalWidth,
-                          h: img.naturalHeight,
-                        });
-                      }
-                    }}
-                  />
+                  <div className={styles.mockTextLines} aria-hidden="true">
+                    <span />
+                    <span />
+                    <span />
+                    <span style={{ width: '62%' }} />
+                  </div>
 
-                  {/* Dim mask outside crop frame + hatched/danger band when crop passes boundary */}
-                  {!showOriginal && (
-                    <svg
-                      className={styles.cropOverlaySvg}
-                      viewBox={`0 0 ${imageBox.w} ${imageBox.h}`}
-                      aria-hidden="true"
-                    >
-                      <defs>
-                        <pattern
-                          id="il-crop-hatch"
-                          width="8"
-                          height="8"
-                          patternUnits="userSpaceOnUse"
-                          patternTransform="rotate(45)"
-                        >
-                          <rect
-                            x="0"
-                            y="0"
-                            width="3"
-                            height="8"
-                            fill="var(--q-ink-muted)"
-                            fillOpacity="0.4"
-                          />
-                        </pattern>
-                        <mask id="il-crop-dim-mask">
-                          <rect x="0" y="0" width={imageBox.w} height={imageBox.h} fill="var(--q-bg-paper)" />
-                          <rect
-                            x={crop.left * imageBox.w}
-                            y={crop.top * imageBox.h}
-                            width={crop.width * imageBox.w}
-                            height={crop.height * imageBox.h}
-                            fill="var(--q-ink-primary)"
-                            fillOpacity="0"
-                          />
-                        </mask>
-                      </defs>
-
-                      {/* 4 dim rectangles around crop frame (avoids mask color issues) */}
-                      {(crop.width < 0.999 || crop.height < 0.999) && (
-                        <>
-                          <rect
-                            x={0}
-                            y={0}
-                            width={imageBox.w}
-                            height={Math.max(0, crop.top * imageBox.h)}
-                            fill="var(--q-bg-workbench)"
-                            fillOpacity="0.6"
-                          />
-                          <rect
-                            x={0}
-                            y={(crop.top + crop.height) * imageBox.h}
-                            width={imageBox.w}
-                            height={Math.max(0, (1 - crop.top - crop.height) * imageBox.h)}
-                            fill="var(--q-bg-workbench)"
-                            fillOpacity="0.6"
-                          />
-                          <rect
-                            x={0}
-                            y={crop.top * imageBox.h}
-                            width={Math.max(0, crop.left * imageBox.w)}
-                            height={crop.height * imageBox.h}
-                            fill="var(--q-bg-workbench)"
-                            fillOpacity="0.6"
-                          />
-                          <rect
-                            x={(crop.left + crop.width) * imageBox.w}
-                            y={crop.top * imageBox.h}
-                            width={Math.max(0, (1 - crop.left - crop.width) * imageBox.w)}
-                            height={crop.height * imageBox.h}
-                            fill="var(--q-bg-workbench)"
-                            fillOpacity="0.6"
-                          />
-                        </>
-                      )}
-
-                      {/* Band between crop frame and dotted boundary when crop passes boundary */}
-                      {boundary && cropPastBoundary && (
-                        <path
-                          fillRule="evenodd"
-                          d={`M ${boundary.left * imageBox.w} ${boundary.top * imageBox.h} h ${boundary.width * imageBox.w} v ${boundary.height * imageBox.h} h ${-boundary.width * imageBox.w} Z M ${crop.left * imageBox.w} ${crop.top * imageBox.h} h ${crop.width * imageBox.w} v ${crop.height * imageBox.h} h ${-crop.width * imageBox.w} Z`}
-                          fill={
-                            values.placement === 'inline' && values.capToNaturalSize
-                              ? 'url(#il-crop-hatch)'
-                              : 'var(--q-danger)'
-                          }
-                          fillOpacity={
-                            values.placement === 'inline' && values.capToNaturalSize ? 1 : 0.45
+                  <div
+                    className={styles.inlineFigureRow}
+                    style={{ justifyContent: pageAlignJustify }}
+                  >
+                    <div className={styles.inlineFigureStack}>
+                      {/* Dotted asked outline when held */}
+                      {askedFrame && !showOriginal && !isHidden && (
+                        <div
+                          className={styles.askedOutline}
+                          style={{
+                            width: askedFrame.w,
+                            height: askedFrame.h,
+                            left:
+                              values.alignment === 'left'
+                                ? 0
+                                : values.alignment === 'right'
+                                  ? controlsFrame.frameW - askedFrame.w
+                                  : (controlsFrame.frameW - askedFrame.w) / 2,
+                          }}
+                          data-q-tip={t('images.askedTip', {
+                            asked: Math.round(metrics.askedPct),
+                            real: Math.round(metrics.printedPct),
+                          })}
+                          data-link-accent={
+                            isPreviewLinkActive(linked, 'width') ||
+                            isPreviewLinkActive(linked, 'cap')
+                              ? ''
+                              : undefined
                           }
                         />
                       )}
 
-                      {/* Dotted 150 DPI boundary with casing */}
-                      {boundary && (
-                        <g
-                          {...previewLinkAttrs('cap')}
-                          data-link-accent={
-                            isPreviewLinkActive(linked, 'cap') || isPreviewLinkActive(linked, 'width')
-                              ? ''
-                              : undefined
-                          }
+                      <div
+                        className={`${styles.pageImageFrame} ${
+                          canPanPage ? styles.pageImagePannable : ''
+                        } ${pagePanning ? styles.pageImagePanning : ''}`}
+                        style={{
+                          width: controlsFrame.frameW,
+                          height: controlsFrame.frameH,
+                          opacity: isHidden ? 0.22 : 1,
+                        }}
+                        data-q-tip={canPanPage ? t('images.dragToPanHint') : undefined}
+                        data-link-accent={
+                          isPreviewLinkActive(linked, 'align') ||
+                          isPreviewLinkActive(linked, 'width') ||
+                          isPreviewLinkActive(linked, 'crop') ||
+                          isPreviewLinkActive(linked, 'tone')
+                            ? ''
+                            : undefined
+                        }
+                        {...previewLinkAttrs('crop')}
+                        {...(canPanPage ? pagePanProps : {})}
+                        onClick={() => {
+                          if (!pagePanMovedRef.current) onActivateLink('crop');
+                        }}
+                      >
+                        {isUnreadable || !shownUrl ? (
+                          <div className={styles.unreadableFrame}>
+                            <span>{item.mime || t('images.unreadable')}</span>
+                          </div>
+                        ) : (
+                          <img
+                            src={shownUrl}
+                            alt={shortAssetName(item.asset_id)}
+                            draggable={false}
+                            className={styles.framedImg}
+                            style={{
+                              width: controlsFrame.placement.preW,
+                              height: controlsFrame.placement.preH,
+                              left: controlsFrame.placement.left,
+                              top: controlsFrame.placement.top,
+                              transform: controlsFrame.placement.deg
+                                ? `rotate(${controlsFrame.placement.deg}deg)`
+                                : undefined,
+                              filter: showOriginal ? 'none' : filterCss,
+                            }}
+                          />
+                        )}
+                      </div>
+
+                      {hasCaption && (
+                        <div
+                          className={styles.pageCaption}
+                          style={{
+                            ...previewCaptionStyle(scale, layout),
+                            maxWidth: marginRect.width,
+                            marginTop: Math.max(
+                              2,
+                              1.8 * (mockH / Math.max(1, layout.trim_height_mm)),
+                            ),
+                          }}
+                          data-testid="image-preview-caption"
+                          data-link-accent={isPreviewLinkActive(linked, 'caption') ? '' : undefined}
+                          {...previewLinkAttrs('caption')}
+                          onClick={() => onActivateLink('caption')}
                         >
-                          <rect
-                            x={boundary.left * imageBox.w + 1}
-                            y={boundary.top * imageBox.h + 1}
-                            width={Math.max(0, boundary.width * imageBox.w - 2)}
-                            height={Math.max(0, boundary.height * imageBox.h - 2)}
-                            fill="none"
-                            stroke="var(--q-figure-casing)"
-                            strokeWidth="2.75"
-                            strokeDasharray="1.5 3.2"
-                            strokeLinecap="round"
-                          />
-                          <rect
-                            x={boundary.left * imageBox.w + 1}
-                            y={boundary.top * imageBox.h + 1}
-                            width={Math.max(0, boundary.width * imageBox.w - 2)}
-                            height={Math.max(0, boundary.height * imageBox.h - 2)}
-                            fill="none"
-                            stroke="var(--q-guide-nonprint)"
-                            strokeWidth={
-                              isPreviewLinkActive(linked, 'cap') || isPreviewLinkActive(linked, 'width')
-                                ? '2.2'
-                                : '1.25'
-                            }
-                            strokeDasharray="1.5 3.2"
-                            strokeLinecap="round"
-                          />
-                        </g>
+                          {caption}
+                        </div>
                       )}
-                    </svg>
-                  )}
-
-                  {/* Boundary DPI numeral chip */}
-                  {boundary && capDpi !== null && (
-                    <span
-                      className={`${styles.boundaryNumeral} q-mono`}
-                      style={{
-                        left: Math.min(imageBox.w - 36, Math.max(4, boundary.left * imageBox.w + 8)),
-                        top:
-                          (boundary.top + boundary.height) * imageBox.h + 18 < imageBox.h
-                            ? (boundary.top + boundary.height) * imageBox.h + 2
-                            : Math.max(4, (boundary.top + boundary.height) * imageBox.h - 18),
-                      }}
-                    >
-                      {capDpi}
-                    </span>
-                  )}
-
-                  {/* Focusable direct-manipulation crop frame */}
-                  {!showOriginal && (
-                    <div
-                      role="group"
-                      tabIndex={cropDisabled ? -1 : 0}
-                      aria-label={t('images.cropFrame')}
-                      data-q-tip={t('images.cropFrameTip')}
-                      data-testid="image-crop-frame"
-                      data-refused={showAtMaxOutline ? '' : undefined}
-                      data-link-accent={isPreviewLinkActive(linked, 'crop') ? '' : undefined}
-                      className={`${styles.cropFrame} ${
-                        crop.canMoveX || crop.canMoveY ? styles.cropFrameMovable : ''
-                      } ${cropDragging ? styles.cropFrameDragging : ''}`}
-                      style={{
-                        left: `${crop.left * 100}%`,
-                        top: `${crop.top * 100}%`,
-                        width: `${crop.width * 100}%`,
-                        height: `${crop.height * 100}%`,
-                        opacity: isHidden ? 0.4 : 1,
-                      }}
-                      {...previewLinkAttrs('crop')}
-                      {...cropDragProps}
-                    >
-                      {ALL_HANDLES.map((h) => {
-                        // On touch/phone screens, hide edge midpoint handles when the side is too short
-                        // for 36px hit targets without overlapping the corner handles (§2.10).
-                        if (isCoarse && h.edgeAxis === 'x' && crop.height * imageBox.h < 108) {
-                          return null;
-                        }
-                        if (isCoarse && h.edgeAxis === 'y' && crop.width * imageBox.w < 108) {
-                          return null;
-                        }
-                        const inactive =
-                          (h.edgeAxis === 'x' && !crop.clipsX) ||
-                          (h.edgeAxis === 'y' && !crop.clipsY);
-                        return (
-                          <CropHandle
-                            key={h.id}
-                            handle={h.id}
-                            cursor={h.cursor}
-                            inactive={inactive}
-                            disabled={cropDisabled}
-                            onStart={handleResizeStart}
-                            onMove={handleResizeMove}
-                            onEnd={handleResizeEnd}
-                            onCancel={handleResizeCancel}
-                          />
-                        );
-                      })}
                     </div>
-                  )}
+                  </div>
+
+                  <div className={styles.mockTextLines} aria-hidden="true">
+                    <span />
+                    <span />
+                    <span />
+                    <span style={{ width: '62%' }} />
+                  </div>
 
                   {isHidden && (
                     <span className={styles.hiddenPill} data-testid="image-hidden-pill">
@@ -821,379 +1126,63 @@ export function IllustrationsStage({
                   )}
                 </div>
               )}
-
-              {/* Live Page inset thumbnail button */}
-              <button
-                type="button"
-                className={styles.pageInsetBtn}
-                style={{ width: insetW, height: insetH }}
-                aria-label={t('images.viewPage')}
-                title={t('images.viewPage')}
-                data-testid="image-page-inset"
-                onClick={() => onViewChange('page')}
-              >
-                <div
-                  className={styles.pageInsetMargin}
-                  style={{
-                    left: insetMargin.left,
-                    top: insetMargin.top,
-                    width: insetMargin.width,
-                    height: insetMargin.height,
-                  }}
-                >
-                  {values.placement === 'inline' && (
-                    <div className={styles.pageInsetBars}>
-                      <span />
-                      <span />
-                      <span style={{ width: '62%' }} />
-                    </div>
-                  )}
-                  <div
-                    className={styles.pageInsetImgRow}
-                    style={{ justifyContent: pageAlignJustify }}
-                  >
-                    <div
-                      className={styles.pageInsetImgBox}
-                      style={{
-                        width: Math.min(insetMargin.width, insetImgW),
-                        height: Math.max(8, insetImgH),
-                        opacity: isHidden ? 0.25 : 1,
-                      }}
-                    >
-                      {shownUrl && !isUnreadable && (
-                        <img
-                          src={shownUrl}
-                          alt=""
-                          style={{
-                            filter: showOriginal ? 'none' : filterCss,
-                            transform: imgRotDeg ? `rotate(${imgRotDeg}deg)` : undefined,
-                          }}
-                        />
-                      )}
-                    </div>
-                  </div>
-                  {hasCaption && <span className={styles.pageInsetCaptionBar} />}
-                  {values.placement === 'inline' && (
-                    <div className={styles.pageInsetBars}>
-                      <span />
-                      <span />
-                      <span style={{ width: '62%' }} />
-                    </div>
-                  )}
-                </div>
-              </button>
             </div>
-          ) : (
-            /* Page View */
-            <div className={styles.pageViewWrap}>
-              <div
-                className={styles.mockPaper}
-                style={{ width: mockW, height: mockH }}
-                data-testid="image-page-preview"
-                data-placement={values.placement}
-                data-plate-fit={values.plateFit}
-                data-link-accent={
-                  isPreviewLinkActive(linked, 'placement') ||
-                  (values.placement === 'full_page_plate' &&
-                    values.plateFit !== 'margins' &&
-                    isPreviewLinkActive(linked, 'fit'))
-                    ? ''
-                    : undefined
-                }
-                {...previewLinkAttrs('placement')}
-                onClick={(e) => {
-                  if (e.target === e.currentTarget) onActivateLink('placement');
-                }}
-              >
-                {/* Margin guide */}
-                <div
-                  className={styles.pageMarginGuide}
-                  style={{
-                    left: marginRect.left,
-                    top: marginRect.top,
-                    width: marginRect.width,
-                    height: marginRect.height,
-                    opacity:
-                      values.placement === 'full_page_plate' && values.plateFit === 'margins'
-                        ? 0.5
-                        : 0.28,
-                  }}
-                  data-link-accent={
-                    values.placement === 'full_page_plate' &&
-                    values.plateFit === 'margins' &&
-                    isPreviewLinkActive(linked, 'fit')
-                      ? ''
-                      : undefined
-                  }
-                  {...previewLinkAttrs('fit')}
-                />
-
-                {values.placement === 'full_page_plate' ? (
-                  <div
-                    className={styles.plateContainer}
-                    style={{
-                      left: values.plateFit === 'margins' ? marginRect.left : 0,
-                      top: values.plateFit === 'margins' ? marginRect.top : 0,
-                      width: controlsFrame.frameW,
-                      height: controlsFrame.frameH,
-                    }}
-                  >
-                    <div
-                      className={`${styles.pageImageFrame} ${
-                        canPanPage ? styles.pageImagePannable : ''
-                      } ${pagePanning ? styles.pageImagePanning : ''}`}
-                      style={{
-                        width: controlsFrame.frameW,
-                        height: controlsFrame.frameH,
-                      }}
-                      data-q-tip={canPanPage ? t('images.dragToPanHint') : undefined}
-                      data-link-accent={
-                        isPreviewLinkActive(linked, 'crop') ||
-                        isPreviewLinkActive(linked, 'tone') ||
-                        isPreviewLinkActive(linked, 'rotation')
-                          ? ''
-                          : undefined
-                      }
-                      {...previewLinkAttrs('crop')}
-                      {...(canPanPage ? pagePanProps : {})}
-                      onClick={() => {
-                        if (!pagePanMovedRef.current) onActivateLink('crop');
-                      }}
-                    >
-                      {isUnreadable || !shownUrl ? (
-                        <div className={styles.unreadableFrame}>
-                          <span>{item.mime || t('images.unreadable')}</span>
-                        </div>
-                      ) : (
-                        <img
-                          src={shownUrl}
-                          alt={shortAssetName(item.asset_id)}
-                          draggable={false}
-                          className={styles.framedImg}
-                          style={{
-                            width: controlsFrame.placement.preW,
-                            height: controlsFrame.placement.preH,
-                            left: controlsFrame.placement.left,
-                            top: controlsFrame.placement.top,
-                            transform: controlsFrame.placement.deg
-                              ? `rotate(${controlsFrame.placement.deg}deg)`
-                              : undefined,
-                            filter: showOriginal ? 'none' : filterCss,
-                          }}
-                        />
-                      )}
-                    </div>
-                    {hasCaption && (
-                      <div
-                        className={styles.pageCaption}
-                        style={{
-                          ...previewCaptionStyle(scale, layout),
-                          marginTop: Math.max(
-                            2,
-                            2.5 * (mockH / Math.max(1, layout.trim_height_mm)),
-                          ),
-                        }}
-                        data-testid="image-preview-caption"
-                        data-link-accent={isPreviewLinkActive(linked, 'caption') ? '' : undefined}
-                        {...previewLinkAttrs('caption')}
-                        onClick={() => onActivateLink('caption')}
-                      >
-                        {caption}
-                      </div>
-                    )}
-                  </div>
-                ) : (
-                  /* Inline or Hidden page layout */
-                  <div
-                    className={styles.inlineTextBlock}
-                    style={{
-                      left: marginRect.left,
-                      top: marginRect.top,
-                      width: marginRect.width,
-                      height: marginRect.height,
-                    }}
-                  >
-                    <div className={styles.mockTextLines} aria-hidden="true">
-                      <span />
-                      <span />
-                      <span />
-                      <span style={{ width: '62%' }} />
-                    </div>
-
-                    <div
-                      className={styles.inlineFigureRow}
-                      style={{ justifyContent: pageAlignJustify }}
-                    >
-                      <div className={styles.inlineFigureStack}>
-                        {/* Dotted asked outline when held */}
-                        {askedFrame && !showOriginal && !isHidden && (
-                          <div
-                            className={styles.askedOutline}
-                            style={{
-                              width: askedFrame.w,
-                              height: askedFrame.h,
-                              left:
-                                values.alignment === 'left'
-                                  ? 0
-                                  : values.alignment === 'right'
-                                    ? controlsFrame.frameW - askedFrame.w
-                                    : (controlsFrame.frameW - askedFrame.w) / 2,
-                            }}
-                            data-q-tip={t('images.askedTip', {
-                              asked: Math.round(metrics.askedPct),
-                              real: Math.round(metrics.printedPct),
-                            })}
-                            data-link-accent={
-                              isPreviewLinkActive(linked, 'width') ||
-                              isPreviewLinkActive(linked, 'cap')
-                                ? ''
-                                : undefined
-                            }
-                          />
-                        )}
-
-                        <div
-                          className={`${styles.pageImageFrame} ${
-                            canPanPage ? styles.pageImagePannable : ''
-                          } ${pagePanning ? styles.pageImagePanning : ''}`}
-                          style={{
-                            width: controlsFrame.frameW,
-                            height: controlsFrame.frameH,
-                            opacity: isHidden ? 0.22 : 1,
-                          }}
-                          data-q-tip={canPanPage ? t('images.dragToPanHint') : undefined}
-                          data-link-accent={
-                            isPreviewLinkActive(linked, 'align') ||
-                            isPreviewLinkActive(linked, 'width') ||
-                            isPreviewLinkActive(linked, 'crop') ||
-                            isPreviewLinkActive(linked, 'tone')
-                              ? ''
-                              : undefined
-                          }
-                          {...previewLinkAttrs('crop')}
-                          {...(canPanPage ? pagePanProps : {})}
-                          onClick={() => {
-                            if (!pagePanMovedRef.current) onActivateLink('crop');
-                          }}
-                        >
-                          {isUnreadable || !shownUrl ? (
-                            <div className={styles.unreadableFrame}>
-                              <span>{item.mime || t('images.unreadable')}</span>
-                            </div>
-                          ) : (
-                            <img
-                              src={shownUrl}
-                              alt={shortAssetName(item.asset_id)}
-                              draggable={false}
-                              className={styles.framedImg}
-                              style={{
-                                width: controlsFrame.placement.preW,
-                                height: controlsFrame.placement.preH,
-                                left: controlsFrame.placement.left,
-                                top: controlsFrame.placement.top,
-                                transform: controlsFrame.placement.deg
-                                  ? `rotate(${controlsFrame.placement.deg}deg)`
-                                  : undefined,
-                                filter: showOriginal ? 'none' : filterCss,
-                              }}
-                            />
-                          )}
-                        </div>
-
-                        {hasCaption && (
-                          <div
-                            className={styles.pageCaption}
-                            style={{
-                              ...previewCaptionStyle(scale, layout),
-                              maxWidth: marginRect.width,
-                              marginTop: Math.max(
-                                2,
-                                1.8 * (mockH / Math.max(1, layout.trim_height_mm)),
-                              ),
-                            }}
-                            data-testid="image-preview-caption"
-                            data-link-accent={isPreviewLinkActive(linked, 'caption') ? '' : undefined}
-                            {...previewLinkAttrs('caption')}
-                            onClick={() => onActivateLink('caption')}
-                          >
-                            {caption}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className={styles.mockTextLines} aria-hidden="true">
-                      <span />
-                      <span />
-                      <span />
-                      <span style={{ width: '62%' }} />
-                    </div>
-
-                    {isHidden && (
-                      <span className={styles.hiddenPill} data-testid="image-hidden-pill">
-                        {t('images.hiddenLabel')}
-                      </span>
-                    )}
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
-
-          {/* Shared canvas zoom pill */}
-          <div
-            className={styles.zoomPill}
-            role="toolbar"
-            aria-label={t('canvas.pillLabel')}
-            data-testid="image-preview-zoom-pill"
-          >
-            <QButton
-              variant="ghost"
-              size="xs"
-              icon={<ZoomOut size={13} />}
-              ariaLabel={t('canvas.zoomOut')}
-              title={t('canvas.zoomOut')}
-              onClick={zoomState.zoomOut}
-            />
-            <span className={`${styles.zoomReadout} q-mono`}>
-              {Math.round(relativeZoom * 100)}%
-            </span>
-            <QButton
-              variant="ghost"
-              size="xs"
-              icon={<ZoomIn size={13} />}
-              ariaLabel={t('canvas.zoomIn')}
-              title={t('canvas.zoomIn')}
-              onClick={zoomState.zoomIn}
-            />
-            <span className={styles.pillDivider} aria-hidden="true" />
-            <QButton
-              variant="ghost"
-              size="xs"
-              active={zoomState.mode === 'spread'}
-              pressed={zoomState.mode === 'spread'}
-              icon={<Maximize size={13} />}
-              ariaLabel={t('canvas.zoomFitLabel')}
-              title={t('canvas.zoomFitLabel')}
-              onClick={zoomState.zoomFit}
-            />
-            <QButton
-              variant="ghost"
-              size="xs"
-              active={zoomState.mode === 'width'}
-              pressed={zoomState.mode === 'width'}
-              icon={<MoveHorizontal size={13} />}
-              ariaLabel={t('canvas.zoomFitWidth')}
-              title={t('canvas.zoomFitWidth')}
-              onClick={zoomState.zoomWidth}
-            />
           </div>
+        )}
 
-          <span className="q-sr-only" role="status" aria-live="polite">
-            {liveAnnouncement}
+        {/* Shared canvas zoom pill */}
+        <div
+          className={styles.zoomPill}
+          role="toolbar"
+          aria-label={t('canvas.pillLabel')}
+          data-testid="image-preview-zoom-pill"
+        >
+          <QButton
+            variant="ghost"
+            size="xs"
+            icon={<ZoomOut size={13} />}
+            ariaLabel={t('canvas.zoomOut')}
+            title={t('canvas.zoomOut')}
+            onClick={zoomState.zoomOut}
+          />
+          <span className={`${styles.zoomReadout} q-mono`}>
+            {Math.round(relativeZoom * 100)}%
           </span>
+          <QButton
+            variant="ghost"
+            size="xs"
+            icon={<ZoomIn size={13} />}
+            ariaLabel={t('canvas.zoomIn')}
+            title={t('canvas.zoomIn')}
+            onClick={zoomState.zoomIn}
+          />
+          <span className={styles.pillDivider} aria-hidden="true" />
+          <QButton
+            variant="ghost"
+            size="xs"
+            active={zoomState.mode === 'spread'}
+            pressed={zoomState.mode === 'spread'}
+            icon={<Maximize size={13} />}
+            ariaLabel={t('canvas.zoomFitLabel')}
+            title={t('canvas.zoomFitLabel')}
+            onClick={zoomState.zoomFit}
+          />
+          <QButton
+            variant="ghost"
+            size="xs"
+            active={zoomState.mode === 'width'}
+            pressed={zoomState.mode === 'width'}
+            icon={<MoveHorizontal size={13} />}
+            ariaLabel={t('canvas.zoomFitWidth')}
+            title={t('canvas.zoomFitWidth')}
+            onClick={zoomState.zoomWidth}
+          />
         </div>
-      </QPreviewStage>
+
+        <span className="q-sr-only" role="status" aria-live="polite">
+          {liveAnnouncement}
+        </span>
+      </div>
 
       {inspectOpen && shownUrl && (
         <QLightbox
@@ -1224,6 +1213,6 @@ export function IllustrationsStage({
           </div>
         </QLightbox>
       )}
-    </div>
+    </>
   );
 }
