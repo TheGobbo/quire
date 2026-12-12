@@ -8,12 +8,9 @@
 }
 
 .topBar {
-  position: sticky;
-  top: 0;
-  z-index: 30;
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
+  align-items: flex-start;
   gap: 8px 16px;
   padding: 8px 16px;
   background: var(--q-bg-chrome);
@@ -29,12 +26,28 @@
 .tabs {
   display: flex;
   flex-wrap: wrap;
+  gap: 8px 20px;
+}
+
+.group,
+.choice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: 4px;
 }
 
-.tab,
+.groupLabel,
+.choiceLabel {
+  margin-inline-end: 2px;
+  font-size: var(--q-text-sm);
+  color: var(--q-ink-secondary);
+}
+
+.button,
 .panelToggle,
 .panelPick {
+  min-height: 28px;
   padding: 3px 10px;
   border: 1px solid var(--q-border-subtle);
   border-radius: var(--q-radius-sm);
@@ -45,7 +58,13 @@
   cursor: pointer;
 }
 
-.tab[aria-current='page'],
+.button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.button[aria-current='page'],
+.button[aria-pressed='true'],
 .panelPick[aria-pressed='true'] {
   border-color: var(--q-accent-fill);
   background: var(--q-accent-fill);
@@ -62,30 +81,50 @@
   color: var(--q-ink-secondary);
 }
 
-.legend {
+.controls {
+  position: sticky;
+  top: 0;
+  z-index: 30;
   display: flex;
   flex-wrap: wrap;
-  gap: 4px 20px;
-  margin: 0 0 12px;
-  padding: 0;
-  list-style: none;
-  font-size: var(--q-text-sm);
+  gap: 6px 20px;
+  margin-inline: -16px;
+  padding: 6px 16px;
+  background: var(--q-bg-chrome);
+  border-block: 1px solid var(--q-border-subtle);
+}
+
+.current {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  margin-block: 8px;
+}
+
+.currentText {
+  margin: 0;
 }
 
 .note {
   color: var(--q-ink-secondary);
-}
-
-.row {
-  margin-block-end: 16px;
-}
-
-.rowTitle {
-  margin: 0 0 4px;
   font-size: var(--q-text-sm);
-  font-weight: 600;
-  text-transform: capitalize;
-  color: var(--q-ink-secondary);
+}
+
+.noteInput,
+.picksText {
+  padding: 4px 8px;
+  border: 1px solid var(--q-border-subtle);
+  border-radius: var(--q-radius-sm);
+  background: var(--q-bg-input);
+  color: var(--q-ink-primary);
+  font: inherit;
+  font-size: var(--q-text-sm);
+}
+
+.noteInput {
+  flex: 1 1 240px;
+  max-width: 520px;
 }
 
 .pair {
@@ -99,6 +138,26 @@
   min-height: 120px;
   border: 1px solid var(--q-border-subtle);
   border-radius: var(--q-radius-md);
+}
+
+.picks {
+  margin-block-start: 24px;
+  padding-block-start: 12px;
+  border-block-start: 1px solid var(--q-border-subtle);
+}
+
+.picksTitle {
+  margin: 0 0 6px;
+  font-size: var(--q-text-sm);
+  font-weight: 600;
+}
+
+.picksText {
+  display: block;
+  width: 100%;
+  max-width: 90ch;
+  margin-block-end: 6px;
+  resize: vertical;
 }
 
 /* Inside a frame */

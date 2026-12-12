@@ -11,6 +11,12 @@ export interface PolishCandidate {
   note?: string;
 }
 
+/** The theme and accent a frame shows. */
+export interface PolishRoom {
+  theme: 'light' | 'dark';
+  accent: string;
+}
+
 export interface PolishTopic {
   /** Kebab-case. Names the attribute `data-polish-<id>` and the file `topics/<id>.tsx`. */
   id: string;
@@ -18,8 +24,18 @@ export interface PolishTopic {
   /** The owner's finding, in the owner's words. */
   finding: string;
   candidates: readonly PolishCandidate[];
+  /**
+   * Who owns the decision: the title of the general's thread, for example
+   * `Polish · Room accent`. Groups the topic tabs and the owner's copied picks.
+   */
+  owner?: string;
   /** The specimen: real components that show the decision. Called once per candidate. */
-  render: (candidate: PolishCandidate) => ReactNode;
+  render?: (candidate: PolishCandidate) => ReactNode;
+  /**
+   * For a decision on a real page outside React (the landing): the URL that shows one
+   * candidate. The page shows that URL in the frame instead of a specimen.
+   */
+  url?: (candidate: PolishCandidate, room: PolishRoom) => string;
   /** Accents to show, one pair of Light and Dark frames each. Default: Garnet only. */
   accents?: readonly AccentPresetId[];
   /**
@@ -73,4 +89,55 @@ export function applyPolishPick(topic: PolishTopic, candidateId: string, persist
   } catch {
     // Ignore storage errors.
   }
+}
+
+/** The owner's decision on a topic: the picked candidate and a free note. */
+export interface PolishDecision {
+  pick: string | null;
+  note: string;
+}
+
+/** Fired on `window` when a decision changes in this document; other tabs get `storage`. */
+export const POLISH_DECISION_EVENT = 'quire-polish-decision';
+
+export function readPolishDecision(topic: PolishTopic): PolishDecision {
+  try {
+    const pick = window.localStorage.getItem(`quire.polishPick.${topic.id}`);
+    return {
+      pick: pick && topic.candidates.some((c) => c.id === pick) ? pick : null,
+      note: window.localStorage.getItem(`quire.polishNote.${topic.id}`) ?? '',
+    };
+  } catch {
+    return { pick: null, note: '' };
+  }
+}
+
+export function writePolishDecision(topic: PolishTopic, decision: Partial<PolishDecision>): void {
+  const entries: [string, string | null | undefined][] = [
+    [`quire.polishPick.${topic.id}`, decision.pick],
+    [`quire.polishNote.${topic.id}`, decision.note],
+  ];
+  try {
+    for (const [key, value] of entries) {
+      if (value === undefined) continue;
+      if (value) window.localStorage.setItem(key, value);
+      else window.localStorage.removeItem(key);
+    }
+  } catch {
+    // Ignore storage errors.
+  }
+  window.dispatchEvent(new Event(POLISH_DECISION_EVENT));
+}
+
+/** The picks and notes as plain text, one line per decided topic, grouped by owner thread. */
+export function polishDecisionsText(): string {
+  const lines: string[] = [];
+  for (const topic of POLISH_TOPICS) {
+    const { pick, note } = readPolishDecision(topic);
+    if (!pick && !note) continue;
+    const candidate = topic.candidates.find((c) => c.id === pick);
+    const choice = candidate ? `${candidate.id.toUpperCase()} (${candidate.label})` : 'no pick yet';
+    lines.push(`[${topic.owner ?? 'Polish'}] ${topic.title}: ${choice}${note ? `. Note: ${note}` : ''}`);
+  }
+  return lines.length > 0 ? `Polish picks\n${lines.join('\n')}` : '';
 }

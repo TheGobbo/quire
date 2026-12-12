@@ -1,8 +1,15 @@
-import { useRef, useState } from 'react';
+import { useEffect, useReducer, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { useTopLayer } from '@/ui';
 import styles from './polish.module.css';
-import { applyPolishPick, POLISH_TOPICS, readPolishPick } from './topic';
+import {
+  applyPolishPick,
+  POLISH_DECISION_EVENT,
+  POLISH_TOPICS,
+  readPolishDecision,
+  readPolishPick,
+  writePolishDecision,
+} from './topic';
 
 const OPEN_KEY = 'quire.polish.panelOpen';
 const switchable = POLISH_TOPICS.filter((topic) => topic.inApp !== false && topic.candidates.length > 1);
@@ -23,6 +30,17 @@ function PolishPanel() {
   );
   // Above dialogs, tips and toasts, so a pick can change while any of them is open.
   useTopLayer(ref, true, 5);
+
+  // A decision made on the polish page (another tab) shows here, and the other way round.
+  const [, bump] = useReducer((n: number) => n + 1, 0);
+  useEffect(() => {
+    window.addEventListener('storage', bump);
+    window.addEventListener(POLISH_DECISION_EVENT, bump);
+    return () => {
+      window.removeEventListener('storage', bump);
+      window.removeEventListener(POLISH_DECISION_EVENT, bump);
+    };
+  }, []);
 
   const toggle = () => {
     setOpen((prev) => {
@@ -61,6 +79,19 @@ function PolishPanel() {
                   {candidate.id.toUpperCase()}
                 </button>
               ))}
+              <button
+                type="button"
+                className={styles.panelPick}
+                aria-pressed={readPolishDecision(topic).pick === picks[topic.id]}
+                title="Pick the variant on screen (listed on the polish page)"
+                onClick={() => {
+                  const shown = picks[topic.id];
+                  const picked = readPolishDecision(topic).pick === shown;
+                  writePolishDecision(topic, { pick: picked ? null : shown });
+                }}
+              >
+                Pick
+              </button>
             </div>
           ))
         : null}

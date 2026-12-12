@@ -28,11 +28,16 @@ const topic: PolishTopic = {
 export default topic;
 ```
 
+- `owner` is the title of your thread (`Polish · Room accent`). It groups the tabs on the page
+  and labels the owner's copied picks, so always set it.
 - `a` is always the app as it is now and has no styles.
 - `render` is the specimen. It gets the candidate, so candidates may differ in markup as well
   as in styles.
-- `accents` adds a pair of frames per accent. `layout: 'frames'` gives each candidate its own
-  frame, for dialogs, portals and whole-page variants; set `frameHeight` with it.
+- `accents` adds an Accent choice. `layout: 'frames'` shows one candidate at a time with the
+  attribute on the frame's `<html>`, for dialogs, portals and whole-page variants; set
+  `frameHeight` with it.
+- `url` replaces the specimen with a real page for each candidate, for a decision on a static
+  page outside React (the landing): `url: (candidate) => \`/?fit=${candidate.id}\``.
 
 ## Candidate styles
 
@@ -56,9 +61,13 @@ at the moment of the action so the switcher takes effect without a reload.
 
 ## Where the owner looks
 
-- `/polish?topic=<topic>`: every candidate at once, Light and Dark side by side.
+- `/polish?topic=<topic>`: the decision board. Tabs are grouped by thread; buttons (or the
+  Left and Right keys) step through the candidates, accents and themes without a reload; a
+  `cells` topic can also show every candidate side by side. **Pick** records the choice, with an
+  optional note, and **Copy picks** gives the owner every pick as text to paste to the Major.
 - Any real screen: the floating **Polish** panel (bottom right) lists the open topics with one
-  button per candidate. Picks persist in `localStorage` (`quire.polish.<topic>`).
+  button per candidate, and **Pick** records the variant on screen. The variant on screen
+  persists in `localStorage` (`quire.polish.<topic>`), the pick in `quire.polishPick.<topic>`.
 
 ## Closing a topic
 
