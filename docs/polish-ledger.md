@@ -103,7 +103,6 @@ for a lease before editing one, and reports when it is released.
 |---|---|---|---|
 | `web/src/features/illustrations/IllustrationsDialog.tsx` (own path) | G-ILLUS | 2026-12-12 | behaviour candidates: temporary `data-polish-illus-layout` read, working tree only |
 | `web/src/features/panels/SettingsDialog.tsx` (own path) | G-SETTINGS | 2026-12-12 | behaviour candidates: temporary `data-polish-settings-layout` read, working tree only |
-| `web/src/ui/QOverlays.tsx`, `web/e2e/08-layout-and-dialogs.spec.ts` | G-FIELDS | 2026-12-12 | Gate 1 review fixes: stable focus key, return-state e2e over the three hand-offs |
 | `web/src/ui/QNumberInput.tsx` | G-FIELDS | 2026-12-12 | FIELDS-2 behaviour candidates: temporary `data-polish-fields-wheel` read, working tree only (`polishLeak.test.ts` is red until the owner picks) |
 
 ## Gates
