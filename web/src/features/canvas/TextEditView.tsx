@@ -316,13 +316,12 @@ export function TextEditView({
   }));
 
   // While a review (Smart Typography or Find & Replace) is open, Text view shows the chapter as
-  // the changes leave it (After) or as it is (Now). Each opening starts on that review's default.
-  const resultViewDefault = reviewPanel === 'find' ? 'now' : 'after';
-  const [resultView, setResultView] = useState<'now' | 'after'>(resultViewDefault);
+  // the changes leave it (After) or as it is (Now). Each opening of a review starts on After.
+  const [resultView, setResultView] = useState<'now' | 'after'>('after');
   const [resultViewPanel, setResultViewPanel] = useState(reviewPanel);
   if (resultViewPanel !== reviewPanel) {
     setResultViewPanel(reviewPanel);
-    setResultView(resultViewDefault);
+    setResultView('after');
   }
   const showResult = reviewPanel !== null && resultView === 'after';
 
