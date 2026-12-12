@@ -105,7 +105,7 @@ for a lease before editing one, and reports when it is released.
 |---|---|---|---|
 | `web/src/features/illustrations/IllustrationsDialog.tsx` (own path) | G-ILLUS | 2026-12-12 | behaviour candidates: temporary `data-polish-illus-layout` read, working tree only |
 | `web/src/features/panels/SettingsDialog.tsx` (own path) | G-SETTINGS | 2026-12-12 | behaviour candidates: temporary `data-polish-settings-layout` read, working tree only |
-| `web/src/ui/QNumberInput.tsx` | G-FIELDS | 2026-12-12 | applying the wheel pick |
+| `web/src/ui/QNumberInput.tsx`, `web/src/ui/scroll.ts`, `web/src/ui/scroll.test.ts`, `web/src/ui/inputs.module.css` | G-FIELDS | 2026-12-12 | applying the wheel pick |
 | `web/src/ui/QPrimitives.tsx`, `web/src/ui/overlays.module.css` | G-SMALL | 2026-12-12 | applying the notice placement pick (notice dock only) |
 | `web/src/ui/options/**` | G-SETTINGS | 2026-12-12 | the Settings size, only if the shell needs it; every other dialog stays as it is |
 | `web/e2e/06-craft-editors.spec.ts` | G-TYPO, then G-SMALL | 2026-12-12 | Smart typography tests first; the notice placement test after |
