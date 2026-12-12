@@ -816,8 +816,6 @@
   "sig.balanceOffUniform": "Inactivo con Uniformes activado; los blancos extra siguen la posición de blancos",
   "sig.customSizesActive": "Inactivo mientras haya tamaños personalizados en Opciones de imposición y costura",
   "sig.blankPlacementLabel": "Posición de páginas en blanco",
-  "sig.flyleafFront": "inicio",
-  "sig.flyleafBack": "final",
   "sig.openMapTip": "Abrir el Mapa de cuadernillos",
   "warn.fixTrim": "Ajustar formato",
   "warn.fixImpose": "Opciones de imposición",

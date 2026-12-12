@@ -816,8 +816,6 @@
   "sig.balanceOffUniform": "Inaktiv bei Einheitlichen Lagen; zusätzliche Leerseiten folgen der Leerseiten-Verteilung",
   "sig.customSizesActive": "Inaktiv, solange eine eigene Lagenfolge in den Ausschießoptionen gesetzt ist",
   "sig.blankPlacementLabel": "Verteilung der Leerseiten",
-  "sig.flyleafFront": "vorn",
-  "sig.flyleafBack": "hinten",
   "sig.openMapTip": "Lagenplan öffnen",
   "warn.fixTrim": "Endformat ändern",
   "warn.fixImpose": "Ausschießoptionen",

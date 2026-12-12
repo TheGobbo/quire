@@ -816,8 +816,6 @@
   "sig.balanceOffUniform": "Desligado com Uniforme ativo; os brancos extras seguem a Posição dos brancos",
   "sig.customSizesActive": "Desligado enquanto houver tamanhos de caderno personalizados em Opções de imposição e costura",
   "sig.blankPlacementLabel": "Posição das páginas em branco",
-  "sig.flyleafFront": "início",
-  "sig.flyleafBack": "fim",
   "sig.openMapTip": "Abrir o Mapa de cadernos",
   "warn.fixTrim": "Ajustar formato",
   "warn.fixImpose": "Opções de imposição",

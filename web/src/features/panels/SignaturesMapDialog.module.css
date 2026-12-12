@@ -9,41 +9,19 @@
 }
 
 .sigDialogToolbar {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px 32px;
-  flex-wrap: wrap;
-  padding: 10px 14px 12px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 520px));
+  gap: var(--q-space-3) var(--q-space-8);
+  align-items: start;
+  padding: var(--q-space-3) var(--q-space-4);
   border-radius: var(--q-radius-md);
   background: var(--q-bg-surface-subtle);
-  border: 1px solid var(--q-border-subtle);
+  border: var(--q-border-w) solid var(--q-border-subtle);
   flex-shrink: 0;
 }
 
-.sigDialogGroup {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  min-width: 0;
-  flex: 1 1 280px;
-  max-width: 460px;
-}
-
-.sigDialogGroupTitle {
-  margin: 0;
-  font-family: var(--q-font-serif);
-  font-size: var(--q-text-md);
-  font-weight: 700;
-  line-height: 1.25;
-  color: var(--q-ink-primary);
-}
-
-.sigDialogGroupRow {
-  display: flex;
-  align-items: center;
-  gap: 10px 16px;
-  flex-wrap: wrap;
-  min-height: 28px;
+.sigDialogSheet > div {
+  --x-label: var(--q-opt-label-w-wide);
 }
 
 .sigDialogListWrap {
@@ -224,6 +202,17 @@
 
 :global([data-theme='dark']) .sigSqFlyleaf {
   background: color-mix(in oklab, var(--q-accent-fill) 60%, var(--q-bg-surface));
+}
+
+@media (max-width: 720px) {
+  .sigDialogToolbar {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--q-space-3);
+  }
+
+  .sigDialogSheet > div {
+    --x-label: var(--q-opt-label-w);
+  }
 }
 
 @media (max-width: 640px) {
