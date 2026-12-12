@@ -118,6 +118,7 @@ for a lease before editing one, and reports when it is released.
 |---|---|---|---|---|---|
 | Bootstrap | harness, docs (`ff65c07`) | web checks pass | not needed (dev only) | with Gate 1 | with Gate 1 |
 | Gate 1 | Landing, Room, focus and selection states, tutorial fixes and picks, dialog return, swatches, Text view marks | pass at `7beed12` on a clean export (Rust, typecheck, 1000 unit tests, lint) | full matrix at `c2d77b7`: browser 210 pass, 6 fail; native 192 pass, 5 fail (native test binary with the fonts embedded, export only). Ten are failures `origin/main` has too (see below; two of the native ribbon ones were compared on the browser runtime only). The eleventh was a race in the tutorial walk test, fixed in `7beed12`; specs 04 and 18 then passed three times over on both runtimes (132 of 132) | read-only review at `85ab304`: 0 High, 1 Medium, 9 Low, all fixed (`587f5d5`, `62fb8bc`, `16ebc57`, `2adc6bc`, `266dc27`, `63009c0`). The fix commits were not reviewed again | fast-forwarded on 2026-12-12, gated at `7beed12` |
+| Gate 2 | Second batch of picks: wheel on number fields, notice placement, Studio Settings categories and size, Illustrations sections, Smart typography chips and the Now / After view | running on a clean export of `d0688ca` | running (both runtimes; native test binary with the fonts embedded, export only) | running (read-only) | to follow |
 
 ### Failing on `origin/main` before this pass
 
