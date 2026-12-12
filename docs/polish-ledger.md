@@ -110,6 +110,11 @@ for a lease before editing one, and reports when it is released.
 | File or folder | Held by | Since | For |
 |---|---|---|---|
 | `web/src/features/illustrations/**` (own path) | G-ILLUS | 2026-12-12 | behaviour candidates for the resolution notice: temporary `data-polish-illus-notice` read, working tree only |
+| `web/src/ui/scroll.ts`, `web/src/ui/scroll.test.ts`, `web/src/ui/QNumberInput.tsx`, `web/e2e/11-dogfooding-craft-dialogs.spec.ts` | G-FIELDS | 2026-12-12 | Gate 2 review fix: the wheel must never step a field during a scroll |
+| `web/src/features/canvas/TextEditView.tsx`, `web/e2e/06-craft-editors.spec.ts` | G-TYPO | 2026-12-12 | Gate 2 review fixes in the After view |
+| `web/e2e/08-layout-and-dialogs.spec.ts` | G-SETTINGS | 2026-12-12 | Gate 2 review fix: the one-size test must assert |
+| `web/src/ui/options/**` | G-ILLUS | 2026-12-12 | Gate 2 review fix: remove the unused `sideBottom` slot |
+| `web/src/ui/overlays.module.css` | G-SMALL | 2026-12-12 | Gate 2 review check: a centred notice against a docked panel's footer |
 | `web/src/ui/QPrimitives.tsx` | G-SMALL | 2026-12-12 | behaviour candidates for a notice over a dialog: temporary `data-polish-small-notice-dialog` read, working tree only |
 | `web/src/features/tutorial/**` (own path) | G-TUTORIAL | 2026-12-12 | behaviour candidates for the Nudge step: temporary `data-polish-tutorial-nudge-flow` read in `steps.ts`, working tree only |
 
@@ -119,7 +124,7 @@ for a lease before editing one, and reports when it is released.
 |---|---|---|---|---|---|
 | Bootstrap | harness, docs (`ff65c07`) | web checks pass | not needed (dev only) | with Gate 1 | with Gate 1 |
 | Gate 1 | Landing, Room, focus and selection states, tutorial fixes and picks, dialog return, swatches, Text view marks | pass at `7beed12` on a clean export (Rust, typecheck, 1000 unit tests, lint) | full matrix at `c2d77b7`: browser 210 pass, 6 fail; native 192 pass, 5 fail (native test binary with the fonts embedded, export only). Ten are failures `origin/main` has too (see below; two of the native ribbon ones were compared on the browser runtime only). The eleventh was a race in the tutorial walk test, fixed in `7beed12`; specs 04 and 18 then passed three times over on both runtimes (132 of 132) | read-only review at `85ab304`: 0 High, 1 Medium, 9 Low, all fixed (`587f5d5`, `62fb8bc`, `16ebc57`, `2adc6bc`, `266dc27`, `63009c0`). The fix commits were not reviewed again | fast-forwarded on 2026-12-12, gated at `7beed12` |
-| Gate 2 | Second batch of picks: wheel on number fields, notice placement, Studio Settings categories and size, Illustrations sections, Smart typography chips and the Now / After view | running on a clean export of `d0688ca` | running (both runtimes; native test binary with the fonts embedded, export only) | running (read-only) | to follow |
+| Gate 2 | Second batch of picks: wheel on number fields, notice placement, Studio Settings categories and size, Illustrations sections, Smart typography chips and the Now / After view | running on a clean export of `d0688ca` | running (both runtimes; native test binary with the fonts embedded, export only) | read-only review at `d0688ca`: 1 High (a plain wheel can step a number field while a dialog is only being scrolled), 2 Medium (After view: a deletion leaves no mark; replacements drawn at stale offsets after Apply), 9 Low. Fixes with G-FIELDS, G-TYPO, G-SETTINGS, G-ILLUS, G-SMALL; a second review follows because of the High | after the fixes, the rerun and the second review |
 
 ### Failing on `origin/main` before this pass
 
