@@ -31,6 +31,7 @@ Design picks that apply across surfaces. Add a line when the owner decides one.
 | A spotlight or tutorial ring takes the shape of its target (the target's corner radii plus the ring inset); it never clips a corner | TUT-2, `6ba2605` | `web/src/features/tutorial/TutorialRing.tsx` |
 | A selected row is a tint with an edge, the same everywhere (tree, book folders, volume cards, options rails, tutorial lists); no bar, no fading gradient | STATES-3, `e24eac1` | `web/src/styles/tokens.css` (`--q-selected-bg`, `--q-selected-edge`) |
 | A colour choice is a row of discs with the name of the picked one, through `QSwatchPicker`; the plus disc picks a custom colour | FIELDS-3, `499e6c1` | `web/src/ui/QSwatchPicker.tsx` |
+| Focus is one rule: a 2px accent ring at 2px offset on controls (drawn inside in rows and toolbars), and the quiet field treatment on text, select and number fields. No glow, no halo. It stays visible on a checked or filled control | STATES-2, `9fb6870` | `web/src/styles/tokens.css` (focus tokens, `--q-focus-shadow-field`), `web/e2e/15-focus-rings.spec.ts` |
 
 ## Standing design principles
 
@@ -51,7 +52,7 @@ Design picks that apply across surfaces. Add a line when the owner decides one.
 |---|---|---|---|---|---|
 | ROOM-1 | Room: Accent is too strong (default page looks pink all around); Room: Constant was too bland. Wanted: a constant room with small accent details | G-ROOM | `web/src/dev/polish/topics/room*`; lease: `web/src/styles/tokens.css`, `web/src/theme/accents.ts` | landed | D: constant room with accent hairlines (`4e4b2a9`) |
 | STATES-1 | Preview highlights and guides do not follow the selected accent; hover over a preview shows a different focus colour | G-STATES | `web/src/dev/polish/topics/states-*`; lease: `web/src/ui/diagram/**`, `web/src/ui/*.module.css` | landed | hover and linked highlights use `--q-figure-accent` (`741e56f`); fold, trim, margin and crop guides are ink (`d809f0d`) |
-| STATES-2 | Focus disappears on checked switches; compare live options for field and button focus and highlight | G-STATES | as STATES-1 | owner picked | E: quiet fields |
+| STATES-2 | Focus disappears on checked switches; compare live options for field and button focus and highlight | G-STATES | as STATES-1 | landed | E: quiet fields. A 2px accent ring at 2px offset on controls (inside in rows and toolbars, on-accent ink inside filled ribbon buttons), a quiet field treatment on text, select and number fields; visible on checked switches (`9fb6870`) |
 | STATES-3 | Dislikes the sidebar Selected style (vertical bar and fading gradient) in the chapters list and the new dialogs | G-STATES | as STATES-1; lease: `web/src/ui/navigation.module.css`, `web/src/ui/options/options.module.css` | landed | F: tint with an edge, one rule for the tree, book folders, volume cards, options rails and the tutorial lists (`e24eac1`) |
 | LANDING-1 | A small unneeded scroll remains although the page almost fits the screen | G-LANDING | `web/index.html`, `web/public/**`, `web/src/features/landing/**`, `web/src/i18n/landing/**`, `web/e2e/00-landing-seo.spec.ts` | landed | C: gaps follow the window height; all 5 locales fit from about 900px tall (`30aacfe`) |
 | LANDING-2 | The drag split (seam) cannot be dragged far enough to the sides | G-LANDING | as LANDING-1 | landed | B: the seam travels 10 to 90% (`30aacfe`) |
@@ -68,7 +69,7 @@ Design picks that apply across surfaces. Add a line when the owner decides one.
 | TYPO-1 | Smart typography rules are too small to read ("→" against curly quotes is barely visible) | G-TYPO | `web/src/features/editReview/**` (Edit → Smart Typography), `web/src/features/canvas/InlineRuns.tsx`, `.edHit*` rules in `TextEditView.module.css`, `EditTextMark` in `web/src/state/store/types.ts`, `web/src/dev/polish/topics/typo-*` | candidates ready | 5 candidates at `/polish?topic=typo-rules`; waiting for the owner |
 | TYPO-2 | The chapter preview should show the text with the rule on, not as it is now | G-TYPO | as TYPO-1 | candidates ready | 5 candidates at `/polish?topic=typo-preview`; waiting for the owner. Landed: every change of the open chapter is marked, not only the first 20 paragraphs (`dfc0e2e`) |
 | ILLUS-1 | Layout, Crop and Tone hold very few settings each; the fixed Width and Resolution strip feels out of place | G-ILLUS | `web/src/features/illustrations/**`, `web/src/dev/polish/topics/illus-*` | working | |
-| SETTINGS-1 | Studio Settings is too split and very narrow; merge into larger categories, fixed dialog size with no height change between sections | G-SETTINGS | Studio Settings feature files, `web/src/dev/polish/topics/settings-*`; lease: `web/src/ui/options/**` if the fixed size belongs to the shell | queued | |
+| SETTINGS-1 | Studio Settings is too split and very narrow; merge into larger categories, fixed dialog size with no height change between sections | G-SETTINGS | Studio Settings feature files, `web/src/dev/polish/topics/settings-*`; lease: `web/src/ui/options/**` if the fixed size belongs to the shell | working | |
 | SMALL-1 | The notification in the bottom-left corner feels hidden | G-SMALL | `web/src/dev/polish/topics/small-*`; lease: toast files in `web/src/ui/` | queued | |
 | SMALL-2 | The Signatures Map is missing its icon | G-SMALL | Signatures Map feature files; lease: `web/src/ui/icons.tsx` | queued | bug |
 
@@ -81,12 +82,12 @@ At most 5 topics are open at once; a slot frees when its topic is landed.
 | G-LANDING | Polish · Landing | Public landing | 1 (landed; open for follow-up notes) |
 | G-TUTORIAL | Polish · Tutorial | Tutorial | 1 (running) |
 | G-ROOM | Polish · Room accent | Room accent atmosphere | 1 (landed; open for follow-up notes) |
-| G-STATES | Polish · Focus and selection states | Focus, selection, preview highlights | 1 (running) |
+| G-STATES | Polish · Focus and selection states | Focus, selection, preview highlights | 1 (landed; open for follow-up notes) |
 | G-FIELDS | Polish · Dialogs and fields | Dialog behaviour and inputs | 1 (running) |
 | G-TYPO | Polish · Smart typography | Smart typography (Edit → Smart Typography, not Book Options) | 2 (running) |
 | G-ILLUS | Polish · Illustration settings | Illustration settings layout | 2 (running) |
 | G-SMALL | (queued) | Notification placement, Signatures Map icon | 2 |
-| G-SETTINGS | (queued) | Studio Settings; starts after G-FIELDS settles the dialog shell | 2 |
+| G-SETTINGS | Polish · Studio Settings | Studio Settings | 2 (running) |
 
 ## Leases
 
@@ -96,7 +97,6 @@ for a lease before editing one, and reports when it is released.
 
 | File or folder | Held by | Since | For |
 |---|---|---|---|
-| `web/src/styles/tokens.css`, focus and palette tests, `inputs.module.css`, `buttons.module.css`, `global.css`, `web/e2e/15-focus-rings.spec.ts` | G-STATES | 2026-12-12 | apply focus ring (quiet fields) |
 | `web/src/ui/QNumberInput.tsx` | G-FIELDS | 2026-12-12 | FIELDS-2 behaviour candidates: temporary `data-polish-fields-wheel` read, working tree only (`polishLeak.test.ts` is red until the owner picks) |
 
 ## Gates
