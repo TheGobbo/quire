@@ -112,4 +112,15 @@ for a lease before editing one, and reports when it is released.
 | Group | Topics | `make check` | e2e | Review | `origin/main` |
 |---|---|---|---|---|---|
 | Bootstrap | harness, docs (`ff65c07`) | web checks pass | not needed (dev only) | at the first group gate | not yet |
-| Gate 1 | Landing, Room, focus and selection states, tutorial fixes and picks, dialog return, swatches, Text view marks | running on a clean export of HEAD | to follow | running (read-only) | to follow |
+| Gate 1 | Landing, Room, focus and selection states, tutorial fixes and picks, dialog return, swatches, Text view marks | pass at `85ab304` on a clean export (Rust, typecheck, 994 unit tests, lint) | browser project at `85ab304`: 211 pass, 5 fail, and the same 5 fail on `origin/main` (see below). Native project: stopped after 55 failures, all the font 404 that `origin/main` has too. Full rerun on the fixed HEAD to follow | read-only review: 0 High, 1 Medium, 9 Low. Fixes with G-TYPO, G-TUTORIAL, G-STATES, G-FIELDS; wording fixes in `587f5d5` | after the fixes and the rerun |
+
+### Failing on `origin/main` before this pass
+
+Found at Gate 1 by running the same tests on a clean export of `origin/main` (`ec5cb73`) on
+bizarro. None comes from a polish commit.
+
+| What | Where | State |
+|---|---|---|
+| Local Native Studio asks for `/fonts/*` and gets 404: `web/src/styles/fonts.css` loads the self-hosted faces (since `eec6fac`) but `crates/quire-cli/build.rs` leaves `fonts/` out of the binary. Every native e2e test fails on the console error | `crates/quire-cli/build.rs`, `web/src/styles/fonts.css` | owner decides the fix. The gate reruns native with the fonts embedded in its own test binary only |
+| `ribbon-panel-file` scrolls sideways at 1024x768 with a dialog open | `e2e/21-manuscript-bridges.spec.ts:390`, `:561`, `25-export-manuscript.spec.ts:213`, `27-browser-shelf-and-recovery.spec.ts:353` (de light) | already listed in `TODO.md` (Theme Refresh Slice 5 follow-ups) |
+| Bulk A to Z initials: the Assets dialog still says "None added yet" after the upload | `e2e/06-craft-editors.spec.ts:27` | not looked into |
