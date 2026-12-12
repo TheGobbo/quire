@@ -36,10 +36,16 @@ import {
   computeSchematicDuplexShift,
   computeSchematicSewingStations,
   computeSheetDiagramGeo,
+  type DrawnMarkLine,
   formatDimMm,
   formatScaleNote,
+  lineRect,
+  mapMarkBoxes,
+  mapMarkLines,
   mapThroughCellsToDiagram,
+  markHitRects,
   type SheetDiagramCell,
+  type SheetDiagramGeo,
   type SheetRect,
 } from './imposeDiagramGeometry';
 import { type CreepView, renderCreepDiagram } from './ImposeCreepFigures';
@@ -55,13 +61,7 @@ import { linkOf } from './imposePreviewStage';
 import { SignatureDiagram3D } from './SignatureDiagram3D';
 import styles from './ImposeOptions.module.css';
 
-export {
-  linkOf,
-  type CreepView,
-  type ImposePreviewLink,
-  type ImposePreviewSide,
-  type ImposePreviewTab,
-};
+export type { CreepView };
 
 type CssVars = CSSProperties & Record<`--${string}`, string | number | undefined>;
 
@@ -72,7 +72,8 @@ export function markInk(tone: MarkTone): string {
   return `rgb(${v}, ${v}, ${v})`;
 }
 
-// SVG preview dash patterns for each MarkLineStyle variant (enlarged vs PDF pt dashes for preview legibility).
+// Dash pattern, in CSS px, of a printed mark stroke for each MarkLineStyle (enlarged from the PDF's
+// pt dashes for legibility; dashed keeps dash > gap and dotted dash < gap, as the PDF does).
 export function markDash(style: MarkLineStyle): string | undefined {
   return style === 'dashed' ? '3.1 2.5' : style === 'dotted' ? '1 2.1' : undefined;
 }
@@ -91,21 +92,6 @@ function boxVars(l: number, t: number, w: number, h: number): CssVars {
     '--x-w': Math.round(w * 100) / 100,
     '--x-h': Math.round(h * 100) / 100,
   };
-}
-
-function tickClass(dir: 'v' | 'hz', tone: MarkTone, lineStyle: MarkLineStyle): string {
-  return [
-    styles.dgTick,
-    dir === 'v' ? styles.dgTickV : styles.dgTickHz,
-    lineStyle === 'dashed'
-      ? styles.dgTickDashed
-      : lineStyle === 'dotted'
-        ? styles.dgTickDotted
-        : '',
-    tone === 'dark_gray' ? styles.dgTickDark : tone === 'light_gray' ? styles.dgTickLight : '',
-  ]
-    .filter(Boolean)
-    .join(' ');
 }
 
 function markClass(tone: MarkTone): string {
@@ -132,27 +118,44 @@ function crossClass(
     .join(' ');
 }
 
-function TickMark({
-  l,
-  t,
-  len,
-  dir,
+/**
+ * Printed mark strokes at the core's positions. Each stroke takes the mark tone and, when the PDF
+ * styles it, the `markDash` pattern of the chosen line style.
+ */
+function MarkLines({
+  lines,
+  g,
   tone,
   lineStyle,
 }: {
-  l: number;
-  t: number;
-  len: number;
-  dir: 'v' | 'hz';
+  lines: readonly DrawnMarkLine[];
+  g: SheetDiagramGeo;
   tone: MarkTone;
   lineStyle: MarkLineStyle;
 }) {
-  const style: CssVars = {
-    '--x-l': Math.round(l * 100) / 100,
-    '--x-t': Math.round(t * 100) / 100,
-    '--x-len': Math.round(len * 100) / 100,
-  };
-  return <i className={tickClass(dir, tone, lineStyle)} style={style} aria-hidden="true" />;
+  const dash = markDash(lineStyle);
+  const pct = (v: number, of: number) => `${Math.round((v / of) * 100000) / 1000}%`;
+  const cls = [
+    styles.markStroke,
+    tone === 'dark_gray' ? styles.markStrokeDark : tone === 'light_gray' ? styles.markStrokeLight : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+  return (
+    <svg className={styles.guideSvg} aria-hidden="true">
+      {lines.map((l, i) => (
+        <line
+          key={i}
+          className={cls}
+          x1={pct(l.x1, g.W)}
+          y1={pct(l.y1, g.H)}
+          x2={pct(l.x2, g.W)}
+          y2={pct(l.y2, g.H)}
+          strokeDasharray={l.styled ? dash : undefined}
+        />
+      ))}
+    </svg>
+  );
 }
 
 function SewingStationMark({
@@ -176,6 +179,37 @@ function SewingStationMark({
     <i className={crossClass(styleKind, tone, small)} style={style} aria-hidden="true">
       <i />
     </i>
+  );
+}
+
+/** Hit areas of one kind of printed mark. The first carries the kind's test id. */
+function MarkParts({
+  part,
+  testId,
+  rects,
+  ctx,
+}: {
+  part: ImposePreviewLink;
+  testId: string;
+  rects: readonly SheetRect[];
+  ctx: ImposePreviewRenderInput['ctx'];
+}) {
+  return (
+    <>
+      {rects.map((r, i) => (
+        <DiagramPart
+          key={`${part}-${i}`}
+          part={part}
+          l={r.l}
+          t={r.t}
+          w={r.w}
+          h={r.h}
+          linked={ctx.isLinked(part)}
+          testId={i === 0 ? testId : undefined}
+          onClick={() => ctx.onPartClick(part)}
+        />
+      ))}
+    </>
   );
 }
 
@@ -616,19 +650,19 @@ export function renderImposeOptionsPreview({
   /* ---- Duplex: light table on ui/diagram/ ---------------------------------------------------- */
   if (ctx.view === 'duplex') {
     const lightTable = preview?.light_table ?? null;
-    const frontModel = lightTable?.front ?? model;
+    // Until the light table arrives, the queried sheet stands in for the front only when it is
+    // the front, and no back pages are drawn: the figure never shows numbers the engine did not
+    // place there.
+    const frontModel = lightTable?.front ?? (side === 'front' ? model : null);
     const duplexMode: DuplexMode = imp.duplex_mode ?? 'duplex';
     const showFronts = duplexMode !== 'backs_only';
     const showBacks = duplexMode !== 'fronts_only';
-    const g = computeSheetDiagramGeo(imp, frontModel, effectiveSummary, ctx.box, specs, {
+    const g = computeSheetDiagramGeo(imp, frontModel, ctx.box, specs, {
       rotated,
-      side: 'front',
       applySheetRotate180: false,
     });
     const { scale } = g;
-    const backCellsGeo = lightTable?.back?.length
-      ? mapThroughCellsToDiagram(lightTable.back, g)
-      : g.cells;
+    const backCellsGeo = lightTable ? mapThroughCellsToDiagram(lightTable.back, g) : [];
 
     const minCellExtent = Math.min(g.cw, g.ch);
     const shift = computeSchematicDuplexShift(
@@ -889,45 +923,24 @@ export function renderImposeOptionsPreview({
   }
 
   /* ---- Front / Back: imposed sheet on ui/diagram/ -------------------------------------------- */
-  const g = computeSheetDiagramGeo(imp, model, effectiveSummary, ctx.box, specs, {
-    rotated,
-    side,
-  });
+  // Every printed mark sits where the core prints it (`model.marks`); only stroke width, glyph
+  // size, and the tape floor are schematic.
+  const g = computeSheetDiagramGeo(imp, model, ctx.box, specs, { rotated });
   const { scale } = g;
   const markTone: MarkTone = imp.mark_tone ?? 'black';
   const markLineStyle: MarkLineStyle = imp.mark_line_style ?? 'solid';
   const sewing = { ...buildDefaultSewing(bounds), ...imp.sewing_marks };
-  const tickLen = scale.u(ctx.phone ? 9 : 14);
-  const tickOff = scale.u(3);
-  const trimLen = scale.u(ctx.phone ? 8 : 12);
-
-  const trimPrinted = Boolean(imp.trim_marks && !effectiveSummary?.trim_suppressed);
-  const spineTicksPrinted = Boolean(
-    imp.spine_bounds_marks && !effectiveSummary?.spine_bounds_suppressed,
-  );
-  const collationPrinted = Boolean(
-    imp.collation_marks &&
-      (model ? model.marks.collation.length > 0 : side === 'front'),
-  );
-  const sewingPrintsHere =
-    sewing.mode !== 'none' &&
-    (model
-      ? model.marks.sewing_lines.length > 0 || model.marks.sewing_dots.length > 0
-      : sewing.mode === 'all_folios' ||
-        (sewing.mode === 'spine_outside' && side === 'front') ||
-        (sewing.mode === 'signature_center' && innerSheet));
-
-  const sewingLayout = sewingPrintsHere
-    ? computeSchematicSewingStations(
-        sewing,
-        0,
-        g.H,
-        imp.fold_marks ? tickLen + tickOff + scale.u(6) : 0,
-        g.realH,
-        scale,
-        specs,
-      )
-    : null;
+  const marks = model?.marks;
+  const minStroke = scale.u(6);
+  const hitPad = scale.u(8);
+  const foldLines = marks ? mapMarkLines(marks.fold, g, minStroke) : [];
+  const trimLines = marks ? mapMarkLines(marks.trim, g, minStroke) : [];
+  const spineLines = marks ? mapMarkLines(marks.spine_bounds, g, minStroke) : [];
+  const collationBoxes = marks ? mapMarkBoxes(marks.collation, g, scale.u(3), scale.u(6)) : [];
+  const sewingLayout =
+    marks && (marks.sewing_lines.length > 0 || marks.sewing_dots.length > 0)
+      ? computeSchematicSewingStations(marks, sewing, g, specs)
+      : null;
 
   const firstCell = g.cells[g.cells.length - 1]?.rect ?? {
     l: g.mg,
@@ -935,19 +948,6 @@ export function renderImposeOptionsPreview({
     w: g.cw,
     h: g.ch,
   };
-  const topRightCell =
-    g.cells.find((c) => c.col === g.cols - 1 && c.row === 0)?.rect ?? firstCell;
-  const bottomLeftCell =
-    g.cells.find((c) => c.col === 0 && c.row === g.rows - 1)?.rect ?? firstCell;
-  const topLeftCell =
-    g.cells.find((c) => c.col === 0 && c.row === 0)?.rect ?? firstCell;
-
-  const collationH = sewingLayout
-    ? Math.min(scale.u(18), Math.max(scale.u(8), (sewingLayout.ys[1] - sewingLayout.ys[0]) * 0.5))
-    : scale.u(18);
-  const collationY = sewingLayout
-    ? (sewingLayout.ys[0] + sewingLayout.ys[1]) / 2 - collationH / 2
-    : g.H * 0.16 + scale.u(10);
 
   const sheetDim = `${formatNumber(g.realW, g.realW % 1 ? 1 : 0)} × ${formatDimMm(g.realH, mmUnit, formatNumber)}`;
   const sideLabel = side === 'back' ? t('impose.preview.back') : t('impose.preview.front');
@@ -1010,195 +1010,61 @@ export function renderImposeOptionsPreview({
         </>
       )}
 
-      {imp.fold_marks && (
-        <>
-          {g.vFolds.map((fx) => (
-            <div key={`fm-v-${fx}`} style={{ display: 'contents' }}>
-              <TickMark
-                l={fx}
-                t={tickOff}
-                len={tickLen}
-                dir="v"
-                tone={markTone}
-                lineStyle={markLineStyle}
-              />
-              <TickMark
-                l={fx}
-                t={g.H - tickOff - tickLen}
-                len={tickLen}
-                dir="v"
-                tone={markTone}
-                lineStyle={markLineStyle}
-              />
-            </div>
-          ))}
-          {g.hFolds.map((fy) => (
-            <div key={`fm-h-${fy}`} style={{ display: 'contents' }}>
-              <TickMark
-                l={tickOff}
-                t={fy}
-                len={tickLen}
-                dir="hz"
-                tone={markTone}
-                lineStyle={markLineStyle}
-              />
-              <TickMark
-                l={g.W - tickOff - tickLen}
-                t={fy}
-                len={tickLen}
-                dir="hz"
-                tone={markTone}
-                lineStyle={markLineStyle}
-              />
-            </div>
-          ))}
-          <DiagramPart
-            part="foldMarks"
-            l={g.spineX - scale.u(8)}
-            t={0}
-            w={scale.u(16)}
-            h={tickLen + tickOff * 2}
-            linked={ctx.isLinked('foldMarks')}
-            testId="schematic-printed-fold-marks"
-            onClick={() => ctx.onPartClick('foldMarks')}
-          />
-          <DiagramPart
-            part="foldMarks"
-            l={g.spineX - scale.u(8)}
-            t={g.H - tickLen - tickOff * 2}
-            w={scale.u(16)}
-            h={tickLen + tickOff * 2}
-            linked={ctx.isLinked('foldMarks')}
-            onClick={() => ctx.onPartClick('foldMarks')}
-          />
-        </>
-      )}
+      <MarkLines
+        lines={[...foldLines, ...trimLines, ...spineLines]}
+        g={g}
+        tone={markTone}
+        lineStyle={markLineStyle}
+      />
+      {collationBoxes.map((r, i) => (
+        <div
+          key={`col-${i}`}
+          className={markClass(markTone)}
+          style={boxVars(r.l, r.t, r.w, r.h)}
+          aria-hidden="true"
+        />
+      ))}
+      {sewingLayout?.stations.map((st, i) => (
+        <SewingStationMark
+          key={`sew-${i}`}
+          x={st.x}
+          y={st.y}
+          styleKind={sewing.style}
+          tone={markTone}
+          small={sewingLayout.small}
+        />
+      ))}
 
-      {trimPrinted && (
-        <>
-          {[
-            { x: topRightCell.l + topRightCell.w, y: topRightCell.t, right: true, top: true },
-            {
-              x: topRightCell.l + topRightCell.w,
-              y: topRightCell.t + topRightCell.h,
-              right: true,
-              top: false,
-            },
-            { x: bottomLeftCell.l, y: bottomLeftCell.t, right: false, top: true },
-            {
-              x: bottomLeftCell.l,
-              y: bottomLeftCell.t + bottomLeftCell.h,
-              right: false,
-              top: false,
-            },
-          ].map((pt, idx) => (
-            <div key={`tm-${idx}`} style={{ display: 'contents' }}>
-              <TickMark
-                l={pt.x + (pt.right ? tickOff : -tickOff - trimLen)}
-                t={pt.y}
-                len={trimLen}
-                dir="hz"
-                tone={markTone}
-                lineStyle={markLineStyle}
-              />
-              <TickMark
-                l={pt.x}
-                t={pt.y + (pt.top ? -tickOff - trimLen : tickOff)}
-                len={trimLen}
-                dir="v"
-                tone={markTone}
-                lineStyle={markLineStyle}
-              />
-            </div>
-          ))}
-          <DiagramPart
-            part="trimMarks"
-            l={Math.max(0, topRightCell.l + topRightCell.w - scale.u(10))}
-            t={Math.max(0, topRightCell.t - scale.u(18))}
-            w={scale.u(28)}
-            h={scale.u(28)}
-            linked={ctx.isLinked('trimMarks')}
-            testId="schematic-trim-marks"
-            onClick={() => ctx.onPartClick('trimMarks')}
-          />
-        </>
-      )}
-
-      {collationPrinted && (
-        <>
-          <div
-            className={markClass(markTone)}
-            style={boxVars(g.spineX - scale.u(2.5), collationY, scale.u(5), collationH)}
-            aria-hidden="true"
-          />
-          <DiagramPart
-            part="collation"
-            l={g.spineX - scale.u(8)}
-            t={collationY - scale.u(4)}
-            w={scale.u(16)}
-            h={collationH + scale.u(8)}
-            linked={ctx.isLinked('collation')}
-            testId="schematic-collation-mark"
-            onClick={() => ctx.onPartClick('collation')}
-          />
-        </>
-      )}
-
-      {spineTicksPrinted && (
-        <>
-          <TickMark
-            l={g.spineX - scale.u(8)}
-            t={topLeftCell.t}
-            len={scale.u(16)}
-            dir="hz"
-            tone={markTone}
-            lineStyle={markLineStyle}
-          />
-          <TickMark
-            l={g.spineX - scale.u(8)}
-            t={bottomLeftCell.t + bottomLeftCell.h}
-            len={scale.u(16)}
-            dir="hz"
-            tone={markTone}
-            lineStyle={markLineStyle}
-          />
-          <DiagramPart
-            part="spineTicks"
-            l={g.spineX - scale.u(12)}
-            t={Math.max(0, topLeftCell.t - scale.u(6))}
-            w={scale.u(24)}
-            h={scale.u(12)}
-            linked={ctx.isLinked('spineTicks')}
-            testId="schematic-spine-ticks"
-            onClick={() => ctx.onPartClick('spineTicks')}
-          />
-        </>
-      )}
-
-      {sewingLayout && (
-        <>
-          {sewingLayout.ys.map((sy, idx) => (
-            <SewingStationMark
-              key={idx}
-              x={g.spineX}
-              y={sy}
-              styleKind={sewing.style}
-              tone={markTone}
-              small={sewingLayout.small}
-            />
-          ))}
-          <DiagramPart
-            part="sewing"
-            l={g.spineX - scale.u(11)}
-            t={Math.max(0, sewingLayout.inset - scale.u(11))}
-            w={scale.u(22)}
-            h={Math.max(scale.u(22), g.H - 2 * sewingLayout.inset + scale.u(22))}
-            linked={ctx.isLinked('sewing')}
-            testId="schematic-sewing-marks"
-            onClick={() => ctx.onPartClick('sewing')}
-          />
-        </>
-      )}
+      <MarkParts
+        part="foldMarks"
+        testId="schematic-printed-fold-marks"
+        rects={markHitRects(foldLines.map(lineRect), hitPad)}
+        ctx={ctx}
+      />
+      <MarkParts
+        part="trimMarks"
+        testId="schematic-trim-marks"
+        rects={markHitRects(trimLines.map(lineRect), hitPad)}
+        ctx={ctx}
+      />
+      <MarkParts
+        part="spineTicks"
+        testId="schematic-spine-ticks"
+        rects={markHitRects(spineLines.map(lineRect), hitPad)}
+        ctx={ctx}
+      />
+      <MarkParts
+        part="collation"
+        testId="schematic-collation-mark"
+        rects={markHitRects(collationBoxes, hitPad)}
+        ctx={ctx}
+      />
+      <MarkParts
+        part="sewing"
+        testId="schematic-sewing-marks"
+        rects={markHitRects(sewingLayout?.spans ?? [], scale.u(11))}
+        ctx={ctx}
+      />
 
       <DiagramPart
         part="sheet"
@@ -1214,7 +1080,7 @@ export function renderImposeOptionsPreview({
       />
       <DiagramPart
         part="format"
-        l={g.spineX - scale.u(6)}
+        l={g.midX - scale.u(6)}
         t={scale.u(26)}
         w={scale.u(12)}
         h={Math.max(scale.u(20), g.H - scale.u(52))}
@@ -1248,8 +1114,7 @@ export function renderImposeOptionsPreview({
     </span>
   );
 
-  const notToScaleSheet =
-    g.mg > 0 || Boolean(sewingLayout && sewingLayout.tapeDrawn > 0) || g.pageTrimInset;
+  const notToScaleSheet = g.mg > 0 || Boolean(sewingLayout?.tapeFloored);
 
   return {
     figure: (

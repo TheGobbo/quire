@@ -1,26 +1,83 @@
-import { describe, expect, it } from 'vitest';
-import type { ImpositionFormat, ImpositionSpec, LightTableGeometry } from '@/client/types';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type {
+  ImpositionFormat,
+  ImpositionPreviewQuery,
+  ImpositionPreviewResult,
+  ImpositionSpec,
+  LightTableGeometry,
+  SheetGeometry,
+} from '@/client/types';
 import { makeTestVolumeSettings, TEST_CONTRACT_BOUNDS } from '@/state/store/testFixtures';
 import { createDiagramScale } from '@/ui/diagram';
+import { initSync, WasmQuireSession } from '@/wasm-pkg/quire_wasm.js';
 import {
   buildImposeScaleSpecs,
   computeSchematicDuplexShift,
   computeSchematicSewingStations,
   computeSheetDiagramGeo,
   IMPOSE_SHEET_LONG,
+  lineRect,
+  mapMarkLines,
+  markHitRects,
+  type SheetDiagramGeo,
   sampleBifoliumLadder,
 } from './imposeDiagramGeometry';
 
+const WEB_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const bounds = TEST_CONTRACT_BOUNDS.imposition;
 const specs = buildImposeScaleSpecs(bounds);
 const DESKTOP_BOX = { w: 640, h: 440 };
 const PHONE_BOX = { w: 342, h: 191 };
+const FORMATS: ImpositionFormat[] = ['folio', 'quarto', 'octavo', 'sextodecimo'];
 
 function baseImp(overrides: Partial<ImpositionSpec> = {}): ImpositionSpec {
   return {
     ...makeTestVolumeSettings().imposition,
     ...overrides,
   };
+}
+
+let session: WasmQuireSession;
+
+beforeAll(() => {
+  initSync({ module: readFileSync(path.join(WEB_ROOT, 'src/wasm-pkg/quire_wasm_bg.wasm')) });
+  session = new WasmQuireSession();
+});
+
+afterAll(() => {
+  session.free();
+});
+
+/** The sheet the core imposes for `spec`, as the Studio's preview receives it. */
+function coreSheet(spec: ImpositionSpec, query: ImpositionPreviewQuery = {}): SheetGeometry {
+  const res = JSON.parse(
+    session.execute_command(
+      JSON.stringify({
+        preview_imposition: {
+          spec,
+          query: { logical_pages: 128, source_page_w_mm: 105, source_page_h_mm: 148, ...query },
+        },
+      }),
+    ),
+  ) as ImpositionPreviewResult;
+  return res.sheet;
+}
+
+const near = (a: number, b: number) => Math.abs(a - b) < 1e-6;
+
+/** The drawn vertical span of each cell row, top to bottom. */
+function rowSpans(g: SheetDiagramGeo): Array<[number, number]> {
+  const rows = new Map<number, [number, number]>();
+  for (const c of g.cells) {
+    const prev = rows.get(c.row);
+    const top = c.rect.t;
+    const bottom = c.rect.t + c.rect.h;
+    rows.set(c.row, prev ? [Math.min(prev[0], top), Math.max(prev[1], bottom)] : [top, bottom]);
+  }
+  return [...rows.values()];
 }
 
 describe('Impose schematic diagram geometry invariants', () => {
@@ -46,20 +103,19 @@ describe('Impose schematic diagram geometry invariants', () => {
     }
   });
 
-  it('produces valid non-overlapping cell boxes across every format, orientation, extreme sheet, and phone viewport', () => {
-    const formats: ImpositionFormat[] = ['folio', 'quarto', 'octavo', 'sextodecimo'];
+  it('keeps every core cell inside the drawn margin across every format, extreme sheet, and phone viewport', () => {
     const cases: Array<{ name: string; imp: ImpositionSpec; box: { w: number; h: number }; rotated: boolean }> = [
-      ...formats.map((format) => ({
+      ...FORMATS.map((format) => ({
         name: `${format}-desktop`,
-        imp: baseImp({ format, sheet_width_mm: 297, sheet_height_mm: 210, sheet_margin_mm: 10 }),
+        imp: baseImp({ format, sheet_width_mm: 420, sheet_height_mm: 297, sheet_margin_mm: 10 }),
         box: DESKTOP_BOX,
         rotated: false,
       })),
       {
-        name: 'custom-1000mm-max-margin-portrait',
+        name: 'sextodecimo-max-margin-portrait-phone',
         imp: baseImp({
           format: 'sextodecimo',
-          sheet_width_mm: bounds.sheet_width_mm.min,
+          sheet_width_mm: 600,
           sheet_height_mm: bounds.sheet_height_mm.max,
           sheet_margin_mm: bounds.sheet_margin_mm.max,
         }),
@@ -69,22 +125,156 @@ describe('Impose schematic diagram geometry invariants', () => {
     ];
 
     for (const c of cases) {
-      const g = computeSheetDiagramGeo(c.imp, null, null, c.box, specs, { rotated: c.rotated });
+      const model = coreSheet(c.imp);
+      const g = computeSheetDiagramGeo(c.imp, model, c.box, specs, { rotated: c.rotated });
       expect(Math.max(g.W, g.H), c.name).toBeCloseTo(IMPOSE_SHEET_LONG, 4);
-      expect(g.cells.length, c.name).toBe(g.cols * g.rows);
+      expect(g.cells.length, c.name).toBe(model.cells.filter((cell) => cell.w > 0 && cell.h > 0).length);
+      expect(g.vFolds.length, c.name).toBe(model.vertical_folds.length);
+      expect(g.hFolds.length, c.name).toBe(model.horizontal_folds.length);
       for (const cell of g.cells) {
         expect(cell.rect.w, `${c.name}:${cell.key}`).toBeGreaterThan(0);
         expect(cell.rect.h, `${c.name}:${cell.key}`).toBeGreaterThan(0);
         expect(cell.rect.l, `${c.name}:${cell.key}`).toBeGreaterThanOrEqual(g.mg - 0.01);
-        expect(cell.rect.l + cell.rect.w, `${c.name}:${cell.key}`).toBeLessThanOrEqual(
-          g.W - g.mg + 0.01,
-        );
+        expect(cell.rect.l + cell.rect.w, `${c.name}:${cell.key}`).toBeLessThanOrEqual(g.W - g.mg + 0.01);
         expect(cell.rect.t, `${c.name}:${cell.key}`).toBeGreaterThanOrEqual(g.mg - 0.01);
-        expect(cell.rect.t + cell.rect.h, `${c.name}:${cell.key}`).toBeLessThanOrEqual(
-          g.H - g.mg + 0.01,
-        );
+        expect(cell.rect.t + cell.rect.h, `${c.name}:${cell.key}`).toBeLessThanOrEqual(g.H - g.mg + 0.01);
       }
     }
+  });
+
+  it('draws only the paper until the engine replies', () => {
+    const g = computeSheetDiagramGeo(baseImp({ format: 'sextodecimo' }), null, DESKTOP_BOX, specs);
+    expect(g.cells).toHaveLength(0);
+    expect(g.vFolds).toHaveLength(0);
+    expect(g.hFolds).toHaveLength(0);
+  });
+
+  it('maps printed content through the side transform: 180 degree turn and back offset', () => {
+    const model: SheetGeometry = {
+      sheet_w: 297,
+      sheet_h: 210,
+      cols: 2,
+      rows: 1,
+      margin: 0,
+      rotate_180: false,
+      off_x: 3.5,
+      off_y: -2,
+      cells: [],
+      vertical_folds: [148.5],
+      horizontal_folds: [],
+      marks: { fold: [], trim: [], spine_bounds: [], collation: [], sewing_lines: [], sewing_dots: [] },
+    };
+    const imp = baseImp({ sheet_margin_mm: 0 });
+    const upright = computeSheetDiagramGeo(imp, model, DESKTOP_BOX, specs);
+    const k = upright.K;
+    expect(upright.printX(10)).toBeCloseTo((10 + 3.5) * k, 6);
+    expect(upright.printY(20)).toBeCloseTo(upright.H - (20 - 2) * k, 6);
+    const turned = computeSheetDiagramGeo(imp, { ...model, rotate_180: true }, DESKTOP_BOX, specs);
+    expect(turned.printX(10)).toBeCloseTo((297 - 3.5 - 10) * k, 6);
+    expect(turned.printY(20)).toBeCloseTo(turned.H - (210 + 2 - 20) * k, 6);
+    // Folds are paper features: the print transform never moves them.
+    expect(turned.vFolds[0]).toBeCloseTo(148.5 * k, 6);
+    // The light table draws its faces upright.
+    const lightTable = computeSheetDiagramGeo(imp, { ...model, rotate_180: true }, DESKTOP_BOX, specs, {
+      applySheetRotate180: false,
+    });
+    expect(lightTable.printX(10)).toBeCloseTo(10 * k, 6);
+  });
+
+  it('places every printed mark where the core prints it, for every format, direction, and sewing mode', () => {
+    const modes = ['spine_outside', 'signature_center', 'all_folios'] as const;
+    for (const format of FORMATS) {
+      for (const direction of ['ltr', 'rtl'] as const) {
+        for (const mode of modes) {
+          const name = `${format}-${direction}-${mode}`;
+          const imp = baseImp({
+            format,
+            page_direction: direction,
+            sheet_width_mm: 420,
+            sheet_height_mm: 297,
+            sheet_margin_mm: 5,
+            sheets_per_signature: 1,
+            fold_marks: true,
+            trim_marks: true,
+            spine_bounds_marks: true,
+            collation_marks: true,
+            sewing_marks: { mode, stations: 5, margin_mm: 15, tape_width_mm: 10, style: 'crosshair' },
+          });
+          // Signature-centre sewing prints on whichever side holds the centrefold.
+          const front = coreSheet(imp);
+          const model = front.marks.sewing_dots.length > 0 ? front : coreSheet(imp, { is_back: true });
+          const g = computeSheetDiagramGeo(imp, model, DESKTOP_BOX, specs);
+          expect(model.marks.fold.length, name).toBeGreaterThan(0);
+          expect(model.marks.trim.length, name).toBeGreaterThan(0);
+          expect(model.marks.sewing_dots.length, name).toBeGreaterThan(0);
+
+          // A sewing station sits on a drawn fold and inside one page row, as the core prints it.
+          const sewingLayout = computeSchematicSewingStations(model.marks, imp.sewing_marks!, g, specs);
+          const coreXs = new Set(model.marks.sewing_dots.map((d) => g.printX(d.x + d.w / 2).toFixed(6)));
+          const rows = rowSpans(g);
+          for (const st of sewingLayout.stations) {
+            expect(coreXs.has(st.x.toFixed(6)), name).toBe(true);
+            expect(g.vFolds.some((fx) => near(fx, st.x)), name).toBe(true);
+            expect(rows.some(([top, bottom]) => st.y > top && st.y < bottom), name).toBe(true);
+          }
+          if (mode === 'spine_outside' && sewingLayout.stations.length > 0) {
+            const inOneRow = rows.some(([top, bottom]) =>
+              sewingLayout.stations.every((st) => st.y > top && st.y < bottom),
+            );
+            expect(inOneRow, name).toBe(true);
+          }
+          expect(sewingLayout.tapeFloored, name).toBe(false);
+
+          // Fold marks stand on the drawn folds.
+          for (const l of mapMarkLines(model.marks.fold, g, 0)) {
+            const onFold =
+              (near(l.x1, l.x2) && g.vFolds.some((fx) => near(fx, l.x1))) ||
+              (near(l.y1, l.y2) && g.hFolds.some((fy) => near(fy, l.y1)));
+            expect(onFold, name).toBe(true);
+          }
+
+          // Trim marks stand at the outer corners of the page block, never on an inner fold.
+          const left = Math.min(...g.cells.map((c) => c.rect.l));
+          const right = Math.max(...g.cells.map((c) => c.rect.l + c.rect.w));
+          const top = Math.min(...g.cells.map((c) => c.rect.t));
+          const bottom = Math.max(...g.cells.map((c) => c.rect.t + c.rect.h));
+          for (const l of mapMarkLines(model.marks.trim, g, 0)) {
+            const onEdge = near(l.x1, l.x2)
+              ? near(l.x1, left) || near(l.x1, right)
+              : near(l.y1, top) || near(l.y1, bottom);
+            expect(onEdge, name).toBe(true);
+          }
+        }
+      }
+    }
+  });
+
+  it('merges overlapping mark hit areas and keeps separate marks apart', () => {
+    const cross = [
+      { l: 10, t: 9, w: 0, h: 2 },
+      { l: 9, t: 10, w: 2, h: 0 },
+    ];
+    const far = { l: 100, t: 10, w: 0, h: 2 };
+    const rects = markHitRects([...cross, far], 2);
+    expect(rects).toHaveLength(2);
+    expect(rects[0]).toEqual({ l: 7, t: 7, w: 6, h: 6 });
+    expect(rects[1]).toEqual({ l: 98, t: 8, w: 4, h: 6 });
+    expect(markHitRects([], 2)).toEqual([]);
+  });
+
+  it('grows a short stroke about its midpoint and keeps a long one as printed', () => {
+    const model = coreSheet(baseImp({ format: 'octavo', fold_marks: true }));
+    const g = computeSheetDiagramGeo(baseImp(), model, PHONE_BOX, specs);
+    const minLen = g.scale.u(6);
+    const raw = mapMarkLines(model.marks.fold, g, 0);
+    const floored = mapMarkLines(model.marks.fold, g, minLen);
+    floored.forEach((l, i) => {
+      const r = lineRect(raw[i]);
+      const f = lineRect(l);
+      expect(Math.hypot(f.w, f.h)).toBeGreaterThanOrEqual(minLen - 1e-6);
+      expect(f.l + f.w / 2).toBeCloseTo(r.l + r.w / 2, 6);
+      expect(f.t + f.h / 2).toBeCloseTo(r.t + r.h / 2, 6);
+    });
   });
 
   it('keeps duplex X and Y shifts strictly independent, zero at zero, and aligned to core shift signs', () => {
@@ -164,43 +354,31 @@ describe('Impose schematic diagram geometry invariants', () => {
     expect(yPos.dy).toBeLessThan(0);
   });
 
-  it('keeps sewing stations inside the fold and clear of adjacent tape pairs even at max station counts', () => {
-    const imp = baseImp({
-      sheet_width_mm: 210,
-      sheet_height_mm: 297,
-      sewing_marks: {
-        mode: 'spine_outside',
-        style: 'crosshair',
-        stations: bounds.sewing_stations.max,
-        margin_mm: bounds.sewing_margin_mm.min,
-        tape_width_mm: bounds.sewing_tape_width_mm.max,
-      },
-    });
-    const g = computeSheetDiagramGeo(imp, null, null, PHONE_BOX, specs);
-    const foldLen = g.H - 2 * g.mg;
-    const sew = computeSchematicSewingStations(
-      imp.sewing_marks!,
-      g.mg,
-      foldLen,
-      0,
-      g.realH - 2 * g.realMargin,
-      g.scale,
-      specs,
-    );
-    // 2 outer kettle stations + 2 paired holes per interior tape station.
-    expect(sew.ys.length).toBe(2 + (bounds.sewing_stations.max - 2) * 2);
-    // All stations stay strictly inside the fold endpoints and strictly increasing.
-    for (let i = 0; i < sew.ys.length; i++) {
-      expect(sew.ys[i]).toBeGreaterThan(g.mg);
-      expect(sew.ys[i]).toBeLessThan(g.H - g.mg);
-      if (i > 0) {
-        expect(sew.ys[i]).toBeGreaterThan(sew.ys[i - 1]);
-      }
+  it('widens a narrow tape pair to the tape floor without moving its centre or losing a station', () => {
+    const sewing = {
+      mode: 'spine_outside' as const,
+      style: 'crosshair' as const,
+      stations: bounds.sewing_stations.max,
+      margin_mm: bounds.sewing_margin_mm.min,
+      tape_width_mm: 1,
+    };
+    const imp = baseImp({ format: 'folio', sheet_width_mm: 297, sheet_height_mm: 210, sewing_marks: sewing });
+    const model = coreSheet(imp);
+    const g = computeSheetDiagramGeo(imp, model, PHONE_BOX, specs);
+    const layout = computeSchematicSewingStations(model.marks, sewing, g, specs);
+    const truth = computeSchematicSewingStations(model.marks, { ...sewing, tape_width_mm: 0 }, g, specs);
+    // 2 kettle stations + 2 paired holes per inner tape station.
+    expect(layout.stations).toHaveLength(2 + (bounds.sewing_stations.max - 2) * 2);
+    expect(layout.tapeFloored).toBe(true);
+    expect(layout.small).toBe(true);
+    const ys = layout.stations.map((st) => st.y);
+    const trueYs = truth.stations.map((st) => st.y);
+    expect(ys[0]).toBeCloseTo(trueYs[0], 6);
+    expect(ys[ys.length - 1]).toBeCloseTo(trueYs[trueYs.length - 1], 6);
+    for (let i = 1; i < ys.length - 1; i += 2) {
+      expect(Math.abs(ys[i + 1] - ys[i])).toBeGreaterThanOrEqual(g.scale.u(specs.tape.lo) - 1e-6);
+      expect((ys[i] + ys[i + 1]) / 2).toBeCloseTo((trueYs[i] + trueYs[i + 1]) / 2, 6);
     }
-    // A tape pair never touches the next pair, even when the tape's floor beats its ceiling.
-    const pitch = (foldLen - 2 * sew.inset) / (bounds.sewing_stations.max - 1);
-    expect(sew.tapeDrawn).toBeLessThan(pitch);
-    expect(sew.small).toBe(true);
   });
 
   it('samples bifolium ladders preserving outermost and innermost leaves cleanly', () => {

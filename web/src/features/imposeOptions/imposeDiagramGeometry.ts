@@ -1,12 +1,13 @@
 import type {
   ContractBounds,
-  ImpositionFormat,
   ImpositionSpec,
-  ImpositionSummary,
   LightTableGeometry,
+  MarkBox,
+  MarkLine,
   PlacedCellGeometry,
   SewingMarksSpec,
   SheetGeometry,
+  SheetMarksGeometry,
   ThroughCellGeometry,
 } from '@/client/types';
 import type { I18nContextValue } from '@/i18n';
@@ -17,7 +18,6 @@ import {
   type DiagramScaleSpec,
   type DiagramStageBox,
 } from '@/ui/diagram';
-import type { ImposePreviewSide } from './imposeOptionsModel';
 
 /** Canonical long-side extent in schematic drawing units for every sheet size. */
 export const IMPOSE_SHEET_LONG = 297;
@@ -117,67 +117,33 @@ export interface SheetDiagramGeo {
   readonly rows: number;
   readonly cw: number;
   readonly ch: number;
-  readonly spineX: number;
+  /** Horizontal middle of the sheet. Parts anchor here; print marks never do. */
+  readonly midX: number;
   readonly vFolds: readonly number[];
   readonly hFolds: readonly number[];
   readonly scale: DiagramScale;
   readonly cells: readonly SheetDiagramCell[];
-  readonly pageTrimInset: boolean;
+  /** Maps a printed x (sheet mm) through the side's print transform to drawing units. */
+  readonly printX: (x: number) => number;
+  /** Maps a printed y (sheet mm, PDF y grows up) through the side's print transform. */
+  readonly printY: (y: number) => number;
+  /** Maps a paper rectangle (sheet mm, no print transform) to drawing units. */
+  readonly paperRect: (x: number, y: number, w: number, h: number) => SheetRect;
 }
 
-const FORMAT_GRID: Record<ImpositionFormat, readonly [number, number]> = {
-  folio: [2, 1],
-  quarto: [2, 2],
-  octavo: [4, 2],
-  sextodecimo: [4, 4],
-};
-
-function fallbackPageNumbers(
-  format: ImpositionFormat,
-  sheetsPerSig: number,
-  side: ImposePreviewSide,
-  rtl: boolean,
-): number[][] {
-  const last = Math.max(4, sheetsPerSig * 4);
-  const table: Record<ImpositionFormat, [number[][], number[][]]> = {
-    folio: [[[last, 1]], [[2, last - 1]]],
-    quarto: [
-      [
-        [-5, -4],
-        [8, 1],
-      ],
-      [
-        [-3, -6],
-        [2, 7],
-      ],
-    ],
-    octavo: [
-      [
-        [-5, -12, -9, -8],
-        [4, 13, 16, 1],
-      ],
-      [
-        [-7, -10, -11, -6],
-        [2, 15, 14, 3],
-      ],
-    ],
-    sextodecimo: [
-      [
-        [-5, -28, -21, -12],
-        [4, 29, 20, 13],
-        [-8, -25, -24, -9],
-        [1, 32, 17, 16],
-      ],
-      [
-        [-11, -22, -27, -6],
-        [14, 19, 30, 3],
-        [-10, -23, -26, -7],
-        [15, 18, 31, 2],
-      ],
-    ],
+/**
+ * One sheet axis from millimetres to drawing units. The margin band is drawn at its schematic
+ * width `mg`; the area inside it, and the band itself, stay linear, so a mark keeps its side of
+ * the margin line and its true share of the printable area.
+ */
+function sheetAxis(real: number, realMargin: number, drawn: number, mg: number) {
+  const innerReal = Math.max(1, real - 2 * realMargin);
+  const innerDrawn = Math.max(1, drawn - 2 * mg);
+  return (v: number): number => {
+    if (realMargin > 0 && v < realMargin) return (v / realMargin) * mg;
+    if (realMargin > 0 && v > real - realMargin) return drawn - ((real - v) / realMargin) * mg;
+    return mg + ((v - realMargin) / innerReal) * innerDrawn;
   };
-  const rows = table[format][side === 'back' ? 1 : 0];
-  return rtl ? rows.map((r) => [...r].reverse()) : rows;
 }
 
 function cellAngleDeg(c: PlacedCellGeometry, rotateSheet180: boolean): number {
@@ -185,33 +151,30 @@ function cellAngleDeg(c: PlacedCellGeometry, rotateSheet180: boolean): number {
 }
 
 /**
- * Maps a live engine `SheetGeometry` (or a synchronous spec fallback before the first engine reply)
- * onto the schematic `ui/diagram/` coordinate space (`LONG = 297` units on the sheet's long side).
+ * Maps a live engine `SheetGeometry` onto the schematic `ui/diagram/` coordinate space
+ * (`LONG = 297` units on the sheet's long side). Until the engine replies (`model` is `null`) the
+ * sheet is paper only: no cells, folds, or marks.
  */
 export function computeSheetDiagramGeo(
   imp: ImpositionSpec,
   model: SheetGeometry | null,
-  summary: ImpositionSummary | null,
   box: DiagramStageBox,
   specs: ImposeScaleSpecs,
   options: {
     rotated?: boolean;
-    side?: ImposePreviewSide;
+    /** Applies the side's PDF transform (180° turn and back offset). Off for the light table. */
     applySheetRotate180?: boolean;
     fitBox?: DiagramStageBox;
   } = {},
 ): SheetDiagramGeo {
   const rotated = Boolean(options.rotated);
-  const side = options.side ?? 'front';
   const applyRot = options.applySheetRotate180 ?? true;
-  const format = imp.format ?? 'folio';
-  const [fallbackCols, fallbackRows] = FORMAT_GRID[format];
 
   const realW = Math.max(1, model?.sheet_w ?? imp.sheet_width_mm);
   const realH = Math.max(1, model?.sheet_h ?? imp.sheet_height_mm);
   const realMargin = Math.max(0, model?.margin ?? imp.sheet_margin_mm ?? 0);
-  const cols = Math.max(1, model?.cols ?? fallbackCols);
-  const rows = Math.max(1, model?.rows ?? fallbackRows);
+  const cols = Math.max(1, model?.cols ?? 1);
+  const rows = Math.max(1, model?.rows ?? 1);
 
   const K = IMPOSE_SHEET_LONG / Math.max(realW, realH);
   const W = realW * K;
@@ -222,113 +185,51 @@ export function computeSheetDiagramGeo(
     realMargin > 0
       ? scale.scaled(specs.sheetMargin, realMargin, Math.min(W, H) * 0.12)
       : 0;
-  const innerDrawnW = Math.max(1, W - 2 * mg);
-  const innerDrawnH = Math.max(1, H - 2 * mg);
-  const cw = innerDrawnW / cols;
-  const ch = innerDrawnH / rows;
+  const cw = Math.max(1, W - 2 * mg) / cols;
+  const ch = Math.max(1, H - 2 * mg) / rows;
 
-  const innerRealW = Math.max(1, realW - 2 * realMargin);
-  const innerRealH = Math.max(1, realH - 2 * realMargin);
+  const axisX = sheetAxis(realW, realMargin, W, mg);
+  const axisY = sheetAxis(realH, realMargin, H, mg);
+  const paperX = axisX;
+  const paperY = (y: number) => H - axisY(y);
 
-  const mapPdfBox = (
+  // mirrors crates/quire-core/src/impose/render.rs (back-side CTM)
+  const rotate180 = Boolean(applyRot && model?.rotate_180);
+  const offX = applyRot ? (model?.off_x ?? 0) : 0;
+  const offY = applyRot ? (model?.off_y ?? 0) : 0;
+  const printX = (x: number) => paperX(rotate180 ? realW - offX - x : x + offX);
+  const printY = (y: number) => paperY(rotate180 ? realH - offY - y : y + offY);
+
+  const rectOf = (
+    fx: (x: number) => number,
+    fy: (y: number) => number,
     x: number,
     y: number,
     w: number,
     h: number,
-    rotate180: boolean,
   ): SheetRect => {
-    const rx = rotate180 ? realW - (x + w) : x;
-    const ry = rotate180 ? realH - (y + h) : y;
-    const l = mg + ((rx - realMargin) / innerRealW) * innerDrawnW;
-    const t = mg + ((realH - realMargin - (ry + h)) / innerRealH) * innerDrawnH;
-    const dw = (w / innerRealW) * innerDrawnW;
-    const dh = (h / innerRealH) * innerDrawnH;
-    return { l, t, w: Math.max(0, dw), h: Math.max(0, dh) };
+    const xa = fx(x);
+    const xb = fx(x + w);
+    const ya = fy(y);
+    const yb = fy(y + h);
+    return { l: Math.min(xa, xb), t: Math.min(ya, yb), w: Math.abs(xb - xa), h: Math.abs(yb - ya) };
   };
+  const paperRect = (x: number, y: number, w: number, h: number) =>
+    rectOf(paperX, paperY, x, y, w, h);
 
-  const rotate180 = Boolean(applyRot && model?.rotate_180);
-  const trimMarksPrint = Boolean(imp.trim_marks && !summary?.trim_suppressed);
-  let pageTrimInset = false;
-
-  let cells: SheetDiagramCell[];
-  if (model && model.cells.length > 0) {
-    const valid = model.cells.filter((c) => c.w > 0 && c.h > 0);
-    cells = valid.map((c) => {
-      const rect = mapPdfBox(c.x, c.y, c.w, c.h, rotate180);
-      const flatX = c.page_x - c.creep_dx_mm;
-      const flatRect = mapPdfBox(flatX, c.y, c.page_w, c.h, rotate180);
-      return {
-        key: `${c.col}-${c.row}`,
-        col: c.col,
-        row: c.row,
-        label: c.label,
-        angle: cellAngleDeg(c, rotate180),
-        quarterTurn: c.quarter_turn,
-        creepDxMm: c.creep_dx_mm,
-        rect,
-        flatRect,
-      };
-    });
-  } else {
-    // Synchronous fallback before first engine reply: place A5-like pages inside each grid cell.
-    const nums = fallbackPageNumbers(
-      format,
-      imp.sheets_per_signature,
-      side,
-      imp.page_direction === 'rtl',
-    );
-    const need = Math.max(0, scale.u(trimMarksPrint ? 16 : 4) - mg);
-    const padX = Math.min(cw * 0.14, need);
-    const padY = Math.min(ch * 0.14, need);
-    if (padX > 0.5 || padY > 0.5) pageTrimInset = true;
-    const pw = Math.max(1, cw - (imp.page_positioning === 'centered' ? 2 * padX : padX));
-    const ph = Math.max(
-      1,
-      ch - (imp.page_positioning === 'centered' || rows === 1 ? 2 * padY : padY),
-    );
-    const slackX = cw - pw;
-    const slackY = ch - ph;
-    cells = [];
-    for (let r = 0; r < rows; r += 1) {
-      for (let c = 0; c < cols; c += 1) {
-        const raw = nums[r]?.[c] ?? c + 1;
-        const cellX = mg + c * cw;
-        const cellY = mg + r * ch;
-        const l =
-          imp.page_positioning === 'centered'
-            ? cellX + slackX / 2
-            : c % 2 === 0
-              ? cellX + slackX
-              : cellX;
-        const t =
-          imp.page_positioning === 'centered' || rows === 1
-            ? cellY + slackY / 2
-            : r % 2 === 0
-              ? cellY + slackY
-              : cellY;
-        const rect: SheetRect = { l, t, w: pw, h: ph };
-        cells.push({
-          key: `${c}-${r}`,
-          col: c,
-          row: r,
-          label: Math.abs(raw),
-          angle: raw < 0 ? 180 : 0,
-          quarterTurn: 0,
-          creepDxMm: 0,
-          rect,
-          flatRect: rect,
-        });
-      }
-    }
-  }
-
-  const vFolds: number[] = [];
-  for (let c = 1; c < cols; c += 1) vFolds.push(mg + c * cw);
-  const hFolds: number[] = [];
-  for (let r = 1; r < rows; r += 1) hFolds.push(mg + r * ch);
-
-  // Primary spine fold runs down the vertical center of the sheet.
-  const spineX = mg + cw * (cols / 2);
+  const cells: SheetDiagramCell[] = (model?.cells ?? [])
+    .filter((c) => c.w > 0 && c.h > 0)
+    .map((c) => ({
+      key: `${c.col}-${c.row}`,
+      col: c.col,
+      row: c.row,
+      label: c.label,
+      angle: cellAngleDeg(c, rotate180),
+      quarterTurn: c.quarter_turn,
+      creepDxMm: c.creep_dx_mm,
+      rect: rectOf(printX, printY, c.x, c.y, c.w, c.h),
+      flatRect: rectOf(printX, printY, c.page_x - c.creep_dx_mm, c.y, c.page_w, c.h),
+    }));
 
   return {
     realW,
@@ -342,12 +243,14 @@ export function computeSheetDiagramGeo(
     rows,
     cw,
     ch,
-    spineX,
-    vFolds,
-    hFolds,
+    midX: W / 2,
+    vFolds: (model?.vertical_folds ?? []).map(paperX),
+    hFolds: (model?.horizontal_folds ?? []).map(paperY),
     scale,
     cells,
-    pageTrimInset,
+    printX,
+    printY,
+    paperRect,
   };
 }
 
@@ -359,19 +262,10 @@ export function mapThroughCellsToDiagram(
   backCells: readonly ThroughCellGeometry[],
   g: SheetDiagramGeo,
 ): readonly SheetDiagramCell[] {
-  const innerRealW = Math.max(1, g.realW - 2 * g.realMargin);
-  const innerRealH = Math.max(1, g.realH - 2 * g.realMargin);
-  const innerDrawnW = Math.max(1, g.W - 2 * g.mg);
-  const innerDrawnH = Math.max(1, g.H - 2 * g.mg);
   return backCells
     .filter((c) => c.w > 0 && c.h > 0)
     .map((c, idx) => {
-      const rect: SheetRect = {
-        l: g.mg + ((c.x - g.realMargin) / innerRealW) * innerDrawnW,
-        t: g.mg + ((g.realH - g.realMargin - (c.y + c.h)) / innerRealH) * innerDrawnH,
-        w: Math.max(0, (c.w / innerRealW) * innerDrawnW),
-        h: Math.max(0, (c.h / innerRealH) * innerDrawnH),
-      };
+      const rect = g.paperRect(c.x, c.y, c.w, c.h);
       const angle = (c.quarter_turn * 90 + (c.rotate_180 ? 180 : 0) + 360) % 360;
       return {
         key: `back-${idx}-${c.label}`,
@@ -387,52 +281,178 @@ export function mapThroughCellsToDiagram(
     });
 }
 
-export interface SchematicSewingLayout {
-  readonly ys: readonly number[];
-  readonly inset: number;
-  readonly small: boolean;
-  readonly tapeDrawn: number;
+/** A printed mark stroke in drawing units, as the core places it. */
+export interface DrawnMarkLine {
+  readonly x1: number;
+  readonly y1: number;
+  readonly x2: number;
+  readonly y2: number;
+  /** Whether the PDF applies `mark_line_style` dashing to this stroke. */
+  readonly styled: boolean;
 }
 
 /**
- * Places sewing station markers along a fold of schematic length `len`, preserving true share
- * above the fold-mark clearance floor and pairing tape stations without crowding adjacent pairs.
+ * Maps the core's printed lines through the sheet's print transform. A stroke shorter than
+ * `minLen` (drawing units) grows about its midpoint, so it stays visible on a small stage.
  */
-export function computeSchematicSewingStations(
-  sewing: Pick<SewingMarksSpec, 'stations' | 'margin_mm' | 'tape_width_mm'>,
-  top: number,
-  len: number,
-  foldClearUnits: number,
-  realFoldMm: number,
-  scale: DiagramScale,
-  specs: ImposeScaleSpecs,
-): SchematicSewingLayout {
-  const n = Math.max(2, Math.round(sewing.stations));
-  const safeReal = Math.max(1, realFoldMm);
-  const floor = foldClearUnits + scale.u(specs.sewInset.lo + 0.3 * sewing.margin_mm);
-  const inset = Math.min(len * 0.34, Math.max((sewing.margin_mm * len) / safeReal, floor));
-  const sp = (len - 2 * inset) / (n - 1);
-  // The tape's floor beats its 55% ceiling at many stations on a small stage; the last clamp keeps
-  // a tape pair from touching the next pair.
-  const tape =
-    sewing.tape_width_mm > 0
-      ? Math.min(scale.scaled(specs.tape, sewing.tape_width_mm, sp * 0.55), sp * 0.8)
-      : 0;
-  const ys: number[] = [];
-  for (let i = 0; i < n; i += 1) {
-    const y = top + inset + sp * i;
-    if (tape > 0 && i > 0 && i < n - 1) {
-      ys.push(y - tape / 2, y + tape / 2);
-    } else {
-      ys.push(y);
+export function mapMarkLines(
+  lines: readonly MarkLine[],
+  g: SheetDiagramGeo,
+  minLen: number,
+): DrawnMarkLine[] {
+  return lines.map((l) => {
+    const x1 = g.printX(l.x1);
+    const y1 = g.printY(l.y1);
+    const x2 = g.printX(l.x2);
+    const y2 = g.printY(l.y2);
+    const len = Math.hypot(x2 - x1, y2 - y1);
+    if (len >= minLen || len === 0) return { x1, y1, x2, y2, styled: l.styled };
+    const k = minLen / len / 2;
+    const mx = (x1 + x2) / 2;
+    const my = (y1 + y2) / 2;
+    return {
+      x1: mx - (x2 - x1) * k,
+      y1: my - (y2 - y1) * k,
+      x2: mx + (x2 - x1) * k,
+      y2: my + (y2 - y1) * k,
+      styled: l.styled,
+    };
+  });
+}
+
+/** Maps the core's printed boxes, growing each about its centre to at least `minW` x `minH`. */
+export function mapMarkBoxes(
+  boxes: readonly MarkBox[],
+  g: SheetDiagramGeo,
+  minW: number,
+  minH: number,
+): SheetRect[] {
+  return boxes.map((b) => {
+    const l = g.printX(b.x);
+    const r = g.printX(b.x + b.w);
+    const t = g.printY(b.y + b.h);
+    const btm = g.printY(b.y);
+    const cx = (l + r) / 2;
+    const cy = (t + btm) / 2;
+    const w = Math.max(minW, Math.abs(r - l));
+    const h = Math.max(minH, Math.abs(btm - t));
+    return { l: cx - w / 2, t: cy - h / 2, w, h };
+  });
+}
+
+/**
+ * Hit areas for one kind of printed mark: each mark's box grown by `pad`, with overlapping
+ * areas merged, so a cross or a trim corner is one part.
+ */
+export function markHitRects(rects: readonly SheetRect[], pad: number): SheetRect[] {
+  const out = rects.map((r) => ({ l: r.l - pad, t: r.t - pad, r: r.l + r.w + pad, b: r.t + r.h + pad }));
+  let merged = true;
+  while (merged) {
+    merged = false;
+    for (let i = 0; i < out.length && !merged; i += 1) {
+      for (let j = i + 1; j < out.length; j += 1) {
+        const a = out[i];
+        const b = out[j];
+        if (a.l <= b.r && b.l <= a.r && a.t <= b.b && b.t <= a.b) {
+          out[i] = {
+            l: Math.min(a.l, b.l),
+            t: Math.min(a.t, b.t),
+            r: Math.max(a.r, b.r),
+            b: Math.max(a.b, b.b),
+          };
+          out.splice(j, 1);
+          merged = true;
+          break;
+        }
+      }
     }
   }
-  const near = tape > 0 ? Math.min(tape, sp - tape) : sp;
+  return out.map((r) => ({ l: r.l, t: r.t, w: r.r - r.l, h: r.b - r.t }));
+}
+
+/** The bounding rectangle of a drawn line. */
+export function lineRect(l: DrawnMarkLine): SheetRect {
   return {
-    ys,
-    inset,
-    small: near * scale.pz < 28,
-    tapeDrawn: tape,
+    l: Math.min(l.x1, l.x2),
+    t: Math.min(l.y1, l.y2),
+    w: Math.abs(l.x2 - l.x1),
+    h: Math.abs(l.y2 - l.y1),
+  };
+}
+
+export interface SchematicSewingLayout {
+  /** Station centres in drawing units, at the core's positions unless a tape pair was floored. */
+  readonly stations: readonly { readonly x: number; readonly y: number }[];
+  /** One rectangle per sewn fold segment run, for its hit area. */
+  readonly spans: readonly SheetRect[];
+  /** Stations sit so close that the small station glyph is drawn. */
+  readonly small: boolean;
+  /** A tape pair was drawn wider than its true width to stay readable. */
+  readonly tapeFloored: boolean;
+}
+
+/**
+ * Station centres from the core's sewing marks (each station is a line, a dot, or both, centred
+ * on the station). Stations sharing a fold x form one run. When `sewing` asks for tape, each
+ * segment of a run holds two kettle stations and one pair per inner station; a pair drawn
+ * narrower than the tape floor widens about its centre.
+ */
+export function computeSchematicSewingStations(
+  marks: Pick<SheetMarksGeometry, 'sewing_lines' | 'sewing_dots'>,
+  sewing: Pick<SewingMarksSpec, 'stations' | 'tape_width_mm'>,
+  g: SheetDiagramGeo,
+  specs: ImposeScaleSpecs,
+): SchematicSewingLayout {
+  const centres = new Map<string, { x: number; y: number }>();
+  const add = (x: number, y: number) => centres.set(`${x.toFixed(3)}|${y.toFixed(3)}`, { x, y });
+  for (const l of marks.sewing_lines) add((l.x1 + l.x2) / 2, (l.y1 + l.y2) / 2);
+  for (const d of marks.sewing_dots) add(d.x + d.w / 2, d.y + d.h / 2);
+
+  const runs = new Map<string, number[]>();
+  for (const c of centres.values()) {
+    const key = c.x.toFixed(2);
+    runs.set(key, [...(runs.get(key) ?? []), c.y]);
+  }
+
+  const n = Math.max(2, Math.round(sewing.stations));
+  const perTapeSegment = 2 + 2 * (n - 2);
+  const tapeFloor = g.scale.u(specs.tape.lo);
+  const stations: { x: number; y: number }[] = [];
+  const spans: SheetRect[] = [];
+  let tapeFloored = false;
+  let nearest = Number.POSITIVE_INFINITY;
+
+  for (const [key, ysMm] of runs) {
+    const x = g.printX(Number(key));
+    const ys = [...ysMm].sort((a, b) => a - b).map((y) => g.printY(y));
+    const paired = sewing.tape_width_mm > 0 && n > 2 && ys.length % perTapeSegment === 0;
+    if (paired) {
+      for (let s = 0; s < ys.length; s += perTapeSegment) {
+        for (let i = s + 1; i < s + perTapeSegment - 1; i += 2) {
+          const gap = Math.abs(ys[i + 1] - ys[i]);
+          if (gap < tapeFloor) {
+            const mid = (ys[i] + ys[i + 1]) / 2;
+            const dir = Math.sign(ys[i + 1] - ys[i]) || 1;
+            ys[i] = mid - (dir * tapeFloor) / 2;
+            ys[i + 1] = mid + (dir * tapeFloor) / 2;
+            tapeFloored = true;
+          }
+        }
+      }
+    }
+    for (let i = 0; i < ys.length; i += 1) {
+      stations.push({ x, y: ys[i] });
+      if (i > 0) nearest = Math.min(nearest, Math.abs(ys[i] - ys[i - 1]));
+    }
+    const top = Math.min(...ys);
+    spans.push({ l: x, t: top, w: 0, h: Math.max(...ys) - top });
+  }
+
+  return {
+    stations,
+    spans,
+    small: nearest * g.scale.pz < 28,
+    tapeFloored,
   };
 }
 
