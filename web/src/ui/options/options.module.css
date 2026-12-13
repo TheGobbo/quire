@@ -999,14 +999,24 @@
   flex-basis: calc(var(--x-label) - var(--q-opt-indent));
 }
 
+/* The control asks for its whole value's width beside the label and wraps under it when that does
+   not fit; alone on its line it never runs past the row. */
 .optRow:not(.optRowWide):has(> .optControl > :is([data-q-slot='select'], [data-q-slot='segmented-control']))
   > .optControl {
-  flex: 10000 1 0%;
-  min-width: auto;
+  flex: 10000 1 auto;
+  min-width: 0;
 }
 
-.optControl > :is([data-q-slot='select'], [data-q-slot='segmented-control']) {
+/* A segmented control holds only Quire's own labels, which always fit a phone row whole. */
+.optControl > [data-q-slot='segmented-control'] {
   min-width: max-content;
+}
+
+/* A select value can be a name the user chose (an ornament, a volume title) longer than any row:
+   it wraps inside the trigger instead of being cut. */
+.optControl > [data-q-slot='select'] [data-slot='select-value'] {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .optControl > [data-q-slot='segmented-control'] > [data-q-slot='segmented-item'] {
