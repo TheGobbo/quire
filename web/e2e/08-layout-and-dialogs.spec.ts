@@ -1,5 +1,5 @@
 import { expect, type Locator, type Page, test } from './test';
-import { buildSampleEpub, buildSamplePdf, loadGrandChronicleEpub } from './fixtures';
+import { buildSampleEpub, buildSamplePdf, buildSamplePng, loadGrandChronicleEpub } from './fixtures';
 import {
   dismissVisibleNotices,
   expectShellPinned,
@@ -8,6 +8,7 @@ import {
   openStudio,
   readDownloadBuffer,
   settleEdit,
+  waitForDraftSaved,
 } from './helpers';
 
 const GRAND_CHRONICLE = loadGrandChronicleEpub();
@@ -326,6 +327,99 @@ test.describe('Pass 1 — Layout Invariants, Dialog Geometry & Unsaved-Work Guar
       }
     });
   }
+
+  test('a long book title and a long ornament name are cut only where the user named them, and a long select value wraps inside its row', async ({
+    page,
+  }, testInfo) => {
+    const title = 'The Exceedingly Long and Winding Chronicle of the Bindery at the Edge of the Northern Sea';
+    // Asset IDs stop at 80 characters; this one is still wider than a phone row.
+    const ornament = 'victorian-flourish-divider-large-v2-final-approved-for-the-second-printing';
+    const audit = async (where: string) => {
+      const report = await auditLayout(page);
+      expect(report.clippedControls, `${where}: clipped`).toEqual([]);
+    };
+
+    await openStudio(page, { width: 1366, height: 768 });
+    await importEpubFromWelcome(page, 'long-title.epub', buildSampleEpub({ title }), title);
+
+    // Keep the book on the shelf: the browser shelf autosaves it, and Local Native, which deletes an
+    // unsaved draft on Close Book, needs it saved to the library.
+    await page.getByTestId('ribbon-tab-file').click();
+    if (testInfo.project.name === 'local-native') {
+      await page.getByTestId('ribbon-open-bookshelf').click();
+      await page.getByTestId('bookshelf-save-btn').click();
+      await expect(page.locator('[data-testid^="bookshelf-entry-"]').filter({ hasText: title })).toHaveCount(1);
+      await page.getByTestId('bookshelf-dialog').getByRole('button', { name: 'Close' }).click();
+    } else {
+      await waitForDraftSaved(page, title);
+    }
+    // The book title on its shelf card is the user's text: it may end in an ellipsis.
+    await page.getByTestId('ribbon-close-book').click();
+    const confirmClose = page.getByTestId('confirm-close-book');
+    if (await confirmClose.isVisible().catch(() => false)) await confirmClose.click();
+    const card = page.locator('[data-testid^="welcome-shelf-open-"]', { hasText: title });
+    await expect(card).toBeVisible({ timeout: 15_000 });
+    for (const viewport of [
+      { width: 1366, height: 768 },
+      { width: 390, height: 844 },
+    ]) {
+      await page.setViewportSize(viewport);
+      await audit(`shelf ${viewport.width}`);
+    }
+    await page.setViewportSize({ width: 1366, height: 768 });
+    await card.click();
+    await expect(page.getByTestId('project-title')).toHaveText(title);
+
+    await page.getByTestId('ribbon-tab-file').click();
+    await page.getByTestId('ribbon-manage-assets').click();
+    const assets = page.getByTestId('assets-dialog');
+    await expect(assets).toBeVisible();
+    await page.getByTestId('assets-ornament-file').setInputFiles({
+      name: `${ornament}.png`,
+      mimeType: 'image/png',
+      buffer: buildSamplePng(64, 64),
+    });
+    await expect(page.getByTestId(`asset-thumb-ornaments-${ornament}`)).toBeVisible({ timeout: 15_000 });
+    await audit('assets');
+    await assets.getByRole('button', { name: 'Close' }).click();
+    await expect(assets).toBeHidden();
+
+    await page.getByTestId('ribbon-tab-typeset').click();
+    await page.getByTestId('btn-more-typeset-options').click();
+    await openOptionsSection(page, 'opener');
+    const select = page.getByTestId('select-heading-ornament');
+    await select.click();
+    await page.getByRole('option', { name: ornament }).click();
+    await expect(select).toContainText(ornament);
+    for (const viewport of [
+      { width: 1366, height: 768 },
+      { width: 1024, height: 768 },
+      { width: 390, height: 844 },
+    ]) {
+      await page.setViewportSize(viewport);
+      const at = `book options ${viewport.width}`;
+      // Only the dialog's own controls: the subject here is the select row.
+      const clippedInDialog = async () => {
+        const ids = ((await auditLayout(page)).clippedControls as { testId: string | null }[]).map((c) => c.testId);
+        return page
+          .getByTestId('typeset-craft-dialog')
+          .evaluate((dialog, list) => list.filter((id) => id === null || dialog.querySelector(`[data-testid="${id}"]`)), ids);
+      };
+      await expect.poll(clippedInDialog, { message: `${at}: clipped` }).toEqual([]);
+      // The value is a name the user chose: it wraps inside the trigger, which stays inside its row.
+      const fit = await select.evaluate((trigger) => {
+        const row = trigger.closest('[data-q-slot="select"]')!.parentElement!.getBoundingClientRect();
+        const box = trigger.getBoundingClientRect();
+        const value = trigger.querySelector<HTMLElement>('[data-slot="select-value"]')!;
+        return {
+          past: Math.max(row.left - box.left, box.right - row.right),
+          cut: value.scrollWidth - value.clientWidth,
+        };
+      });
+      expect(fit.past, `${at}: select inside its row`).toBeLessThanOrEqual(0.5);
+      expect(fit.cut, `${at}: whole value`).toBeLessThanOrEqual(1);
+    }
+  });
 
   test('Local Native Settings wraps a long theme.css path inside the Advanced section', async ({
     page,
