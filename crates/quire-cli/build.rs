@@ -8,7 +8,7 @@ fn main() {
     let dist_dir = manifest_dir.join("../../web/dist");
     println!("cargo:rerun-if-changed={}", dist_dir.display());
 
-    let mut files: Vec<(String, PathBuf)> = Vec::new();
+    let mut files: Vec<(String, PathBuf, NativeAsset)> = Vec::new();
     if dist_dir.is_dir() {
         collect_files(&dist_dir, &dist_dir, &mut files);
     }
@@ -29,16 +29,22 @@ fn main() {
     )
     .expect("write header");
 
-    for (url_path, abs_path) in &files {
+    for (url_path, abs_path, source) in &files {
         let mime = guess_mime(abs_path);
-        let path_str = abs_path
-            .canonicalize()
-            .unwrap_or_else(|_| abs_path.clone())
-            .to_string_lossy()
-            .into_owned();
+        let bytes = match source {
+            NativeAsset::Engine(name) => format!("crate::assets::system_fonts::{name}"),
+            _ => {
+                let path_str = abs_path
+                    .canonicalize()
+                    .unwrap_or_else(|_| abs_path.clone())
+                    .to_string_lossy()
+                    .into_owned();
+                format!("include_bytes!({path_str:?})")
+            }
+        };
         writeln!(
             out,
-            "    EmbeddedAsset {{ path: {url_path:?}, content_type: {mime:?}, bytes: include_bytes!({path_str:?}) }},"
+            "    EmbeddedAsset {{ path: {url_path:?}, content_type: {mime:?}, bytes: {bytes} }},"
         )
         .expect("write asset entry");
     }
@@ -46,7 +52,7 @@ fn main() {
     writeln!(out, "];").expect("write footer");
 }
 
-fn collect_files(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) {
+fn collect_files(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf, NativeAsset)>) {
     println!("cargo:rerun-if-changed={}", dir.display());
     let Ok(entries) = fs::read_dir(dir) else {
         return;
@@ -64,25 +70,67 @@ fn collect_files(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) {
                     .map(|c| c.as_os_str().to_string_lossy())
                     .collect::<Vec<_>>()
                     .join("/");
-                if should_skip_native_embed(&rel_slash) {
+                let source = native_asset(&rel_slash);
+                if source == NativeAsset::Skip {
                     continue;
                 }
-                out.push((format!("/{rel_slash}"), path));
+                out.push((format!("/{rel_slash}"), path, source));
             }
         }
     }
 }
 
-/// Skip Browser-WASM-only artifacts when embedding the Studio UI inside the native Rust binary.
-/// Local Native Mode calls the in-process Rust engine directly and uses system/local fonts, so
-/// shipping the Browser WASM module + static browser fonts inside `quire` would be pure dead weight.
-/// The marketing landing page is web-only too: `index.html`, its localized copies
-/// (`pt-br/index.html`, `es/index.html`, `fr/index.html`, `de/index.html`), and the locale script
-/// they load. `sw.js` is never registered natively, and a baked-in `release.json` would go stale:
+/// Where the native binary takes the bytes of one `web/dist` file it serves.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum NativeAsset {
+    /// Embedded from `web/dist`.
+    Dist,
+    /// The engine's copy, the named static in `src/assets/system_fonts.rs`, so the bytes are
+    /// embedded once.
+    Engine(&'static str),
+    /// Not served by the native binary.
+    Skip,
+}
+
+/// Faces of `web/public/fonts` the engine already embeds (`src/assets/system_fonts.rs`).
+const ENGINE_FONTS: &[(&str, &str)] = &[
+    (
+        "fonts/LiberationSerif-Regular.ttf",
+        "LIBERATION_SERIF_REGULAR",
+    ),
+    (
+        "fonts/LiberationSerif-Italic.ttf",
+        "LIBERATION_SERIF_ITALIC",
+    ),
+    ("fonts/LiberationSerif-Bold.ttf", "LIBERATION_SERIF_BOLD"),
+    (
+        "fonts/LiberationSerif-BoldItalic.ttf",
+        "LIBERATION_SERIF_BOLD_ITALIC",
+    ),
+];
+
+/// How the native binary serves `rel_slash`, a path under `web/dist`. The Studio's own fonts
+/// (`web/src/styles/fonts.css` loads every face under `fonts/`) and their licences are served, the
+/// Liberation Serif faces from the engine's copy (`tests/native_ui_fonts.rs` checks every face
+/// `fonts.css` names).
+pub(crate) fn native_asset(rel_slash: &str) -> NativeAsset {
+    if let Some((_, name)) = ENGINE_FONTS.iter().find(|(path, _)| *path == rel_slash) {
+        return NativeAsset::Engine(name);
+    }
+    if should_skip_native_embed(rel_slash) {
+        return NativeAsset::Skip;
+    }
+    NativeAsset::Dist
+}
+
+/// Browser-only files the native binary leaves out. Local Native Mode calls the in-process Rust
+/// engine directly, so the Browser WASM module and its worker would be dead weight. The marketing
+/// landing page is web-only too: `index.html`, its localized copies (`pt-br/index.html`,
+/// `es/index.html`, `fr/index.html`, `de/index.html`), the locale script they load, and its
+/// screenshots. `sw.js` is never registered natively, and a baked-in `release.json` would go stale:
 /// the native `/download` view fetches the live one.
 fn should_skip_native_embed(rel_slash: &str) -> bool {
     rel_slash.ends_with(".wasm")
-        || rel_slash.starts_with("fonts/")
         || rel_slash.starts_with("screenshots/")
         || rel_slash.contains("quire.worker")
         || rel_slash == "index.html"

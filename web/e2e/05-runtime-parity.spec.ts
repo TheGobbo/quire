@@ -1,5 +1,5 @@
 import { expect, test } from './test';
-import { buildSampleEpub } from './fixtures';
+import { buildRenamedTestFontTtf, buildSampleEpub, buildZip } from './fixtures';
 import { openAssetsFromPalette, openOptionsSection, waitForDraftSaved } from './helpers';
 
 const SAMPLE_EPUB = buildSampleEpub({
@@ -78,6 +78,134 @@ test.describe('Dual-Runtime Parity (Browser WASM vs Local Native)', () => {
     await expect(page.getByTestId('assets-dialog')).not.toContainText('fleuron-parity');
   });
 
+  test('stores each uploaded font under the core-given name and refuses the same uploads with the same error', async ({
+    page,
+  }) => {
+    // Each upload carries its own 16-character family, so its row in the font list is found by it.
+    const run = Date.now().toString(36).slice(-2);
+    const family = (i: number) => `Name Parity ${run}${String(i).padStart(2, '0')}`;
+    const stored: Array<{ upload: string; family: string; name: string; zip?: boolean }> = [
+      { upload: 'My:Font v1.ttf', name: 'MyFont_v1.ttf' },
+      { upload: 'NoExtension', name: 'NoExtension.ttf' },
+      { upload: `${'L'.repeat(150)}.ttf`, name: `${'L'.repeat(76)}.ttf` },
+      { upload: 'Déjà Vu ｆｕｌｌ.ttf', name: 'D_j__Vu_____.ttf' },
+      { upload: '.ttf', name: 'ttf.ttf' },
+      { upload: 'CON.ttf', name: 'file_CON.ttf' },
+      { upload: 'nul.ttf', name: 'file_nul.ttf', zip: true },
+    ].map((c, i) => ({ ...c, family: family(i) }));
+    const refused = [
+      { upload: 'notfont.ttf', bytes: Buffer.from('not a font', 'utf8'), error: 'no valid TTF/OTF/TTC font faces found in file' },
+      {
+        upload: '-.ttf',
+        bytes: buildRenamedTestFontTtf(family(stored.length)),
+        error: 'invalid font filename: must include a non-empty name before the file extension',
+      },
+    ];
+
+    await page.goto('/studio');
+    await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
+    await openAssetsFromPalette(page);
+    const assetsDialog = page.getByTestId('assets-dialog');
+    await expect(assetsDialog).toBeVisible();
+    const fontInput = page.getByTestId('assets-font-file');
+
+    for (const c of stored) {
+      const font = buildRenamedTestFontTtf(c.family);
+      await fontInput.setInputFiles(
+        c.zip
+          ? { name: `${c.family}.zip`, mimeType: 'application/zip', buffer: buildZip([{ name: c.upload, data: font }]) }
+          : { name: c.upload, mimeType: 'font/ttf', buffer: font },
+      );
+      await expect(
+        assetsDialog.getByTestId(`assets-font-${c.family}`).locator('[data-q-tip]'),
+      ).toHaveAttribute('data-q-tip', c.name, { timeout: 15_000 });
+    }
+
+    const studio = page.locator('[data-quire-studio]');
+    for (const c of refused) {
+      await fontInput.setInputFiles({ name: c.upload, mimeType: 'font/ttf', buffer: c.bytes });
+      await expect(studio).toHaveAttribute('data-quire-last-error', c.error, { timeout: 15_000 });
+    }
+    await expect(assetsDialog.getByTestId(`assets-font-${family(stored.length)}`)).toHaveCount(0);
+
+    // Leave the Local Native library as it was.
+    for (const c of stored) {
+      await assetsDialog.getByRole('button', { name: `Remove font ${c.family}` }).click();
+      await expect(assetsDialog.getByTestId(`assets-font-${c.family}`)).toHaveCount(0);
+    }
+  });
+
+  test('keeps a font stored under a raw name by an earlier version and finds it when an upload collides with it', async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name === 'local-native',
+      'Only Browser Storage holds fonts stored under their raw upload name',
+    );
+    const legacyName = 'My:Font v1.ttf';
+    await page.goto('/studio');
+    await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
+    await page.evaluate(
+      async ({ id, bytes }) => {
+        await new Promise<void>((resolve, reject) => {
+          const open = indexedDB.open('quire-browser-assets', 1);
+          open.onupgradeneeded = () => open.result.createObjectStore('assets', { keyPath: 'key' });
+          open.onerror = () => reject(open.error);
+          open.onsuccess = () => {
+            const db = open.result;
+            const tx = db.transaction('assets', 'readwrite');
+            tx.objectStore('assets').put({
+              key: `fonts:${id}`,
+              category: 'fonts',
+              id,
+              mime: 'font/ttf',
+              bytes: new Uint8Array(bytes),
+            });
+            tx.oncomplete = () => {
+              db.close();
+              resolve();
+            };
+            tx.onerror = () => reject(tx.error);
+          };
+        });
+      },
+      { id: legacyName, bytes: Array.from(buildRenamedTestFontTtf('Legacy Raw Names')) },
+    );
+
+    // The stored font loads under the name it was stored with.
+    await page.reload();
+    await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
+    await openAssetsFromPalette(page);
+    const assetsDialog = page.getByTestId('assets-dialog');
+    const tipOf = (family: string) =>
+      assetsDialog.getByTestId(`assets-font-${family}`).locator('[data-q-tip]');
+    await expect(tipOf('Legacy Raw Names')).toHaveAttribute('data-q-tip', legacyName, {
+      timeout: 15_000,
+    });
+
+    // An upload whose stored name is the one the core gives the raw name now collides with it.
+    await page.getByTestId('assets-font-file').setInputFiles({
+      name: 'MyFont v1.ttf',
+      mimeType: 'font/ttf',
+      buffer: buildRenamedTestFontTtf('Legacy New Names'),
+    });
+    await expect(page.getByTestId('assets-overwrite-confirm')).toBeVisible({ timeout: 15_000 });
+    await page.getByTestId('confirm-assets-overwrite').click();
+    await expect(tipOf('Legacy New Names')).toHaveAttribute('data-q-tip', 'MyFont_v1.ttf', {
+      timeout: 15_000,
+    });
+    await expect(assetsDialog.getByTestId('assets-font-Legacy Raw Names')).toHaveCount(0);
+
+    // The replaced raw entry left Browser Storage with it.
+    await page.reload();
+    await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
+    await openAssetsFromPalette(page);
+    await expect(tipOf('Legacy New Names')).toHaveAttribute('data-q-tip', 'MyFont_v1.ttf', {
+      timeout: 15_000,
+    });
+    await expect(assetsDialog.getByTestId('assets-font-Legacy Raw Names')).toHaveCount(0);
+  });
+
   test('records invalid-EPUB rejection identically, preserves problem log & unsaved draft across reload', async ({
     page,
   }, testInfo) => {
@@ -115,7 +243,7 @@ test.describe('Dual-Runtime Parity (Browser WASM vs Local Native)', () => {
 
     // Problem log from before reload survived inside Settings → Diagnostics!
     await page.getByTestId('btn-settings').click();
-    await openOptionsSection(page, 'diagnostics', 'settings-dialog');
+    await openOptionsSection(page, 'help', 'settings-dialog');
     await expect(page.getByTestId('settings-dialog')).toContainText('corrupt.epub');
   });
 

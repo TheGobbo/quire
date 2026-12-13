@@ -290,9 +290,9 @@ fn font_registration_normalizes_extensions_caps_80_chars_dedups_and_reloads_on_r
     let initial_rev = lib.load_fonts_into(&mut session).unwrap();
     assert_eq!(initial_rev, 1);
 
-    // Bare `.ttf` is rejected cleanly.
+    // A name with no stem left after sanitizing is rejected cleanly.
     assert!(
-        lib.install_font_bytes(&mut session, ".ttf", font_bytes.clone(), false)
+        lib.install_font_bytes(&mut session, "-.ttf", font_bytes.clone(), false)
             .is_err()
     );
 
@@ -421,10 +421,10 @@ fn validate_asset_id_rejects_windows_drive_and_ads_colons_and_remove_preserves_e
 
     // Font uploads with Windows reserved stems are safely prefixed or rejected.
     let font_bytes = BUNDLED_LIBERATION_SERIF[0];
-    let safe_con = normalize_font_filename("CON.ttf", font_bytes).expect("CON.ttf sanitized");
+    let safe_con = font_upload_name("CON.ttf", font_bytes).expect("CON.ttf sanitized");
     assert_eq!(safe_con, "file_CON.ttf");
     assert!(
-        normalize_font_filename("-CON.ttf", font_bytes).is_err(),
+        font_upload_name("-CON.ttf", font_bytes).is_err(),
         "leading-dash reserved stem must not produce bare CON.ttf"
     );
 

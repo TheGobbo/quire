@@ -1,5 +1,7 @@
 mod quarantine;
-mod system_fonts;
+// The embedded Studio UI serves the engine's Liberation Serif bytes by path (`build.rs`), so a
+// build without `web/dist` leaves nothing here unused.
+pub(crate) mod system_fonts;
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -14,14 +16,13 @@ use unicode_normalization::UnicodeNormalization;
 
 use quire_core::images::{image_mime_to_ext, validate_and_decode_image_asset};
 use quire_core::library_rules::{
-    CRAFT_CATEGORIES, check_font_conflicts, normalized_asset_key, validate_asset_id,
-    validate_craft_upload, validate_font_upload,
+    CRAFT_CATEGORIES, check_font_conflicts, extract_font_upload_zip, font_upload_name,
+    normalized_asset_key, validate_asset_id, validate_craft_upload, validate_font_upload,
 };
 use quire_core::model::AssetId;
 use quire_core::session::QuireSession;
 use quire_core::typeset::{
-    FontRegistry, QuarantinedFontEntry, extract_fonts_from_zip, font_bytes_digest,
-    font_family_names, is_zip_bytes,
+    FontRegistry, QuarantinedFontEntry, font_bytes_digest, font_family_names, is_zip_bytes,
 };
 
 use self::quarantine::FontQuarantineStore;
@@ -488,33 +489,13 @@ impl AssetLibrary {
         overwrite: bool,
     ) -> Result<InstalledFontsReport, HostOpError> {
         if raw_filename.to_ascii_lowercase().ends_with(".zip") || is_zip_bytes(&bytes) {
-            let extracted = extract_fonts_from_zip(&bytes).map_err(HostOpError::invalid_input)?;
+            let extracted = extract_font_upload_zip(&bytes)?;
             let mut prepared: Vec<(String, Vec<u8>)> = Vec::with_capacity(extracted.fonts.len());
-            let mut seen_lower: HashSet<String> = HashSet::with_capacity(extracted.fonts.len());
             let mut faces_added = 0usize;
-
             for font in extracted.fonts {
-                let mut safe_name = normalize_font_filename(&font.filename, &font.bytes)?;
-                if !seen_lower.insert(normalized_asset_key(&safe_name)) {
-                    let (stem, ext) = safe_name.rsplit_once('.').unwrap_or((&safe_name, "ttf"));
-                    let mut n = 2usize;
-                    loop {
-                        let suffix = format!("-{n}");
-                        let max_stem = 80usize.saturating_sub(ext.len() + 1 + suffix.len()).max(1);
-                        let prefix: String = stem.chars().take(max_stem).collect();
-                        let trimmed = prefix.trim_end_matches(['.', '-']);
-                        let stem_part = if trimmed.is_empty() { "font" } else { trimmed };
-                        let candidate = format!("{stem_part}{suffix}.{ext}");
-                        if seen_lower.insert(normalized_asset_key(&candidate)) {
-                            safe_name = candidate;
-                            break;
-                        }
-                        n += 1;
-                    }
-                }
                 let faces = validate_font_upload(&font.bytes)?;
                 faces_added = faces_added.saturating_add(faces);
-                prepared.push((safe_name, font.bytes));
+                prepared.push((font.filename, font.bytes));
             }
 
             let mut st = self.write_state();
@@ -617,7 +598,7 @@ impl AssetLibrary {
         bytes: Vec<u8>,
         overwrite: bool,
     ) -> Result<(String, usize, u64), HostOpError> {
-        let safe_name = normalize_font_filename(raw_filename, &bytes)?;
+        let safe_name = font_upload_name(raw_filename, &bytes)?;
         // Validate before locking or touching disk/session state.
         let faces = validate_font_upload(&bytes)?;
 
@@ -958,60 +939,6 @@ fn find_font_file_for_removal(
         return find_colliding_font_file(fonts_dir, &sanitized);
     }
     Ok(None)
-}
-
-fn normalize_font_filename(raw_filename: &str, bytes: &[u8]) -> Result<String, HostOpError> {
-    let raw_base = raw_filename
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or(raw_filename)
-        .trim();
-    if raw_base.is_empty() || raw_base.starts_with('.') {
-        return Err(HostOpError::invalid_input(
-            "invalid font filename: must include a non-empty name before the file extension",
-        ));
-    }
-    let detected_ext = detect_font_ext(bytes).ok_or_else(|| {
-        HostOpError::invalid_input("no valid TTF/OTF/TTC font faces found in file")
-    })?;
-
-    let nfc_base: String = raw_base.nfc().collect();
-    let sanitized = sanitize_filename(&nfc_base);
-    let raw_stem = Path::new(&sanitized)
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("")
-        .trim_matches(|c: char| c == '.' || c == '-');
-    if raw_stem.is_empty() {
-        return Err(HostOpError::invalid_input(
-            "invalid font filename: must include a non-empty name before the file extension",
-        ));
-    }
-    let orig_ext = Path::new(&sanitized)
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|e| e.to_ascii_lowercase());
-    let final_ext = match orig_ext.as_deref() {
-        Some("ttf" | "otf" | "ttc") => orig_ext.as_deref().unwrap_or(detected_ext),
-        _ => detected_ext,
-    };
-    let max_stem = 80usize.saturating_sub(final_ext.len() + 1);
-    let stem: String = raw_stem.chars().take(max_stem).collect();
-    let safe_name = format!("{stem}.{final_ext}");
-    validate_asset_id(&safe_name)?;
-    Ok(safe_name)
-}
-
-fn detect_font_ext(bytes: &[u8]) -> Option<&'static str> {
-    if bytes.len() < 4 {
-        return None;
-    }
-    match &bytes[..4] {
-        b"OTTO" => Some("otf"),
-        b"ttcf" => Some("ttc"),
-        b"\x00\x01\x00\x00" | b"true" | b"typ1" => Some("ttf"),
-        _ => None,
-    }
 }
 
 fn read_local_craft_asset_from(
