@@ -59,9 +59,11 @@
   display: none;
 }
 
+/* Paths (theme.css, often Windows-style with no spaces) break anywhere rather than widen the row. */
 .metaText {
   font-size: var(--q-text-xs);
   color: var(--q-ink-muted);
+  overflow-wrap: anywhere;
 }
 
 .errorText {
@@ -101,100 +103,4 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
-}
-
-/* Bookcloth Accent Swatches & Custom Color Well */
-.swatchGroup {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.swatch {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
-  padding: 0;
-  border-radius: 50%;
-  border: 1px solid color-mix(in oklch, var(--q-ink-primary) 20%, transparent);
-  cursor: pointer;
-  flex-shrink: 0;
-  transition: transform 120ms ease, box-shadow 120ms ease;
-}
-
-.swatch:hover {
-  transform: scale(1.08);
-}
-
-.swatch:focus-visible {
-  outline: var(--q-focus-w) solid var(--q-focus-ring);
-  outline-offset: var(--q-focus-offset-mark);
-  box-shadow: var(--q-focus-shadow);
-}
-
-.swatchActive {
-  box-shadow:
-    0 0 0 2px var(--q-bg-surface),
-    0 0 0 4px var(--q-accent);
-}
-
-.swatchActive:focus-visible {
-  box-shadow:
-    0 0 0 2px var(--q-bg-surface),
-    var(--q-focus-shadow);
-}
-
-.customWell {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
-  border-radius: 50%;
-  border: 1.5px dashed var(--q-border-strong);
-  background: var(--q-bg-surface-subtle);
-  color: var(--q-ink-secondary);
-  cursor: pointer;
-  flex-shrink: 0;
-  overflow: hidden;
-  transition: transform 120ms ease, border-color 120ms ease, box-shadow 120ms ease;
-}
-
-.customWell:hover {
-  transform: scale(1.08);
-  border-color: var(--q-accent);
-  color: var(--q-ink-primary);
-}
-
-.customWellActive {
-  border-style: solid;
-  border-color: color-mix(in oklch, var(--q-ink-primary) 20%, transparent);
-  background: var(--q-accent-fill);
-}
-
-.customWell:has(:focus-visible) {
-  outline: var(--q-focus-w) solid var(--q-focus-ring);
-  outline-offset: var(--q-focus-offset-mark);
-  box-shadow: var(--q-focus-shadow);
-}
-
-.customInput {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  padding: 0;
-  border: 0;
-  opacity: 0;
-  cursor: pointer;
-}
-
-.customInput:focus-visible {
-  outline: none;
-  box-shadow: none;
 }
