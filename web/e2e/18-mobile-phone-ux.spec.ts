@@ -907,8 +907,8 @@ test.describe('Mobile & phone UX invariants', () => {
     expect(applyBox.y + applyBox.height).toBeLessThanOrEqual(668);
 
     // Toast lifted clear of the phone footer; dismiss any transient import toast before body occlusion check.
-    const preDismissAudit = await auditLayout(page);
-    expect(preDismissAudit.overlayOverlaps).toEqual([]);
+    // The sheet may still be finishing its slide-in, so the audit is read until it settles.
+    await expect.poll(async () => (await auditLayout(page)).overlayOverlaps).toEqual([]);
     await dismissVisibleToasts(page);
     const smartAudit = await auditLayout(page);
     expect(smartAudit.overlayOverlaps).toEqual([]);
@@ -945,6 +945,21 @@ test.describe('Mobile & phone UX invariants', () => {
     await expect(page.getByTestId('phone-ribbon-sheet')).toBeVisible();
     await page.getByTestId('ribbon-split-books').click();
     await expect(page.getByTestId('split-books-dialog')).toBeVisible();
+
+    // The Smart Typography notice is still up: it sits over the lower edge of Split Books' body,
+    // above its footer, and may cover a control there. One tap on its close control clears it, and
+    // the controls it covered work at once.
+    const notice = page.locator('[data-testid="toast-stack"] > [data-q-persistent-overlay]:visible');
+    await expect(notice).toHaveCount(1);
+    const coveredByNotice = (await auditLayout(page)).occludedControls
+      .filter((c) => (c.coveredBy as unknown as { testId?: string } | null)?.testId?.startsWith('toast-'))
+      .map((c) => c.testId);
+    await notice.getByRole('button', { name: 'Dismiss notification' }).click();
+    await expect(notice).toHaveCount(0);
+    for (const testId of coveredByNotice) {
+      if (testId) await page.getByTestId(testId).click({ trial: true });
+    }
+
     const splitAudit = await auditLayout(page);
     expect(splitAudit.horizontalOverflows.filter((o) => o.testId === 'document')).toEqual([]);
     expect(splitAudit.occludedControls).toEqual([]);

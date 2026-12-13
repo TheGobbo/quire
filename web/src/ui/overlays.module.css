@@ -291,13 +291,14 @@
   --q-toast-w: 400px;
   position: fixed;
   inset: auto;
-  /* --q-toast-lift: set by QToastStack to clear an open bottom sheet, or to sit in a dialog's
-     reserved band (see .toastStack[data-q-toast-docked]). */
+  /* --q-toast-lift: set by QToastStack to clear an open bottom sheet, or to sit over the lower
+     edge of a dialog's body (see .toastStack[data-q-toast-docked]). */
   inset-block-end: max(calc(var(--q-statusbar-h) + 12px), var(--q-toast-lift, 0px));
   /* Bottom centre, over the work area where the eye is. The box is the one centred dialogs use
      (the tutorial rail, --q-guide-lane, takes the right edge). While a modal dialog would be
-     covered, QToastStack sets --q-toast-left and --q-toast-right to centre the stack in the band
-     that dialog reserves above its footer, so it never covers a dialog control. */
+     covered, QToastStack sets --q-toast-left and --q-toast-right to centre the stack on that
+     dialog, over the lower edge of its body just above the footer, so it never covers a dialog
+     action and nothing in the dialog moves. */
   left: var(--q-toast-left, 0px);
   right: var(--q-toast-right, var(--q-guide-lane, 0px));
   width: fit-content;
@@ -317,7 +318,7 @@
 
 /* Clear the bottom canvas pill on phones, landscape screens, and narrow desktop windows so
    notices never block page navigation buttons. While a modal dialog is open, the canvas pill is
-   covered by the backdrop, so anchor directly above the bottom edge (or sit in the dialog's band). */
+   covered by the backdrop, so anchor directly above the bottom edge (or sit over the dialog's body). */
 @media (max-width: 900px), (max-height: 500px) {
   .toastStack:not([data-q-dialog-open]) {
     inset-block-end: max(
@@ -344,12 +345,12 @@
   }
 }
 
-/* Docked in an open dialog's band: the exact place, ahead of the viewport-edge minimums above. */
+/* Over an open dialog's body: the exact place, ahead of the viewport-edge minimums above. */
 .toastStack[data-q-toast-docked] {
   inset-block-end: var(--q-toast-lift);
 }
 
-/* A band too short for the whole stack holds one notice: the newest error, else the newest.
+/* A body too short for the whole stack takes one notice: the newest error, else the newest.
    Dismissing it reveals the next. Ahead of the phone rule above, which shows only the newest. */
 .toastStack[data-q-toast-dock-one]:not(:has(> .toast-danger)) > .toastItem:not(:last-child),
 .toastStack[data-q-toast-dock-one]:has(> .toast-danger) > .toastItem:not(.toast-danger),
@@ -363,23 +364,6 @@
 
 .toastStack:empty {
   display: none;
-}
-
-/* Band reserved for a docked toast stack (QToastStack sets --q-toast-dock and pins the frame
-   height to --q-toast-dock-frame, so the band comes out of the body and the dialog stays put). */
-.dialogContent[data-q-toast-dock],
-.sheet[data-q-toast-dock] {
-  height: var(--q-toast-dock-frame);
-}
-
-.dialogContent[data-q-toast-dock] > .dialogFooter,
-.sheet[data-q-toast-dock] > .sheetFooter {
-  margin-block-start: var(--q-toast-dock);
-}
-
-.dialogContent[data-q-toast-dock][data-q-toast-dock-end],
-.sheet[data-q-toast-dock][data-q-toast-dock-end] {
-  padding-block-end: var(--q-toast-dock);
 }
 
 .toastStack::backdrop {

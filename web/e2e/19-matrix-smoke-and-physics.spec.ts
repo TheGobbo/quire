@@ -34,6 +34,16 @@ interface MatrixAuditReport {
   runtimeErrors: string[];
 }
 
+/** A notice still up sits over a dialog body's lower edge (e2e 18 states that); layout audits clear it first. */
+async function dismissVisibleNotices(page: Page): Promise<void> {
+  const dismiss = page.locator('[data-testid="toast-stack"] button').last();
+  for (let i = 0; i < 6; i++) {
+    if (!(await dismiss.isVisible().catch(() => false))) break;
+    await dismiss.click();
+  }
+  await expect(page.locator('[data-testid="toast-stack"] > *')).toHaveCount(0);
+}
+
 const auditLayout = (page: Page): Promise<MatrixAuditReport> =>
   page.evaluate(() =>
     (window as unknown as { __quireAgent: { auditLayout: () => MatrixAuditReport } }).__quireAgent.auditLayout(),
@@ -89,6 +99,7 @@ test.describe('L6 Matrix Smoke & Interaction Physics @matrix-smoke', () => {
       const bookDialog = page.getByTestId('typeset-craft-dialog');
       await expect(bookDialog).toBeVisible();
 
+      await dismissVisibleNotices(page);
       const dialogAudit = await auditLayout(page);
       const unexpectedDialogOverflows =
         corner.width < 600

@@ -1,6 +1,16 @@
 import { buildSamplePng } from './fixtures';
 import { closeTutorialGuide, openOptionsSection, openStudio, startTutorialFromWelcome } from './helpers';
-import { expect, test } from './test';
+import { expect, type Page, test } from './test';
+
+/** A notice still up sits over a dialog body's lower edge (e2e 18 states that); layout audits clear it first. */
+async function dismissVisibleNotices(page: Page): Promise<void> {
+  const dismiss = page.locator('[data-testid="toast-stack"] button').last();
+  for (let i = 0; i < 6; i++) {
+    if (!(await dismiss.isVisible().catch(() => false))) break;
+    await dismiss.click();
+  }
+  await expect(page.locator('[data-testid="toast-stack"] > *')).toHaveCount(0);
+}
 
 test.describe('Image framing, rotation, alignment, and full-page artwork fit', () => {
   test('Customize Book Pages frames wide artwork with Fit/Fill/Margins, rotation, scale, and live DPI', async ({
@@ -183,6 +193,7 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
     await expect(page.getByTestId('image-alignment-control')).toHaveCount(0);
     await page.getByTestId('image-plate-fit-control').getByRole('radio', { name: 'Fill page' }).click();
 
+    await dismissVisibleNotices(page);
     const audit = await page.evaluate(() => window.__quireAgent.auditLayout());
     expect(audit.clippedControls).toEqual([]);
     expect(audit.occludedControls).toEqual([]);

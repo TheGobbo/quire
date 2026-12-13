@@ -6,10 +6,9 @@ import {
   QSectionHeading,
   TOAST_DOCK_MIN_BODY_PX,
   toastBottomSheetLift,
-  toastDockBand,
-  toastDockChange,
   toastDockMaxWidth,
   toastDockPlacement,
+  toastFitsOverBody,
   toastStackTouchesDialog,
 } from './QPrimitives';
 
@@ -22,46 +21,40 @@ const box = (left: number, top: number, width: number, height: number) => ({
 
 const TOAST_W = 400;
 
-describe('toast dock in an open dialog', () => {
+describe('toast over an open dialog', () => {
   // The stack at its usual bottom-centre place, 400px wide (narrower on a narrow viewport).
   const stackAt = (viewport: { width: number; height: number }, height = 48) => {
     const width = Math.min(TOAST_W, viewport.width - 28);
     return box((viewport.width - width) / 2, viewport.height - 36 - height, width, height);
   };
 
-  it('reserves no band when the stack does not touch the dialog', () => {
+  it('leaves the stack at its usual place when it does not touch the dialog', () => {
     // A short centered dialog at 1366x768 ends above the stack.
     expect(toastStackTouchesDialog(stackAt({ width: 1366, height: 768 }), box(363, 200, 640, 300))).toBe(false);
     // A small dialog beside the stack.
     expect(toastStackTouchesDialog(stackAt({ width: 1366, height: 768 }), box(900, 300, 400, 450))).toBe(false);
   });
 
-  it('caps the docked width at the stack width and inside the dialog', () => {
+  it('caps the width at the stack width and inside the dialog', () => {
     expect(toastDockMaxWidth(640, TOAST_W)).toBe(TOAST_W);
     expect(toastDockMaxWidth(300, TOAST_W)).toBe(300 - 24);
     expect(toastDockMaxWidth(10, TOAST_W)).toBe(0);
   });
 
-  it('never takes a band that would leave the body under its floor', () => {
+  it('never covers the body down to less than its floor', () => {
     for (let body = 0; body <= 600; body += 7) {
       for (const stackHeight of [0, 42, 49.6, 111.6, 200]) {
-        const band = toastDockBand(stackHeight, body);
-        if (band === null) {
-          expect(Math.ceil(stackHeight) + 16).toBeGreaterThan(body - TOAST_DOCK_MIN_BODY_PX);
-        } else {
-          expect(band).toBeGreaterThanOrEqual(stackHeight + 16);
-          expect(body - band).toBeGreaterThanOrEqual(TOAST_DOCK_MIN_BODY_PX);
-        }
+        const covered = Math.ceil(stackHeight) + 16;
+        expect(toastFitsOverBody(stackHeight, body)).toBe(body - covered >= TOAST_DOCK_MIN_BODY_PX);
       }
     }
   });
 
   /**
-   * Lays a dialog out the way the dock rules do: the frame keeps its height, the footer gets the
-   * band as its top margin, and the body flexes to what is left. Falls back to one notice, then
-   * to no dock, the way useToastPlacement does.
+   * Places the stack the way useToastPlacement does: over the body's lower edge, just above the
+   * footer, falling back to one notice and then to no placement. The dialog never changes.
    */
-  const dockLayout = (
+  const placeOver = (
     viewport: { width: number; height: number },
     dialog: ReturnType<typeof box>,
     header: number,
@@ -72,24 +65,19 @@ describe('toast dock in an open dialog', () => {
     const body = dialog.bottom - dialog.top - header - footer;
     if (!toastStackTouchesDialog(stackAt(viewport, stackHeight), dialog)) return null;
     let shown = stackHeight;
-    let band = toastDockBand(stackHeight, body);
-    if (band === null) {
+    if (!toastFitsOverBody(stackHeight, body)) {
       shown = newestHeight;
-      band = toastDockBand(newestHeight, body);
+      if (!toastFitsOverBody(newestHeight, body)) return null;
     }
-    if (band === null) return null;
-    const bodyBottom = dialog.top + header + body - band;
-    const footerTop = bodyBottom + band;
-    const place = toastDockPlacement(dialog, dialog.bottom - footer, viewport);
+    const footerTop = dialog.bottom - footer;
+    const place = toastDockPlacement(dialog, footerTop, viewport);
     // The widest the stack can be; the CSS centres it between the two insets.
     const width = toastDockMaxWidth(dialog.right - dialog.left, TOAST_W);
     const left = (place.leftPx + viewport.width - place.rightPx - width) / 2;
     const stackBottom = viewport.height - place.insetBlockEndPx;
     return {
       headerBottom: dialog.top + header,
-      bodyBottom,
       footerTop,
-      footerBottom: footerTop + footer,
       stack: { left, right: left + width, top: stackBottom - shown, bottom: stackBottom },
     };
   };
@@ -103,7 +91,7 @@ describe('toast dock in an open dialog', () => {
     { width: 844, height: 390 },
   ];
 
-  it('keeps header, footer, and a readable body inside the frame, with the stack between body and footer', () => {
+  it('sits over the body, above the footer, and leaves a readable part of the body uncovered', () => {
     for (const viewport of viewports) {
       for (const inset of [0, 20, 63]) {
         // From a full-height dialog down to a short confirm.
@@ -112,12 +100,10 @@ describe('toast dock in an open dialog', () => {
           const top = viewport.height - inset - height;
           const dialog = box(inset, top, viewport.width - 2 * inset, height);
           for (const stackHeight of [40, 49.6, 111.6, 200]) {
-            const layout = dockLayout(viewport, dialog, 60, 51, stackHeight, 42);
+            const layout = placeOver(viewport, dialog, 60, 51, stackHeight, 42);
             if (!layout) continue;
-            expect(layout.footerBottom).toBeLessThanOrEqual(dialog.bottom);
-            expect(layout.bodyBottom - layout.headerBottom).toBeGreaterThanOrEqual(TOAST_DOCK_MIN_BODY_PX);
-            expect(layout.stack.top).toBeGreaterThanOrEqual(layout.bodyBottom);
             expect(layout.stack.bottom).toBeLessThanOrEqual(layout.footerTop);
+            expect(layout.stack.top - layout.headerBottom).toBeGreaterThanOrEqual(TOAST_DOCK_MIN_BODY_PX);
             expect(layout.stack.left).toBeGreaterThanOrEqual(dialog.left);
             expect(layout.stack.right).toBeLessThanOrEqual(dialog.right);
           }
@@ -126,64 +112,28 @@ describe('toast dock in an open dialog', () => {
     }
   });
 
-  it('centres a docked stack on its dialog, wherever the dialog sits', () => {
+  it('centres the stack on its dialog, wherever the dialog sits', () => {
     const viewport = { width: 1366, height: 768 };
     for (const dialog of [box(363, 40, 640, 700), box(20, 60, 900, 680), box(700, 100, 460, 600)]) {
       const place = toastDockPlacement(dialog, dialog.bottom - 51, viewport);
-      const bandCentre = (place.leftPx + viewport.width - place.rightPx) / 2;
-      expect(Math.abs(bandCentre - (dialog.left + dialog.right) / 2)).toBeLessThanOrEqual(1);
+      const centre = (place.leftPx + viewport.width - place.rightPx) / 2;
+      expect(Math.abs(centre - (dialog.left + dialog.right) / 2)).toBeLessThanOrEqual(1);
       expect(viewport.width - place.rightPx - place.leftPx).toBe(dialog.right - dialog.left - 24);
     }
   });
 
-  it('holds one notice when the body cannot give up the whole stack, and none when it cannot give up one', () => {
+  it('shows one notice when the whole stack would cover too much of the body, and none over a body too short for one', () => {
     // 760x700, three notices (200px) and a 280px confirm whose body is 169px.
     const viewport = { width: 760, height: 700 };
     const confirm = box(150, 700 - 16 - 280, 460, 280);
     const body = 280 - 60 - 51;
     expect(toastStackTouchesDialog(stackAt(viewport, 200), confirm)).toBe(true);
-    expect(toastDockBand(200, body)).toBeNull();
-    const layout = dockLayout(viewport, confirm, 60, 51, 200, 42)!;
+    expect(toastFitsOverBody(200, body)).toBe(false);
+    const layout = placeOver(viewport, confirm, 60, 51, 200, 42)!;
     expect(layout).not.toBeNull();
     expect(layout.stack.bottom - layout.stack.top).toBe(42);
-    expect(layout.footerBottom).toBeLessThanOrEqual(confirm.bottom);
     // A body with no room for one notice keeps the stack at its usual place.
-    expect(dockLayout(viewport, box(150, 700 - 16 - 200, 460, 200), 60, 51, 200, 42)).toBeNull();
-  });
-});
-
-describe('toast dock changes', () => {
-  const a = { name: 'a' };
-  const b = { name: 'b' };
-
-  it('writes nothing to a dialog that keeps its band, however often it is updated', () => {
-    let dock = toastDockChange(null, { dialog: a, band: 72, heightPx: 300 }).next;
-    for (let i = 0; i < 20; i++) {
-      // The docked dialog reads shorter or taller as content changes; the pin stays.
-      const change = toastDockChange(dock, { dialog: a, band: 72, heightPx: 300 - i });
-      expect(change.write).toBe(false);
-      expect(change.release).toBeNull();
-      dock = change.next;
-    }
-    expect(dock).toEqual({ dialog: a, frameHeightPx: 300, band: 72 });
-  });
-
-  it('keeps the frame pinned at its first height while the band changes', () => {
-    const first = toastDockChange(null, { dialog: a, band: 72, heightPx: 300 });
-    expect(first).toEqual({ next: { dialog: a, frameHeightPx: 300, band: 72 }, release: null, write: true });
-    const grown = toastDockChange(first.next, { dialog: a, band: 130, heightPx: 280 });
-    expect(grown).toEqual({ next: { dialog: a, frameHeightPx: 300, band: 130 }, release: null, write: true });
-  });
-
-  it('releases the old dialog when the band moves to another or goes away', () => {
-    const dock = toastDockChange(null, { dialog: a, band: 72, heightPx: 300 }).next;
-    expect(toastDockChange(dock, { dialog: b, band: 72, heightPx: 500 })).toEqual({
-      next: { dialog: b, frameHeightPx: 500, band: 72 },
-      release: a,
-      write: true,
-    });
-    expect(toastDockChange(dock, null)).toEqual({ next: null, release: a, write: false });
-    expect(toastDockChange(null, null)).toEqual({ next: null, release: null, write: false });
+    expect(placeOver(viewport, box(150, 700 - 16 - 200, 460, 200), 60, 51, 200, 42)).toBeNull();
   });
 });
 
