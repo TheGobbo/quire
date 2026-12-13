@@ -5,14 +5,25 @@ use std::sync::{Arc, OnceLock};
 
 use quire_core::typeset::FontRegistry;
 
+/// The four Liberation Serif faces, embedded once. The engine registers them below, and the
+/// embedded Studio UI serves the same bytes at `/fonts/LiberationSerif-*.ttf` (`build.rs`).
+pub(crate) static LIBERATION_SERIF_REGULAR: &[u8] =
+    include_bytes!("../../../../web/public/fonts/LiberationSerif-Regular.ttf");
+pub(crate) static LIBERATION_SERIF_ITALIC: &[u8] =
+    include_bytes!("../../../../web/public/fonts/LiberationSerif-Italic.ttf");
+pub(crate) static LIBERATION_SERIF_BOLD: &[u8] =
+    include_bytes!("../../../../web/public/fonts/LiberationSerif-Bold.ttf");
+pub(crate) static LIBERATION_SERIF_BOLD_ITALIC: &[u8] =
+    include_bytes!("../../../../web/public/fonts/LiberationSerif-BoldItalic.ttf");
+
 /// Minimal open-source Latin book serif bundled with Quire so every platform (Windows, macOS,
 /// NixOS, Alpine, minimal containers) always has the default `"Liberation Serif"` family available
 /// out of the box, matching Browser WASM mode (`FOUNDATION.md` §3).
 pub(super) const BUNDLED_LIBERATION_SERIF: &[&[u8]] = &[
-    include_bytes!("../../../../web/public/fonts/LiberationSerif-Regular.ttf"),
-    include_bytes!("../../../../web/public/fonts/LiberationSerif-Italic.ttf"),
-    include_bytes!("../../../../web/public/fonts/LiberationSerif-Bold.ttf"),
-    include_bytes!("../../../../web/public/fonts/LiberationSerif-BoldItalic.ttf"),
+    LIBERATION_SERIF_REGULAR,
+    LIBERATION_SERIF_ITALIC,
+    LIBERATION_SERIF_BOLD,
+    LIBERATION_SERIF_BOLD_ITALIC,
 ];
 
 pub fn shared_system_fonts() -> Arc<FontRegistry> {

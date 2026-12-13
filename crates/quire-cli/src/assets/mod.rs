@@ -1,5 +1,10 @@
 mod quarantine;
 mod system_fonts;
+// The embedded Studio UI serves the engine's Liberation Serif bytes (`build.rs`).
+pub(crate) use system_fonts::{
+    LIBERATION_SERIF_BOLD, LIBERATION_SERIF_BOLD_ITALIC, LIBERATION_SERIF_ITALIC,
+    LIBERATION_SERIF_REGULAR,
+};
 #[cfg(test)]
 pub(crate) mod tests;
 
