@@ -34,6 +34,12 @@ export async function openAssetsFromPalette(page: Page) {
 }
 
 /**
+ * The tutorial's step count, `TUTORIAL_STEP_COUNT` in the app: the specs read it from here, never
+ * from app code. The finish card reports one past it as its step.
+ */
+export const TUTORIAL_STEP_COUNT = 7;
+
+/**
  * Starts the sample tutorial from the empty shell. A first visit offers Start; once the shelf
  * holds books the head offers Tutorial instead, which asks first when it would replace an
  * earlier tutorial book.
@@ -106,6 +112,98 @@ export async function expectRingOn(page: Page, testId: string) {
       { message: `ring on ${testId}` },
     )
     .toBe('framed');
+}
+
+/**
+ * Whether every chapter tree in the left pane has mounted the rows for the pane's current scroll
+ * position: in each tree, the mounted rows leave no gap in the part of the tree the pane shows.
+ * The tree mounts rows in a render after a scroll, so until this holds the mounted rows can
+ * still describe the old position. Runs in the page.
+ */
+function treesCoverPane(pane: HTMLElement): boolean {
+  const view = pane.getBoundingClientRect();
+  for (const tree of Array.from(pane.querySelectorAll('[role="tree"]'))) {
+    const slots = Array.from(tree.querySelectorAll('[data-q-tree-row]'));
+    const body = slots[0]?.parentElement;
+    if (!body) continue;
+    const box = body.getBoundingClientRect();
+    const top = Math.max(box.top, view.top);
+    const bottom = Math.min(box.bottom, view.bottom);
+    if (bottom <= top) continue;
+    let reached = top;
+    const rows = slots.map((slot) => slot.getBoundingClientRect()).sort((a, b) => a.top - b.top);
+    for (const row of rows) {
+      if (row.bottom <= reached) continue;
+      // Top-level rows sit a few pixels apart; anything wider is a row that is not mounted.
+      if (row.top > reached + 4) return false;
+      reached = row.bottom;
+      if (reached >= bottom) break;
+    }
+    if (reached < bottom - 0.5) return false;
+  }
+  return true;
+}
+
+/** Waits until the chapter trees have mounted the rows the left pane shows now. */
+export async function expectTreesCaughtUp(page: Page) {
+  await expect
+    .poll(() => page.getByTestId('left-pane-scroll').evaluate(treesCoverPane), {
+      message: 'chapter tree rows mounted for the left pane scroll position',
+      intervals: [20],
+    })
+    .toBe(true);
+}
+
+/**
+ * Scrolls the left pane the way a person would until a row of `tree` with `hasText` is in view,
+ * then returns it. The chapter tree mounts only the rows near the viewport, so a row far down a
+ * long book is not in the page until the pane scrolls to it, and a row mounted just past the
+ * edge of the view goes again when the pane scrolls away. Each step looks only once the trees
+ * have mounted the rows for the current scroll position, pages down by less than the pane so no
+ * row is skipped, and the row counts as found only inside the pane, where it stays mounted
+ * until something scrolls.
+ */
+export async function revealTreeRow(tree: Locator, hasText: string | RegExp): Promise<Locator> {
+  const row = tree.locator('[role="treeitem"]', { hasText }).first();
+  const pane = tree.page().getByTestId('left-pane-scroll');
+  const match =
+    typeof hasText === 'string'
+      ? { text: hasText, source: null, flags: '' }
+      : { text: '', source: hasText.source, flags: hasText.flags };
+  // Start at the top of this tree, then page down through it.
+  await tree.evaluate((el) => el.scrollIntoView({ block: 'start' }));
+  await expect
+    .poll(
+      async () => {
+        if (!(await pane.evaluate(treesCoverPane))) return false;
+        return tree.evaluate((el, { text, source, flags }) => {
+          const view = el.closest('[data-testid="left-pane-scroll"]');
+          if (!view) throw new Error('the tree is not in the left pane');
+          // Same text rule as `hasText`: whitespace collapsed, a string ignores case.
+          const matches = (raw: string) => {
+            const s = raw.replace(/\s+/g, ' ').trim();
+            return source === null
+              ? s.toLowerCase().includes(text.toLowerCase())
+              : new RegExp(source, flags).test(s);
+          };
+          const found = Array.from(el.querySelectorAll('[role="treeitem"]')).find((r) =>
+            matches(r.textContent ?? ''),
+          );
+          const box = view.getBoundingClientRect();
+          if (found) {
+            const at = found.getBoundingClientRect();
+            if (at.top >= box.top - 0.5 && at.bottom <= box.bottom + 0.5) return true;
+            found.scrollIntoView({ block: 'nearest' });
+          } else {
+            view.scrollTop += view.clientHeight * 0.8;
+          }
+          return false;
+        }, match);
+      },
+      { message: `tree row ${String(hasText)} in view`, intervals: [20], timeout: 30_000 },
+    )
+    .toBe(true);
+  return row;
 }
 
 export async function importEpubFromWelcome(
@@ -354,4 +452,48 @@ export async function failNextWorkerCallWithOom(page: Page, method: string) {
   await page.evaluate((m) => {
     (window as unknown as { __quireOomMethod?: string }).__quireOomMethod = m;
   }, method);
+}
+
+/**
+ * Tutorial step `step` (1-based) is complete: on that step every checklist row or pip is done and
+ * the ring has nothing left to point at, or the tutorial has already moved past it, which it does
+ * only once every row is done. A completed step opens the next one after about a second, so the
+ * done marks show only that long; this holds however slow the actions around it are.
+ */
+export async function expectTutorialStepDone(page: Page, step: number) {
+  await expect
+    .poll(
+      () =>
+        page.evaluate((n) => {
+          const now = Number(document.querySelector('[data-quire-studio]')?.getAttribute('data-quire-tutorial-step'));
+          if (now > n) return 'done';
+          if (now !== n) return `on step ${now}`;
+          const marks = Array.from(
+            document.querySelectorAll(
+              '[data-testid="tutorial-dock"] [data-testid^="tutorial-row-"], [data-testid="tutorial-pips"] [data-state]',
+            ),
+          ).map((el) => el.getAttribute('data-state'));
+          if (marks.length === 0) return 'no rows shown';
+          if (marks.some((state) => state !== 'done')) return marks.join(',');
+          return document.querySelector('[data-testid="tutorial-ring"]') ? 'ring still shown' : 'done';
+        }, step),
+      { message: `tutorial step ${step} done`, timeout: 30_000 },
+    )
+    .toBe('done');
+}
+
+/**
+ * Closes every notice on screen before a layout audit about something else. A notice over a dialog
+ * sits in its footer row or over the lower edge of its body (e2e 16 and 18 state where), and the
+ * audit would report what it covers. Locale-free: the dismiss button is each notice's last button.
+ */
+export async function dismissVisibleNotices(page: Page) {
+  const notices = page.locator('[data-testid="toast-stack"] > [data-q-persistent-overlay]');
+  const dismiss = page
+    .locator('[data-testid="toast-stack"] > [data-q-persistent-overlay] > button:last-child:visible')
+    .first();
+  for (let i = 0; i < 6 && (await dismiss.isVisible()); i++) {
+    await dismiss.click({ timeout: 2_000 }).catch(() => undefined);
+  }
+  await expect(notices).toHaveCount(0);
 }
