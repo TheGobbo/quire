@@ -385,7 +385,21 @@ pub(crate) fn generate_typst_source_with_options(
         zero_heading_tracking,
         heading_small_caps,
     );
-    let opening = Opening::new(l, body_small_caps);
+    let cap_family = match &l.drop_cap {
+        DropCapStyle::Typographic {
+            font_family: Some(f),
+            ..
+        } => f.as_str(),
+        _ => "",
+    };
+    let cap_font_expr = build_font_list_expr_with_extras(
+        &[cap_family, l.font_family.trim()],
+        work.effective_language(),
+        fonts,
+        &font_stack.ext_b_chars,
+        &font_stack.extra_script_fallbacks,
+    );
+    let opening = Opening::new(l, body_small_caps, cap_font_expr);
     let draws_small_caps = (!heading_small_caps.real
         && (l.chapter_title_case == TextCase::SmallCaps))
         || (!body_small_caps.real

@@ -141,12 +141,7 @@ pub(super) fn try_emit_drop_cap_paragraph(
     } else {
         match &layout.drop_cap {
             DropCapStyle::None => return false,
-            DropCapStyle::Typographic {
-                font_family,
-                lines,
-                gap_mm,
-            } => {
-                let font = font_family.as_deref().unwrap_or(&layout.font_family);
+            DropCapStyle::Typographic { lines, gap_mm, .. } => {
                 let fill = opening
                     .cap_fill
                     .as_deref()
@@ -154,9 +149,9 @@ pub(super) fn try_emit_drop_cap_paragraph(
                     .unwrap_or_default();
                 (
                     format!(
-                        "(letter: [{}], font: \"{}\"{fill})",
+                        "(letter: [{}], font: {}{fill})",
                         escape_typst_markup(&initial_letter.to_string()),
-                        escape_typst_string(font),
+                        opening.cap_font,
                     ),
                     (*lines).clamp(2, 5),
                     *gap_mm,
