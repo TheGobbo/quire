@@ -147,15 +147,7 @@ for a lease before editing one, and reports when it is released.
 
 ### Left open after Gate 4
 
-| What | Where | Why it waits |
-|---|---|---|
-| A long book title does not shrink in the top bar; on Local Native at 1024 the Quit icon then pushes the bar 21 px (en) to 77 px (de) past the window | `web/src/app/studio.module.css` (`.topGroupStart`), `TopBar.tsx`, `CanvasViewSwitch` | the owner decides which gives way first, the title or the view-switch words; letting the title shrink broke the 80 px legibility floor in four locales |
-| A user-named value in a select outside an options row can be cut | `web/src/ui` select | not on any picked surface |
-| On a phone a notice over a full footer falls back to the body edge and can cover a control (Book Options group title, a Smart Typography diff card at 390) | `web/src/ui/QPrimitives.tsx` | the pick covers the footer row; no audit measures these two |
-| Each book folder out of view keeps 12 tree rows mounted | `web/src/ui/QTree.tsx` | mounting none changes what other specs can reach |
-| A mark clicked while Quick Find is open does not become the current match | Text view | older than this pass |
-| On the dev server only, a far ArrowLeft in the chapter tree can drop focus to the first row | `web/src/ui/QTree.tsx` | comes from the dev server's double mount; production builds are not affected |
-| No e2e test for a long image name in the Illustrations rail; none for Suggest after a failed dry run | specs 16, 26 | the fixtures cannot produce them |
+Moved to `TODO.md` ("Theme Slice 7 Polish Residuals"), the one place for open work.
 
 ### Failing on `origin/main` before this pass
 
