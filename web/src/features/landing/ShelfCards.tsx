@@ -33,6 +33,7 @@ export function BookCard({ book }: { book: GridBook }) {
             type="button"
             className={`${styles.stretch} ${styles.bookTitle}`}
             title={entry.title}
+            data-q-user-text=""
             data-testid={`welcome-shelf-open-${entry.id}`}
             onClick={() => void openFromBookshelf(entry.id, elsewhere ? { asCopy: true } : undefined)}
           >

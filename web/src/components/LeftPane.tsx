@@ -817,7 +817,7 @@ function ChaptersView({
                 }}
               >
                 <Book size={13} aria-hidden="true" />
-                <span className={styles.bookFolderTitle}>
+                <span className={styles.bookFolderTitle} data-q-user-text="">
                   {label}
                   {subtitle && <span className={styles.bookFolderSub}> · {subtitle}</span>}
                 </span>

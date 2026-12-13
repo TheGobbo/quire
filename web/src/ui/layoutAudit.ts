@@ -16,6 +16,7 @@ export interface LayoutMeasurements {
     /**
      * `content`: wider than its box, or holds a label cut by its own box (the widths are then the
      * label's); `wrap`: a ribbon label on more than one line; `viewport`: cut by the window edge.
+     * Text marked with `USER_TEXT_ATTR` may be cut by design and is not counted.
      */
     reason: 'content' | 'wrap' | 'viewport';
     scrollWidth: number;
@@ -415,18 +416,33 @@ export function cutsItsContent(overflowX: string, scrollWidth: number, clientWid
 }
 
 /**
+ * Marks text the user or their book supplied: a book or chapter title, an asset or file name, a
+ * slice of the manuscript. Such text may end in an ellipsis, but only where its full form can be
+ * reached (a tip, the open list, the selected item's heading, the manuscript itself). Text Quire
+ * writes carries no mark and is never cut: the audit reports it as a clipped control.
+ */
+export const USER_TEXT_ATTR = 'data-q-user-text';
+const USER_TEXT_QUERY = `[${USER_TEXT_ATTR}]`;
+
+/**
  * The first shown element inside a control that cuts its content. Form fields scroll their text on
- * purpose, and a `data-q-excerpt` element is a slice of book text meant to run out of room.
+ * purpose, and user text (`USER_TEXT_ATTR`) may be cut by design.
  */
 function truncatedPart(control: Element): HTMLElement | null {
   for (const el of control.querySelectorAll<HTMLElement>('*')) {
-    if (!(el instanceof HTMLElement) || el.matches('input, textarea, select, [data-q-excerpt]') || !shown(el)) continue;
+    if (!(el instanceof HTMLElement) || el.matches('input, textarea, select') || !shown(el)) continue;
+    if (el.closest(USER_TEXT_QUERY)) continue;
     if (cutsItsContent(getComputedStyle(el).overflowX, el.scrollWidth, el.clientWidth)) return el;
   }
   return null;
 }
 
-/** A ribbon track scrolls by design while its wrap shows a scroll arrow at either end. */
+/**
+ * A ribbon track scrolls by design while its wrap shows a scroll arrow at either end. QToolbar sets
+ * the arrows from the same measurement as the overflow, so this exempts every settled ribbon
+ * overflow at any width; only a frame QToolbar has not measured yet is still reported. Desktop fit
+ * is held elsewhere: e2e/13-ribbon-layout.spec.ts asserts that no tab scrolls at 1366 in any locale.
+ */
 export function scrollsByItsArrows(slot: string | undefined, arrowAtStart: boolean, arrowAtEnd: boolean): boolean {
   return slot === 'ribbon-track' && (arrowAtStart || arrowAtEnd);
 }
@@ -788,7 +804,7 @@ export function measureLayout(): LayoutMeasurements {
     if (!shown(el) || el.clientWidth === 0) continue;
     const lines = el.dataset.qSlot === 'ribbon-label' ? lineCount(el) : 1;
     // A label cut inside the control (an ellipsis on its value) is the control's content cut too.
-    const cut = el.scrollWidth > el.clientWidth + 1 ? el : truncatedPart(el);
+    const cut = el.scrollWidth > el.clientWidth + 1 && !el.matches(USER_TEXT_QUERY) ? el : truncatedPart(el);
     const reason = cut ? 'content' : lines > 2 ? 'wrap' : cutByViewport(el) ? 'viewport' : null;
     if (reason) {
       clippedControls.push({

@@ -135,7 +135,7 @@ function RailCard({
           {thumbUrl ? <img src={thumbUrl} alt="" /> : null}
         </span>
         <span className={styles.railCardBody}>
-          <span className={styles.railCardName}>
+          <span className={styles.railCardName} data-q-user-text="">
             {shortAssetName(item.export_name || item.asset_id)}
           </span>
           <span className={styles.railCardMeta}>
@@ -195,7 +195,7 @@ export function IllustrationsPhoneRail({
           {previewUrl ? <img src={previewUrl} alt="" /> : null}
         </span>
         <span className={styles.phonePickerText}>
-          <span className={styles.phonePickerName}>
+          <span className={styles.phonePickerName} data-q-user-text="">
             {shortAssetName(selected.export_name || selected.asset_id)}
           </span>
           <span className={`${styles.phonePickerPos} q-mono`}>
