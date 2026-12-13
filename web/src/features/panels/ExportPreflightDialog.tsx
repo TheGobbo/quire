@@ -1,6 +1,7 @@
 import { TriangleAlert } from '@/ui/icons';
 import { formatStructuredWarning } from '@/client/humanizeError';
 import { useI18n } from '@/i18n';
+import { selectTextDraftCount } from '@/state/store/helpers';
 import { type InspectorTabId, useStudioShallow } from '@/state/studioStore';
 import { QBadge, QButton, QDialog } from '@/ui';
 import styles from '@/components/studio.module.css';
@@ -13,7 +14,8 @@ import {
 
 /**
  * Preflight check shown before downloading Reading PDF or Imposed Sheets PDF
- * whenever Craft Inspector has open layout, image DPI, or (for Imposed PDF) binding warnings.
+ * whenever Craft Inspector has open layout, image DPI, or (for Imposed PDF) binding warnings,
+ * or Text view has unsaved drafts the PDF will leave out.
  */
 export function ExportPreflightDialog() {
   const i18n = useI18n();
@@ -27,6 +29,7 @@ export function ExportPreflightDialog() {
     imposedOutput,
     images,
     isPdfProject,
+    textDraftCount,
     confirmExportPreflight,
     cancelExportPreflight,
     openInspector,
@@ -39,6 +42,7 @@ export function ExportPreflightDialog() {
     imposedOutput: s.imposedOutput,
     images: s.images,
     isPdfProject: s.isPdfProject,
+    textDraftCount: selectTextDraftCount(s),
     confirmExportPreflight: s.confirmExportPreflight,
     cancelExportPreflight: s.cancelExportPreflight,
     openInspector: s.openInspector,
@@ -97,6 +101,8 @@ export function ExportPreflightDialog() {
   if (shortCount > 0) listedSections.push('trailing');
   if (widowCount > 0) listedSections.push('widows');
   const firstTab: InspectorTabId = listedSections[0] ?? 'warnings';
+  // Open drafts alone also open the preflight; then Craft Inspector has nothing to show.
+  const hasCraftNotes = summaryItems.length > 0;
 
   return (
     <QDialog
@@ -110,20 +116,22 @@ export function ExportPreflightDialog() {
       confirm
       footer={
         <>
-          <QButton
-            variant="secondary"
-            size="sm"
-            testId="preflight-inspect"
-            onClick={() => {
-              cancelExportPreflight();
-              openInspector({
-                sections: listedSections.length > 0 ? listedSections : [firstTab],
-                reveal: firstTab,
-              });
-            }}
-          >
-            {t('preflight.inspect')}
-          </QButton>
+          {hasCraftNotes && (
+            <QButton
+              variant="secondary"
+              size="sm"
+              testId="preflight-inspect"
+              onClick={() => {
+                cancelExportPreflight();
+                openInspector({
+                  sections: listedSections.length > 0 ? listedSections : [firstTab],
+                  reveal: firstTab,
+                });
+              }}
+            >
+              {t('preflight.inspect')}
+            </QButton>
+          )}
           <QButton
             variant="primary"
             size="sm"
@@ -140,7 +148,7 @@ export function ExportPreflightDialog() {
           <TriangleAlert />
         </span>
         <div style={{ flex: 1, minWidth: 0 }}>
-          <p className={styles.preflightLead}>{t('preflight.body')}</p>
+          {hasCraftNotes && <p className={styles.preflightLead}>{t('preflight.body')}</p>}
           <div className={styles.bookOptChips} style={{ marginBlockStart: 8 }}>
             {warnCount > 0 && <QBadge tone="warn">{tp('status.layoutWarnings', warnCount)}</QBadge>}
             {imageCount > 0 && <QBadge tone="warn">{tp('preflight.imageDpiBadge', imageCount)}</QBadge>}
@@ -156,6 +164,15 @@ export function ExportPreflightDialog() {
                 <li className={styles.preflightMore}>{t('preflight.moreInInspector', { count: overflowCount })}</li>
               )}
             </ul>
+          )}
+          {textDraftCount > 0 && (
+            <p
+              role="note"
+              data-testid="export-preflight-drafts-note"
+              className={`${styles.optHint} ${styles.optHintWarn}`}
+            >
+              {tp('edit.unsavedDraftsExcluded', textDraftCount)}
+            </p>
           )}
         </div>
       </div>

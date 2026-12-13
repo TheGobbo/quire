@@ -2,6 +2,7 @@ import { Printer } from '@/ui/icons';
 import { useMemo, useState } from 'react';
 import studioStyles from '@/components/studio.module.css';
 import { useI18n } from '@/i18n';
+import { selectTextDraftCount } from '@/state/store/helpers';
 import { useStudioShallow } from '@/state/studioStore';
 import { QButton, QDialog, QSectionHeading, QSegmentedControl } from '@/ui';
 import styles from './SpreadView.module.css';
@@ -23,10 +24,11 @@ export function TestPrintDialog({
   blankPages?: number[];
   nodeId?: number;
 }) {
-  const { t } = useI18n();
-  const { downloadTestPrint, volumeSettings } = useStudioShallow((s) => ({
+  const { t, tp } = useI18n();
+  const { downloadTestPrint, volumeSettings, textDraftCount } = useStudioShallow((s) => ({
     downloadTestPrint: s.downloadTestPrint,
     volumeSettings: s.volumeSettings,
+    textDraftCount: selectTextDraftCount(s),
   }));
   const choices = visiblePages.length > 0 ? visiblePages : [1];
   const blankSet = useMemo(() => new Set(blankPages ?? []), [blankPages]);
@@ -54,6 +56,15 @@ export function TestPrintDialog({
       }
     >
       <div className={styles.testPrintChoices}>
+        {textDraftCount > 0 && (
+          <p
+            role="note"
+            data-testid="test-print-drafts-note"
+            className={`${studioStyles.optHint} ${studioStyles.optHintWarn}`}
+          >
+            {tp('edit.unsavedDraftsExcluded', textDraftCount)}
+          </p>
+        )}
         {choices.length > 1 && (
           <div className={styles.testPrintPickerRow}>
             <span className={studioStyles.optLabel}>{t('canvas.testPrintPickPage')}</span>
