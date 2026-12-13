@@ -100,13 +100,14 @@ Design picks that apply across surfaces. Add a line when the owner decides one.
 | SPLIT-4 | The book split icon is off its line | G-SPLIT | as SPLIT-1 | assigned | |
 | SPLIT-5 | The Apply button's label is not centred. Why, and is it so anywhere else in the app | G-ALIGN | `web/src/dev/polish/topics/align-*`, `web/src/ui/layoutAudit.ts` and its test; lease: `web/src/ui/QButton.tsx`, `web/src/ui/buttons.module.css` | assigned | cause, an app-wide measured audit, a root fix and a ratchet |
 | SPLIT-6 | Perhaps an icon on Book Edges to move a chapter up or down, to change where a book starts or ends in a large EPUB with several books | G-SPLIT | as SPLIT-1 | assigned | taste call: candidates on the board |
+| PERF-1 | The Studio's chapter tree is not windowed: with a 3,000-chapter book, opening Split into Books loads the whole tree and the document goes from about 2,100 to about 52,800 nodes and stays there (found while measuring SPLIT-1; on `origin/main` before this pass) | G-PERF | `web/src/components/LeftPane.tsx` and its tree files; lease: `web/src/ui/QTree.tsx`, `web/src/ui/QWindowedList.tsx` | assigned | measure at 3,000 and 6,000 chapters, window the tree, leave a ratchet |
 | BOOKOPT-1 | Clicking some parts of the Book Options preview (page number, running heads) does not highlight their fields | G-BOOKOPT | `web/src/features/bookOptions/**` except the field error note, `web/e2e/29-book-options-chapter-craft.spec.ts`, `web/src/dev/polish/topics/bookopt-*` | assigned | |
 | BOOKOPT-2 | After changing values in Book Options and closing, the page takes a while to change and nothing says it is working | G-BOOKOPT | as BOOKOPT-1 | assigned | |
 | BOOKOPT-3 | A 1 mm gap between art and title looks much larger than 1 mm on the preview | G-BOOKOPT | as BOOKOPT-1 | assigned | measure the preview, the canvas and the PDF against the value first |
 
 ## Generals
 
-At most 5 generals work at once. A general waiting for the owner's pick is not working, so the next topic can start; picks are forwarded five at a time.
+The first two batches ran at most 5 generals at once. From the third batch the owner allows more, as long as not all are active together (2026-12-12). A general waiting for the owner's pick is not working.
 
 | General | Thread | Topic | Wave |
 |---|---|---|---|
@@ -122,6 +123,7 @@ At most 5 generals work at once. A general waiting for the owner's pick is not w
 | G-SPLIT | Polish · Split into Books | Split into Books dialog | 3 (running) |
 | G-BOOKOPT | Polish · Book Options | Book Options dialog and preview | 3 (running) |
 | G-ALIGN | Polish · Alignment audit | Off-centre labels and glyphs, app-wide | 3 (running) |
+| G-PERF | Polish · Large books | The chapter tree at 3,000 chapters and more | 3 (running) |
 
 ## Leases
 
@@ -132,6 +134,8 @@ for a lease before editing one, and reports when it is released.
 | File or folder | Held by | Since | For |
 |---|---|---|---|
 | `web/src/ui/options/useOptionsState.ts`, `QOptionsDialog.tsx`, `QOptionsSheet.tsx`, `QOptionsField.tsx`, `options.module.css` | G-BOOKOPT | 2026-12-12 | a preview click must reach a field that is shown, and the row it jumps to must show it, in every options dialog |
+| `web/src/ui/QTree.tsx`, `web/src/ui/QWindowedList.tsx`, `web/src/components/LeftPane.tsx` | G-PERF | 2026-12-12 | windowing the chapter tree |
+| `web/src/ui/HoverTipLayer.tsx`, `web/e2e/11-dogfooding-craft-dialogs.spec.ts` | G-ILLUS | 2026-12-12 | review fixes: tips on controls that rest expanded, tests for the tip rule, and a per-move cost that does not grow with the document |
 | `web/src/ui/QButton.tsx`, `web/src/ui/buttons.module.css`, `web/src/ui/layoutAudit.ts` | G-ALIGN | 2026-12-12 | the off-centre button label and the audit that keeps labels centred |
 | `web/src/features/tutorial/**` (own path) | G-TUTORIAL | 2026-12-12 | behaviour candidates for the ring and the celebration: temporary `data-polish-tutorial-ring-*` reads in `ringPolish.ts` and `data-polish-tutorial-finish-timing` in `finishPolish.ts`, working tree only |
 | `web/src/features/illustrations/**` (own path) | G-ILLUS | 2026-12-12 | behaviour candidates for the phone DPI readout: temporary `data-polish-illus-phone-dpi` read, working tree only |
