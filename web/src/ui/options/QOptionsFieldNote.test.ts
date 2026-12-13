@@ -4,20 +4,23 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { createPressTracker } from './QOptionsFieldNote';
 
-function setup() {
+function setup(startsHold?: (event: PointerEvent) => boolean) {
   const target = new EventTarget();
   const queued: (() => void)[] = [];
-  const tracker = createPressTracker(target, (run) => queued.push(run));
-  const fire = (type: string) => target.dispatchEvent(new Event(type));
+  const tracker = createPressTracker(target, { defer: (run) => queued.push(run), startsHold });
+  const fire = (type: string, init: Partial<PointerEvent> = {}) =>
+    target.dispatchEvent(Object.assign(new Event(type), init));
+  const press = (init: Partial<PointerEvent> = {}) =>
+    fire('pointerdown', { button: 0, isPrimary: true, ...init });
   const runDeferred = () => queued.splice(0).forEach((run) => run());
-  return { tracker, fire, runDeferred };
+  return { target, tracker, fire, press, runDeferred };
 }
 
 describe('createPressTracker', () => {
   it('holds from the press until the click after the release has gone out', () => {
-    const { tracker, fire, runDeferred } = setup();
+    const { tracker, fire, press, runDeferred } = setup();
     expect(tracker.isPressing()).toBe(false);
-    fire('pointerdown');
+    press();
     expect(tracker.isPressing()).toBe(true);
     fire('pointerup');
     // The click follows the release in the same input task, before the deferral.
@@ -27,31 +30,65 @@ describe('createPressTracker', () => {
   });
 
   it('keeps holding when a new press starts before the last release settles', () => {
-    const { tracker, fire, runDeferred } = setup();
-    fire('pointerdown');
+    const { tracker, fire, press, runDeferred } = setup();
+    press();
     fire('pointerup');
-    fire('pointerdown');
+    press();
     runDeferred();
     expect(tracker.isPressing()).toBe(true);
   });
 
-  it('ends a press that was cancelled or left the window', () => {
-    const { tracker, fire, runDeferred } = setup();
-    fire('pointerdown');
-    fire('pointercancel');
-    runDeferred();
+  it('never holds for a secondary button or a second finger', () => {
+    const { tracker, press } = setup();
+    press({ button: 2 });
     expect(tracker.isPressing()).toBe(false);
-    fire('pointerdown');
-    fire('blur');
-    runDeferred();
+    press({ button: 1 });
+    expect(tracker.isPressing()).toBe(false);
+    press({ isPrimary: false });
+    expect(tracker.isPressing()).toBe(false);
+  });
+
+  it.each(['pointercancel', 'contextmenu', 'keydown', 'visibilitychange'])(
+    'ends a hold at once on %s, which no click follows',
+    (type) => {
+      const { tracker, fire, press } = setup();
+      press();
+      fire(type);
+      expect(tracker.isPressing()).toBe(false);
+    },
+  );
+
+  it('ends a hold when the window loses focus, not when a field does', () => {
+    const { target, tracker, press } = setup();
+    press();
+    const field = new EventTarget();
+    const fieldBlur = new Event('blur');
+    Object.defineProperty(fieldBlur, 'target', { value: field });
+    target.dispatchEvent(fieldBlur);
+    expect(tracker.isPressing()).toBe(true);
+    target.dispatchEvent(new Event('blur'));
+    expect(tracker.isPressing()).toBe(false);
+  });
+
+  it('holds only for the presses it is told to, and lets go when disposed', () => {
+    const onPart = (event: PointerEvent) => (event as unknown as { part?: boolean }).part === true;
+    const { tracker, fire, press } = setup(onPart);
+    press();
+    expect(tracker.isPressing()).toBe(false);
+    press({ part: true } as Partial<PointerEvent>);
+    expect(tracker.isPressing()).toBe(true);
+    tracker.dispose();
+    expect(tracker.isPressing()).toBe(false);
+    press({ part: true } as Partial<PointerEvent>);
+    fire('pointerup');
     expect(tracker.isPressing()).toBe(false);
   });
 
   it('tells subscribers when a press starts and ends', () => {
-    const { tracker, fire, runDeferred } = setup();
+    const { tracker, fire, press, runDeferred } = setup();
     const seen: boolean[] = [];
     tracker.subscribe(() => seen.push(tracker.isPressing()));
-    fire('pointerdown');
+    press();
     fire('pointerup');
     runDeferred();
     expect(seen).toEqual([true, false]);

@@ -16,6 +16,7 @@ import {
   type OptionsPreviewPartAttrs,
   type OptionsSubjectItem,
 } from './optionsTypes';
+import { createPressTracker, type PressTracker } from './QOptionsFieldNote';
 import { OptionsDialogActionsContext, OptionsLinkedFieldContext } from './QOptionsField';
 import { QOptionsSheet } from './QOptionsSheet';
 import { useOptionsState } from './useOptionsState';
@@ -173,8 +174,8 @@ export function QOptionsDialog<
   // are all off and so never take focus.
   const [jump, setJump] = useState<{ fieldId: string; sectionId: string } | null>(null);
   if (!open && jump) setJump(null);
-  /** True from a press on a preview part until its click has run: focus leaving a row then keeps the mark. */
-  const partPressRef = useRef(false);
+  /** Holds from a press on a preview part until its click has run: focus leaving a row then keeps the mark. */
+  const partPressRef = useRef<PressTracker | null>(null);
   const handledFocusSeqRef = useRef(0);
   const primaryCloseRef = useRef<HTMLDivElement | null>(null);
   const resetBtnWrapRef = useRef<HTMLSpanElement | null>(null);
@@ -322,12 +323,19 @@ export function QOptionsDialog<
       const row = scrollRef.current?.querySelector(`[data-field="${CSS.escape(linkedFieldId)}"]`);
       return !(row && target instanceof Node && row.contains(target));
     };
+    const onPart = (target: EventTarget | null) =>
+      outsideRow(target) &&
+      target !== scrollRef.current &&
+      target instanceof Element &&
+      Boolean(target.closest('[data-link]'));
+    // Ends once the click this press makes has led the mark to the part's row, or at once when no
+    // click follows (a context menu, a key, the window losing focus).
+    const partPress = createPressTracker(window, { startsHold: (ev) => onPart(ev.target) });
+    partPressRef.current = partPress;
     let touchPress = false;
     const onPointerDown = (ev: PointerEvent) => {
-      if (!outsideRow(ev.target) || ev.target === scrollRef.current) return;
-      if (ev.target instanceof Element && ev.target.closest('[data-link]')) {
-        partPressRef.current = true;
-      } else if (ev.pointerType === 'touch') {
+      if (!outsideRow(ev.target) || ev.target === scrollRef.current || onPart(ev.target)) return;
+      if (ev.pointerType === 'touch') {
         touchPress = true;
       } else {
         setJump(null);
@@ -336,25 +344,20 @@ export function QOptionsDialog<
     const onPointerUp = () => {
       if (touchPress) setJump(null);
       touchPress = false;
-      // Once the click this press makes has led the mark to the part's row.
-      if (!partPressRef.current) return;
-      globalThis.setTimeout(() => {
-        partPressRef.current = false;
-      }, 0);
     };
     const onPointerCancel = () => {
       touchPress = false;
-      partPressRef.current = false;
     };
     const onFocusIn = (ev: FocusEvent) => {
-      if (outsideRow(ev.target) && !partPressRef.current) setJump(null);
+      if (outsideRow(ev.target) && !partPress.isPressing()) setJump(null);
     };
     document.addEventListener('pointerdown', onPointerDown, true);
     document.addEventListener('pointerup', onPointerUp, true);
     document.addEventListener('pointercancel', onPointerCancel, true);
     document.addEventListener('focusin', onFocusIn, true);
     return () => {
-      partPressRef.current = false;
+      partPress.dispose();
+      partPressRef.current = null;
       document.removeEventListener('pointerdown', onPointerDown, true);
       document.removeEventListener('pointerup', onPointerUp, true);
       document.removeEventListener('pointercancel', onPointerCancel, true);
@@ -807,7 +810,7 @@ export function QOptionsDialog<
             }
             onFieldBlur={() => {
               state.setFocusedPart(null);
-              if (!partPressRef.current) setJump(null);
+              if (!partPressRef.current?.isPressing()) setJump(null);
             }}
           />
         </div>
