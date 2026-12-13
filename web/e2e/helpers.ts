@@ -481,3 +481,19 @@ export async function expectTutorialStepDone(page: Page, step: number) {
     )
     .toBe('done');
 }
+
+/**
+ * Closes every notice on screen before a layout audit about something else. A notice over a dialog
+ * sits in its footer row or over the lower edge of its body (e2e 16 and 18 state where), and the
+ * audit would report what it covers. Locale-free: the dismiss button is each notice's last button.
+ */
+export async function dismissVisibleNotices(page: Page) {
+  const notices = page.locator('[data-testid="toast-stack"] > [data-q-persistent-overlay]');
+  const dismiss = page
+    .locator('[data-testid="toast-stack"] > [data-q-persistent-overlay] > button:last-child:visible')
+    .first();
+  for (let i = 0; i < 6 && (await dismiss.isVisible()); i++) {
+    await dismiss.click({ timeout: 2_000 }).catch(() => undefined);
+  }
+  await expect(notices).toHaveCount(0);
+}
