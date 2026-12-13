@@ -1,7 +1,11 @@
 # Polish Ledger: Theme Slice 7
 
-The board for the owner's live polish pass. One row per finding. The Polish Major keeps it
-current; a general reads it before asking the owner anything.
+The record of the owner's live polish pass, closed on 2026-12-13. One row per finding. Open
+work from the pass is in [TODO.md](../TODO.md), not here.
+
+The commit hashes below belong to the per-fix history of the pass, which `main` no longer
+holds: it was squashed into topic commits before the release. That history is kept on the
+branch `archive/2026-12-slice-7`, where every hash here resolves.
 
 States: `queued` → `working` → `candidates ready` → `owner picked` → `applied` → `verified` →
 `landed`. A plain bug skips the two candidate states.
