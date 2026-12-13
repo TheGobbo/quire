@@ -746,7 +746,9 @@ export function VolumeBar({
                         pointable && linkedLeafIdx === run.startIdx ? styles.leafCellLinked : ''
                       }`}
                       style={{ flexGrow: run.weight, flexBasis: 0 }}
-                      onPointerEnter={pointable ? () => onHover(b, run.startIdx) : undefined}
+                      // Every part of a segment names its target, so leaving a notch for a
+                      // dense span drops the notch's chapter.
+                      onPointerEnter={() => onHover(b, pointable ? run.startIdx : null)}
                       onClick={
                         pointable
                           ? (e) => {

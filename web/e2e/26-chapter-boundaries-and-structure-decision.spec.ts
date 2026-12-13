@@ -221,15 +221,18 @@ test.describe('Chapter Boundaries, Untitled Labels & Structure Decision', () => 
       title,
     );
     await page.getByTestId('ribbon-tab-structure').click();
-    const treeRows = page.locator('[data-testid^="tree-node-"]');
-    await expect(treeRows.first()).toBeVisible();
-    const windowedRows = await treeRows.count();
+    // The tree's first row states how many chapters the Studio has loaded, not how many it mounts.
+    const firstTreeRow = page.getByTestId('literary-tree').locator('[role="treeitem"]').first();
+    await expect(firstTreeRow).toBeVisible();
+    const loadedChapters = () => firstTreeRow.getAttribute('aria-setsize').then(Number);
+    const loadedBefore = await loadedChapters();
+    expect(loadedBefore).toBeLessThan(240);
 
-    // The dialog places all 240 chapters; the Studio's tree keeps its window.
+    // The dialog places all 240 chapters; the Studio keeps its window of loaded chapters.
     await page.getByTestId('ribbon-split-books').click();
     const dialog = page.getByTestId('split-books-dialog');
     await expect(page.getByTestId('splits-summary')).toContainText('240 ch', { timeout: 30_000 });
-    expect(await treeRows.count()).toBe(windowedRows);
+    expect(await loadedChapters()).toBe(loadedBefore);
 
     const target = dialog.getByTestId('split-target-pages');
     await target.fill('48');
@@ -275,6 +278,6 @@ test.describe('Chapter Boundaries, Untitled Labels & Structure Decision', () => 
     await dialog.getByRole('button', { name: 'Cancel' }).click();
     await dialog.getByTestId('dialog-dirty-discard').click();
     await expect(dialog).toBeHidden();
-    expect(await treeRows.count()).toBe(windowedRows);
+    expect(await loadedChapters()).toBe(loadedBefore);
   });
 });
