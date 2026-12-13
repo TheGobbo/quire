@@ -109,28 +109,58 @@ export async function expectRingOn(page: Page, testId: string) {
 }
 
 /**
- * Scrolls the left pane the way a person would until a row of `tree` with `hasText` is mounted,
+ * Scrolls the left pane the way a person would until a row of `tree` with `hasText` is in view,
  * then returns it. The chapter tree mounts only the rows near the viewport, so a row far down a
- * long book is not in the page until the pane scrolls to it.
+ * long book is not in the page until the pane scrolls to it, and a row mounted just past the
+ * edge of the view goes again when the pane scrolls away. So the row counts as found only once
+ * it sits inside the pane after the tree has answered the last scroll: a row in view stays
+ * mounted until something scrolls the pane.
  */
 export async function revealTreeRow(tree: Locator, hasText: string | RegExp): Promise<Locator> {
   const row = tree.locator('[role="treeitem"]', { hasText }).first();
-  const scroller = tree.page().getByTestId('left-pane-scroll');
+  const match =
+    typeof hasText === 'string'
+      ? { text: hasText, source: null, flags: '' }
+      : { text: '', source: hasText.source, flags: hasText.flags };
   // Start at the top of this tree, then page down through it.
   await tree.evaluate((el) => el.scrollIntoView({ block: 'start' }));
   await expect
     .poll(
-      async () => {
-        if ((await row.count()) > 0) return true;
-        await scroller.evaluate((el) => {
-          el.scrollTop += el.clientHeight * 0.8;
-        });
-        return false;
-      },
-      { message: `tree row ${String(hasText)}`, intervals: [50], timeout: 30_000 },
+      () =>
+        tree.evaluate(
+          (el, { text, source, flags }) =>
+            new Promise<boolean>((resolve) => {
+              const pane = el.closest<HTMLElement>('[data-testid="left-pane-scroll"]');
+              if (!pane) throw new Error('the tree is not in the left pane');
+              // Same text rule as `hasText`: whitespace collapsed, a string ignores case.
+              const matches = (raw: string) => {
+                const s = raw.replace(/\s+/g, ' ').trim();
+                return source === null
+                  ? s.toLowerCase().includes(text.toLowerCase())
+                  : new RegExp(source, flags).test(s);
+              };
+              const found = Array.from(el.querySelectorAll('[role="treeitem"]')).find((r) =>
+                matches(r.textContent ?? ''),
+              );
+              const view = pane.getBoundingClientRect();
+              if (found) {
+                const box = found.getBoundingClientRect();
+                if (box.top >= view.top - 0.5 && box.bottom <= view.bottom + 0.5) {
+                  resolve(true);
+                  return;
+                }
+                found.scrollIntoView({ block: 'nearest' });
+              } else {
+                pane.scrollTop += pane.clientHeight * 0.8;
+              }
+              // Look again once the tree has mounted the rows for the new scroll position.
+              requestAnimationFrame(() => requestAnimationFrame(() => resolve(false)));
+            }),
+          match,
+        ),
+      { message: `tree row ${String(hasText)} in view`, intervals: [0], timeout: 30_000 },
     )
     .toBe(true);
-  await row.scrollIntoViewIfNeeded();
   return row;
 }
 
