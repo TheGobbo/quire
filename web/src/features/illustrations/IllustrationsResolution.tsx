@@ -81,6 +81,8 @@ export interface PhoneReadoutStripProps {
   flags: ImageReadoutFlags;
   isPlate: boolean;
   dpiBadge: ImageDpiBadge;
+  /** The print-resolution advice while the picture prints soft: the badge then carries the warning. */
+  dpiHint: string | null;
   onActivate: () => void;
 }
 
@@ -90,6 +92,7 @@ export function PhoneReadoutStrip({
   flags,
   isPlate,
   dpiBadge,
+  dpiHint,
   onActivate,
 }: PhoneReadoutStripProps) {
   const { t, formatNumber } = useI18n();
@@ -110,7 +113,17 @@ export function PhoneReadoutStrip({
       <span className={styles.phoneReadoutMeter} aria-hidden="true">
         <MeterFill metrics={metrics} flags={flags} />
       </span>
-      <QBadge tone={dpiBadge.tone}>{dpiBadge.text}</QBadge>
+      {dpiHint ? (
+        <span data-q-tip={dpiHint} data-testid="image-dpi-hint">
+          <QBadge tone={dpiBadge.tone}>
+            <TriangleAlert size={11} className={styles.stageDpiNoticeMark} />
+            {dpiBadge.text}
+          </QBadge>
+          <span className="q-sr-only">{dpiHint}</span>
+        </span>
+      ) : (
+        <QBadge tone={dpiBadge.tone}>{dpiBadge.text}</QBadge>
+      )}
     </button>
   );
 }

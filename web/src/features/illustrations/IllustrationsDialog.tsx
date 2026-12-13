@@ -640,7 +640,8 @@ export function IllustrationsDialog() {
             phoneTools: stageTools,
             figure: (
               <>
-                <StageDpiNotice hint={dpiHint} dpiBadge={dpiBadge} />
+                {/* On Phone the readout strip under the stage carries the warning. */}
+                {!isPhone && <StageDpiNotice hint={dpiHint} dpiBadge={dpiBadge} />}
                 <IllustrationsStage
                   item={selected}
                   previewUrl={previewUrl}
@@ -714,6 +715,7 @@ export function IllustrationsDialog() {
               flags={flags}
               isPlate={isPlate}
               dpiBadge={dpiBadge}
+              dpiHint={dpiHint}
               onActivate={() => {
                 handleTabChange('page');
                 window.requestAnimationFrame(() =>

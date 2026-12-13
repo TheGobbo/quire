@@ -269,4 +269,19 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
     const compiled = await page.evaluate(() => window.__quireAgent.waitForCompile(45_000));
     expect(compiled.compileState).toBe('ready');
   });
+
+  test('on Phone the readout strip carries the resolution warning and the preview stays clear', async ({ page }) => {
+    await openStudio(page, { width: 390, height: 844 });
+    await startTutorialFromWelcome(page);
+    await closeTutorialGuide(page);
+    await page.getByTestId('ribbon-tab-edit').click();
+    await page.getByTestId('ribbon-open-images').click();
+    const dialog = page.getByTestId('images-dialog');
+    await expect(dialog).toBeVisible();
+    // The tutorial plates print at 150 DPI: the strip badge holds the warning, its advice the tip.
+    const stripWarning = dialog.getByTestId('images-phone-readout-strip').getByTestId('image-dpi-hint');
+    await expect(stripWarning).toBeVisible();
+    await expect(stripWarning).toHaveAttribute('data-q-tip', /200\+ DPI recommended/);
+    await expect(dialog.getByTestId('image-dpi-hint')).toHaveCount(1);
+  });
 });
