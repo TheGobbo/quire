@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test';
 import { expect, test } from './test';
 import { buildSampleEpub } from './fixtures';
-import { importEpubFromWelcome, openStudio, revealTreeRow } from './helpers';
+import { expectTreesCaughtUp, importEpubFromWelcome, openStudio, revealTreeRow } from './helpers';
 
 /**
  * The chapter tree of a 3,000-chapter book mounts what is on screen, before and after the book
@@ -16,31 +16,28 @@ const CHAPTERS = 3000;
 const TITLE = 'Three Thousand Folios';
 
 /**
- * Upper bounds with about three times the headroom over what a 1366x768 window mounts (31 rows
- * and 575 left pane elements when written, for one tree). Each tree in the pane also keeps up to
- * a dozen rows past the edge nearest the view mounted, so keyboard focus can move on before the
- * next scroll, even while it is scrolled away: the row bound grows by that much per tree.
- * Rendering every chapter mounted 3,000 rows and 51,000 pane elements, so a regression to that
- * overshoots these by more than ten times.
+ * Upper bounds for this spec's left pane at 1366x768: at most five Book folders and the excluded
+ * section, so six trees. Each tree keeps a dozen rows past the edge nearest the view mounted even
+ * while it is scrolled away, so the bounds hold for this pane only, not for any number of
+ * folders. When written it mounted at most 93 rows and 1,755 elements in five folders, about 107
+ * rows with the excluded section. Rendering every chapter mounted 3,000 rows and 51,000 pane
+ * elements, twenty times these bounds.
  */
-const MAX_ROWS = 90;
-const MAX_ROWS_PER_TREE = 15;
-const MAX_PANE_ELEMENTS = 2000;
+const MAX_ROWS = 150;
+const MAX_PANE_ELEMENTS = 3000;
 /** Selecting a chapter or toggling a folder touches a few rows, not the book. */
 const MAX_MUTATED_NODES = 600;
 
 async function paneCounts(page: Page) {
   return page.getByTestId('left-pane').evaluate((pane) => ({
     rows: pane.querySelectorAll('[role="treeitem"]').length,
-    trees: pane.querySelectorAll('[role="tree"]').length,
     elements: pane.querySelectorAll('*').length,
   }));
 }
 
 async function expectWindowed(page: Page, label: string) {
   const counts = await paneCounts(page);
-  const maxRows = MAX_ROWS + MAX_ROWS_PER_TREE * Math.max(0, counts.trees - 1);
-  expect(counts.rows, `${label}: mounted tree rows in ${counts.trees} trees`).toBeLessThanOrEqual(maxRows);
+  expect(counts.rows, `${label}: mounted tree rows`).toBeLessThanOrEqual(MAX_ROWS);
   expect(counts.rows, `${label}: some rows mounted`).toBeGreaterThan(10);
   expect(counts.elements, `${label}: left pane elements`).toBeLessThanOrEqual(MAX_PANE_ELEMENTS);
 }
@@ -59,7 +56,7 @@ async function mutatedNodes(page: Page, action: () => Promise<void>): Promise<nu
     w.__treeObserver.observe(pane, { childList: true, subtree: true });
   });
   await action();
-  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  await expectTreesCaughtUp(page);
   return page.evaluate(() => {
     const w = window as unknown as {
       __treeMutations: number;
@@ -90,7 +87,7 @@ async function scrollPane(page: Page, fraction: number) {
   await page.getByTestId('left-pane-scroll').evaluate((el, f) => {
     el.scrollTop = (el.scrollHeight - el.clientHeight) * f;
   }, fraction);
-  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  await expectTreesCaughtUp(page);
 }
 
 test.describe('Large book chapter tree', () => {
@@ -143,6 +140,9 @@ test.describe('Large book chapter tree', () => {
     await target.fill('1200');
     await target.blur();
     await expect(target).toHaveValue('1200');
+    // Suggest applies the suggestion worked out for the target, which arrives after the field
+    // changes: wait for the one for 1,200 pages (five books) before pressing it.
+    await expect(dialog.getByTestId('split-suggestion-summary').first()).toContainText(/^5 books/i);
     await page.getByTestId('split-suggest').click();
     await page.getByTestId('confirm-split-books').click();
     await expect(dialog).toBeHidden({ timeout: 120_000 });
@@ -155,8 +155,8 @@ test.describe('Large book chapter tree', () => {
     });
     await expectWindowed(page, 'Book folders');
     const books = await page.locator('[data-testid^="book-tree-"]').count();
-    expect(books, 'Book folders').toBeGreaterThanOrEqual(3);
-    expect(books, 'Book folders').toBeLessThanOrEqual(8);
+    // The bounds above are for five folders.
+    expect(books, 'Book folders').toBe(5);
     const setSize = async (book: number) =>
       Number(
         await page
@@ -196,22 +196,15 @@ test.describe('Large book chapter tree', () => {
     await page.getByTestId('ribbon-group-nodes').click();
     const picker = page.getByTestId('group-node-picker');
     const member300 = picker.getByRole('checkbox', { name: /^Chapter 300:/ });
-    await expect
-      .poll(
-        async () => {
-          if ((await member300.count()) > 0) return true;
-          await picker.evaluate((el) => {
-            el.scrollTop += el.clientHeight * 0.8;
-          });
-          return false;
-        },
-        {
-          message: 'Chapter 300 in the group picker',
-          intervals: [50],
-          timeout: 30_000,
-        },
-      )
-      .toBe(true);
+    // The picker lists Book 1's chapters in order, in rows of one height: scroll to the 300th.
+    await picker.evaluate((el) => {
+      const rows = el.firstElementChild?.firstElementChild?.children;
+      const pitch =
+        rows && rows.length > 1
+          ? rows[1].getBoundingClientRect().top - rows[0].getBoundingClientRect().top
+          : 0;
+      el.scrollTop = 299 * pitch - el.clientHeight / 2;
+    });
     await member300.click();
     await page.getByTestId('btn-fill-group-range').click();
     await page.getByTestId('group-title-input').fill('Part One');
@@ -241,6 +234,7 @@ test.describe('Large book chapter tree', () => {
     await page.getByTestId('left-pane-scroll').evaluate((el) => {
       el.scrollTop += el.clientHeight * 6;
     });
+    await expectTreesCaughtUp(page);
     await expect(book1.locator('[role="treeitem"]', { hasText: 'Chapter 1:' })).toHaveCount(0);
     await expect(book1.locator('[role="treeitem"][aria-level="2"]').first()).toBeAttached();
     await expect(focused).toContainText('Part One');
@@ -292,8 +286,17 @@ test.describe('Large book chapter tree', () => {
 
     // The exclude toggle works on a row that scrolled into view.
     await scrollPane(page, 0.95);
-    const toggle = lastBook.locator('[data-testid^="toggle-exclude-"]').nth(5);
-    const toggleId = (await toggle.getAttribute('data-testid'))!;
+    // A toggle in view: rows in view stay mounted while nothing scrolls.
+    const toggleId = await lastBook.evaluate((tree) => {
+      const view = tree.closest('[data-testid="left-pane-scroll"]')!.getBoundingClientRect();
+      const toggles = Array.from(tree.querySelectorAll<HTMLElement>('[data-testid^="toggle-exclude-"]'));
+      const inView = toggles.find((t) => {
+        const box = t.getBoundingClientRect();
+        return box.top >= view.top && box.bottom <= view.bottom;
+      });
+      return inView?.dataset.testid ?? '';
+    });
+    expect(toggleId, 'an exclude toggle in view').not.toBe('');
     await expect(page.getByTestId(toggleId)).toHaveAttribute('aria-checked', 'true');
     await page.getByTestId(toggleId).click();
     await expect(page.getByTestId('excluded-section')).toBeVisible({
