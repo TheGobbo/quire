@@ -796,6 +796,72 @@ fn chapter_spacing_moves_the_opening_by_the_set_amounts() {
     );
 }
 
+/// The heading gap is the space printed between the parts of the heading, measured between their
+/// edges: the art's edge and the line box of the title (0.72 em above its baseline, 0.28 em
+/// below), the label's line box and the title's, the title's and the Ornamental rule.
+#[test]
+fn chapter_heading_gap_prints_the_set_space_between_art_label_title_and_rule() {
+    let mut assets = AssetStore::default();
+    let orn = assets.insert("orn", "image/png", common::make_png(400, 100));
+    let work = work_of(vec![chapter(1, "Opening", 3)], assets);
+    let tolerance = 0.25;
+    for position in [
+        ChapterHeadingOrnamentPosition::Above,
+        ChapterHeadingOrnamentPosition::Below,
+    ] {
+        for gap_mm in [1.0, 6.0] {
+            let Some((doc, layout)) = compile(&work, |b| {
+                b.layout.chapter_heading_style = ChapterHeadingStyle::Ornamental;
+                b.layout.chapter_label_mode = ChapterLabelMode::Number;
+                b.layout.chapter_heading_ornament_asset = Some(orn.clone());
+                b.layout.chapter_heading_ornament_position = position;
+                b.layout.chapter_heading_ornament_height_mm = 8.0;
+                b.layout.chapter_ornament_gap_mm = gap_mm;
+            }) else {
+                return;
+            };
+            let p = printed(&doc);
+            let title = p.find("Opening", layout.chapter_title_size_pt);
+            let title_top = title.y - 0.72 * title.size;
+            let title_bottom = title.y + 0.28 * title.size;
+            let label = p
+                .runs
+                .iter()
+                .find(|r| r.page == title.page && r.text == "1")
+                .expect("label");
+            let pic = p
+                .pictures
+                .iter()
+                .find(|i| i.page == title.page)
+                .expect("art");
+            let want = gap_mm * MM;
+            let mut gaps = vec![("label to title", title_top - (label.y + 0.28 * label.size))];
+            match position {
+                ChapterHeadingOrnamentPosition::Above => {
+                    gaps.push((
+                        "art to label",
+                        label.y - 0.72 * label.size - (pic.y + pic.height),
+                    ));
+                    let rule = p
+                        .rules
+                        .iter()
+                        .find(|r| r.page == title.page && r.y > title.y)
+                        .expect("rule");
+                    gaps.push(("title to rule", rule.y - title_bottom));
+                }
+                _ => gaps.push(("title to art", pic.y - title_bottom)),
+            }
+            for (what, got) in gaps {
+                assert!(
+                    (got - want).abs() < tolerance,
+                    "{position:?}, gap {gap_mm} mm: {what} prints {:.2} mm",
+                    got / MM
+                );
+            }
+        }
+    }
+}
+
 const WIDE_SVG: &str = r##"<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100"><rect width="200" height="100" fill="#2F5D3A"/></svg>"##;
 const TALL_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 200"><rect width="100" height="200" fill="#2F5D3A"/></svg>"##;
 

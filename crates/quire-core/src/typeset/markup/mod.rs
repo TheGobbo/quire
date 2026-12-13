@@ -385,7 +385,21 @@ pub(crate) fn generate_typst_source_with_options(
         zero_heading_tracking,
         heading_small_caps,
     );
-    let opening = Opening::new(l, body_small_caps);
+    let cap_family = match &l.drop_cap {
+        DropCapStyle::Typographic {
+            font_family: Some(f),
+            ..
+        } => f.as_str(),
+        _ => "",
+    };
+    let cap_font_expr = build_font_list_expr_with_extras(
+        &[cap_family, l.font_family.trim()],
+        work.effective_language(),
+        fonts,
+        &font_stack.ext_b_chars,
+        &font_stack.extra_script_fallbacks,
+    );
+    let opening = Opening::new(l, body_small_caps, cap_font_expr);
     let draws_small_caps = (!heading_small_caps.real
         && (l.chapter_title_case == TextCase::SmallCaps))
         || (!body_small_caps.real
@@ -1475,9 +1489,11 @@ fn build_heading_rules(
             // assets in tests fall back to a 1:1 square so every ornament stays a uniform block `#image`.
             let (aspect_w, aspect_h) = pa.aspect_dims().unwrap_or((1.0, 1.0));
             let (draw_w_mm, draw_h_mm) = fit_contain_f64(aspect_w, aspect_h, body_w_mm, height_mm);
+            // A block, not an inline image: inline, the art would sit on a text line and carry that
+            // line's descender room, which would print as extra space beside the heading gap.
             (
                 format!(
-                    "#image(\"{escaped}\", width: {draw_w_mm:.3}mm, height: {draw_h_mm:.3}mm, fit: \"contain\")"
+                    "#block(image(\"{escaped}\", width: {draw_w_mm:.3}mm, height: {draw_h_mm:.3}mm, fit: \"contain\"))"
                 ),
                 draw_h_mm,
             )
@@ -1571,13 +1587,18 @@ fn build_heading_rules(
     stack
         .push_str(&chapter_parts[title_idx..].join(&format!("\n        #v({gap_mm}mm)\n        ")));
     let multi_part = chapter_parts.len() > 1 || label_elem.is_some();
+    // Inside the stack the set gap is the only space between its parts: the body's paragraph and
+    // block spacing are zeroed, so a gap of N mm prints N mm between the art's edge and the
+    // title's line box (and the same between label, title and rule).
     let aligned_content = match ornament {
         // The ornament is centered behind the label and title in a box as tall as the taller of
         // the two, so it never reaches the running head above or the opening text below.
         Some((ref orn, draw_h_mm)) if behind => format!(
-            "#layout(region => {{\n        let stack = align({align_kw})[\n        {stack}\n        ]\n        block(width: 100%, height: calc.max(measure(block(width: region.width, stack)).height, {draw_h_mm:.3}mm))[\n          #place(center + horizon)[{orn}]\n          #align(horizon)[#stack]\n        ]\n      }})"
+            "#layout(region => {{\n        let stack = align({align_kw})[\n        #set par(spacing: 0pt)\n        #set block(spacing: 0pt)\n        {stack}\n        ]\n        block(width: 100%, height: calc.max(measure(block(width: region.width, stack)).height, {draw_h_mm:.3}mm))[\n          #place(center + horizon)[{orn}]\n          #align(horizon)[#stack]\n        ]\n      }})"
         ),
-        _ if multi_part => format!("#align({align_kw})[\n        {stack}\n      ]"),
+        _ if multi_part => format!(
+            "#align({align_kw})[\n        #set par(spacing: 0pt)\n        #set block(spacing: 0pt)\n        {stack}\n      ]"
+        ),
         _ => format!("#align({align_kw})[{stack}]"),
     };
 
