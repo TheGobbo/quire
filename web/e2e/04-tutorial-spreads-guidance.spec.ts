@@ -726,7 +726,11 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await page.mouse.move(button.x + button.width / 2, button.y + button.height / 2);
     await page.mouse.down();
     const held = (await pings()).length;
-    await page.waitForTimeout(4_000);
+    // Past the next repeat's time on the page's own clock, no repeat came.
+    const pressedAt = await page.evaluate(() => performance.now());
+    await expect
+      .poll(() => page.evaluate((at) => performance.now() - at, pressedAt), { timeout: 10_000 })
+      .toBeGreaterThan(4_000);
     expect((await pings()).length).toBe(held);
     await page.mouse.up();
     await expect(page.getByTestId('impose-options-dialog')).toBeVisible();
