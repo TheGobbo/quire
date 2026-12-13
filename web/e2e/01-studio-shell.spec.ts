@@ -104,7 +104,7 @@ test.describe('Studio Shell, Theme & Explicit Updates', () => {
     if (expectedMode === 'local_native') {
       await openOptionsSection(page, 'advanced', 'settings-dialog');
       await expect(page.getByTestId('settings-mcp-url-block')).toContainText(
-        'http://127.0.0.1:7429/mcp',
+        `${new URL(page.url()).origin}/mcp`,
       );
     }
 

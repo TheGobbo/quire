@@ -1,7 +1,50 @@
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { type APIRequestContext, expect, test as base } from '@playwright/test';
 
 export { expect } from '@playwright/test';
 export type { Download, Locator, Page } from '@playwright/test';
+
+const E2E_DIR = path.dirname(fileURLToPath(import.meta.url));
+const NATIVE_BIN = path.resolve(
+  E2E_DIR,
+  '../../target/debug',
+  process.platform === 'win32' ? 'quire.exe' : 'quire',
+);
+
+function pickFreePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.listen(0, '127.0.0.1', () => {
+      const addr = srv.address();
+      if (!addr || typeof addr === 'string') {
+        srv.close(() => reject(new Error('failed to allocate free loopback port')));
+        return;
+      }
+      const { port } = addr;
+      srv.close((err) => (err ? reject(err) : resolve(port)));
+    });
+    srv.on('error', reject);
+  });
+}
+
+async function waitForHealth(url: string, timeoutMs = 30_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const resp = await fetch(`${url}/health`);
+      if (resp.ok) return;
+    } catch {
+      // Server still booting.
+    }
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  throw new Error(`Local Native E2E server at ${url} did not become healthy within ${timeoutMs}ms`);
+}
 
 /**
  * Errors that page loads log today, accepted in every test. Remove an entry once its cause is gone.
@@ -12,10 +55,9 @@ const BASELINE_RUNTIME_ERRORS = [
 ];
 
 /**
- * Empties the Local Native library. The server keeps it for the whole run, and the empty shell
- * shows the first-visit pair only while it holds no book, so a spec that saves one must not
- * change what later specs see. The server Playwright starts reads a throwaway `QUIRE_DATA_DIR`
- * and is never reused (see `playwright.config.ts`), so this never reaches a real library.
+ * Empties the Local Native library. Each worker owns its own throwaway `QUIRE_DATA_DIR`, and the
+ * empty shell shows the first-visit pair only while it holds no book, so a spec that saves one
+ * must not change what later specs on the same worker see.
  */
 async function emptyNativeLibrary(request: APIRequestContext) {
   const call = async (sid: string | null, method: string, params: Record<string, unknown>, id: number) => {
@@ -53,7 +95,11 @@ async function emptyNativeLibrary(request: APIRequestContext) {
 }
 
 /**
- * Playwright `test` with two guards that run on every test.
+ * Playwright `test` with per-worker isolated Local Native servers and two guards on every test.
+ *
+ * `nativeWorkerUrl` starts one isolated `quire serve` process per `local-native` Playwright worker
+ * on a free loopback port with a throwaway `QUIRE_DATA_DIR`, allowing full parallel execution
+ * without bookshelf, font, or theme.css cross-talk.
  *
  * `runtimeErrors` fails a test that logs `console.error` or throws an uncaught page error. A
  * test that provokes one on purpose declares it first: `runtimeErrors.allow(/status of 403/)`.
@@ -64,10 +110,66 @@ async function emptyNativeLibrary(request: APIRequestContext) {
  * every test would hold its session for the rest of the run and later tests would get
  * "HTTP 503: maximum active MCP sessions" on start.
  */
-export const test = base.extend<{
-  runtimeErrors: { allow: (pattern: RegExp) => void };
-  releaseNativeSession: void;
-}>({
+export const test = base.extend<
+  {
+    runtimeErrors: { allow: (pattern: RegExp) => void };
+    releaseNativeSession: void;
+  },
+  {
+    nativeWorkerUrl: string | null;
+  }
+>({
+  nativeWorkerUrl: [
+    // eslint-disable-next-line no-empty-pattern
+    async ({}, use, workerInfo) => {
+      if (workerInfo.project.name !== 'local-native') {
+        await use(null);
+        return;
+      }
+      const dataDir = fs.mkdtempSync(
+        path.join(os.tmpdir(), `quire-e2e-w${workerInfo.workerIndex}-`),
+      );
+      const port = await pickFreePort();
+      const url = `http://127.0.0.1:${port}`;
+      const child = spawn(NATIVE_BIN, ['serve', '--host', '127.0.0.1', '--port', String(port)], {
+        env: { ...process.env, QUIRE_DATA_DIR: dataDir },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      let stderr = '';
+      child.stderr?.on('data', (chunk: Buffer) => {
+        stderr += chunk.toString('utf8');
+      });
+      try {
+        await waitForHealth(url);
+        await use(url);
+      } catch (err) {
+        if (stderr.trim()) {
+          throw new Error(
+            `${err instanceof Error ? err.message : String(err)}\nquire serve stderr:\n${stderr}`,
+            { cause: err },
+          );
+        }
+        throw err;
+      } finally {
+        child.kill('SIGTERM');
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(() => {
+            child.kill('SIGKILL');
+            resolve();
+          }, 3_000);
+          child.once('exit', () => {
+            clearTimeout(timer);
+            resolve();
+          });
+        });
+        fs.rmSync(dataDir, { recursive: true, force: true });
+      }
+    },
+    { scope: 'worker' },
+  ],
+  baseURL: async ({ baseURL, nativeWorkerUrl }, use) => {
+    await use(nativeWorkerUrl ?? baseURL);
+  },
   runtimeErrors: [
     async ({ page }, use) => {
       const accepted = [...BASELINE_RUNTIME_ERRORS];

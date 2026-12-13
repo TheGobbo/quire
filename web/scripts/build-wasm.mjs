@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -67,30 +68,6 @@ if (checkBindgen.status !== 0) {
 }
 console.log(`[quire-wasm] Using ${checkBindgen.stdout.trim()}`);
 
-fs.mkdirSync(outDir, { recursive: true });
-// wasm-bindgen names each `inline_js` snippet directory after a crate hash and never deletes the
-// previous one, so a hash change would leave an orphan beside the live directory.
-fs.rmSync(path.join(outDir, 'snippets'), { recursive: true, force: true });
-run('wasm-bindgen', [
-  '--target',
-  'web',
-  '--out-dir',
-  outDir,
-  '--out-name',
-  'quire_wasm',
-  // The release profile keeps symbol names along with `target_features`; drop them here so the
-  // module stays under the Pages limit even where wasm-opt is not installed.
-  ...(profile === 'dev' ? [] : ['--remove-name-section']),
-  wasmPath,
-]);
-
-// Remove wasm-bindgen's nested .gitignore so local inspection stays transparent; root .gitignore ignores src/wasm-pkg.
-const innerIgnore = path.join(outDir, '.gitignore');
-if (fs.existsSync(innerIgnore)) {
-  fs.rmSync(innerIgnore);
-}
-
-const bgWasmPath = path.join(outDir, 'quire_wasm_bg.wasm');
 const requireWasmOpt = process.env.QUIRE_REQUIRE_WASM_OPT === '1';
 if (requireWasmOpt && skipOpt) {
   console.error(
@@ -101,39 +78,99 @@ if (requireWasmOpt && skipOpt) {
 const checkWasmOpt = skipOpt
   ? { status: 1, stdout: '', stderr: '', error: undefined }
   : spawnSync('wasm-opt', ['--version'], { encoding: 'utf8' });
-if (checkWasmOpt.status === 0) {
-  const beforeBytes = fs.statSync(bgWasmPath).size;
-  console.log(`[quire-wasm] Optimizing with ${checkWasmOpt.stdout.trim()} (-Oz --converge)...`);
-  run('wasm-opt', [
-    '-Oz',
-    // Repeat the pass pipeline until the module stops shrinking.
-    '--converge',
-    '--strip-debug',
-    '--strip-producers',
-    // wasm-opt takes the enabled features from the module's `target_features` section, which
-    // rustc writes and the `wasm-release` profile keeps. Neither a hand-kept `--enable-*` list
-    // (misses new rustc defaults) nor `--all-features` (emits encodings browsers reject) is safe.
-    '--strip-target-features',
-    '-o',
-    bgWasmPath,
-    bgWasmPath,
-  ]);
-  const afterBytes = fs.statSync(bgWasmPath).size;
-  console.log(
-    `[quire-wasm] wasm-opt reduced raw wasm ${(beforeBytes / 1_048_576).toFixed(2)} MiB -> ${(afterBytes / 1_048_576).toFixed(2)} MiB`,
-  );
-} else if (!skipOpt) {
+if (requireWasmOpt && checkWasmOpt.status !== 0) {
   const missing = checkWasmOpt.error?.code === 'ENOENT';
   const reason = missing
     ? '`wasm-opt` (Binaryen) was not found in PATH'
     : `\`wasm-opt --version\` failed (${checkWasmOpt.error?.message || checkWasmOpt.stderr?.trim() || `exit ${checkWasmOpt.status}`})`;
-  if (requireWasmOpt) {
-    console.error(`[quire-wasm] ERROR: ${reason}, and QUIRE_REQUIRE_WASM_OPT=1 is set.`);
-    process.exit(1);
+  console.error(`[quire-wasm] ERROR: ${reason}, and QUIRE_REQUIRE_WASM_OPT=1 is set.`);
+  process.exit(1);
+}
+
+const bgWasmPath = path.join(outDir, 'quire_wasm_bg.wasm');
+const jsPath = path.join(outDir, 'quire_wasm.js');
+const dtsPath = path.join(outDir, 'quire_wasm.d.ts');
+const stampPath = path.join(outDir, '.build-stamp.json');
+
+// Skip repeating wasm-bindgen and wasm-opt (-Oz --converge, ~65s) when the compiled .wasm binary
+// and toolchain versions are bit-identical to the previous build.
+const rawWasmHash = crypto.createHash('sha256').update(fs.readFileSync(wasmPath)).digest('hex');
+const expectedStamp = JSON.stringify({
+  rawWasmHash,
+  profile,
+  skipOpt,
+  wasmBindgen: checkBindgen.stdout.trim(),
+  wasmOpt: checkWasmOpt.status === 0 ? checkWasmOpt.stdout.trim() : null,
+});
+const cacheHit =
+  process.env.QUIRE_WASM_FORCE !== '1' &&
+  fs.existsSync(stampPath) &&
+  fs.existsSync(bgWasmPath) &&
+  fs.existsSync(jsPath) &&
+  fs.existsSync(dtsPath) &&
+  fs.readFileSync(stampPath, 'utf8') === expectedStamp;
+
+if (cacheHit) {
+  console.log('[quire-wasm] Compiled WASM binary unchanged; reusing cached bindings and wasm-opt output.');
+} else {
+  fs.mkdirSync(outDir, { recursive: true });
+  // wasm-bindgen names each `inline_js` snippet directory after a crate hash and never deletes the
+  // previous one, so a hash change would leave an orphan beside the live directory.
+  fs.rmSync(path.join(outDir, 'snippets'), { recursive: true, force: true });
+  run('wasm-bindgen', [
+    '--target',
+    'web',
+    '--out-dir',
+    outDir,
+    '--out-name',
+    'quire_wasm',
+    // The release profile keeps symbol names along with `target_features`; drop them here so the
+    // module stays under the Pages limit even where wasm-opt is not installed.
+    ...(profile === 'dev' ? [] : ['--remove-name-section']),
+    wasmPath,
+  ]);
+
+  // Remove wasm-bindgen's nested .gitignore so local inspection stays transparent; root .gitignore ignores src/wasm-pkg.
+  const innerIgnore = path.join(outDir, '.gitignore');
+  if (fs.existsSync(innerIgnore)) {
+    fs.rmSync(innerIgnore);
   }
-  console.log(
-    `[quire-wasm] ${reason}; skipping -Oz optimization (Cloudflare Pages deploys install Binaryen).`,
-  );
+
+  if (checkWasmOpt.status === 0) {
+    const beforeBytes = fs.statSync(bgWasmPath).size;
+    console.log(`[quire-wasm] Optimizing with ${checkWasmOpt.stdout.trim()} (-Oz --converge)...`);
+    run('wasm-opt', [
+      '-Oz',
+      // Repeat the pass pipeline until the module stops shrinking.
+      '--converge',
+      '--strip-debug',
+      '--strip-producers',
+      // wasm-opt takes the enabled features from the module's `target_features` section, which
+      // rustc writes and the `wasm-release` profile keeps. Neither a hand-kept `--enable-*` list
+      // (misses new rustc defaults) nor `--all-features` (emits encodings browsers reject) is safe.
+      '--strip-target-features',
+      '-o',
+      bgWasmPath,
+      bgWasmPath,
+    ]);
+    const afterBytes = fs.statSync(bgWasmPath).size;
+    console.log(
+      `[quire-wasm] wasm-opt reduced raw wasm ${(beforeBytes / 1_048_576).toFixed(2)} MiB -> ${(afterBytes / 1_048_576).toFixed(2)} MiB`,
+    );
+  } else if (!skipOpt) {
+    const missing = checkWasmOpt.error?.code === 'ENOENT';
+    const reason = missing
+      ? '`wasm-opt` (Binaryen) was not found in PATH'
+      : `\`wasm-opt --version\` failed (${checkWasmOpt.error?.message || checkWasmOpt.stderr?.trim() || `exit ${checkWasmOpt.status}`})`;
+    if (requireWasmOpt) {
+      console.error(`[quire-wasm] ERROR: ${reason}, and QUIRE_REQUIRE_WASM_OPT=1 is set.`);
+      process.exit(1);
+    }
+    console.log(
+      `[quire-wasm] ${reason}; skipping -Oz optimization (Cloudflare Pages deploys install Binaryen).`,
+    );
+  }
+  fs.writeFileSync(stampPath, expectedStamp);
 }
 
 // Cloudflare Pages rejects any file over 25 MiB. Fail with headroom, and warn before that.

@@ -65,6 +65,8 @@ test.describe('L6 Matrix Smoke & Interaction Physics @matrix-smoke', () => {
 
       await importEpubFromWelcome(page, 'matrix-smoke.epub', SMOKE_EPUB, 'Matrix Smoke Monograph');
       await expect(page.getByTestId('status-telemetry')).toBeVisible({ timeout: 20_000 });
+      await expect(page.getByTestId('svg-preview-stage')).toBeVisible({ timeout: 20_000 });
+      await expect(page.getByTestId('busy-overlay')).toBeHidden({ timeout: 20_000 });
 
       const mainAudit = await auditLayout(page);
       const unexpectedMainOverflows =

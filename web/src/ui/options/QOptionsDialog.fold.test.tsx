@@ -1,17 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { QOptionsDialog } from './QOptionsDialog';
 import type { OptionsSectionDef } from './optionsTypes';
-
-// A landscape phone (900x500 and under): the stage starts folded. Every other query is false.
-vi.mock('../useMediaQuery', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../useMediaQuery')>();
-  return {
-    ...actual,
-    useMediaQuery: (query: string) => query.includes('max-height: 500px'),
-    usePhoneLayout: () => false,
-  };
-});
 
 interface Values {
   pages: number;
@@ -22,7 +12,17 @@ const SECTIONS: readonly OptionsSectionDef<Values>[] = [
 ];
 
 describe('QOptionsDialog on a landscape phone', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
   it('renders the fold toggle for a one-view stage with no tools, so the folded stage can open', () => {
+    // A landscape phone (900x500 and under): the stage starts folded. Every other query is false.
+    vi.stubGlobal('window', {
+      matchMedia: (query: string) => ({ matches: query.includes('max-height: 500px') }),
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    });
     const html = renderToStaticMarkup(
       <QOptionsDialog<Values>
         open

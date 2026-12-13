@@ -1,4 +1,4 @@
-mod common;
+use crate::common;
 
 use quire_core::edit::{
     ReplaceOptions, SampleWindow, SmartRule, SmartTypographyOptions, detect_boilerplate,

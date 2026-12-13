@@ -219,6 +219,7 @@ export async function importEpubFromWelcome(
   });
   if (expectedTitle) {
     await expect(page.getByTestId('project-title')).toHaveText(expectedTitle, { timeout: 30_000 });
+    await expect(page.getByTestId('busy-overlay')).toBeHidden({ timeout: 30_000 });
   }
 }
 
@@ -235,6 +236,7 @@ export async function importPdfFromWelcome(
   });
   if (expectedTitle) {
     await expect(page.getByTestId('project-title')).toHaveText(expectedTitle, { timeout: 30_000 });
+    await expect(page.getByTestId('busy-overlay')).toBeHidden({ timeout: 30_000 });
   }
 }
 

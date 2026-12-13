@@ -1,6 +1,3 @@
-#[path = "../common/mod.rs"]
-mod common;
-
 mod artwork;
 mod book_assets;
 mod chapter_craft;

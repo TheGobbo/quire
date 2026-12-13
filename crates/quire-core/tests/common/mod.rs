@@ -2,6 +2,7 @@
 
 use std::io::Cursor;
 use std::path::Path;
+use std::sync::OnceLock;
 
 use image::{ImageBuffer, ImageFormat, Luma, Rgb, Rgba};
 use quire_core::archive::export_project_archive;
@@ -11,59 +12,85 @@ use quire_core::typeset::FontRegistry;
 use typst::layout::{Frame, FrameItem, Transform};
 
 pub fn load_test_font_bytes() -> Option<Vec<u8>> {
-    let bundled = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../web/public/fonts/LiberationSerif-Regular.ttf");
-    if let Ok(bytes) = std::fs::read(&bundled) {
-        return Some(bytes);
-    }
-    for candidate in [
-        "/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
-        "/usr/share/fonts/opentype/noto/NotoSerif-Regular.ttf",
-        "/System/Library/Fonts/Supplemental/Georgia.ttf",
-    ] {
-        if let Ok(bytes) = std::fs::read(Path::new(candidate)) {
-            return Some(bytes);
+    static BYTES: OnceLock<Option<Vec<u8>>> = OnceLock::new();
+    BYTES
+        .get_or_init(|| {
+            let bundled = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../web/public/fonts/LiberationSerif-Regular.ttf");
+            if let Ok(bytes) = std::fs::read(&bundled) {
+                return Some(bytes);
+            }
+            for candidate in [
+                "/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf",
+                "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
+                "/usr/share/fonts/opentype/noto/NotoSerif-Regular.ttf",
+                "/System/Library/Fonts/Supplemental/Georgia.ttf",
+            ] {
+                if let Ok(bytes) = std::fs::read(Path::new(candidate)) {
+                    return Some(bytes);
+                }
+            }
+            None
+        })
+        .clone()
+}
+
+fn shared_regular_font() -> Option<&'static FontRegistry> {
+    static REG: OnceLock<Option<FontRegistry>> = OnceLock::new();
+    REG.get_or_init(|| {
+        let bytes = load_test_font_bytes()?;
+        let mut fonts = FontRegistry::new();
+        fonts.add_font_bytes(bytes);
+        Some(fonts)
+    })
+    .as_ref()
+}
+
+fn shared_full_font() -> Option<&'static FontRegistry> {
+    static REG: OnceLock<Option<FontRegistry>> = OnceLock::new();
+    REG.get_or_init(|| {
+        let bytes = load_test_font_bytes()?;
+        let mut fonts = FontRegistry::new();
+        fonts.add_font_bytes(bytes);
+        // Also load italic/bold faces from the repo's bundled Liberation Serif (falling back to system paths)
+        // so emphasis/strong/drop-cap tests exercise real faces identically across every OS.
+        let bundled_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/public/fonts");
+        for (bundled_name, system_path) in [
+            (
+                "LiberationSerif-Italic.ttf",
+                "/usr/share/fonts/truetype/liberation/LiberationSerif-Italic.ttf",
+            ),
+            (
+                "LiberationSerif-Bold.ttf",
+                "/usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf",
+            ),
+            (
+                "LiberationSerif-BoldItalic.ttf",
+                "/usr/share/fonts/truetype/liberation/LiberationSerif-BoldItalic.ttf",
+            ),
+        ] {
+            if let Ok(extra_bytes) = std::fs::read(bundled_dir.join(bundled_name))
+                .or_else(|_| std::fs::read(system_path))
+            {
+                fonts.add_font_bytes(extra_bytes);
+            }
         }
-    }
-    None
+        Some(fonts)
+    })
+    .as_ref()
 }
 
 pub fn load_test_font() -> Option<FontRegistry> {
-    let bytes = load_test_font_bytes()?;
+    let shared = shared_full_font()?;
     let mut fonts = FontRegistry::new();
-    fonts.add_font_bytes(bytes);
-    // Also load italic/bold faces from the repo's bundled Liberation Serif (falling back to system paths)
-    // so emphasis/strong/drop-cap tests exercise real faces identically across every OS.
-    let bundled_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/public/fonts");
-    for (bundled_name, system_path) in [
-        (
-            "LiberationSerif-Italic.ttf",
-            "/usr/share/fonts/truetype/liberation/LiberationSerif-Italic.ttf",
-        ),
-        (
-            "LiberationSerif-Bold.ttf",
-            "/usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf",
-        ),
-        (
-            "LiberationSerif-BoldItalic.ttf",
-            "/usr/share/fonts/truetype/liberation/LiberationSerif-BoldItalic.ttf",
-        ),
-    ] {
-        if let Ok(extra_bytes) =
-            std::fs::read(bundled_dir.join(bundled_name)).or_else(|_| std::fs::read(system_path))
-        {
-            fonts.add_font_bytes(extra_bytes);
-        }
-    }
+    fonts.extend_from(shared);
     Some(fonts)
 }
 
 pub fn make_session(work: Work, with_font: bool) -> Option<QuireSession> {
     let mut session = QuireSession::new();
     if with_font {
-        let bytes = load_test_font_bytes()?;
-        session.add_font_bytes(bytes);
+        session.add_shared_fonts(shared_regular_font()?);
     }
     let archive = export_project_archive(&Project::from_work(work)).expect("export work");
     session
