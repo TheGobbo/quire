@@ -39,7 +39,7 @@ pub(super) fn parse_args<T: serde::de::DeserializeOwned + JsonSchema + 'static>(
     }
     let schema = cached_validation_schema::<T>();
     validate_json_against_schema(args, &schema, "")?;
-    serde_json::from_value(args.clone())
+    T::deserialize(args)
         .map_err(|e| McpToolError::invalid_input(sanitize_serde_error(&e.to_string())))
 }
 

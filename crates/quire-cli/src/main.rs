@@ -42,6 +42,7 @@ fn run() -> Result<(), String> {
         .filter(|arg| !arg.starts_with("-psn_"))
         .collect();
     if args.is_empty() {
+        configure_rayon_pool();
         return run_serve_interactive();
     }
     if matches!(args[0].as_str(), "--help" | "-h" | "help") {
@@ -54,13 +55,23 @@ fn run() -> Result<(), String> {
             println!("quire {QUIRE_VERSION}");
             Ok(())
         }
-        "mcp" => run_mcp(&args[1..]),
+        "mcp" => {
+            configure_rayon_pool();
+            run_mcp(&args[1..])
+        }
         "mcp-config" => run_mcp_config(&args[1..]),
-        "serve" => run_serve(&args[1..]),
+        "serve" => {
+            configure_rayon_pool();
+            run_serve(&args[1..])
+        }
         "calibrate" => run_calibrate(&args[1..]),
-        "stress" => run_stress(&args[1..]),
+        "stress" => {
+            configure_rayon_pool();
+            run_stress(&args[1..])
+        }
         other => {
             if Path::new(other).is_file() {
+                configure_rayon_pool();
                 run_stress(&args)
             } else {
                 Err(format!(
@@ -69,6 +80,22 @@ fn run() -> Result<(), String> {
             }
         }
     }
+}
+
+/// Bounds the global Rayon pool used by Typst and Krilla so high-core hosts do not spawn dozens
+/// of idle per-thread allocator arenas and concurrent page encoders with diminishing returns.
+/// Explicit `RAYON_NUM_THREADS` overrides are always respected.
+fn configure_rayon_pool() {
+    if env::var_os("RAYON_NUM_THREADS").is_some() {
+        return;
+    }
+    let threads = std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(4)
+        .clamp(1, 8);
+    let _ = rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .build_global();
 }
 
 fn run_mcp(args: &[String]) -> Result<(), String> {

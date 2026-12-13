@@ -1,6 +1,6 @@
 use std::env;
-use std::fs::{self, OpenOptions};
-use std::io::Write as _;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::sync::Arc;
@@ -71,9 +71,8 @@ impl HostServices {
     pub fn from_paths(paths: &AppPaths) -> Self {
         Self {
             bookshelf: BookshelfStore::new(paths.bookshelf_dir()),
-            assets: AssetLibrary::with_quarantine_path(
+            assets: AssetLibrary::with_host_system_fonts(
                 paths.assets_dir(),
-                crate::assets::shared_system_fonts(),
                 paths.font_quarantine_path(),
             ),
             theme_css: ThemeCssStore::new(paths.theme_css_path()),
@@ -197,6 +196,48 @@ pub(crate) fn atomic_write(dst: &Path, bytes: &[u8]) -> Result<(), HostOpError> 
         return Err(HostOpError::io(format!("write temporary file: {e}")));
     }
     drop(file);
+    fs::rename(&tmp, dst).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        HostOpError::io(format!("commit file: {e}"))
+    })
+}
+
+/// Atomically copies `src` to `dst` in bounded 64 KiB chunks via an exclusive sibling temp file
+/// and rename so large archive checkpoints never require loading the source file into RAM.
+pub(crate) fn atomic_copy_file(src: &Path, dst: &Path) -> Result<(), HostOpError> {
+    let mut reader =
+        File::open(src).map_err(|e| HostOpError::io(format!("open source file: {e}")))?;
+    let seq = ATOMIC_WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let fname = dst
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("quire-file");
+    let tmp = dst.with_file_name(format!(".{fname}.tmp-{}-{seq}", std::process::id()));
+    let mut writer = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .map_err(|e| HostOpError::io(format!("create temporary file: {e}")))?;
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                if let Err(e) = writer.write_all(&buf[..n]) {
+                    drop(writer);
+                    let _ = fs::remove_file(&tmp);
+                    return Err(HostOpError::io(format!("write temporary file: {e}")));
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => {
+                drop(writer);
+                let _ = fs::remove_file(&tmp);
+                return Err(HostOpError::io(format!("read source file: {e}")));
+            }
+        }
+    }
+    drop(writer);
     fs::rename(&tmp, dst).map_err(|e| {
         let _ = fs::remove_file(&tmp);
         HostOpError::io(format!("commit file: {e}"))

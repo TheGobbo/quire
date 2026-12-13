@@ -57,6 +57,7 @@ fn send_raw_http(state: &Arc<HttpAppState>, raw_req: &str) -> String {
     let mut client = TcpStream::connect(addr).unwrap();
     client.write_all(raw_req.as_bytes()).unwrap();
     client.flush().unwrap();
+    let _ = client.shutdown(std::net::Shutdown::Write);
     let mut resp = String::new();
     client.read_to_string(&mut resp).unwrap();
     srv_handle.join().unwrap();
@@ -881,6 +882,7 @@ fn send_dispatched_http(state: &Arc<HttpAppState>, raw_req: Option<&str>) -> Str
     if let Some(req) = raw_req {
         client.write_all(req.as_bytes()).unwrap();
         client.flush().unwrap();
+        let _ = client.shutdown(std::net::Shutdown::Write);
     }
     let mut resp = String::new();
     client.read_to_string(&mut resp).unwrap();
@@ -1580,6 +1582,7 @@ fn send_raw_http_bytes(state: &Arc<HttpAppState>, raw_req: &[u8]) -> Vec<u8> {
     let mut client = TcpStream::connect(addr).unwrap();
     client.write_all(raw_req).unwrap();
     client.flush().unwrap();
+    let _ = client.shutdown(std::net::Shutdown::Write);
     let mut resp = Vec::new();
     client.read_to_end(&mut resp).unwrap();
     srv_handle.join().unwrap();
@@ -2573,6 +2576,7 @@ fn p5_http_header_line_trickle_deadline_error_codes_and_midcall_delete_revocatio
     let mut client = TcpStream::connect(srv_addr).unwrap();
     client.write_all(raw_tool_req.as_bytes()).unwrap();
     client.flush().unwrap();
+    let _ = client.shutdown(std::net::Shutdown::Write);
     // Wait briefly for handler thread to pass get_session() and block on the session mutex,
     // then remove the session from the table (simulating concurrent DELETE /mcp) and release lock.
     std::thread::sleep(Duration::from_millis(80));
@@ -2725,6 +2729,529 @@ fn http_wave5_r2_sec_fetch_site_strict_impose_preview_and_rfc5987_downloads() {
         headers_part.contains("filename*=UTF-8''%D9%83%D8%AA%D8%A7%D8%A8"),
         "expected RFC 5987 UTF-8 filename* parameter, got:\n{headers_part}"
     );
+
+    let _ = fs::remove_dir_all(&tmp_root);
+}
+
+fn read_http_headers(reader: &mut std::io::BufReader<TcpStream>) -> (String, usize) {
+    use std::io::BufRead as _;
+
+    let mut headers = String::new();
+    loop {
+        let mut line = String::new();
+        let n = reader.read_line(&mut line).unwrap();
+        assert!(
+            n > 0,
+            "unexpected EOF while reading HTTP response headers: {headers:?}"
+        );
+        headers.push_str(&line);
+        if line == "\r\n" {
+            break;
+        }
+    }
+    let content_length = headers
+        .lines()
+        .find_map(|line| {
+            let (k, v) = line.split_once(':')?;
+            k.eq_ignore_ascii_case("content-length")
+                .then(|| v.trim().parse::<usize>().unwrap())
+        })
+        .expect("Content-Length header");
+    (headers, content_length)
+}
+
+fn read_http_response(reader: &mut std::io::BufReader<TcpStream>) -> (String, Vec<u8>) {
+    let (headers, content_length) = read_http_headers(reader);
+    let mut body = vec![0u8; content_length];
+    reader.read_exact(&mut body).unwrap();
+    (headers, body)
+}
+
+fn send_http_without_half_close(state: &Arc<HttpAppState>, raw_req: &str) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let st = Arc::clone(state);
+    let srv_handle = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        handle_connection(stream, &st).unwrap();
+    });
+    let mut client = TcpStream::connect(addr).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    client.write_all(raw_req.as_bytes()).unwrap();
+    client.flush().unwrap();
+    let mut resp = String::new();
+    client.read_to_string(&mut resp).unwrap();
+    srv_handle.join().unwrap();
+    resp
+}
+
+#[test]
+fn http11_keep_alive_reuses_single_tcp_connection_across_routes() {
+    let (tmp_root, host) = temp_host("keep-alive-reuse");
+    let state = Arc::new(
+        HttpAppState::new(
+            test_endpoints(),
+            false,
+            Arc::new(AtomicBool::new(false)),
+            host,
+        )
+        .unwrap(),
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let st = Arc::clone(&state);
+    let srv_handle = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        handle_connection(stream, &st).unwrap();
+    });
+
+    let mut client = TcpStream::connect(addr).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let mut reader = std::io::BufReader::new(client.try_clone().unwrap());
+
+    // 1. GET /health
+    client
+        .write_all(b"GET /health HTTP/1.1\r\nHost: 127.0.0.1:7420\r\n\r\n")
+        .unwrap();
+    client.flush().unwrap();
+    let (h1, b1) = read_http_response(&mut reader);
+    assert!(h1.starts_with("HTTP/1.1 200 OK\r\n"), "{h1}");
+    assert!(h1.contains("Connection: keep-alive\r\n"), "{h1}");
+    assert!(h1.contains("Keep-Alive: timeout=5, max=100\r\n"), "{h1}");
+    let j1: serde_json::Value = serde_json::from_slice(&b1).unwrap();
+    assert_eq!(j1["status"], "ok");
+
+    // 2. GET /api/info on the same socket
+    client
+        .write_all(b"GET /api/info HTTP/1.1\r\nHost: 127.0.0.1:7420\r\n\r\n")
+        .unwrap();
+    client.flush().unwrap();
+    let (h2, b2) = read_http_response(&mut reader);
+    assert!(h2.starts_with("HTTP/1.1 200 OK\r\n"), "{h2}");
+    assert!(h2.contains("Connection: keep-alive\r\n"), "{h2}");
+    let j2: serde_json::Value = serde_json::from_slice(&b2).unwrap();
+    assert_eq!(j2["name"], "quire");
+    assert_eq!(j2["mode"], "local_native");
+
+    // 3. POST /mcp initialize on the same socket
+    let init_body = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#;
+    client
+        .write_all(
+            format!(
+                "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{init_body}",
+                init_body.len()
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+    client.flush().unwrap();
+    let (h3, b3) = read_http_response(&mut reader);
+    assert!(h3.starts_with("HTTP/1.1 200 OK\r\n"), "{h3}");
+    assert!(h3.contains("Connection: keep-alive\r\n"), "{h3}");
+    let sid = h3
+        .lines()
+        .find_map(|line| {
+            let (k, v) = line.split_once(':')?;
+            k.eq_ignore_ascii_case("mcp-session-id")
+                .then(|| v.trim().to_string())
+        })
+        .expect("Mcp-Session-Id header from initialize");
+    let j3: serde_json::Value = serde_json::from_slice(&b3).unwrap();
+    assert_eq!(j3["id"], 1);
+    assert!(j3["result"].is_object(), "{j3}");
+
+    // 4. Follow-up POST /mcp ping with Connection: close ends the persistent connection cleanly.
+    let ping_body = r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#;
+    client
+        .write_all(
+            format!(
+                "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{ping_body}",
+                ping_body.len()
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+    client.flush().unwrap();
+    let (h4, b4) = read_http_response(&mut reader);
+    assert!(h4.starts_with("HTTP/1.1 200 OK\r\n"), "{h4}");
+    assert!(h4.contains("Connection: close\r\n"), "{h4}");
+    let j4: serde_json::Value = serde_json::from_slice(&b4).unwrap();
+    assert_eq!(j4["id"], 2);
+
+    let mut trailing = Vec::new();
+    reader.read_to_end(&mut trailing).unwrap();
+    assert!(trailing.is_empty());
+    srv_handle.join().unwrap();
+
+    let _ = fs::remove_dir_all(&tmp_root);
+}
+
+#[test]
+fn connection_close_and_http10_default_close_end_connection_immediately() {
+    let (tmp_root, host) = temp_host("keep-alive-close");
+    let state = Arc::new(
+        HttpAppState::new(
+            test_endpoints(),
+            false,
+            Arc::new(AtomicBool::new(false)),
+            host,
+        )
+        .unwrap(),
+    );
+
+    // Explicit Connection: close (including multi-token and duplicate headers) closes immediately
+    // without requiring the client to half-close its write stream.
+    for req in [
+        "GET /health HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nConnection: close\r\n\r\n",
+        "GET /health HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nConnection: keep-alive, CLOSE\r\n\r\n",
+        "GET /health HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nConnection: keep-alive\r\nConnection: close\r\n\r\n",
+        "GET /health HTTP/1.0\r\n\r\n",
+    ] {
+        let resp = send_http_without_half_close(&state, req);
+        assert!(resp.starts_with("HTTP/1.1 200 OK\r\n"), "{req:?} -> {resp}");
+        assert!(
+            resp.contains("Connection: close\r\n"),
+            "expected Connection: close for {req:?}, got: {resp}"
+        );
+        assert!(
+            !resp.contains("Connection: keep-alive"),
+            "unexpected keep-alive for {req:?}, got: {resp}"
+        );
+    }
+
+    // HTTP/1.0 with explicit Connection: keep-alive reuses the socket until a default HTTP/1.0 closes it.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let st = Arc::clone(&state);
+    let srv_handle = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        handle_connection(stream, &st).unwrap();
+    });
+    let mut client = TcpStream::connect(addr).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    let mut reader = std::io::BufReader::new(client.try_clone().unwrap());
+
+    client
+        .write_all(b"GET /health HTTP/1.0\r\nConnection: keep-alive\r\n\r\n")
+        .unwrap();
+    client.flush().unwrap();
+    let (h1, _) = read_http_response(&mut reader);
+    assert!(h1.starts_with("HTTP/1.1 200 OK\r\n"), "{h1}");
+    assert!(h1.contains("Connection: keep-alive\r\n"), "{h1}");
+
+    client.write_all(b"GET /health HTTP/1.0\r\n\r\n").unwrap();
+    client.flush().unwrap();
+    let (h2, _) = read_http_response(&mut reader);
+    assert!(h2.starts_with("HTTP/1.1 200 OK\r\n"), "{h2}");
+    assert!(h2.contains("Connection: close\r\n"), "{h2}");
+
+    let mut eof_buf = Vec::new();
+    reader.read_to_end(&mut eof_buf).unwrap();
+    assert!(eof_buf.is_empty());
+    srv_handle.join().unwrap();
+
+    let _ = fs::remove_dir_all(&tmp_root);
+}
+
+#[test]
+fn error_responses_and_shutdown_force_connection_close() {
+    let (tmp_root, host) = temp_host("keep-alive-errors");
+    let state = Arc::new(
+        HttpAppState::new(
+            test_endpoints(),
+            false,
+            Arc::new(AtomicBool::new(false)),
+            Arc::clone(&host),
+        )
+        .unwrap(),
+    );
+
+    for (expected_status, req) in [
+        (
+            "404 Not Found",
+            "GET /api/does-not-exist HTTP/1.1\r\nHost: 127.0.0.1:7420\r\n\r\n",
+        ),
+        (
+            "403 Forbidden",
+            "GET /health HTTP/1.1\r\nHost: evil.example:7420\r\n\r\n",
+        ),
+        (
+            "400 Bad Request",
+            "GET /api/asset?id=missing HTTP/1.1\r\nHost: 127.0.0.1:7420\r\n\r\n",
+        ),
+    ] {
+        let resp = send_http_without_half_close(&state, req);
+        assert!(
+            resp.starts_with(&format!("HTTP/1.1 {expected_status}\r\n")),
+            "expected {expected_status}, got: {resp}"
+        );
+        assert!(resp.contains("Connection: close\r\n"), "{resp}");
+        assert!(!resp.contains("Connection: keep-alive"), "{resp}");
+    }
+
+    // POST /api/shutdown returns 200 OK but must still force Connection: close.
+    let shutdown_flag = Arc::new(AtomicBool::new(false));
+    let shutdown_state = Arc::new(
+        HttpAppState::new(test_endpoints(), false, Arc::clone(&shutdown_flag), host).unwrap(),
+    );
+    let shut_resp = send_http_without_half_close(
+        &shutdown_state,
+        "POST /api/shutdown HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nContent-Length: 0\r\n\r\n",
+    );
+    assert!(shut_resp.starts_with("HTTP/1.1 200 OK\r\n"), "{shut_resp}");
+    assert!(shut_resp.contains("Connection: close\r\n"), "{shut_resp}");
+    assert!(shutdown_flag.load(Ordering::SeqCst));
+
+    let _ = fs::remove_dir_all(&tmp_root);
+}
+
+#[test]
+fn idle_keep_alive_connection_closes_promptly_on_shutdown_without_408() {
+    let (tmp_root, host) = temp_host("keep-alive-shutdown");
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let state =
+        Arc::new(HttpAppState::new(test_endpoints(), false, Arc::clone(&shutdown), host).unwrap());
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let st = Arc::clone(&state);
+    let srv_handle = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        handle_connection(stream, &st).unwrap();
+    });
+
+    let mut client = TcpStream::connect(addr).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let mut reader = std::io::BufReader::new(client.try_clone().unwrap());
+
+    client
+        .write_all(b"GET /health HTTP/1.1\r\nHost: 127.0.0.1:7420\r\n\r\n")
+        .unwrap();
+    client.flush().unwrap();
+    let (headers, _) = read_http_response(&mut reader);
+    assert!(headers.starts_with("HTTP/1.1 200 OK\r\n"), "{headers}");
+    assert!(headers.contains("Connection: keep-alive\r\n"), "{headers}");
+
+    // Let the handler thread enter its idle-wait read slice before signalling shutdown.
+    std::thread::sleep(Duration::from_millis(30));
+    let started = Instant::now();
+    shutdown.store(true, Ordering::SeqCst);
+    let mut trailing = Vec::new();
+    reader.read_to_end(&mut trailing).unwrap();
+    srv_handle.join().unwrap();
+    let elapsed = started.elapsed();
+
+    assert!(
+        trailing.is_empty(),
+        "idle keep-alive socket must close silently without 408, got: {:?}",
+        String::from_utf8_lossy(&trailing)
+    );
+    assert!(
+        elapsed < Duration::from_millis(500),
+        "idle keep-alive socket took too long to close on shutdown: {elapsed:?}"
+    );
+
+    // An idle keep-alive socket that reaches its idle timeout returns Empty rather than Timeout.
+    let idle_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let idle_addr = idle_listener.local_addr().unwrap();
+    let _idle_client = TcpStream::connect(idle_addr).unwrap();
+    let (idle_server, _) = idle_listener.accept().unwrap();
+    let mut idle_reader = std::io::BufReader::new(idle_server);
+    let never_shutdown = AtomicBool::new(false);
+    let idle_res = super::parser::read_request_head_with_idle_wait(
+        &mut idle_reader,
+        Duration::from_millis(60),
+        &never_shutdown,
+    );
+    assert!(
+        matches!(idle_res, Err(super::parser::HeadParseError::Empty)),
+        "idle keep-alive timeout must return HeadParseError::Empty"
+    );
+
+    let _ = fs::remove_dir_all(&tmp_root);
+}
+
+#[test]
+fn keep_alive_backpressure_forces_connection_close_at_half_connection_cap() {
+    let (tmp_root, host) = temp_host("keep-alive-backpressure");
+    let state = Arc::new(
+        HttpAppState::new(
+            test_endpoints(),
+            false,
+            Arc::new(AtomicBool::new(false)),
+            host,
+        )
+        .unwrap(),
+    );
+
+    let mut guards = Vec::new();
+    for _ in 0..(MAX_CONNS / 2 - 1) {
+        guards.push(state.try_acquire_conn().expect("slot below half cap"));
+    }
+    assert_eq!(state.total_active_conns(), MAX_CONNS / 2 - 1);
+
+    // Below MAX_CONNS / 2, keep-alive remains enabled.
+    let below_cap = send_raw_http(
+        &state,
+        "GET /health HTTP/1.1\r\nHost: 127.0.0.1:7420\r\n\r\n",
+    );
+    assert!(below_cap.starts_with("HTTP/1.1 200 OK\r\n"), "{below_cap}");
+    assert!(
+        below_cap.contains("Connection: keep-alive\r\n"),
+        "expected keep-alive below backpressure threshold: {below_cap}"
+    );
+
+    // Reaching MAX_CONNS / 2 forces Connection: close without waiting for client half-close.
+    guards.push(state.try_acquire_conn().expect("slot at half cap"));
+    assert_eq!(state.total_active_conns(), MAX_CONNS / 2);
+
+    let at_cap = send_http_without_half_close(
+        &state,
+        "GET /health HTTP/1.1\r\nHost: 127.0.0.1:7420\r\n\r\n",
+    );
+    assert!(at_cap.starts_with("HTTP/1.1 200 OK\r\n"), "{at_cap}");
+    assert!(
+        at_cap.contains("Connection: close\r\n"),
+        "expected Connection: close under backpressure: {at_cap}"
+    );
+    assert!(!at_cap.contains("Connection: keep-alive"), "{at_cap}");
+
+    drop(guards);
+    let _ = fs::remove_dir_all(&tmp_root);
+}
+
+#[test]
+fn streaming_file_download_returns_exact_bytes_and_headers_across_chunks() {
+    let (tmp_root, host) = temp_host("stream-download");
+    let state = Arc::new(
+        HttpAppState::new(
+            test_endpoints(),
+            false,
+            Arc::new(AtomicBool::new(false)),
+            host,
+        )
+        .unwrap(),
+    );
+    let (sid, _) = state.create_session().unwrap();
+
+    // Multi-chunk payload (> 64 KiB) to exercise buffered streaming across multiple read/write rounds.
+    let payload: Vec<u8> = (0usize..(192 * 1024 + 37))
+        .map(|i| ((i * 31 + 17) % 251) as u8)
+        .collect();
+    let (tok, _) = state
+        .files
+        .put(&sid, "book-export.pdf", "application/pdf", &payload)
+        .unwrap();
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let st = Arc::clone(&state);
+    let srv_handle = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        handle_connection(stream, &st).unwrap();
+    });
+
+    let mut client = TcpStream::connect(addr).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut reader = std::io::BufReader::new(client.try_clone().unwrap());
+
+    // 1. HEAD /api/files/<tok> reports exact Content-Length and headers without sending body bytes.
+    client
+        .write_all(
+            format!(
+                "HEAD /api/files/{tok} HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid}\r\n\r\n"
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+    client.flush().unwrap();
+    let (head_headers, head_len) = read_http_headers(&mut reader);
+    assert!(
+        head_headers.starts_with("HTTP/1.1 200 OK\r\n"),
+        "{head_headers}"
+    );
+    assert_eq!(head_len, payload.len());
+    assert!(head_headers.contains("Content-Type: application/pdf\r\n"));
+    assert!(
+        head_headers.contains("Content-Disposition: attachment; filename=\"book-export.pdf\"\r\n")
+    );
+    assert!(head_headers.contains("Cache-Control: no-store\r\n"));
+    assert!(head_headers.contains("Connection: keep-alive\r\n"));
+
+    // 2. GET /api/files/<tok> on the same connection streams exact multi-chunk bytes.
+    client
+        .write_all(
+            format!(
+                "GET /api/files/{tok} HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid}\r\n\r\n"
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+    client.flush().unwrap();
+    let (get_headers, get_body) = read_http_response(&mut reader);
+    assert!(
+        get_headers.starts_with("HTTP/1.1 200 OK\r\n"),
+        "{get_headers}"
+    );
+    assert!(get_headers.contains("Content-Type: application/pdf\r\n"));
+    assert!(
+        get_headers.contains("Content-Disposition: attachment; filename=\"book-export.pdf\"\r\n")
+    );
+    assert!(get_headers.contains("Connection: keep-alive\r\n"));
+    assert_eq!(get_body, payload);
+
+    // 3. Follow-up request proves stream framing remained aligned after streaming download.
+    client
+        .write_all(b"GET /health HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nConnection: close\r\n\r\n")
+        .unwrap();
+    client.flush().unwrap();
+    let (h3, _) = read_http_response(&mut reader);
+    assert!(h3.starts_with("HTTP/1.1 200 OK\r\n"), "{h3}");
+    assert!(h3.contains("Connection: close\r\n"), "{h3}");
+
+    let mut trailing = Vec::new();
+    reader.read_to_end(&mut trailing).unwrap();
+    assert!(trailing.is_empty());
+    srv_handle.join().unwrap();
+
+    // 4. Truncated file during write_stream_response returns UnexpectedEof so the socket is dropped.
+    fs::create_dir_all(&tmp_root).unwrap();
+    let trunc_path = tmp_root.join("truncated.bin");
+    fs::write(&trunc_path, b"short").unwrap();
+    let mut trunc_file = fs::File::open(&trunc_path).unwrap();
+    let trunc_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let trunc_addr = trunc_listener.local_addr().unwrap();
+    let sink_handle = std::thread::spawn(move || {
+        let mut sock = TcpStream::connect(trunc_addr).unwrap();
+        let mut sink = Vec::new();
+        let _ = sock.read_to_end(&mut sink);
+    });
+    let (mut trunc_stream, _) = trunc_listener.accept().unwrap();
+    let err = super::responses::write_stream_response(
+        &mut trunc_stream,
+        "200 OK",
+        &mut trunc_file,
+        1024,
+        super::responses::ResponseOptions {
+            keep_alive: true,
+            ..Default::default()
+        },
+    )
+    .expect_err("truncated file must fail with UnexpectedEof");
+    assert_eq!(err.kind(), std::io::ErrorKind::UnexpectedEof);
+    drop(trunc_stream);
+    sink_handle.join().unwrap();
 
     let _ = fs::remove_dir_all(&tmp_root);
 }

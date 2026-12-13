@@ -54,29 +54,83 @@ fn compress(state: &mut [u32; 8], block: &[u8; 64]) {
     }
 }
 
+/// Incremental FIPS 180-4 SHA-256 hasher for streaming large files with O(1) memory.
+#[derive(Debug, Clone)]
+pub struct Sha256Hasher {
+    state: [u32; 8],
+    buf: [u8; 64],
+    buf_len: usize,
+    total_bytes: u64,
+}
+
+impl Default for Sha256Hasher {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Sha256Hasher {
+    /// Creates a new incremental SHA-256 hasher.
+    pub fn new() -> Self {
+        Self {
+            state: H0,
+            buf: [0u8; 64],
+            buf_len: 0,
+            total_bytes: 0,
+        }
+    }
+
+    /// Feeds `data` into the running digest without allocating.
+    pub fn update(&mut self, mut data: &[u8]) {
+        self.total_bytes = self.total_bytes.wrapping_add(data.len() as u64);
+        if self.buf_len > 0 {
+            let need = 64 - self.buf_len;
+            if data.len() < need {
+                self.buf[self.buf_len..self.buf_len + data.len()].copy_from_slice(data);
+                self.buf_len += data.len();
+                return;
+            }
+            self.buf[self.buf_len..64].copy_from_slice(&data[..need]);
+            compress(&mut self.state, &self.buf);
+            self.buf_len = 0;
+            data = &data[need..];
+        }
+        let (chunks, rem) = data.as_chunks::<64>();
+        for chunk in chunks {
+            compress(&mut self.state, chunk);
+        }
+        if !rem.is_empty() {
+            self.buf[..rem.len()].copy_from_slice(rem);
+            self.buf_len = rem.len();
+        }
+    }
+
+    /// Finalizes the digest and returns the 32-byte FIPS 180-4 hash.
+    pub fn finalize(mut self) -> [u8; 32] {
+        let mut pad = [0u8; 64];
+        pad[..self.buf_len].copy_from_slice(&self.buf[..self.buf_len]);
+        pad[self.buf_len] = 0x80;
+        if self.buf_len >= 56 {
+            compress(&mut self.state, &pad);
+            pad = [0u8; 64];
+        }
+        let bit_len = self.total_bytes.wrapping_mul(8);
+        pad[56..64].copy_from_slice(&bit_len.to_be_bytes());
+        compress(&mut self.state, &pad);
+
+        let mut out = [0u8; 32];
+        for (i, word) in self.state.iter().enumerate() {
+            out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
+        }
+        out
+    }
+}
+
 /// Computes the 32-byte FIPS 180-4 SHA-256 digest of `data`.
 pub fn sha256_bytes(data: &[u8]) -> [u8; 32] {
-    let mut state = H0;
-    let (chunks, rem) = data.as_chunks::<64>();
-    for chunk in chunks {
-        compress(&mut state, chunk);
-    }
-    let mut pad = [0u8; 64];
-    pad[..rem.len()].copy_from_slice(rem);
-    pad[rem.len()] = 0x80;
-    if rem.len() >= 56 {
-        compress(&mut state, &pad);
-        pad = [0u8; 64];
-    }
-    let bit_len = (data.len() as u64).wrapping_mul(8);
-    pad[56..64].copy_from_slice(&bit_len.to_be_bytes());
-    compress(&mut state, &pad);
-
-    let mut out = [0u8; 32];
-    for (i, word) in state.iter().enumerate() {
-        out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
-    }
-    out
+    let mut hasher = Sha256Hasher::new();
+    hasher.update(data);
+    hasher.finalize()
 }
 
 /// Formats a 32-byte SHA-256 digest as a lowercase 64-character hexadecimal string.
@@ -154,5 +208,33 @@ mod tests {
             sha256_hex(&[b'x'; 65]),
             "9537c5fdf120482f7d58d25e9ed583f52c02b4e304ea814db1633ad565aed7e9"
         );
+    }
+
+    #[test]
+    fn streaming_hasher_matches_oneshot_across_chunk_boundaries() {
+        let payload: Vec<u8> = (0..10_000usize)
+            .map(|i| (i.wrapping_mul(31) & 0xff) as u8)
+            .collect();
+        let expected = sha256_bytes(&payload);
+        for chunk_size in [1usize, 3, 7, 55, 56, 63, 64, 65, 131, 4096] {
+            let mut hasher = Sha256Hasher::new();
+            for chunk in payload.chunks(chunk_size) {
+                hasher.update(chunk);
+            }
+            assert_eq!(
+                hasher.finalize(),
+                expected,
+                "streaming digest diverged for chunk_size={chunk_size}"
+            );
+        }
+        // Empty and multi-update small inputs crossing 56/64-byte padding thresholds.
+        for len in [0usize, 1, 55, 56, 63, 64, 65, 127, 128, 129] {
+            let mut hasher = Sha256Hasher::new();
+            let slice = &payload[..len];
+            for byte in slice.chunks(5) {
+                hasher.update(byte);
+            }
+            assert_eq!(hasher.finalize(), sha256_bytes(slice));
+        }
     }
 }

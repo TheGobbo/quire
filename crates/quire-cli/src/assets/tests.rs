@@ -1258,3 +1258,39 @@ fn font_quarantine_deliberate_shutdown_clears_sentinel_and_startup_sweeps_stale_
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn font_listing_cache_stays_consistent_across_install_overwrite_and_remove() {
+    let regular = BUNDLED_LIBERATION_SERIF[0];
+    let bold = BUNDLED_LIBERATION_SERIF[2];
+    let tmp = std::env::temp_dir().join(format!("quire-asset-list-cache-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    let lib = AssetLibrary::with_system_fonts(tmp.clone(), Arc::new(FontRegistry::new()));
+    let mut session = session_with_project();
+    let mut craft_ids = HashSet::new();
+
+    lib.install_font_bytes(&mut session, "BookFace.ttf", regular.to_vec(), false)
+        .unwrap();
+    let first = lib.list();
+    let second = lib.list();
+    assert_eq!(first.fonts, vec!["BookFace.ttf"]);
+    assert_eq!(second.fonts, first.fonts);
+    assert_eq!(second.font_families, first.font_families);
+    assert_eq!(second.font_digests, first.font_digests);
+    let regular_digest = first.font_digests["BookFace.ttf"].clone();
+
+    // Overwriting with different bytes must invalidate cached digest immediately.
+    lib.install_font_bytes(&mut session, "BookFace.ttf", bold.to_vec(), true)
+        .unwrap();
+    let overwritten = lib.list();
+    assert_ne!(overwritten.font_digests["BookFace.ttf"], regular_digest);
+
+    // Removing the font must prune it from the listing and cache.
+    let (removed, _) = lib
+        .remove_asset(&mut session, &mut craft_ids, "fonts", "BookFace.ttf")
+        .unwrap();
+    assert!(removed);
+    assert!(lib.list().fonts.is_empty());
+
+    let _ = fs::remove_dir_all(&tmp);
+}

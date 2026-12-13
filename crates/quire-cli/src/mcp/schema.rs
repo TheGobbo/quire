@@ -1,3 +1,5 @@
+use std::sync::OnceLock;
+
 use schemars::JsonSchema;
 use serde_json::{Map, Value, json};
 
@@ -389,7 +391,16 @@ fn tool_def<T: JsonSchema>(
     })
 }
 
-pub(super) fn tool_definitions(transport: McpTransport) -> Value {
+pub(super) fn tool_definitions(transport: McpTransport) -> &'static Value {
+    static STDIO_TOOLS: OnceLock<Value> = OnceLock::new();
+    static HTTP_TOOLS: OnceLock<Value> = OnceLock::new();
+    match transport {
+        McpTransport::Stdio => STDIO_TOOLS.get_or_init(|| build_tool_definitions(transport)),
+        McpTransport::Http => HTTP_TOOLS.get_or_init(|| build_tool_definitions(transport)),
+    }
+}
+
+fn build_tool_definitions(transport: McpTransport) -> Value {
     Value::Array(vec![
         tool_def::<ImportSourceMcpArgs>(
             transport,

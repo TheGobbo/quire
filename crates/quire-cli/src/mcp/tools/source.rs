@@ -35,11 +35,13 @@ impl McpServer {
     fn finish_project_open(&mut self, bookshelf_id: Option<String>) {
         self.active_bookshelf_id = bookshelf_id;
         self.cached_source_pdf_token = None;
+        self.cjk_checked_state_version = None;
         let (_, craft_rev) = self
             .host
             .assets()
             .load_craft_assets_into(&mut self.session, &mut self.library_craft_ids);
         self.synced_craft_rev = craft_rev;
+        self.ensure_cjk_fonts_if_needed(&[]);
     }
 
     pub(super) fn tool_import_source(
@@ -176,6 +178,7 @@ impl McpServer {
                 structure_policy: parsed.structure_policy.unwrap_or_default(),
             },
         )?;
+        self.ensure_cjk_fonts_if_needed(&[]);
         to_json(report)
     }
 
@@ -210,7 +213,10 @@ impl McpServer {
             .session
             .execute(CoreCommand::ApplyReplaceManuscript(parsed))?
         {
-            CoreOutput::Structure(report) => to_json(report),
+            CoreOutput::Structure(report) => {
+                self.ensure_cjk_fonts_if_needed(&[]);
+                to_json(report)
+            }
             _ => unreachable!(),
         }
     }
@@ -249,6 +255,7 @@ impl McpServer {
             true,
             "use the returned download_url",
         )?;
+        self.ensure_cjk_fonts_if_needed(&[]);
         let exported = self
             .session
             .export_project_archive_with_options(parsed.include_system_fonts)?;

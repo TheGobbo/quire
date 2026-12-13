@@ -26,12 +26,22 @@ pub(super) const BUNDLED_LIBERATION_SERIF: &[&[u8]] = &[
     LIBERATION_SERIF_BOLD_ITALIC,
 ];
 
-pub fn shared_system_fonts() -> Arc<FontRegistry> {
-    static SYSTEM_FONTS: OnceLock<Arc<FontRegistry>> = OnceLock::new();
-    Arc::clone(SYSTEM_FONTS.get_or_init(|| Arc::new(discover_system_fonts())))
+/// Light base system font tier: bundled Liberation Serif plus Latin, RTL, and Indic OS fonts.
+/// Keeps cold startup fast and idle memory small while maintaining exact WASM/Native default
+/// Liberation Serif metric parity.
+pub fn shared_base_system_fonts() -> Arc<FontRegistry> {
+    static BASE_SYSTEM_FONTS: OnceLock<Arc<FontRegistry>> = OnceLock::new();
+    Arc::clone(BASE_SYSTEM_FONTS.get_or_init(|| Arc::new(discover_base_system_fonts())))
 }
 
-fn discover_windows_system_fonts(reg: &mut FontRegistry) {
+/// Heavy CJK system font tier (50+ MiB TTC collections and Plane-2 Ext-B fonts), discovered
+/// lazily only when a session opens CJK content or requests a non-base font family.
+pub fn shared_cjk_system_fonts() -> Arc<FontRegistry> {
+    static CJK_SYSTEM_FONTS: OnceLock<Arc<FontRegistry>> = OnceLock::new();
+    Arc::clone(CJK_SYSTEM_FONTS.get_or_init(|| Arc::new(discover_cjk_system_fonts())))
+}
+
+fn discover_windows_base_system_fonts(reg: &mut FontRegistry) {
     let win_dir = env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".to_string());
     let fonts_dir = PathBuf::from(win_dir).join("Fonts");
     if !fonts_dir.is_dir() {
@@ -71,6 +81,17 @@ fn discover_windows_system_fonts(reg: &mut FontRegistry) {
             &["nirmala.ttf", "nirmalab.ttf"],
         ],
         &[&["leelawui.ttf", "leelauib.ttf"]],
+    ];
+    load_windows_script_groups(reg, &fonts_dir, script_groups);
+}
+
+fn discover_windows_cjk_system_fonts(reg: &mut FontRegistry) {
+    let win_dir = env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".to_string());
+    let fonts_dir = PathBuf::from(win_dir).join("Fonts");
+    if !fonts_dir.is_dir() {
+        return;
+    }
+    let script_groups: &[&[&[&str]]] = &[
         // CJK (Japanese, Simplified Chinese, Korean)
         &[
             &["yumin.ttf", "yumindb.ttf"],
@@ -79,6 +100,14 @@ fn discover_windows_system_fonts(reg: &mut FontRegistry) {
             &["malgun.ttf", "malgunbd.ttf"],
         ],
     ];
+    load_windows_script_groups(reg, &fonts_dir, script_groups);
+}
+
+fn load_windows_script_groups(
+    reg: &mut FontRegistry,
+    fonts_dir: &Path,
+    script_groups: &[&[&[&str]]],
+) {
     for group in script_groups {
         for family_files in *group {
             let mut found = 0usize;
@@ -95,19 +124,32 @@ fn discover_windows_system_fonts(reg: &mut FontRegistry) {
     }
 }
 
-fn discover_system_fonts() -> FontRegistry {
+fn load_script_groups(reg: &mut FontRegistry, script_groups: &[&[&[&str]]]) {
+    for group in script_groups {
+        for family_files in *group {
+            let mut found = 0usize;
+            for path in *family_files {
+                found += load_font_if_exists(reg, path);
+            }
+            if found > 0 {
+                break;
+            }
+        }
+    }
+}
+
+fn discover_base_system_fonts() -> FontRegistry {
     let mut reg = FontRegistry::new();
 
-    // Primary Latin book serif + wide Unicode fallback (covers Latin, Polish, polytonic Greek, Cyrillic).
+    // Register the bundled Liberation Serif directly so every runtime (Native and Browser WASM)
+    // shares identical metrics and always hits the trusted bundled font digest fast path with
+    // zero disk I/O.
+    for bytes in BUNDLED_LIBERATION_SERIF {
+        reg.add_font_bytes(bytes.to_vec());
+    }
+
+    // Wide Unicode Latin/Greek/Cyrillic serif fallback plus macOS Georgia.
     let base_serifs = [
-        "/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSerif-Italic.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSerif-BoldItalic.ttf",
-        "/usr/share/fonts/liberation-serif/LiberationSerif-Regular.ttf",
-        "/usr/share/fonts/liberation-serif/LiberationSerif-Italic.ttf",
-        "/usr/share/fonts/liberation-serif/LiberationSerif-Bold.ttf",
-        "/usr/share/fonts/liberation-serif/LiberationSerif-BoldItalic.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Italic.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf",
@@ -125,8 +167,8 @@ fn discover_system_fonts() -> FontRegistry {
         load_font_if_exists(&mut reg, candidate);
     }
 
-    // Per-script multilingual book fonts (stop within each script group once the preferred
-    // serif/book family is found so startup stays fast and RAM stays lean).
+    // Per-script lightweight multilingual book fonts (stop within each script group once the
+    // preferred serif/book family is found so startup stays fast and RAM stays lean).
     let script_groups: &[&[&[&str]]] = &[
         // Arabic / Persian / Urdu
         &[
@@ -207,6 +249,16 @@ fn discover_system_fonts() -> FontRegistry {
                 "/usr/share/fonts/noto/NotoSerifDevanagari-Bold.ttf",
             ],
         ],
+    ];
+
+    load_script_groups(&mut reg, script_groups);
+    discover_windows_base_system_fonts(&mut reg);
+    reg
+}
+
+fn discover_cjk_system_fonts() -> FontRegistry {
+    let mut reg = FontRegistry::new();
+    let script_groups: &[&[&[&str]]] = &[
         // CJK (Japanese, Simplified/Traditional Chinese, Korean)
         &[
             &[
@@ -244,33 +296,8 @@ fn discover_system_fonts() -> FontRegistry {
             &["/usr/share/fonts/truetype/jigmo/Jigmo2.ttf"],
         ],
     ];
-
-    for group in script_groups {
-        for family_files in *group {
-            let mut found = 0usize;
-            for path in *family_files {
-                found += load_font_if_exists(&mut reg, path);
-            }
-            if found > 0 {
-                break;
-            }
-        }
-    }
-
-    discover_windows_system_fonts(&mut reg);
-
-    // Ensure the default `"Liberation Serif"` book family is always present even on Windows,
-    // macOS, NixOS, or minimal Linux environments lacking system Liberation Serif.
-    let has_liberation_serif = reg
-        .families()
-        .iter()
-        .any(|f| f.eq_ignore_ascii_case("Liberation Serif"));
-    if !has_liberation_serif {
-        for bytes in BUNDLED_LIBERATION_SERIF {
-            reg.add_font_bytes(bytes.to_vec());
-        }
-    }
-
+    load_script_groups(&mut reg, script_groups);
+    discover_windows_cjk_system_fonts(&mut reg);
     reg
 }
 
@@ -283,13 +310,7 @@ fn load_font_if_exists(reg: &mut FontRegistry, path: &str) -> usize {
             .file_name()
             .and_then(|s| s.to_str())
             .unwrap_or("system-font.ttf");
-        // Liberation Serif is bundled in every Quire runtime (Native and Browser WASM), so treat
-        // system Liberation Serif files as bundled (never re-embedded into `.quire` archives).
-        if fname.to_ascii_lowercase().starts_with("liberationserif") {
-            reg.add_font_bytes(bytes)
-        } else {
-            reg.add_system_font_bytes(fname, bytes)
-        }
+        reg.add_system_font_bytes(fname, bytes)
     } else {
         0
     }

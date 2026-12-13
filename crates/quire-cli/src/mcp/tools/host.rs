@@ -55,6 +55,9 @@ impl McpServer {
             bytes,
             parsed.overwrite,
         )?;
+        if report.reloaded_session_fonts && self.cjk_fonts_loaded {
+            self.host.assets().load_cjk_fonts_into(&mut self.session);
+        }
         if report.font_rev == self.synced_font_rev.wrapping_add(1) {
             self.synced_font_rev = report.font_rev;
         } else {
@@ -125,6 +128,9 @@ impl McpServer {
         )?;
         if removed {
             if category == "fonts" {
+                if self.cjk_fonts_loaded {
+                    self.host.assets().load_cjk_fonts_into(&mut self.session);
+                }
                 self.synced_font_rev = rev;
             } else if rev == self.synced_craft_rev.wrapping_add(1) {
                 self.synced_craft_rev = rev;
@@ -154,6 +160,9 @@ impl McpServer {
         let (reenabled, rev) =
             assets.reenable_quarantined_font(&mut self.session, &parsed.asset_id)?;
         if reenabled {
+            if self.cjk_fonts_loaded {
+                self.host.assets().load_cjk_fonts_into(&mut self.session);
+            }
             self.synced_font_rev = rev;
         }
         Ok(json!({
