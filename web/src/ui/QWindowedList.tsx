@@ -1,4 +1,5 @@
 import React, { Fragment, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { rowOffsets, windowRange } from './windowRange';
 
 export interface QWindowedListHandle {
   scrollToIndex: (index: number, align?: 'start' | 'center' | 'nearest') => void;
@@ -31,20 +32,6 @@ export interface QWindowedListProps<T> {
   testId?: string;
 }
 
-function lowerBound(offsets: readonly number[], target: number): number {
-  let lo = 0;
-  let hi = offsets.length - 1;
-  while (lo < hi) {
-    const mid = (lo + hi) >>> 1;
-    if (offsets[mid + 1] <= target) {
-      lo = mid + 1;
-    } else {
-      hi = mid;
-    }
-  }
-  return lo;
-}
-
 /**
  * A scroll box that mounts only the rows in view, supporting both uniform-height and
  * variable-height rows (`getRowHeight`), visible-range reporting, and imperative `scrollToIndex`.
@@ -69,27 +56,19 @@ export function QWindowedList<T>({
 }: QWindowedListProps<T>) {
   const ref = useRef<HTMLDivElement>(null);
 
-  const offsets = useMemo(() => {
-    if (!getRowHeight) return null;
-    const out = new Array<number>(items.length + 1);
-    out[0] = 0;
-    for (let i = 0; i < items.length; i += 1) {
-      const h = getRowHeight(items[i], i);
-      out[i + 1] = out[i] + (Number.isFinite(h) && h > 0 ? h : rowHeight);
-    }
-    return out;
-  }, [items, getRowHeight, rowHeight]);
+  const offsets = useMemo(
+    () =>
+      rowOffsets(items.length, (i) => (getRowHeight ? getRowHeight(items[i], i) : rowHeight), rowHeight),
+    [items, getRowHeight, rowHeight],
+  );
 
-  const totalHeight = offsets ? offsets[items.length] : items.length * rowHeight;
+  const totalHeight = offsets[items.length];
 
-  const offsetFor = (index: number): number => {
-    const clamped = Math.max(0, Math.min(items.length, index));
-    return offsets ? offsets[clamped] : clamped * rowHeight;
-  };
+  const offsetFor = (index: number): number => offsets[Math.max(0, Math.min(items.length, index))];
 
   const heightFor = (index: number): number => {
     if (index < 0 || index >= items.length) return rowHeight;
-    return offsets ? offsets[index + 1] - offsets[index] : rowHeight;
+    return offsets[index + 1] - offsets[index];
   };
 
   const [initialTop] = useState(() => offsetFor(Math.max(0, initialIndex)));
@@ -138,20 +117,7 @@ export function QWindowedList<T>({
     [items.length, offsets, rowHeight, height],
   );
 
-  let visibleFirst = 0;
-  let visibleLast = 0;
-  if (items.length > 0) {
-    if (offsets) {
-      visibleFirst = lowerBound(offsets, scrollTop);
-      visibleLast = Math.min(items.length, lowerBound(offsets, scrollTop + height) + 1);
-    } else {
-      visibleFirst = Math.max(0, Math.floor(scrollTop / rowHeight));
-      visibleLast = Math.min(items.length, Math.ceil((scrollTop + height) / rowHeight));
-    }
-  }
-
-  const first = Math.max(0, visibleFirst - overscan);
-  const last = Math.min(items.length, visibleLast + overscan);
+  const { visibleFirst, visibleLast, first, last } = windowRange(offsets, scrollTop, height, overscan);
   const rows = items.slice(first, last);
   const translateY = offsetFor(first);
 
