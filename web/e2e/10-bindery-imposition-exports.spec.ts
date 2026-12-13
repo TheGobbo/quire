@@ -959,3 +959,54 @@ test.describe('Export preflight says an unsaved text draft is left out of the PD
     await expect(note).toHaveCount(0);
   });
 });
+
+const DRAFT_LEDGER_EPUB = buildSampleEpub({
+  title: 'Draft Ledger',
+  chapters: 2,
+  paragraphsPerChapter: 4,
+});
+
+test.describe('Signatures map says an unsaved text draft is left out of its downloads', () => {
+  test.use({ locale: 'de' });
+
+  test('a draft typed in Text view shows the note in the Signatures map above both downloads', async ({
+    page,
+  }) => {
+    const de = JSON.parse(
+      readFileSync(new URL('../src/i18n/locales/de.json', import.meta.url), 'utf8'),
+    ) as Record<string, string>;
+    const draftNote = de['edit.unsavedDraftsExcluded.one'].replace('{count}', '1');
+    // The narrowest docked width in the longest locale, where the note would clip first.
+    await openStudio(page, { width: 760, height: 700 });
+    await importEpubFromWelcome(page, 'draft-ledger.epub', DRAFT_LEDGER_EPUB, 'Draft Ledger');
+
+    await page.getByTestId('view-mode-edit').click();
+    await page.locator('[data-testid^="block-prose-"]').first().click();
+    const editor = page.locator('[data-testid^="block-editor-"]').first();
+    await editor.fill(`${await editor.inputValue()} DRAFTONLY`);
+    await expect
+      .poll(() => page.evaluate(() => window.__quireAgent.getCraftTelemetry().textDraftCount))
+      .toBe(1);
+
+    await page.getByTestId('ribbon-tab-impose').click();
+    await page.getByTestId('ribbon-signatures-map').click();
+    const sigDialog = page.getByTestId('signatures-dialog');
+    const note = page.getByTestId('signatures-map-drafts-note');
+    await expect(sigDialog).toBeVisible();
+    await expect(page.getByTestId('sig-dialog-row-1')).toBeVisible();
+    await expect(note).toHaveText(draftNote);
+    await expect(note).toBeInViewport({ ratio: 1 });
+    await expect(page.getByTestId('btn-download-all-sigs-zip')).toBeVisible();
+    const audit = await page.evaluate(() => window.__quireAgent.auditLayout());
+    expect(audit.clippedControls, 'clipped controls').toEqual([]);
+    expect(audit.horizontalOverflows, 'horizontal overflows').toEqual([]);
+    expect(audit.occludedControls, 'occluded controls').toEqual([]);
+    expect(audit.contrastIssues, 'contrast issues').toEqual([]);
+    expect(audit.runtimeErrors, 'runtime errors').toEqual([]);
+    const [noteBox, dialogBox] = await Promise.all([note.boundingBox(), sigDialog.boundingBox()]);
+    expect(noteBox && dialogBox).toBeTruthy();
+    expect(noteBox!.x).toBeGreaterThanOrEqual(dialogBox!.x);
+    expect(noteBox!.x + noteBox!.width).toBeLessThanOrEqual(dialogBox!.x + dialogBox!.width);
+    expect(await note.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  });
+});

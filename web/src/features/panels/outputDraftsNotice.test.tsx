@@ -12,6 +12,7 @@ import type { StudioStore } from '@/state/store/types';
 import { StudioStoreContext } from '@/state/studioStore';
 import { BookshelfDialog } from './BookshelfDialog';
 import { ExportPreflightDialog } from './ExportPreflightDialog';
+import { SignaturesMapDialog } from './SignaturesMapDialog';
 
 // React only flushes act() updates where the environment says it supports them.
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -89,6 +90,21 @@ const printExport =
     expect(triggerDownload).toHaveBeenCalledTimes(1);
   };
 
+/** The Signatures map carries the note above its plan, so it is read before either download. */
+const signaturesMapDownload =
+  (control: string): Surface =>
+  async ({ store, triggerDownload, render, byTestId }, withDraft) => {
+    act(() => store.getState().setSignaturesDialogOpen(true));
+    render(<SignaturesMapDialog />);
+    expect(byTestId('signatures-dialog')).not.toBeNull();
+    const note = byTestId('signatures-map-drafts-note');
+    if (withDraft) expect(note?.textContent).toContain(NOTE);
+    else expect(note).toBeNull();
+    expect(triggerDownload).not.toHaveBeenCalled();
+    await act(async () => byTestId(control)?.click());
+    await vi.waitFor(() => expect(triggerDownload).toHaveBeenCalledTimes(1));
+  };
+
 const SURFACES: Record<string, Surface> = {
   'Reading PDF': printExport('reading'),
   'Imposed PDF': printExport('imposed'),
@@ -114,6 +130,8 @@ const SURFACES: Record<string, Surface> = {
     if (withDraft) expect(note?.textContent).toContain(NOTE);
     else expect(note).toBeNull();
   },
+  'Signatures map: one signature PDF': signaturesMapDownload('sig-dialog-download-1'),
+  'Signatures map: all signatures ZIP': signaturesMapDownload('btn-download-all-sigs-zip'),
   '.quire export': async ({ render, byTestId }, withDraft) => {
     render(<FileTab importRefs={{ epub: createRef(), pdf: createRef(), archive: createRef() }} />);
     const tip = byTestId('ribbon-export-archive')?.getAttribute('data-q-tip') ?? '';
@@ -125,20 +143,16 @@ const SURFACES: Record<string, Surface> = {
 /**
  * Every store action that makes a file from the open book, with the surfaces that say before
  * the file is made that open text drafts are left out, or the reason it needs no such note.
- * `open` names a surface that still lacks the note.
  */
-const OUTPUT_ACTIONS: Record<
-  string,
-  { surfaces: string[] } | { reason: string } | { open: string }
-> = {
+const OUTPUT_ACTIONS: Record<string, { surfaces: string[] } | { reason: string }> = {
   requestExportPdf: { surfaces: ['Reading PDF', 'Imposed PDF'] },
   downloadReadingPdf: { reason: 'called only by the export preflight once it passes or is confirmed' },
   downloadTestPrint: { surfaces: ['Test Print'] },
   exportManuscript: { surfaces: ['Export Manuscript'] },
   exportArchive: { surfaces: ['.quire export'] },
   saveToBookshelf: { surfaces: ['Bookshelf save'] },
-  downloadSignaturePdf: { open: 'Signatures map: one signature PDF' },
-  downloadAllSignaturesZip: { open: 'Signatures map: all signatures ZIP' },
+  downloadSignaturePdf: { surfaces: ['Signatures map: one signature PDF'] },
+  downloadAllSignaturesZip: { surfaces: ['Signatures map: all signatures ZIP'] },
   downloadCalibrationSheet: { reason: 'prints test marks for the printer, no text from the book' },
   exportPreset: { reason: 'holds settings only, no text from the book' },
   downloadBookAsset: { reason: 'an image or font file, which text drafts do not change' },
@@ -175,8 +189,4 @@ describe('every output made from the book says, before it is made, that open tex
     await SURFACES[surface](studio, withDraft);
     studio.dispose();
   });
-
-  for (const [action, entry] of Object.entries(OUTPUT_ACTIONS)) {
-    if ('open' in entry) it.todo(`${entry.open} (${action}) shows the note`);
-  }
 });

@@ -8,6 +8,7 @@ import type {
   SignaturePlan,
 } from '@/client/types';
 import { pageRefFormatter, useI18n, type Translate } from '@/i18n';
+import { selectTextDraftCount } from '@/state/store/helpers';
 import { useStudioShallow } from '@/state/studioStore';
 import {
   type OptionsSectionDef,
@@ -242,6 +243,7 @@ export function SignaturesMapDialog() {
     updateImposition,
     signaturesDialogOpen,
     setSignaturesDialogOpen,
+    textDraftCount,
   } = useStudioShallow((s) => ({
     structure: s.structure,
     isPdfProject: s.isPdfProject,
@@ -260,6 +262,7 @@ export function SignaturesMapDialog() {
     updateImposition: s.updateImposition,
     signaturesDialogOpen: s.activeModal?.kind === 'signatures',
     setSignaturesDialogOpen: s.setSignaturesDialogOpen,
+    textDraftCount: selectTextDraftCount(s),
   }));
   const [zipExporting, setZipExporting] = useState(false);
   const [listEl, setListEl] = useState<HTMLDivElement | null>(null);
@@ -392,6 +395,15 @@ export function SignaturesMapDialog() {
       )}
     >
       <div className={styles.sigDialogLayout}>
+        {textDraftCount > 0 && (
+          <p
+            role="note"
+            data-testid="signatures-map-drafts-note"
+            className={`${studioStyles.optHint} ${studioStyles.optHintWarn}`}
+          >
+            {tp('edit.unsavedDraftsExcluded', textDraftCount)}
+          </p>
+        )}
         {imp && (
           <div className={styles.sigDialogToolbar}>
             {settingsSections.map((section) => (
