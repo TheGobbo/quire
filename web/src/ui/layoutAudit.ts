@@ -13,7 +13,10 @@ export interface LayoutMeasurements {
   theme: string | null;
   locale: string | null;
   clippedControls: (AuditTarget & {
-    /** `content`: wider than its box; `wrap`: a ribbon label on more than one line; `viewport`: cut by the window edge. */
+    /**
+     * `content`: wider than its box, or holds a label cut by its own box (the widths are then the
+     * label's); `wrap`: a ribbon label on more than one line; `viewport`: cut by the window edge.
+     */
     reason: 'content' | 'wrap' | 'viewport';
     scrollWidth: number;
     clientWidth: number;
@@ -402,6 +405,23 @@ function scrolledAway(el: Element, x: number, y: number): boolean {
   return isPointScrolledAway(x, y, ancestors);
 }
 
+/** A box that hides its overflow (an ellipsis label, say) and holds more than it shows. */
+export function cutsItsContent(overflowX: string, scrollWidth: number, clientWidth: number): boolean {
+  return (overflowX === 'hidden' || overflowX === 'clip') && scrollWidth > clientWidth + 1;
+}
+
+/**
+ * The first shown element inside a control that cuts its content. Form fields scroll their text on
+ * purpose, and a `data-q-excerpt` element is a slice of book text meant to run out of room.
+ */
+function truncatedPart(control: Element): HTMLElement | null {
+  for (const el of control.querySelectorAll<HTMLElement>('*')) {
+    if (!(el instanceof HTMLElement) || el.matches('input, textarea, select, [data-q-excerpt]') || !shown(el)) continue;
+    if (cutsItsContent(getComputedStyle(el).overflowX, el.scrollWidth, el.clientWidth)) return el;
+  }
+  return null;
+}
+
 function lineCount(el: Element): number {
   const range = document.createRange();
   range.selectNodeContents(el);
@@ -758,14 +778,15 @@ export function measureLayout(): LayoutMeasurements {
   for (const el of document.querySelectorAll<HTMLElement>(CONTROL_QUERY)) {
     if (!shown(el) || el.clientWidth === 0) continue;
     const lines = el.dataset.qSlot === 'ribbon-label' ? lineCount(el) : 1;
-    const reason =
-      el.scrollWidth > el.clientWidth + 1 ? 'content' : lines > 2 ? 'wrap' : cutByViewport(el) ? 'viewport' : null;
+    // A label cut inside the control (an ellipsis on its value) is the control's content cut too.
+    const cut = el.scrollWidth > el.clientWidth + 1 ? el : truncatedPart(el);
+    const reason = cut ? 'content' : lines > 2 ? 'wrap' : cutByViewport(el) ? 'viewport' : null;
     if (reason) {
       clippedControls.push({
         ...target(el),
         reason,
-        scrollWidth: el.scrollWidth,
-        clientWidth: el.clientWidth,
+        scrollWidth: (cut ?? el).scrollWidth,
+        clientWidth: (cut ?? el).clientWidth,
         lines,
       });
     }

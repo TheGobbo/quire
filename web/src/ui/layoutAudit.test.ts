@@ -7,6 +7,7 @@ import {
   centringAxes,
   composite,
   contrastRatio,
+  cutsItsContent,
   findNonScrollableClipIndex,
   groupContrastIssues,
   intersection,
@@ -699,5 +700,22 @@ describe('offset of visible content from the centre of its control', () => {
 
   it('has nothing to measure in an empty control', () => {
     expect(centreOffset(frame, [])).toBeNull();
+  });
+});
+
+describe('a label cut inside its control', () => {
+  it('is a box that hides its overflow and holds more than it shows', () => {
+    expect(cutsItsContent('hidden', 29, 25)).toBe(true);
+    expect(cutsItsContent('clip', 49, 44)).toBe(true);
+  });
+
+  it('allows the 1px that rounding scrollWidth and clientWidth apart can leave', () => {
+    expect(cutsItsContent('hidden', 26, 25)).toBe(false);
+  });
+
+  it('does not count a box that shows its overflow or scrolls it', () => {
+    expect(cutsItsContent('visible', 60, 25)).toBe(false);
+    expect(cutsItsContent('auto', 60, 25)).toBe(false);
+    expect(cutsItsContent('scroll', 60, 25)).toBe(false);
   });
 });
