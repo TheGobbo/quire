@@ -763,12 +763,29 @@ test.describe('Impose & Sewing Options figures', () => {
     await expect.poll(() => outlineIn(foldMarks, '--q-figure-accent')).toBe(true);
   });
 
-  test('a part click marks the row it leads to even when every control there is off, until a press lands outside it', async ({
+  test('a part click marks the row it leads to even when every control there is off, until a press or focus lands outside it', async ({
     page,
   }) => {
     await openTutorialImpose(page, { width: 1366, height: 800 });
     const dialog = page.getByTestId('impose-options-dialog');
+    const heading = dialog.getByRole('heading').first();
     const markedRows = dialog.locator('[data-field][data-linked]');
+    const gathering = page.getByTestId('impose-preview-gathering-shape');
+    // Counts, from the call on, every time a row loses its mark, however briefly.
+    const watchUnmarks = () =>
+      dialog.evaluate((el) => {
+        const w = window as unknown as { __rowUnmarks: number };
+        w.__rowUnmarks = 0;
+        new MutationObserver((records) => {
+          for (const r of records) {
+            const row = r.target as Element;
+            if (row.matches('[data-field]') && r.oldValue !== null && !row.hasAttribute('data-linked')) {
+              w.__rowUnmarks += 1;
+            }
+          }
+        }).observe(el, { subtree: true, attributes: true, attributeFilter: ['data-linked'], attributeOldValue: true });
+      });
+    const unmarks = () => page.evaluate(() => (window as unknown as { __rowUnmarks: number }).__rowUnmarks);
 
     // Custom signatures turn Sheets per signature off, so the gathering part leads to a row
     // that cannot take focus.
@@ -776,22 +793,54 @@ test.describe('Impose & Sewing Options figures', () => {
     await setField(page, 'input-custom-signatures', '2, 3');
     await expect(page.getByTestId('input-sheets-per-sig')).toBeDisabled();
     await page.getByTestId('impose-preview-folding').click();
-    await page.getByTestId('impose-preview-gathering-shape').click();
+    await gathering.click();
     const sheetsRow = dialog.locator('[data-field="sheets_per_signature"]');
     await expect(sheetsRow).toHaveAttribute('data-linked', '');
     await expect(markedRows).toHaveCount(1);
     await expect(page.getByTestId('input-sheets-per-sig')).not.toBeFocused();
 
-    // A press outside the row ends the mark.
-    await dialog.getByRole('heading').first().click();
+    // Pressing the same part again keeps the mark without a blink.
+    await watchUnmarks();
+    await gathering.click();
+    await expect(sheetsRow).toHaveAttribute('data-linked', '');
+    expect(await unmarks()).toBe(0);
+
+    // A scroll keeps it: a press on the scroller itself (its scrollbar), or a touch that turns
+    // into a scroll. A touch that ends as a tap outside the row ends it.
+    await dialog.locator('[data-q-keep-scroll="options"]').dispatchEvent('pointerdown', { pointerType: 'mouse' });
+    await heading.dispatchEvent('pointerdown', { pointerType: 'touch' });
+    await heading.dispatchEvent('pointercancel', { pointerType: 'touch' });
+    await expect(sheetsRow).toHaveAttribute('data-linked', '');
+    await heading.dispatchEvent('pointerdown', { pointerType: 'touch' });
+    await heading.dispatchEvent('pointerup', { pointerType: 'touch' });
     await expect(markedRows).toHaveCount(0);
 
-    // A second part click marks its own row and only that one.
+    // Focus moving on outside the row ends it.
+    await gathering.click();
+    await expect(sheetsRow).toHaveAttribute('data-linked', '');
+    await page.keyboard.press('Tab');
+    await expect(markedRows).toHaveCount(0);
+
+    // A press outside the row ends it.
+    await gathering.click();
+    await expect(sheetsRow).toHaveAttribute('data-linked', '');
+    await heading.click();
+    await expect(markedRows).toHaveCount(0);
+
+    // A second part click marks its own row and only that one; pressing that part again keeps
+    // the mark on a row that holds focus too.
     await page.getByTestId('impose-preview-sheet').click();
-    await page.getByTestId('impose-preview-sheet-face').locator('[data-part="cells"]').click();
-    await expect(dialog.locator('[data-field="scaling_mode"]')).toHaveAttribute('data-linked', '');
+    const cells = page.getByTestId('impose-preview-sheet-face').locator('[data-part="cells"]');
+    await cells.click();
+    const scalingRow = dialog.locator('[data-field="scaling_mode"]');
+    await expect(scalingRow).toHaveAttribute('data-linked', '');
     await expect(markedRows).toHaveCount(1);
     await expect(page.getByTestId('select-scaling-mode')).toBeFocused();
+    await watchUnmarks();
+    await cells.click();
+    await expect(page.getByTestId('select-scaling-mode')).toBeFocused();
+    await expect(scalingRow).toHaveAttribute('data-linked', '');
+    expect(await unmarks()).toBe(0);
   });
 });
 

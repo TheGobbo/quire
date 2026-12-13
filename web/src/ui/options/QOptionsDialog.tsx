@@ -173,6 +173,8 @@ export function QOptionsDialog<
   // are all off and so never take focus.
   const [jump, setJump] = useState<{ fieldId: string; sectionId: string } | null>(null);
   if (!open && jump) setJump(null);
+  /** True from a press on a preview part until its click has run: focus leaving a row then keeps the mark. */
+  const partPressRef = useRef(false);
   const handledFocusSeqRef = useRef(0);
   const primaryCloseRef = useRef<HTMLDivElement | null>(null);
   const resetBtnWrapRef = useRef<HTMLSpanElement | null>(null);
@@ -311,19 +313,52 @@ export function QOptionsDialog<
   const linkedFieldId = jump && jump.sectionId === state.sectionId ? jump.fieldId : null;
 
   // A row with every control off never takes focus, so no blur ends its mark: the next press or
-  // focus outside the row does.
+  // focus outside the row does. A press on a preview part keeps it (its click moves the mark to the
+  // part's row, so the row does not blink), and so does a scroll: a press on the scroller itself
+  // (its scrollbar) or a touch the browser turns into a scroll, which ends in `pointercancel`.
   useEffect(() => {
     if (!linkedFieldId) return;
-    const release = (ev: Event) => {
+    const outsideRow = (target: EventTarget | null) => {
       const row = scrollRef.current?.querySelector(`[data-field="${CSS.escape(linkedFieldId)}"]`);
-      if (row && ev.target instanceof Node && row.contains(ev.target)) return;
-      setJump(null);
+      return !(row && target instanceof Node && row.contains(target));
     };
-    document.addEventListener('pointerdown', release, true);
-    document.addEventListener('focusin', release, true);
+    let touchPress = false;
+    const onPointerDown = (ev: PointerEvent) => {
+      if (!outsideRow(ev.target) || ev.target === scrollRef.current) return;
+      if (ev.target instanceof Element && ev.target.closest('[data-link]')) {
+        partPressRef.current = true;
+      } else if (ev.pointerType === 'touch') {
+        touchPress = true;
+      } else {
+        setJump(null);
+      }
+    };
+    const onPointerUp = () => {
+      if (touchPress) setJump(null);
+      touchPress = false;
+      // Once the click this press makes has led the mark to the part's row.
+      if (!partPressRef.current) return;
+      globalThis.setTimeout(() => {
+        partPressRef.current = false;
+      }, 0);
+    };
+    const onPointerCancel = () => {
+      touchPress = false;
+      partPressRef.current = false;
+    };
+    const onFocusIn = (ev: FocusEvent) => {
+      if (outsideRow(ev.target) && !partPressRef.current) setJump(null);
+    };
+    document.addEventListener('pointerdown', onPointerDown, true);
+    document.addEventListener('pointerup', onPointerUp, true);
+    document.addEventListener('pointercancel', onPointerCancel, true);
+    document.addEventListener('focusin', onFocusIn, true);
     return () => {
-      document.removeEventListener('pointerdown', release, true);
-      document.removeEventListener('focusin', release, true);
+      partPressRef.current = false;
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      document.removeEventListener('pointerup', onPointerUp, true);
+      document.removeEventListener('pointercancel', onPointerCancel, true);
+      document.removeEventListener('focusin', onFocusIn, true);
     };
   }, [linkedFieldId]);
 
@@ -772,7 +807,7 @@ export function QOptionsDialog<
             }
             onFieldBlur={() => {
               state.setFocusedPart(null);
-              setJump(null);
+              if (!partPressRef.current) setJump(null);
             }}
           />
         </div>
