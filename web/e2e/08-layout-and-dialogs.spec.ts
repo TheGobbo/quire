@@ -285,6 +285,48 @@ test.describe('Pass 1 — Layout Invariants, Dialog Geometry & Unsaved-Work Guar
     }
   });
 
+  // German has the longest rule names; English wraps one of them too.
+  for (const locale of ['en', 'de'] as const) {
+    test(`Smart Typography shows every rule name whole beside its example and count at desktop and laptop widths (${locale})`, async ({
+      page,
+    }) => {
+      await page.addInitScript((l) => window.localStorage.setItem('quire.locale', l), locale);
+      await openStudio(page, { width: 1366, height: 768 });
+      await importEpubFromWelcome(page, 'dialog-exit-rules.epub', SAMPLE_EPUB, 'Dialog Exit Rules');
+      await page.getByTestId('ribbon-tab-edit').click();
+      await page.getByTestId('ribbon-smart-typography').click();
+      const rules = page.getByTestId('edit-rules-pane');
+      await expect(rules).toBeVisible();
+      for (const width of [1366, 1024]) {
+        await page.setViewportSize({ width, height: 768 });
+        const at = `${width} ${locale}`;
+        await dismissVisibleNotices(page);
+        // The panel settles into the new width over a few frames, so the audit is read until it does.
+        await expect.poll(async () => (await auditLayout(page)).clippedControls, { message: `${at}: clipped` }).toEqual([]);
+        // A name on two lines grows its row, so it stays inside the row and the count stays centred.
+        const rows = await rules.locator('[data-testid^="smart-rule-filter-"]').evaluateAll((names) =>
+          names.map((name) => {
+            // The name sits in the row's first cell; the count is the row's last cell.
+            const row = name.parentElement!.parentElement!;
+            const n = name.getBoundingClientRect();
+            const r = row.getBoundingClientRect();
+            const c = row.lastElementChild!.getBoundingClientRect();
+            return {
+              rule: name.dataset.testid,
+              overflow: Math.max(r.top - n.top, n.bottom - r.bottom),
+              countOffset: Math.abs(c.top + c.height / 2 - (r.top + r.height / 2)),
+            };
+          }),
+        );
+        expect(rows.length, at).toBeGreaterThan(1);
+        for (const row of rows) {
+          expect(row.overflow, `${at} ${row.rule}: name inside its row`).toBeLessThanOrEqual(0.5);
+          expect(row.countOffset, `${at} ${row.rule}: count centred on its row`).toBeLessThanOrEqual(1);
+        }
+      }
+    });
+  }
+
   test('Local Native Settings wraps a long theme.css path inside the Advanced section', async ({
     page,
   }, testInfo) => {
