@@ -11,6 +11,7 @@ import initWasm, {
   font_quarantine_reenable,
   font_quarantine_remove,
   font_quarantine_set_owner_in_flight,
+  font_upload_name,
   inspect_font_families,
   normalized_asset_key,
   quire_version,
@@ -131,6 +132,12 @@ const registeredUserFonts = new Map<string, string[] | null>();
 /** Core SHA-256 digest of each registered user font file, keyed like `registeredUserFonts`. */
 const registeredUserFontDigests = new Map<string, string>();
 /**
+ * The name the core upload rule gives each registered font file, keyed like
+ * `registeredUserFonts`. A font stored by an earlier version keeps its raw name; a new upload
+ * collides with it under this name.
+ */
+const registeredUserFontUploadNames = new Map<string, string>();
+/**
  * Digests the host quarantined after a compile crash. A quarantined library font is listed but
  * never handed to the core, so bytes that crash the font parser cannot crash the next boot.
  */
@@ -158,23 +165,39 @@ function registerUserFontFile(s: WasmQuireSession, name: string, bytes: Uint8Arr
   if (quarantinedDigests.has(digest)) {
     registeredUserFonts.set(name, null);
     registeredUserFontDigests.set(name, digest);
+    recordUploadName(name, bytes);
     return null;
   }
   const faces = s.add_user_font_bytes(name, bytes);
   if (faces > 0) {
     registeredUserFonts.set(name, parseFontFamilies(bytes));
     registeredUserFontDigests.set(name, digest);
+    recordUploadName(name, bytes);
   }
   return faces;
+}
+
+function recordUploadName(name: string, bytes: Uint8Array): void {
+  try {
+    registeredUserFontUploadNames.set(name, font_upload_name(name, bytes));
+  } catch {
+    registeredUserFontUploadNames.delete(name);
+  }
 }
 
 function forgetRegisteredFont(name: string): void {
   registeredUserFonts.delete(name);
   registeredUserFontDigests.delete(name);
+  registeredUserFontUploadNames.delete(name);
 }
 
 function findRegisteredFontName(filename: string): string | undefined {
-  return find_colliding_asset_name(Array.from(registeredUserFonts.keys()), filename);
+  const names = Array.from(registeredUserFonts.keys());
+  const found = find_colliding_asset_name(names, filename);
+  if (found !== undefined) return found;
+  const uploadNames = names.map((name) => registeredUserFontUploadNames.get(name) ?? name);
+  const ruled = find_colliding_asset_name(uploadNames, filename);
+  return ruled === undefined ? undefined : names[uploadNames.indexOf(ruled)];
 }
 
 function findRegisteredCraftAsset(
@@ -251,6 +274,7 @@ function rebuildWorkerFonts(
   s.clear_fonts();
   registeredUserFonts.clear();
   registeredUserFontDigests.clear();
+  registeredUserFontUploadNames.clear();
   for (const buf of cachedDefaultFonts) {
     s.add_font_bytes(buf);
   }
@@ -533,16 +557,14 @@ async function handleCall(
     case 'registerUserFont': {
       const [filename, bytes, overwrite = true] = args as [string, Uint8Array, boolean?];
       if (isZipUpload(filename, bytes)) {
+        // The core validated every extracted font and named it by the upload rule, so conflicts
+        // are all that is left to check.
         const extracted = extract_fonts_from_zip(bytes) as ExtractedFontsZip;
         const rawFonts = Array.isArray(extracted?.fonts) ? extracted.fonts : [];
         const skippedVariableCount =
           typeof extracted?.skipped_variable_count === 'number'
             ? extracted.skipped_variable_count
             : 0;
-        if (rawFonts.length === 0) {
-          throw new Error('No valid TTF/OTF/TTC font faces found in ZIP archive');
-        }
-        // The core validated every extracted font, so conflicts are all that is left to check.
         check_font_conflicts(
           rawFonts.flatMap((item) => findRegisteredFontName(item.filename) ?? []),
           overwrite,
@@ -574,9 +596,6 @@ async function handleCall(
             added.push({ filename: item.filename, bytes: owned });
           }
         }
-        if (added.length === 0) {
-          throw new Error('No valid TTF/OTF/TTC font faces found in ZIP archive');
-        }
         return {
           value: {
             families: JSON.parse(s.font_families()) as string[],
@@ -591,26 +610,24 @@ async function handleCall(
         };
       }
 
+      const storedName = font_upload_name(filename, bytes);
       // Quarantined bytes crashed a compile once; never parse them again (`DA-11`).
       if (!quarantinedDigests.has(font_bytes_digest(bytes))) validate_font_upload(bytes);
-      const existing = findRegisteredFontName(filename);
+      const existing = findRegisteredFontName(storedName);
       check_font_conflicts(existing ? [existing] : [], overwrite);
       const previousDigest = existing ? registeredUserFontDigests.get(existing) : undefined;
-      const faces = registerUserFontFile(s, filename, bytes);
-      if (faces === 0) {
-        throw new Error('No valid TTF/OTF/TTC font faces found in file');
-      }
+      registerUserFontFile(s, storedName, bytes);
       const replacedNames: string[] = [];
       const overwroteExisting = existing !== undefined;
-      if (existing && existing !== filename) {
+      if (existing && existing !== storedName) {
         forgetRegisteredFont(existing);
         replacedNames.push(existing);
       }
-      const nextDigest = registeredUserFontDigests.get(filename);
+      const nextDigest = registeredUserFontDigests.get(storedName);
       return {
         value: {
           families: JSON.parse(s.font_families()) as string[],
-          filenames: [filename],
+          filenames: [storedName],
           skippedVariableCount: 0,
           replacedNames,
           overwroteExisting,

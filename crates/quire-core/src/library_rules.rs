@@ -3,13 +3,16 @@
 //! Adapters own the lookups (directory scans and OS stat on native, in-memory maps in the
 //! browser) and pass in what they found. Every upload runs validation first and the conflict
 //! checks second: craft uploads get a [`CraftUpload`] only after validation passes, and fonts are
-//! checked with [`validate_font_upload`] before [`check_font_conflicts`].
+//! checked with [`font_upload_name`] and [`validate_font_upload`] before [`check_font_conflicts`].
+
+use std::collections::HashSet;
 
 use unicode_normalization::UnicodeNormalization;
 
 use crate::error::ErrorCode;
 use crate::images::validate_and_decode_image_asset;
-use crate::typeset::validate_font_for_typst;
+use crate::policy::MAX_SAFE_FILENAME_LEN;
+use crate::typeset::{FontZipExtraction, extract_fonts_from_zip, validate_font_for_typst};
 
 /// Craft-image categories. One asset-ID namespace spans all three.
 pub const CRAFT_CATEGORIES: [&str; 3] = ["initials", "ornaments", "pages"];
@@ -116,6 +119,107 @@ pub fn is_safe_path_segment(segment: &str, max_len: usize, allow_leading_dash: b
         || is_windows_reserved_name(segment))
 }
 
+/// Returns `true` for Unicode bidi override, isolate, and mark characters and the line and
+/// paragraph separators, which can spoof a file extension or break a line inside a file name.
+pub fn is_unsafe_filename_format_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061C}'
+            | '\u{200E}'..='\u{200F}'
+            | '\u{2028}'..='\u{2029}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2066}'..='\u{2069}'
+    )
+}
+
+/// Sanitizes a user-facing upload or download file name while preserving Unicode letters and
+/// digits: drops path separators, control and bidi or line-separator format characters, quotes,
+/// and Windows-forbidden characters, trims spaces and dots, prefixes Windows device names, and
+/// caps the length with the extension kept.
+pub fn sanitize_download_filename(raw: &str) -> String {
+    let base = raw.rsplit(['/', '\\']).next().unwrap_or("file.bin");
+    let cleaned: String = base
+        .chars()
+        .filter(|&c| {
+            !c.is_control()
+                && !is_unsafe_filename_format_char(c)
+                && !matches!(
+                    c,
+                    '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' | '\''
+                )
+        })
+        .collect();
+    let trimmed = cleaned.trim().trim_matches('.');
+    let trimmed = trimmed.trim();
+    if trimmed.is_empty() {
+        return "file.bin".to_string();
+    }
+    let safe = if is_windows_reserved_name(trimmed) {
+        format!("file_{trimmed}")
+    } else {
+        trimmed.to_string()
+    };
+    if safe.chars().count() <= MAX_SAFE_FILENAME_LEN {
+        return safe;
+    }
+    if let Some((stem, ext)) = safe.rsplit_once('.')
+        && !ext.is_empty()
+        && ext.chars().count() <= 16
+    {
+        let max_stem = MAX_SAFE_FILENAME_LEN
+            .saturating_sub(ext.chars().count() + 1)
+            .max(1);
+        let short_stem: String = stem.chars().take(max_stem).collect();
+        let short_stem = short_stem.trim_end_matches(['.', ' ']);
+        let stem_part = if short_stem.is_empty() {
+            "file"
+        } else {
+            short_stem
+        };
+        return format!("{stem_part}.{ext}");
+    }
+    safe.chars().take(MAX_SAFE_FILENAME_LEN).collect()
+}
+
+/// Sanitizes a file name to ASCII letters, digits, `.`, `-`, and `_`, every other character
+/// becoming `_`, then trims dots, prefixes Windows device names, and caps the length with the
+/// extension kept.
+pub fn sanitize_filename(raw: &str) -> String {
+    let base = raw.rsplit(['/', '\\']).next().unwrap_or("file.bin");
+    let cleaned: String = base
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim_matches('.');
+    if trimmed.is_empty() {
+        return "file.bin".to_string();
+    }
+    let mut safe = if is_windows_reserved_name(trimmed) {
+        format!("file_{trimmed}")
+    } else {
+        trimmed.to_string()
+    };
+    if safe.len() <= MAX_SAFE_FILENAME_LEN {
+        return safe;
+    }
+    if let Some((stem, ext)) = safe.rsplit_once('.')
+        && !ext.is_empty()
+        && ext.len() <= 16
+    {
+        let max_stem = MAX_SAFE_FILENAME_LEN.saturating_sub(ext.len() + 1).max(1);
+        let short_stem: String = stem.chars().take(max_stem).collect();
+        safe = format!("{short_stem}.{ext}");
+        return safe;
+    }
+    safe.chars().take(MAX_SAFE_FILENAME_LEN).collect()
+}
+
 /// Validates an asset ID or stored font filename as one safe path segment.
 pub fn validate_asset_id(asset_id: &str) -> Result<(), LibraryRuleError> {
     if is_safe_path_segment(asset_id, MAX_ASSET_ID_BYTES, false) {
@@ -202,6 +306,105 @@ pub fn validate_font_upload(bytes: &[u8]) -> Result<usize, LibraryRuleError> {
     validate_font_for_typst(bytes).map_err(|e| LibraryRuleError::invalid(e.to_string()))
 }
 
+/// The font extension that the first four bytes announce, if any. Faces are parsed later by
+/// [`validate_font_upload`]; this only reads the signature.
+fn sniff_font_ext(bytes: &[u8]) -> Option<&'static str> {
+    match bytes.get(..4)? {
+        b"OTTO" => Some("otf"),
+        b"ttcf" => Some("ttc"),
+        b"\x00\x01\x00\x00" | b"true" | b"typ1" => Some("ttf"),
+        _ => None,
+    }
+}
+
+fn invalid_font_filename() -> LibraryRuleError {
+    LibraryRuleError::invalid(
+        "invalid font filename: must include a non-empty name before the file extension",
+    )
+}
+
+/// The name an uploaded font is stored under, in both runtimes: the upload name made safe by
+/// [`sanitize_download_filename`] (the name Local Native receives over HTTP), in NFC, made ASCII
+/// by [`sanitize_filename`], with a `.ttf`, `.otf`, or `.ttc` extension (the sniffed one when the
+/// name has none of these), and capped at 80 bytes. Fails with `invalid_input` when the bytes
+/// carry no font signature or no name is left before the extension. Apply it at upload only:
+/// fonts stored under an earlier, raw name keep that name.
+pub fn font_upload_name(raw_filename: &str, bytes: &[u8]) -> Result<String, LibraryRuleError> {
+    let upload_name = sanitize_download_filename(raw_filename);
+    let detected_ext = sniff_font_ext(bytes).ok_or_else(|| {
+        LibraryRuleError::invalid("no valid TTF/OTF/TTC font faces found in file")
+    })?;
+    let nfc_name: String = upload_name.nfc().collect();
+    let sanitized = sanitize_filename(&nfc_name);
+    let (raw_stem, orig_ext) = match sanitized.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => (stem, Some(ext.to_ascii_lowercase())),
+        _ => (sanitized.as_str(), None),
+    };
+    let stem = raw_stem.trim_matches(|c: char| c == '.' || c == '-');
+    if stem.is_empty() {
+        return Err(invalid_font_filename());
+    }
+    let final_ext = match orig_ext.as_deref() {
+        Some(ext @ ("ttf" | "otf" | "ttc")) => ext,
+        _ => detected_ext,
+    };
+    let max_stem = MAX_ASSET_ID_BYTES.saturating_sub(final_ext.len() + 1);
+    let stem: String = stem.chars().take(max_stem).collect();
+    let safe_name = format!("{stem}.{final_ext}");
+    validate_asset_id(&safe_name)?;
+    Ok(safe_name)
+}
+
+/// The stored names of one upload's fonts, in order, each by [`font_upload_name`]. A name whose
+/// [`normalized_asset_key`] repeats an earlier one gets the first free `-2`, `-3`, ... suffix.
+fn font_upload_names<'a>(
+    fonts: impl IntoIterator<Item = (&'a str, &'a [u8])>,
+) -> Result<Vec<String>, LibraryRuleError> {
+    let mut seen = HashSet::new();
+    let mut names = Vec::new();
+    for (raw_filename, bytes) in fonts {
+        let name = font_upload_name(raw_filename, bytes)?;
+        if seen.insert(normalized_asset_key(&name)) {
+            names.push(name);
+            continue;
+        }
+        let (stem, ext) = name.rsplit_once('.').unwrap_or((&name, "ttf"));
+        let mut n = 2usize;
+        loop {
+            let suffix = format!("-{n}");
+            let max_stem = MAX_ASSET_ID_BYTES
+                .saturating_sub(ext.len() + 1 + suffix.len())
+                .max(1);
+            let prefix: String = stem.chars().take(max_stem).collect();
+            let trimmed = prefix.trim_end_matches(['.', '-']);
+            let stem_part = if trimmed.is_empty() { "font" } else { trimmed };
+            let candidate = format!("{stem_part}{suffix}.{ext}");
+            if seen.insert(normalized_asset_key(&candidate)) {
+                names.push(candidate);
+                break;
+            }
+            n += 1;
+        }
+    }
+    Ok(names)
+}
+
+/// Extracts the fonts of an uploaded `.zip` and names each one as [`font_upload_name`] names a
+/// single upload, so a font gets the same stored name alone or inside an archive.
+pub fn extract_font_upload_zip(zip_bytes: &[u8]) -> Result<FontZipExtraction, LibraryRuleError> {
+    let mut extracted = extract_fonts_from_zip(zip_bytes).map_err(LibraryRuleError::invalid)?;
+    let names = font_upload_names(
+        extracted
+            .fonts
+            .iter()
+            .map(|font| (font.filename.as_str(), font.bytes.as_slice())),
+    )?;
+    for (font, name) in extracted.fonts.iter_mut().zip(names) {
+        font.filename = name;
+    }
+    Ok(extracted)
+}
+
 /// Fails with `asset_exists`, naming each stored font that an upload collides with, unless
 /// `overwrite`. Call it only after every font of the upload passed [`validate_font_upload`].
 pub fn check_font_conflicts(stored: &[String], overwrite: bool) -> Result<(), LibraryRuleError> {
@@ -258,6 +461,101 @@ mod tests {
                 case.name
             );
         }
+    }
+
+    #[derive(serde::Deserialize)]
+    struct FontNameCase {
+        name: String,
+        magic: String,
+        stored: Option<String>,
+        code: Option<String>,
+    }
+
+    /// The first four bytes of each font container, or of a PNG for "none".
+    fn signature(magic: &str) -> &'static [u8] {
+        match magic {
+            "ttf" => b"\x00\x01\x00\x00",
+            "otf" => b"OTTO",
+            "ttc" => b"ttcf",
+            _ => b"\x89PNG",
+        }
+    }
+
+    #[test]
+    fn font_upload_name_gives_one_cross_os_safe_name_or_invalid_input_for_every_upload() {
+        let cases: Vec<FontNameCase> =
+            serde_json::from_str(include_str!("../tests/fixtures/font_upload_names.json")).unwrap();
+        assert!(cases.len() >= 20);
+        for case in cases {
+            let bytes = signature(&case.magic);
+            let got = font_upload_name(&case.name, bytes).map_err(|e| e.code.as_str());
+            match (&case.stored, &case.code) {
+                (Some(stored), None) => {
+                    assert_eq!(got.as_deref(), Ok(stored.as_str()), "{:?}", case.name);
+                    assert!(is_safe_path_segment(stored, MAX_ASSET_ID_BYTES, false));
+                }
+                (None, Some(code)) => assert_eq!(got, Err(code.as_str()), "{:?}", case.name),
+                _ => panic!("case {:?} needs exactly one of stored or code", case.name),
+            }
+            // Local Native receives an HTTP upload under its `sanitize_download_filename` name.
+            let over_http = font_upload_name(&sanitize_download_filename(&case.name), bytes);
+            assert_eq!(
+                over_http.map_err(|e| e.code.as_str()),
+                got,
+                "{:?}",
+                case.name
+            );
+        }
+    }
+
+    #[test]
+    fn font_upload_names_suffix_each_name_whose_key_repeats_an_earlier_one() {
+        let ttf = signature("ttf");
+        assert_eq!(
+            font_upload_names([("A.ttf", ttf), ("a.ttf", ttf), ("A-2.ttf", ttf)]).unwrap(),
+            ["A.ttf", "a-2.ttf", "A-2-2.ttf"]
+        );
+        assert_eq!(
+            font_upload_names([("CON.ttf", ttf), ("file_CON.ttf", ttf)]).unwrap(),
+            ["file_CON.ttf", "file_CON-2.ttf"]
+        );
+        let long = format!("{}.ttf", "L".repeat(100));
+        let names = font_upload_names([(long.as_str(), ttf), (long.as_str(), ttf)]).unwrap();
+        assert_eq!(names[1], format!("{}-2.ttf", "L".repeat(74)));
+        let err = font_upload_names([("ok.ttf", ttf), ("x.ttf", signature("none"))]).unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidInput);
+        assert_eq!(err.message, "no valid TTF/OTF/TTC font faces found in file");
+    }
+
+    #[test]
+    fn a_font_an_archive_holds_under_a_raw_upload_name_loads_under_that_name() {
+        use crate::archive::{export_project_archive, import_project_archive};
+        use crate::model::{AssetId, LiteraryNode, NodeId, NodeKind, Project, Work};
+
+        let raw = "My:Font v1.ttf";
+        let mut project = Project::from_work(Work {
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Ch 1".into(),
+                blocks: Vec::new(),
+                children: Vec::new(),
+            }],
+            ..Default::default()
+        });
+        project.custom_fonts.insert(raw, "font/ttf", font_bytes());
+        let restored = import_project_archive(&export_project_archive(&project).unwrap()).unwrap();
+        assert!(
+            restored
+                .custom_fonts
+                .items
+                .contains_key(&AssetId(raw.into()))
+        );
+        // The upload rule names only new uploads; a stored font keeps the name it has.
+        assert_eq!(
+            font_upload_name(raw, &font_bytes()).unwrap(),
+            "MyFont_v1.ttf"
+        );
     }
 
     #[test]

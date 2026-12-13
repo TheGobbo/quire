@@ -64,6 +64,7 @@ jobs:
           export function font_bytes_digest() { return ''; }
           export function normalized_asset_key(name) { return name; }
           export function find_colliding_asset_name() { return undefined; }
+          export function font_upload_name(filename) { return filename; }
           export function validate_font_upload() { return 0; }
           export function check_font_conflicts() {}
           export function font_quarantine_promote_dead_owners() { return '{"state_json":"{}","promoted":[],"quarantined":[]}'; }
@@ -83,6 +84,7 @@ jobs:
           export function font_bytes_digest(bytes: Uint8Array): string;
           export function normalized_asset_key(name: string): string;
           export function find_colliding_asset_name(stored: string[], name: string): string | undefined;
+          export function font_upload_name(filename: string, bytes: Uint8Array): string;
           export function validate_font_upload(bytes: Uint8Array): number;
           export function check_font_conflicts(stored: string[], overwrite: boolean): void;
           export function font_quarantine_promote_dead_owners(state_json: string, live_owners_json: string): string;

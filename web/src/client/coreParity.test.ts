@@ -43,6 +43,7 @@ import {
   WasmQuireSession,
   check_font_conflicts,
   find_colliding_asset_name,
+  font_upload_name,
   initSync,
   normalized_asset_key,
   validate_font_upload,
@@ -491,6 +492,24 @@ describe('quire-core mirror parity', () => {
     expect(codeOf(() => check_font_conflicts(['A.ttf'], false))).toBe('asset_exists');
     expect(codeOf(() => check_font_conflicts(['A.ttf'], true))).toBe('ok');
     expect(codeOf(() => validate_font_upload(new Uint8Array([1, 2, 3])))).toBe('invalid_input');
+
+    const signatures: Record<string, number[]> = {
+      ttf: [0, 1, 0, 0],
+      otf: [0x4f, 0x54, 0x54, 0x4f],
+      ttc: [0x74, 0x74, 0x63, 0x66],
+      none: [0x89, 0x50, 0x4e, 0x47],
+    };
+    const uploads = JSON.parse(
+      readRust('crates/quire-core/tests/fixtures/font_upload_names.json'),
+    ) as Array<{ name: string; magic: string; stored?: string; code?: string }>;
+    for (const { name, magic, stored, code } of uploads) {
+      const bytes = new Uint8Array(signatures[magic]);
+      if (stored !== undefined) {
+        expect(font_upload_name(name, bytes), JSON.stringify(name)).toBe(stored);
+      } else {
+        expect(codeOf(() => font_upload_name(name, bytes)), JSON.stringify(name)).toBe(code);
+      }
+    }
 
     const s = new WasmQuireSession();
     try {

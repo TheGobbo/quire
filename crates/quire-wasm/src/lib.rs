@@ -16,8 +16,7 @@ use quire_core::library_rules::{self, LibraryRuleError};
 use quire_core::model::{AssetId, NodeId, QUIRE_VERSION};
 use quire_core::session::{QuireSession, ReplaceManuscriptStageOptions};
 use quire_core::typeset::{
-    ActiveFontRef, FontQuarantineState, extract_fonts_from_zip as core_extract_fonts_from_zip,
-    font_bytes_digest as core_font_bytes_digest,
+    ActiveFontRef, FontQuarantineState, font_bytes_digest as core_font_bytes_digest,
 };
 use quire_import_docx::DocxImporter;
 use quire_import_epub::{EpubImporter, HtmlImporter};
@@ -120,12 +119,12 @@ pub fn quire_version() -> String {
     QUIRE_VERSION.to_string()
 }
 
-/// Extracts validated font files from a `.zip` archive as `{ fonts: [{ filename, bytes }], skipped_variable_count }`.
+/// Extracts validated font files from an uploaded `.zip` archive, each under its stored upload
+/// name, as `{ fonts: [{ filename, bytes }], skipped_variable_count }`.
 #[wasm_bindgen]
 pub fn extract_fonts_from_zip(zip_bytes: &[u8]) -> Result<JsValue, JsValue> {
     install_panic_hook();
-    let extracted = core_extract_fonts_from_zip(zip_bytes)
-        .map_err(|err| session_err(SessionError::InvalidInput(err)))?;
+    let extracted = library_rules::extract_font_upload_zip(zip_bytes).map_err(rule_err)?;
     let result = create_font_zip_result(extracted.skipped_variable_count as f64);
     for font in extracted.fonts {
         push_font_zip_entry(&result, &font.filename, &font.bytes);
@@ -155,6 +154,12 @@ pub fn normalized_asset_key(name: &str) -> String {
 #[wasm_bindgen]
 pub fn find_colliding_asset_name(stored: Vec<String>, name: &str) -> Option<String> {
     library_rules::find_colliding_name(stored.iter().map(String::as_str), name).map(String::from)
+}
+
+/// The name an uploaded font is stored under; throws `invalid_input` when it has none.
+#[wasm_bindgen]
+pub fn font_upload_name(filename: &str, bytes: &[u8]) -> Result<String, JsValue> {
+    library_rules::font_upload_name(filename, bytes).map_err(rule_err)
 }
 
 /// Validates one uploaded font; returns its face count.
