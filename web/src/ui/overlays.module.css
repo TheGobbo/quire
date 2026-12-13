@@ -78,6 +78,7 @@
   border-block-end: var(--q-border-w) solid var(--q-border-subtle);
   background-color: var(--q-bg-chrome);
   background-image: var(--q-grad-bar);
+  box-shadow: var(--q-overlay-edge);
 }
 
 .dialogHeaderText {
@@ -291,13 +292,18 @@
   position: fixed;
   inset: auto;
   /* --q-toast-lift: set by QToastStack to clear an open bottom sheet, or to sit in a dialog's
-     reserved band (see .toastStack[data-q-toast-docked]). */
+     footer row or over the lower edge of its body (see .toastStack[data-q-toast-docked]). */
   inset-block-end: max(calc(var(--q-statusbar-h) + 12px), var(--q-toast-lift, 0px));
-  /* Bottom-start keeps notices off the facing pages (they land over the navigation pane). While a
-     modal dialog is open the stack stays bottom-start inside the band that dialog reserves above its
-     footer, so it never covers a dialog control. */
-  inset-inline-start: var(--q-toast-inline-start, 14px);
-  margin: 0;
+  /* Bottom centre, over the work area where the eye is. The box is the one centred dialogs use
+     (the tutorial rail, --q-guide-lane, takes the right edge). While a modal dialog would be
+     covered, QToastStack sets --q-toast-left and --q-toast-right to centre a lone notice in
+     the free stretch of the dialog's footer row, or, when the row has none, the stack on the
+     dialog over the lower edge of its body just above the footer, so it never covers a dialog
+     action and nothing in the dialog moves. */
+  left: var(--q-toast-left, 0px);
+  right: var(--q-toast-right, var(--q-guide-lane, 0px));
+  width: fit-content;
+  margin: 0 auto;
   padding: 0;
   border: 0;
   background: transparent;
@@ -306,13 +312,14 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
-  /* Wide enough for readable validation messages while staying anchored at the start edge. */
+  /* Wide enough for readable validation messages; a short notice still reads as a notice. */
+  min-width: min(300px, var(--q-toast-max-w, 300px), calc(100vw - 28px));
   max-width: min(var(--q-toast-max-w, var(--q-toast-w)), calc(100vw - 28px));
 }
 
 /* Clear the bottom canvas pill on phones, landscape screens, and narrow desktop windows so
    notices never block page navigation buttons. While a modal dialog is open, the canvas pill is
-   covered by the backdrop, so anchor directly above the bottom edge (or sit in the dialog's band). */
+   covered by the backdrop, so anchor directly above the bottom edge (or sit over the dialog's body). */
 @media (max-width: 900px), (max-height: 500px) {
   .toastStack:not([data-q-dialog-open]) {
     inset-block-end: max(
@@ -339,12 +346,12 @@
   }
 }
 
-/* Docked in an open dialog's band: the exact place, ahead of the viewport-edge minimums above. */
+/* In a dialog's footer row or over its body: the exact place, ahead of the viewport-edge minimums above. */
 .toastStack[data-q-toast-docked] {
   inset-block-end: var(--q-toast-lift);
 }
 
-/* A band too short for the whole stack holds one notice: the newest error, else the newest.
+/* A body too short for the whole stack takes one notice: the newest error, else the newest.
    Dismissing it reveals the next. Ahead of the phone rule above, which shows only the newest. */
 .toastStack[data-q-toast-dock-one]:not(:has(> .toast-danger)) > .toastItem:not(:last-child),
 .toastStack[data-q-toast-dock-one]:has(> .toast-danger) > .toastItem:not(.toast-danger),
@@ -356,57 +363,55 @@
   display: flex;
 }
 
+/* In the free stretch of a dialog's footer row: compact, the height of the row's buttons. */
+.toastStack[data-q-toast-lane] > .toastItem {
+  padding-block: 3px;
+  padding-inline: 12px 4px;
+  font-size: var(--q-text-sm);
+  box-shadow: var(--q-shadow-md);
+}
+
 .toastStack:empty {
   display: none;
-}
-
-/* Band reserved for a docked toast stack (QToastStack sets --q-toast-dock and pins the frame
-   height to --q-toast-dock-frame, so the band comes out of the body and the dialog stays put). */
-.dialogContent[data-q-toast-dock],
-.sheet[data-q-toast-dock] {
-  height: var(--q-toast-dock-frame);
-}
-
-.dialogContent[data-q-toast-dock] > .dialogFooter,
-.sheet[data-q-toast-dock] > .sheetFooter {
-  margin-block-start: var(--q-toast-dock);
-}
-
-.dialogContent[data-q-toast-dock][data-q-toast-dock-end],
-.sheet[data-q-toast-dock][data-q-toast-dock-end] {
-  padding-block-end: var(--q-toast-dock);
 }
 
 .toastStack::backdrop {
   display: none;
 }
 
+/* A notice says itself: tinted by its tone over the surface, with a tone edge on every tone. */
 .toastItem {
+  --q-toast-tone: var(--q-border-strong);
+  --q-toast-tint: transparent;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding-block: 10px;
-  padding-inline: 14px 8px;
+  padding-block: 12px;
+  padding-inline: 16px 10px;
   border-radius: var(--q-radius-md);
-  background: var(--q-bg-surface);
+  background-color: var(--q-bg-surface);
+  background-image: linear-gradient(var(--q-toast-tint), var(--q-toast-tint));
   color: var(--q-ink-primary);
   border: var(--q-border-w) solid var(--q-border-strong);
-  box-shadow: var(--q-shadow-md);
-  font-size: var(--q-text-sm);
+  border-inline-start: 4px solid var(--q-toast-tone);
+  box-shadow: var(--q-shadow-lg);
+  font-size: var(--q-text-md);
+  font-weight: 500;
   line-height: 1.4;
-  animation: q-toast-in var(--q-dur-in) var(--q-ease);
+  animation: q-toast-in var(--q-dur-move) var(--q-ease);
 }
 
 @keyframes q-toast-in {
   from {
     opacity: 0;
-    transform: translateY(6px);
+    transform: translateY(16px) scale(0.98);
   }
 }
 
 .toast-danger {
-  border-inline-start: 4px solid var(--q-danger);
+  --q-toast-tone: var(--q-danger);
+  --q-toast-tint: var(--q-danger-subtle);
 }
 
 @media (pointer: coarse) {
@@ -554,11 +559,13 @@
 }
 
 .toast-ok {
-  border-inline-start: 4px solid var(--q-ok);
+  --q-toast-tone: var(--q-ok);
+  --q-toast-tint: var(--q-ok-subtle);
 }
 
 .toast-warn {
-  border-inline-start: 4px solid var(--q-warn);
+  --q-toast-tone: var(--q-warn);
+  --q-toast-tint: var(--q-warn-subtle);
 }
 
 .toastItem:focus-visible {
@@ -653,6 +660,7 @@
   background-color: var(--q-bg-chrome);
   background-image: var(--q-grad-bar);
   border-block-end: var(--q-border-w) solid var(--q-border-subtle);
+  box-shadow: var(--q-overlay-edge);
 }
 
 .sheetHeaderIcon {

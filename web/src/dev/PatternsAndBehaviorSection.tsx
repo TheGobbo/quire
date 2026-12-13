@@ -192,7 +192,7 @@ export function PatternsAndBehaviorSection({ onRaiseToast }: PatternsAndBehavior
     isDirty,
   );
 
-  // Live readout of real computed --q-toast-lift, the dialog toast dock, and data-q-dialog-open.
+  // Live readout of real computed --q-toast-lift, the stack's place over a dialog, and data-q-dialog-open.
   useLayoutEffect(() => {
     const out = toastTelemetryRef.current;
     if (!out) return;
@@ -206,9 +206,11 @@ export function PatternsAndBehaviorSection({ onRaiseToast }: PatternsAndBehavior
         (c) => getComputedStyle(c).display !== 'none',
       ).length;
       const lift = stack.style.getPropertyValue('--q-toast-lift').trim() || '0px';
-      const dock =
-        document.querySelector<HTMLElement>('[data-q-toast-dock]')?.style.getPropertyValue('--q-toast-dock').trim() ||
-        'none';
+      const dock = stack.hasAttribute('data-q-toast-lane')
+        ? 'in the footer row'
+        : stack.hasAttribute('data-q-toast-docked')
+          ? 'over the dialog body'
+          : 'none';
       const inDialog = stack.hasAttribute('data-q-dialog-open');
       out.textContent = `toasts: ${visible}/${stack.children.length} visible · lift: ${lift} · dock: ${dock}${inDialog ? ' · dialog' : ''}`;
     };
