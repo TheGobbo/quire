@@ -158,6 +158,23 @@ describe('tutorial pieces', () => {
     for (const piece of pieces) expect(render(piece)).not.toMatch(CALLOUT);
   });
 
+  it('points the step button at the step list only while that list is on screen', () => {
+    const button = (html: string) => html.match(/<button[^>]*data-testid="tutorial-step-button"[^>]*>/)?.[0] ?? '';
+    for (const listOpen of [false, true]) {
+      const s = state(1, 0, listOpen);
+      for (const html of [
+        render(createElement(GuideBody, { state: s, actions: ACTIONS, onFold: noop })),
+        render(createElement(PinCard, { state: s, actions: ACTIONS })),
+      ]) {
+        const controls = button(html).match(/aria-controls="([^"]+)"/)?.[1];
+        const listId = html.match(/<ul[^>]*id="([^"]+)"[^>]*data-testid="tutorial-step-list"/)?.[1];
+        expect(button(html)).toContain(`aria-expanded="${listOpen}"`);
+        expect(controls).toBe(listOpen ? listId : undefined);
+        if (listOpen) expect(controls).toBeTruthy();
+      }
+    }
+  });
+
   it('marks exactly the setting values a step asks for, in its task and in its rows', () => {
     const valueText = (html: string) =>
       [...html.matchAll(/<(strong|span) class="[^"]*value[^"]*">([^<]*)<\/\1>/g)].map((m) => m[2]);

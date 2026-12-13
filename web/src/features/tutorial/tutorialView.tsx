@@ -190,6 +190,9 @@ export function TaskText({ text, values = [] }: { text: string; values?: readonl
   );
 }
 
+/** One placement renders the guide at a time, so the step list's id is unique on the page. */
+const STEP_LIST_ID = 'tutorial-step-list';
+
 function StepButton({ state, actions }: { state: GuideState; actions: GuideActions }) {
   const { t } = useI18n();
   return (
@@ -199,6 +202,7 @@ function StepButton({ state, actions }: { state: GuideState; actions: GuideActio
       className={styles.stepButton}
       title={t('tutorial.allSteps')}
       ariaExpanded={state.listOpen}
+      ariaControls={state.listOpen ? STEP_LIST_ID : undefined}
       testId="tutorial-step-button"
       onClick={actions.toggleList}
     >
@@ -237,6 +241,7 @@ export function StepList({ index, onJump }: { index: number; onJump: (index: num
     <ul
       className={styles.stepList}
       role="listbox"
+      id={STEP_LIST_ID}
       aria-label={t('tutorial.allSteps')}
       data-testid="tutorial-step-list"
     >
