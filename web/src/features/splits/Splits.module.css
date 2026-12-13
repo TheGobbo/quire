@@ -78,8 +78,8 @@
 }
 
 .groupBracketLinked {
-  border-color: var(--q-accent);
-  color: var(--q-accent);
+  border-color: var(--q-figure-accent);
+  color: var(--q-figure-accent);
 }
 
 .sugRail {
@@ -142,7 +142,7 @@
 }
 
 .segmentLinked {
-  outline: 2px solid var(--q-accent);
+  outline: 2px solid var(--q-figure-accent);
   outline-offset: -1px;
   z-index: 2;
 }
@@ -212,6 +212,14 @@
 .leafCellLinked {
   background: color-mix(in srgb, var(--q-figure-accent) 18%, transparent);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--q-figure-accent) 55%, transparent);
+}
+
+/* The linked chapter on a bar too dense for one cell per chapter: drawn over its book. */
+.leafMark {
+  position: absolute;
+  inset-block: 0;
+  pointer-events: none;
+  z-index: 3;
 }
 
 .excludedNotch {

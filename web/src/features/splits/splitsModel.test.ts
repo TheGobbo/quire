@@ -4,6 +4,7 @@ import {
   applySuggestedSplits,
   buildLeafGroupMap,
   canSplitHereAtLeaf,
+  checkBoundaryLegality,
   computeLegalPositions,
   draftToSpecs,
   excludeBookFromDraft,
@@ -107,5 +108,59 @@ describe('splitsModel', () => {
     const excluded = excludeBookFromDraft(suggested, 1, leaves);
     expect(excluded.books).toHaveLength(1);
     expect([...excluded.excludedIds]).toEqual([3, 4]);
+  });
+
+  it('lists exactly the boundaries the legality check accepts, for any split, exclusion and grouping', () => {
+    let seed = 7;
+    const rand = () => {
+      seed = (seed * 1103515245 + 12345) % 2147483648;
+      return seed / 2147483648;
+    };
+    for (let round = 0; round < 200; round += 1) {
+      const count = 2 + Math.floor(rand() * 18);
+      const leaves = makeLeaves(count);
+      const excluded = new Set(leaves.filter(() => rand() < 0.3).map((l) => l.node.id));
+      const splits = leaves.flatMap((_, i) => (i > 0 && rand() < 0.25 ? [i] : []));
+      const groupMap = buildLeafGroupMap(
+        leaves.map((l, i) => ({
+          node_id: l.node.id,
+          weight_pages: 1,
+          pages: 1,
+          group_id: rand() < 0.2 ? null : Math.floor(i / 3),
+          group_title: `Part ${Math.floor(i / 3)}`,
+        })),
+      );
+      for (const keepGroups of [false, true]) {
+        for (let h = 0; h < splits.length; h += 1) {
+          const expected: number[] = [];
+          for (let b = 0; b <= count; b += 1) {
+            if (checkBoundaryLegality(b, h, splits, leaves, excluded, keepGroups, groupMap) === 'ok') {
+              expected.push(b);
+            }
+          }
+          expect(computeLegalPositions(h, splits, leaves, excluded, keepGroups, groupMap)).toEqual(
+            expected,
+          );
+        }
+      }
+    }
+  });
+
+  it('finds the legal positions of a handle in time linear in the chapters it divides', () => {
+    const leaves = makeLeaves(3000);
+    let lookups = 0;
+    const excluded = new Set([10, 11, 12]);
+    const counting: ReadonlySet<number> = {
+      ...excluded,
+      size: excluded.size,
+      has: (id: number) => {
+        lookups += 1;
+        return excluded.has(id);
+      },
+    } as ReadonlySet<number>;
+    const legal = computeLegalPositions(0, [1500], leaves, counting, false, new Map());
+    // Boundaries 1..2999, less the two inside the excluded run.
+    expect(legal).toHaveLength(2999 - 2);
+    expect(lookups).toBeLessThanOrEqual(3 * leaves.length);
   });
 });

@@ -1,5 +1,6 @@
 import { expect, type Page, test } from './test';
-import { openStudio } from './helpers';
+import { buildSampleEpub } from './fixtures';
+import { importEpubFromWelcome, openStudio } from './helpers';
 
 interface AuditReport {
   clippedControls: Array<{ testId: string | null; reason: string; text: string }>;
@@ -205,5 +206,75 @@ test.describe('Chapter Boundaries, Untitled Labels & Structure Decision', () => 
       window.localStorage.setItem('quire.locale', 'en');
       document.documentElement.dataset.theme = 'light';
     });
+  });
+
+  test('Split into Books reads a long book without loading the Studio tree, keeps its bar lighter than the book, marks what the pointer is on and draws suggested splits on their handles', async ({
+    page,
+  }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await openStudio(page, { width: 1366, height: 860 });
+    const title = 'Two Hundred Forty Chapters';
+    await importEpubFromWelcome(
+      page,
+      'long.epub',
+      buildSampleEpub({ title, chapters: 240, paragraphsPerChapter: 2 }),
+      title,
+    );
+    await page.getByTestId('ribbon-tab-structure').click();
+    const treeRows = page.locator('[data-testid^="tree-node-"]');
+    await expect(treeRows.first()).toBeVisible();
+    const windowedRows = await treeRows.count();
+
+    // The dialog places all 240 chapters; the Studio's tree keeps its window.
+    await page.getByTestId('ribbon-split-books').click();
+    const dialog = page.getByTestId('split-books-dialog');
+    await expect(page.getByTestId('splits-summary')).toContainText('240 ch', { timeout: 30_000 });
+    expect(await treeRows.count()).toBe(windowedRows);
+
+    const target = dialog.getByTestId('split-target-pages');
+    await target.fill('48');
+    await target.blur();
+    const suggest = page.getByTestId('split-suggest');
+    await expect(suggest).toBeEnabled({ timeout: 30_000 });
+    await suggest.click();
+    await expect(page.getByTestId('split-segment-3')).toBeVisible();
+    const bar = page.getByTestId('split-volume-bar');
+    await expect(bar).not.toHaveAttribute('aria-busy', 'true', { timeout: 30_000 });
+
+    // One node per chapter would grow the bar with the book; it grows with its width instead.
+    expect(await bar.locator('*').count()).toBeLessThan(240);
+
+    // A suggested split that is in place sits on its handle's line.
+    await expect
+      .poll(() =>
+        bar.evaluate((el) => {
+          const centre = (n: Element) => {
+            const r = n.getBoundingClientRect();
+            return r.left + r.width / 2;
+          };
+          const lines = [...el.querySelectorAll('[data-testid^="split-handle-"] [class*="handleLine"]')].map(centre);
+          const filled = [...el.querySelectorAll('[class*="sugDiamondFilled"]')].map(centre);
+          if (lines.length === 0 || filled.length !== lines.length) return Number.POSITIVE_INFINITY;
+          return Math.max(...lines.map((x, i) => Math.abs(x - filled[i])));
+        }),
+      )
+      .toBeLessThanOrEqual(0.5);
+
+    // The bar marks the book the pointer is on, which a click there opens.
+    const segment = await page.getByTestId('split-segment-2').boundingBox();
+    expect(segment).not.toBeNull();
+    await page.mouse.move(segment!.x + segment!.width / 2, segment!.y + segment!.height - 4);
+    await expect(page.getByTestId('split-segment-2')).toHaveClass(/segmentLinked/);
+    await page.mouse.move(segment!.x + segment!.width / 2, segment!.y - 120);
+    await expect(page.getByTestId('split-segment-2')).not.toHaveClass(/segmentLinked/);
+
+    // A chapter row marks its chapter on the bar even where chapters are too narrow for a cell.
+    await dialog.locator('[data-testid^="split-node-"]').nth(2).hover();
+    await expect(page.getByTestId('split-bar-linked-leaf')).toBeVisible();
+
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await dialog.getByTestId('dialog-dirty-discard').click();
+    await expect(dialog).toBeHidden();
+    expect(await treeRows.count()).toBe(windowedRows);
   });
 });

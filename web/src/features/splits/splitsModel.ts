@@ -293,7 +293,10 @@ export function checkBoundaryLegality(
   return 'ok';
 }
 
-/** Lists every legal leaf boundary index for handle `handleIdx` in ascending order. */
+/**
+ * Lists every legal leaf boundary index for handle `handleIdx` in ascending order: the boundaries
+ * `checkBoundaryLegality` calls `'ok'`, found in one pass over the two books the handle divides.
+ */
 export function computeLegalPositions(
   handleIdx: number,
   splitIndices: readonly number[],
@@ -305,14 +308,16 @@ export function computeLegalPositions(
   const prevStart = handleIdx === 0 ? 0 : splitIndices[handleIdx - 1];
   const nextEnd =
     handleIdx + 1 < splitIndices.length ? splitIndices[handleIdx + 1] : leaves.length;
+  const printedTotal = bookPrintedCount(prevStart, nextEnd, leaves, excludedIds);
   const out: number[] = [];
+  let printedBefore = 0;
   for (let b = prevStart + 1; b < nextEnd; b += 1) {
-    if (
-      checkBoundaryLegality(b, handleIdx, splitIndices, leaves, excludedIds, keepGroups, groupMap) ===
-      'ok'
-    ) {
-      out.push(b);
-    }
+    const leftExcluded = excludedIds.has(leaves[b - 1].node.id);
+    if (!leftExcluded) printedBefore += 1;
+    if (printedBefore === 0 || printedBefore === printedTotal) continue;
+    if (leftExcluded && excludedIds.has(leaves[b].node.id)) continue;
+    if (keepGroups && splitInsideGroup(b, leaves, groupMap) !== null) continue;
+    out.push(b);
   }
   return out;
 }
