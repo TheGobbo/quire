@@ -759,7 +759,7 @@ fn chapter_heading_font_ornament_tracking_and_glyph_coverage_contracts() {
     assert!(
         heading_rules_slice.contains("#align(start)[")
             && heading_rules_slice
-                .contains("#image(\"/assets/orn.png\", width: 32.000mm, height: 8.000mm")
+                .contains("#block(image(\"/assets/orn.png\", width: 32.000mm, height: 8.000mm")
             && !heading_rules_slice.contains("width: 100%, height: 8"),
         "Left heading ornament must use explicit mm width inside #align(start):\n{heading_rules_slice}"
     );
@@ -853,10 +853,10 @@ fn chapter_heading_font_ornament_tracking_and_glyph_coverage_contracts() {
     );
     assert!(
         novb_markup.contains(
-            "#image(\"/assets/novb.svg\", width: 8.000mm, height: 8.000mm, fit: \"contain\")"
+            "#block(image(\"/assets/novb.svg\", width: 8.000mm, height: 8.000mm, fit: \"contain\"))"
         ) && !novb_markup.contains("box(width: auto")
             && !novb_markup.contains("#context { let img = image(\"/assets/novb.svg\""),
-        "dim-less ornament must fall back to uniform square fit_contain #image without #context:\n{novb_markup}"
+        "dim-less ornament must fall back to a uniform square fit_contain block image without #context:\n{novb_markup}"
     );
 
     // 5. Cursive / RTL zero-tracking guard: RTL direction OR cursive-joining heading title emits `tracking: 0pt`.
