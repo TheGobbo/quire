@@ -1,4 +1,4 @@
-import { createElement } from 'react';
+import { createElement, type ReactNode } from 'react';
 import type {
   ImageAlignment,
   ImageBounds,
@@ -13,12 +13,11 @@ import {
   stepRotation,
 } from '@/features/panels/artworkFraming';
 import type { I18nContextValue, Translate } from '@/i18n';
-import { type OptionsSectionDef, QButton, QOptionsNote } from '@/ui';
-import { AlignCenter, AlignLeft, AlignRight, RotateCcw, RotateCw } from '@/ui/icons';
+import { type OptionsFieldDef, type OptionsSectionDef, QButton } from '@/ui';
+import { RotateCcw, RotateCw } from '@/ui/icons';
 import {
   computeCropRect,
   cropPixelDimensions,
-  type ImageControlTab,
   type ImageDrafts,
   type ImagePreviewLink,
   type ImageSpecValues,
@@ -47,6 +46,12 @@ export interface IllustrationsOptionsContext {
   onStepCommit: (patch: ImageSpecPatch) => void;
   onDraft: (drafts: ImageDrafts) => void;
   onCropHitMaxChange: (hitMax: boolean) => void;
+  /** The zoned Width track; the dialog owns its drafts and hover links. */
+  widthTrack: ReactNode;
+  /** The Resolution meter and the natural-size cap switch. */
+  resolution: ReactNode;
+  /** The DPI badge, echoed beside the crop size: cropping changes the resolution too. */
+  dpiBadge: ReactNode;
 }
 
 export type IllustrationsSection = OptionsSectionDef<
@@ -54,23 +59,16 @@ export type IllustrationsSection = OptionsSectionDef<
   ImagePreviewLink,
   ImageStageView
 >;
+type IllustrationsField = OptionsFieldDef<ImageSpecValues, ImagePreviewLink, ImageStageView>;
 
 const TONE_STEP = 0.05;
 
-function sectionNote(text: string | null) {
-  return text
-    ? createElement(
-        'div',
-        { className: styles.sectionNote },
-        createElement(QOptionsNote, { note: { text } }),
-      )
-    : null;
-}
-
 /**
- * Illustrations sections (`Layout`, `Crop`, `Tone`) for `QOptionsDialog`. Every control applies
- * live; Tone sliders bind `ContractBounds.image` through `boundKey`. A section whose controls are
- * off dims them once and says why once, at its end.
+ * Illustrations sections for `QOptionsDialog`, one per stage view: `Page` holds what places the
+ * picture on the page (placement, width, resolution, caption) and `Image` what changes the
+ * picture itself (crop and tone). Every control applies live; Tone sliders bind
+ * `ContractBounds.image` through `boundKey`. A group whose controls are off dims them once and
+ * says why once.
  */
 export function buildIllustrationsSections(
   ctx: IllustrationsOptionsContext,
@@ -90,12 +88,15 @@ export function buildIllustrationsSections(
     onStepCommit,
     onDraft,
     onCropHitMaxChange,
+    widthTrack,
+    resolution,
+    dpiBadge,
   } = ctx;
   const { isSvg, isHidden, isUnreadable } = flags;
   const zoomBounds = imageBounds.zoom;
 
   // A hidden or unreadable image turns off alignment, caption, crop, and tone. The stage already
-  // marks it, so Layout dims without a sentence; Crop and Tone say why at their end.
+  // marks it, so Page dims without a sentence; the Crop and Tone groups say why.
   const layoutOff = isHidden || isUnreadable;
   const offReason = isUnreadable
     ? t('images.unreadable')
@@ -122,274 +123,304 @@ export function buildIllustrationsSections(
     Math.abs(values.offsetX) > 0.01 ||
     Math.abs(values.offsetY) > 0.01;
   const atSmallestCrop = cropHitMax || values.zoom >= zoomBounds.max - 1e-4;
-  const cropReason = offReason ?? (atSmallestCrop ? t('images.cropMin') : null);
   const toneReason = offReason ?? (isSvg ? t('images.toneVector') : null);
   const cropOff = () => layoutOff;
   const toneOff = () => Boolean(toneReason);
 
-  const layoutSection: IllustrationsSection = {
-    id: 'layout' satisfies ImageControlTab,
-    label: t('images.tabLayout'),
-    railTestId: 'image-tab-layout',
-    items: [
-      {
-        id: 'placement',
-        label: t('images.placement'),
-        control: 'segment',
-        part: 'placement',
-        testId: 'image-placement-control',
-        options: [
-          {
-            value: 'inline',
-            label: t('images.placementInline'),
-            title: t('images.placementInlineTip'),
-          },
-          {
-            value: 'full_page_plate',
-            label: t('images.placementPlateShort'),
-            title: t('images.placementPlateTip'),
-          },
-          {
-            value: 'hidden',
-            label: t('images.placementHidden'),
-            title: t('images.placementHiddenTip'),
-          },
-        ],
-        get: (v) => v.placement,
-        set: (next) => {
-          onFollowView('page');
-          onCommit({ placement: next as ImagePlacement });
-          return {};
+  const pageFields: IllustrationsField[] = [
+    {
+      id: 'placement',
+      label: t('images.placement'),
+      control: 'segment',
+      part: 'placement',
+      testId: 'image-placement-control',
+      options: [
+        {
+          value: 'inline',
+          label: t('images.placementInline'),
+          title: t('images.placementInlineTip'),
         },
-      },
-      {
-        id: 'plateFit',
-        label: t('images.fit'),
-        control: 'segment',
-        part: 'fit',
-        testId: 'image-plate-fit-control',
-        show: (v) => v.placement === 'full_page_plate',
-        off: () => isUnreadable,
-        options: [
-          { value: 'margins', label: t('images.fitMargins'), title: t('images.fitMarginsTip') },
-          { value: 'contain', label: t('images.fitContain'), title: t('images.fitContainTip') },
-          { value: 'cover', label: t('images.fitCover'), title: t('images.fitCoverTip') },
-        ],
-        get: (v) => v.plateFit,
-        set: (next) => {
-          onFollowView('page');
-          onCommit({ plate_fit: next as PageArtworkFit });
-          return {};
+        {
+          value: 'full_page_plate',
+          label: t('images.placementPlateShort'),
+          title: t('images.placementPlateTip'),
         },
-      },
-      {
-        id: 'alignment',
-        label: t('images.alignment'),
-        control: 'segment',
-        part: 'align',
-        testId: 'image-alignment-control',
-        show: (v) => v.placement !== 'full_page_plate',
-        off: () => layoutOff,
-        options: [
-          {
-            value: 'left',
-            label: t('images.alignLeft'),
-            icon: createElement(AlignLeft, { size: 13 }),
-          },
-          {
-            value: 'center',
-            label: t('images.alignCenter'),
-            icon: createElement(AlignCenter, { size: 13 }),
-          },
-          {
-            value: 'right',
-            label: t('images.alignRight'),
-            icon: createElement(AlignRight, { size: 13 }),
-          },
-        ],
-        get: (v) => v.alignment,
-        set: (next) => {
-          onFollowView('page');
-          onCommit({ alignment: next as ImageAlignment });
-          return {};
+        {
+          value: 'hidden',
+          label: t('images.placementHidden'),
+          title: t('images.placementHiddenTip'),
         },
+      ],
+      get: (v) => v.placement,
+      set: (next) => {
+        onFollowView('page');
+        onCommit({ placement: next as ImagePlacement });
+        return {};
       },
-      {
-        // The caption field draws its own label line: the usage badge and the refusal note sit on it.
-        id: 'caption',
-        ariaLabel: t('images.caption'),
-        control: 'custom',
-        part: 'caption',
-        wide: true,
-        off: () => layoutOff,
-        render: ({ disabled }) =>
-          createElement(IllustrationsCaptionField, {
-            item,
-            captions,
+    },
+    {
+      id: 'plateFit',
+      label: t('images.fit'),
+      control: 'segment',
+      part: 'fit',
+      testId: 'image-plate-fit-control',
+      show: (v) => v.placement === 'full_page_plate',
+      off: () => isUnreadable,
+      options: [
+        { value: 'margins', label: t('images.fitMargins'), title: t('images.fitMarginsTip') },
+        { value: 'contain', label: t('images.fitContain'), title: t('images.fitContainTip') },
+        { value: 'cover', label: t('images.fitCover'), title: t('images.fitCoverTip') },
+      ],
+      get: (v) => v.plateFit,
+      set: (next) => {
+        onFollowView('page');
+        onCommit({ plate_fit: next as PageArtworkFit });
+        return {};
+      },
+    },
+    {
+      id: 'alignment',
+      label: t('images.alignment'),
+      control: 'segment',
+      part: 'align',
+      testId: 'image-alignment-control',
+      show: (v) => v.placement !== 'full_page_plate',
+      off: () => layoutOff,
+      options: [
+        { value: 'left', label: t('images.alignLeft') },
+        { value: 'center', label: t('images.alignCenter') },
+        { value: 'right', label: t('images.alignRight') },
+      ],
+      get: (v) => v.alignment,
+      set: (next) => {
+        onFollowView('page');
+        onCommit({ alignment: next as ImageAlignment });
+        return {};
+      },
+    },
+    {
+      // The caption field draws its own label line: the usage badge and the refusal note sit on it.
+      id: 'caption',
+      ariaLabel: t('images.caption'),
+      control: 'custom',
+      part: 'caption',
+      wide: true,
+      off: () => layoutOff,
+      render: ({ disabled }) =>
+        createElement(IllustrationsCaptionField, {
+          item,
+          captions,
+          disabled,
+          onEdit: () => onFollowView('page'),
+        }),
+    },
+  ];
+
+  const cropFields: IllustrationsField[] = [
+    {
+      id: 'rotation',
+      label: t('images.rotation'),
+      control: 'custom',
+      part: 'rotation',
+      off: cropOff,
+      render: ({ disabled }) =>
+        createElement(
+          'div',
+          { className: styles.rotationGroup },
+          createElement(QButton, {
+            variant: 'secondary',
+            size: 'xs',
+            icon: createElement(RotateCcw, { size: 13 }),
             disabled,
-            onEdit: () => onFollowView('page'),
+            ariaLabel: t('images.rotateCcw'),
+            title: t('images.rotateCcw'),
+            testId: 'image-rotate-ccw',
+            onClick: () => {
+              onFollowView('image');
+              onCommit({ rotation: stepRotation(values.rotation, -1) });
+            },
           }),
-      },
-    ],
-  };
-
-  const cropSection: IllustrationsSection = {
-    id: 'crop' satisfies ImageControlTab,
-    label: t('images.tabCrop'),
-    railTestId: 'image-tab-crop',
-    items: [
-      {
-        id: 'rotation',
-        label: t('images.rotation'),
-        control: 'custom',
-        part: 'rotation',
-        off: cropOff,
-        render: ({ disabled }) =>
           createElement(
-            'div',
-            { className: styles.rotationGroup },
-            createElement(QButton, {
+            'span',
+            {
+              className: `${styles.rotationAngle} q-mono`,
+              'data-testid': 'image-rotation-value',
+            },
+            t('images.rotationAngle', { deg: rotationDegrees(values.rotation) }),
+          ),
+          createElement(QButton, {
+            variant: 'secondary',
+            size: 'xs',
+            icon: createElement(RotateCw, { size: 13 }),
+            disabled,
+            ariaLabel: t('images.rotateCw'),
+            title: t('images.rotateCw'),
+            testId: 'image-rotate-cw',
+            onClick: () => {
+              onFollowView('image');
+              onCommit({ rotation: stepRotation(values.rotation, 1) });
+            },
+          }),
+        ),
+    },
+    {
+      id: 'crop',
+      label: t('images.tabCrop'),
+      control: 'custom',
+      part: 'crop',
+      off: cropOff,
+      render: ({ disabled }) =>
+        createElement(
+          'div',
+          { className: styles.cropReadoutGroup },
+          createElement(
+            'span',
+            {
+              className: `${styles.cropPxReadout} q-mono`,
+              'data-testid': 'image-crop-px',
+            },
+            cropPx
+              ? t('images.pixelSize', {
+                  width: formatNumber(cropPx.width, 0),
+                  height: formatNumber(cropPx.height, 0),
+                })
+              : '',
+          ),
+          createElement(
+            QButton,
+            {
               variant: 'secondary',
               size: 'xs',
-              icon: createElement(RotateCcw, { size: 13 }),
-              disabled,
-              ariaLabel: t('images.rotateCcw'),
-              title: t('images.rotateCcw'),
-              testId: 'image-rotate-ccw',
+              disabled: disabled || !cropModified,
+              title: t('images.cropResetTip'),
+              testId: 'image-crop-reset',
               onClick: () => {
                 onFollowView('image');
-                onCommit({ rotation: stepRotation(values.rotation, -1) });
+                onCropHitMaxChange(false);
+                onCommit({ zoom: zoomBounds.default, offset_x: 0, offset_y: 0 });
               },
-            }),
-            createElement(
-              'span',
-              {
-                className: `${styles.rotationAngle} q-mono`,
-                'data-testid': 'image-rotation-value',
-              },
-              t('images.rotationAngle', { deg: rotationDegrees(values.rotation) }),
-            ),
-            createElement(QButton, {
-              variant: 'secondary',
-              size: 'xs',
-              icon: createElement(RotateCw, { size: 13 }),
-              disabled,
-              ariaLabel: t('images.rotateCw'),
-              title: t('images.rotateCw'),
-              testId: 'image-rotate-cw',
-              onClick: () => {
-                onFollowView('image');
-                onCommit({ rotation: stepRotation(values.rotation, 1) });
-              },
-            }),
+            },
+            t('common.reset'),
           ),
+        ),
+    },
+  ];
+
+  const toneFields: IllustrationsField[] = [
+    {
+      id: 'grayscale',
+      label: t('images.grayscale'),
+      title: t('images.grayscaleTip'),
+      control: 'switch',
+      part: 'tone',
+      testId: 'image-grayscale-switch',
+      off: toneOff,
+      get: (v) => v.grayscale,
+      set: (next) => {
+        onCommit({ grayscale: Boolean(next) });
+        return {};
       },
-      {
-        id: 'crop',
-        label: t('images.tabCrop'),
-        control: 'custom',
-        part: 'crop',
-        off: cropOff,
-        render: ({ disabled }) =>
-          createElement(
-            'div',
-            { className: styles.cropReadoutGroup },
-            createElement(
-              'span',
-              {
-                className: `${styles.cropPxReadout} q-mono`,
-                'data-testid': 'image-crop-px',
-              },
-              cropPx
-                ? t('images.pixelSize', {
-                    width: formatNumber(cropPx.width, 0),
-                    height: formatNumber(cropPx.height, 0),
-                  })
-                : '',
-            ),
-            createElement(
-              QButton,
-              {
-                variant: 'secondary',
-                size: 'xs',
-                disabled: disabled || !cropModified,
-                title: t('images.cropResetTip'),
-                testId: 'image-crop-reset',
-                onClick: () => {
-                  onFollowView('image');
-                  onCropHitMaxChange(false);
-                  onCommit({ zoom: zoomBounds.default, offset_x: 0, offset_y: 0 });
-                },
-              },
-              t('common.reset'),
-            ),
-          ),
+    },
+    {
+      id: 'contrast',
+      boundKey: 'contrast',
+      label: t('images.contrast'),
+      title: t('images.contrastTip'),
+      control: 'slider',
+      step: TONE_STEP,
+      part: 'tone',
+      testId: 'image-slider-contrast',
+      off: toneOff,
+      displayValue: (value) => `${formatNumber(value, 2, 2)}×`,
+      get: (v) => v.contrast,
+      set: (next) => {
+        const contrast = Number(next);
+        onDraft({ contrast });
+        onStepCommit({ contrast });
+        return {};
       },
-    ],
-    after: () => sectionNote(cropReason),
+    },
+    {
+      id: 'brightness',
+      boundKey: 'brightness',
+      label: t('images.brightness'),
+      title: t('images.brightnessTip'),
+      control: 'slider',
+      step: TONE_STEP,
+      part: 'tone',
+      testId: 'image-slider-brightness',
+      off: toneOff,
+      displayValue: (value) =>
+        value > 0 ? `+${formatNumber(value, 2, 2)}` : formatNumber(value, 2, 2),
+      get: (v) => v.brightness,
+      set: (next) => {
+        const brightness = Number(next);
+        onDraft({ brightness });
+        onStepCommit({ brightness });
+        return {};
+      },
+    },
+  ];
+
+  const [placement, plateFit, alignment, caption] = pageFields;
+  const [rotation, cropBase] = cropFields;
+  // Cropping to the smallest frame is allowed, so it is a note on the crop row, not an off state.
+  const crop: IllustrationsField = {
+    ...cropBase,
+    after: () => dpiBadge,
+    note: () => (!offReason && atSmallestCrop ? { text: t('images.cropMin') } : null),
+    notePlacement: 'below',
   };
 
-  const toneSection: IllustrationsSection = {
-    id: 'tone' satisfies ImageControlTab,
-    label: t('images.tabTone'),
-    railTestId: 'image-tab-tone',
-    items: [
-      {
-        id: 'grayscale',
-        label: t('images.grayscale'),
-        title: t('images.grayscaleTip'),
-        control: 'switch',
-        part: 'tone',
-        testId: 'image-grayscale-switch',
-        off: toneOff,
-        get: (v) => v.grayscale,
-        set: (next) => {
-          onCommit({ grayscale: Boolean(next) });
-          return {};
+  return [
+    {
+      id: 'page' satisfies ImageStageView,
+      label: t('images.viewPage'),
+      railTestId: 'image-tab-page',
+      items: [
+        placement,
+        plateFit,
+        alignment,
+        {
+          id: 'width',
+          ariaLabel: t('images.widthPercent'),
+          control: 'custom',
+          part: 'width',
+          wide: true,
+          // The track dims itself and says why it holds; a second dim here would stack.
+          render: () => widthTrack,
         },
-      },
-      {
-        id: 'contrast',
-        boundKey: 'contrast',
-        label: t('images.contrast'),
-        title: t('images.contrastTip'),
-        control: 'slider',
-        step: TONE_STEP,
-        part: 'tone',
-        testId: 'image-slider-contrast',
-        off: toneOff,
-        displayValue: (value) => `${formatNumber(value, 2, 2)}×`,
-        get: (v) => v.contrast,
-        set: (next) => {
-          const contrast = Number(next);
-          onDraft({ contrast });
-          onStepCommit({ contrast });
-          return {};
+        {
+          id: 'resolution',
+          ariaLabel: t('images.resolution'),
+          control: 'custom',
+          part: 'cap',
+          wide: true,
+          render: () => resolution,
         },
-      },
-      {
-        id: 'brightness',
-        boundKey: 'brightness',
-        label: t('images.brightness'),
-        title: t('images.brightnessTip'),
-        control: 'slider',
-        step: TONE_STEP,
-        part: 'tone',
-        testId: 'image-slider-brightness',
-        off: toneOff,
-        displayValue: (value) =>
-          value > 0 ? `+${formatNumber(value, 2, 2)}` : formatNumber(value, 2, 2),
-        get: (v) => v.brightness,
-        set: (next) => {
-          const brightness = Number(next);
-          onDraft({ brightness });
-          onStepCommit({ brightness });
-          return {};
+        caption,
+      ],
+    },
+    {
+      id: 'image' satisfies ImageStageView,
+      label: t('images.viewImage'),
+      railTestId: 'image-tab-image',
+      items: [
+        {
+          kind: 'group',
+          id: 'crop',
+          label: t('images.tabCrop'),
+          off: () => offReason ?? false,
+          fields: [rotation, crop],
         },
-      },
-    ],
-    after: () => sectionNote(toneReason),
-  };
-
-  return [layoutSection, cropSection, toneSection];
+        {
+          kind: 'group',
+          id: 'tone',
+          label: t('images.tabTone'),
+          off: () => toneReason ?? false,
+          fields: toneFields,
+        },
+      ],
+    },
+  ];
 }

@@ -205,6 +205,7 @@ export function ReplaceAllDialog({
           {/* Fixed-height source ZIP subtitle slot */}
           <p
             className={styles.raZipDesc}
+            data-testid="replace-all-source-zip"
             style={{ visibility: report.source_zip_name ? 'visible' : 'hidden' }}
           >
             {report.source_zip_name || '\u00a0'}

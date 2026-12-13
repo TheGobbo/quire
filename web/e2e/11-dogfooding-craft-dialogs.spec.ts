@@ -1,15 +1,68 @@
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { expect, test } from './test';
+import { expect, type Page, test } from './test';
 import { buildSampleEpub, buildSamplePdf, buildSamplePng, loadGrandChronicleEpub } from './fixtures';
-import { importEpubFromWelcome, importPdfFromWelcome, openOptionsSection, openStudio } from './helpers';
+import {
+  closeTutorialGuide,
+  importEpubFromWelcome,
+  importPdfFromWelcome,
+  openOptionsSection,
+  openStudio,
+  startTutorialFromWelcome,
+} from './helpers';
 
 const TUTORIAL_EPUB = readFileSync(
   resolve(dirname(fileURLToPath(import.meta.url)), '../public/samples/canterville-ghost.epub'),
 );
 
 const GRAND_CHRONICLE = loadGrandChronicleEpub();
+
+type TipWatchWindow = Window & { __tipWatch?: { observer: MutationObserver; shown: string[] } };
+
+/**
+ * Runs `move`, then watches the page for `ms` (past the tip delay) and fails if a hover tip showed
+ * at any moment, even one that came and went between two checks. A tip already up when the watch
+ * starts may close; only a tip that opens or changes text counts.
+ */
+async function expectNoTipWhile(page: Page, move: () => Promise<void>, ms = 1_000) {
+  await page.evaluate(() => {
+    const win = window as TipWatchWindow;
+    win.__tipWatch?.observer.disconnect();
+    const shown: string[] = [];
+    const tipOf = (node: Node) => {
+      const el = node instanceof Element ? node : node.parentElement;
+      return (
+        el?.closest('[data-testid="hover-tooltip"]') ?? el?.querySelector('[data-testid="hover-tooltip"]') ?? null
+      );
+    };
+    const observer = new MutationObserver((records) => {
+      for (const record of records) {
+        const nodes = record.type === 'childList' ? [...record.addedNodes] : [record.target];
+        for (const node of nodes) {
+          const tip = tipOf(node);
+          if (tip) shown.push(tip.textContent ?? '');
+        }
+      }
+    });
+    observer.observe(document.documentElement, { childList: true, characterData: true, subtree: true });
+    win.__tipWatch = { observer, shown };
+  });
+  await move();
+  const shown = await page.evaluate(
+    (watchMs) =>
+      new Promise<string[]>((resolve) => {
+        window.setTimeout(() => {
+          const watch = (window as TipWatchWindow).__tipWatch!;
+          watch.observer.disconnect();
+          resolve(watch.shown);
+        }, watchMs);
+      }),
+    ms,
+  );
+  expect(shown).toEqual([]);
+  await expect(page.getByTestId('hover-tooltip')).toHaveCount(0);
+}
 
 const BOILERPLATE_AND_SCENE_EPUB = buildSampleEpub({
   title: 'The Bindery Manual',
@@ -233,6 +286,24 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
     await page.getByTestId('spread-page-1').dblclick();
     await expect(page.getByTestId('page-design-dialog')).toBeVisible();
     await page.getByTestId('page-design-dialog').getByRole('button', { name: 'Close', exact: true }).click();
+    await expect(page.getByTestId('page-design-dialog')).toBeHidden();
+
+    // An open Edit Review group row inside "Book 1" keeps its container path tip.
+    await page.getByTestId('ribbon-tab-edit').click();
+    await page.getByTestId('ribbon-smart-typography').click();
+    const smart = page.getByTestId('smart-typography-dialog');
+    await expect(smart.getByTestId('edit-totals')).toContainText(/changes/, { timeout: 30_000 });
+    const nestedGroup = smart.locator('[role="treeitem"][data-q-tip]').first();
+    await expect(nestedGroup).toHaveAttribute('data-q-tip', 'Book 1');
+    if ((await nestedGroup.getAttribute('aria-expanded')) !== 'true') {
+      await nestedGroup.locator('[data-testid^="edit-group-"]').click();
+    }
+    await expect(nestedGroup).toHaveAttribute('aria-expanded', 'true');
+    await page.mouse.move(0, 0);
+    await nestedGroup.hover();
+    await expect(page.getByTestId('hover-tooltip')).toHaveText('Book 1', { timeout: 2_000 });
+    await page.keyboard.press('Escape');
+    await expect(smart).toBeHidden();
   });
 
   test('Imposition Options disables Single Booklet above 64 sheets, previews Front/Back/Signatures, and Signatures Map toggles uniform 4-sheet signatures without flicker', async ({
@@ -345,13 +416,13 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
     await page.getByTestId('btn-settings').click();
     await expect(page.getByTestId('settings-dialog')).toBeVisible();
     if (testInfo.project.name === 'local-native') {
-      await openOptionsSection(page, 'mcp', 'settings-dialog');
+      await openOptionsSection(page, 'advanced', 'settings-dialog');
       await expect(page.getByTestId('settings-mcp-url-block')).toContainText('codex mcp add quire');
       await page.getByTestId('mcp-provider-antigravity').click();
       await expect(page.getByTestId('settings-mcp-url-block')).toContainText('serverUrl');
       await page.getByTestId('mcp-provider-claude').click();
       await expect(page.getByTestId('settings-mcp-url-block')).toContainText('claude mcp add');
-      await openOptionsSection(page, 'customTheme', 'settings-dialog');
+      await openOptionsSection(page, 'advanced', 'settings-dialog');
       await expect(page.getByTestId('settings-upload-theme-css')).toBeVisible();
       await expect(page.getByTestId('settings-download-theme-template')).toBeVisible();
     }
@@ -540,7 +611,11 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
     const imgDialog = page.getByTestId('images-dialog');
     await expect(imgDialog).toBeVisible();
     await expect(imgDialog).toContainText('150 DPI');
-    await expect(imgDialog).toContainText('200+ DPI recommended');
+    const stageNotice = imgDialog.getByTestId('image-dpi-hint');
+    await stageNotice.hover();
+    await expect(page.getByTestId('hover-tooltip')).toContainText('200+ DPI recommended', {
+      timeout: 2_000,
+    });
     await expect(imgDialog).not.toContainText('300 DPI');
     await imgDialog.getByRole('button', { name: 'Close' }).click();
     await expect(imgDialog).toBeHidden();
@@ -600,7 +675,7 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
     ].join('\n');
 
     try {
-      await openOptionsSection(page, 'customTheme', 'settings-dialog');
+      await openOptionsSection(page, 'advanced', 'settings-dialog');
       await page.getByTestId('settings-theme-file-input').setInputFiles({
         name: 'theme.css',
         mimeType: 'text/css',
@@ -620,7 +695,7 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
         .poll(async () => readResolvedAccent())
         .toEqual({ color: 'rgb(144, 202, 249)', fill: 'rgb(21, 101, 192)' });
     } finally {
-      await openOptionsSection(page, 'customTheme', 'settings-dialog');
+      await openOptionsSection(page, 'advanced', 'settings-dialog');
       const resetBtn = page.getByTestId('settings-reset-theme-css');
       if (await resetBtn.isVisible().catch(() => false)) {
         await resetBtn.click();
@@ -865,9 +940,67 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
     expect(await dispatchWheel(headingSelect, { deltaY: -120, ctrlKey: true })).toBe(true);
     await expect(headingSelect).toContainText(/Left/i);
 
-    // Plain wheel on QNumberInput must not change value or preventDefault; Ctrl+wheel steps by 1 step and clamps.
+    // A plain wheel scrolls past or over a QNumberInput, and steps it only once the mouse has
+    // travelled onto it and rested; Ctrl+wheel steps by 1 step at once and clamps.
     const topSpace = page.getByTestId('input-chapter-top-space');
+    const armedTopSpace = page.locator('[data-wheel-armed]', { has: topSpace });
     await expect(topSpace).toHaveValue('14');
+    expect(await dispatchWheel(topSpace, { deltaY: -120, ctrlKey: false })).toBe(false);
+    await expect(topSpace).toHaveValue('14');
+    // The mouse travels onto the field and the wheel rolls on at once, as when a sheet bottoms out
+    // under the pointer (a dispatched wheel scrolls nothing): every notch stays a scroll.
+    const notchesTaken = await topSpace.evaluate((el) => {
+      const box = el.getBoundingClientRect();
+      const clientY = box.top + box.height / 2;
+      for (const clientX of [box.left + 4, box.left + 12]) {
+        el.dispatchEvent(
+          new PointerEvent('pointermove', { pointerType: 'mouse', clientX, clientY, bubbles: true }),
+        );
+      }
+      let taken = 0;
+      for (let i = 0; i < 4; i += 1) {
+        const ev = new WheelEvent('wheel', { deltaY: 120, bubbles: true, cancelable: true });
+        el.dispatchEvent(ev);
+        if (ev.defaultPrevented) taken += 1;
+      }
+      return taken;
+    });
+    expect(notchesTaken).toBe(0);
+    await expect(topSpace).toHaveValue('14');
+    await expect(armedTopSpace).toHaveCount(0);
+    // The mouse travels onto the field and rests: it takes the wheel.
+    const topSpaceBox = (await topSpace.boundingBox())!;
+    const onField = {
+      x: topSpaceBox.x + topSpaceBox.width / 2,
+      y: topSpaceBox.y + topSpaceBox.height / 2,
+    };
+    await page.mouse.move(topSpaceBox.x + 2, onField.y);
+    await page.mouse.move(onField.x, onField.y, { steps: 3 });
+    await expect(armedTopSpace).toHaveCount(1);
+    expect(await dispatchWheel(topSpace, { deltaY: -120, ctrlKey: false })).toBe(true);
+    await expect(topSpace).toHaveValue('16');
+    expect(await dispatchWheel(topSpace, { deltaY: 120, ctrlKey: false })).toBe(true);
+    await expect(topSpace).toHaveValue('14');
+    // A scroll that does not hold the field (the preview pane) leaves it armed.
+    await page
+      .getByTestId('book-options-preview')
+      .evaluate((el) => el.dispatchEvent(new Event('scroll')));
+    await expect(armedTopSpace).toHaveCount(1);
+    expect(await dispatchWheel(topSpace, { deltaY: -120, ctrlKey: false })).toBe(true);
+    await expect(topSpace).toHaveValue('16');
+    expect(await dispatchWheel(topSpace, { deltaY: 120, ctrlKey: false })).toBe(true);
+    await expect(topSpace).toHaveValue('14');
+    // A scroll of the sheet that holds the field ends the rest until the mouse travels again.
+    await bookDialog
+      .locator('[data-q-slot="options-scroll"]')
+      .evaluate((el) => el.dispatchEvent(new Event('scroll')));
+    await expect(armedTopSpace).toHaveCount(0);
+    expect(await dispatchWheel(topSpace, { deltaY: -120, ctrlKey: false })).toBe(false);
+    await expect(topSpace).toHaveValue('14');
+    await page.mouse.move(onField.x + 6, onField.y, { steps: 3 });
+    await expect(armedTopSpace).toHaveCount(1);
+    await page.mouse.move(0, 0);
+    await expect(armedTopSpace).toHaveCount(0);
     expect(await dispatchWheel(topSpace, { deltaY: -120, ctrlKey: false })).toBe(false);
     await expect(topSpace).toHaveValue('14');
 
@@ -916,6 +1049,8 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
     await page.getByTestId('creep-mode-control').getByRole('radio', { name: /Auto/i }).click();
     const creepInput = page.getByTestId('input-creep-mm');
     await expect(creepInput).toHaveAttribute('readonly', '');
+    // Auto fills in the creep the core computes for this book; read the field once it has.
+    await expect(creepInput).not.toHaveValue('0');
     const beforeReadOnly = await creepInput.inputValue();
     expect(await dispatchWheel(creepInput, { deltaY: -120, ctrlKey: true })).toBe(false);
     await expect(creepInput).toHaveValue(beforeReadOnly);
@@ -943,5 +1078,53 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
     await expect(captionInput).toBeFocused();
     await imgDialog.getByRole('button', { name: 'Close' }).click();
     await expect(imgDialog).toBeHidden();
+  });
+  test('hover tips show beside lists that sit in the layout and stay off while a menu floats open', async ({
+    page,
+  }) => {
+    await openStudio(page, { width: 1280, height: 800 });
+    await startTutorialFromWelcome(page);
+    const tip = page.getByTestId('hover-tooltip');
+
+    // The open step list sits in the guide, so the guide's other controls keep their tips.
+    await page.getByTestId('tutorial-step-button').click();
+    await expect(page.getByTestId('tutorial-step-list')).toBeVisible();
+    await page.getByTestId('tutorial-close').hover();
+    await expect(tip).toBeVisible({ timeout: 2_000 });
+    // The step button names the list it opened, so its own tip stays off that list.
+    await expectNoTipWhile(page, () => page.getByTestId('tutorial-step-button').hover());
+    await page.keyboard.press('Escape');
+    await closeTutorialGuide(page);
+
+    // Beside the Illustrations subject list, the DPI badge shows its advice above itself.
+    await page.getByTestId('ribbon-tab-edit').click();
+    await page.getByTestId('ribbon-open-images').click();
+    const imgDialog = page.getByTestId('images-dialog');
+    await expect(imgDialog.getByTestId('images-rail-list')).toBeVisible();
+    const badge = imgDialog.getByTestId('image-dpi-badge');
+    await badge.hover();
+    await expect(tip).toContainText('200+ DPI recommended', { timeout: 2_000 });
+    const tipBox = (await tip.boundingBox())!;
+    const badgeBox = (await badge.boundingBox())!;
+    expect(tipBox.y + tipBox.height).toBeLessThanOrEqual(badgeBox.y);
+    await imgDialog.getByRole('button', { name: 'Close' }).click();
+    await expect(imgDialog).toBeHidden();
+
+    // While a select's list floats open, neither its trigger nor another control shows a tip.
+    await page.getByTestId('ribbon-tab-typeset').click();
+    const trim = page.getByTestId('select-trim-preset');
+    await trim.hover();
+    await expect(tip).toBeVisible({ timeout: 2_000 });
+    await trim.click();
+    await expect(page.locator('[data-q-slot="select-content"]')).toBeVisible();
+    const other = (await page.getByTestId('btn-more-typeset-options').boundingBox())!;
+    await expectNoTipWhile(page, () =>
+      page.mouse.move(other.x + other.width / 2, other.y + other.height / 2, { steps: 5 }),
+    );
+    const trimBox = (await trim.boundingBox())!;
+    await expectNoTipWhile(page, () =>
+      page.mouse.move(trimBox.x + trimBox.width - 4, trimBox.y + trimBox.height / 2, { steps: 5 }),
+    );
+    await page.keyboard.press('Escape');
   });
 });

@@ -722,7 +722,11 @@ export function IllustrationsStage({
                           width={Math.max(0, boundary.width * imageBox.w - 2)}
                           height={Math.max(0, boundary.height * imageBox.h - 2)}
                           fill="none"
-                          stroke="var(--q-guide-nonprint)"
+                          stroke={
+                            isPreviewLinkActive(linked, 'cap') || isPreviewLinkActive(linked, 'width')
+                              ? 'var(--q-figure-accent)'
+                              : 'var(--q-guide-nonprint)'
+                          }
                           strokeWidth={
                             isPreviewLinkActive(linked, 'cap') || isPreviewLinkActive(linked, 'width')
                               ? '2.2'

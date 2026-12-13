@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { FLOATING_MENU_SELECTORS } from './QOverlays';
 import { useTopLayer } from './topLayer';
 import styles from './overlays.module.css';
 
@@ -44,7 +45,7 @@ function hasActiveFloatingControl(): boolean {
   if (document.querySelector(EXPANDED_POPUP_TRIGGER_SELECTORS)) return true;
   if (document.querySelector('[data-dragging]')) return true;
 
-  const menus = document.querySelectorAll<HTMLElement>('[role="listbox"], [role="menu"]');
+  const menus = document.querySelectorAll<HTMLElement>(FLOATING_MENU_SELECTORS);
   for (const menu of menus) {
     if (menu.hidden) continue;
     const rect = menu.getBoundingClientRect();
@@ -52,6 +53,22 @@ function hasActiveFloatingControl(): boolean {
   }
 
   return false;
+}
+
+/**
+ * Whether `el` is an expanded trigger whose `aria-controls` names a list or menu now on screen.
+ * Its tip would sit over the options it just opened. A trigger that controls anything else (a
+ * panel, a section body, a tree group) keeps its tip while expanded.
+ */
+function opensVisibleList(el: Element): boolean {
+  if (el.getAttribute('aria-expanded') !== 'true') return false;
+  const ids = el.getAttribute('aria-controls')?.split(/\s+/).filter(Boolean) ?? [];
+  return ids.some((id) => {
+    const list = document.getElementById(id);
+    if (!list?.matches('[role="listbox"], [role="menu"]')) return false;
+    const rect = list.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  });
 }
 
 function shouldPreferAbove(el: Element): boolean {
@@ -140,6 +157,7 @@ export function HoverTipLayer() {
       }
       const text = el.getAttribute('data-q-tip')?.trim();
       if (!text) return;
+      if (opensVisibleList(el)) return;
       const box = el.getBoundingClientRect();
       if (box.width === 0 && box.height === 0) return;
       // A thin target (a line across a figure) or a large one (a whole figure) anchors its tip at
@@ -172,10 +190,8 @@ export function HoverTipLayer() {
       if (suppressedTarget && !suppressedTarget.isConnected) {
         suppressedTarget = null;
       }
-      if (hasActiveFloatingControl()) {
-        clear();
-        return;
-      }
+      // No document-wide floating check here: it costs the size of the document on every
+      // crossing. showFor asks once the delay ends, and dropFloatingCovered clears a shown tip.
       const el = findTipTarget(e.target);
       if (el && el === suppressedTarget) return;
       if (el === activeTarget) return;
@@ -214,9 +230,6 @@ export function HoverTipLayer() {
         }
         return;
       }
-      if ((activeTarget !== null || timer !== null) && hasActiveFloatingControl()) {
-        clear();
-      }
       if (e.pointerType === 'touch') return;
       const moved = e.clientX !== lastX || e.clientY !== lastY;
       lastX = e.clientX;
@@ -228,7 +241,7 @@ export function HoverTipLayer() {
       if (!moved || stillTarget === null) return;
       // The pointer moved over the element that onOver skipped because it arrived by layout.
       const el = findTipTarget(e.target);
-      if (el === stillTarget && el !== suppressedTarget && !hasActiveFloatingControl()) {
+      if (el === stillTarget && el !== suppressedTarget) {
         stillTarget = null;
         arm(el);
       }
@@ -319,21 +332,23 @@ export function HoverTipLayer() {
       clear();
     };
 
+    // A menu, list or drag that starts while a tip is up or pending clears it. Every way one
+    // starts changes the DOM or toggles a popover, so these events replace a check per move.
+    const dropFloatingCovered = () => {
+      if ((activeTarget !== null || timer !== null) && hasActiveFloatingControl()) {
+        clear();
+      }
+    };
     const observer =
-      typeof MutationObserver !== 'undefined'
-        ? new MutationObserver(() => {
-            if ((activeTarget !== null || timer !== null) && hasActiveFloatingControl()) {
-              clear();
-            }
-          })
-        : null;
+      typeof MutationObserver !== 'undefined' ? new MutationObserver(dropFloatingCovered) : null;
 
     observer?.observe(document.body, {
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ['aria-expanded', 'data-open', 'data-dragging'],
+      attributeFilter: ['aria-expanded', 'data-open', 'data-dragging', 'hidden'],
     });
+    document.addEventListener('toggle', dropFloatingCovered, true);
 
     document.addEventListener('pointerover', onOver, true);
     document.addEventListener('pointerout', onOut, true);
@@ -352,6 +367,7 @@ export function HoverTipLayer() {
       clear();
       suppressedTarget = null;
       observer?.disconnect();
+      document.removeEventListener('toggle', dropFloatingCovered, true);
       document.removeEventListener('pointerover', onOver, true);
       document.removeEventListener('pointerout', onOut, true);
       document.removeEventListener('pointermove', onMove, true);
