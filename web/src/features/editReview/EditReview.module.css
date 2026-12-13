@@ -26,6 +26,8 @@
   align-items: center;
   gap: 6px;
   min-height: 26px;
+  /* A row grows to a two-line rule name instead of shrinking under it in the scrolling list. */
+  flex-shrink: 0;
   padding: 2px 6px;
   border-radius: var(--q-radius-xs);
   cursor: pointer;
@@ -61,12 +63,13 @@
   color: inherit;
   font: inherit;
   font-size: var(--q-text-xs);
+  line-height: var(--q-leading-xs);
   text-align: start;
   cursor: pointer;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  /* A rule name wraps onto a second line rather than losing its end. */
+  white-space: normal;
+  overflow-wrap: break-word;
 }
 
 .ruleFilterBtn:focus-visible {
@@ -76,10 +79,11 @@
   border-radius: var(--q-radius-xs);
 }
 
+/* A rule's example uses the change list's glyph chips, so both read the same. */
 .rulePair {
-  font-family: var(--q-font-mono);
-  font-size: 0.7rem;
-  color: var(--q-ink-muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   white-space: nowrap;
   flex-shrink: 0;
 }
@@ -676,26 +680,33 @@
   text-align: end;
 }
 
+/* The change takes the room it needs before the surrounding book text, which gives way with an
+   ellipsis. A fixed share of the row would cut the pair once the row's action label grows with the
+   locale. */
 .changePairCell {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  flex-shrink: 0;
-  max-width: 65%;
+  flex: 0 1 auto;
+  min-width: 0;
   overflow: hidden;
 }
 
+/* Glyph chips set the marks in the book face at a size where a straight and a curly quote differ
+   at a glance. */
 .glyphBoxBefore,
 .glyphBoxAfter {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 18px;
-  padding: 1px 5px;
+  min-width: 24px;
+  height: 24px;
+  box-sizing: border-box;
+  padding: 0 6px;
   border-radius: var(--q-radius-xs);
-  font-family: var(--q-font-mono);
-  font-size: 0.72rem;
-  line-height: 1.25;
+  font-family: var(--q-font-serif);
+  font-size: var(--q-text-lg);
+  line-height: 1;
   white-space: nowrap;
 }
 
@@ -719,7 +730,7 @@
 
 .changeArrow {
   color: var(--q-ink-muted);
-  font-size: 0.7rem;
+  font-size: var(--q-text-sm);
   flex-shrink: 0;
 }
 
@@ -779,6 +790,13 @@
   border-block-start: 1px solid var(--q-border-subtle);
   background: var(--q-bg-chrome);
   flex-shrink: 0;
+}
+
+/* The apply label grows with the locale and the change count: it wraps inside its button rather
+   than running past the panel edge. */
+.reviewFooter > button {
+  white-space: normal;
+  text-align: center;
 }
 
 @media (pointer: coarse) {

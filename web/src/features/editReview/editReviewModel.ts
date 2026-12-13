@@ -4,6 +4,8 @@ import type {
   NodeMatchCount,
   NodeSummary,
   NodeTypographyCount,
+  ReplaceReport,
+  ReplaceTextOptions,
   RuleSamplePair,
   SampleLocationKind,
   SmartRule,
@@ -215,7 +217,13 @@ export function extractSampleOccurrences(sample: TypographyDiffSample): SampleOc
     const marks: EditTextMark[] = [];
     if (blockIndex !== null) {
       if (seg.marks && seg.marks.length > 0) {
-        for (const m of seg.marks) {
+        // The leaves partition the change's text in order, so each leaf expects its own slice.
+        const leafTotal = seg.marks.reduce((sum, m) => sum + (m.end - m.start), 0);
+        let consumed = 0;
+        for (const [i, m] of seg.marks.entries()) {
+          const expect =
+            leafTotal === seg.text.length ? seg.text.slice(consumed, consumed + (m.end - m.start)) : undefined;
+          consumed += m.end - m.start;
           marks.push({
             key,
             nodeId: sample.node_id,
@@ -226,6 +234,9 @@ export function extractSampleOccurrences(sample: TypographyDiffSample): SampleOc
             end: m.end,
             plainStart: seg.plain_start,
             plainEnd: seg.plain_end,
+            expect,
+            after: seg.after,
+            continuation: i > 0,
             skipped: false,
             current: false,
           });
@@ -240,6 +251,8 @@ export function extractSampleOccurrences(sample: TypographyDiffSample): SampleOc
           end: seg.plain_end,
           plainStart: seg.plain_start,
           plainEnd: seg.plain_end,
+          expect: seg.text,
+          after: seg.after,
           skipped: false,
           current: false,
         });
@@ -274,6 +287,8 @@ export function buildChapterMarks(
   if (activeNodeId === null || samples.length === 0) return {};
   const out: Record<number, EditTextMark[]> = {};
   for (const sample of samples) {
+    // Titles get no marks: Text view draws the title in its header, outside the marked blocks, so
+    // the result view does not show title changes.
     if (sample.node_id !== activeNodeId || sample.block_index == null) continue;
     const occs = extractSampleOccurrences(sample);
     for (const occ of occs) {
@@ -337,6 +352,94 @@ export function collectOccurrenceKeys(samples: readonly TypographyDiffSample[]):
     }
   }
   return keys;
+}
+
+/** One page of a node's dry-run samples, with the node's sample total. */
+export interface SamplePage<T> {
+  samples: T[];
+  total: number;
+}
+
+/**
+ * Reads every page of a sample window, so a caller that needs the whole node (Text view marks,
+ * skip validation) never acts on the first page alone. `null` when any page fails.
+ */
+export async function fetchAllSamplePages<T>(
+  fetchPage: (offset: number) => Promise<SamplePage<T> | null>,
+  isCancelled: () => boolean = () => false,
+): Promise<T[] | null> {
+  const all: T[] = [];
+  while (true) {
+    const page = await fetchPage(all.length);
+    if (isCancelled() || !page) return null;
+    all.push(...page.samples);
+    if (page.samples.length === 0 || all.length >= page.total) return all;
+  }
+}
+
+/**
+ * Quick Find's report with every match of the open chapter. The first read keeps the query's
+ * scope, because it carries the scope-wide counts; later pages are scoped to the chapter alone, so
+ * each costs one chapter, not the whole scope. A superseded run stops after its current page, and
+ * a run that stops or fails keeps the first page.
+ */
+export async function readChapterMatches(
+  replaceText: (opts: ReplaceTextOptions) => Promise<ReplaceReport | null>,
+  query: Omit<ReplaceTextOptions, 'dryRun' | 'samples'>,
+  chapterId: number,
+  pageSize: number,
+  isCancelled: () => boolean,
+): Promise<ReplaceReport | null> {
+  const first = await replaceText({
+    ...query,
+    dryRun: true,
+    samples: { node_id: chapterId, offset: 0, limit: pageSize },
+  });
+  if (!first) return null;
+  const total = first.samples_total ?? first.samples.length;
+  if (first.samples.length === 0 || first.samples.length >= total || isCancelled()) return first;
+  const rest = await fetchAllSamplePages(async (offset) => {
+    const page = await replaceText({
+      ...query,
+      scopeNodeIds: [chapterId],
+      dryRun: true,
+      samples: { node_id: chapterId, offset: first.samples.length + offset, limit: pageSize },
+    });
+    return page ? { samples: page.samples, total: total - first.samples.length } : null;
+  }, isCancelled);
+  return rest ? { ...first, samples: [...first.samples, ...rest] } : first;
+}
+
+/**
+ * Counts applies. A chapter read that started before the latest apply read the text the apply
+ * changed, so `guard()` taken when the read starts says it is stale once another apply lands.
+ */
+export function createApplyEpoch(): { bump: () => void; guard: () => () => boolean } {
+  let epoch = 0;
+  return {
+    bump: () => {
+      epoch += 1;
+    },
+    guard: () => {
+      const startedAt = epoch;
+      return () => startedAt !== epoch;
+    },
+  };
+}
+
+/**
+ * What Text view does with its marks while the open chapter's samples load. Marks are keyed by
+ * block index, so another chapter's marks would land on this chapter's blocks: they go at once.
+ * The same chapter keeps its marks through a rescan, so they do not flicker.
+ */
+export function chapterMarksAction(
+  loaded: { key: string; nodeId: number } | null,
+  wantedKey: string | null,
+  activeNodeId: number | null,
+): 'build' | 'keep' | 'clear' {
+  if (wantedKey === null) return 'clear';
+  if (loaded?.key === wantedKey) return 'build';
+  return loaded !== null && loaded.nodeId === activeNodeId ? 'keep' : 'clear';
 }
 
 /** Returns the distinct node IDs referenced by `skippedKeys`. */
