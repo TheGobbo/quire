@@ -3,6 +3,7 @@ import { useI18n } from '@/i18n';
 import { IMPORT_ACCEPT } from '@/state/store/helpers';
 import { useStudioSelector } from '@/state/studioStore';
 import { useTopLayer } from '@/ui';
+import { TutorialBurst } from './TutorialBurst';
 import { TutorialPhoneDock } from './TutorialDock';
 import { TutorialRing } from './TutorialRing';
 import { useTutorial } from './TutorialRuntime';
@@ -84,16 +85,17 @@ export function TutorialBottom() {
 }
 
 /**
- * Always mounted, so open dialogs keep it usable: the ring, the strip at a dialog's foot, and the
- * Finish card's file picker, which must outlive the tutorial it closes.
+ * Always mounted, so open dialogs keep it usable: the ring, the strip at a dialog's foot, the
+ * finish celebration, and the Finish card's file picker, which must outlive the tutorial it closes.
  */
 export function TutorialLayer() {
   const { t } = useI18n();
-  const { placement, pickerRef } = useTutorial();
+  const { placement, pickerRef, burst, endBurst } = useTutorial();
   const importDroppedFiles = useStudioSelector((s) => s.importDroppedFiles);
   return (
     <div data-testid="tutorial-layer-host">
       <TutorialRing />
+      {burst !== null && <TutorialBurst key={burst} onDone={endBurst} />}
       {placement.surface === 'strip' && placement.stripLayer && <TutorialStrip layered />}
       <input
         ref={pickerRef}

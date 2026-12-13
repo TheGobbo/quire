@@ -20,7 +20,8 @@ import {
 } from '@/features/panels/inspectorWarnings';
 import { defaultTranslator } from '@/i18n';
 import { createStudioStore } from '@/state/store/createStudioStore';
-import { STUDIO_READ_CHAPTER_OPTS, TUTORIAL_BOOK_URL } from '@/state/store/helpers';
+import type { InspectorNudgeState } from '@/state/store/types';
+import { selectTextDraftCount, STUDIO_READ_CHAPTER_OPTS, TUTORIAL_BOOK_URL } from '@/state/store/helpers';
 import { createMockClient } from '@/state/store/testHarness';
 import { WasmQuireSession, initSync } from '@/wasm-pkg/quire_wasm.js';
 import { SAMPLE_MANIFEST as M } from './manifest';
@@ -28,8 +29,10 @@ import {
   firstChapterId,
   impositionKey,
   latchRows,
+  rowsSkipped,
   markerRemoved,
   STEPS,
+  TRIM_SPOTLIGHT,
   type CheckContext,
   type StepId,
   type TutorialSlice,
@@ -279,12 +282,21 @@ class Walk {
     return report;
   }
 
-  openModal(kind: 'bookOptions' | 'imposeOptions') {
+  openModal(kind: 'bookOptions' | 'imposeOptions' | 'commandPalette') {
     this.set({ activeModal: { kind } });
   }
 
   closeModal() {
     this.set({ activeModal: null });
+  }
+
+  /** Search's Trim size: search closes, the Typeset tab opens, and a beat later the trim preset lights up. */
+  chooseTrimInSearch() {
+    this.set({ activeModal: null, ribbonTab: 'typeset' });
+  }
+
+  trimLightsUp() {
+    this.set({ spotlight: { selector: TRIM_SPOTLIGHT, label: 'Trim preset' } });
   }
 
   /** Book Options writes the layout without a recompile, so the compile is dropped. */
@@ -315,8 +327,21 @@ class Walk {
     this.set({ inspectorOpenSections: [...this.s.inspectorOpenSections, 'trailing'] });
   }
 
-  /** Apply Nudge: the nudge, then the store recompiles and rereads the settings. */
-  applyNudge(): NudgeReport {
+  /** The listed short page's link: the canvas shows that page's spread. */
+  showShortPage(index = 0) {
+    const page = this.s.diagnostics!.short_trailing_pages[index].page;
+    this.set({ canvasView: 'spread', activeSpreadPage: page });
+  }
+
+  /** Preview: a dry run whose report the inspector keeps. */
+  previewTighten(): NudgeReport {
+    const report = this.book.nudge(true);
+    this.set({ inspectorNudgeState: { report, meta: {} as InspectorNudgeState['meta'] } });
+    return report;
+  }
+
+  /** Tighten spacing: the real run, then the store recompiles and rereads the settings. */
+  tightenSpacing(): NudgeReport {
     const report = this.book.nudge(false);
     this.set({
       diagnostics: this.book.compile(),
@@ -348,11 +373,12 @@ class Walk {
     return imposed;
   }
 
-  /** What `exportHasWarnings('imposed')` reads, from the same helpers. */
+  /** What `exportPreflightDue('imposed')` reads, from the same helpers. */
   exportNotes() {
     const s = this.s;
     const volume = s.structure?.volumes.find((v) => v.volume_id === this.book.volumeId);
     return {
+      textDrafts: selectTextDraftCount(s),
       shortTrailing: s.diagnostics?.short_trailing_pages.length ?? 0,
       widows: s.diagnostics?.widows_and_orphans.length ?? 0,
       images: activeImageWarnings(
@@ -378,7 +404,11 @@ class Walk {
     this.impose();
     const n = this.exportNotes();
     const hasNotes =
-      n.shortTrailing > 0 || n.widows > 0 || n.images.length > 0 || n.engine.length > 0;
+      n.textDrafts > 0 ||
+      n.shortTrailing > 0 ||
+      n.widows > 0 ||
+      n.images.length > 0 ||
+      n.engine.length > 0;
     if (hasNotes) this.set({ exportPreflight: { kind: 'imposed' } });
     else this.downloaded();
   }
@@ -411,7 +441,7 @@ const STARTERS: Record<StepId, (w: Walk) => void> = {
   edit: (w) => w.openFirstChapter(),
   typeset: () => {},
   inspect: (w) => {
-    w.set({ inspectorOpen: false, inspectorOpenSections: [] });
+    w.set({ inspectorOpen: false, inspectorOpenSections: [], canvasView: 'spread', activeSpreadPage: 1 });
     w.ensureCompiled();
   },
   impose: (w) => {
@@ -423,6 +453,7 @@ const STARTERS: Record<StepId, (w: Walk) => void> = {
     if (w.s.imposedOutput === null) w.impose();
     w.view('imposed');
   },
+  search: (w) => w.set({ inspectorOpen: false }),
 };
 
 /** The learner's actions per step, in order. */
@@ -454,7 +485,9 @@ const ACTIONS: Record<StepId, readonly LearnerAction[]> = {
   inspect: [
     { does: 'open the Craft Inspector', run: (w) => w.openInspector(), latched: 1 },
     { does: 'expand Short Trailing Pages', run: (w) => w.expandTrailing(), latched: 2 },
-    { does: 'apply the nudge', run: (w) => w.applyNudge(), latched: 3 },
+    { does: 'click a short page', run: (w) => w.showShortPage(), latched: 3 },
+    { does: 'preview the tightening', run: (w) => w.previewTighten(), latched: 4 },
+    { does: 'tighten spacing', run: (w) => w.tightenSpacing(), latched: 5 },
   ],
   impose: [
     { does: 'open Impose Options', run: (w) => w.openModal('imposeOptions'), latched: 1 },
@@ -465,6 +498,13 @@ const ACTIONS: Record<StepId, readonly LearnerAction[]> = {
   export: [
     { does: 'click Download PDF', run: (w) => w.requestImposedExport(), latched: 1 },
     { does: 'choose Download Anyway', run: (w) => w.confirmExportPreflight(), latched: 2 },
+  ],
+  search: [
+    { does: 'open search', run: (w) => w.openModal('commandPalette'), latched: 1 },
+    { does: 'close search without choosing', run: (w) => w.closeModal(), latched: 1 },
+    { does: 'open search again', run: (w) => w.openModal('commandPalette'), latched: 1 },
+    { does: 'choose Trim size', run: (w) => w.chooseTrimInSearch(), latched: 1 },
+    { does: 'see the trim preset light up', run: (w) => w.trimLightsUp(), latched: 2 },
   ],
 };
 
@@ -591,12 +631,90 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
   );
 
   it(
-    'resolves both short trailing pages with the step 4 nudge without changing pages or sheets',
+    'ticks "See the short page" only once the canvas shows a page that was short on arrival',
     () => {
       const starter = begin(w, 'inspect');
       const ctx = w.ctx(starter);
-      const nudgeRow = row('inspect.applyNudge');
-      expect(nudgeRow.done(w.s, ctx)).toBe(false);
+      const seeRow = row('inspect.showShortPage');
+      expect(starter.diagnostics!.short_trailing_pages).toHaveLength(M.expected.shortTrailing);
+      // The step opens on the first spread, so seeing a short page takes the learner's click.
+      expect(seeRow.done(w.s, ctx)).toBe(false);
+      for (const { page } of starter.diagnostics!.short_trailing_pages) {
+        // Either page of the spread that holds the short page shows it.
+        const facing = page % 2 === 0 ? page + 1 : page - 1;
+        expect(seeRow.done({ ...w.s, activeSpreadPage: page }, ctx)).toBe(true);
+        expect(seeRow.done({ ...w.s, activeSpreadPage: facing }, ctx)).toBe(true);
+        expect(seeRow.done({ ...w.s, activeSpreadPage: page, canvasView: 'edit' }, ctx)).toBe(false);
+      }
+      expect(seeRow.done({ ...w.s, activeSpreadPage: 3 }, ctx)).toBe(false);
+    },
+    COMPILE_TIMEOUT_MS,
+  );
+
+  it(
+    'ticks Preview only for a preview made in this visit that resolves a chapter',
+    () => {
+      const report = book.nudge(true);
+      const meta = {} as InspectorNudgeState['meta'];
+      const previewRow = row('inspect.previewTighten');
+      // A preview kept from an earlier visit is already in the starter: it does not count.
+      w.set({ inspectorNudgeState: { report, meta } });
+      const starter = begin(w, 'inspect');
+      const ctx = w.ctx(starter);
+      expect(previewRow.done(w.s, ctx)).toBe(false);
+
+      const fresh = { ...report };
+      expect(previewRow.done({ ...w.s, inspectorNudgeState: { report: fresh, meta } }, ctx)).toBe(true);
+      const unresolved = { ...report, actions: report.actions.map((a) => ({ ...a, resolved: false })) };
+      expect(previewRow.done({ ...w.s, inspectorNudgeState: { report: unresolved, meta } }, ctx)).toBe(false);
+      const applied = { ...report, dry_run: false };
+      expect(previewRow.done({ ...w.s, inspectorNudgeState: { report: applied, meta } }, ctx)).toBe(false);
+      w.set({ inspectorNudgeState: null });
+    },
+    COMPILE_TIMEOUT_MS,
+  );
+
+  it(
+    'completes step 4 when Tighten spacing runs before the short page is seen or previewed, leaving those rows unticked',
+    () => {
+      // A book of its own: tightening changes it for good.
+      const own = new SampleBook();
+      const w = new Walk(own);
+      const st = step('inspect');
+      const starter = begin(w, 'inspect');
+      const ctx = () => w.ctx(starter);
+      w.openInspector();
+      w.expandTrailing();
+      const latched = latchRows(st, 0, w.s, ctx());
+      expect(latched).toBe(2);
+      w.tightenSpacing();
+      // No short page is left to see or preview: in order, the walk would stop at row 3 for good.
+      expect(w.s.diagnostics!.short_trailing_pages).toHaveLength(0);
+      expect(row('inspect.showShortPage').done(w.s, ctx())).toBe(false);
+      expect(row('inspect.previewTighten').done(w.s, ctx())).toBe(false);
+      expect(latchRows(st, latched, w.s, ctx())).toBe(st.rows.length);
+      expect(rowsSkipped(st, latched, w.s, ctx()).map((i) => st.rows[i].id)).toEqual([
+        'inspect.showShortPage',
+        'inspect.previewTighten',
+      ]);
+      // In order, nothing is skipped.
+      expect(rowsSkipped(st, st.rows.length, w.s, ctx())).toEqual([]);
+      // Only a step's last row can complete it.
+      for (const s of STEPS) {
+        s.rows.slice(0, -1).forEach((r) => expect(r.completesStep, r.id).toBeUndefined());
+      }
+      own.free();
+    },
+    COMPILE_TIMEOUT_MS,
+  );
+
+  it(
+    'resolves both short trailing pages with step 4 Tighten spacing without changing pages or sheets',
+    () => {
+      const starter = begin(w, 'inspect');
+      const ctx = w.ctx(starter);
+      const tightenRow = row('inspect.tightenSpacing');
+      expect(tightenRow.done(w.s, ctx)).toBe(false);
 
       const dry = book.nudge(true);
       const { shortTrailing, totalPages, totalSheets } = M.expected;
@@ -613,11 +731,11 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
 
       w.openInspector();
       w.expandTrailing();
-      checkReport(w.applyNudge());
+      checkReport(w.tightenSpacing());
       expect(w.s.diagnostics!.short_trailing_pages).toHaveLength(0);
       expect(w.s.diagnostics!.total_pages).toBe(totalPages);
       expect(Object.keys(w.s.volumeSettings!.layout.chapter_overrides)).toHaveLength(shortTrailing);
-      expect(nudgeRow.done(w.s, ctx)).toBe(true);
+      expect(tightenRow.done(w.s, ctx)).toBe(true);
     },
     COMPILE_TIMEOUT_MS,
   );
@@ -667,6 +785,7 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
 
       w.requestImposedExport();
       const notes = w.exportNotes();
+      expect(notes.textDrafts).toBe(0);
       expect(notes.shortTrailing).toBe(0);
       expect(notes.widows).toBe(0);
       expect(notes.images).toHaveLength(M.expected.imageWarnings);
@@ -769,12 +888,14 @@ describe('tutorial rows on a learner walk through the real engine', () => {
         expect(latched, `${st.id} finishes`).toBe(st.rows.length);
 
         // latchRows, on every state of the step and every latched count: never lower, never past
-        // a failing row, and it stops at the first row that fails.
+        // a failing row unless that row is one rowsSkipped names, and it stops at the first row
+        // that fails.
         for (const [s, ctx] of seen) {
           for (let from = 0; from <= st.rows.length; from += 1) {
             const n = latchRows(st, from, s, ctx);
+            const skipped = rowsSkipped(st, from, s, ctx);
             expect(n).toBeGreaterThanOrEqual(from);
-            for (let i = from; i < n; i += 1) expect(st.rows[i].done(s, ctx)).toBe(true);
+            for (let i = from; i < n; i += 1) expect(st.rows[i].done(s, ctx) || skipped.includes(i)).toBe(true);
             if (n < st.rows.length) expect(st.rows[n].done(s, ctx)).toBe(false);
           }
         }

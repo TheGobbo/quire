@@ -32,14 +32,16 @@ describe('tutorial concept ledger', () => {
     expect(scanMentions(STEPS, MESSAGES, CONCEPT_LEXICON)).toEqual([]);
   });
 
-  it('names every taught concept in the step body, in every locale', () => {
+  it('names every taught concept in the step body, its touch body too, in every locale', () => {
     const missing: string[] = [];
     for (const locale of LOCALES) {
       for (const step of STEPS) {
-        const body = MESSAGES[locale][step.body].replace(/\*\*/g, '');
-        for (const concept of step.teaches) {
-          if (!CONCEPT_LEXICON[concept][locale].test(body)) {
-            missing.push(`${locale}:${step.id}:${concept}`);
+        for (const key of [step.body, ...(step.bodyTouch ? [step.bodyTouch] : [])]) {
+          const body = MESSAGES[locale][key].replace(/\*\*/g, '');
+          for (const concept of step.teaches) {
+            if (!CONCEPT_LEXICON[concept][locale].test(body)) {
+              missing.push(`${locale}:${key}:${concept}`);
+            }
           }
         }
       }

@@ -10,11 +10,14 @@ import {
   useState,
 } from 'react';
 import type { StoreApi } from 'zustand/vanilla';
+import { detectVisitorPlatform } from '@/features/panels/DownloadView';
 import { type StudioStore, useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import { modalDialogOpen, useCoarsePointer, useMediaQuery, usePhoneLayout } from '@/ui';
+import { prefersReducedMotion } from './confetti';
+import { preloadConfettiSound, primeConfettiSound, releaseConfettiSound } from './confettiSound';
 import { useModalDialogShown } from './dialogPresence';
 import { SAMPLE_MANIFEST } from './manifest';
-import { type CheckContext, impositionKey, latchRows, STEPS, type TutorialStep } from './steps';
+import { type CheckContext, impositionKey, latchRows, rowsSkipped, STEPS, type TutorialStep } from './steps';
 import type { GuideActions, GuideState } from './tutorialView';
 
 /** The one surface the guide shows on, so its controls never appear twice. */
@@ -36,8 +39,8 @@ export interface GuidePlacement {
 
 export interface PlacementInput {
   phone: boolean;
-  /** 1280px and up: the guide pins above the Craft Inspector instead of folding. */
-  wide: boolean;
+  /** 1121px wide and up: the rail fits beside Edit Review and the text it splits with. */
+  roomy: boolean;
   /** 1121px wide and 701px tall and up: dialogs stay centred, so they fit beside the rail. */
   beside: boolean;
   modal: boolean;
@@ -61,16 +64,14 @@ export function placeGuide(p: PlacementInput): GuidePlacement {
     if (p.bottomBusy) return { surface: 'none', ...NO_EXTRAS };
     return { surface: p.folded ? 'strip' : 'phoneDock', ...NO_EXTRAS };
   }
-  // The inspector and Edit Review take the right of the canvas; two columns there leave no book.
-  const base: GuideSurface = p.editReviewOpen
-    ? 'strip'
-    : p.inspectorOpen
-      ? p.wide
-        ? 'pin'
-        : 'strip'
-      : p.folded
-        ? 'strip'
-        : 'rail';
+  // The guide stays docked while it runs. The inspector takes the right of the canvas, so the
+  // guide pins above it in the same column; Edit Review splits the canvas on its left, so the
+  // rail stays wherever the window leaves both panes their minimum width.
+  const base: GuideSurface = p.inspectorOpen
+    ? 'pin'
+    : p.folded || (p.editReviewOpen && !p.roomy)
+      ? 'strip'
+      : 'rail';
   if (!p.modal || base === 'pin') return { surface: base, ...NO_EXTRAS, lane: base === 'rail' && p.beside };
   if (base === 'rail' && p.beside) return { surface: 'rail', ...NO_EXTRAS, lit: true, lane: true };
   return {
@@ -104,6 +105,23 @@ interface Arrival {
   /** The store once the step's starter finished. */
   starter: StudioStore;
   latched: number;
+  /** Rows below `latched` the learner never did: a `completesStep` row completed the step. */
+  skipped: readonly number[];
+  /** Some row was still open on arrival, so completing them all moves the tutorial on. */
+  armed: boolean;
+}
+
+const NO_ROWS: readonly number[] = [];
+
+/** How long a just-completed step stays still, with its ticks drawn, before the next one opens. */
+export const ADVANCE_MS = 1100;
+
+/**
+ * The step moves on by itself once the learner completed it on this visit. A step that was
+ * already complete on arrival (the learner came back to it) waits for Next.
+ */
+export function shouldAdvance(rows: number, arrival: Pick<Arrival, 'latched' | 'armed'>): boolean {
+  return arrival.armed && arrival.latched >= rows;
 }
 
 export interface TutorialRuntime {
@@ -126,6 +144,9 @@ export interface TutorialRuntime {
   expand: () => void;
   /** Fold the dock down to the strip. */
   fold: () => void;
+  /** Identity of the finish celebration while it plays, else null. */
+  burst: number | null;
+  endBurst: () => void;
   pickerRef: RefObject<HTMLInputElement | null>;
 }
 
@@ -179,7 +200,8 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
 
   const phone = usePhoneLayout();
   const coarse = useCoarsePointer();
-  const wide = useMediaQuery('(min-width: 1280px)');
+  const mac = useMemo(() => detectVisitorPlatform()?.startsWith('macos') ?? false, []);
+  const roomy = useMediaQuery('(min-width: 1121px)');
   const beside = useMediaQuery('(min-width: 1121px) and (min-height: 701px)');
   const modal = useModalDialogShown(active);
 
@@ -189,7 +211,7 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
   const placement = active
     ? placeGuide({
         phone,
-        wide,
+        roomy,
         beside,
         modal,
         inspectorOpen,
@@ -202,7 +224,9 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
 
   // Each opening of the tutorial is a fresh visit: starters run again and the guide unfolds. A
   // new step or surface closes the step list and the raised sheet.
+  // Arriving at the finish card from a step celebrates, unless motion is reduced.
   const [openCount, setOpenCount] = useState(0);
+  const [burst, setBurst] = useState<number | null>(null);
   const [seen, setSeen] = useState({ active, index, surface: placement.surface });
   if (seen.active !== active || seen.index !== index || seen.surface !== placement.surface) {
     setSeen({ active, index, surface: placement.surface });
@@ -212,7 +236,34 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
       setOpenCount((n) => n + 1);
       setFolded(false);
     }
+    if (active && seen.active && index === STEPS.length && seen.index < STEPS.length && !prefersReducedMotion()) {
+      setBurst((n) => (n ?? 0) + 1);
+    }
   }
+  const endBurst = useCallback(() => setBurst(null), []);
+
+  // The horn's output opens and its sample decodes on the last step, inside the learner's
+  // gestures there, so the finish plays it whole on a running context and never as a surprise
+  // before any gesture. Leaving the last step any other way than to the finish card (Back, a
+  // jump, closing the tutorial) releases the output again; the burst's own playback suspends it
+  // once the horn ends.
+  const lastStep = active && index === STEPS.length - 1;
+  useEffect(() => {
+    if (!lastStep || prefersReducedMotion()) return;
+    preloadConfettiSound();
+    if (navigator.userActivation?.hasBeenActive) primeConfettiSound();
+    window.addEventListener('pointerdown', primeConfettiSound, true);
+    window.addEventListener('keydown', primeConfettiSound, true);
+    return () => {
+      window.removeEventListener('pointerdown', primeConfettiSound, true);
+      window.removeEventListener('keydown', primeConfettiSound, true);
+      if (store.getState().tutorialStep !== STEPS.length) releaseConfettiSound();
+    };
+  }, [lastStep, store]);
+  useEffect(() => {
+    if (!active) releaseConfettiSound();
+  }, [active]);
+  useEffect(() => () => releaseConfettiSound(), []);
 
   const arrivalKey = `${tutorialRunId}:${openCount}:${index}`;
   const [arrival, setArrival] = useState<Arrival | null>(null);
@@ -248,7 +299,14 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
         imposedFor: imposedForRef.current,
         manifest: SAMPLE_MANIFEST,
       };
-      setArrival({ key: arrivalKey, starter: snapshot, latched: latchRows(step, 0, snapshot, ctx) });
+      const latched = latchRows(step, 0, snapshot, ctx);
+      setArrival({
+        key: arrivalKey,
+        starter: snapshot,
+        latched,
+        skipped: rowsSkipped(step, 0, snapshot, ctx),
+        armed: latched < step.rows.length,
+      });
     })();
     return cancel;
   }, [arrivalKey, step, index, store]);
@@ -266,12 +324,20 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
           manifest: SAMPLE_MANIFEST,
         };
         const latched = latchRows(step, prev.latched, s, ctx);
-        return latched === prev.latched ? prev : { ...prev, latched };
+        if (latched === prev.latched) return prev;
+        return { ...prev, latched, skipped: [...prev.skipped, ...rowsSkipped(step, prev.latched, s, ctx)] };
       });
     });
   }, [currentKey, step, store]);
 
   const latched = current?.latched ?? 0;
+  const skipped = current?.skipped ?? NO_ROWS;
+  const advancing = step !== null && current !== null && shouldAdvance(step.rows.length, current);
+  useEffect(() => {
+    if (!advancing) return;
+    const id = window.setTimeout(() => setTutorialStep(Math.min(STEPS.length, index + 1)), ADVANCE_MS);
+    return () => window.clearTimeout(id);
+  }, [advancing, index, setTutorialStep]);
   const ringOn = step !== null && !starting && placement.surface !== 'none';
 
   // A step change moves focus to the new title, unless a dialog holds focus.
@@ -350,7 +416,7 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
     [index, setTutorialStep, finishTutorial],
   );
 
-  const unfoldable = folded && !modal && (phone || (!inspectorOpen && !editReviewOpen));
+  const unfoldable = folded && !modal && (phone || (!inspectorOpen && (!editReviewOpen || roomy)));
   const value: TutorialRuntime = {
     active,
     index,
@@ -361,7 +427,7 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
     placement,
     expanded,
     ringOn,
-    state: { index, latched, listOpen, coarse },
+    state: { index, latched, skipped, listOpen, coarse, mac },
     actions,
     expand: () => {
       if (!unfoldable) {
@@ -373,6 +439,8 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
       setFolded(false);
     },
     fold: foldFromDock,
+    burst,
+    endBurst,
     pickerRef,
   };
 

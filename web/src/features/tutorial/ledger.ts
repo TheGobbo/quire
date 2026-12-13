@@ -102,12 +102,12 @@ export const CONCEPT_LEXICON: Record<ConceptKey, Record<LocaleCode, RegExp>> = {
     es: word('fina(?:l|les) cort[oa]s?'),
     fr: word('fins? courtes?'),
   },
-  nudge: {
-    en: word('nudges?'),
-    de: word('Justierung(?:en)?'),
-    'pt-BR': word('ajustes?'),
-    es: word('ajustes?'),
-    fr: word('ajustements?'),
+  tighten_spacing: {
+    en: word('tighten\\p{L}*'),
+    de: word('verdicht\\p{L}*'),
+    'pt-BR': word('apert\\p{L}*'),
+    es: word('apret\\p{L}*|apriet\\p{L}*'),
+    fr: word('resserr\\p{L}*'),
   },
   widows_orphans: {
     en: word('widows?|orphans?'),
@@ -143,6 +143,13 @@ export const CONCEPT_LEXICON: Record<ConceptKey, Record<LocaleCode, RegExp>> = {
     'pt-BR': word('observaç\\p{L}*'),
     es: word('notas?'),
     fr: word('points? ouverts?'),
+  },
+  search: {
+    en: word('search\\p{L}*'),
+    de: word('Such\\p{L}*'),
+    'pt-BR': word('busca\\p{L}*'),
+    es: word('búsquedas?|busca\\p{L}*'),
+    fr: word('recherches?'),
   },
 };
 
@@ -220,7 +227,10 @@ export function scanMentions(
     };
     steps.forEach((step, i) => {
       scan(i, step.id, [
-        ...[step.title, step.body, step.task].map((key) => ({ key, text: message(messages, key) })),
+        ...[step.title, step.body, ...(step.bodyTouch ? [step.bodyTouch] : []), step.task].map((key) => ({
+          key,
+          text: message(messages, key),
+        })),
         ...step.rows.map((row) => rowLabel(row, messages)),
       ]);
     });
