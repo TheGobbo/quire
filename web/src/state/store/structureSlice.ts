@@ -59,7 +59,7 @@ export function createStructureSlice(
       h.pushToast('warn', deps.i18n.t('structure.saveDraftsFirst'));
       return false;
     }
-    const ok = await h.withStructuralLock(() =>
+    const ok = await h.whileBooksChange(() => h.withStructuralLock(() =>
       h.runAction(async (client) => {
         const gen = get().projectGen;
         await h.waitForPendingPatches();
@@ -75,7 +75,7 @@ export function createStructureSlice(
           if (gen !== get().projectGen) return false;
           if (get().selectedNodeId === selectId) set({ activeChapter: ch });
         }
-        await internals.invalidateCompiled(true, refreshed.volumeId, selectId);
+        await internals.invalidateCompiled(true);
         const cur = get();
         if (cur.editTool.skippedKeys.length > 0) {
           const invalidByNode = new Map<number, ReadonlySet<string> | null>();
@@ -102,7 +102,7 @@ export function createStructureSlice(
         h.pushToast('ok', outcome.toast);
         return true;
       }),
-    );
+    ));
     return ok === true;
   };
 
@@ -111,20 +111,20 @@ export function createStructureSlice(
       specs: PhysicalSplitSpec[],
       opts?: { subtitlePattern?: string; expectedStateVersion?: number },
     ): Promise<boolean> => {
-      const ok = await h.runAction(
+      const ok = await h.whileBooksChange(() => h.runAction(
         async (client) => {
           const gen = get().projectGen;
           const vols = await client.setPhysicalSplits(specs, opts);
           if (gen !== get().projectGen) return false;
           const refreshed = await internals.refreshStructureAndSettings(vols[0]?.volume_id ?? 1);
           if (!refreshed) return false;
-          await internals.invalidateCompiled(true, refreshed.volumeId, refreshed.selectedNodeId);
+          await internals.invalidateCompiled(true);
           h.pushToast('ok', deps.i18n.tp('toast.booksUpdated', vols.length));
           return true;
         },
         deps.i18n.t('busy.splits'),
         'structural',
-      );
+      ));
       return ok === true;
     },
 
@@ -132,7 +132,7 @@ export function createStructureSlice(
       const state = get();
       const cur = state.structure;
       if (!cur || !state.capabilities.can_split_volumes) return false;
-      const ok = await h.runAction(
+      const ok = await h.whileBooksChange(() => h.runAction(
         async (client) => {
           const gen = get().projectGen;
           const inVolume = (id: number) => cur.volumes.some((v) => (v.node_ids ?? []).includes(id));
@@ -183,13 +183,13 @@ export function createStructureSlice(
           const nextVol = activeIdx > volIdx ? activeIdx + 2 : Math.max(activeIdx, 0) + 1;
           const refreshed = await internals.refreshStructureAndSettings(nextVol);
           if (!refreshed) return false;
-          await internals.invalidateCompiled(true, refreshed.volumeId, refreshed.selectedNodeId);
+          await internals.invalidateCompiled(true);
           h.pushToast('ok', deps.i18n.tp('toast.booksUpdated', specs.length));
           return true;
         },
         deps.i18n.t('busy.splits'),
         'structural',
-      );
+      ));
       return ok === true;
     },
 
@@ -216,7 +216,7 @@ export function createStructureSlice(
         h.pushToast('warn', deps.i18n.t('toast.cannotExcludeAll'));
         return;
       }
-      await h.runAction(
+      await h.whileBooksChange(() => h.runAction(
         async (client) => {
           const gen = get().projectGen;
           await client.setPhysicalSplits(kept.map((k) => k.spec));
@@ -225,12 +225,12 @@ export function createStructureSlice(
           const nextVol = (keptActive >= 0 ? keptActive : kept.length - 1) + 1;
           const refreshed = await internals.refreshStructureAndSettings(nextVol);
           if (!refreshed) return;
-          await internals.invalidateCompiled(true, refreshed.volumeId, refreshed.selectedNodeId);
+          await internals.invalidateCompiled(true);
           h.pushToast('ok', deps.i18n.tp('toast.excludedBoilerplate', removed));
         },
         deps.i18n.t('busy.splits'),
         'structural',
-      );
+      ));
     },
 
     setNodeExcluded: async (nodeId: number, exclude: boolean): Promise<boolean> => {
@@ -244,17 +244,19 @@ export function createStructureSlice(
         (found && nodeDisplayTitle(found)) ||
         deps.i18n.t('structure.sectionFallback', { id: nodeId });
       try {
-        const ok = await h.runAction(
+        const ok = await h.whileBooksChange(() => h.runAction(
           async (client) => {
             const gen = get().projectGen;
+            const nodeSeq = rt.selectNodeSeq;
             const excluded = await client.setNodeExcluded(nodeId, exclude);
             if (gen !== get().projectGen) return false;
-            const refreshed = await internals.refreshStructureAndSettings(get().activeVolumeId);
+            const refreshed = await internals.refreshStructureAndSettings();
             if (!refreshed) return false;
+            // An included chapter shows its preview unless the user picked another one meanwhile.
             await internals.invalidateCompiled(
               true,
-              refreshed.volumeId,
-              excluded ? refreshed.selectedNodeId : nodeId,
+              get().activeVolumeId,
+              excluded || nodeSeq !== rt.selectNodeSeq ? get().selectedNodeId : nodeId,
             );
             h.pushToast(
               excluded ? 'neutral' : 'ok',
@@ -266,7 +268,7 @@ export function createStructureSlice(
           },
           deps.i18n.t('busy.splits'),
           'structural',
-        );
+        ));
         return ok === true;
       } finally {
         rt.togglingExclude.delete(nodeId);
@@ -278,7 +280,7 @@ export function createStructureSlice(
       title: string,
       memberIds: number[],
     ): Promise<boolean> => {
-      const ok = await h.withStructuralLock(() =>
+      const ok = await h.whileBooksChange(() => h.withStructuralLock(() =>
         h.runAction(async (client) => {
           const gen = get().projectGen;
           const createdId = await client.organizeLiteraryGroup(kind, title, memberIds);
@@ -293,7 +295,7 @@ export function createStructureSlice(
           h.pushToast('ok', deps.i18n.tp('toast.groupedNodes', memberIds.length, { title }));
           return true;
         }),
-      );
+      ));
       return ok === true;
     },
 
@@ -332,9 +334,10 @@ export function createStructureSlice(
         if (rt.togglingExclude.has(nodeId)) return false;
         rt.togglingExclude.add(nodeId);
       }
-      const ok = await h.withStructuralLock(() =>
+      const ok = await h.whileBooksChange(() => h.withStructuralLock(() =>
         h.runAction(async (client) => {
           const gen = get().projectGen;
+          const nodeSeq = rt.selectNodeSeq;
           await client.updateNode(nodeId, title, kind, excluded);
           if (gen !== get().projectGen) return false;
           const refreshed = await internals.refreshStructureAndSettings();
@@ -354,8 +357,8 @@ export function createStructureSlice(
           }
           await internals.invalidateCompiled(
             true,
-            refreshed.volumeId,
-            excluded ? refreshed.selectedNodeId : nodeId,
+            get().activeVolumeId,
+            excluded || nodeSeq !== rt.selectNodeSeq ? get().selectedNodeId : nodeId,
           );
           if (togglesExclusion) {
             const nodeTitle =
@@ -372,7 +375,7 @@ export function createStructureSlice(
           }
           return true;
         }),
-      ).finally(() => {
+      )).finally(() => {
         if (togglesExclusion) rt.togglingExclude.delete(nodeId);
       });
       return ok === true;
