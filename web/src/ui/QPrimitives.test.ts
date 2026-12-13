@@ -9,6 +9,7 @@ import {
   toastBottomSheetLift,
   toastDockMaxWidth,
   toastDockPlacement,
+  toastFitsFooterRow,
   toastFitsOverBody,
   toastFooterLane,
   toastStackTouchesDialog,
@@ -122,6 +123,22 @@ describe('a notice in a dialog footer row', () => {
     const edge = 112 + TOAST_LANE_MIN_PX;
     expect(toastFooterLane({ left: 0, right: edge - 1 }, [[0, 100]])).toBeNull();
     expect(toastFooterLane({ left: 0, right: edge }, [[0, 100]])).toEqual({ left: 112, right: edge });
+  });
+});
+
+describe('the footer row holds a notice', () => {
+  it('only while one notice is up, so no second notice waits there unseen', () => {
+    // An upload error (7 s) and a success a second later (4.5 s): both must show, so the stack
+    // leaves the row for the body's edge until one of them has gone.
+    expect(toastFitsFooterRow(1, 34, 51)).toBe(true);
+    expect(toastFitsFooterRow(2, 34, 51)).toBe(false);
+    expect(toastFitsFooterRow(3, 34, 51)).toBe(false);
+    expect(toastFitsFooterRow(0, 0, 51)).toBe(false);
+  });
+
+  it('only when the notice is no taller than the row allows', () => {
+    expect(toastFitsFooterRow(1, 47, 51)).toBe(true);
+    expect(toastFitsFooterRow(1, 48, 51)).toBe(false);
   });
 });
 

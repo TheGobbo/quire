@@ -296,7 +296,7 @@
   inset-block-end: max(calc(var(--q-statusbar-h) + 12px), var(--q-toast-lift, 0px));
   /* Bottom centre, over the work area where the eye is. The box is the one centred dialogs use
      (the tutorial rail, --q-guide-lane, takes the right edge). While a modal dialog would be
-     covered, QToastStack sets --q-toast-left and --q-toast-right to centre the newest notice in
+     covered, QToastStack sets --q-toast-left and --q-toast-right to centre a lone notice in
      the free stretch of the dialog's footer row, or, when the row has none, the stack on the
      dialog over the lower edge of its body just above the footer, so it never covers a dialog
      action and nothing in the dialog moves. */

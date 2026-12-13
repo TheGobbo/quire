@@ -294,6 +294,15 @@ export function toastFooterLane(
   return best.right - best.left >= TOAST_LANE_MIN_PX ? best : null;
 }
 
+/**
+ * Whether a dialog's footer row holds the stack: only while one notice is up, so the row never
+ * hides a second notice whose time runs out unseen, and only when that notice is no taller than
+ * the row allows. Otherwise the stack sits over the body's lower edge, where every notice shows.
+ */
+export function toastFitsFooterRow(noticeCount: number, noticeHeight: number, rowHeight: number): boolean {
+  return noticeCount === 1 && noticeHeight <= rowHeight - 4;
+}
+
 /** The free stretch of a footer row (see `toastFooterLane`): its controls, text and icons take room. */
 function footerLane(footer: HTMLElement): { left: number; right: number } | null {
   const f = footer.getBoundingClientRect();
@@ -317,7 +326,7 @@ function footerLane(footer: HTMLElement): { left: number; right: number } | null
 }
 
 /**
- * Keeps the stack at its bottom-centre place. While it would touch the top modal dialog, the newest
+ * Keeps the stack at its bottom-centre place. While it would touch the top modal dialog, a lone
  * notice sits compact in the free stretch of the dialog's footer row, when the row has one wide
  * enough (`TOAST_LANE_MIN_PX`) and tall enough, so it covers nothing in the body. Otherwise the stack
  * sits over the lower edge of that dialog's body, centred on the dialog and just above its footer.
@@ -337,6 +346,28 @@ function useToastPlacement(ref: React.RefObject<HTMLElement | null>, active: boo
     // without changing anything in the dialog, so it forces the next update.
     let barsChanged = false;
     let lastBarsKey: string | null = null;
+    // What the footer row holds (a button that appears, a label that grows) moves its free stretch
+    // without moving the dialog, so a change inside the observed row forces the next update.
+    let footerChanged = false;
+    let observedFooter: HTMLElement | null = null;
+    const footerObserver = new MutationObserver(() => {
+      footerChanged = true;
+      schedule();
+    });
+    const observeFooter = (footer: HTMLElement | null) => {
+      if (footer === observedFooter) return;
+      footerObserver.disconnect();
+      observedFooter = footer;
+      if (footer) {
+        footerObserver.observe(footer, {
+          childList: true,
+          subtree: true,
+          characterData: true,
+          attributes: true,
+          attributeFilter: ['class', 'style', 'hidden'],
+        });
+      }
+    };
     let lastDialog: HTMLElement | null = null;
     let lastKey = '';
     let observedSheets: Element[] = [];
@@ -410,6 +441,7 @@ function useToastPlacement(ref: React.RefObject<HTMLElement | null>, active: boo
       if (!dialog) {
         lastDialog = null;
         lastKey = '';
+        observeFooter(null);
         resetStack();
         el.removeAttribute('data-q-dialog-open');
         el.toggleAttribute('data-q-sheet-open', visibleAutoSheets.length > 0);
@@ -434,6 +466,7 @@ function useToastPlacement(ref: React.RefObject<HTMLElement | null>, active: boo
           footerTop = top;
         }
       }
+      observeFooter(footer);
       const rect = dialog.getBoundingClientRect();
       const bodyTop = body?.getBoundingClientRect().top ?? 0;
       const key = [
@@ -448,10 +481,11 @@ function useToastPlacement(ref: React.RefObject<HTMLElement | null>, active: boo
         document.documentElement.dir,
         visibleAutoSheets.length,
       ].join(' ');
-      if (!force && !barsChanged && dialog === lastDialog && key === lastKey) return;
+      if (!force && !barsChanged && !footerChanged && dialog === lastDialog && key === lastKey) return;
       lastDialog = dialog;
       lastKey = key;
       barsChanged = false;
+      footerChanged = false;
 
       resetStack();
       el.setAttribute('data-q-dialog-open', '');
@@ -488,18 +522,15 @@ function useToastPlacement(ref: React.RefObject<HTMLElement | null>, active: boo
         return;
       }
 
-      // A footer row with a free stretch holds the newest notice, compact and centred in that
-      // stretch, so nothing in the body is covered. A notice too tall for the row falls back to
-      // the body's lower edge.
-      const lane = footer ? footerLane(footer) : null;
+      // A footer row with a free stretch holds a lone notice, compact and centred in that stretch,
+      // so nothing in the body is covered (see `toastFitsFooterRow` for when it does not).
+      const lane = footer && el.childElementCount === 1 ? footerLane(footer) : null;
       if (lane && footer) {
-        const oneBefore = el.hasAttribute(TOAST_DOCK_ONE_ATTR);
         el.setAttribute(TOAST_LANE_ATTR, '');
-        el.setAttribute(TOAST_DOCK_ONE_ATTR, '');
         el.style.setProperty('--q-toast-max-w', `${Math.floor(lane.right - lane.left)}px`);
         const height = el.getBoundingClientRect().height;
         const row = footer.getBoundingClientRect();
-        if (height <= row.height - 4) {
+        if (toastFitsFooterRow(el.childElementCount, height, row.height)) {
           el.setAttribute('data-q-toast-docked', '');
           el.style.setProperty('--q-toast-left', `${Math.round(lane.left)}px`);
           el.style.setProperty('--q-toast-right', `${Math.round(window.innerWidth - lane.right)}px`);
@@ -510,7 +541,6 @@ function useToastPlacement(ref: React.RefObject<HTMLElement | null>, active: boo
           return;
         }
         el.removeAttribute(TOAST_LANE_ATTR);
-        el.toggleAttribute(TOAST_DOCK_ONE_ATTR, oneBefore);
         el.style.setProperty(
           '--q-toast-max-w',
           `${toastDockMaxWidth(rect.width, Number.isFinite(restingMaxWidth) ? restingMaxWidth : Infinity)}px`,
@@ -551,6 +581,7 @@ function useToastPlacement(ref: React.RefObject<HTMLElement | null>, active: boo
       updateRef.current = null;
       if (frame !== 0) window.cancelAnimationFrame(frame);
       observer.disconnect();
+      footerObserver.disconnect();
       sheetResizeObserver?.disconnect();
       window.removeEventListener('resize', schedule);
       document.removeEventListener('animationend', onDialogMotionEnd, true);

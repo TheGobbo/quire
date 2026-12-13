@@ -182,6 +182,29 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
     expect(await stage.boundingBox()).toEqual(stageBox);
     expect(await footer.boundingBox()).toEqual(footerBox);
 
+    // The notice follows what the footer row holds: content that appears in the row (here a wide
+    // button the test adds beside the low-resolution link) moves the notice clear of it, though
+    // the dialog itself does not move, and it moves back when that content goes.
+    await raiseImageTooLargeNotice(page);
+    await expect(toastStack).toHaveAttribute('data-q-toast-lane', '');
+    const laneLeft = () =>
+      toastStack.evaluate((el) => Number.parseFloat(el.style.getPropertyValue('--q-toast-left')));
+    const leftBefore = await laneLeft();
+    const addedRight = await footer.evaluate((row) => {
+      const added = document.createElement('button');
+      added.type = 'button';
+      added.textContent = 'Added to the row';
+      added.dataset.testid = 'footer-added';
+      added.style.width = '320px';
+      added.style.flex = 'none';
+      row.querySelector('[data-testid="images-next-low-dpi"]')!.after(added);
+      return added.getBoundingClientRect().right;
+    });
+    await expect.poll(laneLeft).toBeGreaterThanOrEqual(addedRight);
+    await footer.evaluate((row) => row.querySelector('[data-testid="footer-added"]')?.remove());
+    await expect.poll(laneLeft).toBe(leftBefore);
+    await dismissVisibleNotices(page);
+
     // Rotate 90 degrees clockwise on the Image section, then align Left on the Page section.
     await page.getByTestId('image-tab-image').click();
     await expect(stage).toHaveAttribute('data-view', 'image');
