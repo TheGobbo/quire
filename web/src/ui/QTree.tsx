@@ -206,41 +206,24 @@ export function QTree<N extends QTreeNode>({
   };
 
   /**
-   * The row a navigation key moves focus to, from the tree data: the tree library looks for the
-   * row among the mounted ones, so it must be mounted before the library handles the key.
+   * ArrowRight on an open branch: the tree library focuses the first of the branch's children
+   * that is mounted, which in a long branch scrolled away is not its first child. So that child
+   * is scrolled into view and mounted before the library handles the key, under the conditions
+   * the library steps into a branch (no Alt, Ctrl or Meta). Every other key the library moves by
+   * goes to the row it works out from the tree data, and `onHighlight` mounts that row.
    */
-  const keyTarget = (event: React.KeyboardEvent, index: number): number | undefined => {
-    if (event.altKey || event.ctrlKey || event.metaKey) return undefined;
-    const row = rows[index];
-    const rtl = getComputedStyle(event.currentTarget).direction === 'rtl';
-    const forward = rtl ? 'ArrowLeft' : 'ArrowRight';
-    const backward = rtl ? 'ArrowRight' : 'ArrowLeft';
-    const isOpen = row.item.children !== undefined && open.includes(row.item.value);
-    switch (event.key) {
-      case 'ArrowDown':
-        return index + 1;
-      case 'ArrowUp':
-        return index - 1;
-      case 'Home':
-        return 0;
-      case 'End':
-        return rows.length - 1;
-      case forward:
-        return isOpen ? index + 1 : undefined;
-      case backward:
-        return isOpen || row.parent === null ? undefined : indexOf.get(row.parent);
-      default:
-        return undefined;
-    }
-  };
-
   const onKeyDownCapture = (event: React.KeyboardEvent<HTMLElement>) => {
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
+    const forward = getComputedStyle(event.currentTarget).direction === 'rtl' ? 'ArrowLeft' : 'ArrowRight';
+    if (event.key !== forward) return;
     const slot = (event.target as HTMLElement).closest<HTMLElement>('[data-q-tree-row]');
     const index = slot ? indexOf.get(slot.dataset.qTreeRow ?? '') : undefined;
     if (index === undefined) return;
-    const target = keyTarget(event, index);
-    if (target === undefined || target < 0 || target >= rows.length || (target >= first && target < last)) return;
-    flushSync(() => revealRow(target));
+    const row = rows[index];
+    const child = index + 1;
+    if (row.item.children === undefined || !open.includes(row.item.value) || child >= rows.length) return;
+    if (child >= first && child < last) return;
+    flushSync(() => revealRow(child));
   };
 
   return (
@@ -252,8 +235,8 @@ export function QTree<N extends QTreeNode>({
       onAction={onActivate ? (key) => onActivate(key) : undefined}
       expanded={open}
       onExpandedChange={onExpandedChange ? (next) => onExpandedChange(next) : undefined}
-      // The keyboard moved focus (type-ahead included): mount that row inside this key press.
-      onHighlight={(_value: string, { index }: { index: number }) => flushSync(() => revealRow(index))}
+      // The keyboard moved focus (type-ahead included): scroll to that row and mount it.
+      onHighlight={(_value: string, { index }: { index: number }) => revealRow(index)}
       onKeyDownCapture={onKeyDownCapture}
       aria-label={ariaLabel}
       data-testid={testId}
