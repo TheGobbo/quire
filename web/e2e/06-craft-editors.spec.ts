@@ -32,6 +32,8 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     // 1. Bulk A–Z Woodcut Initials Upload + Overwrite Confirmation (Skip Existing & Replace)
     await openAssetsFromPalette(page);
     await expect(page.getByTestId('assets-dialog')).toBeVisible();
+    // The empty shell can open Assets before the engine has started; uploads wait for it.
+    await expect(page.getByTestId('assets-bulk-upload-initials')).toBeEnabled({ timeout: 30_000 });
 
     await page.getByTestId('assets-initials-bulk-file').setInputFiles([
       { name: 'A.png', mimeType: 'image/png', buffer: SAMPLE_PNG },
