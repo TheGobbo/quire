@@ -398,7 +398,9 @@ test.describe('Pass 1 — Layout Invariants, Dialog Geometry & Unsaved-Work Guar
     ]) {
       await page.setViewportSize(viewport);
       const at = `book options ${viewport.width}`;
-      // Only the dialog's own controls: the subject here is the select row.
+      // Only the dialog's own controls: the subject here is the select row. The top bar is left out
+      // on purpose: at 1024 on Local Native a long book title still pushes Quit past the window,
+      // an open top-bar finding.
       const clippedInDialog = async () => {
         const ids = ((await auditLayout(page)).clippedControls as { testId: string | null }[]).map((c) => c.testId);
         return page
