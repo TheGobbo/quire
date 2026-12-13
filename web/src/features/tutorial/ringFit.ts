@@ -70,9 +70,11 @@ export interface FittedRing {
 
 /**
  * The fitted box for the ring around `targetRef`, measured again whenever the tracked `box`
- * changes (the target moved, resized or changed). It carries the `key` it was measured for, so a
- * glide to a new target starts only once the new target's fitted box is known. Null while there
- * is no target.
+ * changes (the target moved, resized or changed). It carries the `key` it was measured for. On
+ * the commit where `key` changes, before the new target is measured, it is still the previous
+ * target's fitted box under the previous key; the measure lands in the same frame, before paint.
+ * So a glide to a new target starts only once that target's fitted box is known, and it ends on
+ * that box. Null while there is no target, and before the first target is measured.
  */
 export function useRingFit(
   box: TrackedBox | null,
@@ -86,8 +88,7 @@ export function useRingFit(
       next === null ? null : prev && prev.key === key && sameBox(prev.box, next) ? prev : { box: next, key },
     );
   }, [box, key, targetRef]);
-  if (!box) return null;
-  return fitted ?? { box, key };
+  return box ? fitted : null;
 }
 
 /** How long the ring waits for the learner, with no input, before it pings again. */
@@ -95,9 +96,11 @@ export const RING_REPEAT_MS = 3000;
 
 /**
  * Pings the ring again every `RING_REPEAT_MS` while its row waits: wheel, touch, a press or a
- * key starts the wait over, and a press on the target ends the repeats for this ring. A new row
- * is a new ring (`key`). Reduced motion repeats nothing. Each repeat flips `data-ping-cycle`
- * between 1 and 2, which restarts the ping's animation.
+ * key starts the wait over, and a press on the target ends the repeats while the ring stays on
+ * that target. A row can move the ring to another target under the same `key` (search's input,
+ * then the command found), which pings again. A new row is a new ring (`key`). Reduced motion
+ * repeats nothing. Each repeat flips `data-ping-cycle` between 1 and 2, which restarts the ping's
+ * animation.
  */
 export function useRingRepeat(
   ringRef: RefObject<HTMLElement | null>,
@@ -111,18 +114,18 @@ export function useRingRepeat(
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
     let last = performance.now();
     let cycle = 0;
-    let pressed = false;
+    let pressed: Element | null = null;
     const input = (event: Event) => {
       last = performance.now();
       const target = targetRef.current;
       if (event.type === 'pointerdown' && target && event.target instanceof Node && target.contains(event.target)) {
-        pressed = true;
+        pressed = target;
       }
     };
     const events = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
     for (const type of events) window.addEventListener(type, input, { capture: true, passive: true });
     const timer = window.setInterval(() => {
-      if (pressed || performance.now() - last < RING_REPEAT_MS) return;
+      if ((pressed && pressed === targetRef.current) || performance.now() - last < RING_REPEAT_MS) return;
       cycle = cycle === 1 ? 2 : 1;
       el.dataset.pingCycle = String(cycle);
       last = performance.now();

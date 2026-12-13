@@ -211,6 +211,34 @@ async function ringFit(page: Page, testId: string) {
   }, testId);
 }
 
+/** `RING_REPEAT_MS`: how long the ring waits, with no input, before it pings again. */
+const RING_REPEAT_MS = 3000;
+/** The ring checks for a repeat every 250 ms; the paused page clock runs in steps that long. */
+const CLOCK_STEP_MS = 250;
+
+/** Stops the page clock that `page.clock.install()` set going, so only `pingsOver` moves it. */
+async function pauseClock(page: Page) {
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + CLOCK_STEP_MS);
+}
+
+/**
+ * Runs the paused page clock for `ms` in `CLOCK_STEP_MS` steps, and returns the page time, from
+ * the start, of each step in which the ring pinged (its `data-ping-cycle` changed).
+ */
+async function pingsOver(page: Page, ms: number): Promise<number[]> {
+  const cycle = () =>
+    page.evaluate(() => document.querySelector('[data-testid="tutorial-ring"]')?.getAttribute('data-ping-cycle'));
+  const pings: number[] = [];
+  let last = await cycle();
+  for (let at = CLOCK_STEP_MS; at <= ms; at += CLOCK_STEP_MS) {
+    await page.clock.runFor(CLOCK_STEP_MS);
+    const now = await cycle();
+    if (now !== last) pings.push(at);
+    last = now;
+  }
+  return pings;
+}
+
 /** `testId`'s centre is not covered: the topmost element there sits inside `within`. */
 async function expectUncovered(page: Page, testId: string, within: string) {
   const hit = await page.evaluate(
@@ -736,39 +764,79 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
 
   test('the ring pings again every 3 s while its row waits and stops once its target is pressed', async ({ page }) => {
     test.setTimeout(120_000);
+    await page.clock.install();
     await openTutorialBook(page, { width: 1366, height: 768 });
     await jumpToStep(page, 5);
     await page.getByTestId('ribbon-tab-impose').click();
     await expectRingOn(page, 'ribbon-impose-options');
-    // Record each repeat in page time.
-    await page.evaluate(() => {
-      const w = window as unknown as { pings: number[] };
-      w.pings = [];
-      const ring = document.querySelector('[data-testid="tutorial-ring"]')!;
-      new MutationObserver(() => w.pings.push(performance.now())).observe(ring, {
-        attributes: true,
-        attributeFilter: ['data-ping-cycle'],
-      });
-    });
-    const pings = () => page.evaluate(() => (window as unknown as { pings: number[] }).pings);
-    await expect.poll(async () => (await pings()).length, { timeout: 10_000 }).toBeGreaterThanOrEqual(2);
-    const [first, second] = await pings();
-    expect(second! - first!).toBeGreaterThan(2_700);
-    expect(second! - first!).toBeLessThan(4_000);
+    await pauseClock(page);
+    const pings = await pingsOver(page, 10_000);
+    expect(pings.length).toBeGreaterThanOrEqual(3);
+    for (let i = 1; i < pings.length; i += 1) {
+      expect(pings[i]! - pings[i - 1]!).toBeGreaterThanOrEqual(RING_REPEAT_MS);
+      expect(pings[i]! - pings[i - 1]!).toBeLessThanOrEqual(RING_REPEAT_MS + CLOCK_STEP_MS);
+    }
 
     // A press on the button, held so it does not open the dialog yet, ends the repeats.
     const button = (await page.getByTestId('ribbon-impose-options').boundingBox())!;
     await page.mouse.move(button.x + button.width / 2, button.y + button.height / 2);
     await page.mouse.down();
-    const held = (await pings()).length;
-    // Past the next repeat's time on the page's own clock, no repeat came.
-    const pressedAt = await page.evaluate(() => performance.now());
-    await expect
-      .poll(() => page.evaluate((at) => performance.now() - at, pressedAt), { timeout: 10_000 })
-      .toBeGreaterThan(4_000);
-    expect((await pings()).length).toBe(held);
+    expect(await pingsOver(page, 10_000)).toEqual([]);
+    await page.clock.resume();
     await page.mouse.up();
     await expect(page.getByTestId('impose-options-dialog')).toBeVisible();
+  });
+
+  test('the ring glides onto Trim size and ends on its fitted box, and pings there again after a press on the search input', async ({
+    page,
+  }) => {
+    test.setTimeout(150_000);
+    await page.clock.install();
+    // Keeps the last frame of every glide the ring runs.
+    await page.addInitScript(() => {
+      const animate = Element.prototype.animate;
+      const ends: unknown[] = [];
+      (window as unknown as { ringGlideEnds: unknown[] }).ringGlideEnds = ends;
+      Element.prototype.animate = function (this: Element, frames, options) {
+        if (this instanceof HTMLElement && this.dataset.testid === 'tutorial-ring' && Array.isArray(frames)) {
+          ends.push(frames[frames.length - 1]);
+        }
+        return animate.call(this, frames, options);
+      };
+    });
+    await openTutorialBook(page, { width: 1366, height: 768 });
+    await jumpToStep(page, TUTORIAL_STEP_COUNT);
+    await expectRingOn(page, 'btn-command-palette');
+    await page.getByTestId('btn-command-palette').click();
+    await expectRingOn(page, 'palette-item-trim');
+    // The glide's last frame is the box the ring rests on, so the ring never jumps when it ends.
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const ring = document.querySelector<HTMLElement>('[data-testid="tutorial-ring"]');
+          const ends = (window as unknown as { ringGlideEnds: unknown[] }).ringGlideEnds;
+          if (!ring || ends.length === 0) return 'no glide';
+          if (ring.getAnimations().length > 0) return 'gliding';
+          const { top, left, width, height } = ring.style;
+          const rest = JSON.stringify({ top, left, width, height });
+          const end = JSON.stringify(ends[ends.length - 1]);
+          return end === rest ? 'ends at rest' : `ends at ${end}, rests at ${rest}`;
+        }),
+      )
+      .toBe('ends at rest');
+
+    // With Trim size filtered out the ring sits on the input. A press there, to type, ends the
+    // repeats on the input only: the ring then moves back to Trim size under the same row, and
+    // pings there again.
+    const input = page.getByTestId('command-palette-input');
+    await input.fill('zzz');
+    await expectRingOn(page, 'command-palette-input');
+    await input.click();
+    await input.fill('trim');
+    await expectRingOn(page, 'palette-item-trim');
+    await pauseClock(page);
+    expect((await pingsOver(page, RING_REPEAT_MS + 2 * CLOCK_STEP_MS)).length).toBeGreaterThan(0);
+    await page.clock.resume();
   });
 
   test('at 1024px the guide folds to a one-line strip under dialogs and pins above the open inspector', async ({ page }) => {
