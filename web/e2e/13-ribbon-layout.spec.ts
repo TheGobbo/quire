@@ -404,6 +404,28 @@ async function pinnedClearOfTrack(page: Page, tab: string) {
   });
 }
 
+// auditLayout does not list a ribbon that scrolls by its own arrows, so desktop fit is held here:
+// at 1366 no tab scrolls, in any locale.
+for (const locale of ALL_LOCALES) {
+  test.describe(`desktop ribbon at 1366px in ${locale}`, () => {
+    test.use({ locale });
+
+    test('every tab fits its commands without scrolling', async ({ page }) => {
+      await openTutorial(page, { width: 1366, height: 768 });
+      for (const tab of TABS) {
+        await page.getByTestId(`ribbon-tab-${tab}`).click();
+        const panel = page.getByTestId(`ribbon-panel-${tab}`);
+        await expect(panel).toBeVisible();
+        const overflow = await panel
+          .locator('[data-q-slot="ribbon-track"]')
+          .evaluate((track) => track.scrollWidth - track.clientWidth);
+        expect(overflow, `${locale} ${tab}: no horizontal scroll`).toBeLessThanOrEqual(0);
+        await expect(panel.locator('[data-q-slot="ribbon-scroll-next"]'), `${locale} ${tab}: no scroll arrow`).toHaveCount(0);
+      }
+    });
+  });
+}
+
 for (const locale of ['pt-BR', 'es', 'fr', 'de'] as const) {
   test.describe(`compact header at 1024px in ${locale}`, () => {
     test.use({ locale });
