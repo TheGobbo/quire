@@ -611,6 +611,83 @@ async function discardFromGuard(dialog: Locator) {
 
 const dismissButton = (dialog: Locator) => dialog.getByRole('button', { name: 'Dismiss dialog' });
 
+// An option row whose control is one action button stands as tall as the selects beside it, and
+// its label fits, on every screen and in the longest locales.
+for (const locale of ['de', 'fr'] as const) {
+  test.describe(`option-row action buttons in ${locale}`, () => {
+    test.use({ locale });
+
+    test('match the selects beside them at Web wide, Web tight and Phone', async ({ page }) => {
+      await openStudio(page, { width: 1366, height: 768 });
+      await importEpubFromWelcome(page, 'buttons.epub', SAMPLE_EPUB, 'Dialog Exit Rules');
+      const rows = [
+        {
+          open: openBookOptions,
+          dialog: 'typeset-craft-dialog',
+          section: 'openings',
+          button: 'book-options-open-assets',
+        },
+        {
+          open: openBookOptions,
+          dialog: 'typeset-craft-dialog',
+          section: 'pages',
+          button: 'book-options-customize-pages',
+        },
+        {
+          open: async (p: Page) => {
+            await p.getByTestId('ribbon-tab-impose').click();
+            await p.getByTestId('ribbon-impose-options').click();
+          },
+          dialog: 'impose-options-dialog',
+          section: 'signatures',
+          button: 'impose-options-open-signatures-map',
+        },
+      ];
+      for (const row of rows) {
+        await page.setViewportSize({ width: 1366, height: 768 });
+        await row.open(page);
+        const dialog = page.getByTestId(row.dialog);
+        await expect(dialog).toBeVisible();
+        for (const screen of [
+          { name: 'Web wide', width: 1366, height: 768 },
+          { name: 'Web tight', width: 1024, height: 768 },
+          { name: 'Phone', width: 390, height: 844 },
+        ]) {
+          await page.setViewportSize({ width: screen.width, height: screen.height });
+          await openOptionsSection(page, row.section, row.dialog);
+          const button = page.getByTestId(row.button);
+          await button.scrollIntoViewIfNeeded();
+          const at = `${row.button}, ${screen.name}`;
+          const measured = await button.evaluate((el, dialogId) => {
+            const sheet = el.closest('[data-q-slot="options-sheet"]');
+            const selects = [
+              ...(sheet ?? document).querySelectorAll<HTMLElement>('[data-q-slot="select"]'),
+              ...document.querySelectorAll<HTMLElement>(
+                `[data-testid="${dialogId}"] [data-q-slot="select"]`,
+              ),
+            ].filter((s) => s.getBoundingClientRect().height > 0);
+            return {
+              button: el.getBoundingClientRect().height,
+              select: selects[0]?.getBoundingClientRect().height ?? null,
+              clipped: el.scrollWidth > el.clientWidth + 1,
+              fits:
+                el.getBoundingClientRect().right <=
+                (el.parentElement?.getBoundingClientRect().right ?? Infinity) + 0.5,
+            };
+          }, row.dialog);
+          expect(measured.select, at).not.toBeNull();
+          expect(measured.button, at).toBeCloseTo(measured.select!, 0);
+          expect(measured.clipped, `${at}: the label fits its button`).toBe(false);
+          expect(measured.fits, `${at}: the button fits its row`).toBe(true);
+        }
+        await page.setViewportSize({ width: 1366, height: 768 });
+        await page.keyboard.press('Escape');
+        await expect(dialog).toBeHidden();
+      }
+    });
+  });
+}
+
 test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, Custom Pages return', () => {
   test('live-applying dialogs keep a typed number on focused Escape and on a backdrop press', async ({
     page,

@@ -156,6 +156,10 @@ export interface OptionsFieldDef<
   buttonLabel?: string;
   /** For `control: 'button'`, optional leading icon. */
   buttonIcon?: ReactNode;
+  /** For `control: 'button'`, true while the row's own long command runs: the button shows a spinner. */
+  buttonBusy?: (values: V) => boolean;
+  /** For `control: 'button'`, true while another mutation runs: unavailable, at full contrast. */
+  buttonHeld?: (values: V) => boolean;
   /**
    * For `control: 'button'`, button action handler. `dialog` is the options dialog's own actions:
    * an action that leaves the dialog goes through `dialog.requestGuard` (or `requestCloseAnd`), so

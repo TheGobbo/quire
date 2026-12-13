@@ -293,10 +293,12 @@ export function QOptionsField<
         return (
           <QButton
             variant="secondary"
-            size="xs"
+            size="sm"
             icon={field.buttonIcon}
             title={title}
             disabled={disabled}
+            busy={field.buttonBusy?.(values) ?? false}
+            held={field.buttonHeld?.(values) ?? false}
             testId={field.testId}
             onClick={() => field.onAction?.(values, dialog)}
           >
