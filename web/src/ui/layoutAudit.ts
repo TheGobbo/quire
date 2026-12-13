@@ -24,8 +24,8 @@ export interface LayoutMeasurements {
     lines: number;
   })[];
   /**
-   * Toolbars, tab lists, and the document wider than their box. A ribbon track that shows its own
-   * scroll arrow scrolls by design and is not listed; one that overflows with no arrow is.
+   * Toolbars, tab lists, and the document wider than their box. A ribbon track scrolls by design
+   * and is never listed (see `scrollsByDesign`).
    */
   horizontalOverflows: (AuditTarget & { scrollWidth: number; clientWidth: number })[];
   /** Modal dialogs, then visible docked tool panels. */
@@ -438,13 +438,14 @@ function truncatedPart(control: Element): HTMLElement | null {
 }
 
 /**
- * A ribbon track scrolls by design while its wrap shows a scroll arrow at either end. QToolbar sets
- * the arrows from the same measurement as the overflow, so this exempts every settled ribbon
- * overflow at any width; only a frame QToolbar has not measured yet is still reported. Desktop fit
- * is held elsewhere: e2e/13-ribbon-layout.spec.ts asserts that no tab scrolls at 1366 in any locale.
+ * A ribbon track is the one scroller built to overflow: its commands scroll by the arrows QToolbar
+ * adds at each hidden edge. Its overflow is never listed, by what the box is and not by whether an
+ * arrow has rendered yet, so an audit taken in the frame after a resize, before QToolbar has
+ * measured, reads the same as one taken later. The rest is held in e2e/13-ribbon-layout.spec.ts:
+ * that no tab scrolls at 1366 in any locale, and that a track that scrolls shows its arrows.
  */
-export function scrollsByItsArrows(slot: string | undefined, arrowAtStart: boolean, arrowAtEnd: boolean): boolean {
-  return slot === 'ribbon-track' && (arrowAtStart || arrowAtEnd);
+export function scrollsByDesign(slot: string | undefined): boolean {
+  return slot === 'ribbon-track';
 }
 
 function lineCount(el: Element): number {
@@ -820,13 +821,7 @@ export function measureLayout(): LayoutMeasurements {
   const horizontalOverflows: LayoutMeasurements['horizontalOverflows'] = [];
   for (const el of [root, ...document.querySelectorAll<HTMLElement>(SCROLLER_QUERY)]) {
     if (el !== root && !shown(el)) continue;
-    const wrap = el.closest('[data-q-slot="ribbon-track-wrap"]');
-    const arrows = scrollsByItsArrows(
-      el.dataset.qSlot,
-      wrap?.hasAttribute('data-scroll-start') ?? false,
-      wrap?.hasAttribute('data-scroll-end') ?? false,
-    );
-    if (el.scrollWidth > el.clientWidth + 1 && !arrows) {
+    if (el.scrollWidth > el.clientWidth + 1 && !scrollsByDesign(el.dataset.qSlot)) {
       horizontalOverflows.push({
         ...(el === root ? { testId: 'document', tag: 'html', text: '' } : target(el)),
         scrollWidth: el.scrollWidth,

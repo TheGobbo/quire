@@ -14,7 +14,7 @@ import {
   isPointScrolledAway,
   isScrollableOverflow,
   parseCssColor,
-  scrollsByItsArrows,
+  scrollsByDesign,
   topModalLayer,
 } from './layoutAudit';
 
@@ -721,18 +721,14 @@ describe('a label cut inside its control', () => {
   });
 });
 
-describe('a ribbon that scrolls by its own arrows', () => {
-  it('is not an overflow while its track shows an arrow at either end', () => {
-    expect(scrollsByItsArrows('ribbon-track', false, true)).toBe(true);
-    expect(scrollsByItsArrows('ribbon-track', true, false)).toBe(true);
+describe('a ribbon track, which scrolls by design', () => {
+  it('is not an overflow by what it is, with no input from the arrows that may not have rendered yet', () => {
+    expect(scrollsByDesign('ribbon-track')).toBe(true);
   });
 
-  it('is an overflow when its track has no arrow to reach the rest', () => {
-    expect(scrollsByItsArrows('ribbon-track', false, false)).toBe(false);
-  });
-
-  it('covers only the ribbon track, not a tab list or a toolbar', () => {
-    expect(scrollsByItsArrows('tabs-list', false, true)).toBe(false);
-    expect(scrollsByItsArrows(undefined, true, true)).toBe(false);
+  it('covers only the ribbon track, not its toolbar, a tab list or a plain box', () => {
+    expect(scrollsByDesign('ribbon-toolbar')).toBe(false);
+    expect(scrollsByDesign('tabs-list')).toBe(false);
+    expect(scrollsByDesign(undefined)).toBe(false);
   });
 });
