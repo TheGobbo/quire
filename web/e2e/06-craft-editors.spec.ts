@@ -1,4 +1,4 @@
-import { expect, test } from './test';
+import { expect, type Locator, test } from './test';
 import {
   buildRenamedTestFontTtf,
   buildSampleEpub,
@@ -32,6 +32,8 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     // 1. Bulk A–Z Woodcut Initials Upload + Overwrite Confirmation (Skip Existing & Replace)
     await openAssetsFromPalette(page);
     await expect(page.getByTestId('assets-dialog')).toBeVisible();
+    // The empty shell can open Assets before the engine has started; uploads wait for it.
+    await expect(page.getByTestId('assets-bulk-upload-initials')).toBeEnabled({ timeout: 30_000 });
 
     await page.getByTestId('assets-initials-bulk-file').setInputFiles([
       { name: 'A.png', mimeType: 'image/png', buffer: SAMPLE_PNG },
@@ -154,7 +156,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
 
     // Settings → Memory & Performance switcher + hover-tip hints work cleanly
     await page.getByTestId('btn-settings').click();
-    await openOptionsSection(page, 'memory', 'settings-dialog');
+    await openOptionsSection(page, 'performance', 'settings-dialog');
     await expect(page.getByTestId('settings-memory-profile')).toBeVisible();
     await expect(page.getByTestId('settings-memory-hint')).toHaveCount(0);
     const lowMemBtn = page.getByTestId('memory-profile-low');
@@ -334,6 +336,218 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await expect(lateBlock).toContainText(/bookbinder/, { timeout: 15_000 });
     await expect(lateBlock).not.toContainText(/craftsperson/);
   });
+
+  test('Text view marks every change of the open chapter and shows each review result through Now | After', async ({
+    page,
+  }) => {
+    await openStudio(page, { width: 1366, height: 860 });
+    await importEpubFromWelcome(page, 'long-chapter.epub', LONG_CHAPTER_EPUB, 'Long Chapter Chronicle');
+    await page.getByTestId('view-mode-edit').click();
+    await page.getByTestId('btn-load-more-blocks').click();
+    const lateBlock = page.getByTestId('block-prose-1-85');
+    await expect(lateBlock).toBeVisible({ timeout: 15_000 });
+
+    const resultView = page.getByTestId('text-result-view');
+    const viewOption = (name: 'Now' | 'After') => resultView.getByRole('radio', { name, exact: true });
+    await expect(resultView).toHaveCount(0);
+
+    // Smart Typography opens on After: the chapter reads as the core will leave it.
+    await page.getByTestId('ribbon-tab-edit').click();
+    await page.getByTestId('ribbon-smart-typography').click();
+    const smart = page.getByTestId('smart-typography-dialog');
+    await expect(smart.getByTestId('edit-totals')).toContainText(/changes/, { timeout: 20_000 });
+    await expect(viewOption('After')).toBeChecked();
+    await expect(lateBlock).toContainText(/“Precision,” she noted —/, { timeout: 20_000 });
+    await expect(lateBlock.locator('mark[data-ed-result]').first()).toBeVisible();
+
+    // Now shows the current text, and every paragraph with a straight quote carries a mark, the
+    // ones past the review list's first page included.
+    await viewOption('Now').click();
+    await expect(lateBlock).toContainText(/"Precision," she noted --/);
+    const unmarked = await page.locator('[data-testid^="block-prose-1-"]').evaluateAll((blocks) =>
+      blocks
+        .filter((b) => /["']/.test(b.textContent ?? '') && !b.querySelector('mark[data-ed-mark-key]'))
+        .map((b) => b.getAttribute('data-testid')),
+    );
+    expect(unmarked).toEqual([]);
+
+    // Find & Replace review opens on After as well, with the replacement drawn in place.
+    await page.getByTestId('ribbon-find-replace').click();
+    await expect(page.getByTestId('quick-find-bar')).toBeVisible();
+    await page.getByTestId('btn-quick-find-review').click();
+    const find = page.getByTestId('find-replace-dialog');
+    const rulesPane = page.getByTestId('edit-rules-pane');
+    await expect(find).toBeVisible();
+    // With a review open the pane is narrow at 1366 and 1024 wide. The block tools stand in the
+    // margin there, so they cover no first line, and a match near a first line's end ("bindery"
+    // ends the first line of each paragraph at these widths) takes a real click.
+    await rulesPane.getByTestId('input-find-text').fill('bindery');
+    await expect(lateBlock.locator('mark[data-ed-mark-key]').first()).toBeVisible({ timeout: 20_000 });
+    for (const width of [1366, 1024]) {
+      await page.setViewportSize({ width, height: 860 });
+      const firstLines = () =>
+        page.locator('[data-testid^="block-prose-1-"]').evaluateAll((proses) => {
+          const covered: string[] = [];
+          let nearestEnd = { index: -1, gap: Number.POSITIVE_INFINITY };
+          const marks = [...document.querySelectorAll('mark[data-ed-mark-key]')];
+          for (const prose of proses) {
+            // The tool rail is the parent of the block's Delete button.
+            const tools = prose
+              .closest('[data-block-index]')
+              ?.querySelector('[data-testid^="delete-block-"]')?.parentElement;
+            const range = document.createRange();
+            range.selectNodeContents(prose);
+            const lines = [...range.getClientRects()];
+            if (!tools || lines.length === 0) continue;
+            const top = Math.min(...lines.map((r) => r.top));
+            const first = lines.filter((r) => r.top < top + 4);
+            const lineEnd = Math.max(...first.map((r) => r.right));
+            const t = tools.getBoundingClientRect();
+            const overlaps = first.some(
+              (r) =>
+                Math.min(t.right, r.right) - Math.max(t.left, r.left) > 0.5 &&
+                Math.min(t.bottom, r.bottom) - Math.max(t.top, r.top) > 0.5,
+            );
+            if (overlaps) covered.push(prose.getAttribute('data-testid') ?? '');
+            for (const mark of prose.querySelectorAll('mark[data-ed-mark-key]')) {
+              const m = mark.getBoundingClientRect();
+              if (m.top < top + 4 && lineEnd - m.right < nearestEnd.gap) {
+                nearestEnd = { index: marks.indexOf(mark), gap: lineEnd - m.right };
+              }
+            }
+          }
+          return { covered, nearestEnd: nearestEnd.index };
+        });
+      await expect.poll(async () => (await firstLines()).covered).toEqual([]);
+      const { nearestEnd } = await firstLines();
+      expect(nearestEnd).toBeGreaterThanOrEqual(0);
+      const endMark = page.locator('mark[data-ed-mark-key]').nth(nearestEnd);
+      await endMark.click();
+      await expect(endMark).toHaveAttribute('aria-current', 'true');
+    }
+    await page.setViewportSize({ width: 1366, height: 860 });
+    await rulesPane.getByTestId('input-find-text').fill('craftsperson');
+    await rulesPane.getByTestId('input-replace-text').fill('bookbinder');
+    await expect(find.getByTestId('edit-totals')).toContainText(/changes/, { timeout: 20_000 });
+    await expect(viewOption('After')).toBeChecked();
+    await expect(lateBlock.locator('mark[data-ed-result]')).toContainText('bookbinder', { timeout: 20_000 });
+    await expect(lateBlock).not.toContainText('craftsperson');
+    // Review marks take the rules' colours, whatever the accent: green for what comes in.
+    const tokenColour = (token: string) =>
+      page.evaluate((name) => {
+        const probe = document.createElement('span');
+        probe.style.color = `var(${name})`;
+        document.body.append(probe);
+        const colour = getComputedStyle(probe).color;
+        probe.remove();
+        return colour;
+      }, token);
+    await expect(lateBlock.locator('mark[data-ed-result]').first()).toHaveCSS('color', await tokenColour('--q-ok'));
+    await viewOption('Now').click();
+    await expect(lateBlock).toContainText('craftsperson');
+    await expect(lateBlock).not.toContainText('bookbinder');
+
+    // An empty Replace deletes the match: After keeps it visible, struck through, and clickable.
+    await viewOption('After').click();
+    await rulesPane.getByTestId('input-replace-text').fill('');
+    const deletion = lateBlock.locator('mark[data-ed-result][data-ed-deleted]');
+    await expect(deletion).toHaveText('craftsperson', { timeout: 20_000 });
+    await expect(deletion).toHaveCSS('text-decoration-line', 'line-through');
+    // A deletion is text that goes, so it stays red in After.
+    await expect(deletion).toHaveCSS('color', await tokenColour('--q-danger'));
+    await deletion.click();
+    await expect(deletion).toHaveAttribute('aria-current', 'true');
+  });
+
+  // A narrow Text view stands each block's tools in an upright column in the right margin, taller
+  // than a one-line block. Only the block pointed at or worked in opens its column, on top, so
+  // neighbouring short blocks never cover each other's tools.
+  for (const { label, viewport } of [
+    { label: 'Web tight with a review open', viewport: { width: 1024, height: 768 } },
+    { label: 'a phone', viewport: { width: 390, height: 844 } },
+  ]) {
+    test(`neighbouring one-line kept blocks never cover each other's tools on ${label}`, async ({ page }) => {
+      const phone = viewport.width < 600;
+      await openStudio(page, viewport);
+      await importEpubFromWelcome(page, 'long-chapter.epub', LONG_CHAPTER_EPUB, 'Long Chapter Chronicle');
+      await page.getByTestId('view-mode-edit').click();
+      await expect(page.getByTestId('text-edit-view')).toBeVisible();
+
+      const cards = [3, 4].map((index) => page.getByTestId(`block-card-1-${index}`));
+      const prose = (card: Locator) => card.locator('[data-testid^="block-prose-"]');
+      for (const card of cards) {
+        await prose(card).click();
+        await card.locator('[data-testid^="block-editor-"]').fill('A "short" line.');
+        await page.locator('[data-testid^="save-block-"]:visible').first().click();
+        await expect(prose(card)).toHaveText('A "short" line.');
+      }
+      for (const card of cards) {
+        await prose(card).hover();
+        const keep = card.locator('[data-testid^="keep-with-next-"]');
+        await keep.click();
+        await expect(keep).toHaveAttribute('aria-pressed', 'true');
+      }
+
+      // Marks in both blocks: the Smart Typography review on the web, Quick Find on the phone.
+      await page.getByTestId('ribbon-tab-edit').click();
+      if (phone) {
+        await page.getByTestId('ribbon-find-replace').click();
+        await page.getByTestId('input-find-text').fill('short');
+      } else {
+        await page.getByTestId('ribbon-smart-typography').click();
+        await expect(page.getByTestId('smart-typography-dialog')).toBeVisible();
+      }
+      for (const card of cards) {
+        await expect(card.locator('mark[data-ed-mark-key]').first()).toBeVisible({ timeout: 20_000 });
+      }
+
+      // The tool columns that are open (visible and taking the pointer), with their boxes.
+      const openColumns = () =>
+        page.locator('[data-testid^="block-card-1-"]').evaluateAll((blocks) =>
+          blocks.flatMap((block) => {
+            const tools = block.querySelector('[data-testid^="delete-block-"]')?.parentElement;
+            if (!tools) return [];
+            const style = getComputedStyle(tools);
+            if (Number(style.opacity) < 0.5 || style.pointerEvents === 'none') return [];
+            const r = tools.getBoundingClientRect();
+            return [{ id: block.getAttribute('data-testid'), top: r.top, bottom: r.bottom, left: r.left, right: r.right }];
+          }),
+        );
+      type Box = Awaited<ReturnType<typeof openColumns>>[number];
+      const intersecting = (columns: Box[]) =>
+        columns.flatMap((a, i) =>
+          columns
+            .slice(i + 1)
+            .filter(
+              (b) =>
+                Math.min(a.right, b.right) > Math.max(a.left, b.left) &&
+                Math.min(a.bottom, b.bottom) > Math.max(a.top, b.top),
+            )
+            .map((b) => `${a.id} ${b.id}`),
+        );
+
+      // At rest no kept block holds its column open; its rule in the left margin shows the keep.
+      await page.mouse.move(1, 1);
+      await expect.poll(async () => (await openColumns()).length).toBe(0);
+
+      for (const card of cards) {
+        const id = await card.getAttribute('data-testid');
+        await prose(card).hover();
+        await expect.poll(async () => (await openColumns()).map((c) => c.id)).toEqual([id]);
+        expect(intersecting(await openColumns())).toEqual([]);
+        const tools = card.locator('[data-testid^="delete-block-"]').locator('..').getByRole('button');
+        await expect(tools).toHaveCount(3);
+        for (const tool of await tools.all()) {
+          await prose(card).hover();
+          await tool.click({ trial: true, timeout: 3_000 });
+        }
+        // A mark beside the open column takes a real click; in the review it becomes the picked one.
+        const mark = card.locator('mark[data-ed-mark-key]').first();
+        await mark.click();
+        if (!phone) await expect(mark).toHaveAttribute('aria-current', 'true');
+      }
+    });
+  }
 
   test('Google Fonts link, font .zip archive upload with conflict prompt, and vertically resizable Craft Inspector', async ({
     page,
@@ -536,6 +750,10 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await sizeInput.fill('12');
     await sizeInput.blur();
     await page.getByTestId('ribbon-compile-book').click();
+    // The compile starts once the size edit has reached the engine, which on a server takes a
+    // moment, and until then the state still reads the last compile's ready. Compile Book turns
+    // disabled once this compile runs or is done, so wait for that before waiting for ready.
+    await expect(page.getByTestId('ribbon-compile-book')).toBeDisabled({ timeout: 45_000 });
     await expect(studio).toHaveAttribute('data-quire-compile-state', 'ready', {
       timeout: 45_000,
     });
@@ -557,18 +775,20 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     // At 760x700 with docked LeftPane, CanvasPill collapses text labels so Customize Page and Test Print stay inside the viewport.
     await page.getByTestId('btn-prev-spread').click();
     await page.setViewportSize({ width: 760, height: 700 });
-    const customizeBox = await page.getByTestId('btn-customize-special-page').boundingBox();
-    const testPrintBox = await page.getByTestId('btn-open-test-print').boundingBox();
-    expect(customizeBox && testPrintBox).toBeTruthy();
-    expect(customizeBox!.x + customizeBox!.width).toBeLessThanOrEqual(760);
-    expect(testPrintBox!.x + testPrintBox!.width).toBeLessThanOrEqual(760);
+    // The layout settles after the resize, so the edges are read until it has.
+    const rightEdge = async (testId: string) => {
+      const box = await page.getByTestId(testId).boundingBox();
+      return box ? box.x + box.width : Number.POSITIVE_INFINITY;
+    };
+    await expect.poll(() => rightEdge('btn-customize-special-page')).toBeLessThanOrEqual(760);
+    await expect.poll(() => rightEdge('btn-open-test-print')).toBeLessThanOrEqual(760);
   });
 
   for (const viewport of [
     { width: 1366, height: 768 },
     { width: 390, height: 844 },
   ]) {
-    test(`a notice raised inside Craft Assets stays bottom-start and dismissable at ${viewport.width}x${viewport.height}`, async ({
+    test(`a notice raised inside Craft Assets sits in its footer row beside Close and is dismissable at ${viewport.width}x${viewport.height}`, async ({
       page,
     }) => {
       await openStudio(page, viewport);
@@ -584,13 +804,19 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
       });
       await expect(page.getByTestId('toast-danger')).toBeVisible({ timeout: 15_000 });
 
-      // Same bottom-start place as without a dialog, inside the viewport.
-      const stack = (await page.getByTestId('toast-stack').boundingBox())!;
-      expect(stack.x).toBeGreaterThanOrEqual(0);
-      expect(stack.x).toBeLessThan(viewport.width / 4);
-      expect(stack.y).toBeGreaterThan(viewport.height / 2);
-      expect(stack.x + stack.width).toBeLessThanOrEqual(viewport.width);
-      expect(stack.y + stack.height).toBeLessThanOrEqual(viewport.height);
+      // The footer row holds only Close, so the notice sits in the row's free stretch, clear of
+      // Close and inside the viewport, and covers nothing in the body.
+      await expect(page.getByTestId('toast-stack')).toHaveAttribute('data-q-toast-lane', '');
+      // Measured once its entrance (a short slide up) has finished.
+      await page.getByTestId('toast-danger').evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
+      const notice = (await page.getByTestId('toast-danger').boundingBox())!;
+      const footer = (await assetsDialog.locator('[data-q-dialog-footer]').boundingBox())!;
+      const close = (await assetsDialog.locator('[data-q-dialog-footer]').getByRole('button').last().boundingBox())!;
+      expect(notice.y).toBeGreaterThanOrEqual(footer.y);
+      expect(notice.y + notice.height).toBeLessThanOrEqual(footer.y + footer.height);
+      expect(notice.x).toBeGreaterThanOrEqual(footer.x);
+      expect(notice.x + notice.width).toBeLessThanOrEqual(close.x);
+      expect(notice.x + notice.width).toBeLessThanOrEqual(viewport.width);
       expect(await assetsDialog.boundingBox()).toEqual(dialogBefore);
       const overlaps = await page.evaluate(
         () =>

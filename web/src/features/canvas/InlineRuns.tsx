@@ -8,6 +8,8 @@ export interface InlineRunsProps {
   fallbackText: string;
   footnoteLabel: string;
   marks?: readonly EditTextMark[];
+  /** Draws each mark's `after` text in place of the current text: the result of the changes. */
+  showAfter?: boolean;
   onClickMark?: (key: string) => void;
 }
 
@@ -17,6 +19,10 @@ interface TextMarkSpan {
   end: number;
   current: boolean;
   skipped: boolean;
+  /** The change's result, drawn in place of the span; `''` is a deletion, drawn struck through. */
+  after?: string;
+  /** A later leaf of a change whose result is drawn on its first leaf. */
+  continuation?: boolean;
 }
 
 function renderMarkedText(
@@ -45,16 +51,31 @@ function renderMarkedText(
     if (span.start > cursor) {
       out.push(<Fragment key={`${keyPrefix}-t-${i}`}>{text.slice(cursor, span.start)}</Fragment>);
     }
-    const cls = span.current
-      ? `${styles.edHit} ${styles.edHitCurrent}`
-      : span.skipped
-        ? `${styles.edHit} ${styles.edHitSkipped}`
-        : styles.edHit;
+    // An unticked change keeps its text: it will not apply. A deletion stays visible and clickable
+    // as its removed text struck through, inside `<del>` so it is also read as removed; a
+    // replacement is drawn once, on the change's first leaf.
+    const isResult = span.after !== undefined && !span.skipped;
+    const deleted = isResult && span.after === '';
+    if (isResult && !deleted && span.continuation) {
+      cursor = span.end;
+      continue;
+    }
+    const shown = isResult && !deleted ? span.after : text.slice(span.start, span.end);
+    const cls = [
+      styles.edHit,
+      span.current ? styles.edHitCurrent : span.skipped ? styles.edHitSkipped : '',
+      deleted ? styles.edHitDeleted : isResult ? styles.edHitResult : '',
+    ]
+      .filter(Boolean)
+      .join(' ');
     out.push(
       <mark
         key={`${keyPrefix}-m-${i}`}
         className={cls}
         data-ed-mark-key={span.key}
+        data-ed-result={isResult ? '' : undefined}
+        data-ed-deleted={deleted ? '' : undefined}
+        aria-current={span.current ? 'true' : undefined}
         onClick={
           onClickMark
             ? (e) => {
@@ -64,7 +85,7 @@ function renderMarkedText(
             : undefined
         }
       >
-        {text.slice(span.start, span.end)}
+        {deleted ? <del>{shown}</del> : shown}
       </mark>,
     );
     cursor = span.end;
@@ -73,6 +94,54 @@ function renderMarkedText(
     out.push(<Fragment key={`${keyPrefix}-tail`}>{text.slice(cursor)}</Fragment>);
   }
   return out;
+}
+
+/** The text of the leaf at `path` (`[1, 0]` is the first run inside the second inline), if any. */
+function leafText(inlines: readonly Inline[], path: readonly number[]): string | null {
+  let list: readonly Inline[] = inlines;
+  for (const [depth, index] of path.entries()) {
+    const node = list[index];
+    if (!node) return null;
+    const last = depth === path.length - 1;
+    switch (node.type) {
+      case 'text':
+      case 'superscript':
+      case 'subscript':
+        return last ? node.data : null;
+      case 'ruby':
+        return last ? node.data.base : null;
+      case 'strong':
+      case 'emphasis':
+      case 'footnote':
+        if (last) return null;
+        list = node.data;
+        break;
+      case 'line_break':
+        return null;
+    }
+  }
+  return null;
+}
+
+/**
+ * Whether every mark of the block still finds the text the scan read at its place. One stale
+ * mark means the block was edited or applied since the scan, so none of its marks is drawn:
+ * a half-drawn change or a quote curled the wrong way would read as the result.
+ */
+function marksHold(marks: readonly EditTextMark[], readAt: (m: EditTextMark) => string | null): boolean {
+  return marks.every((m) => {
+    if (m.expect === undefined) return true;
+    const text = readAt(m);
+    return text !== null && text.slice(m.start, m.end) === m.expect;
+  });
+}
+
+/** On the plain text, a change spanning several leaves is one span holding all their slices. */
+function plainExpect(m: EditTextMark, marks: readonly EditTextMark[]): string | undefined {
+  if (!m.leaf) return m.expect;
+  const leaves = marks.filter((other) => other.key === m.key && other.leaf);
+  if (leaves.some((leaf) => leaf.expect === undefined)) return undefined;
+  return leaves.map((leaf) => leaf.expect).join('');
 }
 
 /**
@@ -85,26 +154,33 @@ export function InlineRuns({
   fallbackText,
   footnoteLabel,
   marks,
+  showAfter = false,
   onClickMark,
 }: InlineRunsProps) {
   if (!inlines || inlines.length === 0) {
-    const plainSpans: TextMarkSpan[] = (marks ?? [])
+    const placed = (marks ?? [])
       .filter((m) => m.plainStart != null && m.plainEnd != null)
-      .map((m) => ({
-        key: m.key,
-        start: m.plainStart!,
-        end: m.plainEnd!,
-        current: m.current,
-        skipped: m.skipped,
-      }));
+      .map((m) => ({ ...m, start: m.plainStart!, end: m.plainEnd!, expect: plainExpect(m, marks ?? []) }));
+    const plainSpans: TextMarkSpan[] = marksHold(placed, () => fallbackText)
+      ? placed.map((m) => ({
+          key: m.key,
+          start: m.start,
+          end: m.end,
+          current: m.current,
+          skipped: m.skipped,
+          after: showAfter ? m.after : undefined,
+          continuation: m.continuation,
+        }))
+      : [];
     return <>{renderMarkedText(fallbackText, plainSpans, 'fb', onClickMark)}</>;
   }
 
   // Group AST-addressed marks by leaf path (`"0.2.1"`).
+  const leafMarks = (marks ?? []).filter((m) => m.leaf && m.leaf.length > 0);
+  const fresh = marksHold(leafMarks, (m) => leafText(inlines, m.leaf!));
   const byPath = new Map<string, TextMarkSpan[]>();
-  for (const m of marks ?? []) {
-    if (!m.leaf || m.leaf.length === 0) continue;
-    const pathKey = m.leaf.join('.');
+  for (const m of fresh ? leafMarks : []) {
+    const pathKey = m.leaf!.join('.');
     const list = byPath.get(pathKey) ?? [];
     list.push({
       key: m.key,
@@ -112,6 +188,8 @@ export function InlineRuns({
       end: m.end,
       current: m.current,
       skipped: m.skipped,
+      after: showAfter ? m.after : undefined,
+      continuation: m.continuation,
     });
     byPath.set(pathKey, list);
   }

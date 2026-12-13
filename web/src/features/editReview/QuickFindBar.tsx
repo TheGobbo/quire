@@ -18,10 +18,14 @@ import {
   buildNodeMatchCounts,
   extractSampleOccurrences,
   parseOccurrenceKey,
+  readChapterMatches,
   type SampleOccurrenceItem,
 } from './editReviewModel';
 import { FindOptionsBar } from './FindOptionsBar';
 import styles from './EditReview.module.css';
+
+/** The core's sample window cap. */
+const CHAPTER_PAGE_SIZE = 200;
 
 interface QuickFindResult {
   query: Omit<ReplaceTextOptions, 'dryRun' | 'samples'>;
@@ -186,22 +190,28 @@ export function QuickFindBar() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isShown, handleClose]);
 
+  // Bumped on every new request, so a superseded chapter read stops paging.
+  const runTokenRef = useRef(0);
   const dryRun = useSingleFlightDryRun<
     { query: Omit<ReplaceTextOptions, 'dryRun' | 'samples'>; chapterId: number | null },
     QuickFindResult | null
   >({
     generation: projectGen,
     execute: async ({ query, chapterId }) => {
-      const report = await replaceText({
-        ...query,
-        dryRun: true,
-        samples:
-          chapterId !== null
-            ? { node_id: chapterId, offset: 0, limit: 200 }
-            : { limit: 0 },
-      });
-      if (!report) return null;
-      return { query, report };
+      if (chapterId === null) {
+        const report = await replaceText({ ...query, dryRun: true, samples: { limit: 0 } });
+        return report ? { query, report } : null;
+      }
+      // Every match of the open chapter, so Text view marks and stepping reach past one page.
+      const run = runTokenRef.current;
+      const report = await readChapterMatches(
+        replaceText,
+        query,
+        chapterId,
+        CHAPTER_PAGE_SIZE,
+        () => run !== runTokenRef.current,
+      );
+      return report ? { query, report } : null;
     },
   });
 
@@ -216,6 +226,7 @@ export function QuickFindBar() {
   useEffect(() => {
     if (!isShown || !structure) return;
     if (!findQuery) {
+      runTokenRef.current += 1;
       dryRun.reset();
       patchEditTool({
         nodeMatchCounts: {},
@@ -237,6 +248,7 @@ export function QuickFindBar() {
       includeTitles,
     };
     const timer = window.setTimeout(() => {
+      runTokenRef.current += 1;
       dryRun.run({ query, chapterId: activeNodeId });
     }, 180);
     return () => window.clearTimeout(timer);

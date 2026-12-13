@@ -1,6 +1,13 @@
 import { readFileSync } from 'node:fs';
 import { expect, type Page, test } from './test';
-import { closeTutorialGuide, openOptionsSection, startTutorialFromWelcome } from './helpers';
+import { buildSampleEpub } from './fixtures';
+import {
+  closeTutorialGuide,
+  importEpubFromWelcome,
+  openOptionsSection,
+  openStudio,
+  startTutorialFromWelcome,
+} from './helpers';
 
 /**
  * Locale coverage for `en`, `pt-BR`, `es`, `fr`, and `de`: static localized landing pages, the
@@ -268,7 +275,7 @@ test.describe('Locale: Studio Settings and Command Palette', () => {
       await page.getByTestId('btn-settings').click();
       const settings = page.getByTestId('settings-dialog');
       await expect(settings).toBeVisible();
-      await openOptionsSection(page, 'language', 'settings-dialog');
+      await openOptionsSection(page, 'appearance', 'settings-dialog');
       await page.getByTestId('settings-locale-select').click();
       await page.getByRole('option', { name: label, exact: true }).click();
       await expect(page.locator('html')).toHaveAttribute('lang', code);
@@ -609,6 +616,76 @@ for (const locale of ['en-US', 'pt-BR', 'es', 'fr', 'de'] as const) {
         await audit(`export preflight ${at}`);
         await page.keyboard.press('Escape');
         await expect(preflight).toBeHidden();
+      }
+    });
+  });
+}
+
+/**
+ * The docked review panel that Smart Typography and Find & Replace share, at 760x700: there the
+ * split pane holds it at its 260px floor, the narrowest width a user can drag it to. Every button
+ * stays inside the panel and nothing Quire writes in it is cut, with a three- or four-digit change
+ * count in the footer's apply label and the locale's own row action.
+ */
+const REVIEW_EPUB = buildSampleEpub();
+const REVIEW_PANELS = [
+  { name: 'Smart Typography', panel: 'smart-typography-dialog', apply: 'btn-smart-apply' },
+  { name: 'Find & Replace', panel: 'find-replace-dialog', apply: 'btn-replace-apply' },
+] as const;
+
+/** Buttons that run past the panel's edge and audit-clipped controls inside it, in words. */
+const reviewPanelMisfits = (page: Page, panelId: string) =>
+  page.evaluate((id) => {
+    const panel = document.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+    if (!panel) return ['panel not shown'];
+    const box = panel.getBoundingClientRect();
+    const problems: string[] = [];
+    for (const button of panel.querySelectorAll('button')) {
+      if (!button.checkVisibility()) continue;
+      const b = button.getBoundingClientRect();
+      if (b.left < box.left - 0.5 || b.right > box.right + 0.5) {
+        problems.push(`"${button.textContent?.trim()}" spans ${b.left}..${b.right}, panel ${box.left}..${box.right}`);
+      }
+    }
+    const report = (
+      window as unknown as {
+        __quireAgent: { auditLayout: () => { clippedControls: { testId: string | null; text: string; reason: string }[] } };
+      }
+    ).__quireAgent.auditLayout();
+    for (const c of report.clippedControls) {
+      if (c.testId !== null && (c.testId === id || panel.querySelector(`[data-testid="${c.testId}"]`))) {
+        problems.push(`clipped ${c.reason}: ${c.testId} "${c.text}"`);
+      }
+    }
+    return problems;
+  }, panelId);
+
+for (const locale of ['en-US', 'pt-BR', 'es', 'fr', 'de'] as const) {
+  test.describe(`Locale: ${locale} docked review panel`, () => {
+    test.use({ locale });
+
+    test('the review footer and change rows fit the panel at its narrowest docked width', async ({ page }) => {
+      await openStudio(page, { width: 760, height: 700 });
+      await importEpubFromWelcome(page, 'review.epub', REVIEW_EPUB, 'The Bindery Chronicles');
+      await page.getByTestId('ribbon-tab-edit').click();
+
+      for (const { name, panel, apply } of REVIEW_PANELS) {
+        if (panel === 'smart-typography-dialog') {
+          await page.getByTestId('ribbon-smart-typography').click();
+        } else {
+          await page.getByTestId('ribbon-find-replace').click();
+          await page.getByTestId('input-find-text').fill('e');
+          await page.getByTestId('input-replace-text').fill('E');
+          await page.getByTestId('btn-quick-find-review').click();
+        }
+        const review = page.getByTestId(panel);
+        await expect(review.locator('[data-testid^="diff-card-"]').first()).toBeVisible({ timeout: 30_000 });
+        await expect(page.getByTestId(apply)).toHaveText(/\d{3}/);
+        await expect
+          .poll(() => reviewPanelMisfits(page, panel), { message: `${locale} ${name} at 760x700` })
+          .toEqual([]);
+        await page.keyboard.press('Escape');
+        await expect(review).toHaveCount(0);
       }
     });
   });

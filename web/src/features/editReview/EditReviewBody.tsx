@@ -37,8 +37,11 @@ import {
   buildNodeMatchCounts,
   buildOccurrenceList,
   buildReviewGroups,
+  chapterMarksAction,
+  createApplyEpoch,
   collectOccurrenceKeys,
   extractSampleOccurrences,
+  fetchAllSamplePages,
   formatRulePair,
   isGlyphChange,
   parseOccurrenceKey,
@@ -54,7 +57,8 @@ import { EditRulesPane } from './EditRulesPane';
 import styles from './EditReview.module.css';
 
 const GROUP_PAGE_SIZE = 20;
-const VALIDATION_PAGE_SIZE = 200;
+/** The core's sample window cap: whole-node reads (marks, skip validation) page at this size. */
+const NODE_PAGE_SIZE = 200;
 const GROUP_ROW_HEIGHT = 38;
 const CHANGE_ROW_HEIGHT = 36;
 
@@ -485,21 +489,12 @@ export function EditReviewBody({
     void (async () => {
       const validByNode = new Map<number, ReadonlySet<string> | null>();
       for (const nid of toValidate) {
-        const allSamples: TypographyDiffSample[] = [];
-        let offset = 0;
-        let failed = false;
-        while (true) {
-          const page = await fetchNodeSamples(nid, offset, VALIDATION_PAGE_SIZE);
-          if (cancelled || !mountedRef.current) return;
-          if (!page) {
-            failed = true;
-            break;
-          }
-          allSamples.push(...page.samples);
-          offset += page.samples.length;
-          if (page.samples.length === 0 || offset >= page.total) break;
-        }
-        if (!failed) {
+        const allSamples = await fetchAllSamplePages(
+          (offset) => fetchNodeSamples(nid, offset, NODE_PAGE_SIZE),
+          () => cancelled || !mountedRef.current,
+        );
+        if (cancelled || !mountedRef.current) return;
+        if (allSamples) {
           validByNode.set(nid, collectOccurrenceKeys(allSamples));
         }
       }
@@ -552,50 +547,56 @@ export function EditReviewBody({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scanKey, openNodes, groups, fetchNodeSamples]);
 
-  // Also ensure the active chapter's samples are loaded for ED-2 inline highlighting in Text view.
+  // Text view marks every change of the active chapter, so it reads the whole chapter, not the
+  // review list's first page.
+  const [chapterSamples, setChapterSamples] = useState<{
+    key: string;
+    nodeId: number;
+    samples: TypographyDiffSample[];
+  } | null>(null);
+  const chapterSamplesKey = scan && scanKey && activeNodeId !== null ? `${activeNodeId}:${scanKey}` : null;
+  // An apply keeps the scan key until the rescan, so a read already in flight is fenced by it.
+  const [applyEpoch] = useState(createApplyEpoch);
   useEffect(() => {
-    if (!scan || !scanKey || activeNodeId === null) {
+    if (chapterSamplesKey === null || activeNodeId === null) return;
+    let cancelled = false;
+    const appliedSince = applyEpoch.guard();
+    const stale = () => cancelled || appliedSince() || !mountedRef.current;
+    void fetchAllSamplePages(
+      (offset) => fetchNodeSamples(activeNodeId, offset, NODE_PAGE_SIZE),
+      stale,
+    ).then((samples) => {
+      if (stale() || !samples) return;
+      setChapterSamples({ key: chapterSamplesKey, nodeId: activeNodeId, samples });
+    });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chapterSamplesKey]);
+
+  useEffect(() => {
+    const action = chapterMarksAction(chapterSamples, chapterSamplesKey, activeNodeId);
+    if (action === 'clear') {
       patchEditTool({ activeChapterMarks: {} });
       return;
     }
-    const page = nodePages[activeNodeId];
-    if (page && page.scanKey === scanKey && !page.loading) {
-      const marks = buildChapterMarks(
-        page.samples,
+    if (action === 'keep' || !chapterSamples) return;
+    patchEditTool({
+      activeChapterMarks: buildChapterMarks(
+        chapterSamples.samples,
         activeNodeId,
         editTool.currentOccurrenceKey,
         new Set(editTool.skippedKeys),
-      );
-      patchEditTool({ activeChapterMarks: marks });
-      return;
-    }
-    if (!openNodes.has(activeNodeId)) {
-      let cancelled = false;
-      void fetchNodeSamples(activeNodeId, 0).then((fetched) => {
-        if (cancelled || !mountedRef.current || !fetched) return;
-        const marks = buildChapterMarks(
-          fetched.samples,
-          activeNodeId,
-          storeApi.getState().editTool.currentOccurrenceKey,
-          new Set(storeApi.getState().editTool.skippedKeys),
-        );
-        patchEditTool({ activeChapterMarks: marks });
-      });
-      return () => {
-        cancelled = true;
-      };
-    }
+      ),
+    });
   }, [
-    scan,
-    scanKey,
+    chapterSamplesKey,
+    chapterSamples,
     activeNodeId,
-    nodePages,
-    openNodes,
     editTool.currentOccurrenceKey,
     editTool.skippedKeys,
-    fetchNodeSamples,
     patchEditTool,
-    storeApi,
   ]);
 
   const skippedSet = useMemo(() => new Set(editTool.skippedKeys), [editTool.skippedKeys]);
@@ -814,13 +815,21 @@ export function EditReviewBody({
       applyingRef.current = true;
       setApplying(true);
       try {
-        return await fn();
+        const res = await fn();
+        // The applied text no longer matches the scan, so Text view drops its marks until the
+        // rescan reads the new text.
+        if (res && mountedRef.current) {
+          applyEpoch.bump();
+          setChapterSamples(null);
+          patchEditTool({ activeChapterMarks: {} });
+        }
+        return res;
       } finally {
         applyingRef.current = false;
         setApplying(false);
       }
     },
-    [],
+    [applyEpoch, patchEditTool],
   );
 
   const applyScope = useCallback(
@@ -1269,7 +1278,7 @@ export function EditReviewBody({
                         }}
                       >
                         {item.leftContext && (
-                          <span className={styles.changeCtxLeft}>{item.leftContext}</span>
+                          <span className={styles.changeCtxLeft} data-q-user-text="">{item.leftContext}</span>
                         )}
                         <span className={styles.changePairCell}>
                           {useGlyph ? (
@@ -1299,7 +1308,7 @@ export function EditReviewBody({
                           )}
                         </span>
                         {item.rightContext && (
-                          <span className={styles.changeCtxRight}>{item.rightContext}</span>
+                          <span className={styles.changeCtxRight} data-q-user-text="">{item.rightContext}</span>
                         )}
                       </button>
                       <span className={styles.changeRowAction}>
@@ -1325,6 +1334,7 @@ export function EditReviewBody({
       <div
         className={`${styles.reviewFooter} ${phoneMode ? styles.reviewFooterPhone : ''}`}
         data-q-dialog-footer={phoneMode ? '' : undefined}
+        data-q-toast-float={phoneMode ? undefined : ''}
       >
         <QButton variant="secondary" size="sm" onClick={onClose}>
           {t('common.close')}
