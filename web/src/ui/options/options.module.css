@@ -969,8 +969,7 @@
   min-width: 0;
 }
 
-/* In-the-row cut: selects, text inputs, and segmented controls fill the control column on one
-   left edge and truncate cleanly rather than dropping below their label. */
+/* Selects, text inputs, and segmented controls fill the control column on one left edge. */
 .optControl > [data-q-slot='select'],
 .optControl > [data-q-slot='input'],
 .optControl > [data-q-slot='segmented-control'] {
@@ -979,8 +978,35 @@
   min-width: 0;
 }
 
-.optControl > [data-q-slot='select'] {
-  min-width: 0;
+/* A select or segmented control never cuts its value. Where label and value fit side by side the
+   row keeps the label column and control edge of every other row; where they do not, the control
+   wraps under its label and takes the whole row, and the label alone on its line spans it too. */
+.optRow:not(.optRowWide):has(> .optControl > :is([data-q-slot='select'], [data-q-slot='segmented-control'])) {
+  display: flex;
+  flex-wrap: wrap;
+  row-gap: var(--q-space-1);
+}
+
+/* Beside the control the label grows by a share of 1 in 10000, well under a pixel. */
+.optRow:not(.optRowWide):has(> .optControl > :is([data-q-slot='select'], [data-q-slot='segmented-control']))
+  > .optLabel {
+  flex: 1 0 var(--x-label);
+}
+
+.optSubs
+  > .optRow:not(.optRowWide):has(> .optControl > :is([data-q-slot='select'], [data-q-slot='segmented-control']))
+  > .optLabel {
+  flex-basis: calc(var(--x-label) - var(--q-opt-indent));
+}
+
+.optRow:not(.optRowWide):has(> .optControl > :is([data-q-slot='select'], [data-q-slot='segmented-control']))
+  > .optControl {
+  flex: 10000 1 0%;
+  min-width: auto;
+}
+
+.optControl > :is([data-q-slot='select'], [data-q-slot='segmented-control']) {
+  min-width: max-content;
 }
 
 .optControl > [data-q-slot='segmented-control'] > [data-q-slot='segmented-item'] {
