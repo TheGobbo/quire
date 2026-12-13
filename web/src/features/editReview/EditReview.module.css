@@ -26,6 +26,8 @@
   align-items: center;
   gap: 6px;
   min-height: 26px;
+  /* A row grows to a two-line rule name instead of shrinking under it in the scrolling list. */
+  flex-shrink: 0;
   padding: 2px 6px;
   border-radius: var(--q-radius-xs);
   cursor: pointer;
@@ -61,12 +63,13 @@
   color: inherit;
   font: inherit;
   font-size: var(--q-text-xs);
+  line-height: var(--q-leading-xs);
   text-align: start;
   cursor: pointer;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  /* A rule name wraps onto a second line rather than losing its end. */
+  white-space: normal;
+  overflow-wrap: break-word;
 }
 
 .ruleFilterBtn:focus-visible {
