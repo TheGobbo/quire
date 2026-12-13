@@ -34,6 +34,20 @@ function expectCleanAudit(report: AuditReport, label: string) {
   expect(report.runtimeErrors, `${label} errors`).toEqual([]);
 }
 
+// Leaving the phone layout with a dialog open releases its back-dismiss history entry through an
+// async history.go(-1). A reload issued while that traversal is in flight is dropped after the
+// unsaved-work prompt, so a reload that follows such a resize waits until the entry is gone.
+async function expectBackLayerReleased(page: Page) {
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          (window.history.state as { __quireBackLayer?: number } | null)?.__quireBackLayer ?? null,
+      ),
+    )
+    .toBeNull();
+}
+
 async function importMarkdownFromWelcome(page: Page, name: string, markdown: string, title: string) {
   await page.getByTestId('input-import-file').setInputFiles({
     name,
@@ -509,6 +523,7 @@ test.describe('Wave 4F: Style & Imposition Presets and Staged Replace Manuscript
       window.localStorage.setItem('quire.locale', 'de');
       document.documentElement.dataset.theme = 'light';
     });
+    await expectBackLayerReleased(page);
     await page.reload();
     await page.setViewportSize({ width: 1366, height: 768 });
     await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
@@ -713,6 +728,7 @@ test.describe('Wave 4F: Style & Imposition Presets and Staged Replace Manuscript
       await page.evaluate((loc) => {
         window.localStorage.setItem('quire.locale', loc);
       }, locale);
+      await expectBackLayerReleased(page);
       await page.reload();
       await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
       await stageReviewScenario();
