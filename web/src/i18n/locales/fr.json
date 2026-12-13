@@ -1845,6 +1845,8 @@
   "structure.splitGroupsOnly": "Groupes intacts activé : coupures entre groupes uniquement.",
   "structure.splitSameAsSuggestion": "La barre correspond déjà à la suggestion.",
   "structure.splitMerge": "Fusionner avec le Livre {prev}",
+  "structure.splitMoveUp": "Déplacer vers le Livre {book} avec les chapitres précédents",
+  "structure.splitMoveDown": "Déplacer vers le Livre {book} avec les chapitres suivants",
   "structure.splitLargest": "max {pages}",
   "structure.splitOverview": "Modifiez les coupures dans la liste",
   "structure.subtitlePatternTip": "{n} est le numéro du livre, {total} le nombre de livres, {volume} le premier groupe du livre. Un sous-titre saisi est conservé.",

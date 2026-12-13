@@ -1845,6 +1845,8 @@
   "structure.splitGroupsOnly": "Gruppen bleiben zusammen: Teilung nur zwischen Gruppen.",
   "structure.splitSameAsSuggestion": "Die Leiste entspricht bereits dem Vorschlag.",
   "structure.splitMerge": "Mit Buch {prev} vereinen",
+  "structure.splitMoveUp": "Mit den Kapiteln davor in Buch {book} verschieben",
+  "structure.splitMoveDown": "Mit den Kapiteln danach in Buch {book} verschieben",
   "structure.splitLargest": "größtes {pages}",
   "structure.splitOverview": "Teilungen in der Liste bearbeiten",
   "structure.subtitlePatternTip": "{n} ist die Buchnummer, {total} die Anzahl der Bücher, {volume} die erste Gruppe im Buch. Ein eigener Untertitel bleibt erhalten.",

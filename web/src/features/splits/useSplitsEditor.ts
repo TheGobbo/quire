@@ -6,17 +6,17 @@ import { useStudioShallow } from '@/state/studioStore';
 import { type QWindowedListHandle, useSingleFlightDryRun } from '@/ui';
 import {
   applySuggestedSplits,
+  bookOfLeaf,
   bookRange,
   buildInitialSplitDraft,
   buildLeafGroupMap,
   draftToSpecs,
+  edgeMoveAtLeaf,
   mergeBookIntoPrev,
   type SplitDraft,
   splitDraftsEqual,
   splitInsideGroup,
 } from './splitsModel';
-
-const BOOK_FOLDERS_OPEN_LIMIT = 6;
 
 /** One row of the windowed chapter list: a book header or a chapter of an expanded book. */
 export type SplitsFlatRow =
@@ -38,6 +38,14 @@ export interface UseSplitsEditorOptions {
 }
 
 export type SplitsEditor = ReturnType<typeof useSplitsEditor>;
+
+/** The settings a suggestion is worked out for. */
+interface SuggestArgs {
+  nodeIds: number[];
+  targetPages: number;
+  subtitlePattern: string;
+  respectContainers: boolean;
+}
 
 /**
  * Split into Books draft (`DA-10`): the partition, exclusions and names, the two single-flight
@@ -71,15 +79,22 @@ export function useSplitsEditor({ structure, initialTargetPages, onApplied }: Us
     return Math.max(targetBounds.min, Math.min(targetBounds.max, raw));
   });
   const [keepGroups, setKeepGroups] = useState(false);
-  const [collapsedBooks, setCollapsedBooks] = useState<ReadonlySet<number>>(() => {
-    if (initialDraft.books.length <= BOOK_FOLDERS_OPEN_LIMIT) return new Set();
-    return new Set(initialDraft.books.map((_, i) => i).filter((i) => i > 0));
-  });
+  // One book open at a time: the list is the book being worked on, every other book one header
+  // row. `-1` while the open book is folded as well; a merge that drops the open book opens the last.
+  const [openBook, setOpenBook] = useState(0);
+  const shownBook = openBook < 0 ? -1 : Math.min(openBook, draft.books.length - 1);
+  const collapsedBooks = useMemo<ReadonlySet<number>>(
+    () => new Set(draft.books.map((_, i) => i).filter((i) => i !== shownBook)),
+    [draft.books, shownBook],
+  );
 
   const [editing, setEditing] = useState<SplitsEditingBook | null>(null);
   const [applying, setApplying] = useState(false);
   const applyingRef = useRef(false);
-  const pendingLeafScrollRef = useRef<number | null>(null);
+  /** A row to bring into view once the book that holds it is open (and focus, after an edge move). */
+  const pendingRowRef = useRef<
+    { kind: 'book'; bookIdx: number } | { kind: 'leaf'; leafIdx: number; focus: boolean } | null
+  >(null);
   const [linkedBookIdx, setLinkedBookIdx] = useState<number | null>(null);
   const [linkedLeafIdx, setLinkedLeafIdx] = useState<number | null>(null);
   const [focusedRowIdx, setFocusedRowIdx] = useState(0);
@@ -111,19 +126,16 @@ export function useSplitsEditor({ structure, initialTargetPages, onApplied }: Us
   });
 
   // Single-flight stale-safe dry run for the Suggest marks and summary.
+  // Each reply carries the settings it was worked out for, so Suggest can tell a reply for the
+  // target on screen from one for a target the field held a moment ago.
   const suggestDryRun = useSingleFlightDryRun<
-    {
-      nodeIds: number[];
-      targetPages: number;
-      subtitlePattern: string;
-      respectContainers: boolean;
-    },
-    SplitPreviewReport
+    SuggestArgs,
+    { args: SuggestArgs; report: SplitPreviewReport }
   >({
     generation: projectGen,
-    execute: async (opts) => {
+    execute: async (args) => {
       if (!client) throw new Error('Engine not ready');
-      return client.previewAutoSplits(opts);
+      return { args, report: await client.previewAutoSplits(args) };
     },
   });
 
@@ -144,19 +156,25 @@ export function useSplitsEditor({ structure, initialTargetPages, onApplied }: Us
   }, [client, draftSpecs, draft.subtitlePattern]);
 
   // Preview the suggestion whenever target, keepGroups, or printed leaves change.
-  useEffect(() => {
-    if (!client || printedNodeIds.length === 0) return;
-    suggestDryRun.run({
+  const suggestArgs = useMemo<SuggestArgs>(
+    () => ({
       nodeIds: printedNodeIds,
       targetPages,
       subtitlePattern: draft.subtitlePattern.trim(),
       respectContainers: keepGroups,
-    });
+    }),
+    [printedNodeIds, targetPages, keepGroups, draft.subtitlePattern],
+  );
+  useEffect(() => {
+    if (!client || suggestArgs.nodeIds.length === 0) return;
+    suggestDryRun.run(suggestArgs);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [client, printedNodeIds, targetPages, keepGroups, draft.subtitlePattern]);
+  }, [client, suggestArgs]);
 
   const previewReport = draftDryRun.data;
-  const suggestion = suggestDryRun.data?.suggestion ?? null;
+  const suggestion = suggestDryRun.data?.report.suggestion ?? null;
+  /** True once the suggestion shown was worked out for the settings shown. */
+  const suggestionCurrent = suggestDryRun.data?.args === suggestArgs;
   const anyPending = draftDryRun.pending || suggestDryRun.pending;
   const hasDraftError = draftDryRun.error !== null;
   const previewError = draftDryRun.error ?? suggestDryRun.error;
@@ -279,14 +297,14 @@ export function useSplitsEditor({ structure, initialTargetPages, onApplied }: Us
     for (let b = 0; b < draft.books.length; b += 1) {
       const [start, end] = bookRange(b, draft.splitIndices, leaves.length);
       out.push({ kind: 'book', bookIdx: b, firstLeafIdx: start });
-      if (!collapsedBooks.has(b)) {
+      if (b === shownBook) {
         for (let i = start; i < end; i += 1) {
           out.push({ kind: 'chapter', bookIdx: b, leafIdx: i });
         }
       }
     }
     return out;
-  }, [draft.books.length, draft.splitIndices, leaves.length, collapsedBooks]);
+  }, [draft.books.length, draft.splitIndices, leaves.length, shownBook]);
 
   const visibleLeafRange = useMemo(() => {
     if (flatRows.length === 0) return null;
@@ -302,43 +320,65 @@ export function useSplitsEditor({ structure, initialTargetPages, onApplied }: Us
     window.setTimeout(() => setFlashRowKey((cur) => (cur === key ? null : cur)), 260);
   };
 
+  /** Scrolls row `idx` into view and flashes it, or moves keyboard focus onto it. */
+  const revealRow = (idx: number, key: string, focus: boolean) => {
+    listRef.current?.scrollToIndex(idx, focus ? 'nearest' : 'center');
+    if (!focus) {
+      window.requestAnimationFrame(() => flashRow(key));
+      return;
+    }
+    setFocusedRowIdx(idx);
+    // The windowed list mounts the row once it has scrolled there, so try for a few frames.
+    let frames = 0;
+    const focusRow = () => {
+      const el = listRef.current?.element?.querySelector<HTMLElement>(`[data-row-index="${idx}"]`);
+      if (el) el.focus();
+      else if ((frames += 1) < 6) window.requestAnimationFrame(focusRow);
+    };
+    window.requestAnimationFrame(focusRow);
+  };
+
   const scrollToBook = useCallback(
     (bookIdx: number) => {
+      if (bookIdx !== shownBook) {
+        pendingRowRef.current = { kind: 'book', bookIdx };
+        setOpenBook(bookIdx);
+        return;
+      }
       const idx = flatRows.findIndex((r) => r.kind === 'book' && r.bookIdx === bookIdx);
       if (idx >= 0) {
         listRef.current?.scrollToIndex(idx, 'nearest');
         flashRow(`book-${bookIdx}`);
       }
     },
-    [flatRows],
+    [flatRows, shownBook],
   );
 
-  // Complete a deferred scroll and flash once an expanded book renders its chapter rows.
+  // Finish a scroll (and a focus move) once the book that holds the row is open.
   useEffect(() => {
-    const leafIdx = pendingLeafScrollRef.current;
-    if (leafIdx === null) return;
-    const idx = flatRows.findIndex((r) => r.kind === 'chapter' && r.leafIdx === leafIdx);
+    const pending = pendingRowRef.current;
+    if (pending === null) return;
+    const idx =
+      pending.kind === 'book'
+        ? flatRows.findIndex((r) => r.kind === 'book' && r.bookIdx === pending.bookIdx)
+        : flatRows.findIndex((r) => r.kind === 'chapter' && r.leafIdx === pending.leafIdx);
     if (idx < 0) return;
-    pendingLeafScrollRef.current = null;
-    listRef.current?.scrollToIndex(idx, 'center');
-    const key = `leaf-${leaves[leafIdx]?.node.id}`;
-    window.requestAnimationFrame(() => flashRow(key));
+    pendingRowRef.current = null;
+    if (pending.kind === 'book') {
+      listRef.current?.scrollToIndex(idx, 'nearest');
+      flashRow(`book-${pending.bookIdx}`);
+    } else {
+      revealRow(idx, `leaf-${leaves[pending.leafIdx]?.node.id}`, pending.focus);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [flatRows, leaves]);
 
   const scrollToLeaf = useCallback(
     (leafIdx: number) => {
-      // Expand the owning book if collapsed so the row is reachable after re-render.
-      let ownerBook = 0;
-      while (ownerBook < draft.splitIndices.length && draft.splitIndices[ownerBook] <= leafIdx) {
-        ownerBook += 1;
-      }
-      if (collapsedBooks.has(ownerBook)) {
-        pendingLeafScrollRef.current = leafIdx;
-        setCollapsedBooks((prev) => {
-          const next = new Set(prev);
-          next.delete(ownerBook);
-          return next;
-        });
+      const ownerBook = bookOfLeaf(leafIdx, draft.splitIndices);
+      if (ownerBook !== shownBook) {
+        pendingRowRef.current = { kind: 'leaf', leafIdx, focus: false };
+        setOpenBook(ownerBook);
         return;
       }
       const idx = flatRows.findIndex((r) => r.kind === 'chapter' && r.leafIdx === leafIdx);
@@ -347,16 +387,27 @@ export function useSplitsEditor({ structure, initialTargetPages, onApplied }: Us
         flashRow(`leaf-${leaves[leafIdx]?.node.id}`);
       }
     },
-    [draft.splitIndices, collapsedBooks, flatRows, leaves],
+    [draft.splitIndices, shownBook, flatRows, leaves],
   );
 
-  const toggleCollapsed = (bookIdx: number) =>
-    setCollapsedBooks((prev) => {
-      const next = new Set(prev);
-      if (next.has(bookIdx)) next.delete(bookIdx);
-      else next.add(bookIdx);
-      return next;
+  /** Opens `bookIdx` and folds the book that was open; on the open book, folds it. */
+  const toggleCollapsed = (bookIdx: number) => setOpenBook(shownBook === bookIdx ? -1 : bookIdx);
+
+  /**
+   * Moves a book edge from a chapter row's arrow (`edgeMoveAtLeaf`), opens the book the chapter
+   * now belongs to and keeps keyboard focus on the chapter's row.
+   */
+  const moveEdge = (leafIdx: number, dir: 'up' | 'down') => {
+    const move = edgeMoveAtLeaf(leafIdx, dir, draft, leaves, keepGroups, groupMap);
+    if (!move) return;
+    edit((base) => {
+      const splitIndices = [...base.splitIndices];
+      splitIndices[move.handleIdx] = move.boundary;
+      return { ...base, splitIndices };
     });
+    pendingRowRef.current = { kind: 'leaf', leafIdx, focus: true };
+    setOpenBook(dir === 'up' ? move.handleIdx : move.handleIdx + 1);
+  };
 
   const setLinked = (bookIdx: number | null, leafIdx: number | null) => {
     setLinkedBookIdx(bookIdx);
@@ -422,7 +473,7 @@ export function useSplitsEditor({ structure, initialTargetPages, onApplied }: Us
   }, [draft.books.length, totalChapters, totalPages, overview, t, tp, formatNumber]);
 
   const suggest = () => {
-    if (!suggestion || barMatchesSuggestion) return;
+    if (!suggestion || !suggestionCurrent || barMatchesSuggestion) return;
     edit((base) =>
       applySuggestedSplits(
         base,
@@ -474,7 +525,7 @@ export function useSplitsEditor({ structure, initialTargetPages, onApplied }: Us
     leafWeights,
     leafPages,
     suggestion,
-    suggestPending: suggestDryRun.pending,
+    suggestionCurrent,
     barMatchesSuggestion,
     sugLargestPages,
     sugHasOvershoot,
@@ -512,6 +563,7 @@ export function useSplitsEditor({ structure, initialTargetPages, onApplied }: Us
     setEditing,
     cancelEditing: () => setEditing(null),
     moveHandle,
+    moveEdge,
     removeHandle,
     scrollToBook,
     scrollToLeaf,

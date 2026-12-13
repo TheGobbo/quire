@@ -346,6 +346,56 @@ export function canSplitHereAtLeaf(
   return true;
 }
 
+/** The book holding leaf `leafIdx`. */
+export function bookOfLeaf(leafIdx: number, splitIndices: readonly number[]): number {
+  let bookIdx = 0;
+  while (bookIdx < splitIndices.length && splitIndices[bookIdx] <= leafIdx) bookIdx += 1;
+  return bookIdx;
+}
+
+/** A book edge a chapter row moves: handle `handleIdx` goes to leaf boundary `boundary`. */
+export interface SplitEdgeMove {
+  handleIdx: number;
+  boundary: number;
+}
+
+/**
+ * The edge move a chapter row's arrow offers. `up` moves the chapter and every chapter above it in
+ * its book to the book before; `down` moves it and every chapter below it to the book after. Null
+ * where there is no such book (up in the first book, down in the last) or the move is refused: a
+ * book left without a printed chapter, an excluded run cut in two, a group cut while Keep groups
+ * is on.
+ */
+export function edgeMoveAtLeaf(
+  leafIdx: number,
+  dir: 'up' | 'down',
+  draft: SplitDraft,
+  leaves: readonly LeafNodeEntry[],
+  keepGroups: boolean,
+  groupMap: ReadonlyMap<number, LeafGroupInfo>,
+): SplitEdgeMove | null {
+  const bookIdx = bookOfLeaf(leafIdx, draft.splitIndices);
+  const move =
+    dir === 'up'
+      ? bookIdx > 0
+        ? { handleIdx: bookIdx - 1, boundary: leafIdx + 1 }
+        : null
+      : bookIdx < draft.splitIndices.length
+        ? { handleIdx: bookIdx, boundary: leafIdx }
+        : null;
+  if (!move) return null;
+  const legality = checkBoundaryLegality(
+    move.boundary,
+    move.handleIdx,
+    draft.splitIndices,
+    leaves,
+    draft.excludedIds,
+    keepGroups,
+    groupMap,
+  );
+  return legality === 'ok' ? move : null;
+}
+
 /** Inserts a new split point at `leafIdx`, adding a numbered book whose names come from the core. */
 export function splitAtLeaf(
   draft: SplitDraft,

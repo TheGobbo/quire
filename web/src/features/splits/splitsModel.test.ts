@@ -7,6 +7,7 @@ import {
   checkBoundaryLegality,
   computeLegalPositions,
   draftToSpecs,
+  edgeMoveAtLeaf,
   excludeBookFromDraft,
   mergeBookIntoPrev,
   splitAtLeaf,
@@ -162,5 +163,53 @@ describe('splitsModel', () => {
     // Boundaries 1..2999, less the two inside the excluded run.
     expect(legal).toHaveLength(2999 - 2);
     expect(lookups).toBeLessThanOrEqual(3 * leaves.length);
+  });
+  it("offers a row's edge moves only where a neighbouring book takes the chapters and none is emptied", () => {
+    const leaves = makeLeaves(9);
+    const book = { title: 'Work', subtitle: '', customSubtitle: false, authorLine: '' };
+    // Books: [0,1,2] [3,4,5] [6,7,8].
+    const draft: SplitDraft = {
+      splitIndices: [3, 6],
+      excludedIds: new Set(),
+      books: [book, book, book],
+      subtitlePattern: '',
+    };
+    const move = (leafIdx: number, dir: 'up' | 'down', d: SplitDraft = draft, keepGroups = false, groups = new Map()) =>
+      edgeMoveAtLeaf(leafIdx, dir, d, leaves, keepGroups, groups);
+
+    // No book before the first or after the last.
+    expect(move(0, 'up')).toBeNull();
+    expect(move(1, 'up')).toBeNull();
+    expect(move(8, 'down')).toBeNull();
+    expect(move(7, 'down')).toBeNull();
+    // A move that would take every chapter of its book is not offered.
+    expect(move(0, 'down')).toBeNull();
+    expect(move(3, 'down')).toBeNull();
+    expect(move(5, 'up')).toBeNull();
+    expect(move(2, 'up')).toBeNull();
+    // Up: the chapter and those above it join the book before; down: it and those below join the next.
+    expect(move(4, 'up')).toEqual({ handleIdx: 0, boundary: 5 });
+    expect(move(3, 'up')).toEqual({ handleIdx: 0, boundary: 4 });
+    expect(move(1, 'down')).toEqual({ handleIdx: 0, boundary: 1 });
+    expect(move(5, 'down')).toEqual({ handleIdx: 1, boundary: 5 });
+
+    // A book whose other chapters are excluded keeps its last printed one (ids are index + 1).
+    const gapped: SplitDraft = { ...draft, excludedIds: new Set([5, 6]) };
+    expect(move(3, 'up', gapped)).toBeNull();
+    expect(move(4, 'up', gapped)).toBeNull();
+    expect(move(3, 'up')).not.toBeNull();
+
+    // Keep groups refuses a move that cuts a group.
+    const groups = buildLeafGroupMap(
+      leaves.map((l, i) => ({
+        node_id: l.node.id,
+        weight_pages: 1,
+        pages: 1,
+        group_id: i < 6 ? 100 + Math.floor(i / 2) : 200,
+        group_title: `Part ${Math.floor(i / 2)}`,
+      })),
+    );
+    expect(move(4, 'up', draft, true, groups)).toBeNull();
+    expect(move(3, 'up', draft, true, groups)).toEqual({ handleIdx: 0, boundary: 4 });
   });
 });

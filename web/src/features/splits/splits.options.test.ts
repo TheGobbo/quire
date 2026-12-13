@@ -1,3 +1,4 @@
+import type { ReactElement } from 'react';
 import { describe, expect, it } from 'vitest';
 import { createTranslator } from '@/i18n';
 import { TEST_CONTRACT_BOUNDS } from '@/state/store/testFixtures';
@@ -82,6 +83,19 @@ describe('Split into Books options definition contracts', () => {
     const [note] = keepGroupsNotes('Part One', true);
     expect(note.tone).toBe('warn');
     expect(note.text).toContain('Part One');
+  });
+
+  it('holds Suggest busy until the suggestion is the one for the settings shown, and reads it out under the button', () => {
+    const suggestRow = (pending: boolean) =>
+      field(makeSections({ suggestion: { books: 3, largestPages: 180, overshoot: false, pending } }), 'suggest');
+    const button = (pending: boolean) =>
+      suggestRow(pending).render?.({} as never) as ReactElement<{ busy: boolean; testId: string }>;
+    expect(button(true).props).toMatchObject({ busy: true, testId: 'split-suggest' });
+    expect(button(false).props.busy).toBe(false);
+    const [note] = normalizeNotes(suggestRow(false).note?.(VALUES));
+    expect(note).toMatchObject({ tone: 'muted', testId: 'split-suggestion-summary' });
+    expect(note.text).toMatch(/^3 books/);
+    expect(normalizeNotes(field(makeSections({ suggestion: null }), 'suggest').note?.(VALUES))).toEqual([]);
   });
 
   it('shows the chapter list after the settings only when the caller places it there', () => {

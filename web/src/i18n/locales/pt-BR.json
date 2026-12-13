@@ -1845,6 +1845,8 @@
   "structure.splitGroupsOnly": "Manter grupos está ativo: divisões apenas entre grupos.",
   "structure.splitSameAsSuggestion": "A barra já corresponde à sugestão.",
   "structure.splitMerge": "Unir ao Livro {prev}",
+  "structure.splitMoveUp": "Mover para o Livro {book} com os capítulos anteriores",
+  "structure.splitMoveDown": "Mover para o Livro {book} com os capítulos seguintes",
   "structure.splitLargest": "maior {pages}",
   "structure.splitOverview": "Edite as divisões na lista",
   "structure.subtitlePatternTip": "{n} é o número do livro, {total} o total de livros, {volume} o primeiro grupo do livro. Um subtítulo digitado é mantido.",

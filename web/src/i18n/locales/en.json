@@ -1845,6 +1845,8 @@
   "structure.splitGroupsOnly": "Keep groups is on: splits only between groups.",
   "structure.splitSameAsSuggestion": "The bar already matches the suggestion.",
   "structure.splitMerge": "Merge into Book {prev}",
+  "structure.splitMoveUp": "Move to Book {book} with the chapters above it",
+  "structure.splitMoveDown": "Move to Book {book} with the chapters below it",
   "structure.splitLargest": "largest {pages}",
   "structure.splitOverview": "Edit splits in the list",
   "structure.subtitlePatternTip": "{n} is the book number, {total} the number of books, {volume} the first group in the book. A subtitle you type is kept.",
