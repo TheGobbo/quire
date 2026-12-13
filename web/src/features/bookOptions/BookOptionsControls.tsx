@@ -3,6 +3,7 @@ import { dpiSeverityLabel, imageWarningHint } from '@/features/panels/inspectorW
 import type { useI18n } from '@/i18n';
 import { QBadge, QButton, QInput, QNumberInput, QSwatchPicker, type TextCommitField } from '@/ui';
 import { Palette } from '@/ui/icons';
+import { QFieldNote } from '@/ui/options/QOptionsFieldNote';
 import {
   ACCENT_INK_PRESETS,
   accentPresetFor,
@@ -75,11 +76,11 @@ export function AccentInkControl({
         hex={ink}
         nameTestId="accent-ink-name"
       />
-      {customField.error && (
-        <span className={styles.fieldError} role="alert" data-testid="accent-custom-error">
-          {customField.error}
-        </span>
-      )}
+      <QFieldNote
+        text={customField.error}
+        className={styles.fieldError}
+        testId="accent-custom-error"
+      />
     </div>
   );
 }
@@ -123,11 +124,7 @@ export function BlurCommitTextControl({
         onBlur={() => void field.commit()}
         onEnter={() => void field.commit()}
       />
-      {field.error && (
-        <span className={styles.fieldError} role="alert" data-testid={errorTestId}>
-          {field.error}
-        </span>
-      )}
+      <QFieldNote text={field.error} className={styles.fieldError} testId={errorTestId} />
     </div>
   );
 }

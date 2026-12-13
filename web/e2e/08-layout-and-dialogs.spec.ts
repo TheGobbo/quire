@@ -1002,9 +1002,6 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     const openMap = page.getByTestId('impose-options-open-signatures-map');
     await page.getByTestId('ribbon-impose-options').click();
     await customSigs.fill('4, x');
-    // Leave the field first: its refusal note appears on blur and pushes the button down, so a
-    // press that starts in the field would release off the button.
-    await customSigs.blur();
     await openMap.click();
     await expectGuardKeeps(page, impose, customSigs, '4, x');
     await expect(signaturesMap).toBeHidden();
@@ -1072,6 +1069,51 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await expect(page.getByTestId('split-book-1')).not.toContainText('Draft Book');
     await splits.getByRole('button', { name: 'Cancel' }).click();
     await expect(splits).toBeHidden();
+  });
+
+  test('a field note waits until the click under it has landed, at Web wide, Web tight and Phone', async ({
+    page,
+  }) => {
+    await openStudio(page, { width: 1366, height: 768 });
+    await importEpubFromWelcome(page, 'notes.epub', SAMPLE_EPUB, 'Dialog Exit Rules');
+    await page.getByTestId('ribbon-tab-impose').click();
+    await page.getByTestId('ribbon-impose-options').click();
+    const impose = page.getByTestId('impose-options-dialog');
+    await expect(impose).toBeVisible();
+    const customSigs = page.getByTestId('input-custom-signatures');
+    const note = page.getByTestId('custom-sigs-error');
+    const openMap = page.getByTestId('impose-options-open-signatures-map');
+
+    for (const screen of [
+      { name: 'Web wide', width: 1366, height: 768 },
+      { name: 'Web tight', width: 1024, height: 768 },
+      { name: 'Phone', width: 390, height: 844 },
+    ]) {
+      await page.setViewportSize({ width: screen.width, height: screen.height });
+      // Leaving the field for the button below refuses the entry, so its note is due.
+      await customSigs.fill('4, x');
+      await openMap.scrollIntoViewIfNeeded();
+      const before = await openMap.boundingBox();
+      expect(before, screen.name).not.toBeNull();
+      await page.mouse.move(before!.x + before!.width / 2, before!.y + before!.height / 2);
+      await page.mouse.down();
+      await expect(customSigs, screen.name).not.toBeFocused();
+      await expect(note, `${screen.name}: no note while the press is down`).toHaveCount(0);
+      expect(await openMap.boundingBox(), `${screen.name}: the button stays under the pointer`).toEqual(
+        before,
+      );
+      await page.mouse.up();
+      // The click landed on the button (it asks before leaving the refused entry), then the note shows.
+      await expectGuardKeeps(page, impose, customSigs, '4, x');
+      await expect(note, screen.name).toBeVisible();
+      await customSigs.fill('');
+      await customSigs.press('Enter');
+      await expect(note, screen.name).toHaveCount(0);
+    }
+
+    await page.setViewportSize({ width: 1366, height: 768 });
+    await impose.getByRole('button', { name: 'Close' }).click();
+    await expect(impose).toBeHidden();
   });
 
   test('Style Presets and Replace Source ask before dropping typed or picked input on every exit', async ({

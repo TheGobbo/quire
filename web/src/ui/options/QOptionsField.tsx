@@ -1,9 +1,10 @@
-import { createContext, useContext } from 'react';
+import { createContext, type ReactNode, useContext } from 'react';
 import { useUiLabels } from '../labels';
 import { QButton } from '../QButton';
 import { QInput } from '../QInput';
 import { QNumberInput } from '../QNumberInput';
 import type { QDialogActions } from '../QOverlays';
+import { useHeldDuringPress } from './QOptionsFieldNote';
 import { QSelect, type QSelectOption } from '../QSelect';
 import {
   QSegmentedControl,
@@ -59,6 +60,17 @@ export function QOptionsNote({ note, under = false }: QOptionsNoteProps) {
       {note.text}
     </span>
   );
+}
+
+interface HeldNotesProps {
+  notes: readonly OptionsNote[];
+  children: (notes: readonly OptionsNote[]) => ReactNode;
+}
+
+/** A field's notes as they stood when the current press began; changes show after its click. */
+function HeldNotes({ notes, children }: HeldNotesProps) {
+  const key = notes.map((n) => `${n.tone ?? ''}\u0000${n.text}\u0000${n.tip ?? ''}`).join('\u0001');
+  return children(useHeldDuringPress(notes, key));
 }
 
 export interface QOptionsFieldProps<
@@ -398,24 +410,28 @@ export function QOptionsField<
 
   const isNarrowControl =
     field.control === 'number' || field.control === 'switch' || field.control === 'button';
-  const placeBeside =
-    field.notePlacement === 'beside' ||
-    (field.notePlacement === undefined && isNarrowControl && allNotes.length === 1 && !field.reserveNoteSlot);
-
-  const notesNode =
-    field.reserveNoteSlot ? (
+  const renderNotes = (notes: readonly OptionsNote[]) => {
+    const placeBeside =
+      field.notePlacement === 'beside' ||
+      (field.notePlacement === undefined &&
+        isNarrowControl &&
+        notes.length === 1 &&
+        !field.reserveNoteSlot);
+    return field.reserveNoteSlot ? (
       <div className={styles.optReasonSlot}>
-        {allNotes.map((n, idx) => (
+        {notes.map((n, idx) => (
           <QOptionsNote key={n.testId ?? idx} note={n} under />
         ))}
       </div>
-    ) : allNotes.length > 0 ? (
+    ) : notes.length > 0 ? (
       <>
-        {allNotes.map((n, idx) => (
+        {notes.map((n, idx) => (
           <QOptionsNote key={n.testId ?? idx} note={n} under={!placeBeside} />
         ))}
       </>
     ) : null;
+  };
+  const notesNode = <HeldNotes notes={allNotes}>{renderNotes}</HeldNotes>;
 
   const wide = Boolean(field.wide) || !labelText;
   const rowClassName = [
