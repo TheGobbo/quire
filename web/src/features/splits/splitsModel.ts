@@ -293,7 +293,10 @@ export function checkBoundaryLegality(
   return 'ok';
 }
 
-/** Lists every legal leaf boundary index for handle `handleIdx` in ascending order. */
+/**
+ * Lists every legal leaf boundary index for handle `handleIdx` in ascending order: the boundaries
+ * `checkBoundaryLegality` calls `'ok'`, found in one pass over the two books the handle divides.
+ */
 export function computeLegalPositions(
   handleIdx: number,
   splitIndices: readonly number[],
@@ -305,14 +308,16 @@ export function computeLegalPositions(
   const prevStart = handleIdx === 0 ? 0 : splitIndices[handleIdx - 1];
   const nextEnd =
     handleIdx + 1 < splitIndices.length ? splitIndices[handleIdx + 1] : leaves.length;
+  const printedTotal = bookPrintedCount(prevStart, nextEnd, leaves, excludedIds);
   const out: number[] = [];
+  let printedBefore = 0;
   for (let b = prevStart + 1; b < nextEnd; b += 1) {
-    if (
-      checkBoundaryLegality(b, handleIdx, splitIndices, leaves, excludedIds, keepGroups, groupMap) ===
-      'ok'
-    ) {
-      out.push(b);
-    }
+    const leftExcluded = excludedIds.has(leaves[b - 1].node.id);
+    if (!leftExcluded) printedBefore += 1;
+    if (printedBefore === 0 || printedBefore === printedTotal) continue;
+    if (leftExcluded && excludedIds.has(leaves[b].node.id)) continue;
+    if (keepGroups && splitInsideGroup(b, leaves, groupMap) !== null) continue;
+    out.push(b);
   }
   return out;
 }
@@ -339,6 +344,83 @@ export function canSplitHereAtLeaf(
   if (bookPrintedCount(leafIdx, end, leaves, draft.excludedIds) === 0) return false;
   if (keepGroups && splitInsideGroup(leafIdx, leaves, groupMap) !== null) return false;
   return true;
+}
+
+/** The book holding leaf `leafIdx`. */
+export function bookOfLeaf(leafIdx: number, splitIndices: readonly number[]): number {
+  let bookIdx = 0;
+  while (bookIdx < splitIndices.length && splitIndices[bookIdx] <= leafIdx) bookIdx += 1;
+  return bookIdx;
+}
+
+/**
+ * The book a list keeps open, found from a chapter in it rather than its position, so the open
+ * book keeps its chapters through any edit that adds or removes a book. -1 while none is open.
+ */
+export function bookHoldingChapter(
+  chapterId: number | null,
+  leafIndexById: ReadonlyMap<number, number>,
+  splitIndices: readonly number[],
+): number {
+  const leafIdx = chapterId === null ? undefined : leafIndexById.get(chapterId);
+  return leafIdx === undefined ? -1 : bookOfLeaf(leafIdx, splitIndices);
+}
+
+/**
+ * What the Suggested split row shows of the suggestion dry run. A reply for other settings than
+ * the ones shown stays on screen, marked stale, only while a newer request is in flight or
+ * queued; once that request has failed, the row has no current suggestion to show or apply.
+ */
+export function shownSuggestion<T>(
+  suggestion: T | null,
+  current: boolean,
+  inFlight: boolean,
+): { suggestion: T | null; stale: boolean } {
+  if (current) return { suggestion, stale: false };
+  return inFlight ? { suggestion, stale: suggestion !== null } : { suggestion: null, stale: false };
+}
+
+/** A book edge a chapter row moves: handle `handleIdx` goes to leaf boundary `boundary`. */
+export interface SplitEdgeMove {
+  handleIdx: number;
+  boundary: number;
+}
+
+/**
+ * The edge move a chapter row's arrow offers. `up` moves the chapter and every chapter above it in
+ * its book to the book before; `down` moves it and every chapter below it to the book after. Null
+ * where there is no such book (up in the first book, down in the last) or the move is refused: a
+ * book left without a printed chapter, an excluded run cut in two, a group cut while Keep groups
+ * is on.
+ */
+export function edgeMoveAtLeaf(
+  leafIdx: number,
+  dir: 'up' | 'down',
+  draft: SplitDraft,
+  leaves: readonly LeafNodeEntry[],
+  keepGroups: boolean,
+  groupMap: ReadonlyMap<number, LeafGroupInfo>,
+): SplitEdgeMove | null {
+  const bookIdx = bookOfLeaf(leafIdx, draft.splitIndices);
+  const move =
+    dir === 'up'
+      ? bookIdx > 0
+        ? { handleIdx: bookIdx - 1, boundary: leafIdx + 1 }
+        : null
+      : bookIdx < draft.splitIndices.length
+        ? { handleIdx: bookIdx, boundary: leafIdx }
+        : null;
+  if (!move) return null;
+  const legality = checkBoundaryLegality(
+    move.boundary,
+    move.handleIdx,
+    draft.splitIndices,
+    leaves,
+    draft.excludedIds,
+    keepGroups,
+    groupMap,
+  );
+  return legality === 'ok' ? move : null;
 }
 
 /** Inserts a new split point at `leafIdx`, adding a numbered book whose names come from the core. */

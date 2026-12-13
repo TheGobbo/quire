@@ -9,6 +9,7 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  ChevronUp,
   Eye,
   EyeOff,
   Merge,
@@ -16,7 +17,9 @@ import {
   TriangleAlert,
 } from '@/ui/icons';
 import {
+  bookOfLeaf,
   canSplitHereAtLeaf,
+  edgeMoveAtLeaf,
   excludeBookFromDraft,
   mergeBookIntoPrev,
   splitAtLeaf,
@@ -304,7 +307,7 @@ export function SplitsList({ editor }: { editor: SplitsEditor }) {
                           title={t('pane.excludeChapterTip')}
                           held={applying}
                           testId={`split-exclude-book-${bookNum}`}
-                          onClick={() => editor.edit((base) => excludeBookFromDraft(base, b, leaves))}
+                          onClick={() => editor.editFromHeader(b, (base) => excludeBookFromDraft(base, b, leaves))}
                         />
                       )}
                       {b > 0 && (
@@ -316,7 +319,7 @@ export function SplitsList({ editor }: { editor: SplitsEditor }) {
                           title={t('structure.splitMerge', { prev: b })}
                           held={applying}
                           testId={`split-merge-${bookNum}`}
-                          onClick={() => editor.edit((base) => mergeBookIntoPrev(base, b))}
+                          onClick={() => editor.editFromHeader(b, (base) => mergeBookIntoPrev(base, b))}
                         />
                       )}
                     </span>
@@ -363,6 +366,7 @@ export function SplitsList({ editor }: { editor: SplitsEditor }) {
                   ? t('pane.estPages', { pages: formatNumber(estPages, 0) })
                   : ''}
               </span>
+              <SplitsEdgeArrows editor={editor} leafIdx={row.leafIdx} />
               <span className={styles.splitSlot}>
                 {canSplitHere && (
                   <QButton
@@ -374,7 +378,7 @@ export function SplitsList({ editor }: { editor: SplitsEditor }) {
                     held={applying}
                     testId={`split-here-${leafId}`}
                     onClick={() =>
-                      editor.edit((base) => splitAtLeaf(base, row.leafIdx, structure.title))
+                      editor.editFromChapter(row.leafIdx, (base) => splitAtLeaf(base, row.leafIdx, structure.title))
                     }
                   />
                 )}
@@ -398,7 +402,7 @@ export function SplitsList({ editor }: { editor: SplitsEditor }) {
                 disabled={isSolePrinted}
                 held={!isSolePrinted && applying}
                 testId={`split-toggle-${leafId}`}
-                onClick={() => editor.edit((base) => toggleLeafPrint(base, row.leafIdx, leaves))}
+                onClick={() => editor.editFromChapter(row.leafIdx, (base) => toggleLeafPrint(base, row.leafIdx, leaves))}
               />
             </div>
           );
@@ -407,4 +411,35 @@ export function SplitsList({ editor }: { editor: SplitsEditor }) {
       <QScrollCue visible={canScrollBottom} />
     </div>
   );
+}
+
+/**
+ * A chapter row's book-edge arrows: up moves the chapter and every chapter above it in its book to
+ * the book before, down moves it and every chapter below it to the book after. An arrow shows only
+ * where its move is legal (`edgeMoveAtLeaf`); its slot stays while empty so the row's buttons line up.
+ */
+function SplitsEdgeArrows({ editor, leafIdx }: { editor: SplitsEditor; leafIdx: number }) {
+  const { t } = useI18n();
+  const { draft, leaves, keepGroups, groupMap, applying } = editor;
+  const book = bookOfLeaf(leafIdx, draft.splitIndices) + 1;
+  const arrows = [
+    { dir: 'up', icon: <ChevronUp size={12} />, label: t('structure.splitMoveUp', { book: book - 1 }) },
+    { dir: 'down', icon: <ChevronDown size={12} />, label: t('structure.splitMoveDown', { book: book + 1 }) },
+  ] as const;
+  return arrows.map(({ dir, icon, label }) => (
+    <span key={dir} className={styles.edgeSlot}>
+      {edgeMoveAtLeaf(leafIdx, dir, draft, leaves, keepGroups, groupMap) && (
+        <QButton
+          variant="ghost"
+          size="xs"
+          icon={icon}
+          ariaLabel={label}
+          title={label}
+          held={applying}
+          testId={`split-edge-${dir}-${leaves[leafIdx].node.id}`}
+          onClick={() => editor.moveEdge(leafIdx, dir)}
+        />
+      )}
+    </span>
+  ));
 }

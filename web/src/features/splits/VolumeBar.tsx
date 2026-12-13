@@ -39,6 +39,8 @@ export interface VolumeBarProps {
   onRemoveHandle: (handleIdx: number) => void;
   onClickBook: (bookIdx: number) => void;
   onClickLeaf: (leafIdx: number) => void;
+  /** The book, and the chapter when one can be pointed at, that a click on the bar would open. */
+  onHover: (bookIdx: number | null, leafIdx: number | null) => void;
   onOverviewChange: (isOverview: boolean) => void;
   onNotToScaleChange: (notToScale: boolean) => void;
   onAnnounce: (text: string) => void;
@@ -68,8 +70,38 @@ interface HandleItemProps {
     } | null,
   ) => void;
   onAnnounce: (text: string) => void;
+  onPointerEnter: () => void;
   buttonRef?: React.Ref<HTMLButtonElement>;
 }
+
+/** `.segment`'s inline border; the overview draws none. */
+const SEGMENT_BORDER_PX = 1;
+/** Fewer pixels than this per chapter and a chapter is too narrow to point at or mark. */
+const POINTABLE_LEAF_PX = 5;
+/** The narrowest stretch of chapters that starts a new span at a group edge on a dense bar. */
+const DENSE_SPAN_MIN_PX = 3;
+
+interface BarLayout {
+  leafXStart: readonly number[];
+  splitX: readonly number[];
+}
+
+/** Where the bar draws the boundary before leaf `idx`: on handle `handleIdx`'s line, else at the leaf's edge. */
+function boundaryX(layout: BarLayout, idx: number, handleIdx: number): number {
+  if (handleIdx >= 0) return layout.splitX[handleIdx] ?? 0;
+  return (layout.leafXStart[idx] ?? 0) + 0.5;
+}
+
+/** A segment's contents: an excluded run (a notch), or printed chapters `startIdx..endIdx`. */
+type SegmentRun =
+  | { kind: 'excluded'; startIdx: number; endIdx: number }
+  | {
+      kind: 'printed';
+      startIdx: number;
+      endIdx: number;
+      weight: number;
+      mark: 'hairline' | 'tick' | 'group' | null;
+    };
 
 function SplitHandle({
   handleIdx,
@@ -88,6 +120,7 @@ function SplitHandle({
   onRemoveHandle,
   onReadoutChange,
   onAnnounce,
+  onPointerEnter,
   buttonRef,
 }: HandleItemProps) {
   const { t, formatNumber } = useI18n();
@@ -276,7 +309,7 @@ function SplitHandle({
   }
 
   return (
-    <div className={styles.handleGap}>
+    <div className={styles.handleGap} onPointerEnter={onPointerEnter}>
       <button
         ref={buttonRef}
         type="button"
@@ -327,6 +360,7 @@ export function VolumeBar({
   onRemoveHandle,
   onClickBook,
   onClickLeaf,
+  onHover,
   onOverviewChange,
   onNotToScaleChange,
   onAnnounce,
@@ -372,6 +406,7 @@ export function VolumeBar({
   // Compute per-book widths and per-leaf X coordinates along the horizontal scale.
   const layout = useMemo(() => {
     const gap = overview ? 2 : handleGapPx;
+    const border = overview ? 0 : SEGMENT_BORDER_PX;
     const totalGap = Math.max(0, bookCount - 1) * gap;
     const availW = Math.max(60, barWidth - totalGap);
 
@@ -413,8 +448,11 @@ export function VolumeBar({
 
     const leafXStart: number[] = new Array(leaves.length).fill(0);
     const leafXEnd: number[] = new Array(leaves.length).fill(0);
+    // Centre of the gap before book `h + 1`, where handle `h` draws its line.
+    const splitX: number[] = [];
     let cursor = 0;
     for (let b = 0; b < bookCount; b += 1) {
+      if (b > 0) splitX.push(cursor - gap / 2);
       const [start, end] = bookRange(b, draft.splitIndices, leaves.length);
       const segW = widths[b];
       const bw = bookWeight[b];
@@ -431,9 +469,9 @@ export function VolumeBar({
         }
       }
       const notchW = overview ? 0 : Math.min(10, (segW * 0.4) / Math.max(1, notchCount));
-      const printedW = Math.max(2, segW - notchCount * notchW);
+      const printedW = Math.max(2, segW - 2 * border - notchCount * notchW);
 
-      let inner = cursor;
+      let inner = cursor + border;
       let i = start;
       while (i < end) {
         const ex = draft.excludedIds.has(leaves[i].node.id);
@@ -458,7 +496,7 @@ export function VolumeBar({
       cursor += segW + gap;
     }
 
-    return { widths, leafXStart, leafXEnd, notToScale };
+    return { widths, leafXStart, leafXEnd, splitX, notToScale };
   }, [overview, bookCount, barWidth, draft, leaves, leafWeights, minSegPx]);
 
   useEffect(() => {
@@ -467,7 +505,55 @@ export function VolumeBar({
 
   const printedCount = Math.max(1, leaves.length - draft.excludedIds.size);
   const pxPerLeaf = barWidth / printedCount;
-  const densityTier: 1 | 2 | 3 = pxPerLeaf >= 12 ? 1 : pxPerLeaf >= 5 ? 2 : 3;
+  const densityTier: 1 | 2 | 3 = pxPerLeaf >= 12 ? 1 : pxPerLeaf >= POINTABLE_LEAF_PX ? 2 : 3;
+
+  // One cell per chapter while chapters can be pointed at; on a dense bar one span per stretch,
+  // so the bar mounts nodes in proportion to its width, never to the chapter count.
+  const segmentRuns = useMemo(() => {
+    const isExcluded = (i: number) => draft.excludedIds.has(leaves[i].node.id);
+    const groupOf = (i: number) => groupMap.get(leaves[i].node.id)?.groupId ?? null;
+    const weightOf = (i: number) => Math.max(0.5, leafWeights.get(leaves[i].node.id) ?? 1);
+    return draft.books.map((_, b) => {
+      const [start, end] = bookRange(b, draft.splitIndices, leaves.length);
+      const runs: SegmentRun[] = [];
+      let i = start;
+      while (i < end) {
+        if (isExcluded(i)) {
+          const rs = i;
+          while (i < end && isExcluded(i)) i += 1;
+          runs.push({ kind: 'excluded', startIdx: rs, endIdx: i - 1 });
+          continue;
+        }
+        const first = runs.length === 0;
+        const groupEdge = i > start && groupOf(i - 1) !== groupOf(i) && (groupOf(i - 1) != null || groupOf(i) != null);
+        if (densityTier !== 3) {
+          const mark = first ? null : groupEdge ? 'group' : densityTier === 1 ? 'hairline' : 'tick';
+          runs.push({ kind: 'printed', startIdx: i, endIdx: i, weight: weightOf(i), mark });
+          i += 1;
+          continue;
+        }
+        const last = runs[runs.length - 1];
+        const extendable =
+          last?.kind === 'printed' &&
+          last.endIdx === i - 1 &&
+          (!groupEdge || (layout.leafXStart[i] ?? 0) - (layout.leafXStart[last.startIdx] ?? 0) < DENSE_SPAN_MIN_PX);
+        if (extendable) {
+          last.endIdx = i;
+          last.weight += weightOf(i);
+        } else {
+          runs.push({
+            kind: 'printed',
+            startIdx: i,
+            endIdx: i,
+            weight: weightOf(i),
+            mark: !first && groupEdge ? 'tick' : null,
+          });
+        }
+        i += 1;
+      }
+      return runs;
+    });
+  }, [draft, leaves, leafWeights, groupMap, densityTier, layout.leafXStart]);
 
   // Group brackets across top-level containers with at least one printed leaf.
   const groupBrackets = useMemo(() => {
@@ -506,19 +592,19 @@ export function VolumeBar({
     return m;
   }, [leaves]);
 
-  const splitSet = useMemo(() => new Set(draft.splitIndices), [draft.splitIndices]);
   const diamonds = useMemo(() => {
     if (!suggestion || suggestion.volumes.length <= 1) return [];
     const out: Array<{ boundary: number; x: number; filled: boolean; warn: boolean }> = [];
     for (let i = 1; i < suggestion.volumes.length; i += 1) {
       const idx = leafIndexById.get(suggestion.volumes[i].first_node);
       if (idx === undefined) continue;
-      const x = layout.leafXStart[idx] ?? 0;
+      const handleIdx = draft.splitIndices.indexOf(idx);
+      const x = boundaryX(layout, idx, handleIdx);
       const warn = keepGroups && splitInsideGroup(idx, leaves, groupMap) !== null;
-      out.push({ boundary: idx, x, filled: splitSet.has(idx), warn });
+      out.push({ boundary: idx, x, filled: handleIdx >= 0, warn });
     }
     return out;
-  }, [suggestion, leafIndexById, layout.leafXStart, keepGroups, leaves, groupMap, splitSet]);
+  }, [suggestion, leafIndexById, layout, draft.splitIndices, keepGroups, leaves, groupMap]);
 
   const readoutLeaf = readout ? leaves[readout.boundary] : null;
   const readoutGroup = readoutLeaf ? groupMap.get(readoutLeaf.node.id)?.groupTitle : null;
@@ -573,9 +659,8 @@ export function VolumeBar({
       </div>
 
       {/* Proportional paper segments & handles */}
-      <div className={styles.barTrack}>
+      <div className={styles.barTrack} onPointerLeave={() => onHover(null, null)}>
         {draft.books.map((book, b) => {
-          const [start, end] = bookRange(b, draft.splitIndices, leaves.length);
           const segW = layout.widths[b] ?? 28;
           const vol = volumes[b];
           const hasWarn = (vol?.structured_warnings?.length ?? 0) > 0;
@@ -593,26 +678,7 @@ export function VolumeBar({
                   : String(bookNum);
           const showPages = segW >= 48 && (!overview || segW >= 64);
 
-          // Group leaves inside this segment into printed cells and excluded runs.
-          const runs: Array<
-            | { kind: 'excluded'; startIdx: number; endIdx: number }
-            | { kind: 'leaf'; idx: number; weight: number }
-          > = [];
-          let i = start;
-          while (i < end) {
-            if (draft.excludedIds.has(leaves[i].node.id)) {
-              const rs = i;
-              while (i < end && draft.excludedIds.has(leaves[i].node.id)) i += 1;
-              runs.push({ kind: 'excluded', startIdx: rs, endIdx: i - 1 });
-            } else {
-              runs.push({
-                kind: 'leaf',
-                idx: i,
-                weight: Math.max(0.5, leafWeights.get(leaves[i].node.id) ?? 1),
-              });
-              i += 1;
-            }
-          }
+          const runs = segmentRuns[b] ?? [];
           const leadingNotch = !overview && runs[0]?.kind === 'excluded';
 
           return (
@@ -635,6 +701,7 @@ export function VolumeBar({
                   onRemoveHandle={onRemoveHandle}
                   onReadoutChange={setReadout}
                   onAnnounce={onAnnounce}
+                  onPointerEnter={() => onHover(null, null)}
                   buttonRef={b === 1 ? firstHandleRef : undefined}
                 />
               )}
@@ -646,14 +713,21 @@ export function VolumeBar({
                 style={{ width: segW }}
                 data-testid={`split-segment-${bookNum}`}
                 onClick={() => onClickBook(b)}
+                onPointerEnter={() => onHover(b, null)}
               >
-                {runs.map((run, rIdx) => {
+                {runs.map((run) => {
                   if (run.kind === 'excluded') {
                     if (overview) return null;
                     return (
                       <span
                         key={`ex-${run.startIdx}`}
-                        className={styles.excludedNotch}
+                        className={`${styles.excludedNotch} ${
+                          linkedLeafIdx !== null && linkedLeafIdx >= run.startIdx && linkedLeafIdx <= run.endIdx
+                            ? styles.excludedNotchLinked
+                            : ''
+                        }`}
+                        data-testid={`split-bar-notch-${leaves[run.startIdx].node.id}`}
+                        onPointerEnter={() => onHover(b, run.startIdx)}
                         onClick={(e) => {
                           e.stopPropagation();
                           onClickLeaf(run.startIdx);
@@ -661,37 +735,33 @@ export function VolumeBar({
                       />
                     );
                   }
-                  const prevGroup =
-                    run.idx > start ? groupMap.get(leaves[run.idx - 1].node.id)?.groupId : null;
-                  const curGroup = groupMap.get(leaves[run.idx].node.id)?.groupId ?? null;
-                  const isGroupBoundary = rIdx > 0 && prevGroup !== curGroup && (prevGroup != null || curGroup != null);
+                  const pointable = run.startIdx === run.endIdx && densityTier !== 3;
                   const markCls =
-                    rIdx === 0
-                      ? ''
-                      : densityTier === 1
-                        ? isGroupBoundary
-                          ? styles.leafCellGroupBoundary
-                          : styles.leafCellHairline
-                        : densityTier === 2
-                          ? isGroupBoundary
-                            ? styles.leafCellGroupBoundary
-                            : styles.leafCellTick
-                          : isGroupBoundary
-                            ? styles.leafCellTick
-                            : '';
-
+                    run.mark === 'hairline'
+                      ? styles.leafCellHairline
+                      : run.mark === 'group'
+                        ? styles.leafCellGroupBoundary
+                        : run.mark === 'tick'
+                          ? styles.leafCellTick
+                          : '';
                   return (
                     <span
-                      key={leaves[run.idx].node.id}
+                      key={leaves[run.startIdx].node.id}
                       className={`${styles.leafCell} ${markCls} ${
-                        linkedLeafIdx === run.idx ? styles.leafCellLinked : ''
+                        pointable && linkedLeafIdx === run.startIdx ? styles.leafCellLinked : ''
                       }`}
                       style={{ flexGrow: run.weight, flexBasis: 0 }}
-                      onClick={(e) => {
-                        if (densityTier === 3) return;
-                        e.stopPropagation();
-                        onClickLeaf(run.idx);
-                      }}
+                      // Every part of a segment names its target, so leaving a notch for a
+                      // dense span drops the notch's chapter.
+                      onPointerEnter={() => onHover(b, pointable ? run.startIdx : null)}
+                      onClick={
+                        pointable
+                          ? (e) => {
+                              e.stopPropagation();
+                              onClickLeaf(run.startIdx);
+                            }
+                          : undefined
+                      }
                     />
                   );
                 })}
@@ -719,6 +789,20 @@ export function VolumeBar({
             </div>
           );
         })}
+        {densityTier === 3 &&
+          linkedLeafIdx !== null &&
+          leaves[linkedLeafIdx] &&
+          !draft.excludedIds.has(leaves[linkedLeafIdx].node.id) && (
+            <span
+              className={`${styles.leafMark} ${styles.leafCellLinked}`}
+              style={{
+                left: layout.leafXStart[linkedLeafIdx],
+                width: Math.max(2, (layout.leafXEnd[linkedLeafIdx] ?? 0) - (layout.leafXStart[linkedLeafIdx] ?? 0)),
+              }}
+              aria-hidden="true"
+              data-testid="split-bar-linked-leaf"
+            />
+          )}
       </div>
 
       {/* List-window marker */}

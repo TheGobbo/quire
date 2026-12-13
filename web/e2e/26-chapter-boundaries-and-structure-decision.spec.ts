@@ -1,5 +1,6 @@
-import { expect, type Page, test } from './test';
-import { openStudio } from './helpers';
+import { expect, type Locator, type Page, test } from './test';
+import { buildSampleEpub } from './fixtures';
+import { importEpubFromWelcome, openStudio } from './helpers';
 
 interface AuditReport {
   clippedControls: Array<{ testId: string | null; reason: string; text: string }>;
@@ -205,5 +206,337 @@ test.describe('Chapter Boundaries, Untitled Labels & Structure Decision', () => 
       window.localStorage.setItem('quire.locale', 'en');
       document.documentElement.dataset.theme = 'light';
     });
+  });
+
+  test('Split into Books reads a long book without loading the Studio tree, keeps its bar lighter than the book, marks what the pointer is on and draws suggested splits on their handles', async ({
+    page,
+  }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await openStudio(page, { width: 1366, height: 860 });
+    const title = 'Two Hundred Forty Chapters';
+    await importEpubFromWelcome(
+      page,
+      'long.epub',
+      buildSampleEpub({ title, chapters: 240, paragraphsPerChapter: 2 }),
+      title,
+    );
+    await page.getByTestId('ribbon-tab-structure').click();
+    // The tree's first row states how many chapters the Studio has loaded, not how many it mounts.
+    const firstTreeRow = page.getByTestId('literary-tree').locator('[role="treeitem"]').first();
+    await expect(firstTreeRow).toBeVisible();
+    const loadedChapters = () => firstTreeRow.getAttribute('aria-setsize').then(Number);
+    const loadedBefore = await loadedChapters();
+    expect(loadedBefore).toBeGreaterThan(0);
+    expect(loadedBefore).toBeLessThan(240);
+
+    // The dialog places all 240 chapters; the Studio keeps its window of loaded chapters.
+    await page.getByTestId('ribbon-split-books').click();
+    const dialog = page.getByTestId('split-books-dialog');
+    await expect(page.getByTestId('splits-summary')).toContainText('240 ch', { timeout: 30_000 });
+    expect(await loadedChapters()).toBe(loadedBefore);
+
+    // Suggest applies the split worked out for the target on screen. Pressed the moment the target
+    // changes, it waits for that suggestion instead of applying the one for the target before.
+    const target = dialog.getByTestId('split-target-pages');
+    const suggest = page.getByTestId('split-suggest');
+    const booksIn = async (testId: string) =>
+      Number((await dialog.getByTestId(testId).textContent())?.match(/^(\d+) books?/)?.[1]);
+    const suggestedBooks = () => booksIn('split-suggestion-summary');
+    await target.fill('96');
+    await target.blur();
+    await expect(suggest).toBeEnabled({ timeout: 30_000 });
+    const booksAt96 = await suggestedBooks();
+    await target.fill('48');
+    await target.evaluate(async (input) => {
+      input.blur();
+      await new Promise((resolve) => window.setTimeout(resolve, 0));
+      document.querySelector<HTMLButtonElement>('[data-testid="split-suggest"]')?.click();
+    });
+    await expect(suggest).toBeEnabled({ timeout: 30_000 });
+    const booksAt48 = await suggestedBooks();
+    expect(booksAt48).toBeGreaterThan(booksAt96);
+    expect(await booksIn('splits-summary'), 'the early press applied no suggestion').toBe(1);
+    await suggest.click();
+    await expect.poll(() => booksIn('splits-summary')).toBe(booksAt48);
+    await expect(page.getByTestId('split-segment-3')).toBeVisible();
+    const bar = page.getByTestId('split-volume-bar');
+    await expect(bar).not.toHaveAttribute('aria-busy', 'true', { timeout: 30_000 });
+
+    // One node per chapter would grow the bar with the book; it grows with its width instead.
+    expect(await bar.locator('*').count()).toBeLessThan(240);
+
+    // A suggested split that is in place sits on its handle's line.
+    await expect
+      .poll(() =>
+        bar.evaluate((el) => {
+          const centre = (n: Element) => {
+            const r = n.getBoundingClientRect();
+            return r.left + r.width / 2;
+          };
+          const lines = [...el.querySelectorAll('[data-testid^="split-handle-"] [class*="handleLine"]')].map(centre);
+          const filled = [...el.querySelectorAll('[class*="sugDiamondFilled"]')].map(centre);
+          if (lines.length === 0 || filled.length !== lines.length) return Number.POSITIVE_INFINITY;
+          return Math.max(...lines.map((x, i) => Math.abs(x - filled[i])));
+        }),
+      )
+      .toBeLessThanOrEqual(0.5);
+
+    // The bar marks the book the pointer is on, which a click there opens.
+    const segment = await page.getByTestId('split-segment-2').boundingBox();
+    expect(segment).not.toBeNull();
+    await page.mouse.move(segment!.x + segment!.width / 2, segment!.y + segment!.height - 4);
+    await expect(page.getByTestId('split-segment-2')).toHaveClass(/segmentLinked/);
+    await page.mouse.move(segment!.x + segment!.width / 2, segment!.y - 120);
+    await expect(page.getByTestId('split-segment-2')).not.toHaveClass(/segmentLinked/);
+
+    // A chapter row marks its chapter on the bar even where chapters are too narrow for a cell.
+    await dialog.locator('[data-testid^="split-node-"]').nth(2).hover();
+    await expect(page.getByTestId('split-bar-linked-leaf')).toBeVisible();
+
+    // An excluded chapter's notch is marked while the pointer is on it, and only then: moving on
+    // to the dense chapters of the same book drops the mark.
+    const excludedRow = dialog.locator('[data-testid^="split-node-"]').nth(4);
+    const excludedId = (await excludedRow.getAttribute('data-testid'))!.replace('split-node-', '');
+    await dialog.getByTestId(`split-toggle-${excludedId}`).click();
+    const notch = page.getByTestId(`split-bar-notch-${excludedId}`);
+    await expect(notch).toBeVisible();
+    await notch.hover();
+    await expect(notch).toHaveClass(/excludedNotchLinked/);
+    const book1 = await page.getByTestId('split-segment-1').boundingBox();
+    expect(book1).not.toBeNull();
+    await page.mouse.move(book1!.x + book1!.width * 0.75, book1!.y + book1!.height - 4);
+    await expect(page.getByTestId('split-segment-1')).toHaveClass(/segmentLinked/);
+    await expect(notch).not.toHaveClass(/excludedNotchLinked/);
+
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await dialog.getByTestId('dialog-dirty-discard').click();
+    await expect(dialog).toBeHidden();
+    expect(await loadedChapters()).toBe(loadedBefore);
+  });
+
+  test('Split into Books moves a book edge from a chapter row by pointer and keyboard, offers no move that empties a book, and keeps the bar in step', async ({
+    page,
+  }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await openStudio(page, { width: 1366, height: 860 });
+    const title = 'Edges Everywhere';
+    await importEpubFromWelcome(
+      page,
+      'edges.epub',
+      buildSampleEpub({ title, chapters: 240, paragraphsPerChapter: 2 }),
+      title,
+    );
+    await page.getByTestId('ribbon-tab-structure').click();
+    await page.getByTestId('ribbon-split-books').click();
+    const dialog = page.getByTestId('split-books-dialog');
+    await expect(page.getByTestId('splits-summary')).toContainText('240 ch', { timeout: 30_000 });
+    const target = dialog.getByTestId('split-target-pages');
+    await target.fill('48');
+    await target.blur();
+    const suggest = page.getByTestId('split-suggest');
+    await expect(suggest).toBeEnabled({ timeout: 30_000 });
+    await suggest.click();
+    await expect(page.getByTestId('split-segment-3')).toBeVisible();
+    const books = Number((await page.getByTestId('splits-summary').textContent())?.match(/^(\d+) books/)?.[1]);
+    expect(books).toBeGreaterThanOrEqual(3);
+
+    const chapterRows = dialog.locator('[data-testid^="split-node-"]');
+    const rowId = async (row: Locator) => (await row.getAttribute('data-testid'))!.replace('split-node-', '');
+    const up = (id: string) => dialog.getByTestId(`split-edge-up-${id}`);
+    const down = (id: string) => dialog.getByTestId(`split-edge-down-${id}`);
+    const openBooks = dialog.locator('[data-testid^="split-book-"] button[aria-expanded="true"]');
+    const expectOpen = async (bookNum: number) => {
+      await expect(dialog.getByTestId(`split-book-${bookNum}`).locator('button[aria-expanded]')).toHaveAttribute(
+        'aria-expanded',
+        'true',
+      );
+      await expect(openBooks).toHaveCount(1);
+    };
+    /** A click low on a book's segment, clear of the handles. */
+    const clickSegment = async (bookNum: number) => {
+      const box = (await page.getByTestId(`split-segment-${bookNum}`).boundingBox())!;
+      await page.mouse.click(box.x + box.width / 2, box.y + box.height - 4);
+    };
+
+    // One book open, the first. Its first chapter has no edge to move: no book before it, and
+    // moving it down would empty the book. The next chapter can go down only.
+    await expectOpen(1);
+    const first = await rowId(chapterRows.first());
+    await expect(up(first)).toHaveCount(0);
+    await expect(down(first)).toHaveCount(0);
+    const second = await rowId(chapterRows.nth(1));
+    await expect(up(second)).toHaveCount(0);
+    await expect(down(second)).toHaveCount(1);
+
+    // A click on the bar opens that book and folds the other. The last chapter of the last book
+    // has no edge to move either.
+    await clickSegment(books);
+    await expectOpen(books);
+    const lastRow = chapterRows.filter({ hasText: /^Chapter 240:/ });
+    await dialog.getByTestId('split-chapters-list').evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+    });
+    await expect(lastRow).toBeVisible();
+    const last = await rowId(lastRow);
+    await expect(up(last)).toHaveCount(0);
+    await expect(down(last)).toHaveCount(0);
+
+    // Pointer: up on book 2's third chapter moves it and the two above it into book 1. Book 1
+    // opens, focus stays on the chapter's row, and the bar's edge moves past it.
+    await clickSegment(2);
+    await expectOpen(2);
+    const handle = page.getByTestId('split-handle-2');
+    const handleXBefore = (await handle.boundingBox())!.x;
+    const movedRow = chapterRows.nth(2);
+    const moved = await rowId(movedRow);
+    await movedRow.hover();
+    await up(moved).click();
+    // The row is now book 1's last: book 1 is open above it (its header scrolled away), book 2 folded below.
+    const moved1 = dialog.getByTestId(`split-node-${moved}`);
+    await expect(moved1).toBeFocused();
+    await expect(dialog.getByTestId('split-book-2').locator('button[aria-expanded]')).toHaveAttribute(
+      'aria-expanded',
+      'false',
+    );
+    const rowIndex = (testId: string) => dialog.getByTestId(testId).getAttribute('data-row-index').then(Number);
+    expect(await rowIndex('split-book-2')).toBe((await rowIndex(`split-node-${moved}`)) + 1);
+    await expect.poll(async () => (await handle.boundingBox())!.x).toBeGreaterThan(handleXBefore);
+    // Now the last chapter of book 1: it can go back down, and has no book before it.
+    await expect(down(moved)).toHaveCount(1);
+    await expect(up(moved)).toHaveCount(0);
+
+    // The bar marks the moved chapter inside book 1 while its row is hovered.
+    await moved1.hover();
+    const mark = (await page.getByTestId('split-bar-linked-leaf').boundingBox())!;
+    const book1 = (await page.getByTestId('split-segment-1').boundingBox())!;
+    expect(mark.x + mark.width / 2).toBeGreaterThan(book1.x);
+    expect(mark.x + mark.width / 2).toBeLessThan(book1.x + book1.width);
+
+    // Keyboard: Right reaches the row's arrow, Enter moves the edge, and focus stays on the row,
+    // now the first chapter of book 2, which can go up but not down.
+    await moved1.focus();
+    await page.keyboard.press('ArrowRight');
+    await expect(down(moved)).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expectOpen(2);
+    await expect(moved1).toBeFocused();
+    await expect(up(moved)).toHaveCount(1);
+    await expect(down(moved)).toHaveCount(0);
+
+    // An excluded chapter moved across the edge keeps its notch in step: its row marks the notch,
+    // now at the end of book 1, and leaving the list clears the mark.
+    await dialog.getByTestId(`split-toggle-${moved}`).click();
+    await moved1.hover();
+    await up(moved).click();
+    await expect(moved1).toBeFocused();
+    const notch = page.getByTestId(`split-bar-notch-${moved}`);
+    await moved1.hover();
+    await expect(notch).toHaveClass(/excludedNotchLinked/);
+    await page.mouse.move(0, 0);
+    await expect(notch).not.toHaveClass(/excludedNotchLinked/);
+    const book1After = (await page.getByTestId('split-segment-1').boundingBox())!;
+    expect((await notch.boundingBox())!.x).toBeLessThan(book1After.x + book1After.width);
+
+    // The open book follows its chapters. With book 4 open, merging book 2 into book 1 keeps the
+    // same chapters open, now as book 3; merging the open book into the one before leaves the
+    // merged book open, and focus lands on its header.
+    await clickSegment(4);
+    await expectOpen(4);
+    const book4First = await rowId(chapterRows.first());
+    await dialog.getByTestId('split-merge-2').click();
+    await expectOpen(3);
+    await expect(dialog.getByTestId(`split-node-${book4First}`)).toBeVisible();
+    await dialog.getByTestId('split-merge-3').click();
+    await expectOpen(2);
+    await expect(dialog.getByTestId('split-book-2')).toBeFocused();
+
+    // Keyboard Split here: the chapter starts a new book, that book opens, and focus stays on the
+    // chapter's row.
+    const splitRow = chapterRows.nth(3);
+    const splitId = await rowId(splitRow);
+    const splitHere = dialog.getByTestId(`split-here-${splitId}`);
+    await splitRow.focus();
+    for (let i = 0; i < 4 && !(await splitHere.evaluate((el) => el === document.activeElement)); i += 1) {
+      await page.keyboard.press('ArrowRight');
+    }
+    await expect(splitHere).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(dialog.getByTestId(`split-node-${splitId}`)).toBeFocused();
+    await expectOpen(3);
+
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await dialog.getByTestId('dialog-dirty-discard').click();
+    await expect(dialog).toBeHidden();
+  });
+
+  test('Split into Books keeps one book of 3,000 chapters open at a time, mounts only the rows in view and loads no chapters into the Studio', async ({
+    page,
+  }) => {
+    test.setTimeout(600_000);
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await openStudio(page, { width: 1366, height: 768 });
+    const title = 'Three Thousand Leaves';
+    await importEpubFromWelcome(
+      page,
+      'three-thousand-leaves.epub',
+      buildSampleEpub({ title, chapters: 3000, paragraphsPerChapter: 1 }),
+      title,
+    );
+    await page.getByTestId('ribbon-tab-structure').click();
+    const firstTreeRow = page.getByTestId('literary-tree').locator('[role="treeitem"]').first();
+    await expect(firstTreeRow).toBeVisible({ timeout: 120_000 });
+    const loadedChapters = () => firstTreeRow.getAttribute('aria-setsize').then(Number);
+    const loadedBefore = await loadedChapters();
+    expect(loadedBefore).toBeGreaterThan(0);
+    expect(loadedBefore).toBeLessThan(3000);
+
+    await page.getByTestId('ribbon-split-books').click();
+    const dialog = page.getByTestId('split-books-dialog');
+    await expect(page.getByTestId('splits-summary')).toContainText(/3,?000 ch/, { timeout: 120_000 });
+    const target = dialog.getByTestId('split-target-pages');
+    await target.fill('1200');
+    await target.blur();
+    const suggest = page.getByTestId('split-suggest');
+    await expect(suggest).toBeEnabled({ timeout: 120_000 });
+    await suggest.click();
+    await expect(page.getByTestId('split-segment-4')).toBeVisible({ timeout: 60_000 });
+
+    // The list mounts the rows in its view and the windowed list's overscan (8 rows each side of
+    // 32 px rows), whichever book is open; one book is open at a time.
+    const mountedRows = () =>
+      dialog.getByTestId('split-chapters-list').evaluate((el) => ({
+        rows: el.querySelectorAll('[role="row"]').length,
+        window: Math.ceil(el.clientHeight / 32) + 2 * 8 + 1,
+      }));
+    const openBooks = dialog.locator('[data-testid^="split-book-"] button[aria-expanded="true"]');
+    const expectWindowed = async (label: string) => {
+      const { rows, window } = await mountedRows();
+      expect(rows, `${label}: some rows mounted`).toBeGreaterThan(5);
+      expect(rows, `${label}: rows mounted`).toBeLessThanOrEqual(window);
+    };
+    await expect(openBooks).toHaveCount(1);
+    await expect(dialog.getByTestId('split-book-1').locator('button[aria-expanded]')).toHaveAttribute(
+      'aria-expanded',
+      'true',
+    );
+    await expectWindowed('book 1 open');
+
+    // Switching books from the bar opens that one alone, still windowed, and the Studio loads no
+    // more chapters for it.
+    for (const bookNum of [3, 4]) {
+      const box = (await page.getByTestId(`split-segment-${bookNum}`).boundingBox())!;
+      await page.mouse.click(box.x + box.width / 2, box.y + box.height - 4);
+      await expect(
+        dialog.getByTestId(`split-book-${bookNum}`).locator('button[aria-expanded]'),
+      ).toHaveAttribute('aria-expanded', 'true');
+      await expect(openBooks).toHaveCount(1);
+      await expectWindowed(`book ${bookNum} open`);
+      expect(await loadedChapters()).toBe(loadedBefore);
+    }
+
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await dialog.getByTestId('dialog-dirty-discard').click();
+    await expect(dialog).toBeHidden();
+    expect(await loadedChapters()).toBe(loadedBefore);
   });
 });
