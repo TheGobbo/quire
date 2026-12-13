@@ -2490,7 +2490,7 @@
   "replaceSource.preserveNudges": "Conservar interlineado y tracking por capítulo",
   "replaceSource.preserveNudgesHint": "Desactivado de forma predeterminada porque el texto revisado cambia los saltos de línea; las capitulares se conservan.",
   "replaceSource.imageConflictLabel": "Ilustraciones reemplazadas",
-  "replaceSource.imageConflict.preserve": "Conservar imágenes reemplazadas en Quire",
+  "replaceSource.imageConflict.preserve": "Conservar las imágenes de Quire",
   "replaceSource.imageConflict.overwrite": "Sobrescribir con imágenes entrantes",
   "replaceSource.chromePolicyLabel": "Ilustraciones de página sin coincidencia",
   "replaceSource.chromePolicy.promote": "Promover a Recursos",

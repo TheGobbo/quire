@@ -2490,7 +2490,7 @@
   "replaceSource.preserveNudges": "Conserver l'interligne et l'approche par chapitre",
   "replaceSource.preserveNudgesHint": "Désactivé par défaut car le texte révisé modifie les sauts de ligne ; les lettrines par chapitre restent migrées.",
   "replaceSource.imageConflictLabel": "Illustrations remplacées",
-  "replaceSource.imageConflict.preserve": "Garder les images remplacées dans Quire",
+  "replaceSource.imageConflict.preserve": "Garder les images de Quire",
   "replaceSource.imageConflict.overwrite": "Remplacer par les images du fichier",
   "replaceSource.chromePolicyLabel": "Visuels de mise en page sans correspondance",
   "replaceSource.chromePolicy.promote": "Promouvoir en Ressources",
