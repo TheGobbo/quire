@@ -46,7 +46,7 @@ function text(html: string): string {
 }
 
 function state(index: number, latched: number, listOpen = false): GuideState {
-  return { index, latched, skipped: [], listOpen, coarse: false };
+  return { index, latched, skipped: [], listOpen, coarse: false, mac: false };
 }
 
 function flatKeys(obj: Record<string, unknown>, prefix = ''): Set<string> {
@@ -72,6 +72,7 @@ describe('tutorial steps', () => {
     const used = STEPS.flatMap((step) => [
       step.title,
       step.body,
+      ...(step.bodyTouch ? [step.bodyTouch] : []),
       step.task,
       ...step.rows.flatMap((row) => [row.label, ...Object.values(row.labelParams ?? {})]),
     ]);
@@ -128,8 +129,8 @@ describe('tutorial pieces', () => {
 
   it('has no callout, note or popover in any piece', () => {
     const pieces: ReactElement[] = [
-      createElement(FinishCard, { coarse: false }),
-      createElement(FinishCard, { coarse: true }),
+      createElement(FinishCard, { coarse: false, mac: false }),
+      createElement(FinishCard, { coarse: true, mac: false }),
       createElement(RingFrame, { box: { top: 0, left: 0, width: 10, height: 10 } }),
     ];
     for (let index = 0; index <= STEPS.length; index += 1) {
@@ -156,6 +157,28 @@ describe('tutorial pieces', () => {
       }
     }
     for (const piece of pieces) expect(render(piece)).not.toMatch(CALLOUT);
+  });
+
+  it('names the search shortcut each device has, and on touch the search icon alone', () => {
+    const search = STEPS.findIndex((step) => step.id === 'search');
+    const devices = [
+      { coarse: false, mac: false, shortcut: 'Ctrl+K' },
+      { coarse: false, mac: true, shortcut: 'Cmd+K' },
+      { coarse: true, mac: false, shortcut: null },
+      { coarse: true, mac: true, shortcut: null },
+    ];
+    for (const { coarse, mac, shortcut } of devices) {
+      const device = `coarse ${coarse}, mac ${mac}`;
+      const s = { ...state(search, 0), coarse, mac };
+      const guide = text(render(createElement(GuideBody, { state: s, actions: ACTIONS })));
+      const finish = text(render(createElement(FinishCard, { coarse, mac })));
+      expect(guide, device).toContain(t('tutorial.step.search.title'));
+      expect(guide, device).not.toContain('{shortcut}');
+      for (const key of ['Ctrl+K', 'Cmd+K']) {
+        expect(guide.includes(key), `${device} guide ${key}`).toBe(key === shortcut);
+        expect(finish.includes(key), `${device} finish ${key}`).toBe(key === shortcut);
+      }
+    }
   });
 
   it('points the step button at the step list only while that list is on screen', () => {

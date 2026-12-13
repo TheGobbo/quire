@@ -90,7 +90,10 @@ export interface TutorialRow {
 export interface TutorialStep {
   id: StepId;
   title: MessageKey;
+  /** `{shortcut}` in it reads as the search shortcut for the learner's keyboard. */
   body: MessageKey;
+  /** The body on a touch screen, when `body` names a key to press. */
+  bodyTouch?: MessageKey;
   task: MessageKey;
   teaches: readonly ConceptKey[];
   requires: readonly ConceptKey[];
@@ -473,6 +476,7 @@ export const STEPS: readonly TutorialStep[] = [
     id: 'search',
     title: 'tutorial.step.search.title',
     body: 'tutorial.step.search.body',
+    bodyTouch: 'tutorial.step.search.bodyTouch',
     task: 'tutorial.step.search.task',
     teaches: ['search'],
     requires: ['ribbon_tab'],

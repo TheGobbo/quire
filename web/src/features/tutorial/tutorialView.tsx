@@ -62,6 +62,17 @@ function RowText({ row }: { row: TutorialRow }) {
   );
 }
 
+/** The search shortcut as the learner's keyboard labels it. */
+export function searchShortcut(t: Translate, mac: boolean): string {
+  return mac ? t('tutorial.searchShortcutMac') : t('palette.shortcut');
+}
+
+/** The step's body for this device: the touch body on touch, else the shortcut for this keyboard. */
+export function stepBody(t: Translate, step: TutorialStep, state: Pick<GuideState, 'coarse' | 'mac'>): string {
+  const key = state.coarse && step.bodyTouch ? step.bodyTouch : step.body;
+  return t(key, { shortcut: searchShortcut(t, state.mac) });
+}
+
 /** Translated setting values the step's rows ask the learner to pick. */
 export function stepValues(t: Translate, step: TutorialStep): string[] {
   return step.rows.flatMap((row) => (row.labelParams?.value ? [t(row.labelParams.value)] : []));
@@ -75,8 +86,10 @@ export interface GuideState {
   /** Rows below `latched` the learner never did (the step was completed another way). */
   skipped: readonly number[];
   listOpen: boolean;
-  /** Touch input: the finish tip names the Search button instead of Ctrl+K. */
+  /** Touch input: the search step and the finish tip name the search icon, not a shortcut. */
   coarse: boolean;
+  /** A Mac: the search shortcut reads Cmd+K, not Ctrl+K. */
+  mac: boolean;
 }
 
 export interface GuideActions {
@@ -341,7 +354,7 @@ function FinishButtons({ actions }: { actions: GuideActions }) {
   );
 }
 
-export function FinishCard({ coarse }: { coarse: boolean }) {
+export function FinishCard({ coarse, mac }: { coarse: boolean; mac: boolean }) {
   const { t } = useI18n();
   return (
     <div className={styles.finish} data-testid="tutorial-finish">
@@ -353,7 +366,7 @@ export function FinishCard({ coarse }: { coarse: boolean }) {
         {coarse ? (
           <Search size={14} className={styles.tipIcon} />
         ) : (
-          <kbd className={styles.kbd}>{t('palette.shortcut')}</kbd>
+          <kbd className={styles.kbd}>{searchShortcut(t, mac)}</kbd>
         )}
         <span>{t('palette.title')}</span>
       </p>
@@ -410,7 +423,7 @@ export function GuideBody({
             <h2 className={styles.title} tabIndex={-1} data-testid="tutorial-title">
               {t(step.title)}
             </h2>
-            <p className={styles.text}>{t(step.body)}</p>
+            <p className={styles.text}>{stepBody(t, step, state)}</p>
             <div className={styles.task}>
               <span className="q-sr-only">{t('tutorial.yourTask')}</span>
               <TaskText text={t(step.task)} values={stepValues(t, step)} />
@@ -418,7 +431,7 @@ export function GuideBody({
             <RowChecklist step={step} latched={state.latched} skipped={state.skipped} />
           </>
         ) : (
-          <FinishCard coarse={state.coarse} />
+          <FinishCard coarse={state.coarse} mac={state.mac} />
         )}
       </div>
       <div className={styles.foot} data-finish={step ? undefined : ''}>

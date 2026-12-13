@@ -227,7 +227,10 @@ export function scanMentions(
     };
     steps.forEach((step, i) => {
       scan(i, step.id, [
-        ...[step.title, step.body, step.task].map((key) => ({ key, text: message(messages, key) })),
+        ...[step.title, step.body, ...(step.bodyTouch ? [step.bodyTouch] : []), step.task].map((key) => ({
+          key,
+          text: message(messages, key),
+        })),
         ...step.rows.map((row) => rowLabel(row, messages)),
       ]);
     });

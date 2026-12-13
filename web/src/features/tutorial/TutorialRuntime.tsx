@@ -10,6 +10,7 @@ import {
   useState,
 } from 'react';
 import type { StoreApi } from 'zustand/vanilla';
+import { detectVisitorPlatform } from '@/features/panels/DownloadView';
 import { type StudioStore, useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import { modalDialogOpen, useCoarsePointer, useMediaQuery, usePhoneLayout } from '@/ui';
 import { prefersReducedMotion } from './confetti';
@@ -199,6 +200,7 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
 
   const phone = usePhoneLayout();
   const coarse = useCoarsePointer();
+  const mac = useMemo(() => detectVisitorPlatform()?.startsWith('macos') ?? false, []);
   const roomy = useMediaQuery('(min-width: 1121px)');
   const beside = useMediaQuery('(min-width: 1121px) and (min-height: 701px)');
   const modal = useModalDialogShown(active);
@@ -425,7 +427,7 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
     placement,
     expanded,
     ringOn,
-    state: { index, latched, skipped, listOpen, coarse },
+    state: { index, latched, skipped, listOpen, coarse, mac },
     actions,
     expand: () => {
       if (!unfoldable) {
