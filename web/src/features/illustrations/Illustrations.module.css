@@ -873,6 +873,8 @@
 }
 
 .widthNoteSlot {
+  display: flex;
+  align-items: center;
   min-width: 0;
   flex: 1;
 }
@@ -1332,4 +1334,20 @@
 .sheetSlot {
   width: 100%;
   min-width: 0;
+}
+
+/* The resolution warning floats on the preview's corner, so it never moves the settings. */
+.stageDpiNotice {
+  position: absolute;
+  inset-block-start: var(--q-space-2);
+  inset-inline-start: var(--q-space-2);
+  z-index: 5;
+  display: inline-flex;
+  border-radius: var(--q-radius-round);
+  box-shadow: var(--q-shadow-sm);
+}
+
+.stageDpiNoticeMark {
+  margin-inline-end: 3px;
+  vertical-align: -1px;
 }

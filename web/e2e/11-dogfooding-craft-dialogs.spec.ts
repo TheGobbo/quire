@@ -540,7 +540,11 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
     const imgDialog = page.getByTestId('images-dialog');
     await expect(imgDialog).toBeVisible();
     await expect(imgDialog).toContainText('150 DPI');
-    await expect(imgDialog).toContainText('200+ DPI recommended');
+    const stageNotice = imgDialog.getByTestId('image-dpi-hint');
+    await stageNotice.hover();
+    await expect(page.getByTestId('hover-tooltip')).toContainText('200+ DPI recommended', {
+      timeout: 2_000,
+    });
     await expect(imgDialog).not.toContainText('300 DPI');
     await imgDialog.getByRole('button', { name: 'Close' }).click();
     await expect(imgDialog).toBeHidden();

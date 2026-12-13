@@ -114,6 +114,21 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
     await expect(page.getByTestId('image-slider-width')).toBeVisible();
     await expect(page.getByTestId('image-cap-natural-switch')).toBeVisible();
 
+    // The resolution notice floats on the stage, so its arrival and departure never move the
+    // settings: the tutorial plates print at 150 DPI until Width % drops below the 200 DPI mark.
+    const notice = page.getByTestId('image-preview-stage').getByTestId('image-dpi-hint');
+    await expect(notice).toBeVisible();
+    const captionTop = async () => (await page.getByTestId('image-caption-input').boundingBox())!.y;
+    const topWithNotice = await captionTop();
+    const widthRange = page.getByTestId('image-slider-width').locator('input[type="range"]');
+    await widthRange.focus();
+    await widthRange.press('Home');
+    await expect(notice).toHaveCount(0);
+    expect(await captionTop()).toBe(topWithNotice);
+    await widthRange.press('End');
+    await expect(notice).toBeVisible();
+    expect(await captionTop()).toBe(topWithNotice);
+
     // Rotate 90 degrees clockwise on the Image section, then align Left on the Page section.
     await page.getByTestId('image-tab-image').click();
     await expect(stage).toHaveAttribute('data-view', 'image');

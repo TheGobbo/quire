@@ -39,7 +39,13 @@ import {
   IllustrationsRailActions,
   illustrationsRailItems,
 } from './IllustrationsRail';
-import { imageDpiBadge, PhoneReadoutStrip, ResolutionBlock } from './IllustrationsResolution';
+import {
+  imageDpiBadge,
+  imageDpiHint,
+  PhoneReadoutStrip,
+  ResolutionBlock,
+  StageDpiNotice,
+} from './IllustrationsResolution';
 import { IllustrationsStage, IllustrationsStageTools } from './IllustrationsStage';
 import { ReplaceAllDialog } from './ReplaceAllDialog';
 import { useIllustrationCaptions } from './useIllustrationCaptions';
@@ -395,6 +401,7 @@ export function IllustrationsDialog() {
   const isPlate = values.placement === 'full_page_plate';
   const flags = { isSvg, isHidden, isUnreadable };
   const dpiBadge = imageDpiBadge(metrics, flags, t);
+  const dpiHint = imageDpiHint(selected, values, metrics, t);
   const layout = imagePreviewLayout(volumeSettings?.layout);
   const stageCaption = captions.stageCaption;
   const hasCaption = !isHidden && Boolean(stageCaption.trim());
@@ -632,68 +639,71 @@ export function IllustrationsDialog() {
             tools: stageTools,
             phoneTools: stageTools,
             figure: (
-              <IllustrationsStage
-                item={selected}
-                previewUrl={previewUrl}
-                values={values}
-                metrics={metrics}
-                bounds={bounds}
-                layout={layout}
-                caption={stageCaption}
-                hasCaption={hasCaption}
-                filterCss={showOriginal ? 'none' : tone.filter}
-                view={activeView}
-                onViewChange={(next) => {
-                  setView(next);
-                  setPinnedView(true);
-                }}
-                showOriginal={showOriginal}
-                inspectOpen={inspectOpen}
-                onInspectOpenChange={setInspectOpen}
-                linked={activePart}
-                stageHandlers={stageHandlers}
-                onDraftCrop={(next) => {
-                  if (next.hitMax !== undefined) setCropHitMax(next.hitMax);
-                  setDrafts((prev) => ({
-                    ...prev,
-                    ...(next.zoom !== undefined ? { zoom: next.zoom } : {}),
-                    ...(next.offsetX !== undefined ? { offset_x: next.offsetX } : {}),
-                    ...(next.offsetY !== undefined ? { offset_y: next.offsetY } : {}),
-                  }));
-                }}
-                onCommitCrop={(next) => {
-                  void commitPatchNow(assetId, {
-                    ...(next.zoom !== undefined ? { zoom: next.zoom } : {}),
-                    ...(next.offsetX !== undefined ? { offset_x: next.offsetX } : {}),
-                    ...(next.offsetY !== undefined ? { offset_y: next.offsetY } : {}),
-                  });
-                }}
-                onCancelCrop={() => {
-                  setCropHitMax(false);
-                  setDrafts((prev) => {
-                    const copy = { ...prev };
-                    delete copy.zoom;
-                    delete copy.offset_x;
-                    delete copy.offset_y;
-                    return copy;
-                  });
-                }}
-                onStepCrop={(next) => {
-                  setCropHitMax(next.hitMax);
-                  setDrafts((prev) => ({
-                    ...prev,
-                    zoom: next.zoom,
-                    offset_x: next.offsetX,
-                    offset_y: next.offsetY,
-                  }));
-                  scheduleStepPatch(assetId, {
-                    zoom: next.zoom,
-                    offset_x: next.offsetX,
-                    offset_y: next.offsetY,
-                  });
-                }}
-                onActivateLink={handleActivateLink}
-              />
+              <>
+                <StageDpiNotice hint={dpiHint} dpiBadge={dpiBadge} />
+                <IllustrationsStage
+                  item={selected}
+                  previewUrl={previewUrl}
+                  values={values}
+                  metrics={metrics}
+                  bounds={bounds}
+                  layout={layout}
+                  caption={stageCaption}
+                  hasCaption={hasCaption}
+                  filterCss={showOriginal ? 'none' : tone.filter}
+                  view={activeView}
+                  onViewChange={(next) => {
+                    setView(next);
+                    setPinnedView(true);
+                  }}
+                  showOriginal={showOriginal}
+                  inspectOpen={inspectOpen}
+                  onInspectOpenChange={setInspectOpen}
+                  linked={activePart}
+                  stageHandlers={stageHandlers}
+                  onDraftCrop={(next) => {
+                    if (next.hitMax !== undefined) setCropHitMax(next.hitMax);
+                    setDrafts((prev) => ({
+                      ...prev,
+                      ...(next.zoom !== undefined ? { zoom: next.zoom } : {}),
+                      ...(next.offsetX !== undefined ? { offset_x: next.offsetX } : {}),
+                      ...(next.offsetY !== undefined ? { offset_y: next.offsetY } : {}),
+                    }));
+                  }}
+                  onCommitCrop={(next) => {
+                    void commitPatchNow(assetId, {
+                      ...(next.zoom !== undefined ? { zoom: next.zoom } : {}),
+                      ...(next.offsetX !== undefined ? { offset_x: next.offsetX } : {}),
+                      ...(next.offsetY !== undefined ? { offset_y: next.offsetY } : {}),
+                    });
+                  }}
+                  onCancelCrop={() => {
+                    setCropHitMax(false);
+                    setDrafts((prev) => {
+                      const copy = { ...prev };
+                      delete copy.zoom;
+                      delete copy.offset_x;
+                      delete copy.offset_y;
+                      return copy;
+                    });
+                  }}
+                  onStepCrop={(next) => {
+                    setCropHitMax(next.hitMax);
+                    setDrafts((prev) => ({
+                      ...prev,
+                      zoom: next.zoom,
+                      offset_x: next.offsetX,
+                      offset_y: next.offsetY,
+                    }));
+                    scheduleStepPatch(assetId, {
+                      zoom: next.zoom,
+                      offset_x: next.offsetX,
+                      offset_y: next.offsetY,
+                    });
+                  }}
+                  onActivateLink={handleActivateLink}
+                />
+              </>
             ),
           }),
         }}
