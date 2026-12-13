@@ -175,7 +175,7 @@ pub fn run_http_server(opts: HttpServerOptions) -> Result<(), String> {
         let (stream, peer) = match listener.accept() {
             Ok(accepted) => accepted,
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                std::thread::sleep(Duration::from_millis(8));
+                std::thread::sleep(Duration::from_millis(2));
                 continue;
             }
             Err(_) => {
@@ -187,6 +187,7 @@ pub fn run_http_server(opts: HttpServerOptions) -> Result<(), String> {
             continue;
         }
         let _ = stream.set_nonblocking(false);
+        let _ = stream.set_nodelay(true);
         dispatch_accepted_connection(stream, &state);
     }
 

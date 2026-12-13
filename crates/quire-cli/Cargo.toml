@@ -14,14 +14,17 @@ path = "src/main.rs"
 base64.workspace = true
 ctrlc = { version = "3.5.3", features = ["termination"] }
 getrandom = "0.4.3"
-mimalloc = "0.1.52"
 quire-core = { workspace = true, features = ["schemars"] }
 quire-import-docx.workspace = true
 quire-import-epub.workspace = true
+rayon = "1"
 schemars = "1.2.3"
 serde.workspace = true
 serde_json.workspace = true
 unicode-normalization.workspace = true
+
+[target.'cfg(not(target_env = "msvc"))'.dependencies]
+mimalloc = { version = "0.1.52", features = ["v2", "no_thp"] }
 
 [dev-dependencies]
 quire-core = { workspace = true, features = ["testkit"] }

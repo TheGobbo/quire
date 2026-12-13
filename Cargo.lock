@@ -1887,6 +1887,7 @@ dependencies = [
  "quire-core",
  "quire-import-docx",
  "quire-import-epub",
+ "rayon",
  "schemars",
  "serde",
  "serde_json",

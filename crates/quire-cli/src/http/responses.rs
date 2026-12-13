@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::io::Write;
+use std::io::{self, Read, Write};
 use std::net::TcpStream;
 
 use serde_json::json;
@@ -8,7 +8,14 @@ use quire_core::error::{SessionError, StructuredError};
 
 use crate::embedded_ui;
 
+use super::parser::KEEP_ALIVE_IDLE_TIMEOUT_SECS;
+use super::router::MAX_KEEP_ALIVE_REQUESTS;
 use super::security::STUDIO_HTML_CSP;
+
+/// Bodies up to this size are coalesced with their HTTP headers into one `write_all` call.
+const COALESCE_BODY_MAX_BYTES: usize = 64 * 1024;
+/// Chunk buffer size used when streaming files to an HTTP response socket.
+const STREAM_COPY_BUF_BYTES: usize = 64 * 1024;
 
 /// Optional HTTP response headers applied on top of baseline security headers.
 #[derive(Default, Clone, Copy)]
@@ -19,6 +26,7 @@ pub(super) struct ResponseOptions<'a> {
     pub cache_control: Option<&'a str>,
     pub content_security_policy: Option<&'a str>,
     pub cors_origin: Option<&'a str>,
+    pub keep_alive: bool,
 }
 
 pub(super) fn write_session_error(
@@ -53,6 +61,24 @@ pub(super) fn write_json(
     session_id: Option<&str>,
     cors_origin: Option<&str>,
 ) -> Result<(), String> {
+    write_json_opts(
+        stream,
+        status,
+        payload,
+        ResponseOptions {
+            session_id,
+            cors_origin,
+            ..Default::default()
+        },
+    )
+}
+
+pub(super) fn write_json_opts(
+    stream: &mut TcpStream,
+    status: &str,
+    payload: &serde_json::Value,
+    opts: ResponseOptions<'_>,
+) -> Result<(), String> {
     let bytes = serde_json::to_vec(payload).map_err(|e| e.to_string())?;
     write_response(
         stream,
@@ -60,9 +86,7 @@ pub(super) fn write_json(
         &bytes,
         ResponseOptions {
             content_type: Some("application/json; charset=utf-8"),
-            session_id,
-            cors_origin,
-            ..Default::default()
+            ..opts
         },
     )
 }
@@ -90,11 +114,20 @@ pub(super) fn write_response(
     body: &[u8],
     opts: ResponseOptions<'_>,
 ) -> Result<(), String> {
-    let header = build_response_headers(status, body.len(), opts);
-    stream
-        .write_all(header.as_bytes())
-        .map_err(|e| e.to_string())?;
-    if !body.is_empty() {
+    let header = build_response_headers(status, body.len() as u64, opts);
+    if body.is_empty() {
+        stream
+            .write_all(header.as_bytes())
+            .map_err(|e| e.to_string())?;
+    } else if body.len() <= COALESCE_BODY_MAX_BYTES {
+        let mut buf = Vec::with_capacity(header.len() + body.len());
+        buf.extend_from_slice(header.as_bytes());
+        buf.extend_from_slice(body);
+        stream.write_all(&buf).map_err(|e| e.to_string())?;
+    } else {
+        stream
+            .write_all(header.as_bytes())
+            .map_err(|e| e.to_string())?;
         stream.write_all(body).map_err(|e| e.to_string())?;
     }
     stream.flush().map_err(|e| e.to_string())
@@ -103,7 +136,7 @@ pub(super) fn write_response(
 pub(super) fn write_head_response(
     stream: &mut TcpStream,
     status: &str,
-    content_length: usize,
+    content_length: u64,
     opts: ResponseOptions<'_>,
 ) -> Result<(), String> {
     let header = build_response_headers(status, content_length, opts);
@@ -113,11 +146,50 @@ pub(super) fn write_head_response(
     stream.flush().map_err(|e| e.to_string())
 }
 
+/// Streams exactly `len` bytes from `file` to `stream` using a 64 KiB buffer. Returns
+/// `io::ErrorKind::UnexpectedEof` if the file yields fewer than `len` bytes so the caller can
+/// close the socket instead of desyncing a persistent keep-alive connection.
+pub(super) fn write_stream_response(
+    stream: &mut TcpStream,
+    status: &str,
+    file: &mut std::fs::File,
+    len: u64,
+    opts: ResponseOptions<'_>,
+) -> io::Result<()> {
+    let header = build_response_headers(status, len, opts);
+    stream.write_all(header.as_bytes())?;
+    if len > 0 {
+        let mut limited = file.take(len);
+        let buf_len = len.min(STREAM_COPY_BUF_BYTES as u64) as usize;
+        let mut buf = vec![0u8; buf_len];
+        let mut copied = 0u64;
+        loop {
+            match limited.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    stream.write_all(&buf[..n])?;
+                    copied += n as u64;
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        if copied != len {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                format!("file truncated during response stream ({copied} of {len} bytes)"),
+            ));
+        }
+    }
+    stream.flush()
+}
+
 pub(super) fn write_embedded_asset(
     stream: &mut TcpStream,
     method: &str,
     asset: &embedded_ui::EmbeddedAsset,
     cors_origin: Option<&str>,
+    keep_alive: bool,
 ) -> Result<(), String> {
     let opts = ResponseOptions {
         content_type: Some(asset.content_type),
@@ -131,10 +203,11 @@ pub(super) fn write_embedded_asset(
             .starts_with("text/html")
             .then_some(STUDIO_HTML_CSP),
         cors_origin,
+        keep_alive,
         ..Default::default()
     };
     if method == "HEAD" {
-        write_head_response(stream, "200 OK", asset.bytes.len(), opts)
+        write_head_response(stream, "200 OK", asset.bytes.len() as u64, opts)
     } else {
         write_response(stream, "200 OK", asset.bytes, opts)
     }
@@ -186,47 +259,60 @@ fn sanitize_header_value(val: &str) -> Cow<'_, str> {
 
 pub(super) fn build_response_headers(
     status: &str,
-    content_length: usize,
+    content_length: u64,
     opts: ResponseOptions<'_>,
 ) -> String {
+    use std::fmt::Write as _;
+
     let status = sanitize_header_value(status);
-    let mut header = format!(
+    let mut header = String::with_capacity(256);
+    let _ = write!(
+        header,
         "HTTP/1.1 {status}\r\n\
          X-Content-Type-Options: nosniff\r\n\
          Referrer-Policy: no-referrer\r\n\
          X-Frame-Options: DENY\r\n\
-         Content-Length: {content_length}\r\n\
-         Connection: close\r\n"
+         Content-Length: {content_length}\r\n"
     );
+    if opts.keep_alive {
+        let _ = write!(
+            header,
+            "Connection: keep-alive\r\n\
+             Keep-Alive: timeout={KEEP_ALIVE_IDLE_TIMEOUT_SECS}, max={MAX_KEEP_ALIVE_REQUESTS}\r\n"
+        );
+    } else {
+        header.push_str("Connection: close\r\n");
+    }
     if let Some(orig) = opts.cors_origin {
         let orig = sanitize_header_value(orig);
-        header.push_str(&format!(
+        let _ = write!(
+            header,
             "Access-Control-Allow-Origin: {orig}\r\n\
              Vary: Origin\r\n\
              Access-Control-Allow-Methods: GET, HEAD, POST, DELETE, OPTIONS\r\n\
              Access-Control-Allow-Headers: Content-Type, Accept, Mcp-Session-Id, X-Filename\r\n\
              Access-Control-Expose-Headers: Mcp-Session-Id\r\n"
-        ));
+        );
     }
     if let Some(ct) = opts.content_type {
         let ct = sanitize_header_value(ct);
-        header.push_str(&format!("Content-Type: {ct}\r\n"));
+        let _ = write!(header, "Content-Type: {ct}\r\n");
     }
     if let Some(sid) = opts.session_id {
         let sid = sanitize_header_value(sid);
-        header.push_str(&format!("Mcp-Session-Id: {sid}\r\n"));
+        let _ = write!(header, "Mcp-Session-Id: {sid}\r\n");
     }
     if let Some(disp) = opts.content_disposition {
         let disp = sanitize_header_value(disp);
-        header.push_str(&format!("Content-Disposition: {disp}\r\n"));
+        let _ = write!(header, "Content-Disposition: {disp}\r\n");
     }
     if let Some(cc) = opts.cache_control {
         let cc = sanitize_header_value(cc);
-        header.push_str(&format!("Cache-Control: {cc}\r\n"));
+        let _ = write!(header, "Cache-Control: {cc}\r\n");
     }
     if let Some(csp) = opts.content_security_policy {
         let csp = sanitize_header_value(csp);
-        header.push_str(&format!("Content-Security-Policy: {csp}\r\n"));
+        let _ = write!(header, "Content-Security-Policy: {csp}\r\n");
     }
     header.push_str("\r\n");
     header
@@ -250,11 +336,13 @@ mod tests {
                 session_id: Some("quire-1\r\nX-Sid: bad"),
                 cache_control: Some("no-store\nX-Cc: bad"),
                 content_security_policy: Some("default-src 'none'\rX-Csp: bad"),
+                keep_alive: false,
             },
         );
         // Header block must end with exactly one CRLFCRLF terminator (no split response body).
         assert_eq!(raw.matches("\r\n\r\n").count(), 1, "{raw:?}");
         assert!(raw.ends_with("\r\n\r\n"));
+        assert!(raw.contains("Connection: close\r\n"), "{raw:?}");
 
         let lines: Vec<&str> = raw.trim_end_matches("\r\n\r\n").split("\r\n").collect();
         for line in &lines {
@@ -281,5 +369,26 @@ mod tests {
                 .any(|l| l.starts_with("Content-Disposition:") && l.contains("\tkeep")),
             "expected HTAB to be preserved in Content-Disposition: {lines:?}"
         );
+    }
+
+    #[test]
+    fn build_response_headers_emits_keep_alive_and_u64_content_length() {
+        let large_len = u64::from(u32::MAX) + 1024;
+        let ka = build_response_headers(
+            "200 OK",
+            large_len,
+            ResponseOptions {
+                keep_alive: true,
+                ..Default::default()
+            },
+        );
+        assert!(ka.contains(&format!("Content-Length: {large_len}\r\n")));
+        assert!(ka.contains("Connection: keep-alive\r\n"));
+        assert!(ka.contains("Keep-Alive: timeout=5, max=100\r\n"));
+        assert!(!ka.contains("Connection: close"));
+
+        let close = build_response_headers("200 OK", 0, ResponseOptions::default());
+        assert!(close.contains("Connection: close\r\n"));
+        assert!(!close.contains("Keep-Alive:"));
     }
 }

@@ -2,7 +2,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::ops::Deref;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 const MAX_HEADER_BYTES: usize = 16 * 1024;
@@ -18,6 +18,13 @@ pub(super) const MAX_SESSIONLESS_MCP_BODY_BYTES: usize = 64 * 1024;
 
 /// Overall deadline for receiving the complete HTTP request line + headers.
 pub(super) const HEADER_READ_DEADLINE: Duration = Duration::from_secs(10);
+/// Idle wait budget (in seconds) between requests on a persistent keep-alive connection.
+pub(super) const KEEP_ALIVE_IDLE_TIMEOUT_SECS: u64 = 5;
+/// Maximum idle wait between keep-alive requests before closing silently.
+pub(super) const KEEP_ALIVE_IDLE_TIMEOUT: Duration =
+    Duration::from_secs(KEEP_ALIVE_IDLE_TIMEOUT_SECS);
+/// Read-timeout slice while idling on a keep-alive socket so shutdown closes promptly.
+const KEEP_ALIVE_IDLE_SLICE: Duration = Duration::from_millis(200);
 /// Per-read inactivity timeout while streaming an HTTP request body.
 const BODY_READ_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 /// Base aggregate wall-clock budget for reading a request body; scales up with `Content-Length`
@@ -112,6 +119,8 @@ pub(super) struct ParsedRequestHead {
     pub accept: Option<String>,
     pub session_id: Option<String>,
     pub x_filename: Option<String>,
+    pub connection_close: bool,
+    pub connection_keep_alive: bool,
 }
 
 pub(super) enum HeadParseError {
@@ -160,6 +169,60 @@ fn is_http_tchar(b: u8) -> bool {
                 | b'|'
                 | b'~'
         )
+}
+
+/// Waits up to `idle_timeout` for the first byte of the next request on a keep-alive socket,
+/// polling `shutdown` in short slices so server shutdown closes idle sockets promptly. Returns
+/// `HeadParseError::Empty` if the socket closes, resets, shuts down, or idles out before any byte
+/// arrives; once the first byte arrives, enforces `HEADER_READ_DEADLINE` as normal.
+pub(super) fn read_request_head_with_idle_wait(
+    reader: &mut BufReader<TcpStream>,
+    idle_timeout: Duration,
+    shutdown: &AtomicBool,
+) -> Result<ParsedRequestHead, HeadParseError> {
+    if shutdown.load(Ordering::Relaxed) {
+        return Err(HeadParseError::Empty);
+    }
+    if reader.buffer().is_empty() {
+        let idle_deadline = Instant::now() + idle_timeout;
+        loop {
+            if shutdown.load(Ordering::Relaxed) {
+                return Err(HeadParseError::Empty);
+            }
+            let remaining = idle_deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(HeadParseError::Empty);
+            }
+            let slice = remaining.min(KEEP_ALIVE_IDLE_SLICE);
+            let _ = reader.get_ref().set_read_timeout(Some(slice));
+            match reader.fill_buf() {
+                Ok([]) => return Err(HeadParseError::Empty),
+                Ok(_) => break,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                    ) =>
+                {
+                    continue;
+                }
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::ConnectionReset
+                            | std::io::ErrorKind::BrokenPipe
+                            | std::io::ErrorKind::ConnectionAborted
+                            | std::io::ErrorKind::UnexpectedEof
+                    ) =>
+                {
+                    return Err(HeadParseError::Empty);
+                }
+                Err(e) => return Err(HeadParseError::Io(e.to_string())),
+            }
+        }
+    }
+    read_request_head(reader, Instant::now() + HEADER_READ_DEADLINE)
 }
 
 /// Parses the HTTP request line and headers while enforcing strict HTTP/1.x syntax, header byte
@@ -213,6 +276,8 @@ pub(super) fn read_request_head(
         accept: None,
         session_id: None,
         x_filename: None,
+        connection_close: false,
+        connection_keep_alive: false,
     };
 
     let mut header_count = 0usize;
@@ -312,6 +377,15 @@ pub(super) fn read_request_head(
             }
         } else if key.eq_ignore_ascii_case("x-filename") && !val.is_empty() {
             head.x_filename = Some(val.to_string());
+        } else if key.eq_ignore_ascii_case("connection") {
+            for token in val.split(',') {
+                let tok = token.trim_matches(|c| c == ' ' || c == '\t');
+                if tok.eq_ignore_ascii_case("close") {
+                    head.connection_close = true;
+                } else if tok.eq_ignore_ascii_case("keep-alive") {
+                    head.connection_keep_alive = true;
+                }
+            }
         }
     }
 

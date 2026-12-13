@@ -19,7 +19,9 @@ use quire_core::command::{CoreCommand, CoreOutput};
 use quire_core::error::{
     ErrorCode, ErrorReason, OversizeErrorDetails, RangeViolation, SessionError, StructuredError,
 };
-use quire_core::model::QUIRE_VERSION;
+use quire_core::model::{
+    Block, DropCapStyle, Inline, LiteraryNode, ProjectSource, QUIRE_VERSION, primary_lang_subtag,
+};
 use quire_core::session::QuireSession;
 
 use crate::files::FileStore;
@@ -214,6 +216,10 @@ pub struct McpServer {
     /// bytes so repeated `compile_book` calls do not duplicate large PDFs on disk. The bytes
     /// never change within a project, so every tool that replaces the project clears this.
     cached_source_pdf_token: Option<(usize, String)>,
+    /// Whether this session has attached the lazy CJK system font tier.
+    cjk_fonts_loaded: bool,
+    /// Last `session.state_version()` confirmed not to require lazy CJK system fonts.
+    cjk_checked_state_version: Option<u64>,
 }
 
 impl McpServer {
@@ -239,6 +245,8 @@ impl McpServer {
             library_craft_ids: HashSet::new(),
             active_bookshelf_id: None,
             cached_source_pdf_token: None,
+            cjk_fonts_loaded: false,
+            cjk_checked_state_version: None,
         }
     }
 
@@ -249,9 +257,50 @@ impl McpServer {
                 self.library_craft_ids.clear();
                 self.active_bookshelf_id = None;
                 self.cached_source_pdf_token = None;
+                self.cjk_checked_state_version = None;
                 Ok(())
             }
             _ => unreachable!(),
+        }
+    }
+
+    /// Attaches the lazy CJK system font tier if the active project uses CJK language/scripts or
+    /// references a font family not yet loaded in this session.
+    pub(super) fn ensure_cjk_fonts_if_needed(&mut self, extra_families: &[&str]) {
+        if self.cjk_fonts_loaded {
+            return;
+        }
+        let Ok(project) = self.session.project() else {
+            return;
+        };
+        let ProjectSource::Literary(work) = &project.source else {
+            return;
+        };
+
+        let loaded_families = self.session.font_families();
+        let needs_extra = extra_families.iter().any(|fam| {
+            let trimmed = fam.trim();
+            !trimmed.is_empty()
+                && !loaded_families
+                    .iter()
+                    .any(|loaded| loaded.eq_ignore_ascii_case(trimmed))
+        });
+        if needs_extra {
+            self.host.assets().load_cjk_fonts_into(&mut self.session);
+            self.cjk_fonts_loaded = true;
+            return;
+        }
+
+        let state_ver = self.session.state_version();
+        if self.cjk_checked_state_version == Some(state_ver) {
+            return;
+        }
+
+        let needs_cjk = project_needs_cjk_fonts(work, &project.volumes, &loaded_families);
+        self.cjk_checked_state_version = Some(state_ver);
+        if needs_cjk {
+            self.host.assets().load_cjk_fonts_into(&mut self.session);
+            self.cjk_fonts_loaded = true;
         }
     }
 
@@ -268,7 +317,8 @@ impl McpServer {
         let assets = self.host.assets();
         let latest_font_rev = assets.font_revision();
         if self.synced_font_rev != latest_font_rev
-            && let Ok(rev) = assets.reload_fonts_into(&mut self.session)
+            && let Ok(rev) =
+                assets.reload_fonts_into_with_cjk(&mut self.session, self.cjk_fonts_loaded)
         {
             self.synced_font_rev = rev;
         }
@@ -307,20 +357,23 @@ impl McpServer {
     /// `self` is immediately rebuilt cleanly so torn project state is never left alive.
     pub fn handle_parsed_value(
         &mut self,
-        req: Value,
+        mut req: Value,
         http_ctx: Option<&HttpContext>,
     ) -> Option<Value> {
-        if !req.is_object() {
+        let Some(req_obj) = req.as_object_mut() else {
             return Some(json_rpc_error(
                 Value::Null,
                 -32600,
                 ErrorCode::InvalidInput.as_str(),
                 "invalid request: expected a single JSON-RPC object (batch arrays are not supported)",
             ));
-        }
+        };
 
-        let id = req.get("id").cloned();
-        let Some(method) = req.get("method").and_then(Value::as_str) else {
+        let id = req_obj.remove("id");
+        let Some(method) = req_obj.remove("method").and_then(|v| match v {
+            Value::String(s) => Some(s),
+            _ => None,
+        }) else {
             return id.map(|i| {
                 json_rpc_error(
                     i,
@@ -330,12 +383,12 @@ impl McpServer {
                 )
             });
         };
-        let params = req.get("params").cloned().unwrap_or(Value::Null);
+        let mut params = req_obj.remove("params").unwrap_or(Value::Null);
 
         let id = id?;
 
         let transport = McpTransport::from_http_ctx(http_ctx);
-        match method {
+        match method.as_str() {
             "initialize" => Some(json_rpc_ok(
                 id,
                 json!({
@@ -356,15 +409,18 @@ impl McpServer {
                 json!({ "tools": tool_definitions(transport) }),
             )),
             "tools/call" => {
-                if !params.is_object() {
+                let Some(params_obj) = params.as_object_mut() else {
                     return Some(json_rpc_error(
                         id,
                         -32602,
                         ErrorCode::InvalidInput.as_str(),
                         "invalid params: expected JSON object with string field 'name'",
                     ));
-                }
-                let Some(name) = params.get("name").and_then(Value::as_str) else {
+                };
+                let Some(name) = params_obj.remove("name").and_then(|v| match v {
+                    Value::String(s) => Some(s),
+                    _ => None,
+                }) else {
                     return Some(json_rpc_error(
                         id,
                         -32602,
@@ -372,22 +428,22 @@ impl McpServer {
                         "invalid params: missing required string field 'name'",
                     ));
                 };
-                let args = match params.get("arguments") {
-                    None | Some(Value::Null) => json!({}),
-                    Some(v) if v.is_object() => v.clone(),
+                let args = match params_obj.remove("arguments") {
+                    None | Some(Value::Null) => Value::Object(serde_json::Map::new()),
+                    Some(v) if v.is_object() => v,
                     Some(_) => {
                         let err = McpToolError::invalid_input("arguments must be a JSON object");
                         return Some(json_rpc_ok(id, tool_error_result(&err)));
                     }
                 };
                 if http_ctx.is_some() {
-                    match self.dispatch_tool(name, &args, http_ctx) {
+                    match self.dispatch_tool(&name, &args, http_ctx) {
                         Ok(payload) => Some(tool_ok_result(id, &payload)),
                         Err(err) => Some(json_rpc_ok(id, tool_error_result(&err))),
                     }
                 } else {
                     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        self.dispatch_tool(name, &args, None)
+                        self.dispatch_tool(&name, &args, None)
                     }));
                     match outcome {
                         Ok(Ok(payload)) => Some(tool_ok_result(id, &payload)),
@@ -484,7 +540,7 @@ fn to_json<T: serde::Serialize>(val: T) -> Result<Value, McpToolError> {
 }
 
 fn tool_ok_result(id: Value, payload: &Value) -> Value {
-    let text = serde_json::to_string_pretty(payload).unwrap_or_else(|_| payload.to_string());
+    let text = serde_json::to_string(payload).unwrap_or_else(|_| payload.to_string());
     json_rpc_ok(
         id,
         json!({
@@ -492,6 +548,132 @@ fn tool_ok_result(id: Value, payload: &Value) -> Value {
             "isError": false
         }),
     )
+}
+
+fn project_needs_cjk_fonts(
+    work: &quire_core::model::Work,
+    volumes: &[quire_core::model::PhysicalBook],
+    loaded_families: &[String],
+) -> bool {
+    if let Some(lang) = work.effective_language()
+        && matches!(
+            primary_lang_subtag(lang).as_str(),
+            "zh" | "zho" | "chi" | "ja" | "jpn" | "ko" | "kor"
+        )
+    {
+        return true;
+    }
+
+    let is_unloaded = |fam: &str| {
+        let trimmed = fam.trim();
+        !trimmed.is_empty()
+            && !loaded_families
+                .iter()
+                .any(|loaded| loaded.eq_ignore_ascii_case(trimmed))
+    };
+
+    for vol in volumes {
+        if is_unloaded(&vol.layout.font_family)
+            || vol
+                .layout
+                .chapter_heading_font
+                .as_deref()
+                .is_some_and(is_unloaded)
+            || vol
+                .layout
+                .monospace_font
+                .as_deref()
+                .is_some_and(is_unloaded)
+        {
+            return true;
+        }
+        if let DropCapStyle::Typographic {
+            font_family: Some(ref fam),
+            ..
+        } = vol.layout.drop_cap
+            && is_unloaded(fam)
+        {
+            return true;
+        }
+        if str_contains_cjk(&vol.title)
+            || vol.subtitle.as_deref().is_some_and(str_contains_cjk)
+            || vol.author_line.as_deref().is_some_and(str_contains_cjk)
+        {
+            return true;
+        }
+        for page in &vol.layout.added_pages {
+            if page.heading.as_deref().is_some_and(str_contains_cjk)
+                || page.text.as_deref().is_some_and(str_contains_cjk)
+                || page.source.as_deref().is_some_and(str_contains_cjk)
+            {
+                return true;
+            }
+        }
+    }
+
+    if str_contains_cjk(&work.metadata.title)
+        || work.metadata.authors.iter().any(|a| str_contains_cjk(a))
+    {
+        return true;
+    }
+
+    work.tree.iter().any(node_contains_cjk)
+}
+
+fn str_contains_cjk(s: &str) -> bool {
+    if s.is_ascii() {
+        return false;
+    }
+    s.chars().any(|ch| {
+        matches!(
+            ch as u32,
+            0x1100..=0x11FF
+                | 0x2E80..=0x9FFF
+                | 0xAC00..=0xD7AF
+                | 0xF900..=0xFAFF
+                | 0xFE30..=0xFE4F
+                | 0xFF00..=0xFFEF
+                | 0x20000..=0x2FA1F
+        )
+    })
+}
+
+fn node_contains_cjk(node: &LiteraryNode) -> bool {
+    if str_contains_cjk(&node.title) || node.blocks.iter().any(block_contains_cjk) {
+        return true;
+    }
+    node.children.iter().any(node_contains_cjk)
+}
+
+fn block_contains_cjk(block: &Block) -> bool {
+    match block {
+        Block::Paragraph { content, .. }
+        | Block::Heading { content, .. }
+        | Block::Preformatted { content, .. } => inlines_contain_cjk(content),
+        Block::SceneBreak => false,
+        Block::BlockQuote(blocks) => blocks.iter().any(block_contains_cjk),
+        Block::List { items, .. } => items.iter().any(|item| inlines_contain_cjk(item)),
+        Block::Table { headers, rows } => {
+            headers.iter().any(|h| inlines_contain_cjk(h))
+                || rows
+                    .iter()
+                    .any(|row| row.iter().any(|cell| inlines_contain_cjk(cell)))
+        }
+        Block::Image { alt, caption, .. } => {
+            str_contains_cjk(alt) || caption.as_deref().is_some_and(str_contains_cjk)
+        }
+    }
+}
+
+fn inlines_contain_cjk(inlines: &[Inline]) -> bool {
+    inlines.iter().any(|inline| match inline {
+        Inline::Text(s) | Inline::Superscript(s) | Inline::Subscript(s) => str_contains_cjk(s),
+        Inline::Ruby { base, annotation } => str_contains_cjk(base) || str_contains_cjk(annotation),
+        Inline::Emphasis(children) | Inline::Strong(children) | Inline::Footnote(children) => {
+            inlines_contain_cjk(children)
+        }
+        Inline::LineBreak => false,
+    })
 }
 
 fn tool_error_result(err: &McpToolError) -> Value {
@@ -534,4 +716,34 @@ pub(crate) fn json_rpc_error(
             "quire_error": quire_error
         }
     })
+}
+
+#[cfg(test)]
+mod cjk_detection_tests {
+    use super::str_contains_cjk;
+
+    #[test]
+    fn cjk_script_detector_ignores_latin_rtl_cyrillic_and_matches_cjk_planes() {
+        for non_cjk in [
+            "Plain ASCII prose and digits 12345.",
+            "Café résumé naïve über Straße — déjà vu",
+            "Ελληνικά и кириллица",
+            "العربية و עברית और हिन्दी ไทย বাংলা",
+        ] {
+            assert!(
+                !str_contains_cjk(non_cjk),
+                "non-CJK string falsely matched: {non_cjk:?}"
+            );
+        }
+        for cjk in [
+            "日本語の小説",
+            "ひらがな",
+            "カタカナ",
+            "中文排版測試",
+            "한국어 소설",
+            "Ext-B ideograph \u{20000} test",
+        ] {
+            assert!(str_contains_cjk(cjk), "CJK string failed to match: {cjk:?}");
+        }
+    }
 }

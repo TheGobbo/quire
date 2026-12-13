@@ -5,11 +5,12 @@ pub(crate) mod system_fonts;
 #[cfg(test)]
 pub(crate) mod tests;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::time::SystemTime;
 
 use serde::Serialize;
 use unicode_normalization::UnicodeNormalization;
@@ -30,7 +31,7 @@ use self::quarantine::FontQuarantineStore;
 use crate::files::sanitize_filename;
 use crate::host::{HostOpError, atomic_write, is_regular_non_symlink_file};
 
-pub use self::system_fonts::shared_system_fonts;
+use self::system_fonts::{shared_base_system_fonts, shared_cjk_system_fonts};
 
 #[derive(Debug, Clone)]
 pub struct InstalledFontsReport {
@@ -39,6 +40,7 @@ pub struct InstalledFontsReport {
     pub faces_added: usize,
     pub skipped_variable_count: usize,
     pub font_rev: u64,
+    pub reloaded_session_fonts: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -191,6 +193,38 @@ impl AssetLibraryState {
     }
 }
 
+enum SystemFontsSource {
+    #[cfg(test)]
+    Fixed(Arc<FontRegistry>),
+    Host,
+}
+
+impl SystemFontsSource {
+    fn base_fonts(&self) -> Arc<FontRegistry> {
+        match self {
+            #[cfg(test)]
+            Self::Fixed(reg) => Arc::clone(reg),
+            Self::Host => shared_base_system_fonts(),
+        }
+    }
+
+    fn cjk_fonts(&self) -> Option<Arc<FontRegistry>> {
+        match self {
+            #[cfg(test)]
+            Self::Fixed(_) => None,
+            Self::Host => Some(shared_cjk_system_fonts()),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct CachedFontMeta {
+    len: u64,
+    modified: Option<SystemTime>,
+    families: Vec<String>,
+    digest: String,
+}
+
 /// Shared local font & craft asset library (`<data_root>/assets`) with per-process monotonic
 /// revision tracking so fonts and craft images installed, overwritten, or removed in one
 /// HTTP/MCP session propagate immediately to sibling sessions within the same server process
@@ -200,11 +234,12 @@ impl AssetLibraryState {
 /// read disk state directly on list/open/reload.
 pub struct AssetLibrary {
     root: PathBuf,
-    system_fonts: Arc<FontRegistry>,
+    system_fonts: SystemFontsSource,
     quarantine: FontQuarantineStore,
     font_rev_fast: AtomicU64,
     craft_rev_fast: AtomicU64,
     state: RwLock<AssetLibraryState>,
+    font_meta_cache: Mutex<HashMap<String, CachedFontMeta>>,
 }
 
 /// RAII compile sentinel guard that records active non-bundled fonts in `font-quarantine.json`
@@ -233,12 +268,22 @@ fn default_quarantine_path(assets_root: &Path) -> PathBuf {
 }
 
 impl AssetLibrary {
+    pub fn with_host_system_fonts(root: PathBuf, quarantine_path: PathBuf) -> Self {
+        Self::with_source_config(
+            root,
+            SystemFontsSource::Host,
+            quarantine_path,
+            MAX_CRAFT_HISTORY_ENTRIES,
+        )
+    }
+
     #[cfg(test)]
     pub fn with_system_fonts(root: PathBuf, system_fonts: Arc<FontRegistry>) -> Self {
         let qpath = default_quarantine_path(&root);
         Self::with_config(root, system_fonts, qpath, MAX_CRAFT_HISTORY_ENTRIES)
     }
 
+    #[cfg(test)]
     pub fn with_quarantine_path(
         root: PathBuf,
         system_fonts: Arc<FontRegistry>,
@@ -252,9 +297,24 @@ impl AssetLibrary {
         )
     }
 
+    #[cfg(test)]
     fn with_config(
         root: PathBuf,
         system_fonts: Arc<FontRegistry>,
+        quarantine_path: PathBuf,
+        max_history_entries: usize,
+    ) -> Self {
+        Self::with_source_config(
+            root,
+            SystemFontsSource::Fixed(system_fonts),
+            quarantine_path,
+            max_history_entries,
+        )
+    }
+
+    fn with_source_config(
+        root: PathBuf,
+        system_fonts: SystemFontsSource,
         quarantine_path: PathBuf,
         max_history_entries: usize,
     ) -> Self {
@@ -265,6 +325,7 @@ impl AssetLibrary {
             font_rev_fast: AtomicU64::new(1),
             craft_rev_fast: AtomicU64::new(0),
             state: RwLock::new(AssetLibraryState::new(max_history_entries)),
+            font_meta_cache: Mutex::new(HashMap::new()),
         }
     }
 
@@ -323,9 +384,16 @@ impl AssetLibrary {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    fn invalidate_font_meta_cache(&self) {
+        self.font_meta_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear();
+    }
+
     pub fn list(&self) -> LocalAssetListing {
         let _guard = self.read_state();
-        let listed = list_fonts_with_families(&self.root.join("fonts"));
+        let listed = list_fonts_with_families(&self.root.join("fonts"), &self.font_meta_cache);
         LocalAssetListing {
             root_dir: self.root.display().to_string(),
             fonts: listed.names,
@@ -338,7 +406,11 @@ impl AssetLibrary {
         }
     }
 
-    fn reload_session_fonts_locked(&self, session: &mut QuireSession) -> Result<(), HostOpError> {
+    fn reload_session_fonts_locked(
+        &self,
+        session: &mut QuireSession,
+        include_cjk: bool,
+    ) -> Result<(), HostOpError> {
         let quarantined = self.quarantine.quarantined_digests();
         let disk_fonts = read_user_font_files(&self.root)?;
         session.clear_fonts();
@@ -349,11 +421,15 @@ impl AssetLibrary {
             }
             let _ = session.add_user_font_bytes(file_name, bytes);
         }
-        let _ = session.add_shared_fonts(&self.system_fonts);
+        let base_fonts = self.system_fonts.base_fonts();
+        let _ = session.add_shared_fonts(&base_fonts);
+        if include_cjk && let Some(cjk_fonts) = self.system_fonts.cjk_fonts() {
+            let _ = session.add_shared_fonts(&cjk_fonts);
+        }
         Ok(())
     }
 
-    /// Loads user fonts from disk plus shared system fonts into a fresh session, returning the
+    /// Loads user fonts from disk plus base shared system fonts into a fresh session, returning the
     /// font revision snapshot that was loaded. Concurrent session creation acquires a shared read
     /// lock so `initialize` calls do not serialize behind one another.
     pub fn load_fonts_into(&self, session: &mut QuireSession) -> Result<u64, HostOpError> {
@@ -361,16 +437,36 @@ impl AssetLibrary {
         let quarantined = self.quarantine.quarantined_digests();
         session.set_quarantined_font_digests(quarantined.clone());
         let _ = load_user_fonts_from(&self.root, session, &quarantined)?;
-        let _ = session.add_shared_fonts(&self.system_fonts);
+        let base_fonts = self.system_fonts.base_fonts();
+        let _ = session.add_shared_fonts(&base_fonts);
         Ok(st.font_rev)
+    }
+
+    /// Attaches the lazy CJK system font tier to `session` when backed by host system fonts.
+    pub fn load_cjk_fonts_into(&self, session: &mut QuireSession) -> usize {
+        let Some(cjk_fonts) = self.system_fonts.cjk_fonts() else {
+            return 0;
+        };
+        session.add_shared_fonts(&cjk_fonts)
     }
 
     /// Rebuilds a session's font registry from disk + shared system fonts so installations,
     /// overwrites, and removals from any session take effect immediately while keeping any
     /// archive-embedded fonts intact.
+    #[cfg(test)]
     pub fn reload_fonts_into(&self, session: &mut QuireSession) -> Result<u64, HostOpError> {
+        self.reload_fonts_into_with_cjk(session, false)
+    }
+
+    /// Same as `reload_fonts_into`, re-attaching the lazy CJK system font tier when `include_cjk`
+    /// is true so sessions working with CJK content keep their CJK faces across reloads.
+    pub fn reload_fonts_into_with_cjk(
+        &self,
+        session: &mut QuireSession,
+        include_cjk: bool,
+    ) -> Result<u64, HostOpError> {
         let st = self.read_state();
-        self.reload_session_fonts_locked(session)?;
+        self.reload_session_fonts_locked(session, include_cjk)?;
         Ok(st.font_rev)
     }
 
@@ -398,7 +494,7 @@ impl AssetLibrary {
         }
         let new_rev = st.font_rev;
         self.font_rev_fast.store(new_rev, Ordering::Release);
-        self.reload_session_fonts_locked(session)?;
+        self.reload_session_fonts_locked(session, false)?;
         Ok((true, new_rev))
     }
 
@@ -417,6 +513,9 @@ impl AssetLibrary {
     ) -> (usize, u64) {
         library_craft_ids.clear();
         let st = self.read_state();
+        if !session.has_project() || session.project().is_ok_and(|p| p.is_pdf()) {
+            return (0, st.craft_rev);
+        }
         let disk_assets = scan_local_craft_assets(&self.root);
         let mut loaded = 0usize;
         for (id, (mime, bytes)) in disk_assets {
@@ -551,9 +650,10 @@ impl AssetLibrary {
             }
             let new_rev = st.font_rev;
             self.font_rev_fast.store(new_rev, Ordering::Release);
+            self.invalidate_font_meta_cache();
 
             if existed_any {
-                self.reload_session_fonts_locked(session)?;
+                self.reload_session_fonts_locked(session, false)?;
             } else {
                 let quarantined = self.quarantine.quarantined_digests();
                 for (safe_name, font_bytes) in prepared {
@@ -570,11 +670,12 @@ impl AssetLibrary {
                 faces_added,
                 skipped_variable_count: extracted.skipped_variable_count,
                 font_rev: new_rev,
+                reloaded_session_fonts: existed_any,
             });
         }
 
-        let (saved_path, faces_added, font_rev) =
-            self.install_font_bytes(session, raw_filename, bytes, overwrite)?;
+        let (saved_path, faces_added, font_rev, reloaded_session_fonts) =
+            self.install_font_bytes_inner(session, raw_filename, bytes, overwrite)?;
         let filename = Path::new(&saved_path)
             .file_name()
             .and_then(|n| n.to_str())
@@ -586,11 +687,13 @@ impl AssetLibrary {
             faces_added,
             skipped_variable_count: 0,
             font_rev,
+            reloaded_session_fonts,
         })
     }
 
     /// Registers uploaded font bytes into the persistent library and active session, returning
     /// `(saved_path, faces_added, new_font_rev)`.
+    #[cfg(test)]
     pub fn install_font_bytes(
         &self,
         session: &mut QuireSession,
@@ -598,6 +701,18 @@ impl AssetLibrary {
         bytes: Vec<u8>,
         overwrite: bool,
     ) -> Result<(String, usize, u64), HostOpError> {
+        let (saved_path, faces, new_rev, _) =
+            self.install_font_bytes_inner(session, raw_filename, bytes, overwrite)?;
+        Ok((saved_path, faces, new_rev))
+    }
+
+    fn install_font_bytes_inner(
+        &self,
+        session: &mut QuireSession,
+        raw_filename: &str,
+        bytes: Vec<u8>,
+        overwrite: bool,
+    ) -> Result<(String, usize, u64, bool), HostOpError> {
         let safe_name = font_upload_name(raw_filename, &bytes)?;
         // Validate before locking or touching disk/session state.
         let faces = validate_font_upload(&bytes)?;
@@ -636,10 +751,11 @@ impl AssetLibrary {
         }
         let new_rev = st.font_rev;
         self.font_rev_fast.store(new_rev, Ordering::Release);
+        self.invalidate_font_meta_cache();
 
         if existed {
             // Overwriting an existing font file must drop its replaced faces cleanly.
-            self.reload_session_fonts_locked(session)?;
+            self.reload_session_fonts_locked(session, false)?;
         } else if !self
             .quarantine
             .quarantined_digests()
@@ -647,7 +763,7 @@ impl AssetLibrary {
         {
             let _ = session.add_user_font_bytes(&safe_name, bytes);
         }
-        Ok((dst.display().to_string(), faces, new_rev))
+        Ok((dst.display().to_string(), faces, new_rev, existed))
     }
 
     /// Registers uploaded craft image bytes into the persistent library and active EPUB project,
@@ -796,7 +912,8 @@ impl AssetLibrary {
                 }
                 let new_rev = st.font_rev;
                 self.font_rev_fast.store(new_rev, Ordering::Release);
-                self.reload_session_fonts_locked(session)?;
+                self.invalidate_font_meta_cache();
+                self.reload_session_fonts_locked(session, false)?;
                 Ok((true, new_rev))
             } else {
                 Ok((false, st.font_rev))
@@ -1189,35 +1306,76 @@ struct ListedFonts {
     digests: BTreeMap<String, String>,
 }
 
-fn list_fonts_with_families(dir: &Path) -> ListedFonts {
+fn list_fonts_with_families(
+    dir: &Path,
+    cache_lock: &Mutex<HashMap<String, CachedFontMeta>>,
+) -> ListedFonts {
     let Ok(entries) = fs::read_dir(dir) else {
+        cache_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear();
         return ListedFonts::default();
     };
-    let mut fonts: Vec<(String, PathBuf)> = entries
+    let mut fonts: Vec<(String, PathBuf, u64, Option<SystemTime>)> = entries
         .flatten()
         .filter_map(|e| {
             let p = e.path();
-            (!is_dotfile(&p) && is_regular_non_symlink_file(&p) && is_font_file(&p))
-                .then(|| e.file_name().to_str().map(|name| (name.to_string(), p)))
-                .flatten()
+            if is_dotfile(&p) || !is_font_file(&p) {
+                return None;
+            }
+            let meta = fs::symlink_metadata(&p).ok()?;
+            if !meta.file_type().is_file() {
+                return None;
+            }
+            let name = e.file_name().to_str()?.to_string();
+            Some((name, p, meta.len(), meta.modified().ok()))
         })
         .collect();
     fonts.sort_by(|a, b| a.0.cmp(&b.0));
 
+    let mut cache = cache_lock
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut listed = ListedFonts {
         names: Vec::with_capacity(fonts.len()),
         ..Default::default()
     };
-    for (name, path) in fonts {
-        let (parsed, digest) = fs::read(&path)
-            .map(|bytes| (font_family_names(&bytes), Some(font_bytes_digest(&bytes))))
-            .unwrap_or_else(|_| (Vec::new(), None));
+    let mut live_names = HashSet::with_capacity(fonts.len());
+    for (name, path, len, modified) in fonts {
+        live_names.insert(name.clone());
+        let cached = cache
+            .get(&name)
+            .filter(|entry| entry.len == len && entry.modified == modified)
+            .cloned();
+        let (parsed, digest) = if let Some(hit) = cached {
+            (hit.families, Some(hit.digest))
+        } else {
+            match fs::read(&path) {
+                Ok(bytes) => {
+                    let families = font_family_names(&bytes);
+                    let digest = font_bytes_digest(&bytes);
+                    cache.insert(
+                        name.clone(),
+                        CachedFontMeta {
+                            len,
+                            modified,
+                            families: families.clone(),
+                            digest: digest.clone(),
+                        },
+                    );
+                    (families, Some(digest))
+                }
+                Err(_) => (Vec::new(), None),
+            }
+        };
         listed.families.insert(name.clone(), parsed);
         if let Some(d) = digest {
             listed.digests.insert(name.clone(), d);
         }
         listed.names.push(name);
     }
+    cache.retain(|k, _| live_names.contains(k));
     listed
 }
 

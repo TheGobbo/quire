@@ -1,4 +1,5 @@
-use std::fs;
+use std::fs::{self, File};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -9,8 +10,9 @@ use serde::{Deserialize, Serialize};
 use quire_core::error::format_error_chain;
 use quire_core::model::SourceKind;
 use quire_core::session::{QuireSession, StructureReport};
+use quire_core::sha256::{Sha256Hasher, sha256_bytes};
 
-use crate::host::{HostOpError, atomic_write};
+use crate::host::{HostOpError, atomic_copy_file, atomic_write};
 
 const MAX_CHECKPOINTS: usize = 8;
 static SLUG_FALLBACK_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -199,8 +201,8 @@ fn commit_bookshelf_save_at(
         .map_err(|e| HostOpError::io(format!("create bookshelf dir: {e}")))?;
 
     let current_path = proj_dir.join("current.quire");
-    let existing_bytes = match fs::read(&current_path) {
-        Ok(bytes) => Some(bytes),
+    let existing_file = match File::open(&current_path) {
+        Ok(file) => Some(file),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => {
             return Err(HostOpError::io(format!(
@@ -208,18 +210,50 @@ fn commit_bookshelf_save_at(
             )));
         }
     };
-    let unchanged = existing_bytes.as_deref() == Some(archive_bytes);
+    let existing_len = match existing_file.as_ref() {
+        Some(file) => Some(
+            file.metadata()
+                .map_err(|e| {
+                    HostOpError::io(format!(
+                        "read existing bookshelf project before checkpointing: {e}"
+                    ))
+                })?
+                .len(),
+        ),
+        None => None,
+    };
+    let mut existing_hash: Option<[u8; 32]> = None;
+    let mut archive_hash: Option<[u8; 32]> = None;
+    let unchanged = match (existing_file, existing_len) {
+        (Some(file), Some(len)) if len == archive_bytes.len() as u64 => {
+            let hash = stream_sha256_reader(file).map_err(|e| {
+                HostOpError::io(format!(
+                    "read existing bookshelf project before checkpointing: {e}"
+                ))
+            })?;
+            existing_hash = Some(hash);
+            let new_hash = *archive_hash.get_or_insert_with(|| sha256_bytes(archive_bytes));
+            hash == new_hash
+        }
+        _ => false,
+    };
     let explicit_tag = label.and_then(sanitize_checkpoint_tag);
     let mut wrote_checkpoint = false;
 
     // Before overwriting `current.quire`, preserve any unsnapshotted prior revision in a rolling
     // `auto` checkpoint so untagged saves before a tagged or subsequent save are never lost.
-    if let Some(prev_bytes) = existing_bytes.as_deref()
+    if let Some(prev_len) = existing_len
         && !unchanged
-        && !latest_checkpoint_matches(&cp_dir, prev_bytes, None)
+        && !latest_checkpoint_matches_file(
+            &cp_dir,
+            &current_path,
+            prev_len,
+            &mut existing_hash,
+            None,
+        )
     {
         let cp_name = unique_checkpoint_name(&cp_dir, now_unix, "auto");
-        atomic_write(&cp_dir.join(&cp_name), prev_bytes)?;
+        atomic_copy_file(&current_path, &cp_dir.join(&cp_name))?;
         wrote_checkpoint = true;
     }
 
@@ -230,7 +264,7 @@ fn commit_bookshelf_save_at(
     // A tagged save always snapshots the bytes being saved right now under that tag, avoiding
     // duplicate back-to-back writes when the latest checkpoint already holds the same bytes and tag.
     if let Some(cp_tag) = explicit_tag.as_deref()
-        && !latest_checkpoint_matches(&cp_dir, archive_bytes, Some(cp_tag))
+        && !latest_checkpoint_matches_bytes(&cp_dir, archive_bytes, &mut archive_hash, Some(cp_tag))
     {
         let cp_name = unique_checkpoint_name(&cp_dir, now_unix, cp_tag);
         atomic_write(&cp_dir.join(&cp_name), archive_bytes)?;
@@ -459,13 +493,84 @@ fn prune_old_checkpoints(cp_dir: &Path, keep: usize) {
     }
 }
 
-fn latest_checkpoint_matches(cp_dir: &Path, bytes: &[u8], expected_tag: Option<&str>) -> bool {
-    list_checkpoints(cp_dir).first().is_some_and(|latest| {
-        expected_tag.is_none_or(|tag| checkpoint_has_tag(latest, tag))
-            && fs::read(cp_dir.join(latest))
-                .map(|b| b.as_slice() == bytes)
-                .unwrap_or(false)
-    })
+fn stream_sha256_reader(mut reader: impl Read) -> std::io::Result<[u8; 32]> {
+    let mut hasher = Sha256Hasher::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => hasher.update(&buf[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(hasher.finalize())
+}
+
+fn stream_sha256_path(path: &Path) -> std::io::Result<[u8; 32]> {
+    stream_sha256_reader(File::open(path)?)
+}
+
+fn latest_checkpoint_matches_file(
+    cp_dir: &Path,
+    file_path: &Path,
+    expected_len: u64,
+    cached_hash: &mut Option<[u8; 32]>,
+    expected_tag: Option<&str>,
+) -> bool {
+    let Some(latest) = list_checkpoints(cp_dir).into_iter().next() else {
+        return false;
+    };
+    if !expected_tag.is_none_or(|tag| checkpoint_has_tag(&latest, tag)) {
+        return false;
+    }
+    let latest_path = cp_dir.join(latest);
+    let Ok(meta) = fs::metadata(&latest_path) else {
+        return false;
+    };
+    if meta.len() != expected_len {
+        return false;
+    }
+    let Ok(latest_hash) = stream_sha256_path(&latest_path) else {
+        return false;
+    };
+    let expected_hash = match *cached_hash {
+        Some(h) => h,
+        None => {
+            let Ok(h) = stream_sha256_path(file_path) else {
+                return false;
+            };
+            *cached_hash = Some(h);
+            h
+        }
+    };
+    latest_hash == expected_hash
+}
+
+fn latest_checkpoint_matches_bytes(
+    cp_dir: &Path,
+    bytes: &[u8],
+    cached_hash: &mut Option<[u8; 32]>,
+    expected_tag: Option<&str>,
+) -> bool {
+    let Some(latest) = list_checkpoints(cp_dir).into_iter().next() else {
+        return false;
+    };
+    if !expected_tag.is_none_or(|tag| checkpoint_has_tag(&latest, tag)) {
+        return false;
+    }
+    let latest_path = cp_dir.join(latest);
+    let Ok(meta) = fs::metadata(&latest_path) else {
+        return false;
+    };
+    if meta.len() != bytes.len() as u64 {
+        return false;
+    }
+    let Ok(latest_hash) = stream_sha256_path(&latest_path) else {
+        return false;
+    };
+    let expected_hash = *cached_hash.get_or_insert_with(|| sha256_bytes(bytes));
+    latest_hash == expected_hash
 }
 
 fn validate_slug_id(id: &str, field: &str) -> Result<(), HostOpError> {
@@ -1144,5 +1249,105 @@ mod tests {
                 "slugify_id must produce a valid non-reserved slug for {bad_slug:?}"
             );
         }
+    }
+
+    #[test]
+    fn streaming_checkpoint_dedup_distinguishes_same_length_single_byte_diff() {
+        let root = std::env::temp_dir().join(format!(
+            "quire-bookshelf-streaming-dedup-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+
+        let v1 = vec![b'A'; 128 * 1024];
+        let mut v2 = v1.clone();
+        v2[65_537] = b'B'; // Identical length, single byte flipped past first 64 KiB chunk.
+        let v3 = vec![b'C'; 96 * 1024]; // Different length fast-path.
+
+        let e1 = commit_bookshelf_save_at(
+            &root,
+            SourceKind::Epub,
+            None,
+            "Dedup Book".into(),
+            vec![],
+            1,
+            100,
+            &v1,
+            Some("dedup-book"),
+            None,
+            1_700_000_001,
+        )
+        .unwrap();
+        assert!(e1.checkpoints.is_empty());
+
+        // Saving identical bytes must not create a checkpoint.
+        let e1_dup = commit_bookshelf_save_at(
+            &root,
+            SourceKind::Epub,
+            None,
+            "Dedup Book".into(),
+            vec![],
+            1,
+            100,
+            &v1,
+            Some("dedup-book"),
+            None,
+            1_700_000_002,
+        )
+        .unwrap();
+        assert!(e1_dup.checkpoints.is_empty());
+
+        // Same length with 1 byte flipped must detect the diff, checkpoint v1, and write v2.
+        let e2 = commit_bookshelf_save_at(
+            &root,
+            SourceKind::Epub,
+            None,
+            "Dedup Book".into(),
+            vec![],
+            1,
+            100,
+            &v2,
+            Some("dedup-book"),
+            None,
+            1_700_000_003,
+        )
+        .unwrap();
+        assert_eq!(e2.checkpoints.len(), 1);
+        assert_eq!(
+            read_bookshelf_archive_in(&root, "dedup-book", None).unwrap(),
+            v2
+        );
+        assert_eq!(
+            read_bookshelf_archive_in(&root, "dedup-book", Some(&e2.checkpoints[0])).unwrap(),
+            v1
+        );
+
+        // Different length must fast-path detect the diff, checkpoint v2, and write v3.
+        let e3 = commit_bookshelf_save_at(
+            &root,
+            SourceKind::Epub,
+            None,
+            "Dedup Book".into(),
+            vec![],
+            1,
+            100,
+            &v3,
+            Some("dedup-book"),
+            None,
+            1_700_000_004,
+        )
+        .unwrap();
+        assert_eq!(e3.checkpoints.len(), 2);
+        assert_eq!(
+            read_bookshelf_archive_in(&root, "dedup-book", None).unwrap(),
+            v3
+        );
+        assert_eq!(
+            read_bookshelf_archive_in(&root, "dedup-book", Some(&e3.checkpoints[0])).unwrap(),
+            v2
+        );
+
+        let _ = fs::remove_dir_all(&root);
     }
 }
