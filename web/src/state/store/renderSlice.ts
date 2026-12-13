@@ -7,6 +7,7 @@ import {
   imposedFilenameSuffix,
   isCompileCurrent,
   MEMORY_PROFILE_VIEW,
+  selectTextDraftCount,
   sheetSizeSlug,
   slugFile,
 } from './helpers';
@@ -315,9 +316,13 @@ export function createRenderSlice(
     return false;
   };
 
-  /** True when the current state has warnings the export preflight lists for `kind`. */
-  const exportHasWarnings = (kind: 'reading' | 'imposed') => {
+  /**
+   * True when the export preflight has something to show for `kind`: warnings it lists, or open
+   * text drafts the file will leave out.
+   */
+  const exportPreflightDue = (kind: 'reading' | 'imposed') => {
     const s = get();
+    if (selectTextDraftCount(s) > 0) return true;
     const activeVol = s.structure?.volumes.find((v) => v.volume_id === s.activeVolumeId);
     const volumeNodeIds = activeVol?.node_ids?.length ? new Set(activeVol.node_ids) : null;
     const imgWarns = activeImageWarnings(
@@ -750,7 +755,7 @@ export function createRenderSlice(
           if (!get().diagnostics || get().imposedOutput !== imposed) continue;
           preflight.imposed = { output: imposed, gen, volId };
         }
-        if (exportHasWarnings(kind)) {
+        if (exportPreflightDue(kind)) {
           set({ exportPreflight: preflight });
         } else {
           await downloadExport(preflight);

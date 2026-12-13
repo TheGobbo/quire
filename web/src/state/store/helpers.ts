@@ -137,6 +137,14 @@ export function suspendedModalOf(
   return null;
 }
 
+/**
+ * Text view drafts not yet saved. Every output is made from the book without them, so every
+ * surface that makes one says so before the file is made.
+ */
+export function selectTextDraftCount(s: Pick<StudioState, 'textDrafts'>): number {
+  return Object.keys(s.textDrafts).length;
+}
+
 /** Book Pages target while Book Pages is the active dialog. */
 export function selectPageDesignTarget(s: Pick<StudioState, 'activeModal'>): PageDesignTarget | null {
   return activeModalOf(s, 'pageDesign')?.target ?? null;

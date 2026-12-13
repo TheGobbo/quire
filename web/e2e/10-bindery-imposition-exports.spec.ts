@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { expect, type Locator, type Page, test } from './test';
 import { buildSampleEpub, buildSamplePdf, loadGrandChronicleEpub } from './fixtures';
 import {
@@ -901,4 +902,60 @@ test.describe('Export preflight decides from a compile of the current state', ()
       expectValidPdfBuffer(await readDownloadBuffer(download));
     });
   }
+});
+
+test.describe('Export preflight says an unsaved text draft is left out of the PDF', () => {
+  test.use({ locale: 'de' });
+
+  test('a draft typed in Text view shows the note in the Reading PDF preflight until it is saved', async ({
+    page,
+  }) => {
+    const de = JSON.parse(
+      readFileSync(new URL('../src/i18n/locales/de.json', import.meta.url), 'utf8'),
+    ) as Record<string, string>;
+    const draftNote = de['edit.unsavedDraftsExcluded.one'].replace('{count}', '1');
+    // The narrowest docked width in the longest locale, where the note would clip first.
+    await openStudio(page, { width: 760, height: 700 });
+    await importEpubFromWelcome(page, 'missing-mark.epub', MISSING_GLYPH_EPUB, 'Missing Mark Codex');
+    const preflight = page.getByTestId('export-preflight-dialog');
+    const note = page.getByTestId('export-preflight-drafts-note');
+    const requestReadingPdf = async () => {
+      await page.getByTestId('ribbon-tab-file').click();
+      await page.getByTestId('ribbon-export-reading-pdf').click();
+      await expect(preflight).toBeVisible({ timeout: 60_000 });
+    };
+
+    await page.getByTestId('view-mode-edit').click();
+    await page.locator('[data-testid^="block-prose-"]').first().click();
+    const editor = page.locator('[data-testid^="block-editor-"]').first();
+    await editor.fill(`${await editor.inputValue()} DRAFTONLY`);
+    await expect
+      .poll(() => page.evaluate(() => window.__quireAgent.getCraftTelemetry().textDraftCount))
+      .toBe(1);
+
+    await requestReadingPdf();
+    await expect(note).toHaveText(draftNote);
+    const audit = await page.evaluate(() => window.__quireAgent.auditLayout());
+    expect(audit.clippedControls, 'clipped controls').toEqual([]);
+    expect(audit.horizontalOverflows, 'horizontal overflows').toEqual([]);
+    expect(audit.occludedControls, 'occluded controls').toEqual([]);
+    expect(audit.contrastIssues, 'contrast issues').toEqual([]);
+    expect(audit.runtimeErrors, 'runtime errors').toEqual([]);
+    const [noteBox, dialogBox] = await Promise.all([note.boundingBox(), preflight.boundingBox()]);
+    expect(noteBox && dialogBox).toBeTruthy();
+    expect(noteBox!.x).toBeGreaterThanOrEqual(dialogBox!.x);
+    expect(noteBox!.x + noteBox!.width).toBeLessThanOrEqual(dialogBox!.x + dialogBox!.width);
+    expect(await note.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await page.keyboard.press('Escape');
+    await expect(preflight).toBeHidden();
+
+    await page.locator('[data-testid^="save-block-"]').first().click();
+    await expect
+      .poll(() => page.evaluate(() => window.__quireAgent.getCraftTelemetry().textDraftCount))
+      .toBe(0);
+    // The missing glyph still opens the preflight; the draft note is gone with the draft.
+    await requestReadingPdf();
+    await expect(preflight).toContainText('U+E000');
+    await expect(note).toHaveCount(0);
+  });
 });

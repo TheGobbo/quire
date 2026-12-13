@@ -21,7 +21,7 @@ import {
 import { defaultTranslator } from '@/i18n';
 import { createStudioStore } from '@/state/store/createStudioStore';
 import type { InspectorNudgeState } from '@/state/store/types';
-import { STUDIO_READ_CHAPTER_OPTS, TUTORIAL_BOOK_URL } from '@/state/store/helpers';
+import { selectTextDraftCount, STUDIO_READ_CHAPTER_OPTS, TUTORIAL_BOOK_URL } from '@/state/store/helpers';
 import { createMockClient } from '@/state/store/testHarness';
 import { WasmQuireSession, initSync } from '@/wasm-pkg/quire_wasm.js';
 import { SAMPLE_MANIFEST as M } from './manifest';
@@ -373,11 +373,12 @@ class Walk {
     return imposed;
   }
 
-  /** What `exportHasWarnings('imposed')` reads, from the same helpers. */
+  /** What `exportPreflightDue('imposed')` reads, from the same helpers. */
   exportNotes() {
     const s = this.s;
     const volume = s.structure?.volumes.find((v) => v.volume_id === this.book.volumeId);
     return {
+      textDrafts: selectTextDraftCount(s),
       shortTrailing: s.diagnostics?.short_trailing_pages.length ?? 0,
       widows: s.diagnostics?.widows_and_orphans.length ?? 0,
       images: activeImageWarnings(
@@ -403,7 +404,11 @@ class Walk {
     this.impose();
     const n = this.exportNotes();
     const hasNotes =
-      n.shortTrailing > 0 || n.widows > 0 || n.images.length > 0 || n.engine.length > 0;
+      n.textDrafts > 0 ||
+      n.shortTrailing > 0 ||
+      n.widows > 0 ||
+      n.images.length > 0 ||
+      n.engine.length > 0;
     if (hasNotes) this.set({ exportPreflight: { kind: 'imposed' } });
     else this.downloaded();
   }
@@ -780,6 +785,7 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
 
       w.requestImposedExport();
       const notes = w.exportNotes();
+      expect(notes.textDrafts).toBe(0);
       expect(notes.shortTrailing).toBe(0);
       expect(notes.widows).toBe(0);
       expect(notes.images).toHaveLength(M.expected.imageWarnings);
