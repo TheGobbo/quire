@@ -721,7 +721,12 @@ export function VolumeBar({
                     return (
                       <span
                         key={`ex-${run.startIdx}`}
-                        className={styles.excludedNotch}
+                        className={`${styles.excludedNotch} ${
+                          linkedLeafIdx !== null && linkedLeafIdx >= run.startIdx && linkedLeafIdx <= run.endIdx
+                            ? styles.excludedNotchLinked
+                            : ''
+                        }`}
+                        data-testid={`split-bar-notch-${leaves[run.startIdx].node.id}`}
                         onPointerEnter={() => onHover(b, run.startIdx)}
                         onClick={(e) => {
                           e.stopPropagation();

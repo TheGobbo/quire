@@ -226,6 +226,7 @@ test.describe('Chapter Boundaries, Untitled Labels & Structure Decision', () => 
     await expect(firstTreeRow).toBeVisible();
     const loadedChapters = () => firstTreeRow.getAttribute('aria-setsize').then(Number);
     const loadedBefore = await loadedChapters();
+    expect(loadedBefore).toBeGreaterThan(0);
     expect(loadedBefore).toBeLessThan(240);
 
     // The dialog places all 240 chapters; the Studio keeps its window of loaded chapters.
@@ -274,6 +275,21 @@ test.describe('Chapter Boundaries, Untitled Labels & Structure Decision', () => 
     // A chapter row marks its chapter on the bar even where chapters are too narrow for a cell.
     await dialog.locator('[data-testid^="split-node-"]').nth(2).hover();
     await expect(page.getByTestId('split-bar-linked-leaf')).toBeVisible();
+
+    // An excluded chapter's notch is marked while the pointer is on it, and only then: moving on
+    // to the dense chapters of the same book drops the mark.
+    const excludedRow = dialog.locator('[data-testid^="split-node-"]').nth(4);
+    const excludedId = (await excludedRow.getAttribute('data-testid'))!.replace('split-node-', '');
+    await dialog.getByTestId(`split-toggle-${excludedId}`).click();
+    const notch = page.getByTestId(`split-bar-notch-${excludedId}`);
+    await expect(notch).toBeVisible();
+    await notch.hover();
+    await expect(notch).toHaveClass(/excludedNotchLinked/);
+    const book1 = await page.getByTestId('split-segment-1').boundingBox();
+    expect(book1).not.toBeNull();
+    await page.mouse.move(book1!.x + book1!.width * 0.75, book1!.y + book1!.height - 4);
+    await expect(page.getByTestId('split-segment-1')).toHaveClass(/segmentLinked/);
+    await expect(notch).not.toHaveClass(/excludedNotchLinked/);
 
     await dialog.getByRole('button', { name: 'Cancel' }).click();
     await dialog.getByTestId('dialog-dirty-discard').click();

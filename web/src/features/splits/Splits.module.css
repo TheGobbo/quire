@@ -234,6 +234,11 @@
   border-inline: 1px solid var(--q-border-subtle);
 }
 
+/* A hovered or linked excluded run: a click on the notch opens its first chapter. */
+.excludedNotchLinked {
+  box-shadow: inset 0 0 0 2px var(--q-figure-accent);
+}
+
 .handleGap {
   position: relative;
   width: 6px;
