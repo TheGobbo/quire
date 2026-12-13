@@ -46,7 +46,7 @@ function text(html: string): string {
 }
 
 function state(index: number, latched: number, listOpen = false): GuideState {
-  return { index, latched, listOpen, coarse: false };
+  return { index, latched, skipped: [], listOpen, coarse: false };
 }
 
 function flatKeys(obj: Record<string, unknown>, prefix = ''): Set<string> {

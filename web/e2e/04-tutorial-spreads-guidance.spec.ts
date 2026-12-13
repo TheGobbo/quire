@@ -554,6 +554,33 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await expect(page.getByTestId('tutorial-title')).toHaveText('Fix a paragraph');
   });
 
+  test('Tighten spacing before seeing or previewing completes step 4 and leaves those two rows unticked', async ({
+    page,
+  }) => {
+    await openTutorialBook(page, { width: 1366, height: 768 });
+    const studio = page.locator('[data-quire-studio]');
+    await jumpToStep(page, 4);
+    await page.getByTestId('status-inspector-toggle').click();
+    await page.getByTestId('inspector-tab-trailing').click();
+    await expect(page.getByTestId('inspector-nudge-apply')).toBeEnabled();
+    await page.getByTestId('inspector-nudge-apply').click();
+    // The step completes with the skipped rows unticked, then opens step 5 by itself.
+    await page.waitForFunction(
+      () => {
+        const marks = (selector: string) =>
+          Array.from(document.querySelectorAll(selector)).map((el) => el.getAttribute('data-state'));
+        const want = 'done,done,upcoming,upcoming,done';
+        return (
+          marks('[data-testid="tutorial-dock"] [data-testid^="tutorial-row-"]').join(',') === want ||
+          marks('[data-testid="tutorial-pips"] [data-state]').join(',') === want
+        );
+      },
+      null,
+      { polling: 50, timeout: 45_000 },
+    );
+    await expect(studio).toHaveAttribute('data-quire-tutorial-step', '5');
+  });
+
   test('reduced motion opens the finish card with no confetti and no horn', async ({ page }) => {
     test.setTimeout(180_000);
     const hornRequests: string[] = [];

@@ -24,9 +24,10 @@ import styles from './Tutorial.module.css';
 export type MarkState = 'done' | 'current' | 'upcoming';
 
 /** Item states for a list where the first `current` items are done. */
-export function markStates(count: number, current: number): MarkState[] {
+/** Marks for `count` rows with `current` passed; a `skipped` row keeps its unticked mark. */
+export function markStates(count: number, current: number, skipped: readonly number[] = []): MarkState[] {
   return Array.from({ length: count }, (_, i) =>
-    i < current ? 'done' : i === current ? 'current' : 'upcoming',
+    skipped.includes(i) ? 'upcoming' : i < current ? 'done' : i === current ? 'current' : 'upcoming',
   );
 }
 
@@ -71,6 +72,8 @@ export interface GuideState {
   index: number;
   /** Rows of the current step that passed, in order. */
   latched: number;
+  /** Rows below `latched` the learner never did (the step was completed another way). */
+  skipped: readonly number[];
   listOpen: boolean;
   /** Touch input: the finish tip names the Search button instead of Ctrl+K. */
   coarse: boolean;
@@ -109,9 +112,17 @@ export function StepMark({ state, small = false }: { state: MarkState; small?: b
 }
 
 /** The current step's rows. Screen readers hear the state in words, never a position. */
-export function RowChecklist({ step, latched }: { step: TutorialStep; latched: number }) {
+export function RowChecklist({
+  step,
+  latched,
+  skipped,
+}: {
+  step: TutorialStep;
+  latched: number;
+  skipped?: readonly number[];
+}) {
   const { t } = useI18n();
-  const states = markStates(step.rows.length, latched);
+  const states = markStates(step.rows.length, latched, skipped);
   return (
     <ul className={styles.checks}>
       {step.rows.map((row, i) => (
@@ -133,10 +144,18 @@ export function RowChecklist({ step, latched }: { step: TutorialStep; latched: n
   );
 }
 
-export function RowPips({ step, latched }: { step: TutorialStep; latched: number }) {
+export function RowPips({
+  step,
+  latched,
+  skipped,
+}: {
+  step: TutorialStep;
+  latched: number;
+  skipped?: readonly number[];
+}) {
   return (
     <span className={styles.pips} data-testid="tutorial-pips" aria-hidden="true">
-      {markStates(step.rows.length, latched).map((state, i) => (
+      {markStates(step.rows.length, latched, skipped).map((state, i) => (
         <StepMark key={i} state={state} small />
       ))}
     </span>
@@ -391,7 +410,7 @@ export function GuideBody({
               <span className="q-sr-only">{t('tutorial.yourTask')}</span>
               <TaskText text={t(step.task)} values={stepValues(t, step)} />
             </div>
-            <RowChecklist step={step} latched={state.latched} />
+            <RowChecklist step={step} latched={state.latched} skipped={state.skipped} />
           </>
         ) : (
           <FinishCard coarse={state.coarse} />
@@ -433,7 +452,7 @@ export function PinCard({ state, actions }: { state: GuideState; actions: GuideA
           <span className={styles.pinTask}>
             <CurrentRowText step={step} latched={state.latched} />
           </span>
-          <RowPips step={step} latched={state.latched} />
+          <RowPips step={step} latched={state.latched} skipped={state.skipped} />
         </div>
       )}
       <div className={styles.pinFoot} data-finish={step ? undefined : ''}>
@@ -479,7 +498,7 @@ export function StripBar({
       <span className={styles.stripTask}>
         {step ? <CurrentRowText step={step} latched={state.latched} /> : t('tutorial.finish.title')}
       </span>
-      {step && <RowPips step={step} latched={state.latched} />}
+      {step && <RowPips step={step} latched={state.latched} skipped={state.skipped} />}
       {!expanded && (
         <span className={styles.stripNav}>
           {step ? (

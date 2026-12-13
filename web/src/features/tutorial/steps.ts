@@ -78,6 +78,11 @@ export interface TutorialRow {
    * visible, enabled one; a control behind an open modal falls back to that modal's exit.
    */
   ring: (s: TutorialSlice, env: RingEnv) => readonly string[];
+  /**
+   * On a step's last row only: its `done` completes the step even when rows before it never
+   * passed, because the learner reached the step's goal another way. Those rows stay unticked.
+   */
+  completesStep?: boolean;
 }
 
 export interface TutorialStep {
@@ -356,6 +361,9 @@ export const STEPS: readonly TutorialStep[] = [
           );
         },
         ring: (s) => trailingRing(s, ['inspector-nudge-apply-previewed', 'inspector-nudge-apply']),
+        // Tighten spacing is enabled before any preview, and once it ran no short page is left
+        // to see or preview: the rows before it can no longer pass.
+        completesStep: true,
       },
     ],
   },
@@ -458,7 +466,8 @@ export const STEPS: readonly TutorialStep[] = [
 
 /**
  * Rows latch in order: from `latched` on, each row that passes ticks, and the first one that
- * does not stops the walk. Returns the new latched count, never lower than `latched`.
+ * does not stops the walk, unless the last row is `completesStep` and passes, which completes
+ * the step. Returns the new latched count, never lower than `latched`.
  */
 export function latchRows(
   step: TutorialStep,
@@ -466,7 +475,34 @@ export function latchRows(
   s: TutorialSlice,
   ctx: CheckContext,
 ): number {
+  const n = walkRows(step, latched, s, ctx);
+  return n < step.rows.length && completedBy(step, s, ctx) ? step.rows.length : n;
+}
+
+/**
+ * The rows a `completesStep` row passed over when it completed the step from `latched`: those
+ * that never passed. Empty when the rows passed in order.
+ */
+export function rowsSkipped(
+  step: TutorialStep,
+  latched: number,
+  s: TutorialSlice,
+  ctx: CheckContext,
+): number[] {
+  const n = walkRows(step, latched, s, ctx);
+  if (n >= step.rows.length || !completedBy(step, s, ctx)) return [];
+  const skipped: number[] = [];
+  for (let i = n; i < step.rows.length - 1; i += 1) if (!step.rows[i].done(s, ctx)) skipped.push(i);
+  return skipped;
+}
+
+function walkRows(step: TutorialStep, latched: number, s: TutorialSlice, ctx: CheckContext): number {
   let n = Math.max(0, Math.min(latched, step.rows.length));
   while (n < step.rows.length && step.rows[n].done(s, ctx)) n += 1;
   return n;
+}
+
+function completedBy(step: TutorialStep, s: TutorialSlice, ctx: CheckContext): boolean {
+  const last = step.rows[step.rows.length - 1];
+  return last?.completesStep === true && last.done(s, ctx);
 }

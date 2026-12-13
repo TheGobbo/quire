@@ -16,7 +16,7 @@ import { prefersReducedMotion } from './confetti';
 import { preloadConfettiSound, primeConfettiSound, releaseConfettiSound } from './confettiSound';
 import { useModalDialogShown } from './dialogPresence';
 import { SAMPLE_MANIFEST } from './manifest';
-import { type CheckContext, impositionKey, latchRows, STEPS, type TutorialStep } from './steps';
+import { type CheckContext, impositionKey, latchRows, rowsSkipped, STEPS, type TutorialStep } from './steps';
 import type { GuideActions, GuideState } from './tutorialView';
 
 /** The one surface the guide shows on, so its controls never appear twice. */
@@ -104,9 +104,13 @@ interface Arrival {
   /** The store once the step's starter finished. */
   starter: StudioStore;
   latched: number;
+  /** Rows below `latched` the learner never did: a `completesStep` row completed the step. */
+  skipped: readonly number[];
   /** Some row was still open on arrival, so completing them all moves the tutorial on. */
   armed: boolean;
 }
+
+const NO_ROWS: readonly number[] = [];
 
 /** How long a just-completed step stays still, with its ticks drawn, before the next one opens. */
 export const ADVANCE_MS = 1100;
@@ -294,7 +298,13 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
         manifest: SAMPLE_MANIFEST,
       };
       const latched = latchRows(step, 0, snapshot, ctx);
-      setArrival({ key: arrivalKey, starter: snapshot, latched, armed: latched < step.rows.length });
+      setArrival({
+        key: arrivalKey,
+        starter: snapshot,
+        latched,
+        skipped: rowsSkipped(step, 0, snapshot, ctx),
+        armed: latched < step.rows.length,
+      });
     })();
     return cancel;
   }, [arrivalKey, step, index, store]);
@@ -312,12 +322,14 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
           manifest: SAMPLE_MANIFEST,
         };
         const latched = latchRows(step, prev.latched, s, ctx);
-        return latched === prev.latched ? prev : { ...prev, latched };
+        if (latched === prev.latched) return prev;
+        return { ...prev, latched, skipped: [...prev.skipped, ...rowsSkipped(step, prev.latched, s, ctx)] };
       });
     });
   }, [currentKey, step, store]);
 
   const latched = current?.latched ?? 0;
+  const skipped = current?.skipped ?? NO_ROWS;
   const advancing = step !== null && current !== null && shouldAdvance(step.rows.length, current);
   useEffect(() => {
     if (!advancing) return;
@@ -413,7 +425,7 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
     placement,
     expanded,
     ringOn,
-    state: { index, latched, listOpen, coarse },
+    state: { index, latched, skipped, listOpen, coarse },
     actions,
     expand: () => {
       if (!unfoldable) {

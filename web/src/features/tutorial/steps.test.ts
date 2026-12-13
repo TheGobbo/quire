@@ -29,6 +29,7 @@ import {
   firstChapterId,
   impositionKey,
   latchRows,
+  rowsSkipped,
   markerRemoved,
   STEPS,
   type CheckContext,
@@ -651,6 +652,40 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
   );
 
   it(
+    'completes step 4 when Tighten spacing runs before the short page is seen or previewed, leaving those rows unticked',
+    () => {
+      // A book of its own: tightening changes it for good.
+      const own = new SampleBook();
+      const w = new Walk(own);
+      const st = step('inspect');
+      const starter = begin(w, 'inspect');
+      const ctx = () => w.ctx(starter);
+      w.openInspector();
+      w.expandTrailing();
+      const latched = latchRows(st, 0, w.s, ctx());
+      expect(latched).toBe(2);
+      w.tightenSpacing();
+      // No short page is left to see or preview: in order, the walk would stop at row 3 for good.
+      expect(w.s.diagnostics!.short_trailing_pages).toHaveLength(0);
+      expect(row('inspect.showShortPage').done(w.s, ctx())).toBe(false);
+      expect(row('inspect.previewTighten').done(w.s, ctx())).toBe(false);
+      expect(latchRows(st, latched, w.s, ctx())).toBe(st.rows.length);
+      expect(rowsSkipped(st, latched, w.s, ctx()).map((i) => st.rows[i].id)).toEqual([
+        'inspect.showShortPage',
+        'inspect.previewTighten',
+      ]);
+      // In order, nothing is skipped.
+      expect(rowsSkipped(st, st.rows.length, w.s, ctx())).toEqual([]);
+      // Only a step's last row can complete it.
+      for (const s of STEPS) {
+        s.rows.slice(0, -1).forEach((r) => expect(r.completesStep, r.id).toBeUndefined());
+      }
+      own.free();
+    },
+    COMPILE_TIMEOUT_MS,
+  );
+
+  it(
     'resolves both short trailing pages with step 4 Tighten spacing without changing pages or sheets',
     () => {
       const starter = begin(w, 'inspect');
@@ -829,12 +864,14 @@ describe('tutorial rows on a learner walk through the real engine', () => {
         expect(latched, `${st.id} finishes`).toBe(st.rows.length);
 
         // latchRows, on every state of the step and every latched count: never lower, never past
-        // a failing row, and it stops at the first row that fails.
+        // a failing row unless that row is one rowsSkipped names, and it stops at the first row
+        // that fails.
         for (const [s, ctx] of seen) {
           for (let from = 0; from <= st.rows.length; from += 1) {
             const n = latchRows(st, from, s, ctx);
+            const skipped = rowsSkipped(st, from, s, ctx);
             expect(n).toBeGreaterThanOrEqual(from);
-            for (let i = from; i < n; i += 1) expect(st.rows[i].done(s, ctx)).toBe(true);
+            for (let i = from; i < n; i += 1) expect(st.rows[i].done(s, ctx) || skipped.includes(i)).toBe(true);
             if (n < st.rows.length) expect(st.rows[n].done(s, ctx)).toBe(false);
           }
         }
