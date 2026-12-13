@@ -101,7 +101,7 @@
   --q-focus-shadow-on-fill-inset: 0 0 0 0 transparent;
   --q-focus-shadow-field: inset 0 0 0 var(--q-border-w) var(--q-border-focus);
 
-  /* Tutorial Target (Ring): 2px solid --q-accent at 2px offset, zero halo wash */
+  /* Tutorial Target (Ring): 2px solid --q-accent hugging the target, zero halo wash */
   --q-target-ring: var(--q-accent);
   --q-target-shadow: 0 0 0 0 transparent;
 
