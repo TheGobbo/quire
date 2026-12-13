@@ -37,15 +37,6 @@ export const UNGUARDED_DIALOG_ACTIONS: QDialogActions = {
 /** The options dialog's actions, for field actions that leave it (see `onAction`). */
 export const OptionsDialogActionsContext = createContext<QDialogActions>(UNGUARDED_DIALOG_ACTIONS);
 
-/** Runs a button field's action with the dialog's actions, so it can pass the dialog's guard. */
-export function runFieldAction<V>(
-  field: { onAction?: (values: V, dialog: QDialogActions) => void },
-  values: V,
-  dialog: QDialogActions,
-): void {
-  field.onAction?.(values, dialog);
-}
-
 /** Id of the field a preview part click led to, shown linked until focus or a press lands outside its row. */
 export const OptionsLinkedFieldContext = createContext<string | null>(null);
 
@@ -307,7 +298,7 @@ export function QOptionsField<
             title={title}
             disabled={disabled}
             testId={field.testId}
-            onClick={() => runFieldAction(field, values, dialog)}
+            onClick={() => field.onAction?.(values, dialog)}
           >
             {field.buttonLabel ?? labelText ?? field.id}
           </QButton>
