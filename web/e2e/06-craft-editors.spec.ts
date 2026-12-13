@@ -750,6 +750,10 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await sizeInput.fill('12');
     await sizeInput.blur();
     await page.getByTestId('ribbon-compile-book').click();
+    // The compile starts once the size edit has reached the engine, which on a server takes a
+    // moment, and until then the state still reads the last compile's ready. Compile Book turns
+    // disabled once this compile runs or is done, so wait for that before waiting for ready.
+    await expect(page.getByTestId('ribbon-compile-book')).toBeDisabled({ timeout: 45_000 });
     await expect(studio).toHaveAttribute('data-quire-compile-state', 'ready', {
       timeout: 45_000,
     });
