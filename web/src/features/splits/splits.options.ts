@@ -1,8 +1,7 @@
 import { createElement, type ReactNode } from 'react';
 import type { I18nContextValue } from '@/i18n';
-import { type OptionsSectionDef, QButton } from '@/ui';
-import { Split, TriangleAlert } from '@/ui/icons';
-import styles from './Splits.module.css';
+import type { OptionsSectionDef } from '@/ui';
+import { Split } from '@/ui/icons';
 
 /** Volume bar parts a setting marks while hovered or focused. */
 export type SplitsPart = 'suggest' | 'groups';
@@ -17,11 +16,12 @@ export interface SplitsFormValues {
   subtitlePattern: string;
 }
 
-/** The dry-run suggestion as the Suggest row summarises it. */
+/** The dry-run suggestion as the Suggested split row summarises it. */
 export interface SplitsSuggestionSummary {
   books: number;
   largestPages: number;
   overshoot: boolean;
+  /** True while this suggestion was worked out for other settings, and the request for these runs. */
   pending: boolean;
 }
 
@@ -42,7 +42,8 @@ export type SplitsSection = OptionsSectionDef<SplitsFormValues, SplitsPart, Spli
 
 /**
  * Split into Books settings for `QOptionsDialog`: one section beside the volume bar. Target pages
- * binds `ContractBounds.split_target_pages`; Suggest is a dry run that moves the bar's handles.
+ * binds `ContractBounds.split_target_pages`; the Suggested split row's button moves the bar's
+ * handles to a dry run's suggestion, and its note reads that suggestion out.
  */
 export function buildSplitsSections(ctx: SplitsOptionsContext): readonly SplitsSection[] {
   const { i18n, applying, suggestion, suggestionApplied, insideGroupTitle, onSuggest, after } = ctx;
@@ -69,46 +70,32 @@ export function buildSplitsSections(ctx: SplitsOptionsContext): readonly SplitsS
         },
         {
           id: 'suggest',
-          control: 'custom',
+          label: t('structure.splitSuggested'),
+          control: 'button',
+          buttonLabel: t('structure.autoSplit'),
+          buttonIcon: createElement(Split, { size: 15, 'aria-hidden': true }),
+          title: () => (suggestionApplied ? t('structure.splitSameAsSuggestion') : t('tip.autoSplit')),
           part: 'suggest',
-          render: () =>
-            createElement(
-              'div',
-              { className: styles.suggestRow },
-              createElement(
-                QButton,
-                {
-                  variant: 'secondary',
-                  size: 'sm',
-                  icon: createElement(Split, { size: 15 }),
-                  disabled: !suggestion || suggestionApplied,
-                  held: applying,
-                  title: suggestionApplied ? t('structure.splitSameAsSuggestion') : t('tip.autoSplit'),
-                  testId: 'split-suggest',
-                  onClick: onSuggest,
-                },
-                t('structure.autoSplit'),
-              ),
-              createElement(
-                'span',
-                { className: styles.sugSummary, 'data-testid': 'split-suggestion-summary' },
-                suggestion &&
-                  createElement('span', null, tp('structure.booksCount', suggestion.books)),
-                suggestion &&
-                  createElement(
-                    'span',
-                    {
-                      className: `${suggestion.overshoot ? styles.sugSummaryWarn : ''} ${styles.pendingText}`,
-                      'data-pending': suggestion.pending ? '' : undefined,
-                    },
-                    suggestion.overshoot &&
-                      createElement(TriangleAlert, { size: 11, 'aria-hidden': true }),
-                    t('structure.splitLargest', {
-                      pages: t('pane.estPages', { pages: formatNumber(suggestion.largestPages, 0) }),
-                    }),
-                  ),
-              ),
-            ),
+          // Off with no suggestion or once the bar matches it; busy until the suggestion matches the
+          // settings shown, so a press never applies a split worked out for an earlier target.
+          off: () => !suggestion || suggestionApplied,
+          buttonBusy: () => suggestion?.pending ?? false,
+          buttonHeld: () => applying,
+          onAction: onSuggest,
+          testId: 'split-suggest',
+          note: () =>
+            suggestion
+              ? {
+                  text: `${tp('structure.booksCount', suggestion.books)} · ${t('structure.splitLargest', {
+                    pages: t('pane.estPages', { pages: formatNumber(suggestion.largestPages, 0) }),
+                  })}`,
+                  // A stale suggestion reads as muted, never as a current warning.
+                  tone: suggestion.overshoot && !suggestion.pending ? 'warn' : 'muted',
+                  testId: 'split-suggestion-summary',
+                }
+              : null,
+          notePlacement: 'below',
+          reserveNoteSlot: true,
         },
         {
           id: 'keepGroups',

@@ -2,12 +2,17 @@ import { describe, expect, it } from 'vitest';
 import type { LeafNodeEntry } from '@/state/structureTree';
 import {
   applySuggestedSplits,
+  bookHoldingChapter,
+  bookRange,
   buildLeafGroupMap,
   canSplitHereAtLeaf,
+  checkBoundaryLegality,
   computeLegalPositions,
   draftToSpecs,
+  edgeMoveAtLeaf,
   excludeBookFromDraft,
   mergeBookIntoPrev,
+  shownSuggestion,
   splitAtLeaf,
   splitDraftsEqual,
   toggleLeafPrint,
@@ -107,5 +112,179 @@ describe('splitsModel', () => {
     const excluded = excludeBookFromDraft(suggested, 1, leaves);
     expect(excluded.books).toHaveLength(1);
     expect([...excluded.excludedIds]).toEqual([3, 4]);
+  });
+
+  it('lists exactly the boundaries the legality check accepts, for any split, exclusion and grouping', () => {
+    let seed = 7;
+    const rand = () => {
+      seed = (seed * 1103515245 + 12345) % 2147483648;
+      return seed / 2147483648;
+    };
+    for (let round = 0; round < 200; round += 1) {
+      const count = 2 + Math.floor(rand() * 18);
+      const leaves = makeLeaves(count);
+      const excluded = new Set(leaves.filter(() => rand() < 0.3).map((l) => l.node.id));
+      const splits = leaves.flatMap((_, i) => (i > 0 && rand() < 0.25 ? [i] : []));
+      const groupMap = buildLeafGroupMap(
+        leaves.map((l, i) => ({
+          node_id: l.node.id,
+          weight_pages: 1,
+          pages: 1,
+          group_id: rand() < 0.2 ? null : Math.floor(i / 3),
+          group_title: `Part ${Math.floor(i / 3)}`,
+        })),
+      );
+      for (const keepGroups of [false, true]) {
+        for (let h = 0; h < splits.length; h += 1) {
+          const expected: number[] = [];
+          for (let b = 0; b <= count; b += 1) {
+            if (checkBoundaryLegality(b, h, splits, leaves, excluded, keepGroups, groupMap) === 'ok') {
+              expected.push(b);
+            }
+          }
+          expect(computeLegalPositions(h, splits, leaves, excluded, keepGroups, groupMap)).toEqual(
+            expected,
+          );
+        }
+      }
+    }
+  });
+
+  it('finds the legal positions of a handle in time linear in the chapters it divides', () => {
+    const leaves = makeLeaves(3000);
+    let lookups = 0;
+    const excluded = new Set([10, 11, 12]);
+    const counting: ReadonlySet<number> = {
+      ...excluded,
+      size: excluded.size,
+      has: (id: number) => {
+        lookups += 1;
+        return excluded.has(id);
+      },
+    } as ReadonlySet<number>;
+    const legal = computeLegalPositions(0, [1500], leaves, counting, false, new Map());
+    // Boundaries 1..2999, less the two inside the excluded run.
+    expect(legal).toHaveLength(2999 - 2);
+    expect(lookups).toBeLessThanOrEqual(3 * leaves.length);
+  });
+  it("offers a row's edge moves only where a neighbouring book takes the chapters and none is emptied", () => {
+    const leaves = makeLeaves(9);
+    const book = { title: 'Work', subtitle: '', customSubtitle: false, authorLine: '' };
+    // Books: [0,1,2] [3,4,5] [6,7,8].
+    const draft: SplitDraft = {
+      splitIndices: [3, 6],
+      excludedIds: new Set(),
+      books: [book, book, book],
+      subtitlePattern: '',
+    };
+    const move = (leafIdx: number, dir: 'up' | 'down', d: SplitDraft = draft, keepGroups = false, groups = new Map()) =>
+      edgeMoveAtLeaf(leafIdx, dir, d, leaves, keepGroups, groups);
+
+    // No book before the first or after the last.
+    expect(move(0, 'up')).toBeNull();
+    expect(move(1, 'up')).toBeNull();
+    expect(move(8, 'down')).toBeNull();
+    expect(move(7, 'down')).toBeNull();
+    // A move that would take every chapter of its book is not offered.
+    expect(move(0, 'down')).toBeNull();
+    expect(move(3, 'down')).toBeNull();
+    expect(move(5, 'up')).toBeNull();
+    expect(move(2, 'up')).toBeNull();
+    // Up: the chapter and those above it join the book before; down: it and those below join the next.
+    expect(move(4, 'up')).toEqual({ handleIdx: 0, boundary: 5 });
+    expect(move(3, 'up')).toEqual({ handleIdx: 0, boundary: 4 });
+    expect(move(1, 'down')).toEqual({ handleIdx: 0, boundary: 1 });
+    expect(move(5, 'down')).toEqual({ handleIdx: 1, boundary: 5 });
+
+    // A book whose other chapters are excluded keeps its last printed one (ids are index + 1).
+    const gapped: SplitDraft = { ...draft, excludedIds: new Set([5, 6]) };
+    expect(move(3, 'up', gapped)).toBeNull();
+    expect(move(4, 'up', gapped)).toBeNull();
+    expect(move(3, 'up')).not.toBeNull();
+
+    // Keep groups refuses a move that cuts a group.
+    const groups = buildLeafGroupMap(
+      leaves.map((l, i) => ({
+        node_id: l.node.id,
+        weight_pages: 1,
+        pages: 1,
+        group_id: i < 6 ? 100 + Math.floor(i / 2) : 200,
+        group_title: `Part ${Math.floor(i / 2)}`,
+      })),
+    );
+    expect(move(4, 'up', draft, true, groups)).toBeNull();
+    expect(move(3, 'up', draft, true, groups)).toEqual({ handleIdx: 0, boundary: 4 });
+  });
+  it('keeps the open book on its chapters through every edit that adds or removes a book', () => {
+    const leaves = makeLeaves(14);
+    const idx = new Map(leaves.map((l, i) => [l.node.id, i] as const));
+    const book = { title: 'Work', subtitle: '', customSubtitle: false, authorLine: '' };
+    const drafts: SplitDraft[] = [
+      [3, 6, 9, 12],
+      [1, 2, 3],
+      [5, 10],
+      [2, 7, 8, 13],
+    ].map((splitIndices) => ({
+      splitIndices,
+      excludedIds: new Set<number>(),
+      books: splitIndices.concat(0).map(() => book),
+      subtitlePattern: '',
+    }));
+    // Each edit kind, and where the open book `b` must be afterwards when edit target `k` is
+    // another book or the open one.
+    type Edit = { name: string; apply: (d: SplitDraft, k: number) => SplitDraft | null; expect: (b: number, k: number, d: SplitDraft) => number };
+    const edits: Edit[] = [
+      // Merging the open book into the one before leaves the merged book open.
+      { name: 'merge', apply: (d, k) => (k > 0 ? mergeBookIntoPrev(d, k) : null), expect: (b, k) => (b >= k ? b - 1 : b) },
+      { name: 'exclude book', apply: (d, k) => excludeBookFromDraft(d, k, leaves), expect: (b, k) => (b > k || (b === k && k > 0) ? b - 1 : b) },
+      {
+        name: 'split here',
+        apply: (d, k) => {
+          const [start, end] = bookRange(k, d.splitIndices, leaves.length);
+          return end - start > 1 ? splitAtLeaf(d, end - 1, 'Work') : null;
+        },
+        expect: (b, k) => (b > k ? b + 1 : b),
+      },
+      {
+        name: 'drop the last printed chapter',
+        apply: (d, k) => {
+          const [start, end] = bookRange(k, d.splitIndices, leaves.length);
+          if (end - start !== 1) return null;
+          return toggleLeafPrint(d, start, leaves);
+        },
+        expect: (b, k) => (b > k || (b === k && k > 0) ? b - 1 : b),
+      },
+    ];
+    let checked = 0;
+    for (const draft of drafts) {
+      for (let b = 0; b < draft.books.length; b += 1) {
+        // The list follows the open book by its first chapter.
+        const anchor = leaves[bookRange(b, draft.splitIndices, leaves.length)[0]].node.id;
+        for (const edit of edits) {
+          for (let k = 0; k < draft.books.length; k += 1) {
+            const next = edit.apply(draft, k);
+            if (!next || next === draft) continue;
+            expect(bookHoldingChapter(anchor, idx, next.splitIndices), `${edit.name} ${k} with ${b} open`).toBe(
+              edit.expect(b, k, draft),
+            );
+            checked += 1;
+          }
+        }
+      }
+    }
+    expect(checked).toBeGreaterThan(60);
+    expect(bookHoldingChapter(null, idx, [3])).toBe(-1);
+  });
+
+  it('shows a suggestion for earlier settings only while the request for the current ones runs', () => {
+    const old = { books: 5 };
+    // Current: shown, not stale, whether or not a request runs.
+    expect(shownSuggestion(old, true, false)).toEqual({ suggestion: old, stale: false });
+    expect(shownSuggestion(old, true, true)).toEqual({ suggestion: old, stale: false });
+    // Stale while the request for the current settings runs: shown, marked stale (busy).
+    expect(shownSuggestion(old, false, true)).toEqual({ suggestion: old, stale: true });
+    // That request failed: nothing current to show or apply, and nothing busy.
+    expect(shownSuggestion(old, false, false)).toEqual({ suggestion: null, stale: false });
+    expect(shownSuggestion(null, false, true)).toEqual({ suggestion: null, stale: false });
   });
 });

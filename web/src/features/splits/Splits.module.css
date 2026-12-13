@@ -1,36 +1,8 @@
-/* Split into Books on the options shell: the Suggest row, the volume bar (the stage's figure),
+/* Split into Books on the options shell: the volume bar (the stage's figure),
    the stage foot's status and legend, and the chapter list (under the bar, or after the settings
    on a phone). */
 
-/* Suggest and the suggestion it would apply; the summary keeps its height while empty. */
-.suggestRow {
-  display: flex;
-  align-items: center;
-  gap: var(--q-space-3);
-  min-width: 0;
-}
-
-.sugSummary {
-  flex: 1 1 0;
-  min-width: 0;
-  min-height: 28px;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  font-size: var(--q-text-xs);
-  line-height: 1.3;
-  color: var(--q-ink-secondary);
-  font-variant-numeric: tabular-nums;
-}
-
-.sugSummaryWarn {
-  color: var(--q-warn);
-  font-weight: 600;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
+/* Estimates while a dry run catches up. */
 .pendingText[data-pending] {
   color: var(--q-ink-muted);
 }
@@ -78,8 +50,8 @@
 }
 
 .groupBracketLinked {
-  border-color: var(--q-accent);
-  color: var(--q-accent);
+  border-color: var(--q-figure-accent);
+  color: var(--q-figure-accent);
 }
 
 .sugRail {
@@ -142,7 +114,7 @@
 }
 
 .segmentLinked {
-  outline: 2px solid var(--q-accent);
+  outline: 2px solid var(--q-figure-accent);
   outline-offset: -1px;
   z-index: 2;
 }
@@ -210,8 +182,16 @@
 }
 
 .leafCellLinked {
-  background: color-mix(in srgb, var(--q-guide-nonprint) 18%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--q-guide-nonprint) 55%, transparent);
+  background: color-mix(in srgb, var(--q-figure-accent) 18%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--q-figure-accent) 55%, transparent);
+}
+
+/* The linked chapter on a bar too dense for one cell per chapter: drawn over its book. */
+.leafMark {
+  position: absolute;
+  inset-block: 0;
+  pointer-events: none;
+  z-index: 3;
 }
 
 .excludedNotch {
@@ -224,6 +204,11 @@
     var(--q-bg-surface) 2px 5px
   );
   border-inline: 1px solid var(--q-border-subtle);
+}
+
+/* A hovered or linked excluded run: a click on the notch opens its first chapter. */
+.excludedNotchLinked {
+  box-shadow: inset 0 0 0 2px var(--q-figure-accent);
 }
 
 .handleGap {
@@ -588,6 +573,20 @@
   flex-shrink: 0;
 }
 
+/* A chapter row's book-edge arrows show on the row's hover or focus, and always on touch. */
+.edgeSlot {
+  width: 28px;
+  display: inline-flex;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+@media (pointer: fine) {
+  .chapterRow:not(:hover, :focus-within) .edgeSlot {
+    visibility: hidden;
+  }
+}
+
 .rowBtns {
   display: inline-flex;
   align-items: center;
@@ -604,7 +603,8 @@
   .chapterRow {
     height: 42px;
   }
-  .splitSlot {
+  .splitSlot,
+  .edgeSlot {
     width: 36px;
   }
 }
