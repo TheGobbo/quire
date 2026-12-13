@@ -1,6 +1,6 @@
 import { expect, type Page, test } from './test';
 import { buildSampleEpub } from './fixtures';
-import { importEpubFromWelcome, openOptionsSection, openStudio } from './helpers';
+import { dismissVisibleNotices, importEpubFromWelcome, openOptionsSection, openStudio } from './helpers';
 
 const CRAFT_EPUB = buildSampleEpub({ title: 'Chapter Craft', chapters: 3, paragraphsPerChapter: 6 });
 
@@ -24,8 +24,7 @@ async function setNumber(page: Page, testId: string, value: string) {
 }
 
 async function expectAuditClean(page: Page) {
-  const dismiss = page.locator('[data-testid="toast-stack"] button').last();
-  for (let i = 0; i < 6 && (await dismiss.isVisible().catch(() => false)); i++) await dismiss.click();
+  await dismissVisibleNotices(page);
   const audit = await page.evaluate(() =>
     (window as unknown as { __quireAgent: { auditLayout: () => AuditReport } }).__quireAgent.auditLayout(),
   );

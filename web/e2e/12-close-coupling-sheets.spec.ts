@@ -6,6 +6,7 @@ import {
   revealTreeRow,
   settleEdit,
   startTutorialFromWelcome,
+  TUTORIAL_STEP_COUNT,
 } from './helpers';
 
 const SAMPLE_EPUB = buildSampleEpub({ title: 'The Close Book Test', chapters: 4, paragraphsPerChapter: 10 });
@@ -535,7 +536,7 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     await expect(studio).toHaveAttribute('data-quire-tutorial-step', '1');
 
     // Next never waits on a step; the finish card trades Back / Next for Done and Import a file.
-    for (let step = 2; step <= 7; step++) {
+    for (let step = 2; step <= TUTORIAL_STEP_COUNT + 1; step++) {
       await page.getByTestId('tutorial-next').click();
       await expect(studio).toHaveAttribute('data-quire-tutorial-step', String(step));
     }

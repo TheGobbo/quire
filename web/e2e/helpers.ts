@@ -34,6 +34,12 @@ export async function openAssetsFromPalette(page: Page) {
 }
 
 /**
+ * The tutorial's step count, `TUTORIAL_STEP_COUNT` in the app: the specs read it from here, never
+ * from app code. The finish card reports one past it as its step.
+ */
+export const TUTORIAL_STEP_COUNT = 7;
+
+/**
  * Starts the sample tutorial from the empty shell. A first visit offers Start; once the shelf
  * holds books the head offers Tutorial instead, which asks first when it would replace an
  * earlier tutorial book.

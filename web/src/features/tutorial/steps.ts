@@ -21,9 +21,10 @@ export type ConceptKey =
   | 'signature'
   | 'sewing_marks'
   | 'imposition'
-  | 'export_notes';
+  | 'export_notes'
+  | 'search';
 
-export type StepId = 'spreads' | 'edit' | 'typeset' | 'inspect' | 'impose' | 'export';
+export type StepId = 'spreads' | 'edit' | 'typeset' | 'inspect' | 'impose' | 'export' | 'search';
 
 /** Store fields the row checks and ring chains read. */
 export type TutorialSlice = Pick<
@@ -49,6 +50,7 @@ export type TutorialSlice = Pick<
   | 'imposedOutput'
   | 'exportPreflight'
   | 'exportedImposedPdfCount'
+  | 'spotlight'
 >;
 
 /** What a row check compares against besides the live store. */
@@ -133,6 +135,9 @@ function ribbonCommand(
   return shown ? [testId, `ribbon-tab-${tab}`] : [`ribbon-tab-${tab}`];
 }
 
+/** Where search's Trim size command points (`CommandPalette`). */
+export const TRIM_SPOTLIGHT = '[data-testid="select-trim-preset"]';
+
 function shortTrailingCount(s: TutorialSlice): number | null {
   return s.diagnostics ? s.diagnostics.short_trailing_pages.length : null;
 }
@@ -142,7 +147,7 @@ function overrideCount(s: TutorialSlice): number {
 }
 
 /**
- * Steps 5 and 6 and the finish card need the full guide, which the Craft Inspector folds into a
+ * Steps 5 to 7 and the finish card need the full guide, which the Craft Inspector folds into a
  * card pinned above it.
  */
 function closeInspector(get: () => StudioStore) {
@@ -459,6 +464,39 @@ export const STEPS: readonly TutorialStep[] = [
           s.exportPreflight?.kind === 'imposed'
             ? ['preflight-download-anyway']
             : ribbonCommand(s, env, 'impose', 'ribbon-impose-download'),
+      },
+    ],
+  },
+  {
+    // Last, so the finish celebrates in the studio, after the learner came back from the
+    // browser's download and closed search: nothing covers it.
+    id: 'search',
+    title: 'tutorial.step.search.title',
+    body: 'tutorial.step.search.body',
+    task: 'tutorial.step.search.task',
+    teaches: ['search'],
+    requires: ['ribbon_tab'],
+    starter: async (get) => {
+      closeInspector(get);
+    },
+    rows: [
+      {
+        id: 'search.open',
+        label: 'tutorial.row.openSearch',
+        done: (s) => s.activeModal?.kind === 'commandPalette',
+        ring: () => ['btn-command-palette'],
+      },
+      {
+        id: 'search.chooseTrim',
+        label: 'tutorial.row.chooseCommand',
+        labelParams: { command: 'palette.cmd.trim.label' },
+        // Choosing Trim size in search closes it and points at the trim preset, which leaves the
+        // pointer in `spotlight` for a few seconds: search is closed and its answer is on screen.
+        done: (s) => s.activeModal === null && s.spotlight?.selector === TRIM_SPOTLIGHT,
+        ring: (s) =>
+          s.activeModal?.kind === 'commandPalette'
+            ? ['palette-item-trim', 'command-palette-input']
+            : ['btn-command-palette'],
       },
     ],
   },

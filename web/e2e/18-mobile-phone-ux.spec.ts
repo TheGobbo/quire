@@ -646,7 +646,7 @@ test.describe('Mobile & phone UX invariants', () => {
 
       // On a coarse pointer the finish card points at the Search button, not a Ctrl+K key.
       const studio = page.locator('[data-quire-studio]');
-      for (let step = 2; step <= 7; step++) {
+      for (let step = 2; step <= TUTORIAL_STEP_COUNT + 1; step++) {
         await page.getByTestId('tutorial-next').click();
         await expect(studio).toHaveAttribute('data-quire-tutorial-step', String(step));
       }

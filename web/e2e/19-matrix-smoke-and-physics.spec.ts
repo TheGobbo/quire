@@ -1,6 +1,6 @@
 import { expect, type Page, test } from './test';
 import { buildSampleEpub } from './fixtures';
-import { importEpubFromWelcome, openOptionsSection } from './helpers';
+import { dismissVisibleNotices, importEpubFromWelcome, openOptionsSection } from './helpers';
 
 const SMOKE_EPUB = buildSampleEpub({
   title: 'Matrix Smoke Monograph',
@@ -33,16 +33,6 @@ interface MatrixAuditReport {
   offCentreControls: unknown[];
   contrastIssues: unknown[];
   runtimeErrors: string[];
-}
-
-/** A notice still up sits over a dialog body's lower edge (e2e 18 states that); layout audits clear it first. */
-async function dismissVisibleNotices(page: Page): Promise<void> {
-  const dismiss = page.locator('[data-testid="toast-stack"] button').last();
-  for (let i = 0; i < 6; i++) {
-    if (!(await dismiss.isVisible().catch(() => false))) break;
-    await dismiss.click();
-  }
-  await expect(page.locator('[data-testid="toast-stack"] > *')).toHaveCount(0);
 }
 
 const auditLayout = (page: Page): Promise<MatrixAuditReport> =>

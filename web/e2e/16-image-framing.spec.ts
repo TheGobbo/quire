@@ -1,16 +1,12 @@
 import { buildSamplePng } from './fixtures';
-import { closeTutorialGuide, openOptionsSection, openStudio, startTutorialFromWelcome } from './helpers';
+import {
+  closeTutorialGuide,
+  dismissVisibleNotices,
+  openOptionsSection,
+  openStudio,
+  startTutorialFromWelcome,
+} from './helpers';
 import { expect, type Page, test } from './test';
-
-/** A notice still up sits over a dialog body's lower edge (e2e 18 states that); layout audits clear it first. */
-async function dismissVisibleNotices(page: Page): Promise<void> {
-  const dismiss = page.locator('[data-testid="toast-stack"] button').last();
-  for (let i = 0; i < 6; i++) {
-    if (!(await dismiss.isVisible().catch(() => false))) break;
-    await dismiss.click();
-  }
-  await expect(page.locator('[data-testid="toast-stack"] > *')).toHaveCount(0);
-}
 
 /**
  * Picks a replacement image one byte over the image asset limit (64 MiB, `MAX_IMAGE_ASSET_BYTES`),
@@ -152,27 +148,37 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
     await expect(notice).toBeVisible();
     expect(await captionTop()).toBe(topWithNotice);
 
-    // A notice raised while the dialog is open floats over the lower edge of its body, above the
-    // footer, and nothing in the dialog moves while it shows or after it leaves.
+    // A notice raised while the dialog is open sits in the free stretch of its footer row, clear of
+    // the footer's buttons, so nothing in the body is covered; nothing in the dialog moves while it
+    // shows or after it leaves.
     await dismissVisibleNotices(page);
+    const footer = dialog.locator('[data-q-dialog-footer]');
     const stageBox = await stage.boundingBox();
-    const footerBox = await dialog.locator('[data-q-dialog-footer]').boundingBox();
-    const dialogBox = (await dialog.boundingBox())!;
+    const footerBox = (await footer.boundingBox())!;
     expect(stageBox).not.toBeNull();
-    expect(footerBox).not.toBeNull();
     await raiseImageTooLargeNotice(page);
     const toastStack = page.getByTestId('toast-stack');
     await expect(toastStack.locator('> *')).toHaveCount(1);
-    await expect(toastStack).toHaveAttribute('data-q-toast-docked', '');
-    const stackBox = (await toastStack.locator('> *').boundingBox())!;
-    expect(stackBox.y + stackBox.height).toBeLessThanOrEqual(footerBox!.y);
-    expect(stackBox.x).toBeGreaterThanOrEqual(dialogBox.x);
-    expect(stackBox.x + stackBox.width).toBeLessThanOrEqual(dialogBox.x + dialogBox.width);
+    await expect(toastStack).toHaveAttribute('data-q-toast-lane', '');
+    const noticeBox = (await toastStack.locator('> *').boundingBox())!;
+    expect(noticeBox.y).toBeGreaterThanOrEqual(footerBox.y);
+    expect(noticeBox.y + noticeBox.height).toBeLessThanOrEqual(footerBox.y + footerBox.height);
+    expect(noticeBox.x).toBeGreaterThanOrEqual(footerBox.x);
+    expect(noticeBox.x + noticeBox.width).toBeLessThanOrEqual(footerBox.x + footerBox.width);
+    for (const button of await footer.getByRole('button').all()) {
+      const b = (await button.boundingBox())!;
+      const apart = b.x >= noticeBox.x + noticeBox.width || b.x + b.width <= noticeBox.x;
+      expect(apart, `the notice clears ${await button.textContent()}`).toBe(true);
+    }
+    const covered = (await page.evaluate(() => window.__quireAgent.auditLayout())).occludedControls.filter((c) =>
+      (c.coveredBy as unknown as { testId?: string } | null)?.testId?.startsWith('toast-'),
+    );
+    expect(covered).toEqual([]);
     expect(await stage.boundingBox()).toEqual(stageBox);
-    expect(await dialog.locator('[data-q-dialog-footer]').boundingBox()).toEqual(footerBox);
+    expect(await footer.boundingBox()).toEqual(footerBox);
     await dismissVisibleNotices(page);
     expect(await stage.boundingBox()).toEqual(stageBox);
-    expect(await dialog.locator('[data-q-dialog-footer]').boundingBox()).toEqual(footerBox);
+    expect(await footer.boundingBox()).toEqual(footerBox);
 
     // Rotate 90 degrees clockwise on the Image section, then align Left on the Page section.
     await page.getByTestId('image-tab-image').click();

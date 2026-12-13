@@ -9,6 +9,7 @@ import {
   readDownloadBuffer,
   startTutorialFromWelcome,
   TUTORIAL_GUIDE_SURFACES,
+  TUTORIAL_STEP_COUNT,
 } from './helpers';
 
 const SAMPLE_EPUB = buildSampleEpub();
@@ -25,8 +26,6 @@ const SAMPLE = {
   /** Imposed PDF pages: 8 sheets, front and back. */
   imposedPdfPages: 16,
 };
-/** `TUTORIAL_STEP_COUNT`; the finish card reports one past it. */
-const STEP_COUNT = 6;
 
 async function expectInside(inner: Locator, outer: Locator) {
   const a = await inner.boundingBox();
@@ -303,7 +302,7 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
 
     // Step 1: Turn the pages. The rail stands right of the workspace.
     await expect(dock).toBeVisible();
-    await expect(page.getByTestId('tutorial-step-button')).toHaveText(`Step 1 of ${STEP_COUNT}`);
+    await expect(page.getByTestId('tutorial-step-button')).toHaveText(`Step 1 of ${TUTORIAL_STEP_COUNT}`);
     await expect(page.getByTestId('tutorial-title')).toHaveText('Turn the pages');
     await expectRows(page, ['current', 'upcoming', 'upcoming']);
     await expectRingOn(page, 'btn-next-spread');
@@ -313,7 +312,7 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
 
     // The open step list names steps by title only, and Escape closes it back to its button.
     await page.getByTestId('tutorial-step-button').click();
-    await expect(page.getByTestId('tutorial-step-list').getByRole('option')).toHaveCount(STEP_COUNT);
+    await expect(page.getByTestId('tutorial-step-list').getByRole('option')).toHaveCount(TUTORIAL_STEP_COUNT);
     await expectQuietGuide(page, 'step list open');
     await page.keyboard.press('Escape');
     await expect(page.getByTestId('tutorial-step-list')).toHaveCount(0);
@@ -503,7 +502,7 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible();
 
     // Step 6: Export. The starter turns the Sheets view to the back of the centre-fold sheet,
-    // where the sewing marks print. The last step fetches the horn ahead of the finish.
+    // where the sewing marks print.
     const hornResponsePromise = page.waitForResponse((res) =>
       /party-horn[^/]*\.mp3$/i.test(new URL(res.url()).pathname),
     );
@@ -530,10 +529,29 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     expectValidPdfBuffer(pdf, 100_000);
     expect(pdfPageCount(pdf), 'imposed PDF pages').toBe(SAMPLE.imposedPdfPages);
 
-    // Finish: completing the last step opens the finish card with one confetti burst and the horn,
-    // which then clear away.
-    await step(STEP_COUNT + 1);
+    // Step 7: Search. The download completes its step quietly, under the browser's own download
+    // notice; the finish waits for this last step, which fetches the horn ahead of it.
+    await step(7);
+    await expect(page.getByTestId('tutorial-finish-burst')).toHaveCount(0);
+    await expectRows(page, ['current', 'upcoming']);
+    await expectRingOn(page, 'btn-command-palette');
+    await page.getByTestId('btn-command-palette').click();
+    const palette = page.getByTestId('command-palette');
+    await expect(palette).toBeVisible();
+    await expectRows(page, ['done', 'current']);
+    await page.getByTestId('command-palette-input').fill('trim');
+    await expectRingOn(page, 'palette-item-trim');
+    await expectQuietGuide(page, 'step 7 search');
+    await page.getByTestId('palette-item-trim').click();
+
+    // Finish: choosing Trim size closes search and completes the last step, so the finish card
+    // opens with one confetti burst and the horn over the studio, with no dialog in the way.
+    await step(TUTORIAL_STEP_COUNT + 1);
     await expect(page.getByTestId('tutorial-finish-burst')).toHaveCount(1);
+    await expect(palette).toHaveCount(0);
+    await expect(page.locator('[role="dialog"]:visible, [role="alertdialog"]:visible')).toHaveCount(0);
+    // Search's answer is on screen: the Typeset tab, where the trim preset lives.
+    await expect(page.getByTestId('ribbon-tab-typeset')).toHaveAttribute('aria-selected', 'true');
     const finish = page.getByTestId('tutorial-finish');
     await expect(finish).toBeVisible();
     await expect(page.getByTestId('tutorial-title')).toHaveText('Your book is ready to print.');
@@ -556,14 +574,14 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await expectLayoutClean(page, 'finish card at 1366');
     // Reaching the card finishes the tutorial; a reload or a close here never offers step 6 again.
     const reached = await page.evaluate(() => JSON.parse(window.localStorage.getItem('quire.tutorial') ?? 'null'));
-    expect(reached).toMatchObject({ status: 'done', step: STEP_COUNT, total: STEP_COUNT });
+    expect(reached).toMatchObject({ status: 'done', step: TUTORIAL_STEP_COUNT, total: TUTORIAL_STEP_COUNT });
 
     // Done ends the tutorial for good: the record says done, and nothing offers to resume it.
     await page.getByTestId('tutorial-finish-done').click();
     await expect(page.locator(TUTORIAL_GUIDE_SURFACES)).toHaveCount(0);
     await expect(page.getByTestId('btn-tutorial')).toHaveCount(0);
     const progress = await page.evaluate(() => JSON.parse(window.localStorage.getItem('quire.tutorial') ?? 'null'));
-    expect(progress).toMatchObject({ status: 'done', step: STEP_COUNT, total: STEP_COUNT });
+    expect(progress).toMatchObject({ status: 'done', step: TUTORIAL_STEP_COUNT, total: TUTORIAL_STEP_COUNT });
 
     await page.getByTestId('ribbon-tab-file').click();
     await page.getByTestId('ribbon-close-book').click();
@@ -583,7 +601,7 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await expect(studio).toHaveAttribute('data-quire-tutorial-step', '2');
     await closeTutorialGuide(page);
     const progress = await page.evaluate(() => JSON.parse(window.localStorage.getItem('quire.tutorial') ?? 'null'));
-    expect(progress).toMatchObject({ status: 'active', step: 2, total: STEP_COUNT });
+    expect(progress).toMatchObject({ status: 'active', step: 2, total: TUTORIAL_STEP_COUNT });
 
     await page.getByTestId('btn-tutorial').click();
     await expect(studio).toHaveAttribute('data-quire-tutorial-step', '2');
@@ -618,6 +636,23 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await expect(studio).toHaveAttribute('data-quire-tutorial-step', '5');
   });
 
+  test('a skipped download still leads to the search step, and search still finishes the tutorial', async ({ page }) => {
+    test.setTimeout(180_000);
+    await openTutorialBook(page, { width: 1366, height: 768 });
+    const studio = page.locator('[data-quire-studio]');
+    await jumpToStep(page, TUTORIAL_STEP_COUNT - 1);
+    await page.getByTestId('tutorial-next').click();
+    await expect(studio).toHaveAttribute('data-quire-tutorial-step', String(TUTORIAL_STEP_COUNT));
+    // Ctrl+K opens search as the button does.
+    await page.keyboard.press('Control+k');
+    await expect(page.getByTestId('command-palette')).toBeVisible();
+    await page.getByTestId('command-palette-input').fill('trim');
+    await page.getByTestId('command-palette-input').press('Enter');
+    await expect(studio).toHaveAttribute('data-quire-tutorial-step', String(TUTORIAL_STEP_COUNT + 1));
+    await expect(page.getByTestId('tutorial-finish')).toBeVisible();
+    await expect(page.getByTestId('tutorial-finish-burst')).toHaveCount(1);
+  });
+
   test('reduced motion opens the finish card with no confetti and no horn', async ({ page }) => {
     test.setTimeout(180_000);
     const hornRequests: string[] = [];
@@ -626,7 +661,7 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     });
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await openTutorialBook(page, { width: 1366, height: 768 });
-    await jumpToStep(page, STEP_COUNT);
+    await jumpToStep(page, TUTORIAL_STEP_COUNT);
     await page.getByTestId('tutorial-next').click();
     await expect(page.getByTestId('tutorial-finish')).toBeVisible();
     await expect(page.getByTestId('tutorial-finish-burst')).toHaveCount(0);
@@ -636,19 +671,19 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
   test('the finish card ends the tutorial: closing it leaves nothing to resume', async ({ page }) => {
     test.setTimeout(180_000);
     await openTutorialBook(page, { width: 1366, height: 768 });
-    await jumpToStep(page, STEP_COUNT);
+    await jumpToStep(page, TUTORIAL_STEP_COUNT);
     await page.getByTestId('tutorial-next').click();
     await expect(page.getByTestId('tutorial-finish')).toBeVisible();
     await closeTutorialGuide(page);
     await expect(page.getByTestId('btn-tutorial')).toHaveCount(0);
     const progress = await page.evaluate(() => JSON.parse(window.localStorage.getItem('quire.tutorial') ?? 'null'));
-    expect(progress).toMatchObject({ status: 'done', step: STEP_COUNT, total: STEP_COUNT });
+    expect(progress).toMatchObject({ status: 'done', step: TUTORIAL_STEP_COUNT, total: TUTORIAL_STEP_COUNT });
   });
 
   test('Import a file on the finish card ends the tutorial and opens the picked book', async ({ page }) => {
     test.setTimeout(180_000);
     await openTutorialBook(page, { width: 1366, height: 768 });
-    await jumpToStep(page, STEP_COUNT);
+    await jumpToStep(page, TUTORIAL_STEP_COUNT);
     await page.getByTestId('tutorial-next').click();
     await expect(page.getByTestId('tutorial-finish')).toBeVisible();
 
@@ -656,7 +691,7 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await page.getByTestId('tutorial-finish-import').click();
     await expect(page.locator(TUTORIAL_GUIDE_SURFACES)).toHaveCount(0);
     const progress = await page.evaluate(() => JSON.parse(window.localStorage.getItem('quire.tutorial') ?? 'null'));
-    expect(progress).toMatchObject({ status: 'done', step: STEP_COUNT });
+    expect(progress).toMatchObject({ status: 'done', step: TUTORIAL_STEP_COUNT });
     await (await chooser).setFiles({
       name: 'after-tutorial.epub',
       mimeType: 'application/epub+zip',

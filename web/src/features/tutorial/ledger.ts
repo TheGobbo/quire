@@ -144,6 +144,13 @@ export const CONCEPT_LEXICON: Record<ConceptKey, Record<LocaleCode, RegExp>> = {
     es: word('notas?'),
     fr: word('points? ouverts?'),
   },
+  search: {
+    en: word('search\\p{L}*'),
+    de: word('Such\\p{L}*'),
+    'pt-BR': word('busca\\p{L}*'),
+    es: word('búsquedas?|busca\\p{L}*'),
+    fr: word('recherches?'),
+  },
 };
 
 /** Walks the steps in order: every `requires` must be taught earlier, and no concept twice. */

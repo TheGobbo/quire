@@ -36,6 +36,7 @@ function ringSlice(s: StudioStore): TutorialSlice {
     imposedOutput: s.imposedOutput,
     exportPreflight: s.exportPreflight,
     exportedImposedPdfCount: s.exportedImposedPdfCount,
+    spotlight: s.spotlight,
   };
 }
 

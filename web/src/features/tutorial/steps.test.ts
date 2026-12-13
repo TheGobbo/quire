@@ -32,6 +32,7 @@ import {
   rowsSkipped,
   markerRemoved,
   STEPS,
+  TRIM_SPOTLIGHT,
   type CheckContext,
   type StepId,
   type TutorialSlice,
@@ -281,12 +282,21 @@ class Walk {
     return report;
   }
 
-  openModal(kind: 'bookOptions' | 'imposeOptions') {
+  openModal(kind: 'bookOptions' | 'imposeOptions' | 'commandPalette') {
     this.set({ activeModal: { kind } });
   }
 
   closeModal() {
     this.set({ activeModal: null });
+  }
+
+  /** Search's Trim size: search closes, the Typeset tab opens, and a beat later the trim preset lights up. */
+  chooseTrimInSearch() {
+    this.set({ activeModal: null, ribbonTab: 'typeset' });
+  }
+
+  trimLightsUp() {
+    this.set({ spotlight: { selector: TRIM_SPOTLIGHT, label: 'Trim preset' } });
   }
 
   /** Book Options writes the layout without a recompile, so the compile is dropped. */
@@ -438,6 +448,7 @@ const STARTERS: Record<StepId, (w: Walk) => void> = {
     if (w.s.imposedOutput === null) w.impose();
     w.view('imposed');
   },
+  search: (w) => w.set({ inspectorOpen: false }),
 };
 
 /** The learner's actions per step, in order. */
@@ -482,6 +493,13 @@ const ACTIONS: Record<StepId, readonly LearnerAction[]> = {
   export: [
     { does: 'click Download PDF', run: (w) => w.requestImposedExport(), latched: 1 },
     { does: 'choose Download Anyway', run: (w) => w.confirmExportPreflight(), latched: 2 },
+  ],
+  search: [
+    { does: 'open search', run: (w) => w.openModal('commandPalette'), latched: 1 },
+    { does: 'close search without choosing', run: (w) => w.closeModal(), latched: 1 },
+    { does: 'open search again', run: (w) => w.openModal('commandPalette'), latched: 1 },
+    { does: 'choose Trim size', run: (w) => w.chooseTrimInSearch(), latched: 1 },
+    { does: 'see the trim preset light up', run: (w) => w.trimLightsUp(), latched: 2 },
   ],
 };
 
