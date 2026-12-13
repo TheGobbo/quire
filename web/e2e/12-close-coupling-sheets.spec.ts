@@ -3,6 +3,7 @@ import { buildSampleEpub } from './fixtures';
 import {
   importEpubFromWelcome,
   openStudio,
+  revealTreeRow,
   settleEdit,
   startTutorialFromWelcome,
 } from './helpers';
@@ -385,7 +386,7 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
         timeout: 30_000,
       });
       // Its chapters are the book's final ones, loaded beyond the first 200 tree rows.
-      await expect(lastTree).toContainText('Chapter 230');
+      await expect(await revealTreeRow(lastTree, 'Chapter 230')).toBeVisible();
       return volumes;
     };
 

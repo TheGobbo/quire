@@ -158,16 +158,32 @@
 
 /* Tree */
 .treeRoot {
+  /* One level of indentation; rows are flat in the DOM and indent by their `--tree-level`. */
+  --tree-indent: 18px;
   display: flex;
   flex-direction: column;
+  /* Read by QTree as the space between top-level rows. */
   gap: 2px;
   padding: 8px;
   outline: none;
 }
 
+/* Holds the mounted rows at their offsets; its height is the whole tree's. */
+.treeBody {
+  position: relative;
+  flex-shrink: 0;
+}
+
+.treeSlot {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline: 0;
+}
+
 .treeItem {
   display: flex;
   flex-direction: column;
+  padding-inline-start: calc((var(--tree-level, 1) - 1) * var(--tree-indent));
 }
 
 /* Paint the focus ring on the item's own row so expanded parents do not outline their subtree. */
@@ -262,10 +278,6 @@
   white-space: nowrap;
 }
 
-.treeGroup {
-  padding-inline-start: 18px;
-}
-
 @container left-pane (max-width: 210px) {
   .treeRow {
     height: auto;
@@ -283,8 +295,8 @@
     -webkit-box-orient: vertical;
   }
 
-  .treeGroup {
-    padding-inline-start: 12px;
+  .treeRoot {
+    --tree-indent: 12px;
   }
 }
 

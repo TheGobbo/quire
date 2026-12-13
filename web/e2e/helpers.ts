@@ -108,6 +108,32 @@ export async function expectRingOn(page: Page, testId: string) {
     .toBe('framed');
 }
 
+/**
+ * Scrolls the left pane the way a person would until a row of `tree` with `hasText` is mounted,
+ * then returns it. The chapter tree mounts only the rows near the viewport, so a row far down a
+ * long book is not in the page until the pane scrolls to it.
+ */
+export async function revealTreeRow(tree: Locator, hasText: string | RegExp): Promise<Locator> {
+  const row = tree.locator('[role="treeitem"]', { hasText }).first();
+  const scroller = tree.page().getByTestId('left-pane-scroll');
+  // Start at the top of this tree, then page down through it.
+  await tree.evaluate((el) => el.scrollIntoView({ block: 'start' }));
+  await expect
+    .poll(
+      async () => {
+        if ((await row.count()) > 0) return true;
+        await scroller.evaluate((el) => {
+          el.scrollTop += el.clientHeight * 0.8;
+        });
+        return false;
+      },
+      { message: `tree row ${String(hasText)}`, intervals: [50], timeout: 30_000 },
+    )
+    .toBe(true);
+  await row.scrollIntoViewIfNeeded();
+  return row;
+}
+
 export async function importEpubFromWelcome(
   page: Page,
   name: string,

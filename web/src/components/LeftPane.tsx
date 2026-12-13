@@ -1,5 +1,5 @@
 import { Book, Check, ChevronRight, EyeOff, FileText, FolderTree, Layers, X } from '@/ui/icons';
-import { memo, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { NodeSummary, StructureReport, VolumeEstimate } from '@/client/types';
 import { EditRulesPane } from '@/features/editReview';
 import { buildSignatureRuns } from '@/features/canvas/signatureRuns';
@@ -28,6 +28,21 @@ interface ShelfNode {
   /** Words of this node printed in this book (a split container counts only its share). */
   words: number;
   children: ShelfNode[];
+}
+
+/**
+ * One row of a chapter tree as data. The tree gets the whole hierarchy, so it knows every row it
+ * does not mount; `renderItem` draws the few in view.
+ */
+interface ChapterItem {
+  value: string;
+  label: string;
+  node: NodeSummary;
+  /** A container that already began in an earlier book. */
+  cont?: boolean;
+  /** Words printed in this book, when a folder counts only its share. */
+  words?: number;
+  children?: ChapterItem[];
 }
 
 interface BookShelf {
@@ -149,6 +164,28 @@ function buildShelves(tree: NodeSummary[], volumes: VolumeEstimate[]): Shelves {
 /** The first chapter of a folder row, as printed in that folder's book. */
 function firstShelfLeaf(sn: ShelfNode): number {
   return sn.children.length === 0 ? sn.node.id : firstShelfLeaf(sn.children[0]);
+}
+
+/** The literary tree as tree data, one item per node. */
+function treeItems(nodes: NodeSummary[]): ChapterItem[] {
+  return nodes.map((node) => ({
+    value: String(node.id),
+    label: nodeDisplayTitle(node),
+    node,
+    ...(node.children.length > 0 ? { children: treeItems(node.children) } : {}),
+  }));
+}
+
+/** A Book folder's rows as tree data; continued containers keep their per-book value. */
+function shelfTreeItems(nodes: ShelfNode[]): ChapterItem[] {
+  return nodes.map((sn) => ({
+    value: sn.key,
+    label: nodeDisplayTitle(sn.node),
+    node: sn.node,
+    cont: sn.cont,
+    words: sn.words,
+    ...(sn.children.length > 0 ? { children: shelfTreeItems(sn.children) } : {}),
+  }));
 }
 
 /** `tree-node-{id}` for a node's first appearance; continued and excluded copies get their own id. */
@@ -469,7 +506,7 @@ export function LeftPane({ onRequestClose }: { onRequestClose?: () => void } = {
 
       {structure && rightToolPanel !== null && <EditRulesPane mode={rightToolPanel} />}
 
-      <div className={styles.leftPaneScroll}>
+      <div className={styles.leftPaneScroll} data-testid="left-pane-scroll">
         {!structure ? (
           <div style={{ padding: 14, fontSize: 'var(--q-text-xs)', color: 'var(--q-ink-muted)' }}>
             {t('status.noProject')}
@@ -628,7 +665,6 @@ function ChaptersView({
       badge: boolean;
       cont?: boolean;
       words?: number;
-      children?: ReactNode;
     },
   ) => (
     <ChapterRow
@@ -645,33 +681,38 @@ function ChaptersView({
       matchCount={showMatchBadges ? (nodeMatchCounts[node.id] ?? 0) : null}
       muteZeroMatch={hasAnyMatchCounts && (nodeMatchCounts[node.id] ?? 0) === 0}
       onToggleExclude={toggleExcluded}
-    >
-      {opts.children}
-    </ChapterRow>
+    />
   );
 
-  const renderTreeNodes = (nodes: NodeSummary[]): ReactNode[] =>
-    nodes.map((node) =>
-      renderRow(node, {
-        key: String(node.id),
-        excluded:
-          node.children.length === 0 && assignedNodeIds.size > 0 && !assignedNodeIds.has(node.id),
-        badge: true,
-        children: node.children.length > 0 ? renderTreeNodes(node.children) : undefined,
-      }),
-    );
+  const literaryItems = useMemo(() => treeItems(structure.tree), [structure.tree]);
+  const shelfItems = useMemo(() => shelves?.books.map((b) => shelfTreeItems(b.roots)) ?? [], [shelves]);
+  const excludedItems = useMemo(
+    () =>
+      shelves?.excluded.map(
+        ({ node, key }): ChapterItem => ({ value: key, label: nodeDisplayTitle(node), node }),
+      ) ?? [],
+    [shelves],
+  );
 
-  const renderShelfNodes = (nodes: ShelfNode[]): ReactNode[] =>
-    nodes.map((sn) =>
-      renderRow(sn.node, {
-        key: sn.key,
-        excluded: false,
-        badge: false,
-        cont: sn.cont,
-        words: sn.words,
-        children: sn.children.length > 0 ? renderShelfNodes(sn.children) : undefined,
-      }),
-    );
+  const renderLiteraryItem = (item: ChapterItem) =>
+    renderRow(item.node, {
+      key: item.value,
+      excluded:
+        item.node.children.length === 0 &&
+        assignedNodeIds.size > 0 &&
+        !assignedNodeIds.has(item.node.id),
+      badge: true,
+    });
+  const renderShelfItem = (item: ChapterItem) =>
+    renderRow(item.node, {
+      key: item.value,
+      excluded: false,
+      badge: false,
+      cont: item.cont,
+      words: item.words,
+    });
+  const renderExcludedItem = (item: ChapterItem) =>
+    renderRow(item.node, { key: item.value, excluded: true, badge: false });
 
   const selectedValue = selectedNodeId !== null ? String(selectedNodeId) : null;
   // Only the folder that shows the selection gets it: a tree whose value does not change does
@@ -699,6 +740,8 @@ function ChaptersView({
     return (
       <>
         <QTree
+          items={literaryItems}
+          renderItem={renderLiteraryItem}
           ariaLabel={t('pane.literary')}
           value={selectedValue}
           expanded={expandedIds}
@@ -708,9 +751,7 @@ function ChaptersView({
             // Handled by onActivate so clicking the already-selected chapter also navigates.
           }}
           onActivate={activateRow}
-        >
-          {renderTreeNodes(structure.tree)}
-        </QTree>
+        />
         {structure.tree_truncated && (
           <div className={styles.treeLoadMore}>
             <QButton
@@ -732,7 +773,7 @@ function ChaptersView({
 
   return (
     <div className={styles.bookFolders} data-testid="literary-tree">
-      {shelves.books.map(({ vol, roots, containerKeys, missing }) => {
+      {shelves.books.map(({ vol, roots, containerKeys, missing }, bookIndex) => {
         const id = vol.volume_id;
         const open = isBookOpen(id);
         const active = id === activeVolumeId;
@@ -789,6 +830,8 @@ function ChaptersView({
             <div id={panelId} className={styles.bookFolderBody} hidden={!open}>
               {open && roots.length > 0 && (
                 <QTree
+                  items={shelfItems[bookIndex]}
+                  renderItem={renderShelfItem}
                   ariaLabel={t('pane.bookChaptersAria', { label })}
                   value={selectedVolId === id ? selectedValue : null}
                   expanded={expandedIds}
@@ -803,9 +846,7 @@ function ChaptersView({
                     // Handled by onActivate so clicking the already-selected chapter also navigates.
                   }}
                   onActivate={activateRow}
-                >
-                  {renderShelfNodes(roots)}
-                </QTree>
+                />
               )}
               {open && missing > 0 && (
                 <div className={styles.bookFolderNote} role="status">
@@ -858,6 +899,8 @@ function ChaptersView({
           <div id="excluded-section-panel" className={styles.bookFolderBody} hidden={!excludedOpen}>
             {excludedOpen && (
               <QTree
+                items={excludedItems}
+                renderItem={renderExcludedItem}
                 ariaLabel={t('pane.excludedSection', { count: shelves.excluded.length })}
                 value={selectedVolId === null ? selectedValue : null}
                 testId="excluded-tree"
@@ -865,11 +908,7 @@ function ChaptersView({
                   // Handled by onActivate so clicking the already-selected chapter also navigates.
                 }}
                 onActivate={activateRow}
-              >
-                {shelves.excluded.map(({ node, key }) =>
-                  renderRow(node, { key, excluded: true, badge: false }),
-                )}
-              </QTree>
+              />
             )}
           </div>
         </div>
@@ -893,7 +932,6 @@ interface ChapterRowProps {
   matchCount: number | null;
   muteZeroMatch: boolean;
   onToggleExclude: (nodeId: number, exclude: boolean) => Promise<void>;
-  children?: ReactNode;
 }
 
 /**
@@ -913,7 +951,6 @@ const ChapterRow = memo(function ChapterRow({
   matchCount,
   muteZeroMatch,
   onToggleExclude,
-  children,
 }: ChapterRowProps) {
   const { t, formatNumber } = useI18n();
   const isContainer = node.children.length > 0;
@@ -921,6 +958,7 @@ const ChapterRow = memo(function ChapterRow({
     <QTreeItem
       value={rowKey}
       label={nodeDisplayTitle(node)}
+      branch={isContainer}
       active={active}
       testId={rowTestId(node, rowKey)}
       leading={
@@ -990,8 +1028,6 @@ const ChapterRow = memo(function ChapterRow({
           )}
         </span>
       }
-    >
-      {children}
-    </QTreeItem>
+    />
   );
 });
