@@ -762,6 +762,37 @@ test.describe('Impose & Sewing Options figures', () => {
     await expect(foldMarks).toHaveAttribute('data-linked', '');
     await expect.poll(() => outlineIn(foldMarks, '--q-figure-accent')).toBe(true);
   });
+
+  test('a part click marks the row it leads to even when every control there is off, until a press lands outside it', async ({
+    page,
+  }) => {
+    await openTutorialImpose(page, { width: 1366, height: 800 });
+    const dialog = page.getByTestId('impose-options-dialog');
+    const markedRows = dialog.locator('[data-field][data-linked]');
+
+    // Custom signatures turn Sheets per signature off, so the gathering part leads to a row
+    // that cannot take focus.
+    await openOptionsSection(page, 'signatures', 'impose-options-dialog');
+    await setField(page, 'input-custom-signatures', '2, 3');
+    await expect(page.getByTestId('input-sheets-per-sig')).toBeDisabled();
+    await page.getByTestId('impose-preview-folding').click();
+    await page.getByTestId('impose-preview-gathering-shape').click();
+    const sheetsRow = dialog.locator('[data-field="sheets_per_signature"]');
+    await expect(sheetsRow).toHaveAttribute('data-linked', '');
+    await expect(markedRows).toHaveCount(1);
+    await expect(page.getByTestId('input-sheets-per-sig')).not.toBeFocused();
+
+    // A press outside the row ends the mark.
+    await dialog.getByRole('heading').first().click();
+    await expect(markedRows).toHaveCount(0);
+
+    // A second part click marks its own row and only that one.
+    await page.getByTestId('impose-preview-sheet').click();
+    await page.getByTestId('impose-preview-sheet-face').locator('[data-part="cells"]').click();
+    await expect(dialog.locator('[data-field="scaling_mode"]')).toHaveAttribute('data-linked', '');
+    await expect(markedRows).toHaveCount(1);
+    await expect(page.getByTestId('select-scaling-mode')).toBeFocused();
+  });
 });
 
 // U+E000 is a private-use code point: no bundled or system text font draws it, in either runtime.
