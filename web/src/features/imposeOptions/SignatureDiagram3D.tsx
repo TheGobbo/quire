@@ -72,7 +72,7 @@ const BENCH_INK_2 = 'var(--q-ink-secondary)';
 const BENCH_INK_3 = 'var(--q-ink-muted)';
 const BENCH_ACCENT = 'var(--q-accent)';
 /* The accent on paper, as in the sheet figures: `--q-accent` is too pale on cream paper in the dark theme. */
-const PAPER_ACCENT = 'var(--q-guide-nonprint)';
+const PAPER_ACCENT = 'var(--q-figure-accent)';
 /** Invisible band, in CSS px at any stage size, that catches the pointer on a thin linked part. */
 const HIT_PX = 14;
 

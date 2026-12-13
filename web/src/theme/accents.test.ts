@@ -280,17 +280,6 @@ describe('WCAG 2.1 AA contrast across all bookcloth presets and clamped custom e
     '--q-bg-input',
   ]);
 
-  function parseGlowAlpha(raw: string): number {
-    const m = /^color-mix\(\s*in\s+srgb\s*,\s*var\(--q-accent\)\s+([0-9.]+)%\s*,\s*transparent\s*\)$/.exec(
-      raw.trim(),
-    );
-    if (!m) throw new Error(`Unexpected --q-focus-glow syntax: ${raw}`);
-    return Number(m[1]) / 100;
-  }
-
-  const lightGlowAlpha = parseGlowAlpha(lightRoot['--q-focus-glow']);
-  const darkGlowAlpha = parseGlowAlpha(darkRoot['--q-focus-glow']);
-
   function expandSurfaces(root: Record<string, string>, accentFill: Rgba): Array<readonly [string, Rgba]> {
     const resting = RESTING_SURFACE_KEYS.map((k) => [k, resolveRoomColor(root[k], accentFill)] as const);
     const composited: Array<readonly [string, Rgba]> = [];
@@ -339,12 +328,11 @@ describe('WCAG 2.1 AA contrast across all bookcloth presets and clamped custom e
 
   for (const preset of ACCENT_PRESETS) {
     it(`preset "${preset.id}" clears 4.5:1 on every Light and Dark surface, tint, and fill`, () => {
-      // Light mode derivations from 2 seeds (--q-accent for ink, --q-accent-fill for fills, tints, and Room: Accent surfaces)
+      // Light mode derivations from 2 seeds (--q-accent for ink, --q-accent-fill for fills and tints)
       const lAccent = hexToRgba(preset.light);
       const lFill = hexToRgba(preset.lightFill);
       const lightSurfaces = expandSurfaces(lightRoot, lFill);
       const lightTintBases = resolveTintBases(lightRoot, lFill);
-      const lGlow: Rgba = [lAccent[0], lAccent[1], lAccent[2], lightGlowAlpha];
       const lFillHover = mixOklch(lFill, 0.86, [0, 0, 0, 1]);
       const lFillActive = mixOklch(lFill, 0.72, [0, 0, 0, 1]);
       const lSubtle: Rgba = [lFill[0], lFill[1], lFill[2], 0.1];
@@ -368,10 +356,6 @@ describe('WCAG 2.1 AA contrast across all bookcloth presets and clamped custom e
       expect(contrastRatio(lAccent, lightPaperTint), `${preset.id} light accent on paper tint`).toBeGreaterThanOrEqual(4.5);
       for (const [name, bg] of lightSurfaces) {
         expect(contrastRatio(lAccent, bg), `${preset.id} light on ${name}`).toBeGreaterThanOrEqual(4.5);
-        expect(
-          contrastRatio(composite(lGlow, bg), bg),
-          `${preset.id} light focus-glow on ${name}`,
-        ).toBeGreaterThanOrEqual(3);
       }
       for (const [name, base] of lightTintBases) {
         const subBg = composite(lSubtle, base);
@@ -388,7 +372,6 @@ describe('WCAG 2.1 AA contrast across all bookcloth presets and clamped custom e
       const dFill = hexToRgba(preset.darkFill);
       const darkSurfaces = expandSurfaces(darkRoot, dFill);
       const darkTintBases = resolveTintBases(darkRoot, dFill);
-      const dGlow: Rgba = [dAccent[0], dAccent[1], dAccent[2], darkGlowAlpha];
       const dFillHover = mixOklch(dFill, 0.93, [255, 255, 255, 1]);
       const dFillActive = mixOklch(dFill, 0.86, [0, 0, 0, 1]);
       const dSubtle: Rgba = [dFill[0], dFill[1], dFill[2], 0.22];
@@ -412,10 +395,6 @@ describe('WCAG 2.1 AA contrast across all bookcloth presets and clamped custom e
       expect(contrastRatio(dFill, darkPaperTint), `${preset.id} dark accent fill on paper tint`).toBeGreaterThanOrEqual(4.5);
       for (const [name, bg] of darkSurfaces) {
         expect(contrastRatio(dAccent, bg), `${preset.id} dark on ${name}`).toBeGreaterThanOrEqual(4.5);
-        expect(
-          contrastRatio(composite(dGlow, bg), bg),
-          `${preset.id} dark focus-glow on ${name}`,
-        ).toBeGreaterThanOrEqual(3);
       }
       for (const [name, base] of darkTintBases) {
         const subBg = composite(dSubtle, base);
@@ -455,7 +434,6 @@ describe('WCAG 2.1 AA contrast across all bookcloth presets and clamped custom e
       for (const [mode, lAccent, lFill] of lightVariants) {
         const lightSurfaces = expandSurfaces(lightRoot, lFill);
         const lightTintBases = resolveTintBases(lightRoot, lFill);
-        const lGlow: Rgba = [lAccent[0], lAccent[1], lAccent[2], lightGlowAlpha];
         const lFillHover = mixOklch(lFill, 0.86, [0, 0, 0, 1]);
         const lSubtle: Rgba = [lFill[0], lFill[1], lFill[2], 0.1];
         const lStrongSubtle: Rgba = [lFill[0], lFill[1], lFill[2], 0.17];
@@ -465,10 +443,6 @@ describe('WCAG 2.1 AA contrast across all bookcloth presets and clamped custom e
         expect(contrastRatio(lightOnAccent, lFillHover), `custom ${pick} (${mode}) light fill-hover`).toBeGreaterThanOrEqual(4.5);
         for (const [name, bg] of lightSurfaces) {
           expect(contrastRatio(lAccent, bg), `custom ${pick} (${mode}) light on ${name}`).toBeGreaterThanOrEqual(4.5);
-          expect(
-            contrastRatio(composite(lGlow, bg), bg),
-            `custom ${pick} (${mode}) light focus-glow on ${name}`,
-          ).toBeGreaterThanOrEqual(3);
         }
         for (const [name, base] of lightTintBases) {
           const subBg = composite(lSubtle, base);
@@ -492,7 +466,6 @@ describe('WCAG 2.1 AA contrast across all bookcloth presets and clamped custom e
       for (const [mode, dAccent, dFill] of darkVariants) {
         const darkSurfaces = expandSurfaces(darkRoot, dFill);
         const darkTintBases = resolveTintBases(darkRoot, dFill);
-        const dGlow: Rgba = [dAccent[0], dAccent[1], dAccent[2], darkGlowAlpha];
         const dFillHover = mixOklch(dFill, 0.93, [255, 255, 255, 1]);
         const dSubtle: Rgba = [dFill[0], dFill[1], dFill[2], 0.22];
         const dStrongSubtle: Rgba = [dFill[0], dFill[1], dFill[2], 0.3];
@@ -502,10 +475,6 @@ describe('WCAG 2.1 AA contrast across all bookcloth presets and clamped custom e
         expect(contrastRatio(darkOnAccent, dFillHover), `custom ${pick} (${mode}) dark fill-hover`).toBeGreaterThanOrEqual(4.5);
         for (const [name, bg] of darkSurfaces) {
           expect(contrastRatio(dAccent, bg), `custom ${pick} (${mode}) dark on ${name}`).toBeGreaterThanOrEqual(4.5);
-          expect(
-            contrastRatio(composite(dGlow, bg), bg),
-            `custom ${pick} (${mode}) dark focus-glow on ${name}`,
-          ).toBeGreaterThanOrEqual(3);
         }
         for (const [name, base] of darkTintBases) {
           const subBg = composite(dSubtle, base);

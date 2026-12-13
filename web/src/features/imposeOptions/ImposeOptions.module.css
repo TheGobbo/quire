@@ -83,7 +83,7 @@
   cursor: pointer;
 }
 
-/* Non-printing fold guide overlay (non-photo blue). */
+/* Non-printing fold guide overlay (guide ink). */
 .guideSvg {
   position: absolute;
   inset: 0;

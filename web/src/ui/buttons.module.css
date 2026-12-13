@@ -99,7 +99,7 @@
 .btn-primary:active:not(:disabled):not([aria-disabled='true']) {
   background-color: var(--q-accent-fill-active);
 }
-/* Filled buttons keep Halo focus: outward outside clipping chrome, light inset inside the ribbon. */
+/* Filled buttons: the accent ring 2px outside the fill, or a light ring inside it within the ribbon. */
 .btn-primary:focus-visible,
 .btn-danger:hover:not(:disabled):not([aria-disabled='true']):focus-visible {
   outline: var(--q-focus-w) solid var(--q-focus-ring-on-fill);
