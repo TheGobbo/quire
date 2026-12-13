@@ -1,15 +1,33 @@
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { expect, test } from './test';
+import { expect, type Page, test } from './test';
 import { buildSampleEpub, buildSamplePdf, buildSamplePng, loadGrandChronicleEpub } from './fixtures';
-import { importEpubFromWelcome, importPdfFromWelcome, openOptionsSection, openStudio } from './helpers';
+import {
+  closeTutorialGuide,
+  importEpubFromWelcome,
+  importPdfFromWelcome,
+  openOptionsSection,
+  openStudio,
+  startTutorialFromWelcome,
+} from './helpers';
 
 const TUTORIAL_EPUB = readFileSync(
   resolve(dirname(fileURLToPath(import.meta.url)), '../public/samples/canterville-ghost.epub'),
 );
 
 const GRAND_CHRONICLE = loadGrandChronicleEpub();
+
+/** Watches the hover tip layer for `ms` (past its show delay) and fails as soon as a tip shows. */
+async function expectNoTipFor(page: Page, ms: number) {
+  const until = Date.now() + ms;
+  await expect
+    .poll(async () => {
+      const shown = await page.getByTestId('hover-tooltip').count();
+      return shown > 0 || Date.now() >= until ? shown : -1;
+    })
+    .toBe(0);
+}
 
 const BOILERPLATE_AND_SCENE_EPUB = buildSampleEpub({
   title: 'The Bindery Manual',
@@ -233,6 +251,24 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
     await page.getByTestId('spread-page-1').dblclick();
     await expect(page.getByTestId('page-design-dialog')).toBeVisible();
     await page.getByTestId('page-design-dialog').getByRole('button', { name: 'Close', exact: true }).click();
+    await expect(page.getByTestId('page-design-dialog')).toBeHidden();
+
+    // An open Edit Review group row inside "Book 1" keeps its container path tip.
+    await page.getByTestId('ribbon-tab-edit').click();
+    await page.getByTestId('ribbon-smart-typography').click();
+    const smart = page.getByTestId('smart-typography-dialog');
+    await expect(smart.getByTestId('edit-totals')).toContainText(/changes/, { timeout: 30_000 });
+    const nestedGroup = smart.locator('[role="treeitem"][data-q-tip]').first();
+    await expect(nestedGroup).toHaveAttribute('data-q-tip', 'Book 1');
+    if ((await nestedGroup.getAttribute('aria-expanded')) !== 'true') {
+      await nestedGroup.locator('[data-testid^="edit-group-"]').click();
+    }
+    await expect(nestedGroup).toHaveAttribute('aria-expanded', 'true');
+    await page.mouse.move(0, 0);
+    await nestedGroup.hover();
+    await expect(page.getByTestId('hover-tooltip')).toHaveText('Book 1', { timeout: 2_000 });
+    await page.keyboard.press('Escape');
+    await expect(smart).toBeHidden();
   });
 
   test('Imposition Options disables Single Booklet above 64 sheets, previews Front/Back/Signatures, and Signatures Map toggles uniform 4-sheet signatures without flicker', async ({
@@ -1007,5 +1043,49 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
     await expect(captionInput).toBeFocused();
     await imgDialog.getByRole('button', { name: 'Close' }).click();
     await expect(imgDialog).toBeHidden();
+  });
+  test('hover tips show beside lists that sit in the layout and stay off while a menu floats open', async ({
+    page,
+  }) => {
+    await openStudio(page, { width: 1280, height: 800 });
+    await startTutorialFromWelcome(page);
+    const tip = page.getByTestId('hover-tooltip');
+
+    // The open step list sits in the guide, so the guide's other controls keep their tips.
+    await page.getByTestId('tutorial-step-button').click();
+    await expect(page.getByTestId('tutorial-step-list')).toBeVisible();
+    await page.getByTestId('tutorial-close').hover();
+    await expect(tip).toBeVisible({ timeout: 2_000 });
+    await page.keyboard.press('Escape');
+    await closeTutorialGuide(page);
+
+    // Beside the Illustrations subject list, the DPI badge shows its advice above itself.
+    await page.getByTestId('ribbon-tab-edit').click();
+    await page.getByTestId('ribbon-open-images').click();
+    const imgDialog = page.getByTestId('images-dialog');
+    await expect(imgDialog.getByTestId('images-rail-list')).toBeVisible();
+    const badge = imgDialog.getByTestId('image-dpi-badge');
+    await badge.hover();
+    await expect(tip).toContainText('200+ DPI recommended', { timeout: 2_000 });
+    const tipBox = (await tip.boundingBox())!;
+    const badgeBox = (await badge.boundingBox())!;
+    expect(tipBox.y + tipBox.height).toBeLessThanOrEqual(badgeBox.y);
+    await imgDialog.getByRole('button', { name: 'Close' }).click();
+    await expect(imgDialog).toBeHidden();
+
+    // While a select's list floats open, neither its trigger nor another control shows a tip.
+    await page.getByTestId('ribbon-tab-typeset').click();
+    const trim = page.getByTestId('select-trim-preset');
+    await trim.hover();
+    await expect(tip).toBeVisible({ timeout: 2_000 });
+    await trim.click();
+    await expect(page.locator('[data-q-slot="select-content"]')).toBeVisible();
+    const other = (await page.getByTestId('btn-more-typeset-options').boundingBox())!;
+    await page.mouse.move(other.x + other.width / 2, other.y + other.height / 2, { steps: 5 });
+    await expectNoTipFor(page, 1_000);
+    const trimBox = (await trim.boundingBox())!;
+    await page.mouse.move(trimBox.x + trimBox.width - 4, trimBox.y + trimBox.height / 2, { steps: 5 });
+    await expectNoTipFor(page, 1_000);
+    await page.keyboard.press('Escape');
   });
 });
