@@ -1,4 +1,4 @@
-import { buildSamplePng } from './fixtures';
+import { buildSamplePng, buildZip } from './fixtures';
 import {
   closeTutorialGuide,
   dismissVisibleNotices,
@@ -299,6 +299,46 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
     await page.getByTestId('ribbon-compile-book').click();
     const compiled = await page.evaluate(() => window.__quireAgent.waitForCompile(45_000));
     expect(compiled.compileState).toBe('ready');
+  });
+
+  test('Replace all names a source archive only when the binder picked a ZIP', async ({ page }) => {
+    await openStudio(page, { width: 1366, height: 768 });
+    await startTutorialFromWelcome(page);
+    await closeTutorialGuide(page);
+    await page.getByTestId('ribbon-tab-edit').click();
+    await page.getByTestId('ribbon-open-images').click();
+    await expect(page.getByTestId('images-dialog')).toBeVisible();
+
+    const plate = (name: string, side: number) => ({
+      name,
+      mimeType: 'image/png',
+      buffer: buildSamplePng(side, side),
+    });
+    const plates = {
+      name: 'plates.zip',
+      mimeType: 'application/zip',
+      buffer: buildZip([{ name: 'plate-a.png', data: buildSamplePng(300, 300) }]),
+    };
+    const picks = [
+      { pick: 'loose files only', files: [plate('plate.png', 300), plate('other.png', 200)], archive: null },
+      { pick: 'a ZIP', files: [plates], archive: 'plates.zip' },
+      { pick: 'a ZIP with a loose file', files: [plates, plate('other.png', 200)], archive: 'plates.zip' },
+    ];
+    const batchDialog = page.getByTestId('images-replace-all-dialog');
+    const sourceZip = batchDialog.getByTestId('replace-all-source-zip');
+    for (const { pick, files, archive } of picks) {
+      await page.getByTestId('images-replace-all-input').setInputFiles(files);
+      await expect(batchDialog, pick).toBeVisible({ timeout: 15_000 });
+      if (archive === null) {
+        await expect(sourceZip, pick).toBeHidden();
+        await expect(sourceZip, pick).toHaveText(/^\s*$/);
+      } else {
+        await expect(sourceZip, pick).toBeVisible();
+        await expect(sourceZip, pick).toHaveText(archive);
+      }
+      await page.getByTestId('replace-all-cancel').click();
+      await expect(batchDialog, pick).toBeHidden();
+    }
   });
 
   test('on Phone the readout strip carries the resolution warning and the preview stays clear', async ({ page }) => {

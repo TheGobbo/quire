@@ -1,7 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import { makeTestVolumeSettings } from '@/state/store/testFixtures';
 import { buildStoredZip, isSessionExpiredError, LocalHttpQuireClient } from './httpClient';
-import { type ImpositionPreviewResult, QuireError } from './types';
+import {
+  type AssetBatchStageReport,
+  type ImpositionPreviewResult,
+  QuireError,
+  type StagedBatchFilePayload,
+} from './types';
 
 function jsonResponse(
   body: unknown,
@@ -1247,6 +1252,138 @@ describe('LocalHttpQuireClient', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  describe('a replacement batch names only an archive the binder chose', () => {
+    const png = (seed: number) => new Uint8Array([0x89, 0x50, 0x4e, 0x47, seed]);
+    const chosenZip = () => new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0, 0]);
+    const loosePngs = (count: number): StagedBatchFilePayload[] =>
+      Array.from({ length: count }, (_, i) => ({
+        filename: `plate-${String(i + 1).padStart(3, '0')}.png`,
+        bytes: png(i),
+        mime: 'image/png',
+      }));
+
+    type Pick = {
+      pick: string;
+      stage: (client: LocalHttpQuireClient) => Promise<AssetBatchStageReport>;
+      archiveName: string | undefined;
+    };
+    const picks: Pick[] = [
+      {
+        pick: 'loose files only',
+        stage: (c) => c.stageBookAssetBatchFiles(loosePngs(2), 1),
+        archiveName: undefined,
+      },
+      {
+        pick: 'more loose files than the upload store holds',
+        stage: (c) => c.stageBookAssetBatchFiles(loosePngs(257), 1),
+        archiveName: undefined,
+      },
+      {
+        pick: 'loose files with one too large to read',
+        stage: (c) =>
+          c.stageBookAssetBatchFiles(
+            [...loosePngs(1), { filename: 'huge.png', declaredSizeBytes: 70 * 1024 * 1024 }],
+            1,
+          ),
+        archiveName: undefined,
+      },
+      {
+        pick: 'loose files with one name that cannot be an archive entry',
+        stage: (c) =>
+          c.stageBookAssetBatchFiles(
+            [...loosePngs(1), { filename: '../outside.png', bytes: png(9), mime: 'image/png' }],
+            1,
+          ),
+        archiveName: undefined,
+      },
+      {
+        pick: 'a chosen ZIP opened as an archive',
+        stage: (c) => c.stageBookAssetBatchZip('plates.zip', chosenZip(), 1),
+        archiveName: 'plates.zip',
+      },
+      {
+        pick: 'a chosen ZIP among the loose files',
+        stage: (c) => c.stageBookAssetBatchFiles([{ filename: 'plates.zip', bytes: chosenZip() }], 1),
+        archiveName: 'plates.zip',
+      },
+      {
+        pick: 'a chosen ZIP with loose files',
+        stage: (c) =>
+          c.stageBookAssetBatchFiles([{ filename: 'plates.zip', bytes: chosenZip() }, ...loosePngs(2)], 1),
+        archiveName: 'plates.zip',
+      },
+    ];
+
+    it.each(picks)('$pick', async ({ stage, archiveName }) => {
+      // The fake server records an archive name the way `stage_asset_batch` does: a single archive
+      // source takes `filename` or else the name it was uploaded under, and a `files` entry whose
+      // bytes are a ZIP lends the batch that entry's name.
+      const uploads = new Map<string, { name: string; bytes: Uint8Array }>();
+      const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes('/api/upload')) {
+          const id = `up-${uploads.size + 1}`;
+          const body = init?.body;
+          const bytes = body instanceof ArrayBuffer ? new Uint8Array(body) : (body as Uint8Array);
+          uploads.set(id, { name: new URL(url).searchParams.get('filename') ?? '', bytes });
+          return jsonResponse({ upload_id: id });
+        }
+        if (!url.endsWith('/mcp')) throw new Error(`Unexpected URL: ${url}`);
+        if (init?.method === 'DELETE') return new Response(null, { status: 204 });
+        const req = JSON.parse(String(init?.body ?? '{}')) as {
+          id: number;
+          method: string;
+          params?: { name?: string; arguments?: Record<string, unknown> };
+        };
+        if (req.method === 'initialize') {
+          return jsonResponse({ jsonrpc: '2.0', id: req.id, result: {} }, 200, {
+            'Mcp-Session-Id': 'sid-batch-name',
+          });
+        }
+        const args = req.params?.arguments ?? {};
+        const isZip = (b: Uint8Array) => b[0] === 0x50 && b[1] === 0x4b;
+        let recorded: string | undefined;
+        if (Array.isArray(args.files)) {
+          const entries = args.files as Array<{ filename: string; upload_id?: string }>;
+          recorded = entries.find((e) => e.upload_id && isZip(uploads.get(e.upload_id)!.bytes))?.filename;
+        } else {
+          recorded = (args.filename as string | undefined) ?? uploads.get(args.upload_id as string)!.name;
+        }
+        const report = {
+          batch_id: 'batch-1',
+          volume_id: 1,
+          state_version: 1,
+          ...(recorded !== undefined ? { source_zip_name: recorded } : {}),
+          total_files: 0,
+          matched_count: 0,
+          unchanged_count: 0,
+          too_large_count: 0,
+          unreadable_count: 0,
+          ambiguous_count: 0,
+          unmatched_count: 0,
+          unmatched_omitted: 0,
+          rows: [],
+        };
+        return jsonResponse({
+          jsonrpc: '2.0',
+          id: req.id,
+          result: { content: [{ type: 'text', text: JSON.stringify(report) }] },
+        });
+      });
+      vi.stubGlobal('fetch', fetchMock);
+      try {
+        const client = makeClient();
+        await client.init();
+        const report = await stage(client);
+        expect(report.source_zip_name).toBe(archiveName);
+        expect('source_zip_name' in report).toBe(archiveName !== undefined);
+        await client.dispose();
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
   });
 
   it('packs 257 loose batch files into a single Stored ZIP upload so Local Native matches MAX_BATCH_FILES', async () => {
