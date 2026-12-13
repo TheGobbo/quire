@@ -353,6 +353,33 @@ export function bookOfLeaf(leafIdx: number, splitIndices: readonly number[]): nu
   return bookIdx;
 }
 
+/**
+ * The book a list keeps open, found from a chapter in it rather than its position, so the open
+ * book keeps its chapters through any edit that adds or removes a book. -1 while none is open.
+ */
+export function bookHoldingChapter(
+  chapterId: number | null,
+  leafIndexById: ReadonlyMap<number, number>,
+  splitIndices: readonly number[],
+): number {
+  const leafIdx = chapterId === null ? undefined : leafIndexById.get(chapterId);
+  return leafIdx === undefined ? -1 : bookOfLeaf(leafIdx, splitIndices);
+}
+
+/**
+ * What the Suggested split row shows of the suggestion dry run. A reply for other settings than
+ * the ones shown stays on screen, marked stale, only while a newer request is in flight or
+ * queued; once that request has failed, the row has no current suggestion to show or apply.
+ */
+export function shownSuggestion<T>(
+  suggestion: T | null,
+  current: boolean,
+  inFlight: boolean,
+): { suggestion: T | null; stale: boolean } {
+  if (current) return { suggestion, stale: false };
+  return inFlight ? { suggestion, stale: suggestion !== null } : { suggestion: null, stale: false };
+}
+
 /** A book edge a chapter row moves: handle `handleIdx` goes to leaf boundary `boundary`. */
 export interface SplitEdgeMove {
   handleIdx: number;

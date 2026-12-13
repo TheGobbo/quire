@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import type { LeafNodeEntry } from '@/state/structureTree';
 import {
   applySuggestedSplits,
+  bookHoldingChapter,
+  bookRange,
   buildLeafGroupMap,
   canSplitHereAtLeaf,
   checkBoundaryLegality,
@@ -10,6 +12,7 @@ import {
   edgeMoveAtLeaf,
   excludeBookFromDraft,
   mergeBookIntoPrev,
+  shownSuggestion,
   splitAtLeaf,
   splitDraftsEqual,
   toggleLeafPrint,
@@ -211,5 +214,77 @@ describe('splitsModel', () => {
     );
     expect(move(4, 'up', draft, true, groups)).toBeNull();
     expect(move(3, 'up', draft, true, groups)).toEqual({ handleIdx: 0, boundary: 4 });
+  });
+  it('keeps the open book on its chapters through every edit that adds or removes a book', () => {
+    const leaves = makeLeaves(14);
+    const idx = new Map(leaves.map((l, i) => [l.node.id, i] as const));
+    const book = { title: 'Work', subtitle: '', customSubtitle: false, authorLine: '' };
+    const drafts: SplitDraft[] = [
+      [3, 6, 9, 12],
+      [1, 2, 3],
+      [5, 10],
+      [2, 7, 8, 13],
+    ].map((splitIndices) => ({
+      splitIndices,
+      excludedIds: new Set<number>(),
+      books: splitIndices.concat(0).map(() => book),
+      subtitlePattern: '',
+    }));
+    // Each edit kind, and where the open book `b` must be afterwards when edit target `k` is
+    // another book or the open one.
+    type Edit = { name: string; apply: (d: SplitDraft, k: number) => SplitDraft | null; expect: (b: number, k: number, d: SplitDraft) => number };
+    const edits: Edit[] = [
+      // Merging the open book into the one before leaves the merged book open.
+      { name: 'merge', apply: (d, k) => (k > 0 ? mergeBookIntoPrev(d, k) : null), expect: (b, k) => (b >= k ? b - 1 : b) },
+      { name: 'exclude book', apply: (d, k) => excludeBookFromDraft(d, k, leaves), expect: (b, k) => (b > k || (b === k && k > 0) ? b - 1 : b) },
+      {
+        name: 'split here',
+        apply: (d, k) => {
+          const [start, end] = bookRange(k, d.splitIndices, leaves.length);
+          return end - start > 1 ? splitAtLeaf(d, end - 1, 'Work') : null;
+        },
+        expect: (b, k) => (b > k ? b + 1 : b),
+      },
+      {
+        name: 'drop the last printed chapter',
+        apply: (d, k) => {
+          const [start, end] = bookRange(k, d.splitIndices, leaves.length);
+          if (end - start !== 1) return null;
+          return toggleLeafPrint(d, start, leaves);
+        },
+        expect: (b, k) => (b > k || (b === k && k > 0) ? b - 1 : b),
+      },
+    ];
+    let checked = 0;
+    for (const draft of drafts) {
+      for (let b = 0; b < draft.books.length; b += 1) {
+        // The list follows the open book by its first chapter.
+        const anchor = leaves[bookRange(b, draft.splitIndices, leaves.length)[0]].node.id;
+        for (const edit of edits) {
+          for (let k = 0; k < draft.books.length; k += 1) {
+            const next = edit.apply(draft, k);
+            if (!next || next === draft) continue;
+            expect(bookHoldingChapter(anchor, idx, next.splitIndices), `${edit.name} ${k} with ${b} open`).toBe(
+              edit.expect(b, k, draft),
+            );
+            checked += 1;
+          }
+        }
+      }
+    }
+    expect(checked).toBeGreaterThan(60);
+    expect(bookHoldingChapter(null, idx, [3])).toBe(-1);
+  });
+
+  it('shows a suggestion for earlier settings only while the request for the current ones runs', () => {
+    const old = { books: 5 };
+    // Current: shown, not stale, whether or not a request runs.
+    expect(shownSuggestion(old, true, false)).toEqual({ suggestion: old, stale: false });
+    expect(shownSuggestion(old, true, true)).toEqual({ suggestion: old, stale: false });
+    // Stale while the request for the current settings runs: shown, marked stale (busy).
+    expect(shownSuggestion(old, false, true)).toEqual({ suggestion: old, stale: true });
+    // That request failed: nothing current to show or apply, and nothing busy.
+    expect(shownSuggestion(old, false, false)).toEqual({ suggestion: null, stale: false });
+    expect(shownSuggestion(null, false, true)).toEqual({ suggestion: null, stale: false });
   });
 });

@@ -116,7 +116,7 @@ function SplitBooksEditor({ structure, initialTargetPages, onClose }: SplitBooks
           books: editor.suggestion.volumes.length,
           largestPages: editor.sugLargestPages,
           overshoot: editor.sugHasOvershoot,
-          pending: !editor.suggestionCurrent,
+          pending: editor.suggestionStale,
         }
       : null,
     suggestionApplied: editor.barMatchesSuggestion,

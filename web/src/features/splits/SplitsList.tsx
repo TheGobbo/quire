@@ -307,7 +307,7 @@ export function SplitsList({ editor }: { editor: SplitsEditor }) {
                           title={t('pane.excludeChapterTip')}
                           held={applying}
                           testId={`split-exclude-book-${bookNum}`}
-                          onClick={() => editor.edit((base) => excludeBookFromDraft(base, b, leaves))}
+                          onClick={() => editor.editFromHeader(b, (base) => excludeBookFromDraft(base, b, leaves))}
                         />
                       )}
                       {b > 0 && (
@@ -319,7 +319,7 @@ export function SplitsList({ editor }: { editor: SplitsEditor }) {
                           title={t('structure.splitMerge', { prev: b })}
                           held={applying}
                           testId={`split-merge-${bookNum}`}
-                          onClick={() => editor.edit((base) => mergeBookIntoPrev(base, b))}
+                          onClick={() => editor.editFromHeader(b, (base) => mergeBookIntoPrev(base, b))}
                         />
                       )}
                     </span>
@@ -378,7 +378,7 @@ export function SplitsList({ editor }: { editor: SplitsEditor }) {
                     held={applying}
                     testId={`split-here-${leafId}`}
                     onClick={() =>
-                      editor.edit((base) => splitAtLeaf(base, row.leafIdx, structure.title))
+                      editor.editFromChapter(row.leafIdx, (base) => splitAtLeaf(base, row.leafIdx, structure.title))
                     }
                   />
                 )}
@@ -402,7 +402,7 @@ export function SplitsList({ editor }: { editor: SplitsEditor }) {
                 disabled={isSolePrinted}
                 held={!isSolePrinted && applying}
                 testId={`split-toggle-${leafId}`}
-                onClick={() => editor.edit((base) => toggleLeafPrint(base, row.leafIdx, leaves))}
+                onClick={() => editor.editFromChapter(row.leafIdx, (base) => toggleLeafPrint(base, row.leafIdx, leaves))}
               />
             </div>
           );

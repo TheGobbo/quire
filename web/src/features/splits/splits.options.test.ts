@@ -100,6 +100,11 @@ describe('Split into Books options definition contracts', () => {
     expect(note).toMatchObject({ tone: 'muted', testId: 'split-suggestion-summary' });
     expect(note.text).toMatch(/^3 books/);
     expect(normalizeNotes(suggestRow({ suggestion: null }).note?.(VALUES))).toEqual([]);
+    // A stale suggestion that overshoots is not shown as a current warning.
+    const [staleNote] = normalizeNotes(
+      suggestRow({ suggestion: { books: 3, largestPages: 900, overshoot: true, pending: true } }).note?.(VALUES),
+    );
+    expect(staleNote.tone).toBe('muted');
   });
 
   it('shows the chapter list after the settings only when the caller places it there', () => {

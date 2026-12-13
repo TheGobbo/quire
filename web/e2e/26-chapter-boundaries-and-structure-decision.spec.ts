@@ -437,6 +437,33 @@ test.describe('Chapter Boundaries, Untitled Labels & Structure Decision', () => 
     const book1After = (await page.getByTestId('split-segment-1').boundingBox())!;
     expect((await notch.boundingBox())!.x).toBeLessThan(book1After.x + book1After.width);
 
+    // The open book follows its chapters. With book 4 open, merging book 2 into book 1 keeps the
+    // same chapters open, now as book 3; merging the open book into the one before leaves the
+    // merged book open, and focus lands on its header.
+    await clickSegment(4);
+    await expectOpen(4);
+    const book4First = await rowId(chapterRows.first());
+    await dialog.getByTestId('split-merge-2').click();
+    await expectOpen(3);
+    await expect(dialog.getByTestId(`split-node-${book4First}`)).toBeVisible();
+    await dialog.getByTestId('split-merge-3').click();
+    await expectOpen(2);
+    await expect(dialog.getByTestId('split-book-2')).toBeFocused();
+
+    // Keyboard Split here: the chapter starts a new book, that book opens, and focus stays on the
+    // chapter's row.
+    const splitRow = chapterRows.nth(3);
+    const splitId = await rowId(splitRow);
+    const splitHere = dialog.getByTestId(`split-here-${splitId}`);
+    await splitRow.focus();
+    for (let i = 0; i < 4 && !(await splitHere.evaluate((el) => el === document.activeElement)); i += 1) {
+      await page.keyboard.press('ArrowRight');
+    }
+    await expect(splitHere).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(dialog.getByTestId(`split-node-${splitId}`)).toBeFocused();
+    await expectOpen(3);
+
     await dialog.getByRole('button', { name: 'Cancel' }).click();
     await dialog.getByTestId('dialog-dirty-discard').click();
     await expect(dialog).toBeHidden();

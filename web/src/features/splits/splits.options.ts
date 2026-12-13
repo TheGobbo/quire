@@ -21,7 +21,7 @@ export interface SplitsSuggestionSummary {
   books: number;
   largestPages: number;
   overshoot: boolean;
-  /** True while this suggestion was worked out for other settings than the ones shown. */
+  /** True while this suggestion was worked out for other settings, and the request for these runs. */
   pending: boolean;
 }
 
@@ -89,7 +89,8 @@ export function buildSplitsSections(ctx: SplitsOptionsContext): readonly SplitsS
                   text: `${tp('structure.booksCount', suggestion.books)} · ${t('structure.splitLargest', {
                     pages: t('pane.estPages', { pages: formatNumber(suggestion.largestPages, 0) }),
                   })}`,
-                  tone: suggestion.overshoot ? 'warn' : 'muted',
+                  // A stale suggestion reads as muted, never as a current warning.
+                  tone: suggestion.overshoot && !suggestion.pending ? 'warn' : 'muted',
                   testId: 'split-suggestion-summary',
                 }
               : null,
