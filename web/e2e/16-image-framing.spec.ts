@@ -1,6 +1,25 @@
-import { buildSamplePng } from './fixtures';
-import { closeTutorialGuide, openOptionsSection, openStudio, startTutorialFromWelcome } from './helpers';
-import { expect, test } from './test';
+import { buildSamplePng, buildZip } from './fixtures';
+import {
+  closeTutorialGuide,
+  dismissVisibleNotices,
+  openOptionsSection,
+  openStudio,
+  startTutorialFromWelcome,
+} from './helpers';
+import { expect, type Page, test } from './test';
+
+/**
+ * Picks a replacement image one byte over the image asset limit (64 MiB, `MAX_IMAGE_ASSET_BYTES`),
+ * which the Illustrations dialog refuses with a notice while it stays open.
+ */
+async function raiseImageTooLargeNotice(page: Page): Promise<void> {
+  await page.getByTestId('image-replace-file-input').evaluate((input: HTMLInputElement) => {
+    const files = new DataTransfer();
+    files.items.add(new File([new Uint8Array(64 * 1024 * 1024 + 1)], 'too-large.png', { type: 'image/png' }));
+    input.files = files.files;
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+}
 
 test.describe('Image framing, rotation, alignment, and full-page artwork fit', () => {
   test('Customize Book Pages frames wide artwork with Fit/Fill/Margins, rotation, scale, and live DPI', async ({
@@ -108,8 +127,89 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
     await expect(page.getByTestId('image-alignment-control')).toBeVisible();
     await expect(page.getByTestId('image-reset-defaults')).toBeDisabled();
 
-    // Rotate 90 degrees clockwise on the Crop tab, then align Left on the Layout tab.
-    await page.getByTestId('image-tab-crop').click();
+    // Each section shows its own stage view; Width and Resolution belong to the Page section.
+    const stage = page.getByTestId('image-preview-stage');
+    await expect(stage).toHaveAttribute('data-view', 'page');
+    await expect(page.getByTestId('image-slider-width')).toBeVisible();
+    await expect(page.getByTestId('image-cap-natural-switch')).toBeVisible();
+
+    // The resolution notice floats on the stage, so its arrival and departure never move the
+    // settings: the tutorial plates print at 150 DPI until Width % drops below the 200 DPI mark.
+    const notice = page.getByTestId('image-preview-stage').getByTestId('image-dpi-hint');
+    await expect(notice).toBeVisible();
+    const captionTop = async () => (await page.getByTestId('image-caption-input').boundingBox())!.y;
+    const topWithNotice = await captionTop();
+    const widthRange = page.getByTestId('image-slider-width').locator('input[type="range"]');
+    await widthRange.focus();
+    await widthRange.press('Home');
+    await expect(notice).toHaveCount(0);
+    expect(await captionTop()).toBe(topWithNotice);
+    await widthRange.press('End');
+    await expect(notice).toBeVisible();
+    expect(await captionTop()).toBe(topWithNotice);
+
+    // A notice raised while the dialog is open sits in the free stretch of its footer row, clear of
+    // the footer's buttons, so nothing in the body is covered; nothing in the dialog moves while it
+    // shows or after it leaves.
+    await dismissVisibleNotices(page);
+    const footer = dialog.locator('[data-q-dialog-footer]');
+    const stageBox = await stage.boundingBox();
+    const footerBox = (await footer.boundingBox())!;
+    expect(stageBox).not.toBeNull();
+    await raiseImageTooLargeNotice(page);
+    const toastStack = page.getByTestId('toast-stack');
+    await expect(toastStack.locator('> *')).toHaveCount(1);
+    await expect(toastStack).toHaveAttribute('data-q-toast-lane', '');
+    // Measured once its entrance (a short slide up) has finished.
+    await toastStack.locator('> *').evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
+    const noticeBox = (await toastStack.locator('> *').boundingBox())!;
+    expect(noticeBox.y).toBeGreaterThanOrEqual(footerBox.y);
+    expect(noticeBox.y + noticeBox.height).toBeLessThanOrEqual(footerBox.y + footerBox.height);
+    expect(noticeBox.x).toBeGreaterThanOrEqual(footerBox.x);
+    expect(noticeBox.x + noticeBox.width).toBeLessThanOrEqual(footerBox.x + footerBox.width);
+    for (const button of await footer.getByRole('button').all()) {
+      const b = (await button.boundingBox())!;
+      const apart = b.x >= noticeBox.x + noticeBox.width || b.x + b.width <= noticeBox.x;
+      expect(apart, `the notice clears ${await button.textContent()}`).toBe(true);
+    }
+    const covered = (await page.evaluate(() => window.__quireAgent.auditLayout())).occludedControls.filter((c) =>
+      (c.coveredBy as unknown as { testId?: string } | null)?.testId?.startsWith('toast-'),
+    );
+    expect(covered).toEqual([]);
+    expect(await stage.boundingBox()).toEqual(stageBox);
+    expect(await footer.boundingBox()).toEqual(footerBox);
+    await dismissVisibleNotices(page);
+    expect(await stage.boundingBox()).toEqual(stageBox);
+    expect(await footer.boundingBox()).toEqual(footerBox);
+
+    // The notice follows what the footer row holds: content that appears in the row (here a wide
+    // button the test adds beside the low-resolution link) moves the notice clear of it, though
+    // the dialog itself does not move, and it moves back when that content goes.
+    await raiseImageTooLargeNotice(page);
+    await expect(toastStack).toHaveAttribute('data-q-toast-lane', '');
+    const laneLeft = () =>
+      toastStack.evaluate((el) => Number.parseFloat(el.style.getPropertyValue('--q-toast-left')));
+    const leftBefore = await laneLeft();
+    const addedRight = await footer.evaluate((row) => {
+      const added = document.createElement('button');
+      added.type = 'button';
+      added.textContent = 'Added to the row';
+      added.dataset.testid = 'footer-added';
+      added.style.width = '320px';
+      added.style.flex = 'none';
+      row.querySelector('[data-testid="images-next-low-dpi"]')!.after(added);
+      return added.getBoundingClientRect().right;
+    });
+    await expect.poll(laneLeft).toBeGreaterThanOrEqual(addedRight);
+    await footer.evaluate((row) => row.querySelector('[data-testid="footer-added"]')?.remove());
+    await expect.poll(laneLeft).toBe(leftBefore);
+    await dismissVisibleNotices(page);
+
+    // Rotate 90 degrees clockwise on the Image section, then align Left on the Page section.
+    await page.getByTestId('image-tab-image').click();
+    await expect(stage).toHaveAttribute('data-view', 'image');
+    await expect(page.getByTestId('image-slider-width')).toHaveCount(0);
+    await expect(page.getByTestId('image-grayscale-switch')).toBeVisible();
     const rotation = page.getByTestId('image-rotation-value');
     await expect(rotation).toHaveText('0°');
     const cropPx = page.getByTestId('image-crop-px');
@@ -117,12 +217,13 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
     const fullCrop = await cropPx.textContent();
     await page.getByTestId('image-rotate-cw').click();
     await expect(rotation).toHaveText('90°');
-    await page.getByTestId('image-tab-layout').click();
+    await page.getByTestId('image-tab-page').click();
+    await expect(stage).toHaveAttribute('data-view', 'page');
     await page.getByTestId('image-alignment-control').getByRole('radio', { name: 'Left' }).click();
     await expect(page.getByTestId('image-reset-defaults')).toBeEnabled();
 
     // Crop by dragging the south-east handle inward: the crop shrinks and Crop reset unlocks.
-    await page.getByTestId('image-tab-crop').click();
+    await page.getByTestId('image-tab-image').click();
     const rotatedFullCrop = await cropPx.textContent();
     const handle = (await page.getByTestId('image-crop-handle-se').boundingBox())!;
     await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2);
@@ -152,12 +253,13 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
       .toEqual([Math.round(croppedFrame.x), Math.round(croppedFrame.y)]);
 
     // Switch to Plate: the Plate fit control replaces alignment.
-    await page.getByTestId('image-tab-layout').click();
+    await page.getByTestId('image-tab-page').click();
     await page.getByTestId('image-placement-control').getByRole('radio', { name: 'Plate' }).click();
     await expect(page.getByTestId('image-plate-fit-control')).toBeVisible();
     await expect(page.getByTestId('image-alignment-control')).toHaveCount(0);
     await page.getByTestId('image-plate-fit-control').getByRole('radio', { name: 'Fill page' }).click();
 
+    await dismissVisibleNotices(page);
     const audit = await page.evaluate(() => window.__quireAgent.auditLayout());
     expect(audit.clippedControls).toEqual([]);
     expect(audit.occludedControls).toEqual([]);
@@ -165,17 +267,17 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
 
     // Compact viewport (760x700): scrolling the controls keeps the live preview in view.
     await page.setViewportSize({ width: 760, height: 700 });
-    await page.getByTestId('image-tab-tone').click();
+    await page.getByTestId('image-tab-image').click();
     await page.getByTestId('image-grayscale-switch').scrollIntoViewIfNeeded();
     const previewBox = await page.getByTestId('image-preview-stage').boundingBox();
     expect(previewBox && previewBox.y >= 0 && previewBox.height > 40).toBe(true);
     await page.setViewportSize({ width: 1366, height: 768 });
 
     // Hidden placement marks the preview Hidden and disables rotation.
-    await page.getByTestId('image-tab-layout').click();
+    await page.getByTestId('image-tab-page').click();
     await page.getByTestId('image-placement-control').getByRole('radio', { name: 'Hidden' }).click();
     await expect(page.getByTestId('image-hidden-pill')).toBeVisible();
-    await page.getByTestId('image-tab-crop').click();
+    await page.getByTestId('image-tab-image').click();
     await expect(page.getByTestId('image-rotate-cw')).toBeDisabled();
 
     // Reset restores the defaults: 0 degrees, Inline with alignment, full crop.
@@ -183,11 +285,11 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
     await expect(rotation).toHaveText('0°');
     await expect(cropPx).toHaveText(fullCrop!);
     await expect(page.getByTestId('image-reset-defaults')).toBeDisabled();
-    await page.getByTestId('image-tab-layout').click();
+    await page.getByTestId('image-tab-page').click();
     await expect(page.getByTestId('image-alignment-control')).toBeVisible();
 
     // Rotate once more, close, and compile cleanly.
-    await page.getByTestId('image-tab-crop').click();
+    await page.getByTestId('image-tab-image').click();
     await page.getByTestId('image-rotate-ccw').click();
     await expect(rotation).toHaveText('270°');
     await page.getByTestId('images-close').click();
@@ -197,5 +299,60 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
     await page.getByTestId('ribbon-compile-book').click();
     const compiled = await page.evaluate(() => window.__quireAgent.waitForCompile(45_000));
     expect(compiled.compileState).toBe('ready');
+  });
+
+  test('Replace all names a source archive only when the binder picked a ZIP', async ({ page }) => {
+    await openStudio(page, { width: 1366, height: 768 });
+    await startTutorialFromWelcome(page);
+    await closeTutorialGuide(page);
+    await page.getByTestId('ribbon-tab-edit').click();
+    await page.getByTestId('ribbon-open-images').click();
+    await expect(page.getByTestId('images-dialog')).toBeVisible();
+
+    const plate = (name: string, side: number) => ({
+      name,
+      mimeType: 'image/png',
+      buffer: buildSamplePng(side, side),
+    });
+    const plates = {
+      name: 'plates.zip',
+      mimeType: 'application/zip',
+      buffer: buildZip([{ name: 'plate-a.png', data: buildSamplePng(300, 300) }]),
+    };
+    const picks = [
+      { pick: 'loose files only', files: [plate('plate.png', 300), plate('other.png', 200)], archive: null },
+      { pick: 'a ZIP', files: [plates], archive: 'plates.zip' },
+      { pick: 'a ZIP with a loose file', files: [plates, plate('other.png', 200)], archive: 'plates.zip' },
+    ];
+    const batchDialog = page.getByTestId('images-replace-all-dialog');
+    const sourceZip = batchDialog.getByTestId('replace-all-source-zip');
+    for (const { pick, files, archive } of picks) {
+      await page.getByTestId('images-replace-all-input').setInputFiles(files);
+      await expect(batchDialog, pick).toBeVisible({ timeout: 15_000 });
+      if (archive === null) {
+        await expect(sourceZip, pick).toBeHidden();
+        await expect(sourceZip, pick).toHaveText(/^\s*$/);
+      } else {
+        await expect(sourceZip, pick).toBeVisible();
+        await expect(sourceZip, pick).toHaveText(archive);
+      }
+      await page.getByTestId('replace-all-cancel').click();
+      await expect(batchDialog, pick).toBeHidden();
+    }
+  });
+
+  test('on Phone the readout strip carries the resolution warning and the preview stays clear', async ({ page }) => {
+    await openStudio(page, { width: 390, height: 844 });
+    await startTutorialFromWelcome(page);
+    await closeTutorialGuide(page);
+    await page.getByTestId('ribbon-tab-edit').click();
+    await page.getByTestId('ribbon-open-images').click();
+    const dialog = page.getByTestId('images-dialog');
+    await expect(dialog).toBeVisible();
+    // The tutorial plates print at 150 DPI: the strip badge holds the warning, its advice the tip.
+    const stripWarning = dialog.getByTestId('images-phone-readout-strip').getByTestId('image-dpi-hint');
+    await expect(stripWarning).toBeVisible();
+    await expect(stripWarning).toHaveAttribute('data-q-tip', /200\+ DPI recommended/);
+    await expect(dialog.getByTestId('image-dpi-hint')).toHaveCount(1);
   });
 });

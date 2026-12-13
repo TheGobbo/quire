@@ -3,6 +3,7 @@ import type { ImageDiagnostic, ImageSpecPatch } from '@/client/types';
 import { imageWarningHint } from '@/features/panels/inspectorWarnings';
 import { type I18nContextValue, useI18n } from '@/i18n';
 import { previewLinkAttrs, QBadge, type QBadgeTone, QSectionHeading, QSwitch } from '@/ui';
+import { TriangleAlert } from '@/ui/icons';
 import type { ImagePreviewLink, ImageSpecValues, LiveImageMetrics } from './illustrationsModel';
 import styles from './Illustrations.module.css';
 
@@ -80,6 +81,8 @@ export interface PhoneReadoutStripProps {
   flags: ImageReadoutFlags;
   isPlate: boolean;
   dpiBadge: ImageDpiBadge;
+  /** The print-resolution advice while the picture prints soft: the badge then carries the warning. */
+  dpiHint: string | null;
   onActivate: () => void;
 }
 
@@ -89,6 +92,7 @@ export function PhoneReadoutStrip({
   flags,
   isPlate,
   dpiBadge,
+  dpiHint,
   onActivate,
 }: PhoneReadoutStripProps) {
   const { t, formatNumber } = useI18n();
@@ -109,8 +113,70 @@ export function PhoneReadoutStrip({
       <span className={styles.phoneReadoutMeter} aria-hidden="true">
         <MeterFill metrics={metrics} flags={flags} />
       </span>
-      <QBadge tone={dpiBadge.tone}>{dpiBadge.text}</QBadge>
+      {dpiHint ? (
+        <span data-q-tip={dpiHint} data-testid="image-dpi-hint">
+          <QBadge tone={dpiBadge.tone}>
+            <TriangleAlert size={11} className={styles.stageDpiNoticeMark} />
+            {dpiBadge.text}
+          </QBadge>
+          <span className="q-sr-only">{dpiHint}</span>
+        </span>
+      ) : (
+        <QBadge tone={dpiBadge.tone}>{dpiBadge.text}</QBadge>
+      )}
     </button>
+  );
+}
+
+/** The print-resolution advice for the image as it is drafted now, or `null` while it is sharp. */
+export function imageDpiHint(
+  item: ImageDiagnostic,
+  values: ImageSpecValues,
+  metrics: LiveImageMetrics,
+  t: I18nContextValue['t'],
+): string | null {
+  return imageWarningHint(
+    {
+      ...item,
+      effective_dpi: metrics.effectiveDpi,
+      effective_width_percent: metrics.printedPct,
+      severity: metrics.severity,
+      zoom: values.zoom,
+      plate_fit: values.plateFit,
+      placement: values.placement,
+      cap_to_natural_size: values.capToNaturalSize,
+    },
+    t,
+    { widthPercent: values.widthPercent },
+  );
+}
+
+export interface StageDpiNoticeProps {
+  hint: string | null;
+  dpiBadge: ImageDpiBadge;
+}
+
+/**
+ * The resolution warning on the preview's corner, present on both stage views while the picture
+ * prints soft. It floats over the stage, so its arrival and departure never move the settings or
+ * the figure; the advice is its hover, focus and long-press tip.
+ */
+export function StageDpiNotice({ hint, dpiBadge }: StageDpiNoticeProps) {
+  if (!hint) return null;
+  return (
+    <span
+      className={styles.stageDpiNotice}
+      role="note"
+      tabIndex={0}
+      data-q-tip={hint}
+      data-testid="image-dpi-hint"
+    >
+      <QBadge tone={dpiBadge.tone}>
+        <TriangleAlert size={11} className={styles.stageDpiNoticeMark} />
+        {dpiBadge.text}
+      </QBadge>
+      <span className="q-sr-only">{hint}</span>
+    </span>
   );
 }
 
@@ -142,20 +208,7 @@ export function ResolutionBlock({
   const capDpi = metrics.capMark?.dpi ?? null;
   const meterScale = meterScaleFor(metrics);
   const meterMarks = [...metrics.marks].sort((a, b) => a.dpi - b.dpi);
-  const dpiBadgeTip = imageWarningHint(
-    {
-      ...item,
-      effective_dpi: metrics.effectiveDpi,
-      effective_width_percent: metrics.printedPct,
-      severity: metrics.severity,
-      zoom: values.zoom,
-      plate_fit: values.plateFit,
-      placement: values.placement,
-      cap_to_natural_size: values.capToNaturalSize,
-    },
-    t,
-    { widthPercent: values.widthPercent },
-  );
+  const dpiBadgeTip = imageDpiHint(item, values, metrics, t);
 
   const capDisabled = isPlate || isSvg || isHidden || isUnreadable;
   const capReason = isPlate ? t('images.capInlineOnly') : isSvg ? t('images.vector') : null;
@@ -168,7 +221,7 @@ export function ResolutionBlock({
           role="note"
           tabIndex={dpiBadgeTip ? 0 : undefined}
           data-q-tip={dpiBadgeTip ?? undefined}
-          data-tip-place="above"
+          data-q-tip-place="above"
           className={styles.dpiBadgeWrap}
           data-testid="image-dpi-badge"
         >
@@ -256,11 +309,6 @@ export function ResolutionBlock({
         {capReason && (
           <span id={capReasonId} className={styles.compactNote} role="note">
             {capReason}
-          </span>
-        )}
-        {dpiBadgeTip && (
-          <span className={styles.compactNote} role="note" data-testid="image-dpi-hint">
-            {dpiBadgeTip}
           </span>
         )}
       </div>

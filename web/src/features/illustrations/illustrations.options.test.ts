@@ -3,7 +3,7 @@ import type { ImageDiagnostic } from '@/client/types';
 import { imagePreviewLayout } from '@/features/panels/artworkFraming';
 import { createTranslator } from '@/i18n';
 import { TEST_CONTRACT_BOUNDS } from '@/state/store/testFixtures';
-import { resolveOffState, walkSectionFields } from '@/ui';
+import { isOptionsGroup, resolveOffState, walkSectionFields } from '@/ui';
 import {
   verifyOptionsBounds,
   verifyOptionsEnumSets,
@@ -16,7 +16,7 @@ import {
   IMAGE_PREVIEW_LINKS,
   type ImagePreviewLink,
   type ImageSpecValues,
-  tabForImageLink,
+  sectionForImageLink,
 } from './illustrationsModel';
 import type { IllustrationCaptions } from './useIllustrationCaptions';
 
@@ -97,6 +97,9 @@ function makeSections(
     onStepCommit: () => {},
     onDraft: () => {},
     onCropHitMaxChange: () => {},
+    widthTrack: null,
+    resolution: null,
+    dpiBadge: null,
   });
   return { sections, values };
 }
@@ -109,11 +112,22 @@ function offFieldIds(sections: ReturnType<typeof makeSections>['sections'], valu
   return off;
 }
 
+/** The reason each group states once when its controls are off, by group id. */
+function groupNotes(sections: ReturnType<typeof makeSections>['sections'], values: ImageSpecValues) {
+  const notes: Record<string, string | null> = {};
+  for (const section of sections) {
+    for (const item of section.items) {
+      if (isOptionsGroup(item)) notes[item.id] = resolveOffState(item.off?.(values)).note?.text ?? null;
+    }
+  }
+  return notes;
+}
+
 describe('Illustrations options definition contracts', () => {
   it('passes structure and ContractBounds.image invariants for every placement', () => {
     for (const placement of ['inline', 'full_page_plate', 'hidden'] as const) {
       const { sections, values } = makeSections(placement);
-      expect(sections.map((s) => s.id)).toEqual(['layout', 'crop', 'tone']);
+      expect(sections.map((s) => s.id)).toEqual(['page', 'image']);
       expect(verifyOptionsStructure(sections, values)).toEqual([]);
       const boundsCheck = verifyOptionsBounds(sections, TEST_CONTRACT_BOUNDS.image);
       expect(boundsCheck.violations).toEqual([]);
@@ -141,7 +155,7 @@ describe('Illustrations options definition contracts', () => {
       verifyOptionsFields(sections, (field, sectionId) => {
         const part = field.part as ImagePreviewLink | undefined;
         if (!part) return `field ${field.id} has no preview part`;
-        const owner = tabForImageLink(part);
+        const owner = sectionForImageLink(part);
         return owner === sectionId
           ? null
           : `part ${part} of field ${field.id} routes to ${owner}, not ${sectionId}`;
@@ -149,14 +163,10 @@ describe('Illustrations options definition contracts', () => {
     ).toEqual([]);
   });
 
-  it('turns off every control but Placement for a hidden image and says why once per section', () => {
+  it('turns off every control but Placement for a hidden image and says why once per group', () => {
     const inline = makeSections('inline');
     expect(offFieldIds(inline.sections, inline.values)).toEqual([]);
-    expect(inline.sections.map((s) => s.after?.(inline.values) ?? null)).toEqual([
-      null,
-      null,
-      null,
-    ]);
+    expect(groupNotes(inline.sections, inline.values)).toEqual({ crop: null, tone: null });
 
     const hidden = makeSections('hidden');
     expect(offFieldIds(hidden.sections, hidden.values)).toEqual([
@@ -168,10 +178,10 @@ describe('Illustrations options definition contracts', () => {
       'contrast',
       'brightness',
     ]);
-    const notes = hidden.sections.map((s) => s.after?.(hidden.values) ?? null);
-    expect(notes[0]).toBeNull();
-    expect(notes[1]).not.toBeNull();
-    expect(notes[2]).not.toBeNull();
+    expect(groupNotes(hidden.sections, hidden.values)).toEqual({
+      crop: t('images.hiddenLabel'),
+      tone: t('images.hiddenLabel'),
+    });
   });
 
   it('turns off only Tone for vector artwork', () => {
