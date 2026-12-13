@@ -14,7 +14,7 @@ const PRECACHE_URLS = [
   '/icon-192.png',
   '/icon-512.png',
   '/manifest.webmanifest',
-  '/screenshots/typeset-spread.webp?v=2',
+  '/screenshots/typeset-spread.webp?v=3',
   '/screenshots/octavo-sheet.webp',
   '/fonts/ibm-plex-sans-latin-wght-normal.woff2',
   '/fonts/ibm-plex-sans-latin-ext-wght-normal.woff2',
