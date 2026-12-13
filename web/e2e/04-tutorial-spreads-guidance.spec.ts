@@ -161,6 +161,13 @@ async function expectPips(page: Page, states: string[]) {
     .toEqual(states);
 }
 
+/** The `data-testid` of the first short trailing page's "lines on p." link in the inspector. */
+async function firstShortPageLink(page: Page): Promise<string> {
+  const link = page.locator('[data-testid^="trailing-page-"]').first();
+  await expect(link).toBeVisible();
+  return (await link.getAttribute('data-testid'))!;
+}
+
 /** Opens the step list and jumps to the 1-based `step`; its starter puts the studio in place. */
 async function jumpToStep(page: Page, step: number) {
   await page.getByTestId('tutorial-step-button').click();
@@ -378,7 +385,7 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
 
     // Step 4: Tighten chapter endings. The inspector opens with every section closed.
     await step(4);
-    await expectRows(page, ['current', 'upcoming', 'upcoming']);
+    await expectRows(page, ['current', 'upcoming', 'upcoming', 'upcoming', 'upcoming']);
     await expect(studio).toHaveAttribute('data-quire-short-trailing', SAMPLE.shortTrailing);
     await expectRingOn(page, 'status-inspector-toggle');
     await page.getByTestId('status-inspector-toggle').click();
@@ -394,7 +401,7 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await expectInside(pin, inspector);
     const trailingHead = page.getByTestId('inspector-tab-trailing');
     await expect(trailingHead).toHaveAttribute('aria-expanded', 'false');
-    await expectPips(page, ['done', 'current', 'upcoming']);
+    await expectPips(page, ['done', 'current', 'upcoming', 'upcoming', 'upcoming']);
     await expectRingOn(page, 'inspector-tab-trailing');
     await expectQuietGuide(page, 'step 4 pinned card');
     await expectLayoutClean(page, 'step 4 pinned card at 1366');
@@ -409,9 +416,21 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await expect(trailingHead).toHaveAttribute('aria-expanded', 'false');
     await expectRingOn(page, 'inspector-tab-trailing');
     await trailingHead.click();
-    await expectPips(page, ['done', 'done', 'current']);
-    await expectRingOn(page, 'inspector-nudge-apply');
-    await page.getByTestId('inspector-nudge-apply').click();
+    // See the short page first: the ring frames its "lines on p." link, not the whole row.
+    await expectPips(page, ['done', 'done', 'current', 'upcoming', 'upcoming']);
+    const shortPage = await firstShortPageLink(page);
+    await expectRingOn(page, shortPage);
+    await page.getByTestId(shortPage).click();
+    // Then see what each chapter would change, before the book changes.
+    await expectPips(page, ['done', 'done', 'done', 'current', 'upcoming']);
+    await expectRingOn(page, 'inspector-nudge-preview');
+    await page.getByTestId('inspector-nudge-preview').click();
+    await expectPips(page, ['done', 'done', 'done', 'done', 'current']);
+    await expectRingOn(page, 'inspector-nudge-apply-previewed');
+    await expect(page.getByTestId('inspector-nudge-apply-previewed')).toHaveText(
+      `Tighten ${SAMPLE.shortTrailing} chapters`,
+    );
+    await page.getByTestId('inspector-nudge-apply-previewed').click();
     await expectTutorialStepDone(page, 4);
     await expect(studio).toHaveAttribute('data-quire-short-trailing', '0');
     await expect(studio).toHaveAttribute('data-quire-pages', SAMPLE.totalPages);
@@ -625,10 +644,10 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await expect(strip).toHaveCount(0);
     await expect(dock).toHaveCount(0);
     await expectInside(pin, inspector);
-    await expectPips(page, ['done', 'current', 'upcoming']);
+    await expectPips(page, ['done', 'current', 'upcoming', 'upcoming', 'upcoming']);
     await expectRingOn(page, 'inspector-tab-trailing');
     await page.getByTestId('inspector-tab-trailing').click();
-    await expectRingOn(page, 'inspector-nudge-apply');
+    await expectRingOn(page, await firstShortPageLink(page));
     await expectQuietGuide(page, 'step 4 pin at 1024');
     await expectLayoutClean(page, 'step 4 pin at 1024');
   });

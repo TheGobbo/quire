@@ -1,5 +1,5 @@
 import type { ImpositionSpec } from '@/client/types';
-import { encodeOutputSide } from '@/features/canvas/spreadMath';
+import { encodeOutputSide, spreadStart } from '@/features/canvas/spreadMath';
 import type { MessageKey } from '@/i18n';
 import type { RibbonTabId, StudioStore } from '@/state/studioStore';
 import type { SampleManifest } from './manifest';
@@ -16,7 +16,7 @@ export type ConceptKey =
   | 'compile'
   | 'craft_inspector'
   | 'short_trailing_page'
-  | 'nudge'
+  | 'tighten_spacing'
   | 'widows_orphans'
   | 'signature'
   | 'sewing_marks'
@@ -45,6 +45,7 @@ export type TutorialSlice = Pick<
   | 'typographyPending'
   | 'inspectorOpen'
   | 'inspectorOpenSections'
+  | 'inspectorNudgeState'
   | 'imposedOutput'
   | 'exportPreflight'
   | 'exportedImposedPdfCount'
@@ -149,6 +150,21 @@ async function ensureCompiled(get: () => StudioStore) {
   if (s.compileState !== 'ready' || s.diagnostics === null) {
     await s.compileActiveVolume({ preservePage: true });
   }
+}
+
+/** The inspector's ring chain: open it, expand Short Trailing Pages, then `testIds`. */
+function trailingRing(s: TutorialSlice, testIds: readonly string[]): readonly string[] {
+  if (!s.inspectorOpen) return ['status-inspector-toggle'];
+  if (!s.inspectorOpenSections.includes('trailing')) return ['inspector-tab-trailing'];
+  return testIds;
+}
+
+/** The canvas shows, as a spread, a page listed short when the step began. */
+function showsShortPage(s: TutorialSlice, starter: TutorialSlice): boolean {
+  const total = s.diagnostics?.total_pages;
+  if (s.canvasView !== 'spread' || total === undefined) return false;
+  const shown = spreadStart(s.activeSpreadPage, total);
+  return (starter.diagnostics?.short_trailing_pages ?? []).some((p) => spreadStart(p.page, total) === shown);
 }
 
 export const STEPS: readonly TutorialStep[] = [
@@ -274,15 +290,20 @@ export const STEPS: readonly TutorialStep[] = [
     title: 'tutorial.step.inspect.title',
     body: 'tutorial.step.inspect.body',
     task: 'tutorial.step.inspect.task',
-    teaches: ['craft_inspector', 'short_trailing_page', 'nudge', 'widows_orphans'],
+    teaches: ['craft_inspector', 'short_trailing_page', 'tighten_spacing', 'widows_orphans'],
     requires: ['compile'],
     starter: async (get) => {
       // Without this the first open expands every section with findings, Short Trailing Pages
       // included, and row 2 would tick with no action.
       if (get().inspectorOpen) get().setInspectorOpen(false);
       get().setInspectorSections([]);
+      // The canvas starts away from the short pages, so seeing one is the learner's own click.
+      if (get().canvasView !== 'spread') get().switchCanvasView('spread');
+      get().setActiveSpreadPage(1);
       await ensureCompiled(get);
     },
+    // See the problem page, see what would change, then change it: the book never changes out
+    // of sight.
     rows: [
       {
         id: 'inspect.openInspector',
@@ -298,7 +319,31 @@ export const STEPS: readonly TutorialStep[] = [
         ring: (s) => (s.inspectorOpen ? ['inspector-tab-trailing'] : ['status-inspector-toggle']),
       },
       {
-        id: 'inspect.applyNudge',
+        id: 'inspect.showShortPage',
+        label: 'tutorial.row.showShortPage',
+        done: (s, { starter }) => showsShortPage(s, starter),
+        ring: (s) => {
+          const first = s.diagnostics?.short_trailing_pages[0];
+          return trailingRing(s, first ? [`trailing-page-${first.node_id}`] : []);
+        },
+      },
+      {
+        id: 'inspect.previewTighten',
+        label: 'inspector.nudgePreview',
+        // A preview made in this visit that resolves at least one chapter.
+        done: (s, { starter }) => {
+          const report = s.inspectorNudgeState?.report;
+          return (
+            report !== undefined &&
+            report !== starter.inspectorNudgeState?.report &&
+            report.dry_run &&
+            report.actions.some((a) => a.resolved)
+          );
+        },
+        ring: (s) => trailingRing(s, ['inspector-nudge-preview']),
+      },
+      {
+        id: 'inspect.tightenSpacing',
         label: 'inspector.nudgeApply',
         done: (s, { starter }) => {
           const now = shortTrailingCount(s);
@@ -310,11 +355,7 @@ export const STEPS: readonly TutorialStep[] = [
             overrideCount(s) > overrideCount(starter)
           );
         },
-        ring: (s) => {
-          if (!s.inspectorOpen) return ['status-inspector-toggle'];
-          if (!s.inspectorOpenSections.includes('trailing')) return ['inspector-tab-trailing'];
-          return ['inspector-nudge-apply-previewed', 'inspector-nudge-apply'];
-        },
+        ring: (s) => trailingRing(s, ['inspector-nudge-apply-previewed', 'inspector-nudge-apply']),
       },
     ],
   },

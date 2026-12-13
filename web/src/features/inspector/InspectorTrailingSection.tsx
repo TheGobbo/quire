@@ -190,7 +190,7 @@ export function InspectorTrailingSection({
             onClick={() => void onRunNudge(false)}
           >
             {isPreviewResult && resolvedCount > 0
-              ? t('inspector.nudgeApplyPreviewed', { count: resolvedCount })
+              ? tp('inspector.nudgeApplyPreviewed', resolvedCount)
               : t('inspector.nudgeApply')}
           </QButton>
         </div>
@@ -246,6 +246,7 @@ export function InspectorTrailingSection({
                   <button
                     type="button"
                     className={styles.rowLink}
+                    data-testid={`trailing-page-${item.node_id}`}
                     data-q-tip={t('images.showInSpread')}
                     onClick={() => {
                       setActiveSpreadPage(item.page);

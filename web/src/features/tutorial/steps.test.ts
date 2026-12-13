@@ -20,6 +20,7 @@ import {
 } from '@/features/panels/inspectorWarnings';
 import { defaultTranslator } from '@/i18n';
 import { createStudioStore } from '@/state/store/createStudioStore';
+import type { InspectorNudgeState } from '@/state/store/types';
 import { STUDIO_READ_CHAPTER_OPTS, TUTORIAL_BOOK_URL } from '@/state/store/helpers';
 import { createMockClient } from '@/state/store/testHarness';
 import { WasmQuireSession, initSync } from '@/wasm-pkg/quire_wasm.js';
@@ -315,8 +316,21 @@ class Walk {
     this.set({ inspectorOpenSections: [...this.s.inspectorOpenSections, 'trailing'] });
   }
 
-  /** Apply Nudge: the nudge, then the store recompiles and rereads the settings. */
-  applyNudge(): NudgeReport {
+  /** The listed short page's link: the canvas shows that page's spread. */
+  showShortPage(index = 0) {
+    const page = this.s.diagnostics!.short_trailing_pages[index].page;
+    this.set({ canvasView: 'spread', activeSpreadPage: page });
+  }
+
+  /** Preview: a dry run whose report the inspector keeps. */
+  previewTighten(): NudgeReport {
+    const report = this.book.nudge(true);
+    this.set({ inspectorNudgeState: { report, meta: {} as InspectorNudgeState['meta'] } });
+    return report;
+  }
+
+  /** Tighten spacing: the real run, then the store recompiles and rereads the settings. */
+  tightenSpacing(): NudgeReport {
     const report = this.book.nudge(false);
     this.set({
       diagnostics: this.book.compile(),
@@ -411,7 +425,7 @@ const STARTERS: Record<StepId, (w: Walk) => void> = {
   edit: (w) => w.openFirstChapter(),
   typeset: () => {},
   inspect: (w) => {
-    w.set({ inspectorOpen: false, inspectorOpenSections: [] });
+    w.set({ inspectorOpen: false, inspectorOpenSections: [], canvasView: 'spread', activeSpreadPage: 1 });
     w.ensureCompiled();
   },
   impose: (w) => {
@@ -454,7 +468,9 @@ const ACTIONS: Record<StepId, readonly LearnerAction[]> = {
   inspect: [
     { does: 'open the Craft Inspector', run: (w) => w.openInspector(), latched: 1 },
     { does: 'expand Short Trailing Pages', run: (w) => w.expandTrailing(), latched: 2 },
-    { does: 'apply the nudge', run: (w) => w.applyNudge(), latched: 3 },
+    { does: 'click a short page', run: (w) => w.showShortPage(), latched: 3 },
+    { does: 'preview the tightening', run: (w) => w.previewTighten(), latched: 4 },
+    { does: 'tighten spacing', run: (w) => w.tightenSpacing(), latched: 5 },
   ],
   impose: [
     { does: 'open Impose Options', run: (w) => w.openModal('imposeOptions'), latched: 1 },
@@ -591,12 +607,56 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
   );
 
   it(
-    'resolves both short trailing pages with the step 4 nudge without changing pages or sheets',
+    'ticks "See the short page" only once the canvas shows a page that was short on arrival',
     () => {
       const starter = begin(w, 'inspect');
       const ctx = w.ctx(starter);
-      const nudgeRow = row('inspect.applyNudge');
-      expect(nudgeRow.done(w.s, ctx)).toBe(false);
+      const seeRow = row('inspect.showShortPage');
+      expect(starter.diagnostics!.short_trailing_pages).toHaveLength(M.expected.shortTrailing);
+      // The step opens on the first spread, so seeing a short page takes the learner's click.
+      expect(seeRow.done(w.s, ctx)).toBe(false);
+      for (const { page } of starter.diagnostics!.short_trailing_pages) {
+        // Either page of the spread that holds the short page shows it.
+        const facing = page % 2 === 0 ? page + 1 : page - 1;
+        expect(seeRow.done({ ...w.s, activeSpreadPage: page }, ctx)).toBe(true);
+        expect(seeRow.done({ ...w.s, activeSpreadPage: facing }, ctx)).toBe(true);
+        expect(seeRow.done({ ...w.s, activeSpreadPage: page, canvasView: 'edit' }, ctx)).toBe(false);
+      }
+      expect(seeRow.done({ ...w.s, activeSpreadPage: 3 }, ctx)).toBe(false);
+    },
+    COMPILE_TIMEOUT_MS,
+  );
+
+  it(
+    'ticks Preview only for a preview made in this visit that resolves a chapter',
+    () => {
+      const report = book.nudge(true);
+      const meta = {} as InspectorNudgeState['meta'];
+      const previewRow = row('inspect.previewTighten');
+      // A preview kept from an earlier visit is already in the starter: it does not count.
+      w.set({ inspectorNudgeState: { report, meta } });
+      const starter = begin(w, 'inspect');
+      const ctx = w.ctx(starter);
+      expect(previewRow.done(w.s, ctx)).toBe(false);
+
+      const fresh = { ...report };
+      expect(previewRow.done({ ...w.s, inspectorNudgeState: { report: fresh, meta } }, ctx)).toBe(true);
+      const unresolved = { ...report, actions: report.actions.map((a) => ({ ...a, resolved: false })) };
+      expect(previewRow.done({ ...w.s, inspectorNudgeState: { report: unresolved, meta } }, ctx)).toBe(false);
+      const applied = { ...report, dry_run: false };
+      expect(previewRow.done({ ...w.s, inspectorNudgeState: { report: applied, meta } }, ctx)).toBe(false);
+      w.set({ inspectorNudgeState: null });
+    },
+    COMPILE_TIMEOUT_MS,
+  );
+
+  it(
+    'resolves both short trailing pages with step 4 Tighten spacing without changing pages or sheets',
+    () => {
+      const starter = begin(w, 'inspect');
+      const ctx = w.ctx(starter);
+      const tightenRow = row('inspect.tightenSpacing');
+      expect(tightenRow.done(w.s, ctx)).toBe(false);
 
       const dry = book.nudge(true);
       const { shortTrailing, totalPages, totalSheets } = M.expected;
@@ -613,11 +673,11 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
 
       w.openInspector();
       w.expandTrailing();
-      checkReport(w.applyNudge());
+      checkReport(w.tightenSpacing());
       expect(w.s.diagnostics!.short_trailing_pages).toHaveLength(0);
       expect(w.s.diagnostics!.total_pages).toBe(totalPages);
       expect(Object.keys(w.s.volumeSettings!.layout.chapter_overrides)).toHaveLength(shortTrailing);
-      expect(nudgeRow.done(w.s, ctx)).toBe(true);
+      expect(tightenRow.done(w.s, ctx)).toBe(true);
     },
     COMPILE_TIMEOUT_MS,
   );

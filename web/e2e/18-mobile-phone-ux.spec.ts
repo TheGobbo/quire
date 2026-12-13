@@ -264,15 +264,24 @@ test.describe('Mobile & phone UX invariants', () => {
     await expect(page.getByTestId('inspector-tab-warnings')).toBeVisible();
     await expectRingOn(page, 'inspector-tab-trailing');
     await page.getByTestId('inspector-tab-trailing').click();
-    await expectRingOn(page, 'inspector-nudge-apply');
-    await page.getByTestId('inspector-nudge-apply').click();
+    // The short page's link opens it full screen; the sheet's back button returns to the list.
+    const shortPage = page.locator('[data-testid^="trailing-page-"]').first();
+    const shortPageId = (await shortPage.getAttribute('data-testid'))!;
+    await expectRingOn(page, shortPageId);
+    await shortPage.click();
+    await page.getByTestId('phone-return-back').click();
+    await expect(page.getByTestId('craft-inspector')).toBeVisible();
+    await expectRingOn(page, 'inspector-nudge-preview');
+    await page.getByTestId('inspector-nudge-preview').click();
+    await expectRingOn(page, 'inspector-nudge-apply-previewed');
+    await page.getByTestId('inspector-nudge-apply-previewed').click();
     await expect(studio).toHaveAttribute('data-quire-short-trailing', '0');
-    // The nudge notice sits above the strip at the sheet's foot, never on it.
-    const nudgeNotice = page.locator('[data-testid="toast-ok"]:visible').last();
-    await expect(nudgeNotice).toBeVisible();
+    // The Tighten spacing notice sits above the strip at the sheet's foot, never on it.
+    const tightenNotice = page.locator('[data-testid="toast-ok"]:visible').last();
+    await expect(tightenNotice).toBeVisible();
     await expect
       .poll(async () => {
-        const [n, s] = [await nudgeNotice.boundingBox(), await strip.boundingBox()];
+        const [n, s] = [await tightenNotice.boundingBox(), await strip.boundingBox()];
         return n && s ? Math.round(n.y + n.height - s.y) : null;
       })
       .toBeLessThanOrEqual(0);

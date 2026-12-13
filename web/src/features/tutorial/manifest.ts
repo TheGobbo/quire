@@ -15,7 +15,7 @@ export interface SampleManifest {
   expected: {
     /** Page numbers value step 3 sets (the core default is `bottom_center`). */
     pageNumberPosition: PageNumberPosition;
-    /** Short trailing pages after the first compile; Apply Nudge in step 4 resolves all of them. */
+    /** Short trailing pages after the first compile; Tighten spacing in step 4 resolves all of them. */
     shortTrailing: number;
     /** Sewing station marks mode step 5 sets (the core default is `none`). */
     sewingMode: SewingMarksMode;

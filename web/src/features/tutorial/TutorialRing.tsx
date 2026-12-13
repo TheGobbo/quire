@@ -31,6 +31,7 @@ function ringSlice(s: StudioStore): TutorialSlice {
     typographyPending: s.typographyPending,
     inspectorOpen: s.inspectorOpen,
     inspectorOpenSections: s.inspectorOpenSections,
+    inspectorNudgeState: s.inspectorNudgeState,
     imposedOutput: s.imposedOutput,
     exportPreflight: s.exportPreflight,
     exportedImposedPdfCount: s.exportedImposedPdfCount,
@@ -223,7 +224,8 @@ export function TutorialRing() {
   const targetRef = useRef<Element | null>(null);
   // The ring keeps its target scrolled into view inside its own scroller (a dialog that opens
   // may reset its scroll after the first measure) until the learner wheels, touches, clicks or
-  // types; from then on the learner owns the scroll for this row.
+  // types; from then on the learner owns the scroll for this row. A target already in view stays
+  // where it is: the ring never moves the workspace for nothing.
   const ownedRef = useRef<string | null>(null);
   useEffect(() => {
     if (key === null) {
@@ -250,7 +252,7 @@ export function TutorialRing() {
       ignore: ringRef,
       onResolve: (el) => {
         targetRef.current = el;
-        if (ownedRef.current !== key) scrollElementIntoContainer(el, { block: 'center', inline: 'nearest' });
+        if (ownedRef.current !== key) scrollElementIntoContainer(el, { block: 'nearest', inline: 'nearest' });
       },
     },
   );

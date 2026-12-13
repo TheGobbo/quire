@@ -102,12 +102,12 @@ export const CONCEPT_LEXICON: Record<ConceptKey, Record<LocaleCode, RegExp>> = {
     es: word('fina(?:l|les) cort[oa]s?'),
     fr: word('fins? courtes?'),
   },
-  nudge: {
-    en: word('nudges?'),
-    de: word('Justierung(?:en)?'),
-    'pt-BR': word('ajustes?'),
-    es: word('ajustes?'),
-    fr: word('ajustements?'),
+  tighten_spacing: {
+    en: word('tighten\\p{L}*'),
+    de: word('verdicht\\p{L}*'),
+    'pt-BR': word('apert\\p{L}*'),
+    es: word('apret\\p{L}*|apriet\\p{L}*'),
+    fr: word('resserr\\p{L}*'),
   },
   widows_orphans: {
     en: word('widows?|orphans?'),
