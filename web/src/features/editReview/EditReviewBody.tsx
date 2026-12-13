@@ -1278,7 +1278,7 @@ export function EditReviewBody({
                         }}
                       >
                         {item.leftContext && (
-                          <span className={styles.changeCtxLeft}>{item.leftContext}</span>
+                          <span className={styles.changeCtxLeft} data-q-excerpt="">{item.leftContext}</span>
                         )}
                         <span className={styles.changePairCell}>
                           {useGlyph ? (
@@ -1308,7 +1308,7 @@ export function EditReviewBody({
                           )}
                         </span>
                         {item.rightContext && (
-                          <span className={styles.changeCtxRight}>{item.rightContext}</span>
+                          <span className={styles.changeCtxRight} data-q-excerpt="">{item.rightContext}</span>
                         )}
                       </button>
                       <span className={styles.changeRowAction}>
