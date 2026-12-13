@@ -29,7 +29,7 @@ textarea {
   color: inherit;
 }
 
-/* Keyboard focus (Halo): soft accent glow + transparent 2px outline kept for forced-colors. */
+/* Keyboard focus (Ring): a 2px accent outline held 2px off the control (tokens.css). */
 :focus-visible:where(:not([role='dialog'], [role='alertdialog'])) {
   outline: var(--q-focus-w) solid var(--q-focus-ring);
   outline-offset: var(--q-focus-offset);

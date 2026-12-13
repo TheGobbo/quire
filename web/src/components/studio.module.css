@@ -222,14 +222,6 @@
   --q-ribbon-cmd-w: var(--q-ribbon-btn-w-wide);
 }
 
-/* Word-only desktop ribbon commands keep a glyph-sized box so their label stays on the shared baseline. */
-.ribbonGlyphSlot {
-  display: block;
-  width: var(--q-icon-size-command);
-  height: var(--q-icon-size-command);
-  flex: none;
-}
-
 /* Indeterminate progress thread along the bottom edge of the top bar. */
 .progressTrack {
   position: absolute;
@@ -1322,7 +1314,7 @@
   background: var(--q-ink-primary);
 }
 
-/* Non-printing guides (fold, trim, margins): non-photo blue, 1px at any zoom, dashed 4 3. */
+/* Non-printing guides (fold, trim, margins): neutral guide ink, 1px at any zoom, dashed 4 3. */
 .npGuide {
   fill: none;
   stroke: var(--q-guide-nonprint);

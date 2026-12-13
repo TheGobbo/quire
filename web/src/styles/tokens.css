@@ -14,11 +14,12 @@
  * `--q-accent` and `--q-accent-fill` when overriding a non-default preset
  * because filled controls and accent tints derive from `--q-accent-fill`.
  *
- * Resting surfaces lean toward `--q-accent-fill` in OKLab (`Room: Accent`); inks, lines,
- * accent seeds, status seeds, and paper stay 6-digit hex in both root blocks so contrast
- * ratchets evaluate them cleanly alongside the OKLab surface mixes. `--q-bg-hover` and
- * `--q-bg-active` are translucent ink overlays composited over the resting surface beneath
- * each control.
+ * The room is constant: resting surfaces, inks, accent seeds, status seeds, and paper are
+ * 6-digit hex in both root blocks so contrast ratchets read them directly. The accent reaches
+ * the room only through its hairlines: `--q-border-subtle` leans toward `--q-accent-fill` in
+ * OKLab, and `--q-overlay-edge` draws an accent top edge on every dialog and sheet header.
+ * `--q-bg-hover` and `--q-bg-active` are translucent ink overlays composited over the resting
+ * surface beneath each control.
  */
 
 :root {
@@ -78,31 +79,30 @@
   --q-radius-round: 999px;
   --q-radius-paper: 0;
 
-  /* Lines & Halo Keyboard Focus (soft 3px accent glow + 4px outer blur; transparent outline kept for forced-colors) */
+  /* Lines & Ring Keyboard Focus: a crisp 2px accent ring held 2px off the control, so it reads on
+     accent fills (checked switch, primary button); drawn inside rows and clipping toolbars. Fields
+     (text, select, number) show focus inside their own border instead and reach nothing outside. */
   --q-border-w: 1px;
   --q-border-w-strong: 2px;
   --q-press-shift: 1px;
   --q-focus-w: 2px;
-  --q-focus-glow-w: 3px;
-  --q-focus-glow-blur: 4px;
   --q-border-focus: var(--q-accent);
-  --q-focus-ring: transparent;
-  --q-focus-offset: 0px;
-  --q-focus-shadow: 0 0 0 var(--q-focus-glow-w) var(--q-focus-glow), 0 0 var(--q-focus-glow-blur) var(--q-focus-glow-w) var(--q-focus-glow-soft);
-  --q-focus-offset-inset: 0px;
-  --q-focus-shadow-inset: inset 0 0 0 var(--q-focus-glow-w) var(--q-focus-glow);
-  --q-focus-offset-mark: 0px;
-  --q-focus-offset-link: 0px;
-  --q-focus-ring-on-fill: transparent;
-  --q-focus-offset-on-fill: 0px;
-  --q-focus-shadow-on-fill: var(--q-focus-shadow);
-  --q-focus-ring-on-fill-inset: transparent;
-  --q-focus-shadow-on-fill-inset: inset 0 0 0 var(--q-focus-glow-w) var(--q-focus-glow-on-fill);
-  --q-focus-reach: calc(var(--q-focus-glow-w) + var(--q-focus-glow-blur));
+  --q-focus-ring: var(--q-accent);
+  --q-focus-offset: 2px;
+  --q-focus-shadow: 0 0 0 0 transparent;
+  --q-focus-offset-inset: -2px;
+  --q-focus-shadow-inset: 0 0 0 0 transparent;
+  --q-focus-offset-mark: 2px;
+  --q-focus-offset-link: 2px;
+  --q-focus-ring-on-fill: var(--q-accent);
+  --q-focus-offset-on-fill: 2px;
+  --q-focus-shadow-on-fill: 0 0 0 0 transparent;
+  --q-focus-ring-on-fill-inset: var(--q-ink-on-accent);
+  --q-focus-shadow-on-fill-inset: 0 0 0 0 transparent;
+  --q-focus-shadow-field: inset 0 0 0 var(--q-border-w) var(--q-border-focus);
 
-  /* Tutorial Target (Ring): 2px solid --q-accent at 2px offset, zero halo wash */
+  /* Tutorial Target (Ring): 2px solid --q-accent hugging the target, zero halo wash */
   --q-target-ring: var(--q-accent);
-  --q-target-offset: 2px;
   --q-target-shadow: 0 0 0 0 transparent;
 
   /* Motion: state feedback only, nothing moves at rest */
@@ -194,9 +194,10 @@
   --q-paper-edge: 0 0 0 var(--q-border-w) var(--q-paper-border);
   --q-figure-casing: rgba(255, 255, 255, 0.7);
   --q-figure-accent: var(--q-accent);
-  /* Non-printing guides (fold, trim, margin, crop frame): non-photo blue */
-  --q-guide-nonprint: #176490;
-  --q-guide-nonprint-bench: #145d87;
+  /* Non-printing guides (fold, trim, margin, crop frame, dimension lines): neutral ink, so only
+     hover and link highlights (--q-figure-accent) carry the accent on a preview */
+  --q-guide-nonprint: var(--q-paper-ink-muted);
+  --q-guide-nonprint-bench: var(--q-ink-muted);
   --q-guide-w: var(--q-border-w);
   --q-guide-dash-fold: 4 3;
   --q-guide-dash-margin: 1 3;
@@ -207,14 +208,14 @@
   --q-stage-glow: transparent;
   --q-paper-filter: none;
 
-  /* Surfaces (Light, Room: Accent): warm neutrals leaning toward --q-accent-fill in OKLab; paper stays constant */
-  --q-bg-workbench: color-mix(in oklab, #e2d8cf 91%, oklch(from var(--q-accent-fill) 0.8877 min(c, 0.1) h));
-  --q-bg-chrome: color-mix(in oklab, #f4ece4 92%, oklch(from var(--q-accent-fill) 0.9471 min(c, 0.1) h));
-  --q-bg-ribbon: color-mix(in oklab, #f5ede5 92%, oklch(from var(--q-accent-fill) 0.9502 min(c, 0.1) h));
-  --q-bg-surface: color-mix(in oklab, #f8f0e9 92%, oklch(from var(--q-accent-fill) 0.9594 min(c, 0.1) h));
-  --q-bg-surface-subtle: color-mix(in oklab, #f5ede5 92%, oklch(from var(--q-accent-fill) 0.9502 min(c, 0.1) h));
-  --q-bg-input: color-mix(in oklab, #f8f0e9 92%, oklch(from var(--q-accent-fill) 0.9594 min(c, 0.1) h));
-  --q-bg-card: color-mix(in oklab, #f2e9e1 92%, oklch(from var(--q-accent-fill) 0.9389 min(c, 0.1) h));
+  /* Surfaces (Light): warm neutrals (hue 68, warmth 2 lifted), the same for every accent; paper stays the brightest surface */
+  --q-bg-workbench: #e2d8cf;
+  --q-bg-chrome: #f4ece4;
+  --q-bg-ribbon: #f5ede5;
+  --q-bg-surface: #f8f0e9;
+  --q-bg-surface-subtle: #f5ede5;
+  --q-bg-input: #f8f0e9;
+  --q-bg-card: #f2e9e1;
   --q-bg-hover: color-mix(in srgb, var(--q-ink-primary) 8%, transparent);
   --q-bg-active: color-mix(in srgb, var(--q-ink-primary) 14%, transparent);
   --q-bg-backdrop: rgba(30, 29, 28, 0.45);
@@ -227,9 +228,12 @@
   --q-ink-muted: #575451;
   --q-ink-on-accent: #fffdf9;
 
-  /* Lines */
-  --q-border-subtle: color-mix(in oklab, #e2d8cf 91%, oklch(from var(--q-accent-fill) 0.8877 min(c, 0.1) h));
+  /* Lines: hairlines (separators, bar rules, card edges) carry the accent; strong lines stay neutral */
+  --q-border-subtle: color-mix(in oklab, #e2d8cf 70%, oklch(from var(--q-accent-fill) 0.82 min(c, 0.12) h));
   --q-border-strong: #797570;
+  /* The accent top edge of every dialog and sheet header, inside the header (both themes) */
+  --q-overlay-edge-w: 3px;
+  --q-overlay-edge: inset 0 var(--q-overlay-edge-w) 0 var(--q-accent-fill);
   --q-border-card-pool: color-mix(in oklab, var(--q-border-strong) 25%, var(--q-border-subtle));
 
   /* Accent (Light): Bright two-seed system (--q-accent for ink/lines, --q-accent-fill for fills/tints) */
@@ -241,10 +245,6 @@
   --q-accent-active-subtle: color-mix(in oklch, var(--q-accent-fill) 24%, transparent);
   --q-accent-fill-hover: color-mix(in oklch, var(--q-accent-fill) 86%, black);
   --q-accent-fill-active: color-mix(in oklch, var(--q-accent-fill) 72%, black);
-  --q-accent-wash: color-mix(in oklch, var(--q-accent-fill) 20%, transparent);
-  --q-focus-glow: color-mix(in srgb, var(--q-accent) 75%, transparent);
-  --q-focus-glow-soft: color-mix(in srgb, var(--q-accent) 22%, transparent);
-  --q-focus-glow-on-fill: color-mix(in srgb, var(--q-ink-on-accent) 82%, transparent);
   --mk-mull-glyph: color-mix(in oklch, currentColor 62%, #2a1a10);
 
   /* Semantic Status: carmine danger (hue 4) stays distinct from Bright red accent (hue 24) */
@@ -260,8 +260,8 @@
   --q-danger-fill-hover: color-mix(in oklch, var(--q-danger-fill) 86%, black);
   --q-danger-fill-active: color-mix(in oklch, var(--q-danger-fill) 72%, black);
 
-  /* Gradients: four jobs laid over flat tokens (Picked bench pool of light, bar tone, primary fill, selected row) */
-  --q-pool-lit: color-mix(in oklab, rgb(255 236 210 / 0.55) 88%, oklch(from var(--q-accent-fill) 0.9516 min(c, 0.1) h / 0.55));
+  /* Gradients: three jobs laid over flat tokens (Bench pool of light, bar tone, primary fill) */
+  --q-pool-lit: rgb(255 236 210 / 0.55);
   --q-pool-near: color-mix(in srgb, var(--q-pool-lit) 55%, transparent);
   --q-pool-edge: rgb(90 60 30 / 0.05);
   --q-grad-bench: radial-gradient(ellipse 86% 84% at 50% 46%, var(--q-pool-lit) 0%, transparent 62%, var(--q-pool-edge) 100%);
@@ -273,8 +273,10 @@
   --q-fill-shade: rgb(0 0 0 / 0.08);
   --q-grad-fill: linear-gradient(to bottom, var(--q-fill-lit), var(--q-fill-shade));
   --q-grad-primary: var(--q-grad-fill);
-  --q-grad-selected-dir: to right;
-  --q-grad-selected: linear-gradient(var(--q-grad-selected-dir), var(--q-accent-wash), transparent);
+  /* Selected row (chapters tree, book folders, volume cards, options rails): a flat accent tint
+     with a thin accent edge drawn inside the row */
+  --q-selected-bg: var(--q-accent-subtle);
+  --q-selected-edge: color-mix(in srgb, var(--q-accent) 55%, transparent);
 
   /* Elevation: float, overlay, and paper */
   --q-shadow-md: 0 4px 12px rgba(38, 37, 36, 0.1);
@@ -296,10 +298,6 @@
   /* Landing endpaper ground marks */
   --q-ground-mark: rgb(255 250 240 / 0.3);
   --q-ground-mark-strong: rgb(255 250 240 / 0.42);
-}
-
-:root:dir(rtl) {
-  --q-grad-selected-dir: to left;
 }
 
 /* Touch devices: comfortably sized controls without altering desktop fine-pointer geometry. */
@@ -373,14 +371,14 @@
 :root[data-theme='dark'] {
   color-scheme: dark;
 
-  /* Surfaces (Dark, Room: Accent): warm graphite leaning toward --q-accent-fill in OKLab; bench sits lighter under paper */
-  --q-bg-workbench: color-mix(in oklab, #3d3833 91%, oklch(from var(--q-accent-fill) 0.3441 min(c, 0.1) h));
-  --q-bg-chrome: color-mix(in oklab, #332e29 92%, oklch(from var(--q-accent-fill) 0.3048 min(c, 0.1) h));
-  --q-bg-ribbon: color-mix(in oklab, #36312c 92%, oklch(from var(--q-accent-fill) 0.3167 min(c, 0.1) h));
-  --q-bg-surface: color-mix(in oklab, #39342f 92%, oklch(from var(--q-accent-fill) 0.3285 min(c, 0.1) h));
-  --q-bg-surface-subtle: color-mix(in oklab, #35302b 92%, oklch(from var(--q-accent-fill) 0.3127 min(c, 0.1) h));
-  --q-bg-input: color-mix(in oklab, #312c27 92%, oklch(from var(--q-accent-fill) 0.2968 min(c, 0.1) h));
-  --q-bg-card: color-mix(in oklab, #45403b 92%, oklch(from var(--q-accent-fill) 0.3748 min(c, 0.1) h));
+  /* Surfaces (Dark): warm graphite (hue 64, warmth 2 lifted), the same for every accent; bench sits lighter under paper */
+  --q-bg-workbench: #3d3833;
+  --q-bg-chrome: #332e29;
+  --q-bg-ribbon: #36312c;
+  --q-bg-surface: #39342f;
+  --q-bg-surface-subtle: #35302b;
+  --q-bg-input: #312c27;
+  --q-bg-card: #45403b;
   --q-bg-hover: color-mix(in srgb, var(--q-ink-primary) 5%, transparent);
   --q-bg-active: color-mix(in srgb, var(--q-ink-primary) 8%, transparent);
   --q-bg-backdrop: rgba(12, 11, 10, 0.62);
@@ -393,7 +391,7 @@
   --q-ink-on-accent: #fffaf5;
 
   /* Lines */
-  --q-border-subtle: color-mix(in oklab, #4b453f 91%, oklch(from var(--q-accent-fill) 0.3944 min(c, 0.1) h));
+  --q-border-subtle: color-mix(in oklab, #4b453f 66%, oklch(from var(--q-accent-fill) 0.5 min(c, 0.1) h));
   --q-border-strong: #938f8a;
 
   /* Accent (Dark): salmon ink, crimson bookcloth fill */
@@ -405,9 +403,6 @@
   --q-accent-active-subtle: color-mix(in oklch, var(--q-accent-fill) 38%, transparent);
   --q-accent-fill-hover: color-mix(in oklch, var(--q-accent-fill) 93%, white);
   --q-accent-fill-active: color-mix(in oklch, var(--q-accent-fill) 86%, black);
-  --q-accent-wash: color-mix(in oklch, var(--q-accent-fill) 30%, transparent);
-  --q-focus-glow: color-mix(in srgb, var(--q-accent) 80%, transparent);
-  --q-focus-glow-soft: color-mix(in srgb, var(--q-accent) 26%, transparent);
   --mk-mull-glyph: color-mix(in oklch, currentColor 45%, #3a2418);
 
   /* Semantic Status */
@@ -424,7 +419,7 @@
   --q-danger-subtle: color-mix(in oklch, var(--q-danger-fill) 24%, transparent);
 
   /* Gradient stops (Dark) */
-  --q-pool-lit: color-mix(in oklab, rgb(240 160 80 / 0.1) 88%, oklch(from var(--q-accent-fill) 0.7703 min(c, 0.1) h / 0.1));
+  --q-pool-lit: rgb(240 160 80 / 0.1);
   --q-pool-near: color-mix(in srgb, var(--q-pool-lit) 80%, transparent);
   --q-pool-edge: rgb(0 0 0 / 0.065);
   --q-bar-lit: rgb(255 235 210 / 0.025);
@@ -443,8 +438,6 @@
   --q-tip-bg: var(--q-bg-surface);
   --q-tip-ink: var(--q-ink-primary);
   --q-tip-line: var(--q-border-strong);
-
-  --q-guide-nonprint-bench: #7ebadd;
 
   --q-ground-mark: rgb(0 0 0 / 0.12);
   --q-ground-mark-strong: rgb(0 0 0 / 0.2);
