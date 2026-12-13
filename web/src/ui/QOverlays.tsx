@@ -548,11 +548,16 @@ function syncShellAutoSheetInert(delta: 1 | -1) {
   }
 }
 
+/**
+ * Menus and lists that float over the page. A listbox that sits in the layout (an options
+ * dialog's subject rail, the tutorial's step list) is not one.
+ */
+export const FLOATING_MENU_SELECTORS =
+  '[data-q-slot="select-content"], [role="menu"], [role="listbox"][data-floating], [role="listbox"][data-open]';
+
 function hasVisibleFloatingMenu(): boolean {
   if (typeof document === 'undefined') return false;
-  const menus = document.querySelectorAll<HTMLElement>(
-    '[data-q-slot="select-content"], [role="menu"], [role="listbox"][data-floating], [role="listbox"][data-open]',
-  );
+  const menus = document.querySelectorAll<HTMLElement>(FLOATING_MENU_SELECTORS);
   for (const menu of menus) {
     if (menu.hidden) continue;
     const rect = menu.getBoundingClientRect();

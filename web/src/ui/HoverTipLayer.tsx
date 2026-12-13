@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { FLOATING_MENU_SELECTORS } from './QOverlays';
 import { useTopLayer } from './topLayer';
 import styles from './overlays.module.css';
 
@@ -44,7 +45,7 @@ function hasActiveFloatingControl(): boolean {
   if (document.querySelector(EXPANDED_POPUP_TRIGGER_SELECTORS)) return true;
   if (document.querySelector('[data-dragging]')) return true;
 
-  const menus = document.querySelectorAll<HTMLElement>('[role="listbox"], [role="menu"]');
+  const menus = document.querySelectorAll<HTMLElement>(FLOATING_MENU_SELECTORS);
   for (const menu of menus) {
     if (menu.hidden) continue;
     const rect = menu.getBoundingClientRect();
@@ -140,6 +141,8 @@ export function HoverTipLayer() {
       }
       const text = el.getAttribute('data-q-tip')?.trim();
       if (!text) return;
+      // An expanded trigger's tip would sit over the list or panel it just opened.
+      if (el.getAttribute('aria-expanded') === 'true') return;
       const box = el.getBoundingClientRect();
       if (box.width === 0 && box.height === 0) return;
       // A thin target (a line across a figure) or a large one (a whole figure) anchors its tip at
