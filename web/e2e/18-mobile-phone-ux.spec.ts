@@ -7,6 +7,7 @@ import {
   openStudio,
   startTutorialFromWelcome,
   TUTORIAL_GUIDE_SURFACES,
+  TUTORIAL_STEP_COUNT,
 } from './helpers';
 
 interface AuditReport {
@@ -384,7 +385,19 @@ test.describe('Mobile & phone UX invariants', () => {
     await expectTutorialStepDone(page, 6);
     await download;
     await expectNoticesCoverNothing(page, 'step 6 downloaded');
-    // The finish card opens by itself once step 6 is complete.
+
+    // Step 7 opens by itself and needs no shortcut: the top bar's search button opens search.
+    await step(7);
+    await expect(page.getByTestId('tutorial-finish-burst')).toHaveCount(0);
+    await expectRingOn(page, 'btn-command-palette');
+    await page.getByTestId('btn-command-palette').click();
+    await expect(page.getByTestId('command-palette')).toBeVisible();
+    await page.getByTestId('command-palette-input').fill('trim');
+    await expectRingOn(page, 'palette-item-trim');
+    await page.getByTestId('palette-item-trim').click();
+    // The finish card opens by itself once step 7 is complete, with search closed.
+    await step(8);
+    await expect(page.getByTestId('command-palette')).toHaveCount(0);
     await expect(page.getByTestId('tutorial-finish')).toBeVisible();
     await expectNoticesCoverNothing(page, 'finish card');
 
