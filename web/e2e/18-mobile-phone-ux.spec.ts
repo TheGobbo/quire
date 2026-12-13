@@ -959,12 +959,30 @@ test.describe('Mobile & phone UX invariants', () => {
     await page.getByTestId('ribbon-split-books').click();
     await expect(page.getByTestId('split-books-dialog')).toBeVisible();
 
-    // The Smart Typography notice is still up: it sits over the lower edge of Split Books' body,
-    // above its footer, where it can cover a chapter's Split here button. Hovering holds it while a
-    // button is scrolled under it; one tap on its close control clears it, and that button works.
+    // The Smart Typography notice is still up. At 412px Split Books' footer row has room beside
+    // Cancel and Apply, so the notice sits there, compact, and covers nothing in the body.
     const splitDialog = page.getByTestId('split-books-dialog');
+    const toastStack = page.getByTestId('toast-stack');
     const notice = page.locator('[data-testid="toast-stack"] > [data-q-persistent-overlay]:visible');
     await expect(notice).toHaveCount(1);
+    await notice.hover();
+    await expect(toastStack).toHaveAttribute('data-q-toast-lane', '');
+    const splitFooter = (await splitDialog.locator('[data-q-dialog-footer]').last().boundingBox())!;
+    const inRow = (await notice.boundingBox())!;
+    expect(inRow.y).toBeGreaterThanOrEqual(splitFooter.y);
+    expect(inRow.y + inRow.height).toBeLessThanOrEqual(splitFooter.y + splitFooter.height);
+    const coveredByNotice = async () =>
+      (await auditLayout(page)).occludedControls
+        .filter((c) => (c.coveredBy as unknown as { testId?: string } | null)?.testId?.startsWith('toast-'))
+        .map((c) => c.testId);
+    expect(await coveredByNotice()).toEqual([]);
+
+    // At 390px the row is too full, so the notice falls back to the lower edge of the body, where it
+    // can cover a chapter's Split here button. Hovering holds it while a button is scrolled under it;
+    // one tap on its close control clears it, and that button works.
+    await page.setViewportSize({ width: 390, height: 667 });
+    await expect(toastStack).not.toHaveAttribute('data-q-toast-lane');
+    await expect(toastStack).toHaveAttribute('data-q-toast-docked', '');
     await notice.hover();
     const underNotice = await splitDialog.evaluate((dialog, n) => {
       const noticeMiddle = n.y + n.height / 2;
@@ -988,19 +1006,14 @@ test.describe('Mobile & phone UX invariants', () => {
       return null;
     }, (await notice.boundingBox())!);
     expect(underNotice, 'a Split here button can sit under the notice').not.toBeNull();
-    await expect
-      .poll(async () =>
-        (await auditLayout(page)).occludedControls
-          .filter((c) => (c.coveredBy as unknown as { testId?: string } | null)?.testId?.startsWith('toast-'))
-          .map((c) => c.testId),
-      )
-      .toContain(underNotice);
+    await expect.poll(coveredByNotice).toContain(underNotice);
     await notice.getByRole('button', { name: 'Dismiss notification' }).click();
     await expect(notice).toHaveCount(0);
     const books = splitDialog.locator('[data-testid^="split-book-"]:not([data-testid^="split-book-warn-"])');
     const booksBefore = await books.count();
     await page.getByTestId(underNotice!).click();
     await expect(books).toHaveCount(booksBefore + 1);
+    await page.setViewportSize({ width: 412, height: 667 });
 
     const splitAudit = await auditLayout(page);
     expect(splitAudit.horizontalOverflows.filter((o) => o.testId === 'document')).toEqual([]);

@@ -160,6 +160,8 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
     const toastStack = page.getByTestId('toast-stack');
     await expect(toastStack.locator('> *')).toHaveCount(1);
     await expect(toastStack).toHaveAttribute('data-q-toast-lane', '');
+    // Measured once its entrance (a short slide up) has finished.
+    await toastStack.locator('> *').evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
     const noticeBox = (await toastStack.locator('> *').boundingBox())!;
     expect(noticeBox.y).toBeGreaterThanOrEqual(footerBox.y);
     expect(noticeBox.y + noticeBox.height).toBeLessThanOrEqual(footerBox.y + footerBox.height);
