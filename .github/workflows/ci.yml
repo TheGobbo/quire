@@ -31,10 +31,8 @@ jobs:
       - name: Format, Clippy, Tests, TS Contracts & WASM Check
         run: |
           cargo fmt --all -- --check
-          cargo clippy --locked --all --workspace --all-targets -- -D warnings
-          cargo clippy --locked -p quire-core --features ts-rs,schemars --all-targets -- -D warnings
-          cargo test --locked --all --workspace
-          cargo test --locked -p quire-core --features ts-rs --test ts_bindings
+          cargo clippy --locked --workspace --all-targets --features quire-core/ts-rs,quire-core/schemars -- -D warnings
+          cargo test --locked --workspace --features quire-core/ts-rs
           cargo check --locked --target wasm32-unknown-unknown -p quire-wasm
       - name: Detect wasm-bindgen version
         id: wbg

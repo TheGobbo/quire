@@ -39,48 +39,69 @@ const LOADED_BLOCKS = 270;
 /** The id the mock engine gives both a chapter split off at a heading and a new group. */
 const CREATED_NODE = 99;
 
-function fixtureReport(books: Record<number, number[]> = BOOKS): StructureReport {
-  const base = makeEpubReport();
-  const ids = Object.values(BOOKS).flat();
+const BASE_FIXTURE_REPORT = makeEpubReport();
+const ALL_FIXTURE_IDS = Object.values(BOOKS).flat();
+const FIXTURE_TREE = ALL_FIXTURE_IDS.map((id) => ({
+  ...BASE_FIXTURE_REPORT.tree[1],
+  id,
+  title: `Chapter ${id}`,
+  can_merge_with_previous: id > 1,
+}));
+const FIXTURE_BOILERPLATE = [
+  { node_id: 3, title: 'Chapter 3', kind: 'chapter' as const, word_count: 20, reason: 'copyright' },
+];
+const DEFAULT_FIXTURE_REPORT = buildFixtureReport(BOOKS);
+const FIXTURE_EPUB_FILE = makeFile('book.epub', EPUB_BYTES);
+const NOOP_DOWNLOAD = () => {};
+
+function buildFixtureReport(books: Record<number, number[]>): StructureReport {
   return makeEpubReport({
-    total_nodes: ids.length,
-    chapter_count: ids.length,
+    total_nodes: ALL_FIXTURE_IDS.length,
+    chapter_count: ALL_FIXTURE_IDS.length,
     undo_depth: 3,
     redo_depth: 1,
-    tree: ids.map((id) => ({
-      ...base.tree[1],
-      id,
-      title: `Chapter ${id}`,
-      can_merge_with_previous: id > 1,
-    })),
+    tree: FIXTURE_TREE,
     volumes: Object.entries(books).map(([vol, nodeIds]) => ({
-      ...base.volumes[0],
+      ...BASE_FIXTURE_REPORT.volumes[0],
       volume_id: Number(vol),
       title: `Book ${vol}`,
       first_node: nodeIds[0],
       last_node: nodeIds[nodeIds.length - 1],
       node_ids: nodeIds,
     })),
-    boilerplate_candidates: [
-      { node_id: 3, title: 'Chapter 3', kind: 'chapter', word_count: 20, reason: 'copyright' },
-    ],
+    boilerplate_candidates: FIXTURE_BOILERPLATE,
   });
 }
 
+function fixtureReport(books: Record<number, number[]> = BOOKS): StructureReport {
+  return books === BOOKS ? DEFAULT_FIXTURE_REPORT : buildFixtureReport(books);
+}
+
+const CHAPTER_BLOCKS_CACHE = new Map<number, ChapterView['blocks']>();
+function fixtureChapterBlocks(nodeId: number): ChapterView['blocks'] {
+  let blocks = CHAPTER_BLOCKS_CACHE.get(nodeId);
+  if (!blocks) {
+    const total = nodeId === LONG_CHAPTER ? LONG_CHAPTER_BLOCKS : 3;
+    blocks = Array.from({ length: total }, (_, i) => ({
+      index: i,
+      kind: 'paragraph' as const,
+      text: `Paragraph ${i} of chapter ${nodeId}.`,
+    }));
+    CHAPTER_BLOCKS_CACHE.set(nodeId, blocks);
+  }
+  return blocks;
+}
+
 function readFixtureChapter(nodeId: number, offset = 0, limit = 80): ChapterView {
-  const total = nodeId === LONG_CHAPTER ? LONG_CHAPTER_BLOCKS : 3;
-  const end = Math.min(total, offset + limit);
+  const all = fixtureChapterBlocks(nodeId);
+  const end = Math.min(all.length, offset + limit);
   return {
     node_id: nodeId,
     title: `Chapter ${nodeId}`,
     kind: 'chapter',
     word_count: 600,
-    total_blocks: total,
-    blocks: Array.from({ length: Math.max(0, end - offset) }, (_, i) => ({
-      index: offset + i,
-      kind: 'paragraph' as const,
-      text: `Paragraph ${offset + i} of chapter ${nodeId}.`,
-    })),
+    total_blocks: all.length,
+    blocks: all.slice(offset, end),
   };
 }
 
@@ -93,84 +114,88 @@ let engineUndo: Array<Record<number, number[]>> = [];
 const renumbered = (lists: number[][]) =>
   Object.fromEntries(lists.filter((ids) => ids.length > 0).map((ids, i) => [i + 1, ids]));
 
+const FIXTURE_IMAGE_DIAGNOSTIC = [makeTestImageDiagnostic()];
+
 function fixtureClient() {
   engineBooks = BOOKS;
   engineUndo = [];
-  const defaults = createMockClient();
-  return createMockClient({
-    undo: vi.fn(async () => {
-      engineBooks = engineUndo.pop() ?? engineBooks;
-      return defaults.undo();
-    }),
-    importManuscript: vi.fn(async () => fixtureReport()),
-    appendManuscript: vi.fn(async () => fixtureReport()),
-    inspectStructure: vi.fn(async () => fixtureReport(engineBooks)),
-    setPhysicalSplits: vi.fn(async (specs: Array<{ node_ids: number[] }>) => {
-      engineUndo.push(engineBooks);
-      engineBooks = renumbered(specs.map((spec) => spec.node_ids));
-      return fixtureReport(engineBooks).volumes;
-    }),
-    readChapter: vi.fn(async (nodeId: number, offset?: number, limit?: number) =>
-      readFixtureChapter(nodeId, offset, limit),
-    ),
-    replaceText: vi.fn(async (opts) => ({
-      dry_run: opts.dryRun,
-      replacements: 2,
-      affected_nodes: [LONG_CHAPTER],
-      by_node: [],
-      samples: [],
-      samples_total: 0,
-      state_version: 1,
-    })),
-    applySmartTypography: vi.fn(async (opts) => ({
-      dry_run: opts.dryRun,
-      substitutions: 2,
-      blocks_modified: 2,
-      titles_modified: 0,
-      affected_nodes: [LONG_CHAPTER],
-      by_rule: {},
-      by_node: [],
-      samples: [],
-      samples_total: 0,
-      state_version: 1,
-    })),
-    setNodeExcluded: vi.fn(async (nodeId: number, exclude: boolean) => {
-      if (exclude) {
+  const defaults = createMockClient(undefined, { spy: false });
+  return createMockClient(
+    {
+      undo: async () => {
+        engineBooks = engineUndo.pop() ?? engineBooks;
+        return defaults.undo();
+      },
+      importManuscript: async () => fixtureReport(),
+      appendManuscript: async () => fixtureReport(),
+      inspectStructure: async () => fixtureReport(engineBooks),
+      setPhysicalSplits: async (specs: Array<{ node_ids: number[] }>) => {
         engineUndo.push(engineBooks);
-        engineBooks = renumbered(
-          Object.values(engineBooks).map((ids) => ids.filter((id) => id !== nodeId)),
-        );
-      }
-      return exclude;
-    }),
-    inspectImages: vi.fn(async () => [makeTestImageDiagnostic()]),
-    compileBook: vi.fn(async (volId: number) => {
-      const nodeIds = BOOKS[volId] ?? [];
-      return {
-        diagnostics: {
-          total_pages: nodeIds.length * 4,
-          blank_verso_pages: [],
-          estimated_spine_mm: 1.2,
-          signature_plan: BASE_SIGNATURE_PLAN,
-          chapters: nodeIds.map((node_id, i) => ({
-            node_id,
-            title: `Chapter ${node_id}`,
-            start_page: i * 4 + 1,
-            end_page: i * 4 + 4,
-            page_span: 4,
-            trailing_lines: 10,
-            trailing_fill_ratio: 0.5,
-          })),
-          short_trailing_pages: [],
-          widows_and_orphans: [],
-          image_warnings: [],
-          warnings: [],
-          structured_warnings: [],
-        },
-        pdfBytes: new Uint8Array([0x25, 0x50, 0x44, 0x46]),
-      };
-    }),
-  });
+        engineBooks = renumbered(specs.map((spec) => spec.node_ids));
+        return fixtureReport(engineBooks).volumes;
+      },
+      readChapter: async (nodeId: number, offset?: number, limit?: number) =>
+        readFixtureChapter(nodeId, offset, limit),
+      replaceText: async (opts) => ({
+        dry_run: opts.dryRun,
+        replacements: 2,
+        affected_nodes: [LONG_CHAPTER],
+        by_node: [],
+        samples: [],
+        samples_total: 0,
+        state_version: 1,
+      }),
+      applySmartTypography: async (opts) => ({
+        dry_run: opts.dryRun,
+        substitutions: 2,
+        blocks_modified: 2,
+        titles_modified: 0,
+        affected_nodes: [LONG_CHAPTER],
+        by_rule: {},
+        by_node: [],
+        samples: [],
+        samples_total: 0,
+        state_version: 1,
+      }),
+      setNodeExcluded: async (nodeId: number, exclude: boolean) => {
+        if (exclude) {
+          engineUndo.push(engineBooks);
+          engineBooks = renumbered(
+            Object.values(engineBooks).map((ids) => ids.filter((id) => id !== nodeId)),
+          );
+        }
+        return exclude;
+      },
+      inspectImages: async () => FIXTURE_IMAGE_DIAGNOSTIC,
+      compileBook: async (volId: number) => {
+        const nodeIds = BOOKS[volId] ?? [];
+        return {
+          diagnostics: {
+            total_pages: nodeIds.length * 4,
+            blank_verso_pages: [],
+            estimated_spine_mm: 1.2,
+            signature_plan: BASE_SIGNATURE_PLAN,
+            chapters: nodeIds.map((node_id, i) => ({
+              node_id,
+              title: `Chapter ${node_id}`,
+              start_page: i * 4 + 1,
+              end_page: i * 4 + 4,
+              page_span: 4,
+              trailing_lines: 10,
+              trailing_fill_ratio: 0.5,
+            })),
+            short_trailing_pages: [],
+            widows_and_orphans: [],
+            image_warnings: [],
+            warnings: [],
+            structured_warnings: [],
+          },
+          pdfBytes: new Uint8Array([0x25, 0x50, 0x44, 0x46]),
+        };
+      },
+    },
+    { spy: false },
+  );
 }
 
 type Store = ReturnType<typeof createStudioStore>['store'];
@@ -198,18 +223,19 @@ async function openFixtureBook(work: Work) {
     createClient: async () => client,
     localStorage: null,
     sessionStorage: null,
-    triggerDownload: vi.fn(),
+    triggerDownload: NOOP_DOWNLOAD,
   });
-  const queue = createReplyQueue(client);
   const { store } = handle;
   const s = () => store.getState();
-  void s().connectClient();
-  await queue.drain();
-  void s().importManuscript(makeFile('book.epub', EPUB_BYTES));
-  await queue.drain();
-  void s().jumpToBlock(LONG_CHAPTER, LOADED_BLOCKS - 20);
-  await queue.drain();
+  await s().connectClient();
+  await s().importManuscript(FIXTURE_EPUB_FILE);
+  await s().jumpToBlock(LONG_CHAPTER, LOADED_BLOCKS - 20);
   s().switchCanvasView('spread');
+  while (vi.getTimerCount() > 0) {
+    vi.advanceTimersToNextTimer();
+    await Promise.resolve();
+  }
+  const queue = createReplyQueue(client);
   await queue.drain();
   if (work.before) await work.before(store, queue);
   return { handle, store, queue };

@@ -6,7 +6,6 @@ import type {
   StructureReport,
   VolumeSettingsView,
 } from '@/client/types';
-import { settle } from '@/client/testBrowserStorage';
 import { applyOptimisticTypography } from './helpers';
 import {
   BASE_SIGNATURE_PLAN,
@@ -112,7 +111,10 @@ export function makePreview(nodeId: number): ChapterPreview {
   };
 }
 
-export function createMockClient(overrides?: Partial<QuireClient>): QuireClient {
+export function createMockClient(
+  overrides?: Partial<QuireClient>,
+  opts?: { spy?: boolean },
+): QuireClient {
   let currentSettings: VolumeSettingsView = makeTestVolumeSettings();
   let currentReport = makeEpubReport();
 
@@ -129,14 +131,14 @@ export function createMockClient(overrides?: Partial<QuireClient>): QuireClient 
     },
   };
 
-  const client: QuireClient = {
+  const defaults: QuireClient = {
     info,
-    init: vi.fn(async () => info),
-    closeProject: vi.fn(async () => undefined),
-    importManuscript: vi.fn(async () => currentReport),
-    importManuscripts: vi.fn(async () => currentReport),
-    appendManuscript: vi.fn(async () => currentReport),
-    importPdf: vi.fn(async () =>
+    init: async () => info,
+    closeProject: async () => undefined,
+    importManuscript: async () => currentReport,
+    importManuscripts: async () => currentReport,
+    appendManuscript: async () => currentReport,
+    importPdf: async () =>
       makeEpubReport({
         source_kind: 'pdf',
         capabilities: {
@@ -156,15 +158,14 @@ export function createMockClient(overrides?: Partial<QuireClient>): QuireClient 
           mixed_page_sizes: false,
         },
       }),
-    ),
-    loadProjectArchive: vi.fn(async () => currentReport),
-    exportProjectArchive: vi.fn(async () => new Uint8Array([1, 2, 3])),
-    exportProjectArchiveWithReport: vi.fn(async () => ({
+    loadProjectArchive: async () => currentReport,
+    exportProjectArchive: async () => new Uint8Array([1, 2, 3]),
+    exportProjectArchiveWithReport: async () => ({
       bytes: new Uint8Array([1, 2, 3]),
       warnings: [],
       structured_warnings: [],
-    })),
-    exportManuscript: vi.fn(async (args) => ({
+    }),
+    exportManuscript: async (args) => ({
       format: args.format,
       filename_ext:
         args.format === 'epub'
@@ -186,32 +187,32 @@ export function createMockClient(overrides?: Partial<QuireClient>): QuireClient 
       warnings: [],
       structured_warnings: [],
       bytes: new Uint8Array([0x50, 0x4b, 0x03, 0x04]),
-    })),
-    exportPreset: vi.fn(async (args) => ({
+    }),
+    exportPreset: async (args) => ({
       name: args?.name ?? 'Craft Preset',
       preset_json: JSON.stringify({ schema_version: 1, name: args?.name ?? 'Craft Preset' }),
       bytes: 48,
       warnings: [],
       structured_warnings: [],
-    })),
-    applyPreset: vi.fn(async (_presetJson, opts) => ({
+    }),
+    applyPreset: async (_presetJson, applyOpts) => ({
       preset_name: 'Craft Preset',
-      volumes_updated: opts?.volumeId ? [opts.volumeId] : [1],
-      direction_applied: Boolean(opts?.applyDirection),
+      volumes_updated: applyOpts?.volumeId ? [applyOpts.volumeId] : [1],
+      direction_applied: Boolean(applyOpts?.applyDirection),
       pdf_imposition_only: false,
       state_version: 2,
       warnings: [],
       structured_warnings: [],
-    })),
-    stageReplaceManuscript: vi.fn(async (_filename, _bytes, opts) => ({
+    }),
+    stageReplaceManuscript: async (_filename, _bytes, replaceOpts) => ({
       stage_id: 'replace-1',
       state_version: 1,
       source_digest: 'a'.repeat(64),
       options: {
-        preserve_nudges: Boolean(opts?.preserve_nudges),
-        image_conflict_policy: opts?.image_conflict_policy ?? 'preserve_quire_replaced',
-        chrome_asset_policy: opts?.chrome_asset_policy ?? 'promote_to_custom',
-        structure_policy: opts?.structure_policy ?? 'auto',
+        preserve_nudges: Boolean(replaceOpts?.preserve_nudges),
+        image_conflict_policy: replaceOpts?.image_conflict_policy ?? 'preserve_quire_replaced',
+        chrome_asset_policy: replaceOpts?.chrome_asset_policy ?? 'promote_to_custom',
+        structure_policy: replaceOpts?.structure_policy ?? 'auto',
       },
       before_chapters: 2,
       after_chapters: 3,
@@ -246,15 +247,15 @@ export function createMockClient(overrides?: Partial<QuireClient>): QuireClient 
       undo_warning: null,
       import_warnings: [],
       structured_import_warnings: [],
-    })),
-    applyReplaceManuscript: vi.fn(async () => currentReport),
-    discardReplaceManuscript: vi.fn(async (_stageId?: string) => true),
-    inspectStructure: vi.fn(async () => currentReport),
-    readChapter: vi.fn(async (nodeId: number) => makeChapter(nodeId)),
-    editBlock: vi.fn(async () => ({ changed: true, warnings: [] })),
-    deleteBlock: vi.fn(async () => undefined),
-    deleteBlocks: vi.fn(async (_n: number, indices: number[]) => indices.length),
-    replaceText: vi.fn(async () => ({
+    }),
+    applyReplaceManuscript: async () => currentReport,
+    discardReplaceManuscript: async (_stageId?: string) => true,
+    inspectStructure: async () => currentReport,
+    readChapter: async (nodeId: number) => makeChapter(nodeId),
+    editBlock: async () => ({ changed: true, warnings: [] }),
+    deleteBlock: async () => undefined,
+    deleteBlocks: async (_n: number, indices: number[]) => indices.length,
+    replaceText: async () => ({
       dry_run: true,
       replacements: 0,
       affected_nodes: [],
@@ -262,8 +263,8 @@ export function createMockClient(overrides?: Partial<QuireClient>): QuireClient 
       samples: [],
       samples_total: 0,
       state_version: 0,
-    })),
-    applySmartTypography: vi.fn(async () => ({
+    }),
+    applySmartTypography: async () => ({
       dry_run: true,
       substitutions: 0,
       blocks_modified: 0,
@@ -274,8 +275,8 @@ export function createMockClient(overrides?: Partial<QuireClient>): QuireClient 
       samples: [],
       samples_total: 0,
       state_version: 0,
-    })),
-    undo: vi.fn(async () => {
+    }),
+    undo: async () => {
       currentReport = { ...currentReport, undo_depth: Math.max(0, currentReport.undo_depth - 1) };
       return {
         reverted_action: 'set_typography',
@@ -283,8 +284,8 @@ export function createMockClient(overrides?: Partial<QuireClient>): QuireClient 
         remaining_undo_depth: currentReport.undo_depth,
         redo_depth: 1,
       };
-    }),
-    redo: vi.fn(async () => {
+    },
+    redo: async () => {
       currentReport = { ...currentReport, undo_depth: currentReport.undo_depth + 1 };
       return {
         reapplied_action: 'set_typography',
@@ -292,43 +293,43 @@ export function createMockClient(overrides?: Partial<QuireClient>): QuireClient 
         undo_depth: currentReport.undo_depth,
         remaining_redo_depth: 0,
       };
+    },
+    autoSplitVolumes: async () => currentReport.volumes,
+    previewAutoSplits: async () => ({
+      dry_run: true,
+      volumes: currentReport.volumes,
+      leaves: [],
+      state_version: 0,
+      bounds: TEST_CONTRACT_BOUNDS,
     }),
-    autoSplitVolumes: vi.fn(async () => currentReport.volumes),
-    previewAutoSplits: vi.fn(async () => ({
+    setPhysicalSplits: async () => currentReport.volumes,
+    previewPhysicalSplits: async () => ({
       dry_run: true,
       volumes: currentReport.volumes,
       leaves: [],
       state_version: 0,
       bounds: TEST_CONTRACT_BOUNDS,
-    })),
-    setPhysicalSplits: vi.fn(async () => currentReport.volumes),
-    previewPhysicalSplits: vi.fn(async () => ({
-      dry_run: true,
-      volumes: currentReport.volumes,
-      leaves: [],
-      state_version: 0,
-      bounds: TEST_CONTRACT_BOUNDS,
-    })),
-    setNodeExcluded: vi.fn(async () => true),
-    organizeLiteraryGroup: vi.fn(async () => 99),
-    ungroupLiterary: vi.fn(async () => 2),
-    updateNode: vi.fn(async () => undefined),
-    mergeLiteraryWithPrevious: vi.fn(async (nodeId: number) => ({
+    }),
+    setNodeExcluded: async () => true,
+    organizeLiteraryGroup: async () => 99,
+    ungroupLiterary: async () => 2,
+    updateNode: async () => undefined,
+    mergeLiteraryWithPrevious: async (nodeId: number) => ({
       merged_node_id: nodeId,
       target_node_id: nodeId - 1,
-    })),
-    splitLiteraryAtHeading: vi.fn(async (nodeId: number) => ({
+    }),
+    splitLiteraryAtHeading: async (nodeId: number) => ({
       original_node_id: nodeId,
       created_node_id: 99,
       title: 'Second Half',
-    })),
-    getVolumeSettings: vi.fn(async () => currentSettings),
-    setTypography: vi.fn(async (_volId, patch) => {
+    }),
+    getVolumeSettings: async () => currentSettings,
+    setTypography: async (_volId, patch) => {
       currentSettings = applyOptimisticTypography(currentSettings, patch);
       currentReport = { ...currentReport, undo_depth: Math.min(30, currentReport.undo_depth + 1) };
       return currentSettings;
-    }),
-    previewTypographyImpact: vi.fn(async (volId) => ({
+    },
+    previewTypographyImpact: async (volId) => ({
       volume_id: volId,
       state_version: currentSettings.state_version,
       before_pages: 8,
@@ -342,14 +343,12 @@ export function createMockClient(overrides?: Partial<QuireClient>): QuireClient 
       estimated_spine_mm: 1.2,
       estimated_signature_plan: BASE_SIGNATURE_PLAN,
       book_pages: [],
-    })),
-    setImposition: vi.fn(async () => currentSettings),
-    inspectImages: vi.fn(async () => []),
-    configureImage: vi.fn(async () => undefined),
-    replaceBookAsset: vi.fn(async (assetId: string) =>
-      makeTestImageDiagnostic({ asset_id: assetId }),
-    ),
-    stageBookAssetBatchZip: vi.fn(async (_filename, _bytes, volId = 1) => ({
+    }),
+    setImposition: async () => currentSettings,
+    inspectImages: async () => [],
+    configureImage: async () => undefined,
+    replaceBookAsset: async (assetId: string) => makeTestImageDiagnostic({ asset_id: assetId }),
+    stageBookAssetBatchZip: async (_filename, _bytes, volId = 1) => ({
       batch_id: 'batch-1',
       volume_id: volId,
       state_version: currentSettings.state_version,
@@ -365,8 +364,8 @@ export function createMockClient(overrides?: Partial<QuireClient>): QuireClient 
       projected_delta_bytes: 0,
       over_limit_bytes: 0,
       rows: [],
-    })),
-    stageBookAssetBatchFiles: vi.fn(async (_files, volId = 1) => ({
+    }),
+    stageBookAssetBatchFiles: async (_files, volId = 1) => ({
       batch_id: 'batch-1',
       volume_id: volId,
       state_version: currentSettings.state_version,
@@ -382,18 +381,18 @@ export function createMockClient(overrides?: Partial<QuireClient>): QuireClient 
       projected_delta_bytes: 0,
       over_limit_bytes: 0,
       rows: [],
-    })),
-    applyBookAssetBatch: vi.fn(async () => ({
+    }),
+    applyBookAssetBatch: async () => ({
       replaced_count: 0,
       replaced_asset_ids: [],
       diagnostics: [],
       state_version: currentSettings.state_version,
-    })),
-    discardBookAssetBatch: vi.fn(async () => true),
-    exportBookAssetsZip: vi.fn(async () => new Uint8Array([0x50, 0x4b, 0x03, 0x04])),
-    getAssetBytes: vi.fn(async () => ({ mime: 'image/png', bytes: new Uint8Array([1]) })),
-    previewChapterSvg: vi.fn(async (_volId, nodeId) => makePreview(nodeId ?? 1)),
-    compileBook: vi.fn(async () => ({
+    }),
+    discardBookAssetBatch: async () => true,
+    exportBookAssetsZip: async () => new Uint8Array([0x50, 0x4b, 0x03, 0x04]),
+    getAssetBytes: async () => ({ mime: 'image/png', bytes: new Uint8Array([1]) }),
+    previewChapterSvg: async (_volId, nodeId) => makePreview(nodeId ?? 1),
+    compileBook: async () => ({
       diagnostics: {
         total_pages: 8,
         blank_verso_pages: [],
@@ -407,14 +406,14 @@ export function createMockClient(overrides?: Partial<QuireClient>): QuireClient 
         structured_warnings: [],
       },
       pdfBytes: new Uint8Array([0x25, 0x50, 0x44, 0x46]),
-    })),
-    imposePdf: vi.fn(async () => ({
+    }),
+    imposePdf: async () => ({
       pdfBytes: new Uint8Array([0x25, 0x50, 0x44, 0x46]),
       warnings: [],
       outputPdfPages: 4,
       plan: BASE_SIGNATURE_PLAN,
-    })),
-    previewImposition: vi.fn(async () => ({
+    }),
+    previewImposition: async () => ({
       sheet: {
         sheet_w: 297,
         sheet_h: 210,
@@ -455,11 +454,11 @@ export function createMockClient(overrides?: Partial<QuireClient>): QuireClient 
         creep_step_mm: 0,
       },
       structured_warnings: [],
-    })),
-    exportAllSignaturesZip: vi.fn(async () => new Uint8Array([0x50, 0x4b])),
-    exportTestPrintPdf: vi.fn(async () => new Uint8Array([0x25, 0x50, 0x44, 0x46])),
-    calibrationSheetPdf: vi.fn(async () => new Uint8Array([0x25, 0x50, 0x44, 0x46])),
-    nudgeTrailingPages: vi.fn(async () => ({
+    }),
+    exportAllSignaturesZip: async () => new Uint8Array([0x50, 0x4b]),
+    exportTestPrintPdf: async () => new Uint8Array([0x25, 0x50, 0x44, 0x46]),
+    calibrationSheetPdf: async () => new Uint8Array([0x25, 0x50, 0x44, 0x46]),
+    nudgeTrailingPages: async () => ({
       dry_run: true,
       volume_id: 1,
       before_pages: 8,
@@ -470,27 +469,38 @@ export function createMockClient(overrides?: Partial<QuireClient>): QuireClient 
       after_short_trailing: 0,
       actions: [],
       state_version: 0,
-    })),
-    listLocalAssets: vi.fn(async () => ({
+    }),
+    listLocalAssets: async () => ({
       fonts: [],
       initials: [],
       ornaments: [],
       pages: [],
       loaded_font_families: ['EB Garamond'],
       quarantined_fonts: [],
-    })),
-    reenableQuarantinedFont: vi.fn(async () => true),
-    registerUserFont: vi.fn(async (filename: string) => ({
+    }),
+    reenableQuarantinedFont: async () => true,
+    registerUserFont: async (filename: string) => ({
       families: ['EB Garamond'],
       filenames: [filename],
       skippedVariableCount: 0,
-    })),
-    registerCraftAsset: vi.fn(async () => undefined),
-    getTraces: vi.fn(async () => []),
-    dispose: vi.fn(async () => undefined),
-    ...overrides,
+    }),
+    registerCraftAsset: async () => undefined,
+    getTraces: async () => [],
+    dispose: async () => undefined,
   };
-  return client;
+
+  if (opts?.spy !== false) {
+    const slots = defaults as unknown as Record<string, unknown>;
+    for (const key of Object.keys(slots)) {
+      if (key === 'info' || (overrides && key in overrides)) continue;
+      const val = slots[key];
+      if (typeof val === 'function') {
+        slots[key] = vi.fn(val as (...args: unknown[]) => unknown);
+      }
+    }
+  }
+
+  return overrides ? { ...defaults, ...overrides } : defaults;
 }
 
 export function makeFile(name: string, bytes: number[] | string): File {
@@ -543,8 +553,9 @@ export function createReplyQueue(client: QuireClient) {
   const quiesce = async () => {
     for (;;) {
       const before = calls.length;
-      await settle();
-      await settle();
+      for (let i = 0; i < 12; i += 1) {
+        await Promise.resolve();
+      }
       if (calls.length === before) return;
     }
   };
@@ -557,8 +568,8 @@ export function createReplyQueue(client: QuireClient) {
   };
 
   /** Lands the next reply or timer. Resolves false once nothing is left to land. */
-  const step = async (): Promise<boolean> => {
-    await quiesce();
+  const stepInternal = async (alreadyQuiesced: boolean): Promise<boolean> => {
+    if (!alreadyQuiesced) await quiesce();
     const next = pending.findIndex((p) => !held.has(p.index));
     if (next >= 0) {
       await deliverAt(next);
@@ -576,6 +587,8 @@ export function createReplyQueue(client: QuireClient) {
     return false;
   };
 
+  const step = (): Promise<boolean> => stepInternal(false);
+
   return {
     calls: calls as readonly QueuedCall[],
     /** Lets the store run to its next await without landing anything. */
@@ -584,7 +597,9 @@ export function createReplyQueue(client: QuireClient) {
     /** Lands replies and timers until nothing is left; returns how many steps that took. */
     drain: async (limit = 10_000): Promise<number> => {
       let steps = 0;
-      while (await step()) {
+      let quiesced = false;
+      while (await stepInternal(quiesced)) {
+        quiesced = true;
         steps += 1;
         if (steps > limit) {
           throw new Error(`the store still had replies or timers after ${limit} steps`);

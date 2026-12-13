@@ -1,5 +1,3 @@
-#![cfg(feature = "ts-rs")]
-
 use std::fs;
 use std::path::PathBuf;
 

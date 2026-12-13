@@ -1,11 +1,16 @@
+import os from 'node:os';
 import { defineConfig, devices } from '@playwright/test';
 
 const recordAll = process.env.QUIRE_E2E_RECORD === '1';
+const defaultWorkers = Math.min(6, Math.max(2, Math.floor(os.cpus().length / 2)));
+const workers = process.env.QUIRE_E2E_WORKERS
+  ? Math.max(1, Number.parseInt(process.env.QUIRE_E2E_WORKERS, 10) || 1)
+  : defaultWorkers;
 
 export default defineConfig({
   testDir: './e2e',
-  fullyParallel: false,
-  workers: 1,
+  fullyParallel: true,
+  workers,
   retries: 0,
   timeout: 120_000,
   expect: {
@@ -34,6 +39,7 @@ export default defineConfig({
       name: 'local-native',
       use: {
         ...devices['Desktop Chrome'],
+        // Overridden per Playwright worker by the isolated server fixture in `e2e/test.ts`.
         baseURL: 'http://127.0.0.1:7429',
       },
     },
@@ -43,15 +49,6 @@ export default defineConfig({
       command: 'pnpm preview --host 127.0.0.1 --port 4173 --strictPort',
       url: 'http://127.0.0.1:4173',
       reuseExistingServer: !process.env.CI,
-      timeout: 30_000,
-    },
-    {
-      // Every test empties this library (see `e2e/test.ts`), so the run always starts its own
-      // server on a throwaway data directory and never reuses one a person started by hand.
-      command:
-        'rm -rf /tmp/quire-e2e-data && mkdir -p /tmp/quire-e2e-data && QUIRE_DATA_DIR=/tmp/quire-e2e-data ../target/debug/quire serve --host 127.0.0.1 --port 7429',
-      url: 'http://127.0.0.1:7429/health',
-      reuseExistingServer: false,
       timeout: 30_000,
     },
   ],

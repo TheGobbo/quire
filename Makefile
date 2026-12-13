@@ -58,14 +58,12 @@ dev-web: web/node_modules ## Run Vite dev server for Studio frontend
 	cd web && pnpm dev
 
 ts-bindings: ## Regenerate TypeScript contracts in web/src/client/generated/core.ts from quire-core
-	QUIRE_UPDATE_TS_BINDINGS=1 cargo test -p quire-core --features ts-rs --test ts_bindings
+	QUIRE_UPDATE_TS_BINDINGS=1 cargo test -p quire-core --features ts-rs --test suite ts_bindings
 
 check-rust: ## Run Rust fmt check, clippy (-D warnings), tests, TS contract check, and wasm32 typecheck (no release WASM build)
 	cargo fmt --all -- --check
-	cargo clippy --all --workspace --all-targets -- -D warnings
-	cargo clippy -p quire-core --features ts-rs,schemars --all-targets -- -D warnings
-	cargo test --all --workspace
-	cargo test -p quire-core --features ts-rs --test ts_bindings
+	cargo clippy --workspace --all-targets --features quire-core/ts-rs,quire-core/schemars -- -D warnings
+	cargo test --workspace --features quire-core/ts-rs
 	cargo check --target wasm32-unknown-unknown -p quire-wasm
 
 web/src/wasm-pkg/quire_wasm.d.ts:

@@ -1,4 +1,4 @@
-mod common;
+use crate::common;
 
 use quire_core::archive::export_project_archive;
 use quire_core::command::CoreCommand;
