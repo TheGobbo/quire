@@ -777,6 +777,14 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await page.keyboard.press('Escape');
     await expect(assets.getByTestId('dialog-dirty-guard')).toBeVisible();
 
+    // The import's notice can still be up (the native runtime gets here quickly): it floats over the
+    // dialog body (e2e 18 states that), and this audit is about the guard bar, so it is cleared first.
+    const dismissNotice = page.getByTestId('toast-stack').getByRole('button', { name: 'Dismiss notification' });
+    for (let i = 0; i < 6 && (await dismissNotice.first().isVisible()); i++) {
+      await dismissNotice.first().click({ timeout: 2_000 }).catch(() => undefined);
+    }
+    await expect(page.locator('[data-testid="toast-stack"] > *')).toHaveCount(0);
+
     await page.emulateMedia({ reducedMotion: 'reduce' });
     for (const theme of ['light', 'dark'] as const) {
       await page.evaluate((t) => {
