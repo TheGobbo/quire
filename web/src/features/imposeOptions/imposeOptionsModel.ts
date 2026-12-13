@@ -297,3 +297,17 @@ export function snapCreepMm(mm: number): number {
   const micro = Math.round(Math.abs(mm) * 1e6);
   return Math.sign(mm) * (Math.round(micro / 1000) / 1000);
 }
+
+/**
+ * Leaves Impose Options once its text drafts have flushed, unless it closed meanwhile (Escape or
+ * Close while a commit was still out): leaving then would open the Map, whose return reopens the
+ * dialog the user had just closed.
+ */
+export async function leaveAfterFlush(
+  flush: () => Promise<void>,
+  stillOpen: () => boolean,
+  leave: () => void,
+): Promise<void> {
+  await flush();
+  if (stillOpen()) leave();
+}

@@ -30,6 +30,7 @@ import {
   type ImposePreviewSide,
   type ImposePreviewTab,
   isImposeOptionsAtDefaults,
+  leaveAfterFlush,
   parseCustomSigDraft,
   PRESET_PERFECT_SHEETS,
   PRESET_STANDARD_SHEETS,
@@ -451,14 +452,17 @@ export function ImposeOptionsDialog() {
   // Valid entries apply on the way out; a refused one asks first (Discard / Keep editing), as Close
   // does, so the Map and a jump from it never drop it without a word.
   const handleOpenSignaturesMap = useCallback(
-    async (dialog: QDialogActions) => {
-      await flushAllTextDrafts();
-      dialog.requestGuard(() => {
-        setSignaturesDialogOpen(true, { returnToImposeOptions: true });
-        setImposeOptionsOpen(false);
-      });
-    },
-    [flushAllTextDrafts, setSignaturesDialogOpen, setImposeOptionsOpen],
+    (dialog: QDialogActions) =>
+      leaveAfterFlush(
+        flushAllTextDrafts,
+        () => storeApi.getState().activeModal?.kind === 'imposeOptions',
+        () =>
+          dialog.requestGuard(() => {
+            setSignaturesDialogOpen(true, { returnToImposeOptions: true });
+            setImposeOptionsOpen(false);
+          }),
+      ),
+    [flushAllTextDrafts, storeApi, setSignaturesDialogOpen, setImposeOptionsOpen],
   );
 
   const planWarnings = useMemo(
