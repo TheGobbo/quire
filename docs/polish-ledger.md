@@ -131,6 +131,7 @@ for a lease before editing one, and reports when it is released.
 
 | File or folder | Held by | Since | For |
 |---|---|---|---|
+| `web/src/ui/options/useOptionsState.ts`, `QOptionsDialog.tsx`, `QOptionsSheet.tsx`, `QOptionsField.tsx`, `options.module.css` | G-BOOKOPT | 2026-12-12 | a preview click must reach a field that is shown, and the row it jumps to must show it, in every options dialog |
 | `web/src/ui/QButton.tsx`, `web/src/ui/buttons.module.css`, `web/src/ui/layoutAudit.ts` | G-ALIGN | 2026-12-12 | the off-centre button label and the audit that keeps labels centred |
 | `web/src/features/tutorial/**` (own path) | G-TUTORIAL | 2026-12-12 | behaviour candidates for the ring and the celebration: temporary `data-polish-tutorial-ring-*` reads in `ringPolish.ts` and `data-polish-tutorial-finish-timing` in `finishPolish.ts`, working tree only |
 | `web/src/features/illustrations/**` (own path) | G-ILLUS | 2026-12-12 | behaviour candidates for the phone DPI readout: temporary `data-polish-illus-phone-dpi` read, working tree only |
