@@ -1,9 +1,27 @@
-import { Tree, TreeGroup, TreeItem, TreeItemIndicator, TreeItemLabel } from '@ui-sdk/react/tree';
+import {
+  Tree,
+  TreeItem,
+  TreeItemIndicator,
+  TreeItemLabel,
+  visibleTreeRows,
+  type TreeItemData,
+} from '@ui-sdk/react/tree';
 import { ChevronRight } from './icons';
-import React from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
+import { rowOffsets, windowRange } from './windowRange';
 import styles from './navigation.module.css';
 
-export interface QTreeProps {
+/** One node of a `QTree`: its value, the label type-ahead matches, and its children if a branch. */
+export interface QTreeNode extends TreeItemData {
+  children?: QTreeNode[];
+}
+
+export interface QTreeProps<N extends QTreeNode = QTreeNode> {
+  /** The whole hierarchy, collapsed branches included, so keys, type-ahead and ARIA know every row. */
+  items: N[];
+  /** Renders one row, a `QTreeItem` for `node`. Only rows in or near the viewport render. */
+  renderItem: (node: N) => React.ReactNode;
   value: string | null;
   onChange: (value: string | null) => void;
   /** Fires on every click/Enter, even when clicking the already-selected item. */
@@ -12,10 +30,34 @@ export interface QTreeProps {
   onExpandedChange?: (expanded: string[]) => void;
   ariaLabel: string;
   testId?: string;
-  children: React.ReactNode;
 }
 
-export function QTree({
+/** Rows mounted above and below the viewport, so arrow keys and short scrolls find them ready. */
+const OVERSCAN = 12;
+/** One-line row height when the `--q-tree-row-h` token cannot be read (server render). */
+const FALLBACK_ROW_PX = 28;
+
+const EMPTY: string[] = [];
+
+function scrollParentOf(el: HTMLElement): HTMLElement | null {
+  for (let cur = el.parentElement; cur; cur = cur.parentElement) {
+    const { overflowY } = getComputedStyle(cur);
+    if (overflowY === 'auto' || overflowY === 'scroll') return cur;
+  }
+  return null;
+}
+
+/**
+ * A tree that mounts only the rows near the viewport of the scroll box it sits in, so a book of
+ * thousands of chapters costs the DOM a screenful of rows. The tree gets the whole hierarchy as
+ * data, so keyboard movement, type-ahead and `aria-level` / `aria-setsize` / `aria-posinset`
+ * cover rows that are not mounted. Rows are flat in the DOM and indent by `--tree-level`. The
+ * selected row and the focused row stay mounted wherever they are, so the tab stop and focus
+ * survive a scroll.
+ */
+export function QTree<N extends QTreeNode>({
+  items,
+  renderItem,
   value,
   onChange,
   onActivate,
@@ -23,22 +65,204 @@ export function QTree({
   onExpandedChange,
   ariaLabel,
   testId,
-  children,
-}: QTreeProps) {
+}: QTreeProps<N>) {
+  const open = expanded ?? EMPTY;
+  const rows = useMemo(() => visibleTreeRows(items, open), [items, open]);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const scrollerRef = useRef<HTMLElement | null>(null);
+
+  // A row is one line tall (the row height token) unless its title wraps on a narrow pane. Only
+  // rows measured at another height are kept, so scrolling through one-line rows re-lays nothing.
+  const [rowPx, setRowPx] = useState(FALLBACK_ROW_PX);
+  const rowPxRef = useRef(rowPx);
+  const [heights, setHeights] = useState<ReadonlyMap<string, number>>(() => new Map());
+  const [rowObserver] = useState(() =>
+    typeof ResizeObserver === 'undefined'
+      ? null
+      : new ResizeObserver((entries) =>
+          setHeights((prev) => {
+            let next: Map<string, number> | null = null;
+            for (const entry of entries) {
+              const el = entry.target as HTMLElement;
+              const key = el.dataset.qTreeRow;
+              const h = entry.borderBoxSize?.[0]?.blockSize ?? el.getBoundingClientRect().height;
+              if (key === undefined || h <= 0) continue;
+              const plain = Math.abs(h - rowPxRef.current) < 0.5;
+              if (plain ? !(next ?? prev).has(key) : (next ?? prev).get(key) === h) continue;
+              next ??= new Map(prev);
+              if (plain) next.delete(key);
+              else next.set(key, h);
+            }
+            return next ?? prev;
+          }),
+        ),
+  );
+  useEffect(() => () => rowObserver?.disconnect(), [rowObserver]);
+  const observeRow = useCallback(
+    (el: HTMLDivElement | null) => {
+      if (!el || !rowObserver) return;
+      rowObserver.observe(el);
+      return () => rowObserver.unobserve(el);
+    },
+    [rowObserver],
+  );
+
+  // The stylesheet's gap sits between top-level rows only, as it did between nested groups.
+  const [gap, setGap] = useState(0);
+  const gapBefore = useCallback(
+    (i: number) => (i > 0 && rows[i].level === 1 ? gap : 0),
+    [rows, gap],
+  );
+  const offsets = useMemo(
+    () =>
+      rowOffsets(rows.length, (i) => (heights.get(rows[i].item.value) ?? rowPx) + gapBefore(i), rowPx),
+    [rows, heights, rowPx, gapBefore],
+  );
+
+  const [range, setRange] = useState(() => windowRange(offsets, 0, 0, OVERSCAN * 2));
+  const offsetsRef = useRef(offsets);
+  const updateRange = useCallback(() => {
+    const body = bodyRef.current;
+    const scroller = scrollerRef.current;
+    if (!body) return;
+    const top = scroller ? scroller.getBoundingClientRect().top - body.getBoundingClientRect().top : 0;
+    const height = scroller ? scroller.clientHeight : window.innerHeight;
+    const next = windowRange(offsetsRef.current, top, height, OVERSCAN);
+    setRange((prev) => (prev.first === next.first && prev.last === next.last ? prev : next));
+  }, []);
+
+  useLayoutEffect(() => {
+    const body = bodyRef.current;
+    if (!body) return;
+    const scroller = scrollParentOf(body);
+    scrollerRef.current = scroller;
+    const root = body.parentElement;
+    // The row height token and the gap change with the layout (a phone has taller rows).
+    const readLayout = () => {
+      if (!root) return;
+      const style = getComputedStyle(root);
+      setGap(Number.parseFloat(style.rowGap) || 0);
+      const px = Number.parseFloat(style.getPropertyValue('--q-tree-row-h')) || FALLBACK_ROW_PX;
+      rowPxRef.current = px;
+      setRowPx(px);
+    };
+    readLayout();
+    const observer = new ResizeObserver(() => {
+      readLayout();
+      updateRange();
+    });
+    // Anything above the tree inside the scroll box that grows or shrinks (a folder closing, a
+    // branch of another tree collapsing) resizes one of these ancestors and moves the tree, so
+    // the rows in view are worked out again whatever moved it.
+    for (let el: HTMLElement | null = body; el && el !== scroller; el = el.parentElement) {
+      observer.observe(el);
+    }
+    if (scroller) observer.observe(scroller);
+    const target = scroller ?? window;
+    target.addEventListener('scroll', updateRange, { passive: true });
+    return () => {
+      observer.disconnect();
+      target.removeEventListener('scroll', updateRange);
+    };
+  }, [updateRange]);
+
+  // Offsets move when rows expand, collapse or get measured: the same scroll shows other rows.
+  useLayoutEffect(() => {
+    offsetsRef.current = offsets;
+    updateRange();
+  }, [offsets, updateRange]);
+
+  const [focused, setFocused] = useState<string | null>(null);
+  const indexOf = useMemo(() => {
+    const map = new Map<string, number>();
+    rows.forEach((row, i) => map.set(row.item.value, i));
+    return map;
+  }, [rows]);
+
+  const first = Math.min(range.first, rows.length);
+  const last = Math.min(range.last, rows.length);
+  const mounted: number[] = [];
+  for (const key of [value, focused]) {
+    const i = key === null ? undefined : indexOf.get(key);
+    if (i !== undefined && (i < first || i >= last) && !mounted.includes(i)) mounted.push(i);
+  }
+  for (let i = first; i < last; i += 1) mounted.push(i);
+  // Document order is row order, so a screen reader and Tab meet the rows as they show.
+  mounted.sort((a, b) => a - b);
+
+  /** Scrolls row `index` into view and mounts the rows around it. */
+  const revealRow = (index: number) => {
+    const body = bodyRef.current;
+    const scroller = scrollerRef.current;
+    if (!body || !scroller || index < 0 || index >= rows.length) return;
+    const viewTop = scroller.getBoundingClientRect().top;
+    const bodyTop = body.getBoundingClientRect().top;
+    const rowTop = bodyTop + offsets[index] + gapBefore(index);
+    const rowBottom = bodyTop + offsets[index + 1];
+    if (rowTop < viewTop) scroller.scrollTop -= viewTop - rowTop;
+    else if (rowBottom > viewTop + scroller.clientHeight)
+      scroller.scrollTop += rowBottom - (viewTop + scroller.clientHeight);
+    updateRange();
+  };
+
+  /**
+   * ArrowRight on an open branch: the tree library focuses the first of the branch's children
+   * that is mounted, which in a long branch scrolled away is not its first child. So that child
+   * is scrolled into view and mounted before the library handles the key, under the conditions
+   * the library steps into a branch (no Alt, Ctrl or Meta). Every other key the library moves by
+   * goes to the row it works out from the tree data, and `onHighlight` mounts that row.
+   */
+  const onKeyDownCapture = (event: React.KeyboardEvent<HTMLElement>) => {
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
+    const forward = getComputedStyle(event.currentTarget).direction === 'rtl' ? 'ArrowLeft' : 'ArrowRight';
+    if (event.key !== forward) return;
+    const slot = (event.target as HTMLElement).closest<HTMLElement>('[data-q-tree-row]');
+    const index = slot ? indexOf.get(slot.dataset.qTreeRow ?? '') : undefined;
+    if (index === undefined) return;
+    const row = rows[index];
+    const child = index + 1;
+    if (row.item.children === undefined || !open.includes(row.item.value) || child >= rows.length) return;
+    if (child >= first && child < last) return;
+    flushSync(() => revealRow(child));
+  };
+
   return (
     <Tree
       mode="single"
+      items={items}
       value={value}
       onValueChange={(next) => onChange(typeof next === 'string' ? next : null)}
       onAction={onActivate ? (key) => onActivate(key) : undefined}
-      expanded={expanded}
+      expanded={open}
       onExpandedChange={onExpandedChange ? (next) => onExpandedChange(next) : undefined}
+      // The keyboard moved focus (type-ahead included): scroll to that row and mount it.
+      onHighlight={(_value: string, { index }: { index: number }) => revealRow(index)}
+      onKeyDownCapture={onKeyDownCapture}
       aria-label={ariaLabel}
       data-testid={testId}
       data-q-slot="tree"
       className={styles.treeRoot}
+      onFocus={(e: React.FocusEvent<HTMLElement>) => {
+        const row = (e.target as HTMLElement).closest<HTMLElement>('[data-q-tree-row]');
+        if (row) setFocused(row.dataset.qTreeRow ?? null);
+      }}
     >
-      {children}
+      <div ref={bodyRef} className={styles.treeBody} style={{ height: offsets[rows.length] }}>
+        {mounted.map((i) => {
+          const row = rows[i];
+          return (
+            <div
+              key={row.item.value}
+              ref={observeRow}
+              className={styles.treeSlot}
+              data-q-tree-row={row.item.value}
+              style={{ transform: `translateY(${offsets[i] + gapBefore(i)}px)` }}
+            >
+              {renderItem(row.item as N)}
+            </div>
+          );
+        })}
+      </div>
     </Tree>
   );
 }
@@ -46,23 +270,23 @@ export function QTree({
 export interface QTreeItemProps {
   value: string;
   label: string;
+  /** A branch shows the expand indicator; its children are rows of their own. */
+  branch?: boolean;
   leading?: React.ReactNode;
   trailing?: React.ReactNode;
   active?: boolean;
   testId?: string;
-  children?: React.ReactNode;
 }
 
 export function QTreeItem({
   value,
   label,
+  branch = false,
   leading,
   trailing,
   active = false,
   testId,
-  children,
 }: QTreeItemProps) {
-  const hasChildren = React.Children.count(children) > 0;
   return (
     <TreeItem
       value={value}
@@ -72,7 +296,7 @@ export function QTreeItem({
       className={styles.treeItem}
     >
       <div className={`${styles.treeRow} ${active ? styles.treeRowActive : ''}`}>
-        {hasChildren ? (
+        {branch ? (
           <TreeItemIndicator className={styles.treeIndicator}>
             <ChevronRight size={13} aria-hidden="true" />
           </TreeItemIndicator>
@@ -85,7 +309,6 @@ export function QTreeItem({
         </TreeItemLabel>
         {trailing}
       </div>
-      {hasChildren && <TreeGroup className={styles.treeGroup}>{children}</TreeGroup>}
     </TreeItem>
   );
 }

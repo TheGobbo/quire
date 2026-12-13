@@ -158,16 +158,32 @@
 
 /* Tree */
 .treeRoot {
+  /* One level of indentation; rows are flat in the DOM and indent by their `--tree-level`. */
+  --tree-indent: 18px;
   display: flex;
   flex-direction: column;
+  /* Read by QTree as the space between top-level rows. */
   gap: 2px;
   padding: 8px;
   outline: none;
 }
 
+/* Holds the mounted rows at their offsets; its height is the whole tree's. */
+.treeBody {
+  position: relative;
+  flex-shrink: 0;
+}
+
+.treeSlot {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline: 0;
+}
+
 .treeItem {
   display: flex;
   flex-direction: column;
+  padding-inline-start: calc((var(--tree-level, 1) - 1) * var(--tree-indent));
 }
 
 /* Paint the focus ring on the item's own row so expanded parents do not outline their subtree. */
@@ -218,8 +234,8 @@
 }
 
 .treeItem[data-selected] > .treeRow,
-.treeRowActive {
-  background-image: var(--q-grad-selected);
+.treeRow.treeRowActive {
+  background-color: var(--q-selected-bg);
   color: var(--q-ink-primary);
   font-weight: var(--q-weight-strong);
 }
@@ -228,16 +244,15 @@
 .treeRowActive::before {
   content: '';
   position: absolute;
-  inset-inline-start: 0;
-  inset-block: var(--q-space-1);
-  width: var(--q-border-w-strong);
-  border-radius: var(--q-radius-round);
-  background-color: var(--q-accent);
+  inset: 0;
+  border: var(--q-border-w) solid var(--q-selected-edge);
+  border-radius: inherit;
+  pointer-events: none;
 }
 
 .treeItem[data-selected] > .treeRow > svg,
 .treeRowActive > svg {
-  color: var(--q-ink-primary);
+  color: var(--q-accent);
 }
 
 .treeIndicator {
@@ -263,10 +278,6 @@
   white-space: nowrap;
 }
 
-.treeGroup {
-  padding-inline-start: 18px;
-}
-
 @container left-pane (max-width: 210px) {
   .treeRow {
     height: auto;
@@ -284,8 +295,8 @@
     -webkit-box-orient: vertical;
   }
 
-  .treeGroup {
-    padding-inline-start: 12px;
+  .treeRoot {
+    --tree-indent: 12px;
   }
 }
 
