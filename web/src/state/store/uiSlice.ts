@@ -143,6 +143,8 @@ export function createUiSlice(
       if (rt.disposed || get().projectGen !== gen) return;
       const s = get();
       await internals.refreshQuickPreview(s.activeVolumeId, s.selectedNodeId);
+      // A render already running took this request as its follow-up: wait for that one too.
+      await internals.previewSettled();
     })();
     // A settled refresh clears the timer in a microtask, before any timer can fire.
     const timer = globalThis.setTimeout(() => {

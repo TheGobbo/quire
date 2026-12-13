@@ -20,8 +20,8 @@ function deferred<T>(): Deferred<T> {
   return { promise, resolve, reject };
 }
 
-/** Opens a book with Book Options open and a typography edit already applied inside it. */
-async function bookWithDeferredRefresh(overrides?: Partial<QuireClient>) {
+/** Opens a book, with every dialog closed. */
+async function openBook(overrides?: Partial<QuireClient>) {
   const client = createMockClient(overrides);
   const handle = createStudioStore({
     createClient: async () => client,
@@ -33,13 +33,41 @@ async function bookWithDeferredRefresh(overrides?: Partial<QuireClient>) {
   await store.getState().connectClient();
   await store.getState().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
   await vi.runAllTimersAsync();
+  return { handle, store, client };
+}
+
+/** Opens a book with Book Options open and a typography edit already applied inside it. */
+async function bookWithDeferredRefresh(overrides?: Partial<QuireClient>) {
+  const book = await openBook(overrides);
+  const { store } = book;
   store.getState().setBookOptionsOpen(true);
   await store.getState().updateTypography({ chapter_after_space_mm: 12 });
   const busy: Array<string | null> = [];
   store.subscribe((s) => {
     if (busy[busy.length - 1] !== s.busyLabel) busy.push(s.busyLabel);
   });
-  return { handle, store, client, busy };
+  return { ...book, busy };
+}
+
+/**
+ * A book whose canvas preview render is still running (held by `running`) when Book Options
+ * closes with an edit owed, so the refresh Close asks for waits as that render's follow-up.
+ */
+async function closeDuringRunningRender(running: Promise<void>, followUp: Promise<void>) {
+  const book = await openBook();
+  const { store, client } = book;
+  vi.mocked(client.previewChapterSvg)
+    .mockImplementationOnce(gatedPreview(client, running))
+    .mockImplementationOnce(gatedPreview(client, followUp));
+  // An edit made with no dialog open renders the canvas preview after its short debounce.
+  await store.getState().updateTypography({ chapter_after_space_mm: 10 });
+  await vi.advanceTimersByTimeAsync(200);
+  const calls = vi.mocked(client.previewChapterSvg).mock.calls.length;
+  store.getState().setBookOptionsOpen(true);
+  await store.getState().updateTypography({ chapter_after_space_mm: 12 });
+  store.getState().setBookOptionsOpen(false);
+  await vi.advanceTimersByTimeAsync(DEFERRED_PREVIEW_BUSY_DELAY_MS + 20);
+  return { ...book, calls };
 }
 
 /** The client's own preview render, held until `gate` settles. */
@@ -134,6 +162,54 @@ describe('deferred preview refresh after a Typeset dialog closes', () => {
     await vi.advanceTimersByTimeAsync(DEFERRED_PREVIEW_BUSY_DELAY_MS * 3);
     expect(store.getState().busyLabel).toBeNull();
     handle.dispose();
+  });
+
+  it('stays up through a render already running at Close and the follow-up it queued', async () => {
+    vi.useFakeTimers();
+    const running = deferred<void>();
+    const followUp = deferred<void>();
+    const { handle, store, client, calls } = await closeDuringRunningRender(
+      running.promise,
+      followUp.promise,
+    );
+    expect(store.getState().previewBusyLabel).not.toBeNull();
+    running.resolve();
+    await vi.advanceTimersByTimeAsync(DEFERRED_PREVIEW_BUSY_DELAY_MS);
+    // The render Close asked for is the follow-up, still running.
+    expect(vi.mocked(client.previewChapterSvg).mock.calls.length).toBe(calls + 1);
+    expect(store.getState().previewBusyLabel).not.toBeNull();
+    followUp.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.getState().busyLabel).toBeNull();
+    handle.dispose();
+  });
+
+  it('comes down when the project changes while the refresh waits on a running render', async () => {
+    vi.useFakeTimers();
+    const running = deferred<void>();
+    const never = new Promise<void>(() => {});
+    const { handle, store } = await closeDuringRunningRender(running.promise, never);
+    expect(store.getState().previewBusyLabel).not.toBeNull();
+    void store.getState().closeProject();
+    running.resolve();
+    await vi.advanceTimersByTimeAsync(DEFERRED_PREVIEW_BUSY_DELAY_MS);
+    expect(store.getState().previewBusyLabel).toBeNull();
+    handle.dispose();
+  });
+
+  it('comes down when the store is disposed while the refresh waits on a running render', async () => {
+    vi.useFakeTimers();
+    const running = deferred<void>();
+    const never = new Promise<void>(() => {});
+    const { handle, store, client } = await closeDuringRunningRender(running.promise, never);
+    expect(store.getState().previewBusyLabel).not.toBeNull();
+    // Disposing the client settles its pending calls, as the browser engine does.
+    vi.mocked(client.dispose).mockImplementationOnce(async () => {
+      running.reject(new Error('client disposed'));
+    });
+    handle.dispose();
+    await vi.advanceTimersByTimeAsync(DEFERRED_PREVIEW_BUSY_DELAY_MS);
+    expect(store.getState().previewBusyLabel).toBeNull();
   });
 
   it('raises nothing when the dialog closes with no edit owed', async () => {

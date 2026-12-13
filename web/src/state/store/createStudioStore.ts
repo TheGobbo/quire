@@ -189,6 +189,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
 
     const render = createRenderSlice(set, get, rt, deps, h, internals);
     internals.refreshQuickPreview = render.refreshQuickPreview;
+    internals.previewSettled = render.previewSettled;
     internals.scheduleQuickPreview = render.scheduleQuickPreview;
     internals.invalidateCompiled = render.invalidateCompiled;
     internals.scheduleAutoImpose = render.scheduleAutoImpose;

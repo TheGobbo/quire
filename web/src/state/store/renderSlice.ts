@@ -64,10 +64,30 @@ export function createRenderSlice(
 ): {
   actions: RenderSliceActions;
   refreshQuickPreview: StoreInternals['refreshQuickPreview'];
+  previewSettled: StoreInternals['previewSettled'];
   scheduleQuickPreview: StoreInternals['scheduleQuickPreview'];
   invalidateCompiled: StoreInternals['invalidateCompiled'];
   scheduleAutoImpose: StoreInternals['scheduleAutoImpose'];
 } {
+  /** Callers of `previewSettled`, each with the project generation it waits in. */
+  const settleWaiters: Array<{ gen: number; resolve: () => void }> = [];
+  /** Lets go of every waiter when `all`, otherwise of those whose project closed or changed. */
+  const releaseSettleWaiters = (all: boolean) => {
+    for (let i = settleWaiters.length - 1; i >= 0; i--) {
+      const waiter = settleWaiters[i];
+      if (all || rt.disposed || waiter.gen !== get().projectGen) {
+        settleWaiters.splice(i, 1);
+        waiter.resolve();
+      }
+    }
+  };
+
+  const previewSettled = (): Promise<void> => {
+    if (!rt.previewInFlight || rt.disposed) return Promise.resolve();
+    const gen = get().projectGen;
+    return new Promise<void>((resolve) => settleWaiters.push({ gen, resolve }));
+  };
+
   const refreshQuickPreview = async (volId: number, nodeId: number | null) => {
     const client = get().client;
     if (!client || !get().capabilities.can_preview_chapter) return;
@@ -111,9 +131,11 @@ export function createRenderSlice(
           nextReq = rt.previewFollowUp;
           rt.previewFollowUp = null;
         }
+        releaseSettleWaiters(false);
       }
     } finally {
       rt.previewInFlight = false;
+      releaseSettleWaiters(true);
     }
   };
 
@@ -739,6 +761,7 @@ export function createRenderSlice(
   return {
     actions,
     refreshQuickPreview,
+    previewSettled,
     scheduleQuickPreview,
     invalidateCompiled,
     scheduleAutoImpose,

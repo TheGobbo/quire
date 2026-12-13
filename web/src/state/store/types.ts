@@ -912,6 +912,11 @@ export interface StoreInternals {
   /** Asks before replacing a book with unsaved work (resolving false); otherwise runs `action`. */
   guardReplaceOrRun: (incomingName: string, action: () => Promise<boolean>) => Promise<boolean>;
   refreshQuickPreview: (volId: number, nodeId: number | null) => Promise<void>;
+  /**
+   * Resolves when the running preview render loop ends, follow-up renders included: at once when
+   * none runs, and early when the store is disposed or the project changes while it waits.
+   */
+  previewSettled: () => Promise<void>;
   scheduleQuickPreview: (volId: number, nodeId: number | null, delayMs?: number) => void;
   invalidateCompiled: (
     refreshPreview?: boolean,
