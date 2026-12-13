@@ -2,14 +2,19 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { ACCENT_PRESETS, DEFAULT_ACCENT } from '@/theme/accents';
 import {
+  type CentringStyle,
+  centreOffset,
+  centringAxes,
   composite,
   contrastRatio,
+  cutsItsContent,
   findNonScrollableClipIndex,
   groupContrastIssues,
   intersection,
   isPointScrolledAway,
   isScrollableOverflow,
   parseCssColor,
+  scrollsByDesign,
   topModalLayer,
 } from './layoutAudit';
 
@@ -483,9 +488,12 @@ describe('semantic token contrast invariants (WCAG AA >= 4.5:1)', () => {
     it(`${themeName} non-printing guides and preview accent ink clear contrast on paper and workbench`, () => {
       const onPaper = contrastRatio(color('--q-guide-nonprint'), color('--q-bg-paper'));
       expect(onPaper, `${themeName}: --q-guide-nonprint on --q-bg-paper`).toBeGreaterThanOrEqual(3);
-      // ImposePreview draws page-1 and linked numerals in --q-guide-nonprint on --q-paper-tint.
+      // Guide tags (`dgTagGuide`) are words drawn in guide ink on --q-paper-tint.
       const onPaperTint = contrastRatio(color('--q-guide-nonprint'), color('--q-paper-tint'));
       expect(onPaperTint, `${themeName}: --q-guide-nonprint on --q-paper-tint`).toBeGreaterThanOrEqual(4.5);
+      // ImposePreview draws page-1 and linked numerals in the paper accent on --q-paper-tint.
+      const accentOnPaperTint = contrastRatio(color('--q-figure-accent'), color('--q-paper-tint'));
+      expect(accentOnPaperTint, `${themeName}: --q-figure-accent on --q-paper-tint`).toBeGreaterThanOrEqual(4.5);
       const onBench = contrastRatio(color('--q-guide-nonprint-bench'), color('--q-bg-workbench'));
       expect(onBench, `${themeName}: --q-guide-nonprint-bench on --q-bg-workbench`).toBeGreaterThanOrEqual(3);
     });
@@ -508,28 +516,35 @@ describe('semantic token contrast invariants (WCAG AA >= 4.5:1)', () => {
       expect(secondary).toBeGreaterThan(muted);
     });
 
-    it(`${themeName} keeps paper uniform and brightest, Pool: Picked bench contrast, and Halo focus + Ring target contrast`, () => {
+    it(`${themeName} keeps paper uniform and brightest, Pool: Picked bench contrast, and Ring focus + Ring target contrast`, () => {
       expect(tokens['--q-bg-paper']).toBe('#f7f2e7');
       expect(tokens['--q-paper-filter']).toBe('none');
       expect(tokens['--q-paper-halo']).toBe('0 0 0 0 transparent');
-      expect(tokens['--q-focus-ring']).toBe('transparent');
       expect(tokens['--q-target-ring']).toBe('var(--q-accent)');
 
-      // Focus: Halo glow clears >= 3:1 WCAG AA UI contrast on every accent-tinted resting surface.
-      const focusGlow = color('--q-focus-glow');
-      for (const surface of RESTING_SURFACES) {
-        const bg = color(surface);
-        expect(
-          contrastRatio(composite(focusGlow, bg), bg),
-          `${themeName}: --q-focus-glow on ${surface}`,
-        ).toBeGreaterThanOrEqual(3);
+      // Focus: every focus mark drawn on a surface is the accent (the ring, the ring outside a
+      // filled button, and the field line inside its border), so the accent's own per-preset
+      // contrast ratchet holds them all; each clears >= 3:1 WCAG AA UI contrast on every resting
+      // surface. The ring stands apart from an accent fill by its gap (offset > 0) outside and its
+      // light ink inside.
+      const ACCENT_FOCUS_MARKS = ['--q-focus-ring', '--q-focus-ring-on-fill', '--q-border-focus'] as const;
+      for (const mark of ACCENT_FOCUS_MARKS) {
+        expect(tokens[mark], `${themeName}: ${mark}`).toBe('var(--q-accent)');
+        for (const surface of RESTING_SURFACES) {
+          expect(
+            contrastRatio(color(mark), color(surface)),
+            `${themeName}: ${mark} on ${surface}`,
+          ).toBeGreaterThanOrEqual(3);
+        }
       }
-      const focusGlowOnFill = color('--q-focus-glow-on-fill');
+      expect(tokens['--q-focus-shadow-field']).toContain('var(--q-border-focus)');
+      expect(parseFloat(tokens['--q-focus-offset-mark'])).toBeGreaterThan(0);
+      expect(parseFloat(tokens['--q-focus-offset-on-fill'])).toBeGreaterThan(0);
+      const focusRingOnFill = color('--q-focus-ring-on-fill-inset');
       for (const fill of ['--q-accent-fill', '--q-danger-fill'] as const) {
-        const bg = color(fill);
         expect(
-          contrastRatio(composite(focusGlowOnFill, bg), bg),
-          `${themeName}: --q-focus-glow-on-fill on ${fill}`,
+          contrastRatio(focusRingOnFill, color(fill)),
+          `${themeName}: --q-focus-ring-on-fill-inset on ${fill}`,
         ).toBeGreaterThanOrEqual(3);
       }
 
@@ -622,5 +637,98 @@ describe('findNonScrollableClipIndex', () => {
     expect(findNonScrollableClipIndex(160, 22, [{ rect: bar, overflowX: 'hidden', overflowY: 'hidden' }])).toBe(-1);
     expect(findNonScrollableClipIndex(350, 22, [{ rect: bar, overflowX: 'auto', overflowY: 'hidden' }])).toBe(-1);
     expect(findNonScrollableClipIndex(160, 56, [{ rect: bar, overflowX: 'hidden', overflowY: 'auto' }])).toBe(-1);
+  });
+});
+
+describe('centring a control declares', () => {
+  const style = (over: Partial<CentringStyle>): CentringStyle => ({
+    display: 'block',
+    flexDirection: 'row',
+    justifyContent: 'normal',
+    justifyItems: 'normal',
+    alignItems: 'normal',
+    alignContent: 'normal',
+    textAlign: 'start',
+    ...over,
+  });
+  const axes = (over: Partial<CentringStyle>, nativeButton = false) => centringAxes(style(over), nativeButton);
+
+  it('reads a row flex box from justify-content across and align-items down', () => {
+    expect(axes({ display: 'inline-flex', justifyContent: 'center', alignItems: 'center' })).toEqual({
+      x: true,
+      y: true,
+    });
+    expect(axes({ display: 'flex', justifyContent: 'flex-start', alignItems: 'center' })).toEqual({ x: false, y: true });
+    expect(axes({ display: 'flex', justifyContent: 'safe center' })).toEqual({ x: true, y: false });
+  });
+
+  it('swaps the axes for a column flex box', () => {
+    const column = { display: 'flex', flexDirection: 'column', justifyContent: 'center', alignItems: 'stretch' };
+    expect(axes(column)).toEqual({ x: false, y: true });
+    expect(axes({ display: 'flex', flexDirection: 'column-reverse', alignItems: 'center' })).toEqual({ x: true, y: false });
+  });
+
+  it('reads a grid from its content or item alignment', () => {
+    expect(axes({ display: 'grid', justifyItems: 'center', alignContent: 'center' })).toEqual({ x: true, y: true });
+    expect(axes({ display: 'inline-grid' }, true)).toEqual({ x: false, y: false });
+  });
+
+  it('centres a block across by text-align, and down only in a native button', () => {
+    expect(axes({ textAlign: 'center' }, true)).toEqual({ x: true, y: true });
+    expect(axes({ textAlign: 'center' })).toEqual({ x: true, y: false });
+    expect(axes({})).toEqual({ x: false, y: false });
+  });
+});
+
+describe('offset of visible content from the centre of its control', () => {
+  const frame = { left: 0, top: 0, right: 100, bottom: 30 };
+
+  it('is zero for content centred as one group', () => {
+    const icon = { left: 30, top: 7, right: 46, bottom: 23 };
+    const label = { left: 52, top: 8, right: 70, bottom: 22 };
+    expect(centreOffset(frame, [icon, label])).toEqual({ dx: 0, dy: 0 });
+  });
+
+  it('measures a label pushed right by an empty slot before it', () => {
+    // A 14px slot and a 7px gap before a 30px label: the flex group is centred, the label is not.
+    const label = { left: 45.5, top: 8, right: 75.5, bottom: 22 };
+    expect(centreOffset(frame, [label])).toEqual({ dx: 10.5, dy: 0 });
+  });
+
+  it('measures a label that rides high', () => {
+    expect(centreOffset(frame, [{ left: 35, top: 2, right: 65, bottom: 16 }])).toEqual({ dx: 0, dy: -6 });
+  });
+
+  it('has nothing to measure in an empty control', () => {
+    expect(centreOffset(frame, [])).toBeNull();
+  });
+});
+
+describe('a label cut inside its control', () => {
+  it('is a box that hides its overflow and holds more than it shows', () => {
+    expect(cutsItsContent('hidden', 29, 25)).toBe(true);
+    expect(cutsItsContent('clip', 49, 44)).toBe(true);
+  });
+
+  it('allows the 1px that rounding scrollWidth and clientWidth apart can leave', () => {
+    expect(cutsItsContent('hidden', 26, 25)).toBe(false);
+  });
+
+  it('does not count a box that shows its overflow or scrolls it', () => {
+    expect(cutsItsContent('visible', 60, 25)).toBe(false);
+    expect(cutsItsContent('auto', 60, 25)).toBe(false);
+    expect(cutsItsContent('scroll', 60, 25)).toBe(false);
+  });
+});
+
+describe('a ribbon track, which scrolls by design', () => {
+  it('is not an overflow by what it is, with no input from the arrows that may not have rendered yet', () => {
+    expect(scrollsByDesign('ribbon-track')).toBe(true);
+  });
+
+  it('covers only the ribbon track, not its toolbar, a tab list or a plain box', () => {
+    expect(scrollsByDesign('ribbon-toolbar')).toBe(false);
+    expect(scrollsByDesign('tabs-list')).toBe(false);
+    expect(scrollsByDesign(undefined)).toBe(false);
   });
 });

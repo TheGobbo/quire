@@ -1,15 +1,24 @@
 import { expect, type Locator, type Page, test } from './test';
-import { buildSampleEpub, buildSamplePdf, loadGrandChronicleEpub } from './fixtures';
+import { buildSampleEpub, buildSamplePdf, buildSamplePng, loadGrandChronicleEpub } from './fixtures';
 import {
+  dismissVisibleNotices,
   expectShellPinned,
   importEpubFromWelcome,
   openOptionsSection,
   openStudio,
   readDownloadBuffer,
   settleEdit,
+  waitForDraftSaved,
 } from './helpers';
 
 const GRAND_CHRONICLE = loadGrandChronicleEpub();
+
+const offCentreControls = (page: Page) =>
+  page.evaluate(
+    () =>
+      (window as unknown as { __quireAgent: { auditLayout: () => { offCentreControls: unknown[] } } }).__quireAgent.auditLayout()
+        .offCentreControls,
+  );
 const SAMPLE_EPUB = buildSampleEpub({ title: 'Dialog Exit Rules', chapters: 4, paragraphsPerChapter: 6 });
 const SMALL_PDF = buildSamplePdf({
   pages: 16,
@@ -104,7 +113,7 @@ test.describe('Pass 1 — Layout Invariants, Dialog Geometry & Unsaved-Work Guar
     await page.getByTestId('btn-settings').click();
     const settingsDialog = page.getByTestId('settings-dialog');
     await expect(settingsDialog).toBeVisible();
-    await openOptionsSection(page, 'diagnostics', 'settings-dialog');
+    await openOptionsSection(page, 'help', 'settings-dialog');
     // Dismissing a toast while a clean modal is open must not close the modal via outside-press.
     await page.getByTestId('settings-copy-report').click();
     const toastStack = page.getByTestId('toast-stack');
@@ -175,18 +184,13 @@ test.describe('Pass 1 — Layout Invariants, Dialog Geometry & Unsaved-Work Guar
     await expect(bookOptDialog).toBeVisible();
     await expect(page.getByTestId('book-options-reset')).toBeVisible();
     await expect(page.getByTestId('book-options-reset')).toBeDisabled();
-    await openOptionsSection(page, 'openings');
-    await page.getByTestId('book-options-open-assets').click();
-    await expect(bookOptDialog).toBeHidden();
-    await expect(page.getByTestId('assets-dialog')).toBeVisible();
-    await page.getByTestId('assets-dialog').getByRole('button', { name: 'Close' }).click();
-    await expect(page.getByTestId('assets-dialog')).toBeHidden();
-    await expect(bookOptDialog).toBeVisible();
     await bookOptDialog.getByRole('button', { name: 'Close' }).click();
     await expect(bookOptDialog).toBeHidden();
+    for (const handOff of HAND_OFFS) await expectReturnWhereLeft(page, handOff);
 
     // Compact monitor (1000x650) -> full-screen responsive sheet
     await page.setViewportSize({ width: 1000, height: 650 });
+    await page.getByTestId('ribbon-tab-typeset').click();
     await page.getByTestId('btn-more-typeset-options').click();
     await expect(bookOptDialog).toBeVisible();
     const compactBox = await bookOptDialog.boundingBox();
@@ -231,6 +235,225 @@ test.describe('Pass 1 — Layout Invariants, Dialog Geometry & Unsaved-Work Guar
     await expect(studio).toHaveAttribute('data-quire-compile-state', 'idle');
     await expect(studio).toHaveAttribute('data-quire-canvas-view', 'spread');
     await expect(page.getByTestId('imposed-sheet-stage')).toHaveCount(0);
+  });
+
+  test('Studio Settings keeps one size on every section at desktop, laptop and phone widths, and centres its buttons on a phone', async ({
+    page,
+  }) => {
+    for (const { viewport, locale } of [
+      { viewport: { width: 1366, height: 768 }, locale: 'en' },
+      { viewport: { width: 1024, height: 768 }, locale: 'en' },
+      { viewport: { width: 390, height: 844 }, locale: 'en' },
+      // The longest labels: one that wraps on a phone takes the button's free width, and its icon
+      // can no longer centre with it.
+      { viewport: { width: 390, height: 844 }, locale: 'de' },
+    ]) {
+      const at = `${viewport.width}x${viewport.height} ${locale}`;
+      // Init scripts run in the order they were added, so the last locale set wins.
+      await page.addInitScript((l) => window.localStorage.setItem('quire.locale', l), locale);
+      await openStudio(page, viewport);
+      await page.getByTestId('btn-settings').click();
+      const dialog = page.getByTestId('settings-dialog');
+      await expect(dialog).toBeVisible();
+      const tabs = dialog.locator('[data-section-tab]');
+      expect(await tabs.count(), at).toBeGreaterThan(1);
+      const first = await dialog.boundingBox();
+      if (!first) throw new Error(`no Settings box at ${at}`);
+      // 800 x 560 where the window has room for it; inside the window everywhere.
+      if (viewport.width === 1366) {
+        expect(first.width, at).toBeCloseTo(800, 0);
+        expect(first.height, at).toBeCloseTo(560, 0);
+      }
+      expect(first.x, at).toBeGreaterThanOrEqual(0);
+      expect(first.y, at).toBeGreaterThanOrEqual(0);
+      expect(first.x + first.width, at).toBeLessThanOrEqual(viewport.width);
+      expect(first.y + first.height, at).toBeLessThanOrEqual(viewport.height);
+      for (let i = 0; i < (await tabs.count()); i++) {
+        const tab = tabs.nth(i);
+        await tab.click();
+        await expect(tab).toHaveAttribute('aria-selected', 'true');
+        const box = await dialog.boundingBox();
+        const where = `${at} ${await tab.getAttribute('data-section-tab')}`;
+        expect(box?.width, where).toBe(first.width);
+        expect(box?.height, where).toBe(first.height);
+        expect(box?.y, where).toBe(first.y);
+        if (viewport.width < 600) {
+          expect(await offCentreControls(page), `${where}: off-centre controls`).toEqual([]);
+        }
+      }
+      await page.keyboard.press('Escape');
+      await expect(dialog).toBeHidden();
+    }
+  });
+
+  // German has the longest rule names; English wraps one of them too.
+  for (const locale of ['en', 'de'] as const) {
+    test(`Smart Typography shows every rule name whole beside its example and count at desktop and laptop widths (${locale})`, async ({
+      page,
+    }) => {
+      await page.addInitScript((l) => window.localStorage.setItem('quire.locale', l), locale);
+      await openStudio(page, { width: 1366, height: 768 });
+      await importEpubFromWelcome(page, 'dialog-exit-rules.epub', SAMPLE_EPUB, 'Dialog Exit Rules');
+      await page.getByTestId('ribbon-tab-edit').click();
+      await page.getByTestId('ribbon-smart-typography').click();
+      const rules = page.getByTestId('edit-rules-pane');
+      await expect(rules).toBeVisible();
+      for (const width of [1366, 1024]) {
+        await page.setViewportSize({ width, height: 768 });
+        const at = `${width} ${locale}`;
+        await dismissVisibleNotices(page);
+        // The panel settles into the new width over a few frames, so the audit is read until it does.
+        await expect.poll(async () => (await auditLayout(page)).clippedControls, { message: `${at}: clipped` }).toEqual([]);
+        // A name on two lines grows its row, so it stays inside the row and the count stays centred.
+        const rows = await rules.locator('[data-testid^="smart-rule-filter-"]').evaluateAll((names) =>
+          names.map((name) => {
+            // The name sits in the row's first cell; the count is the row's last cell.
+            const row = name.parentElement!.parentElement!;
+            const n = name.getBoundingClientRect();
+            const r = row.getBoundingClientRect();
+            const c = row.lastElementChild!.getBoundingClientRect();
+            return {
+              rule: name.dataset.testid,
+              overflow: Math.max(r.top - n.top, n.bottom - r.bottom),
+              countOffset: Math.abs(c.top + c.height / 2 - (r.top + r.height / 2)),
+            };
+          }),
+        );
+        expect(rows.length, at).toBeGreaterThan(1);
+        for (const row of rows) {
+          expect(row.overflow, `${at} ${row.rule}: name inside its row`).toBeLessThanOrEqual(0.5);
+          expect(row.countOffset, `${at} ${row.rule}: count centred on its row`).toBeLessThanOrEqual(1);
+        }
+      }
+    });
+  }
+
+  test('a long book title and a long ornament name are cut only where the user named them, and a long select value wraps inside its row', async ({
+    page,
+  }, testInfo) => {
+    const title = 'The Exceedingly Long and Winding Chronicle of the Bindery at the Edge of the Northern Sea';
+    // Asset IDs stop at 80 characters; this one is still wider than a phone row.
+    const ornament = 'victorian-flourish-divider-large-v2-final-approved-for-the-second-printing';
+    const audit = async (where: string) => {
+      const report = await auditLayout(page);
+      expect(report.clippedControls, `${where}: clipped`).toEqual([]);
+    };
+
+    await openStudio(page, { width: 1366, height: 768 });
+    await importEpubFromWelcome(page, 'long-title.epub', buildSampleEpub({ title }), title);
+
+    // Keep the book on the shelf: the browser shelf autosaves it, and Local Native, which deletes an
+    // unsaved draft on Close Book, needs it saved to the library.
+    await page.getByTestId('ribbon-tab-file').click();
+    if (testInfo.project.name === 'local-native') {
+      await page.getByTestId('ribbon-open-bookshelf').click();
+      await page.getByTestId('bookshelf-save-btn').click();
+      await expect(page.locator('[data-testid^="bookshelf-entry-"]').filter({ hasText: title })).toHaveCount(1);
+      await page.getByTestId('bookshelf-dialog').getByRole('button', { name: 'Close' }).click();
+    } else {
+      await waitForDraftSaved(page, title);
+    }
+    // The book title on its shelf card is the user's text: it may end in an ellipsis.
+    await page.getByTestId('ribbon-close-book').click();
+    const confirmClose = page.getByTestId('confirm-close-book');
+    if (await confirmClose.isVisible().catch(() => false)) await confirmClose.click();
+    const card = page.locator('[data-testid^="welcome-shelf-open-"]', { hasText: title });
+    await expect(card).toBeVisible({ timeout: 15_000 });
+    for (const viewport of [
+      { width: 1366, height: 768 },
+      { width: 390, height: 844 },
+    ]) {
+      await page.setViewportSize(viewport);
+      await audit(`shelf ${viewport.width}`);
+    }
+    await page.setViewportSize({ width: 1366, height: 768 });
+    await card.click();
+    await expect(page.getByTestId('project-title')).toHaveText(title);
+
+    await page.getByTestId('ribbon-tab-file').click();
+    await page.getByTestId('ribbon-manage-assets').click();
+    const assets = page.getByTestId('assets-dialog');
+    await expect(assets).toBeVisible();
+    await page.getByTestId('assets-ornament-file').setInputFiles({
+      name: `${ornament}.png`,
+      mimeType: 'image/png',
+      buffer: buildSamplePng(64, 64),
+    });
+    await expect(page.getByTestId(`asset-thumb-ornaments-${ornament}`)).toBeVisible({ timeout: 15_000 });
+    await audit('assets');
+    await assets.getByRole('button', { name: 'Close' }).click();
+    await expect(assets).toBeHidden();
+
+    await page.getByTestId('ribbon-tab-typeset').click();
+    await page.getByTestId('btn-more-typeset-options').click();
+    await openOptionsSection(page, 'opener');
+    const select = page.getByTestId('select-heading-ornament');
+    await select.click();
+    await page.getByRole('option', { name: ornament }).click();
+    await expect(select).toContainText(ornament);
+    for (const viewport of [
+      { width: 1366, height: 768 },
+      { width: 1024, height: 768 },
+      { width: 390, height: 844 },
+    ]) {
+      await page.setViewportSize(viewport);
+      const at = `book options ${viewport.width}`;
+      // Only the dialog's own controls: the subject here is the select row. The top bar is left out
+      // on purpose: at 1024 on Local Native a long book title still pushes Quit past the window,
+      // an open top-bar finding.
+      const clippedInDialog = async () => {
+        const ids = ((await auditLayout(page)).clippedControls as { testId: string | null }[]).map((c) => c.testId);
+        return page
+          .getByTestId('typeset-craft-dialog')
+          .evaluate((dialog, list) => list.filter((id) => id === null || dialog.querySelector(`[data-testid="${id}"]`)), ids);
+      };
+      await expect.poll(clippedInDialog, { message: `${at}: clipped` }).toEqual([]);
+      // The value is a name the user chose: it wraps inside the trigger, which stays inside its row.
+      const fit = await select.evaluate((trigger) => {
+        const row = trigger.closest('[data-q-slot="select"]')!.parentElement!.getBoundingClientRect();
+        const box = trigger.getBoundingClientRect();
+        const value = trigger.querySelector<HTMLElement>('[data-slot="select-value"]')!;
+        return {
+          past: Math.max(row.left - box.left, box.right - row.right),
+          cut: value.scrollWidth - value.clientWidth,
+        };
+      });
+      expect(fit.past, `${at}: select inside its row`).toBeLessThanOrEqual(0.5);
+      expect(fit.cut, `${at}: whole value`).toBeLessThanOrEqual(1);
+    }
+  });
+
+  test('Local Native Settings wraps a long theme.css path inside the Advanced section', async ({
+    page,
+  }, testInfo) => {
+    test.skip(testInfo.project.name !== 'local-native', 'Custom theme.css exists only in Local Native');
+    const longPath =
+      'C:\\Users\\Maria-Fernanda.Albuquerque-Goncalves\\AppData\\Roaming\\quire\\profiles\\bindery-workshop\\theme.css';
+    await page.route('**/api/info', async (route) => {
+      const response = await route.fetch();
+      const info = (await response.json()) as Record<string, unknown>;
+      await route.fulfill({ response, json: { ...info, custom_theme_css_path: longPath } });
+    });
+    for (const viewport of [
+      { width: 1024, height: 768 },
+      { width: 390, height: 844 },
+    ]) {
+      const at = `${viewport.width}x${viewport.height}`;
+      await openStudio(page, viewport);
+      await page.getByTestId('btn-settings').click();
+      await openOptionsSection(page, 'advanced', 'settings-dialog');
+      const pathNote = page.getByTestId('settings-theme-path');
+      await expect(pathNote).toContainText('bindery-workshop');
+      const scroller = page.locator('[data-testid="settings-dialog"] [data-q-slot="options-scroll"]');
+      const [note, pane] = await Promise.all([pathNote.boundingBox(), scroller.boundingBox()]);
+      expect(note && pane && note.x + note.width <= pane.x + pane.width + 0.5, at).toBe(true);
+      expect(
+        await scroller.evaluate((el) => el.scrollWidth - el.clientWidth),
+        at,
+      ).toBeLessThanOrEqual(0);
+      await page.keyboard.press('Escape');
+      await expect(page.getByTestId('settings-dialog')).toBeHidden();
+    }
   });
 
   test('unsaved-work red paths: beforeunload arms on edits, Cancel preserves book, Save .quire First exports archive, Replace proceeds', async ({
@@ -342,6 +565,108 @@ test.describe('Pass 1 — Layout Invariants, Dialog Geometry & Unsaved-Work Guar
   });
 });
 
+/** A dialog that hands off to another one, which returns to it when it closes. */
+interface HandOff {
+  openParent: (page: Page) => Promise<void>;
+  parent: string;
+  section: string;
+  opener: string;
+  child: string;
+  childCloseName: string;
+  /** A window short enough that this section's sheet scrolls; 400 when unset. */
+  height?: number;
+}
+
+const openBookOptions = async (page: Page) => {
+  await page.getByTestId('ribbon-tab-typeset').click();
+  await page.getByTestId('btn-more-typeset-options').click();
+};
+
+const HAND_OFFS: readonly HandOff[] = [
+  {
+    openParent: openBookOptions,
+    parent: 'typeset-craft-dialog',
+    section: 'openings',
+    opener: 'book-options-open-assets',
+    child: 'assets-dialog',
+    childCloseName: 'Close',
+  },
+  {
+    openParent: openBookOptions,
+    parent: 'typeset-craft-dialog',
+    section: 'pages',
+    opener: 'book-options-customize-pages',
+    child: 'page-design-dialog',
+    childCloseName: 'Close',
+  },
+  {
+    openParent: async (page) => {
+      await page.getByTestId('ribbon-tab-impose').click();
+      await page.getByTestId('ribbon-impose-options').click();
+    },
+    parent: 'impose-options-dialog',
+    section: 'signatures',
+    opener: 'impose-options-open-signatures-map',
+    child: 'signatures-dialog',
+    childCloseName: 'Close',
+    // The Signatures sheet fits a 400 px window whole.
+    height: 320,
+  },
+];
+
+/**
+ * A dialog that hands off to another comes back where the user left it: the same section and
+ * scroll, with focus on the control that opened the other dialog. Meanwhile it is gone from the
+ * page, so only the open dialog takes keys, dismissals and audits.
+ */
+async function expectReturnWhereLeft(page: Page, handOff: HandOff) {
+  // A short window, so the sheet scrolls.
+  await page.setViewportSize({ width: 1280, height: handOff.height ?? 400 });
+  await handOff.openParent(page);
+  const parent = page.getByTestId(handOff.parent);
+  await expect(parent).toBeVisible();
+  await openOptionsSection(page, handOff.section, handOff.parent);
+  const opener = page.getByTestId(handOff.opener);
+  const sideScroll = parent.locator('[data-q-slot="options-scroll"]');
+  // Scroll the sheet down as far as it goes while the opener stays in view.
+  const leftAt = await sideScroll.evaluate((el, testId) => {
+    el.scrollTop = el.scrollHeight;
+    el.querySelector(`[data-testid="${testId}"]`)!.scrollIntoView({ block: 'nearest' });
+    return el.scrollTop;
+  }, handOff.opener);
+  expect(leftAt, handOff.opener).toBeGreaterThan(0);
+  await opener.click();
+
+  const child = page.getByTestId(handOff.child);
+  await expect(parent).toBeHidden();
+  await expect(child).toBeVisible();
+  await expect(page.locator('[role="dialog"], [role="alertdialog"]')).toHaveCount(1);
+  const listed = await page.evaluate(() =>
+    (
+      window as unknown as {
+        __quireAgent: { auditLayout: () => { openDialogs: { testId: string | null }[] } };
+      }
+    ).__quireAgent
+      .auditLayout()
+      .openDialogs.map((d) => d.testId),
+  );
+  expect(listed).not.toContain(handOff.parent);
+
+  await child.getByRole('button', { name: handOff.childCloseName, exact: true }).click();
+  await expect(child).toBeHidden();
+  await expect(parent).toBeVisible();
+  await expect(parent.getByTestId(`options-section-${handOff.section}`)).toHaveAttribute(
+    'aria-selected',
+    'true',
+  );
+  await expect(opener).toBeFocused();
+  expect(await sideScroll.evaluate((el) => el.scrollTop), handOff.opener).toBe(leftAt);
+
+  await parent.getByRole('button', { name: 'Close' }).click();
+  await expect(parent).toBeHidden();
+  await page.setViewportSize({ width: 1280, height: 800 });
+}
+
 interface DialogAudit {
   contrastIssues: unknown[];
   clippedControls: unknown[];
@@ -381,6 +706,83 @@ async function discardFromGuard(dialog: Locator) {
 }
 
 const dismissButton = (dialog: Locator) => dialog.getByRole('button', { name: 'Dismiss dialog' });
+
+// An option row whose control is one action button stands as tall as the selects beside it, and
+// its label fits, on every screen and in the longest locales.
+for (const locale of ['de', 'fr'] as const) {
+  test.describe(`option-row action buttons in ${locale}`, () => {
+    test.use({ locale });
+
+    test('match the selects beside them at Web wide, Web tight and Phone', async ({ page }) => {
+      await openStudio(page, { width: 1366, height: 768 });
+      await importEpubFromWelcome(page, 'buttons.epub', SAMPLE_EPUB, 'Dialog Exit Rules');
+      const rows = [
+        {
+          open: openBookOptions,
+          dialog: 'typeset-craft-dialog',
+          section: 'openings',
+          button: 'book-options-open-assets',
+        },
+        {
+          open: openBookOptions,
+          dialog: 'typeset-craft-dialog',
+          section: 'pages',
+          button: 'book-options-customize-pages',
+        },
+        {
+          open: async (p: Page) => {
+            await p.getByTestId('ribbon-tab-impose').click();
+            await p.getByTestId('ribbon-impose-options').click();
+          },
+          dialog: 'impose-options-dialog',
+          section: 'signatures',
+          button: 'impose-options-open-signatures-map',
+        },
+      ];
+      for (const row of rows) {
+        await page.setViewportSize({ width: 1366, height: 768 });
+        await row.open(page);
+        const dialog = page.getByTestId(row.dialog);
+        await expect(dialog).toBeVisible();
+        for (const screen of [
+          { name: 'Web wide', width: 1366, height: 768 },
+          { name: 'Web tight', width: 1024, height: 768 },
+          { name: 'Phone', width: 390, height: 844 },
+        ]) {
+          await page.setViewportSize({ width: screen.width, height: screen.height });
+          await openOptionsSection(page, row.section, row.dialog);
+          const button = page.getByTestId(row.button);
+          await button.scrollIntoViewIfNeeded();
+          const at = `${row.button}, ${screen.name}`;
+          const measured = await button.evaluate((el, dialogId) => {
+            const sheet = el.closest('[data-q-slot="options-sheet"]');
+            const selects = [
+              ...(sheet ?? document).querySelectorAll<HTMLElement>('[data-q-slot="select"]'),
+              ...document.querySelectorAll<HTMLElement>(
+                `[data-testid="${dialogId}"] [data-q-slot="select"]`,
+              ),
+            ].filter((s) => s.getBoundingClientRect().height > 0);
+            return {
+              button: el.getBoundingClientRect().height,
+              select: selects[0]?.getBoundingClientRect().height ?? null,
+              clipped: el.scrollWidth > el.clientWidth + 1,
+              fits:
+                el.getBoundingClientRect().right <=
+                (el.parentElement?.getBoundingClientRect().right ?? Infinity) + 0.5,
+            };
+          }, row.dialog);
+          expect(measured.select, at).not.toBeNull();
+          expect(measured.button, at).toBeCloseTo(measured.select!, 0);
+          expect(measured.clipped, `${at}: the label fits its button`).toBe(false);
+          expect(measured.fits, `${at}: the button fits its row`).toBe(true);
+        }
+        await page.setViewportSize({ width: 1366, height: 768 });
+        await page.keyboard.press('Escape');
+        await expect(dialog).toBeHidden();
+      }
+    });
+  });
+}
 
 test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, Custom Pages return', () => {
   test('live-applying dialogs keep a typed number on focused Escape and on a backdrop press', async ({
@@ -606,6 +1008,10 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await page.keyboard.press('Escape');
     await expect(assets.getByTestId('dialog-dirty-guard')).toBeVisible();
 
+    // The import's notice can still be up (the native runtime gets here quickly) and this audit is
+    // about the guard bar, so it is cleared first.
+    await dismissVisibleNotices(page);
+
     await page.emulateMedia({ reducedMotion: 'reduce' });
     for (const theme of ['light', 'dark'] as const) {
       await page.evaluate((t) => {
@@ -685,6 +1091,33 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await impose.getByRole('button', { name: 'Close' }).click();
     await expect(impose).toBeHidden();
 
+    // Signatures Map asks first while an entry is refused, with the same bar: Keep editing stays
+    // on the entry; Discard drops it and opens the Map, so a jump from the Map never loses one.
+    // A valid entry applies on the way to the Map without a question.
+    const signaturesMap = page.getByTestId('signatures-dialog');
+    const openMap = page.getByTestId('impose-options-open-signatures-map');
+    await page.getByTestId('ribbon-impose-options').click();
+    await customSigs.fill('4, x');
+    await openMap.click();
+    await expectGuardKeeps(page, impose, customSigs, '4, x');
+    await expect(signaturesMap).toBeHidden();
+    await openMap.click();
+    await discardFromGuard(impose);
+    await expect(signaturesMap).toBeVisible();
+    await signaturesMap.getByRole('button', { name: 'Close', exact: true }).click();
+    await expect(impose).toBeVisible();
+    await expect(customSigs).toHaveValue('');
+    await customSigs.fill('4, 4');
+    await openMap.click();
+    await expect(signaturesMap).toBeVisible();
+    await signaturesMap.getByRole('button', { name: 'Close', exact: true }).click();
+    await expect(impose).toBeVisible();
+    await expect(customSigs).toHaveValue('4, 4');
+    await customSigs.fill('');
+    await customSigs.press('Enter');
+    await impose.getByRole('button', { name: 'Close' }).click();
+    await expect(impose).toBeHidden();
+
     // Rename Node (pure form): Cancel and Escape ask; Discard leaves the tree unchanged.
     await page.getByTestId('ribbon-tab-structure').click();
     await page.getByTestId('ribbon-rename-node').click();
@@ -732,6 +1165,51 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await expect(page.getByTestId('split-book-1')).not.toContainText('Draft Book');
     await splits.getByRole('button', { name: 'Cancel' }).click();
     await expect(splits).toBeHidden();
+  });
+
+  test('a field note waits until the click under it has landed, at Web wide, Web tight and Phone', async ({
+    page,
+  }) => {
+    await openStudio(page, { width: 1366, height: 768 });
+    await importEpubFromWelcome(page, 'notes.epub', SAMPLE_EPUB, 'Dialog Exit Rules');
+    await page.getByTestId('ribbon-tab-impose').click();
+    await page.getByTestId('ribbon-impose-options').click();
+    const impose = page.getByTestId('impose-options-dialog');
+    await expect(impose).toBeVisible();
+    const customSigs = page.getByTestId('input-custom-signatures');
+    const note = page.getByTestId('custom-sigs-error');
+    const openMap = page.getByTestId('impose-options-open-signatures-map');
+
+    for (const screen of [
+      { name: 'Web wide', width: 1366, height: 768 },
+      { name: 'Web tight', width: 1024, height: 768 },
+      { name: 'Phone', width: 390, height: 844 },
+    ]) {
+      await page.setViewportSize({ width: screen.width, height: screen.height });
+      // Leaving the field for the button below refuses the entry, so its note is due.
+      await customSigs.fill('4, x');
+      await openMap.scrollIntoViewIfNeeded();
+      const before = await openMap.boundingBox();
+      expect(before, screen.name).not.toBeNull();
+      await page.mouse.move(before!.x + before!.width / 2, before!.y + before!.height / 2);
+      await page.mouse.down();
+      await expect(customSigs, screen.name).not.toBeFocused();
+      await expect(note, `${screen.name}: no note while the press is down`).toHaveCount(0);
+      expect(await openMap.boundingBox(), `${screen.name}: the button stays under the pointer`).toEqual(
+        before,
+      );
+      await page.mouse.up();
+      // The click landed on the button (it asks before leaving the refused entry), then the note shows.
+      await expectGuardKeeps(page, impose, customSigs, '4, x');
+      await expect(note, screen.name).toBeVisible();
+      await customSigs.fill('');
+      await customSigs.press('Enter');
+      await expect(note, screen.name).toHaveCount(0);
+    }
+
+    await page.setViewportSize({ width: 1366, height: 768 });
+    await impose.getByRole('button', { name: 'Close' }).click();
+    await expect(impose).toBeHidden();
   });
 
   test('Style Presets and Replace Source ask before dropping typed or picked input on every exit', async ({

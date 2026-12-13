@@ -1,6 +1,6 @@
 import { expect, type Page, test } from './test';
 import { buildSampleEpub } from './fixtures';
-import { importEpubFromWelcome, openOptionsSection } from './helpers';
+import { dismissVisibleNotices, importEpubFromWelcome, openOptionsSection } from './helpers';
 
 const SMOKE_EPUB = buildSampleEpub({
   title: 'Matrix Smoke Monograph',
@@ -30,6 +30,7 @@ interface MatrixAuditReport {
   overlappingControls: unknown[];
   overlayOverlaps: unknown[];
   occludedControls: unknown[];
+  offCentreControls: unknown[];
   contrastIssues: unknown[];
   runtimeErrors: string[];
 }
@@ -78,6 +79,7 @@ test.describe('L6 Matrix Smoke & Interaction Physics @matrix-smoke', () => {
       expect(unexpectedMainOverflows, 'main shell horizontal overflows').toEqual([]);
       expect(mainAudit.overlappingControls, 'main shell overlapping controls').toEqual([]);
       expect(mainAudit.occludedControls, 'main shell occluded controls').toEqual([]);
+      expect(mainAudit.offCentreControls, 'main shell off-centre controls').toEqual([]);
       expect(mainAudit.contrastIssues, 'main shell contrast issues').toEqual([]);
       expect(mainAudit.runtimeErrors, 'main shell runtime errors').toEqual([]);
 
@@ -89,6 +91,7 @@ test.describe('L6 Matrix Smoke & Interaction Physics @matrix-smoke', () => {
       const bookDialog = page.getByTestId('typeset-craft-dialog');
       await expect(bookDialog).toBeVisible();
 
+      await dismissVisibleNotices(page);
       const dialogAudit = await auditLayout(page);
       const unexpectedDialogOverflows =
         corner.width < 600
@@ -107,8 +110,18 @@ test.describe('L6 Matrix Smoke & Interaction Physics @matrix-smoke', () => {
       expect(dialogAudit.overlappingControls, 'book options overlapping controls').toEqual([]);
       expect(dialogAudit.overlayOverlaps, 'book options overlay overlaps').toEqual([]);
       expect(dialogAudit.occludedControls, 'book options occluded controls').toEqual([]);
+      expect(dialogAudit.offCentreControls, 'book options off-centre controls').toEqual([]);
       expect(dialogAudit.contrastIssues, 'book options contrast issues').toEqual([]);
       expect(dialogAudit.runtimeErrors, 'book options runtime errors').toEqual([]);
+
+      // Split into Books: a footer whose Apply holds a slot for its busy spinner.
+      await page.keyboard.press('Escape');
+      await expect(bookDialog).toBeHidden();
+      await page.getByTestId('ribbon-tab-structure').click();
+      await page.getByTestId('ribbon-split-books').click();
+      await expect(page.getByTestId('split-books-dialog')).toBeVisible();
+      await dismissVisibleNotices(page);
+      expect((await auditLayout(page)).offCentreControls, 'split into books off-centre controls').toEqual([]);
     });
   }
 
