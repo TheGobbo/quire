@@ -187,7 +187,7 @@ interface Box {
 
 const TOAST_DOCK_GAP_PX = 8;
 const TOAST_DOCK_INSET_PX = 12;
-/** Body height a dock always leaves: one field row plus the body's own padding. */
+/** Body height a notice over the body's lower edge always leaves uncovered. */
 export const TOAST_DOCK_MIN_BODY_PX = 96;
 
 function boxesOverlap(a: Box, b: Box): boolean {
@@ -202,66 +202,33 @@ export function toastDockMaxWidth(dialogWidth: number, restingMaxWidth: number):
   return Math.max(0, Math.min(restingMaxWidth, Math.floor(dialogWidth - 2 * TOAST_DOCK_INSET_PX)));
 }
 
-/** Whether the stack at its usual bottom-start place would cover part of the dialog. */
+/** Whether the stack at its usual bottom-centre place would cover part of the dialog. */
 export function toastStackTouchesDialog(stack: Box, dialog: Box): boolean {
   return boxesOverlap(stack, dialog);
 }
 
 /**
- * Height of the band that holds a stack `stackHeight` px tall with a gap above and below, or
- * `null` when the dialog body (`bodyHeight` px undocked) cannot give that up and still keep
- * `TOAST_DOCK_MIN_BODY_PX`. Below that floor the footer would leave the clipped frame.
+ * Whether a stack `stackHeight` px tall, with a gap above and below, can sit over the lower edge of
+ * a dialog body `bodyHeight` px tall and still leave `TOAST_DOCK_MIN_BODY_PX` of it uncovered.
  */
-export function toastDockBand(stackHeight: number, bodyHeight: number): number | null {
-  const band = Math.ceil(stackHeight) + 2 * TOAST_DOCK_GAP_PX;
-  return band <= bodyHeight - TOAST_DOCK_MIN_BODY_PX ? band : null;
+export function toastFitsOverBody(stackHeight: number, bodyHeight: number): boolean {
+  return Math.ceil(stackHeight) + 2 * TOAST_DOCK_GAP_PX <= bodyHeight - TOAST_DOCK_MIN_BODY_PX;
 }
 
 /**
- * Stack offsets that put it inside a dialog's reserved band, which ends at `bandBottom` (the footer
- * top, or the dialog's inner bottom edge without a footer).
+ * Stack offsets that centre it on a dialog, just above `edge` (the footer top, or the dialog's
+ * inner bottom edge without a footer). The stack is centred between `leftPx` and `rightPx`, so it
+ * reads the same in either writing direction.
  */
 export function toastDockPlacement(
   dialog: Box,
-  bandBottom: number,
+  edge: number,
   viewport: { width: number; height: number },
-  rtl = false,
-): { insetInlineStartPx: number; insetBlockEndPx: number } {
+): { leftPx: number; rightPx: number; insetBlockEndPx: number } {
   return {
-    insetInlineStartPx: Math.round((rtl ? viewport.width - dialog.right : dialog.left) + TOAST_DOCK_INSET_PX),
-    insetBlockEndPx: Math.ceil(viewport.height - bandBottom + TOAST_DOCK_GAP_PX),
-  };
-}
-
-/** A dialog holding the toast band: its frame is pinned at `frameHeightPx`. */
-export interface ToastDock<D> {
-  dialog: D;
-  frameHeightPx: number;
-  band: number;
-}
-
-/**
- * Moves the dock from `prev` to `target` (the dialog that should hold a band now, with its current
- * height, or `null`). `release` and `write` are the only writes to a dialog, and the caller keeps
- * the body's scroll offset across each. A dialog that stays docked keeps the frame it was pinned
- * at, so an update never unpins it to measure, and an unchanged band writes nothing.
- */
-export function toastDockChange<D>(
-  prev: ToastDock<D> | null,
-  target: { dialog: D; band: number; heightPx: number } | null,
-): { next: ToastDock<D> | null; release: D | null; write: boolean } {
-  if (!target) return { next: null, release: prev?.dialog ?? null, write: false };
-  if (prev && prev.dialog === target.dialog) {
-    return {
-      next: { dialog: prev.dialog, frameHeightPx: prev.frameHeightPx, band: target.band },
-      release: null,
-      write: prev.band !== target.band,
-    };
-  }
-  return {
-    next: { dialog: target.dialog, frameHeightPx: target.heightPx, band: target.band },
-    release: prev?.dialog ?? null,
-    write: true,
+    leftPx: Math.round(dialog.left + TOAST_DOCK_INSET_PX),
+    rightPx: Math.round(viewport.width - dialog.right + TOAST_DOCK_INSET_PX),
+    insetBlockEndPx: Math.ceil(viewport.height - edge + TOAST_DOCK_GAP_PX),
   };
 }
 
@@ -289,52 +256,85 @@ export function toastBottomSheetLift(
   return Math.min(lift, maxLift);
 }
 
-const TOAST_DOCK_ATTR = 'data-q-toast-dock';
-/** Set on a docked dialog with no shown footer, so the band is padding at its end. */
-const TOAST_DOCK_END_ATTR = 'data-q-toast-dock-end';
 const TOAST_DOCK_ONE_ATTR = 'data-q-toast-dock-one';
+const TOAST_LANE_ATTR = 'data-q-toast-lane';
 
 function shownBox(el: Element): boolean {
   const r = el.getBoundingClientRect();
   return r.width > 0 && r.height > 0;
 }
 
-/** The dialog child that flexes to give up the band: the one holding `[data-q-dialog-body]`. */
-function dialogBodyBox(dialog: HTMLElement): HTMLElement | null {
-  let node = dialog.querySelector<HTMLElement>('[data-q-dialog-body]');
-  while (node && node.parentElement !== dialog) node = node.parentElement;
-  return node;
-}
+/** Narrowest free stretch of a footer row that holds a notice. */
+export const TOAST_LANE_MIN_PX = 200;
+/** Space a notice in a footer row keeps from the row's content on either side. */
+const TOAST_LANE_GAP_PX = 12;
 
-/** Runs a write that changes the dialog body's height without moving its scroll offset. */
-function keepBodyScroll(dialog: HTMLElement, write: () => void): void {
-  const body = dialog.querySelector<HTMLElement>('[data-q-dialog-body]');
-  const top = body?.scrollTop ?? 0;
-  write();
-  if (body && body.scrollTop !== top) body.scrollTop = top;
-}
-
-/** Releases the band a dialog reserved for the toast stack. */
-function undockDialog(dialog: HTMLElement): void {
-  keepBodyScroll(dialog, () => {
-    dialog.removeAttribute(TOAST_DOCK_ATTR);
-    dialog.removeAttribute(TOAST_DOCK_END_ATTR);
-    dialog.style.removeProperty('--q-toast-dock');
-    dialog.style.removeProperty('--q-toast-dock-frame');
-  });
+/**
+ * The widest stretch between `inner.left` and `inner.right` (a footer row's content box) that the
+ * row's content leaves free, keeping `TOAST_LANE_GAP_PX` from each span in `taken`, or null when
+ * it is narrower than `TOAST_LANE_MIN_PX`.
+ */
+export function toastFooterLane(
+  inner: { left: number; right: number },
+  taken: readonly (readonly [number, number])[],
+): { left: number; right: number } | null {
+  const spans = taken
+    .map(([l, r]) => [l - TOAST_LANE_GAP_PX, r + TOAST_LANE_GAP_PX] as const)
+    .sort((x, y) => x[0] - y[0]);
+  let best = { left: 0, right: 0 };
+  let cursor = inner.left;
+  const consider = (left: number, right: number) => {
+    if (right - left > best.right - best.left) best = { left, right };
+  };
+  for (const [l, r] of spans) {
+    consider(cursor, Math.min(l, inner.right));
+    cursor = Math.max(cursor, r);
+  }
+  consider(cursor, inner.right);
+  return best.right - best.left >= TOAST_LANE_MIN_PX ? best : null;
 }
 
 /**
- * Keeps the stack at its bottom-start place. While it would touch the top modal dialog, that
- * dialog reserves a band above its footer and the stack sits in it, so a notice never covers a
- * dialog control; the dialog keeps its size and place and its body gives up the height. When the
- * body cannot give up the whole stack, the band holds one notice (the newest error, else the
- * newest); when it cannot give up even that, the stack stays at its usual place. Otherwise the
- * stack is lifted above open bottom sheets.
- *
- * The dialog frame is pinned once, when it docks, at its height then; later updates read the
- * docked layout and write to the dialog only when the band changes, so content changes inside the
- * dialog (scroll cues, live previews) cost no dialog relayout and never move its scroll offset.
+ * Whether a dialog's footer row holds the stack: only while one notice is up, so the row never
+ * hides a second notice whose time runs out unseen, and only when that notice is no taller than
+ * the row allows. Otherwise the stack sits over the body's lower edge, where every notice shows.
+ */
+export function toastFitsFooterRow(noticeCount: number, noticeHeight: number, rowHeight: number): boolean {
+  return noticeCount === 1 && noticeHeight <= rowHeight - 4;
+}
+
+/** The free stretch of a footer row (see `toastFooterLane`): its controls, text and icons take room. */
+function footerLane(footer: HTMLElement): { left: number; right: number } | null {
+  const f = footer.getBoundingClientRect();
+  const cs = getComputedStyle(footer);
+  const taken: [number, number][] = [];
+  for (const node of footer.querySelectorAll<Element>('*')) {
+    const content =
+      node.matches('button, a, input, select, textarea, [role], svg, img') ||
+      Array.from(node.childNodes).some((n) => n.nodeType === Node.TEXT_NODE && n.textContent?.trim());
+    if (!content || !shownBox(node)) continue;
+    const r = node.getBoundingClientRect();
+    taken.push([r.left, r.right]);
+  }
+  return toastFooterLane(
+    {
+      left: f.left + Number.parseFloat(cs.paddingLeft || '0'),
+      right: f.right - Number.parseFloat(cs.paddingRight || '0'),
+    },
+    taken,
+  );
+}
+
+/**
+ * Keeps the stack at its bottom-centre place. While it would touch the top modal dialog, a lone
+ * notice sits compact in the free stretch of the dialog's footer row, when the row has one wide
+ * enough (`TOAST_LANE_MIN_PX`) and tall enough, so it covers nothing in the body. Otherwise the stack
+ * sits over the lower edge of that dialog's body, centred on the dialog and just above its footer.
+ * Either way a notice never covers a dialog action and nothing in the dialog moves when it comes or
+ * goes. Over the body, when
+ * the whole stack would leave less than `TOAST_DOCK_MIN_BODY_PX` of the body uncovered, it shows one
+ * notice (the newest error, else the newest); when even that is too tall, every notice shows,
+ * lifted clear of the footer. Otherwise the stack is lifted above open bottom sheets.
  */
 function useToastPlacement(ref: React.RefObject<HTMLElement | null>, active: boolean, toasts: unknown): void {
   const updateRef = useRef<((force: boolean) => void) | null>(null);
@@ -342,12 +342,32 @@ function useToastPlacement(ref: React.RefObject<HTMLElement | null>, active: boo
     const el = ref.current;
     if (!active || !el) return;
     let frame = 0;
-    let dock: ToastDock<HTMLElement> | null = null;
-    // A viewport resize changes the dialog's natural height, so the pinned frame is measured again.
-    // So does a bottom bar that comes, goes or changes height: full sheets end above the tutorial
-    // strip (`--q-guide-dock-bottom`), so a frame pinned before the strip showed is too tall.
-    let resized = false;
+    // A bottom bar that comes, goes or changes height (the tutorial strip, a sheet) moves the stack
+    // without changing anything in the dialog, so it forces the next update.
+    let barsChanged = false;
     let lastBarsKey: string | null = null;
+    // What the footer row holds (a button that appears, a label that grows) moves its free stretch
+    // without moving the dialog, so a change inside the observed row forces the next update.
+    let footerChanged = false;
+    let observedFooter: HTMLElement | null = null;
+    const footerObserver = new MutationObserver(() => {
+      footerChanged = true;
+      schedule();
+    });
+    const observeFooter = (footer: HTMLElement | null) => {
+      if (footer === observedFooter) return;
+      footerObserver.disconnect();
+      observedFooter = footer;
+      if (footer) {
+        footerObserver.observe(footer, {
+          childList: true,
+          subtree: true,
+          characterData: true,
+          attributes: true,
+          attributeFilter: ['class', 'style', 'hidden'],
+        });
+      }
+    };
     let lastDialog: HTMLElement | null = null;
     let lastKey = '';
     let observedSheets: Element[] = [];
@@ -370,11 +390,13 @@ function useToastPlacement(ref: React.RefObject<HTMLElement | null>, active: boo
       for (const node of next) sheetResizeObserver.observe(node);
     };
     const resetStack = () => {
+      el.removeAttribute(TOAST_LANE_ATTR);
       el.removeAttribute('data-q-toast-docked');
       el.removeAttribute(TOAST_DOCK_ONE_ATTR);
       el.style.removeProperty('--q-toast-lift');
       el.style.removeProperty('--q-toast-max-w');
-      el.style.removeProperty('--q-toast-inline-start');
+      el.style.removeProperty('--q-toast-left');
+      el.style.removeProperty('--q-toast-right');
     };
     const liftAboveSheets = (sheets: HTMLElement[], floats: HTMLElement[] = []) => {
       if (sheets.length === 0 && floats.length === 0) return;
@@ -397,28 +419,13 @@ function useToastPlacement(ref: React.RefObject<HTMLElement | null>, active: boo
       const lift = toastBottomSheetLift(sheetMetrics, stackRect.height, window.innerHeight);
       if (lift > 0) el.style.setProperty('--q-toast-lift', `${Math.ceil(lift)}px`);
     };
-    const moveDock = (target: { dialog: HTMLElement; band: number; heightPx: number } | null) => {
-      const change = toastDockChange(dock, target);
-      if (change.release) undockDialog(change.release);
-      const next = change.next;
-      if (next && change.write) {
-        keepBodyScroll(next.dialog, () => {
-          next.dialog.setAttribute(TOAST_DOCK_ATTR, '');
-          // The exact border-box height (dialogs only translate, never scale); computed style
-          // rounds to 3 decimals, which would shrink the frame by a layout unit.
-          next.dialog.style.setProperty('--q-toast-dock-frame', `${next.frameHeightPx}px`);
-          next.dialog.style.setProperty('--q-toast-dock', `${next.band}px`);
-        });
-      }
-      dock = next;
-    };
     const update = (force = false) => {
       frame = 0;
       // Dialogs mount in stacking order, so the last shown one is the modal the pointer can reach.
       const dialog = Array.from(document.querySelectorAll<HTMLElement>('[data-q-slot="dialog"]'))
         .filter(shownBox)
         .at(-1);
-      // Modal sheets are dialogs and take the dock; non-modal bottom sheets and bottom bars that
+      // Modal sheets are dialogs and hold the stack; non-modal bottom sheets and bottom bars that
       // mark themselves `data-q-toast-clear` (the tutorial strip and phone dock) lift the stack,
       // and so do bars marked `data-q-toast-float` (the canvas pill) the stack would cover.
       const visibleAutoSheets = Array.from(
@@ -428,13 +435,13 @@ function useToastPlacement(ref: React.RefObject<HTMLElement | null>, active: boo
       ).filter(shownBox);
       syncObservedSheets(visibleAutoSheets);
       const barsKey = visibleAutoSheets.map((s) => s.offsetHeight).join(' ');
-      if (lastBarsKey !== null && barsKey !== lastBarsKey) resized = true;
+      if (lastBarsKey !== null && barsKey !== lastBarsKey) barsChanged = true;
       lastBarsKey = barsKey;
 
       if (!dialog) {
         lastDialog = null;
         lastKey = '';
-        moveDock(null);
+        observeFooter(null);
         resetStack();
         el.removeAttribute('data-q-dialog-open');
         el.toggleAttribute('data-q-sheet-open', visibleAutoSheets.length > 0);
@@ -446,40 +453,39 @@ function useToastPlacement(ref: React.RefObject<HTMLElement | null>, active: boo
       }
 
       // Reads only until the skip check, so an update that changes nothing forces no layout.
-      const bodyBox = dialogBodyBox(dialog);
-      // A footer the layout hides (phone keyboard open) is not measured: its box reads as zero.
-      const footerEl = dialog.querySelector<HTMLElement>(':scope > [data-q-dialog-footer]');
-      const footer = footerEl && shownBox(footerEl) ? footerEl : null;
-      const measure = () => ({
-        rect: dialog.getBoundingClientRect(),
-        bodyHeight: bodyBox?.getBoundingClientRect().height ?? 0,
-        footerTop: footer?.getBoundingClientRect().top ?? null,
-      });
-      let m = measure();
+      const body = dialog.querySelector<HTMLElement>('[data-q-dialog-body]');
+      // The dialog's own action row: its footer, or a footer its body pins (the phone Edit Review
+      // sheet), whichever sits lowest. A footer the layout hides (phone keyboard open) reads as zero.
+      let footer: HTMLElement | null = null;
+      let footerTop: number | null = null;
+      for (const node of dialog.querySelectorAll<HTMLElement>('[data-q-dialog-footer]')) {
+        if (node.closest('[data-q-slot="dialog"]') !== dialog || !shownBox(node)) continue;
+        const top = node.getBoundingClientRect().top;
+        if (footerTop === null || top > footerTop) {
+          footer = node;
+          footerTop = top;
+        }
+      }
+      observeFooter(footer);
+      const rect = dialog.getBoundingClientRect();
+      const bodyTop = body?.getBoundingClientRect().top ?? 0;
       const key = [
-        m.rect.left,
-        m.rect.top,
-        m.rect.width,
-        m.rect.height,
-        m.bodyHeight,
-        m.footerTop ?? -1,
+        rect.left,
+        rect.top,
+        rect.width,
+        rect.height,
+        bodyTop,
+        footerTop ?? -1,
         window.innerWidth,
         window.innerHeight,
         document.documentElement.dir,
         visibleAutoSheets.length,
       ].join(' ');
-      if (!force && !resized && dialog === lastDialog && key === lastKey) return;
+      if (!force && !barsChanged && !footerChanged && dialog === lastDialog && key === lastKey) return;
       lastDialog = dialog;
       lastKey = key;
-
-      if (resized && dock) {
-        moveDock(null);
-        m = measure();
-      }
-      resized = false;
-      // The body height the dialog would have undocked at its pinned frame.
-      const undockedBodyHeight = dock?.dialog === dialog ? m.bodyHeight + dock.band : m.bodyHeight;
-      const frameHeightPx = dock?.dialog === dialog ? dock.frameHeightPx : m.rect.height;
+      barsChanged = false;
+      footerChanged = false;
 
       resetStack();
       el.setAttribute('data-q-dialog-open', '');
@@ -487,57 +493,70 @@ function useToastPlacement(ref: React.RefObject<HTMLElement | null>, active: boo
       const restingMaxWidth = Number.parseFloat(getComputedStyle(el).getPropertyValue('--q-toast-w'));
       el.style.setProperty(
         '--q-toast-max-w',
-        `${toastDockMaxWidth(m.rect.width, Number.isFinite(restingMaxWidth) ? restingMaxWidth : Infinity)}px`,
+        `${toastDockMaxWidth(rect.width, Number.isFinite(restingMaxWidth) ? restingMaxWidth : Infinity)}px`,
       );
       // The stack is fixed in the top layer, so these measurements lay out the stack alone.
       const stackRect = el.getBoundingClientRect();
-      const touchesDialog = toastStackTouchesDialog(stackRect, m.rect);
-      let band: number | null = null;
-      if (bodyBox && touchesDialog) {
-        band = toastDockBand(stackRect.height, undockedBodyHeight);
-        if (band === null && el.childElementCount > 1) {
+      const touchesDialog = toastStackTouchesDialog(stackRect, rect);
+      // The stack's lower edge: just above the action row, else the dialog's inner bottom edge.
+      const edge = footerTop ?? rect.bottom - Number.parseFloat(getComputedStyle(dialog).borderBottomWidth || '0');
+      // The body above that edge, which the stack partly covers.
+      const room = edge - bodyTop;
+      let fits = false;
+      if (body && touchesDialog) {
+        fits = toastFitsOverBody(stackRect.height, room);
+        if (!fits && el.childElementCount > 1) {
           el.setAttribute(TOAST_DOCK_ONE_ATTR, '');
-          band = toastDockBand(el.getBoundingClientRect().height, undockedBodyHeight);
+          fits = toastFitsOverBody(el.getBoundingClientRect().height, room);
         }
       }
-      if (band === null) {
-        // No band (the stack misses the dialog, or the body cannot hold even one notice): every
-        // notice shows, and a stack that touches the dialog lifts clear of its footer, or of the
-        // whole modal sheet when it has no footer, so the dialog's actions stay reachable.
+      if (!fits) {
+        // The stack misses the dialog, or the body is too short even for one notice: every notice
+        // shows, and a stack that touches the dialog lifts clear of its footer, or of the whole
+        // modal sheet when it has no footer, so the dialog's actions stay reachable.
         el.removeAttribute(TOAST_DOCK_ONE_ATTR);
         el.style.removeProperty('--q-toast-max-w');
-        moveDock(null);
         const clearOf =
           !touchesDialog ? [] : footer ? [footer] : dialog.matches('[data-q-sheet="auto"]') ? [dialog] : [];
         liftAboveSheets([...visibleAutoSheets, ...clearOf]);
         return;
       }
 
-      // The band ends where the footer starts, and docking never moves the footer: the frame
-      // keeps its height and the body gives up exactly the band.
-      const bandBottom =
-        m.footerTop ?? m.rect.bottom - Number.parseFloat(getComputedStyle(dialog).borderBottomWidth || '0');
-      const place = toastDockPlacement(
-        m.rect,
-        bandBottom,
-        { width: window.innerWidth, height: window.innerHeight },
-        getComputedStyle(el).direction === 'rtl',
-      );
-      moveDock({ dialog, band, heightPx: frameHeightPx });
-      const atEnd = footer === null;
-      if (dialog.hasAttribute(TOAST_DOCK_END_ATTR) !== atEnd) {
-        keepBodyScroll(dialog, () => dialog.toggleAttribute(TOAST_DOCK_END_ATTR, atEnd));
+      // A footer row with a free stretch holds a lone notice, compact and centred in that stretch,
+      // so nothing in the body is covered (see `toastFitsFooterRow` for when it does not).
+      const lane = footer && el.childElementCount === 1 ? footerLane(footer) : null;
+      if (lane && footer) {
+        el.setAttribute(TOAST_LANE_ATTR, '');
+        el.style.setProperty('--q-toast-max-w', `${Math.floor(lane.right - lane.left)}px`);
+        const height = el.getBoundingClientRect().height;
+        const row = footer.getBoundingClientRect();
+        if (toastFitsFooterRow(el.childElementCount, height, row.height)) {
+          el.setAttribute('data-q-toast-docked', '');
+          el.style.setProperty('--q-toast-left', `${Math.round(lane.left)}px`);
+          el.style.setProperty('--q-toast-right', `${Math.round(window.innerWidth - lane.right)}px`);
+          el.style.setProperty(
+            '--q-toast-lift',
+            `${Math.round(window.innerHeight - row.bottom + (row.height - height) / 2)}px`,
+          );
+          return;
+        }
+        el.removeAttribute(TOAST_LANE_ATTR);
+        el.style.setProperty(
+          '--q-toast-max-w',
+          `${toastDockMaxWidth(rect.width, Number.isFinite(restingMaxWidth) ? restingMaxWidth : Infinity)}px`,
+        );
       }
+
+      // Over the body's lower edge, just above the footer; the dialog itself is never written to.
+      const place = toastDockPlacement(rect, edge, { width: window.innerWidth, height: window.innerHeight });
       el.setAttribute('data-q-toast-docked', '');
-      el.style.setProperty('--q-toast-inline-start', `${place.insetInlineStartPx}px`);
+      el.style.setProperty('--q-toast-left', `${place.leftPx}px`);
+      el.style.setProperty('--q-toast-right', `${place.rightPx}px`);
       el.style.setProperty('--q-toast-lift', `${place.insetBlockEndPx}px`);
+
     };
     const schedule = () => {
       if (frame === 0) frame = window.requestAnimationFrame(() => update());
-    };
-    const onResize = () => {
-      resized = true;
-      schedule();
     };
     // A sheet sliding in is measured at a shifted place; measure again once it comes to rest.
     const onDialogMotionEnd = (e: Event) => {
@@ -552,27 +571,27 @@ function useToastPlacement(ref: React.RefObject<HTMLElement | null>, active: boo
     };
     update(true);
     // Dialogs and bottom sheets open, close, and change height while a notice is shown. Most of
-    // these mutations change nothing the dock reads, and update() returns before any write.
+    // these mutations change nothing the stack reads, and update() returns before any write.
     const observer = new MutationObserver(schedule);
     observer.observe(document.body, { childList: true, subtree: true });
-    window.addEventListener('resize', onResize);
+    window.addEventListener('resize', schedule);
     document.addEventListener('animationend', onDialogMotionEnd, true);
     document.addEventListener('transitionend', onDialogMotionEnd, true);
     return () => {
       updateRef.current = null;
       if (frame !== 0) window.cancelAnimationFrame(frame);
       observer.disconnect();
+      footerObserver.disconnect();
       sheetResizeObserver?.disconnect();
-      window.removeEventListener('resize', onResize);
+      window.removeEventListener('resize', schedule);
       document.removeEventListener('animationend', onDialogMotionEnd, true);
       document.removeEventListener('transitionend', onDialogMotionEnd, true);
-      moveDock(null);
       el.removeAttribute('data-q-dialog-open');
       el.removeAttribute('data-q-sheet-open');
       resetStack();
     };
   }, [ref, active]);
-  // A new or expired notice changes the stack height: place it before paint, keeping the dock.
+  // A new or expired notice changes the stack height: place it before paint.
   useLayoutEffect(() => {
     updateRef.current?.(true);
   }, [toasts]);
