@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use quire_core::policy::MAX_SAFE_FILENAME_LEN;
+pub(crate) use quire_core::library_rules::{
+    is_unsafe_filename_format_char, sanitize_download_filename, sanitize_filename,
+};
 
 use crate::host::HostOpError;
 
@@ -584,104 +586,6 @@ pub fn generate_opaque_token() -> Result<String, String> {
         let _ = write!(&mut hex, "{b:02x}");
     }
     Ok(hex)
-}
-
-pub fn sanitize_filename(raw: &str) -> String {
-    let base = raw.rsplit(['/', '\\']).next().unwrap_or("file.bin");
-    let cleaned: String = base
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    let trimmed = cleaned.trim_matches('.');
-    if trimmed.is_empty() {
-        return "file.bin".to_string();
-    }
-    let mut safe = if quire_core::library_rules::is_windows_reserved_name(trimmed) {
-        format!("file_{trimmed}")
-    } else {
-        trimmed.to_string()
-    };
-    if safe.len() <= MAX_SAFE_FILENAME_LEN {
-        return safe;
-    }
-    if let Some((stem, ext)) = safe.rsplit_once('.')
-        && !ext.is_empty()
-        && ext.len() <= 16
-    {
-        let max_stem = MAX_SAFE_FILENAME_LEN.saturating_sub(ext.len() + 1).max(1);
-        let short_stem: String = stem.chars().take(max_stem).collect();
-        safe = format!("{short_stem}.{ext}");
-        return safe;
-    }
-    safe.chars().take(MAX_SAFE_FILENAME_LEN).collect()
-}
-
-/// Returns `true` for Unicode bidi override/isolate/mark and line/paragraph separator format
-/// characters that can spoof file extensions or inject line breaks into filenames (`R2A-12`).
-pub(crate) fn is_unsafe_filename_format_char(c: char) -> bool {
-    matches!(
-        c,
-        '\u{061C}'
-            | '\u{200E}'..='\u{200F}'
-            | '\u{2028}'..='\u{2029}'
-            | '\u{202A}'..='\u{202E}'
-            | '\u{2066}'..='\u{2069}'
-    )
-}
-
-/// Sanitizes a user-facing download filename while preserving Unicode letters and digits
-/// (for RFC 5987 `Content-Disposition` `filename*=UTF-8''...`) and stripping path separators,
-/// control characters, Unicode bidi/line-separator format characters, quotes, Windows-forbidden
-/// characters, trailing dots/spaces, and Windows reserved device names (`R2-21`, `R2A-12`).
-pub fn sanitize_download_filename(raw: &str) -> String {
-    let base = raw.rsplit(['/', '\\']).next().unwrap_or("file.bin");
-    let cleaned: String = base
-        .chars()
-        .filter(|&c| {
-            !c.is_control()
-                && !is_unsafe_filename_format_char(c)
-                && !matches!(
-                    c,
-                    '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' | '\''
-                )
-        })
-        .collect();
-    let trimmed = cleaned.trim().trim_matches('.');
-    let trimmed = trimmed.trim();
-    if trimmed.is_empty() {
-        return "file.bin".to_string();
-    }
-    let safe = if quire_core::library_rules::is_windows_reserved_name(trimmed) {
-        format!("file_{trimmed}")
-    } else {
-        trimmed.to_string()
-    };
-    if safe.chars().count() <= MAX_SAFE_FILENAME_LEN {
-        return safe;
-    }
-    if let Some((stem, ext)) = safe.rsplit_once('.')
-        && !ext.is_empty()
-        && ext.chars().count() <= 16
-    {
-        let max_stem = MAX_SAFE_FILENAME_LEN
-            .saturating_sub(ext.chars().count() + 1)
-            .max(1);
-        let short_stem: String = stem.chars().take(max_stem).collect();
-        let short_stem = short_stem.trim_end_matches(['.', ' ']);
-        let stem_part = if short_stem.is_empty() {
-            "file"
-        } else {
-            short_stem
-        };
-        return format!("{stem_part}.{ext}");
-    }
-    safe.chars().take(MAX_SAFE_FILENAME_LEN).collect()
 }
 
 #[cfg(test)]

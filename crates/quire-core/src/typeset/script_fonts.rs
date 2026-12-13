@@ -3,8 +3,11 @@
 //! eligibility, and heading tracking all read it.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
 
-use crate::model::{Block, Inline, LiteraryNode, PhysicalBook, Work, primary_lang_subtag};
+use crate::model::{
+    Block, Inline, LayoutSpec, LiteraryNode, PhysicalBook, Work, primary_lang_subtag,
+};
 
 use super::fonts::FontRegistry;
 use super::markup::{escape_typst_string, resolve_end_page_lines_for_work};
@@ -822,6 +825,13 @@ pub(crate) fn collect_volume_fallback_families(
     extras
 }
 
+/// The family that ships with every runtime, named once as the default body family of a new
+/// layout. Browser WASM loads no host fonts, so a character this family covers sets in it there.
+fn bundled_default_family() -> &'static str {
+    static FAMILY: OnceLock<String> = OnceLock::new();
+    FAMILY.get_or_init(|| LayoutSpec::default().font_family)
+}
+
 pub(crate) fn resolve_font_list_families(
     primaries: &[&str],
     effective_lang: Option<&str>,
@@ -845,11 +855,16 @@ pub(crate) fn resolve_font_list_families(
                 false
             }
         };
+        // The bundled default follows the chosen families directly, so every character it covers
+        // sets in it on every runtime and host. Fallbacks below, which may be host faces, only
+        // reach characters that neither the chosen families nor the bundled default cover.
+        push_if_loaded(&mut families, bundled_default_family());
         let lang = effective_lang.unwrap_or("");
         let variant = cjk_variant(lang);
-        // Only append a same-script fallback when the requested primary family does NOT
-        // already cover that script, and stop after the first loaded fallback family that covers
-        // it so competing variants (e.g. Looped/Sans Thai) never override an explicit Serif choice.
+        // Only append a same-script fallback when no family already in the stack (the requested
+        // primaries and the bundled default) covers that script, and stop after the first loaded
+        // fallback family that covers it so competing variants (e.g. Looped/Sans Thai) never
+        // override an explicit Serif choice.
         if let Some(profile) = script_for_lang(lang)
             && !families
                 .iter()
@@ -989,7 +1004,7 @@ pub(crate) fn resolve_volume_font_stack(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{BTreeMap, HashMap};
+    use std::collections::{BTreeMap, BTreeSet, HashMap};
     use std::path::Path;
     use std::time::Instant;
 
@@ -1000,11 +1015,13 @@ mod tests {
     };
     use crate::diagnostics::WarningDetail;
     use crate::model::{
-        Block, DropCapStyle, Inline, LiteraryNode, NodeId, NodeKind, PhysicalBook, Project, Work,
-        WorkMetadata,
+        Block, DropCapStyle, Inline, LiteraryNode, NodeId, NodeKind, PhysicalBook, Project,
+        TextDirection, Work, WorkMetadata,
     };
     use crate::typeset::fonts::FontRegistry;
-    use crate::typeset::markup::{generate_typst_source, volume_zero_heading_tracking};
+    use crate::typeset::markup::{
+        generate_typst_source, generate_typst_source_with_options, volume_zero_heading_tracking,
+    };
     use crate::typeset::preflight::collect_content_warnings;
 
     fn load_bundled_font(name: &str) -> Vec<u8> {
@@ -1402,6 +1419,280 @@ mod tests {
         assert!(
             elapsed_multi.as_secs_f64() < 0.5,
             "multi-block uncovered scan exceeded budget: {elapsed_multi:?}"
+        );
+    }
+
+    /// Points the table directory entries named in `tables` at new bodies appended to `src`.
+    fn with_replaced_tables(src: &[u8], tables: &[([u8; 4], Vec<u8>)]) -> Vec<u8> {
+        let num_tables = u16::from_be_bytes([src[4], src[5]]) as usize;
+        let mut out = src.to_vec();
+        for (tag, body) in tables {
+            let rec = (0..num_tables)
+                .map(|i| 12 + i * 16)
+                .find(|&rec| &src[rec..rec + 4] == tag)
+                .expect("bundled face has the table");
+            while !out.len().is_multiple_of(4) {
+                out.push(0);
+            }
+            let offset = out.len() as u32;
+            out.extend_from_slice(body);
+            out[rec + 8..rec + 12].copy_from_slice(&offset.to_be_bytes());
+            out[rec + 12..rec + 16].copy_from_slice(&(body.len() as u32).to_be_bytes());
+        }
+        out
+    }
+
+    /// A Windows Unicode `name` table that names the face `family`, style Regular.
+    fn name_table(family: &str) -> Vec<u8> {
+        let names = [
+            (1u16, family.to_string()),
+            (2, "Regular".to_string()),
+            (4, family.to_string()),
+            (6, family.replace(' ', "")),
+        ];
+        let mut storage: Vec<u8> = Vec::new();
+        let mut records: Vec<u8> = Vec::new();
+        for (name_id, text) in &names {
+            let utf16: Vec<u8> = text.encode_utf16().flat_map(u16::to_be_bytes).collect();
+            for field in [
+                3u16,
+                1,
+                0x0409,
+                *name_id,
+                utf16.len() as u16,
+                storage.len() as u16,
+            ] {
+                records.extend_from_slice(&field.to_be_bytes());
+            }
+            storage.extend_from_slice(&utf16);
+        }
+        let mut table = Vec::new();
+        table.extend_from_slice(&0u16.to_be_bytes());
+        table.extend_from_slice(&(names.len() as u16).to_be_bytes());
+        table.extend_from_slice(&((6 + records.len()) as u16).to_be_bytes());
+        table.extend_from_slice(&records);
+        table.extend_from_slice(&storage);
+        table
+    }
+
+    /// A format 12 `cmap` table mapping exactly the inclusive `ranges` (sorted, disjoint) to
+    /// existing glyphs of the bundled face.
+    fn cmap_table(ranges: &[(u32, u32)]) -> Vec<u8> {
+        let mut table = Vec::new();
+        for field in [0u16, 1, 3, 10] {
+            table.extend_from_slice(&field.to_be_bytes());
+        }
+        table.extend_from_slice(&12u32.to_be_bytes());
+        table.extend_from_slice(&12u16.to_be_bytes());
+        table.extend_from_slice(&0u16.to_be_bytes());
+        table.extend_from_slice(&((16 + 12 * ranges.len()) as u32).to_be_bytes());
+        table.extend_from_slice(&0u32.to_be_bytes());
+        table.extend_from_slice(&(ranges.len() as u32).to_be_bytes());
+        for &(lo, hi) in ranges {
+            for field in [lo, hi, 3] {
+                table.extend_from_slice(&field.to_be_bytes());
+            }
+        }
+        table
+    }
+
+    /// The bundled regular face renamed to `family`. `coverage` of `Some(ranges)` replaces its
+    /// character map with exactly those ranges; `None` keeps the bundled coverage.
+    fn derived_face(family: &str, coverage: Option<&[(u32, u32)]>) -> Vec<u8> {
+        let mut tables = vec![(*b"name", name_table(family))];
+        if let Some(ranges) = coverage {
+            tables.push((*b"cmap", cmap_table(ranges)));
+        }
+        with_replaced_tables(&load_bundled_font("LiberationSerif-Regular.ttf"), &tables)
+    }
+
+    /// Splits a Typst font expression (`"A"` or `("A", "B")`) into its family names.
+    fn families_in_font_expr(expr: &str) -> Vec<String> {
+        expr.split('"')
+            .skip(1)
+            .step_by(2)
+            .map(str::to_string)
+            .collect()
+    }
+
+    #[test]
+    fn fallback_for_a_character_the_bundled_default_covers_is_the_bundled_default_on_every_host() {
+        let bundled_family = crate::model::LayoutSpec::default().font_family;
+        let space = (0x20, 0x20);
+        let project_faces = [
+            derived_face("Symbol Body", Some(&[space, (0xE000, 0xE0FF)])),
+            derived_face("Latin Body", Some(&[(0x20, 0x7E), (0xA0, 0xFF)])),
+            derived_face("Greek Body", Some(&[space, (0x370, 0x3FF)])),
+            derived_face("Full Body", None),
+        ];
+        let hebrew_host = (
+            "NotoSerifHebrew-Regular.ttf",
+            derived_face("Noto Serif Hebrew", Some(&[space, (0x5D0, 0x5EA)])),
+        );
+        let host_sets = [
+            vec![
+                ("DejaVuSerif.ttf", derived_face("DejaVu Serif", None)),
+                hebrew_host.clone(),
+            ],
+            vec![
+                ("HostGrotesk.ttf", derived_face("Host Grotesk", None)),
+                hebrew_host,
+            ],
+        ];
+        let registry = |hosts: &[(&str, Vec<u8>)], hosts_first: bool| {
+            let mut reg = FontRegistry::new();
+            let add_hosts = |reg: &mut FontRegistry| {
+                for (name, bytes) in hosts {
+                    assert!(reg.add_system_font_bytes(*name, bytes.clone()) > 0);
+                }
+            };
+            if hosts_first {
+                add_hosts(&mut reg);
+            }
+            for face in &project_faces {
+                assert!(reg.add_font_bytes(face.clone()) > 0);
+            }
+            assert!(reg.add_font_bytes(load_bundled_font("LiberationSerif-Regular.ttf")) > 0);
+            if !hosts_first {
+                add_hosts(&mut reg);
+            }
+            reg
+        };
+        let mut registries = vec![("no host faces".to_string(), registry(&[], false))];
+        for (set, hosts) in host_sets.iter().enumerate() {
+            for hosts_first in [true, false] {
+                registries.push((
+                    format!("host set {set}, registered first: {hosts_first}"),
+                    registry(hosts, hosts_first),
+                ));
+            }
+        }
+
+        let samples = ['A', 'é', 'α', 'Ω', 'Ж', 'ш', 'ש'];
+        let bundled_only = &registries[0].1;
+        for ch in samples {
+            assert!(bundled_only.family_has_glyph(&bundled_family, ch));
+        }
+        let families = [
+            "Symbol Body",
+            "Latin Body",
+            "Greek Body",
+            "Full Body",
+            bundled_family.as_str(),
+        ];
+        let text: String = samples.iter().flat_map(|&c| [c, ' ']).collect();
+
+        let mut mismatches: Vec<String> = Vec::new();
+        for lang in [None, Some("en"), Some("el"), Some("ru"), Some("he")] {
+            for body in families {
+                let work = Work {
+                    metadata: WorkMetadata {
+                        title: "T".into(),
+                        language: lang.map(str::to_string),
+                        ..Default::default()
+                    },
+                    tree: vec![LiteraryNode {
+                        id: NodeId(1),
+                        kind: NodeKind::Chapter,
+                        title: "T".into(),
+                        blocks: vec![
+                            Block::paragraph(vec![Inline::Text(
+                                "Once a binder sewed every book by hand.".into(),
+                            )]),
+                            Block::paragraph(vec![Inline::Text(text.clone())]),
+                        ],
+                        children: Vec::new(),
+                    }],
+                    ..Default::default()
+                };
+                let mut book = Project::from_work(work.clone()).volumes[0].clone();
+                book.layout.font_family = body.to_string();
+                let nodes = work.reading_order_nodes();
+                let mut surfaces: Vec<Vec<&str>> = vec![vec![body]];
+                surfaces.extend(families.iter().map(|&face| vec![face, body]));
+                for primaries in &surfaces {
+                    for (label, reg) in &registries {
+                        let stack =
+                            super::resolve_volume_font_stack(&work, &book, &nodes, Some(reg), &[]);
+                        let emitted =
+                            families_in_font_expr(&super::build_font_list_expr_with_extras(
+                                primaries,
+                                lang,
+                                Some(reg),
+                                &stack.ext_b_chars,
+                                &stack.extra_script_fallbacks,
+                            ));
+                        let mut lists = vec![("font list", emitted)];
+                        // A right-to-left book sets no drop cap before a left-to-right initial.
+                        if let [cap, _] = primaries.as_slice()
+                            && book.layout.text_direction == TextDirection::Ltr
+                        {
+                            let mut capped = book.clone();
+                            capped.layout.drop_cap = DropCapStyle::Typographic {
+                                font_family: Some((*cap).to_string()),
+                                lines: 3,
+                                gap_mm: 2.0,
+                            };
+                            let markup = generate_typst_source_with_options(
+                                &work,
+                                &capped,
+                                &nodes,
+                                &HashMap::new(),
+                                &BTreeMap::new(),
+                                true,
+                                Some(reg),
+                                &BTreeSet::new(),
+                                false,
+                            )
+                            .markup;
+                            let cap_font = markup
+                                .split_once("#quire-dropcap((letter: [")
+                                .and_then(|(_, rest)| rest.split_once(", lines:"))
+                                .and_then(|(cap_expr, _)| cap_expr.split_once("font: "))
+                                .map(|(_, font_expr)| families_in_font_expr(font_expr))
+                                .expect("the opening paragraph carries a drop cap");
+                            lists.push(("drop cap", cap_font));
+                        }
+                        for (surface, list) in &lists {
+                            for ch in samples {
+                                let expected = primaries
+                                    .iter()
+                                    .find(|f| reg.family_has_glyph(f, ch))
+                                    .copied()
+                                    .unwrap_or(bundled_family.as_str());
+                                let chosen = list.iter().find(|f| reg.family_has_glyph(f, ch));
+                                if chosen.map(String::as_str) != Some(expected) {
+                                    mismatches.push(format!(
+                                        "{ch:?} in the {surface} of {primaries:?}, language \
+                                         {lang:?}, {label}: set in {chosen:?}, expected \
+                                         {expected:?}, list {list:?}"
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let on_host = mismatches.iter().filter(|m| m.contains("host set")).count();
+        assert!(
+            mismatches.is_empty(),
+            "{} characters fall back to another family ({on_host} with host faces loaded), \
+             first of them:\n{}",
+            mismatches.len(),
+            mismatches
+                .iter()
+                .filter(|m| m.contains("host set"))
+                .take(6)
+                .chain(
+                    mismatches
+                        .iter()
+                        .filter(|m| !m.contains("host set"))
+                        .take(2)
+                )
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("\n")
         );
     }
 }

@@ -81,7 +81,7 @@ interface ZipEntry {
 }
 
 /** Minimal store-only ZIP writer (valid for EPUB 3 since `mimetype` is stored first). */
-function buildZip(entries: ZipEntry[]): Buffer {
+export function buildZip(entries: ZipEntry[]): Buffer {
   const localParts: Buffer[] = [];
   const centralParts: Buffer[] = [];
   let offset = 0;

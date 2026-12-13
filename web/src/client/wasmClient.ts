@@ -1234,8 +1234,9 @@ export class WasmWorkerQuireClient implements QuireClient {
         await saveBrowserAsset('fonts', item.filename, mimeForFont(item.filename), item.bytes);
       }
     } else {
-      this.loadedUserFonts.set(filename, new Uint8Array(bytes));
-      await saveBrowserAsset('fonts', filename, mimeForFont(filename), bytes);
+      const [storedName] = res.filenames;
+      this.loadedUserFonts.set(storedName, new Uint8Array(bytes));
+      await saveBrowserAsset('fonts', storedName, mimeForFont(storedName), bytes);
     }
     let families = res.families;
     if (res.overwroteExisting || (res.replacedNames?.length ?? 0) > 0) {

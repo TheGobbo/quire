@@ -248,10 +248,13 @@ pub(super) struct Opening {
     pub(super) lead_words: u8,
     /// Typst paint of a typographic drop cap, when the accent reaches it.
     pub(super) cap_fill: Option<String>,
+    /// Typst font list of a typographic drop cap: its own family, then the body's, with the same
+    /// fallbacks as the body so an initial neither covers never sets in whatever the host loaded.
+    pub(super) cap_font: String,
 }
 
 impl Opening {
-    pub(super) fn new(layout: &LayoutSpec, small_caps: SmallCaps) -> Self {
+    pub(super) fn new(layout: &LayoutSpec, small_caps: SmallCaps, cap_font: String) -> Self {
         Self {
             lead: lead_in_function(layout, small_caps),
             lead_words: match layout.opening_lead_in {
@@ -259,6 +262,7 @@ impl Opening {
                 OpeningLeadIn::None | OpeningLeadIn::FirstLine => 0,
             },
             cap_fill: accent_paint(layout, layout.accent_targets.drop_cap),
+            cap_font,
         }
     }
 
