@@ -1774,4 +1774,73 @@ describe('LocalHttpQuireClient', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('skips downloading reading PDF bytes when compileBook sets fetchPdf false while caching download_url for getCompiledPdf', async () => {
+    let compileCalls = 0;
+    const downloadedUrls: string[] = [];
+    const expectedPdf = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31]);
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/mcp') && init?.method === 'DELETE') {
+        return new Response(null, { status: 204 });
+      }
+      if (url.includes('/api/files/')) {
+        downloadedUrls.push(url);
+        return new Response(expectedPdf, {
+          status: 200,
+          headers: { 'Content-Type': 'application/pdf' },
+        });
+      }
+      const req = JSON.parse(String(init?.body ?? '{}')) as {
+        id: number;
+        method: string;
+        params?: { name?: string };
+      };
+      if (req.method === 'initialize') {
+        return jsonResponse({ jsonrpc: '2.0', id: req.id, result: {} }, 200, {
+          'Mcp-Session-Id': 'sid-fetch-opt',
+        });
+      }
+      if (req.params?.name === 'compile_book') {
+        compileCalls += 1;
+        return jsonResponse({
+          jsonrpc: '2.0',
+          id: req.id,
+          result: {
+            content: [
+              {
+                type: 'text',
+                text: JSON.stringify({
+                  total_pages: 12,
+                  download_url: '/api/files/compiled-vol-1.pdf',
+                }),
+              },
+            ],
+          },
+        });
+      }
+      throw new Error(`Unexpected request: ${url} ${req.method}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const client = makeClient();
+      await client.init();
+
+      const skipped = await client.compileBook(1, { fetchPdf: false });
+      expect(compileCalls).toBe(1);
+      expect(skipped.diagnostics.total_pages).toBe(12);
+      expect(skipped.pdfBytes).toBeNull();
+      expect(downloadedUrls).toEqual([]);
+
+      const lazyBytes = await client.getCompiledPdf(1);
+      expect(compileCalls).toBe(1);
+      expect(downloadedUrls).toEqual(['http://127.0.0.1:7420/api/files/compiled-vol-1.pdf']);
+      expect(Array.from(lazyBytes)).toEqual(Array.from(expectedPdf));
+
+      await client.dispose();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

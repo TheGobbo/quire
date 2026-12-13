@@ -630,7 +630,10 @@ export interface QuireClient {
     pageKind?: PreviewPageKind,
     addedPageId?: string,
   ): Promise<ChapterPreview>;
-  compileBook(volumeId: number): Promise<{ diagnostics: BookDiagnostics; pdfBytes: Uint8Array }>;
+  compileBook(
+    volumeId: number,
+    opts?: { fetchPdf?: boolean },
+  ): Promise<{ diagnostics: BookDiagnostics; pdfBytes: Uint8Array | null }>;
   imposePdf(volumeId: number, signatureIndex?: number): Promise<ImposedOutput>;
   exportAllSignaturesZip(volumeId: number): Promise<Uint8Array>;
   exportTestPrintPdf(

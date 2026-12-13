@@ -14,6 +14,7 @@ import {
 import {
   QuireError,
   type ChapterView,
+  type QuireClient,
   type ReplaceManuscriptStageReport,
   type StructureReport,
   type VolumeEstimate,
@@ -2991,4 +2992,99 @@ describe('createStudioStore (a pick made while a book opens or switches keeps it
       }
     },
   );
+});
+
+describe('createStudioStore (boot concurrency & PDF fetch elision)', () => {
+  it('overlaps post-init boot fetches, skips default balanced memory sync, and skips reading PDF download on PDF import', async () => {
+    let releaseAssets!: () => void;
+    let releaseShelf!: () => void;
+    let releaseRecovery!: () => void;
+    const defaultAssets = {
+      fonts: [],
+      initials: [],
+      ornaments: [],
+      pages: [],
+      loaded_font_families: ['Liberation Serif'],
+      quarantined_fonts: [],
+    };
+    const setMemoryProfile = vi.fn(async () => undefined);
+    const listLocalAssets = vi
+      .fn<QuireClient['listLocalAssets']>(async () => defaultAssets)
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            releaseAssets = () => resolve(defaultAssets);
+          }),
+      );
+    const listBookshelf = vi
+      .fn<NonNullable<QuireClient['listBookshelf']>>(async () => [])
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            releaseShelf = () => resolve([]);
+          }),
+      );
+    const mockClient = createMockClient({
+      info: {
+        mode: 'local_native',
+        version: '2026.12.01',
+        capabilities: {
+          bookshelf: true,
+          localAssets: true,
+          localMcp: true,
+          customThemeCss: false,
+          canShutdown: true,
+          draftRecovery: true,
+        },
+      },
+      setMemoryProfile,
+      listLocalAssets,
+      listBookshelf,
+    });
+    const { browserDraftStore } = browserStorage();
+    const listDrafts = vi.spyOn(browserDraftStore, 'list').mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          releaseRecovery = () =>
+            resolve({
+              kind: 'ok',
+              entries: [],
+              usage: { count: 0, maxEntries: MAX_BROWSER_DRAFTS, totalBytes: 0 },
+            });
+        }),
+    );
+
+    const handle = createStudioStore({
+      createClient: async () => mockClient,
+      browserDraftStore,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    try {
+      const { store } = handle;
+      const connecting = store.getState().connectClient();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      // All three post-init fetches are already in flight together before any resolves.
+      expect(listLocalAssets).toHaveBeenCalledTimes(1);
+      expect(listBookshelf).toHaveBeenCalledTimes(1);
+      expect(listDrafts).toHaveBeenCalledTimes(1);
+      expect(setMemoryProfile).not.toHaveBeenCalled();
+
+      releaseAssets();
+      releaseShelf();
+      releaseRecovery();
+      await connecting;
+      expect(store.getState().ready).toBe(true);
+
+      await store.getState().importPdf(makeFile('print.pdf', [0x25, 0x50, 0x44, 0x46]));
+      expect(mockClient.compileBook).toHaveBeenCalledWith(1, { fetchPdf: false });
+      expect(store.getState().compiledPdfBytes).toBeNull();
+      expect(store.getState().imposedOutput).not.toBeNull();
+    } finally {
+      handle.dispose();
+    }
+  });
 });

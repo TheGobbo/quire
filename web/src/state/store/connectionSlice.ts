@@ -111,41 +111,56 @@ export function createConnectionSlice(
           runtime: client.info,
         });
         deps.theme.attachNativeThemeCss(client.info.capabilities.customThemeCss);
-        await client.setMemoryProfile?.(get().memoryProfile).catch(() => {
-          // Best-effort sync of persisted memory preference.
-        });
-        const override = get().maxCompilePagesOverride;
-        if (override !== null) {
-          // The effective limit is whatever the engine accepted.
-          let accepted = false;
-          if (client.setMaxCompilePagesOverride) {
-            try {
-              await client.setMaxCompilePagesOverride(override);
-              accepted = true;
-            } catch (err) {
-              console.warn(
-                `[quire] compile-limit override refused: ${err instanceof Error ? err.message : String(err)}`,
-              );
-            }
-          }
-          if (!accepted && !isCancelled?.() && !rt.disposed) {
-            set({ maxCompilePagesOverride: null });
-          }
-        }
-
-        try {
-          const assets = await client.listLocalAssets();
-          if (!isCancelled?.() && !rt.disposed) set({ localAssets: assets });
-        } catch {
-          // Ignore if no fonts loaded yet.
-        }
         rt.shelf = client.info.capabilities.bookshelf
           ? createNativeShelf(client)
           : createBrowserShelf(client, deps.browserDraftStore);
-        await h.refreshShelfState({ isCancelled });
-        if (client.info.capabilities.bookshelf && client.info.capabilities.draftRecovery) {
-          await h.refreshNativeRecoveryDraft(isCancelled);
+
+        const profile = get().memoryProfile;
+        const override = get().maxCompilePagesOverride;
+        const postInitTasks: Array<Promise<unknown>> = [
+          client
+            .listLocalAssets()
+            .then((assets) => {
+              if (!isCancelled?.() && !rt.disposed) set({ localAssets: assets });
+            })
+            .catch(() => {
+              // Ignore if no fonts loaded yet.
+            }),
+          h.refreshShelfState({ isCancelled }),
+        ];
+        // Fresh engine sessions start in `balanced`; only send a non-default persisted profile.
+        if (profile !== 'balanced' && client.setMemoryProfile) {
+          postInitTasks.push(
+            client.setMemoryProfile(profile).catch(() => {
+              // Best-effort sync of persisted memory preference.
+            }),
+          );
         }
+        if (override !== null) {
+          postInitTasks.push(
+            (async () => {
+              // The effective limit is whatever the engine accepted.
+              let accepted = false;
+              if (client.setMaxCompilePagesOverride) {
+                try {
+                  await client.setMaxCompilePagesOverride(override);
+                  accepted = true;
+                } catch (err) {
+                  console.warn(
+                    `[quire] compile-limit override refused: ${err instanceof Error ? err.message : String(err)}`,
+                  );
+                }
+              }
+              if (!accepted && !isCancelled?.() && !rt.disposed) {
+                set({ maxCompilePagesOverride: null });
+              }
+            })(),
+          );
+        }
+        if (client.info.capabilities.bookshelf && client.info.capabilities.draftRecovery) {
+          postInitTasks.push(h.refreshNativeRecoveryDraft(isCancelled));
+        }
+        await Promise.all(postInitTasks);
         if (!isCancelled?.() && !rt.disposed) set({ ready: true, bootProgress: null });
       } catch (err) {
         if (isCancelled?.() || rt.disposed) return;

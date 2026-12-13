@@ -150,8 +150,9 @@ function StudioLifecycle({ handle }: { handle: StudioStoreHandle }) {
     });
   }, [ready, route, hasStructure, store]);
 
-  // In Low Memory mode, reading PDF bytes are released while inspecting imposed sheets;
-  // lazily re-fetch them from the engine when switching back to Spread view.
+  // Reading PDF bytes may be absent while viewing imposed sheets (either skipped during an
+  // imposed-view compile or released in Low Memory mode); lazily fetch them from the engine when
+  // switching back to Spread view.
   useEffect(() => {
     if (canvasView !== 'spread' || !hasDiagnostics || hasCompiledPdf) return;
     const state = store.getState();
@@ -162,7 +163,11 @@ function StudioLifecycle({ handle }: { handle: StudioStoreHandle }) {
     void client
       .getCompiledPdf(activeVolumeId)
       .then((bytes) => {
-        if (!cancelled && store.getState().projectGen === gen) {
+        if (
+          !cancelled &&
+          store.getState().projectGen === gen &&
+          store.getState().activeVolumeId === activeVolumeId
+        ) {
           store.setState((s) => ({
             compiledPdfBytes: bytes,
             imposedOutput: s.memoryProfile === 'low_memory' ? null : s.imposedOutput,

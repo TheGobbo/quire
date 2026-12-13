@@ -439,7 +439,10 @@ export class WasmWorkerQuireClient implements QuireClient {
       if (!this.worker) {
         this.spawnWorker();
       }
-      const res = await this.rawCall<{ version: string }>('init');
+      const [res, saved] = await Promise.all([
+        this.rawCall<{ version: string }>('init'),
+        loadBrowserAssets().catch(() => []),
+      ]);
       this.info = { ...this.info, version: res.version };
       if (this.memoryProfile !== 'balanced' || this.maxCompilePagesOverride !== null) {
         const limits: SetSessionLimitsArgs = {
@@ -452,7 +455,6 @@ export class WasmWorkerQuireClient implements QuireClient {
           this.maxCompilePagesOverride = null;
         });
       }
-      const saved = await loadBrowserAssets().catch(() => []);
       const items: Array<{
         category: 'fonts' | 'initials' | 'ornaments' | 'pages';
         id: string;
@@ -1103,8 +1105,12 @@ export class WasmWorkerQuireClient implements QuireClient {
 
   compileBook(
     volumeId: number,
-  ): Promise<{ diagnostics: BookDiagnostics; pdfBytes: Uint8Array }> {
-    return this.withCompileFontSentinel(volumeId, [], () => this.call('compileBook', [volumeId]));
+    opts?: { fetchPdf?: boolean },
+  ): Promise<{ diagnostics: BookDiagnostics; pdfBytes: Uint8Array | null }> {
+    const fetchPdf = opts?.fetchPdf ?? true;
+    return this.withCompileFontSentinel(volumeId, [], () =>
+      this.call('compileBook', [volumeId, fetchPdf]),
+    );
   }
 
   getCompiledPdf(volumeId: number): Promise<Uint8Array> {

@@ -305,7 +305,7 @@ export function createProjectLifecycleSlice(
         const [settings, assets, compiled] = await Promise.all([
           client.getVolumeSettings(volId),
           client.listLocalAssets(),
-          client.compileBook(volId),
+          client.compileBook(volId, { fetchPdf: false }),
         ]);
         if (get().projectGen !== nextGen) return false;
         set({
@@ -1061,7 +1061,7 @@ export function createProjectLifecycleSlice(
             const impSeq = ++rt.imposeSeq;
             imposing.seq = impSeq;
             set({ compileState: 'imposing' });
-            const compiled = await client.compileBook(volumeId);
+            const compiled = await client.compileBook(volumeId, { fetchPdf: false });
             if (
               volSeq !== rt.selectVolumeSeq ||
               gen !== get().projectGen ||

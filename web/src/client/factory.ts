@@ -14,18 +14,39 @@ interface ProbeInfo {
 }
 
 const PROBE_TIMEOUTS_MS = [1200, 2000] as const;
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
+
+interface PrefetchedClientBoot {
+  promise: Promise<QuireClient>;
+  onBootProgress?: (progress: BootProgress) => void;
+  onModeDetected?: (mode: RuntimeInfo['mode']) => void;
+  lastProgress: BootProgress | null;
+  detectedMode: RuntimeInfo['mode'] | null;
+  settled: boolean;
+}
+
+let prefetchedBoot: PrefetchedClientBoot | null = null;
 
 /**
- * Automatically selects Local Native HTTP mode when served by `quire serve` (detected via
- * `GET /api/info`), and falls back cleanly to Browser WASM Worker mode on static hosting.
+ * Per `DA-08`, `quire serve` only binds loopback HTTP. On a public HTTPS origin, probing
+ * `/api/info` can never reach a local daemon and only stalls WASM boot by one network RTT.
  */
-export async function createQuireClient(
+function isNonLoopbackHttps(): boolean {
+  const loc = typeof window !== 'undefined' ? window.location : undefined;
+  if (!loc || loc.protocol !== 'https:') return false;
+  const host = (loc.hostname ?? '').toLowerCase();
+  return host.length > 0 && !LOOPBACK_HOSTS.has(host) && !host.endsWith('.localhost');
+}
+
+async function bootQuireClient(
   onBootProgress?: (progress: BootProgress) => void,
   onModeDetected?: (mode: RuntimeInfo['mode']) => void,
 ): Promise<QuireClient> {
   const forcedMode = new URLSearchParams(window.location.search).get('runtime');
+  const shouldProbeLocalNative =
+    forcedMode !== 'wasm' && (forcedMode === 'local_native' || !isNonLoopbackHttps());
 
-  if (forcedMode !== 'wasm') {
+  if (shouldProbeLocalNative) {
     const headers: Record<string, string> = { Accept: 'application/json' };
     let confirmedLocalNative = false;
     for (let attempt = 0; attempt < PROBE_TIMEOUTS_MS.length; attempt += 1) {
@@ -74,4 +95,57 @@ export async function createQuireClient(
   const wasmClient = new WasmWorkerQuireClient(onBootProgress);
   await wasmClient.init();
   return wasmClient;
+}
+
+/**
+ * Starts runtime detection and WASM worker boot ahead of React mount so locale chunk loading and
+ * client initialization overlap. Consumed once by the next `createQuireClient` call.
+ */
+export function prefetchStudioClient(): void {
+  if (prefetchedBoot !== null) return;
+  const slot: PrefetchedClientBoot = {
+    promise: null as unknown as Promise<QuireClient>,
+    lastProgress: null,
+    detectedMode: null,
+    settled: false,
+  };
+  slot.promise = bootQuireClient(
+    (progress) => {
+      slot.lastProgress = progress;
+      slot.onBootProgress?.(progress);
+    },
+    (mode) => {
+      slot.detectedMode = mode;
+      slot.onModeDetected?.(mode);
+    },
+  ).finally(() => {
+    slot.settled = true;
+  });
+  // Keep a failure silent until `createQuireClient` consumes and surfaces it to the store.
+  slot.promise.catch(() => {});
+  prefetchedBoot = slot;
+}
+
+/**
+ * Automatically selects Local Native HTTP mode when served by `quire serve` (detected via
+ * `GET /api/info`), and falls back cleanly to Browser WASM Worker mode on static hosting.
+ */
+export async function createQuireClient(
+  onBootProgress?: (progress: BootProgress) => void,
+  onModeDetected?: (mode: RuntimeInfo['mode']) => void,
+): Promise<QuireClient> {
+  const slot = prefetchedBoot;
+  if (slot) {
+    prefetchedBoot = null;
+    slot.onBootProgress = onBootProgress;
+    slot.onModeDetected = onModeDetected;
+    if (slot.detectedMode !== null) {
+      onModeDetected?.(slot.detectedMode);
+    }
+    if (!slot.settled && slot.lastProgress !== null) {
+      onBootProgress?.(slot.lastProgress);
+    }
+    return slot.promise;
+  }
+  return bootQuireClient(onBootProgress, onModeDetected);
 }

@@ -1,8 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type { BootProgress } from './types';
+
 const wasmClientMocks = vi.hoisted(() => ({
   init: vi.fn(async () => undefined),
   constructed: vi.fn(),
+  lastProgressCb: null as ((progress: BootProgress) => void) | null,
 }));
 
 vi.mock('./wasmClient', () => ({
@@ -19,14 +22,15 @@ vi.mock('./wasmClient', () => ({
         draftRecovery: true,
       },
     };
-    constructor() {
+    constructor(onBootProgress?: (progress: BootProgress) => void) {
+      wasmClientMocks.lastProgressCb = onBootProgress ?? null;
       wasmClientMocks.constructed();
     }
     init = wasmClientMocks.init;
   },
 }));
 
-import { createQuireClient } from './factory';
+import { createQuireClient, prefetchStudioClient } from './factory';
 
 function jsonResponse(
   body: unknown,
@@ -39,9 +43,9 @@ function jsonResponse(
   });
 }
 
-function stubBrowserWindow() {
+function stubBrowserWindow(location: Partial<Location> = {}) {
   vi.stubGlobal('window', {
-    location: { search: '' },
+    location: { search: '', ...location },
     setTimeout: globalThis.setTimeout.bind(globalThis),
     clearTimeout: globalThis.clearTimeout.bind(globalThis),
   });
@@ -51,6 +55,7 @@ describe('createQuireClient runtime probe', () => {
   beforeEach(() => {
     wasmClientMocks.init.mockReset().mockResolvedValue(undefined);
     wasmClientMocks.constructed.mockReset();
+    wasmClientMocks.lastProgressCb = null;
   });
 
   it('retries once on a transient network error or 5xx before connecting to Local Native', async () => {
@@ -158,6 +163,96 @@ describe('createQuireClient runtime probe', () => {
     try {
       await expect(createQuireClient()).rejects.toThrow(/server busy|503/i);
       expect(wasmClientMocks.constructed).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('skips /api/info on non-loopback HTTPS origins while still probing loopback HTTPS and forced local_native', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input) === '/api/info') {
+        return new Response('Not Found', { status: 404 });
+      }
+      throw new Error(`Unexpected request: ${String(input)}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      stubBrowserWindow({ protocol: 'https:', hostname: 'quire.magician.party' });
+      const onModeDetected = vi.fn();
+      const client = await createQuireClient(undefined, onModeDetected);
+      expect(client.info.mode).toBe('browser_wasm');
+      expect(onModeDetected).toHaveBeenCalledWith('browser_wasm');
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(wasmClientMocks.constructed).toHaveBeenCalledTimes(1);
+
+      for (const host of ['localhost', '127.0.0.1', '[::1]']) {
+        fetchMock.mockClear();
+        stubBrowserWindow({ protocol: 'https:', hostname: host });
+        await createQuireClient();
+        expect(fetchMock).toHaveBeenCalledWith('/api/info', expect.anything());
+      }
+
+      fetchMock.mockClear();
+      stubBrowserWindow({
+        protocol: 'https:',
+        hostname: 'quire.magician.party',
+        search: '?runtime=local_native',
+      });
+      await createQuireClient();
+      expect(fetchMock).toHaveBeenCalledWith('/api/info', expect.anything());
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('prewarms client boot once, replays mode and in-flight progress to late listeners, and retries fresh', async () => {
+    stubBrowserWindow({ protocol: 'https:', hostname: 'quire.magician.party' });
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    let resolveInit!: () => void;
+    wasmClientMocks.init.mockImplementationOnce(
+      () =>
+        new Promise<undefined>((resolve) => {
+          resolveInit = () => resolve(undefined);
+        }),
+    );
+    try {
+      prefetchStudioClient();
+      // Calling twice while in flight stays idempotent.
+      prefetchStudioClient();
+      expect(wasmClientMocks.constructed).toHaveBeenCalledTimes(1);
+      expect(fetchMock).not.toHaveBeenCalled();
+
+      const firstProgress: BootProgress = { loaded: 4_000_000, total: 20_000_000, phase: 'downloading' };
+      wasmClientMocks.lastProgressCb?.(firstProgress);
+
+      const onBootProgress = vi.fn();
+      const onModeDetected = vi.fn();
+      const clientPromise = createQuireClient(onBootProgress, onModeDetected);
+
+      expect(onModeDetected).toHaveBeenCalledWith('browser_wasm');
+      expect(onBootProgress).toHaveBeenCalledWith(firstProgress);
+
+      const compiling: BootProgress = { loaded: 20_000_000, total: 20_000_000, phase: 'compiling' };
+      wasmClientMocks.lastProgressCb?.(compiling);
+      expect(onBootProgress).toHaveBeenLastCalledWith(compiling);
+
+      resolveInit();
+      const client = await clientPromise;
+      expect(client.info.mode).toBe('browser_wasm');
+      expect(wasmClientMocks.constructed).toHaveBeenCalledTimes(1);
+
+      // A subsequent call (e.g. retryConnect) consumes nothing stale and starts fresh.
+      await createQuireClient();
+      expect(wasmClientMocks.constructed).toHaveBeenCalledTimes(2);
+
+      // A prefetched boot that fails before consumption surfaces its error once and resets cleanly.
+      wasmClientMocks.init.mockRejectedValueOnce(new Error('worker boot failed'));
+      prefetchStudioClient();
+      await Promise.resolve();
+      await expect(createQuireClient()).rejects.toThrow('worker boot failed');
+      const recovered = await createQuireClient();
+      expect(recovered.info.mode).toBe('browser_wasm');
     } finally {
       vi.unstubAllGlobals();
     }

@@ -19,9 +19,32 @@ const workspace = readWorkspaceMeta();
 const SITE_ORIGIN = workspace.homepage;
 
 /**
- * Stamps a unique per-build cache name and the complete list of emitted `/assets/*` files
- * (JS, CSS, WASM, worker, and pdf.js chunks) into `dist/sw.js` so offline PWA usage works
- * cleanly on the very first visit and every deploy rotates the cache cleanly.
+ * Collects only the lightweight critical entry `/assets/*` files referenced by the built HTML
+ * shells (`index.html` and `studio.html`). Heavy or on-demand assets (WASM binary, PDF.js and its
+ * worker, non-English locale catalogs, and lazy dialog chunks) stay out of eager install
+ * precaching and are cached on first use by `sw.js`'s cache-first `/assets/` handler.
+ */
+function collectEntryPrecacheAssets(distDir: string, assetsDir: string): string[] {
+  const existing = new Set(fs.readdirSync(assetsDir));
+  const selected = new Set<string>();
+  for (const htmlName of ['index.html', 'studio.html']) {
+    const htmlPath = path.join(distDir, htmlName);
+    if (!fs.existsSync(htmlPath)) continue;
+    const html = fs.readFileSync(htmlPath, 'utf8');
+    for (const match of html.matchAll(/["']\/assets\/([^"'?#\s]+)["']/g)) {
+      const name = match[1];
+      if (existing.has(name) && !name.endsWith('.map') && !name.endsWith('.wasm')) {
+        selected.add(`/assets/${name}`);
+      }
+    }
+  }
+  return Array.from(selected).sort();
+}
+
+/**
+ * Stamps a unique per-build cache name (hashed over the full `dist/` tree) and the critical entry
+ * `/assets/*` list into `dist/sw.js` so deploys rotate caches cleanly without forcing an eager
+ * multi-megabyte install download of WASM, PDF.js, or unused locale bundles.
  */
 function quireSwPrecachePlugin(): Plugin {
   return {
@@ -33,11 +56,7 @@ function quireSwPrecachePlugin(): Plugin {
       const assetsDir = path.join(distDir, 'assets');
       if (!fs.existsSync(swPath) || !fs.existsSync(assetsDir)) return;
 
-      const assetFiles = fs
-        .readdirSync(assetsDir)
-        .filter((name) => !name.endsWith('.map'))
-        .sort()
-        .map((name) => `/assets/${name}`);
+      const assetFiles = collectEntryPrecacheAssets(distDir, assetsDir);
       const hasher = crypto.createHash('sha256');
       const walkHash = (relDir: string) => {
         const abs = path.join(distDir, relDir);
