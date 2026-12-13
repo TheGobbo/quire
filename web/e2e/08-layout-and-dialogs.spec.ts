@@ -10,6 +10,13 @@ import {
 } from './helpers';
 
 const GRAND_CHRONICLE = loadGrandChronicleEpub();
+
+const offCentreControls = (page: Page) =>
+  page.evaluate(
+    () =>
+      (window as unknown as { __quireAgent: { auditLayout: () => { offCentreControls: unknown[] } } }).__quireAgent.auditLayout()
+        .offCentreControls,
+  );
 const SAMPLE_EPUB = buildSampleEpub({ title: 'Dialog Exit Rules', chapters: 4, paragraphsPerChapter: 6 });
 const SMALL_PDF = buildSamplePdf({
   pages: 16,
@@ -228,15 +235,20 @@ test.describe('Pass 1 — Layout Invariants, Dialog Geometry & Unsaved-Work Guar
     await expect(page.getByTestId('imposed-sheet-stage')).toHaveCount(0);
   });
 
-  test('Studio Settings keeps one size on every section at desktop, laptop and phone widths', async ({
+  test('Studio Settings keeps one size on every section at desktop, laptop and phone widths, and centres its buttons on a phone', async ({
     page,
   }) => {
-    for (const viewport of [
-      { width: 1366, height: 768 },
-      { width: 1024, height: 768 },
-      { width: 390, height: 844 },
+    for (const { viewport, locale } of [
+      { viewport: { width: 1366, height: 768 }, locale: 'en' },
+      { viewport: { width: 1024, height: 768 }, locale: 'en' },
+      { viewport: { width: 390, height: 844 }, locale: 'en' },
+      // The longest labels: one that wraps on a phone takes the button's free width, and its icon
+      // can no longer centre with it.
+      { viewport: { width: 390, height: 844 }, locale: 'de' },
     ]) {
-      const at = `${viewport.width}x${viewport.height}`;
+      const at = `${viewport.width}x${viewport.height} ${locale}`;
+      // Init scripts run in the order they were added, so the last locale set wins.
+      await page.addInitScript((l) => window.localStorage.setItem('quire.locale', l), locale);
       await openStudio(page, viewport);
       await page.getByTestId('btn-settings').click();
       const dialog = page.getByTestId('settings-dialog');
@@ -263,6 +275,9 @@ test.describe('Pass 1 — Layout Invariants, Dialog Geometry & Unsaved-Work Guar
         expect(box?.width, where).toBe(first.width);
         expect(box?.height, where).toBe(first.height);
         expect(box?.y, where).toBe(first.y);
+        if (viewport.width < 600) {
+          expect(await offCentreControls(page), `${where}: off-centre controls`).toEqual([]);
+        }
       }
       await page.keyboard.press('Escape');
       await expect(dialog).toBeHidden();
