@@ -96,6 +96,9 @@ function quireSpaRoutesPlugin(): Plugin {
       if (pathname === '/kitchen-sink' || pathname === '/kitchen-sink/') {
         req.url = `/kitchen-sink.html${search ? `?${search}` : ''}`;
       }
+      if (pathname === '/polish' || pathname === '/polish/') {
+        req.url = `/polish.html${search ? `?${search}` : ''}`;
+      }
     }
     next();
   };
