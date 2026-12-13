@@ -5,15 +5,13 @@ pub mod patches;
 pub mod replace_source;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
-
-use typst::Library;
-use typst::utils::LazyHash;
+use std::sync::Arc;
 
 use crate::command::SessionLimitsReport;
 use crate::diagnostics::StructuredWarning;
 use crate::error::SessionError;
 use crate::images::{ImageIntrinsicDims, validate_and_decode_image_asset};
-use crate::impose::{ImpositionSpec, SourceRotation};
+use crate::impose::{ImpositionSpec, LoadedPdf, SourceRotation};
 use crate::model::{
     Asset, AssetId, AssetStore, Block, ImageSpec, Inline, LiteraryNode, NodeId, PageDirection,
     PhysicalBook, Project, SourceFormat, SourceWritingMode, WorkMetadata,
@@ -21,8 +19,8 @@ use crate::model::{
 use crate::trace::{DiagnosticBundle, Stopwatch, TraceBuffer};
 use crate::typeset::fonts::{FontShadowState, font_mime_for_name};
 use crate::typeset::{
-    ActiveFontRef, CompiledBook, FontRegistry, MemoryProfile, evict_typst_cache, font_bytes_digest,
-    new_library,
+    ActiveFontRef, CompiledBook, FontRegistry, MemoryProfile, PreparedAssetCache,
+    evict_typst_cache, font_bytes_digest,
 };
 pub use crate::typeset::{MAX_COMPILE_EST_PAGES, MAX_COMPILE_WORDS};
 
@@ -232,8 +230,16 @@ pub struct QuireSession {
     /// Cached `referenced_active_font_refs` for `extra_families.is_empty()`, keyed by
     /// `(state_version, font_rev, volume_id)` so repeated previews avoid rescanning full volumes.
     font_refs_cache: std::sync::Mutex<Option<CachedFontRefs>>,
-    library: LazyHash<Library>,
     compiled_cache: BTreeMap<u32, CompiledBook>,
+    /// `compile_limits_rev` active when each `compiled_cache` entry passed pre-compile guardrails.
+    compiled_limits_rev: BTreeMap<u32, u64>,
+    /// Monotonic revision bumped whenever `memory_profile` or `max_compile_pages_override` changes.
+    compile_limits_rev: u64,
+    /// Bounded cache for print-prepared/faded image `Bytes` across repeated compiles and previews.
+    prepared_asset_cache: PreparedAssetCache,
+    /// Cached parsed `LoadedPdf` for the active volume (`(volume_id, is_source_pdf)`) so repeated
+    /// imposition tweaks and multi-signature exports avoid re-parsing multi-megabyte PDFs.
+    loaded_pdf_cache: Option<((u32, bool), Arc<LoadedPdf>)>,
     state_version: u64,
     next_batch_seq: u64,
     staged_asset_batch: Option<StagedAssetBatch>,
@@ -261,6 +267,9 @@ impl Drop for QuireSession {
         let had_state =
             !self.compiled_cache.is_empty() || self.nudge_cache.is_some() || self.project.is_some();
         self.compiled_cache.clear();
+        self.compiled_limits_rev.clear();
+        self.prepared_asset_cache.clear();
+        self.loaded_pdf_cache = None;
         self.staged_asset_batch = None;
         self.staged_replace = None;
         self.nudge_cache = None;
@@ -282,8 +291,13 @@ impl QuireSession {
             quarantined_font_digests: HashSet::new(),
             font_rev: 0,
             font_refs_cache: std::sync::Mutex::new(None),
-            library: new_library(),
             compiled_cache: BTreeMap::new(),
+            compiled_limits_rev: BTreeMap::new(),
+            compile_limits_rev: 0,
+            prepared_asset_cache: PreparedAssetCache::new(
+                MemoryProfile::Balanced.max_prepared_asset_cache_bytes(),
+            ),
+            loaded_pdf_cache: None,
             state_version: 0,
             next_batch_seq: 0,
             staged_asset_batch: None,
@@ -365,6 +379,8 @@ impl QuireSession {
 
     pub(super) fn invalidate_compiled_all(&mut self) {
         self.compiled_cache.clear();
+        self.compiled_limits_rev.clear();
+        self.loaded_pdf_cache = None;
         self.staged_asset_batch = None;
         self.staged_replace = None;
         self.nudge_cache = None;
@@ -373,7 +389,59 @@ impl QuireSession {
 
     pub(super) fn invalidate_compiled_volume(&mut self, volume_id: u32) {
         self.compiled_cache.remove(&volume_id);
+        self.compiled_limits_rev.remove(&volume_id);
+        if self
+            .loaded_pdf_cache
+            .as_ref()
+            .is_some_and(|((vid, is_pdf), _)| !is_pdf && *vid == volume_id)
+        {
+            self.loaded_pdf_cache = None;
+        }
         self.invalidate_nudge_volume(volume_id);
+    }
+
+    pub(super) fn insert_compiled_book(&mut self, volume_id: u32, compiled: CompiledBook) {
+        let max_bytes = self.memory_profile.max_compiled_cache_bytes();
+        if max_bytes == 0 {
+            self.compiled_cache.clear();
+            self.compiled_limits_rev.clear();
+        } else {
+            self.compiled_cache.remove(&volume_id);
+            self.compiled_limits_rev.remove(&volume_id);
+            let incoming = compiled.pdf_bytes.len();
+            let mut total: usize = self
+                .compiled_cache
+                .values()
+                .map(|c| c.pdf_bytes.len())
+                .sum();
+            let other_ids: Vec<u32> = self.compiled_cache.keys().copied().collect();
+            for evict_id in other_ids {
+                if total.saturating_add(incoming) <= max_bytes {
+                    break;
+                }
+                if let Some(old) = self.compiled_cache.remove(&evict_id) {
+                    total = total.saturating_sub(old.pdf_bytes.len());
+                    self.compiled_limits_rev.remove(&evict_id);
+                    if self
+                        .loaded_pdf_cache
+                        .as_ref()
+                        .is_some_and(|((vid, is_pdf), _)| !is_pdf && *vid == evict_id)
+                    {
+                        self.loaded_pdf_cache = None;
+                    }
+                }
+            }
+        }
+        if self
+            .loaded_pdf_cache
+            .as_ref()
+            .is_some_and(|((vid, is_pdf), _)| !is_pdf && *vid == volume_id)
+        {
+            self.loaded_pdf_cache = None;
+        }
+        self.compiled_cache.insert(volume_id, compiled);
+        self.compiled_limits_rev
+            .insert(volume_id, self.compile_limits_rev);
     }
 
     pub fn memory_profile(&self) -> MemoryProfile {
@@ -381,9 +449,16 @@ impl QuireSession {
     }
 
     pub fn set_memory_profile(&mut self, profile: MemoryProfile) {
+        if self.memory_profile != profile {
+            self.compile_limits_rev = self.compile_limits_rev.wrapping_add(1);
+        }
         self.memory_profile = profile;
+        self.prepared_asset_cache
+            .set_max_bytes(profile.max_prepared_asset_cache_bytes());
         if profile == MemoryProfile::LowMemory {
             self.compiled_cache.clear();
+            self.compiled_limits_rev.clear();
+            self.loaded_pdf_cache = None;
             self.nudge_cache = None;
         }
         profile.evict_typst_cache();
@@ -397,6 +472,9 @@ impl QuireSession {
     /// `Some(0)` = unlimited, `Some(n)` = raise ceiling to at least `n` estimated pages,
     /// never lowering below the active memory profile's default ceiling).
     pub fn set_max_compile_pages_override(&mut self, max_pages: Option<usize>) {
+        if self.max_compile_pages_override != max_pages {
+            self.compile_limits_rev = self.compile_limits_rev.wrapping_add(1);
+        }
         self.max_compile_pages_override = max_pages;
         self.nudge_cache = None;
     }
@@ -474,6 +552,7 @@ impl QuireSession {
         let had_state =
             self.project.is_some() || !self.compiled_cache.is_empty() || self.nudge_cache.is_some();
         let had_project = self.project.take().is_some();
+        self.prepared_asset_cache.clear();
         self.staged_asset_batch = None;
         self.staged_replace = None;
         self.invalidate_compiled_all();
@@ -935,6 +1014,7 @@ impl QuireSession {
     /// and `embedded_fonts` (from the new archive, if any) are registered in their place.
     fn replace_project(&mut self, project: Project, embedded_fonts: AssetStore) {
         self.project = Some(project);
+        self.prepared_asset_cache.clear();
         self.staged_asset_batch = None;
         self.staged_replace = None;
         self.invalidate_compiled_all();

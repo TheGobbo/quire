@@ -18,8 +18,8 @@ use crate::structure::{
 use crate::trace::Stopwatch;
 use crate::typeset::{
     ChapterPreview, CompileOptions, MemoryProfile, PreviewFormat, PreviewPageKind,
-    compile_book_with_options, preview_added_page, preview_chapter_window, preview_divider_page,
-    preview_special_page,
+    compile_book_with_cache, preview_added_page_with_cache, preview_chapter_window_with_cache,
+    preview_divider_page_with_cache, preview_special_page_with_cache, shared_library,
 };
 
 use super::{
@@ -972,7 +972,7 @@ impl QuireSession {
                 committed_any = true;
                 if let Some(compiled_book) = cached.compiled_final {
                     self.bump_state_version();
-                    self.compiled_cache.insert(volume_id, compiled_book);
+                    self.insert_compiled_book(volume_id, compiled_book);
                     return Ok(NudgeReport {
                         dry_run: false,
                         state_version: self.state_version,
@@ -1086,11 +1086,12 @@ impl QuireSession {
                     entry.tracking_em = td;
                 }
                 let (_, _, max_actual_pages_override) = self.effective_compile_limits();
+                let project = self.project.as_ref().ok_or(SessionError::NoProject)?;
                 let work = project
                     .work()
                     .ok_or(SessionError::UnsupportedForPdf("nudge_trailing_pages"))?;
                 let continued = project.containers_continued_in(volume_id);
-                let mut compiled = compile_book_with_options(
+                let mut compiled = compile_book_with_cache(
                     work,
                     &candidate_vol,
                     &self.fonts,
@@ -1098,11 +1099,12 @@ impl QuireSession {
                     &project.image_overrides,
                     &candidate_vol.imposition,
                     &CompileOptions {
-                        library: &self.library,
+                        library: shared_library(),
                         memory_profile: self.memory_profile,
                         max_actual_pages_override,
                         continued_containers: &continued,
                     },
+                    Some(&mut self.prepared_asset_cache),
                 )?;
                 append_unassigned_chapter_warning(project, &mut compiled.diagnostics);
                 compiled
@@ -1213,7 +1215,7 @@ impl QuireSession {
                     self.compile_and_inspect(volume_id)?
                 } else {
                     self.invalidate_nudge_volume(volume_id);
-                    self.compiled_cache.insert(volume_id, compiled_candidate);
+                    self.insert_compiled_book(volume_id, compiled_candidate);
                     after_pass1
                 }
             } else {
@@ -1354,7 +1356,7 @@ impl QuireSession {
                 ));
             }
             BOUNDS.preview_pages.check("max_pages", max_pages, None)?;
-            let project = self.project()?;
+            let project = self.project.as_ref().ok_or(SessionError::NoProject)?;
             let work = project
                 .work()
                 .ok_or(SessionError::UnsupportedForPdf("preview_chapter"))?;
@@ -1368,16 +1370,17 @@ impl QuireSession {
                             "page_kind 'title_page' and 'end_page' do not accept 'node_id' or 'added_page_id'".into(),
                         ));
                     }
-                    Ok(preview_special_page(
+                    Ok(preview_special_page_with_cache(
                         work,
                         vol,
                         kind,
                         &self.fonts,
-                        &self.library,
+                        shared_library(),
                         &project.custom_assets,
                         &project.image_overrides,
                         format,
                         self.memory_profile,
+                        Some(&mut self.prepared_asset_cache),
                     )?)
                 }
                 PreviewPageKind::AddedPage => {
@@ -1404,16 +1407,17 @@ impl QuireSession {
                                 "added page '{pid}' not found in volume {volume_id}"
                             ))
                         })?;
-                    Ok(preview_added_page(
+                    Ok(preview_added_page_with_cache(
                         work,
                         vol,
                         page,
                         &self.fonts,
-                        &self.library,
+                        shared_library(),
                         &project.custom_assets,
                         &project.image_overrides,
                         format,
                         self.memory_profile,
+                        Some(&mut self.prepared_asset_cache),
                     )?)
                 }
                 PreviewPageKind::DividerPage => {
@@ -1455,16 +1459,17 @@ impl QuireSession {
                             cid.0
                         )));
                     }
-                    Ok(preview_divider_page(
+                    Ok(preview_divider_page_with_cache(
                         work,
                         vol,
                         raw_node,
                         &self.fonts,
-                        &self.library,
+                        shared_library(),
                         &project.custom_assets,
                         &project.image_overrides,
                         format,
                         self.memory_profile,
+                        Some(&mut self.prepared_asset_cache),
                     )?)
                 }
             }
@@ -1496,7 +1501,7 @@ impl QuireSession {
                 ..BOUNDS.preview_pages
             }
             .check("max_pages", max_pages, None)?;
-            let project = self.project()?;
+            let project = self.project.as_ref().ok_or(SessionError::NoProject)?;
             let work = project
                 .work()
                 .ok_or(SessionError::UnsupportedForPdf("preview_chapter"))?;
@@ -1532,16 +1537,17 @@ impl QuireSession {
                             id.0
                         )));
                     }
-                    let preview = preview_divider_page(
+                    let preview = preview_divider_page_with_cache(
                         work,
                         vol,
                         raw_node,
                         &self.fonts,
-                        &self.library,
+                        shared_library(),
                         &project.custom_assets,
                         &project.image_overrides,
                         format,
                         self.memory_profile,
+                        Some(&mut self.prepared_asset_cache),
                     )?;
                     return Ok(preview);
                 }
@@ -1568,18 +1574,19 @@ impl QuireSession {
                 .find_node(target_id)
                 .ok_or(SessionError::NodeNotFound(target_id.0))?;
 
-            let preview = preview_chapter_window(
+            let preview = preview_chapter_window_with_cache(
                 work,
                 vol,
                 node,
                 &self.fonts,
-                &self.library,
+                shared_library(),
                 &project.custom_assets,
                 &project.image_overrides,
                 max_pages,
                 page_offset,
                 format,
                 self.memory_profile,
+                Some(&mut self.prepared_asset_cache),
             )?;
             Ok(preview)
         })();
@@ -1619,6 +1626,21 @@ impl QuireSession {
                 .validate(Some(&work.assets), Some(&project.custom_assets))
                 .map_err(SessionError::from)?;
             vol.toc.validate().map_err(SessionError::from)?;
+
+            let max_actual = match max_actual_pages_override {
+                Some(0) => usize::MAX,
+                Some(n) => n,
+                None => self.memory_profile.max_actual_compile_pages(),
+            };
+            // Fast path: when compile limits have not changed since this volume was compiled, all
+            // pre-compile word/page/table guardrails already passed for this exact project state.
+            if self.compiled_limits_rev.get(&volume_id) == Some(&self.compile_limits_rev)
+                && let Some(cached) = self.compiled_cache.get(&volume_id)
+                && cached.diagnostics.total_pages <= max_actual
+            {
+                cache_hit = true;
+                return Ok(cached.diagnostics.clone());
+            }
 
             // Pre-compile memory/size guardrail using the exact same volume estimator as `inspect_structure`
             // so compiling an unsplit 2.7M-word webnovel, pathological trim/font, or giant multi-thousand-cell
@@ -1660,24 +1682,31 @@ impl QuireSession {
                 });
             }
 
-            let max_actual = match max_actual_pages_override {
-                Some(0) => usize::MAX,
-                Some(n) => n,
-                None => self.memory_profile.max_actual_compile_pages(),
-            };
             if let Some(cached) = self.compiled_cache.get(&volume_id)
                 && cached.diagnostics.total_pages <= max_actual
             {
+                let diag = cached.diagnostics.clone();
+                self.compiled_limits_rev
+                    .insert(volume_id, self.compile_limits_rev);
                 cache_hit = true;
-                return Ok(cached.diagnostics.clone());
+                return Ok(diag);
             }
 
             if self.memory_profile == MemoryProfile::LowMemory {
                 // Keep at most the active volume's compiled PDF in memory under LowMemory mode.
                 self.compiled_cache.clear();
+                self.compiled_limits_rev.clear();
+                self.loaded_pdf_cache = None;
             }
 
-            let mut compiled = compile_book_with_options(
+            let project = self.project.as_ref().ok_or(SessionError::NoProject)?;
+            let vol = project
+                .volume(volume_id)
+                .ok_or(SessionError::VolumeNotFound(volume_id))?;
+            let ProjectSource::Literary(work) = &project.source else {
+                unreachable!("PDF projects returned earlier");
+            };
+            let mut compiled = compile_book_with_cache(
                 work,
                 vol,
                 &self.fonts,
@@ -1685,17 +1714,18 @@ impl QuireSession {
                 &project.image_overrides,
                 &vol.imposition,
                 &CompileOptions {
-                    library: &self.library,
+                    library: shared_library(),
                     memory_profile: self.memory_profile,
                     max_actual_pages_override,
                     continued_containers: &continued,
                 },
+                Some(&mut self.prepared_asset_cache),
             )?;
 
             append_unassigned_chapter_warning(project, &mut compiled.diagnostics);
 
             let diag = compiled.diagnostics.clone();
-            self.compiled_cache.insert(volume_id, compiled);
+            self.insert_compiled_book(volume_id, compiled);
             Ok(diag)
         })();
         self.record_result("compile_book", &sw, res, |d| {

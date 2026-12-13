@@ -9,7 +9,7 @@ use typst::foundations::{Bytes, Datetime, Duration};
 use typst::syntax::{FileId, RootedPath, Source, VirtualPath, VirtualRoot};
 use typst::text::{Font, FontBook, FontFlags, FontStyle, FontVariant};
 use typst::utils::LazyHash;
-use typst::{Library, LibraryExt, World};
+use typst::{Library, World};
 use typst_layout::PagedDocument;
 use typst_pdf::PdfOptions;
 
@@ -192,8 +192,7 @@ fn is_trusted_bundled_font_digest(digest: &[u8; 32]) -> bool {
 }
 
 fn font_probe_library() -> &'static LazyHash<Library> {
-    static LIB: OnceLock<LazyHash<Library>> = OnceLock::new();
-    LIB.get_or_init(|| LazyHash::new(Library::default()))
+    crate::typeset::shared_library()
 }
 
 fn font_probe_lock() -> &'static Mutex<()> {
@@ -581,6 +580,8 @@ pub struct FontRegistry {
     fonts: Vec<Font>,
     /// Precomputed lowercased family name for each face in `self.fonts` (parallel indexing).
     face_families_lower: Vec<String>,
+    /// Lazy cached OpenType `smcp` feature detection per face (parallel indexing with `self.fonts`).
+    face_small_caps: Vec<OnceLock<bool>>,
     /// Precomputed lowercase family name -> face indices into `self.fonts` for O(1) lookups.
     family_index: HashMap<String, Vec<usize>>,
     system_fonts: Vec<SystemFontEntry>,
@@ -609,12 +610,22 @@ impl FontRegistry {
             book: LazyHash::new(FontBook::new()),
             fonts: Vec::new(),
             face_families_lower: Vec::new(),
+            face_small_caps: Vec::new(),
             family_index: HashMap::new(),
             system_fonts: Vec::new(),
         }
     }
 
     fn push_face(&mut self, font: Font, fam_lower: String) {
+        self.push_face_with_small_caps(font, fam_lower, OnceLock::new());
+    }
+
+    fn push_face_with_small_caps(
+        &mut self,
+        font: Font,
+        fam_lower: String,
+        small_caps: OnceLock<bool>,
+    ) {
         let idx = self.fonts.len();
         self.book.push(font.info().clone());
         self.fonts.push(font);
@@ -623,6 +634,7 @@ impl FontRegistry {
             .or_default()
             .push(idx);
         self.face_families_lower.push(fam_lower);
+        self.face_small_caps.push(small_caps);
     }
 
     /// Loads all faces from a bundled `.ttf`, `.otf`, or `.ttc` byte buffer (never embedded into
@@ -828,8 +840,13 @@ impl FontRegistry {
         if other.fonts.is_empty() {
             return 0;
         }
-        for (font, fam_lower) in other.fonts.iter().zip(other.face_families_lower.iter()) {
-            self.push_face(font.clone(), fam_lower.clone());
+        for ((font, fam_lower), sc) in other
+            .fonts
+            .iter()
+            .zip(other.face_families_lower.iter())
+            .zip(other.face_small_caps.iter())
+        {
+            self.push_face_with_small_caps(font.clone(), fam_lower.clone(), sc.clone());
         }
         self.system_fonts.extend(other.system_fonts.iter().cloned());
         other.fonts.len()
@@ -870,7 +887,12 @@ impl FontRegistry {
                     .collect()
             };
         let mut added = 0;
-        for (font, fam_lower) in other.fonts.iter().zip(other.face_families_lower.iter()) {
+        for ((font, fam_lower), sc) in other
+            .fonts
+            .iter()
+            .zip(other.face_families_lower.iter())
+            .zip(other.face_small_caps.iter())
+        {
             if !excluded_ptrs.is_empty() && excluded_ptrs.contains(&(font.data().as_ptr() as usize))
             {
                 continue;
@@ -879,7 +901,7 @@ impl FontRegistry {
             let is_variable = info.flags.contains(FontFlags::VARIABLE);
             if !higher_tiers.is_shadowed(fam_lower, info.variant, is_variable) {
                 stage.record(fam_lower.clone(), info.variant, is_variable);
-                self.push_face(font.clone(), fam_lower.clone());
+                self.push_face_with_small_caps(font.clone(), fam_lower.clone(), sc.clone());
                 added += 1;
             }
         }
@@ -956,11 +978,15 @@ impl FontRegistry {
         let smcp = ttf_parser::Tag::from_bytes(b"smcp");
         self.family_face_indices(family).is_some_and(|indices| {
             indices.iter().any(|&i| {
-                let font = &self.fonts[i];
-                ttf_parser::Face::parse(font.data().as_slice(), font.index()).is_ok_and(|face| {
-                    face.tables()
-                        .gsub
-                        .is_some_and(|gsub| gsub.features.find(smcp).is_some())
+                *self.face_small_caps[i].get_or_init(|| {
+                    let font = &self.fonts[i];
+                    ttf_parser::Face::parse(font.data().as_slice(), font.index()).is_ok_and(
+                        |face| {
+                            face.tables()
+                                .gsub
+                                .is_some_and(|gsub| gsub.features.find(smcp).is_some())
+                        },
+                    )
                 })
             })
         })
@@ -1054,6 +1080,19 @@ impl<'a> QuireWorld<'a> {
         fonts: &'a FontRegistry,
         virtual_files: HashMap<String, Vec<u8>>,
     ) -> Self {
+        let files = virtual_files
+            .into_iter()
+            .map(|(path, bytes)| (path, Bytes::new(bytes)))
+            .collect();
+        Self::new_with_bytes(library, markup, fonts, files)
+    }
+
+    pub(super) fn new_with_bytes(
+        library: &'a LazyHash<Library>,
+        markup: String,
+        fonts: &'a FontRegistry,
+        virtual_files: HashMap<String, Bytes>,
+    ) -> Self {
         let main = project_file_id("/main.typ");
         let source = Source::new(main, markup);
         let mut files = HashMap::with_capacity(virtual_files.len());
@@ -1063,7 +1102,7 @@ impl<'a> QuireWorld<'a> {
             } else {
                 format!("/{path}")
             };
-            files.insert(project_file_id(&normalized), Bytes::new(bytes));
+            files.insert(project_file_id(&normalized), bytes);
         }
         Self {
             library,

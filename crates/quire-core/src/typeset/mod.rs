@@ -8,6 +8,7 @@ mod script_fonts;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::num::NonZeroUsize;
+use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -39,14 +40,16 @@ pub use fonts::{
     font_face_embedding_permitted, font_family_names, font_file_embed_policy, has_sfnt_fvar_table,
     is_zip_bytes, validate_font_container_bytes, validate_font_for_typst,
 };
+#[cfg(test)]
+use markup::prepare_virtual_assets;
 pub use markup::{
     EndPageLines, PreparedAsset, TitlePageLines, chapter_opening_letter,
     effective_chapter_break_space_mm, generate_typst_source, resolve_end_page_lines_for_work,
     resolve_title_page_lines,
 };
 pub(crate) use markup::{
-    collect_book_needed_assets, generate_typst_source_with_options, prepare_virtual_assets,
-    prepare_virtual_assets_with_prefix, volume_zero_heading_tracking,
+    PreparedAssetCache, collect_book_needed_assets, generate_typst_source_with_options,
+    prepare_virtual_assets_bytes, prepare_virtual_assets_with_prefix, volume_zero_heading_tracking,
 };
 use markup::{
     collect_needed_assets, emit_added_page, emit_divider_page, emit_end_page, emit_title_page,
@@ -165,6 +168,22 @@ impl MemoryProfile {
             Self::Fast => comemo::evict(10),
         }
     }
+
+    pub(crate) const fn max_prepared_asset_cache_bytes(self) -> usize {
+        match self {
+            Self::LowMemory => 0,
+            Self::Balanced => 24 * 1024 * 1024,
+            Self::Fast => 64 * 1024 * 1024,
+        }
+    }
+
+    pub(crate) const fn max_compiled_cache_bytes(self) -> usize {
+        match self {
+            Self::LowMemory => 0,
+            Self::Balanced => 64 * 1024 * 1024,
+            Self::Fast => 192 * 1024 * 1024,
+        }
+    }
 }
 
 #[derive(Debug, Error)]
@@ -217,10 +236,17 @@ fn push_typst_warnings(
     }
 }
 
+/// Returns a process-wide reusable Typst standard library handle so sessions and compiles
+/// avoid re-initializing or duplicating the stdlib.
+pub fn shared_library() -> &'static LazyHash<Library> {
+    static LIB: OnceLock<LazyHash<Library>> = OnceLock::new();
+    LIB.get_or_init(|| LazyHash::new(Library::default()))
+}
+
 /// Builds a reusable Typst standard library handle so sessions avoid
 /// re-initializing the stdlib on every compile or chapter preview.
 pub fn new_library() -> LazyHash<Library> {
-    LazyHash::new(Library::default())
+    shared_library().clone()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -290,7 +316,6 @@ pub fn compile_book(
     extra_assets: &AssetStore,
     imposition: &ImpositionSpec,
 ) -> Result<CompiledBook, TypesetError> {
-    let library = new_library();
     let continued = BTreeSet::new();
     compile_book_with_options(
         work,
@@ -300,7 +325,7 @@ pub fn compile_book(
         &BTreeMap::new(),
         imposition,
         &CompileOptions {
-            library: &library,
+            library: shared_library(),
             memory_profile: MemoryProfile::Balanced,
             max_actual_pages_override: None,
             continued_containers: &continued,
@@ -337,6 +362,37 @@ pub fn preview_chapter_window(
     page_offset: usize,
     format: PreviewFormat,
     memory_profile: MemoryProfile,
+) -> Result<ChapterPreview, TypesetError> {
+    preview_chapter_window_with_cache(
+        work,
+        book,
+        node,
+        fonts,
+        library,
+        extra_assets,
+        image_overrides,
+        max_pages,
+        page_offset,
+        format,
+        memory_profile,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn preview_chapter_window_with_cache(
+    work: &Work,
+    book: &PhysicalBook,
+    node: &LiteraryNode,
+    fonts: &FontRegistry,
+    library: &LazyHash<Library>,
+    extra_assets: &AssetStore,
+    image_overrides: &BTreeMap<AssetId, ImageSpec>,
+    max_pages: usize,
+    page_offset: usize,
+    format: PreviewFormat,
+    memory_profile: MemoryProfile,
+    asset_cache: Option<&mut PreparedAssetCache>,
 ) -> Result<ChapterPreview, TypesetError> {
     if fonts.face_count() == 0 {
         return Err(TypesetError::NoFonts);
@@ -516,12 +572,13 @@ pub fn preview_chapter_window(
     let effective_image_overrides = remapped_image_overrides.as_ref().unwrap_or(image_overrides);
 
     let needed = collect_needed_assets(effective_node, &preview_book.layout);
-    let (virtual_files, prepared_assets, bad_assets) = prepare_virtual_assets(
+    let (virtual_files, prepared_assets, bad_assets) = prepare_virtual_assets_bytes(
         &work.assets,
         extra_assets,
         effective_image_overrides,
         &preview_book.layout,
         Some(&needed),
+        asset_cache,
     );
 
     let display_title = work.resolved_node_title(node.id);
@@ -540,7 +597,7 @@ pub fn preview_chapter_window(
         zero_heading_tracking,
     )
     .markup;
-    let world = QuireWorld::new(library, markup, fonts, virtual_files);
+    let world = QuireWorld::new_with_bytes(library, markup, fonts, virtual_files);
     let warned = typst::compile::<PagedDocument>(&world);
     let mut structured_warnings = collect_content_warnings(
         work,
@@ -672,6 +729,33 @@ pub fn preview_divider_page(
     format: PreviewFormat,
     memory_profile: MemoryProfile,
 ) -> Result<ChapterPreview, TypesetError> {
+    preview_divider_page_with_cache(
+        work,
+        book,
+        container,
+        fonts,
+        library,
+        extra_assets,
+        image_overrides,
+        format,
+        memory_profile,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn preview_divider_page_with_cache(
+    work: &Work,
+    book: &PhysicalBook,
+    container: &LiteraryNode,
+    fonts: &FontRegistry,
+    library: &LazyHash<Library>,
+    extra_assets: &AssetStore,
+    image_overrides: &BTreeMap<AssetId, ImageSpec>,
+    format: PreviewFormat,
+    memory_profile: MemoryProfile,
+    asset_cache: Option<&mut PreparedAssetCache>,
+) -> Result<ChapterPreview, TypesetError> {
     if fonts.face_count() == 0 {
         return Err(TypesetError::NoFonts);
     }
@@ -694,12 +778,13 @@ pub fn preview_divider_page(
     if let Some(aid) = preview_book.layout.divider_page_assets.get(&container.id) {
         needed.insert(aid.clone());
     }
-    let (virtual_files, prepared_assets, bad_assets) = prepare_virtual_assets(
+    let (virtual_files, prepared_assets, bad_assets) = prepare_virtual_assets_bytes(
         &work.assets,
         extra_assets,
         image_overrides,
         &preview_book.layout,
         Some(&needed),
+        asset_cache,
     );
 
     let container_display_title = work.resolved_node_title(container.id);
@@ -729,7 +814,7 @@ pub fn preview_divider_page(
         "",
     );
 
-    let world = QuireWorld::new(library, markup, fonts, virtual_files);
+    let world = QuireWorld::new_with_bytes(library, markup, fonts, virtual_files);
     let warned = typst::compile::<PagedDocument>(&world);
     let mut structured_warnings = collect_divider_warnings(
         &preview_book.layout,
@@ -825,6 +910,33 @@ pub fn preview_special_page(
     format: PreviewFormat,
     memory_profile: MemoryProfile,
 ) -> Result<ChapterPreview, TypesetError> {
+    preview_special_page_with_cache(
+        work,
+        book,
+        kind,
+        fonts,
+        library,
+        extra_assets,
+        image_overrides,
+        format,
+        memory_profile,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn preview_special_page_with_cache(
+    work: &Work,
+    book: &PhysicalBook,
+    kind: PreviewPageKind,
+    fonts: &FontRegistry,
+    library: &LazyHash<Library>,
+    extra_assets: &AssetStore,
+    image_overrides: &BTreeMap<AssetId, ImageSpec>,
+    format: PreviewFormat,
+    memory_profile: MemoryProfile,
+    asset_cache: Option<&mut PreparedAssetCache>,
+) -> Result<ChapterPreview, TypesetError> {
     if fonts.face_count() == 0 {
         return Err(TypesetError::NoFonts);
     }
@@ -861,12 +973,13 @@ pub fn preview_special_page(
             ));
         }
     }
-    let (virtual_files, prepared_assets, bad_assets) = prepare_virtual_assets(
+    let (virtual_files, prepared_assets, bad_assets) = prepare_virtual_assets_bytes(
         &work.assets,
         extra_assets,
         image_overrides,
         &preview_book.layout,
         Some(&needed),
+        asset_cache,
     );
 
     let zero_heading_tracking = volume_zero_heading_tracking(work, book);
@@ -894,7 +1007,7 @@ pub fn preview_special_page(
         PreviewPageKind::DividerPage | PreviewPageKind::AddedPage => unreachable!(),
     };
 
-    let world = QuireWorld::new(library, markup, fonts, virtual_files);
+    let world = QuireWorld::new_with_bytes(library, markup, fonts, virtual_files);
     let warned = typst::compile::<PagedDocument>(&world);
     let mut structured_warnings: Vec<StructuredWarning> = Vec::new();
     if let Some(aid) = match kind {
@@ -1001,6 +1114,33 @@ pub fn preview_added_page(
     format: PreviewFormat,
     memory_profile: MemoryProfile,
 ) -> Result<ChapterPreview, TypesetError> {
+    preview_added_page_with_cache(
+        work,
+        book,
+        page,
+        fonts,
+        library,
+        extra_assets,
+        image_overrides,
+        format,
+        memory_profile,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn preview_added_page_with_cache(
+    work: &Work,
+    book: &PhysicalBook,
+    page: &AddedPage,
+    fonts: &FontRegistry,
+    library: &LazyHash<Library>,
+    extra_assets: &AssetStore,
+    image_overrides: &BTreeMap<AssetId, ImageSpec>,
+    format: PreviewFormat,
+    memory_profile: MemoryProfile,
+    asset_cache: Option<&mut PreparedAssetCache>,
+) -> Result<ChapterPreview, TypesetError> {
     if fonts.face_count() == 0 {
         return Err(TypesetError::NoFonts);
     }
@@ -1024,12 +1164,13 @@ pub fn preview_added_page(
     if let Some(ref aid) = page.asset_id {
         needed.insert(aid.clone());
     }
-    let (virtual_files, prepared_assets, bad_assets) = prepare_virtual_assets(
+    let (virtual_files, prepared_assets, bad_assets) = prepare_virtual_assets_bytes(
         &work.assets,
         extra_assets,
         image_overrides,
         &book.layout,
         Some(&needed),
+        asset_cache,
     );
 
     let zero_heading_tracking = volume_zero_heading_tracking(work, book);
@@ -1047,7 +1188,7 @@ pub fn preview_added_page(
     .markup;
     emit_added_page(&mut markup, page, false, &book.layout, &prepared_assets);
 
-    let world = QuireWorld::new(library, markup, fonts, virtual_files);
+    let world = QuireWorld::new_with_bytes(library, markup, fonts, virtual_files);
     let warned = typst::compile::<PagedDocument>(&world);
     let mut structured_warnings: Vec<StructuredWarning> = Vec::new();
     if let Some(ref aid) = page.asset_id
@@ -1146,7 +1287,7 @@ pub fn compile_book_with_options(
     imposition: &ImpositionSpec,
     options: &CompileOptions<'_>,
 ) -> Result<CompiledBook, TypesetError> {
-    let (document, diagnostics, warnings) = compile_document_with_options(
+    compile_book_with_cache(
         work,
         book,
         fonts,
@@ -1154,6 +1295,30 @@ pub fn compile_book_with_options(
         image_overrides,
         imposition,
         options,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn compile_book_with_cache(
+    work: &Work,
+    book: &PhysicalBook,
+    fonts: &FontRegistry,
+    extra_assets: &AssetStore,
+    image_overrides: &BTreeMap<AssetId, ImageSpec>,
+    imposition: &ImpositionSpec,
+    options: &CompileOptions<'_>,
+    asset_cache: Option<&mut PreparedAssetCache>,
+) -> Result<CompiledBook, TypesetError> {
+    let (document, diagnostics, warnings) = compile_document_with_cache(
+        work,
+        book,
+        fonts,
+        extra_assets,
+        image_overrides,
+        imposition,
+        options,
+        asset_cache,
     )?;
 
     let pdf_options = PdfOptions {
@@ -1194,8 +1359,7 @@ pub fn compile_typst_source_with_files(
     if fonts.face_count() == 0 {
         return Err(TypesetError::NoFonts);
     }
-    let library = new_library();
-    let world = QuireWorld::new(&library, markup, fonts, virtual_files);
+    let world = QuireWorld::new(shared_library(), markup, fonts, virtual_files);
     let warned = typst::compile::<PagedDocument>(&world);
     let warnings = warned
         .warnings
@@ -1251,6 +1415,29 @@ pub fn compile_document_with_options(
     imposition: &ImpositionSpec,
     options: &CompileOptions<'_>,
 ) -> Result<(PagedDocument, BookDiagnostics, Vec<String>), TypesetError> {
+    compile_document_with_cache(
+        work,
+        book,
+        fonts,
+        extra_assets,
+        image_overrides,
+        imposition,
+        options,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compile_document_with_cache(
+    work: &Work,
+    book: &PhysicalBook,
+    fonts: &FontRegistry,
+    extra_assets: &AssetStore,
+    image_overrides: &BTreeMap<AssetId, ImageSpec>,
+    imposition: &ImpositionSpec,
+    options: &CompileOptions<'_>,
+    asset_cache: Option<&mut PreparedAssetCache>,
+) -> Result<(PagedDocument, BookDiagnostics, Vec<String>), TypesetError> {
     let library = options.library;
     let memory_profile = options.memory_profile;
     let max_actual_pages_override = options.max_actual_pages_override;
@@ -1277,12 +1464,13 @@ pub fn compile_document_with_options(
     }
 
     let needed_assets = collect_book_needed_assets(book, &nodes);
-    let (virtual_files, prepared_assets, bad_assets) = prepare_virtual_assets(
+    let (virtual_files, prepared_assets, bad_assets) = prepare_virtual_assets_bytes(
         &work.assets,
         extra_assets,
         image_overrides,
         &book.layout,
         Some(&needed_assets),
+        asset_cache,
     );
 
     let zero_heading_tracking = volume_zero_heading_tracking(work, book);
@@ -1297,7 +1485,7 @@ pub fn compile_document_with_options(
         continued_containers,
         zero_heading_tracking,
     );
-    let world = QuireWorld::new(library, source.markup, fonts, virtual_files);
+    let world = QuireWorld::new_with_bytes(library, source.markup, fonts, virtual_files);
     let warned = typst::compile::<PagedDocument>(&world);
 
     let mut structured_warnings = collect_content_warnings(

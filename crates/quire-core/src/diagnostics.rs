@@ -291,21 +291,23 @@ pub fn analyze_document(
     }
     special_pages.sort_by_key(|m| m.page);
 
-    let mut blank_verso_pages = Vec::new();
-    for (idx, page) in document.pages().iter().enumerate() {
-        let mut all_text = Vec::new();
-        collect_text_spans(
-            &page.frame,
-            Transform::identity(),
-            f64::NEG_INFINITY,
-            f64::INFINITY,
-            &mut all_text,
-        );
-        if all_text.is_empty() && !has_visual_items(&page.frame) {
-            blank_verso_pages.push(idx + 1);
-        }
-    }
+    let body_min_y = book.layout.margin_top_mm * MM_TO_PT - 1.5;
+    let body_max_y = (book.layout.trim_height_mm - book.layout.margin_bottom_mm) * MM_TO_PT + 3.0;
+    let page_summaries: Vec<PageFrameSummary> = document
+        .pages()
+        .iter()
+        .map(|page| extract_page_summary(&page.frame, body_min_y, body_max_y))
+        .collect();
 
+    let blank_verso_pages: Vec<usize> = page_summaries
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, summary)| {
+            (!summary.has_any_text && !summary.has_visual).then_some(idx + 1)
+        })
+        .collect();
+
+    let nodes_by_id: HashMap<NodeId, &LiteraryNode> = nodes.iter().map(|n| (n.id, *n)).collect();
     let mut chapters = Vec::with_capacity(order.len());
     let mut short_trailing_pages = Vec::new();
 
@@ -323,30 +325,34 @@ pub fn analyze_document(
                 .and_then(|nid| starts.get(nid))
                 .is_some_and(|next_start| next_start.page.get() == end_page);
 
-        let (trailing_lines, trailing_fill_ratio) = if let Some(page) =
-            document.pages().get(end_page.saturating_sub(1))
-        {
-            let min_y_pt = if start_page == end_page {
-                start_pos.point.y.to_pt() - 1.0
+        let end_page_idx = end_page.saturating_sub(1);
+        let (trailing_lines, trailing_fill_ratio) =
+            if let Some(summary) = page_summaries.get(end_page_idx) {
+                let min_y_pt = if start_page == end_page {
+                    start_pos.point.y.to_pt() - 1.0
+                } else {
+                    body_min_y
+                };
+                let max_y_pt = (end_pos.point.y.to_pt() + 2.0).min(body_max_y);
+                if min_y_pt >= body_min_y {
+                    measure_lines_in_range(&summary.body_lines, &book.layout, min_y_pt, max_y_pt)
+                } else if let Some(page) = document.pages().get(end_page_idx) {
+                    measure_page_body_lines(&page.frame, &book.layout, min_y_pt, max_y_pt)
+                } else {
+                    (0, 0.0)
+                }
             } else {
-                book.layout.margin_top_mm * MM_TO_PT - 1.5
+                (0, 0.0)
             };
-            let max_y_pt = (end_pos.point.y.to_pt() + 2.0)
-                .min((book.layout.trim_height_mm - book.layout.margin_bottom_mm) * MM_TO_PT + 3.0);
-            measure_page_body_lines(&page.frame, &book.layout, min_y_pt, max_y_pt)
-        } else {
-            (0, 0.0)
-        };
 
         let title = titles_by_id
             .get(&node_id)
             .cloned()
             .unwrap_or_else(|| format!("Node {}", node_id.0));
 
-        let has_visual_on_end = document
-            .pages()
-            .get(end_page.saturating_sub(1))
-            .is_some_and(|p| has_visual_items(&p.frame));
+        let has_visual_on_end = page_summaries
+            .get(end_page_idx)
+            .is_some_and(|s| s.has_visual);
 
         if page_span > 1
             && !shares_end_with_next
@@ -362,9 +368,8 @@ pub fn analyze_document(
             });
         }
 
-        let opening_letter = nodes
-            .iter()
-            .find(|n| n.id == node_id)
+        let opening_letter = nodes_by_id
+            .get(&node_id)
             .and_then(|n| crate::typeset::chapter_opening_letter(n));
         chapters.push(ChapterMetrics {
             node_id,
@@ -390,8 +395,12 @@ pub fn analyze_document(
         }
         collect_heading_texts(&node.blocks, &mut heading_texts);
     }
-    let mut widows_and_orphans =
-        detect_widows_and_orphans(document, &book.layout, &chapter_start_pages, &heading_texts);
+    let mut widows_and_orphans = detect_widows_and_orphans_from_summaries(
+        &page_summaries,
+        &book.layout,
+        &chapter_start_pages,
+        &heading_texts,
+    );
     attach_widow_orphan_locations(&mut widows_and_orphans, &chapters, nodes);
 
     let mut referenced_images = BTreeMap::new();
@@ -571,7 +580,7 @@ pub fn analyze_document(
             ));
         }
     }
-    detect_line_overflows(document, &book.layout, &mut structured_warnings);
+    detect_line_overflows_from_summaries(&page_summaries, &book.layout, &mut structured_warnings);
     let warnings = structured_warnings
         .iter()
         .map(|w| w.message.clone())
@@ -820,17 +829,30 @@ pub(crate) fn detect_line_overflows(
 ) {
     let min_y = layout.margin_top_mm * MM_TO_PT - 1.5;
     let max_y = (layout.trim_height_mm - layout.margin_bottom_mm) * MM_TO_PT + 3.0;
+    let summaries: Vec<PageFrameSummary> = document
+        .pages()
+        .iter()
+        .map(|page| extract_page_summary(&page.frame, min_y, max_y))
+        .collect();
+    detect_line_overflows_from_summaries(&summaries, layout, warnings);
+}
+
+fn detect_line_overflows_from_summaries(
+    summaries: &[PageFrameSummary],
+    layout: &LayoutSpec,
+    warnings: &mut Vec<StructuredWarning>,
+) {
     let trim_w_pt = layout.trim_width_mm * MM_TO_PT;
     const MAX_REPORTED: usize = 10;
     let mut reported = 0usize;
     let mut suppressed = 0usize;
 
-    for (idx, page) in document.pages().iter().enumerate() {
+    for (idx, summary) in summaries.iter().enumerate() {
         let page_num = idx + 1;
         let (left_margin_pt, right_margin_pt) = page_horizontal_margins_pt(page_num, layout);
         let allowed_min_x = left_margin_pt - 6.0;
         let allowed_max_x = trim_w_pt - right_margin_pt + 6.0;
-        for line in extract_body_lines(&page.frame, min_y, max_y) {
+        for line in &summary.body_lines {
             if line.max_x > allowed_max_x {
                 if reported < MAX_REPORTED {
                     let over_mm = (line.max_x - (trim_w_pt - right_margin_pt)) / MM_TO_PT;
@@ -873,15 +895,10 @@ pub(crate) fn detect_line_overflows(
     }
 }
 
-fn has_visual_items(frame: &Frame) -> bool {
-    for (_, item) in frame.items() {
-        match item {
-            FrameItem::Image(_, _, _) | FrameItem::Shape(_, _) => return true,
-            FrameItem::Group(g) if has_visual_items(&g.frame) => return true,
-            _ => {}
-        }
-    }
-    false
+struct PageFrameSummary {
+    has_any_text: bool,
+    has_visual: bool,
+    body_lines: Vec<LineBox>,
 }
 
 fn collect_heading_texts(blocks: &[Block], out: &mut std::collections::HashSet<String>) {
@@ -914,8 +931,8 @@ struct LineBox {
 /// - **Orphan:** bottom line of page `p` is indented (starts a new paragraph) AND the first
 ///   line of page `p+1` is unindented (proving the paragraph broke across the page boundary,
 ///   avoiding false positives on complete 1-line dialogue paragraphs).
-fn detect_widows_and_orphans(
-    document: &PagedDocument,
+fn detect_widows_and_orphans_from_summaries(
+    summaries: &[PageFrameSummary],
     layout: &LayoutSpec,
     chapter_start_pages: &std::collections::HashSet<usize>,
     heading_texts: &std::collections::HashSet<String>,
@@ -927,18 +944,11 @@ fn detect_widows_and_orphans(
     if layout.indent_em < 0.2 {
         return issues;
     }
-    let min_y = layout.margin_top_mm * MM_TO_PT - 1.5;
     let max_y = (layout.trim_height_mm - layout.margin_bottom_mm) * MM_TO_PT + 3.0;
     let body_w =
         (layout.trim_width_mm - layout.margin_inner_mm - layout.margin_outer_mm) * MM_TO_PT;
     let indent_pt = layout.indent_em * layout.font_size_pt;
     let indent_thresh = (indent_pt * 0.5).max(3.5);
-
-    let all_lines: Vec<Vec<LineBox>> = document
-        .pages()
-        .iter()
-        .map(|p| extract_body_lines(&p.frame, min_y, max_y))
-        .collect();
 
     let trim_w_pt = layout.trim_width_mm * MM_TO_PT;
     let is_rtl_text = layout.text_direction == TextDirection::Rtl;
@@ -965,9 +975,9 @@ fn detect_widows_and_orphans(
         }
     };
 
-    for idx in 0..all_lines.len() {
+    for idx in 0..summaries.len() {
         let page_num = idx + 1;
-        let lines = &all_lines[idx];
+        let lines = &summaries[idx].body_lines;
         if page_num <= 2 || lines.len() < 3 {
             continue;
         }
@@ -975,7 +985,7 @@ fn detect_widows_and_orphans(
         // Widow check: requires continuing text from page_num - 1 and not a chapter open page.
         if !chapter_start_pages.contains(&page_num)
             && idx > 0
-            && let Some(prev_last) = all_lines[idx - 1].last()
+            && let Some(prev_last) = summaries[idx - 1].body_lines.last()
         {
             let prev_near_bottom = prev_last.y >= max_y - layout.leading_pt * 2.5;
             let first = &lines[0];
@@ -1004,8 +1014,8 @@ fn detect_widows_and_orphans(
         // Orphan check: bottom line starts a paragraph AND page_num + 1 begins unindented (continuation).
         let next_page_num = page_num + 1;
         if !chapter_start_pages.contains(&next_page_num)
-            && idx + 1 < all_lines.len()
-            && let Some(next_first) = all_lines[idx + 1].first()
+            && idx + 1 < summaries.len()
+            && let Some(next_first) = summaries[idx + 1].body_lines.first()
         {
             let last = &lines[lines.len() - 1];
             let near_bottom = last.y >= max_y - layout.leading_pt * 2.2;
@@ -1050,6 +1060,7 @@ fn attach_widow_orphan_locations(
         return;
     }
     let nodes_by_id: HashMap<NodeId, &LiteraryNode> = nodes.iter().map(|n| (n.id, *n)).collect();
+    let mut normalized_paras_cache: HashMap<NodeId, Vec<(usize, String)>> = HashMap::new();
     for issue in issues.iter_mut() {
         let overlapping: Vec<&ChapterMetrics> = chapters
             .iter()
@@ -1078,25 +1089,31 @@ fn attach_widow_orphan_locations(
         let mut exact_matches: Vec<(NodeId, usize)> = Vec::new();
         let mut fallback_matches: Vec<(NodeId, usize)> = Vec::new();
         for ch in &candidates {
-            let Some(node) = nodes_by_id.get(&ch.node_id) else {
+            let Some(&node) = nodes_by_id.get(&ch.node_id) else {
                 continue;
             };
-            for (bi, block) in node.blocks.iter().enumerate() {
-                if !matches!(block, Block::Paragraph { .. }) {
-                    continue;
-                }
-                let hay = normalize_ws_for_match(&block.plain_text());
-                if hay.is_empty() {
-                    continue;
-                }
+            let paras = normalized_paras_cache.entry(ch.node_id).or_insert_with(|| {
+                node.blocks
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(bi, block)| {
+                        if !matches!(block, Block::Paragraph { .. }) {
+                            return None;
+                        }
+                        let hay = normalize_ws_for_match(&block.plain_text());
+                        (!hay.is_empty()).then_some((bi, hay))
+                    })
+                    .collect()
+            });
+            for (bi, hay) in paras {
                 let exact_edge = match issue.kind {
                     BreakIssueKind::Widow => hay.ends_with(&needle),
                     BreakIssueKind::Orphan => hay.starts_with(&needle),
                 };
                 if exact_edge {
-                    exact_matches.push((ch.node_id, bi));
+                    exact_matches.push((ch.node_id, *bi));
                 } else if hay.contains(&needle) {
-                    fallback_matches.push((ch.node_id, bi));
+                    fallback_matches.push((ch.node_id, *bi));
                 }
             }
         }
@@ -1156,9 +1173,7 @@ fn truncate_snippet(s: &str, max_chars: usize) -> String {
     }
 }
 
-fn extract_body_lines(frame: &Frame, min_y_pt: f64, max_y_pt: f64) -> Vec<LineBox> {
-    let mut spans: Vec<(f64, f64, f64, String)> = Vec::new();
-    collect_text_spans(frame, Transform::identity(), min_y_pt, max_y_pt, &mut spans);
+fn group_spans_into_lines(mut spans: Vec<(f64, f64, f64, &str)>) -> Vec<LineBox> {
     spans.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
 
     let mut lines: Vec<LineBox> = Vec::new();
@@ -1171,17 +1186,62 @@ fn extract_body_lines(frame: &Frame, min_y_pt: f64, max_y_pt: f64) -> Vec<LineBo
             if !prev.text.is_empty() && !prev.text.ends_with(' ') && !txt.starts_with(' ') {
                 prev.text.push(' ');
             }
-            prev.text.push_str(&txt);
+            prev.text.push_str(txt);
         } else {
             lines.push(LineBox {
                 y,
                 min_x: x0,
                 max_x: x1,
-                text: txt,
+                text: txt.to_string(),
             });
         }
     }
     lines
+}
+
+fn extract_page_summary(frame: &Frame, min_y_pt: f64, max_y_pt: f64) -> PageFrameSummary {
+    let mut spans: Vec<(f64, f64, f64, &str)> = Vec::new();
+    let mut has_any_text = false;
+    let mut has_visual = false;
+    collect_page_summary_items(
+        frame,
+        Transform::identity(),
+        min_y_pt,
+        max_y_pt,
+        &mut has_any_text,
+        &mut has_visual,
+        &mut spans,
+    );
+    PageFrameSummary {
+        has_any_text,
+        has_visual,
+        body_lines: group_spans_into_lines(spans),
+    }
+}
+
+fn measure_lines_in_range(
+    lines: &[LineBox],
+    layout: &LayoutSpec,
+    min_y_pt: f64,
+    max_y_pt: f64,
+) -> (usize, f64) {
+    let mut count = 0usize;
+    let mut last_y = None;
+    for line in lines {
+        if line.y >= min_y_pt && line.y <= max_y_pt {
+            count += 1;
+            last_y = Some(line.y);
+        }
+    }
+    if count == 0 {
+        return (0, 0.0);
+    }
+    let body_top = layout.margin_top_mm * MM_TO_PT;
+    let body_height = ((layout.trim_height_mm - layout.margin_top_mm - layout.margin_bottom_mm)
+        * MM_TO_PT)
+        .max(1.0);
+    let fill = ((last_y.unwrap_or(body_top) - body_top) / body_height).clamp(0.0, 1.0);
+    (count, fill)
 }
 
 fn measure_page_body_lines(
@@ -1190,38 +1250,42 @@ fn measure_page_body_lines(
     min_y_pt: f64,
     max_y_pt: f64,
 ) -> (usize, f64) {
-    let lines = extract_body_lines(frame, min_y_pt, max_y_pt);
-    if lines.is_empty() {
-        return (0, 0.0);
-    }
-
-    let body_top = layout.margin_top_mm * MM_TO_PT;
-    let body_height = ((layout.trim_height_mm - layout.margin_top_mm - layout.margin_bottom_mm)
-        * MM_TO_PT)
-        .max(1.0);
-    let last_y = lines.last().map(|l| l.y).unwrap_or(body_top);
-    let fill = ((last_y - body_top) / body_height).clamp(0.0, 1.0);
-    (lines.len(), fill)
+    let summary = extract_page_summary(frame, min_y_pt, max_y_pt);
+    measure_lines_in_range(&summary.body_lines, layout, min_y_pt, max_y_pt)
 }
 
-fn collect_text_spans(
-    frame: &Frame,
+fn collect_page_summary_items<'a>(
+    frame: &'a Frame,
     transform: Transform,
     min_y_pt: f64,
     max_y_pt: f64,
-    out: &mut Vec<(f64, f64, f64, String)>,
+    has_any_text: &mut bool,
+    has_visual: &mut bool,
+    out: &mut Vec<(f64, f64, f64, &'a str)>,
 ) {
     for (pos, item) in frame.items() {
         let local = transform.pre_concat(Transform::translate(pos.x, pos.y));
         match item {
             FrameItem::Group(group) => {
                 let child = local.pre_concat(group.transform);
-                collect_text_spans(&group.frame, child, min_y_pt, max_y_pt, out);
+                collect_page_summary_items(
+                    &group.frame,
+                    child,
+                    min_y_pt,
+                    max_y_pt,
+                    has_any_text,
+                    has_visual,
+                    out,
+                );
+            }
+            FrameItem::Image(_, _, _) | FrameItem::Shape(_, _) => {
+                *has_visual = true;
             }
             FrameItem::Text(text) => {
                 if text.text.trim().is_empty() {
                     continue;
                 }
+                *has_any_text = true;
                 let y = local.ty.to_pt();
                 if y >= min_y_pt && y <= max_y_pt {
                     let x0 = local.tx.to_pt();
@@ -1230,7 +1294,7 @@ fn collect_text_spans(
                         .iter()
                         .map(|g| g.x_advance.at(text.size).to_pt())
                         .sum();
-                    out.push((y, x0, x0 + width_pt, text.text.to_string()));
+                    out.push((y, x0, x0 + width_pt, text.text.as_str()));
                 }
             }
             _ => {}

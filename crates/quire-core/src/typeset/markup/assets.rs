@@ -1,9 +1,11 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::{Hash, Hasher};
+
+use typst::foundations::Bytes;
 
 use crate::images::{
     FramedImageGeometry, compute_framed_geometry, fade_image_for_print, image_mime_to_ext,
     page_artwork_frame_mm, prepare_image_for_print, sniff_safe_image_mime,
-    validate_image_intrinsic_dims,
 };
 use crate::model::{
     AssetId, AssetStore, Block, ChapterHeadingOrnamentPosition, DropCapStyle, ImagePlacement,
@@ -109,12 +111,90 @@ pub(super) fn format_page_art_content(
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct PreparedAssetCacheKey {
+    asset_id: AssetId,
+    raw_len: usize,
+    raw_hash: u64,
+    grayscale: bool,
+    contrast_bits: u64,
+    brightness_bits: u64,
+    fade_opacity_bits: Option<u64>,
+}
+
+fn hash_bytes_fast(bytes: &[u8]) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    bytes.len().hash(&mut h);
+    bytes.hash(&mut h);
+    h.finish()
+}
+
+/// Bounded cache for print-prepared and faded image `Bytes` across repeated compiles and previews
+/// within a session so grayscale/levels/faded raster assets are not re-decoded and re-encoded on
+/// unrelated typography tweaks.
+#[derive(Debug, Default)]
+pub(crate) struct PreparedAssetCache {
+    entries: HashMap<PreparedAssetCacheKey, (String, Bytes)>,
+    total_bytes: usize,
+    max_bytes: usize,
+}
+
+impl PreparedAssetCache {
+    pub(crate) fn new(max_bytes: usize) -> Self {
+        Self {
+            entries: HashMap::new(),
+            total_bytes: 0,
+            max_bytes,
+        }
+    }
+
+    pub(crate) fn set_max_bytes(&mut self, max_bytes: usize) {
+        self.max_bytes = max_bytes;
+        if self.total_bytes > self.max_bytes {
+            self.clear();
+        }
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.entries.clear();
+        self.total_bytes = 0;
+    }
+
+    fn get(&self, key: &PreparedAssetCacheKey) -> Option<(String, Bytes)> {
+        self.entries
+            .get(key)
+            .map(|(mime, bytes)| (mime.clone(), bytes.clone()))
+    }
+
+    fn insert(&mut self, key: PreparedAssetCacheKey, mime: String, bytes: Bytes) {
+        if self.max_bytes == 0 || bytes.len() > self.max_bytes {
+            return;
+        }
+        if let Some((_, old)) = self.entries.remove(&key) {
+            self.total_bytes = self.total_bytes.saturating_sub(old.len());
+        }
+        if self.total_bytes.saturating_add(bytes.len()) > self.max_bytes {
+            // Simple bounded clear keeps insertion O(1) and prevents unbounded session growth.
+            self.clear();
+        }
+        self.total_bytes = self.total_bytes.saturating_add(bytes.len());
+        self.entries.insert(key, (mime, bytes));
+    }
+}
+
 type PreparedAssetsBundle = (
     HashMap<String, Vec<u8>>,
     HashMap<AssetId, PreparedAsset>,
     HashMap<AssetId, String>,
 );
 
+pub(crate) type PreparedAssetsBytesBundle = (
+    HashMap<String, Bytes>,
+    HashMap<AssetId, PreparedAsset>,
+    HashMap<AssetId, String>,
+);
+
+#[cfg(test)]
 pub(crate) fn prepare_virtual_assets(
     work_assets: &AssetStore,
     extra_assets: &AssetStore,
@@ -132,6 +212,25 @@ pub(crate) fn prepare_virtual_assets(
     )
 }
 
+pub(crate) fn prepare_virtual_assets_bytes(
+    work_assets: &AssetStore,
+    extra_assets: &AssetStore,
+    image_overrides: &BTreeMap<AssetId, ImageSpec>,
+    layout: &LayoutSpec,
+    filter: Option<&HashSet<AssetId>>,
+    cache: Option<&mut PreparedAssetCache>,
+) -> PreparedAssetsBytesBundle {
+    prepare_virtual_assets_bytes_with_prefix(
+        work_assets,
+        extra_assets,
+        image_overrides,
+        layout,
+        filter,
+        "/assets/",
+        cache,
+    )
+}
+
 pub(crate) fn prepare_virtual_assets_with_prefix(
     work_assets: &AssetStore,
     extra_assets: &AssetStore,
@@ -140,12 +239,37 @@ pub(crate) fn prepare_virtual_assets_with_prefix(
     filter: Option<&HashSet<AssetId>>,
     asset_prefix: &str,
 ) -> PreparedAssetsBundle {
+    let (vbytes, prepared, bad_assets) = prepare_virtual_assets_bytes_with_prefix(
+        work_assets,
+        extra_assets,
+        image_overrides,
+        layout,
+        filter,
+        asset_prefix,
+        None,
+    );
+    let virtual_files = vbytes
+        .into_iter()
+        .map(|(k, b)| (k, b.as_slice().to_vec()))
+        .collect();
+    (virtual_files, prepared, bad_assets)
+}
+
+fn prepare_virtual_assets_bytes_with_prefix(
+    work_assets: &AssetStore,
+    extra_assets: &AssetStore,
+    image_overrides: &BTreeMap<AssetId, ImageSpec>,
+    layout: &LayoutSpec,
+    filter: Option<&HashSet<AssetId>>,
+    asset_prefix: &str,
+    mut cache: Option<&mut PreparedAssetCache>,
+) -> PreparedAssetsBytesBundle {
     let layout_artwork: HashSet<&AssetId> = layout.layout_artwork_assets().into_iter().collect();
     let faded_ornament = layout.chapter_heading_ornament_asset.as_ref().filter(|_| {
         layout.chapter_heading_ornament_position == ChapterHeadingOrnamentPosition::Behind
             && layout.chapter_heading_ornament_opacity < 1.0
     });
-    let mut virtual_files: HashMap<String, Vec<u8>> = HashMap::new();
+    let mut virtual_files: HashMap<String, Bytes> = HashMap::new();
     let mut prepared: HashMap<AssetId, PreparedAsset> = HashMap::new();
     let mut bad_assets: HashMap<AssetId, String> = HashMap::new();
     let mut seq = 0usize;
@@ -165,36 +289,92 @@ pub(crate) fn prepare_virtual_assets_with_prefix(
             if spec.placement == ImagePlacement::Hidden && !layout_artwork.contains(id) {
                 continue;
             }
-            let dims = match validate_image_intrinsic_dims(&asset.mime, &asset.bytes) {
+            let dims = match asset.cached_intrinsic_dims() {
                 Ok(d) => d,
                 Err(reason) => {
-                    bad_assets.insert(id.clone(), reason);
+                    bad_assets.insert(id.clone(), reason.to_string());
                     continue;
                 }
             };
-            let (mime, bytes) = prepare_image_for_print(asset, spec);
-            let effective_mime = sniff_safe_image_mime(&bytes).unwrap_or(&mime);
+            let needs_processing = (spec.grayscale
+                || (spec.contrast - 1.0).abs() > 1e-3
+                || spec.brightness.abs() > 1e-3)
+                && !asset.mime.eq_ignore_ascii_case("image/svg+xml");
+            let wants_fade = faded_ornament == Some(id);
+            let raw_hash = if cache.is_some() && (needs_processing || wants_fade) {
+                Some(hash_bytes_fast(&asset.bytes))
+            } else {
+                None
+            };
+            let (mime, bytes): (String, Bytes) = if needs_processing {
+                let key = raw_hash.map(|h| PreparedAssetCacheKey {
+                    asset_id: id.clone(),
+                    raw_len: asset.bytes.len(),
+                    raw_hash: h,
+                    grayscale: spec.grayscale,
+                    contrast_bits: spec.contrast.to_bits(),
+                    brightness_bits: spec.brightness.to_bits(),
+                    fade_opacity_bits: None,
+                });
+                if let (Some(c), Some(k)) = (cache.as_deref(), key.as_ref())
+                    && let Some(hit) = c.get(k)
+                {
+                    hit
+                } else {
+                    let (m, raw_vec) = prepare_image_for_print(asset, spec);
+                    let b = Bytes::new(raw_vec);
+                    if let (Some(c), Some(k)) = (cache.as_deref_mut(), key) {
+                        c.insert(k, m.clone(), b.clone());
+                    }
+                    (m, b)
+                }
+            } else {
+                (asset.mime.clone(), Bytes::new(asset.bytes.clone()))
+            };
+            let effective_mime = sniff_safe_image_mime(bytes.as_slice()).unwrap_or(&mime);
             let ext = image_mime_to_ext(effective_mime);
             seq += 1;
             let vpath = format!("{asset_prefix}a{seq:04}.{ext}");
             let raster_px = dims.raster_px();
-            let faded_vpath = (faded_ornament == Some(id))
-                .then(|| {
+            let faded_vpath = if wants_fade {
+                let fade_key = raw_hash.map(|h| PreparedAssetCacheKey {
+                    asset_id: id.clone(),
+                    raw_len: asset.bytes.len(),
+                    raw_hash: h,
+                    grayscale: spec.grayscale,
+                    contrast_bits: spec.contrast.to_bits(),
+                    brightness_bits: spec.brightness.to_bits(),
+                    fade_opacity_bits: Some(layout.chapter_heading_ornament_opacity.to_bits()),
+                });
+                let faded_entry = if let (Some(c), Some(k)) = (cache.as_deref(), fade_key.as_ref())
+                    && let Some(hit) = c.get(k)
+                {
+                    Some(hit)
+                } else {
                     fade_image_for_print(
                         effective_mime,
-                        &bytes,
+                        bytes.as_slice(),
                         layout.chapter_heading_ornament_opacity,
                     )
-                })
-                .flatten()
-                .map(|(faded_mime, faded_bytes)| {
+                    .map(|(fm, fb)| {
+                        let b = Bytes::new(fb);
+                        if let (Some(c), Some(k)) = (cache.as_deref_mut(), fade_key) {
+                            c.insert(k, fm.clone(), b.clone());
+                        }
+                        (fm, b)
+                    })
+                };
+                faded_entry.map(|(faded_mime, faded_bytes)| {
                     let faded_path = format!(
                         "{asset_prefix}a{seq:04}-faded.{}",
                         image_mime_to_ext(&faded_mime)
                     );
                     virtual_files.insert(faded_path.clone(), faded_bytes);
                     faded_path
-                });
+                })
+            } else {
+                None
+            };
             prepared.insert(
                 id.clone(),
                 PreparedAsset {

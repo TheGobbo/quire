@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::fmt::Write as _;
 
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
@@ -78,13 +78,179 @@ pub fn impose_pdf_with_options(
     spec.validate()
         .map_err(|e| ImposeError::InvalidOption(e.to_string()))?;
     let loaded = load_pdf_for_imposition(source_pdf)?;
-    impose_loaded_pdf_with_options(&loaded, spec, paper_caliper_mm, signature_index)
+    impose_owned_pdf_with_options(loaded, spec, paper_caliper_mm, signature_index)
 }
 
 /// Imposes a pre-loaded PDF (`load_pdf_for_imposition`) for all signatures or a single
 /// 1-based `signature_index`.
 pub fn impose_loaded_pdf_with_options(
     loaded: &LoadedPdf,
+    spec: &ImpositionSpec,
+    paper_caliper_mm: f64,
+    signature_index: Option<usize>,
+) -> Result<ImposedResult, ImposeError> {
+    impose_pdf_impl(loaded, None, spec, paper_caliper_mm, signature_index)
+}
+
+/// Imposes an owned pre-loaded PDF without cloning `loaded.doc` when all pages are needed.
+pub(crate) fn impose_owned_pdf_with_options(
+    loaded: LoadedPdf,
+    spec: &ImpositionSpec,
+    paper_caliper_mm: f64,
+    signature_index: Option<usize>,
+) -> Result<ImposedResult, ImposeError> {
+    let LoadedPdf {
+        doc,
+        all_source_page_ids,
+        raw_len,
+        tail_damage,
+        dangling_content_pages,
+        sanitized_object_ids,
+        dominant_page_size_pt,
+    } = loaded;
+    let meta = LoadedPdf {
+        doc: Document::new(),
+        all_source_page_ids,
+        raw_len,
+        tail_damage,
+        dangling_content_pages,
+        sanitized_object_ids,
+        dominant_page_size_pt,
+    };
+    impose_pdf_impl(&meta, Some(doc), spec, paper_caliper_mm, signature_index)
+}
+
+fn push_object_refs(obj: &Object, queue: &mut VecDeque<ObjectId>, depth: usize) {
+    if depth > 64 {
+        return;
+    }
+    match obj {
+        Object::Reference(id) => queue.push_back(*id),
+        Object::Array(items) => {
+            for item in items {
+                push_object_refs(item, queue, depth + 1);
+            }
+        }
+        Object::Dictionary(dict) => {
+            let is_annot = dict.get(b"Type").and_then(Object::as_name).ok() == Some(b"Annot")
+                || (dict.get(b"Subtype").is_ok() && dict.get(b"Rect").is_ok());
+            for (k, val) in dict.iter() {
+                // Skip cross-page navigation links on annotations so a link on page 1 never
+                // pulls unreferenced sibling pages into a single-signature subset, while keeping
+                // `/AP` appearance streams intact for printable annotation flattening.
+                if is_annot && matches!(k.as_slice(), b"P" | b"Dest" | b"A" | b"Popup" | b"Parent")
+                {
+                    continue;
+                }
+                push_object_refs(val, queue, depth + 1);
+            }
+        }
+        Object::Stream(stream) => {
+            for (_, val) in stream.dict.iter() {
+                push_object_refs(val, queue, depth + 1);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Clones only the catalog, trailer metadata, referenced pages, their inherited `/Parent`
+/// dictionaries (without `/Kids`), and every indirect object reachable from them so single-
+/// signature and partial-range exports do not duplicate every unreferenced image in a large PDF.
+fn clone_doc_for_pages(src: &Document, keep_page_ids: &[ObjectId]) -> Document {
+    let mut dst = Document::with_version(&src.version);
+    dst.trailer = src.trailer.clone();
+    dst.max_id = src.max_id;
+
+    let mut visited: HashSet<ObjectId> = HashSet::with_capacity(keep_page_ids.len() * 8 + 16);
+    let mut queue: VecDeque<ObjectId> = VecDeque::with_capacity(keep_page_ids.len() * 8 + 16);
+
+    // Seed non-Root trailer references (e.g. /Info, /Encrypt).
+    let root_id = src.trailer.get(b"Root").and_then(Object::as_reference).ok();
+    for (key, val) in src.trailer.iter() {
+        if key == b"Root" {
+            continue;
+        }
+        push_object_refs(val, &mut queue, 0);
+    }
+
+    // Seed Catalog without descending into un-imposed /Pages, /Outlines, /StructTreeRoot, etc.
+    if let Some(catalog_id) = root_id
+        && let Ok(Object::Dictionary(cat)) = src.get_object(catalog_id)
+    {
+        let mut stripped = cat.clone();
+        for drop_key in [
+            b"Pages".as_slice(),
+            b"Outlines",
+            b"StructTreeRoot",
+            b"PageLabels",
+            b"Dests",
+            b"OpenAction",
+            b"AcroForm",
+        ] {
+            stripped.remove(drop_key);
+        }
+        for (_, val) in stripped.iter() {
+            push_object_refs(val, &mut queue, 0);
+        }
+        visited.insert(catalog_id);
+        dst.objects.insert(catalog_id, Object::Dictionary(stripped));
+    }
+
+    // Seed each kept /Page (without /Annots) and its /Parent chain (without /Kids so sibling
+    // pages are never pulled in, while inherited /Resources, /MediaBox, /CropBox, /Rotate stay).
+    for &page_id in keep_page_ids {
+        if let Ok(Object::Dictionary(page_dict)) = src.get_object(page_id) {
+            let mut parent_cursor = page_dict.get(b"Parent").and_then(Object::as_reference).ok();
+            let mut hops = 0usize;
+            while let Some(pid) = parent_cursor {
+                hops += 1;
+                if hops > 64 || !visited.insert(pid) {
+                    break;
+                }
+                if let Ok(Object::Dictionary(pdict)) = src.get_object(pid) {
+                    parent_cursor = pdict.get(b"Parent").and_then(Object::as_reference).ok();
+                    let mut pstripped = pdict.clone();
+                    pstripped.remove(b"Kids");
+                    for (k, v) in pstripped.iter() {
+                        if k != b"Parent" {
+                            push_object_refs(v, &mut queue, 0);
+                        }
+                    }
+                    dst.objects.insert(pid, Object::Dictionary(pstripped));
+                } else {
+                    break;
+                }
+            }
+
+            if visited.insert(page_id) {
+                let page_copy = page_dict.clone();
+                for (k, v) in page_copy.iter() {
+                    if k != b"Parent" {
+                        push_object_refs(v, &mut queue, 0);
+                    }
+                }
+                dst.objects.insert(page_id, Object::Dictionary(page_copy));
+            }
+        }
+    }
+
+    while let Some(id) = queue.pop_front() {
+        if !visited.insert(id) {
+            continue;
+        }
+        if let Ok(obj) = src.get_object(id) {
+            push_object_refs(obj, &mut queue, 0);
+            dst.objects.insert(id, obj.clone());
+        }
+    }
+
+    dst
+}
+
+fn impose_pdf_impl(
+    loaded: &LoadedPdf,
+    owned_doc: Option<Document>,
     spec: &ImpositionSpec,
     paper_caliper_mm: f64,
     signature_index: Option<usize>,
@@ -124,19 +290,6 @@ pub fn impose_loaded_pdf_with_options(
         signature_index,
     );
 
-    let mut doc = loaded.doc.clone();
-    let mut page_warnings: Vec<StructuredWarning> = Vec::new();
-    if loaded.tail_damage.any() {
-        page_warnings.push(StructuredWarning::source_pdf_damaged(
-            None,
-            None,
-            format!(
-                "source PDF appears damaged or truncated: {}; cross-reference table was reconstructed and trailing pages may be incomplete",
-                loaded.tail_damage.label()
-            ),
-        ));
-    }
-
     // 1. Convert each unique referenced source /Page into a Form XObject in-place (preserving shared font/image refs).
     // When exporting a single signature, only convert the source pages that actually appear on its sheets.
     let referenced_src_indices: Vec<usize> = if signature_index.is_some() {
@@ -154,6 +307,29 @@ pub fn impose_loaded_pdf_with_options(
     } else {
         selected_indices.clone()
     };
+
+    let mut doc = if let Some(owned) = owned_doc {
+        owned
+    } else if referenced_src_indices.len() < all_source_page_ids.len() {
+        let keep_page_ids: Vec<ObjectId> = referenced_src_indices
+            .iter()
+            .map(|&idx| all_source_page_ids[idx])
+            .collect();
+        clone_doc_for_pages(&loaded.doc, &keep_page_ids)
+    } else {
+        loaded.doc.clone()
+    };
+    let mut page_warnings: Vec<StructuredWarning> = Vec::new();
+    if loaded.tail_damage.any() {
+        page_warnings.push(StructuredWarning::source_pdf_damaged(
+            None,
+            None,
+            format!(
+                "source PDF appears damaged or truncated: {}; cross-reference table was reconstructed and trailing pages may be incomplete",
+                loaded.tail_damage.label()
+            ),
+        ));
+    }
 
     let mut forms_by_source: BTreeMap<usize, FormPage> = BTreeMap::new();
     for src_idx in referenced_src_indices {

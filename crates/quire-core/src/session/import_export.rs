@@ -1,5 +1,6 @@
 use std::collections::{BTreeSet, HashSet};
 use std::io::{Cursor, Write};
+use std::sync::Arc;
 
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
@@ -30,7 +31,7 @@ use crate::importer::{
     StructurePolicy, append_into, merge_works, merge_works_fallible, open_combine_bundle_zip,
 };
 use crate::impose::{
-    CreepMode, ImposedResult, creep_excessive_structured_warning, effective_creep_mm,
+    CreepMode, ImposedResult, LoadedPdf, creep_excessive_structured_warning, effective_creep_mm,
     extract_pdf_pages, generate_calibration_sheet_pdf, impose_loaded_pdf_with_options,
     impose_pdf_with_options, inspect_pdf, load_pdf_for_imposition, parse_page_range,
     plan_signatures_for_document, sheet_size_slug,
@@ -1319,6 +1320,36 @@ impl QuireSession {
             .map(|c| c.pdf_bytes.as_slice())
     }
 
+    fn ensure_loaded_pdf(
+        &mut self,
+        volume_id: u32,
+        is_pdf: bool,
+    ) -> Result<Arc<LoadedPdf>, SessionError> {
+        let key = (volume_id, is_pdf);
+        if self.memory_profile != crate::typeset::MemoryProfile::LowMemory
+            && let Some((cached_key, cached)) = &self.loaded_pdf_cache
+            && *cached_key == key
+        {
+            return Ok(Arc::clone(cached));
+        }
+        let raw_pdf: &[u8] = if is_pdf {
+            self.project()?
+                .source_pdf_bytes()
+                .ok_or_else(|| SessionError::InvalidInput("missing source PDF bytes".into()))?
+        } else {
+            self.compiled_cache
+                .get(&volume_id)
+                .ok_or_else(|| SessionError::InvalidInput("missing compiled book in cache".into()))?
+                .pdf_bytes
+                .as_slice()
+        };
+        let loaded = Arc::new(load_pdf_for_imposition(raw_pdf)?);
+        if self.memory_profile != crate::typeset::MemoryProfile::LowMemory {
+            self.loaded_pdf_cache = Some((key, Arc::clone(&loaded)));
+        }
+        Ok(loaded)
+    }
+
     pub fn impose_volume(&mut self, volume_id: u32) -> Result<ImposedResult, SessionError> {
         self.impose_volume_signature(volume_id, None)
     }
@@ -1336,20 +1367,34 @@ impl QuireSession {
                     message: "signature_index must be >= 1".into(),
                 });
             }
-            let project = self.project()?;
-            if let ProjectSource::PreTypesetPdf(pdf) = &project.source {
-                let vol = project
-                    .volume(volume_id)
-                    .ok_or(SessionError::VolumeNotFound(volume_id))?;
-                let imp_spec = vol.imposition.clone();
+            let is_pdf = self.project()?.is_pdf();
+            if is_pdf {
+                let (imp_spec, caliper_mm, import_warnings) = {
+                    let project = self.project()?;
+                    let vol = project
+                        .volume(volume_id)
+                        .ok_or(SessionError::VolumeNotFound(volume_id))?;
+                    let ProjectSource::PreTypesetPdf(pdf) = &project.source else {
+                        unreachable!();
+                    };
+                    (
+                        vol.imposition.clone(),
+                        vol.paper_caliper_mm,
+                        pdf.import_warnings.clone(),
+                    )
+                };
                 imp_spec.validate().map_err(SessionError::from)?;
-                let mut imposed = impose_pdf_with_options(
-                    &pdf.bytes,
-                    &imp_spec,
-                    vol.paper_caliper_mm,
-                    signature_index,
-                )?;
-                for warn in &pdf.import_warnings {
+                let mut imposed = if self.memory_profile == crate::typeset::MemoryProfile::LowMemory
+                {
+                    let pdf_bytes = self.project()?.source_pdf_bytes().ok_or_else(|| {
+                        SessionError::InvalidInput("missing source PDF bytes".into())
+                    })?;
+                    impose_pdf_with_options(pdf_bytes, &imp_spec, caliper_mm, signature_index)?
+                } else {
+                    let loaded = self.ensure_loaded_pdf(volume_id, true)?;
+                    impose_loaded_pdf_with_options(&loaded, &imp_spec, caliper_mm, signature_index)?
+                };
+                for warn in &import_warnings {
                     if warn.code == WarningCode::SourcePdfDamaged
                         && !imposed.warnings.contains(&warn.message)
                     {
@@ -1374,14 +1419,19 @@ impl QuireSession {
                 )
             };
             imp_spec.validate().map_err(SessionError::from)?;
-            let raw_pdf = &self
-                .compiled_cache
-                .get(&volume_id)
-                .ok_or_else(|| SessionError::InvalidInput("missing compiled book in cache".into()))?
-                .pdf_bytes;
-
-            let mut imposed =
-                impose_pdf_with_options(raw_pdf, &imp_spec, caliper_mm, signature_index)?;
+            let mut imposed = if self.memory_profile == crate::typeset::MemoryProfile::LowMemory {
+                let raw_pdf = &self
+                    .compiled_cache
+                    .get(&volume_id)
+                    .ok_or_else(|| {
+                        SessionError::InvalidInput("missing compiled book in cache".into())
+                    })?
+                    .pdf_bytes;
+                impose_pdf_with_options(raw_pdf, &imp_spec, caliper_mm, signature_index)?
+            } else {
+                let loaded = self.ensure_loaded_pdf(volume_id, false)?;
+                impose_loaded_pdf_with_options(&loaded, &imp_spec, caliper_mm, signature_index)?
+            };
             if let Some(w) = creep_excessive_structured_warning(
                 &imp_spec,
                 caliper_mm,
@@ -1457,22 +1507,7 @@ impl QuireSession {
             };
             imp_spec.validate().map_err(SessionError::from)?;
 
-            let loaded = {
-                let raw_pdf: &[u8] = if is_pdf {
-                    self.project()?.source_pdf_bytes().ok_or_else(|| {
-                        SessionError::InvalidInput("missing source PDF bytes".into())
-                    })?
-                } else {
-                    self.compiled_cache
-                        .get(&volume_id)
-                        .ok_or_else(|| {
-                            SessionError::InvalidInput("missing compiled book in cache".into())
-                        })?
-                        .pdf_bytes
-                        .as_slice()
-                };
-                load_pdf_for_imposition(raw_pdf)?
-            };
+            let loaded = self.ensure_loaded_pdf(volume_id, is_pdf)?;
 
             let plan = plan_signatures_for_document(loaded.page_count(), &imp_spec);
             let num_sigs = plan.sheets_per_sig.len().max(1);
