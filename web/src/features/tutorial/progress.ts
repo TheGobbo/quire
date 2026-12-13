@@ -2,7 +2,7 @@ import type { StorageLike, StudioState } from '@/state/store/types';
 
 export const TUTORIAL_PROGRESS_KEY = 'quire.tutorial';
 /** Must match `STEPS.length` in steps.ts (a test there holds them equal). */
-export const TUTORIAL_STEP_COUNT = 6;
+export const TUTORIAL_STEP_COUNT = 7;
 
 /** Where the guided tutorial stands, persisted so the landing can offer Continue. */
 export interface TutorialProgress {

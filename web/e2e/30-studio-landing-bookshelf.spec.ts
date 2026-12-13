@@ -6,6 +6,7 @@ import {
   readDownloadBuffer,
   readDraftMetas,
   seedBrowserShelfEntries,
+  TUTORIAL_STEP_COUNT,
   waitForDraftSaved,
 } from './helpers';
 
@@ -16,8 +17,7 @@ import {
  */
 
 const TUTORIAL_KEY = 'quire.tutorial';
-/** The tutorial's step count, `TUTORIAL_STEP_COUNT` in the store. */
-const TUTORIAL_STEPS = 6;
+const TUTORIAL_STEPS = TUTORIAL_STEP_COUNT;
 const TUTORIAL_TITLE = 'The Canterville Ghost';
 const SAMPLE_TITLE = 'Landing Shelf Sample';
 const SAMPLE_EPUB = buildSampleEpub({ title: SAMPLE_TITLE, chapters: 2, paragraphsPerChapter: 4 });

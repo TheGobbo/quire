@@ -1,5 +1,5 @@
 import type { ImpositionSpec } from '@/client/types';
-import { encodeOutputSide } from '@/features/canvas/spreadMath';
+import { encodeOutputSide, spreadStart } from '@/features/canvas/spreadMath';
 import type { MessageKey } from '@/i18n';
 import type { RibbonTabId, StudioStore } from '@/state/studioStore';
 import type { SampleManifest } from './manifest';
@@ -16,14 +16,15 @@ export type ConceptKey =
   | 'compile'
   | 'craft_inspector'
   | 'short_trailing_page'
-  | 'nudge'
+  | 'tighten_spacing'
   | 'widows_orphans'
   | 'signature'
   | 'sewing_marks'
   | 'imposition'
-  | 'export_notes';
+  | 'export_notes'
+  | 'search';
 
-export type StepId = 'spreads' | 'edit' | 'typeset' | 'inspect' | 'impose' | 'export';
+export type StepId = 'spreads' | 'edit' | 'typeset' | 'inspect' | 'impose' | 'export' | 'search';
 
 /** Store fields the row checks and ring chains read. */
 export type TutorialSlice = Pick<
@@ -45,9 +46,11 @@ export type TutorialSlice = Pick<
   | 'typographyPending'
   | 'inspectorOpen'
   | 'inspectorOpenSections'
+  | 'inspectorNudgeState'
   | 'imposedOutput'
   | 'exportPreflight'
   | 'exportedImposedPdfCount'
+  | 'spotlight'
 >;
 
 /** What a row check compares against besides the live store. */
@@ -77,12 +80,20 @@ export interface TutorialRow {
    * visible, enabled one; a control behind an open modal falls back to that modal's exit.
    */
   ring: (s: TutorialSlice, env: RingEnv) => readonly string[];
+  /**
+   * On a step's last row only: its `done` completes the step even when rows before it never
+   * passed, because the learner reached the step's goal another way. Those rows stay unticked.
+   */
+  completesStep?: boolean;
 }
 
 export interface TutorialStep {
   id: StepId;
   title: MessageKey;
+  /** `{shortcut}` in it reads as the search shortcut for the learner's keyboard. */
   body: MessageKey;
+  /** The body on a touch screen, when `body` names a key to press. */
+  bodyTouch?: MessageKey;
   task: MessageKey;
   teaches: readonly ConceptKey[];
   requires: readonly ConceptKey[];
@@ -127,6 +138,9 @@ function ribbonCommand(
   return shown ? [testId, `ribbon-tab-${tab}`] : [`ribbon-tab-${tab}`];
 }
 
+/** Where search's Trim size command points (`CommandPalette`). */
+export const TRIM_SPOTLIGHT = '[data-testid="select-trim-preset"]';
+
 function shortTrailingCount(s: TutorialSlice): number | null {
   return s.diagnostics ? s.diagnostics.short_trailing_pages.length : null;
 }
@@ -136,8 +150,8 @@ function overrideCount(s: TutorialSlice): number {
 }
 
 /**
- * Steps 5 and 6 and the finish card need the full guide, which the Craft Inspector folds into a
- * card pinned above it (1280px and up) or into the strip.
+ * Steps 5 to 7 and the finish card need the full guide, which the Craft Inspector folds into a
+ * card pinned above it.
  */
 function closeInspector(get: () => StudioStore) {
   if (get().inspectorOpen) get().setInspectorOpen(false);
@@ -149,6 +163,21 @@ async function ensureCompiled(get: () => StudioStore) {
   if (s.compileState !== 'ready' || s.diagnostics === null) {
     await s.compileActiveVolume({ preservePage: true });
   }
+}
+
+/** The inspector's ring chain: open it, expand Short Trailing Pages, then `testIds`. */
+function trailingRing(s: TutorialSlice, testIds: readonly string[]): readonly string[] {
+  if (!s.inspectorOpen) return ['status-inspector-toggle'];
+  if (!s.inspectorOpenSections.includes('trailing')) return ['inspector-tab-trailing'];
+  return testIds;
+}
+
+/** The canvas shows, as a spread, a page listed short when the step began. */
+function showsShortPage(s: TutorialSlice, starter: TutorialSlice): boolean {
+  const total = s.diagnostics?.total_pages;
+  if (s.canvasView !== 'spread' || total === undefined) return false;
+  const shown = spreadStart(s.activeSpreadPage, total);
+  return (starter.diagnostics?.short_trailing_pages ?? []).some((p) => spreadStart(p.page, total) === shown);
 }
 
 export const STEPS: readonly TutorialStep[] = [
@@ -244,7 +273,7 @@ export const STEPS: readonly TutorialStep[] = [
       {
         id: 'typeset.setPageNumbers',
         label: 'tutorial.row.setPageNumbers',
-        labelParams: { field: 'typeset.pageNumberPosition', value: 'typeset.pageNumberTopOuter' },
+        labelParams: { field: 'typeset.pageNumberPosition', value: 'typeset.pageNumberBottomOuter' },
         done: (s, { manifest }) =>
           s.volumeSettings?.layout.page_number_position === manifest.expected.pageNumberPosition,
         ring: (s, env) =>
@@ -274,15 +303,20 @@ export const STEPS: readonly TutorialStep[] = [
     title: 'tutorial.step.inspect.title',
     body: 'tutorial.step.inspect.body',
     task: 'tutorial.step.inspect.task',
-    teaches: ['craft_inspector', 'short_trailing_page', 'nudge', 'widows_orphans'],
+    teaches: ['craft_inspector', 'short_trailing_page', 'tighten_spacing', 'widows_orphans'],
     requires: ['compile'],
     starter: async (get) => {
       // Without this the first open expands every section with findings, Short Trailing Pages
       // included, and row 2 would tick with no action.
       if (get().inspectorOpen) get().setInspectorOpen(false);
       get().setInspectorSections([]);
+      // The canvas starts away from the short pages, so seeing one is the learner's own click.
+      if (get().canvasView !== 'spread') get().switchCanvasView('spread');
+      get().setActiveSpreadPage(1);
       await ensureCompiled(get);
     },
+    // See the problem page, see what would change, then change it: the book never changes out
+    // of sight.
     rows: [
       {
         id: 'inspect.openInspector',
@@ -298,7 +332,31 @@ export const STEPS: readonly TutorialStep[] = [
         ring: (s) => (s.inspectorOpen ? ['inspector-tab-trailing'] : ['status-inspector-toggle']),
       },
       {
-        id: 'inspect.applyNudge',
+        id: 'inspect.showShortPage',
+        label: 'tutorial.row.showShortPage',
+        done: (s, { starter }) => showsShortPage(s, starter),
+        ring: (s) => {
+          const first = s.diagnostics?.short_trailing_pages[0];
+          return trailingRing(s, first ? [`trailing-page-${first.node_id}`] : []);
+        },
+      },
+      {
+        id: 'inspect.previewTighten',
+        label: 'inspector.nudgePreview',
+        // A preview made in this visit that resolves at least one chapter.
+        done: (s, { starter }) => {
+          const report = s.inspectorNudgeState?.report;
+          return (
+            report !== undefined &&
+            report !== starter.inspectorNudgeState?.report &&
+            report.dry_run &&
+            report.actions.some((a) => a.resolved)
+          );
+        },
+        ring: (s) => trailingRing(s, ['inspector-nudge-preview']),
+      },
+      {
+        id: 'inspect.tightenSpacing',
         label: 'inspector.nudgeApply',
         done: (s, { starter }) => {
           const now = shortTrailingCount(s);
@@ -310,11 +368,10 @@ export const STEPS: readonly TutorialStep[] = [
             overrideCount(s) > overrideCount(starter)
           );
         },
-        ring: (s) => {
-          if (!s.inspectorOpen) return ['status-inspector-toggle'];
-          if (!s.inspectorOpenSections.includes('trailing')) return ['inspector-tab-trailing'];
-          return ['inspector-nudge-apply-previewed', 'inspector-nudge-apply'];
-        },
+        ring: (s) => trailingRing(s, ['inspector-nudge-apply-previewed', 'inspector-nudge-apply']),
+        // Tighten spacing is enabled before any preview, and once it ran no short page is left
+        // to see or preview: the rows before it can no longer pass.
+        completesStep: true,
       },
     ],
   },
@@ -413,11 +470,46 @@ export const STEPS: readonly TutorialStep[] = [
       },
     ],
   },
+  {
+    // Last, so the finish celebrates in the studio, after the learner came back from the
+    // browser's download and closed search: nothing covers it.
+    id: 'search',
+    title: 'tutorial.step.search.title',
+    body: 'tutorial.step.search.body',
+    bodyTouch: 'tutorial.step.search.bodyTouch',
+    task: 'tutorial.step.search.task',
+    teaches: ['search'],
+    requires: ['ribbon_tab'],
+    starter: async (get) => {
+      closeInspector(get);
+    },
+    rows: [
+      {
+        id: 'search.open',
+        label: 'tutorial.row.openSearch',
+        done: (s) => s.activeModal?.kind === 'commandPalette',
+        ring: () => ['btn-command-palette'],
+      },
+      {
+        id: 'search.chooseTrim',
+        label: 'tutorial.row.chooseCommand',
+        labelParams: { command: 'palette.cmd.trim.label' },
+        // Choosing Trim size in search closes it and points at the trim preset, which leaves the
+        // pointer in `spotlight` for a few seconds: search is closed and its answer is on screen.
+        done: (s) => s.activeModal === null && s.spotlight?.selector === TRIM_SPOTLIGHT,
+        ring: (s) =>
+          s.activeModal?.kind === 'commandPalette'
+            ? ['palette-item-trim', 'command-palette-input']
+            : ['btn-command-palette'],
+      },
+    ],
+  },
 ];
 
 /**
  * Rows latch in order: from `latched` on, each row that passes ticks, and the first one that
- * does not stops the walk. Returns the new latched count, never lower than `latched`.
+ * does not stops the walk, unless the last row is `completesStep` and passes, which completes
+ * the step. Returns the new latched count, never lower than `latched`.
  */
 export function latchRows(
   step: TutorialStep,
@@ -425,7 +517,34 @@ export function latchRows(
   s: TutorialSlice,
   ctx: CheckContext,
 ): number {
+  const n = walkRows(step, latched, s, ctx);
+  return n < step.rows.length && completedBy(step, s, ctx) ? step.rows.length : n;
+}
+
+/**
+ * The rows a `completesStep` row passed over when it completed the step from `latched`: those
+ * that never passed. Empty when the rows passed in order.
+ */
+export function rowsSkipped(
+  step: TutorialStep,
+  latched: number,
+  s: TutorialSlice,
+  ctx: CheckContext,
+): number[] {
+  const n = walkRows(step, latched, s, ctx);
+  if (n >= step.rows.length || !completedBy(step, s, ctx)) return [];
+  const skipped: number[] = [];
+  for (let i = n; i < step.rows.length - 1; i += 1) if (!step.rows[i].done(s, ctx)) skipped.push(i);
+  return skipped;
+}
+
+function walkRows(step: TutorialStep, latched: number, s: TutorialSlice, ctx: CheckContext): number {
   let n = Math.max(0, Math.min(latched, step.rows.length));
   while (n < step.rows.length && step.rows[n].done(s, ctx)) n += 1;
   return n;
+}
+
+function completedBy(step: TutorialStep, s: TutorialSlice, ctx: CheckContext): boolean {
+  const last = step.rows[step.rows.length - 1];
+  return last?.completesStep === true && last.done(s, ctx);
 }

@@ -24,9 +24,10 @@ import styles from './Tutorial.module.css';
 export type MarkState = 'done' | 'current' | 'upcoming';
 
 /** Item states for a list where the first `current` items are done. */
-export function markStates(count: number, current: number): MarkState[] {
+/** Marks for `count` rows with `current` passed; a `skipped` row keeps its unticked mark. */
+export function markStates(count: number, current: number, skipped: readonly number[] = []): MarkState[] {
   return Array.from({ length: count }, (_, i) =>
-    i < current ? 'done' : i === current ? 'current' : 'upcoming',
+    skipped.includes(i) ? 'upcoming' : i < current ? 'done' : i === current ? 'current' : 'upcoming',
   );
 }
 
@@ -37,14 +38,58 @@ export function rowLabel(t: Translate, row: TutorialRow): string {
   return t(row.label, params);
 }
 
+/** Marks the setting value the learner must pick, apart from the control labels around it. */
+function ValueMark({ children }: { children: ReactNode }) {
+  return <span className={styles.value}>{children}</span>;
+}
+
+/** A row's label with its `{value}` placeholder rendered as the marked value. */
+function RowText({ row }: { row: TutorialRow }) {
+  const { t } = useI18n();
+  const valueKey = row.labelParams?.value;
+  if (!valueKey) return <>{rowLabel(t, row)}</>;
+  const slot = '\u0000';
+  const params = Object.fromEntries(
+    Object.entries(row.labelParams ?? {}).map(([name, key]) => [name, name === 'value' ? slot : t(key)]),
+  );
+  const [before, after = ''] = t(row.label, params).split(slot);
+  return (
+    <>
+      {before}
+      <ValueMark>{t(valueKey)}</ValueMark>
+      {after}
+    </>
+  );
+}
+
+/** The search shortcut as the learner's keyboard labels it. */
+export function searchShortcut(t: Translate, mac: boolean): string {
+  return mac ? t('tutorial.searchShortcutMac') : t('palette.shortcut');
+}
+
+/** The step's body for this device: the touch body on touch, else the shortcut for this keyboard. */
+export function stepBody(t: Translate, step: TutorialStep, state: Pick<GuideState, 'coarse' | 'mac'>): string {
+  const key = state.coarse && step.bodyTouch ? step.bodyTouch : step.body;
+  return t(key, { shortcut: searchShortcut(t, state.mac) });
+}
+
+/** Translated setting values the step's rows ask the learner to pick. */
+export function stepValues(t: Translate, step: TutorialStep): string[] {
+  return step.rows.flatMap((row) => (row.labelParams?.value ? [t(row.labelParams.value)] : []));
+}
+
 /** What the guide shows: `index === STEPS.length` is the finish card. */
 export interface GuideState {
   index: number;
   /** Rows of the current step that passed, in order. */
   latched: number;
+  /** Rows below `latched` the learner never did (the step was completed another way). */
+  skipped: readonly number[];
   listOpen: boolean;
-  /** Touch input: the finish tip names the Search button instead of Ctrl+K. */
+  /** Touch input: the search step and the finish tip name the search icon, not a shortcut. */
   coarse: boolean;
+  /** A Mac: the search shortcut reads Cmd+K, not Ctrl+K. */
+  mac: boolean;
 }
 
 export interface GuideActions {
@@ -80,9 +125,17 @@ export function StepMark({ state, small = false }: { state: MarkState; small?: b
 }
 
 /** The current step's rows. Screen readers hear the state in words, never a position. */
-export function RowChecklist({ step, latched }: { step: TutorialStep; latched: number }) {
+export function RowChecklist({
+  step,
+  latched,
+  skipped,
+}: {
+  step: TutorialStep;
+  latched: number;
+  skipped?: readonly number[];
+}) {
   const { t } = useI18n();
-  const states = markStates(step.rows.length, latched);
+  const states = markStates(step.rows.length, latched, skipped);
   return (
     <ul className={styles.checks}>
       {step.rows.map((row, i) => (
@@ -94,7 +147,9 @@ export function RowChecklist({ step, latched }: { step: TutorialStep; latched: n
           aria-current={states[i] === 'current' ? 'step' : undefined}
         >
           <StepMark state={states[i]} />
-          <span className={styles.checkLabel}>{rowLabel(t, row)}</span>
+          <span className={styles.checkLabel}>
+            <RowText row={row} />
+          </span>
           {states[i] === 'done' && <span className="q-sr-only">{t('tutorial.rowDone')}</span>}
         </li>
       ))}
@@ -102,10 +157,18 @@ export function RowChecklist({ step, latched }: { step: TutorialStep; latched: n
   );
 }
 
-export function RowPips({ step, latched }: { step: TutorialStep; latched: number }) {
+export function RowPips({
+  step,
+  latched,
+  skipped,
+}: {
+  step: TutorialStep;
+  latched: number;
+  skipped?: readonly number[];
+}) {
   return (
     <span className={styles.pips} data-testid="tutorial-pips" aria-hidden="true">
-      {markStates(step.rows.length, latched).map((state, i) => (
+      {markStates(step.rows.length, latched, skipped).map((state, i) => (
         <StepMark key={i} state={state} small />
       ))}
     </span>
@@ -113,20 +176,35 @@ export function RowPips({ step, latched }: { step: TutorialStep; latched: number
 }
 
 /** Label of the row the learner is on, or of the last row once every row passed. */
-export function currentRowLabel(t: Translate, step: TutorialStep, latched: number): string {
+function CurrentRowText({ step, latched }: { step: TutorialStep; latched: number }) {
+  const { t } = useI18n();
   const row = step.rows[Math.min(latched, step.rows.length - 1)];
-  return row ? rowLabel(t, row) : t(step.title);
+  return row ? <RowText row={row} /> : <>{t(step.title)}</>;
 }
 
-/** Task copy marks studio labels with `**…**`; they render bold, never as HTML. */
-export function TaskText({ text }: { text: string }) {
+/**
+ * Task copy marks studio labels with `**…**`; they render bold, never as HTML. A label that is
+ * one of `values` is the setting value to pick and takes the accent ink.
+ */
+export function TaskText({ text, values = [] }: { text: string; values?: readonly string[] }) {
   const parts = text.split('**');
   return (
     <p className={styles.taskText}>
-      {parts.map((part, i) => (i % 2 === 1 ? <strong key={i}>{part}</strong> : part))}
+      {parts.map((part, i) =>
+        i % 2 === 1 ? (
+          <strong key={i} className={values.includes(part) ? styles.value : undefined}>
+            {part}
+          </strong>
+        ) : (
+          part
+        ),
+      )}
     </p>
   );
 }
+
+/** One placement renders the guide at a time, so the step list's id is unique on the page. */
+const STEP_LIST_ID = 'tutorial-step-list';
 
 function StepButton({ state, actions }: { state: GuideState; actions: GuideActions }) {
   const { t } = useI18n();
@@ -137,6 +215,7 @@ function StepButton({ state, actions }: { state: GuideState; actions: GuideActio
       className={styles.stepButton}
       title={t('tutorial.allSteps')}
       ariaExpanded={state.listOpen}
+      ariaControls={state.listOpen ? STEP_LIST_ID : undefined}
       testId="tutorial-step-button"
       onClick={actions.toggleList}
     >
@@ -175,6 +254,7 @@ export function StepList({ index, onJump }: { index: number; onJump: (index: num
     <ul
       className={styles.stepList}
       role="listbox"
+      id={STEP_LIST_ID}
       aria-label={t('tutorial.allSteps')}
       data-testid="tutorial-step-list"
     >
@@ -274,7 +354,7 @@ function FinishButtons({ actions }: { actions: GuideActions }) {
   );
 }
 
-export function FinishCard({ coarse }: { coarse: boolean }) {
+export function FinishCard({ coarse, mac }: { coarse: boolean; mac: boolean }) {
   const { t } = useI18n();
   return (
     <div className={styles.finish} data-testid="tutorial-finish">
@@ -286,7 +366,7 @@ export function FinishCard({ coarse }: { coarse: boolean }) {
         {coarse ? (
           <Search size={14} className={styles.tipIcon} />
         ) : (
-          <kbd className={styles.kbd}>{t('palette.shortcut')}</kbd>
+          <kbd className={styles.kbd}>{searchShortcut(t, mac)}</kbd>
         )}
         <span>{t('palette.title')}</span>
       </p>
@@ -343,15 +423,15 @@ export function GuideBody({
             <h2 className={styles.title} tabIndex={-1} data-testid="tutorial-title">
               {t(step.title)}
             </h2>
-            <p className={styles.text}>{t(step.body)}</p>
+            <p className={styles.text}>{stepBody(t, step, state)}</p>
             <div className={styles.task}>
               <span className="q-sr-only">{t('tutorial.yourTask')}</span>
-              <TaskText text={t(step.task)} />
+              <TaskText text={t(step.task)} values={stepValues(t, step)} />
             </div>
-            <RowChecklist step={step} latched={state.latched} />
+            <RowChecklist step={step} latched={state.latched} skipped={state.skipped} />
           </>
         ) : (
-          <FinishCard coarse={state.coarse} />
+          <FinishCard coarse={state.coarse} mac={state.mac} />
         )}
       </div>
       <div className={styles.foot} data-finish={step ? undefined : ''}>
@@ -387,8 +467,10 @@ export function PinCard({ state, actions }: { state: GuideState; actions: GuideA
       </h2>
       {step && (
         <div className={styles.pinRow}>
-          <span className={styles.pinTask}>{currentRowLabel(t, step, state.latched)}</span>
-          <RowPips step={step} latched={state.latched} />
+          <span className={styles.pinTask}>
+            <CurrentRowText step={step} latched={state.latched} />
+          </span>
+          <RowPips step={step} latched={state.latched} skipped={state.skipped} />
         </div>
       )}
       <div className={styles.pinFoot} data-finish={step ? undefined : ''}>
@@ -432,9 +514,9 @@ export function StripBar({
         {phone ? `${n}/${STEPS.length}` : t('tutorial.stepOf', { n, total: STEPS.length })}
       </span>
       <span className={styles.stripTask}>
-        {step ? currentRowLabel(t, step, state.latched) : t('tutorial.finish.title')}
+        {step ? <CurrentRowText step={step} latched={state.latched} /> : t('tutorial.finish.title')}
       </span>
-      {step && <RowPips step={step} latched={state.latched} />}
+      {step && <RowPips step={step} latched={state.latched} skipped={state.skipped} />}
       {!expanded && (
         <span className={styles.stripNav}>
           {step ? (
@@ -464,21 +546,12 @@ export function StripBar({
 }
 
 /** The ring around the control to touch next: an empty frame that never takes a click. */
-export function RingFrame({
-  box,
-  focusOutside = false,
-  ref,
-}: {
-  box: TrackedBox;
-  focusOutside?: boolean;
-  ref?: Ref<HTMLDivElement>;
-}) {
+export function RingFrame({ box, ref }: { box: TrackedBox; ref?: Ref<HTMLDivElement> }) {
   return (
     <div
       ref={ref}
       className={styles.ring}
       data-testid="tutorial-ring"
-      data-target-focused={focusOutside ? 'outside' : undefined}
       aria-hidden="true"
       style={{ top: box.top, left: box.left, width: box.width, height: box.height }}
     />

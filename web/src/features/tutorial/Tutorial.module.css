@@ -44,8 +44,32 @@
 
 .rail::backdrop,
 .strip::backdrop,
-.ring::backdrop {
+.ring::backdrop,
+.burst::backdrop {
   display: none;
+}
+
+/* Finish confetti: the whole window, above dialogs, never taking a click. */
+.burst {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  display: block;
+  overflow: visible;
+  background: transparent;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .burst {
+    display: none;
+  }
 }
 
 /* Phone dock: the guide body as a sheet above the status bar. */
@@ -166,8 +190,7 @@
 }
 
 .stepOption[aria-selected='true'] {
-  background-color: transparent;
-  background-image: var(--q-grad-selected);
+  background-color: var(--q-selected-bg);
   color: var(--q-ink-primary);
   font-weight: var(--q-weight-strong);
 }
@@ -175,11 +198,10 @@
 .stepOption[aria-selected='true']::before {
   content: '';
   position: absolute;
-  inset-block: var(--q-space-1);
-  inset-inline-start: 0;
-  width: var(--q-border-w-strong);
-  border-radius: var(--q-radius-round);
-  background-color: var(--q-accent);
+  inset: 0;
+  border: var(--q-border-w) solid var(--q-selected-edge);
+  border-radius: inherit;
+  pointer-events: none;
 }
 
 .stepOption:focus-visible {
@@ -251,6 +273,12 @@
   font-weight: var(--q-weight-strong);
 }
 
+/* The setting value a row asks for, in the task and in every row label. */
+.value {
+  color: var(--q-accent);
+  font-weight: var(--q-weight-strong);
+}
+
 /* Row checklist and marks */
 
 .checks {
@@ -281,8 +309,7 @@
 }
 
 .check[data-state='current'] {
-  background-color: transparent;
-  background-image: var(--q-grad-selected);
+  background-color: var(--q-selected-bg);
   color: var(--q-ink-primary);
   font-weight: var(--q-weight-strong);
 }
@@ -290,11 +317,10 @@
 .check[data-state='current']::before {
   content: '';
   position: absolute;
-  inset-block: var(--q-space-1);
-  inset-inline-start: 0;
-  width: var(--q-border-w-strong);
-  border-radius: var(--q-radius-round);
-  background-color: var(--q-accent);
+  inset: 0;
+  border: var(--q-border-w) solid var(--q-selected-edge);
+  border-radius: inherit;
+  pointer-events: none;
 }
 
 .checkLabel {
@@ -585,29 +611,74 @@
   max-height: min(58dvh, calc(100dvh - 190px));
 }
 
-/* Ring tutorial target: crisp 2px solid --q-accent at 2px offset, zero halo wash.
-   When the target itself carries an outward Halo keyboard focus mark, the ring steps inside
-   the control's edge so both marks stay legible without colliding. */
+/* Ring tutorial target: a crisp 2px solid --q-accent line, zero halo wash. The ring's box is the
+   line's outer edge and hugs the target: the line sits just outside it, or just inside on a side
+   where outside would cross a neighbour, the target's panel or the window (fitted from script).
+   Its corners follow the target's own (also set from script), so the ring never clips a rounded
+   control or rounds a square one. A focused target's own focus ring (2 to 4px out) sits just
+   beyond the ring's line (0 to 2px out), so the two never overlap. */
 .ring {
   position: fixed;
   inset: auto;
   box-sizing: border-box;
   margin: 0;
   padding: 0;
-  border: 0;
+  border: var(--q-border-w-strong) solid var(--q-target-ring);
   overflow: visible;
   background: transparent;
   pointer-events: none;
   border-radius: var(--q-radius-md);
-  outline: var(--q-border-w-strong) solid var(--q-target-ring);
-  outline-offset: var(--q-target-offset);
+  outline: none;
   box-shadow: var(--q-target-shadow);
 }
 
-.ring[data-target-focused='outside'] {
-  outline-color: transparent;
-  outline-offset: 0;
-  box-shadow: inset 0 0 0 var(--q-border-w-strong) var(--q-target-ring);
+/* An outward ping when the ring lands on a new target, after its glide (--ring-ping-delay), and
+   again every few seconds while the row waits (data-ping-cycle flips between 1 and 2, and each
+   flip swaps between two copies of the ping, which restarts it). */
+.ring::after {
+  content: '';
+  position: absolute;
+  inset: calc(-1 * var(--q-border-w-strong));
+  border-radius: inherit;
+  border: var(--q-border-w-strong) solid var(--q-target-ring);
+  opacity: 0;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .ring::after {
+    animation: ringPing 900ms var(--q-ease) var(--ring-ping-delay, 0ms) 1 both;
+  }
+
+  .ring[data-ping-cycle='1']::after {
+    animation: ringPingAgain 900ms var(--q-ease) 0ms 1 both;
+  }
+
+  .ring[data-ping-cycle='2']::after {
+    animation: ringPing 900ms var(--q-ease) 0ms 1 both;
+  }
+}
+
+@keyframes ringPing {
+  from {
+    inset: calc(-1 * var(--q-border-w-strong));
+    opacity: 0.85;
+  }
+  to {
+    inset: -14px;
+    opacity: 0;
+  }
+}
+
+@keyframes ringPingAgain {
+  from {
+    inset: calc(-1 * var(--q-border-w-strong));
+    opacity: 0.85;
+  }
+  to {
+    inset: -14px;
+    opacity: 0;
+  }
 }
 
 @media (prefers-reduced-motion: no-preference) {

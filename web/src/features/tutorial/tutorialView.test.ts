@@ -46,7 +46,7 @@ function text(html: string): string {
 }
 
 function state(index: number, latched: number, listOpen = false): GuideState {
-  return { index, latched, listOpen, coarse: false };
+  return { index, latched, skipped: [], listOpen, coarse: false, mac: false };
 }
 
 function flatKeys(obj: Record<string, unknown>, prefix = ''): Set<string> {
@@ -72,6 +72,7 @@ describe('tutorial steps', () => {
     const used = STEPS.flatMap((step) => [
       step.title,
       step.body,
+      ...(step.bodyTouch ? [step.bodyTouch] : []),
       step.task,
       ...step.rows.flatMap((row) => [row.label, ...Object.values(row.labelParams ?? {})]),
     ]);
@@ -128,8 +129,8 @@ describe('tutorial pieces', () => {
 
   it('has no callout, note or popover in any piece', () => {
     const pieces: ReactElement[] = [
-      createElement(FinishCard, { coarse: false }),
-      createElement(FinishCard, { coarse: true }),
+      createElement(FinishCard, { coarse: false, mac: false }),
+      createElement(FinishCard, { coarse: true, mac: false }),
       createElement(RingFrame, { box: { top: 0, left: 0, width: 10, height: 10 } }),
     ];
     for (let index = 0; index <= STEPS.length; index += 1) {
@@ -158,6 +159,58 @@ describe('tutorial pieces', () => {
     for (const piece of pieces) expect(render(piece)).not.toMatch(CALLOUT);
   });
 
+  it('names the search shortcut each device has, and on touch the search icon alone', () => {
+    const search = STEPS.findIndex((step) => step.id === 'search');
+    const devices = [
+      { coarse: false, mac: false, shortcut: 'Ctrl+K' },
+      { coarse: false, mac: true, shortcut: 'Cmd+K' },
+      { coarse: true, mac: false, shortcut: null },
+      { coarse: true, mac: true, shortcut: null },
+    ];
+    for (const { coarse, mac, shortcut } of devices) {
+      const device = `coarse ${coarse}, mac ${mac}`;
+      const s = { ...state(search, 0), coarse, mac };
+      const guide = text(render(createElement(GuideBody, { state: s, actions: ACTIONS })));
+      const finish = text(render(createElement(FinishCard, { coarse, mac })));
+      expect(guide, device).toContain(t('tutorial.step.search.title'));
+      expect(guide, device).not.toContain('{shortcut}');
+      for (const key of ['Ctrl+K', 'Cmd+K']) {
+        expect(guide.includes(key), `${device} guide ${key}`).toBe(key === shortcut);
+        expect(finish.includes(key), `${device} finish ${key}`).toBe(key === shortcut);
+      }
+    }
+  });
+
+  it('points the step button at the step list only while that list is on screen', () => {
+    const button = (html: string) => html.match(/<button[^>]*data-testid="tutorial-step-button"[^>]*>/)?.[0] ?? '';
+    for (const listOpen of [false, true]) {
+      const s = state(1, 0, listOpen);
+      for (const html of [
+        render(createElement(GuideBody, { state: s, actions: ACTIONS, onFold: noop })),
+        render(createElement(PinCard, { state: s, actions: ACTIONS })),
+      ]) {
+        const controls = button(html).match(/aria-controls="([^"]+)"/)?.[1];
+        const listId = html.match(/<ul[^>]*id="([^"]+)"[^>]*data-testid="tutorial-step-list"/)?.[1];
+        expect(button(html)).toContain(`aria-expanded="${listOpen}"`);
+        expect(controls).toBe(listOpen ? listId : undefined);
+        if (listOpen) expect(controls).toBeTruthy();
+      }
+    }
+  });
+
+  it('marks exactly the setting values a step asks for, in its task and in its rows', () => {
+    const valueText = (html: string) =>
+      [...html.matchAll(/<(strong|span) class="[^"]*value[^"]*">([^<]*)<\/\1>/g)].map((m) => m[2]);
+    STEPS.forEach((step, index) => {
+      const values = step.rows.flatMap((row) => (row.labelParams?.value ? [t(row.labelParams.value)] : []));
+      const html = render(createElement(GuideBody, { state: state(index, 0), actions: ACTIONS }));
+      const marked = valueText(html);
+      // Each value shows marked once in the task and once in its row, and nothing else is marked.
+      expect([...new Set(marked)].sort(), step.id).toEqual([...new Set(values)].sort());
+      for (const value of values) expect(marked.filter((m) => m === value).length, value).toBe(2);
+    });
+  });
+
   it('renders plain task copy without a visible eyebrow or tinted task header', () => {
     const html = render(
       createElement(GuideBody, { state: state(0, 0), actions: ACTIONS, onFold: noop }),
@@ -168,17 +221,17 @@ describe('tutorial pieces', () => {
     expect(html).not.toContain('nextReady');
   });
 
-  it('keeps Ring target styling, focus composition, natural-width Next, and clean done marks in Tutorial.module.css', () => {
+  it('keeps Ring target styling as a hugging border with no focus-state variant, natural-width Next, and clean done marks in Tutorial.module.css', () => {
     const css = readFileSync(
       resolve(dirname(fileURLToPath(import.meta.url)), 'Tutorial.module.css'),
       'utf8',
     );
     const ringBlock = css.match(/\.ring\s*\{[^}]*\}/)?.[0] ?? '';
-    expect(ringBlock).toContain('outline: var(--q-border-w-strong) solid var(--q-target-ring)');
-    expect(ringBlock).toContain('outline-offset: var(--q-target-offset)');
+    // The line is the box's own border, so the fitted box is the line's outer edge.
+    expect(ringBlock).toContain('border: var(--q-border-w-strong) solid var(--q-target-ring)');
+    expect(ringBlock).toContain('outline: none');
     expect(ringBlock).toContain('box-shadow: var(--q-target-shadow)');
-    const focusedRingBlock = css.match(/\.ring\[data-target-focused='outside'\]\s*\{[^}]*\}/)?.[0] ?? '';
-    expect(focusedRingBlock).toContain('box-shadow: inset 0 0 0 var(--q-border-w-strong) var(--q-target-ring)');
+    expect(css).not.toContain('data-target-focused');
     expect(css).not.toContain('tutorial-breathe');
 
     const nextBlock = css.match(/\.next\s*\{[^}]*\}/)?.[0] ?? '';

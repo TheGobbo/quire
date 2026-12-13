@@ -67,10 +67,12 @@ export function InspectorTrailingSection({
     ? nudgePreview!.actions.filter((a) => a.resolved).length
     : 0;
   const noneResolved = isPreviewResult && resolvedCount === 0;
+  // A run that resolved no chapter changed nothing, so it says why, after Preview and Apply alike.
+  const resolvedNothing = nudgePreview !== null && !nudgePreview.actions.some((a) => a.resolved);
 
   const nudgeSummarySlot = (
     <div
-      className={styles.nudgeResult}
+      className={nudgePreview ? `${styles.nudgeResult} ${styles.nudgeResultShown}` : styles.nudgeResult}
       role="status"
       data-testid="nudge-preview-summary"
     >
@@ -91,7 +93,7 @@ export function InspectorTrailingSection({
               })}
             </span>
           </div>
-          {noneResolved && (
+          {resolvedNothing && (
             <span className={styles.nudgeWarnNote}>{t('inspector.nudgeNoResolved')}</span>
           )}
           {(nudgePreview.structured_warnings ?? []).map((w, idx) => (
@@ -190,7 +192,7 @@ export function InspectorTrailingSection({
             onClick={() => void onRunNudge(false)}
           >
             {isPreviewResult && resolvedCount > 0
-              ? t('inspector.nudgeApplyPreviewed', { count: resolvedCount })
+              ? tp('inspector.nudgeApplyPreviewed', resolvedCount)
               : t('inspector.nudgeApply')}
           </QButton>
         </div>
@@ -246,6 +248,7 @@ export function InspectorTrailingSection({
                   <button
                     type="button"
                     className={styles.rowLink}
+                    data-testid={`trailing-page-${item.node_id}`}
                     data-q-tip={t('images.showInSpread')}
                     onClick={() => {
                       setActiveSpreadPage(item.page);

@@ -54,6 +54,20 @@ describe('tutorial step starters on a real store', () => {
     expect(latchRows(step('spreads'), 0, get(), ctx)).toBe(1);
   });
 
+  it('step 4 starts on the first spread with the inspector closed, so seeing a short page is the learner’s click', async () => {
+    const { get } = await openBook();
+    await get().compileActiveVolume();
+    get().openInspector();
+    get().switchCanvasView('edit');
+    get().setActiveSpreadPage(10);
+
+    await step('inspect').starter(get, M, always);
+    expect(get().inspectorOpen).toBe(false);
+    expect(get().inspectorOpenSections).toEqual([]);
+    expect(get().canvasView).toBe('spread');
+    expect(get().activeSpreadPage).toBe(1);
+  });
+
   it.each(['impose', 'export'] as const)('the %s starter closes the Craft Inspector', async (id) => {
     const { get } = await openBook();
     await get().compileActiveVolume();
