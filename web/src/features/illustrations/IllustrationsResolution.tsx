@@ -208,7 +208,7 @@ export function ResolutionBlock({
           role="note"
           tabIndex={dpiBadgeTip ? 0 : undefined}
           data-q-tip={dpiBadgeTip ?? undefined}
-          data-tip-place="above"
+          data-q-tip-place="above"
           className={styles.dpiBadgeWrap}
           data-testid="image-dpi-badge"
         >
