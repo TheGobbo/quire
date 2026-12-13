@@ -19,9 +19,9 @@ export default defineConfig({
   },
   test: {
     environment: 'node',
-    // Explicitly include Node `renderToStaticMarkup` `.test.tsx` specs; pre-existing `happy-dom`
-    // `.test.tsx` specs are excluded until `happy-dom` is part of the workspace test setup.
-    include: ['src/**/*.test.ts', 'src/ui/options/*.test.tsx'],
+    // Every test under src runs. A `.test.tsx` that mounts React into a document names its DOM with
+    // `// @vitest-environment happy-dom` on its first line; the rest run in Node.
+    include: ['src/**/*.test.{ts,tsx}'],
     exclude: ['e2e/**', 'dist/**', 'node_modules/**'],
   },
 });
