@@ -42,18 +42,11 @@ const auditLayout = (page: Page): Promise<AuditReport> =>
     (window as unknown as { __quireAgent: { auditLayout: () => AuditReport } }).__quireAgent.auditLayout(),
   );
 
-async function expectCleanDialogAudit(
-  page: Page,
-  viewportWidth: number,
-  locale: string,
-) {
+async function expectCleanDialogAudit(page: Page, viewportWidth: number) {
   const report = await auditLayout(page);
-  const overflows = report.horizontalOverflows.filter((o) => {
-    if (viewportWidth < 600 && (o.testId ?? '').startsWith('ribbon-panel-')) return false;
-    // Matches the documented French 1024px File ribbon scroll exemption (21-manuscript-bridges.spec.ts).
-    if (locale === 'fr' && viewportWidth <= 1024 && o.testId === 'ribbon-panel-file') return false;
-    return true;
-  });
+  const overflows = report.horizontalOverflows.filter(
+    (o) => !(viewportWidth < 600 && (o.testId ?? '').startsWith('ribbon-panel-')),
+  );
   expect(report.clippedControls, 'clipped controls').toEqual([]);
   expect(overflows, 'horizontal overflows').toEqual([]);
   expect(
@@ -374,7 +367,7 @@ test.describe('Unified Browser Shelf, Multi-Tab Locks & Full-Storage Recovery', 
         await expect(page.locator('[data-testid^="bookshelf-entry-"]').first()).toBeVisible();
       }
 
-      await expectCleanDialogAudit(page, c.width, c.locale);
+      await expectCleanDialogAudit(page, c.width);
     });
   }
 });

@@ -25,16 +25,9 @@ async function auditLayout(page: Page): Promise<AuditReport> {
   });
 }
 
-function expectCleanAudit(
-  report: AuditReport,
-  label: string,
-  options?: { allowFrenchCompactFileRibbonScroll?: boolean },
-) {
-  const overflows = options?.allowFrenchCompactFileRibbonScroll
-    ? report.horizontalOverflows.filter((o) => o.testId !== 'ribbon-panel-file')
-    : report.horizontalOverflows;
+function expectCleanAudit(report: AuditReport, label: string) {
   expect(report.clippedControls, `${label} clipped`).toEqual([]);
-  expect(overflows, `${label} overflow`).toEqual([]);
+  expect(report.horizontalOverflows, `${label} overflow`).toEqual([]);
   expect(report.contrastIssues, `${label} contrast`).toEqual([]);
   expect(report.overlappingControls, `${label} overlaps`).toEqual([]);
   expect(report.occludedControls, `${label} occluded`).toEqual([]);
@@ -735,11 +728,7 @@ test.describe('Wave 4F: Style & Imposition Presets and Staged Replace Manuscript
             path: `${shotsDir}/replace-review-${locale}-phone-light.png`,
           });
         }
-        expectCleanAudit(
-          await auditLayout(page),
-          `review ${locale} light @ ${vp.width}x${vp.height}`,
-          { allowFrenchCompactFileRibbonScroll: locale === 'fr' && vp.width === 1024 },
-        );
+        expectCleanAudit(await auditLayout(page), `review ${locale} light @ ${vp.width}x${vp.height}`);
       }
     }
 

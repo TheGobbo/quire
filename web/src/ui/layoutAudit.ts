@@ -22,6 +22,10 @@ export interface LayoutMeasurements {
     clientWidth: number;
     lines: number;
   })[];
+  /**
+   * Toolbars, tab lists, and the document wider than their box. A ribbon track that shows its own
+   * scroll arrow scrolls by design and is not listed; one that overflows with no arrow is.
+   */
   horizontalOverflows: (AuditTarget & { scrollWidth: number; clientWidth: number })[];
   /** Modal dialogs, then visible docked tool panels. */
   openDialogs: {
@@ -422,6 +426,11 @@ function truncatedPart(control: Element): HTMLElement | null {
   return null;
 }
 
+/** A ribbon track scrolls by design while its wrap shows a scroll arrow at either end. */
+export function scrollsByItsArrows(slot: string | undefined, arrowAtStart: boolean, arrowAtEnd: boolean): boolean {
+  return slot === 'ribbon-track' && (arrowAtStart || arrowAtEnd);
+}
+
 function lineCount(el: Element): number {
   const range = document.createRange();
   range.selectNodeContents(el);
@@ -795,7 +804,13 @@ export function measureLayout(): LayoutMeasurements {
   const horizontalOverflows: LayoutMeasurements['horizontalOverflows'] = [];
   for (const el of [root, ...document.querySelectorAll<HTMLElement>(SCROLLER_QUERY)]) {
     if (el !== root && !shown(el)) continue;
-    if (el.scrollWidth > el.clientWidth + 1) {
+    const wrap = el.closest('[data-q-slot="ribbon-track-wrap"]');
+    const arrows = scrollsByItsArrows(
+      el.dataset.qSlot,
+      wrap?.hasAttribute('data-scroll-start') ?? false,
+      wrap?.hasAttribute('data-scroll-end') ?? false,
+    );
+    if (el.scrollWidth > el.clientWidth + 1 && !arrows) {
       horizontalOverflows.push({
         ...(el === root ? { testId: 'document', tag: 'html', text: '' } : target(el)),
         scrollWidth: el.scrollWidth,
