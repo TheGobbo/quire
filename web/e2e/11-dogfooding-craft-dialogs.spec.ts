@@ -1056,6 +1056,9 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
     await expect(page.getByTestId('tutorial-step-list')).toBeVisible();
     await page.getByTestId('tutorial-close').hover();
     await expect(tip).toBeVisible({ timeout: 2_000 });
+    // The step button names the list it opened, so its own tip stays off that list.
+    await page.getByTestId('tutorial-step-button').hover();
+    await expectNoTipFor(page, 1_000);
     await page.keyboard.press('Escape');
     await closeTutorialGuide(page);
 
