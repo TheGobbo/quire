@@ -1425,7 +1425,7 @@
   "settings.memoryFastHint": "Más RAM (límite ~1500 pp/libro, conserva caché reciente entre cambios). Ajustes más rápidos en equipos con memoria amplia.",
   "settings.performance": "Rendimiento",
   "settings.memory": "Memoria",
-  "settings.reportOnGithub": "Reportar problema en GitHub",
+  "settings.reportOnGithub": "Reportar en GitHub",
   "settings.reportOnGithubTip": "Abre el formulario de errores en GitHub con datos técnicos del entorno y trazas (sin títulos ni texto del libro)",
   "settings.customTheme": "CSS de tema personalizado",
   "settings.advanced": "Avanzado",

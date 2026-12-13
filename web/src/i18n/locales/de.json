@@ -1425,7 +1425,7 @@
   "settings.memoryFastHint": "Mehr RAM (~1.500 S./Buch, behält letzten Layout-Cache zwischen Änderungen). Schnellere Anpassungen bei viel Arbeitsspeicher.",
   "settings.performance": "Leistung",
   "settings.memory": "Speicher",
-  "settings.reportOnGithub": "Fehler auf GitHub melden",
+  "settings.reportOnGithub": "Auf GitHub melden",
   "settings.reportOnGithubTip": "Öffnet das GitHub-Fehlerformular mit technischen Umgebungs- und Trace-Daten (ohne Buchtitel oder Text)",
   "settings.customTheme": "Eigenes Theme-CSS",
   "settings.advanced": "Erweitert",
