@@ -73,7 +73,7 @@ Design picks that apply across surfaces. Add a line when the owner decides one.
 | TUT-2 | The target focus teleports | G-TUTORIAL | as TUT-1 | landed | the ring glides to the next target and pings on landing; it takes the target's own corner radii; reduced motion jumps with no ping (`6ba2605`) |
 | TUT-3 | Step 2 of 6 is hidden instead of docked; the tutorial should stay docked and take priority while it runs | G-TUTORIAL | as TUT-1 | landed | guide stays docked: rail beside Edit Review from 1121px, pinned above the inspector at every desktop width (`8d529fb`) |
 | TUT-4 | Steps do not advance on their own when the user completes them | G-TUTORIAL | as TUT-1 | landed | a completed step advances by itself after about a second (`8d529fb`) |
-| TUT-5 | "Nudge" is unclear and does an invisible action; no magic actions. The tutorial never has the user open the problem page | G-TUTORIAL | as TUT-1 | picked, applying | Flow of step 4: B, see, preview, apply; the owner notes the ring sits around the whole chapter button instead of only "3 lines on p. 10". Name: B, "Tighten spacing" (owner, 2026-12-12) |
+| TUT-5 | "Nudge" is unclear and does an invisible action; no magic actions. The tutorial never has the user open the problem page | G-TUTORIAL | as TUT-1 | landed | Flow of step 4: B, see, preview, apply; the ring frames only "3 lines on p. 10", as the owner asked. Name: B, "Tighten spacing", in 5 locales; engine and client names unchanged (`d0ee8ec`). Left: the inspector summary still says "Dry-run:" beside Preview; it goes with TUT-9 |
 | TUT-6 | The end-of-tutorial confetti and sounds were removed; restore them | G-TUTORIAL | as TUT-1 | landed | confetti and horn restored from history, same audio bytes (`8d529fb`) |
 | TUT-7 | The tutorial ring looks strange on some targets: it stands off the button by a gap and cuts across what is below (the Impose ribbon tab); it could hug the target. The ping could repeat while the step waits instead of playing once | G-TUTORIAL | as TUT-1 | assigned | queued behind the step 4 commit; two decisions go on the board (the ring's fit, the ping's rhythm) |
 | TUT-8 | On the last tutorial step, "Download Anyway" opens the browser's download pop-up, which hides the confetti; it could wait until the Ctrl+K menu is closed | G-TUTORIAL | as TUT-1 | assigned | queued with TUT-7; the timing goes on the board |
@@ -117,12 +117,9 @@ for a lease before editing one, and reports when it is released.
 
 | File or folder | Held by | Since | For |
 |---|---|---|---|
-| `web/src/i18n/locales/*.json` | G-TUTORIAL | 2026-12-12 | the new name of Nudge in 5 locales. Lent to G-FIELDS for two removed keys and returned (`efd26ed`) |
-| `web/e2e/18-mobile-phone-ux.spec.ts` | G-TUTORIAL | 2026-12-12 | the phone walk of tutorial step 4 only |
-| `web/src/features/inspector/InspectorTrailingSection.tsx`, `InspectorBody.tsx` | G-TUTORIAL | 2026-12-12 | the action's new name and the step 4 flow |
-| `web/src/features/tutorial/**` (own path) | G-TUTORIAL | 2026-12-12 | applying the picked flow; the temporary `data-polish-tutorial-nudge-flow` read in `steps.ts` goes with it |
 | `web/src/ui/options/optionsTypes.ts`, `QOptionsDialog.tsx`, `QOptionsField.tsx` | G-FIELDS | 2026-12-12 | a field action gets the dialog's actions, so the jump to the Map passes the same guard as Close. Released by G-ILLUS after the `sideBottom` removal (`d6a6c7d`) |
 | `web/src/features/illustrations/**` (own path) | G-ILLUS | 2026-12-12 | applying the badge; the temporary `data-polish-illus-notice` read goes with it |
+| `web/src/ui/HoverTipLayer.tsx`, `web/src/ui/QOverlays.tsx` (one exported selector) | G-ILLUS | 2026-12-12 | hover tips were silenced by any permanent list on screen; only floating lists and menus suppress them now |
 | `web/src/ui/QPrimitives.tsx`, `web/src/ui/overlays.module.css`, `web/src/ui/icons.tsx` | G-SMALL | 2026-12-12 | the notice over the body edge (the temporary `data-polish-small-notice-dialog` read goes with it) and the Signatures Map glyph |
 
 ## Gates
