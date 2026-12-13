@@ -108,22 +108,47 @@ await context.addInitScript(([t, l]) => {
 const page = await context.newPage();
 page.on('pageerror', (e) => console.log('PAGEERROR', e.message));
 page.on('console', (m) => m.type() === 'error' && console.log('CONSOLE', m.text(), m.location().url));
+// On Local Native the tab holds one MCP session. Keep its id to check that the tab frees it.
+let sessionId = null;
+page.on('response', (r) => {
+  const sid = r.headers()['mcp-session-id'];
+  if (sid && new URL(r.url()).pathname === '/mcp') sessionId = sid;
+});
 
 await page.goto(`${base}/studio`);
 await page.getByTestId('welcome-dropzone').waitFor();
-await page.getByTestId('input-import-epub').setInputFiles(`${process.env.QA}/corpus/illustrated.epub`);
+await page.getByTestId('input-import-file').setInputFiles(`${process.env.QA}/corpus/illustrated.epub`);
 await page.getByTestId('preview-svg-page-1').waitFor();
 
 // Probe here.
 
-// On Local Native, close with beforeunload so the tab frees its server session.
+// Close the tab as a person does: its `pagehide` sends a keepalive `DELETE /mcp` that frees the
+// Local Native session. `close()` does not wait for the tab to go, and closing the browser can
+// cut that request off, so wait until the server answers `404` for the session before closing it.
+page.on('dialog', (d) => void d.accept());
+const closed = page.waitForEvent('close');
 await page.close({ runBeforeUnload: true });
+await closed;
+if (sessionId) {
+  const ping = () => fetch(`${base}/mcp`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Mcp-Session-Id': sessionId },
+    body: '{"jsonrpc":"2.0","id":0,"method":"ping"}',
+  });
+  const deadline = Date.now() + 5_000;
+  while ((await ping()).status !== 404) {
+    if (Date.now() > deadline) { console.log('SESSION NOT RELEASED', sessionId); break; }
+    await new Promise((r) => setTimeout(r, 50));
+  }
+}
 await browser.close();
 ```
 
-Run it with `WEB=$WEB QA=$QA node $QA/harness.mjs "$NATIVE_URL" dark pt-BR 1024 768`. PDF
-imports use the `input-import-pdf` test id instead and never render `preview-svg-page-1`: wait
-for `getCraftTelemetry().compileState === 'ready'` or the Sheets canvas.
+Run it with `WEB=$WEB QA=$QA node $QA/harness.mjs "$NATIVE_URL" dark pt-BR 1024 768`. A
+`SESSION NOT RELEASED` line means the tab left its session loaded on the server. Browser WASM
+has no server session, so the check is skipped there. PDF imports use the same
+`input-import-file` input but never render `preview-svg-page-1`: wait for
+`getCraftTelemetry().compileState === 'ready'` or the Sheets canvas.
 
 An import shows a toast for about 4.5 seconds. Wait it out or dismiss it before you audit a
 dialog footer.
@@ -240,16 +265,23 @@ example top bar tabs over the title at narrow widths. Look at the screenshot for
 | `assets-remove-inuse-confirm`, `assets-overwrite-confirm` | File | inside `assets-dialog` |
 | `tutorial-confirm-dialog` | File | `ribbon-tutorial-book` (book open) |
 | `replace-book-confirm` | File, top bar | `ribbon-import-epub`, `ribbon-import-pdf`, `ribbon-open-archive`, `ribbon-close-book`, or `btn-close-book-home` (unsaved book) |
+| `combine-import-dialog` (Combine Manuscripts) | File, landing | two or more files at once into `input-import-file` (landing) or `ribbon-input-epub` (behind `ribbon-import-epub`), or a drop |
+| `welcome-format-guide` | landing (first visit) | `welcome-format-guide-toggle` |
+| `replace-source-dialog` | File | `ribbon-replace-source` |
+| `preset-dialog` (Style & Imposition Presets) | File | `ribbon-style-presets` |
+| `export-manuscript-dialog` | File | `ribbon-export-manuscript` |
 | `export-preflight-dialog` | File, Impose | `ribbon-export-reading-pdf`, `ribbon-impose-download` (when warnings exist) |
-| `auto-split-dialog` | Structure | `ribbon-auto-split` |
-| `explicit-splits-dialog` | Structure | `ribbon-explicit-splits` |
+| `split-books-dialog` (Split into Books) | Structure | `ribbon-split-books` |
 | `group-nodes-dialog` | Structure | `ribbon-group-nodes` |
 | `rename-node-dialog` | Structure | `ribbon-rename-node` |
-| `find-replace-dialog` (docked `<aside>`) | Edit | `ribbon-find-replace` |
+| `find-replace-dialog` (docked `<aside>`) | Edit | `ribbon-find-replace` opens `quick-find-bar`; its `btn-quick-find-review` opens the panel |
 | `smart-typography-dialog` (docked `<aside>`) | Edit | `ribbon-smart-typography` |
-| `images-dialog` | Edit | `ribbon-open-images` (opens `image-inspect-viewer` lightbox via `image-inspect-original`) |
+| `images-dialog` | Edit | `ribbon-open-images` (opens `image-inspect-lightbox` via `image-inspect-original`) |
+| `images-replace-all-dialog` | Edit | inside `images-dialog` |
 | `typeset-craft-dialog` (Book Options) | Typeset | `btn-more-typeset-options` |
-| `page-design-dialog` | Typeset | Book Options > Custom Pages (`book-options-customize-pages`), or `btn-customize-special-page` / `btn-customize-divider-page` on the canvas |
+| `page-design-dialog` (Book Pages) | Edit, Typeset | `ribbon-book-pages`, Book Options > Binding & Book Pages > Book Pages (`book-options-customize-pages`), or `btn-customize-special-page` / `btn-customize-divider-page` on the canvas |
+| `page-design-overwrite-confirm` | Edit, Typeset | inside `page-design-dialog` |
+| `quarantined-font-remove-confirm`, `assets-quarantined-font-remove-confirm` | canvas, File | `btn-quarantined-font-remove` on `quarantined-font-banner`, or inside `assets-dialog` |
 | `impose-options-dialog` | Impose | `ribbon-impose-options` |
 | `signatures-dialog` | Impose | `ribbon-signatures-map` |
 | `test-print-dialog` | canvas | `btn-open-test-print` |
@@ -327,7 +359,7 @@ previews, and anything a bookbinder would not trust.
 1. **Cross-route entry and continuity.** Go `/` to `/download` to `/studio`. Set the theme and
    locale on one route and check every later route keeps them. Check the back link and the logo
    on each route go where a person expects.
-2. **Tutorial end to end.** Start it from the landing or `/studio?tutorial=1` and run all six
+2. **Tutorial end to end.** Start it from the landing or `/studio?tutorial=1` and run all seven
    steps to the finish card (`tutorial-finish`). Check each form: the rail (`tutorial-dock`), the
    phone dock, the pinned card above the Craft Inspector at 1280px and up (`tutorial-pin`), and
    the one-line strip (`tutorial-strip`) layered at the foot of an open dialog. Rows latch in
@@ -346,8 +378,8 @@ previews, and anything a bookbinder would not trust.
      back, and check the reading position is kept (`getCraftTelemetry().textScrollTop` and
      `activeSpreadPage`).
    - Zoom the Spread view on a single page and on a double spread.
-   - Open Page Design from Book Options > Custom Pages and press Escape once: only the inner
-     dialog closes.
+   - Open Book Pages from Book Options > Binding & Book Pages and press Escape once: only the
+     inner dialog closes.
    - Page through a long chapter to the end and back, make several Text view edits, undo them
      all, redo them all, and check the text and page count after each step.
 4. **Conditional reveals near dialog bottoms.** At `1024x768` and `760x700`, open Impose
