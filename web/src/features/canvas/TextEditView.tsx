@@ -819,7 +819,7 @@ export function TextEditView({
         }}
       >
         <div className={styles.editorContainer} data-testid="manuscript-column">
-          <div className={styles.manuscriptSheet}>
+          <div className={`${styles.manuscriptSheet} ${reviewPanel !== null ? styles.edReview : ''}`}>
             {activeChapter.blocks.map((block) => {
               const draftKey = `${activeChapter.node_id}:${block.index}`;
               const isEditable = EDITABLE_KINDS.has(block.kind);

@@ -64,7 +64,7 @@ function renderMarkedText(
     const cls = [
       styles.edHit,
       span.current ? styles.edHitCurrent : span.skipped ? styles.edHitSkipped : '',
-      deleted ? styles.edHitDeleted : '',
+      deleted ? styles.edHitDeleted : isResult ? styles.edHitResult : '',
     ]
       .filter(Boolean)
       .join(' ');

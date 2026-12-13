@@ -376,12 +376,71 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     const find = page.getByTestId('find-replace-dialog');
     const rulesPane = page.getByTestId('edit-rules-pane');
     await expect(find).toBeVisible();
+    // With a review open the pane is narrow at 1366 and 1024 wide. The block tools stand in the
+    // margin there, so they cover no first line, and a match near a first line's end ("bindery"
+    // ends the first line of each paragraph at these widths) takes a real click.
+    await rulesPane.getByTestId('input-find-text').fill('bindery');
+    await expect(lateBlock.locator('mark[data-ed-mark-key]').first()).toBeVisible({ timeout: 20_000 });
+    for (const width of [1366, 1024]) {
+      await page.setViewportSize({ width, height: 860 });
+      const firstLines = () =>
+        page.locator('[data-testid^="block-prose-1-"]').evaluateAll((proses) => {
+          const covered: string[] = [];
+          let nearestEnd = { index: -1, gap: Number.POSITIVE_INFINITY };
+          const marks = [...document.querySelectorAll('mark[data-ed-mark-key]')];
+          for (const prose of proses) {
+            // The tool rail is the parent of the block's Delete button.
+            const tools = prose
+              .closest('[data-block-index]')
+              ?.querySelector('[data-testid^="delete-block-"]')?.parentElement;
+            const range = document.createRange();
+            range.selectNodeContents(prose);
+            const lines = [...range.getClientRects()];
+            if (!tools || lines.length === 0) continue;
+            const top = Math.min(...lines.map((r) => r.top));
+            const first = lines.filter((r) => r.top < top + 4);
+            const lineEnd = Math.max(...first.map((r) => r.right));
+            const t = tools.getBoundingClientRect();
+            const overlaps = first.some(
+              (r) =>
+                Math.min(t.right, r.right) - Math.max(t.left, r.left) > 0.5 &&
+                Math.min(t.bottom, r.bottom) - Math.max(t.top, r.top) > 0.5,
+            );
+            if (overlaps) covered.push(prose.getAttribute('data-testid') ?? '');
+            for (const mark of prose.querySelectorAll('mark[data-ed-mark-key]')) {
+              const m = mark.getBoundingClientRect();
+              if (m.top < top + 4 && lineEnd - m.right < nearestEnd.gap) {
+                nearestEnd = { index: marks.indexOf(mark), gap: lineEnd - m.right };
+              }
+            }
+          }
+          return { covered, nearestEnd: nearestEnd.index };
+        });
+      await expect.poll(async () => (await firstLines()).covered).toEqual([]);
+      const { nearestEnd } = await firstLines();
+      expect(nearestEnd).toBeGreaterThanOrEqual(0);
+      const endMark = page.locator('mark[data-ed-mark-key]').nth(nearestEnd);
+      await endMark.click();
+      await expect(endMark).toHaveAttribute('aria-current', 'true');
+    }
+    await page.setViewportSize({ width: 1366, height: 860 });
     await rulesPane.getByTestId('input-find-text').fill('craftsperson');
     await rulesPane.getByTestId('input-replace-text').fill('bookbinder');
     await expect(find.getByTestId('edit-totals')).toContainText(/changes/, { timeout: 20_000 });
     await expect(viewOption('After')).toBeChecked();
     await expect(lateBlock.locator('mark[data-ed-result]')).toContainText('bookbinder', { timeout: 20_000 });
     await expect(lateBlock).not.toContainText('craftsperson');
+    // Review marks take the rules' colours, whatever the accent: green for what comes in.
+    const tokenColour = (token: string) =>
+      page.evaluate((name) => {
+        const probe = document.createElement('span');
+        probe.style.color = `var(${name})`;
+        document.body.append(probe);
+        const colour = getComputedStyle(probe).color;
+        probe.remove();
+        return colour;
+      }, token);
+    await expect(lateBlock.locator('mark[data-ed-result]').first()).toHaveCSS('color', await tokenColour('--q-ok'));
     await viewOption('Now').click();
     await expect(lateBlock).toContainText('craftsperson');
     await expect(lateBlock).not.toContainText('bookbinder');
@@ -392,8 +451,9 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     const deletion = lateBlock.locator('mark[data-ed-result][data-ed-deleted]');
     await expect(deletion).toHaveText('craftsperson', { timeout: 20_000 });
     await expect(deletion).toHaveCSS('text-decoration-line', 'line-through');
-    // The hovered paragraph's tool rail can sit over its first line, so fire the mark's own click.
-    await deletion.dispatchEvent('click');
+    // A deletion is text that goes, so it stays red in After.
+    await expect(deletion).toHaveCSS('color', await tokenColour('--q-danger'));
+    await deletion.click();
     await expect(deletion).toHaveAttribute('aria-current', 'true');
   });
 

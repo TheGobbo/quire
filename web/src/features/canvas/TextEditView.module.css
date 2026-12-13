@@ -216,8 +216,10 @@
   pointer-events: auto;
 }
 
-/* Declared after base rules so compact panes keep symmetric prose margins, lift icon tools
-   onto an active top shelf, and unpin wrapped headers so stacked panels never occlude controls. */
+/* Declared after base rules so compact panes keep symmetric prose margins, stand the block tools
+   upright in the right margin, and unpin wrapped headers so stacked panels never occlude
+   controls. The tools never cover text and nothing moves when the pointer crosses or a block
+   opens; on a short paragraph the column runs down the margin past it, above later blocks. */
 @container manuscript (max-width: 600px) {
   .editorHeader {
     position: static;
@@ -231,11 +233,6 @@
     --ms-side: 36px;
   }
 
-  .msBlock:is(:focus-within, .msBlockEditing, .msBlockDirty, .msBlockKeepWithNext),
-  .msBlock:has(.msImageCard):hover {
-    padding-block-start: 34px;
-  }
-
   .msBlock::before {
     inset-inline-start: 26px;
   }
@@ -245,9 +242,13 @@
   }
 
   .msTools {
-    inset-block-start: 4px;
-    inset-inline-end: 6px;
-    padding: 2px;
+    z-index: 1;
+    flex-direction: column;
+    gap: 2px;
+    inset-block-start: 2px;
+    /* Centred in the side margin: 26px buttons plus 1px padding each side. */
+    inset-inline-end: max(0px, calc((var(--ms-side) - 28px) / 2));
+    padding: 1px;
     border-radius: var(--q-radius-sm);
     background: var(--q-bg-surface);
     box-shadow: var(--q-shadow-sm);
@@ -484,7 +485,27 @@
   text-decoration: none;
 }
 
-.edHitSkipped {
+/* With a review open, marks take the rules' colours on every accent: red for the text a change
+   takes out, green for the text it puts in. A deletion drawn in After is text taken out, so it
+   stays red; the picked change is ringed in ink. */
+.edReview .edHit {
+  background: var(--q-danger-subtle);
+  color: var(--q-danger);
+  box-shadow: inset 0 -1.5px 0 var(--q-danger);
+}
+
+.edReview .edHitResult {
+  background: var(--q-ok-subtle);
+  color: var(--q-ok);
+  box-shadow: inset 0 -1.5px 0 var(--q-ok);
+}
+
+.edReview .edHitCurrent {
+  box-shadow: 0 0 0 1.5px var(--q-ink-primary);
+}
+
+.edHitSkipped,
+.edReview .edHitSkipped {
   background: transparent;
   box-shadow: inset 0 -1.5px 0 var(--q-border-strong);
   color: var(--q-ink-secondary);
@@ -759,10 +780,18 @@
     gap: 8px;
   }
 
+  /* Touch buttons are 36px: they fill the compact margin, and narrow ones fit its 30px. */
   @container manuscript (max-width: 600px) {
-    .msBlock:is(:focus-within, .msBlockEditing, .msBlockDirty, .msBlockKeepWithNext),
-    .msBlock:has(.msImageCard):hover {
-      padding-block-start: 46px;
+    .msTools {
+      inset-inline-end: 0;
+      padding: 0;
+    }
+  }
+
+  @container manuscript (max-width: 400px) {
+    .msTools button {
+      min-width: 28px;
+      padding-inline: 0;
     }
   }
 }
