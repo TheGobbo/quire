@@ -884,6 +884,10 @@ export interface StudioRuntime {
   structuralBusyStack: string[];
   previewBusyStack: string[];
   unlabeledStructuralCount: number;
+  /** Works in flight that renumber the books or take the selection, and the book picks waiting for them. */
+  bookChanges: number;
+  bookChangeWaiters: Array<() => void>;
+  waitingBookPickSeq: number;
   fatalUnsub: (() => void) | null;
   sessionLostUnsub: (() => void) | null;
   disposed: boolean;

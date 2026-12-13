@@ -901,6 +901,31 @@ export function createProjectLifecycleSlice(
     },
 
     selectVolume: async (volumeId: number) => {
+      const settled = h.booksSettled();
+      if (settled) {
+        // The work in flight may renumber the books: remember the picked book by its chapters and
+        // open the book that holds them once the work is done, unless the user has picked since.
+        const gen = get().projectGen;
+        const nodeSeq = rt.selectNodeSeq;
+        const waiting = ++rt.waitingBookPickSeq;
+        const chapters =
+          get().structure?.volumes.find((v) => v.volume_id === volumeId)?.node_ids ?? [];
+        await settled;
+        if (
+          gen !== get().projectGen ||
+          nodeSeq !== rt.selectNodeSeq ||
+          waiting !== rt.waitingBookPickSeq
+        ) {
+          return;
+        }
+        const holder = new Map<number, number>();
+        for (const v of get().structure?.volumes ?? []) {
+          for (const id of v.node_ids ?? []) holder.set(id, v.volume_id);
+        }
+        const kept = chapters.find((id) => holder.has(id));
+        if (kept !== undefined) await get().selectVolume(holder.get(kept)!);
+        return;
+      }
       const cur = get();
       const targetVol = cur.structure?.volumes.find((v) => v.volume_id === volumeId);
       const firstNode = targetVol?.first_node ?? null;

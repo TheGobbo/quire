@@ -22,6 +22,10 @@ import type { StudioStore } from './types';
  * for every step, it runs again from a fresh book with a pick made just before that step, in two
  * reply orders: replies in call order, and the reply due at the pick kept back until all else has
  * landed. A new await inside a covered writer is a new step, so it is swept without a test change.
+ *
+ * The engine numbers the books by their place in the list, so work that splits, empties or restores
+ * a book renumbers the others. A book picked while such work runs is opened once the work is done,
+ * as the book that then holds the picked book's chapters.
  */
 
 const EPUB_BYTES = [0x50, 0x4b, 0x03, 0x04];
@@ -35,7 +39,7 @@ const LOADED_BLOCKS = 270;
 /** The id the mock engine gives both a chapter split off at a heading and a new group. */
 const CREATED_NODE = 99;
 
-function fixtureReport(): StructureReport {
+function fixtureReport(books: Record<number, number[]> = BOOKS): StructureReport {
   const base = makeEpubReport();
   const ids = Object.values(BOOKS).flat();
   return makeEpubReport({
@@ -49,7 +53,7 @@ function fixtureReport(): StructureReport {
       title: `Chapter ${id}`,
       can_merge_with_previous: id > 1,
     })),
-    volumes: Object.entries(BOOKS).map(([vol, nodeIds]) => ({
+    volumes: Object.entries(books).map(([vol, nodeIds]) => ({
       ...base.volumes[0],
       volume_id: Number(vol),
       title: `Book ${vol}`,
@@ -80,11 +84,32 @@ function readFixtureChapter(nodeId: number, offset = 0, limit = 80): ChapterView
   };
 }
 
+/**
+ * The books as the engine holds them, numbered by their place in the list as the core numbers them:
+ * new splits, a book emptied by an exclusion and an undo each renumber them.
+ */
+let engineBooks: Record<number, number[]> = BOOKS;
+let engineUndo: Array<Record<number, number[]>> = [];
+const renumbered = (lists: number[][]) =>
+  Object.fromEntries(lists.filter((ids) => ids.length > 0).map((ids, i) => [i + 1, ids]));
+
 function fixtureClient() {
+  engineBooks = BOOKS;
+  engineUndo = [];
+  const defaults = createMockClient();
   return createMockClient({
+    undo: vi.fn(async () => {
+      engineBooks = engineUndo.pop() ?? engineBooks;
+      return defaults.undo();
+    }),
     importManuscript: vi.fn(async () => fixtureReport()),
     appendManuscript: vi.fn(async () => fixtureReport()),
-    inspectStructure: vi.fn(async () => fixtureReport()),
+    inspectStructure: vi.fn(async () => fixtureReport(engineBooks)),
+    setPhysicalSplits: vi.fn(async (specs: Array<{ node_ids: number[] }>) => {
+      engineUndo.push(engineBooks);
+      engineBooks = renumbered(specs.map((spec) => spec.node_ids));
+      return fixtureReport(engineBooks).volumes;
+    }),
     readChapter: vi.fn(async (nodeId: number, offset?: number, limit?: number) =>
       readFixtureChapter(nodeId, offset, limit),
     ),
@@ -109,7 +134,15 @@ function fixtureClient() {
       samples_total: 0,
       state_version: 1,
     })),
-    setNodeExcluded: vi.fn(async (_nodeId: number, exclude: boolean) => exclude),
+    setNodeExcluded: vi.fn(async (nodeId: number, exclude: boolean) => {
+      if (exclude) {
+        engineUndo.push(engineBooks);
+        engineBooks = renumbered(
+          Object.values(engineBooks).map((ids) => ids.filter((id) => id !== nodeId)),
+        );
+      }
+      return exclude;
+    }),
     inspectImages: vi.fn(async () => [makeTestImageDiagnostic()]),
     compileBook: vi.fn(async (volId: number) => {
       const nodeIds = BOOKS[volId] ?? [];
@@ -150,12 +183,10 @@ interface Work {
   before?: (store: Store, queue: ReplyQueue) => Promise<void>;
   run: (s: StudioStore) => Promise<unknown> | void;
   /**
-   * The work selects its own result, even over a pick made while it ran: a merge or a split
+   * The work selects its own result, even over a chapter picked while it ran: a merge or a split
    * selects the chapter it made, a new group is selected without opening anything.
    */
   selects?: { node: number; opensText: boolean };
-  /** The work sets which book is open after it renumbers the books, even over a book switch. */
-  choosesBook?: boolean;
   /** The work loads a new book and opens its first chapter, so a pick on the old book is moot. */
   replacesBook?: boolean;
 }
@@ -283,7 +314,6 @@ const WORKS: Work[] = [
   {
     name: 'setting the book splits',
     covers: refreshCovers,
-    choosesBook: true,
     run: (s) =>
       s.setPhysicalSplits(
         Object.entries(BOOKS).map(([vol, nodeIds]) => ({
@@ -295,14 +325,34 @@ const WORKS: Work[] = [
   {
     name: 'splitting a book at a chapter',
     covers: refreshCovers,
-    choosesBook: true,
     run: (s) => s.splitVolumeAtNode(2),
   },
   {
     name: 'excluding boilerplate',
     covers: refreshCovers,
-    choosesBook: true,
     run: (s) => s.excludeBoilerplate(),
+  },
+  {
+    name: 'excluding the only chapter of a book',
+    covers: refreshCovers,
+    before: async (store, queue) => {
+      void store.getState().setPhysicalSplits([
+        { title: 'Book 1', node_ids: [1, 2, 3] },
+        { title: 'Book 2', node_ids: [4] },
+        { title: 'Book 3', node_ids: [5] },
+      ]);
+      await queue.drain();
+    },
+    run: (s) => s.setNodeExcluded(4, true),
+  },
+  {
+    name: 'undoing a book split',
+    covers: ['editorSlice.ts:runHistoryStep', ...refreshCovers],
+    before: async (store, queue) => {
+      void store.getState().splitVolumeAtNode(2);
+      await queue.drain();
+    },
+    run: (s) => s.undo(),
   },
   {
     name: 'merging a chapter with the previous one',
@@ -418,13 +468,18 @@ const PICKS: Pick[] = [
   { name: 'a book switch', switchesBook: true, run: (s, t) => s.selectVolume(t.volume) },
 ];
 
-/** The last chapter of the open book, or the first chapter of the other book for a switch. */
+/**
+ * Read from the book list on screen at the pick: the last chapter of the open book, or for a switch
+ * the first chapter of the last book (of the first book when the last one is open).
+ */
 function pickTarget(s: StudioStore, pick: Pick) {
+  const volumes = s.structure?.volumes ?? [];
   if (pick.switchesBook) {
-    const volume = s.activeVolumeId === 1 ? 2 : 1;
-    return { node: BOOKS[volume][0], volume };
+    const last = volumes[volumes.length - 1];
+    const other = last.volume_id === s.activeVolumeId ? volumes[0] : last;
+    return { node: other.first_node!, volume: other.volume_id };
   }
-  const nodeIds = BOOKS[s.activeVolumeId];
+  const nodeIds = volumes.find((v) => v.volume_id === s.activeVolumeId)?.node_ids ?? [];
   return { node: nodeIds[nodeIds.length - 1], volume: s.activeVolumeId };
 }
 
@@ -478,7 +533,10 @@ async function pickDuring(work: Work, pick: Pick, order: ReplyOrder, step: numbe
     const moot = work.replacesBook === true && end.projectGen !== genAtPick;
     const own = work.selects;
     const tree = end.selectedNodeId;
-    const treeOk = moot ? tree === BOOKS[1][0] : tree === target.node || tree === own?.node;
+    // A book picked while the work ran is opened after it, so it also wins over the work's result.
+    const treeOk = moot
+      ? tree === BOOKS[1][0]
+      : tree === target.node || (!pick.switchesBook && tree === own?.node);
     if (!treeOk) broken.push(`${at}: the tree shows ${tree}, picked ${target.node}`);
     // A group the work selects opens nothing, so Text keeps the chapter picked before it.
     const shown = own && tree === own.node && !own.opensText ? target.node : tree;
@@ -509,61 +567,14 @@ async function pickDuring(work: Work, pick: Pick, order: ReplyOrder, step: numbe
         }
       }
     }
-    // A node the mock engine creates belongs to no fixture book.
-    if (tree !== null && tree !== CREATED_NODE && !BOOKS[end.activeVolumeId]?.includes(tree)) {
-      broken.push(`${at}: the tree shows ${tree} while book ${end.activeVolumeId} is open`);
-    }
-    if (pick.switchesBook && !work.choosesBook && !moot && end.activeVolumeId !== target.volume) {
-      broken.push(`${at}: book ${end.activeVolumeId} is open, picked ${target.volume}`);
+    if (pick.switchesBook && !moot && !engineBooks[end.activeVolumeId]?.includes(target.node)) {
+      broken.push(`${at}: book ${end.activeVolumeId} is open, picked the book of ${target.node}`);
     }
     return broken;
   } finally {
     handle.dispose();
   }
 }
-
-const IN_ORDER = 'a book switch in call order before step';
-const LANDING_LAST = 'a book switch with the pending reply landing last before step';
-const BOOK_RENUMBERED_OVER_A_SWITCH = [
-  `${IN_ORDER} 0: the tree shows 4 while book 1 is open`,
-  `${IN_ORDER} 1: Text shows 1, selected 4`,
-  `${IN_ORDER} 1: the tree shows 4 while book 1 is open`,
-  `${LANDING_LAST} 0: the tree shows 4 while book 1 is open`,
-  `${LANDING_LAST} 1: the tree shows 4 while book 1 is open`,
-];
-
-/**
- * Races still open. A merge or a split at a heading selects its own result, and a book split or a
- * boilerplate exclusion sets the open book after it renumbers the books, each without a pick of its
- * own; so a book switch made while it runs leaves the tree, Text and the open book on different
- * books. Closing them needs a decision on which side wins. Until then this list keeps each one in
- * view, and the test fails when one closes or another opens.
- */
-const OPEN_RACES: Record<string, string[]> = {
-  'setting the book splits': BOOK_RENUMBERED_OVER_A_SWITCH,
-  'splitting a book at a chapter': BOOK_RENUMBERED_OVER_A_SWITCH,
-  'excluding boilerplate': BOOK_RENUMBERED_OVER_A_SWITCH,
-  'merging a chapter with the previous one': [
-    `${IN_ORDER} 0: the tree shows 1 while book 2 is open`,
-    `${IN_ORDER} 1: the tree shows 1 while book 2 is open`,
-    `${IN_ORDER} 2: Text shows 4, selected 1`,
-    `${IN_ORDER} 2: Spread shows 4, selected 1`,
-    `${IN_ORDER} 2: the tree shows 1 while book 2 is open`,
-    `${IN_ORDER} 3: Text shows 4, selected 1`,
-    `${IN_ORDER} 3: Spread shows 4, selected 1`,
-    `${IN_ORDER} 3: the tree shows 1 while book 2 is open`,
-    `${LANDING_LAST} 0: the tree shows 1 while book 2 is open`,
-    `${LANDING_LAST} 1: the tree shows 1 while book 2 is open`,
-    `${LANDING_LAST} 2: the tree shows 1 while book 2 is open`,
-    `${LANDING_LAST} 3: the tree shows 1 while book 2 is open`,
-  ],
-  'splitting a chapter at a heading': [
-    `${IN_ORDER} 2: Text shows 4, selected ${CREATED_NODE}`,
-    `${IN_ORDER} 2: Spread shows 4, selected ${CREATED_NODE}`,
-    `${IN_ORDER} 3: Text shows 4, selected ${CREATED_NODE}`,
-    `${IN_ORDER} 3: Spread shows 4, selected ${CREATED_NODE}`,
-  ],
-};
 
 describe('a pick made while earlier work is pending keeps what the screen shows', () => {
   beforeEach(() => {
@@ -584,7 +595,7 @@ describe('a pick made while earlier work is pending keeps what the screen shows'
         }
       }
     }
-    expect(broken).toEqual(OPEN_RACES[work.name] ?? []);
+    expect(broken).toEqual([]);
   });
 });
 
@@ -660,5 +671,108 @@ describe('every store writer of the selection is swept', () => {
   it('lists each writer under a work above or as writing before any await', () => {
     const covered = new Set([...SYNCHRONOUS, ...WORKS.flatMap((w) => w.covers)]);
     expect(selectionWriters()).toEqual([...covered].sort());
+  });
+});
+
+describe('a book picked while the books are being renumbered', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+  /** Splits book 1 `[1, 2, 3]` at chapter 2, so book 2 `[4, 5]` becomes book 3. */
+  const split = WORKS.find((w) => w.name === 'splitting a book at a chapter')!;
+  const view = (s: StudioStore) => ({
+    book: s.activeVolumeId,
+    holds: engineBooks[s.activeVolumeId],
+    tree: s.selectedNodeId,
+    text: s.activeChapter?.node_id,
+    spread: s.chapterPreview?.node_id,
+  });
+  /** Chapters the store read or rendered from call `from` on. */
+  const chaptersAsked = (queue: ReplyQueue, from: number) =>
+    queue.calls
+      .slice(from)
+      .filter((c) => c.name === 'readChapter' || c.name === 'previewChapterSvg')
+      .map((c) => (c.name === 'readChapter' ? c.args[0] : c.args[1]));
+
+  it('waits and changes nothing until the work is done', async () => {
+    const { handle, store, queue } = await openFixtureBook(split);
+    const s = () => store.getState();
+    let finished = false;
+    const done = Promise.resolve(split.run(s())).then(() => {
+      finished = true;
+    });
+    await queue.settle();
+    const picked = s().selectVolume(2);
+    const callsAtPick = queue.calls.length;
+    await queue.settle();
+    while (!finished) {
+      expect(s().activeVolumeId).toBe(1);
+      expect(s().selectedNodeId).toBe(LONG_CHAPTER);
+      expect(chaptersAsked(queue, callsAtPick)).not.toContain(4);
+      if (!(await queue.step())) break;
+    }
+    await queue.drain();
+    await done;
+    await picked;
+    expect(view(s())).toEqual({ book: 3, holds: [4, 5], tree: 4, text: 4, spread: 4 });
+    handle.dispose();
+  });
+
+  it('opens the later of two books picked meanwhile and drops the earlier', async () => {
+    const { handle, store, queue } = await openFixtureBook(split);
+    const s = () => store.getState();
+    const done = split.run(s());
+    await queue.settle();
+    const callsAtPick = queue.calls.length;
+    const first = s().selectVolume(2);
+    const second = s().selectVolume(1);
+    await queue.drain();
+    await Promise.all([done, first, second]);
+    expect(view(s())).toEqual({ book: 1, holds: [1], tree: 1, text: 1, spread: 1 });
+    expect(chaptersAsked(queue, callsAtPick)).not.toContain(4);
+    handle.dispose();
+  });
+
+  it('keeps a chapter picked after the book and drops the book pick', async () => {
+    const { handle, store, queue } = await openFixtureBook(split);
+    const s = () => store.getState();
+    const done = split.run(s());
+    await queue.settle();
+    const book = s().selectVolume(2);
+    const chapter = s().selectNode(3);
+    await queue.drain();
+    await Promise.all([done, book, chapter]);
+    expect(view(s())).toEqual({ book: 1, holds: [1], tree: 3, text: 3, spread: 3 });
+    handle.dispose();
+  });
+
+  it('drops the pick when no chapter of the picked book is left in a book', async () => {
+    const work = WORKS.find((w) => w.name === 'excluding the only chapter of a book')!;
+    const { handle, store, queue } = await openFixtureBook(work);
+    const s = () => store.getState();
+    const done = work.run(s());
+    await queue.settle();
+    const picked = s().selectVolume(2);
+    await queue.drain();
+    await Promise.all([done, picked]);
+    expect(view(s())).toEqual({ book: 1, holds: [1, 2, 3], tree: 1, text: 1, spread: 1 });
+    handle.dispose();
+  });
+
+  it('drops the pick when another book is loaded meanwhile', async () => {
+    const { handle, store, queue } = await openFixtureBook(split);
+    const s = () => store.getState();
+    const done = split.run(s());
+    await queue.settle();
+    const picked = s().selectVolume(2);
+    const loaded = s().importManuscript(makeFile('other.epub', EPUB_BYTES));
+    await queue.drain();
+    await Promise.all([done, picked, loaded]);
+    expect(s().activeVolumeId).toBe(1);
+    expect(s().selectedNodeId).toBe(1);
+    handle.dispose();
   });
 });

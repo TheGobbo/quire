@@ -510,7 +510,7 @@ export function createEditorSlice(
         set({ compileState: 'error' });
       }
     };
-    const next = rt.historyChain.then(step, step);
+    const next = h.whileBooksChange(() => rt.historyChain.then(step, step));
     rt.historyChain = next.catch(() => undefined);
     return next;
   };

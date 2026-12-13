@@ -59,7 +59,7 @@ export function createStructureSlice(
       h.pushToast('warn', deps.i18n.t('structure.saveDraftsFirst'));
       return false;
     }
-    const ok = await h.withStructuralLock(() =>
+    const ok = await h.whileBooksChange(() => h.withStructuralLock(() =>
       h.runAction(async (client) => {
         const gen = get().projectGen;
         await h.waitForPendingPatches();
@@ -102,7 +102,7 @@ export function createStructureSlice(
         h.pushToast('ok', outcome.toast);
         return true;
       }),
-    );
+    ));
     return ok === true;
   };
 
@@ -111,7 +111,7 @@ export function createStructureSlice(
       specs: PhysicalSplitSpec[],
       opts?: { subtitlePattern?: string; expectedStateVersion?: number },
     ): Promise<boolean> => {
-      const ok = await h.runAction(
+      const ok = await h.whileBooksChange(() => h.runAction(
         async (client) => {
           const gen = get().projectGen;
           const vols = await client.setPhysicalSplits(specs, opts);
@@ -124,7 +124,7 @@ export function createStructureSlice(
         },
         deps.i18n.t('busy.splits'),
         'structural',
-      );
+      ));
       return ok === true;
     },
 
@@ -132,7 +132,7 @@ export function createStructureSlice(
       const state = get();
       const cur = state.structure;
       if (!cur || !state.capabilities.can_split_volumes) return false;
-      const ok = await h.runAction(
+      const ok = await h.whileBooksChange(() => h.runAction(
         async (client) => {
           const gen = get().projectGen;
           const inVolume = (id: number) => cur.volumes.some((v) => (v.node_ids ?? []).includes(id));
@@ -189,7 +189,7 @@ export function createStructureSlice(
         },
         deps.i18n.t('busy.splits'),
         'structural',
-      );
+      ));
       return ok === true;
     },
 
@@ -216,7 +216,7 @@ export function createStructureSlice(
         h.pushToast('warn', deps.i18n.t('toast.cannotExcludeAll'));
         return;
       }
-      await h.runAction(
+      await h.whileBooksChange(() => h.runAction(
         async (client) => {
           const gen = get().projectGen;
           await client.setPhysicalSplits(kept.map((k) => k.spec));
@@ -230,7 +230,7 @@ export function createStructureSlice(
         },
         deps.i18n.t('busy.splits'),
         'structural',
-      );
+      ));
     },
 
     setNodeExcluded: async (nodeId: number, exclude: boolean): Promise<boolean> => {
@@ -244,7 +244,7 @@ export function createStructureSlice(
         (found && nodeDisplayTitle(found)) ||
         deps.i18n.t('structure.sectionFallback', { id: nodeId });
       try {
-        const ok = await h.runAction(
+        const ok = await h.whileBooksChange(() => h.runAction(
           async (client) => {
             const gen = get().projectGen;
             const nodeSeq = rt.selectNodeSeq;
@@ -268,7 +268,7 @@ export function createStructureSlice(
           },
           deps.i18n.t('busy.splits'),
           'structural',
-        );
+        ));
         return ok === true;
       } finally {
         rt.togglingExclude.delete(nodeId);
@@ -280,7 +280,7 @@ export function createStructureSlice(
       title: string,
       memberIds: number[],
     ): Promise<boolean> => {
-      const ok = await h.withStructuralLock(() =>
+      const ok = await h.whileBooksChange(() => h.withStructuralLock(() =>
         h.runAction(async (client) => {
           const gen = get().projectGen;
           const createdId = await client.organizeLiteraryGroup(kind, title, memberIds);
@@ -295,7 +295,7 @@ export function createStructureSlice(
           h.pushToast('ok', deps.i18n.tp('toast.groupedNodes', memberIds.length, { title }));
           return true;
         }),
-      );
+      ));
       return ok === true;
     },
 
@@ -334,7 +334,7 @@ export function createStructureSlice(
         if (rt.togglingExclude.has(nodeId)) return false;
         rt.togglingExclude.add(nodeId);
       }
-      const ok = await h.withStructuralLock(() =>
+      const ok = await h.whileBooksChange(() => h.withStructuralLock(() =>
         h.runAction(async (client) => {
           const gen = get().projectGen;
           const nodeSeq = rt.selectNodeSeq;
@@ -375,7 +375,7 @@ export function createStructureSlice(
           }
           return true;
         }),
-      ).finally(() => {
+      )).finally(() => {
         if (togglesExclusion) rt.togglingExclude.delete(nodeId);
       });
       return ok === true;
