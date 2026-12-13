@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::Cursor;
 use std::sync::OnceLock;
 
+use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use image::{ColorType, DynamicImage, GrayImage, ImageFormat, Luma, Rgb, Rgba};
 use serde::{Deserialize, Serialize};
 use typst::diag::{FileError, FileResult, LoadedWithin};
@@ -11,7 +12,7 @@ use typst::syntax::{FileId, RootedPath, Source, Spanned, VirtualPath, VirtualRoo
 use typst::text::{Font, FontBook};
 use typst::utils::LazyHash;
 use typst::visualize::SvgImage;
-use typst::{Library, LibraryExt, World};
+use typst::{Library, World};
 
 use crate::diagnostics::StructuredWarning;
 use crate::error::{ErrorReason, SessionError};
@@ -1059,7 +1060,7 @@ pub fn canonical_image_mime(mime_hint: &str, bytes: &[u8]) -> Result<&'static st
 /// Empty virtual Typst `World` used solely to parse SVGs through Typst's exact `usvg` + linked-image
 /// resolver before storing them, preventing compile-breaking SVGs from entering the project.
 struct SvgValidationWorld {
-    library: LazyHash<Library>,
+    library: &'static LazyHash<Library>,
     book: LazyHash<FontBook>,
     main: FileId,
     source: Source,
@@ -1072,7 +1073,7 @@ impl SvgValidationWorld {
             let vpath = VirtualPath::new("svg-validate.typ").expect("valid virtual path");
             let main = RootedPath::new(VirtualRoot::Project, vpath).intern();
             Self {
-                library: LazyHash::new(Library::default()),
+                library: crate::typeset::shared_library(),
                 book: LazyHash::new(FontBook::new()),
                 main,
                 source: Source::new(main, String::new()),
@@ -1083,7 +1084,7 @@ impl SvgValidationWorld {
 
 impl World for SvgValidationWorld {
     fn library(&self) -> &LazyHash<Library> {
-        &self.library
+        self.library
     }
 
     fn book(&self) -> &LazyHash<FontBook> {
@@ -1427,6 +1428,15 @@ fn decode_or_finish(
     }
 }
 
+fn encode_fast_png(img: &DynamicImage) -> Option<Vec<u8>> {
+    let (w, h) = (img.width() as usize, img.height() as usize);
+    let bpp = usize::from(img.color().bytes_per_pixel());
+    let mut out = Cursor::new(Vec::with_capacity((w * h * bpp / 2).max(1024)));
+    let encoder = PngEncoder::new_with_quality(&mut out, CompressionType::Fast, FilterType::Sub);
+    img.write_with_encoder(encoder).ok()?;
+    Some(out.into_inner())
+}
+
 /// Applies B&W laser grayscale conversion (compositing alpha over white paper) and
 /// brightness/contrast levels cleanup while preserving channel compactness.
 /// Returns `(mime, bytes)` ready for Typst embedding.
@@ -1445,58 +1455,85 @@ pub fn prepare_image_for_print(asset: &Asset, spec: &ImageSpec) -> (String, Vec<
     let contrast = spec.contrast.clamp(0.1, 5.0) as f32;
     let brightness = (spec.brightness.clamp(-1.0, 1.0) * 255.0) as f32;
 
-    let adjust = |v: u8| -> u8 {
-        let centered = (f32::from(v) - 128.0) * contrast + 128.0 + brightness;
-        centered.clamp(0.0, 255.0).round() as u8
-    };
+    // Precompute the 256-entry tone curve once instead of running float math per pixel channel.
+    let mut lut = [0u8; 256];
+    for (i, slot) in lut.iter_mut().enumerate() {
+        let centered = (i as f32 - 128.0) * contrast + 128.0 + brightness;
+        *slot = centered.clamp(0.0, 255.0).round() as u8;
+    }
 
     let processed: DynamicImage = if spec.grayscale {
-        // Composite any alpha channel onto white paper (#FFFFFF) before luminance conversion
-        // so transparent PNGs print on clean white paper instead of solid black toner blocks.
-        let rgba = img.to_rgba8();
-        let (w, h) = rgba.dimensions();
-        let mut gray: GrayImage = image::ImageBuffer::new(w, h);
-        for (dst, Rgba([r, g, b, a])) in gray.pixels_mut().zip(rgba.pixels()) {
-            let alpha = f32::from(*a) / 255.0;
-            let inv = 1.0 - alpha;
-            let rr = f32::from(*r) * alpha + 255.0 * inv;
-            let gg = f32::from(*g) * alpha + 255.0 * inv;
-            let bb = f32::from(*b) * alpha + 255.0 * inv;
-            let luma = (0.2126 * rr + 0.7152 * gg + 0.0722 * bb)
-                .clamp(0.0, 255.0)
-                .round() as u8;
-            *dst = Luma([adjust(luma)]);
+        if matches!(img.color(), ColorType::L8 | ColorType::L16) {
+            let mut gray = img.to_luma8();
+            for p in gray.as_mut() {
+                *p = lut[*p as usize];
+            }
+            DynamicImage::ImageLuma8(gray)
+        } else if !img.color().has_alpha() {
+            let rgb = img.to_rgb8();
+            let (w, h) = rgb.dimensions();
+            let mut gray: GrayImage = image::ImageBuffer::new(w, h);
+            for (dst, Rgb([r, g, b])) in gray.as_mut().iter_mut().zip(rgb.pixels()) {
+                let luma =
+                    ((2126 * u32::from(*r) + 7152 * u32::from(*g) + 722 * u32::from(*b) + 5000)
+                        / 10_000)
+                        .min(255) as usize;
+                *dst = lut[luma];
+            }
+            DynamicImage::ImageLuma8(gray)
+        } else {
+            // Composite any alpha channel onto white paper (#FFFFFF) before luminance conversion
+            // so transparent PNGs print on clean white paper instead of solid black toner blocks.
+            let rgba = img.to_rgba8();
+            let (w, h) = rgba.dimensions();
+            let mut gray: GrayImage = image::ImageBuffer::new(w, h);
+            for (dst, Rgba([r, g, b, a])) in gray.as_mut().iter_mut().zip(rgba.pixels()) {
+                let luma = if *a == 255 {
+                    ((2126 * u32::from(*r) + 7152 * u32::from(*g) + 722 * u32::from(*b) + 5000)
+                        / 10_000)
+                        .min(255) as usize
+                } else if *a == 0 {
+                    255
+                } else {
+                    let alpha = f32::from(*a) / 255.0;
+                    let inv = 1.0 - alpha;
+                    let rr = f32::from(*r) * alpha + 255.0 * inv;
+                    let gg = f32::from(*g) * alpha + 255.0 * inv;
+                    let bb = f32::from(*b) * alpha + 255.0 * inv;
+                    (0.2126 * rr + 0.7152 * gg + 0.0722 * bb)
+                        .clamp(0.0, 255.0)
+                        .round() as usize
+                };
+                *dst = lut[luma];
+            }
+            DynamicImage::ImageLuma8(gray)
         }
-        DynamicImage::ImageLuma8(gray)
     } else if matches!(img.color(), ColorType::L8 | ColorType::L16) {
         // Preserve 1-channel grayscale when applying levels without forcing grayscale=true.
         let mut gray = img.to_luma8();
         for Luma([p]) in gray.pixels_mut() {
-            *p = adjust(*p);
+            *p = lut[*p as usize];
         }
         DynamicImage::ImageLuma8(gray)
     } else if !img.color().has_alpha() {
         // Preserve 3-channel RGB without fabricating an unused alpha channel.
         let mut rgb = img.to_rgb8();
-        for Rgb([r, g, b]) in rgb.pixels_mut() {
-            *r = adjust(*r);
-            *g = adjust(*g);
-            *b = adjust(*b);
+        for ch in rgb.as_mut() {
+            *ch = lut[*ch as usize];
         }
         DynamicImage::ImageRgb8(rgb)
     } else {
         let mut rgba = img.to_rgba8();
         for Rgba([r, g, b, _]) in rgba.pixels_mut() {
-            *r = adjust(*r);
-            *g = adjust(*g);
-            *b = adjust(*b);
+            *r = lut[*r as usize];
+            *g = lut[*g as usize];
+            *b = lut[*b as usize];
         }
         DynamicImage::ImageRgba8(rgba)
     };
 
-    let mut out = Cursor::new(Vec::new());
-    if processed.write_to(&mut out, ImageFormat::Png).is_ok() {
-        ("image/png".to_string(), out.into_inner())
+    if let Some(png) = encode_fast_png(&processed) {
+        ("image/png".to_string(), png)
     } else {
         (asset.mime.clone(), asset.bytes.clone())
     }
@@ -1517,26 +1554,27 @@ pub(crate) fn fade_image_for_print(
         return fade_svg(bytes, opacity).map(|svg| ("image/svg+xml".to_string(), svg));
     }
     let img = image::load_from_memory(bytes).ok()?;
-    let scale = |a: u8| (f64::from(a) * opacity).round() as u8;
+    let mut alpha_lut = [0u8; 256];
+    for (i, slot) in alpha_lut.iter_mut().enumerate() {
+        *slot = (i as f64 * opacity).round() as u8;
+    }
     let faded = if matches!(
         img.color(),
         ColorType::L8 | ColorType::L16 | ColorType::La8 | ColorType::La16
     ) {
         let mut gray = img.to_luma_alpha8();
         for px in gray.pixels_mut() {
-            px.0[1] = scale(px.0[1]);
+            px.0[1] = alpha_lut[px.0[1] as usize];
         }
         DynamicImage::ImageLumaA8(gray)
     } else {
         let mut rgba = img.to_rgba8();
         for px in rgba.pixels_mut() {
-            px.0[3] = scale(px.0[3]);
+            px.0[3] = alpha_lut[px.0[3] as usize];
         }
         DynamicImage::ImageRgba8(rgba)
     };
-    let mut out = Cursor::new(Vec::new());
-    faded.write_to(&mut out, ImageFormat::Png).ok()?;
-    Some(("image/png".to_string(), out.into_inner()))
+    Some(("image/png".to_string(), encode_fast_png(&faded)?))
 }
 
 /// Wraps everything inside the root `<svg>` element in `<g opacity="...">`. A namespaced root

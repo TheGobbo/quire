@@ -400,6 +400,51 @@ fn is_script_self_breaking(ch: char) -> bool {
 /// syntax parsing for numbered lists, headings, or smart quotes), adding the break opportunities
 /// `state.wrap` asks for.
 fn emit_typst_string_literal(out: &mut String, s: &str, state: &mut InlineEmitState) {
+    if state.wrap != Wrap::Code {
+        let mut opened = false;
+        let mut chars = s.chars().peekable();
+        while let Some(ch) = chars.next() {
+            if is_collapsible_ws(ch) {
+                state.reset_run();
+                state.last_char = None;
+                if state.ws == WsState::AfterContent {
+                    state.ws = WsState::PendingSpace;
+                }
+                continue;
+            }
+
+            if !opened {
+                if state.ws == WsState::PendingSpace {
+                    out.push(' ');
+                    state.reset_run();
+                }
+                out.push_str("#\"");
+                opened = true;
+            } else if state.ws == WsState::PendingSpace {
+                out.push(' ');
+                state.reset_run();
+            }
+
+            state.ws = WsState::AfterContent;
+            state.last_char = Some(ch);
+
+            match ch {
+                '\\' => out.push_str("\\\\"),
+                '"' => out.push_str("\\\""),
+                _ => out.push(ch),
+            }
+
+            if state.wrap == Wrap::Prose && prose_breaks_after(ch, chars.peek().copied(), state) {
+                out.push('\u{200B}');
+                state.run_len = 0;
+            }
+        }
+        if opened {
+            out.push_str("\";");
+        }
+        return;
+    }
+
     // Finished literals and code break boxes, in order.
     let mut emitted = String::new();
     let mut literal = String::new();
@@ -426,36 +471,33 @@ fn emit_typst_string_literal(out: &mut String, s: &str, state: &mut InlineEmitSt
         }
         // The previous character may close an earlier literal or styled span, so a name that
         // starts a new inline still gets its break opportunity.
-        if state.wrap == Wrap::Code
-            && state
-                .last_char
-                .is_some_and(|prev| code_breaks_between(prev, ch, state.run_len))
+        if state
+            .last_char
+            .is_some_and(|prev| code_breaks_between(prev, ch, state.run_len))
         {
             flush_literal(&mut emitted, &mut literal);
             emitted.push_str(CODE_BREAK);
             state.reset_run();
         }
-        if state.wrap == Wrap::Code {
-            if state.run_left == 0 {
-                let len = code_run_len(ch, chars.clone());
-                if len > state.fit_check_chars {
-                    let run: String = std::iter::once(ch)
-                        .chain(chars.by_ref().take(len - 1))
-                        .collect();
-                    flush_literal(&mut emitted, &mut literal);
-                    emit_fit_checked_run(&mut emitted, &run);
-                    state.checks_fit = true;
-                    state.ws = WsState::AfterContent;
-                    state.last_char = run.chars().next_back();
-                    state.run_len = run.chars().rev().take_while(|c| !c.is_whitespace()).count();
-                    state.unbroken.push_str(&run);
-                    // The next character starts a new run.
-                    continue;
-                }
-                state.run_left = len;
+        if state.run_left == 0 {
+            let len = code_run_len(ch, chars.clone());
+            if len > state.fit_check_chars {
+                let run: String = std::iter::once(ch)
+                    .chain(chars.by_ref().take(len - 1))
+                    .collect();
+                flush_literal(&mut emitted, &mut literal);
+                emit_fit_checked_run(&mut emitted, &run);
+                state.checks_fit = true;
+                state.ws = WsState::AfterContent;
+                state.last_char = run.chars().next_back();
+                state.run_len = run.chars().rev().take_while(|c| !c.is_whitespace()).count();
+                state.unbroken.push_str(&run);
+                // The next character starts a new run.
+                continue;
             }
-            state.run_left -= 1;
+            state.run_left = len;
         }
+        state.run_left -= 1;
         state.ws = WsState::AfterContent;
         state.last_char = Some(ch);
 
@@ -465,23 +507,12 @@ fn emit_typst_string_literal(out: &mut String, s: &str, state: &mut InlineEmitSt
             _ => literal.push(ch),
         }
 
-        match state.wrap {
-            Wrap::Off => {}
-            Wrap::Code => {
-                // A no-break space holds alignment: it ends a name but offers no break.
-                state.unbroken.push(ch);
-                if ch.is_whitespace() {
-                    state.run_len = 0;
-                } else {
-                    state.run_len += 1;
-                }
-            }
-            Wrap::Prose => {
-                if prose_breaks_after(ch, chars.peek().copied(), state) {
-                    literal.push('\u{200B}');
-                    state.run_len = 0;
-                }
-            }
+        // A no-break space holds alignment: it ends a name but offers no break.
+        state.unbroken.push(ch);
+        if ch.is_whitespace() {
+            state.run_len = 0;
+        } else {
+            state.run_len += 1;
         }
     }
     flush_literal(&mut emitted, &mut literal);

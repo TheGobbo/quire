@@ -132,6 +132,7 @@ impl LeafEstimateTable {
         let ancestors_map = work.resolved_ancestor_containers_map(&resolved_titles);
         let mut rows = Vec::with_capacity(reading.len());
         let mut by_id = HashMap::with_capacity(reading.len());
+        let metrics = BodyMetrics::new(layout);
         for node in reading {
             let trail: Vec<(NodeId, String)> = ancestors_map
                 .get(&node.id)
@@ -141,9 +142,8 @@ impl LeafEstimateTable {
                 .first()
                 .map(|(id, t)| (Some(*id), Some(t.clone())))
                 .unwrap_or((None, None));
-            let raw_with = estimate_node_raw_pages_with_sink(node, layout, true);
-            let raw_no = estimate_node_raw_pages_with_sink(node, layout, false);
-            let weight_pages = estimate_node_pages(node, layout);
+            let (raw_with, raw_no) = metrics.node_raw_pages_pair(node, layout);
+            let weight_pages = weight_pages_for_raw(raw_with, layout.chapter_start);
             let idx = rows.len();
             by_id.insert(node.id, idx);
             rows.push(LeafEstimateRow {
@@ -1062,6 +1062,55 @@ pub(crate) fn visual_char_units(text: &str) -> f64 {
     units
 }
 
+/// Streaming zero-allocation equivalent of `visual_char_units(&inlines_plain_text)` matching
+/// `Inline::plain_text` character-for-character (`Inline::Footnote` adds `" ["` + children + `"]"`,
+/// `Inline::LineBreak` emits `' '` = 1.0 unit, and `Inline::Ruby` emits `base`).
+fn inlines_visual_char_units(inlines: &[Inline]) -> f64 {
+    let mut units = 0.0f64;
+    for inline in inlines {
+        match inline {
+            Inline::Text(t) | Inline::Superscript(t) | Inline::Subscript(t) => {
+                units += visual_char_units(t);
+            }
+            Inline::Ruby { base, .. } => {
+                units += visual_char_units(base);
+            }
+            Inline::Emphasis(ch) | Inline::Strong(ch) => {
+                units += inlines_visual_char_units(ch);
+            }
+            Inline::Footnote(ch) => {
+                units += 3.0 + inlines_visual_char_units(ch);
+            }
+            Inline::LineBreak => {
+                units += 1.0;
+            }
+        }
+    }
+    units
+}
+
+fn block_plain_visual_char_units(block: &Block) -> f64 {
+    match block {
+        Block::Paragraph { content, .. }
+        | Block::Heading { content, .. }
+        | Block::Preformatted { content, .. } => inlines_visual_char_units(content),
+        Block::SceneBreak => 5.0,
+        Block::BlockQuote(children) => {
+            let mut units = 0.0f64;
+            for (idx, child) in children.iter().enumerate() {
+                if idx > 0 {
+                    units += 1.0;
+                }
+                units += block_plain_visual_char_units(child);
+            }
+            units
+        }
+        Block::List { .. } | Block::Table { .. } | Block::Image { .. } => {
+            visual_char_units(&block.plain_text())
+        }
+    }
+}
+
 fn is_wide_cjk_char(ch: char) -> bool {
     matches!(
         ch as u32,
@@ -1107,11 +1156,7 @@ impl BodyMetrics {
             Block::Paragraph {
                 content: inlines, ..
             } => {
-                let mut text = String::new();
-                for i in inlines {
-                    i.plain_text(&mut text);
-                }
-                let chars = visual_char_units(&text) + 3.0;
+                let chars = inlines_visual_char_units(inlines) + 3.0;
                 (chars / self.chars_per_line).ceil().max(1.0)
             }
             Block::Heading { .. } => 3.0,
@@ -1122,7 +1167,7 @@ impl BodyMetrics {
                     .iter()
                     .map(|b| match b {
                         Block::Preformatted { content, .. } => self.preformatted_lines(content),
-                        _ => (visual_char_units(&b.plain_text()) / q_cpl).ceil().max(1.0),
+                        _ => (block_plain_visual_char_units(b) / q_cpl).ceil().max(1.0),
                     })
                     .sum()
             }
@@ -1131,13 +1176,7 @@ impl BodyMetrics {
                 let l_cpl = (self.chars_per_line * 0.90).max(1.0);
                 items
                     .iter()
-                    .map(|item| {
-                        let mut text = String::new();
-                        for i in item {
-                            i.plain_text(&mut text);
-                        }
-                        (visual_char_units(&text) / l_cpl).ceil().max(1.0)
-                    })
+                    .map(|item| (inlines_visual_char_units(item) / l_cpl).ceil().max(1.0))
                     .sum()
             }
             Block::Table { headers, rows } => {
@@ -1171,6 +1210,18 @@ impl BodyMetrics {
             .map(|line| (visual_char_units(line) / cpl).ceil().max(1.0))
             .sum();
         body + 1.0
+    }
+
+    /// Computes `(raw_pages_with_sink, raw_pages_no_sink)` in a single pass over `node.blocks`.
+    fn node_raw_pages_pair(&self, node: &LiteraryNode, layout: &LayoutSpec) -> (f64, f64) {
+        let body_lines: f64 = node.blocks.iter().map(|b| self.block_lines(b)).sum();
+        let top_space_mm = layout.chapter_top_space_mm.max(0.0);
+        // The 16 mm covers the chapter heading block itself.
+        let sink_with = ((top_space_mm + 16.0) * MM_TO_PT) / self.line_step_pt;
+        let sink_no = (16.0 * MM_TO_PT) / self.line_step_pt;
+        let with_sink = ((sink_with + body_lines) / self.lines_per_page).max(0.25);
+        let no_sink = ((sink_no + body_lines) / self.lines_per_page).max(0.25);
+        (with_sink, no_sink)
     }
 }
 
@@ -1248,12 +1299,8 @@ pub fn estimate_node_raw_pages(node: &LiteraryNode, layout: &LayoutSpec) -> f64 
     estimate_node_raw_pages_with_sink(node, layout, true)
 }
 
-/// Page cost of a chapter that another chapter follows: its raw pages rounded up to the break
-/// that `chapter_start` puts after it. Auto-split balances volumes with this cost. Volume totals
-/// come from `estimate_volume_pagination`, because the last chapter of a book has no such break.
-pub fn estimate_node_pages(node: &LiteraryNode, layout: &LayoutSpec) -> f64 {
-    let raw_pages = estimate_node_raw_pages(node, layout);
-    match layout.chapter_start {
+fn weight_pages_for_raw(raw_pages: f64, chapter_start: ChapterStart) -> f64 {
+    match chapter_start {
         ChapterStart::Recto => {
             let ceil_p = raw_pages.ceil();
             if (ceil_p as usize) % 2 == 1 {
@@ -1265,6 +1312,13 @@ pub fn estimate_node_pages(node: &LiteraryNode, layout: &LayoutSpec) -> f64 {
         ChapterStart::NextPage => raw_pages.ceil(),
         ChapterStart::SamePage => raw_pages,
     }
+}
+
+/// Page cost of a chapter that another chapter follows: its raw pages rounded up to the break
+/// that `chapter_start` puts after it. Auto-split balances volumes with this cost. Volume totals
+/// come from `estimate_volume_pagination`, because the last chapter of a book has no such break.
+pub fn estimate_node_pages(node: &LiteraryNode, layout: &LayoutSpec) -> f64 {
+    weight_pages_for_raw(estimate_node_raw_pages(node, layout), layout.chapter_start)
 }
 
 /// What sits on the facing side of a book page in a two-page spread (`BP-2`).
@@ -1975,6 +2029,7 @@ fn estimate_volume_pagination_indexed<'a>(
         .unwrap_or_else(|_| vol.node_ids.clone());
     let nodes = volume_nodes_with_index(&expanded, node_map, ancestors_map);
 
+    let metrics = BodyMetrics::new(layout);
     let mut words = 0usize;
     let mut containers: Vec<String> = Vec::new();
     let mut seen_containers: HashSet<&str> = HashSet::new();
@@ -1990,12 +2045,13 @@ fn estimate_volume_pagination_indexed<'a>(
             .get(&node.id)
             .map(String::as_str)
             .unwrap_or(node.title.as_str());
+        let (raw_pages_with_sink, raw_pages_no_sink) = metrics.node_raw_pages_pair(node, layout);
         leaves.push(PaginationLeaf {
             node_id: node.id,
             title: leaf_title,
             ancestors: trail,
-            raw_pages_with_sink: estimate_node_raw_pages_with_sink(node, layout, true),
-            raw_pages_no_sink: estimate_node_raw_pages_with_sink(node, layout, false),
+            raw_pages_with_sink,
+            raw_pages_no_sink,
         });
     }
 
@@ -3107,4 +3163,69 @@ pub fn summarize_volumes_with_scale(project: &Project, scale: f64) -> Vec<Volume
 pub fn estimate_spine_thickness_mm(padded_pages: usize, paper_caliper_mm: f64) -> f64 {
     let leaves = padded_pages.div_ceil(2) as f64;
     ((leaves * paper_caliper_mm) * 10.0).round() / 10.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{AssetId, OrderedListStyle};
+
+    #[test]
+    fn streaming_visual_char_units_matches_plain_text_for_all_inline_and_block_variants() {
+        let rich_inlines = vec![
+            Inline::Text("Hello 世界 ".into()),
+            Inline::Emphasis(vec![Inline::Text("italic".into())]),
+            Inline::Strong(vec![
+                Inline::Superscript("2".into()),
+                Inline::Subscript("x".into()),
+            ]),
+            Inline::Ruby {
+                base: "漢字".into(),
+                annotation: "かんじ".into(),
+            },
+            Inline::Footnote(vec![Inline::Text("note 註".into())]),
+            Inline::LineBreak,
+            Inline::Text("end".into()),
+        ];
+        let mut plain = String::new();
+        for i in &rich_inlines {
+            i.plain_text(&mut plain);
+        }
+        assert!(
+            (inlines_visual_char_units(&rich_inlines) - visual_char_units(&plain)).abs() < 1e-9
+        );
+
+        let blocks = vec![
+            Block::paragraph(rich_inlines.clone()),
+            Block::heading(2, rich_inlines.clone()),
+            Block::SceneBreak,
+            Block::BlockQuote(vec![
+                Block::paragraph(rich_inlines.clone()),
+                Block::SceneBreak,
+                Block::List {
+                    ordered: true,
+                    start: Some(3),
+                    list_style: Some(OrderedListStyle::Decimal),
+                    items: vec![rich_inlines.clone(), vec![Inline::Text("second".into())]],
+                },
+            ]),
+            Block::Table {
+                headers: vec![vec![Inline::Text("H1".into())]],
+                rows: vec![vec![vec![Inline::Text("C1".into())]]],
+            },
+            Block::Image {
+                asset_id: AssetId("fig1.png".into()),
+                alt: "Alt text".into(),
+                caption: Some("Caption text".into()),
+            },
+        ];
+        for b in &blocks {
+            let expected = visual_char_units(&b.plain_text());
+            let actual = block_plain_visual_char_units(b);
+            assert!(
+                (actual - expected).abs() < 1e-9,
+                "mismatch for {b:?}: {actual} vs {expected}"
+            );
+        }
+    }
 }

@@ -34,8 +34,11 @@ use super::script_fonts::{
 };
 pub use assets::PreparedAsset;
 pub(super) use assets::collect_needed_assets;
+#[cfg(test)]
+pub(crate) use assets::prepare_virtual_assets;
 pub(crate) use assets::{
-    collect_book_needed_assets, prepare_virtual_assets, prepare_virtual_assets_with_prefix,
+    PreparedAssetCache, collect_book_needed_assets, prepare_virtual_assets_bytes,
+    prepare_virtual_assets_with_prefix,
 };
 use assets::{format_framed_image_box, format_page_art_content};
 use craft::{
@@ -311,7 +314,16 @@ pub(crate) fn generate_typst_source_with_options(
     // Determine whether this book spans literary containers (Volume / Part / Book).
     // When containers exist, they print as divider pages at heading level 1..depth,
     // and each chapter prints at its own `ancestor_depth + 1` so uneven nesting stays accurate.
-    let resolved_titles = work.resolved_titles();
+    // Single-chapter or empty-node previews skip resolving titles across the entire work.
+    let resolved_titles: HashMap<NodeId, String> = if emit_dividers || nodes.len() > 1 {
+        work.resolved_titles()
+    } else if let Some(single) = nodes.first() {
+        let mut map = HashMap::with_capacity(1);
+        map.insert(single.id, work.resolved_node_title(single.id));
+        map
+    } else {
+        HashMap::new()
+    };
     let ancestors_map =
         emit_dividers.then(|| work.resolved_ancestor_containers_map(&resolved_titles));
     let max_container_depth = if let Some(ref map) = ancestors_map {
@@ -326,14 +338,17 @@ pub(crate) fn generate_typst_source_with_options(
     };
 
     // Small capitals are the font's own where it has them, drawn from capitals otherwise.
-    let heading_small_caps = SmallCaps::for_family(
-        fonts,
-        l.chapter_heading_font
-            .as_deref()
-            .filter(|f| !f.trim().is_empty())
-            .unwrap_or(&l.font_family),
-    );
     let body_small_caps = SmallCaps::for_family(fonts, &l.font_family);
+    let heading_family = l
+        .chapter_heading_font
+        .as_deref()
+        .filter(|f| !f.trim().is_empty())
+        .unwrap_or(&l.font_family);
+    let heading_small_caps = if heading_family.eq_ignore_ascii_case(&l.font_family) {
+        body_small_caps
+    } else {
+        SmallCaps::for_family(fonts, heading_family)
+    };
     let header_body = build_header_snippet(
         l,
         header_left,

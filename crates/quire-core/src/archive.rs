@@ -155,10 +155,11 @@ pub(crate) fn export_project_archive_with_stores(
     custom_assets: &AssetStore,
     custom_fonts: &AssetStore,
 ) -> Result<Vec<u8>, ArchiveError> {
-    let mut cursor = Cursor::new(Vec::new());
-    let mut writer = ZipWriter::new(&mut cursor);
-
-    let json_opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+    // Fast Deflate level 1 keeps archive exports snappy on large manifests while still compressing
+    // repetitive JSON cleanly; binary assets/PDFs are stored uncompressed (`Stored`).
+    let json_opts = SimpleFileOptions::default()
+        .compression_method(CompressionMethod::Deflated)
+        .compression_level(Some(1));
     let bin_opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
 
     // For PDF projects, materialize the lightweight compatibility Work shell only for project.json.
@@ -249,6 +250,14 @@ pub(crate) fn export_project_archive_with_stores(
     for font in custom_fonts.items.values() {
         add_entry_bytes(font.bytes.len(), MAX_ARCHIVE_ENTRY_BYTES)?;
     }
+
+    // Pre-size output buffer to avoid repeated reallocations on multi-megabyte PDF/image projects.
+    let binary_bytes = total_uncompressed.saturating_sub(manifest.len());
+    let estimated_zip_bytes = binary_bytes
+        .saturating_add(manifest.len() / 2)
+        .saturating_add(8192);
+    let mut cursor = Cursor::new(Vec::with_capacity(estimated_zip_bytes));
+    let mut writer = ZipWriter::new(&mut cursor);
 
     writer.start_file("project.json", json_opts)?;
     writer.write_all(&manifest)?;

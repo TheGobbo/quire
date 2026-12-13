@@ -8,12 +8,50 @@ use crate::model::{
 };
 use crate::typeset::script_fonts::{is_cursive_joining_char, is_rtl_script_char};
 
+enum OpeningLetterScan {
+    Pending,
+    Found(char),
+    Aborted,
+}
+
+fn scan_opening_letter(inlines: &[Inline]) -> OpeningLetterScan {
+    for inline in inlines {
+        match inline {
+            Inline::Text(s) => {
+                if let Some(first) = s.chars().find(|c| !c.is_whitespace()) {
+                    if first.is_alphabetic() {
+                        let mut up = first.to_uppercase();
+                        let cased = match (up.next(), up.next()) {
+                            (Some(single), None) => single,
+                            _ => first,
+                        };
+                        return OpeningLetterScan::Found(cased);
+                    }
+                    return OpeningLetterScan::Aborted;
+                }
+            }
+            Inline::Emphasis(children) | Inline::Strong(children) => {
+                match scan_opening_letter(children) {
+                    OpeningLetterScan::Pending => {}
+                    done => return done,
+                }
+            }
+            Inline::Superscript(_)
+            | Inline::Subscript(_)
+            | Inline::Ruby { .. }
+            | Inline::Footnote(_)
+            | Inline::LineBreak => return OpeningLetterScan::Aborted,
+        }
+    }
+    OpeningLetterScan::Pending
+}
+
 /// Returns the uppercased opening drop-cap letter of a chapter/node's first eligible paragraph,
 /// matching the exact extraction logic used when rendering drop caps (`CI-6`).
 pub fn chapter_opening_letter(node: &LiteraryNode) -> Option<String> {
     for block in &node.blocks {
         if let Block::Paragraph { content, .. } = block
-            && let Some((Some(ch), _)) = extract_tokens(content, true)
+            && let OpeningLetterScan::Found(ch) = scan_opening_letter(content)
         {
             return Some(ch.to_string());
         }
@@ -124,6 +162,10 @@ pub(super) fn try_emit_drop_cap_paragraph(
         } else {
             None
         };
+
+    if cap_cfg.is_none() && matches!(layout.drop_cap, DropCapStyle::None) {
+        return false;
+    }
 
     let Some((Some(initial_letter), tokens)) = extract_tokens(inlines, true) else {
         return false;
@@ -409,5 +451,48 @@ mod tests {
         assert_eq!(initial("über den Wolken"), Some('Ü'));
         // Multi-char uppercase (ß -> SS) keeps original single scalar safely.
         assert_eq!(initial("ßeta"), Some('ß'));
+    }
+
+    #[test]
+    fn fast_opening_letter_scan_matches_extract_tokens_across_inline_shapes() {
+        let cases: Vec<Vec<Inline>> = vec![
+            vec![],
+            vec![Inline::Text("   \t\n".into())],
+            vec![Inline::Text("   hello world".into())],
+            vec![Inline::Text("  \"quoted\" start".into())],
+            vec![
+                Inline::Text("  ".into()),
+                Inline::Emphasis(vec![Inline::Text("éclair".into())]),
+            ],
+            vec![Inline::Strong(vec![
+                Inline::Text(" ".into()),
+                Inline::LineBreak,
+                Inline::Text("A".into()),
+            ])],
+            vec![
+                Inline::Emphasis(vec![]),
+                Inline::Strong(vec![Inline::Text("ßeta".into())]),
+            ],
+            vec![
+                Inline::Superscript("1".into()),
+                Inline::Text("After".into()),
+            ],
+            vec![
+                Inline::Footnote(vec![Inline::Text("Note".into())]),
+                Inline::Text("Text".into()),
+            ],
+            vec![Inline::Ruby {
+                base: "漢".into(),
+                annotation: "かん".into(),
+            }],
+        ];
+        for inlines in &cases {
+            let expected = extract_tokens(inlines, true).and_then(|(c, _)| c);
+            let actual = match scan_opening_letter(inlines) {
+                OpeningLetterScan::Found(c) => Some(c),
+                OpeningLetterScan::Pending | OpeningLetterScan::Aborted => None,
+            };
+            assert_eq!(actual, expected, "mismatch for {inlines:?}");
+        }
     }
 }
