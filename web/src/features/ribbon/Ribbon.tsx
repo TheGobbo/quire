@@ -1,10 +1,17 @@
-import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import {
+  lazy,
+  type ReactNode,
+  Suspense,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { DEFAULT_FONT_FAMILY } from '@/client/fontSummary';
 import { CanvasViewSwitch, TopBarEnd, TopBarStart } from '@/components/TopBar';
 import styles from '@/components/studio.module.css';
-import { BookOptionsDialog } from '@/features/bookOptions';
-import { ImposeOptionsDialog } from '@/features/imposeOptions';
-import { TutorialToggle } from '@/features/tutorial';
+import { TutorialToggle } from '@/features/tutorial/TutorialToggle';
 import { type MessageKey, useI18n } from '@/i18n';
 import { suspendedModalOf } from '@/state/store/helpers';
 import { type RibbonTabId, useStudioShallow } from '@/state/studioStore';
@@ -24,8 +31,24 @@ import {
 import { EditTab } from './EditTab';
 import { FileImportInputs, type FileImportRefs, FileTab } from './FileTab';
 import { ImpositionTab } from './ImpositionTab';
-import { StructureTab, useStructureDialogController } from './StructureTab';
+import {
+  type GroupKind,
+  type StructureDialogActions,
+  StructureDialogs,
+  StructureTab,
+} from './StructureTab';
 import { TypesetTab } from './TypesetTab';
+
+const BookOptionsDialog = lazy(() =>
+  import('@/features/bookOptions/BookOptionsDialog').then((m) => ({
+    default: m.BookOptionsDialog,
+  })),
+);
+const ImposeOptionsDialog = lazy(() =>
+  import('@/features/imposeOptions/ImposeOptionsDialog').then((m) => ({
+    default: m.ImposeOptionsDialog,
+  })),
+);
 
 const TABS: { id: RibbonTabId; label: MessageKey; icon: ReactNode }[] = [
   { id: 'file', label: 'ribbon.tab.file', icon: <FolderOpen size={15} /> },
@@ -105,7 +128,16 @@ export function Ribbon() {
     () => ({ epub: epubInputRef, pdf: pdfInputRef, archive: archiveInputRef }),
     [],
   );
-  const structureDialogs = useStructureDialogController();
+  const [groupOpen, setGroupOpen] = useState(false);
+  const [renameOpen, setRenameOpen] = useState(false);
+  const [lastGroupKind, setLastGroupKind] = useState<GroupKind>('volume');
+  const structureDialogActions = useMemo<StructureDialogActions>(
+    () => ({
+      openGroup: () => setGroupOpen(true),
+      openRename: () => setRenameOpen(true),
+    }),
+    [],
+  );
 
   const fontFamilies = useMemo(
     () =>
@@ -135,24 +167,37 @@ export function Ribbon() {
 
     const fitRibbonLabels = () => {
       const buttons = panels.querySelectorAll<HTMLElement>('[data-q-slot="button"]');
+      const candidates: Array<{ button: HTMLElement; label: HTMLElement }> = [];
+      // Pass 1 (pure DOM writes): clear dynamic width overrides before measuring.
       for (const button of buttons) {
         const label = button.querySelector<HTMLElement>('[data-q-slot="ribbon-label"]');
         if (!label) continue;
-        if (button.classList.contains(styles.ribbonBtnWide)) {
+        if (button.hasAttribute('data-ribbon-wide')) {
           button.removeAttribute('data-ribbon-wide');
-          continue;
         }
-        button.removeAttribute('data-ribbon-wide');
+        if (!button.classList.contains(styles.ribbonBtnWide)) {
+          candidates.push({ button, label });
+        }
+      }
+      // Pass 2 (pure DOM reads): measure all candidates in one layout pass.
+      const needsWide: HTMLElement[] = [];
+      for (const { button, label } of candidates) {
         if (!label.getClientRects().length) continue;
         const style = getComputedStyle(label);
         if (style.whiteSpace === 'nowrap') continue;
         const lineHeight = parseFloat(style.lineHeight);
         if (
-          (Number.isFinite(lineHeight) && lineHeight > 0 && label.scrollHeight > 2 * lineHeight + 1) ||
+          (Number.isFinite(lineHeight) &&
+            lineHeight > 0 &&
+            label.scrollHeight > 2 * lineHeight + 1) ||
           label.scrollWidth > label.clientWidth + 1
         ) {
-          button.setAttribute('data-ribbon-wide', '');
+          needsWide.push(button);
         }
+      }
+      // Pass 3 (pure DOM writes): apply wide overrides without interleaving layout reads.
+      for (const button of needsWide) {
+        button.setAttribute('data-ribbon-wide', '');
       }
     };
 
@@ -167,7 +212,7 @@ export function Ribbon() {
     return () => {
       cancelled = true;
     };
-  }, [isPhone, ribbonCollapsed, ribbonTab, locale, hasStructure, compileState]);
+  }, [isPhone, ribbonCollapsed, ribbonTab, locale, hasStructure]);
 
   const activeEstimate = structure?.volumes.find((v) => v.volume_id === activeVolumeId);
   const pages =
@@ -221,7 +266,7 @@ export function Ribbon() {
       case 'file':
         return <FileTab importRefs={fileImportRefs} />;
       case 'structure':
-        return <StructureTab dialogController={structureDialogs} />;
+        return <StructureTab dialogController={structureDialogActions} />;
       case 'edit':
         return <EditTab />;
       case 'typeset':
@@ -238,9 +283,26 @@ export function Ribbon() {
         pdfRef={pdfInputRef}
         archiveRef={archiveInputRef}
       />
-      {structureDialogs.dialogs}
-      {bookOptionsMounted && <BookOptionsDialog fontFamilies={fontFamilies} />}
-      {imposeOptionsMounted && <ImposeOptionsDialog />}
+      {(groupOpen || renameOpen) && (
+        <StructureDialogs
+          groupOpen={groupOpen}
+          renameOpen={renameOpen}
+          onGroupOpenChange={setGroupOpen}
+          onRenameOpenChange={setRenameOpen}
+          lastGroupKind={lastGroupKind}
+          onCommitGroupKind={setLastGroupKind}
+        />
+      )}
+      {bookOptionsMounted && (
+        <Suspense fallback={null}>
+          <BookOptionsDialog fontFamilies={fontFamilies} />
+        </Suspense>
+      )}
+      {imposeOptionsMounted && (
+        <Suspense fallback={null}>
+          <ImposeOptionsDialog />
+        </Suspense>
+      )}
 
       <QTabs<RibbonTabId>
         value={ribbonTab}
@@ -350,7 +412,7 @@ export function Ribbon() {
               <FileTab importRefs={fileImportRefs} />
             </QTabsPanel>
             <QTabsPanel value="structure">
-              <StructureTab dialogController={structureDialogs} />
+              <StructureTab dialogController={structureDialogActions} />
             </QTabsPanel>
             <QTabsPanel value="edit">
               <EditTab />

@@ -1,6 +1,6 @@
 import { Search, X } from '@/ui/icons';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { resolveDefaultBookPagesTarget } from '@/features/bookPages';
+import { resolveDefaultBookPagesTarget } from '@/features/bookPages/bookPagesModel';
 import { useI18n } from '@/i18n';
 import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import { useTheme } from '@/theme/ThemeProvider';

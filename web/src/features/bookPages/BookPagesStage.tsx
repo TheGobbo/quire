@@ -7,6 +7,7 @@ import type {
   PageArtworkFraming,
 } from '@/client/types';
 import { useElementSize } from '@/features/canvas/canvasHooks';
+import { SvgPageImage } from '@/features/canvas/SvgPageImage';
 import {
   applyDragDeltaToOffsets,
   computePreviewPlacement,
@@ -427,12 +428,8 @@ export function BookPagesStage({
           </div>
         ) : isBlankLeaf ? (
           <div className={styles.blankLeafStageLabel}>{t('pageDesign.kind.blank_leaf')}</div>
-        ) : cachedSvg ? (
-          <div
-            className={styles.svgPageHost}
-            // Core-generated Typst SVG (the one sanctioned SVG sink in Studio)
-            dangerouslySetInnerHTML={{ __html: cachedSvg }}
-          />
+        ) : !assetId && cachedSvg ? (
+          <SvgPageImage svg={cachedSvg} className={styles.svgPageHost} />
         ) : null}
       </div>
 

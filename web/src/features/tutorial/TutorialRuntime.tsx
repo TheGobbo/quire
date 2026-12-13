@@ -10,7 +10,7 @@ import {
   useState,
 } from 'react';
 import type { StoreApi } from 'zustand/vanilla';
-import { detectVisitorPlatform } from '@/features/panels/DownloadView';
+import { detectVisitorPlatform } from '@/features/panels/visitorPlatform';
 import { type StudioStore, useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import { modalDialogOpen, useCoarsePointer, useMediaQuery, usePhoneLayout } from '@/ui';
 import { prefersReducedMotion } from './confetti';

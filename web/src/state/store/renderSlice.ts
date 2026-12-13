@@ -3,7 +3,6 @@ import type { ImposedOutput, QuireClient } from '@/client/types';
 import { activeImageWarnings, exportPreflightEngineWarnings } from '@/features/panels/inspectorWarnings';
 import { DEFAULT_PAPER_CALIPER_MM } from '@/features/imposeOptions/caliperStack';
 import {
-  cacheCompiledVolume,
   imposedFilenameSuffix,
   isCompileCurrent,
   MEMORY_PROFILE_VIEW,
@@ -11,7 +10,7 @@ import {
   sheetSizeSlug,
   slugFile,
 } from './helpers';
-import type { RuntimeHelpers } from './runtimeHelpers';
+import { storeCompiledPdf, type RuntimeHelpers } from './runtimeHelpers';
 import type {
   ExportPreflightState,
   HeldExportImposed,
@@ -266,8 +265,8 @@ export function createRenderSlice(
       ? await client.compileBook(volId)
       : await client.compileBook(volId, { fetchPdf: false });
     if (!stillCurrent()) return null;
-    cacheCompiledVolume(
-      rt.compiledByVol,
+    storeCompiledPdf(
+      rt,
       volId,
       {
         diagnostics: out.diagnostics,
@@ -474,8 +473,8 @@ export function createRenderSlice(
           const nextPage = preservePage
             ? Math.max(1, Math.min(previousPage, Math.max(1, out.diagnostics.total_pages)))
             : 1;
-          cacheCompiledVolume(
-            rt.compiledByVol,
+          storeCompiledPdf(
+            rt,
             volId,
             {
               diagnostics: out.diagnostics,

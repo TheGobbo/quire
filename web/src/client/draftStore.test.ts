@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createMockClient, makeEpubReport } from '@/state/store/testHarness';
 import {
   type BrowserDraftStore,
+  closeBrowserDraftDb,
   createBrowserDraftStore,
   createBrowserShelf,
   MAX_BROWSER_DRAFTS,
@@ -67,6 +68,7 @@ describe('createBrowserDraftStore: read and list outcomes', () => {
     const { store } = openTab(browser, 'a');
     expect((await store.save('doc-1', 'Book', bytes(1, 2))).kind).toBe('saved');
 
+    await closeBrowserDraftDb(browser.idb.asFactory);
     browser.idb.failNext('open', 'throw');
     expect((await store.read('doc-1')).kind).toBe('transient_error');
     browser.idb.failNext('open', 'error');
@@ -151,6 +153,71 @@ describe('createBrowserDraftStore: read and list outcomes', () => {
     expect((await a.store.save('doc-ephemeral', 'Scratch', bytes(4, 5), 'epub', { autosave: true })).kind).toBe('saved');
     expect(await a.store.discardUnsaved('doc-ephemeral')).toEqual({ kind: 'deleted' });
     expect(await a.store.read('doc-ephemeral')).toEqual({ kind: 'missing' });
+  });
+
+  it('reuses one cached IndexedDB connection per factory and reopens cleanly on close, versionchange, or InvalidStateError', async () => {
+    const browser = createVirtualBrowser();
+    const openedDbs: Array<{
+      onversionchange: (() => void) | null;
+      onclose?: (() => void) | null;
+      transaction: (...args: unknown[]) => unknown;
+      close: () => void;
+    }> = [];
+    const origOpen = browser.idb.factory.open;
+    let openCalls = 0;
+    let closeCalls = 0;
+    const openSpy = vi.spyOn(browser.idb.factory, 'open').mockImplementation((name, version) => {
+      openCalls += 1;
+      const req = origOpen.call(browser.idb.factory, name, version);
+      queueMicrotask(() => {
+        const db = req.result as (typeof openedDbs)[number] | undefined;
+        if (db && !openedDbs.includes(db)) {
+          const origClose = db.close;
+          db.close = () => {
+            closeCalls += 1;
+            origClose();
+          };
+          openedDbs.push(db);
+        }
+      });
+      return req;
+    });
+
+    const { store } = openTab(browser, 'a');
+    expect((await store.save('doc-1', 'First', bytes(1, 2))).kind).toBe('saved');
+    expect((await store.read('doc-1')).kind).toBe('ok');
+    expect((await store.list()).kind).toBe('ok');
+    expect(openCalls).toBe(1);
+    expect(closeCalls).toBe(0);
+
+    // Explicit close closes and evicts the cached handle; next op reopens cleanly.
+    await closeBrowserDraftDb(browser.idb.asFactory);
+    expect(closeCalls).toBe(1);
+    expect((await store.read('doc-1')).kind).toBe('ok');
+    expect(openCalls).toBe(2);
+
+    // onversionchange closes and evicts the cached handle.
+    const secondDb = openedDbs[openedDbs.length - 1]!;
+    secondDb.onversionchange?.();
+    expect(closeCalls).toBe(2);
+    expect((await store.read('doc-1')).kind).toBe('ok');
+    expect(openCalls).toBe(3);
+
+    // onclose evicts the cached handle without needing another close call.
+    const thirdDb = openedDbs[openedDbs.length - 1]!;
+    thirdDb.onclose?.();
+    expect((await store.read('doc-1')).kind).toBe('ok');
+    expect(openCalls).toBe(4);
+
+    // An externally closed handle throwing InvalidStateError on transaction retries once on a fresh handle.
+    const fourthDb = openedDbs[openedDbs.length - 1]!;
+    fourthDb.transaction = () => {
+      throw new DOMException('Database connection is closing', 'InvalidStateError');
+    };
+    expect(await store.read('doc-1')).toMatchObject({ kind: 'ok', title: 'First', bytes: bytes(1, 2) });
+    expect(openCalls).toBe(5);
+
+    openSpy.mockRestore();
   });
 });
 

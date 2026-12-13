@@ -27,10 +27,12 @@
   transition: opacity 160ms ease;
 }
 
-.paperSlot svg {
+.paperSlot svg,
+.paperSlot img {
   display: block;
   width: 100%;
   height: 100%;
+  object-fit: contain;
 }
 
 .paperSlot canvas {
@@ -97,6 +99,14 @@
 .svgPage {
   width: 100%;
   height: 100%;
+}
+
+.svgPage svg,
+.svgPage img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
 }
 
 .emptyNote {
