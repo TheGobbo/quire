@@ -21,6 +21,11 @@ if ('serviceWorker' in navigator && import.meta.env.PROD && window.location.prot
   });
 }
 
+// The polish variant switcher exists in development only; the branch is dead code in a build.
+if (import.meta.env.DEV) {
+  void import('./dev/polish/PolishPanel').then(({ mountPolishPanel }) => mountPolishPanel());
+}
+
 // Resolve the locale and load its catalog first so the first paint is already translated.
 void preloadInitialLocale().then(({ locale, messages }) => {
   createRoot(document.getElementById('root')!).render(
