@@ -2,6 +2,9 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { ACCENT_PRESETS, DEFAULT_ACCENT } from '@/theme/accents';
 import {
+  type CentringStyle,
+  centreOffset,
+  centringAxes,
   composite,
   contrastRatio,
   findNonScrollableClipIndex,
@@ -632,5 +635,69 @@ describe('findNonScrollableClipIndex', () => {
     expect(findNonScrollableClipIndex(160, 22, [{ rect: bar, overflowX: 'hidden', overflowY: 'hidden' }])).toBe(-1);
     expect(findNonScrollableClipIndex(350, 22, [{ rect: bar, overflowX: 'auto', overflowY: 'hidden' }])).toBe(-1);
     expect(findNonScrollableClipIndex(160, 56, [{ rect: bar, overflowX: 'hidden', overflowY: 'auto' }])).toBe(-1);
+  });
+});
+
+describe('centring a control declares', () => {
+  const style = (over: Partial<CentringStyle>): CentringStyle => ({
+    display: 'block',
+    flexDirection: 'row',
+    justifyContent: 'normal',
+    justifyItems: 'normal',
+    alignItems: 'normal',
+    alignContent: 'normal',
+    textAlign: 'start',
+    ...over,
+  });
+  const axes = (over: Partial<CentringStyle>, nativeButton = false) => centringAxes(style(over), nativeButton);
+
+  it('reads a row flex box from justify-content across and align-items down', () => {
+    expect(axes({ display: 'inline-flex', justifyContent: 'center', alignItems: 'center' })).toEqual({
+      x: true,
+      y: true,
+    });
+    expect(axes({ display: 'flex', justifyContent: 'flex-start', alignItems: 'center' })).toEqual({ x: false, y: true });
+    expect(axes({ display: 'flex', justifyContent: 'safe center' })).toEqual({ x: true, y: false });
+  });
+
+  it('swaps the axes for a column flex box', () => {
+    const column = { display: 'flex', flexDirection: 'column', justifyContent: 'center', alignItems: 'stretch' };
+    expect(axes(column)).toEqual({ x: false, y: true });
+    expect(axes({ display: 'flex', flexDirection: 'column-reverse', alignItems: 'center' })).toEqual({ x: true, y: false });
+  });
+
+  it('reads a grid from its content or item alignment', () => {
+    expect(axes({ display: 'grid', justifyItems: 'center', alignContent: 'center' })).toEqual({ x: true, y: true });
+    expect(axes({ display: 'inline-grid' }, true)).toEqual({ x: false, y: false });
+  });
+
+  it('centres a block across by text-align, and down only in a native button', () => {
+    expect(axes({ textAlign: 'center' }, true)).toEqual({ x: true, y: true });
+    expect(axes({ textAlign: 'center' })).toEqual({ x: true, y: false });
+    expect(axes({})).toEqual({ x: false, y: false });
+  });
+});
+
+describe('offset of visible content from the centre of its control', () => {
+  const frame = { left: 0, top: 0, right: 100, bottom: 30 };
+
+  it('is zero for content centred as one group', () => {
+    const icon = { left: 30, top: 7, right: 46, bottom: 23 };
+    const label = { left: 52, top: 8, right: 70, bottom: 22 };
+    expect(centreOffset(frame, [icon, label])).toEqual({ dx: 0, dy: 0 });
+  });
+
+  it('measures a label pushed right by an empty slot before it', () => {
+    // A 14px slot and a 7px gap before a 30px label: the flex group is centred, the label is not.
+    const label = { left: 45.5, top: 8, right: 75.5, bottom: 22 };
+    expect(centreOffset(frame, [label])).toEqual({ dx: 10.5, dy: 0 });
+  });
+
+  it('measures a label that rides high', () => {
+    expect(centreOffset(frame, [{ left: 35, top: 2, right: 65, bottom: 16 }])).toEqual({ dx: 0, dy: -6 });
+  });
+
+  it('has nothing to measure in an empty control', () => {
+    expect(centreOffset(frame, [])).toBeNull();
   });
 });

@@ -56,7 +56,7 @@ wraps `@ui-sdk/react/agent` and adds Quire facts:
 | `subscribe(listener)` | Hear every component change from a person or an agent. Returns an unsubscribe function. |
 | `getCraftTelemetry()` | `runtime`, `compileState`, `volumeId` (`null` with no book), `pages`, `sheets`, `signatures`, `blanks`, `spineMm`, `shortTrailing`, `widows`, `imageWarnings`, `pageDirection`, `canvasView`, `dryRunSummary`, `hasUnsavedChanges`, `textDraftCount`, `activeSpreadPage`, `textScrollTop`, `lastToast`, and `lastError`. |
 | `waitForCompile(timeoutMs)` | Resolve when the compile state is `ready` or `error`. On timeout it returns the current telemetry without throwing. |
-| `auditLayout()` | One JSON report: `viewport`, `theme`, `locale`, `runtime`, `agentControls`, `clippedControls`, `horizontalOverflows`, `openDialogs` (modals and docked panels), `belowFoldControls`, `contrastIssues` (top modal only while one is open), `disabledParityIssues`, `overlappingControls`, `overlayOverlaps` (footers and `data-agent-watch` previews), `occludedControls`, and `runtimeErrors`. |
+| `auditLayout()` | One JSON report: `viewport`, `theme`, `locale`, `runtime`, `agentControls`, `clippedControls`, `horizontalOverflows`, `openDialogs` (modals and docked panels), `belowFoldControls`, `contrastIssues` (top modal only while one is open), `disabledParityIssues`, `overlappingControls`, `overlayOverlaps` (footers and `data-agent-watch` previews), `occludedControls`, `offCentreControls` (a label or icon group more than 1px off its control's centre), and `runtimeErrors`. |
 | `clearRuntimeErrors()` | Empty the runtime error buffer that `auditLayout()` reports. |
 | `tools` | JSON Schemas for `snapshot`, `query`, and `act`, for a model's tool list. |
 

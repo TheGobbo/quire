@@ -198,6 +198,7 @@ await page.evaluate(() => window.__quireAgent.clearRuntimeErrors());
 | `overlappingControls` | Pairs of controls in the top bar (`area: "top-bar"`) or the ribbon (`area: "ribbon"`) whose visible boxes intersect, with `overlapPx`. Disabled controls count. |
 | `overlayOverlaps` | The tutorial strip (`tutorial-strip`), hover tip, or toast over an open modal's footer controls, its dismiss button, or a live preview marked `data-agent-watch` (`target`: `footer`, `dismiss`, or `watch`). `overlay` is the nearest `data-testid` at or above the overlay. |
 | `occludedControls` | Enabled buttons and tabs whose center hit-tests to another element, with `coveredBy`. With a dialog open, only the top dialog's controls are checked. Controls scrolled out of their scroller are skipped. |
+| `offCentreControls` | Buttons, tabs, and menu items that centre their content (flex or grid centring, or centred text) whose visible content sits more than 1px off the control's centre, with `dx` and `dy` in CSS pixels. Content is what paints: text cut by its overflow, icons, and boxes with their own background or border; an icon and its label count as one group, empty slots count for nothing, and a ribbon label counts as its two-line slot. |
 | `runtimeErrors` | Uncaught errors and unhandled rejections since load or the last clear. |
 
 Every finding carries `testId` (the nearest `data-testid` at or above the element), `tag`, and

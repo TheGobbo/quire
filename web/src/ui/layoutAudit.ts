@@ -55,6 +55,12 @@ export interface LayoutMeasurements {
   }[];
   /** Enabled on-screen controls whose center hit-tests to an unrelated element. Only the top dialog's controls when one is open. */
   occludedControls: (AuditTarget & { coveredBy: AuditTarget })[];
+  /**
+   * On-screen controls that centre their content whose visible content (label, icon and label as
+   * one group, or a lone icon) sits more than 1px off the control's centre on an axis it centres.
+   * `dx` and `dy` are in CSS pixels, positive right and down.
+   */
+  offCentreControls: (AuditTarget & { dx: number; dy: number })[];
 }
 
 export type ContrastIssue = AuditTarget & {
@@ -88,6 +94,8 @@ const BAR_AREAS = [
   ['top-bar', '[data-testid="top-bar"]'],
   ['ribbon', '[data-q-slot="ribbon-toolbar"]'],
 ] as const;
+const CENTRED_CONTROL_QUERY = 'button, [role="button"], [role="tab"], [role="menuitem"]';
+const OFF_CENTRE_TOLERANCE_PX = 1;
 const FOLD_CONTROL_QUERY =
   'button, input, select, textarea, [role="button"], [role="switch"], [role="checkbox"], [role="tab"]';
 
@@ -583,6 +591,153 @@ function belowFoldControls(roots: HTMLElement[]): LayoutMeasurements['belowFoldC
   return found;
 }
 
+/** The computed properties that say whether a box centres its content. */
+export type CentringStyle = Pick<
+  CSSStyleDeclaration,
+  'display' | 'flexDirection' | 'justifyContent' | 'justifyItems' | 'alignItems' | 'alignContent' | 'textAlign'
+>;
+
+/**
+ * The axes on which a control declares its content centred: flex or grid centring, centred text,
+ * and a native `<button>`, which centres its content vertically on its own.
+ */
+export function centringAxes(style: CentringStyle, nativeButton: boolean): { x: boolean; y: boolean } {
+  const centre = (value: string) => /(^|\s)center$/.test(value);
+  if (style.display.includes('flex')) {
+    const row = !style.flexDirection.startsWith('column');
+    const main = centre(style.justifyContent);
+    const cross = centre(style.alignItems);
+    return row ? { x: main, y: cross } : { x: cross, y: main };
+  }
+  if (style.display.includes('grid')) {
+    return {
+      x: centre(style.justifyContent) || centre(style.justifyItems),
+      y: centre(style.alignContent) || centre(style.alignItems),
+    };
+  }
+  return { x: style.textAlign === 'center', y: nativeButton };
+}
+
+/** How far the centre of everything in `content` sits from the centre of `frame`; `null` when nothing shows. */
+export function centreOffset(frame: Box, content: readonly Box[]): { dx: number; dy: number } | null {
+  if (content.length === 0) return null;
+  const left = Math.min(...content.map((b) => b.left));
+  const right = Math.max(...content.map((b) => b.right));
+  const top = Math.min(...content.map((b) => b.top));
+  const bottom = Math.max(...content.map((b) => b.bottom));
+  return {
+    dx: (left + right - frame.left - frame.right) / 2,
+    dy: (top + bottom - frame.top - frame.bottom) / 2,
+  };
+}
+
+/** The element's own box, before a transform: a turning spinner's bounds grow as it turns. */
+function layoutBox(el: Element, style: CSSStyleDeclaration): Box {
+  const r = el.getBoundingClientRect();
+  if (style.transform === 'none' || !(el instanceof HTMLElement)) return r;
+  const cx = (r.left + r.right) / 2;
+  const cy = (r.top + r.bottom) / 2;
+  const w = el.offsetWidth / 2;
+  const h = el.offsetHeight / 2;
+  return { left: cx - w, top: cy - h, right: cx + w, bottom: cy + h };
+}
+
+function paintsItself(style: CSSStyleDeclaration): boolean {
+  const bg = parseCssColor(style.backgroundColor);
+  return (
+    (bg !== null && bg[3] > 0) ||
+    style.backgroundImage !== 'none' ||
+    Number.parseFloat(style.borderTopWidth) > 0 ||
+    Number.parseFloat(style.borderLeftWidth) > 0
+  );
+}
+
+/**
+ * The boxes a reader sees inside a control, each cut by the overflow that clips it: text (by its
+ * glyph run, never a padded wrapper), icons and images, and boxes that paint their own background
+ * or border (a spinner, a chip). Empty slots, hidden elements and absolutely placed corner badges
+ * count for nothing. A ribbon label counts as its whole two-line slot, which keeps every first
+ * line on one baseline across a tab.
+ */
+function visibleContent(control: HTMLElement, frame: Box): Box[] {
+  const found: Box[] = [];
+  const add = (box: Box, clip: Box) => {
+    const cut = intersection(box, clip);
+    if (cut) found.push(cut);
+  };
+  const walk = (node: Element, clip: Box) => {
+    for (const child of node.childNodes) {
+      if (child.nodeType === Node.TEXT_NODE) {
+        const text = child.textContent ?? '';
+        const start = text.search(/\S/);
+        if (start < 0 || !node.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) continue;
+        const range = document.createRange();
+        range.setStart(child, start);
+        range.setEnd(child, text.trimEnd().length);
+        for (const rect of range.getClientRects()) add(rect, clip);
+        continue;
+      }
+      if (!(child instanceof Element)) continue;
+      const style = getComputedStyle(child);
+      if (style.position === 'absolute' || style.position === 'fixed') continue;
+      if (!child.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) continue;
+      const box = layoutBox(child, style);
+      if (child instanceof SVGSVGElement || child.matches('img, canvas, video, [data-q-slot="ribbon-label"]')) {
+        add(box, clip);
+        continue;
+      }
+      const fillsControl =
+        box.right - box.left >= (frame.right - frame.left) * 0.9 &&
+        box.bottom - box.top >= (frame.bottom - frame.top) * 0.9;
+      if (paintsItself(style) && !fillsControl) add(box, clip);
+      walk(child, style.overflowX === 'visible' ? clip : (intersection(box, clip) ?? clip));
+    }
+  };
+  walk(control, frame);
+  return found;
+}
+
+/**
+ * The element whose computed style decides the centring: the control, or a flex or grid wrapper
+ * that is its only child and spans its width.
+ */
+function centringBox(control: HTMLElement): HTMLElement {
+  let box = control;
+  for (let depth = 0; depth < 3; depth++) {
+    const children = [...box.children].filter((c) => !/absolute|fixed/.test(getComputedStyle(c).position));
+    const hasText = [...box.childNodes].some((n) => n.nodeType === Node.TEXT_NODE && n.textContent?.trim());
+    const only = children[0];
+    if (children.length !== 1 || hasText || !(only instanceof HTMLElement)) break;
+    const display = getComputedStyle(only).display;
+    if (!display.includes('flex') && !display.includes('grid')) break;
+    if (Math.abs(only.getBoundingClientRect().width - box.clientWidth) > 2) break;
+    box = only;
+  }
+  return box;
+}
+
+function offCentreControls(): LayoutMeasurements['offCentreControls'] {
+  const found: LayoutMeasurements['offCentreControls'] = [];
+  for (const el of document.querySelectorAll<HTMLElement>(CENTRED_CONTROL_QUERY)) {
+    if (!shown(el) || el.closest('[inert]') || el.scrollWidth > el.clientWidth + 1) continue;
+    const r = el.getBoundingClientRect();
+    if (!overlaps(r, new DOMRect(0, 0, innerWidth, innerHeight))) continue;
+    const axes = centringAxes(getComputedStyle(centringBox(el)), el instanceof HTMLButtonElement);
+    if (!axes.x && !axes.y) continue;
+    const left = r.left + el.clientLeft;
+    const top = r.top + el.clientTop;
+    const frame = { left, top, right: left + el.clientWidth, bottom: top + el.clientHeight };
+    const offset = centreOffset(frame, visibleContent(el, frame));
+    if (!offset) continue;
+    const dx = axes.x ? offset.dx : 0;
+    const dy = axes.y ? offset.dy : 0;
+    if (Math.abs(dx) > OFF_CENTRE_TOLERANCE_PX || Math.abs(dy) > OFF_CENTRE_TOLERANCE_PX) {
+      found.push({ ...target(el), dx: Math.round(dx * 10) / 10, dy: Math.round(dy * 10) / 10 });
+    }
+  }
+  return found;
+}
+
 /**
  * The modal layer a pointer can reach: the last visible one in document order. A lightbox mounts
  * after the dialog it opens from, so that dialog's controls are out of reach by design and do not
@@ -727,5 +882,6 @@ export function measureLayout(): LayoutMeasurements {
     overlayOverlaps,
     overlappingControls: overlappingControls(),
     occludedControls,
+    offCentreControls: offCentreControls(),
   };
 }
