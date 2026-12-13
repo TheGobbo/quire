@@ -33,7 +33,8 @@ describe('InlineRuns', () => {
       <InlineRuns inlines={inlines} fallbackText="fallback" footnoteLabel="Note" />,
     );
     expect(html).toContain('<strong>bold <em>nested</em></strong>');
-    expect(html).toContain('H<sub>2</sub>O<sup>1</sup><br/>');
+    // A line break shows a ↵ marker that screen readers skip, then the break itself.
+    expect(html).toMatch(/H<sub>2<\/sub>O<sup>1<\/sup><span class="[^"]*" aria-hidden="true">↵<\/span><br\/>/);
     expect(html).toContain('<ruby');
     expect(html).toContain('漢字<rp>(</rp><rt>かんじ</rt><rp>)</rp></ruby>');
     expect(html).toContain('data-testid="inline-footnote"');
