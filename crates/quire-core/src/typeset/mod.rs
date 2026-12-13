@@ -58,6 +58,10 @@ use preflight::{collect_content_warnings, collect_divider_warnings};
 pub use quarantine::{ActiveFontRef, FontQuarantineState, QuarantinedFontEntry, font_bytes_digest};
 use script_fonts::is_cursive_joining_char;
 pub(crate) use script_fonts::resolve_volume_font_stack;
+pub use script_fonts::{
+    font_family_hints_cjk, is_cjk_language, preset_json_cjk_requirements, project_needs_cjk_fonts,
+    str_contains_cjk, typography_patch_needs_cjk_fonts,
+};
 
 /// Named special-page selector accepted by `preview_chapter`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

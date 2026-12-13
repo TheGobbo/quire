@@ -19,10 +19,9 @@ use quire_core::command::{CoreCommand, CoreOutput};
 use quire_core::error::{
     ErrorCode, ErrorReason, OversizeErrorDetails, RangeViolation, SessionError, StructuredError,
 };
-use quire_core::model::{
-    Block, DropCapStyle, Inline, LiteraryNode, ProjectSource, QUIRE_VERSION, primary_lang_subtag,
-};
+use quire_core::model::QUIRE_VERSION;
 use quire_core::session::QuireSession;
+use quire_core::typeset::project_needs_cjk_fonts;
 
 use crate::files::FileStore;
 use crate::host::{HostOpError, HostServices};
@@ -264,18 +263,29 @@ impl McpServer {
         }
     }
 
-    /// Attaches the lazy CJK system font tier if the active project uses CJK language/scripts or
-    /// references a font family not yet loaded in this session.
-    pub(super) fn ensure_cjk_fonts_if_needed(&mut self, extra_families: &[&str]) {
+    /// Attaches the lazy CJK system font tier if the active project uses CJK language/scripts,
+    /// `force_cjk` is set for an incoming CJK patch/preset, or a referenced font family is not yet
+    /// loaded in this session. Returns `true` when new CJK font faces were added to `self.session`.
+    pub(super) fn ensure_cjk_fonts_if_needed(
+        &mut self,
+        extra_families: &[&str],
+        force_cjk: bool,
+    ) -> bool {
         if self.cjk_fonts_loaded {
-            return;
+            return false;
         }
         let Ok(project) = self.session.project() else {
-            return;
+            return false;
         };
-        let ProjectSource::Literary(work) = &project.source else {
-            return;
-        };
+        if project.is_pdf() {
+            return false;
+        }
+
+        if force_cjk {
+            let added = self.host.assets().load_cjk_fonts_into(&mut self.session);
+            self.cjk_fonts_loaded = true;
+            return added > 0;
+        }
 
         let loaded_families = self.session.font_families();
         let needs_extra = extra_families.iter().any(|fam| {
@@ -286,22 +296,29 @@ impl McpServer {
                     .any(|loaded| loaded.eq_ignore_ascii_case(trimmed))
         });
         if needs_extra {
-            self.host.assets().load_cjk_fonts_into(&mut self.session);
+            let added = self.host.assets().load_cjk_fonts_into(&mut self.session);
             self.cjk_fonts_loaded = true;
-            return;
+            return added > 0;
         }
 
         let state_ver = self.session.state_version();
         if self.cjk_checked_state_version == Some(state_ver) {
-            return;
+            return false;
         }
 
-        let needs_cjk = project_needs_cjk_fonts(work, &project.volumes, &loaded_families);
+        let needs_unloaded_project_font = project.referenced_font_families().iter().any(|fam| {
+            !loaded_families
+                .iter()
+                .any(|loaded| loaded.eq_ignore_ascii_case(fam))
+        });
+        let needs_cjk = needs_unloaded_project_font || project_needs_cjk_fonts(project);
         self.cjk_checked_state_version = Some(state_ver);
         if needs_cjk {
-            self.host.assets().load_cjk_fonts_into(&mut self.session);
+            let added = self.host.assets().load_cjk_fonts_into(&mut self.session);
             self.cjk_fonts_loaded = true;
+            return added > 0;
         }
+        false
     }
 
     /// Rebuilds the session cleanly after a caught stdio tool panic so torn project state is
@@ -321,6 +338,7 @@ impl McpServer {
                 assets.reload_fonts_into_with_cjk(&mut self.session, self.cjk_fonts_loaded)
         {
             self.synced_font_rev = rev;
+            self.cjk_checked_state_version = None;
         }
         let latest_craft_rev = assets.craft_revision();
         if self.synced_craft_rev != latest_craft_rev {
@@ -550,132 +568,6 @@ fn tool_ok_result(id: Value, payload: &Value) -> Value {
     )
 }
 
-fn project_needs_cjk_fonts(
-    work: &quire_core::model::Work,
-    volumes: &[quire_core::model::PhysicalBook],
-    loaded_families: &[String],
-) -> bool {
-    if let Some(lang) = work.effective_language()
-        && matches!(
-            primary_lang_subtag(lang).as_str(),
-            "zh" | "zho" | "chi" | "ja" | "jpn" | "ko" | "kor"
-        )
-    {
-        return true;
-    }
-
-    let is_unloaded = |fam: &str| {
-        let trimmed = fam.trim();
-        !trimmed.is_empty()
-            && !loaded_families
-                .iter()
-                .any(|loaded| loaded.eq_ignore_ascii_case(trimmed))
-    };
-
-    for vol in volumes {
-        if is_unloaded(&vol.layout.font_family)
-            || vol
-                .layout
-                .chapter_heading_font
-                .as_deref()
-                .is_some_and(is_unloaded)
-            || vol
-                .layout
-                .monospace_font
-                .as_deref()
-                .is_some_and(is_unloaded)
-        {
-            return true;
-        }
-        if let DropCapStyle::Typographic {
-            font_family: Some(ref fam),
-            ..
-        } = vol.layout.drop_cap
-            && is_unloaded(fam)
-        {
-            return true;
-        }
-        if str_contains_cjk(&vol.title)
-            || vol.subtitle.as_deref().is_some_and(str_contains_cjk)
-            || vol.author_line.as_deref().is_some_and(str_contains_cjk)
-        {
-            return true;
-        }
-        for page in &vol.layout.added_pages {
-            if page.heading.as_deref().is_some_and(str_contains_cjk)
-                || page.text.as_deref().is_some_and(str_contains_cjk)
-                || page.source.as_deref().is_some_and(str_contains_cjk)
-            {
-                return true;
-            }
-        }
-    }
-
-    if str_contains_cjk(&work.metadata.title)
-        || work.metadata.authors.iter().any(|a| str_contains_cjk(a))
-    {
-        return true;
-    }
-
-    work.tree.iter().any(node_contains_cjk)
-}
-
-fn str_contains_cjk(s: &str) -> bool {
-    if s.is_ascii() {
-        return false;
-    }
-    s.chars().any(|ch| {
-        matches!(
-            ch as u32,
-            0x1100..=0x11FF
-                | 0x2E80..=0x9FFF
-                | 0xAC00..=0xD7AF
-                | 0xF900..=0xFAFF
-                | 0xFE30..=0xFE4F
-                | 0xFF00..=0xFFEF
-                | 0x20000..=0x2FA1F
-        )
-    })
-}
-
-fn node_contains_cjk(node: &LiteraryNode) -> bool {
-    if str_contains_cjk(&node.title) || node.blocks.iter().any(block_contains_cjk) {
-        return true;
-    }
-    node.children.iter().any(node_contains_cjk)
-}
-
-fn block_contains_cjk(block: &Block) -> bool {
-    match block {
-        Block::Paragraph { content, .. }
-        | Block::Heading { content, .. }
-        | Block::Preformatted { content, .. } => inlines_contain_cjk(content),
-        Block::SceneBreak => false,
-        Block::BlockQuote(blocks) => blocks.iter().any(block_contains_cjk),
-        Block::List { items, .. } => items.iter().any(|item| inlines_contain_cjk(item)),
-        Block::Table { headers, rows } => {
-            headers.iter().any(|h| inlines_contain_cjk(h))
-                || rows
-                    .iter()
-                    .any(|row| row.iter().any(|cell| inlines_contain_cjk(cell)))
-        }
-        Block::Image { alt, caption, .. } => {
-            str_contains_cjk(alt) || caption.as_deref().is_some_and(str_contains_cjk)
-        }
-    }
-}
-
-fn inlines_contain_cjk(inlines: &[Inline]) -> bool {
-    inlines.iter().any(|inline| match inline {
-        Inline::Text(s) | Inline::Superscript(s) | Inline::Subscript(s) => str_contains_cjk(s),
-        Inline::Ruby { base, annotation } => str_contains_cjk(base) || str_contains_cjk(annotation),
-        Inline::Emphasis(children) | Inline::Strong(children) | Inline::Footnote(children) => {
-            inlines_contain_cjk(children)
-        }
-        Inline::LineBreak => false,
-    })
-}
-
 fn tool_error_result(err: &McpToolError) -> Value {
     json!({
         "content": [{ "type": "text", "text": err.structured.message }],
@@ -719,31 +611,423 @@ pub(crate) fn json_rpc_error(
 }
 
 #[cfg(test)]
-mod cjk_detection_tests {
-    use super::str_contains_cjk;
+mod cjk_lazy_load_tests {
+    use std::fs;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use base64::Engine as _;
+    use quire_core::typeset::FontRegistry;
+    use serde_json::{Value, json};
+
+    use super::McpServer;
+    use crate::assets::system_fonts::LIBERATION_SERIF_REGULAR;
+    use crate::host::HostServices;
+
+    fn renamed_font_bytes(family: &str) -> Vec<u8> {
+        let src = LIBERATION_SERIF_REGULAR;
+        let names = [
+            (1u16, family.to_string()),
+            (2, "Regular".to_string()),
+            (4, family.to_string()),
+            (6, family.replace(' ', "")),
+        ];
+        let mut storage: Vec<u8> = Vec::new();
+        let mut records: Vec<u8> = Vec::new();
+        for (name_id, text) in &names {
+            let utf16: Vec<u8> = text.encode_utf16().flat_map(u16::to_be_bytes).collect();
+            for field in [
+                3u16,
+                1,
+                0x0409,
+                *name_id,
+                utf16.len() as u16,
+                storage.len() as u16,
+            ] {
+                records.extend_from_slice(&field.to_be_bytes());
+            }
+            storage.extend_from_slice(&utf16);
+        }
+        let mut name_table = Vec::new();
+        name_table.extend_from_slice(&0u16.to_be_bytes());
+        name_table.extend_from_slice(&(names.len() as u16).to_be_bytes());
+        name_table.extend_from_slice(&((6 + records.len()) as u16).to_be_bytes());
+        name_table.extend_from_slice(&records);
+        name_table.extend_from_slice(&storage);
+
+        let num_tables = u16::from_be_bytes([src[4], src[5]]) as usize;
+        let mut out = src.to_vec();
+        let rec = (0..num_tables)
+            .map(|i| 12 + i * 16)
+            .find(|&rec| &src[rec..rec + 4] == b"name")
+            .expect("bundled font has name table");
+        while !out.len().is_multiple_of(4) {
+            out.push(0);
+        }
+        let offset = out.len() as u32;
+        out.extend_from_slice(&name_table);
+        out[rec + 8..rec + 12].copy_from_slice(&offset.to_be_bytes());
+        out[rec + 12..rec + 16].copy_from_slice(&(name_table.len() as u32).to_be_bytes());
+        out
+    }
+
+    fn temp_host_with_cjk_tier(tag: &str, cjk_family: &str) -> (PathBuf, Arc<HostServices>) {
+        static SEQ: AtomicU64 = AtomicU64::new(1);
+        let n = SEQ.fetch_add(1, Ordering::Relaxed);
+        let root =
+            std::env::temp_dir().join(format!("quire-mcp-cjk-{tag}-{}-{n}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+
+        let mut base_fonts = FontRegistry::new();
+        assert!(base_fonts.add_font_bytes(LIBERATION_SERIF_REGULAR.to_vec()) > 0);
+        let mut cjk_fonts = FontRegistry::new();
+        assert!(
+            cjk_fonts
+                .add_system_font_bytes("NotoSerifCJK-Regular.ttf", renamed_font_bytes(cjk_family))
+                > 0
+        );
+
+        let host = Arc::new(HostServices::with_data_root_and_fonts(
+            root.clone(),
+            Arc::new(base_fonts),
+        ));
+        host.assets().set_test_cjk_fonts(Arc::new(cjk_fonts));
+        (root, host)
+    }
+
+    fn b64(bytes: &[u8]) -> String {
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    }
+
+    fn call_ok(server: &mut McpServer, name: &str, arguments: Value) -> Value {
+        let resp = server
+            .handle_parsed_value(
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": { "name": name, "arguments": arguments }
+                }),
+                None,
+            )
+            .expect("tool call response");
+        assert_eq!(
+            resp["result"]["isError"],
+            json!(false),
+            "tool {name} failed: {resp}"
+        );
+        let text = resp["result"]["content"][0]["text"]
+            .as_str()
+            .expect("tool result text");
+        serde_json::from_str(text).expect("tool JSON payload")
+    }
+
+    fn has_family_in_json(arr: &Value, expected: &str) -> bool {
+        arr.as_array().is_some_and(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .any(|f| f.eq_ignore_ascii_case(expected))
+        })
+    }
 
     #[test]
-    fn cjk_script_detector_ignores_latin_rtl_cyrillic_and_matches_cjk_planes() {
-        for non_cjk in [
-            "Plain ASCII prose and digits 12345.",
-            "Café résumé naïve über Straße — déjà vu",
-            "Ελληνικά и кириллица",
-            "العربية و עברית और हिन्दी ไทย বাংলা",
-        ] {
-            assert!(
-                !str_contains_cjk(non_cjk),
-                "non-CJK string falsely matched: {non_cjk:?}"
+    fn set_typography_dry_run_attaches_cjk_fonts_for_cjk_text_and_font_fields() {
+        let english_md = b"# Chapter One\n\nPlain English manuscript prose for binding.\n";
+
+        // 1. Dry run introducing CJK chrome text (`end_page_title`) attaches CJK fonts before compiling.
+        let (root1, host1) = temp_host_with_cjk_tier("dry-text", "Noto Serif CJK JP");
+        let mut server1 = McpServer::with_host(host1, false);
+        let opened = call_ok(
+            &mut server1,
+            "import_source",
+            json!({ "filename": "book.md", "base64_data": b64(english_md) }),
+        );
+        assert!(!server1.cjk_fonts_loaded);
+        assert!(!has_family_in_json(
+            &opened["loaded_font_families"],
+            "Noto Serif CJK JP"
+        ));
+
+        let _preview = call_ok(
+            &mut server1,
+            "set_typography",
+            json!({
+                "dry_run": true,
+                "patch": {
+                    "include_end_page": true,
+                    "end_page_title": "終章"
+                }
+            }),
+        );
+        assert!(
+            server1.cjk_fonts_loaded,
+            "dry_run with CJK text must attach CJK fonts before compiling"
+        );
+        assert!(
+            server1
+                .session
+                .font_families()
+                .iter()
+                .any(|f| f.eq_ignore_ascii_case("Noto Serif CJK JP"))
+        );
+        assert_eq!(
+            server1.session.project().unwrap().volumes[0]
+                .layout
+                .end_page_title,
+            None,
+            "dry_run must not mutate the open project"
+        );
+        let _ = fs::remove_dir_all(&root1);
+
+        // 2. Dry run introducing a CJK font attaches CJK fonts before compiling.
+        let (root2, host2) = temp_host_with_cjk_tier("dry-font", "Noto Serif CJK JP");
+        let mut server2 = McpServer::with_host(host2, false);
+        call_ok(
+            &mut server2,
+            "import_source",
+            json!({ "filename": "book.md", "base64_data": b64(english_md) }),
+        );
+        assert!(!server2.cjk_fonts_loaded);
+
+        let _preview = call_ok(
+            &mut server2,
+            "set_typography",
+            json!({
+                "dry_run": true,
+                "patch": { "font_family": "Noto Serif CJK JP" }
+            }),
+        );
+        assert!(server2.cjk_fonts_loaded);
+        assert!(
+            server2
+                .session
+                .font_families()
+                .iter()
+                .any(|f| f.eq_ignore_ascii_case("Noto Serif CJK JP"))
+        );
+        let _ = fs::remove_dir_all(&root2);
+    }
+
+    #[test]
+    fn apply_preset_attaches_cjk_fonts_before_validation_avoiding_false_missing_font_warning() {
+        let (root, host) = temp_host_with_cjk_tier("preset", "Noto Serif CJK JP");
+        let mut server = McpServer::with_host(host, false);
+        let english_md = b"# Chapter One\n\nPlain English manuscript prose.\n";
+        call_ok(
+            &mut server,
+            "import_source",
+            json!({ "filename": "book.md", "base64_data": b64(english_md) }),
+        );
+        assert!(!server.cjk_fonts_loaded);
+
+        let preset_json = json!({
+            "schema_version": 1,
+            "name": "Japanese Trade",
+            "layout": {
+                "font_family": "Noto Serif CJK JP"
+            }
+        })
+        .to_string();
+        let applied = call_ok(
+            &mut server,
+            "apply_preset",
+            json!({ "preset_json": preset_json }),
+        );
+        assert!(server.cjk_fonts_loaded);
+        let missing_font_warning = applied["structured_warnings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|w| w["code"] == "preset_font_not_loaded");
+        assert!(
+            !missing_font_warning,
+            "installed CJK system font must not trigger preset_font_not_loaded: {applied}"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn source_open_append_and_replace_handlers_report_refreshed_loaded_font_families() {
+        let english_md = b"# Chapter One\n\nPlain English chapter.\n";
+        let japanese_md = "# 第一章\n\n吾輩は猫である。名前はまだ無い。\n".as_bytes();
+
+        // 1. import_source
+        let (root1, host1) = temp_host_with_cjk_tier("src-import", "Noto Serif CJK JP");
+        let mut s1 = McpServer::with_host(Arc::clone(&host1), false);
+        let r1 = call_ok(
+            &mut s1,
+            "import_source",
+            json!({ "filename": "ja.md", "base64_data": b64(japanese_md) }),
+        );
+        assert!(
+            has_family_in_json(&r1["loaded_font_families"], "Noto Serif CJK JP"),
+            "import_source must refresh loaded_font_families: {r1}"
+        );
+
+        // Save archive & bookshelf entry for load_project_archive + open_from_bookshelf checks.
+        let archive_path = root1.join("ja.quire");
+        call_ok(
+            &mut s1,
+            "save_project_archive",
+            json!({ "output_path": archive_path.to_str().unwrap() }),
+        );
+        let saved_entry = call_ok(&mut s1, "save_to_bookshelf", json!({}));
+        let project_id = saved_entry["project_id"].as_str().unwrap().to_string();
+
+        // 5. load_project_archive on fresh server
+        let mut s_arch = McpServer::with_host(Arc::clone(&host1), false);
+        let r_arch = call_ok(
+            &mut s_arch,
+            "load_project_archive",
+            json!({ "path": archive_path.to_str().unwrap() }),
+        );
+        assert!(
+            has_family_in_json(&r_arch["loaded_font_families"], "Noto Serif CJK JP"),
+            "load_project_archive must refresh loaded_font_families: {r_arch}"
+        );
+
+        // 6. open_from_bookshelf on fresh server
+        let mut s_shelf = McpServer::with_host(Arc::clone(&host1), false);
+        let r_shelf = call_ok(
+            &mut s_shelf,
+            "open_from_bookshelf",
+            json!({ "project_id": project_id }),
+        );
+        assert!(
+            has_family_in_json(&r_shelf["loaded_font_families"], "Noto Serif CJK JP"),
+            "open_from_bookshelf must refresh loaded_font_families: {r_shelf}"
+        );
+        let _ = fs::remove_dir_all(&root1);
+
+        // 2. import_manuscripts
+        let (root2, host2) = temp_host_with_cjk_tier("src-combine", "Noto Serif CJK JP");
+        let mut s2 = McpServer::with_host(host2, false);
+        let r2 = call_ok(
+            &mut s2,
+            "import_manuscripts",
+            json!({
+                "files": [{ "filename": "ja.md", "base64_data": b64(japanese_md) }]
+            }),
+        );
+        assert!(
+            has_family_in_json(&r2["loaded_font_families"], "Noto Serif CJK JP"),
+            "import_manuscripts must refresh loaded_font_families: {r2}"
+        );
+        let _ = fs::remove_dir_all(&root2);
+
+        // 3. append_manuscript
+        let (root3, host3) = temp_host_with_cjk_tier("src-append", "Noto Serif CJK JP");
+        let mut s3 = McpServer::with_host(host3, false);
+        let r3_open = call_ok(
+            &mut s3,
+            "import_source",
+            json!({ "filename": "en.md", "base64_data": b64(english_md) }),
+        );
+        assert!(!has_family_in_json(
+            &r3_open["loaded_font_families"],
+            "Noto Serif CJK JP"
+        ));
+        let r3_append = call_ok(
+            &mut s3,
+            "append_manuscript",
+            json!({ "filename": "ja.md", "base64_data": b64(japanese_md) }),
+        );
+        assert!(
+            has_family_in_json(&r3_append["loaded_font_families"], "Noto Serif CJK JP"),
+            "append_manuscript must refresh loaded_font_families: {r3_append}"
+        );
+        let _ = fs::remove_dir_all(&root3);
+
+        // 4. apply_replace_manuscript
+        let (root4, host4) = temp_host_with_cjk_tier("src-replace", "Noto Serif CJK JP");
+        let mut s4 = McpServer::with_host(host4, false);
+        let r4_open = call_ok(
+            &mut s4,
+            "import_source",
+            json!({ "filename": "en.md", "base64_data": b64(english_md) }),
+        );
+        assert!(!has_family_in_json(
+            &r4_open["loaded_font_families"],
+            "Noto Serif CJK JP"
+        ));
+        let staged = call_ok(
+            &mut s4,
+            "stage_replace_manuscript",
+            json!({ "filename": "ja.md", "base64_data": b64(japanese_md) }),
+        );
+        let stage_id = staged["stage_id"].as_str().unwrap();
+        let source_digest = staged["source_digest"].as_str().unwrap();
+        let expected_ver = s4.session.state_version();
+        let r4_apply = call_ok(
+            &mut s4,
+            "apply_replace_manuscript",
+            json!({
+                "stage_id": stage_id,
+                "source_digest": source_digest,
+                "expected_state_version": expected_ver
+            }),
+        );
+        assert!(
+            has_family_in_json(&r4_apply["loaded_font_families"], "Noto Serif CJK JP"),
+            "apply_replace_manuscript must refresh loaded_font_families: {r4_apply}"
+        );
+        let _ = fs::remove_dir_all(&root4);
+    }
+
+    #[test]
+    fn font_removal_and_sync_library_reset_cjk_checked_state_version() {
+        // Use a non-CJK-hinted family name so the initial check passes while the user font is
+        // present, then triggers the lazy CJK tier only once that user font is removed.
+        let family = "Studio Custom Tier";
+        let (root, host) = temp_host_with_cjk_tier("reset-ver", family);
+        let mut server_a = McpServer::with_host(Arc::clone(&host), false);
+        let mut server_b = McpServer::with_host(Arc::clone(&host), false);
+
+        call_ok(
+            &mut server_a,
+            "register_font",
+            json!({
+                "filename": "StudioCustomTier.ttf",
+                "base64_data": b64(&renamed_font_bytes(family))
+            }),
+        );
+        server_b.sync_library();
+
+        let english_md = b"# Chapter One\n\nPlain English text.\n";
+        for s in [&mut server_a, &mut server_b] {
+            call_ok(
+                s,
+                "import_source",
+                json!({ "filename": "book.md", "base64_data": b64(english_md) }),
             );
+            call_ok(
+                s,
+                "set_typography",
+                json!({ "patch": { "font_family": family } }),
+            );
+            assert!(!s.cjk_fonts_loaded);
+            assert!(s.cjk_checked_state_version.is_some());
         }
-        for cjk in [
-            "日本語の小説",
-            "ひらがな",
-            "カタカナ",
-            "中文排版測試",
-            "한국어 소설",
-            "Ext-B ideograph \u{20000} test",
-        ] {
-            assert!(str_contains_cjk(cjk), "CJK string failed to match: {cjk:?}");
-        }
+
+        // Removing the font on session A must reset its cached state version so re-checking at
+        // the unchanged project state_version now discovers the missing family and loads CJK tier.
+        call_ok(
+            &mut server_a,
+            "remove_local_asset",
+            json!({ "category": "fonts", "asset_id": "StudioCustomTier.ttf" }),
+        );
+        assert_eq!(server_a.cjk_checked_state_version, None);
+        assert!(server_a.ensure_cjk_fonts_if_needed(&[], false));
+        assert!(server_a.cjk_fonts_loaded);
+
+        // Syncing sibling session B must also reset its cached state version after font reload.
+        server_b.sync_library();
+        assert_eq!(server_b.cjk_checked_state_version, None);
+        assert!(server_b.ensure_cjk_fonts_if_needed(&[], false));
+        assert!(server_b.cjk_fonts_loaded);
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

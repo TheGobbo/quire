@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { type ChildProcess, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
@@ -32,9 +32,29 @@ function pickFreePort(): Promise<number> {
   });
 }
 
-async function waitForHealth(url: string, timeoutMs = 30_000): Promise<void> {
+async function waitForHealth(
+  url: string,
+  child: ChildProcess,
+  getStderr: () => string,
+  getSpawnError: () => Error | null,
+  timeoutMs = 30_000,
+): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
+    const spawnErr = getSpawnError();
+    if (spawnErr) {
+      throw new Error(`Failed to spawn Local Native E2E server: ${spawnErr.message}`, {
+        cause: spawnErr,
+      });
+    }
+    if (child.exitCode !== null || child.signalCode !== null) {
+      const status =
+        child.exitCode !== null ? `code ${child.exitCode}` : `signal ${child.signalCode}`;
+      const tail = getStderr().trim().slice(-2000);
+      throw new Error(
+        `Local Native E2E server at ${url} exited early (${status})${tail ? `\nquire serve stderr:\n${tail}` : ''}`,
+      );
+    }
     try {
       const resp = await fetch(`${url}/health`);
       if (resp.ok) return;
@@ -133,17 +153,32 @@ export const test = base.extend<
       const url = `http://127.0.0.1:${port}`;
       const child = spawn(NATIVE_BIN, ['serve', '--host', '127.0.0.1', '--port', String(port)], {
         env: { ...process.env, QUIRE_DATA_DIR: dataDir },
-        stdio: ['ignore', 'pipe', 'pipe'],
+        stdio: ['ignore', 'ignore', 'pipe'],
+      });
+      let spawnError: Error | null = null;
+      child.once('error', (err) => {
+        spawnError = err;
       });
       let stderr = '';
       child.stderr?.on('data', (chunk: Buffer) => {
         stderr += chunk.toString('utf8');
+        if (stderr.length > 16_384) {
+          stderr = stderr.slice(-16_384);
+        }
       });
       try {
-        await waitForHealth(url);
+        await waitForHealth(
+          url,
+          child,
+          () => stderr,
+          () => spawnError,
+        );
         await use(url);
       } catch (err) {
-        if (stderr.trim()) {
+        if (
+          stderr.trim() &&
+          !(err instanceof Error && err.message.includes('quire serve stderr:'))
+        ) {
           throw new Error(
             `${err instanceof Error ? err.message : String(err)}\nquire serve stderr:\n${stderr}`,
             { cause: err },
@@ -151,17 +186,21 @@ export const test = base.extend<
         }
         throw err;
       } finally {
-        child.kill('SIGTERM');
-        await new Promise<void>((resolve) => {
-          const timer = setTimeout(() => {
-            child.kill('SIGKILL');
-            resolve();
-          }, 3_000);
-          child.once('exit', () => {
-            clearTimeout(timer);
-            resolve();
+        if (child.exitCode === null && child.signalCode === null) {
+          child.kill('SIGTERM');
+          await new Promise<void>((resolve) => {
+            const timer = setTimeout(() => {
+              if (child.exitCode === null && child.signalCode === null) {
+                child.kill('SIGKILL');
+              }
+              resolve();
+            }, 3_000);
+            child.once('exit', () => {
+              clearTimeout(timer);
+              resolve();
+            });
           });
-        });
+        }
         fs.rmSync(dataDir, { recursive: true, force: true });
       }
     },

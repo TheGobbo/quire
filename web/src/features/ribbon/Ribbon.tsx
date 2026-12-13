@@ -1,7 +1,7 @@
 import {
   lazy,
   type ReactNode,
-  Suspense,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -14,10 +14,11 @@ import styles from '@/components/studio.module.css';
 import { TutorialToggle } from '@/features/tutorial/TutorialToggle';
 import { type MessageKey, useI18n } from '@/i18n';
 import { suspendedModalOf } from '@/state/store/helpers';
-import { type RibbonTabId, useStudioShallow } from '@/state/studioStore';
+import { type RibbonTabId, useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import { ChevronUp, FolderOpen, FolderTree, Pencil, Printer, Type } from '@/ui/icons';
 import {
   flushFocusedNumberInput,
+  LazySlot,
   QPendingSpinner,
   QSheet,
   QTabs,
@@ -66,6 +67,13 @@ const TABS: { id: RibbonTabId; label: MessageKey; icon: ReactNode }[] = [
  */
 export function Ribbon() {
   const { locale, t, tp, formatNumber } = useI18n();
+  const store = useStudioStoreApi();
+  const notifyLoadError = useCallback(() => {
+    store.getState().pushToast('danger', t('errorBoundary.title'), {
+      label: t('errorBoundary.reload'),
+      onClick: () => window.location.reload(),
+    });
+  }, [store, t]);
   const {
     structure,
     isPdfProject,
@@ -158,6 +166,8 @@ export function Ribbon() {
     }
   }, [isPhone, ribbonSheetOpen, setRibbonSheetOpen]);
 
+  const typesetCompiling = ribbonTab === 'typeset' && compileState === 'compiling';
+
   // Dynamic font-metrics guard: if any desktop ribbon command label still overflows two lines or
   // its 82px box after static formatting, widen that command to --q-ribbon-btn-w-wide.
   useLayoutEffect(() => {
@@ -212,7 +222,7 @@ export function Ribbon() {
     return () => {
       cancelled = true;
     };
-  }, [isPhone, ribbonCollapsed, ribbonTab, locale, hasStructure]);
+  }, [isPhone, ribbonCollapsed, ribbonTab, locale, hasStructure, typesetCompiling]);
 
   const activeEstimate = structure?.volumes.find((v) => v.volume_id === activeVolumeId);
   const pages =
@@ -294,14 +304,26 @@ export function Ribbon() {
         />
       )}
       {bookOptionsMounted && (
-        <Suspense fallback={null}>
+        <LazySlot
+          resetKey={bookOptionsMounted}
+          onError={() => {
+            store.getState().setBookOptionsOpen(false);
+            notifyLoadError();
+          }}
+        >
           <BookOptionsDialog fontFamilies={fontFamilies} />
-        </Suspense>
+        </LazySlot>
       )}
       {imposeOptionsMounted && (
-        <Suspense fallback={null}>
+        <LazySlot
+          resetKey={imposeOptionsMounted}
+          onError={() => {
+            store.getState().setImposeOptionsOpen(false);
+            notifyLoadError();
+          }}
+        >
           <ImposeOptionsDialog />
-        </Suspense>
+        </LazySlot>
       )}
 
       <QTabs<RibbonTabId>

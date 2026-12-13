@@ -19,6 +19,21 @@ initPwaInstallMonitor();
 if ('serviceWorker' in navigator && import.meta.env.PROD && window.location.protocol === 'https:') {
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('/sw.js').catch(() => {});
+    const pathname = window.location.pathname;
+    if (pathname !== '/' && pathname !== '/index.html') {
+      void navigator.serviceWorker.ready
+        .then((reg) => {
+          const warm = () => {
+            reg.active?.postMessage({ type: 'QUIRE_WARM_STUDIO' });
+          };
+          if (typeof window.requestIdleCallback === 'function') {
+            window.requestIdleCallback(warm, { timeout: 4000 });
+          } else {
+            window.setTimeout(warm, 2000);
+          }
+        })
+        .catch(() => {});
+    }
   });
 }
 

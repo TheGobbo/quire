@@ -58,56 +58,98 @@ function isWasmResponse(resp: Response): boolean {
   return (resp.headers.get('content-type') ?? '').toLowerCase().includes('application/wasm');
 }
 
+function responseContentLength(resp: Response): number {
+  const contentLength = Number(resp.headers.get('content-length') ?? 0);
+  return Number.isFinite(contentLength) && contentLength > 0 ? contentLength : 0;
+}
+
+async function evictCachedWasm(): Promise<void> {
+  if (typeof self.caches === 'undefined') return;
+  try {
+    const names = await self.caches.keys();
+    await Promise.all(
+      names.map(async (name) => {
+        try {
+          const cache = await self.caches.open(name);
+          await cache.delete(WASM_BINARY_URL.href);
+        } catch {
+          // Best-effort cache eviction.
+        }
+      }),
+    );
+  } catch {
+    // Ignore Cache Storage unavailability.
+  }
+}
+
+async function instantiateStreamingResponse(resp: Response): Promise<void> {
+  const total = responseContentLength(resp);
+  self.postMessage({
+    type: 'boot-progress',
+    loaded: total,
+    total,
+    phase: 'compiling',
+  });
+  await initWasm({ module_or_path: resp });
+}
+
 /**
  * Streams the WASM binary directly into `WebAssembly.instantiateStreaming` using an unmodified
  * Cache Storage or network `Response` (never teeing or cloning the stream) so Blink's zero-copy
- * streaming compiler and V8's persistent compiled-code cache stay active.
+ * streaming compiler and V8's persistent compiled-code cache stay active. If a cached or initial
+ * response has an invalid MIME type or fails compilation, evicts Cache Storage and retries once
+ * bypassing HTTP cache before falling back to ArrayBuffer compilation.
  */
 async function initWasmWithProgress(): Promise<void> {
-  try {
-    if (typeof caches !== 'undefined') {
-      const cached = await caches.match(WASM_BINARY_URL.href).catch(() => undefined);
-      if (cached && cached.ok && isWasmResponse(cached)) {
-        const contentLength = Number(cached.headers.get('content-length') ?? 0);
-        const total = Number.isFinite(contentLength) && contentLength > 0 ? contentLength : 0;
-        self.postMessage({
-          type: 'boot-progress',
-          loaded: total,
-          total,
-          phase: 'compiling',
-        });
-        await initWasm({ module_or_path: cached });
-        return;
+  if (typeof self.caches !== 'undefined') {
+    const cached = await self.caches.match(WASM_BINARY_URL.href).catch(() => undefined);
+    if (cached) {
+      if (cached.ok && isWasmResponse(cached)) {
+        try {
+          await instantiateStreamingResponse(cached);
+          return;
+        } catch {
+          await evictCachedWasm();
+        }
+      } else {
+        await evictCachedWasm();
       }
     }
-
-    self.postMessage({
-      type: 'boot-progress',
-      loaded: 0,
-      total: 0,
-      phase: 'downloading',
-    });
-    const resp = await fetch(WASM_BINARY_URL);
-    if (!resp.ok) {
-      await initWasm();
-      return;
-    }
-    const contentLength = Number(resp.headers.get('content-length') ?? 0);
-    const total = Number.isFinite(contentLength) && contentLength > 0 ? contentLength : 0;
-    self.postMessage({
-      type: 'boot-progress',
-      loaded: total,
-      total,
-      phase: 'compiling',
-    });
-    if (!isWasmResponse(resp)) {
-      await initWasm({ module_or_path: await resp.arrayBuffer() });
-      return;
-    }
-    await initWasm({ module_or_path: resp });
-  } catch {
-    await initWasm();
   }
+
+  self.postMessage({
+    type: 'boot-progress',
+    loaded: 0,
+    total: 0,
+    phase: 'downloading',
+  });
+  try {
+    const resp = await fetch(WASM_BINARY_URL);
+    if (resp.ok && isWasmResponse(resp)) {
+      await instantiateStreamingResponse(resp);
+      return;
+    }
+  } catch {
+    // Fall through to cache eviction and reload retry below.
+  }
+
+  await evictCachedWasm();
+  const fresh = await fetch(WASM_BINARY_URL, { cache: 'reload' });
+  if (!fresh.ok) {
+    throw new Error(`Failed to fetch WASM binary (HTTP ${fresh.status})`);
+  }
+  const total = responseContentLength(fresh);
+  self.postMessage({
+    type: 'boot-progress',
+    loaded: total,
+    total,
+    phase: 'compiling',
+  });
+  if (isWasmResponse(fresh)) {
+    await initWasm({ module_or_path: fresh });
+    return;
+  }
+  await initWasm({ module_or_path: await fresh.arrayBuffer() });
 }
 
 let session: WasmQuireSession | null = null;
@@ -472,6 +514,9 @@ async function handleCall(
     }
     case 'getCompiledPdf': {
       const [volumeId] = args as [number];
+      if (!s.has_project()) {
+        throw new QuireError('No project is currently loaded', 'no_project');
+      }
       const pdfBytes = s.compiled_pdf(volumeId);
       return { value: pdfBytes, transfer: [pdfBytes.buffer] };
     }

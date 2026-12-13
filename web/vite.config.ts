@@ -18,11 +18,13 @@ const workspace = readWorkspaceMeta();
  */
 const SITE_ORIGIN = workspace.homepage;
 
+const STUDIO_LOCALES_DIR = path.join(__dirname, 'src/i18n/locales');
+
 /**
  * Collects only the lightweight critical entry `/assets/*` files referenced by the built HTML
  * shells (`index.html` and `studio.html`). Heavy or on-demand assets (WASM binary, PDF.js and its
  * worker, non-English locale catalogs, and lazy dialog chunks) stay out of eager install
- * precaching and are cached on first use by `sw.js`'s cache-first `/assets/` handler.
+ * precaching so `/` landing visits remain fast.
  */
 function collectEntryPrecacheAssets(distDir: string, assetsDir: string): string[] {
   const existing = new Set(fs.readdirSync(assetsDir));
@@ -41,10 +43,48 @@ function collectEntryPrecacheAssets(distDir: string, assetsDir: string): string[
   return Array.from(selected).sort();
 }
 
+function isNonEnglishLocaleChunk(filename: string, nonEnglishLocales: readonly string[]): boolean {
+  return nonEnglishLocales.some((code) => {
+    const prefix = `${code}-`;
+    return (
+      filename.startsWith(prefix) &&
+      filename.endsWith('.js') &&
+      /^[A-Za-z0-9_-]+$/.test(filename.slice(prefix.length, -3))
+    );
+  });
+}
+
 /**
- * Stamps a unique per-build cache name (hashed over the full `dist/` tree) and the critical entry
- * `/assets/*` list into `dist/sw.js` so deploys rotate caches cleanly without forcing an eager
- * multi-megabyte install download of WASM, PDF.js, or unused locale bundles.
+ * Collects all Studio assets (entry chunks, worker, WASM binary, PDF.js worker, and lazy Studio
+ * JS/CSS/media chunks) for idle background warming once Studio boots, excluding source maps and
+ * non-English locale catalogs (cached on demand when selected).
+ */
+export function collectStudioWarmAssets(
+  assetsDir: string,
+  localesDir = STUDIO_LOCALES_DIR,
+): string[] {
+  const nonEnglishLocales = fs.existsSync(localesDir)
+    ? fs
+        .readdirSync(localesDir)
+        .filter((f) => f.endsWith('.json') && f !== 'en.json')
+        .map((f) => f.slice(0, -'.json'.length))
+    : ['de', 'es', 'fr', 'pt-BR'];
+  return fs
+    .readdirSync(assetsDir, { withFileTypes: true })
+    .filter(
+      (entry) =>
+        entry.isFile() &&
+        !entry.name.endsWith('.map') &&
+        !isNonEnglishLocaleChunk(entry.name, nonEnglishLocales),
+    )
+    .map((entry) => `/assets/${entry.name}`)
+    .sort();
+}
+
+/**
+ * Stamps a unique per-build cache name (hashed over the full `dist/` tree), the critical entry
+ * `/assets/*` precache list, and the idle Studio warm list into `dist/sw.js` so deploys rotate
+ * caches cleanly without forcing an eager multi-megabyte install download on `/` landing visits.
  */
 function quireSwPrecachePlugin(): Plugin {
   return {
@@ -57,6 +97,7 @@ function quireSwPrecachePlugin(): Plugin {
       if (!fs.existsSync(swPath) || !fs.existsSync(assetsDir)) return;
 
       const assetFiles = collectEntryPrecacheAssets(distDir, assetsDir);
+      const warmFiles = collectStudioWarmAssets(assetsDir);
       const hasher = crypto.createHash('sha256');
       const walkHash = (relDir: string) => {
         const abs = path.join(distDir, relDir);
@@ -88,6 +129,10 @@ function quireSwPrecachePlugin(): Plugin {
       sw = sw.replace(
         '/* __QUIRE_PRECACHE_ASSETS__ */',
         assetFiles.map((url) => JSON.stringify(url)).join(',\n  '),
+      );
+      sw = sw.replace(
+        '/* __QUIRE_STUDIO_WARM_ASSETS__ */',
+        warmFiles.map((url) => JSON.stringify(url)).join(',\n  '),
       );
       fs.writeFileSync(swPath, sw, 'utf8');
     },

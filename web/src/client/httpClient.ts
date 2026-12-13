@@ -324,6 +324,7 @@ export class LocalHttpQuireClient implements QuireClient {
   private memoryProfile: MemoryProfile = 'balanced';
   private maxCompilePagesOverride: number | null = null;
   private compiledPdfUrls = new Map<number, string>();
+  private closeGen = 0;
   private sessionLostListeners = new Set<(rawError: string) => void>();
   private lastNotifiedExpiredSid: string | null | undefined = undefined;
   private rpcSeq = 1;
@@ -451,6 +452,7 @@ export class LocalHttpQuireClient implements QuireClient {
       return this.applySessionLimits(limits, false);
     }
     this.readToolResult('set_session_limits', outcome.response);
+    this.invalidateCompiledUrlsForTool('set_session_limits', limits as Record<string, unknown>);
   }
 
   async setMaxCompilePagesOverride(maxPages: number | null): Promise<void> {
@@ -486,6 +488,7 @@ export class LocalHttpQuireClient implements QuireClient {
   }
 
   async closeProject(): Promise<void> {
+    this.closeGen += 1;
     this.compiledPdfUrls.clear();
     if (!this.sessionId) return;
     const resp = await request(`${this.baseUrl}/api/close`, {
@@ -499,6 +502,7 @@ export class LocalHttpQuireClient implements QuireClient {
   }
 
   async dispose(): Promise<void> {
+    this.closeGen += 1;
     this.compiledPdfUrls.clear();
     this.sessionLostListeners.clear();
     if (!this.sessionId) return;
@@ -586,9 +590,17 @@ export class LocalHttpQuireClient implements QuireClient {
         if (!args.dry_run) this.compiledPdfUrls.clear();
         break;
       case 'set_typography': {
-        const volId = typeof args.volume_id === 'number' ? args.volume_id : null;
-        if (volId !== null) this.compiledPdfUrls.delete(volId);
-        else this.compiledPdfUrls.clear();
+        if (!args.dry_run) {
+          const volId = typeof args.volume_id === 'number' ? args.volume_id : null;
+          if (volId !== null) this.compiledPdfUrls.delete(volId);
+          else this.compiledPdfUrls.clear();
+        }
+        break;
+      }
+      case 'set_session_limits': {
+        if (args.memory_profile === 'low_memory') {
+          this.compiledPdfUrls.clear();
+        }
         break;
       }
       case 'set_imposition': {
@@ -678,8 +690,14 @@ export class LocalHttpQuireClient implements QuireClient {
     return json.upload_id;
   }
 
-  private async fetchBinary(url: string): Promise<Uint8Array> {
+  private async fetchBinary(url: string, expectedCloseGen?: number): Promise<Uint8Array> {
+    if (expectedCloseGen !== undefined && this.closeGen !== expectedCloseGen) {
+      throw new QuireError('Project closed', 'no_project');
+    }
     await this.waitForSessionReady();
+    if (expectedCloseGen !== undefined && this.closeGen !== expectedCloseGen) {
+      throw new QuireError('Project closed', 'no_project');
+    }
     const sentSid = this.sessionId;
     const target = url.startsWith('http') ? url : `${this.baseUrl}${url}`;
     const resp = await request(target, { headers: this.headers() });
@@ -688,6 +706,9 @@ export class LocalHttpQuireClient implements QuireClient {
       if (isSessionExpiredError(resp.status, raw)) {
         await this.initializeSession(sentSid);
         throw this.sessionLost(sentSid);
+      }
+      if (expectedCloseGen !== undefined && this.closeGen !== expectedCloseGen) {
+        throw new QuireError('Project closed', 'no_project');
       }
       throw new Error(`Download failed (${resp.status})`);
     }
@@ -1101,11 +1122,15 @@ export class LocalHttpQuireClient implements QuireClient {
   }
 
   async exportBookAssetsZip(): Promise<Uint8Array> {
+    const gen = this.closeGen;
     const res = await this.callTool<{ download_url?: string }>('export_book_assets_zip');
+    if (this.closeGen !== gen) {
+      throw new QuireError('Project closed', 'no_project');
+    }
     if (!res.download_url) {
       throw new Error('Server did not return illustrations ZIP download_url');
     }
-    return this.fetchBinary(res.download_url);
+    return this.fetchBinary(res.download_url, gen);
   }
 
   private async fetchAssetBytes(
@@ -1236,7 +1261,11 @@ export class LocalHttpQuireClient implements QuireClient {
     volumeId: number,
     opts?: { fetchPdf?: boolean },
   ): Promise<{ diagnostics: BookDiagnostics; pdfBytes: Uint8Array | null }> {
+    const gen = this.closeGen;
     const diag = await this.callTool<BookDiagnostics>('compile_book', { volume_id: volumeId });
+    if (this.closeGen !== gen) {
+      throw new QuireError('Project closed', 'no_project');
+    }
     if (diag.download_url) {
       this.compiledPdfUrls.set(volumeId, diag.download_url);
     }
@@ -1246,18 +1275,33 @@ export class LocalHttpQuireClient implements QuireClient {
     if (!diag.download_url) {
       throw new Error('Server did not return compile_book download_url');
     }
-    const pdfBytes = await this.fetchBinary(diag.download_url);
+    const pdfBytes = await this.fetchBinary(diag.download_url, gen);
     return { diagnostics: diag, pdfBytes };
   }
 
   async getCompiledPdf(volumeId: number): Promise<Uint8Array> {
+    const gen = this.closeGen;
     const cachedUrl = this.compiledPdfUrls.get(volumeId);
     if (cachedUrl) {
       try {
-        return await this.fetchBinary(cachedUrl);
-      } catch {
+        return await this.fetchBinary(cachedUrl, gen);
+      } catch (err) {
+        if (this.closeGen !== gen) {
+          throw new QuireError('Project closed', 'no_project');
+        }
+        if (
+          err instanceof QuireError &&
+          (err.code === 'session_expired' ||
+            err.code === 'network_error' ||
+            err.code === 'no_project')
+        ) {
+          throw err;
+        }
         this.compiledPdfUrls.delete(volumeId);
       }
+    }
+    if (this.closeGen !== gen) {
+      throw new QuireError('Project closed', 'no_project');
     }
     const { pdfBytes } = await this.compileBook(volumeId);
     if (!pdfBytes) {
@@ -1267,6 +1311,7 @@ export class LocalHttpQuireClient implements QuireClient {
   }
 
   async imposePdf(volumeId: number, signatureIndex?: number): Promise<ImposedOutput> {
+    const gen = this.closeGen;
     const args: Record<string, unknown> = { volume_id: volumeId };
     if (signatureIndex !== undefined) {
       args.signature_index = signatureIndex;
@@ -1279,10 +1324,13 @@ export class LocalHttpQuireClient implements QuireClient {
       structured_warnings?: StructuredWarning[];
       plan: ImposedOutput['plan'];
     }>('impose_pdf', args);
+    if (this.closeGen !== gen) {
+      throw new QuireError('Project closed', 'no_project');
+    }
     if (!res.download_url) {
       throw new Error('Server did not return imposed PDF download_url');
     }
-    const pdfBytes = await this.fetchBinary(res.download_url);
+    const pdfBytes = await this.fetchBinary(res.download_url, gen);
     return {
       pdfBytes,
       outputPdfPages: res.output_pdf_pages,
@@ -1294,33 +1342,42 @@ export class LocalHttpQuireClient implements QuireClient {
   }
 
   async calibrationSheetPdf(volumeId?: number): Promise<Uint8Array> {
+    const gen = this.closeGen;
     const args: Record<string, unknown> = {};
     if (volumeId !== undefined) args.volume_id = volumeId;
     const res = await this.callTool<{ download_url?: string }>(
       'generate_calibration_sheet',
       args,
     );
+    if (this.closeGen !== gen) {
+      throw new QuireError('Project closed', 'no_project');
+    }
     if (!res.download_url) {
       throw new Error('Server did not return calibration download_url');
     }
-    return this.fetchBinary(res.download_url);
+    return this.fetchBinary(res.download_url, gen);
   }
 
   async exportAllSignaturesZip(volumeId: number): Promise<Uint8Array> {
+    const gen = this.closeGen;
     const res = await this.callTool<{ download_url?: string }>('impose_pdf', {
       volume_id: volumeId,
       all_signatures_zip: true,
     });
+    if (this.closeGen !== gen) {
+      throw new QuireError('Project closed', 'no_project');
+    }
     if (!res.download_url) {
       throw new Error('Server did not return signatures ZIP download_url');
     }
-    return this.fetchBinary(res.download_url);
+    return this.fetchBinary(res.download_url, gen);
   }
 
   async exportTestPrintPdf(
     volumeId: number,
     opts: { nodeId?: number; page: number; imposedSheet: boolean },
   ): Promise<Uint8Array> {
+    const gen = this.closeGen;
     const args: Record<string, unknown> = {
       volume_id: volumeId,
       page: opts.page,
@@ -1328,22 +1385,29 @@ export class LocalHttpQuireClient implements QuireClient {
     };
     if (opts.nodeId !== undefined) args.node_id = opts.nodeId;
     const res = await this.callTool<{ download_url?: string }>('export_test_print', args);
+    if (this.closeGen !== gen) {
+      throw new QuireError('Project closed', 'no_project');
+    }
     if (!res.download_url) {
       throw new Error('Server did not return test print download_url');
     }
-    return this.fetchBinary(res.download_url);
+    return this.fetchBinary(res.download_url, gen);
   }
 
   async exportProjectArchiveWithReport(): Promise<ExportedArchive> {
+    const gen = this.closeGen;
     const res = await this.callTool<{
       download_url?: string;
       warnings?: string[];
       structured_warnings?: StructuredWarning[];
     }>('save_project_archive', { include_system_fonts: true });
+    if (this.closeGen !== gen) {
+      throw new QuireError('Project closed', 'no_project');
+    }
     if (!res.download_url) {
       throw new Error('Server did not return archive download_url');
     }
-    const bytes = await this.fetchBinary(res.download_url);
+    const bytes = await this.fetchBinary(res.download_url, gen);
     return {
       bytes,
       warnings: res.warnings ?? [],
@@ -1354,16 +1418,21 @@ export class LocalHttpQuireClient implements QuireClient {
   async exportProjectArchive(): Promise<Uint8Array> {
     // Local browser draft snapshots stay on the same machine where OS fonts are installed;
     // omit OS system fonts so background autosaves stay lightweight.
+    const gen = this.closeGen;
     const res = await this.callTool<{ download_url?: string }>('save_project_archive', {
       include_system_fonts: false,
     });
+    if (this.closeGen !== gen) {
+      throw new QuireError('Project closed', 'no_project');
+    }
     if (!res.download_url) {
       throw new Error('Server did not return archive download_url');
     }
-    return this.fetchBinary(res.download_url);
+    return this.fetchBinary(res.download_url, gen);
   }
 
   async exportManuscript(args: ExportManuscriptInput): Promise<ExportedManuscript> {
+    const gen = this.closeGen;
     const payload: Record<string, unknown> = { format: args.format };
     if (args.scope !== undefined) payload.scope = args.scope;
     if (args.volume_id !== undefined && args.volume_id !== null) payload.volume_id = args.volume_id;
@@ -1389,10 +1458,13 @@ export class LocalHttpQuireClient implements QuireClient {
       warnings?: string[];
       structured_warnings?: StructuredWarning[];
     }>('export_manuscript', payload);
+    if (this.closeGen !== gen) {
+      throw new QuireError('Project closed', 'no_project');
+    }
     if (!res.download_url) {
       throw new Error('Server did not return manuscript export download_url');
     }
-    const bytes = await this.fetchBinary(res.download_url);
+    const bytes = await this.fetchBinary(res.download_url, gen);
     return {
       format: res.format ?? args.format,
       filename: res.filename,

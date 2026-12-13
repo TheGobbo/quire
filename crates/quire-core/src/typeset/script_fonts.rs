@@ -5,9 +5,12 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
+use crate::export::{CraftPreset, MAX_PRESET_JSON_BYTES, PresetDropCapSpec};
 use crate::model::{
-    Block, Inline, LayoutSpec, LiteraryNode, PhysicalBook, Work, primary_lang_subtag,
+    AddedPage, Block, DropCapStyle, Inline, LayoutSpec, LiteraryNode, PhysicalBook, Project,
+    ProjectSource, Work, primary_lang_subtag,
 };
+use crate::session::TypographyPatch;
 
 use super::fonts::FontRegistry;
 use super::markup::{escape_typst_string, resolve_end_page_lines_for_work};
@@ -1002,6 +1005,352 @@ pub(crate) fn resolve_volume_font_stack(
     }
 }
 
+/// Returns `true` when `s` contains any CJK ideograph, Kana, Hangul, CJK punctuation, or
+/// fullwidth character across the BMP, Kana Extended, CJK Extensions B through H, and Hangul
+/// Jamo Extended-A/B blocks.
+pub fn str_contains_cjk(s: &str) -> bool {
+    if s.is_ascii() {
+        return false;
+    }
+    s.chars().any(|ch| {
+        matches!(
+            ch as u32,
+            0x1100..=0x11FF
+                | 0x2E80..=0x9FFF
+                | 0xA960..=0xA97F
+                | 0xAC00..=0xD7AF
+                | 0xD7B0..=0xD7FF
+                | 0xF900..=0xFAFF
+                | 0xFE30..=0xFE4F
+                | 0xFF00..=0xFFEF
+                | 0x1B000..=0x1B2FF
+                | 0x20000..=0x2FA1F
+                | 0x30000..=0x323AF
+        )
+    })
+}
+
+/// Returns `true` when a BCP-47 language tag selects a Chinese, Japanese, or Korean script.
+pub fn is_cjk_language(lang: &str) -> bool {
+    script_for_lang(lang)
+        .is_some_and(|p| matches!(p.script, Script::Han | Script::Kana | Script::Hangul))
+}
+
+/// Returns `true` when a font family name is a known CJK typeface or contains CJK characters.
+pub fn font_family_hints_cjk(family: &str) -> bool {
+    let trimmed = family.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if str_contains_cjk(trimmed) {
+        return true;
+    }
+    if SCRIPTS
+        .iter()
+        .filter(|p| {
+            matches!(
+                p.script,
+                Script::Han | Script::Kana | Script::Hangul | Script::HanPlane2
+            )
+        })
+        .any(|p| {
+            p.fonts.iter().any(|f| f.eq_ignore_ascii_case(trimmed))
+                || p.cjk_fonts
+                    .iter()
+                    .any(|(_, fams)| fams.iter().any(|f| f.eq_ignore_ascii_case(trimmed)))
+        })
+    {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    [
+        "cjk",
+        "mincho",
+        "meiryo",
+        "hiragino",
+        "simsun",
+        "simhei",
+        "mingliu",
+        "songti",
+        "heiti",
+        "kaiti",
+        "fangsong",
+        "batang",
+        "gulim",
+        "dotum",
+        "malgun",
+        "source han",
+        "hanamin",
+        "hanazono",
+        "plangothic",
+        "babelstone han",
+        "ipamj",
+        "ipagothic",
+        "ipapgothic",
+        "jigmo",
+        "yu gothic",
+        "ms gothic",
+        "ms pgothic",
+        "apple sd gothic",
+        "nanumgothic",
+        "nanum gothic",
+        "nanummyeongjo",
+        "nanum myeongjo",
+        "noto serif sc",
+        "noto serif tc",
+        "noto serif hk",
+        "noto serif jp",
+        "noto serif kr",
+        "noto sans sc",
+        "noto sans tc",
+        "noto sans hk",
+        "noto sans jp",
+        "noto sans kr",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+fn added_page_contains_cjk(page: &AddedPage) -> bool {
+    str_contains_cjk(&page.name)
+        || page.heading.as_deref().is_some_and(str_contains_cjk)
+        || page.text.as_deref().is_some_and(str_contains_cjk)
+        || page.source.as_deref().is_some_and(str_contains_cjk)
+}
+
+fn inlines_contain_cjk(inlines: &[Inline]) -> bool {
+    inlines.iter().any(|inline| match inline {
+        Inline::Text(s) | Inline::Superscript(s) | Inline::Subscript(s) => str_contains_cjk(s),
+        Inline::Ruby { base, annotation } => str_contains_cjk(base) || str_contains_cjk(annotation),
+        Inline::Emphasis(children) | Inline::Strong(children) | Inline::Footnote(children) => {
+            inlines_contain_cjk(children)
+        }
+        Inline::LineBreak => false,
+    })
+}
+
+fn block_contains_cjk(block: &Block) -> bool {
+    match block {
+        Block::Paragraph { content, .. }
+        | Block::Heading { content, .. }
+        | Block::Preformatted { content, .. } => inlines_contain_cjk(content),
+        Block::SceneBreak => false,
+        Block::BlockQuote(blocks) => blocks.iter().any(block_contains_cjk),
+        Block::List { items, .. } => items.iter().any(|item| inlines_contain_cjk(item)),
+        Block::Table { headers, rows } => {
+            headers.iter().any(|h| inlines_contain_cjk(h))
+                || rows
+                    .iter()
+                    .any(|row| row.iter().any(|cell| inlines_contain_cjk(cell)))
+        }
+        Block::Image { alt, caption, .. } => {
+            str_contains_cjk(alt) || caption.as_deref().is_some_and(str_contains_cjk)
+        }
+    }
+}
+
+fn node_contains_cjk(node: &LiteraryNode) -> bool {
+    str_contains_cjk(&node.title)
+        || node.blocks.iter().any(block_contains_cjk)
+        || node.children.iter().any(node_contains_cjk)
+}
+
+/// Returns `true` when any rendered text, language tag, chrome field, image caption override, or
+/// configured font family in `project` requires CJK font coverage.
+pub fn project_needs_cjk_fonts(project: &Project) -> bool {
+    let ProjectSource::Literary(work) = &project.source else {
+        return false;
+    };
+
+    if work.effective_language().is_some_and(is_cjk_language)
+        || work
+            .metadata
+            .language
+            .as_deref()
+            .is_some_and(is_cjk_language)
+    {
+        return true;
+    }
+
+    if str_contains_cjk(&work.metadata.title)
+        || work.metadata.authors.iter().any(|a| str_contains_cjk(a))
+    {
+        return true;
+    }
+
+    for vol in &project.volumes {
+        if str_contains_cjk(&vol.title)
+            || vol.subtitle.as_deref().is_some_and(str_contains_cjk)
+            || vol.author_line.as_deref().is_some_and(str_contains_cjk)
+            || str_contains_cjk(&vol.toc.title)
+            || font_family_hints_cjk(&vol.layout.font_family)
+            || vol
+                .layout
+                .chapter_heading_font
+                .as_deref()
+                .is_some_and(font_family_hints_cjk)
+            || vol
+                .layout
+                .monospace_font
+                .as_deref()
+                .is_some_and(font_family_hints_cjk)
+            || matches!(
+                &vol.layout.drop_cap,
+                DropCapStyle::Typographic {
+                    font_family: Some(fam),
+                    ..
+                } if font_family_hints_cjk(fam)
+            )
+            || vol
+                .layout
+                .chapter_label_text
+                .as_deref()
+                .is_some_and(str_contains_cjk)
+            || str_contains_cjk(&vol.layout.scene_break_glyph)
+            || vol
+                .layout
+                .end_page_title
+                .as_deref()
+                .is_some_and(str_contains_cjk)
+            || vol
+                .layout
+                .end_page_subtitle
+                .as_deref()
+                .is_some_and(str_contains_cjk)
+            || vol.layout.added_pages.iter().any(added_page_contains_cjk)
+        {
+            return true;
+        }
+    }
+
+    for spec in project.image_overrides.values() {
+        if spec
+            .caption_override
+            .as_deref()
+            .is_some_and(str_contains_cjk)
+            || spec
+                .occurrence_caption_overrides
+                .values()
+                .any(|cap| str_contains_cjk(cap))
+        {
+            return true;
+        }
+    }
+
+    work.tree.iter().any(node_contains_cjk)
+}
+
+/// Returns `true` when any text or font field in a [`TypographyPatch`] requires CJK font coverage.
+pub fn typography_patch_needs_cjk_fonts(patch: &TypographyPatch) -> bool {
+    patch
+        .font_family
+        .as_deref()
+        .is_some_and(font_family_hints_cjk)
+        || patch
+            .chapter_heading_font
+            .as_ref()
+            .and_then(|o| o.as_deref())
+            .is_some_and(font_family_hints_cjk)
+        || patch
+            .monospace_font
+            .as_ref()
+            .and_then(|o| o.as_deref())
+            .is_some_and(font_family_hints_cjk)
+        || matches!(
+            &patch.drop_cap,
+            Some(DropCapStyle::Typographic {
+                font_family: Some(fam),
+                ..
+            }) if font_family_hints_cjk(fam)
+        )
+        || patch.title.as_deref().is_some_and(str_contains_cjk)
+        || patch
+            .subtitle
+            .as_ref()
+            .and_then(|o| o.as_deref())
+            .is_some_and(str_contains_cjk)
+        || patch
+            .author_line
+            .as_ref()
+            .and_then(|o| o.as_deref())
+            .is_some_and(str_contains_cjk)
+        || patch
+            .toc
+            .as_ref()
+            .and_then(|t| t.title.as_deref())
+            .is_some_and(str_contains_cjk)
+        || patch
+            .chapter_label_text
+            .as_ref()
+            .and_then(|o| o.as_deref())
+            .is_some_and(str_contains_cjk)
+        || patch
+            .scene_break_glyph
+            .as_deref()
+            .is_some_and(str_contains_cjk)
+        || patch
+            .end_page_title
+            .as_ref()
+            .and_then(|o| o.as_deref())
+            .is_some_and(str_contains_cjk)
+        || patch
+            .end_page_subtitle
+            .as_ref()
+            .and_then(|o| o.as_deref())
+            .is_some_and(str_contains_cjk)
+        || patch
+            .added_pages
+            .as_deref()
+            .is_some_and(|pages| pages.iter().any(added_page_contains_cjk))
+}
+
+/// Parses a raw `.quire-preset.json` payload (within [`MAX_PRESET_JSON_BYTES`]) and returns
+/// `(referenced_font_families, hints_cjk)` so native adapters can attach lazy CJK system fonts
+/// before `apply_preset` checks font availability.
+pub fn preset_json_cjk_requirements(preset_json: &str) -> (Vec<String>, bool) {
+    if preset_json.len() > MAX_PRESET_JSON_BYTES {
+        return (Vec::new(), false);
+    }
+    let trimmed = preset_json.strip_prefix('\u{feff}').unwrap_or(preset_json);
+    let Ok(preset) = serde_json::from_str::<CraftPreset>(trimmed) else {
+        return (Vec::new(), false);
+    };
+    let mut families = Vec::new();
+    let mut push_family = |raw: &str| {
+        let name = raw.trim();
+        if !name.is_empty()
+            && !families
+                .iter()
+                .any(|f: &String| f.eq_ignore_ascii_case(name))
+        {
+            families.push(name.to_string());
+        }
+    };
+    push_family(&preset.layout.font_family);
+    if let Some(ref hf) = preset.layout.chapter_heading_font {
+        push_family(hf);
+    }
+    if let Some(ref mono) = preset.layout.monospace_font {
+        push_family(mono);
+    }
+    if let PresetDropCapSpec::Typographic {
+        font_family: Some(ref dc),
+        ..
+    } = preset.layout.drop_cap
+    {
+        push_family(dc);
+    }
+    let needs_cjk = families.iter().any(|f| font_family_hints_cjk(f))
+        || str_contains_cjk(&preset.toc.title)
+        || preset
+            .layout
+            .chapter_label_text
+            .as_deref()
+            .is_some_and(str_contains_cjk)
+        || str_contains_cjk(&preset.layout.scene_break_glyph);
+    (families, needs_cjk)
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -1694,5 +2043,271 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join("\n")
         );
+    }
+
+    fn plain_english_project() -> Project {
+        let work = Work {
+            metadata: WorkMetadata {
+                title: "A Plain Book".into(),
+                authors: vec!["Jane Binder".into()],
+                language: Some("en".into()),
+                identifier: None,
+            },
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Chapter One".into(),
+                blocks: vec![Block::paragraph(vec![Inline::Text(
+                    "Plain English prose.".into(),
+                )])],
+                children: Vec::new(),
+            }],
+            ..Default::default()
+        };
+        Project::from_work(work)
+    }
+
+    #[test]
+    fn cjk_script_detector_covers_bmp_extensions_kana_extended_and_hangul_jamo_extended() {
+        for non_cjk in [
+            "Plain ASCII prose and digits 12345.",
+            "Café résumé naïve über Straße — déjà vu",
+            "Ελληνικά и кириллица",
+            "العربية و עברית और हिन्दी ไทย বাংলা",
+        ] {
+            assert!(
+                !super::str_contains_cjk(non_cjk),
+                "non-CJK string falsely matched: {non_cjk:?}"
+            );
+        }
+        for (label, sample) in [
+            ("Japanese Kanji + Kana", "日本語の小説"),
+            ("Hiragana", "ひらがな"),
+            ("Katakana", "カタカナ"),
+            ("Chinese BMP", "中文排版測試"),
+            ("Korean Hangul Syllables", "한국어 소설"),
+            ("Hangul Jamo Extended-A", "jamo \u{A960} ext-a"),
+            ("Hangul Jamo Extended-B", "jamo \u{D7B0} ext-b"),
+            ("Kana Extended", "hentaigana \u{1B001} kana"),
+            ("CJK Ext-B", "ext-b \u{20000} test"),
+            ("CJK Ext-G", "ext-g \u{30000} test"),
+            ("CJK Ext-H", "ext-h \u{323AF} test"),
+        ] {
+            assert!(
+                super::str_contains_cjk(sample),
+                "{label} failed to match: {sample:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn font_family_hints_cjk_matches_cjk_families_without_matching_latin_gothic() {
+        for cjk_font in [
+            "Noto Serif CJK JP",
+            "Noto Sans CJK SC",
+            "Hiragino Mincho ProN",
+            "Yu Mincho",
+            "SimSun",
+            "MS Mincho",
+            "Malgun Gothic",
+            "Apple SD Gothic Neo",
+            "HanaMinB",
+            "Plangothic P2",
+            "BabelStone Han",
+            "IPAmjMincho",
+            "Jigmo2",
+            "源ノ明朝",
+        ] {
+            assert!(
+                super::font_family_hints_cjk(cjk_font),
+                "expected CJK hint for {cjk_font:?}"
+            );
+        }
+        for non_cjk_font in [
+            "",
+            "Liberation Serif",
+            "DejaVu Serif",
+            "Georgia",
+            "Century Gothic",
+            "Franklin Gothic",
+            "Noto Naskh Arabic",
+            "Noto Serif Hebrew",
+            "Noto Serif Devanagari",
+        ] {
+            assert!(
+                !super::font_family_hints_cjk(non_cjk_font),
+                "unexpected CJK hint for {non_cjk_font:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn project_needs_cjk_fonts_scans_every_rendered_chrome_font_and_caption_override_field() {
+        let base = plain_english_project();
+        assert!(!super::project_needs_cjk_fonts(&base));
+
+        let check_mutation = |label: &str, mutate: fn(&mut Project)| {
+            let mut proj = plain_english_project();
+            mutate(&mut proj);
+            assert!(
+                super::project_needs_cjk_fonts(&proj),
+                "project_needs_cjk_fonts missed field: {label}"
+            );
+        };
+
+        check_mutation("metadata.language", |p| {
+            p.work_mut().unwrap().metadata.language = Some("ja-JP".into());
+        });
+        check_mutation("metadata.title", |p| {
+            p.work_mut().unwrap().metadata.title = "書名".into();
+        });
+        check_mutation("metadata.authors", |p| {
+            p.work_mut().unwrap().metadata.authors = vec!["夏目漱石".into()];
+        });
+        check_mutation("volume.title", |p| {
+            p.volumes[0].title = "第一巻".into();
+        });
+        check_mutation("volume.subtitle", |p| {
+            p.volumes[0].subtitle = Some("上巻".into());
+        });
+        check_mutation("volume.author_line", |p| {
+            p.volumes[0].author_line = Some("著者".into());
+        });
+        check_mutation("toc.title", |p| {
+            p.volumes[0].toc.title = "目次".into();
+        });
+        check_mutation("layout.font_family", |p| {
+            p.volumes[0].layout.font_family = "Noto Serif CJK JP".into();
+        });
+        check_mutation("layout.chapter_heading_font", |p| {
+            p.volumes[0].layout.chapter_heading_font = Some("Yu Mincho".into());
+        });
+        check_mutation("layout.monospace_font", |p| {
+            p.volumes[0].layout.monospace_font = Some("Noto Sans CJK SC".into());
+        });
+        check_mutation("layout.drop_cap.font_family", |p| {
+            p.volumes[0].layout.drop_cap = DropCapStyle::Typographic {
+                font_family: Some("Hiragino Mincho ProN".into()),
+                lines: 3,
+                gap_mm: 2.0,
+            };
+        });
+        check_mutation("layout.chapter_label_text", |p| {
+            p.volumes[0].layout.chapter_label_text = Some("第".into());
+        });
+        check_mutation("layout.scene_break_glyph", |p| {
+            p.volumes[0].layout.scene_break_glyph = "◆ 漢 ◆".into();
+        });
+        check_mutation("layout.end_page_title", |p| {
+            p.volumes[0].layout.end_page_title = Some("完".into());
+        });
+        check_mutation("layout.end_page_subtitle", |p| {
+            p.volumes[0].layout.end_page_subtitle = Some("奥付".into());
+        });
+        check_mutation("added_pages.name", |p| {
+            p.volumes[0]
+                .layout
+                .added_pages
+                .push(crate::model::AddedPage {
+                    id: "ded1".into(),
+                    kind: crate::model::AddedPageKind::Dedication,
+                    position: crate::model::AddedPagePosition::AfterTitle,
+                    starts_on: crate::model::AddedPageStart::Recto,
+                    name: "献辞".into(),
+                    heading: None,
+                    text: None,
+                    source: None,
+                    asset_id: None,
+                    framing: Default::default(),
+                    list_in_contents: false,
+                    enabled: true,
+                });
+        });
+        check_mutation("image_overrides.caption_override", |p| {
+            p.image_overrides.insert(
+                crate::model::AssetId("fig1".into()),
+                crate::model::ImageSpec {
+                    caption_override: Some("図1 挿絵".into()),
+                    ..Default::default()
+                },
+            );
+        });
+        check_mutation("image_overrides.occurrence_caption_overrides", |p| {
+            let mut spec = crate::model::ImageSpec::default();
+            spec.occurrence_caption_overrides
+                .insert("1:0".into(), "插图说明".into());
+            p.image_overrides
+                .insert(crate::model::AssetId("fig2".into()), spec);
+        });
+        check_mutation("tree.block.ext_g", |p| {
+            p.work_mut().unwrap().tree[0]
+                .blocks
+                .push(Block::paragraph(vec![Inline::Text(
+                    "Ext-G \u{30000}".into(),
+                )]));
+        });
+    }
+
+    #[test]
+    fn typography_patch_and_preset_json_helpers_detect_cjk_text_and_fonts() {
+        let plain_patch = crate::session::TypographyPatch::default();
+        assert!(!super::typography_patch_needs_cjk_fonts(&plain_patch));
+
+        let text_patch = crate::session::TypographyPatch {
+            end_page_title: Some(Some("終章".into())),
+            ..Default::default()
+        };
+        assert!(super::typography_patch_needs_cjk_fonts(&text_patch));
+
+        let toc_patch = crate::session::TypographyPatch {
+            toc: Some(crate::session::TocPatch {
+                title: Some("目次".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert!(super::typography_patch_needs_cjk_fonts(&toc_patch));
+
+        let label_patch = crate::session::TypographyPatch {
+            chapter_label_text: Some(Some("第".into())),
+            ..Default::default()
+        };
+        assert!(super::typography_patch_needs_cjk_fonts(&label_patch));
+
+        let font_patch = crate::session::TypographyPatch {
+            font_family: Some("Noto Serif CJK JP".into()),
+            ..Default::default()
+        };
+        assert!(super::typography_patch_needs_cjk_fonts(&font_patch));
+
+        let cjk_preset = r#"{
+            "schema_version": 1,
+            "name": "Japanese Book",
+            "layout": { "font_family": "Noto Serif CJK JP" },
+            "toc": { "title": "Contents" }
+        }"#;
+        let (fams, hints_cjk) = super::preset_json_cjk_requirements(cjk_preset);
+        assert!(fams.iter().any(|f| f == "Noto Serif CJK JP"));
+        assert!(hints_cjk);
+
+        let cjk_chrome_preset = r#"{
+            "schema_version": 1,
+            "name": "Chrome Preset",
+            "layout": { "font_family": "Liberation Serif", "chapter_label_text": "第" },
+            "toc": { "title": "Contents" }
+        }"#;
+        let (fams2, hints_cjk2) = super::preset_json_cjk_requirements(cjk_chrome_preset);
+        assert_eq!(fams2, vec!["Liberation Serif"]);
+        assert!(hints_cjk2);
+
+        let latin_preset = r#"{
+            "schema_version": 1,
+            "name": "Latin Preset",
+            "layout": { "font_family": "Liberation Serif" },
+            "toc": { "title": "Contents" }
+        }"#;
+        let (fams3, hints_cjk3) = super::preset_json_cjk_requirements(latin_preset);
+        assert_eq!(fams3, vec!["Liberation Serif"]);
+        assert!(!hints_cjk3);
     }
 }

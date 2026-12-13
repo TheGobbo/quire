@@ -1,4 +1,4 @@
-import { type RefObject, useLayoutEffect, useRef } from 'react';
+import { type RefObject, useEffect, useLayoutEffect, useRef } from 'react';
 import { useI18n } from '@/i18n';
 import { useTopLayer } from '@/ui';
 import { useTutorial } from './TutorialRuntime';
@@ -66,7 +66,7 @@ function useLitFrame(
  */
 export function TutorialRail() {
   const { t } = useI18n();
-  const { placement, state, actions, fold } = useTutorial();
+  const { placement, state, actions, fold, notifySurfaceMount } = useTutorial();
   const slotRef = useRef<HTMLDivElement | null>(null);
   const railRef = useRef<HTMLElement | null>(null);
   const shown = placement.surface === 'rail';
@@ -74,6 +74,9 @@ export function TutorialRail() {
   usePublishedLane(slotRef, shown && placement.lane);
   useLitFrame(slotRef, railRef, lit);
   useTopLayer(railRef, lit, 0);
+  useEffect(() => {
+    if (shown) notifySurfaceMount();
+  }, [shown, notifySurfaceMount]);
   if (!shown && !placement.railSlot) return null;
   return (
     <div ref={slotRef} className={styles.railSlot}>
@@ -97,8 +100,12 @@ export function TutorialRail() {
 /** Phone: the same guide body, as a sheet above the status bar. */
 export function TutorialPhoneDock() {
   const { t } = useI18n();
-  const { placement, state, actions, fold } = useTutorial();
-  if (placement.surface !== 'phoneDock') return null;
+  const { placement, state, actions, fold, notifySurfaceMount } = useTutorial();
+  const shown = placement.surface === 'phoneDock';
+  useEffect(() => {
+    if (shown) notifySurfaceMount();
+  }, [shown, notifySurfaceMount]);
+  if (!shown) return null;
   return (
     <section
       className={styles.phoneDock}
@@ -117,8 +124,12 @@ export function TutorialPhoneDock() {
  */
 export function TutorialPin() {
   const { t } = useI18n();
-  const { placement, state, actions } = useTutorial();
-  if (placement.surface !== 'pin') return null;
+  const { placement, state, actions, notifySurfaceMount } = useTutorial();
+  const shown = placement.surface === 'pin';
+  useEffect(() => {
+    if (shown) notifySurfaceMount();
+  }, [shown, notifySurfaceMount]);
+  if (!shown) return null;
   return (
     <section className={styles.pin} aria-label={t('file.tutorialBook')} data-testid="tutorial-pin">
       <PinCard state={state} actions={actions} />

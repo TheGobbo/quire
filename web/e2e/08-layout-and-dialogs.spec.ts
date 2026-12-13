@@ -1189,14 +1189,28 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
       // Leaving the field for the button below refuses the entry, so its note is due.
       await customSigs.fill('4, x');
       await openMap.scrollIntoViewIfNeeded();
+      const row = impose.getByTestId('impose-gathering-banner');
+      const rowBefore = await row.boundingBox();
       const before = await openMap.boundingBox();
+      expect(rowBefore, screen.name).not.toBeNull();
       expect(before, screen.name).not.toBeNull();
       await page.mouse.move(before!.x + before!.width / 2, before!.y + before!.height / 2);
       await page.mouse.down();
       await expect(customSigs, screen.name).not.toBeFocused();
       await expect(note, `${screen.name}: no note while the press is down`).toHaveCount(0);
-      expect(await openMap.boundingBox(), `${screen.name}: the button stays under the pointer`).toEqual(
-        before,
+      expect(await row.boundingBox(), `${screen.name}: the row stays put`).toEqual(rowBefore);
+      const after = await openMap.boundingBox();
+      expect(after, screen.name).not.toBeNull();
+      expect(
+        { x: after!.x, width: after!.width, height: after!.height },
+        `${screen.name}: the button stays under the pointer`,
+      ).toEqual({ x: before!.x, width: before!.width, height: before!.height });
+      // Allow only the button's 1px :active press-shift transform while proving no layout shift.
+      expect(after!.y, `${screen.name}: the button stays under the pointer`).toBeGreaterThanOrEqual(
+        before!.y,
+      );
+      expect(after!.y, `${screen.name}: the button stays under the pointer`).toBeLessThanOrEqual(
+        before!.y + 1.05,
       );
       await page.mouse.up();
       // The click landed on the button (it asks before leaving the refused entry), then the note shows.

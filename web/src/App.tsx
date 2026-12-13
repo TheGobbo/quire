@@ -1,4 +1,4 @@
-import { lazy, type ReactNode, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { resetQuireBrowserStorage } from '@/client/browserStorageReset';
 import { humanizeError } from '@/client/humanizeError';
 import { LeftPane } from '@/components/LeftPane';
@@ -11,16 +11,18 @@ import { SpreadView } from '@/features/canvas/SpreadView';
 import { CraftInspectorDock } from '@/features/inspector/CraftInspectorDock';
 import { StudioLanding } from '@/features/landing/StudioLanding';
 import { QuarantinedFontBanner } from '@/features/panels/FontQuarantine';
+import { SettingsDialog } from '@/features/panels/SettingsDialog';
 import { SpotlightLayer } from '@/features/panels/SpotlightLayer';
 import { StatusBar } from '@/features/panels/StatusBar';
 import { Ribbon } from '@/features/ribbon/Ribbon';
 import { TutorialProvider, useTutorial } from '@/features/tutorial/TutorialRuntime';
 import { I18nProvider, type LocaleMessages, useI18n } from '@/i18n';
-import { StudioProvider, useStudioShallow } from '@/state/studioStore';
+import { StudioProvider, useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import { ThemeProvider } from '@/theme/ThemeProvider';
 import {
   createSplitController,
   HoverTipLayer,
+  LazySlot,
   modalDialogOpen,
   QButton,
   QDialog,
@@ -70,9 +72,6 @@ const AssetsDialog = lazy(() =>
 );
 const CommandPalette = lazy(() =>
   import('@/features/panels/CommandPalette').then((m) => ({ default: m.CommandPalette })),
-);
-const SettingsDialog = lazy(() =>
-  import('@/features/panels/SettingsDialog').then((m) => ({ default: m.SettingsDialog })),
 );
 const SignaturesMapDialog = lazy(() =>
   import('@/features/panels/SignaturesMapDialog').then((m) => ({
@@ -124,6 +123,25 @@ const TutorialBottom = lazy(() =>
 const TutorialLayer = lazy(() =>
   import('@/features/tutorial/TutorialStrip').then((m) => ({ default: m.TutorialLayer })),
 );
+
+function useChunkLoadRecovery() {
+  const { t } = useI18n();
+  const store = useStudioStoreApi();
+  const notifyLoadError = useCallback(() => {
+    store.getState().pushToast('danger', t('errorBoundary.title'), {
+      label: t('errorBoundary.reload'),
+      onClick: () => window.location.reload(),
+    });
+  }, [store, t]);
+  const handleTutorialChunkError = useCallback(() => {
+    const state = store.getState();
+    if (state.tutorialStep !== null) {
+      state.setTutorialStep(null);
+      notifyLoadError();
+    }
+  }, [store, notifyLoadError]);
+  return { store, notifyLoadError, handleTutorialChunkError };
+}
 
 function MissingGlyphBanner() {
   const { t } = useI18n();
@@ -258,6 +276,7 @@ function ReplaceBookConfirmDialog() {
 /** Center canvas column: oversize guidance, missing-glyph banner, the active view, side-by-side edit proofing, and busy card. */
 function CanvasArea() {
   const { t } = useI18n();
+  const { store, notifyLoadError, handleTutorialChunkError } = useChunkLoadRecovery();
   const isPhone = usePhoneLayout();
   const { canvasView, canEditText, rightToolPanel, tutorialActive } = useStudioShallow((s) => ({
     canvasView: s.canvasView,
@@ -270,22 +289,32 @@ function CanvasArea() {
   const showEditReview = canEditText && canvasView === 'edit' && rightToolPanel !== null;
   const showSplitEditReview = showEditReview && !isPhone;
 
+  const handleCanvasViewError = useCallback(() => {
+    store.getState().switchCanvasView('spread', { syncPosition: false });
+    notifyLoadError();
+  }, [store, notifyLoadError]);
+
+  const handleEditReviewError = useCallback(() => {
+    store.getState().closeEditReview('close');
+    notifyLoadError();
+  }, [store, notifyLoadError]);
+
   const canvasColumn = (
     <div className={styles.canvasColumn} data-testid="canvas-area">
       {canvasView !== 'edit' && <OversizeGuidance />}
       <QuarantinedFontBanner />
       {canvasView !== 'edit' && <MissingGlyphBanner />}
       {canvasView === 'edit' && canEditText ? (
-        <Suspense fallback={null}>
+        <LazySlot resetKey={canvasView} onError={handleCanvasViewError}>
           <TextEditView
             dismissedCjkHintKey={dismissedCjkHintKey}
             onDismissCjkHint={setDismissedCjkHintKey}
           />
-        </Suspense>
+        </LazySlot>
       ) : canvasView === 'imposed' ? (
-        <Suspense fallback={null}>
+        <LazySlot resetKey={canvasView} onError={handleCanvasViewError}>
           <ImposedSheetView />
-        </Suspense>
+        </LazySlot>
       ) : (
         <SpreadView />
       )}
@@ -298,9 +327,9 @@ function CanvasArea() {
       <div className={styles.canvasHost}>
         <div className={styles.canvasRow}>{canvasColumn}</div>
         {showEditReview && (
-          <Suspense fallback={null}>
+          <LazySlot resetKey={rightToolPanel} onError={handleEditReviewError}>
             <EditReviewPanel />
-          </Suspense>
+          </LazySlot>
         )}
         <CraftInspectorDock />
       </div>
@@ -322,9 +351,9 @@ function CanvasArea() {
             minSize={isCompactReview ? '200px' : '260px'}
             maxSize={isCompactReview ? 75 : 64}
           >
-            <Suspense fallback={null}>
+            <LazySlot resetKey={rightToolPanel} onError={handleEditReviewError}>
               <EditReviewPanel showInlineRules={isCompactReview} />
-            </Suspense>
+            </LazySlot>
           </QSplitPanel>
         )}
         {showSplitEditReview && (
@@ -345,9 +374,9 @@ function CanvasArea() {
               <CraftInspectorDock
                 topSlot={
                   tutorialActive ? (
-                    <Suspense fallback={null}>
+                    <LazySlot resetKey={tutorialActive} onError={handleTutorialChunkError}>
                       <TutorialPin />
-                    </Suspense>
+                    </LazySlot>
                   ) : undefined
                 }
               />
@@ -664,6 +693,7 @@ function WorkspaceBody({
 
 /** Conditionally mounts modals & top-layer overlays only while active, keeping Ctrl+K global. */
 function StudioOverlays() {
+  const { store, notifyLoadError, handleTutorialChunkError } = useChunkLoadRecovery();
   const {
     activeModal,
     bookshelfOpen,
@@ -690,11 +720,21 @@ function StudioOverlays() {
     setCommandPaletteOpen: s.setCommandPaletteOpen,
   }));
 
-  const { active: tutorialActive, arrivalKey: tutorialArrivalKey, burst: tutorialBurst } = useTutorial();
-  // Once opened in a session, keep TutorialLayer mounted so the Finish card's file picker
-  // and confetti burst outlive finishTutorial() and open dialogs resolve tutorial-layer-host.
+  const {
+    active: tutorialActive,
+    arrivalKey: tutorialArrivalKey,
+    burst: tutorialBurst,
+    endBurst,
+  } = useTutorial();
+  // Keep TutorialLayer mounted once opened in a session so the Finish card's file picker
+  // and confetti burst outlive finishTutorial().
   const showTutorialLayer =
     tutorialActive || tutorialBurst !== null || !tutorialArrivalKey.startsWith('0:0:');
+
+  const handleTutorialLayerError = useCallback(() => {
+    endBurst();
+    handleTutorialChunkError();
+  }, [endBurst, handleTutorialChunkError]);
 
   const commandPaletteOpen = activeModal === 'commandPalette';
 
@@ -714,81 +754,155 @@ function StudioOverlays() {
   return (
     <>
       {activeModal === 'images' && (
-        <Suspense fallback={null}>
+        <LazySlot
+          resetKey={activeModal}
+          onError={() => {
+            store.getState().setImagesModalOpen(false);
+            notifyLoadError();
+          }}
+        >
           <IllustrationsDialog />
-        </Suspense>
+        </LazySlot>
       )}
       {activeModal === 'pageDesign' && (
-        <Suspense fallback={null}>
+        <LazySlot
+          resetKey={activeModal}
+          onError={() => {
+            store.getState().setPageDesignTarget(null);
+            notifyLoadError();
+          }}
+        >
           <BookPagesDialog />
-        </Suspense>
+        </LazySlot>
       )}
       {bookshelfOpen && (
-        <Suspense fallback={null}>
+        <LazySlot
+          resetKey={bookshelfOpen}
+          onError={() => {
+            store.getState().setBookshelfOpen(false);
+            notifyLoadError();
+          }}
+        >
           <BookshelfDialog />
-        </Suspense>
+        </LazySlot>
       )}
       {activeModal === 'exportManuscript' && (
-        <Suspense fallback={null}>
+        <LazySlot
+          resetKey={activeModal}
+          onError={() => {
+            store.getState().setExportManuscriptOpen(false);
+            notifyLoadError();
+          }}
+        >
           <ExportManuscriptDialog />
-        </Suspense>
+        </LazySlot>
       )}
       {activeModal === 'preset' && (
-        <Suspense fallback={null}>
+        <LazySlot
+          resetKey={activeModal}
+          onError={() => {
+            store.getState().setPresetDialogOpen(false);
+            notifyLoadError();
+          }}
+        >
           <PresetDialog />
-        </Suspense>
+        </LazySlot>
       )}
       {activeModal === 'replaceSource' && (
-        <Suspense fallback={null}>
+        <LazySlot
+          resetKey={activeModal}
+          onError={() => {
+            store.getState().setReplaceSourceOpen(false);
+            notifyLoadError();
+          }}
+        >
           <ReplaceSourceDialog />
-        </Suspense>
+        </LazySlot>
       )}
       {activeModal === 'assets' && (
-        <Suspense fallback={null}>
+        <LazySlot
+          resetKey={activeModal}
+          onError={() => {
+            store.getState().setAssetsOpen(false);
+            notifyLoadError();
+          }}
+        >
           <AssetsDialog />
-        </Suspense>
+        </LazySlot>
       )}
-      {settingsOpen && (
-        <Suspense fallback={null}>
-          <SettingsDialog />
-        </Suspense>
-      )}
+      {settingsOpen && <SettingsDialog />}
       {activeModal === 'splitBooks' && (
-        <Suspense fallback={null}>
+        <LazySlot
+          resetKey={activeModal}
+          onError={() => {
+            store.getState().closeSplitEditor();
+            notifyLoadError();
+          }}
+        >
           <SplitBooksDialog />
-        </Suspense>
+        </LazySlot>
       )}
       {activeModal === 'signatures' && (
-        <Suspense fallback={null}>
+        <LazySlot
+          resetKey={activeModal}
+          onError={() => {
+            store.getState().setSignaturesDialogOpen(false);
+            notifyLoadError();
+          }}
+        >
           <SignaturesMapDialog />
-        </Suspense>
+        </LazySlot>
       )}
       {commandPaletteOpen && (
-        <Suspense fallback={null}>
+        <LazySlot
+          resetKey={commandPaletteOpen}
+          onError={() => {
+            store.getState().setCommandPaletteOpen(false);
+            notifyLoadError();
+          }}
+        >
           <CommandPalette />
-        </Suspense>
+        </LazySlot>
       )}
       {exportPreflightOpen && (
-        <Suspense fallback={null}>
+        <LazySlot
+          resetKey={exportPreflightOpen}
+          onError={() => {
+            store.getState().cancelExportPreflight();
+            notifyLoadError();
+          }}
+        >
           <ExportPreflightDialog />
-        </Suspense>
+        </LazySlot>
       )}
       {activeModal === 'tutorialConfirm' && (
-        <Suspense fallback={null}>
+        <LazySlot
+          resetKey={activeModal}
+          onError={() => {
+            store.getState().setTutorialConfirmOpen(false);
+            notifyLoadError();
+          }}
+        >
           <TutorialConfirmDialog />
-        </Suspense>
+        </LazySlot>
       )}
       {combineImportOpen && (
-        <Suspense fallback={null}>
+        <LazySlot
+          resetKey={combineImportOpen}
+          onError={() => {
+            store.getState().closeCombineImport();
+            notifyLoadError();
+          }}
+        >
           <CombineImportDialog />
-        </Suspense>
+        </LazySlot>
       )}
       {pendingReplaceOpen && <ReplaceBookConfirmDialog />}
-      {showTutorialLayer && (
-        <Suspense fallback={null}>
-          <TutorialLayer />
-        </Suspense>
-      )}
+      <div data-testid="tutorial-layer-host">
+        <LazySlot resetKey={tutorialArrivalKey} onError={handleTutorialLayerError}>
+          {showTutorialLayer ? <TutorialLayer /> : null}
+        </LazySlot>
+      </div>
       {spotlightActive && <SpotlightLayer />}
       <HoverTipLayer />
       <QToastStack toasts={toasts} onDismiss={dismissToast} onPauseChange={setToastsPaused} />
@@ -846,6 +960,7 @@ function usePinnedPanelWidth(panelId: string, active: boolean) {
 
 function StudioShell() {
   const { t, formatNumber } = useI18n();
+  const { store, notifyLoadError, handleTutorialChunkError } = useChunkLoadRecovery();
   const {
     ready,
     bootProgress,
@@ -1059,9 +1174,15 @@ function StudioShell() {
       {route === 'download' ? (
         <>
           <BareTopBar />
-          <Suspense fallback={null}>
+          <LazySlot
+            resetKey={route}
+            onError={() => {
+              store.getState().setRoute('studio');
+              notifyLoadError();
+            }}
+          >
             <DownloadView />
-          </Suspense>
+          </LazySlot>
         </>
       ) : !ready ? (
         <>
@@ -1085,56 +1206,45 @@ function StudioShell() {
                     <span className={styles.loadingDot}>.</span>
                   </span>
                 </p>
-                {bootProgress && (
-                  <div className={styles.bootProgressWrap} data-testid="boot-progress">
-                    <div
-                      className={styles.bootProgressTrack}
-                      role="progressbar"
-                      aria-valuemin={0}
-                      aria-valuemax={100}
-                      aria-valuenow={
-                        bootProgress.phase === 'compiling'
-                          ? 100
-                          : bootProgress.total > 0
-                            ? Math.min(100, Math.round((bootProgress.loaded / bootProgress.total) * 100))
-                            : undefined
-                      }
-                    >
+                {bootProgress && (() => {
+                  const hasDeterminatePct =
+                    bootProgress.phase === 'downloading' && bootProgress.total > 0;
+                  const pct = hasDeterminatePct
+                    ? Math.min(100, Math.round((bootProgress.loaded / bootProgress.total) * 100))
+                    : undefined;
+                  const label =
+                    bootProgress.phase === 'compiling' ||
+                    (bootProgress.loaded <= 0 && bootProgress.total <= 0)
+                      ? t('common.compilingEngine')
+                      : hasDeterminatePct
+                        ? t('common.loadingEnginePct', {
+                            pct: pct!,
+                            loaded: formatNumber(bootProgress.loaded / (1024 * 1024), 1, 1),
+                            total: formatNumber(bootProgress.total / (1024 * 1024), 1, 1),
+                          })
+                        : t('common.loadingEngineMb', {
+                            loaded: formatNumber(bootProgress.loaded / (1024 * 1024), 1, 1),
+                          });
+                  return (
+                    <div className={styles.bootProgressWrap} data-testid="boot-progress">
                       <div
-                        className={`${styles.bootProgressFill} ${
-                          bootProgress.phase === 'downloading' && bootProgress.total <= 0
-                            ? styles.bootProgressIndeterminate
-                            : ''
-                        }`}
-                        style={
-                          bootProgress.phase === 'compiling'
-                            ? { width: '100%' }
-                            : bootProgress.total > 0
-                              ? {
-                                  width: `${Math.min(100, Math.round((bootProgress.loaded / bootProgress.total) * 100))}%`,
-                                }
-                              : undefined
-                        }
-                      />
+                        className={styles.bootProgressTrack}
+                        role="progressbar"
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-valuenow={pct}
+                      >
+                        <div
+                          className={`${styles.bootProgressFill} ${
+                            hasDeterminatePct ? '' : styles.bootProgressIndeterminate
+                          }`}
+                          style={hasDeterminatePct ? { width: `${pct}%` } : undefined}
+                        />
+                      </div>
+                      <p className={styles.bootProgressText}>{label}</p>
                     </div>
-                    <p className={styles.bootProgressText}>
-                      {bootProgress.phase === 'compiling'
-                        ? t('common.compilingEngine')
-                        : bootProgress.total > 0
-                          ? t('common.loadingEnginePct', {
-                              pct: Math.min(
-                                100,
-                                Math.round((bootProgress.loaded / bootProgress.total) * 100),
-                              ),
-                              loaded: formatNumber(bootProgress.loaded / (1024 * 1024), 1, 1),
-                              total: formatNumber(bootProgress.total / (1024 * 1024), 1, 1),
-                            })
-                          : t('common.loadingEngineMb', {
-                              loaded: formatNumber(bootProgress.loaded / (1024 * 1024), 1, 1),
-                            })}
-                    </p>
-                  </div>
-                )}
+                  );
+                })()}
               </div>
             </div>
           </div>
@@ -1153,16 +1263,16 @@ function StudioShell() {
                 fileDragActive={windowDragOver}
               />
               {tutorialStep !== null && (
-                <Suspense fallback={null}>
+                <LazySlot resetKey={tutorialStep} onError={handleTutorialChunkError}>
                   <TutorialRail />
-                </Suspense>
+                </LazySlot>
               )}
             </div>
 
             {tutorialStep !== null && (
-              <Suspense fallback={null}>
+              <LazySlot resetKey={tutorialStep} onError={handleTutorialChunkError}>
                 <TutorialBottom />
-              </Suspense>
+              </LazySlot>
             )}
 
             {isPhone && phoneKeyBarActive ? (

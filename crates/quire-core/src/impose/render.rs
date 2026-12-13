@@ -120,7 +120,12 @@ pub(crate) fn impose_owned_pdf_with_options(
     impose_pdf_impl(&meta, Some(doc), spec, paper_caliper_mm, signature_index)
 }
 
-fn push_object_refs(obj: &Object, queue: &mut VecDeque<ObjectId>, depth: usize) {
+fn push_object_refs(
+    obj: &Object,
+    queue: &mut VecDeque<ObjectId>,
+    annot_parents: &mut VecDeque<ObjectId>,
+    depth: usize,
+) {
     if depth > 64 {
         return;
     }
@@ -128,7 +133,7 @@ fn push_object_refs(obj: &Object, queue: &mut VecDeque<ObjectId>, depth: usize) 
         Object::Reference(id) => queue.push_back(*id),
         Object::Array(items) => {
             for item in items {
-                push_object_refs(item, queue, depth + 1);
+                push_object_refs(item, queue, annot_parents, depth + 1);
             }
         }
         Object::Dictionary(dict) => {
@@ -137,20 +142,96 @@ fn push_object_refs(obj: &Object, queue: &mut VecDeque<ObjectId>, depth: usize) 
             for (k, val) in dict.iter() {
                 // Skip cross-page navigation links on annotations so a link on page 1 never
                 // pulls unreferenced sibling pages into a single-signature subset, while keeping
-                // `/AP` appearance streams intact for printable annotation flattening.
-                if is_annot && matches!(k.as_slice(), b"P" | b"Dest" | b"A" | b"Popup" | b"Parent")
-                {
-                    continue;
+                // `/AP` appearance streams intact for printable annotation flattening and routing
+                // split widget `/Parent` refs to stripped field cloning.
+                if is_annot {
+                    if matches!(k.as_slice(), b"P" | b"Dest" | b"A" | b"AA" | b"Popup") {
+                        continue;
+                    }
+                    if k.as_slice() == b"Parent" {
+                        if let Object::Reference(parent_id) = val {
+                            annot_parents.push_back(*parent_id);
+                        }
+                        continue;
+                    }
                 }
-                push_object_refs(val, queue, depth + 1);
+                push_object_refs(val, queue, annot_parents, depth + 1);
             }
         }
         Object::Stream(stream) => {
             for (_, val) in stream.dict.iter() {
-                push_object_refs(val, queue, depth + 1);
+                push_object_refs(val, queue, annot_parents, depth + 1);
             }
         }
         _ => {}
+    }
+}
+
+/// Clones a split AcroForm widget's indirect `/Parent` chain as stripped field dictionaries
+/// (omitting `/Kids`, `/P`, `/Pages`, `/Page`, and action/destination links so sibling widgets on
+/// excluded pages are never pulled in) while retaining `/F` (including indirect `/F` refs) and
+/// inheritable widget attributes needed for printing.
+fn clone_annot_parent_chain(
+    src: &Document,
+    dst: &mut Document,
+    start_id: ObjectId,
+    visited: &mut HashSet<ObjectId>,
+    queue: &mut VecDeque<ObjectId>,
+    annot_parents: &mut VecDeque<ObjectId>,
+) {
+    let mut parent_cursor = Some(start_id);
+    let mut hops = 0usize;
+    while let Some(pid) = parent_cursor {
+        hops += 1;
+        if hops > 64 || visited.contains(&pid) {
+            break;
+        }
+        let Ok(Object::Dictionary(pdict)) = src.get_object(pid) else {
+            break;
+        };
+        if matches!(
+            pdict.get(b"Type").and_then(Object::as_name).ok(),
+            Some(b"Page" | b"Pages")
+        ) {
+            break;
+        }
+        visited.insert(pid);
+        let next_parent = pdict.get(b"Parent").and_then(Object::as_reference).ok();
+        let mut pstripped = pdict.clone();
+        for drop_key in [
+            b"Kids".as_slice(),
+            b"P",
+            b"Pages",
+            b"Page",
+            b"A",
+            b"AA",
+            b"Dest",
+            b"Popup",
+        ] {
+            pstripped.remove(drop_key);
+        }
+        let next_is_page_tree = next_parent.is_some_and(|np| {
+            matches!(
+                src.get_object(np)
+                    .ok()
+                    .and_then(|o| o.as_dict().ok())
+                    .and_then(|d| d.get(b"Type").ok())
+                    .and_then(|o| o.as_name().ok()),
+                Some(b"Page" | b"Pages")
+            )
+        });
+        if hops >= 64 || next_is_page_tree {
+            pstripped.remove(b"Parent");
+            parent_cursor = None;
+        } else {
+            parent_cursor = next_parent;
+        }
+        for (k, v) in pstripped.iter() {
+            if k != b"Parent" {
+                push_object_refs(v, queue, annot_parents, 0);
+            }
+        }
+        dst.objects.insert(pid, Object::Dictionary(pstripped));
     }
 }
 
@@ -164,6 +245,7 @@ fn clone_doc_for_pages(src: &Document, keep_page_ids: &[ObjectId]) -> Document {
 
     let mut visited: HashSet<ObjectId> = HashSet::with_capacity(keep_page_ids.len() * 8 + 16);
     let mut queue: VecDeque<ObjectId> = VecDeque::with_capacity(keep_page_ids.len() * 8 + 16);
+    let mut annot_parents: VecDeque<ObjectId> = VecDeque::new();
 
     // Seed non-Root trailer references (e.g. /Info, /Encrypt).
     let root_id = src.trailer.get(b"Root").and_then(Object::as_reference).ok();
@@ -171,10 +253,11 @@ fn clone_doc_for_pages(src: &Document, keep_page_ids: &[ObjectId]) -> Document {
         if key == b"Root" {
             continue;
         }
-        push_object_refs(val, &mut queue, 0);
+        push_object_refs(val, &mut queue, &mut annot_parents, 0);
     }
 
-    // Seed Catalog without descending into un-imposed /Pages, /Outlines, /StructTreeRoot, etc.
+    // Seed Catalog without descending into un-imposed /Pages, /Outlines, /StructTreeRoot,
+    // /Names -> /Dests, etc.
     if let Some(catalog_id) = root_id
         && let Ok(Object::Dictionary(cat)) = src.get_object(catalog_id)
     {
@@ -190,15 +273,48 @@ fn clone_doc_for_pages(src: &Document, keep_page_ids: &[ObjectId]) -> Document {
         ] {
             stripped.remove(drop_key);
         }
+        let mut indirect_names_id: Option<ObjectId> = None;
+        match stripped.get_mut(b"Names") {
+            Ok(Object::Dictionary(names_dict)) => {
+                names_dict.remove(b"Dests");
+                if names_dict.is_empty() {
+                    stripped.remove(b"Names");
+                }
+            }
+            Ok(Object::Reference(id)) => {
+                indirect_names_id = Some(*id);
+            }
+            _ => {}
+        }
+        if let Some(names_id) = indirect_names_id {
+            if let Ok(Object::Dictionary(names_dict)) = src.get_object(names_id) {
+                let mut stripped_names = names_dict.clone();
+                stripped_names.remove(b"Dests");
+                if stripped_names.is_empty() {
+                    stripped.remove(b"Names");
+                } else {
+                    for (_, val) in stripped_names.iter() {
+                        push_object_refs(val, &mut queue, &mut annot_parents, 0);
+                    }
+                    visited.insert(names_id);
+                    dst.objects
+                        .insert(names_id, Object::Dictionary(stripped_names));
+                }
+            } else {
+                stripped.remove(b"Names");
+            }
+        }
         for (_, val) in stripped.iter() {
-            push_object_refs(val, &mut queue, 0);
+            push_object_refs(val, &mut queue, &mut annot_parents, 0);
         }
         visited.insert(catalog_id);
         dst.objects.insert(catalog_id, Object::Dictionary(stripped));
     }
 
-    // Seed each kept /Page (without /Annots) and its /Parent chain (without /Kids so sibling
-    // pages are never pulled in, while inherited /Resources, /MediaBox, /CropBox, /Rotate stay).
+    // Seed each kept /Page (retaining /Annots for printable annotation flattening while skipping
+    // cross-page navigation links and cloning split widget /Parent chains stripped of /Kids and
+    // page back-references) and its page-tree /Parent chain (without /Kids so sibling pages are
+    // never pulled in, while inherited /Resources, /MediaBox, /CropBox, /Rotate stay).
     for &page_id in keep_page_ids {
         if let Ok(Object::Dictionary(page_dict)) = src.get_object(page_id) {
             let mut parent_cursor = page_dict.get(b"Parent").and_then(Object::as_reference).ok();
@@ -214,7 +330,7 @@ fn clone_doc_for_pages(src: &Document, keep_page_ids: &[ObjectId]) -> Document {
                     pstripped.remove(b"Kids");
                     for (k, v) in pstripped.iter() {
                         if k != b"Parent" {
-                            push_object_refs(v, &mut queue, 0);
+                            push_object_refs(v, &mut queue, &mut annot_parents, 0);
                         }
                     }
                     dst.objects.insert(pid, Object::Dictionary(pstripped));
@@ -227,7 +343,7 @@ fn clone_doc_for_pages(src: &Document, keep_page_ids: &[ObjectId]) -> Document {
                 let page_copy = page_dict.clone();
                 for (k, v) in page_copy.iter() {
                     if k != b"Parent" {
-                        push_object_refs(v, &mut queue, 0);
+                        push_object_refs(v, &mut queue, &mut annot_parents, 0);
                     }
                 }
                 dst.objects.insert(page_id, Object::Dictionary(page_copy));
@@ -235,12 +351,26 @@ fn clone_doc_for_pages(src: &Document, keep_page_ids: &[ObjectId]) -> Document {
         }
     }
 
-    while let Some(id) = queue.pop_front() {
+    loop {
+        if let Some(pid) = annot_parents.pop_front() {
+            clone_annot_parent_chain(
+                src,
+                &mut dst,
+                pid,
+                &mut visited,
+                &mut queue,
+                &mut annot_parents,
+            );
+            continue;
+        }
+        let Some(id) = queue.pop_front() else {
+            break;
+        };
         if !visited.insert(id) {
             continue;
         }
         if let Ok(obj) = src.get_object(id) {
-            push_object_refs(obj, &mut queue, 0);
+            push_object_refs(obj, &mut queue, &mut annot_parents, 0);
             dst.objects.insert(id, obj.clone());
         }
     }
@@ -881,20 +1011,41 @@ fn collect_printable_annots(
             _ => continue,
         };
 
-        // Resolve direct or indirect annotation flags (/F), falling back to /Parent for split AcroForm widgets.
+        // Resolve direct or indirect annotation flags (/F), falling back along the /Parent chain
+        // for split AcroForm widgets.
         let flags = annot_dict
             .get(b"F")
             .ok()
             .and_then(|o| resolve_int_obj(doc, o, original_object_ids))
             .or_else(|| {
-                annot_dict
+                let mut parent_cursor = annot_dict
                     .get(b"Parent")
                     .ok()
-                    .and_then(|o| o.as_reference().ok())
-                    .filter(|r| original_object_ids.contains(r))
-                    .and_then(|r| doc.get_dictionary(r).ok())
-                    .and_then(|p| p.get(b"F").ok())
-                    .and_then(|o| resolve_int_obj(doc, o, original_object_ids))
+                    .and_then(|o| o.as_reference().ok());
+                let mut visited = HashSet::new();
+                while let Some(pid) = parent_cursor {
+                    if visited.len() >= 64
+                        || !visited.insert(pid)
+                        || !original_object_ids.contains(&pid)
+                    {
+                        break;
+                    }
+                    let Ok(pdict) = doc.get_dictionary(pid) else {
+                        break;
+                    };
+                    if let Some(f) = pdict
+                        .get(b"F")
+                        .ok()
+                        .and_then(|o| resolve_int_obj(doc, o, original_object_ids))
+                    {
+                        return Some(f);
+                    }
+                    parent_cursor = pdict
+                        .get(b"Parent")
+                        .ok()
+                        .and_then(|o| o.as_reference().ok());
+                }
+                None
             })
             .unwrap_or(0);
 
@@ -1285,4 +1436,348 @@ fn page_to_form_xobject(
         width_pt,
         height_pt,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use lopdf::{Dictionary, Document, Object, ObjectId, Stream, StringFormat, dictionary};
+
+    use super::{clone_doc_for_pages, impose_loaded_pdf_with_options};
+    use crate::model::{DEFAULT_PAPER_CALIPER_MM, ImpositionSpec};
+    use crate::pdf::load_pdf_for_imposition;
+
+    fn build_multipage_doc(
+        page_count: usize,
+    ) -> (Document, ObjectId, Vec<ObjectId>, Vec<ObjectId>) {
+        let mut doc = Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        let mut page_ids = Vec::with_capacity(page_count);
+        let mut content_ids = Vec::with_capacity(page_count);
+        for idx in 1..=page_count {
+            let content_stream = Stream::new(
+                Dictionary::new(),
+                format!("q 0 0 0 rg 10 10 20 20 re f Q % PAGE_MARKER_{idx}\n").into_bytes(),
+            );
+            let content_id = doc.add_object(Object::Stream(content_stream));
+            let page_id = doc.add_object(Object::Dictionary(dictionary! {
+                "Type" => "Page",
+                "Parent" => Object::Reference(pages_id),
+                "MediaBox" => vec![0.into(), 0.into(), 420.into(), 595.into()],
+                "Resources" => Dictionary::new(),
+                "Contents" => Object::Reference(content_id),
+            }));
+            page_ids.push(page_id);
+            content_ids.push(content_id);
+        }
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => Object::Array(page_ids.iter().copied().map(Object::Reference).collect()),
+                "Count" => page_ids.len() as i64,
+            }),
+        );
+        let catalog_id = doc.add_object(Object::Dictionary(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => Object::Reference(pages_id),
+        }));
+        doc.trailer.set("Root", Object::Reference(catalog_id));
+        (doc, catalog_id, page_ids, content_ids)
+    }
+
+    fn doc_contains_stream_needle(doc: &Document, needle: &[u8]) -> bool {
+        doc.objects.values().any(|obj| {
+            if let Object::Stream(st) = obj {
+                let raw = st
+                    .decompressed_content()
+                    .unwrap_or_else(|_| st.content.clone());
+                raw.windows(needle.len()).any(|w| w == needle)
+            } else {
+                false
+            }
+        })
+    }
+
+    #[test]
+    fn clone_doc_for_pages_preserves_split_acroform_widget_parent_flags_without_pulling_sibling_pages()
+     {
+        let (mut doc, _catalog_id, page_ids, content_ids) = build_multipage_doc(8);
+
+        let ap_p1_ops = b"q 0.91 0.12 0.34 rg 0 0 80 20 re f Q\n";
+        let ap_p2_ops = b"q 0.21 0.82 0.44 rg 0 0 80 20 re f Q\n";
+        let ap_p5_ops = b"q 0.11 0.22 0.99 rg 0 0 80 20 re f Q\n";
+        let ap_p6_ops = b"q 0.77 0.66 0.55 rg 0 0 80 20 re f Q\n";
+        let make_ap = |doc: &mut Document, ops: &[u8]| {
+            doc.add_object(Object::Stream(Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Form",
+                    "FormType" => 1,
+                    "BBox" => vec![0.into(), 0.into(), 80.into(), 20.into()],
+                },
+                ops.to_vec(),
+            )))
+        };
+        let ap_p1 = make_ap(&mut doc, ap_p1_ops);
+        let ap_p2 = make_ap(&mut doc, ap_p2_ops);
+        let ap_p5 = make_ap(&mut doc, ap_p5_ops);
+        let ap_p6 = make_ap(&mut doc, ap_p6_ops);
+
+        // Case 1: direct `/F 4` on parent field shared across kept page 1 and excluded page 5.
+        let parent_direct_id = doc.new_object_id();
+        let widget_p1_id = doc.add_object(Object::Dictionary(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Widget",
+            "Rect" => vec![20.into(), 20.into(), 100.into(), 40.into()],
+            "P" => Object::Reference(page_ids[0]),
+            "Parent" => Object::Reference(parent_direct_id),
+            "AP" => dictionary! { "N" => Object::Reference(ap_p1) },
+        }));
+        let widget_p5_id = doc.add_object(Object::Dictionary(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Widget",
+            "Rect" => vec![20.into(), 20.into(), 100.into(), 40.into()],
+            "P" => Object::Reference(page_ids[4]),
+            "Parent" => Object::Reference(parent_direct_id),
+            "AP" => dictionary! { "N" => Object::Reference(ap_p5) },
+        }));
+        doc.objects.insert(
+            parent_direct_id,
+            Object::Dictionary(dictionary! {
+                "FT" => "Tx",
+                "T" => Object::String(b"SharedDirect".to_vec(), StringFormat::Literal),
+                "F" => 4,
+                "P" => Object::Reference(page_ids[4]),
+                "A" => dictionary! {
+                    "S" => "GoTo",
+                    "D" => Object::Array(vec![Object::Reference(page_ids[6]), Object::Name(b"Fit".to_vec())]),
+                },
+                "Kids" => Object::Array(vec![
+                    Object::Reference(widget_p1_id),
+                    Object::Reference(widget_p5_id),
+                ]),
+            }),
+        );
+
+        // Case 2: indirect `/F <ref>` on a 2-level grandparent field shared across kept page 2 and excluded page 6.
+        let indirect_flag_id = doc.add_object(Object::Integer(4));
+        let grandparent_id = doc.new_object_id();
+        let mid_parent_id = doc.new_object_id();
+        let widget_p2_id = doc.add_object(Object::Dictionary(dictionary! {
+            "Subtype" => "Widget",
+            "Rect" => vec![30.into(), 50.into(), 110.into(), 70.into()],
+            "P" => Object::Reference(page_ids[1]),
+            "Parent" => Object::Reference(mid_parent_id),
+            "AP" => dictionary! { "N" => Object::Reference(ap_p2) },
+        }));
+        let widget_p6_id = doc.add_object(Object::Dictionary(dictionary! {
+            "Subtype" => "Widget",
+            "Rect" => vec![30.into(), 50.into(), 110.into(), 70.into()],
+            "P" => Object::Reference(page_ids[5]),
+            "Parent" => Object::Reference(mid_parent_id),
+            "AP" => dictionary! { "N" => Object::Reference(ap_p6) },
+        }));
+        doc.objects.insert(
+            grandparent_id,
+            Object::Dictionary(dictionary! {
+                "FT" => "Tx",
+                "F" => Object::Reference(indirect_flag_id),
+                "Kids" => Object::Array(vec![Object::Reference(mid_parent_id)]),
+            }),
+        );
+        doc.objects.insert(
+            mid_parent_id,
+            Object::Dictionary(dictionary! {
+                "T" => Object::String(b"SharedIndirect".to_vec(), StringFormat::Literal),
+                "Parent" => Object::Reference(grandparent_id),
+                "Kids" => Object::Array(vec![
+                    Object::Reference(widget_p2_id),
+                    Object::Reference(widget_p6_id),
+                ]),
+            }),
+        );
+
+        doc.get_dictionary_mut(page_ids[0]).unwrap().set(
+            "Annots",
+            Object::Array(vec![Object::Reference(widget_p1_id)]),
+        );
+        doc.get_dictionary_mut(page_ids[1]).unwrap().set(
+            "Annots",
+            Object::Array(vec![Object::Reference(widget_p2_id)]),
+        );
+        doc.get_dictionary_mut(page_ids[4]).unwrap().set(
+            "Annots",
+            Object::Array(vec![Object::Reference(widget_p5_id)]),
+        );
+        doc.get_dictionary_mut(page_ids[5]).unwrap().set(
+            "Annots",
+            Object::Array(vec![Object::Reference(widget_p6_id)]),
+        );
+
+        // Verify subset document invariants directly on `clone_doc_for_pages`.
+        let subset = clone_doc_for_pages(&doc, &[page_ids[0], page_ids[1]]);
+        assert!(subset.objects.contains_key(&parent_direct_id));
+        assert!(subset.objects.contains_key(&mid_parent_id));
+        assert!(subset.objects.contains_key(&grandparent_id));
+        assert!(subset.objects.contains_key(&indirect_flag_id));
+        let cloned_parent = subset.get_dictionary(parent_direct_id).unwrap();
+        assert_eq!(
+            cloned_parent.get(b"F").and_then(Object::as_i64).ok(),
+            Some(4)
+        );
+        assert!(cloned_parent.get(b"Kids").is_err());
+        assert!(cloned_parent.get(b"P").is_err());
+        assert!(cloned_parent.get(b"A").is_err());
+        let cloned_mid = subset.get_dictionary(mid_parent_id).unwrap();
+        assert!(cloned_mid.get(b"Kids").is_err());
+        for excluded_idx in 2..8 {
+            assert!(
+                !subset.objects.contains_key(&page_ids[excluded_idx]),
+                "excluded page {} leaked into subset document",
+                excluded_idx + 1
+            );
+            assert!(
+                !subset.objects.contains_key(&content_ids[excluded_idx]),
+                "excluded page {} content leaked into subset document",
+                excluded_idx + 1
+            );
+        }
+        assert!(!subset.objects.contains_key(&widget_p5_id));
+        assert!(!subset.objects.contains_key(&widget_p6_id));
+        assert!(!subset.objects.contains_key(&ap_p5));
+        assert!(!subset.objects.contains_key(&ap_p6));
+
+        // Verify end-to-end single-signature imposition flattens kept split widgets identically
+        // to full-document imposition without dragging excluded signature widgets or pages in.
+        let mut raw_pdf = Vec::new();
+        doc.save_to(&mut raw_pdf).unwrap();
+        let loaded = load_pdf_for_imposition(&raw_pdf).unwrap();
+        let spec = ImpositionSpec {
+            sheets_per_signature: 1,
+            balance_signatures: false,
+            ..ImpositionSpec::default()
+        };
+        let full =
+            impose_loaded_pdf_with_options(&loaded, &spec, DEFAULT_PAPER_CALIPER_MM, None).unwrap();
+        let sig1 =
+            impose_loaded_pdf_with_options(&loaded, &spec, DEFAULT_PAPER_CALIPER_MM, Some(1))
+                .unwrap();
+
+        let full_doc = Document::load_mem(&full.pdf_bytes).unwrap();
+        let sig1_doc = Document::load_mem(&sig1.pdf_bytes).unwrap();
+        assert!(doc_contains_stream_needle(&full_doc, b"0.91 0.12 0.34 rg"));
+        assert!(doc_contains_stream_needle(&full_doc, b"0.21 0.82 0.44 rg"));
+        assert!(
+            doc_contains_stream_needle(&sig1_doc, b"0.91 0.12 0.34 rg"),
+            "single-signature imposition must preserve split widget with direct /Parent /F 4"
+        );
+        assert!(
+            doc_contains_stream_needle(&sig1_doc, b"0.21 0.82 0.44 rg"),
+            "single-signature imposition must preserve split widget with indirect multi-hop /Parent /F 4"
+        );
+        assert!(
+            !doc_contains_stream_needle(&sig1_doc, b"0.11 0.22 0.99 rg"),
+            "excluded signature 2 widget appearance must not appear in signature 1"
+        );
+        assert!(
+            !doc_contains_stream_needle(&sig1_doc, b"0.77 0.66 0.55 rg"),
+            "excluded signature 2 indirect widget appearance must not appear in signature 1"
+        );
+        assert!(
+            !doc_contains_stream_needle(&sig1_doc, b"PAGE_MARKER_5"),
+            "excluded signature 2 page content must not appear in signature 1"
+        );
+    }
+
+    #[test]
+    fn clone_doc_for_pages_strips_catalog_names_dests_inline_and_indirect() {
+        for (indirect_names, with_sibling_entry) in
+            [(false, false), (false, true), (true, false), (true, true)]
+        {
+            let (mut doc, catalog_id, page_ids, content_ids) = build_multipage_doc(4);
+
+            // Build a /Dests name tree referencing all 4 pages (as emitted by LaTeX/Typst/InDesign).
+            let mut names_array = Vec::new();
+            for (idx, &pid) in page_ids.iter().enumerate() {
+                names_array.push(Object::String(
+                    format!("sec-{}", idx + 1).into_bytes(),
+                    StringFormat::Literal,
+                ));
+                names_array.push(Object::Array(vec![
+                    Object::Reference(pid),
+                    Object::Name(b"Fit".to_vec()),
+                ]));
+            }
+            let dests_tree_id = doc.add_object(Object::Dictionary(dictionary! {
+                "Names" => Object::Array(names_array),
+            }));
+            let embedded_tree_id = doc.add_object(Object::Dictionary(dictionary! {
+                "Names" => Object::Array(Vec::new()),
+            }));
+
+            let mut names_dict = dictionary! {
+                "Dests" => Object::Reference(dests_tree_id),
+            };
+            if with_sibling_entry {
+                names_dict.set("EmbeddedFiles", Object::Reference(embedded_tree_id));
+            }
+            let indirect_names_id = if indirect_names {
+                let id = doc.add_object(Object::Dictionary(names_dict));
+                doc.get_dictionary_mut(catalog_id)
+                    .unwrap()
+                    .set("Names", Object::Reference(id));
+                Some(id)
+            } else {
+                doc.get_dictionary_mut(catalog_id)
+                    .unwrap()
+                    .set("Names", Object::Dictionary(names_dict));
+                None
+            };
+
+            let subset = clone_doc_for_pages(&doc, &[page_ids[0]]);
+            assert!(subset.objects.contains_key(&page_ids[0]));
+            assert!(subset.objects.contains_key(&content_ids[0]));
+            assert!(
+                !subset.objects.contains_key(&dests_tree_id),
+                "dests tree must not be cloned (indirect={indirect_names}, sibling={with_sibling_entry})"
+            );
+            for excluded_idx in 1..4 {
+                assert!(
+                    !subset.objects.contains_key(&page_ids[excluded_idx]),
+                    "unreferenced page {} leaked via /Names -> /Dests (indirect={indirect_names}, sibling={with_sibling_entry})",
+                    excluded_idx + 1
+                );
+                assert!(
+                    !subset.objects.contains_key(&content_ids[excluded_idx]),
+                    "unreferenced page {} content leaked via /Names -> /Dests (indirect={indirect_names}, sibling={with_sibling_entry})",
+                    excluded_idx + 1
+                );
+            }
+
+            let subset_cat = subset.get_dictionary(catalog_id).unwrap();
+            if with_sibling_entry {
+                assert!(subset.objects.contains_key(&embedded_tree_id));
+                match subset_cat.get(b"Names").unwrap() {
+                    Object::Dictionary(d) => {
+                        assert!(d.get(b"Dests").is_err());
+                        assert!(d.get(b"EmbeddedFiles").is_ok());
+                    }
+                    Object::Reference(id) => {
+                        let d = subset.get_dictionary(*id).unwrap();
+                        assert!(d.get(b"Dests").is_err());
+                        assert!(d.get(b"EmbeddedFiles").is_ok());
+                    }
+                    other => panic!("unexpected /Names entry: {other:?}"),
+                }
+            } else {
+                assert!(
+                    subset_cat.get(b"Names").is_err(),
+                    "Catalog /Names must be dropped when /Dests was its sole entry (indirect={indirect_names})"
+                );
+                if let Some(names_id) = indirect_names_id {
+                    assert!(!subset.objects.contains_key(&names_id));
+                }
+            }
+        }
+    }
 }

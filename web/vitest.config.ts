@@ -9,11 +9,13 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const workspace = readWorkspaceMeta();
 const maxWorkers = Math.min(6, Math.max(2, Math.floor(os.cpus().length / 2)));
 
-// Tests that call `vi.mock(...)` need per-file module isolation so module mocks do not leak across
-// files sharing a worker; pure unit tests reuse the worker's module graph for faster runs.
-const moduleMockTests = globSync('src/**/*.test.{ts,tsx}', { cwd: __dirname }).filter((rel) =>
-  /\bvi\.mock\s*\(/.test(readFileSync(path.join(__dirname, rel), 'utf8')),
-);
+// Tests that call `vi.mock(...)` or `vi.doMock(...)` need per-file module isolation so module
+// mocks do not leak across files sharing a worker; pure unit tests reuse the worker's module graph.
+const moduleMockTests = globSync('src/**/*.test.{ts,tsx}', { cwd: __dirname })
+  .map((rel) => rel.replaceAll('\\', '/'))
+  .filter((rel) =>
+    /\bvi\.(?:mock|doMock)\s*\(/.test(readFileSync(path.join(__dirname, rel), 'utf8')),
+  );
 
 const sharedTestConfig = {
   environment: 'node' as const,

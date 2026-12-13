@@ -1,5 +1,5 @@
 import { Book, Check, ChevronRight, EyeOff, FileText, FolderTree, Layers, X } from '@/ui/icons';
-import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { NodeSummary, StructureReport, VolumeEstimate } from '@/client/types';
 import { buildSignatureRuns } from '@/features/canvas/signatureRuns';
 import { encodeOutputSide, resolveSelectedPages } from '@/features/canvas/spreadMath';
@@ -9,8 +9,8 @@ import {
   isBareBookNumber,
   nodeDisplayTitle,
 } from '@/state/structureTree';
-import { type LeftPaneTab, useStudioShallow } from '@/state/studioStore';
-import { QBadge, QButton, QSegmentedControl, QTree, QTreeItem } from '@/ui';
+import { type LeftPaneTab, useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
+import { LazySlot, QBadge, QButton, QSegmentedControl, QTree, QTreeItem } from '@/ui';
 import styles from './LeftPane.module.css';
 
 const EditRulesPane = lazy(() =>
@@ -323,6 +323,7 @@ function useBookFolders(structure: StructureReport | null) {
 
 export function LeftPane({ onRequestClose }: { onRequestClose?: () => void } = {}) {
   const { t, tp, formatNumber } = useI18n();
+  const store = useStudioStoreApi();
   const {
     structure,
     isPdfProject,
@@ -539,9 +540,18 @@ export function LeftPane({ onRequestClose }: { onRequestClose?: () => void } = {
       </div>
 
       {structure && rightToolPanel !== null && (
-        <Suspense fallback={null}>
+        <LazySlot
+          resetKey={rightToolPanel}
+          onError={() => {
+            store.getState().setRightToolPanel(null);
+            store.getState().pushToast('danger', t('errorBoundary.title'), {
+              label: t('errorBoundary.reload'),
+              onClick: () => window.location.reload(),
+            });
+          }}
+        >
           <EditRulesPane mode={rightToolPanel} />
-        </Suspense>
+        </LazySlot>
       )}
 
       <div className={styles.leftPaneScroll} data-testid="left-pane-scroll">

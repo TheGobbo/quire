@@ -148,6 +148,8 @@ export interface TutorialRuntime {
   burst: number | null;
   endBurst: () => void;
   pickerRef: RefObject<HTMLInputElement | null>;
+  /** Called by lazy tutorial surfaces after mounting so pending step/fold focus lands once ready. */
+  notifySurfaceMount: () => void;
 }
 
 const TutorialContext = createContext<TutorialRuntime | null>(null);
@@ -341,33 +343,47 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
   const ringOn = step !== null && !starting && placement.surface !== 'none';
 
   // A step change moves focus to the new title, unless a dialog holds focus.
+  // A fold from inside the dock hands focus to the strip's Expand button once the strip shows,
+  // so the keyboard never drops to the page. Both wait until the lazy tutorial surface mounts
+  // before latching.
   const focusedKeyRef = useRef<string | null>(null);
+  const focusStripRef = useRef(false);
+  const notifySurfaceMount = useCallback(() => {
+    if (focusStripRef.current && placement.surface === 'strip') {
+      const expandBtn = document.querySelector<HTMLElement>(
+        '[data-testid="tutorial-strip"] [data-testid="tutorial-expand"]',
+      );
+      if (expandBtn) {
+        focusStripRef.current = false;
+        expandBtn.focus({ preventScroll: true });
+        return;
+      }
+    }
+    if (!active || focusedKeyRef.current === arrivalKey) return;
+    if (modal) {
+      focusedKeyRef.current = arrivalKey;
+      return;
+    }
+    const title = document.querySelector<HTMLElement>('[data-testid="tutorial-title"]');
+    if (!title) return;
+    focusedKeyRef.current = arrivalKey;
+    title.focus({ preventScroll: true });
+  }, [active, arrivalKey, modal, placement.surface]);
+
   useEffect(() => {
     if (!active) {
       focusedKeyRef.current = null;
+      focusStripRef.current = false;
       return;
     }
-    if (focusedKeyRef.current === arrivalKey) return;
-    focusedKeyRef.current = arrivalKey;
-    if (modal) return;
-    document.querySelector<HTMLElement>('[data-testid="tutorial-title"]')?.focus({ preventScroll: true });
-  }, [active, arrivalKey, modal]);
+    notifySurfaceMount();
+  }, [active, notifySurfaceMount]);
 
-  // A fold from inside the dock hands focus to the strip's Expand button once the strip shows,
-  // so the keyboard never drops to the page.
-  const focusStripRef = useRef(false);
   const foldFromDock = useCallback(() => {
     const dock = document.querySelector('[data-testid="tutorial-dock"]');
     focusStripRef.current = dock !== null && dock.contains(document.activeElement);
     setFolded(true);
   }, []);
-  useEffect(() => {
-    if (!focusStripRef.current || placement.surface !== 'strip') return;
-    focusStripRef.current = false;
-    document
-      .querySelector<HTMLElement>('[data-testid="tutorial-strip"] [data-testid="tutorial-expand"]')
-      ?.focus({ preventScroll: true });
-  }, [placement.surface]);
 
   // Escape: a modal, the nav drawer or Quick Find, the block editor and the inspector each take
   // it first; then the step list closes, then the raised sheet, then the dock folds to the strip.
@@ -442,6 +458,7 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
     burst,
     endBurst,
     pickerRef,
+    notifySurfaceMount,
   };
 
   return <TutorialContext.Provider value={value}>{children}</TutorialContext.Provider>;

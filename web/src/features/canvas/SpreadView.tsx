@@ -10,7 +10,6 @@ import {
   X,
 } from '@/ui/icons';
 import {
-  Suspense,
   lazy,
   memo,
   type ReactNode,
@@ -31,8 +30,8 @@ import {
   findNodeSummary,
   nodeDisplayTitle,
 } from '@/state/structureTree';
-import { type PageDesignTarget, useStudioShallow } from '@/state/studioStore';
-import { QBadge, QButton, QSheet, usePhoneLayout } from '@/ui';
+import { type PageDesignTarget, useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
+import { LazySlot, QBadge, QButton, QSheet, usePhoneLayout } from '@/ui';
 import studioStyles from '@/components/studio.module.css';
 import styles from './SpreadView.module.css';
 import {
@@ -545,6 +544,7 @@ function specialPageDesignTarget(
 
 function CompiledSpread({ doc, numPages }: { doc: PDFDocumentProxy; numPages: number }) {
   const { t } = useI18n();
+  const store = useStudioStoreApi();
   const isPhone = usePhoneLayout();
   const {
     isPdfProject,
@@ -790,7 +790,16 @@ function CompiledSpread({ doc, numPages }: { doc: PDFDocumentProxy; numPages: nu
         </QSheet>
       )}
       {testPrintMounted && (
-        <Suspense fallback={null}>
+        <LazySlot
+          resetKey={testPrintOpen}
+          onError={() => {
+            setTestPrintOpen(false);
+            store.getState().pushToast('danger', t('errorBoundary.title'), {
+              label: t('errorBoundary.reload'),
+              onClick: () => window.location.reload(),
+            });
+          }}
+        >
           <LazyTestPrintDialog
             open={testPrintOpen}
             onOpenChange={setTestPrintOpen}
@@ -803,7 +812,7 @@ function CompiledSpread({ doc, numPages }: { doc: PDFDocumentProxy; numPages: nu
                 : [activeSpreadPage]
             }
           />
-        </Suspense>
+        </LazySlot>
       )}
     </div>
   );
@@ -811,6 +820,7 @@ function CompiledSpread({ doc, numPages }: { doc: PDFDocumentProxy; numPages: nu
 
 function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
   const { t, tp } = useI18n();
+  const store = useStudioStoreApi();
   const isPhone = usePhoneLayout();
   const {
     structure,
@@ -1379,14 +1389,23 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
         </QSheet>
       )}
       {chapterPreview && testPrintMounted && (
-        <Suspense fallback={null}>
+        <LazySlot
+          resetKey={testPrintOpen}
+          onError={() => {
+            setTestPrintOpen(false);
+            store.getState().pushToast('danger', t('errorBoundary.title'), {
+              label: t('errorBoundary.reload'),
+              onClick: () => window.location.reload(),
+            });
+          }}
+        >
           <LazyTestPrintDialog
             open={testPrintOpen}
             onOpenChange={setTestPrintOpen}
             visiblePages={visibleLoadedPages}
             nodeId={chapterPreview.node_id}
           />
-        </Suspense>
+        </LazySlot>
       )}
     </div>
   );

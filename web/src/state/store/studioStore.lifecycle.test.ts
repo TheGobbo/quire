@@ -28,7 +28,11 @@ import {
 } from '@/features/tutorial/progress';
 import { defaultTranslator } from '@/i18n';
 import { createStudioStore } from './createStudioStore';
-import { COMPILED_PDF_CACHE_BYTE_CAP, storeCompiledPdf } from './runtimeHelpers';
+import {
+  cacheCompiledVolume,
+  COMPILED_PDF_CACHE_BYTE_CAP,
+  trimCompiledVolumeCache,
+} from './helpers';
 import type { CachedVolumeCompile, StorageLike, StudioStore } from './types';
 import { BASE_SIGNATURE_PLAN, makeTestVolumeSettings } from './testFixtures';
 import { createMockClient, makeChapter, makeEpubReport, makeFile } from './testHarness';
@@ -3163,7 +3167,72 @@ describe('createStudioStore (boot concurrency & PDF fetch elision)', () => {
     }
   });
 
-  it('caps compiledByVol total cached PDF bytes per memory profile and evicts oldest non-current volumes first', () => {
+  it('falls back to full shelf refresh when a concurrent refreshShelfState runs during autosave', async () => {
+    vi.useFakeTimers();
+    const mockClient = createMockClient({
+      exportProjectArchive: vi.fn(async () => new Uint8Array([1, 2, 3, 4])),
+    });
+    mockClient.info.capabilities.draftRecovery = true;
+    const { browser, browserDraftStore } = browserStorage();
+    browser.idb.seedEntry('doc-older', 'Older Book', new Uint8Array([9, 9]), 1_600_000_000);
+
+    let pauseSave = false;
+    let releaseSave!: () => void;
+    const origSave = browserDraftStore.save.bind(browserDraftStore);
+    vi.spyOn(browserDraftStore, 'save').mockImplementation(async (...args) => {
+      if (pauseSave) {
+        pauseSave = false;
+        await new Promise<void>((resolve) => {
+          releaseSave = resolve;
+        });
+      }
+      return origSave(...args);
+    });
+    const listSpy = vi.spyOn(browserDraftStore, 'list');
+
+    const handle = createStudioStore({
+      createClient: async () => mockClient,
+      browserDraftStore,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    try {
+      const state = () => handle.store.getState();
+      await state().connectClient();
+      expect(listSpy).toHaveBeenCalledTimes(1);
+
+      await state().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+      const docId = state().activeShelfDocId!;
+      pauseSave = true;
+      await vi.advanceTimersByTimeAsync(1400);
+      await settle();
+
+      // While autosave's browserDraftStore.save() is paused, delete doc-older from a peer tab and
+      // run a concurrent refreshBookshelf() so rt.shelfRefreshSeq advances.
+      await peerTab(browser, 'peer-delete').delete('doc-older');
+      await state().refreshBookshelf();
+      expect(state().bookshelf).toEqual([]);
+      expect(listSpy).toHaveBeenCalledTimes(2);
+
+      // Letting autosave finish must NOT apply a stale incremental patch over the refreshed shelf;
+      // it falls through to refreshShelfState and reflects both the deletion and the saved doc.
+      releaseSave();
+      await settle();
+      expect(listSpy).toHaveBeenCalledTimes(3);
+      expect(state().bookshelf.map((e) => e.id)).toEqual([docId]);
+      expect(state().shelfUsage).toEqual({
+        count: 1,
+        maxEntries: MAX_BROWSER_DRAFTS,
+        totalBytes: 4,
+      });
+    } finally {
+      handle.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it('caps compiledByVol total cached PDF bytes per memory profile in cacheCompiledVolume and trims caches on memory profile downgrade', async () => {
     const mib = 1024 * 1024;
     const makeEntry = (sizeMib: number): CachedVolumeCompile => ({
       diagnostics: {
@@ -3189,23 +3258,96 @@ describe('createStudioStore (boot concurrency & PDF fetch elision)', () => {
     });
 
     // Balanced (192 MiB): two 100 MiB volumes exceed budget, so oldest vol 1 is evicted while current vol 2 stays.
-    const balancedRt = { compiledByVol: new Map<number, CachedVolumeCompile>() };
-    storeCompiledPdf(balancedRt, 1, makeEntry(100), 'balanced', false);
-    expect(Array.from(balancedRt.compiledByVol.keys())).toEqual([1]);
-    storeCompiledPdf(balancedRt, 2, makeEntry(100), 'balanced', false);
-    expect(Array.from(balancedRt.compiledByVol.keys())).toEqual([2]);
+    const balancedCache = new Map<number, CachedVolumeCompile>();
+    cacheCompiledVolume(balancedCache, 1, makeEntry(100), 'balanced', false);
+    expect(Array.from(balancedCache.keys())).toEqual([1]);
+    cacheCompiledVolume(balancedCache, 2, makeEntry(100), 'balanced', false);
+    expect(Array.from(balancedCache.keys())).toEqual([2]);
 
     // Fast (384 MiB): three 100 MiB volumes fit; adding a fourth evicts oldest vol 1.
-    const fastRt = { compiledByVol: new Map<number, CachedVolumeCompile>() };
-    storeCompiledPdf(fastRt, 1, makeEntry(100), 'fast', false);
-    storeCompiledPdf(fastRt, 2, makeEntry(100), 'fast', false);
-    storeCompiledPdf(fastRt, 3, makeEntry(100), 'fast', false);
-    expect(Array.from(fastRt.compiledByVol.keys())).toEqual([1, 2, 3]);
-    storeCompiledPdf(fastRt, 4, makeEntry(100), 'fast', false);
-    expect(Array.from(fastRt.compiledByVol.keys())).toEqual([2, 3, 4]);
+    const fastCache = new Map<number, CachedVolumeCompile>();
+    cacheCompiledVolume(fastCache, 1, makeEntry(100), 'fast', false);
+    cacheCompiledVolume(fastCache, 2, makeEntry(100), 'fast', false);
+    cacheCompiledVolume(fastCache, 3, makeEntry(100), 'fast', false);
+    expect(Array.from(fastCache.keys())).toEqual([1, 2, 3]);
+    cacheCompiledVolume(fastCache, 4, makeEntry(100), 'fast', false);
+    expect(Array.from(fastCache.keys())).toEqual([2, 3, 4]);
+
+    // Downgrading from fast -> balanced trims oldest non-active volumes down to 192 MiB while keeping active vol 4.
+    trimCompiledVolumeCache(fastCache, 'balanced', 4);
+    expect(Array.from(fastCache.keys())).toEqual([4]);
 
     // A single volume larger than the cap evicts all older entries while retaining the active volume.
-    storeCompiledPdf(fastRt, 5, makeEntry(400), 'fast', false);
-    expect(Array.from(fastRt.compiledByVol.keys())).toEqual([5]);
+    cacheCompiledVolume(fastCache, 5, makeEntry(400), 'fast', false);
+    expect(Array.from(fastCache.keys())).toEqual([5]);
+
+    // End-to-end store check: compiling vol 1, switching to vol 2, compiling vol 2, then switching
+    // to low_memory immediately releases vol 1 from compiledByVol so switching back does not reuse it.
+    const baseReport = makeEpubReport();
+    const baseVol = baseReport.volumes[0]!;
+    const twoVolReport: StructureReport = {
+      ...baseReport,
+      volumes: [
+        {
+          ...baseVol,
+          volume_id: 1,
+          title: 'Vol 1',
+          chapter_count: 1,
+          word_count: 100,
+          estimated_pages: 4,
+          first_node: 1,
+          node_ids: [1],
+        },
+        {
+          ...baseVol,
+          volume_id: 2,
+          title: 'Vol 2',
+          chapter_count: 1,
+          word_count: 100,
+          estimated_pages: 4,
+          first_node: 2,
+          node_ids: [2],
+        },
+      ],
+    };
+    const mockClient = createMockClient({
+      importManuscript: vi.fn(async () => twoVolReport),
+      getVolumeSettings: vi.fn(async (volId: number) => ({
+        ...makeTestVolumeSettings(),
+        volume_id: volId,
+        compiled_signature_plan: BASE_SIGNATURE_PLAN,
+      })),
+    });
+    const handle = createStudioStore({
+      createClient: async () => mockClient,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    try {
+      const state = () => handle.store.getState();
+      await state().connectClient();
+      await state().importManuscript(makeFile('two-vols.epub', [0x50, 0x4b, 0x03, 0x04]));
+
+      await state().compileActiveVolume();
+      expect(state().diagnostics).not.toBeNull();
+      await state().selectVolume(2);
+      await state().compileActiveVolume();
+      expect(state().activeVolumeId).toBe(2);
+      expect(state().diagnostics).not.toBeNull();
+
+      // Switching to low_memory clears cached non-active volumes immediately while keeping active vol 2 live.
+      state().setMemoryProfile('low_memory');
+      expect(state().diagnostics).not.toBeNull();
+
+      // Even after switching back to balanced, vol 1 was evicted and is not restored from stale cache.
+      state().setMemoryProfile('balanced');
+      await state().selectVolume(1);
+      expect(state().activeVolumeId).toBe(1);
+      expect(state().diagnostics).toBeNull();
+      expect(state().compiledPdfBytes).toBeNull();
+    } finally {
+      handle.dispose();
+    }
   });
 });

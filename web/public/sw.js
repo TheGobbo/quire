@@ -22,6 +22,53 @@ const PRECACHE_URLS = [
   '/fonts/LiberationSerif-BoldItalic.ttf',
   /* __QUIRE_PRECACHE_ASSETS__ */
 ];
+const STUDIO_WARM_URLS = [
+  /* __QUIRE_STUDIO_WARM_ASSETS__ */
+];
+const WARM_CONCURRENCY = 4;
+let studioWarmPromise = null;
+
+function isCacheableAssetResponse(pathname, resp) {
+  if (!resp.ok || resp.redirected) return false;
+  const ct = (resp.headers.get('content-type') || '').toLowerCase();
+  if (pathname.endsWith('.wasm')) {
+    return ct.includes('application/wasm');
+  }
+  return !ct.includes('text/html');
+}
+
+function putInCache(key, resp) {
+  return caches
+    .open(CACHE_NAME)
+    .then((c) => c.put(key, resp))
+    .catch(() => {});
+}
+
+async function warmStudioAssets() {
+  if (STUDIO_WARM_URLS.length === 0) return;
+  const cache = await caches.open(CACHE_NAME);
+  let cursor = 0;
+  const worker = async () => {
+    while (cursor < STUDIO_WARM_URLS.length) {
+      const url = STUDIO_WARM_URLS[cursor++];
+      try {
+        const existing = await cache.match(url);
+        if (existing && isCacheableAssetResponse(url, existing)) continue;
+        const resp = await fetch(url, { cache: 'default' });
+        if (isCacheableAssetResponse(url, resp)) {
+          await cache.put(url, resp);
+        }
+      } catch {
+        // Best-effort offline warming; continue with remaining assets.
+      }
+    }
+  };
+  const workers = Array.from(
+    { length: Math.min(WARM_CONCURRENCY, STUDIO_WARM_URLS.length) },
+    () => worker(),
+  );
+  await Promise.all(workers);
+}
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -30,10 +77,14 @@ self.addEventListener('install', (event) => {
         PRECACHE_URLS.map(async (url) => {
           // Content-hashed Vite entry assets are immutable, so reuse the browser HTTP cache
           // instead of downloading them a second time on first visit.
+          const isStaticAsset = url.startsWith('/assets/') || url.startsWith('/fonts/');
           const resp = await fetch(url, {
             cache: url.startsWith('/assets/') ? 'default' : 'reload',
           });
-          if (resp.ok && !resp.redirected) {
+          const cacheable = isStaticAsset
+            ? isCacheableAssetResponse(url, resp)
+            : resp.ok && !resp.redirected;
+          if (cacheable) {
             await cache.put(url, resp);
           }
         }),
@@ -52,6 +103,19 @@ self.addEventListener('activate', (event) => {
   self.clients.claim();
 });
 
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'QUIRE_WARM_STUDIO') {
+    if (!studioWarmPromise) {
+      studioWarmPromise = warmStudioAssets()
+        .catch(() => {})
+        .finally(() => {
+          studioWarmPromise = null;
+        });
+    }
+    event.waitUntil(studioWarmPromise);
+  }
+});
+
 self.addEventListener('fetch', (event) => {
   const { request } = event;
   if (request.method !== 'GET') return;
@@ -67,67 +131,68 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Static Vite assets, bundled fonts, and tutorial samples: cache-first, never poisoning with HTML.
+  // Static Vite assets, bundled fonts, and tutorial samples: cache-first, never poisoning with HTML
+  // or non-WASM responses for `.wasm` URLs.
   if (
     url.pathname.startsWith('/assets/') ||
     url.pathname.startsWith('/fonts/') ||
     url.pathname.startsWith('/samples/')
   ) {
-    event.respondWith(
-      caches.match(request).then(
-        (cached) =>
-          cached ||
-          fetch(request).then((resp) => {
-            const ct = (resp.headers.get('content-type') || '').toLowerCase();
-            if (resp.ok && !resp.redirected && !ct.includes('text/html')) {
-              const copy = resp.clone();
-              caches.open(CACHE_NAME).then((c) => c.put(request, copy));
-            }
-            return resp;
-          }),
-      ),
-    );
+    let pendingWrite;
+    const responsePromise = caches.match(request).then((cached) => {
+      if (cached && isCacheableAssetResponse(url.pathname, cached)) {
+        return cached;
+      }
+      return fetch(request).then((resp) => {
+        if (isCacheableAssetResponse(url.pathname, resp)) {
+          pendingWrite = putInCache(request, resp.clone());
+        }
+        return resp;
+      });
+    });
+    event.respondWith(responsePromise);
+    event.waitUntil(responsePromise.then(() => pendingWrite).catch(() => {}));
     return;
   }
 
   // Document navigations: network-first, falling back to non-redirected cached `/` or `/studio`.
   if (request.mode === 'navigate') {
-    event.respondWith(
-      fetch(request)
-        .then((resp) => {
-          if (resp.ok && !resp.redirected) {
-            const copy = resp.clone();
-            caches.open(CACHE_NAME).then((c) => c.put(url.pathname, copy));
-          }
-          return resp;
-        })
-        .catch(async () => {
-          const isAppRoute =
-            url.pathname === '/studio' ||
-            url.pathname.startsWith('/studio/') ||
-            url.pathname === '/download' ||
-            url.pathname.startsWith('/download/');
-          const fallback = isAppRoute ? '/studio' : '/';
-          const exact = await caches.match(url.pathname);
-          if (exact && !exact.redirected) return exact;
-          const fb = await caches.match(fallback);
-          if (fb && !fb.redirected) return fb;
-          return self.Response.error();
-        }),
-    );
+    let pendingWrite;
+    const responsePromise = fetch(request)
+      .then((resp) => {
+        if (resp.ok && !resp.redirected) {
+          pendingWrite = putInCache(url.pathname, resp.clone());
+        }
+        return resp;
+      })
+      .catch(async () => {
+        const isAppRoute =
+          url.pathname === '/studio' ||
+          url.pathname.startsWith('/studio/') ||
+          url.pathname === '/download' ||
+          url.pathname.startsWith('/download/');
+        const fallback = isAppRoute ? '/studio' : '/';
+        const exact = await caches.match(url.pathname);
+        if (exact && !exact.redirected) return exact;
+        const fb = await caches.match(fallback);
+        if (fb && !fb.redirected) return fb;
+        return self.Response.error();
+      });
+    event.respondWith(responsePromise);
+    event.waitUntil(responsePromise.then(() => pendingWrite).catch(() => {}));
     return;
   }
 
   // Other same-origin GETs (icons, manifest, screenshots): network-first, cache fallback without HTML.
-  event.respondWith(
-    fetch(request)
-      .then((resp) => {
-        if (resp.ok && !resp.redirected) {
-          const copy = resp.clone();
-          caches.open(CACHE_NAME).then((c) => c.put(request, copy));
-        }
-        return resp;
-      })
-      .catch(async () => (await caches.match(request)) ?? self.Response.error()),
-  );
+  let pendingWrite;
+  const responsePromise = fetch(request)
+    .then((resp) => {
+      if (isCacheableAssetResponse(url.pathname, resp)) {
+        pendingWrite = putInCache(request, resp.clone());
+      }
+      return resp;
+    })
+    .catch(async () => (await caches.match(request)) ?? self.Response.error());
+  event.respondWith(responsePromise);
+  event.waitUntil(responsePromise.then(() => pendingWrite).catch(() => {}));
 });

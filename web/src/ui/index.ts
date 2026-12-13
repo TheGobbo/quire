@@ -4,6 +4,7 @@ export {
   type QErrorBoundaryLabels,
   type QErrorBoundaryProps,
 } from './QErrorBoundary';
+export { LazySlot, type LazySlotProps, type LazySlotResetKey } from './LazySlot';
 export { QButton, type QButtonProps, type QButtonSize, type QButtonVariant } from './QButton';
 export { HoverTipLayer } from './HoverTipLayer';
 export { QUiLabelsProvider, type QUiLabels } from './labels';
