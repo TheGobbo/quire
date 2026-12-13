@@ -103,7 +103,6 @@
 
   /* Tutorial Target (Ring): 2px solid --q-accent at 2px offset, zero halo wash */
   --q-target-ring: var(--q-accent);
-  --q-target-offset: 2px;
   --q-target-shadow: 0 0 0 0 transparent;
 
   /* Motion: state feedback only, nothing moves at rest */
