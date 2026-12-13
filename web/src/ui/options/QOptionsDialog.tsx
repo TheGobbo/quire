@@ -167,9 +167,10 @@ export function QOptionsDialog<
   );
 
   const [focusRequest, setFocusRequest] = useState<{ fieldId: string; seq: number } | null>(null);
-  // The row a preview part click led to stays linked until focus leaves a row, the section changes
-  // or the dialog closes, so the user sees where the click landed even on a control that draws no
-  // focus ring for a pointer.
+  // The row a preview part click led to stays linked until focus leaves a row, a press or focus
+  // lands outside it, the section changes or the dialog closes, so the user sees where the click
+  // landed even on a control that draws no focus ring for a pointer, or on a row whose controls
+  // are all off and so never take focus.
   const [jump, setJump] = useState<{ fieldId: string; sectionId: string } | null>(null);
   if (!open && jump) setJump(null);
   const handledFocusSeqRef = useRef(0);
@@ -308,6 +309,23 @@ export function QOptionsDialog<
   };
 
   const linkedFieldId = jump && jump.sectionId === state.sectionId ? jump.fieldId : null;
+
+  // A row with every control off never takes focus, so no blur ends its mark: the next press or
+  // focus outside the row does.
+  useEffect(() => {
+    if (!linkedFieldId) return;
+    const release = (ev: Event) => {
+      const row = scrollRef.current?.querySelector(`[data-field="${CSS.escape(linkedFieldId)}"]`);
+      if (row && ev.target instanceof Node && row.contains(ev.target)) return;
+      setJump(null);
+    };
+    document.addEventListener('pointerdown', release, true);
+    document.addEventListener('focusin', release, true);
+    return () => {
+      document.removeEventListener('pointerdown', release, true);
+      document.removeEventListener('focusin', release, true);
+    };
+  }, [linkedFieldId]);
 
   const hasSectionRail = !subjects && state.visibleSections.length > 1;
   const hasRail = Boolean(subjects) || hasSectionRail;

@@ -46,7 +46,7 @@ export function runFieldAction<V>(
   field.onAction?.(values, dialog);
 }
 
-/** Id of the field a preview part click led to, shown linked until focus leaves its row. */
+/** Id of the field a preview part click led to, shown linked until focus or a press lands outside its row. */
 export const OptionsLinkedFieldContext = createContext<string | null>(null);
 
 export interface QOptionsNoteProps {
