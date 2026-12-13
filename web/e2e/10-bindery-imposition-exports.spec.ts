@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { expect, type Locator, type Page, test } from './test';
 import { buildSampleEpub, buildSamplePdf, loadGrandChronicleEpub } from './fixtures';
 import {
@@ -668,7 +669,7 @@ test.describe('Impose & Sewing Options figures', () => {
     };
 
     // A drawn part is a named box over what it shows. Hovering the bench around the paper outlines
-    // no part; hovering a part outlines it.
+    // no part; hovering a part outlines it in the paper accent, the colour a linked part takes.
     const expectHoverOutlines = async (figure: Locator, part: Locator) => {
       await expect(part).toHaveCount(1);
       await figure.hover({ position: { x: 1, y: 1 } });
@@ -678,7 +679,7 @@ test.describe('Impose & Sewing Options figures', () => {
         );
       await expect.poll(outlined, 'parts outlined over the bench').toEqual([]);
       await hoverCenter(part);
-      await expect.poll(() => outlineIn(part, '--q-guide-nonprint')).toBe(true);
+      await expect.poll(() => outlineIn(part, '--q-figure-accent')).toBe(true);
       await page.mouse.move(1, 1);
     };
 
@@ -762,6 +763,86 @@ test.describe('Impose & Sewing Options figures', () => {
     await expect(foldMarks).toHaveAttribute('data-linked', '');
     await expect.poll(() => outlineIn(foldMarks, '--q-figure-accent')).toBe(true);
   });
+
+  test('a part click marks the row it leads to even when every control there is off, until a press or focus lands outside it', async ({
+    page,
+  }) => {
+    await openTutorialImpose(page, { width: 1366, height: 800 });
+    const dialog = page.getByTestId('impose-options-dialog');
+    const heading = dialog.getByRole('heading').first();
+    const markedRows = dialog.locator('[data-field][data-linked]');
+    const gathering = page.getByTestId('impose-preview-gathering-shape');
+    // Counts, from the call on, every time a row loses its mark, however briefly.
+    const watchUnmarks = () =>
+      dialog.evaluate((el) => {
+        const w = window as unknown as { __rowUnmarks: number };
+        w.__rowUnmarks = 0;
+        new MutationObserver((records) => {
+          for (const r of records) {
+            const row = r.target as Element;
+            if (row.matches('[data-field]') && r.oldValue !== null && !row.hasAttribute('data-linked')) {
+              w.__rowUnmarks += 1;
+            }
+          }
+        }).observe(el, { subtree: true, attributes: true, attributeFilter: ['data-linked'], attributeOldValue: true });
+      });
+    const unmarks = () => page.evaluate(() => (window as unknown as { __rowUnmarks: number }).__rowUnmarks);
+
+    // Custom signatures turn Sheets per signature off, so the gathering part leads to a row
+    // that cannot take focus.
+    await openOptionsSection(page, 'signatures', 'impose-options-dialog');
+    await setField(page, 'input-custom-signatures', '2, 3');
+    await expect(page.getByTestId('input-sheets-per-sig')).toBeDisabled();
+    await page.getByTestId('impose-preview-folding').click();
+    await gathering.click();
+    const sheetsRow = dialog.locator('[data-field="sheets_per_signature"]');
+    await expect(sheetsRow).toHaveAttribute('data-linked', '');
+    await expect(markedRows).toHaveCount(1);
+    await expect(page.getByTestId('input-sheets-per-sig')).not.toBeFocused();
+
+    // Pressing the same part again keeps the mark without a blink.
+    await watchUnmarks();
+    await gathering.click();
+    await expect(sheetsRow).toHaveAttribute('data-linked', '');
+    expect(await unmarks()).toBe(0);
+
+    // A scroll keeps it: a press on the scroller itself (its scrollbar), or a touch that turns
+    // into a scroll. A touch that ends as a tap outside the row ends it.
+    await dialog.locator('[data-q-keep-scroll="options"]').dispatchEvent('pointerdown', { pointerType: 'mouse' });
+    await heading.dispatchEvent('pointerdown', { pointerType: 'touch' });
+    await heading.dispatchEvent('pointercancel', { pointerType: 'touch' });
+    await expect(sheetsRow).toHaveAttribute('data-linked', '');
+    await heading.dispatchEvent('pointerdown', { pointerType: 'touch' });
+    await heading.dispatchEvent('pointerup', { pointerType: 'touch' });
+    await expect(markedRows).toHaveCount(0);
+
+    // Focus moving on outside the row ends it.
+    await gathering.click();
+    await expect(sheetsRow).toHaveAttribute('data-linked', '');
+    await page.keyboard.press('Tab');
+    await expect(markedRows).toHaveCount(0);
+
+    // A press outside the row ends it.
+    await gathering.click();
+    await expect(sheetsRow).toHaveAttribute('data-linked', '');
+    await heading.click();
+    await expect(markedRows).toHaveCount(0);
+
+    // A second part click marks its own row and only that one; pressing that part again keeps
+    // the mark on a row that holds focus too.
+    await page.getByTestId('impose-preview-sheet').click();
+    const cells = page.getByTestId('impose-preview-sheet-face').locator('[data-part="cells"]');
+    await cells.click();
+    const scalingRow = dialog.locator('[data-field="scaling_mode"]');
+    await expect(scalingRow).toHaveAttribute('data-linked', '');
+    await expect(markedRows).toHaveCount(1);
+    await expect(page.getByTestId('select-scaling-mode')).toBeFocused();
+    await watchUnmarks();
+    await cells.click();
+    await expect(page.getByTestId('select-scaling-mode')).toBeFocused();
+    await expect(scalingRow).toHaveAttribute('data-linked', '');
+    expect(await unmarks()).toBe(0);
+  });
 });
 
 // U+E000 is a private-use code point: no bundled or system text font draws it, in either runtime.
@@ -821,4 +902,111 @@ test.describe('Export preflight decides from a compile of the current state', ()
       expectValidPdfBuffer(await readDownloadBuffer(download));
     });
   }
+});
+
+test.describe('Export preflight says an unsaved text draft is left out of the PDF', () => {
+  test.use({ locale: 'de' });
+
+  test('a draft typed in Text view shows the note in the Reading PDF preflight until it is saved', async ({
+    page,
+  }) => {
+    const de = JSON.parse(
+      readFileSync(new URL('../src/i18n/locales/de.json', import.meta.url), 'utf8'),
+    ) as Record<string, string>;
+    const draftNote = de['edit.unsavedDraftsExcluded.one'].replace('{count}', '1');
+    // The narrowest docked width in the longest locale, where the note would clip first.
+    await openStudio(page, { width: 760, height: 700 });
+    await importEpubFromWelcome(page, 'missing-mark.epub', MISSING_GLYPH_EPUB, 'Missing Mark Codex');
+    const preflight = page.getByTestId('export-preflight-dialog');
+    const note = page.getByTestId('export-preflight-drafts-note');
+    const requestReadingPdf = async () => {
+      await page.getByTestId('ribbon-tab-file').click();
+      await page.getByTestId('ribbon-export-reading-pdf').click();
+      await expect(preflight).toBeVisible({ timeout: 60_000 });
+    };
+
+    await page.getByTestId('view-mode-edit').click();
+    await page.locator('[data-testid^="block-prose-"]').first().click();
+    const editor = page.locator('[data-testid^="block-editor-"]').first();
+    await editor.fill(`${await editor.inputValue()} DRAFTONLY`);
+    await expect
+      .poll(() => page.evaluate(() => window.__quireAgent.getCraftTelemetry().textDraftCount))
+      .toBe(1);
+
+    await requestReadingPdf();
+    await expect(note).toHaveText(draftNote);
+    const audit = await page.evaluate(() => window.__quireAgent.auditLayout());
+    expect(audit.clippedControls, 'clipped controls').toEqual([]);
+    expect(audit.horizontalOverflows, 'horizontal overflows').toEqual([]);
+    expect(audit.occludedControls, 'occluded controls').toEqual([]);
+    expect(audit.contrastIssues, 'contrast issues').toEqual([]);
+    expect(audit.runtimeErrors, 'runtime errors').toEqual([]);
+    const [noteBox, dialogBox] = await Promise.all([note.boundingBox(), preflight.boundingBox()]);
+    expect(noteBox && dialogBox).toBeTruthy();
+    expect(noteBox!.x).toBeGreaterThanOrEqual(dialogBox!.x);
+    expect(noteBox!.x + noteBox!.width).toBeLessThanOrEqual(dialogBox!.x + dialogBox!.width);
+    expect(await note.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await page.keyboard.press('Escape');
+    await expect(preflight).toBeHidden();
+
+    await page.locator('[data-testid^="save-block-"]').first().click();
+    await expect
+      .poll(() => page.evaluate(() => window.__quireAgent.getCraftTelemetry().textDraftCount))
+      .toBe(0);
+    // The missing glyph still opens the preflight; the draft note is gone with the draft.
+    await requestReadingPdf();
+    await expect(preflight).toContainText('U+E000');
+    await expect(note).toHaveCount(0);
+  });
+});
+
+const DRAFT_LEDGER_EPUB = buildSampleEpub({
+  title: 'Draft Ledger',
+  chapters: 2,
+  paragraphsPerChapter: 4,
+});
+
+test.describe('Signatures map says an unsaved text draft is left out of its downloads', () => {
+  test.use({ locale: 'de' });
+
+  test('a draft typed in Text view shows the note in the Signatures map above both downloads', async ({
+    page,
+  }) => {
+    const de = JSON.parse(
+      readFileSync(new URL('../src/i18n/locales/de.json', import.meta.url), 'utf8'),
+    ) as Record<string, string>;
+    const draftNote = de['edit.unsavedDraftsExcluded.one'].replace('{count}', '1');
+    // The narrowest docked width in the longest locale, where the note would clip first.
+    await openStudio(page, { width: 760, height: 700 });
+    await importEpubFromWelcome(page, 'draft-ledger.epub', DRAFT_LEDGER_EPUB, 'Draft Ledger');
+
+    await page.getByTestId('view-mode-edit').click();
+    await page.locator('[data-testid^="block-prose-"]').first().click();
+    const editor = page.locator('[data-testid^="block-editor-"]').first();
+    await editor.fill(`${await editor.inputValue()} DRAFTONLY`);
+    await expect
+      .poll(() => page.evaluate(() => window.__quireAgent.getCraftTelemetry().textDraftCount))
+      .toBe(1);
+
+    await page.getByTestId('ribbon-tab-impose').click();
+    await page.getByTestId('ribbon-signatures-map').click();
+    const sigDialog = page.getByTestId('signatures-dialog');
+    const note = page.getByTestId('signatures-map-drafts-note');
+    await expect(sigDialog).toBeVisible();
+    await expect(page.getByTestId('sig-dialog-row-1')).toBeVisible();
+    await expect(note).toHaveText(draftNote);
+    await expect(note).toBeInViewport({ ratio: 1 });
+    await expect(page.getByTestId('btn-download-all-sigs-zip')).toBeVisible();
+    const audit = await page.evaluate(() => window.__quireAgent.auditLayout());
+    expect(audit.clippedControls, 'clipped controls').toEqual([]);
+    expect(audit.horizontalOverflows, 'horizontal overflows').toEqual([]);
+    expect(audit.occludedControls, 'occluded controls').toEqual([]);
+    expect(audit.contrastIssues, 'contrast issues').toEqual([]);
+    expect(audit.runtimeErrors, 'runtime errors').toEqual([]);
+    const [noteBox, dialogBox] = await Promise.all([note.boundingBox(), sigDialog.boundingBox()]);
+    expect(noteBox && dialogBox).toBeTruthy();
+    expect(noteBox!.x).toBeGreaterThanOrEqual(dialogBox!.x);
+    expect(noteBox!.x + noteBox!.width).toBeLessThanOrEqual(dialogBox!.x + dialogBox!.width);
+    expect(await note.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  });
 });

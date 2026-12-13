@@ -1,18 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useI18n } from '@/i18n';
-import { ACCENT_PRESETS, customAccentHex, makeCustomAccent } from '@/theme/accents';
+import { ACCENT_PRESETS, type AccentPresetId, customAccentHex, makeCustomAccent } from '@/theme/accents';
 import { type ThemePreference, useTheme } from '@/theme/ThemeProvider';
 import {
   HoverTipLayer,
   QBadge,
   QSegmentedControl,
   QSelect,
+  QSwatchPicker,
   QToastStack,
   QUiLabelsProvider,
   type QUiLabels,
   type ToastNotice,
 } from '@/ui';
-import { Check, Palette } from '@/ui/icons';
 import { FigureSwatchSection } from './FigureSwatchSection';
 import { IconDictionarySection } from './IconDictionarySection';
 import styles from './KitchenSink.module.css';
@@ -133,45 +133,29 @@ export function KitchenSinkApp() {
           </div>
 
           <div className={styles.barControls}>
-            <div className={styles.swatchGroup} role="group" aria-label={t('settings.accent')}>
-              {ACCENT_PRESETS.map((preset) => {
-                const selected = accent === preset.id;
-                const label = t(preset.labelKey);
-                return (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    aria-pressed={selected}
-                    aria-label={label}
-                    data-q-tip={label}
-                    data-testid={`ks-accent-${preset.id}`}
-                    className={`${styles.swatch} ${selected ? styles.swatchActive : ''}`}
-                    style={{ background: resolved === 'dark' ? preset.darkFill : preset.lightFill }}
-                    onClick={() => setAccent(preset.id)}
-                  >
-                    {selected && <Check size={12} color="var(--q-ink-on-accent)" aria-hidden="true" />}
-                  </button>
-                );
-              })}
-              <label
-                className={`${styles.customWell} ${customHex ? `${styles.customWellActive} ${styles.swatchActive}` : ''}`}
-                data-q-tip={t('settings.accentCustomTip')}
-              >
-                <input
-                  type="color"
-                  className={styles.customInput}
-                  value={customHex ?? (resolved === 'dark' ? ACCENT_PRESETS[0].darkFill : ACCENT_PRESETS[0].lightFill)}
-                  aria-label={t('settings.accentCustom')}
-                  data-testid="ks-accent-custom"
-                  onChange={(e) => setAccent(makeCustomAccent(e.target.value))}
-                />
-                {customHex ? (
-                  <Check size={12} color="var(--q-ink-on-accent)" aria-hidden="true" />
-                ) : (
-                  <Palette size={12} aria-hidden="true" />
-                )}
-              </label>
-            </div>
+            <QSwatchPicker
+              ariaLabel={t('settings.accent')}
+              options={ACCENT_PRESETS.map((preset) => ({
+                id: preset.id,
+                label: t(preset.labelKey),
+                color: resolved === 'dark' ? preset.darkFill : preset.lightFill,
+                testId: `ks-accent-${preset.id}`,
+              }))}
+              value={ACCENT_PRESETS.some((p) => p.id === accent) ? accent : null}
+              onSelect={(id) => setAccent(id as AccentPresetId)}
+              custom={{
+                value: customHex,
+                seed: resolved === 'dark' ? ACCENT_PRESETS[0].darkFill : ACCENT_PRESETS[0].lightFill,
+                label: t('settings.accentCustomTip'),
+                testId: 'ks-accent-custom',
+                onInput: (hex) => setAccent(makeCustomAccent(hex)),
+                onPick: (hex) => setAccent(makeCustomAccent(hex)),
+              }}
+              name={
+                t(ACCENT_PRESETS.find((p) => p.id === accent)?.labelKey ?? 'settings.accentCustom')
+              }
+              hex={customHex}
+            />
 
             <QSegmentedControl<ThemePreference>
               value={preference}

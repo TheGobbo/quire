@@ -156,8 +156,16 @@ export interface OptionsFieldDef<
   buttonLabel?: string;
   /** For `control: 'button'`, optional leading icon. */
   buttonIcon?: ReactNode;
-  /** For `control: 'button'`, button action handler. */
-  onAction?: (values: V) => void;
+  /** For `control: 'button'`, true while the row's own long command runs: the button shows a spinner. */
+  buttonBusy?: (values: V) => boolean;
+  /** For `control: 'button'`, true while another mutation runs: unavailable, at full contrast. */
+  buttonHeld?: (values: V) => boolean;
+  /**
+   * For `control: 'button'`, button action handler. `dialog` is the options dialog's own actions:
+   * an action that leaves the dialog goes through `dialog.requestGuard` (or `requestCloseAnd`), so
+   * it asks before discarding unsaved edits the same way Close does.
+   */
+  onAction?: (values: V, dialog: QDialogActions) => void;
   /** For `control: 'custom'`, custom renderer inside the control cell. */
   render?: (ctx: OptionsCustomRenderContext<V, TPart>) => ReactNode;
   /** Optional inline accessory placed immediately after the control (e.g. DPI badge or shortcut). */
@@ -372,9 +380,16 @@ export interface OptionsDialogConfig<
 > {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /** Hidden while a dialog it handed off to is open; keeps its section, view, and scroll. */
+  suspended?: boolean;
   title: string;
   description?: string;
   size?: QDialogSize;
+  /**
+   * `compact`: one size whatever section is open (800 x 560, smaller only when the window is);
+   * a long section scrolls inside. Without it a dialog below `xl` takes its content's height.
+   */
+  fixedSize?: 'compact';
   testId?: string;
   sections: readonly OptionsSectionDef<V, TPart, TView>[];
   values: V;
@@ -389,8 +404,6 @@ export interface OptionsDialogConfig<
   float?: ReactNode;
   /** Optional content rendered at the top of the settings scroller above the active section. */
   sideTop?: ReactNode;
-  /** Optional content pinned at the bottom of the settings column below the scroll region. */
-  sideBottom?: ReactNode;
   /** Optional content rendered immediately after the preview stage (e.g. phone readout strip). */
   stageAfter?: ReactNode;
   /** Optional `data-testid` placed on the dialog body wrapper. */

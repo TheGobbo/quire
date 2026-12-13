@@ -124,6 +124,12 @@ export {
   type QToggleChipProps,
 } from './QToggles';
 export {
+  QSwatchPicker,
+  type QSwatchCustom,
+  type QSwatchOption,
+  type QSwatchPickerProps,
+} from './QSwatchPicker';
+export {
   QToolbar,
   QToolbarGroup,
   QToolbarSeparator,

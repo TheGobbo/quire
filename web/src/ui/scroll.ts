@@ -201,6 +201,8 @@ const WHEEL_NOTCH_PX = 80;
 const WHEEL_IDLE_NOTCH_MIN_PX = 16;
 const WHEEL_LINE_PX = 34;
 const WHEEL_IDLE_RESET_MS = 240;
+const WHEEL_REST_MS = 350;
+const WHEEL_REST_TRAVEL_PX = 3;
 
 export type CtrlWheelEventLike = Pick<
   WheelEvent,
@@ -213,6 +215,19 @@ export type CtrlWheelEventLike = Pick<
  */
 export function ctrlWheelDirection(e: CtrlWheelEventLike): -1 | 0 | 1 {
   if (!e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return 0;
+  return verticalWheelDirection(e);
+}
+
+/**
+ * Returns `-1` for a vertical wheel up notch with no modifier, `1` for down, or `0` for any
+ * modifier, a horizontal-dominant gesture or a zero delta.
+ */
+export function plainWheelDirection(e: CtrlWheelEventLike): -1 | 0 | 1 {
+  if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return 0;
+  return verticalWheelDirection(e);
+}
+
+function verticalWheelDirection(e: CtrlWheelEventLike): -1 | 0 | 1 {
   if (e.deltaY === 0 || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return 0;
   return e.deltaY < 0 ? -1 : 1;
 }
@@ -228,22 +243,24 @@ export function normalizeWheelDeltaY(
 }
 
 /**
- * Accumulates fine/trackpad Ctrl+wheel deltas into discrete notches while stepping immediately on:
+ * Accumulates fine/trackpad wheel deltas into discrete notches while stepping immediately on:
  * - any single discrete notch `>= thresholdPx` (e.g. 120px at 100% zoom, 96px at 125% zoom, 3 lines), or
  * - the first notch `>= idleNotchMinPx` after an idle gap (covering 200% zoom and small macOS clicks),
  * while holding tiny trackpad pinch ticks (`1..8px`) until accumulated past `thresholdPx`.
+ * `direction` decides which gestures count; by default only Ctrl+wheel does.
  */
 export function createWheelNotchAccumulator(
   thresholdPx = WHEEL_NOTCH_PX,
   resetIdleMs = WHEEL_IDLE_RESET_MS,
   idleNotchMinPx = WHEEL_IDLE_NOTCH_MIN_PX,
+  direction: (e: CtrlWheelEventLike) => -1 | 0 | 1 = ctrlWheelDirection,
 ) {
   let acc = 0;
   let lastTs = -Infinity;
 
   return {
     push(e: CtrlWheelEventLike, now = performance.now()): -1 | 0 | 1 {
-      const dir = ctrlWheelDirection(e);
+      const dir = direction(e);
       if (dir === 0) return 0;
       const px = normalizeWheelDeltaY(e, thresholdPx);
       const absPx = Math.abs(px);
@@ -293,5 +310,146 @@ export function useCtrlWheelStep(
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
+  }, [el, enabled]);
+}
+
+/** A pointer position over a field, as `PointerEvent` reports it. */
+export interface WheelRestPointer {
+  pointerType: string;
+  clientX: number;
+  clientY: number;
+}
+
+/**
+ * Whether a plain wheel over a field should step it. The field takes the wheel only once the
+ * mouse itself has travelled `travelPx` onto or within it and then stayed still for `restMs`,
+ * with no wheel and no scroll since. A wheel before then is a scroll, and so is everything after
+ * it until the mouse travels again: rolling on after a sheet bottoms out, touchpad inertia, a
+ * pause to read after a scroll brought a field under a still pointer, or a jitter of the mouse as
+ * the finger leaves the wheel never change a value in passing. Travel is measured from client
+ * coordinates, so the hover update a browser makes after a scroll (same place) adds nothing.
+ */
+export function createWheelRest(restMs = WHEEL_REST_MS, travelPx = WHEEL_REST_TRAVEL_PX) {
+  // When the mouse last moved on the field after travelling far enough, or null with no rest.
+  let since: number | null = null;
+  let travel = 0;
+  let last: { x: number; y: number } | null = null;
+  const end = () => {
+    since = null;
+    travel = 0;
+  };
+  const restsAt = (now: number) => since !== null && now - since >= restMs;
+  return {
+    restMs,
+    /** The pointer moved over the field. True when a rest (re)starts. Touch never starts one. */
+    pointerMove(pointer: WheelRestPointer, now: number): boolean {
+      if (pointer.pointerType !== 'mouse') return false;
+      const step = last ? Math.hypot(pointer.clientX - last.x, pointer.clientY - last.y) : 0;
+      last = { x: pointer.clientX, y: pointer.clientY };
+      if (step === 0) return false;
+      travel += step;
+      if (travel < travelPx) return false;
+      since = now;
+      return true;
+    },
+    /** The pointer left the field: its travel there no longer counts. */
+    pointerLeave() {
+      end();
+      last = null;
+    },
+    /** A scroll that moved the field under the pointer (see `scrollMovesField`) ends the rest. */
+    scrolled() {
+      end();
+    },
+    restsAt,
+    /** A plain wheel over the field. True when it steps; otherwise it scrolls and ends the rest. */
+    wheel(now: number): boolean {
+      if (restsAt(now)) return true;
+      end();
+      return false;
+    },
+  };
+}
+
+/**
+ * Whether a scroll event's target moved `field` under the pointer: the document or a container
+ * that holds the field. A scroll anywhere else (a preview pane, a list beside the sheet) did not.
+ */
+export function scrollMovesField(target: unknown, field: unknown): boolean {
+  if (typeof target !== 'object' || target === null || !('contains' in target)) return false;
+  const contains = (target as { contains: unknown }).contains;
+  return typeof contains === 'function' && Boolean(contains.call(target, field));
+}
+
+/** Set on the field while a plain wheel would step it, for the cue that says so. */
+export const WHEEL_ARMED_ATTRIBUTE = 'data-wheel-armed';
+
+/**
+ * Steps a field with the plain wheel once the mouse has rested on `el` (see `createWheelRest`),
+ * marking `el` with `data-wheel-armed` while it would. Until then the wheel scrolls the page as
+ * usual, so scrolling past or over a field never changes it. Ctrl+wheel is left to
+ * `useCtrlWheelStep`.
+ */
+export function useRestingWheelStep(
+  el: HTMLElement | null,
+  enabled: boolean,
+  onStep: (direction: -1 | 1, event: WheelEvent) => void,
+): void {
+  const onStepRef = useRef(onStep);
+  useLayoutEffect(() => {
+    onStepRef.current = onStep;
+  }, [onStep]);
+
+  useEffect(() => {
+    if (!el || !enabled) return;
+    const rest = createWheelRest();
+    const accumulator = createWheelNotchAccumulator(
+      WHEEL_NOTCH_PX,
+      WHEEL_IDLE_RESET_MS,
+      WHEEL_IDLE_NOTCH_MIN_PX,
+      plainWheelDirection,
+    );
+    let armTimer = 0;
+    const disarm = () => {
+      window.clearTimeout(armTimer);
+      el.removeAttribute(WHEEL_ARMED_ATTRIBUTE);
+    };
+    const startRest = () => {
+      disarm();
+      armTimer = window.setTimeout(() => el.setAttribute(WHEEL_ARMED_ATTRIBUTE, ''), rest.restMs);
+    };
+    const onMove = (e: PointerEvent) => {
+      if (rest.pointerMove(e, performance.now())) startRest();
+    };
+    const onLeave = () => {
+      rest.pointerLeave();
+      disarm();
+    };
+    const onScroll = (e: Event) => {
+      if (!scrollMovesField(e.target, el)) return;
+      rest.scrolled();
+      disarm();
+    };
+    const onWheel = (e: WheelEvent) => {
+      if (plainWheelDirection(e) === 0) return;
+      if (!rest.wheel(performance.now())) {
+        disarm();
+        return;
+      }
+      e.preventDefault();
+      const step = accumulator.push(e, performance.now());
+      if (step !== 0) onStepRef.current(step, e);
+    };
+    el.addEventListener('pointermove', onMove);
+    el.addEventListener('pointerleave', onLeave);
+    el.addEventListener('wheel', onWheel, { passive: false });
+    document.addEventListener('scroll', onScroll, true);
+    return () => {
+      disarm();
+      el.removeEventListener('pointermove', onMove);
+      el.removeEventListener('pointerleave', onLeave);
+      el.removeEventListener('wheel', onWheel);
+      document.removeEventListener('scroll', onScroll, true);
+    };
   }, [el, enabled]);
 }

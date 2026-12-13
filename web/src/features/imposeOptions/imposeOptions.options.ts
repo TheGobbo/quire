@@ -20,6 +20,7 @@ import type { I18nContextValue } from '@/i18n';
 import type {
   OptionsFieldDef,
   OptionsSectionDef,
+  QDialogActions,
   QSelectOption,
   QSegmentedOption,
   TextCommitField,
@@ -67,7 +68,8 @@ export interface ImposeOptionsBuilderContext {
   onCaliperChange: (caliperMm: number) => void;
   onCustomSigsDraftChange: (next: string) => void;
   onPageRangeDraftChange: (next: string) => void;
-  onOpenSignaturesMap: () => void;
+  /** Opens the Signatures Map, which replaces this dialog, through the dialog's guard. */
+  onOpenSignaturesMap: (dialog: QDialogActions) => void;
 }
 
 export type ImposeOptionsSection = OptionsSectionDef<
@@ -262,7 +264,7 @@ export function buildImposeOptionsSections(
         part: 'gathering',
         testId: 'impose-options-open-signatures-map',
         rowTestId: 'impose-gathering-banner',
-        onAction: () => onOpenSignaturesMap(),
+        onAction: (_values, dialog) => onOpenSignaturesMap(dialog),
       },
     ],
   };

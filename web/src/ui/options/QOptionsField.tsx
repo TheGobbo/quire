@@ -1,7 +1,10 @@
+import { createContext, type ReactNode, useContext } from 'react';
 import { useUiLabels } from '../labels';
 import { QButton } from '../QButton';
 import { QInput } from '../QInput';
 import { QNumberInput } from '../QNumberInput';
+import type { QDialogActions } from '../QOverlays';
+import { useHeldDuringPress } from './QOptionsFieldNote';
 import { QSelect, type QSelectOption } from '../QSelect';
 import {
   QSegmentedControl,
@@ -25,6 +28,19 @@ import {
 import inputStyles from '../inputs.module.css';
 import styles from './options.module.css';
 
+/** Outside an options dialog there is no guard: every action runs at once. */
+export const UNGUARDED_DIALOG_ACTIONS: QDialogActions = {
+  requestClose: () => {},
+  requestCloseAnd: (afterClose) => afterClose(),
+  requestGuard: (action) => action(),
+};
+
+/** The options dialog's actions, for field actions that leave it (see `onAction`). */
+export const OptionsDialogActionsContext = createContext<QDialogActions>(UNGUARDED_DIALOG_ACTIONS);
+
+/** Id of the field a preview part click led to, shown linked until focus or a press lands outside its row. */
+export const OptionsLinkedFieldContext = createContext<string | null>(null);
+
 export interface QOptionsNoteProps {
   note: OptionsNote;
   under?: boolean;
@@ -44,6 +60,17 @@ export function QOptionsNote({ note, under = false }: QOptionsNoteProps) {
       {note.text}
     </span>
   );
+}
+
+interface HeldNotesProps {
+  notes: readonly OptionsNote[];
+  children: (notes: readonly OptionsNote[]) => ReactNode;
+}
+
+/** A field's notes as they stood when the current press began; changes show after its click. */
+function HeldNotes({ notes, children }: HeldNotesProps) {
+  const key = notes.map((n) => `${n.tone ?? ''}\u0000${n.text}\u0000${n.tip ?? ''}`).join('\u0001');
+  return children(useHeldDuringPress(notes, key));
 }
 
 export interface QOptionsFieldProps<
@@ -91,6 +118,8 @@ export function QOptionsField<
   onFieldBlur,
 }: QOptionsFieldProps<V, TPart, TView>) {
   const uiLabels = useUiLabels();
+  const dialog = useContext(OptionsDialogActionsContext);
+  const linkedFieldId = useContext(OptionsLinkedFieldContext);
   if (field.show && !field.show(values)) return null;
 
   const ownOff = resolveOffState(field.off?.(values));
@@ -276,12 +305,14 @@ export function QOptionsField<
         return (
           <QButton
             variant="secondary"
-            size="xs"
+            size="sm"
             icon={field.buttonIcon}
             title={title}
             disabled={disabled}
+            busy={field.buttonBusy?.(values) ?? false}
+            held={field.buttonHeld?.(values) ?? false}
             testId={field.testId}
-            onClick={() => field.onAction?.(values)}
+            onClick={() => field.onAction?.(values, dialog)}
           >
             {field.buttonLabel ?? labelText ?? field.id}
           </QButton>
@@ -379,24 +410,28 @@ export function QOptionsField<
 
   const isNarrowControl =
     field.control === 'number' || field.control === 'switch' || field.control === 'button';
-  const placeBeside =
-    field.notePlacement === 'beside' ||
-    (field.notePlacement === undefined && isNarrowControl && allNotes.length === 1 && !field.reserveNoteSlot);
-
-  const notesNode =
-    field.reserveNoteSlot ? (
+  const renderNotes = (notes: readonly OptionsNote[]) => {
+    const placeBeside =
+      field.notePlacement === 'beside' ||
+      (field.notePlacement === undefined &&
+        isNarrowControl &&
+        notes.length === 1 &&
+        !field.reserveNoteSlot);
+    return field.reserveNoteSlot ? (
       <div className={styles.optReasonSlot}>
-        {allNotes.map((n, idx) => (
+        {notes.map((n, idx) => (
           <QOptionsNote key={n.testId ?? idx} note={n} under />
         ))}
       </div>
-    ) : allNotes.length > 0 ? (
+    ) : notes.length > 0 ? (
       <>
-        {allNotes.map((n, idx) => (
+        {notes.map((n, idx) => (
           <QOptionsNote key={n.testId ?? idx} note={n} under={!placeBeside} />
         ))}
       </>
     ) : null;
+  };
+  const notesNode = <HeldNotes notes={allNotes}>{renderNotes}</HeldNotes>;
 
   const wide = Boolean(field.wide) || !labelText;
   const rowClassName = [
@@ -414,6 +449,7 @@ export function QOptionsField<
       data-field={field.id}
       data-part={parts.length > 0 ? parts.join(' ') : undefined}
       data-off={ownOff.disabled && !parentDisabled ? '' : undefined}
+      data-linked={linkedFieldId === field.id ? '' : undefined}
       data-testid={field.rowTestId}
       onMouseEnter={
         primaryPart && onPartHover ? () => onPartHover(primaryPart) : undefined

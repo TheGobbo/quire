@@ -1,6 +1,6 @@
 import { expect, type Page, test } from './test';
 import { buildSampleEpub, buildSamplePng } from './fixtures';
-import { importEpubFromWelcome, openStudio } from './helpers';
+import { dismissVisibleNotices, importEpubFromWelcome, openStudio } from './helpers';
 
 const HEADING_HOOKS_EPUB = buildSampleEpub({
   title: 'Heading Hooks Studio',
@@ -33,17 +33,8 @@ const auditLayout = (page: Page): Promise<AuditReport> =>
     (window as unknown as { __quireAgent: { auditLayout: () => AuditReport } }).__quireAgent.auditLayout(),
   );
 
-async function dismissVisibleToasts(page: Page): Promise<void> {
-  const dismiss = page.locator('[data-testid="toast-stack"] button').last();
-  for (let i = 0; i < 6; i++) {
-    if (!(await dismiss.isVisible().catch(() => false))) break;
-    await dismiss.click();
-  }
-  await expect(page.locator('[data-testid="toast-stack"] > *')).toHaveCount(0);
-}
-
 async function expectDialogAuditClean(page: Page, width: number) {
-  await dismissVisibleToasts(page);
+  await dismissVisibleNotices(page);
   const audit = await auditLayout(page);
   const unexpectedOverflows =
     width < 600
