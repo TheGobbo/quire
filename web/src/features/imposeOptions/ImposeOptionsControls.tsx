@@ -1,5 +1,6 @@
 import type { ContractBounds } from '@/client/types';
 import { QInput, QNumberInput, type TextCommitField } from '@/ui';
+import { QFieldNote } from '@/ui/options/QOptionsFieldNote';
 import {
   STACK_HEIGHT_MAX_MM,
   STACK_HEIGHT_MIN_MM,
@@ -52,11 +53,7 @@ export function ImposeBlurCommitInput({
         onBlur={() => void field.commit()}
         onEnter={() => void field.commit()}
       />
-      {field.error && (
-        <span className={styles.fieldError} role="alert" data-testid={errorTestId}>
-          {field.error}
-        </span>
-      )}
+      <QFieldNote text={field.error} className={styles.fieldError} testId={errorTestId} />
     </div>
   );
 }
@@ -116,11 +113,7 @@ export function StackHeightInput({
         testId="input-caliper-stack-mm"
         onChange={onChange}
       />
-      {rangeError && (
-        <span className={styles.fieldError} role="alert" data-testid="caliper-stack-error">
-          {rangeError}
-        </span>
-      )}
+      <QFieldNote text={rangeError} className={styles.fieldError} testId="caliper-stack-error" />
     </div>
   );
 }

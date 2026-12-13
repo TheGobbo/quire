@@ -519,6 +519,13 @@
   flex: 1 1 auto;
 }
 
+/* fixedSize="compact": the dialog keeps one size whatever section is open; only the window makes
+   it smaller. The body fills that height and the settings column scrolls inside it. */
+:global([data-q-slot='dialog']):has(.optFixedCompact) {
+  width: min(800px, calc(100vw - 32px - var(--q-guide-lane, 0px)));
+  height: min(560px, calc(100dvh - 32px - var(--q-guide-dock-bottom, 0px)));
+}
+
 /* ---- Left section / subject rail -------------------------------------------------------------- */
 
 .optRail {
@@ -571,7 +578,7 @@
 }
 
 .optRailItem[aria-selected='true'] {
-  background-image: var(--q-grad-selected);
+  background-color: var(--q-selected-bg);
   color: var(--q-ink-primary);
   font-weight: var(--q-weight-strong);
 }
@@ -579,11 +586,10 @@
 .optRailItem[aria-selected='true']::before {
   content: '';
   position: absolute;
-  inset-inline-start: 0;
-  inset-block: var(--q-space-1);
-  width: var(--q-border-w-strong);
-  border-radius: var(--q-radius-round);
-  background-color: var(--q-accent);
+  inset: 0;
+  border: var(--q-border-w) solid var(--q-selected-edge);
+  border-radius: inherit;
+  pointer-events: none;
 }
 
 .optRailItem:focus-visible {
@@ -857,7 +863,7 @@
   box-shadow: var(--q-focus-shadow-inset);
 }
 
-/* Keep --q-bleed around the settings scroller so outward Focus Halo (3px + 4px) never clips. */
+/* Keep --q-bleed around the settings scroller so the outward focus ring (2px gap + 2px) never clips. */
 .optScrollWrap {
   position: relative;
   display: flex;
@@ -878,13 +884,6 @@
   padding-inline: var(--q-bleed);
   padding-block: var(--q-bleed) var(--q-space-4);
   scroll-padding-block: var(--q-space-3);
-}
-
-.optSideBottom {
-  flex: none;
-  min-width: 0;
-  padding-block-start: var(--q-space-2);
-  border-block-start: var(--q-border-w) solid var(--q-border-subtle);
 }
 
 .optScroll::-webkit-scrollbar {
@@ -921,6 +920,22 @@
   min-width: 0;
 }
 
+/* The row a preview part click led to wears the figure's linked-part look (`.dgPart[data-linked]`
+   in `diagram.module.css`), so the click and the field it reached read as one link. */
+.optRow[data-linked] {
+  border-radius: var(--q-radius-xs);
+  outline: var(--q-border-w-strong) solid var(--q-figure-accent);
+  outline-offset: var(--q-space-05);
+  background-color: var(--q-accent-subtle);
+}
+
+@media (forced-colors: active) {
+  .optRow[data-linked] {
+    outline: 2px solid Highlight;
+    background-color: transparent;
+  }
+}
+
 .optRowWide {
   grid-template-columns: minmax(0, 1fr);
   row-gap: var(--q-space-1);
@@ -954,8 +969,7 @@
   min-width: 0;
 }
 
-/* In-the-row cut: selects, text inputs, and segmented controls fill the control column on one
-   left edge and truncate cleanly rather than dropping below their label. */
+/* Selects, text inputs, and segmented controls fill the control column on one left edge. */
 .optControl > [data-q-slot='select'],
 .optControl > [data-q-slot='input'],
 .optControl > [data-q-slot='segmented-control'] {
@@ -964,8 +978,45 @@
   min-width: 0;
 }
 
-.optControl > [data-q-slot='select'] {
+/* A select or segmented control never cuts its value. Where label and value fit side by side the
+   row keeps the label column and control edge of every other row; where they do not, the control
+   wraps under its label and takes the whole row, and the label alone on its line spans it too. */
+.optRow:not(.optRowWide):has(> .optControl > :is([data-q-slot='select'], [data-q-slot='segmented-control'])) {
+  display: flex;
+  flex-wrap: wrap;
+  row-gap: var(--q-space-1);
+}
+
+/* Beside the control the label grows by a share of 1 in 10000, well under a pixel. */
+.optRow:not(.optRowWide):has(> .optControl > :is([data-q-slot='select'], [data-q-slot='segmented-control']))
+  > .optLabel {
+  flex: 1 0 var(--x-label);
+}
+
+.optSubs
+  > .optRow:not(.optRowWide):has(> .optControl > :is([data-q-slot='select'], [data-q-slot='segmented-control']))
+  > .optLabel {
+  flex-basis: calc(var(--x-label) - var(--q-opt-indent));
+}
+
+/* The control asks for its whole value's width beside the label and wraps under it when that does
+   not fit; alone on its line it never runs past the row. */
+.optRow:not(.optRowWide):has(> .optControl > :is([data-q-slot='select'], [data-q-slot='segmented-control']))
+  > .optControl {
+  flex: 10000 1 auto;
   min-width: 0;
+}
+
+/* A segmented control holds only Quire's own labels, which always fit a phone row whole. */
+.optControl > [data-q-slot='segmented-control'] {
+  min-width: max-content;
+}
+
+/* A select value can be a name the user chose (an ornament, a volume title) longer than any row:
+   it wraps inside the trigger instead of being cut. */
+.optControl > [data-q-slot='select'] [data-slot='select-value'] {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .optControl > [data-q-slot='segmented-control'] > [data-q-slot='segmented-item'] {
@@ -1179,18 +1230,6 @@
     white-space: nowrap;
     min-height: max(var(--q-control-h), var(--q-hit-min));
     padding-inline: var(--q-space-3);
-  }
-
-  .optRailItem[aria-selected='true'] {
-    background-image: none;
-    background-color: var(--q-bg-active);
-  }
-
-  .optRailItem[aria-selected='true']::before {
-    inset-inline: var(--q-space-3);
-    inset-block: auto 0;
-    width: auto;
-    height: var(--q-border-w-strong);
   }
 
   .optRailLabel {

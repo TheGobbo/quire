@@ -571,7 +571,7 @@ export function buildBookOptionsSections(
           wide: true,
           part: ['accentInk', 'accentHeadings', 'accentDropCap', 'accentRules'],
           partTarget: true,
-          testId: 'input-accent-custom',
+          testId: 'accent-custom-picker',
           render: ({ values, onChange }) =>
             createElement(AccentInkControl, {
               values,

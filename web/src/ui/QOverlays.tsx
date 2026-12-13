@@ -145,6 +145,12 @@ export interface QDialogActions {
 export interface QDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /**
+   * A dialog this one handed off to is open and returns here when it closes. The dialog is
+   * hidden (its content unmounts, so nothing in it is reachable) but keeps its state, and on
+   * return it gets back its body scroll and the control that was focused when it left.
+   */
+  suspended?: boolean;
   title: string;
   description?: string;
   wide?: boolean;
@@ -164,9 +170,132 @@ export interface QDialogProps {
   children: React.ReactNode | ((actions: QDialogActions) => React.ReactNode);
 }
 
+const FOCUSABLE_QUERY =
+  'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
+const FOCUS_KEY_ATTRS = ['data-testid', 'data-section-tab', 'data-side-tab', 'data-field'] as const;
+
+/** An attribute selector that finds `el` again after its dialog content remounts. */
+function focusKeyOf(el: Element, root: Element): string | null {
+  for (let node: Element | null = el; node && node !== root; node = node.parentElement) {
+    for (const attr of FOCUS_KEY_ATTRS) {
+      const value = node.getAttribute(attr);
+      if (value) return `[${attr}="${CSS.escape(value)}"]`;
+    }
+  }
+  return null;
+}
+
+/** How long a returning dialog waits for its content to grow tall enough for the saved scroll. */
+const SCROLL_RESTORE_MS = 1000;
+/** Input that means the user took the scroll back, so a pending restore gives up. */
+const USER_SCROLL_EVENTS = ['wheel', 'pointerdown', 'keydown', 'touchstart'] as const;
+
+/**
+ * Puts `el` back at `top`. Content that is still laying out may be too short at first, which
+ * clamps the scroll, so it tries again as the content grows, until it lands or the user scrolls.
+ */
+function restoreScrollTop(el: HTMLElement, top: number): () => void {
+  el.scrollTop = top;
+  if (el.scrollTop >= top || typeof ResizeObserver === 'undefined') return () => {};
+  const observer = new ResizeObserver(() => {
+    el.scrollTop = top;
+    if (el.scrollTop >= top) stop();
+  });
+  const stop = () => {
+    observer.disconnect();
+    window.clearTimeout(timer);
+    for (const type of USER_SCROLL_EVENTS) el.removeEventListener(type, stop);
+  };
+  const timer = window.setTimeout(stop, SCROLL_RESTORE_MS);
+  for (const child of el.children) observer.observe(child);
+  for (const type of USER_SCROLL_EVENTS) el.addEventListener(type, stop, { passive: true });
+  return stop;
+}
+
+/**
+ * What a suspended dialog gets back on return: the control focused when it left (as the
+ * content's `initialFocus`) and the scroll top of every `[data-q-keep-scroll]` container. Both are
+ * recorded while the dialog is shown, because its content unmounts when it is suspended.
+ */
+function useSuspendedPlace(
+  content: HTMLElement | null,
+  alive: boolean,
+  suspended: boolean,
+): (() => HTMLElement | null) | undefined {
+  // The focused control is a ref: recording it must not re-render the dialog on every focus move.
+  const focusKey = React.useRef<string | null>(null);
+  // State changes only when the dialog first suspends or closes, never while it is in use.
+  const [returning, setReturning] = React.useState(false);
+  const [wasSuspended, setWasSuspended] = React.useState(suspended);
+  if (wasSuspended !== suspended) {
+    setWasSuspended(suspended);
+    if (suspended) setReturning(true);
+  }
+  const [wasAlive, setWasAlive] = React.useState(alive);
+  if (wasAlive !== alive) {
+    setWasAlive(alive);
+    if (!alive) setReturning(false);
+  }
+  const scrollTops = React.useRef(new Map<string, number>());
+  const resumePending = React.useRef(false);
+
+  React.useEffect(() => {
+    if (!content || suspended) return;
+    const onFocusIn = (event: FocusEvent) => {
+      if (event.target instanceof Element) focusKey.current = focusKeyOf(event.target, content);
+    };
+    const onScroll = (event: Event) => {
+      const key = event.target instanceof HTMLElement && event.target.dataset.qKeepScroll;
+      if (key) scrollTops.current.set(key, (event.target as HTMLElement).scrollTop);
+    };
+    content.addEventListener('focusin', onFocusIn);
+    content.addEventListener('scroll', onScroll, true);
+    return () => {
+      content.removeEventListener('focusin', onFocusIn);
+      content.removeEventListener('scroll', onScroll, true);
+    };
+  }, [content, suspended]);
+
+  React.useLayoutEffect(() => {
+    if (suspended) resumePending.current = true;
+    else if (!alive) {
+      scrollTops.current.clear();
+      focusKey.current = null;
+    }
+  }, [suspended, alive]);
+
+  // The first content that mounts after a suspension is the return.
+  React.useLayoutEffect(() => {
+    if (!content || suspended || !resumePending.current) return;
+    resumePending.current = false;
+    const cleanups: Array<() => void> = [];
+    for (const el of content.querySelectorAll<HTMLElement>('[data-q-keep-scroll]')) {
+      const top = scrollTops.current.get(el.dataset.qKeepScroll ?? '');
+      if (top) cleanups.push(restoreScrollTop(el, top));
+    }
+    return () => cleanups.forEach((stop) => stop());
+  }, [content, suspended]);
+
+  const contentRef = React.useRef(content);
+  React.useLayoutEffect(() => {
+    contentRef.current = content;
+  }, [content]);
+  const returnFocus = React.useCallback((): HTMLElement | null => {
+    const root = contentRef.current;
+    if (!root) return null;
+    const hit = focusKey.current ? root.querySelector<HTMLElement>(focusKey.current) : null;
+    if (hit?.matches(FOCUSABLE_QUERY)) return hit;
+    // No recorded control (or it is gone): the first control, as a fresh open would pick.
+    return (hit ?? root).querySelector<HTMLElement>(FOCUSABLE_QUERY);
+  }, []);
+  // A first open keeps the dialog primitive's own choice; only a return reads the recorded control.
+  return returning ? returnFocus : undefined;
+}
+
 export function QDialog({
-  open,
+  open: openProp,
   onOpenChange,
+  suspended = false,
   title,
   description,
   wide = false,
@@ -179,14 +308,18 @@ export function QDialog({
   children,
 }: QDialogProps) {
   const labels = useUiLabels();
+  // `open` is what the user sees; the dialog's life (opener, place) spans its suspensions.
+  const open = openProp && !suspended;
+  const alive = openProp || suspended;
   const [content, setContent] = React.useState<HTMLDivElement | null>(null);
   const [bodyEl, setBodyEl] = React.useState<HTMLDivElement | null>(null);
   const bodyScroll = useVerticalScrollEdges(bodyEl, open && bodyLayout === 'scroll');
   const openerRef = React.useRef<HTMLElement | null>(null);
   const wasOpenRef = React.useRef(false);
+  const returnFocus = useSuspendedPlace(content, alive, suspended);
 
   React.useLayoutEffect(() => {
-    if (open && !wasOpenRef.current) {
+    if (alive && !wasOpenRef.current) {
       const active = document.activeElement;
       openerRef.current =
         active instanceof HTMLElement &&
@@ -195,8 +328,8 @@ export function QDialog({
           ? active
           : null;
     }
-    wasOpenRef.current = open;
-  }, [open, content]);
+    wasOpenRef.current = alive;
+  }, [alive, content]);
 
   const resolveFinalFocus = React.useCallback((): HTMLElement | null => {
     if (isUsableFocusTarget(openerRef.current)) return openerRef.current;
@@ -335,6 +468,7 @@ export function QDialog({
       <DialogBackdrop className={styles.dialogBackdrop} />
       <DialogContent
         ref={setContent}
+        initialFocus={returnFocus}
         finalFocus={resolveFinalFocus}
         data-testid={testId}
         data-q-slot="dialog"
@@ -364,6 +498,7 @@ export function QDialog({
             ref={setBodyEl}
             className={`${styles.dialogBody} ${bodyLayout === 'fill' ? styles.dialogBodyFill : ''}`}
             data-q-dialog-body=""
+            data-q-keep-scroll="body"
           >
             {bodyContent}
           </div>
@@ -413,11 +548,16 @@ function syncShellAutoSheetInert(delta: 1 | -1) {
   }
 }
 
+/**
+ * Menus and lists that float over the page. A listbox that sits in the layout (an options
+ * dialog's subject rail, the tutorial's step list) is not one.
+ */
+export const FLOATING_MENU_SELECTORS =
+  '[data-q-slot="select-content"], [role="menu"], [role="listbox"][data-floating], [role="listbox"][data-open]';
+
 function hasVisibleFloatingMenu(): boolean {
   if (typeof document === 'undefined') return false;
-  const menus = document.querySelectorAll<HTMLElement>(
-    '[data-q-slot="select-content"], [role="menu"], [role="listbox"][data-floating], [role="listbox"][data-open]',
-  );
+  const menus = document.querySelectorAll<HTMLElement>(FLOATING_MENU_SELECTORS);
   for (const menu of menus) {
     if (menu.hidden) continue;
     const rect = menu.getBoundingClientRect();

@@ -56,6 +56,86 @@ export function findFieldOwner<V, TPart extends string, TView extends string>(
   return hit;
 }
 
+export interface ShownFieldWalkEntry<V, TPart extends string, TView extends string>
+  extends FieldWalkEntry<V, TPart, TView> {
+  /** True when the sheet renders this field: its section, group, every ancestor and itself show. */
+  shown: boolean;
+  /** The nearest ancestor field the sheet renders, or `null` at the top of a section or group. */
+  shownAncestor: FieldWalkEntry<V, TPart, TView> | null;
+}
+
+/**
+ * Walks every field like `walkSectionFields`, telling for each one whether the sheet renders it
+ * for `values`. A field inside a hidden section, group, or parent field is not shown, whatever its
+ * own `show` says, because the sheet never reaches it.
+ */
+export function walkShownFields<V, TPart extends string, TView extends string>(
+  sections: readonly OptionsSectionDef<V, TPart, TView>[],
+  values: V,
+  visit: (entry: ShownFieldWalkEntry<V, TPart, TView>) => void,
+): void {
+  const isShown = (item: { show?: (values: V) => boolean }) => !item.show || item.show(values);
+  const walkList = (
+    list: readonly OptionsFieldDef<V, TPart, TView>[],
+    section: OptionsSectionDef<V, TPart, TView>,
+    parent: OptionsFieldDef<V, TPart, TView> | null,
+    parentShown: boolean,
+    shownAncestor: FieldWalkEntry<V, TPart, TView> | null,
+  ) => {
+    for (const field of list) {
+      const entry = { field, section, parent };
+      const shown = parentShown && isShown(field);
+      visit({ ...entry, shown, shownAncestor });
+      if (field.sub) walkList(field.sub, section, field, shown, shown ? entry : shownAncestor);
+    }
+  };
+
+  for (const section of sections) {
+    const sectionShown = isShown(section);
+    for (const item of section.items) {
+      if (isOptionsGroup(item)) {
+        walkList(item.fields, section, null, sectionShown && isShown(item), null);
+      } else {
+        walkList([item], section, null, sectionShown, null);
+      }
+    }
+  }
+}
+
+/** True when `field` or one of its chips is linked to preview part `part`. */
+function fieldOwnsPart<V, TPart extends string, TView extends string>(
+  field: OptionsFieldDef<V, TPart, TView>,
+  values: V,
+  part: TPart,
+): boolean {
+  if (normalizeLinkParts(field.part).includes(part)) return true;
+  if (!field.chips) return false;
+  const chips = typeof field.chips === 'function' ? field.chips(values) : field.chips;
+  return chips.some((c) => c.part === part);
+}
+
+/**
+ * The shown field a click on preview part `part` leads to: the first shown `partTarget` owner,
+ * else the first shown owner, else the nearest shown ancestor of a hidden owner. `null` only when
+ * no owner and no ancestor of one is shown, so a part with a field always reaches a rendered row.
+ */
+export function findPartOwner<V, TPart extends string, TView extends string>(
+  sections: readonly OptionsSectionDef<V, TPart, TView>[],
+  values: V,
+  part: TPart,
+): FieldWalkEntry<V, TPart, TView> | null {
+  let target: FieldWalkEntry<V, TPart, TView> | null = null;
+  let owner: FieldWalkEntry<V, TPart, TView> | null = null;
+  let ancestor: FieldWalkEntry<V, TPart, TView> | null = null;
+  walkShownFields(sections, values, ({ shown, shownAncestor, ...entry }) => {
+    if (!fieldOwnsPart(entry.field, values, part)) return;
+    if (shown && entry.field.partTarget) target ??= entry;
+    else if (shown) owner ??= entry;
+    else ancestor ??= shownAncestor;
+  });
+  return target ?? owner ?? ancestor;
+}
+
 /** Extracts a `data-testid` value from a simple attribute selector such as `[data-testid="foo"]`. */
 export function extractTestIdFromSelector(selector: string | null | undefined): string | null {
   if (!selector) return null;
@@ -77,30 +157,43 @@ export function findOwnerForSelector<V, TPart extends string, TView extends stri
 ): SelectorOwnerMatch<V, TPart, TView> | null {
   const testId = extractTestIdFromSelector(selector);
   if (!testId) return null;
-  const visible = sections.filter((s) => !s.show || s.show(values));
-  let matchedChipView: OptionsViewResolver<V, TView> | undefined;
-  const hit = findFieldOwner(visible, ({ field }) => {
+  // `chipView` is `undefined` for a matching field and the chip's view for a matching chip.
+  const match = (
+    field: OptionsFieldDef<V, TPart, TView>,
+  ): { chipView?: OptionsViewResolver<V, TView> } | null => {
     if (field.testId === testId || field.rowTestId === testId || field.subTestId === testId) {
-      return true;
+      return {};
     }
     if (field.control === 'case' && field.testId && testId.startsWith(`${field.testId}-`)) {
-      return true;
+      return {};
     }
     if (field.chips) {
       const chips = typeof field.chips === 'function' ? field.chips(values) : field.chips;
       const chip = chips.find((c) => c.testId === testId);
-      if (chip) {
-        matchedChipView = chip.view;
-        return true;
-      }
+      if (chip) return { chipView: chip.view };
     }
     if (field.options) {
       const opts = typeof field.options === 'function' ? field.options(values) : field.options;
-      if (opts.some((o) => 'testId' in o && o.testId === testId)) return true;
+      if (opts.some((o) => 'testId' in o && o.testId === testId)) return {};
     }
-    return false;
+    return null;
+  };
+  // A hidden match still names its section (a spotlight opens the section that holds the setting),
+  // through its nearest shown ancestor when it has one.
+  let shownHit: SelectorOwnerMatch<V, TPart, TView> | null = null;
+  let hiddenHit: SelectorOwnerMatch<V, TPart, TView> | null = null;
+  walkShownFields(sections, values, ({ field, section, shown, shownAncestor }) => {
+    if (shownHit) return;
+    const m = match(field);
+    if (!m) return;
+    if (shown) shownHit = { section, field, chipView: m.chipView };
+    else if (!hiddenHit && section.show?.(values) !== false) {
+      hiddenHit = shownAncestor
+        ? { section, field: shownAncestor.field }
+        : { section, field, chipView: m.chipView };
+    }
   });
-  return hit ? { section: hit.section, field: hit.field, chipView: matchedChipView } : null;
+  return shownHit ?? hiddenHit;
 }
 
 /** Finds the visible section that contains a field or chip matching `selector`. */
@@ -359,18 +452,7 @@ export function useOptionsState<V, TPart extends string = string, TView extends 
 
   const locatePartOwner = useCallback(
     (part: TPart): { sectionId: string; fieldId: string } | null => {
-      const matchesPart = (field: OptionsFieldDef<V, TPart, TView>): boolean => {
-        if (field.show && !field.show(values)) return false;
-        if (normalizeLinkParts(field.part).includes(part)) return true;
-        if (field.chips) {
-          const chips = typeof field.chips === 'function' ? field.chips(values) : field.chips;
-          if (chips.some((c) => c.part === part)) return true;
-        }
-        return false;
-      };
-      const preferred =
-        findFieldOwner(visibleSections, ({ field }) => Boolean(field.partTarget) && matchesPart(field)) ??
-        findFieldOwner(visibleSections, ({ field }) => matchesPart(field));
+      const preferred = findPartOwner(visibleSections, values, part);
       if (!preferred) return null;
       if (preferred.section.id !== sectionId) {
         onFlushDrafts?.();

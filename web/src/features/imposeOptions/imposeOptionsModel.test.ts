@@ -17,6 +17,7 @@ import {
   IMPOSE_SEWING_ENUM_DEFAULTS,
   type ImposeOptionsFormValues,
   isImposeOptionsAtDefaults,
+  leaveAfterFlush,
   parseCustomSigDraft,
   resolveSigPreset,
   snapCreepMm,
@@ -273,5 +274,37 @@ describe('Impose Options presets, snapping, and section contracts', () => {
       );
       expect(resolvedView, selector).toBe(expectedView);
     }
+  });
+});
+
+describe('leaveAfterFlush', () => {
+  const deferred = () => {
+    let resolve!: () => void;
+    const promise = new Promise<void>((r) => {
+      resolve = r;
+    });
+    return { promise, resolve };
+  };
+
+  it('leaves once the drafts have flushed, not before', async () => {
+    const flush = deferred();
+    const left: string[] = [];
+    const done = leaveAfterFlush(() => flush.promise, () => true, () => left.push('map'));
+    await Promise.resolve();
+    expect(left).toEqual([]);
+    flush.resolve();
+    await done;
+    expect(left).toEqual(['map']);
+  });
+
+  it('stays put when the dialog closed while a commit was still out', async () => {
+    const flush = deferred();
+    let open = true;
+    const left: string[] = [];
+    const done = leaveAfterFlush(() => flush.promise, () => open, () => left.push('map'));
+    open = false; // Escape before the reply
+    flush.resolve();
+    await done;
+    expect(left).toEqual([]);
   });
 });

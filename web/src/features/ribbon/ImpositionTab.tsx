@@ -1,8 +1,8 @@
-import { Download, Play, Ruler, SlidersHorizontal } from '@/ui/icons';
+import { Download, Layers, Play, Ruler, SlidersHorizontal } from '@/ui/icons';
 import { useI18n } from '@/i18n';
 import { isImposedViewCurrent } from '@/state/store/helpers';
 import { useStudioShallow } from '@/state/studioStore';
-import { QButton, QToolbar, QToolbarGroup, QToolbarSeparator, useToolbarContext } from '@/ui';
+import { QButton, QToolbar, QToolbarGroup, QToolbarSeparator } from '@/ui';
 import styles from '@/components/studio.module.css';
 import { MarkSwitches } from './MarkSwitches';
 import { ribbonCmdProps } from './ribbonLabels';
@@ -16,7 +16,6 @@ import { SheetControls } from './SheetControls';
  */
 export function ImpositionTab() {
   const { locale, t } = useI18n();
-  const { variant: toolbarVariant } = useToolbarContext();
   const cmdLabel = (label: string) => ribbonCmdProps(label, locale, styles.ribbonBtnWide);
   const {
     volumeSettings,
@@ -86,11 +85,7 @@ export function ImpositionTab() {
           />
           <QButton
             variant="ribbon"
-            icon={
-              toolbarVariant === 'sheet' ? undefined : (
-                <span className={styles.ribbonGlyphSlot} aria-hidden="true" />
-              )
-            }
+            icon={<Layers />}
             title={t('tip.signaturesMap')}
             disabled={disabled}
             testId="ribbon-signatures-map"

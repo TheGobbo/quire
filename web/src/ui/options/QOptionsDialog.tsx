@@ -16,6 +16,8 @@ import {
   type OptionsPreviewPartAttrs,
   type OptionsSubjectItem,
 } from './optionsTypes';
+import { createPressTracker, type PressTracker } from './QOptionsFieldNote';
+import { OptionsDialogActionsContext, OptionsLinkedFieldContext } from './QOptionsField';
 import { QOptionsSheet } from './QOptionsSheet';
 import { useOptionsState } from './useOptionsState';
 import styles from './options.module.css';
@@ -107,9 +109,11 @@ export function QOptionsDialog<
 >({
   open,
   onOpenChange,
+  suspended = false,
   title,
   description,
   size = 'xl',
+  fixedSize,
   testId,
   sections,
   values,
@@ -122,7 +126,6 @@ export function QOptionsDialog<
   dirtyGuard,
   float,
   sideTop,
-  sideBottom,
   stageAfter,
   workspaceTestId,
   ariaBusy,
@@ -137,8 +140,10 @@ export function QOptionsDialog<
   const uiLabels = useUiLabels();
   const railUid = useId();
 
+  // Section, view, and fold state live across a suspension; only the visible parts remount.
+  const alive = open || suspended;
   const state = useOptionsState({
-    open,
+    open: alive,
     sections,
     values,
     preview,
@@ -163,6 +168,14 @@ export function QOptionsDialog<
   );
 
   const [focusRequest, setFocusRequest] = useState<{ fieldId: string; seq: number } | null>(null);
+  // The row a preview part click led to stays linked until focus leaves a row, a press or focus
+  // lands outside it, the section changes or the dialog closes, so the user sees where the click
+  // landed even on a control that draws no focus ring for a pointer, or on a row whose controls
+  // are all off and so never take focus.
+  const [jump, setJump] = useState<{ fieldId: string; sectionId: string } | null>(null);
+  if (!open && jump) setJump(null);
+  /** Holds from a press on a preview part until its click has run: focus leaving a row then keeps the mark. */
+  const partPressRef = useRef<PressTracker | null>(null);
   const handledFocusSeqRef = useRef(0);
   const primaryCloseRef = useRef<HTMLDivElement | null>(null);
   const resetBtnWrapRef = useRef<HTMLSpanElement | null>(null);
@@ -211,7 +224,7 @@ export function QOptionsDialog<
   // Reset vertical scroll position on section switch, or scroll & focus the field jumped to from a part click.
   useEffect(() => {
     const scroller = scrollRef.current;
-    if (!open || !scroller) return;
+    if (!alive || !scroller) return;
     if (focusRequest && focusRequest.seq !== handledFocusSeqRef.current) {
       handledFocusSeqRef.current = focusRequest.seq;
       const row = scroller.querySelector<HTMLElement>(
@@ -222,12 +235,13 @@ export function QOptionsDialog<
         const focusable = row.querySelector<HTMLElement>(
           'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])',
         );
-        focusable?.focus({ preventScroll: true });
+        focusable?.focus({ preventScroll: true, focusVisible: true } as FocusOptions);
         return;
       }
     }
     scroller.scrollTo({ top: 0 });
-  }, [open, state.sectionId, focusRequest]);
+    // Not on return from a suspension: QDialog puts the remounted scroller back where it was.
+  }, [alive, state.sectionId, focusRequest]);
 
   // When Reset Defaults becomes disabled right after clicking it, hand focus to Close only if
   // focus is still on the reset control or fell to document.body (never hijack mid-edit).
@@ -261,6 +275,7 @@ export function QOptionsDialog<
       const owner = state.locatePartOwner(part);
       if (!owner) return;
       setFocusRequest((prev) => ({ fieldId: owner.fieldId, seq: (prev?.seq ?? 0) + 1 }));
+      setJump({ fieldId: owner.fieldId, sectionId: owner.sectionId });
     },
     [state],
   );
@@ -295,6 +310,60 @@ export function QOptionsDialog<
       'data-section-tab',
     );
   };
+
+  const linkedFieldId = jump && jump.sectionId === state.sectionId ? jump.fieldId : null;
+
+  // A row with every control off never takes focus, so no blur ends its mark: the next press or
+  // focus outside the row does. A press on a preview part keeps it (its click moves the mark to the
+  // part's row, so the row does not blink), and so does a scroll: a press on the scroller itself
+  // (its scrollbar) or a touch the browser turns into a scroll, which ends in `pointercancel`.
+  useEffect(() => {
+    if (!linkedFieldId) return;
+    const outsideRow = (target: EventTarget | null) => {
+      const row = scrollRef.current?.querySelector(`[data-field="${CSS.escape(linkedFieldId)}"]`);
+      return !(row && target instanceof Node && row.contains(target));
+    };
+    const onPart = (target: EventTarget | null) =>
+      outsideRow(target) &&
+      target !== scrollRef.current &&
+      target instanceof Element &&
+      Boolean(target.closest('[data-link]'));
+    // Ends once the click this press makes has led the mark to the part's row, or at once when no
+    // click follows (a context menu, a key, the window losing focus).
+    const partPress = createPressTracker(window, { startsHold: (ev) => onPart(ev.target) });
+    partPressRef.current = partPress;
+    let touchPress = false;
+    const onPointerDown = (ev: PointerEvent) => {
+      if (!outsideRow(ev.target) || ev.target === scrollRef.current || onPart(ev.target)) return;
+      if (ev.pointerType === 'touch') {
+        touchPress = true;
+      } else {
+        setJump(null);
+      }
+    };
+    const onPointerUp = () => {
+      if (touchPress) setJump(null);
+      touchPress = false;
+    };
+    const onPointerCancel = () => {
+      touchPress = false;
+    };
+    const onFocusIn = (ev: FocusEvent) => {
+      if (outsideRow(ev.target) && !partPress.isPressing()) setJump(null);
+    };
+    document.addEventListener('pointerdown', onPointerDown, true);
+    document.addEventListener('pointerup', onPointerUp, true);
+    document.addEventListener('pointercancel', onPointerCancel, true);
+    document.addEventListener('focusin', onFocusIn, true);
+    return () => {
+      partPress.dispose();
+      partPressRef.current = null;
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      document.removeEventListener('pointerup', onPointerUp, true);
+      document.removeEventListener('pointercancel', onPointerCancel, true);
+      document.removeEventListener('focusin', onFocusIn, true);
+    };
+  }, [linkedFieldId]);
 
   const hasSectionRail = !subjects && state.visibleSections.length > 1;
   const hasRail = Boolean(subjects) || hasSectionRail;
@@ -333,7 +402,8 @@ export function QOptionsDialog<
     styles.optBody,
     hasRail ? styles.optHasRail : '',
     !preview ? styles.optPlain : '',
-    size !== 'xl' ? styles.optFitContent : '',
+    size !== 'xl' && !fixedSize ? styles.optFitContent : '',
+    fixedSize === 'compact' ? styles.optFixedCompact : '',
   ]
     .filter(Boolean)
     .join(' ');
@@ -718,6 +788,7 @@ export function QOptionsDialog<
         <div
           ref={setScrollNode}
           className={styles.optScroll}
+          data-q-keep-scroll="options"
           role={hasTabs ? 'tabpanel' : undefined}
           aria-label={hasTabs ? state.activeSection.label : undefined}
           data-q-slot="options-scroll"
@@ -737,18 +808,21 @@ export function QOptionsDialog<
             onFieldFocus={(field, partOverride, viewOverride) =>
               state.handleFieldFocus(field, state.activeSection, partOverride, viewOverride)
             }
-            onFieldBlur={() => state.setFocusedPart(null)}
+            onFieldBlur={() => {
+              state.setFocusedPart(null);
+              if (!partPressRef.current?.isPressing()) setJump(null);
+            }}
           />
         </div>
         <QScrollCue visible={sideScroll.canScrollBottom} />
       </div>
-      {sideBottom && <div className={styles.optSideBottom}>{sideBottom}</div>}
     </div>
   );
 
   return (
     <QDialog
       open={open}
+      suspended={suspended}
       onOpenChange={handleOpenChange}
       title={title}
       description={description}
@@ -801,17 +875,23 @@ export function QOptionsDialog<
           : undefined
       }
     >
-      <div
-        className={bodyClassName}
-        data-q-slot="options-dialog-body"
-        data-testid={workspaceTestId}
-        aria-busy={ariaBusy ? true : undefined}
-      >
-        {float}
-        {renderRail()}
-        {renderStage()}
-        {renderSide()}
-      </div>
+      {(actions) => (
+        <OptionsDialogActionsContext.Provider value={actions}>
+          <OptionsLinkedFieldContext.Provider value={linkedFieldId}>
+            <div
+              className={bodyClassName}
+              data-q-slot="options-dialog-body"
+              data-testid={workspaceTestId}
+              aria-busy={ariaBusy ? true : undefined}
+            >
+              {float}
+              {renderRail()}
+              {renderStage()}
+              {renderSide()}
+            </div>
+          </OptionsLinkedFieldContext.Provider>
+        </OptionsDialogActionsContext.Provider>
+      )}
     </QDialog>
   );
 }

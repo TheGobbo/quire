@@ -1,0 +1,139 @@
+/* QSwatchPicker: one disc style for every colour choice (Studio accent, Accent ink). Focus reads
+   the shared focus tokens, as every other mark control does. */
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--q-space-2) var(--q-space-3);
+  min-width: 0;
+}
+
+.discs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.swatch {
+  /* The ring around a checked disc is cut from the surface it sits on. */
+  --q-swatch-gap: var(--q-bg-surface);
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 50%;
+  border: var(--q-border-w) solid color-mix(in oklch, var(--q-ink-primary) 22%, transparent);
+  background: var(--q-swatch, var(--q-paper-ink));
+  color: var(--q-ink-secondary);
+  cursor: pointer;
+  transition: transform 120ms ease;
+}
+
+.swatch:hover {
+  transform: scale(1.08);
+}
+
+/* No colour: a paper disc struck through. */
+.swatch[data-off] {
+  background:
+    linear-gradient(135deg, transparent 46%, var(--q-paper-ink) 46% 54%, transparent 54%),
+    var(--q-paper-tint);
+}
+
+/* The custom disc waits dashed until a custom colour is in use. */
+.swatch[data-custom]:not([data-checked]) {
+  border: 1.5px dashed var(--q-border-strong);
+  background: var(--q-bg-surface-subtle);
+}
+
+.swatch[data-custom]:not([data-checked]):hover {
+  border-color: var(--q-accent);
+  color: var(--q-ink-primary);
+}
+
+.swatch[aria-checked='true'],
+.swatch[data-checked] {
+  box-shadow:
+    0 0 0 2px var(--q-swatch-gap),
+    0 0 0 4px var(--q-ink-primary);
+}
+
+.swatch:focus-visible,
+.swatch:has(:focus-visible) {
+  outline: var(--q-focus-w) solid var(--q-focus-ring);
+  outline-offset: var(--q-focus-offset-mark);
+  box-shadow: var(--q-focus-shadow);
+}
+
+/* A checked swatch already wears a 4px ink ring; the focus ring sits outside it. */
+.swatch[aria-checked='true']:focus-visible,
+.swatch[data-checked]:has(:focus-visible) {
+  outline-offset: calc(4px + var(--q-focus-offset-mark));
+  box-shadow:
+    0 0 0 2px var(--q-swatch-gap),
+    0 0 0 4px var(--q-ink-primary),
+    var(--q-focus-shadow);
+}
+
+/* The check and pencil stay readable on light and dark fills alike. */
+.mark {
+  color: var(--q-ink-on-accent);
+  filter: drop-shadow(0 0 1px var(--q-paper-ink));
+}
+
+.swatch[data-off] .mark {
+  color: var(--q-paper-ink);
+  filter: none;
+}
+
+.native {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.readout {
+  display: inline-flex;
+  flex: 1 1 auto;
+  align-items: baseline;
+  gap: var(--q-space-2);
+  min-width: 0;
+}
+
+.name {
+  font-family: var(--q-font-ui);
+  font-size: var(--q-text-sm);
+  font-weight: var(--q-weight-strong);
+  color: var(--q-ink-primary);
+  overflow-wrap: anywhere;
+}
+
+.hex {
+  font-family: var(--q-font-mono);
+  font-size: var(--q-text-xs);
+  color: var(--q-ink-muted);
+}
+
+@media (pointer: coarse) {
+  .swatch {
+    width: 36px;
+    height: 36px;
+  }
+}
+
+/* The disc shows the focus; the hidden input inside it draws none of its own. */
+.native:focus-visible {
+  outline: none;
+  box-shadow: none;
+}

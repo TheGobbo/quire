@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createStudioStore } from './createStudioStore';
+import { suspendedModalOf } from './helpers';
 import { createMockClient, makeFile } from './testHarness';
 import type { StudioModalKind, StudioStore } from './types';
 
@@ -172,6 +173,27 @@ describe('createStudioStore (workspace dialogs never stack)', () => {
       await store.getState().closeProject();
       expect(store.getState().activeModal).toBeNull();
       await store.getState().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+    }
+    handle.dispose();
+  });
+
+  it('keeps mounted exactly the dialog that closing the active one reopens', async () => {
+    const handle = await openBook();
+    const { store } = handle;
+    const handOffs: Array<(s: StudioStore) => void> = [
+      (s) => s.setAssetsOpen(true, { returnToBookOptions: true }),
+      (s) => s.setPageDesignTarget({ kind: 'title_page', returnToBookOptions: true }),
+      (s) => s.setSignaturesDialogOpen(true, { returnToImposeOptions: true }),
+      ...KINDS.map((kind) => OPEN[kind]),
+    ];
+    for (const open of handOffs) {
+      open(store.getState());
+      const active = store.getState().activeModal;
+      const suspended = suspendedModalOf(store.getState());
+      CLOSE[active!.kind](store.getState());
+      expect(store.getState().activeModal?.kind ?? null).toBe(suspended);
+      if (suspended) CLOSE[suspended](store.getState());
+      expect(store.getState().activeModal).toBeNull();
     }
     handle.dispose();
   });
