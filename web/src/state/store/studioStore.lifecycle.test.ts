@@ -26,7 +26,7 @@ import {
 } from '@/features/tutorial/progress';
 import { defaultTranslator } from '@/i18n';
 import { createStudioStore } from './createStudioStore';
-import type { StorageLike } from './types';
+import type { StorageLike, StudioStore } from './types';
 import { BASE_SIGNATURE_PLAN, makeTestVolumeSettings } from './testFixtures';
 import { createMockClient, makeChapter, makeEpubReport, makeFile } from './testHarness';
 
@@ -2739,4 +2739,256 @@ describe('createStudioStore (guided tutorial progress)', () => {
       handle.dispose();
     }
   });
+});
+
+describe('createStudioStore (a pick made while a book opens or switches keeps its chapter)', () => {
+  afterEach(() => {
+    for (const store of draftStores.splice(0)) store.dispose();
+  });
+
+  const EPUB_BYTES = [0x50, 0x4b, 0x03, 0x04];
+
+  /**
+   * Lets every call of `target[key]` run at once, but keeps back the reply of the first call that
+   * `matches` accepts until `release()`, the way a slow engine reply lands after a later request's.
+   */
+  function holdFirstReply(target: object, key: string, matches: (args: unknown[]) => boolean) {
+    const slot = target as Record<string, (...args: unknown[]) => Promise<unknown>>;
+    const original = slot[key];
+    let markEntered!: () => void;
+    let release!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      markEntered = resolve;
+    });
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let armed = true;
+    slot[key] = async (...args: unknown[]) => {
+      const reply = original.apply(target, args);
+      if (armed && matches(args)) {
+        armed = false;
+        markEntered();
+        await gate;
+      }
+      return reply;
+    };
+    return { entered, release };
+  }
+
+  type Hold = ReturnType<typeof holdFirstReply>;
+  type Pick = (s: StudioStore, nodeId: number) => Promise<unknown>;
+
+  const PICKS: Array<[string, Pick]> = [
+    ['a tree click', (s, nodeId) => s.selectNode(nodeId)],
+    ['a Find result', (s, nodeId) => s.jumpToBlock(nodeId, 0)],
+  ];
+
+  /**
+   * While `hold` keeps a reply of `work` back, the user picks `nodeId`. Once the reply lands, the
+   * chapter, the preview and its page are what the pick left, and Text opens on the pick.
+   */
+  async function expectPickSurvives(
+    store: ReturnType<typeof createStudioStore>['store'],
+    hold: Hold,
+    work: Promise<unknown>,
+    pick: Pick,
+    nodeId: number,
+    shownBeforePick: number,
+  ) {
+    await hold.entered;
+    expect(store.getState().structure).not.toBeNull();
+    expect(store.getState().selectedNodeId).toBe(shownBeforePick);
+    await pick(store.getState(), nodeId);
+    const picked = store.getState();
+    expect(picked.activeChapter?.node_id).toBe(nodeId);
+    const shown = (s: StudioStore) => ({
+      selected: s.selectedNodeId,
+      chapter: s.activeChapter?.node_id ?? null,
+      preview: s.chapterPreview?.node_id ?? null,
+      previewPage: s.previewSpreadPage,
+    });
+    const afterPick = shown(picked);
+    hold.release();
+    await work;
+    expect(shown(store.getState())).toEqual(afterPick);
+    store.getState().switchCanvasView('edit');
+    await settle();
+    expect(store.getState().activeChapter?.node_id).toBe(nodeId);
+  }
+
+  interface OpenPath {
+    name: string;
+    shelf: 'browser' | 'browser_with_drafts' | 'native';
+    startsDraft: boolean;
+    open: (s: StudioStore) => Promise<unknown>;
+  }
+
+  const OPEN_PATHS: OpenPath[] = [
+    {
+      name: 'an EPUB import',
+      shelf: 'browser',
+      startsDraft: false,
+      open: (s) => s.importManuscript(makeFile('book.epub', EPUB_BYTES)),
+    },
+    {
+      name: 'a combined import',
+      shelf: 'browser',
+      startsDraft: false,
+      open: (s) =>
+        s.importManuscripts([makeFile('a.epub', EPUB_BYTES), makeFile('b.epub', EPUB_BYTES)]),
+    },
+    {
+      name: 'a .quire archive',
+      shelf: 'browser',
+      startsDraft: false,
+      open: (s) => s.loadArchive(makeFile('book.quire', [1, 2, 3])),
+    },
+    {
+      name: 'an import that starts a browser draft',
+      shelf: 'browser_with_drafts',
+      startsDraft: true,
+      open: (s) => s.importManuscript(makeFile('book.epub', EPUB_BYTES)),
+    },
+    {
+      name: 'a restored browser draft',
+      shelf: 'browser_with_drafts',
+      startsDraft: false,
+      open: (s) => s.restoreDraft('doc-saved'),
+    },
+    {
+      name: 'a Local Native bookshelf book',
+      shelf: 'native',
+      startsDraft: true,
+      open: (s) => s.openFromBookshelf('shelf-book'),
+    },
+  ];
+
+  const LOAD_STEPS: Array<[string, string, (args: unknown[]) => boolean]> = [
+    ['the settings read', 'getVolumeSettings', () => true],
+    ['the image scan', 'inspectImages', () => true],
+    ['the asset list', 'listLocalAssets', () => true],
+    ["the first chapter's text", 'readChapter', (args) => args[0] === 1],
+    ["the first chapter's preview", 'previewChapterSvg', (args) => args[1] === 1],
+  ];
+
+  const openCases = OPEN_PATHS.flatMap((path) =>
+    [
+      ...(path.startsDraft ? [['the new draft', 'startNewDoc', () => true] as const] : []),
+      ...LOAD_STEPS,
+    ].flatMap(([stepName, key, matches]) =>
+      PICKS.map(([pickName, pick]) => ({ path, stepName, key, matches, pickName, pick })),
+    ),
+  );
+
+  it.each(openCases)(
+    '$path.name: $pickName made while $stepName is pending keeps its chapter',
+    async ({ path, key, matches, pick }) => {
+      const client = createMockClient(
+        path.shelf === 'native'
+          ? {
+              listBookshelf: vi.fn(async () => []),
+              openFromBookshelf: vi.fn(async () => makeEpubReport()),
+            }
+          : undefined,
+      );
+      client.info.capabilities.bookshelf = path.shelf === 'native';
+      client.info.capabilities.draftRecovery = path.shelf !== 'browser';
+      const { browser, browserDraftStore } = browserStorage();
+      if (path.name === 'a restored browser draft') {
+        browser.idb.seedEntry('doc-saved', 'Saved Book', new Uint8Array([7, 7]));
+      }
+      const handle = createStudioStore({
+        createClient: async () => client,
+        browserDraftStore,
+        localStorage: null,
+        sessionStorage: null,
+        triggerDownload: vi.fn(),
+      });
+      try {
+        const { store } = handle;
+        await store.getState().connectClient();
+        const hold = holdFirstReply(key === 'startNewDoc' ? browserDraftStore : client, key, matches);
+        const opening = path.open(store.getState());
+        await expectPickSurvives(store, hold, opening, pick, 2, 1);
+        expect(await opening).not.toBe(false);
+      } finally {
+        handle.dispose();
+      }
+    },
+  );
+
+  /** Book 1 holds chapter 1; book 2 holds chapters 2 and 3. */
+  function twoBookReport(): StructureReport {
+    const base = makeEpubReport();
+    return makeEpubReport({
+      total_nodes: 3,
+      chapter_count: 3,
+      tree: [...base.tree, { ...base.tree[1], id: 3, title: 'Chapter 3' }],
+      volumes: [
+        { ...base.volumes[0], first_node: 1, last_node: 1, node_ids: [1] },
+        {
+          ...base.volumes[0],
+          volume_id: 2,
+          title: 'Book Two',
+          first_node: 2,
+          last_node: 3,
+          node_ids: [2, 3],
+        },
+      ],
+    });
+  }
+
+  const SWITCH_STEPS: Array<[string, string, (args: unknown[]) => boolean]> = [
+    ['the settings read', 'getVolumeSettings', (args) => args[0] === 2],
+    ['the image scan', 'inspectImages', (args) => args[0] === 2],
+    ["the first chapter's text", 'readChapter', (args) => args[0] === 2],
+    ["the first chapter's preview", 'previewChapterSvg', (args) => args[0] === 2 && args[1] === 2],
+  ];
+
+  const switchCases = [
+    ...SWITCH_STEPS.map(([stepName, key, matches]) => ({
+      name: 'a switch to another book',
+      stepName,
+      key,
+      matches,
+      compiledOnBookTwo: false,
+    })),
+    {
+      name: 'a click on the open, typeset book',
+      stepName: "the first chapter's text",
+      key: 'readChapter',
+      matches: (args: unknown[]) => args[0] === 2,
+      compiledOnBookTwo: true,
+    },
+  ].flatMap((c) => PICKS.map(([pickName, pick]) => ({ ...c, pickName, pick })));
+
+  it.each(switchCases)(
+    '$name: $pickName made while $stepName is pending keeps its chapter',
+    async ({ key, matches, compiledOnBookTwo, pick }) => {
+      const client = createMockClient({ importManuscript: vi.fn(async () => twoBookReport()) });
+      const handle = createStudioStore({
+        createClient: async () => client,
+        localStorage: null,
+        sessionStorage: null,
+        triggerDownload: vi.fn(),
+      });
+      try {
+        const { store } = handle;
+        await store.getState().connectClient();
+        await store.getState().importManuscript(makeFile('two.epub', EPUB_BYTES));
+        if (compiledOnBookTwo) {
+          await store.getState().selectVolume(2);
+          await store.getState().compileActiveVolume();
+          expect(store.getState().compiledPdfBytes).not.toBeNull();
+        }
+        const hold = holdFirstReply(client, key, matches);
+        const switching = store.getState().selectVolume(2);
+        await expectPickSurvives(store, hold, switching, pick, 3, 2);
+        expect(store.getState().activeVolumeId).toBe(2);
+      } finally {
+        handle.dispose();
+      }
+    },
+  );
 });

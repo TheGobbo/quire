@@ -38,6 +38,8 @@ export function remapDeletedBlockKey(
 export interface RuntimeHelpers {
   withBusy: <T>(label: string, fn: () => Promise<T>, kind?: BusyKind) => Promise<T>;
   withStructuralLock: <T>(fn: () => Promise<T>) => Promise<T>;
+  whileBooksChange: <T>(fn: () => Promise<T>) => Promise<T>;
+  booksSettled: () => Promise<void> | null;
   runAction: <T>(
     fn: (client: QuireClient) => Promise<T>,
     busy?: string,
@@ -126,6 +128,29 @@ export function createRuntimeHelpers(
       publishBusy();
     }
   };
+
+  /**
+   * Runs work that renumbers the books or takes the selection. A book is known to the user by its
+   * place in the list, which such work changes, so a book picked meanwhile is opened after it.
+   * The work must not pick a book itself: it would wait for its own end.
+   */
+  const whileBooksChange = async <T>(fn: () => Promise<T>): Promise<T> => {
+    rt.bookChanges += 1;
+    try {
+      return await fn();
+    } finally {
+      rt.bookChanges -= 1;
+      if (rt.bookChanges === 0) {
+        for (const resolve of rt.bookChangeWaiters.splice(0)) resolve();
+      }
+    }
+  };
+
+  /** Resolves once no work that renumbers the books is in flight, or is null when none is. */
+  const booksSettled = (): Promise<void> | null =>
+    rt.bookChanges === 0 || rt.disposed
+      ? null
+      : new Promise<void>((resolve) => rt.bookChangeWaiters.push(resolve));
 
   const dismissToast = (id: number) => {
     const timer = rt.toastTimers.get(id);
@@ -620,6 +645,8 @@ export function createRuntimeHelpers(
   return {
     withBusy,
     withStructuralLock,
+    whileBooksChange,
+    booksSettled,
     runAction,
     pushToast,
     dismissToast,

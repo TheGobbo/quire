@@ -6,6 +6,7 @@ import type {
   StructureReport,
   VolumeSettingsView,
 } from '@/client/types';
+import { settle } from '@/client/testBrowserStorage';
 import { applyOptimisticTypography } from './helpers';
 import {
   BASE_SIGNATURE_PLAN,
@@ -496,3 +497,111 @@ export function makeFile(name: string, bytes: number[] | string): File {
   const buf = typeof bytes === 'string' ? new TextEncoder().encode(bytes) : new Uint8Array(bytes);
   return new File([buf.buffer], name);
 }
+
+/** One client call the reply queue logged, in the order the store made it. */
+export interface QueuedCall {
+  index: number;
+  name: string;
+  args: unknown[];
+}
+
+/**
+ * Takes over the replies of `client` so a test decides when each one lands. Every client function
+ * still runs when it is called, so the mock's state changes in request order the way the engine's
+ * would, but its reply waits in a queue. `step()` delivers the oldest reply, or fires the next fake
+ * timer once no reply is waiting, so replies land in call order as the WASM worker sends them and
+ * a debounce fires only while no reply is due. A reply passed to `hold()` lands only after every
+ * other reply and timer, the way a slow reply lands after later ones on Local Native.
+ *
+ * Timers are those of `vi.useFakeTimers()`; the caller turns them on.
+ */
+export function createReplyQueue(client: QuireClient) {
+  const calls: QueuedCall[] = [];
+  const pending: Array<{ index: number; deliver: () => void }> = [];
+  const held = new Set<number>();
+  const slots = client as unknown as Record<string, unknown>;
+  for (const name of Object.keys(slots)) {
+    const original = slots[name];
+    if (typeof original !== 'function' || name === 'dispose') continue;
+    slots[name] = (...args: unknown[]) => {
+      const index = calls.length;
+      calls.push({ index, name, args });
+      let reply: Promise<unknown>;
+      try {
+        reply = Promise.resolve(original.apply(client, args));
+      } catch (err) {
+        reply = Promise.reject(err);
+      }
+      reply.catch(() => undefined);
+      return new Promise((resolve, reject) => {
+        pending.push({ index, deliver: () => void reply.then(resolve, reject) });
+      });
+    };
+  }
+
+  /** Lets the store run every continuation the last reply or timer unblocked. */
+  const quiesce = async () => {
+    for (;;) {
+      const before = calls.length;
+      await settle();
+      await settle();
+      if (calls.length === before) return;
+    }
+  };
+
+  const deliverAt = async (pos: number) => {
+    const [entry] = pending.splice(pos, 1);
+    held.delete(entry.index);
+    entry.deliver();
+    await quiesce();
+  };
+
+  /** Lands the next reply or timer. Resolves false once nothing is left to land. */
+  const step = async (): Promise<boolean> => {
+    await quiesce();
+    const next = pending.findIndex((p) => !held.has(p.index));
+    if (next >= 0) {
+      await deliverAt(next);
+      return true;
+    }
+    if (vi.isFakeTimers() && vi.getTimerCount() > 0) {
+      vi.advanceTimersToNextTimer();
+      await quiesce();
+      return true;
+    }
+    if (pending.length > 0) {
+      await deliverAt(0);
+      return true;
+    }
+    return false;
+  };
+
+  return {
+    calls: calls as readonly QueuedCall[],
+    /** Lets the store run to its next await without landing anything. */
+    settle: quiesce,
+    step,
+    /** Lands replies and timers until nothing is left; returns how many steps that took. */
+    drain: async (limit = 10_000): Promise<number> => {
+      let steps = 0;
+      while (await step()) {
+        steps += 1;
+        if (steps > limit) {
+          throw new Error(`the store still had replies or timers after ${limit} steps`);
+        }
+      }
+      return steps;
+    },
+    /** Keeps the reply of call `index` back until every other reply and timer has landed. */
+    hold: (index: number) => {
+      held.add(index);
+    },
+    /** The oldest call whose reply has not landed and is not held, if any. */
+    nextDue: (): QueuedCall | undefined => {
+      const next = pending.find((p) => !held.has(p.index));
+      return next ? calls[next.index] : undefined;
+    },
+  };
+}
+
+export type ReplyQueue = ReturnType<typeof createReplyQueue>;

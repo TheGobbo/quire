@@ -249,6 +249,9 @@ export function createProjectLifecycleSlice(
       rt.shelf?.kind === 'browser_storage' ? (rt.pendingDiscard?.docId ?? null) : null;
     // Do not bump rt.importSeq here: syncAfterProjectLoad runs inside enqueueImport's own turn.
     resetRuntimeForProjectTransition({ bumpImportSeq: false, savedUndoDepth: report.undo_depth });
+    // The tree is clickable as soon as the structure is published below, so a node picked while
+    // this load still awaits keeps its chapter and preview over the load's first-node replies.
+    const openNodeSeq = rt.selectNodeSeq;
     rt.savedShelfId = opts?.savedShelfId ?? null;
 
     const volId =
@@ -337,8 +340,8 @@ export function createProjectLifecycleSlice(
         if (firstNode !== null) {
           const ch = await client.readChapter(firstNode, 0, 80, STUDIO_READ_CHAPTER_OPTS);
           if (get().projectGen !== nextGen) return false;
-          set({ activeChapter: ch });
-        } else {
+          if (rt.selectNodeSeq === openNodeSeq) set({ activeChapter: ch });
+        } else if (rt.selectNodeSeq === openNodeSeq) {
           set({ activeChapter: null });
         }
         // Fast initial single-chapter SVG preview so canvas shows real typography immediately.
@@ -346,7 +349,7 @@ export function createProjectLifecycleSlice(
           const previewPages = MEMORY_PROFILE_VIEW[get().memoryProfile].previewPages;
           const prev = await client.previewChapterSvg(volId, firstNode ?? undefined, previewPages);
           if (get().projectGen !== nextGen) return false;
-          set({ chapterPreview: prev, previewSpreadPage: 1 });
+          if (rt.selectNodeSeq === openNodeSeq) set({ chapterPreview: prev, previewSpreadPage: 1 });
         } catch {
           if (get().projectGen !== nextGen) return false;
           // Non-fatal if preview cannot render yet (e.g. empty chapter or missing font).
@@ -364,22 +367,20 @@ export function createProjectLifecycleSlice(
   };
 
   const refreshStructureAndSettings = async (
-    volId = get().activeVolumeId,
+    volId?: number,
     limit = get().treeLimit,
     opts?: { fromHistory?: boolean; historyEvicted?: boolean },
-  ): Promise<{
-    report: StructureReport;
-    volumeId: number;
-    selectedNodeId: number | null;
-  } | null> => {
+  ): Promise<{ report: StructureReport; volumeId: number } | null> => {
     const client = get().client;
     if (!client) return null;
     const gen = get().projectGen;
     const report = await client.inspectStructure(0, limit);
     if (get().projectGen !== gen) return null;
 
+    // Read the open book only now: a book picked while the structure was read stays open.
+    const keepVolId = volId ?? get().activeVolumeId;
     const nextVolId =
-      report.volumes.find((v) => v.volume_id === volId)?.volume_id ??
+      report.volumes.find((v) => v.volume_id === keepVolId)?.volume_id ??
       report.volumes[0]?.volume_id ??
       1;
 
@@ -417,7 +418,7 @@ export function createProjectLifecycleSlice(
       h.markUnsaved();
     }
     h.scheduleDraftSnapshot(report.title, report.asset_bytes);
-    return { report, volumeId: nextVolId, selectedNodeId: nextNodeId };
+    return { report, volumeId: nextVolId };
   };
 
 
@@ -703,11 +704,11 @@ export function createProjectLifecycleSlice(
           }
           set((s) => ({ assetVersion: s.assetVersion + 1 }));
           const refreshed = await internals.refreshStructureAndSettings(
-            get().activeVolumeId,
+            undefined,
             Math.max(get().treeLimit, report.tree.length),
           );
           if (!refreshed || gen !== get().projectGen) return false;
-          await internals.invalidateCompiled(true, refreshed.volumeId, refreshed.selectedNodeId);
+          await internals.invalidateCompiled(true);
           const added = Math.max(1, report.chapter_count - prevChapters);
           h.pushToast(
             'ok',
@@ -836,12 +837,12 @@ export function createProjectLifecycleSlice(
             },
           }));
           const refreshed = await internals.refreshStructureAndSettings(
-            get().activeVolumeId,
+            undefined,
             Math.max(get().treeLimit, report.tree.length),
           );
           if (!refreshed || get().projectGen !== genAtStart) return false;
           h.scheduleDraftSnapshot(refreshed.report.title, refreshed.report.asset_bytes);
-          await internals.invalidateCompiled(true, refreshed.volumeId, refreshed.selectedNodeId);
+          await internals.invalidateCompiled(true);
           h.pushToast(
             'ok',
             deps.i18n.tp('toast.replacedManuscriptSource', refreshed.report.chapter_count, {
@@ -900,10 +901,38 @@ export function createProjectLifecycleSlice(
     },
 
     selectVolume: async (volumeId: number) => {
+      const settled = h.booksSettled();
+      if (settled) {
+        // The work in flight may renumber the books: remember the picked book by its chapters and
+        // open the book that holds them once the work is done, unless the user has picked since.
+        const gen = get().projectGen;
+        const nodeSeq = rt.selectNodeSeq;
+        const waiting = ++rt.waitingBookPickSeq;
+        const chapters =
+          get().structure?.volumes.find((v) => v.volume_id === volumeId)?.node_ids ?? [];
+        await settled;
+        if (
+          gen !== get().projectGen ||
+          nodeSeq !== rt.selectNodeSeq ||
+          waiting !== rt.waitingBookPickSeq
+        ) {
+          return;
+        }
+        const holder = new Map<number, number>();
+        for (const v of get().structure?.volumes ?? []) {
+          for (const id of v.node_ids ?? []) holder.set(id, v.volume_id);
+        }
+        const kept = chapters.find((id) => holder.has(id));
+        if (kept !== undefined) await get().selectVolume(holder.get(kept)!);
+        return;
+      }
       const cur = get();
       const targetVol = cur.structure?.volumes.find((v) => v.volume_id === volumeId);
       const firstNode = targetVol?.first_node ?? null;
       const volSeq = ++rt.selectVolumeSeq;
+      // Switching books selects the book's first node, so it is a pick: it supersedes earlier
+      // picks, and a node picked while the switch still awaits keeps its chapter and preview.
+      const nodeSeq = firstNode !== null ? ++rt.selectNodeSeq : rt.selectNodeSeq;
       const gen = cur.projectGen;
       // Clicking the already-active volume resets cleanly to its start without discarding compiled output.
       if (volumeId === cur.activeVolumeId && (cur.compiledPdfBytes || cur.imposedOutput)) {
@@ -922,7 +951,11 @@ export function createProjectLifecycleSlice(
         if (firstNode !== null) {
           await h.runAction(async (client) => {
             const ch = await client.readChapter(firstNode, 0, 80, STUDIO_READ_CHAPTER_OPTS);
-            if (volSeq === rt.selectVolumeSeq && gen === get().projectGen) {
+            if (
+              volSeq === rt.selectVolumeSeq &&
+              nodeSeq === rt.selectNodeSeq &&
+              gen === get().projectGen
+            ) {
               set({ activeChapter: ch });
             }
           });
@@ -1013,9 +1046,13 @@ export function createProjectLifecycleSlice(
             try {
               const ch = await client.readChapter(firstNode, 0, 80, STUDIO_READ_CHAPTER_OPTS);
               if (volSeq !== rt.selectVolumeSeq || gen !== get().projectGen) return;
-              set({ activeChapter: ch });
+              if (nodeSeq === rt.selectNodeSeq) set({ activeChapter: ch });
             } catch {
-              if (volSeq === rt.selectVolumeSeq && gen === get().projectGen) {
+              if (
+                volSeq === rt.selectVolumeSeq &&
+                nodeSeq === rt.selectNodeSeq &&
+                gen === get().projectGen
+              ) {
                 set({ activeChapter: null });
               }
             }
@@ -1067,7 +1104,8 @@ export function createProjectLifecycleSlice(
             set({ imposedOutput: imposed, reimposeOwed: false, compileState: 'ready' });
             return;
           }
-          if (targetStillCompiled) {
+          // A node picked during the switch renders its own preview; do not supersede it.
+          if (targetStillCompiled || nodeSeq !== rt.selectNodeSeq) {
             return true;
           }
           try {
@@ -1083,6 +1121,7 @@ export function createProjectLifecycleSlice(
             if (
               reqSeq === rt.previewReqSeq &&
               volSeq === rt.selectVolumeSeq &&
+              nodeSeq === rt.selectNodeSeq &&
               gen === get().projectGen &&
               get().activeVolumeId === volumeId
             ) {
@@ -1092,7 +1131,11 @@ export function createProjectLifecycleSlice(
               });
             }
           } catch {
-            if (volSeq === rt.selectVolumeSeq && gen === get().projectGen) {
+            if (
+              volSeq === rt.selectVolumeSeq &&
+              nodeSeq === rt.selectNodeSeq &&
+              gen === get().projectGen
+            ) {
               set({ chapterPreview: null });
             }
           }

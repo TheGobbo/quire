@@ -157,12 +157,13 @@ export function createExportSlice(
         async (client) => {
           const res = await client.applyPreset(presetJson, opts);
           if (get().projectGen !== genAtStart) return;
-          const targetVol = opts?.volumeId ?? get().activeVolumeId;
-          const refreshed = await internals.refreshStructureAndSettings(targetVol);
+          const refreshed = await internals.refreshStructureAndSettings(
+            opts?.volumeId ?? undefined,
+          );
           if (!refreshed || get().projectGen !== genAtStart) return;
           h.scheduleDraftSnapshot(refreshed.report.title, refreshed.report.asset_bytes);
           if (get().capabilities.can_typeset) {
-            await internals.invalidateCompiled(true, refreshed.volumeId, refreshed.selectedNodeId);
+            await internals.invalidateCompiled(true);
           } else {
             rt.compiledByVol.clear();
             const out = await client.compileBook(refreshed.volumeId);

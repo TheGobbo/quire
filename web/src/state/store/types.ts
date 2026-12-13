@@ -127,6 +127,20 @@ export interface EditTextMark {
   end: number;
   plainStart?: number | null;
   plainEnd?: number | null;
+  /**
+   * The text this span held when the dry run read it. Text view draws a block's marks only while
+   * every one of them still finds its text, so an edit or apply that moves or changes a marked
+   * span hides the block's marks until the rescan. An edit that leaves the same characters at
+   * every marked offset (repeated text) still passes until then.
+   */
+  expect?: string;
+  /**
+   * The core's replacement for the whole change, so Text view can show the result of a review.
+   * `''` is a deletion.
+   */
+  after?: string;
+  /** A later leaf of a change that spans several inline leaves: the result is drawn on the first. */
+  continuation?: boolean;
   skipped: boolean;
   current: boolean;
 }
@@ -823,7 +837,11 @@ export interface StudioRuntime {
   previewReqSeq: number;
   previewDebounceTimer: ReturnType<typeof setTimeout> | null;
   previewInFlight: boolean;
-  previewFollowUp: { volId: number; nodeId: number | null } | null;
+  /**
+   * The preview asked for while a render was in flight, with the pick sequences it was asked under:
+   * once the user picks since, the render follows the new selection instead.
+   */
+  previewFollowUp: { volId: number; nodeId: number | null; nodeSeq: number; volSeq: number } | null;
   spotlightTimer: ReturnType<typeof setTimeout> | null;
   typoPendingByVol: Map<number, PendingTypography>;
   typoInFlight: boolean;
@@ -866,6 +884,10 @@ export interface StudioRuntime {
   structuralBusyStack: string[];
   previewBusyStack: string[];
   unlabeledStructuralCount: number;
+  /** Works in flight that renumber the books or take the selection, and the book picks waiting for them. */
+  bookChanges: number;
+  bookChangeWaiters: Array<() => void>;
+  waitingBookPickSeq: number;
   fatalUnsub: (() => void) | null;
   sessionLostUnsub: (() => void) | null;
   disposed: boolean;
@@ -884,20 +906,25 @@ export interface StoreInternals {
       markUnsaved?: boolean;
     },
   ) => Promise<boolean>;
+  /**
+   * Re-reads the structure and the open book's settings. `volId` names the book to open after a
+   * change that renumbers books; without it the book open when the structure arrives stays open.
+   */
   refreshStructureAndSettings: (
     volId?: number,
     limit?: number,
     opts?: { fromHistory?: boolean; historyEvicted?: boolean },
-  ) => Promise<{
-    report: StructureReport;
-    volumeId: number;
-    selectedNodeId: number | null;
-  } | null>;
+  ) => Promise<{ report: StructureReport; volumeId: number } | null>;
   /** Serializes project loads; `isLatest` turns false once a newer load or a close starts. */
   enqueueImport: (fn: (isLatest: () => boolean) => Promise<boolean>) => Promise<boolean>;
   /** Asks before replacing a book with unsaved work (resolving false); otherwise runs `action`. */
   guardReplaceOrRun: (incomingName: string, action: () => Promise<boolean>) => Promise<boolean>;
   refreshQuickPreview: (volId: number, nodeId: number | null) => Promise<void>;
+  /**
+   * Resolves when the running preview render loop ends, follow-up renders included: at once when
+   * none runs, and after the render in hand when the store is disposed while it waits.
+   */
+  previewSettled: () => Promise<void>;
   scheduleQuickPreview: (volId: number, nodeId: number | null, delayMs?: number) => void;
   invalidateCompiled: (
     refreshPreview?: boolean,

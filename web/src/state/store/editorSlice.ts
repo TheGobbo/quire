@@ -184,7 +184,11 @@ export function createEditorSlice(
     const nodeId = get().selectedNodeId;
     if (loaded) {
       const ch = await readChapterBlocks(client, loaded.node_id, Math.max(80, loaded.blocks.length));
-      if (get().projectGen === gen && nodeSeq === rt.selectNodeSeq) set({ activeChapter: ch });
+      // A refresh replaces only the chapter it re-read: a pick made before it started may still be
+      // loading its own chapter, and a later one replaces this read anyway.
+      if (get().projectGen === gen) {
+        set((s) => (s.activeChapter?.node_id === ch.node_id ? { activeChapter: ch } : s));
+      }
     } else if (nodeId !== null) {
       const ch = await client.readChapter(nodeId, 0, 80, STUDIO_READ_CHAPTER_OPTS);
       if (get().projectGen === gen && nodeSeq === rt.selectNodeSeq) set({ activeChapter: ch });
@@ -322,11 +326,10 @@ export function createEditorSlice(
           h.clearTextDrafts(affectedNodeIds ?? undefined);
         }
         const discardedDrafts = draftsBefore - draftCount();
-        const refreshed = await internals.refreshStructureAndSettings(
-          get().activeVolumeId,
-          get().treeLimit,
-          { fromHistory: true, historyEvicted },
-        );
+        const refreshed = await internals.refreshStructureAndSettings(undefined, get().treeLimit, {
+          fromHistory: true,
+          historyEvicted,
+        });
         if (!refreshed || gen !== get().projectGen) return;
         // Prune any open drafts, block errors, or selections whose node IDs no longer exist in
         // the post-undo/redo tree (e.g. after undoing an appended manuscript).
@@ -415,7 +418,6 @@ export function createEditorSlice(
           }
         }
         const volId = refreshed.volumeId;
-        const nodeId = refreshed.selectedNodeId;
         if (get().isPdfProject) {
           const impSeq = ++rt.imposeSeq;
           const compiled = await client.compileBook(volId);
@@ -451,6 +453,10 @@ export function createEditorSlice(
             set({ imposedOutput: null, reimposeOwed: false });
           }
         } else {
+          // Re-read what is selected now, and drop the read once the user picks again: the pick
+          // loads its own chapter.
+          const nodeSeq = rt.selectNodeSeq;
+          const nodeId = get().selectedNodeId;
           const leafId =
             nodeId === null ? null : (firstLeafIdOf(refreshed.report.tree, nodeId) ?? nodeId);
           if (leafId !== null) {
@@ -461,15 +467,19 @@ export function createEditorSlice(
                   ? Math.max(80, prevLoaded.blocks.length)
                   : 80;
               const ch = await readChapterBlocks(client, leafId, needed);
-              if (gen === get().projectGen) set({ activeChapter: ch });
+              if (gen === get().projectGen && nodeSeq === rt.selectNodeSeq) {
+                set({ activeChapter: ch });
+              }
             } catch {
-              if (gen === get().projectGen) set({ activeChapter: null });
+              if (gen === get().projectGen && nodeSeq === rt.selectNodeSeq) {
+                set({ activeChapter: null });
+              }
             }
           } else {
             set({ activeChapter: null });
           }
           if (gen !== get().projectGen) return;
-          await internals.invalidateCompiled(true, volId, nodeId);
+          await internals.invalidateCompiled(true);
         }
         const label = formatHistoryAction(actionName, deps.i18n.t);
         const warningNotes =
@@ -500,7 +510,7 @@ export function createEditorSlice(
         set({ compileState: 'error' });
       }
     };
-    const next = rt.historyChain.then(step, step);
+    const next = h.whileBooksChange(() => rt.historyChain.then(step, step));
     rt.historyChain = next.catch(() => undefined);
     return next;
   };
@@ -1816,8 +1826,7 @@ export function createEditorSlice(
         'preview',
       );
       if (hadPendingPreview && gen === get().projectGen) {
-        const previewVolId = targetVol?.volume_id ?? get().activeVolumeId;
-        void internals.refreshQuickPreview(previewVolId, resolvedNodeId);
+        void internals.refreshQuickPreview(get().activeVolumeId, get().selectedNodeId);
       }
     },
   };

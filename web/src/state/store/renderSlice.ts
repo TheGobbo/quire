@@ -7,6 +7,7 @@ import {
   imposedFilenameSuffix,
   isCompileCurrent,
   MEMORY_PROFILE_VIEW,
+  selectTextDraftCount,
   sheetSizeSlug,
   slugFile,
 } from './helpers';
@@ -64,11 +65,36 @@ export function createRenderSlice(
 ): {
   actions: RenderSliceActions;
   refreshQuickPreview: StoreInternals['refreshQuickPreview'];
+  previewSettled: StoreInternals['previewSettled'];
   scheduleQuickPreview: StoreInternals['scheduleQuickPreview'];
   invalidateCompiled: StoreInternals['invalidateCompiled'];
   scheduleAutoImpose: StoreInternals['scheduleAutoImpose'];
 } {
-  const refreshQuickPreview = async (volId: number, nodeId: number | null) => {
+  /** Callers of `previewSettled`, let go when the render loop ends or the store is disposed. */
+  const settleWaiters: Array<() => void> = [];
+  const releaseSettleWaiters = () => {
+    for (const resolve of settleWaiters.splice(0)) resolve();
+  };
+
+  const previewSettled = (): Promise<void> => {
+    if (!rt.previewInFlight || rt.disposed) return Promise.resolve();
+    return new Promise<void>((resolve) => settleWaiters.push(resolve));
+  };
+
+  type PreviewAsk = NonNullable<StudioRuntime['previewFollowUp']>;
+  const askPreview = (volId: number, nodeId: number | null): PreviewAsk => ({
+    volId,
+    nodeId,
+    nodeSeq: rt.selectNodeSeq,
+    volSeq: rt.selectVolumeSeq,
+  });
+  /** The node asked for, or what is selected now once the user has picked since. */
+  const currentTarget = (ask: PreviewAsk): PreviewAsk =>
+    ask.nodeSeq === rt.selectNodeSeq && ask.volSeq === rt.selectVolumeSeq
+      ? ask
+      : askPreview(get().activeVolumeId, get().selectedNodeId);
+
+  const renderPreview = async (ask: PreviewAsk) => {
     const client = get().client;
     if (!client || !get().capabilities.can_preview_chapter) return;
     if (rt.previewDebounceTimer !== null) {
@@ -76,14 +102,15 @@ export function createRenderSlice(
       rt.previewDebounceTimer = null;
     }
     if (rt.previewInFlight) {
-      rt.previewFollowUp = { volId, nodeId };
+      rt.previewFollowUp = ask;
       return;
     }
     rt.previewInFlight = true;
-    let nextReq: { volId: number; nodeId: number | null } | null = { volId, nodeId };
+    let nextReq: PreviewAsk | null = ask;
     try {
       while (nextReq) {
-        const current = nextReq;
+        // An ask waits for a debounce or an earlier render; a pick made meanwhile wins.
+        const current = currentTarget(nextReq);
         nextReq = null;
         const reqSeq = ++rt.previewReqSeq;
         const gen = get().projectGen;
@@ -111,20 +138,26 @@ export function createRenderSlice(
           nextReq = rt.previewFollowUp;
           rt.previewFollowUp = null;
         }
+        if (rt.disposed) releaseSettleWaiters();
       }
     } finally {
       rt.previewInFlight = false;
+      releaseSettleWaiters();
     }
   };
+
+  const refreshQuickPreview = (volId: number, nodeId: number | null) =>
+    renderPreview(askPreview(volId, nodeId));
 
   const scheduleQuickPreview = (volId: number, nodeId: number | null, delayMs = 140) => {
     if (rt.previewDebounceTimer !== null) {
       globalThis.clearTimeout(rt.previewDebounceTimer);
     }
     if (rt.disposed) return;
+    const ask = askPreview(volId, nodeId);
     rt.previewDebounceTimer = globalThis.setTimeout(() => {
       rt.previewDebounceTimer = null;
-      void refreshQuickPreview(volId, nodeId);
+      void renderPreview(ask);
     }, delayMs);
   };
 
@@ -283,9 +316,13 @@ export function createRenderSlice(
     return false;
   };
 
-  /** True when the current state has warnings the export preflight lists for `kind`. */
-  const exportHasWarnings = (kind: 'reading' | 'imposed') => {
+  /**
+   * True when the export preflight has something to show for `kind`: warnings it lists, or open
+   * text drafts the file will leave out.
+   */
+  const exportPreflightDue = (kind: 'reading' | 'imposed') => {
     const s = get();
+    if (selectTextDraftCount(s) > 0) return true;
     const activeVol = s.structure?.volumes.find((v) => v.volume_id === s.activeVolumeId);
     const volumeNodeIds = activeVol?.node_ids?.length ? new Set(activeVol.node_ids) : null;
     const imgWarns = activeImageWarnings(
@@ -718,7 +755,7 @@ export function createRenderSlice(
           if (!get().diagnostics || get().imposedOutput !== imposed) continue;
           preflight.imposed = { output: imposed, gen, volId };
         }
-        if (exportHasWarnings(kind)) {
+        if (exportPreflightDue(kind)) {
           set({ exportPreflight: preflight });
         } else {
           await downloadExport(preflight);
@@ -739,6 +776,7 @@ export function createRenderSlice(
   return {
     actions,
     refreshQuickPreview,
+    previewSettled,
     scheduleQuickPreview,
     invalidateCompiled,
     scheduleAutoImpose,
