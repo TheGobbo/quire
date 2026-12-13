@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parsePolishView, POLISH_SCREENS, polishRootAttributes } from './topic';
+import { parsePolishView, POLISH_SCREENS, polishRootAttributes } from './polishView';
 
 describe('polish board views', () => {
   it('offers the same three screens to every topic', () => {
