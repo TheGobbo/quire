@@ -35,7 +35,7 @@ const UNRESOLVED: NudgeAction = {
   resolved: false,
 };
 
-function renderSummary(nudgePreview: NudgeReport): string {
+function renderSection(nudgePreview: NudgeReport | null, items: ShortTrailingPage[]): string {
   const handle = createStudioStore({
     createClient: async () => createMockClient(),
     localStorage: null,
@@ -43,7 +43,7 @@ function renderSummary(nudgePreview: NudgeReport): string {
     triggerDownload: vi.fn(),
   });
   const section = createElement(InspectorTrailingSection, {
-    items: nudgePreview.after_short_trailing > 0 ? [SHORT] : [],
+    items,
     bounds: TEST_CONTRACT_BOUNDS.nudge,
     maxLeading: 0.05,
     maxTracking: 0,
@@ -57,12 +57,16 @@ function renderSummary(nudgePreview: NudgeReport): string {
     activeSpreadPage: 1,
     resetKey: 'k',
   });
-  const html = renderToStaticMarkup(
+  return renderToStaticMarkup(
     createElement(I18nProvider, {
       initialLocale: 'en',
       children: createElement(StudioStoreContext.Provider, { value: handle.store }, section),
     }),
   );
+}
+
+function renderSummary(nudgePreview: NudgeReport): string {
+  const html = renderSection(nudgePreview, nudgePreview.after_short_trailing > 0 ? [SHORT] : []);
   // The result line and what follows it, as text: attributes (hover tips) are left out.
   const start = html.indexOf('data-testid="nudge-preview-summary"');
   expect(start).toBeGreaterThan(-1);
@@ -84,5 +88,21 @@ describe('InspectorTrailingSection result line', () => {
     const resolved = { ...UNRESOLVED, resolved: true };
     expect(renderSummary(report(true, [resolved], 0))).not.toContain('None resolved');
     expect(renderSummary(report(false, [resolved], 0))).not.toContain('None resolved');
+  });
+
+  it('names the dry run Check and sets a run\'s result apart as a line of its own', () => {
+    const tag = (html: string, testId: string) =>
+      html.match(new RegExp(`<[^>]*data-testid="${testId}"[^>]*>`))?.[0] ?? '';
+    const classes = (html: string) => tag(html, 'nudge-preview-summary').match(/class="([^"]*)"/)?.[1].split(' ') ?? [];
+    const idle = renderSection(null, [SHORT]);
+    expect(idle).toMatch(/data-testid="inspector-nudge-preview"[^>]*>(<[^>]*>)*[^<]*Check/);
+    expect(idle).not.toContain('>Preview<');
+    const resolved = { ...UNRESOLVED, resolved: true };
+    for (const run of [report(true, [resolved], 0), report(false, [resolved], 0)]) {
+      const shown = classes(renderSection(run, [SHORT]));
+      expect(shown.length).toBe(2);
+      expect(shown).toEqual(expect.arrayContaining(classes(idle)));
+    }
+    expect(classes(idle).length).toBe(1);
   });
 });

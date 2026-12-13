@@ -348,6 +348,17 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* A run's result is a line of its own in body size, so a Check or a Tighten is seen to answer. */
+.nudgeResultShown {
+  min-height: 0;
+  padding: 8px 10px;
+  border-inline-start: var(--q-border-w-strong) solid var(--q-accent);
+  border-radius: var(--q-radius-sm);
+  background: var(--q-accent-subtle);
+  color: var(--q-ink-primary);
+  font-size: var(--q-text-md);
+}
+
 .nudgeResultLabel {
   font-weight: 650;
   color: var(--q-ink-primary);

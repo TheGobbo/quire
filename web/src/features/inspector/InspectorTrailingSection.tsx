@@ -72,7 +72,7 @@ export function InspectorTrailingSection({
 
   const nudgeSummarySlot = (
     <div
-      className={styles.nudgeResult}
+      className={nudgePreview ? `${styles.nudgeResult} ${styles.nudgeResultShown}` : styles.nudgeResult}
       role="status"
       data-testid="nudge-preview-summary"
     >
