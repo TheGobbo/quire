@@ -18,15 +18,50 @@ const TUTORIAL_EPUB = readFileSync(
 
 const GRAND_CHRONICLE = loadGrandChronicleEpub();
 
-/** Watches the hover tip layer for `ms` (past its show delay) and fails as soon as a tip shows. */
-async function expectNoTipFor(page: Page, ms: number) {
-  const until = Date.now() + ms;
-  await expect
-    .poll(async () => {
-      const shown = await page.getByTestId('hover-tooltip').count();
-      return shown > 0 || Date.now() >= until ? shown : -1;
-    })
-    .toBe(0);
+type TipWatchWindow = Window & { __tipWatch?: { observer: MutationObserver; shown: string[] } };
+
+/**
+ * Runs `move`, then watches the page for `ms` (past the tip delay) and fails if a hover tip showed
+ * at any moment, even one that came and went between two checks. A tip already up when the watch
+ * starts may close; only a tip that opens or changes text counts.
+ */
+async function expectNoTipWhile(page: Page, move: () => Promise<void>, ms = 1_000) {
+  await page.evaluate(() => {
+    const win = window as TipWatchWindow;
+    win.__tipWatch?.observer.disconnect();
+    const shown: string[] = [];
+    const tipOf = (node: Node) => {
+      const el = node instanceof Element ? node : node.parentElement;
+      return (
+        el?.closest('[data-testid="hover-tooltip"]') ?? el?.querySelector('[data-testid="hover-tooltip"]') ?? null
+      );
+    };
+    const observer = new MutationObserver((records) => {
+      for (const record of records) {
+        const nodes = record.type === 'childList' ? [...record.addedNodes] : [record.target];
+        for (const node of nodes) {
+          const tip = tipOf(node);
+          if (tip) shown.push(tip.textContent ?? '');
+        }
+      }
+    });
+    observer.observe(document.documentElement, { childList: true, characterData: true, subtree: true });
+    win.__tipWatch = { observer, shown };
+  });
+  await move();
+  const shown = await page.evaluate(
+    (watchMs) =>
+      new Promise<string[]>((resolve) => {
+        window.setTimeout(() => {
+          const watch = (window as TipWatchWindow).__tipWatch!;
+          watch.observer.disconnect();
+          resolve(watch.shown);
+        }, watchMs);
+      }),
+    ms,
+  );
+  expect(shown).toEqual([]);
+  await expect(page.getByTestId('hover-tooltip')).toHaveCount(0);
 }
 
 const BOILERPLATE_AND_SCENE_EPUB = buildSampleEpub({
@@ -1057,8 +1092,7 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
     await page.getByTestId('tutorial-close').hover();
     await expect(tip).toBeVisible({ timeout: 2_000 });
     // The step button names the list it opened, so its own tip stays off that list.
-    await page.getByTestId('tutorial-step-button').hover();
-    await expectNoTipFor(page, 1_000);
+    await expectNoTipWhile(page, () => page.getByTestId('tutorial-step-button').hover());
     await page.keyboard.press('Escape');
     await closeTutorialGuide(page);
 
@@ -1084,11 +1118,13 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
     await trim.click();
     await expect(page.locator('[data-q-slot="select-content"]')).toBeVisible();
     const other = (await page.getByTestId('btn-more-typeset-options').boundingBox())!;
-    await page.mouse.move(other.x + other.width / 2, other.y + other.height / 2, { steps: 5 });
-    await expectNoTipFor(page, 1_000);
+    await expectNoTipWhile(page, () =>
+      page.mouse.move(other.x + other.width / 2, other.y + other.height / 2, { steps: 5 }),
+    );
     const trimBox = (await trim.boundingBox())!;
-    await page.mouse.move(trimBox.x + trimBox.width - 4, trimBox.y + trimBox.height / 2, { steps: 5 });
-    await expectNoTipFor(page, 1_000);
+    await expectNoTipWhile(page, () =>
+      page.mouse.move(trimBox.x + trimBox.width - 4, trimBox.y + trimBox.height / 2, { steps: 5 }),
+    );
     await page.keyboard.press('Escape');
   });
 });
