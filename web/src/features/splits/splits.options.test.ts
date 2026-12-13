@@ -1,4 +1,3 @@
-import type { ReactElement } from 'react';
 import { describe, expect, it } from 'vitest';
 import { createTranslator } from '@/i18n';
 import { TEST_CONTRACT_BOUNDS } from '@/state/store/testFixtures';
@@ -59,13 +58,16 @@ describe('Split into Books options definition contracts', () => {
 
   it('keeps every e2e test id on its control', () => {
     const ids = fieldTestIds(makeSections());
-    expect(ids).toEqual(['split-target-pages', 'split-keep-groups', 'split-subtitle-pattern']);
+    expect(ids).toEqual(['split-target-pages', 'split-suggest', 'split-keep-groups', 'split-subtitle-pattern']);
   });
 
   it('holds every editable setting while Apply runs, and none otherwise', () => {
     for (const applying of [false, true]) {
       const violations = verifyOptionsFields(makeSections({ applying }), (f) => {
         if (f.control === 'custom') return null;
+        if (f.control === 'button') {
+          return (f.buttonHeld?.(VALUES) ?? false) === applying ? null : `${f.id} held while applying=${applying}`;
+        }
         const off = resolveOffState(f.off?.(VALUES)).disabled;
         return off === applying ? null : `${f.id} off=${off} while applying=${applying}`;
       });
@@ -86,16 +88,18 @@ describe('Split into Books options definition contracts', () => {
   });
 
   it('holds Suggest busy until the suggestion is the one for the settings shown, and reads it out under the button', () => {
-    const suggestRow = (pending: boolean) =>
-      field(makeSections({ suggestion: { books: 3, largestPages: 180, overshoot: false, pending } }), 'suggest');
-    const button = (pending: boolean) =>
-      suggestRow(pending).render?.({} as never) as ReactElement<{ busy: boolean; testId: string }>;
-    expect(button(true).props).toMatchObject({ busy: true, testId: 'split-suggest' });
-    expect(button(false).props.busy).toBe(false);
-    const [note] = normalizeNotes(suggestRow(false).note?.(VALUES));
+    const suggestRow = (overrides: Partial<SplitsOptionsContext>) => field(makeSections(overrides), 'suggest');
+    const summary = (pending: boolean) => ({ books: 3, largestPages: 180, overshoot: false, pending });
+    expect(suggestRow({ suggestion: summary(true) }).buttonBusy?.(VALUES)).toBe(true);
+    expect(suggestRow({ suggestion: summary(false) }).buttonBusy?.(VALUES)).toBe(false);
+    // Off with nothing to apply: no suggestion yet, or the bar already holds it.
+    expect(resolveOffState(suggestRow({ suggestion: summary(false) }).off?.(VALUES)).disabled).toBe(false);
+    expect(resolveOffState(suggestRow({ suggestion: null }).off?.(VALUES)).disabled).toBe(true);
+    expect(resolveOffState(suggestRow({ suggestionApplied: true }).off?.(VALUES)).disabled).toBe(true);
+    const [note] = normalizeNotes(suggestRow({ suggestion: summary(false) }).note?.(VALUES));
     expect(note).toMatchObject({ tone: 'muted', testId: 'split-suggestion-summary' });
     expect(note.text).toMatch(/^3 books/);
-    expect(normalizeNotes(field(makeSections({ suggestion: null }), 'suggest').note?.(VALUES))).toEqual([]);
+    expect(normalizeNotes(suggestRow({ suggestion: null }).note?.(VALUES))).toEqual([]);
   });
 
   it('shows the chapter list after the settings only when the caller places it there', () => {

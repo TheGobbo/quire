@@ -1,6 +1,6 @@
 import { createElement, type ReactNode } from 'react';
 import type { I18nContextValue } from '@/i18n';
-import { type OptionsSectionDef, QButton } from '@/ui';
+import type { OptionsSectionDef } from '@/ui';
 import { Split } from '@/ui/icons';
 
 /** Volume bar parts a setting marks while hovered or focused. */
@@ -71,8 +71,18 @@ export function buildSplitsSections(ctx: SplitsOptionsContext): readonly SplitsS
         {
           id: 'suggest',
           label: t('structure.splitSuggested'),
-          control: 'custom',
+          control: 'button',
+          buttonLabel: t('structure.autoSplit'),
+          buttonIcon: createElement(Split, { size: 15, 'aria-hidden': true }),
+          title: () => (suggestionApplied ? t('structure.splitSameAsSuggestion') : t('tip.autoSplit')),
           part: 'suggest',
+          // Off with no suggestion or once the bar matches it; busy until the suggestion matches the
+          // settings shown, so a press never applies a split worked out for an earlier target.
+          off: () => !suggestion || suggestionApplied,
+          buttonBusy: () => suggestion?.pending ?? false,
+          buttonHeld: () => applying,
+          onAction: onSuggest,
+          testId: 'split-suggest',
           note: () =>
             suggestion
               ? {
@@ -85,24 +95,6 @@ export function buildSplitsSections(ctx: SplitsOptionsContext): readonly SplitsS
               : null,
           notePlacement: 'below',
           reserveNoteSlot: true,
-          // Busy until the suggestion matches the settings shown: a press never applies a split
-          // worked out for an earlier target.
-          render: () =>
-            createElement(
-              QButton,
-              {
-                variant: 'secondary',
-                size: 'sm',
-                icon: createElement(Split, { size: 15 }),
-                disabled: !suggestion || suggestionApplied,
-                busy: suggestion?.pending ?? false,
-                held: applying,
-                title: suggestionApplied ? t('structure.splitSameAsSuggestion') : t('tip.autoSplit'),
-                testId: 'split-suggest',
-                onClick: onSuggest,
-              },
-              t('structure.autoSplit'),
-            ),
         },
         {
           id: 'keepGroups',
