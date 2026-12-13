@@ -8,6 +8,7 @@ import {
 } from '@ui-sdk/react/tree';
 import { ChevronRight } from './icons';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { rowOffsets, windowRange } from './windowRange';
 import styles from './navigation.module.css';
 
@@ -189,9 +190,8 @@ export function QTree<N extends QTreeNode>({
   // Document order is row order, so a screen reader and Tab meet the rows as they show.
   mounted.sort((a, b) => a - b);
 
-  // The keyboard moved focus to a row: scroll it into view and mount it inside this key press,
-  // so the tree can focus it at once.
-  const onHighlight = (_value: string, { index }: { index: number }) => {
+  /** Scrolls row `index` into view and mounts the rows around it. */
+  const revealRow = (index: number) => {
     const body = bodyRef.current;
     const scroller = scrollerRef.current;
     if (!body || !scroller || index < 0 || index >= rows.length) return;
@@ -205,6 +205,44 @@ export function QTree<N extends QTreeNode>({
     updateRange();
   };
 
+  /**
+   * The row a navigation key moves focus to, from the tree data: the tree library looks for the
+   * row among the mounted ones, so it must be mounted before the library handles the key.
+   */
+  const keyTarget = (event: React.KeyboardEvent, index: number): number | undefined => {
+    if (event.altKey || event.ctrlKey || event.metaKey) return undefined;
+    const row = rows[index];
+    const rtl = getComputedStyle(event.currentTarget).direction === 'rtl';
+    const forward = rtl ? 'ArrowLeft' : 'ArrowRight';
+    const backward = rtl ? 'ArrowRight' : 'ArrowLeft';
+    const isOpen = row.item.children !== undefined && open.includes(row.item.value);
+    switch (event.key) {
+      case 'ArrowDown':
+        return index + 1;
+      case 'ArrowUp':
+        return index - 1;
+      case 'Home':
+        return 0;
+      case 'End':
+        return rows.length - 1;
+      case forward:
+        return isOpen ? index + 1 : undefined;
+      case backward:
+        return isOpen || row.parent === null ? undefined : indexOf.get(row.parent);
+      default:
+        return undefined;
+    }
+  };
+
+  const onKeyDownCapture = (event: React.KeyboardEvent<HTMLElement>) => {
+    const slot = (event.target as HTMLElement).closest<HTMLElement>('[data-q-tree-row]');
+    const index = slot ? indexOf.get(slot.dataset.qTreeRow ?? '') : undefined;
+    if (index === undefined) return;
+    const target = keyTarget(event, index);
+    if (target === undefined || target < 0 || target >= rows.length || (target >= first && target < last)) return;
+    flushSync(() => revealRow(target));
+  };
+
   return (
     <Tree
       mode="single"
@@ -214,7 +252,9 @@ export function QTree<N extends QTreeNode>({
       onAction={onActivate ? (key) => onActivate(key) : undefined}
       expanded={open}
       onExpandedChange={onExpandedChange ? (next) => onExpandedChange(next) : undefined}
-      onHighlight={onHighlight}
+      // The keyboard moved focus (type-ahead included): mount that row inside this key press.
+      onHighlight={(_value: string, { index }: { index: number }) => flushSync(() => revealRow(index))}
+      onKeyDownCapture={onKeyDownCapture}
       aria-label={ariaLabel}
       data-testid={testId}
       data-q-slot="tree"
