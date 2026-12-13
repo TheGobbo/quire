@@ -94,6 +94,15 @@ Design picks that apply across surfaces. Add a line when the owner decides one.
 | SMALL-3 | A notice over an open dialog makes the dialog body give up height, so a flex-fill preview shrinks while it shows (the `TODO.md` toast dock trade-off; the owner asked that arriving messages not push content around) | G-SMALL | as SMALL-1 | picked, applying | B: over the body edge (owner, 2026-12-12) |
 | SMALL-5 | With the notice over the body edge, it covers a control at that edge until it leaves (the preview zoom pill in Illustrations, a Split Books row on a phone) | G-SMALL | as SMALL-1 | assigned | a follow-up decision goes on the board after B lands |
 | SMALL-4 | Local Native Studio asks for `/fonts/*` and gets 404 (on `origin/main` before this pass) | G-SMALL | `crates/quire-cli/build.rs`, `src/assets/system_fonts.rs`, `src/assets/mod.rs`, `tests/native_ui_fonts.rs` | landed | the native binary serves every file under `fonts/` (`68b266e`): the woff2 faces from `web/dist`, the four Liberation Serif faces from the copy the engine already embeds, so those bytes are in the binary once. A test fails when `fonts.css` names a face the build leaves out |
+| SPLIT-1 | Split into Books lets every book be expanded at once; perhaps one at a time. Was it tested on large books, and does it hold at 3,000 chapters and more | G-SPLIT | `web/src/features/splits/**`, `web/e2e/26-chapter-boundaries-and-structure-decision.spec.ts`, `web/src/dev/polish/topics/split-*` | assigned | measure first; one book at a time is the owner's call |
+| SPLIT-2 | Hovering a chapter in the list highlights it on the book preview, but hovering the preview highlights nothing, although a click there leads to the chapter | G-SPLIT | as SPLIT-1 | assigned | |
+| SPLIT-3 | The Suggest button does not sit at the side, as the norm is | G-SPLIT | as SPLIT-1 | assigned | |
+| SPLIT-4 | The book split icon is off its line | G-SPLIT | as SPLIT-1 | assigned | |
+| SPLIT-5 | The Apply button's label is not centred. Why, and is it so anywhere else in the app | G-ALIGN | `web/src/dev/polish/topics/align-*`, `web/src/ui/layoutAudit.ts` and its test; lease: `web/src/ui/QButton.tsx`, `web/src/ui/buttons.module.css` | assigned | cause, an app-wide measured audit, a root fix and a ratchet |
+| SPLIT-6 | Perhaps an icon on Book Edges to move a chapter up or down, to change where a book starts or ends in a large EPUB with several books | G-SPLIT | as SPLIT-1 | assigned | taste call: candidates on the board |
+| BOOKOPT-1 | Clicking some parts of the Book Options preview (page number, running heads) does not highlight their fields | G-BOOKOPT | `web/src/features/bookOptions/**` except the field error note, `web/e2e/29-book-options-chapter-craft.spec.ts`, `web/src/dev/polish/topics/bookopt-*` | assigned | |
+| BOOKOPT-2 | After changing values in Book Options and closing, the page takes a while to change and nothing says it is working | G-BOOKOPT | as BOOKOPT-1 | assigned | |
+| BOOKOPT-3 | A 1 mm gap between art and title looks much larger than 1 mm on the preview | G-BOOKOPT | as BOOKOPT-1 | assigned | measure the preview, the canvas and the PDF against the value first |
 
 ## Generals
 
@@ -109,7 +118,10 @@ At most 5 generals work at once. A general waiting for the owner's pick is not w
 | G-TYPO | Polish · Smart typography | Smart typography (Edit → Smart Typography, not Book Options) | 2 (running) |
 | G-ILLUS | Polish · Illustration settings | Illustration settings layout | 2 (running) |
 | G-SMALL | Polish · Notifications and small fixes | Notification placement, Signatures Map icon | 2 (running) |
-| G-SETTINGS | Polish · Studio Settings | Studio Settings | 2 (running) |
+| G-SETTINGS | Polish · Studio Settings | Studio Settings | 2 (landed; open for follow-up notes) |
+| G-SPLIT | Polish · Split into Books | Split into Books dialog | 3 (running) |
+| G-BOOKOPT | Polish · Book Options | Book Options dialog and preview | 3 (running) |
+| G-ALIGN | Polish · Alignment audit | Off-centre labels and glyphs, app-wide | 3 (running) |
 
 ## Leases
 
@@ -119,6 +131,7 @@ for a lease before editing one, and reports when it is released.
 
 | File or folder | Held by | Since | For |
 |---|---|---|---|
+| `web/src/ui/QButton.tsx`, `web/src/ui/buttons.module.css`, `web/src/ui/layoutAudit.ts` | G-ALIGN | 2026-12-12 | the off-centre button label and the audit that keeps labels centred |
 | `web/src/features/tutorial/**` (own path) | G-TUTORIAL | 2026-12-12 | behaviour candidates for the ring: temporary `data-polish-tutorial-ring-*` reads in `ringPolish.ts`, working tree only |
 | `web/src/features/illustrations/**` (own path) | G-ILLUS | 2026-12-12 | behaviour candidates for the phone DPI readout: temporary `data-polish-illus-phone-dpi` read, working tree only |
 | `web/e2e/18-mobile-phone-ux.spec.ts` | G-SMALL | 2026-12-12 | the phone audit waits for the sheet to settle; a notice over a phone dialog is dismissed before the occlusion audit and checked to be dismissable |
