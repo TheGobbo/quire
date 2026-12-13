@@ -253,6 +253,23 @@
     background: var(--q-bg-surface);
     box-shadow: var(--q-shadow-sm);
   }
+
+  /* A column taller than its block runs past later blocks, so only the block you point at or
+     work in (editing, or keyboard focus in it) opens one: a kept or unsaved block no longer holds
+     its column open, and its rule in the left margin still shows it. The column you point at
+     sits on top. Mouse focus left on a tool after a click does not hold a column open. */
+  .msBlock:not(:hover, .msBlockEditing, :has(:focus-visible)) .msTools {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .msBlock:is(.msBlockEditing, :has(:focus-visible)) .msTools {
+    z-index: 2;
+  }
+
+  .msBlock:hover .msTools {
+    z-index: 3;
+  }
 }
 
 /* Narrow phone widths tighten symmetric gutters so the textarea keeps >= 280px usable width. */

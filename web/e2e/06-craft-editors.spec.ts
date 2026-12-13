@@ -1,4 +1,4 @@
-import { expect, test } from './test';
+import { expect, type Locator, test } from './test';
 import {
   buildRenamedTestFontTtf,
   buildSampleEpub,
@@ -456,6 +456,96 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await deletion.click();
     await expect(deletion).toHaveAttribute('aria-current', 'true');
   });
+
+  // A narrow Text view stands each block's tools in an upright column in the right margin, taller
+  // than a one-line block. Only the block pointed at or worked in opens its column, on top, so
+  // neighbouring short blocks never cover each other's tools.
+  for (const { label, viewport } of [
+    { label: 'Web tight with a review open', viewport: { width: 1024, height: 768 } },
+    { label: 'a phone', viewport: { width: 390, height: 844 } },
+  ]) {
+    test(`neighbouring one-line kept blocks never cover each other's tools on ${label}`, async ({ page }) => {
+      const phone = viewport.width < 600;
+      await openStudio(page, viewport);
+      await importEpubFromWelcome(page, 'long-chapter.epub', LONG_CHAPTER_EPUB, 'Long Chapter Chronicle');
+      await page.getByTestId('view-mode-edit').click();
+      await expect(page.getByTestId('text-edit-view')).toBeVisible();
+
+      const cards = [3, 4].map((index) => page.getByTestId(`block-card-1-${index}`));
+      const prose = (card: Locator) => card.locator('[data-testid^="block-prose-"]');
+      for (const card of cards) {
+        await prose(card).click();
+        await card.locator('[data-testid^="block-editor-"]').fill('A "short" line.');
+        await page.locator('[data-testid^="save-block-"]:visible').first().click();
+        await expect(prose(card)).toHaveText('A "short" line.');
+      }
+      for (const card of cards) {
+        await prose(card).hover();
+        const keep = card.locator('[data-testid^="keep-with-next-"]');
+        await keep.click();
+        await expect(keep).toHaveAttribute('aria-pressed', 'true');
+      }
+
+      // Marks in both blocks: the Smart Typography review on the web, Quick Find on the phone.
+      await page.getByTestId('ribbon-tab-edit').click();
+      if (phone) {
+        await page.getByTestId('ribbon-find-replace').click();
+        await page.getByTestId('input-find-text').fill('short');
+      } else {
+        await page.getByTestId('ribbon-smart-typography').click();
+        await expect(page.getByTestId('smart-typography-dialog')).toBeVisible();
+      }
+      for (const card of cards) {
+        await expect(card.locator('mark[data-ed-mark-key]').first()).toBeVisible({ timeout: 20_000 });
+      }
+
+      // The tool columns that are open (visible and taking the pointer), with their boxes.
+      const openColumns = () =>
+        page.locator('[data-testid^="block-card-1-"]').evaluateAll((blocks) =>
+          blocks.flatMap((block) => {
+            const tools = block.querySelector('[data-testid^="delete-block-"]')?.parentElement;
+            if (!tools) return [];
+            const style = getComputedStyle(tools);
+            if (Number(style.opacity) < 0.5 || style.pointerEvents === 'none') return [];
+            const r = tools.getBoundingClientRect();
+            return [{ id: block.getAttribute('data-testid'), top: r.top, bottom: r.bottom, left: r.left, right: r.right }];
+          }),
+        );
+      type Box = Awaited<ReturnType<typeof openColumns>>[number];
+      const intersecting = (columns: Box[]) =>
+        columns.flatMap((a, i) =>
+          columns
+            .slice(i + 1)
+            .filter(
+              (b) =>
+                Math.min(a.right, b.right) > Math.max(a.left, b.left) &&
+                Math.min(a.bottom, b.bottom) > Math.max(a.top, b.top),
+            )
+            .map((b) => `${a.id} ${b.id}`),
+        );
+
+      // At rest no kept block holds its column open; its rule in the left margin shows the keep.
+      await page.mouse.move(1, 1);
+      await expect.poll(async () => (await openColumns()).length).toBe(0);
+
+      for (const card of cards) {
+        const id = await card.getAttribute('data-testid');
+        await prose(card).hover();
+        await expect.poll(async () => (await openColumns()).map((c) => c.id)).toEqual([id]);
+        expect(intersecting(await openColumns())).toEqual([]);
+        const tools = card.locator('[data-testid^="delete-block-"]').locator('..').getByRole('button');
+        await expect(tools).toHaveCount(3);
+        for (const tool of await tools.all()) {
+          await prose(card).hover();
+          await tool.click({ trial: true, timeout: 3_000 });
+        }
+        // A mark beside the open column takes a real click; in the review it becomes the picked one.
+        const mark = card.locator('mark[data-ed-mark-key]').first();
+        await mark.click();
+        if (!phone) await expect(mark).toHaveAttribute('aria-current', 'true');
+      }
+    });
+  }
 
   test('Google Fonts link, font .zip archive upload with conflict prompt, and vertically resizable Craft Inspector', async ({
     page,
