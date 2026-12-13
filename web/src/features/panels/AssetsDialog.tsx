@@ -357,6 +357,9 @@ export function AssetsDialog() {
 
   const isNative = runtime?.mode === 'local_native';
   const canRemove = Boolean(client?.removeLocalAsset);
+  // An upload needs the engine; before it has started, the controls wait instead of dropping the file.
+  const engineReady = client != null;
+  const engineStartingTip = engineReady ? undefined : t('common.compilingEngine');
   const canTypeset = Boolean(structure?.capabilities.can_typeset);
   const woodcutActive = volumeSettings?.layout.drop_cap.mode === 'woodcut_images';
   const artworkDiagnostics = volumeSettings?.artwork_diagnostics;
@@ -909,6 +912,7 @@ export function AssetsDialog() {
                   multiple
                   data-testid="assets-font-file"
                   style={{ display: 'none' }}
+                  disabled={!engineReady}
                   onChange={(e) => {
                     if (e.target.files && e.target.files.length > 0) {
                       void handleFontFiles(e.target.files);
@@ -921,6 +925,8 @@ export function AssetsDialog() {
                   size="xs"
                   icon={<Upload size={13} />}
                   testId="assets-upload-font"
+                  disabled={!engineReady}
+                  title={engineStartingTip}
                   onClick={() => fontInputRef.current?.click()}
                 >
                   {t('assets.uploadFont')}
@@ -1050,6 +1056,7 @@ export function AssetsDialog() {
                 accept=".png,.svg,.jpg,.jpeg,.webp"
                 data-testid="assets-ornament-file"
                 style={{ display: 'none' }}
+                disabled={!engineReady}
                 onChange={(e) => {
                   const file = e.target.files?.[0];
                   if (file) handleOrnamentFile(file);
@@ -1061,6 +1068,8 @@ export function AssetsDialog() {
                 size="sm"
                 icon={<Upload size={13} />}
                 testId="assets-upload-craft"
+                disabled={!engineReady}
+                title={engineStartingTip}
                 onClick={() => ornamentInputRef.current?.click()}
               >
                 {t('assets.uploadAsset')}
@@ -1173,6 +1182,7 @@ export function AssetsDialog() {
                 accept=".png,.svg,.jpg,.jpeg,.webp"
                 data-testid="assets-initial-file"
                 style={{ display: 'none' }}
+                disabled={!engineReady}
                 onChange={(e) => {
                   const file = e.target.files?.[0];
                   if (file) handleSingleInitialFile(file);
@@ -1184,6 +1194,8 @@ export function AssetsDialog() {
                 size="sm"
                 icon={<Upload size={13} />}
                 testId="assets-upload-initial"
+                disabled={!engineReady}
+                title={engineStartingTip}
                 onClick={() => initialInputRef.current?.click()}
               >
                 {t('assets.uploadInitial', { letter: initialLetter })}
@@ -1196,6 +1208,7 @@ export function AssetsDialog() {
                 accept=".png,.svg,.jpg,.jpeg,.webp"
                 data-testid="assets-initials-bulk-file"
                 style={{ display: 'none' }}
+                disabled={!engineReady}
                 onChange={(e) => {
                   if (e.target.files && e.target.files.length > 0) {
                     handleBulkInitialFiles(e.target.files);
@@ -1208,6 +1221,8 @@ export function AssetsDialog() {
                 size="sm"
                 icon={<Upload size={13} />}
                 testId="assets-bulk-upload-initials"
+                disabled={!engineReady}
+                title={engineStartingTip}
                 onClick={() => bulkInitialsInputRef.current?.click()}
               >
                 {t('assets.bulkUploadInitials')}

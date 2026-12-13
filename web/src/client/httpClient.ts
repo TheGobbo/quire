@@ -226,6 +226,18 @@ function safeBatchZipEntryName(rawFilename: string, index: number): string | nul
 }
 
 /**
+ * Drops the archive name the core recorded for a batch this adapter packed from loose files. The
+ * report names a ZIP only when the binder chose one, as Browser WASM reports the same pick; the
+ * MCP tool always records a name for an archive (the upload's name when none is passed), so the
+ * adapter that built the archive is the one place that knows the name is its own.
+ */
+function withoutPackedArchiveName(report: AssetBatchStageReport): AssetBatchStageReport {
+  const unnamed = { ...report };
+  delete unnamed.source_zip_name;
+  return unnamed;
+}
+
+/**
  * Packs named byte buffers into a single uncompressed (Stored, method 0, UTF-8) ZIP archive.
  * Used by `LocalHttpQuireClient.stageBookAssetBatchFiles` so batches up to `MAX_BATCH_FILES` (500)
  * consume a single `/api/upload` slot instead of hitting the 256-file temporary store limit.
@@ -1039,7 +1051,9 @@ export class LocalHttpQuireClient implements QuireClient {
         filename: 'batch.zip',
       };
       if (volumeId !== undefined) args.volume_id = volumeId;
-      return this.callTool<AssetBatchStageReport>('stage_asset_batch', args);
+      return withoutPackedArchiveName(
+        await this.callTool<AssetBatchStageReport>('stage_asset_batch', args),
+      );
     }
 
     const wireFiles: Array<Record<string, unknown>> = [];
@@ -1063,7 +1077,8 @@ export class LocalHttpQuireClient implements QuireClient {
       files: wireFiles,
     };
     if (volumeId !== undefined) args.volume_id = volumeId;
-    return this.callTool<AssetBatchStageReport>('stage_asset_batch', args);
+    const report = await this.callTool<AssetBatchStageReport>('stage_asset_batch', args);
+    return zipEntries.length > 0 ? withoutPackedArchiveName(report) : report;
   }
 
   async applyBookAssetBatch(
