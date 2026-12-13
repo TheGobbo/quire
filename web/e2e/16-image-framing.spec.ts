@@ -12,6 +12,19 @@ async function dismissVisibleNotices(page: Page): Promise<void> {
   await expect(page.locator('[data-testid="toast-stack"] > *')).toHaveCount(0);
 }
 
+/**
+ * Picks a replacement image one byte over the image asset limit (64 MiB, `MAX_IMAGE_ASSET_BYTES`),
+ * which the Illustrations dialog refuses with a notice while it stays open.
+ */
+async function raiseImageTooLargeNotice(page: Page): Promise<void> {
+  await page.getByTestId('image-replace-file-input').evaluate((input: HTMLInputElement) => {
+    const files = new DataTransfer();
+    files.items.add(new File([new Uint8Array(64 * 1024 * 1024 + 1)], 'too-large.png', { type: 'image/png' }));
+    input.files = files.files;
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+}
+
 test.describe('Image framing, rotation, alignment, and full-page artwork fit', () => {
   test('Customize Book Pages frames wide artwork with Fit/Fill/Margins, rotation, scale, and live DPI', async ({
     page,
@@ -138,6 +151,28 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
     await widthRange.press('End');
     await expect(notice).toBeVisible();
     expect(await captionTop()).toBe(topWithNotice);
+
+    // A notice raised while the dialog is open floats over the lower edge of its body, above the
+    // footer, and nothing in the dialog moves while it shows or after it leaves.
+    await dismissVisibleNotices(page);
+    const stageBox = await stage.boundingBox();
+    const footerBox = await dialog.locator('[data-q-dialog-footer]').boundingBox();
+    const dialogBox = (await dialog.boundingBox())!;
+    expect(stageBox).not.toBeNull();
+    expect(footerBox).not.toBeNull();
+    await raiseImageTooLargeNotice(page);
+    const toastStack = page.getByTestId('toast-stack');
+    await expect(toastStack.locator('> *')).toHaveCount(1);
+    await expect(toastStack).toHaveAttribute('data-q-toast-docked', '');
+    const stackBox = (await toastStack.locator('> *').boundingBox())!;
+    expect(stackBox.y + stackBox.height).toBeLessThanOrEqual(footerBox!.y);
+    expect(stackBox.x).toBeGreaterThanOrEqual(dialogBox.x);
+    expect(stackBox.x + stackBox.width).toBeLessThanOrEqual(dialogBox.x + dialogBox.width);
+    expect(await stage.boundingBox()).toEqual(stageBox);
+    expect(await dialog.locator('[data-q-dialog-footer]').boundingBox()).toEqual(footerBox);
+    await dismissVisibleNotices(page);
+    expect(await stage.boundingBox()).toEqual(stageBox);
+    expect(await dialog.locator('[data-q-dialog-footer]').boundingBox()).toEqual(footerBox);
 
     // Rotate 90 degrees clockwise on the Image section, then align Left on the Page section.
     await page.getByTestId('image-tab-image').click();

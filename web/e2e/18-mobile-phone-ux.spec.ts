@@ -947,24 +947,55 @@ test.describe('Mobile & phone UX invariants', () => {
     await expect(page.getByTestId('split-books-dialog')).toBeVisible();
 
     // The Smart Typography notice is still up: it sits over the lower edge of Split Books' body,
-    // above its footer, and may cover a control there. One tap on its close control clears it, and
-    // the controls it covered work at once.
+    // above its footer, where it can cover a chapter's Split here button. Hovering holds it while a
+    // button is scrolled under it; one tap on its close control clears it, and that button works.
+    const splitDialog = page.getByTestId('split-books-dialog');
     const notice = page.locator('[data-testid="toast-stack"] > [data-q-persistent-overlay]:visible');
     await expect(notice).toHaveCount(1);
-    const coveredByNotice = (await auditLayout(page)).occludedControls
-      .filter((c) => (c.coveredBy as unknown as { testId?: string } | null)?.testId?.startsWith('toast-'))
-      .map((c) => c.testId);
+    await notice.hover();
+    const underNotice = await splitDialog.evaluate((dialog, n) => {
+      const noticeMiddle = n.y + n.height / 2;
+      for (const button of dialog.querySelectorAll<HTMLElement>('[data-testid^="split-here-"]')) {
+        // The audit tests a control's centre, so that is what has to be under the notice.
+        const r = button.getBoundingClientRect();
+        const centreX = r.left + r.width / 2;
+        const centreY = r.top + r.height / 2;
+        if (r.width === 0 || centreX < n.x || centreX > n.x + n.width) continue;
+        if (centreY > n.y + 4 && centreY < n.y + n.height - 4) return button.dataset.testid ?? null;
+        let list = button.parentElement;
+        while (list && !(list.scrollHeight > list.clientHeight && /auto|scroll/.test(getComputedStyle(list).overflowY))) {
+          list = list.parentElement;
+        }
+        if (!list) continue;
+        const scrollTop = list.scrollTop + centreY - noticeMiddle;
+        if (scrollTop < 0 || scrollTop > list.scrollHeight - list.clientHeight) continue;
+        list.scrollTop = scrollTop;
+        return button.dataset.testid ?? null;
+      }
+      return null;
+    }, (await notice.boundingBox())!);
+    expect(underNotice, 'a Split here button can sit under the notice').not.toBeNull();
+    await expect
+      .poll(async () =>
+        (await auditLayout(page)).occludedControls
+          .filter((c) => (c.coveredBy as unknown as { testId?: string } | null)?.testId?.startsWith('toast-'))
+          .map((c) => c.testId),
+      )
+      .toContain(underNotice);
     await notice.getByRole('button', { name: 'Dismiss notification' }).click();
     await expect(notice).toHaveCount(0);
-    for (const testId of coveredByNotice) {
-      if (testId) await page.getByTestId(testId).click({ trial: true });
-    }
+    const books = splitDialog.locator('[data-testid^="split-book-"]:not([data-testid^="split-book-warn-"])');
+    const booksBefore = await books.count();
+    await page.getByTestId(underNotice!).click();
+    await expect(books).toHaveCount(booksBefore + 1);
 
     const splitAudit = await auditLayout(page);
     expect(splitAudit.horizontalOverflows.filter((o) => o.testId === 'document')).toEqual([]);
     expect(splitAudit.occludedControls).toEqual([]);
+    // The split is a draft: closing asks first, and Discard leaves the book as it was.
     await page.keyboard.press('Escape');
-    await expect(page.getByTestId('split-books-dialog')).toHaveCount(0);
+    await page.getByTestId('dialog-dirty-discard').click();
+    await expect(splitDialog).toHaveCount(0);
   });
 
   test('412x763 phone exercises Pill More Customize Page, Book Pages picker, Craft Inspector Peek/Return, and Illustrations picker', async ({

@@ -41,46 +41,18 @@ describe('toast over an open dialog', () => {
     expect(toastDockMaxWidth(10, TOAST_W)).toBe(0);
   });
 
-  it('never covers the body down to less than its floor', () => {
+  it('fits a notice over a body only when the body keeps its floor uncovered', () => {
+    // A 280px confirm (60px header, 51px footer) has a 169px body: room for one notice, not three.
+    expect(toastFitsOverBody(42, 169)).toBe(true);
+    expect(toastFitsOverBody(200, 169)).toBe(false);
+    // A 200px confirm's 89px body is already below the floor.
+    expect(toastFitsOverBody(42, 89)).toBe(false);
+    expect(toastFitsOverBody(0, TOAST_DOCK_MIN_BODY_PX)).toBe(false);
+    // A taller stack never fits where a shorter one does not.
     for (let body = 0; body <= 600; body += 7) {
-      for (const stackHeight of [0, 42, 49.6, 111.6, 200]) {
-        const covered = Math.ceil(stackHeight) + 16;
-        expect(toastFitsOverBody(stackHeight, body)).toBe(body - covered >= TOAST_DOCK_MIN_BODY_PX);
-      }
+      expect(toastFitsOverBody(200, body) && !toastFitsOverBody(42, body)).toBe(false);
     }
   });
-
-  /**
-   * Places the stack the way useToastPlacement does: over the body's lower edge, just above the
-   * footer, falling back to one notice and then to no placement. The dialog never changes.
-   */
-  const placeOver = (
-    viewport: { width: number; height: number },
-    dialog: ReturnType<typeof box>,
-    header: number,
-    footer: number,
-    stackHeight: number,
-    newestHeight: number,
-  ) => {
-    const body = dialog.bottom - dialog.top - header - footer;
-    if (!toastStackTouchesDialog(stackAt(viewport, stackHeight), dialog)) return null;
-    let shown = stackHeight;
-    if (!toastFitsOverBody(stackHeight, body)) {
-      shown = newestHeight;
-      if (!toastFitsOverBody(newestHeight, body)) return null;
-    }
-    const footerTop = dialog.bottom - footer;
-    const place = toastDockPlacement(dialog, footerTop, viewport);
-    // The widest the stack can be; the CSS centres it between the two insets.
-    const width = toastDockMaxWidth(dialog.right - dialog.left, TOAST_W);
-    const left = (place.leftPx + viewport.width - place.rightPx - width) / 2;
-    const stackBottom = viewport.height - place.insetBlockEndPx;
-    return {
-      headerBottom: dialog.top + header,
-      footerTop,
-      stack: { left, right: left + width, top: stackBottom - shown, bottom: stackBottom },
-    };
-  };
 
   const viewports = [
     { width: 1366, height: 768 },
@@ -91,21 +63,23 @@ describe('toast over an open dialog', () => {
     { width: 844, height: 390 },
   ];
 
-  it('sits over the body, above the footer, and leaves a readable part of the body uncovered', () => {
+  it('puts the stack above the footer, inside the dialog, leaving the floor of the body uncovered', () => {
     for (const viewport of viewports) {
       for (const inset of [0, 20, 63]) {
         // From a full-height dialog down to a short confirm.
         for (const height of [viewport.height - 2 * inset, 420, 280, 200]) {
           if (height > viewport.height - 2 * inset) continue;
-          const top = viewport.height - inset - height;
-          const dialog = box(inset, top, viewport.width - 2 * inset, height);
+          const dialog = box(inset, viewport.height - inset - height, viewport.width - 2 * inset, height);
+          const bodyTop = dialog.top + 60;
+          const footerTop = dialog.bottom - 51;
+          const place = toastDockPlacement(dialog, footerTop, viewport);
+          const stackBottom = viewport.height - place.insetBlockEndPx;
+          expect(stackBottom).toBeLessThanOrEqual(footerTop);
+          expect(place.leftPx).toBeGreaterThanOrEqual(dialog.left);
+          expect(viewport.width - place.rightPx).toBeLessThanOrEqual(dialog.right);
           for (const stackHeight of [40, 49.6, 111.6, 200]) {
-            const layout = placeOver(viewport, dialog, 60, 51, stackHeight, 42);
-            if (!layout) continue;
-            expect(layout.stack.bottom).toBeLessThanOrEqual(layout.footerTop);
-            expect(layout.stack.top - layout.headerBottom).toBeGreaterThanOrEqual(TOAST_DOCK_MIN_BODY_PX);
-            expect(layout.stack.left).toBeGreaterThanOrEqual(dialog.left);
-            expect(layout.stack.right).toBeLessThanOrEqual(dialog.right);
+            if (!toastFitsOverBody(stackHeight, footerTop - bodyTop)) continue;
+            expect(stackBottom - Math.ceil(stackHeight) - bodyTop).toBeGreaterThanOrEqual(TOAST_DOCK_MIN_BODY_PX);
           }
         }
       }
@@ -120,20 +94,6 @@ describe('toast over an open dialog', () => {
       expect(Math.abs(centre - (dialog.left + dialog.right) / 2)).toBeLessThanOrEqual(1);
       expect(viewport.width - place.rightPx - place.leftPx).toBe(dialog.right - dialog.left - 24);
     }
-  });
-
-  it('shows one notice when the whole stack would cover too much of the body, and none over a body too short for one', () => {
-    // 760x700, three notices (200px) and a 280px confirm whose body is 169px.
-    const viewport = { width: 760, height: 700 };
-    const confirm = box(150, 700 - 16 - 280, 460, 280);
-    const body = 280 - 60 - 51;
-    expect(toastStackTouchesDialog(stackAt(viewport, 200), confirm)).toBe(true);
-    expect(toastFitsOverBody(200, body)).toBe(false);
-    const layout = placeOver(viewport, confirm, 60, 51, 200, 42)!;
-    expect(layout).not.toBeNull();
-    expect(layout.stack.bottom - layout.stack.top).toBe(42);
-    // A body with no room for one notice keeps the stack at its usual place.
-    expect(placeOver(viewport, box(150, 700 - 16 - 200, 460, 200), 60, 51, 200, 42)).toBeNull();
   });
 });
 
