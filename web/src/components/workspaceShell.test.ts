@@ -123,11 +123,11 @@ describe('workspace shell visual refresh invariants', () => {
     expect(inspectorBtn).toContain('<svg');
     expect(inspectorBtn).toContain('aria-label="Craft Inspector"');
 
-    // Signatures Map on the desktop Impose ribbon renders as a word (no SVG glyph inside).
+    // Signatures Map on the Impose ribbon wears the Sheets view's glyph: both show the same pages.
     const imposeHtml = renderWithStore(store, createElement(ImpositionTab));
     const sigMapBtn = extractElement(imposeHtml, 'ribbon-signatures-map');
     expect(sigMapBtn).toContain('Signatures Map');
-    expect(sigMapBtn).not.toContain('<svg');
+    expect(sigMapBtn).toContain('<svg');
     expect(sigMapBtn).toContain('aria-hidden="true"');
 
     handle.dispose();
