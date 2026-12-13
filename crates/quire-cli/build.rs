@@ -32,7 +32,7 @@ fn main() {
     for (url_path, abs_path, source) in &files {
         let mime = guess_mime(abs_path);
         let bytes = match source {
-            NativeAsset::Engine(name) => format!("crate::assets::{name}"),
+            NativeAsset::Engine(name) => format!("crate::assets::system_fonts::{name}"),
             _ => {
                 let path_str = abs_path
                     .canonicalize()
@@ -85,7 +85,8 @@ fn collect_files(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf, Native
 pub(crate) enum NativeAsset {
     /// Embedded from `web/dist`.
     Dist,
-    /// The engine's copy, the named static in `src/assets`, so the bytes are embedded once.
+    /// The engine's copy, the named static in `src/assets/system_fonts.rs`, so the bytes are
+    /// embedded once.
     Engine(&'static str),
     /// Not served by the native binary.
     Skip,

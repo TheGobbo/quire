@@ -1,10 +1,7 @@
 mod quarantine;
-mod system_fonts;
-// The embedded Studio UI serves the engine's Liberation Serif bytes (`build.rs`).
-pub(crate) use system_fonts::{
-    LIBERATION_SERIF_BOLD, LIBERATION_SERIF_BOLD_ITALIC, LIBERATION_SERIF_ITALIC,
-    LIBERATION_SERIF_REGULAR,
-};
+// The embedded Studio UI serves the engine's Liberation Serif bytes by path (`build.rs`), so a
+// build without `web/dist` leaves nothing here unused.
+pub(crate) mod system_fonts;
 #[cfg(test)]
 pub(crate) mod tests;
 
