@@ -24,7 +24,10 @@ export interface QButtonProps {
    * reason tip, and stays at full contrast (never dims).
    */
   held?: boolean;
-  /** Reserve the spinner slot width while idle so going busy never shifts neighboring controls. */
+  /**
+   * Reserve the spinner slot while idle so going busy never shifts neighboring controls; an equal
+   * slot after the label keeps the label centred.
+   */
   reserveBusyWidth?: boolean;
   /** In `QToolbar variant="sheet"`, lift this command into the pinned sheet footer. */
   sheetFooter?: boolean;
@@ -161,6 +164,8 @@ export function QButton({
       ) : (
         children
       )}
+      {/* The busy slot before the label is balanced after it, so the label stays centred idle and busy. */}
+      {reserveBusyWidth && !icon ? <span className={styles.btnSpinnerReserve} aria-hidden="true" /> : null}
     </Button>
   );
 }
