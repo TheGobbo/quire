@@ -5,6 +5,7 @@ import '@/styles/global.css';
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
+import { prefetchStudioClient } from './client/factory';
 import { initPwaInstallMonitor } from './client/pwaInstall';
 import { preloadInitialLocale } from './i18n';
 
@@ -25,6 +26,9 @@ if ('serviceWorker' in navigator && import.meta.env.PROD && window.location.prot
 if (import.meta.env.DEV) {
   void import('./dev/polish/PolishPanel').then(({ mountPolishPanel }) => mountPolishPanel());
 }
+
+// Start runtime detection and WASM worker boot in parallel with locale chunk loading.
+prefetchStudioClient();
 
 // Resolve the locale and load its catalog first so the first paint is already translated.
 void preloadInitialLocale().then(({ locale, messages }) => {

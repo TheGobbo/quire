@@ -54,65 +54,57 @@ const DEFAULT_BROWSER_FONTS = [
 
 const WASM_BINARY_URL = new URL('../wasm-pkg/quire_wasm_bg.wasm', import.meta.url);
 
+function isWasmResponse(resp: Response): boolean {
+  return (resp.headers.get('content-type') ?? '').toLowerCase().includes('application/wasm');
+}
+
 /**
- * Streams the WASM binary through a byte-counting ReadableStream so Browser Mode can report real
- * download progress while still using `WebAssembly.instantiateStreaming`.
+ * Streams the WASM binary directly into `WebAssembly.instantiateStreaming` using an unmodified
+ * Cache Storage or network `Response` (never teeing or cloning the stream) so Blink's zero-copy
+ * streaming compiler and V8's persistent compiled-code cache stay active.
  */
 async function initWasmWithProgress(): Promise<void> {
   try {
+    if (typeof caches !== 'undefined') {
+      const cached = await caches.match(WASM_BINARY_URL.href).catch(() => undefined);
+      if (cached && cached.ok && isWasmResponse(cached)) {
+        const contentLength = Number(cached.headers.get('content-length') ?? 0);
+        const total = Number.isFinite(contentLength) && contentLength > 0 ? contentLength : 0;
+        self.postMessage({
+          type: 'boot-progress',
+          loaded: total,
+          total,
+          phase: 'compiling',
+        });
+        await initWasm({ module_or_path: cached });
+        return;
+      }
+    }
+
+    self.postMessage({
+      type: 'boot-progress',
+      loaded: 0,
+      total: 0,
+      phase: 'downloading',
+    });
     const resp = await fetch(WASM_BINARY_URL);
-    if (!resp.ok || !resp.body) {
-      await initWasm({ module_or_path: resp });
+    if (!resp.ok) {
+      await initWasm();
       return;
     }
     const contentLength = Number(resp.headers.get('content-length') ?? 0);
     const total = Number.isFinite(contentLength) && contentLength > 0 ? contentLength : 0;
-    let loaded = 0;
-    let lastPosted = 0;
-    const post = (phase: 'downloading' | 'compiling', force = false) => {
-      const now = performance.now();
-      if (!force && now - lastPosted < 80) return;
-      lastPosted = now;
-      self.postMessage({
-        type: 'boot-progress',
-        loaded,
-        // Encoded Content-Length can be smaller than decoded bytes under transparent compression.
-        total: total > 0 && loaded > total ? 0 : total,
-        phase,
-      });
-    };
-    post('downloading', true);
-
-    const reader = resp.body.getReader();
-    const meteredStream = new ReadableStream<Uint8Array>({
-      async pull(controller) {
-        const { done, value } = await reader.read();
-        if (done) {
-          post('compiling', true);
-          controller.close();
-          return;
-        }
-        if (value) {
-          loaded += value.byteLength;
-          post('downloading');
-          controller.enqueue(value);
-        }
-      },
-      cancel(reason) {
-        return reader.cancel(reason);
-      },
+    self.postMessage({
+      type: 'boot-progress',
+      loaded: total,
+      total,
+      phase: 'compiling',
     });
-
-    const headers = new Headers(resp.headers);
-    if (!headers.get('Content-Type')?.includes('application/wasm')) {
-      headers.set('Content-Type', 'application/wasm');
+    if (!isWasmResponse(resp)) {
+      await initWasm({ module_or_path: await resp.arrayBuffer() });
+      return;
     }
-    const meteredResp = new Response(meteredStream, {
-      status: resp.status,
-      statusText: resp.statusText,
-      headers,
-    });
-    await initWasm({ module_or_path: meteredResp });
+    await initWasm({ module_or_path: resp });
   } catch {
     await initWasm();
   }
@@ -470,8 +462,11 @@ async function handleCall(
       return { value: { mime: entry.mime, bytes: copy }, transfer: [copy.buffer] };
     }
     case 'compileBook': {
-      const [volumeId] = args as [number];
+      const [volumeId, fetchPdf = true] = args as [number, boolean?];
       const diagnostics = execute(s, { compile_book: { volume_id: volumeId } });
+      if (!fetchPdf) {
+        return { value: { diagnostics, pdfBytes: null } };
+      }
       const pdfBytes = s.compiled_pdf(volumeId);
       return { value: { diagnostics, pdfBytes }, transfer: [pdfBytes.buffer] };
     }

@@ -420,7 +420,10 @@ export function createEditorSlice(
         const volId = refreshed.volumeId;
         if (get().isPdfProject) {
           const impSeq = ++rt.imposeSeq;
-          const compiled = await client.compileBook(volId);
+          const compiled =
+            get().canvasView === 'imposed'
+              ? await client.compileBook(volId, { fetchPdf: false })
+              : await client.compileBook(volId);
           if (gen !== get().projectGen || get().activeVolumeId !== volId) return;
           set({
             diagnostics: compiled.diagnostics,

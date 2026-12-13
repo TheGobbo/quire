@@ -1,0 +1,17 @@
+[package]
+name = "hayro"
+# Must equal the hayro version Cargo.lock resolves for typst-svg; see src/lib.rs.
+version = "0.7.1"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+# typst-svg disables default features. Kept by name for standalone member checks.
+default = ["embed-fonts", "embed-cmaps"]
+embed-cmaps = []
+embed-fonts = []
+logging = []
+
+[lints]
+workspace = true

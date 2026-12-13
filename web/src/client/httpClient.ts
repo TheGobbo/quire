@@ -1234,12 +1234,18 @@ export class LocalHttpQuireClient implements QuireClient {
 
   async compileBook(
     volumeId: number,
-  ): Promise<{ diagnostics: BookDiagnostics; pdfBytes: Uint8Array }> {
+    opts?: { fetchPdf?: boolean },
+  ): Promise<{ diagnostics: BookDiagnostics; pdfBytes: Uint8Array | null }> {
     const diag = await this.callTool<BookDiagnostics>('compile_book', { volume_id: volumeId });
+    if (diag.download_url) {
+      this.compiledPdfUrls.set(volumeId, diag.download_url);
+    }
+    if (opts?.fetchPdf === false) {
+      return { diagnostics: diag, pdfBytes: null };
+    }
     if (!diag.download_url) {
       throw new Error('Server did not return compile_book download_url');
     }
-    this.compiledPdfUrls.set(volumeId, diag.download_url);
     const pdfBytes = await this.fetchBinary(diag.download_url);
     return { diagnostics: diag, pdfBytes };
   }
@@ -1254,6 +1260,9 @@ export class LocalHttpQuireClient implements QuireClient {
       }
     }
     const { pdfBytes } = await this.compileBook(volumeId);
+    if (!pdfBytes) {
+      throw new Error('Server did not return compiled PDF bytes');
+    }
     return pdfBytes;
   }
 

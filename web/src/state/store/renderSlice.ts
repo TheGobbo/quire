@@ -247,16 +247,24 @@ export function createRenderSlice(
     client: QuireClient,
     volId: number,
     stillCurrent: () => boolean,
+    fetchPdf = true,
   ): Promise<BookDiagnostics | null> => {
     const existing = get().diagnostics;
     if (existing) return existing;
-    const out = await compileVolume(client, volId, stillCurrent);
+    const out = await compileVolume(client, volId, stillCurrent, fetchPdf);
     return out?.diagnostics ?? null;
   };
 
-  /** Compiles the volume and stores its diagnostics and reading PDF; null once no longer current. */
-  const compileVolume = async (client: QuireClient, volId: number, stillCurrent: () => boolean) => {
-    const out = await client.compileBook(volId);
+  /** Compiles the volume and stores its diagnostics and optional reading PDF; null once no longer current. */
+  const compileVolume = async (
+    client: QuireClient,
+    volId: number,
+    stillCurrent: () => boolean,
+    fetchPdf = true,
+  ) => {
+    const out = fetchPdf
+      ? await client.compileBook(volId)
+      : await client.compileBook(volId, { fetchPdf: false });
     if (!stillCurrent()) return null;
     cacheCompiledVolume(
       rt.compiledByVol,
@@ -289,7 +297,11 @@ export function createRenderSlice(
    * Leaves current diagnostics in the store before an export decides on its preflight, compiling
    * with the usual pending state when they are missing or a change made them stale.
    */
-  const ensureExportCompile = async (volId: number, stillCurrent: () => boolean) => {
+  const ensureExportCompile = async (
+    volId: number,
+    stillCurrent: () => boolean,
+    fetchPdf = true,
+  ) => {
     for (let round = 0; round < MAX_EXPORT_COMPILE_ROUNDS; round += 1) {
       await h.waitForPendingPatches();
       if (!stillCurrent()) return false;
@@ -303,7 +315,7 @@ export function createRenderSlice(
       }
       set({ compileState: 'compiling' });
       const compiled = await h.runAction(
-        (client) => compileIfStale(client, volId, stillCurrent),
+        (client) => compileIfStale(client, volId, stillCurrent, fetchPdf),
         deps.i18n.t('busy.compile', { id: volId }),
         'structural',
       );
@@ -514,7 +526,14 @@ export function createRenderSlice(
       set({ compileState: 'imposing' });
       const res = await h.runAction(
         async (client) => {
-          if (!(await compileIfStale(client, volId, current))) return null;
+          const cur = get();
+          const fetchPdf =
+            !download &&
+            cur.canvasView !== 'imposed' &&
+            cur.ribbonTab !== 'impose' &&
+            !cur.isPdfProject &&
+            cur.memoryProfile !== 'low_memory';
+          if (!(await compileIfStale(client, volId, current, fetchPdf))) return null;
           const imposed = await client.imposePdf(volId);
           if (!current()) return null;
           const settings = get().volumeSettings;
@@ -568,7 +587,10 @@ export function createRenderSlice(
       await h.runAction(
         async (client) => {
           const compiles = get().diagnostics === null;
-          if (!(await compileIfStale(client, volId, () => h.isStillActive(gen, volId)))) return;
+          const fetchPdf = get().canvasView !== 'imposed';
+          if (!(await compileIfStale(client, volId, () => h.isStillActive(gen, volId), fetchPdf))) {
+            return;
+          }
           if (compiles) set({ compileState: 'ready' });
           const imposed = await client.imposePdf(volId, signatureIndex);
           if (!h.isStillActive(gen, volId)) return;
@@ -595,7 +617,10 @@ export function createRenderSlice(
       await h.runAction(
         async (client) => {
           const compiles = get().diagnostics === null;
-          if (!(await compileIfStale(client, volId, () => h.isStillActive(gen, volId)))) return;
+          const fetchPdf = get().canvasView !== 'imposed';
+          if (!(await compileIfStale(client, volId, () => h.isStillActive(gen, volId), fetchPdf))) {
+            return;
+          }
           if (compiles) set({ compileState: 'ready' });
           const zipBytes = await client.exportAllSignaturesZip(volId);
           if (!h.isStillActive(gen, volId)) return;
@@ -666,7 +691,7 @@ export function createRenderSlice(
           deps.i18n.t('busy.compile', { id: volId }),
           'structural',
         );
-        if (!compiled) {
+        if (!compiled?.pdfBytes) {
           if (h.isStillActive(gen, volId)) set({ compileState: 'error' });
           return;
         }
@@ -745,7 +770,10 @@ export function createRenderSlice(
       // The preflight decides from a compile of the state being exported, never from a missing
       // or stale one.
       for (let round = 0; round < MAX_EXPORT_COMPILE_ROUNDS; round += 1) {
-        if (!(await ensureExportCompile(volId, current))) return;
+        const fetchPdf =
+          kind === 'reading' ||
+          (get().canvasView !== 'imposed' && get().memoryProfile !== 'low_memory');
+        if (!(await ensureExportCompile(volId, current, fetchPdf))) return;
         const preflight: ExportPreflightState = { kind };
         if (kind === 'imposed') {
           // Imposed warnings (scaled pages, page range) come from imposing the current compile.

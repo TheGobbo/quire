@@ -1,10 +1,6 @@
 const CACHE_NAME = /* __QUIRE_CACHE_NAME__ */ 'quire-pwa-dev';
 const PRECACHE_URLS = [
   '/',
-  '/pt-br/',
-  '/es/',
-  '/fr/',
-  '/de/',
   '/studio',
   '/download',
   '/landing-locale.js',
@@ -14,8 +10,6 @@ const PRECACHE_URLS = [
   '/icon-192.png',
   '/icon-512.png',
   '/manifest.webmanifest',
-  '/screenshots/typeset-spread.webp?v=3',
-  '/screenshots/octavo-sheet.webp',
   '/fonts/ibm-plex-sans-latin-wght-normal.woff2',
   '/fonts/ibm-plex-sans-latin-ext-wght-normal.woff2',
   '/fonts/tinos-latin-400-normal.woff2',
@@ -26,8 +20,6 @@ const PRECACHE_URLS = [
   '/fonts/LiberationSerif-Italic.ttf',
   '/fonts/LiberationSerif-Bold.ttf',
   '/fonts/LiberationSerif-BoldItalic.ttf',
-  '/samples/canterville-ghost.epub',
-  '/samples/canterville-ghost-cover.jpg',
   /* __QUIRE_PRECACHE_ASSETS__ */
 ];
 
@@ -36,8 +28,8 @@ self.addEventListener('install', (event) => {
     caches.open(CACHE_NAME).then((cache) =>
       Promise.allSettled(
         PRECACHE_URLS.map(async (url) => {
-          // Content-hashed Vite assets (including the WASM engine) are immutable, so reuse the
-          // browser HTTP cache instead of downloading them a second time on first visit.
+          // Content-hashed Vite entry assets are immutable, so reuse the browser HTTP cache
+          // instead of downloading them a second time on first visit.
           const resp = await fetch(url, {
             cache: url.startsWith('/assets/') ? 'default' : 'reload',
           });

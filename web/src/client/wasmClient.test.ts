@@ -1224,4 +1224,64 @@ describe('WasmWorkerQuireClient font quarantine', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('starts loadBrowserAssets concurrently with worker init and forwards fetchPdf on compileBook', async () => {
+    let initCallId: number | null = null;
+    const workers: FakeWorker[] = [];
+
+    class FakeWorker {
+      onmessage: ((event: MessageEvent) => void) | null = null;
+      onerror: ((event: ErrorEvent) => void) | null = null;
+      readonly sent: PostedMessage[] = [];
+      constructor(_url: string | URL, _opts?: WorkerOptions) {
+        workers.push(this);
+      }
+      postMessage(data: PostedMessage) {
+        this.sent.push(data);
+        if (data.method === 'init') {
+          initCallId = data.id;
+        } else if (data.method === 'compileBook') {
+          const [, fetchPdf] = data.args as [number, boolean];
+          this.reply(data.id, {
+            diagnostics: { total_pages: 16 },
+            pdfBytes: fetchPdf ? new Uint8Array([0x25, 0x50]) : null,
+          });
+        }
+      }
+      reply(id: number, result: unknown) {
+        this.onmessage?.({ data: { id, ok: true, result } } as MessageEvent);
+      }
+      terminate() {}
+    }
+
+    vi.stubGlobal('Worker', FakeWorker);
+    try {
+      const client = new WasmWorkerQuireClient();
+      const initP = client.init();
+
+      // IndexedDB hydration starts immediately while worker `init` is still pending.
+      expect(initCallId).not.toBeNull();
+      expect(browserAssetMocks.loadBrowserAssets).toHaveBeenCalledTimes(1);
+
+      workers[0].reply(initCallId!, { version: '2026.12.01' });
+      await initP;
+
+      const noPdf = await client.compileBook(2, { fetchPdf: false });
+      expect(noPdf.pdfBytes).toBeNull();
+      expect(noPdf.diagnostics.total_pages).toBe(16);
+
+      const withPdf = await client.compileBook(2);
+      expect(withPdf.pdfBytes).toEqual(new Uint8Array([0x25, 0x50]));
+
+      const compileMsgs = workers[0].sent.filter((m) => m.method === 'compileBook');
+      expect(compileMsgs.map((m) => m.args)).toEqual([
+        [2, false],
+        [2, true],
+      ]);
+
+      await client.dispose();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

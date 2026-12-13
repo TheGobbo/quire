@@ -16,7 +16,7 @@ pub mod syntax {
 
     /// Returns an empty syntax set in place of the bundled `bat` syntaxes.
     pub fn extra_no_newlines() -> SyntaxSet {
-        SyntaxSet::default()
+        SyntaxSet::new()
     }
 }
 

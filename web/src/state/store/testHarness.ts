@@ -392,7 +392,7 @@ export function createMockClient(
     exportBookAssetsZip: async () => new Uint8Array([0x50, 0x4b, 0x03, 0x04]),
     getAssetBytes: async () => ({ mime: 'image/png', bytes: new Uint8Array([1]) }),
     previewChapterSvg: async (_volId, nodeId) => makePreview(nodeId ?? 1),
-    compileBook: async () => ({
+    compileBook: async (_volId, compileOpts) => ({
       diagnostics: {
         total_pages: 8,
         blank_verso_pages: [],
@@ -405,7 +405,7 @@ export function createMockClient(
         warnings: [],
         structured_warnings: [],
       },
-      pdfBytes: new Uint8Array([0x25, 0x50, 0x44, 0x46]),
+      pdfBytes: compileOpts?.fetchPdf === false ? null : new Uint8Array([0x25, 0x50, 0x44, 0x46]),
     }),
     imposePdf: async () => ({
       pdfBytes: new Uint8Array([0x25, 0x50, 0x44, 0x46]),

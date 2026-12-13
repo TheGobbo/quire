@@ -7,7 +7,13 @@ members = [
     "crates/quire-wasm",
     "crates/quire-cli",
     "crates/stubs/two-face",
-    "crates/stubs/icu-collator",
+    "crates/stubs/syntect",
+    "crates/stubs/hayagriva",
+    "crates/stubs/wasmi",
+    "crates/stubs/hayro-syntax",
+    "crates/stubs/hayro-write",
+    "crates/stubs/hayro",
+    "crates/stubs/hayro-svg",
 ]
 
 [workspace.package]
@@ -42,7 +48,13 @@ unicode-normalization = "0.1"
 # names the upstream call site and when to remove it.
 [patch.crates-io]
 two-face = { path = "crates/stubs/two-face" }
-icu_collator = { path = "crates/stubs/icu-collator" }
+syntect = { path = "crates/stubs/syntect" }
+hayagriva = { path = "crates/stubs/hayagriva" }
+wasmi = { path = "crates/stubs/wasmi" }
+hayro-syntax = { path = "crates/stubs/hayro-syntax" }
+hayro-write = { path = "crates/stubs/hayro-write" }
+hayro = { path = "crates/stubs/hayro" }
+hayro-svg = { path = "crates/stubs/hayro-svg" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

@@ -1,0 +1,20 @@
+[package]
+name = "hayagriva"
+# Must equal the hayagriva version Cargo.lock resolves for typst-library; see src/lib.rs.
+version = "0.10.1"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+# typst-library takes the upstream defaults. The features are kept by name and do nothing here.
+default = ["biblatex", "archive"]
+biblatex = []
+archive = []
+
+[dependencies]
+# typst-library passes `io::from_yaml_str` errors straight to `format_yaml_error(serde_yaml::Error)`.
+serde_yaml = "0.9"
+
+[lints]
+workspace = true
