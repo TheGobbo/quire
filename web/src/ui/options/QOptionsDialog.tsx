@@ -16,7 +16,7 @@ import {
   type OptionsPreviewPartAttrs,
   type OptionsSubjectItem,
 } from './optionsTypes';
-import { OptionsDialogActionsContext } from './QOptionsField';
+import { OptionsDialogActionsContext, OptionsLinkedFieldContext } from './QOptionsField';
 import { QOptionsSheet } from './QOptionsSheet';
 import { useOptionsState } from './useOptionsState';
 import styles from './options.module.css';
@@ -167,6 +167,11 @@ export function QOptionsDialog<
   );
 
   const [focusRequest, setFocusRequest] = useState<{ fieldId: string; seq: number } | null>(null);
+  // The row a preview part click led to stays linked until focus leaves a row, the section changes
+  // or the dialog closes, so the user sees where the click landed even on a control that draws no
+  // focus ring for a pointer.
+  const [jump, setJump] = useState<{ fieldId: string; sectionId: string } | null>(null);
+  if (!open && jump) setJump(null);
   const handledFocusSeqRef = useRef(0);
   const primaryCloseRef = useRef<HTMLDivElement | null>(null);
   const resetBtnWrapRef = useRef<HTMLSpanElement | null>(null);
@@ -226,7 +231,7 @@ export function QOptionsDialog<
         const focusable = row.querySelector<HTMLElement>(
           'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])',
         );
-        focusable?.focus({ preventScroll: true });
+        focusable?.focus({ preventScroll: true, focusVisible: true } as FocusOptions);
         return;
       }
     }
@@ -266,6 +271,7 @@ export function QOptionsDialog<
       const owner = state.locatePartOwner(part);
       if (!owner) return;
       setFocusRequest((prev) => ({ fieldId: owner.fieldId, seq: (prev?.seq ?? 0) + 1 }));
+      setJump({ fieldId: owner.fieldId, sectionId: owner.sectionId });
     },
     [state],
   );
@@ -300,6 +306,8 @@ export function QOptionsDialog<
       'data-section-tab',
     );
   };
+
+  const linkedFieldId = jump && jump.sectionId === state.sectionId ? jump.fieldId : null;
 
   const hasSectionRail = !subjects && state.visibleSections.length > 1;
   const hasRail = Boolean(subjects) || hasSectionRail;
@@ -744,7 +752,10 @@ export function QOptionsDialog<
             onFieldFocus={(field, partOverride, viewOverride) =>
               state.handleFieldFocus(field, state.activeSection, partOverride, viewOverride)
             }
-            onFieldBlur={() => state.setFocusedPart(null)}
+            onFieldBlur={() => {
+              state.setFocusedPart(null);
+              setJump(null);
+            }}
           />
         </div>
         <QScrollCue visible={sideScroll.canScrollBottom} />
@@ -810,17 +821,19 @@ export function QOptionsDialog<
     >
       {(actions) => (
         <OptionsDialogActionsContext.Provider value={actions}>
-          <div
-            className={bodyClassName}
-            data-q-slot="options-dialog-body"
-            data-testid={workspaceTestId}
-            aria-busy={ariaBusy ? true : undefined}
-          >
-            {float}
-            {renderRail()}
-            {renderStage()}
-            {renderSide()}
-          </div>
+          <OptionsLinkedFieldContext.Provider value={linkedFieldId}>
+            <div
+              className={bodyClassName}
+              data-q-slot="options-dialog-body"
+              data-testid={workspaceTestId}
+              aria-busy={ariaBusy ? true : undefined}
+            >
+              {float}
+              {renderRail()}
+              {renderStage()}
+              {renderSide()}
+            </div>
+          </OptionsLinkedFieldContext.Provider>
         </OptionsDialogActionsContext.Provider>
       )}
     </QDialog>

@@ -46,6 +46,9 @@ export function runFieldAction<V>(
   field.onAction?.(values, dialog);
 }
 
+/** Id of the field a preview part click led to, shown linked until focus leaves its row. */
+export const OptionsLinkedFieldContext = createContext<string | null>(null);
+
 export interface QOptionsNoteProps {
   note: OptionsNote;
   under?: boolean;
@@ -113,6 +116,7 @@ export function QOptionsField<
 }: QOptionsFieldProps<V, TPart, TView>) {
   const uiLabels = useUiLabels();
   const dialog = useContext(OptionsDialogActionsContext);
+  const linkedFieldId = useContext(OptionsLinkedFieldContext);
   if (field.show && !field.show(values)) return null;
 
   const ownOff = resolveOffState(field.off?.(values));
@@ -436,6 +440,7 @@ export function QOptionsField<
       data-field={field.id}
       data-part={parts.length > 0 ? parts.join(' ') : undefined}
       data-off={ownOff.disabled && !parentDisabled ? '' : undefined}
+      data-linked={linkedFieldId === field.id ? '' : undefined}
       data-testid={field.rowTestId}
       onMouseEnter={
         primaryPart && onPartHover ? () => onPartHover(primaryPart) : undefined

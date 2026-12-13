@@ -316,6 +316,8 @@
   outline-offset: var(--q-space-05);
 }
 
+/* Kept in step with `.optRow[data-linked]` in `options/options.module.css`: the row a part click
+   leads to wears this same look, so a part and its field read as one pair. */
 .dgPart[data-linked] {
   outline: var(--q-border-w-strong) solid var(--q-figure-accent);
   outline-offset: var(--q-space-05);
