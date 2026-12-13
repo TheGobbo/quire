@@ -16,6 +16,7 @@ import {
   type OptionsPreviewPartAttrs,
   type OptionsSubjectItem,
 } from './optionsTypes';
+import { OptionsDialogActionsContext } from './QOptionsField';
 import { QOptionsSheet } from './QOptionsSheet';
 import { useOptionsState } from './useOptionsState';
 import styles from './options.module.css';
@@ -807,17 +808,21 @@ export function QOptionsDialog<
           : undefined
       }
     >
-      <div
-        className={bodyClassName}
-        data-q-slot="options-dialog-body"
-        data-testid={workspaceTestId}
-        aria-busy={ariaBusy ? true : undefined}
-      >
-        {float}
-        {renderRail()}
-        {renderStage()}
-        {renderSide()}
-      </div>
+      {(actions) => (
+        <OptionsDialogActionsContext.Provider value={actions}>
+          <div
+            className={bodyClassName}
+            data-q-slot="options-dialog-body"
+            data-testid={workspaceTestId}
+            aria-busy={ariaBusy ? true : undefined}
+          >
+            {float}
+            {renderRail()}
+            {renderStage()}
+            {renderSide()}
+          </div>
+        </OptionsDialogActionsContext.Provider>
+      )}
     </QDialog>
   );
 }

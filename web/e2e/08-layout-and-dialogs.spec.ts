@@ -419,6 +419,8 @@ interface HandOff {
   opener: string;
   child: string;
   childCloseName: string;
+  /** A window short enough that this section's sheet scrolls; 400 when unset. */
+  height?: number;
 }
 
 const openBookOptions = async (page: Page) => {
@@ -453,6 +455,8 @@ const HAND_OFFS: readonly HandOff[] = [
     opener: 'impose-options-open-signatures-map',
     child: 'signatures-dialog',
     childCloseName: 'Close',
+    // The Signatures sheet fits a 400 px window whole.
+    height: 320,
   },
 ];
 
@@ -463,7 +467,7 @@ const HAND_OFFS: readonly HandOff[] = [
  */
 async function expectReturnWhereLeft(page: Page, handOff: HandOff) {
   // A short window, so the sheet scrolls.
-  await page.setViewportSize({ width: 1280, height: 400 });
+  await page.setViewportSize({ width: 1280, height: handOff.height ?? 400 });
   await handOff.openParent(page);
   const parent = page.getByTestId(handOff.parent);
   await expect(parent).toBeVisible();
@@ -846,6 +850,36 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await impose.getByRole('button', { name: 'Close' }).click();
     await expect(impose).toBeHidden();
     await page.getByTestId('ribbon-impose-options').click();
+    await expect(customSigs).toHaveValue('4, 4');
+    await customSigs.fill('');
+    await customSigs.press('Enter');
+    await impose.getByRole('button', { name: 'Close' }).click();
+    await expect(impose).toBeHidden();
+
+    // Signatures Map asks first while an entry is refused, with the same bar: Keep editing stays
+    // on the entry; Discard drops it and opens the Map, so a jump from the Map never loses one.
+    // A valid entry applies on the way to the Map without a question.
+    const signaturesMap = page.getByTestId('signatures-dialog');
+    const openMap = page.getByTestId('impose-options-open-signatures-map');
+    await page.getByTestId('ribbon-impose-options').click();
+    await customSigs.fill('4, x');
+    // Leave the field first: its refusal note appears on blur and pushes the button down, so a
+    // press that starts in the field would release off the button.
+    await customSigs.blur();
+    await openMap.click();
+    await expectGuardKeeps(page, impose, customSigs, '4, x');
+    await expect(signaturesMap).toBeHidden();
+    await openMap.click();
+    await discardFromGuard(impose);
+    await expect(signaturesMap).toBeVisible();
+    await signaturesMap.getByRole('button', { name: 'Close', exact: true }).click();
+    await expect(impose).toBeVisible();
+    await expect(customSigs).toHaveValue('');
+    await customSigs.fill('4, 4');
+    await openMap.click();
+    await expect(signaturesMap).toBeVisible();
+    await signaturesMap.getByRole('button', { name: 'Close', exact: true }).click();
+    await expect(impose).toBeVisible();
     await expect(customSigs).toHaveValue('4, 4');
     await customSigs.fill('');
     await customSigs.press('Enter');

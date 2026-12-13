@@ -156,8 +156,12 @@ export interface OptionsFieldDef<
   buttonLabel?: string;
   /** For `control: 'button'`, optional leading icon. */
   buttonIcon?: ReactNode;
-  /** For `control: 'button'`, button action handler. */
-  onAction?: (values: V) => void;
+  /**
+   * For `control: 'button'`, button action handler. `dialog` is the options dialog's own actions:
+   * an action that leaves the dialog goes through `dialog.requestGuard` (or `requestCloseAnd`), so
+   * it asks before discarding unsaved edits the same way Close does.
+   */
+  onAction?: (values: V, dialog: QDialogActions) => void;
   /** For `control: 'custom'`, custom renderer inside the control cell. */
   render?: (ctx: OptionsCustomRenderContext<V, TPart>) => ReactNode;
   /** Optional inline accessory placed immediately after the control (e.g. DPI badge or shortcut). */

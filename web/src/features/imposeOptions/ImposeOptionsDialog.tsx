@@ -15,7 +15,7 @@ import { useDirtyGuard, useDirtyState } from '@/features/useDirtyGuard';
 import { useI18n } from '@/i18n';
 import { suspendedModalOf } from '@/state/store/helpers';
 import { useStudioSelector, useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
-import { QOptionsDialog, useBlurCommitField } from '@/ui';
+import { QOptionsDialog, type QDialogActions, useBlurCommitField } from '@/ui';
 import { RotateCcw } from '@/ui/icons';
 import {
   caliperFromStack,
@@ -448,11 +448,18 @@ export function ImposeOptionsDialog() {
     [stackSheets, updateImposition],
   );
 
-  const handleOpenSignaturesMap = useCallback(() => {
-    void flushAllTextDrafts();
-    setSignaturesDialogOpen(true, { returnToImposeOptions: true });
-    setImposeOptionsOpen(false);
-  }, [flushAllTextDrafts, setSignaturesDialogOpen, setImposeOptionsOpen]);
+  // Valid entries apply on the way out; a refused one asks first (Discard / Keep editing), as Close
+  // does, so the Map and a jump from it never drop it without a word.
+  const handleOpenSignaturesMap = useCallback(
+    async (dialog: QDialogActions) => {
+      await flushAllTextDrafts();
+      dialog.requestGuard(() => {
+        setSignaturesDialogOpen(true, { returnToImposeOptions: true });
+        setImposeOptionsOpen(false);
+      });
+    },
+    [flushAllTextDrafts, setSignaturesDialogOpen, setImposeOptionsOpen],
+  );
 
   const planWarnings = useMemo(
     () =>

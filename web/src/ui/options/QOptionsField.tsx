@@ -1,7 +1,9 @@
+import { createContext, useContext } from 'react';
 import { useUiLabels } from '../labels';
 import { QButton } from '../QButton';
 import { QInput } from '../QInput';
 import { QNumberInput } from '../QNumberInput';
+import type { QDialogActions } from '../QOverlays';
 import { QSelect, type QSelectOption } from '../QSelect';
 import {
   QSegmentedControl,
@@ -24,6 +26,25 @@ import {
 } from './optionsTypes';
 import inputStyles from '../inputs.module.css';
 import styles from './options.module.css';
+
+/** Outside an options dialog there is no guard: every action runs at once. */
+export const UNGUARDED_DIALOG_ACTIONS: QDialogActions = {
+  requestClose: () => {},
+  requestCloseAnd: (afterClose) => afterClose(),
+  requestGuard: (action) => action(),
+};
+
+/** The options dialog's actions, for field actions that leave it (see `onAction`). */
+export const OptionsDialogActionsContext = createContext<QDialogActions>(UNGUARDED_DIALOG_ACTIONS);
+
+/** Runs a button field's action with the dialog's actions, so it can pass the dialog's guard. */
+export function runFieldAction<V>(
+  field: { onAction?: (values: V, dialog: QDialogActions) => void },
+  values: V,
+  dialog: QDialogActions,
+): void {
+  field.onAction?.(values, dialog);
+}
 
 export interface QOptionsNoteProps {
   note: OptionsNote;
@@ -91,6 +112,7 @@ export function QOptionsField<
   onFieldBlur,
 }: QOptionsFieldProps<V, TPart, TView>) {
   const uiLabels = useUiLabels();
+  const dialog = useContext(OptionsDialogActionsContext);
   if (field.show && !field.show(values)) return null;
 
   const ownOff = resolveOffState(field.off?.(values));
@@ -281,7 +303,7 @@ export function QOptionsField<
             title={title}
             disabled={disabled}
             testId={field.testId}
-            onClick={() => field.onAction?.(values)}
+            onClick={() => runFieldAction(field, values, dialog)}
           >
             {field.buttonLabel ?? labelText ?? field.id}
           </QButton>
