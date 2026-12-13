@@ -105,6 +105,9 @@ export type UiSliceActions = Pick<
   | 'deleteCustomThemeCss'
 >;
 
+/** Wait after a Typeset dialog closes before its deferred preview refresh shows as busy. */
+export const DEFERRED_PREVIEW_BUSY_DELAY_MS = 220;
+
 export function createUiSlice(
   set: StoreSet,
   get: StoreGet,
@@ -123,12 +126,30 @@ export function createUiSlice(
     return closed;
   };
 
-  /** Flushes the preview refresh deferred while a Typeset dialog was open. */
+  /**
+   * Flushes the preview refresh deferred while a Typeset dialog was open. The user waits for it
+   * after Close, so it carries the preview busy signal (status bar, progress thread, canvas card)
+   * from Close until the new pages are in, an engine reply still in flight included. The signal
+   * goes up only when the wait passes `DEFERRED_PREVIEW_BUSY_DELAY_MS`, so a quick refresh never
+   * flashes it, and it always comes down when the refresh settles.
+   */
   const flushDeferredPreview = () => {
-    if (!rt.pendingPreviewRefresh) return;
+    const owed = rt.pendingPreviewRefresh || rt.typoInFlight || rt.typoPendingByVol.size > 0;
+    if (!owed) return;
     rt.pendingPreviewRefresh = false;
-    const s = get();
-    void internals.refreshQuickPreview(s.activeVolumeId, s.selectedNodeId);
+    const gen = get().projectGen;
+    const refresh = (async () => {
+      await h.waitForPendingPatches();
+      if (rt.disposed || get().projectGen !== gen) return;
+      const s = get();
+      await internals.refreshQuickPreview(s.activeVolumeId, s.selectedNodeId);
+    })();
+    // A settled refresh clears the timer in a microtask, before any timer can fire.
+    const timer = globalThis.setTimeout(() => {
+      if (rt.disposed) return;
+      void h.withBusy(deps.i18n.t('busy.preview'), () => refresh, 'preview');
+    }, DEFERRED_PREVIEW_BUSY_DELAY_MS);
+    void refresh.finally(() => globalThis.clearTimeout(timer));
   };
 
   /** Flushes the preview refresh and re-impose deferred while an Impose dialog was open. */
