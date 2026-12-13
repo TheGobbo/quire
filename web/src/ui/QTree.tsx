@@ -150,7 +150,12 @@ export function QTree<N extends QTreeNode>({
       readLayout();
       updateRange();
     });
-    observer.observe(body);
+    // Anything above the tree inside the scroll box that grows or shrinks (a folder closing, a
+    // branch of another tree collapsing) resizes one of these ancestors and moves the tree, so
+    // the rows in view are worked out again whatever moved it.
+    for (let el: HTMLElement | null = body; el && el !== scroller; el = el.parentElement) {
+      observer.observe(el);
+    }
     if (scroller) observer.observe(scroller);
     const target = scroller ?? window;
     target.addEventListener('scroll', updateRange, { passive: true });
