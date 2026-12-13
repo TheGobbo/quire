@@ -14,7 +14,7 @@ import {
 } from '@/features/panels/artworkFraming';
 import type { I18nContextValue, Translate } from '@/i18n';
 import { type OptionsFieldDef, type OptionsSectionDef, QButton } from '@/ui';
-import { AlignCenter, AlignLeft, AlignRight, RotateCcw, RotateCw } from '@/ui/icons';
+import { RotateCcw, RotateCw } from '@/ui/icons';
 import {
   computeCropRect,
   cropPixelDimensions,
@@ -187,21 +187,9 @@ export function buildIllustrationsSections(
       show: (v) => v.placement !== 'full_page_plate',
       off: () => layoutOff,
       options: [
-        {
-          value: 'left',
-          label: t('images.alignLeft'),
-          icon: createElement(AlignLeft, { size: 13 }),
-        },
-        {
-          value: 'center',
-          label: t('images.alignCenter'),
-          icon: createElement(AlignCenter, { size: 13 }),
-        },
-        {
-          value: 'right',
-          label: t('images.alignRight'),
-          icon: createElement(AlignRight, { size: 13 }),
-        },
+        { value: 'left', label: t('images.alignLeft') },
+        { value: 'center', label: t('images.alignCenter') },
+        { value: 'right', label: t('images.alignRight') },
       ],
       get: (v) => v.alignment,
       set: (next) => {
