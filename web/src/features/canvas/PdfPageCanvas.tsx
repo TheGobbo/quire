@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import type { PDFDocumentProxy, PDFWorker } from 'pdfjs-dist';
 import { MEMORY_PROFILE_VIEW } from '@/state/store/helpers';
 import { useStudioSelector } from '@/state/studioStore';
@@ -87,7 +87,7 @@ export function usePdfDocument(pdfBytes: Uint8Array | null) {
   return { doc: loaded.doc, numPages: loaded.numPages, error: loaded.error };
 }
 
-export function PdfPageCanvas({
+export const PdfPageCanvas = memo(function PdfPageCanvas({
   doc,
   pageNumber,
   scale,
@@ -108,8 +108,9 @@ export function PdfPageCanvas({
 }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const memoryProfile = useStudioSelector((s) => s.memoryProfile);
+  const lowMemory = memoryProfile === 'low_memory';
   const maxDpr = MEMORY_PROFILE_VIEW[memoryProfile].maxCanvasDpr;
-  const maxPixels = memoryProfile === 'low_memory' ? 4_000_000 : 16_000_000;
+  const maxPixels = lowMemory ? 4_000_000 : 16_000_000;
   const contain = Boolean(maxWidth && maxHeight);
 
   useEffect(() => {
@@ -168,9 +169,11 @@ export function PdfPageCanvas({
       } catch {
         // Ignore cleanup races when cancelling an in-flight render.
       }
-      void doc.cleanup().catch(() => {});
+      if (lowMemory) {
+        void doc.cleanup().catch(() => {});
+      }
     };
-  }, [doc, pageNumber, scale, fill, contain, maxWidth, maxHeight, maxDpr, maxPixels]);
+  }, [doc, pageNumber, scale, fill, contain, maxWidth, maxHeight, maxDpr, maxPixels, lowMemory]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -193,13 +196,14 @@ export function PdfPageCanvas({
       }
     />
   );
-}
+});
 
 /** Size in PDF points of `pageNumber` (defaults to the first page). */
 export function usePdfPageSize(doc: PDFDocumentProxy | null, pageNumber = 1) {
-  const [size, setSize] = useState<{ doc: PDFDocumentProxy; width: number; height: number } | null>(
-    null,
-  );
+  const [entry, setEntry] = useState<{
+    doc: PDFDocumentProxy;
+    size: { width: number; height: number };
+  } | null>(null);
   useEffect(() => {
     if (!doc) return;
     let cancelled = false;
@@ -208,12 +212,12 @@ export function usePdfPageSize(doc: PDFDocumentProxy | null, pageNumber = 1) {
       .then((page) => {
         if (cancelled) return;
         const vp = page.getViewport({ scale: 1 });
-        setSize({ doc, width: vp.width, height: vp.height });
+        setEntry({ doc, size: { width: vp.width, height: vp.height } });
       })
       .catch(() => {});
     return () => {
       cancelled = true;
     };
   }, [doc, pageNumber]);
-  return size && size.doc === doc ? { width: size.width, height: size.height } : null;
+  return entry && entry.doc === doc ? entry.size : null;
 }

@@ -1,12 +1,10 @@
 import { Book, Check, ChevronRight, EyeOff, FileText, FolderTree, Layers, X } from '@/ui/icons';
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { NodeSummary, StructureReport, VolumeEstimate } from '@/client/types';
-import { EditRulesPane } from '@/features/editReview';
 import { buildSignatureRuns } from '@/features/canvas/signatureRuns';
 import { encodeOutputSide, resolveSelectedPages } from '@/features/canvas/spreadMath';
 import { pageRefFormatter, useI18n } from '@/i18n';
 import {
-  collectLeafIds,
   findAncestorIds,
   isBareBookNumber,
   nodeDisplayTitle,
@@ -14,6 +12,13 @@ import {
 import { type LeftPaneTab, useStudioShallow } from '@/state/studioStore';
 import { QBadge, QButton, QSegmentedControl, QTree, QTreeItem } from '@/ui';
 import styles from './LeftPane.module.css';
+
+const EditRulesPane = lazy(() =>
+  import('@/features/editReview/EditRulesPane').then((m) => ({ default: m.EditRulesPane })),
+);
+
+// Selection navigation runs through `onActivate` so clicking the already-selected chapter still navigates.
+const NOOP_SELECT = () => {};
 
 /** All Book folders start open up to this many books; beyond it only the active book does. */
 const BOOK_FOLDERS_OPEN_LIMIT = 6;
@@ -75,11 +80,26 @@ interface Shelves {
  */
 function buildShelves(tree: NodeSummary[], volumes: VolumeEstimate[]): Shelves {
   const byId = new Map<number, { node: NodeSummary; parent: number | null }>();
-  const index = (nodes: NodeSummary[], parent: number | null) => {
+  const descendantLeafWords = new Map<number, number>();
+  const allLeafIds: number[] = [];
+  // Single O(N) post-order pass: index nodes, collect leaves in reading order, and total
+  // descendant leaf word counts per container so split containers compute their share in O(N).
+  const index = (nodes: NodeSummary[], parent: number | null): number => {
+    let leafWordSum = 0;
     for (const n of nodes) {
       byId.set(n.id, { node: n, parent });
-      index(n.children, n.id);
+      if (n.block_count > 0 || n.children.length === 0) {
+        allLeafIds.push(n.id);
+      }
+      if (n.children.length === 0) {
+        leafWordSum += n.word_count;
+      } else {
+        const childSum = index(n.children, n.id);
+        descendantLeafWords.set(n.id, childSum);
+        leafWordSum += childSum;
+      }
     }
+    return leafWordSum;
   };
   index(tree, null);
   const chainOf = (id: number): number[] => {
@@ -88,9 +108,10 @@ function buildShelves(tree: NodeSummary[], volumes: VolumeEstimate[]): Shelves {
     while (cur !== null) {
       const entry = byId.get(cur);
       if (!entry) break;
-      out.unshift(cur);
+      out.push(cur);
       cur = entry.parent;
     }
+    out.reverse();
     return out;
   };
 
@@ -98,20 +119,24 @@ function buildShelves(tree: NodeSummary[], volumes: VolumeEstimate[]): Shelves {
   const assigned = new Set<number>();
   const locate = new Map<number, ShelfLocation>();
   const byKey: Shelves['byKey'] = new Map();
+  const computeShelfWords = (sn: ShelfNode): number => {
+    if (sn.node.children.length === 0) {
+      sn.words = sn.node.word_count;
+      return sn.node.word_count;
+    }
+    let inBookLeaves = 0;
+    for (const child of sn.children) {
+      inBookLeaves += computeShelfWords(child);
+    }
+    // A container's words minus those of its chapters printed in other books (or excluded).
+    const allLoadedLeaves = descendantLeafWords.get(sn.node.id) ?? 0;
+    sn.words = sn.node.word_count - (allLoadedLeaves - inBookLeaves);
+    return inBookLeaves;
+  };
   const books = volumes.map((vol): BookShelf => {
     const roots: ShelfNode[] = [];
     const local = new Map<number, ShelfNode>();
     const containerKeys: string[] = [];
-    const inBook = new Set(vol.node_ids ?? []);
-    // A container's words minus those of its chapters printed in other books (or excluded).
-    const wordsInBook = (node: NodeSummary) =>
-      node.children.length === 0
-        ? node.word_count
-        : node.word_count -
-          collectLeafIds(node.children)
-            .filter((id) => !inBook.has(id))
-            .map((id) => byId.get(id)?.node)
-            .reduce((sum, n) => sum + (n && n.children.length === 0 ? n.word_count : 0), 0);
     let missing = 0;
     for (const nid of vol.node_ids ?? []) {
       assigned.add(nid);
@@ -132,7 +157,7 @@ function buildShelves(tree: NodeSummary[], volumes: VolumeEstimate[]): Shelves {
             node,
             key: cont ? `${id}~${vol.volume_id}` : String(id),
             cont,
-            words: wordsInBook(node),
+            words: 0,
             children: [],
           };
           local.set(id, sn);
@@ -145,12 +170,15 @@ function buildShelves(tree: NodeSummary[], volumes: VolumeEstimate[]): Shelves {
         siblings = sn.children;
       }
     }
+    for (const root of roots) {
+      computeShelfWords(root);
+    }
     return { vol, roots, containerKeys, missing };
   });
 
   const excluded: Shelves['excluded'] = [];
   if (assigned.size > 0) {
-    for (const id of collectLeafIds(tree)) {
+    for (const id of allLeafIds) {
       if (assigned.has(id)) continue;
       const node = byId.get(id)!.node;
       const key = locate.has(id) ? `${id}~x` : String(id);
@@ -285,8 +313,10 @@ function useBookFolders(structure: StructureReport | null) {
     if (openExcluded && !excludedOpen) setExcludedOpen(true);
   }
 
-  const toggleBook = (volId: number, open: boolean) =>
-    setBookOpen((prev) => ({ ...prev, [volId]: open }));
+  const toggleBook = useCallback(
+    (volId: number, open: boolean) => setBookOpen((prev) => ({ ...prev, [volId]: open })),
+    [],
+  );
 
   return { shelves, expandedIds, setExpandedIds, isBookOpen, toggleBook, excludedOpen, setExcludedOpen };
 }
@@ -325,6 +355,13 @@ export function LeftPane({ onRequestClose }: { onRequestClose?: () => void } = {
     selectVolume: s.selectVolume,
   }));
   const folders = useBookFolders(structure);
+  const navModeOptions = useMemo(
+    () => [
+      { value: 'literary' as const, label: t('pane.literary'), testId: 'left-tab-literary' },
+      { value: 'physical' as const, label: t('pane.physical'), testId: 'left-tab-physical' },
+    ],
+    [t],
+  );
 
   const pdfSigPlan =
     imposedOutput?.plan ??
@@ -485,10 +522,7 @@ export function LeftPane({ onRequestClose }: { onRequestClose?: () => void } = {
             value={leftPaneTab}
             onChange={setLeftPaneTab}
             testId="left-pane-switch"
-            options={[
-              { value: 'literary', label: t('pane.literary'), testId: 'left-tab-literary' },
-              { value: 'physical', label: t('pane.physical'), testId: 'left-tab-physical' },
-            ]}
+            options={navModeOptions}
           />
           {onRequestClose && (
             <QButton
@@ -504,7 +538,11 @@ export function LeftPane({ onRequestClose }: { onRequestClose?: () => void } = {
         </div>
       </div>
 
-      {structure && rightToolPanel !== null && <EditRulesPane mode={rightToolPanel} />}
+      {structure && rightToolPanel !== null && (
+        <Suspense fallback={null}>
+          <EditRulesPane mode={rightToolPanel} />
+        </Suspense>
+      )}
 
       <div className={styles.leftPaneScroll} data-testid="left-pane-scroll">
         {!structure ? (
@@ -626,7 +664,7 @@ function ChaptersView({
     if (needsFullTree) loadFullTree();
   }, [needsFullTree, loadFullTree]);
 
-  const [pendingExclude, setPendingExclude] = useState<number[]>([]);
+  const [pendingExclude, setPendingExclude] = useState<ReadonlySet<number>>(() => new Set());
   const pendingExcludeRef = useRef(new Set<number>());
 
   const boilerplateIds = useMemo(
@@ -646,42 +684,53 @@ function ChaptersView({
     async (nodeId: number, exclude: boolean) => {
       if (pendingExcludeRef.current.has(nodeId)) return;
       pendingExcludeRef.current.add(nodeId);
-      setPendingExclude(Array.from(pendingExcludeRef.current));
+      setPendingExclude(new Set(pendingExcludeRef.current));
       try {
         await setNodeExcluded(nodeId, exclude);
       } finally {
         pendingExcludeRef.current.delete(nodeId);
-        setPendingExclude(Array.from(pendingExcludeRef.current));
+        setPendingExclude(new Set(pendingExcludeRef.current));
       }
     },
     [setNodeExcluded],
   );
 
-  const renderRow = (
-    node: NodeSummary,
-    opts: {
-      key: string;
-      excluded: boolean;
-      badge: boolean;
-      cont?: boolean;
-      words?: number;
-    },
-  ) => (
-    <ChapterRow
-      key={opts.key}
-      node={node}
-      rowKey={opts.key}
-      excluded={opts.excluded}
-      badge={opts.badge}
-      cont={opts.cont ?? false}
-      words={opts.words ?? node.word_count}
-      active={selectedNodeId === node.id && !opts.cont}
-      boilerplate={boilerplateIds.has(node.id)}
-      pending={pendingExclude.includes(node.id)}
-      matchCount={showMatchBadges ? (nodeMatchCounts[node.id] ?? 0) : null}
-      muteZeroMatch={hasAnyMatchCounts && (nodeMatchCounts[node.id] ?? 0) === 0}
-      onToggleExclude={toggleExcluded}
-    />
+  const renderRow = useCallback(
+    (
+      node: NodeSummary,
+      opts: {
+        key: string;
+        excluded: boolean;
+        badge: boolean;
+        cont?: boolean;
+        words?: number;
+      },
+    ) => (
+      <ChapterRow
+        key={opts.key}
+        node={node}
+        rowKey={opts.key}
+        excluded={opts.excluded}
+        badge={opts.badge}
+        cont={opts.cont ?? false}
+        words={opts.words ?? node.word_count}
+        active={selectedNodeId === node.id && !opts.cont}
+        boilerplate={boilerplateIds.has(node.id)}
+        pending={pendingExclude.has(node.id)}
+        matchCount={showMatchBadges ? (nodeMatchCounts[node.id] ?? 0) : null}
+        muteZeroMatch={hasAnyMatchCounts && (nodeMatchCounts[node.id] ?? 0) === 0}
+        onToggleExclude={toggleExcluded}
+      />
+    ),
+    [
+      selectedNodeId,
+      boilerplateIds,
+      pendingExclude,
+      showMatchBadges,
+      nodeMatchCounts,
+      hasAnyMatchCounts,
+      toggleExcluded,
+    ],
   );
 
   const literaryItems = useMemo(() => treeItems(structure.tree), [structure.tree]);
@@ -694,47 +743,73 @@ function ChaptersView({
     [shelves],
   );
 
-  const renderLiteraryItem = (item: ChapterItem) =>
-    renderRow(item.node, {
-      key: item.value,
-      excluded:
-        item.node.children.length === 0 &&
-        assignedNodeIds.size > 0 &&
-        !assignedNodeIds.has(item.node.id),
-      badge: true,
-    });
-  const renderShelfItem = (item: ChapterItem) =>
-    renderRow(item.node, {
-      key: item.value,
-      excluded: false,
-      badge: false,
-      cont: item.cont,
-      words: item.words,
-    });
-  const renderExcludedItem = (item: ChapterItem) =>
-    renderRow(item.node, { key: item.value, excluded: true, badge: false });
+  const renderLiteraryItem = useCallback(
+    (item: ChapterItem) =>
+      renderRow(item.node, {
+        key: item.value,
+        excluded:
+          item.node.children.length === 0 &&
+          assignedNodeIds.size > 0 &&
+          !assignedNodeIds.has(item.node.id),
+        badge: true,
+      }),
+    [renderRow, assignedNodeIds],
+  );
+  const renderShelfItem = useCallback(
+    (item: ChapterItem) =>
+      renderRow(item.node, {
+        key: item.value,
+        excluded: false,
+        badge: false,
+        cont: item.cont,
+        words: item.words,
+      }),
+    [renderRow],
+  );
+  const renderExcludedItem = useCallback(
+    (item: ChapterItem) =>
+      renderRow(item.node, { key: item.value, excluded: true, badge: false }),
+    [renderRow],
+  );
 
   const selectedValue = selectedNodeId !== null ? String(selectedNodeId) : null;
   // Only the folder that shows the selection gets it: a tree whose value does not change does
   // not re-render its rows, so a click re-renders one or two folders instead of all of them.
   const selectedVolId =
     selectedNodeId !== null ? shelves?.locate.get(selectedNodeId)?.volId : undefined;
-  const openRow = async (val: string) => {
-    // A "(cont.)" row ("<id>~<volId>") opens the container's first chapter in the book it sits in.
-    const row = shelves?.byKey.get(val);
-    if (row?.sn.cont) {
-      if (row.volId !== activeVolumeId) await selectVolume(row.volId);
-      void selectNode(firstShelfLeaf(row.sn));
-      onSelectItem?.();
-      return;
-    }
-    const id = Number.parseInt(val, 10);
-    if (Number.isFinite(id)) {
-      void selectNode(id);
-      onSelectItem?.();
-    }
-  };
-  const activateRow = (val: string) => void openRow(val);
+  const activateRow = useCallback(
+    (val: string) => {
+      // A "(cont.)" row ("<id>~<volId>") opens the container's first chapter in the book it sits in.
+      const row = shelves?.byKey.get(val);
+      if (row?.sn.cont) {
+        void (async () => {
+          if (row.volId !== activeVolumeId) await selectVolume(row.volId);
+          void selectNode(firstShelfLeaf(row.sn));
+          onSelectItem?.();
+        })();
+        return;
+      }
+      const id = Number.parseInt(val, 10);
+      if (Number.isFinite(id)) {
+        void selectNode(id);
+        onSelectItem?.();
+      }
+    },
+    [shelves, activeVolumeId, selectVolume, selectNode, onSelectItem],
+  );
+
+  const bookExpandedHandlers = useMemo(
+    () =>
+      shelves?.books.map(({ containerKeys }) => {
+        const own = new Set(containerKeys);
+        return (next: string[]) =>
+          setExpandedIds((prev) => [
+            ...prev.filter((k) => !own.has(k)),
+            ...next.filter((k) => own.has(k)),
+          ]);
+      }) ?? [],
+    [shelves, setExpandedIds],
+  );
 
   if (!shelves) {
     return (
@@ -747,9 +822,7 @@ function ChaptersView({
           expanded={expandedIds}
           onExpandedChange={setExpandedIds}
           testId="literary-tree"
-          onChange={() => {
-            // Handled by onActivate so clicking the already-selected chapter also navigates.
-          }}
+          onChange={NOOP_SELECT}
           onActivate={activateRow}
         />
         {structure.tree_truncated && (
@@ -773,7 +846,7 @@ function ChaptersView({
 
   return (
     <div className={styles.bookFolders} data-testid="literary-tree">
-      {shelves.books.map(({ vol, roots, containerKeys, missing }, bookIndex) => {
+      {shelves.books.map(({ vol, roots, missing }, bookIndex) => {
         const id = vol.volume_id;
         const open = isBookOpen(id);
         const active = id === activeVolumeId;
@@ -781,7 +854,6 @@ function ChaptersView({
         const subtitle = folderSubtitle(vol);
         const titleId = `book-folder-title-${id}`;
         const panelId = `book-folder-panel-${id}`;
-        const own = new Set(containerKeys);
         return (
           <div key={id} role="group" aria-labelledby={titleId} className={styles.bookFolder}>
             <div
@@ -835,16 +907,9 @@ function ChaptersView({
                   ariaLabel={t('pane.bookChaptersAria', { label })}
                   value={selectedVolId === id ? selectedValue : null}
                   expanded={expandedIds}
-                  onExpandedChange={(next) =>
-                    setExpandedIds((prev) => [
-                      ...prev.filter((k) => !own.has(k)),
-                      ...next.filter((k) => own.has(k)),
-                    ])
-                  }
+                  onExpandedChange={bookExpandedHandlers[bookIndex]}
                   testId={`book-tree-${id}`}
-                  onChange={() => {
-                    // Handled by onActivate so clicking the already-selected chapter also navigates.
-                  }}
+                  onChange={NOOP_SELECT}
                   onActivate={activateRow}
                 />
               )}
@@ -904,9 +969,7 @@ function ChaptersView({
                 ariaLabel={t('pane.excludedSection', { count: shelves.excluded.length })}
                 value={selectedVolId === null ? selectedValue : null}
                 testId="excluded-tree"
-                onChange={() => {
-                  // Handled by onActivate so clicking the already-selected chapter also navigates.
-                }}
+                onChange={NOOP_SELECT}
                 onActivate={activateRow}
               />
             )}

@@ -2,7 +2,6 @@ import { BookMarked, EyeOff, FolderPlus, FolderMinus, Merge, Pencil, Split } fro
 import { memo, useCallback, useMemo, useRef, useState } from 'react';
 import type { NodeKind, NodeSummary } from '@/client/types';
 import {
-  collectLeafIds,
   collectSiblingGroups,
   findNodeSummary,
   findParentId,
@@ -49,7 +48,7 @@ function useInFlight() {
   return [pending, run] as const;
 }
 
-type GroupKind = 'part' | 'volume' | 'book';
+export type GroupKind = 'part' | 'volume' | 'book';
 
 interface GroupForm {
   kind: GroupKind;
@@ -57,8 +56,6 @@ interface GroupForm {
   parentId: number | null;
   selectedIds: number[];
 }
-
-const EMPTY_GROUP_FORM: GroupForm = { kind: 'volume', title: '', parentId: null, selectedIds: [] };
 
 function groupFormDiffers(values: GroupForm, initial: GroupForm): boolean {
   return (
@@ -97,31 +94,70 @@ function renameFormDiffers(values: RenameForm, initial: RenameForm): boolean {
 const GROUP_ROW_HEIGHT = 30;
 const COARSE_GROUP_ROW_HEIGHT = 42;
 
-export interface StructureDialogController {
+export interface StructureDialogActions {
   openGroup: () => void;
   openRename: () => void;
-  dialogs: React.ReactNode;
 }
 
-export function useStructureDialogController(): StructureDialogController {
+export interface StructureDialogsProps {
+  groupOpen: boolean;
+  renameOpen: boolean;
+  onGroupOpenChange: (open: boolean) => void;
+  onRenameOpenChange: (open: boolean) => void;
+  lastGroupKind: GroupKind;
+  onCommitGroupKind: (kind: GroupKind) => void;
+}
+
+/**
+ * Mounted by `Ribbon` only while the Group or Rename dialog is open, so chapter clicks never
+ * subscribe `Ribbon` to `selectedNodeId` or walk the literary tree while dialogs are closed.
+ */
+export function StructureDialogs({
+  groupOpen,
+  renameOpen,
+  onGroupOpenChange,
+  onRenameOpenChange,
+  lastGroupKind,
+  onCommitGroupKind,
+}: StructureDialogsProps) {
+  return (
+    <>
+      {groupOpen && (
+        <GroupNodesDialog
+          initialKind={lastGroupKind}
+          onCommitKind={onCommitGroupKind}
+          onOpenChange={onGroupOpenChange}
+        />
+      )}
+      {renameOpen && <RenameNodeDialog onOpenChange={onRenameOpenChange} />}
+    </>
+  );
+}
+
+function GroupNodesDialog({
+  initialKind,
+  onCommitKind,
+  onOpenChange,
+}: {
+  initialKind: GroupKind;
+  onCommitKind: (kind: GroupKind) => void;
+  onOpenChange: (open: boolean) => void;
+}) {
   const { t } = useI18n();
   const coarsePointer = useMediaQuery('(pointer: coarse)');
-  const {
-    structure,
-    selectedNodeId,
-    organizeGroup,
-    updateNode,
-    setNodeExcluded,
-  } = useStudioShallow((s) => ({
+  const { structure, selectedNodeId, organizeGroup } = useStudioShallow((s) => ({
     structure: s.structure,
     selectedNodeId: s.selectedNodeId,
     organizeGroup: s.organizeGroup,
-    updateNode: s.updateNode,
-    setNodeExcluded: s.setNodeExcluded,
   }));
 
-  const [groupOpen, setGroupOpen] = useState(false);
-  const group = useDirtyForm(EMPTY_GROUP_FORM, groupFormDiffers);
+  const [initialForm] = useState<GroupForm>(() => ({
+    kind: initialKind,
+    title: t('structure.groupTitleDefault'),
+    parentId: structure ? findParentId(structure.tree, selectedNodeId) : null,
+    selectedIds: selectedNodeId !== null ? [selectedNodeId] : [],
+  }));
+  const group = useDirtyForm(initialForm, groupFormDiffers);
   const {
     kind: groupKind,
     title: groupTitle,
@@ -129,19 +165,8 @@ export function useStructureDialogController(): StructureDialogController {
     selectedIds: groupSelectedIds,
   } = group.values;
   const updateGroup = group.update;
-
-  const [renameOpen, setRenameOpen] = useState(false);
-  const rename = useDirtyForm(EMPTY_RENAME_FORM, renameFormDiffers);
-  const { title: renameTitle, kind: renameKind, included: renameIncluded } = rename.values;
-  const [renamePlaceholder, setRenamePlaceholder] = useState<string | undefined>(undefined);
-
   const [groupPending, runGroup] = useInFlight();
-  const [renamePending, runRename] = useInFlight();
 
-  const selectedNode = useMemo(
-    () => (structure ? findNodeSummary(structure.tree, selectedNodeId) : null),
-    [structure, selectedNodeId],
-  );
   const siblingGroups = useMemo(
     () => (structure ? collectSiblingGroups(structure.tree, t('structure.topLevel')) : []),
     [structure, t],
@@ -185,41 +210,164 @@ export function useStructureDialogController(): StructureDialogController {
     [updateGroup],
   );
 
-  const isSelectedContainer = Boolean(selectedNode && selectedNode.children.length > 0);
-
-  const openGroup = () => {
-    group.reset({
-      kind: groupKind,
-      title: t('structure.groupTitleDefault'),
-      parentId: structure ? findParentId(structure.tree, selectedNodeId) : null,
-      selectedIds: selectedNodeId !== null ? [selectedNodeId] : [],
-    });
-    setGroupOpen(true);
-  };
-
-  const openRename = () => {
-    if (!selectedNode) return;
-    const assigned = new Set<number>();
-    for (const v of structure?.volumes ?? []) {
-      for (const nid of v.node_ids ?? []) assigned.add(nid);
-    }
-    setRenamePlaceholder(selectedNode.display_title ?? undefined);
-    rename.reset({
-      title: selectedNode.title,
-      kind: selectedNode.kind,
-      included: assigned.size === 0 || assigned.has(selectedNode.id),
-      container: isSelectedContainer,
-    });
-    setRenameOpen(true);
-  };
-  const renameGuard = useDirtyGuard(rename.dirty, undefined, rename.isDirty);
-
   const submitGroup = () =>
     runGroup(async () => {
       if (!groupSelectionInfo.isContiguous || !groupTitle.trim()) return;
       const ok = await organizeGroup(groupKind, groupTitle.trim(), groupSelectionInfo.orderedIds);
-      if (ok) setGroupOpen(false);
+      if (ok) {
+        onCommitKind(groupKind);
+        onOpenChange(false);
+      }
     });
+
+  return (
+    <QDialog
+      open
+      onOpenChange={onOpenChange}
+      title={t('structure.groupSelected')}
+      testId="group-nodes-dialog"
+      dirtyGuard={groupGuard}
+      footer={({ requestClose }) => (
+        <>
+          <QButton variant="secondary" onClick={requestClose}>
+            {t('common.cancel')}
+          </QButton>
+          <QButton
+            variant="primary"
+            disabled={!groupTitle.trim() || !groupSelectionInfo.isContiguous}
+            busy={groupPending}
+            testId="confirm-group-nodes"
+            onClick={submitGroup}
+          >
+            {t('common.apply')}
+          </QButton>
+        </>
+      )}
+    >
+      <div className={styles.formGrid}>
+        <QSelect<GroupKind>
+          label={t('structure.nodeKind')}
+          value={groupKind}
+          testId="group-kind-select"
+          onChange={(kind) => updateGroup((prev) => ({ ...prev, kind }))}
+          options={[
+            { value: 'volume', label: t('structure.kind.volume') },
+            { value: 'part', label: t('structure.kind.part') },
+            { value: 'book', label: t('structure.kind.book') },
+          ]}
+        />
+        <QInput
+          label={t('structure.nodeTitle')}
+          value={groupTitle}
+          testId="group-title-input"
+          onChange={(title) => updateGroup((prev) => ({ ...prev, title }))}
+          onEnter={() => void submitGroup()}
+        />
+      </div>
+
+      {siblingGroups.length > 1 && (
+        <QSelect
+          label={t('structure.groupParent')}
+          value={groupParentId === null ? 'root' : String(groupParentId)}
+          testId="select-group-parent"
+          options={siblingGroups.map((g) => ({
+            value: g.parentId === null ? 'root' : String(g.parentId),
+            label: `${g.label} (${g.children.length})`,
+          }))}
+          onChange={(val) =>
+            updateGroup((prev) => ({
+              ...prev,
+              parentId: val === 'root' ? null : Number(val),
+              selectedIds: [],
+            }))
+          }
+        />
+      )}
+
+      <div className={styles.nodePicker}>
+        <div className={styles.nodePickerHead}>
+          <span className={styles.optLabel}>{t('structure.groupMembers')}</span>
+          <QBadge tone={groupSelectionInfo.isContiguous ? 'accent' : 'neutral'}>
+            {t('structure.groupSelectedCount', { count: groupSelectionInfo.orderedIds.length })}
+          </QBadge>
+        </div>
+
+        {groupSelectionInfo.positions.length > 1 && !groupSelectionInfo.isContiguous && (
+          <div className={styles.nodePickerAlert} role="alert" data-testid="group-gap-warning">
+            <span>{t('structure.groupContiguous')}</span>
+            <QButton
+              variant="secondary"
+              size="xs"
+              testId="btn-fill-group-range"
+              onClick={() =>
+                updateGroup((prev) => ({ ...prev, selectedIds: groupSelectionInfo.rangeIds }))
+              }
+            >
+              {t('structure.groupFillRange')}
+            </QButton>
+          </div>
+        )}
+
+        <QWindowedList
+          key={activeSiblingGroup?.parentId ?? 'root'}
+          items={activeSiblingGroup?.children ?? []}
+          rowHeight={coarsePointer ? COARSE_GROUP_ROW_HEIGHT : GROUP_ROW_HEIGHT}
+          initialIndex={groupFirstSelectedIndex}
+          className={styles.nodePickerList}
+          testId="group-node-picker"
+          itemKey={(child) => child.id}
+          renderItem={(child) => (
+            <GroupMemberRow
+              node={child}
+              checked={groupSelectedSet.has(child.id)}
+              onToggle={toggleGroupMember}
+            />
+          )}
+        />
+      </div>
+    </QDialog>
+  );
+}
+
+function RenameNodeDialog({ onOpenChange }: { onOpenChange: (open: boolean) => void }) {
+  const { t } = useI18n();
+  const { structure, selectedNodeId, updateNode, setNodeExcluded } = useStudioShallow((s) => ({
+    structure: s.structure,
+    selectedNodeId: s.selectedNodeId,
+    updateNode: s.updateNode,
+    setNodeExcluded: s.setNodeExcluded,
+  }));
+
+  const selectedNode = useMemo(
+    () => (structure ? findNodeSummary(structure.tree, selectedNodeId) : null),
+    [structure, selectedNodeId],
+  );
+  const isSelectedContainer = Boolean(selectedNode && selectedNode.children.length > 0);
+
+  const [initialState] = useState<{ form: RenameForm; placeholder: string | undefined }>(() => {
+    if (!selectedNode) {
+      return { form: EMPTY_RENAME_FORM, placeholder: undefined };
+    }
+    const assigned = new Set<number>();
+    for (const v of structure?.volumes ?? []) {
+      for (const nid of v.node_ids ?? []) assigned.add(nid);
+    }
+    return {
+      form: {
+        title: selectedNode.title,
+        kind: selectedNode.kind,
+        included: assigned.size === 0 || assigned.has(selectedNode.id),
+        container: selectedNode.children.length > 0,
+      },
+      placeholder: selectedNode.display_title ?? undefined,
+    };
+  });
+
+  const rename = useDirtyForm(initialState.form, renameFormDiffers);
+  const { title: renameTitle, kind: renameKind, included: renameIncluded } = rename.values;
+  const [renamePending, runRename] = useInFlight();
+  const renameGuard = useDirtyGuard(rename.dirty, undefined, rename.isDirty);
+
   const renameTitleInvalid = rename.initial.title.trim() !== '' && !renameTitle.trim();
   const renameHasChanges =
     renameTitle.trim() !== rename.initial.title.trim() ||
@@ -246,183 +394,87 @@ export function useStructureDialogController(): StructureDialogController {
               exclusionChanged ? !renameIncluded : undefined,
             )
           : await setNodeExcluded(selectedNodeId, !renameIncluded);
-      if (ok) setRenameOpen(false);
+      if (ok) onOpenChange(false);
     });
 
-  const dialogs = (
-    <>
-      {/* Group Literary Nodes Dialog */}
-      <QDialog
-        open={groupOpen}
-        onOpenChange={setGroupOpen}
-        title={t('structure.groupSelected')}
-        testId="group-nodes-dialog"
-        dirtyGuard={groupGuard}
-        footer={({ requestClose }) => (
-          <>
-            <QButton variant="secondary" onClick={requestClose}>
-              {t('common.cancel')}
-            </QButton>
-            <QButton
-              variant="primary"
-              disabled={!groupTitle.trim() || !groupSelectionInfo.isContiguous}
-              busy={groupPending}
-              testId="confirm-group-nodes"
-              onClick={submitGroup}
-            >
-              {t('common.apply')}
-            </QButton>
-          </>
-        )}
-      >
-        <div className={styles.formGrid}>
-          <QSelect<GroupKind>
-            label={t('structure.nodeKind')}
-            value={groupKind}
-            testId="group-kind-select"
-            onChange={(kind) => updateGroup((prev) => ({ ...prev, kind }))}
-            options={[
-              { value: 'volume', label: t('structure.kind.volume') },
-              { value: 'part', label: t('structure.kind.part') },
-              { value: 'book', label: t('structure.kind.book') },
-            ]}
-          />
-          <QInput
-            label={t('structure.nodeTitle')}
-            value={groupTitle}
-            testId="group-title-input"
-            onChange={(title) => updateGroup((prev) => ({ ...prev, title }))}
-            onEnter={() => void submitGroup()}
-          />
-        </div>
-
-        {siblingGroups.length > 1 && (
-          <QSelect
-            label={t('structure.groupParent')}
-            value={groupParentId === null ? 'root' : String(groupParentId)}
-            testId="select-group-parent"
-            options={siblingGroups.map((g) => ({
-              value: g.parentId === null ? 'root' : String(g.parentId),
-              label: `${g.label} (${g.children.length})`,
-            }))}
-            onChange={(val) =>
-              updateGroup((prev) => ({
-                ...prev,
-                parentId: val === 'root' ? null : Number(val),
-                selectedIds: [],
-              }))
-            }
-          />
-        )}
-
-        <div className={styles.nodePicker}>
-          <div className={styles.nodePickerHead}>
-            <span className={styles.optLabel}>{t('structure.groupMembers')}</span>
-            <QBadge tone={groupSelectionInfo.isContiguous ? 'accent' : 'neutral'}>
-              {t('structure.groupSelectedCount', { count: groupSelectionInfo.orderedIds.length })}
-            </QBadge>
-          </div>
-
-          {groupSelectionInfo.positions.length > 1 && !groupSelectionInfo.isContiguous && (
-            <div className={styles.nodePickerAlert} role="alert" data-testid="group-gap-warning">
-              <span>{t('structure.groupContiguous')}</span>
-              <QButton
-                variant="secondary"
-                size="xs"
-                testId="btn-fill-group-range"
-                onClick={() =>
-                  updateGroup((prev) => ({ ...prev, selectedIds: groupSelectionInfo.rangeIds }))
-                }
-              >
-                {t('structure.groupFillRange')}
-              </QButton>
-            </div>
-          )}
-
-          <QWindowedList
-            key={activeSiblingGroup?.parentId ?? 'root'}
-            items={activeSiblingGroup?.children ?? []}
-            rowHeight={coarsePointer ? COARSE_GROUP_ROW_HEIGHT : GROUP_ROW_HEIGHT}
-            initialIndex={groupFirstSelectedIndex}
-            className={styles.nodePickerList}
-            testId="group-node-picker"
-            itemKey={(child) => child.id}
-            renderItem={(child) => (
-              <GroupMemberRow
-                node={child}
-                checked={groupSelectedSet.has(child.id)}
-                onToggle={toggleGroupMember}
-              />
-            )}
-          />
-        </div>
-      </QDialog>
-
-      {/* Rename / Reclassify Node Dialog */}
-      <QDialog
-        open={renameOpen}
-        onOpenChange={setRenameOpen}
-        title={t('structure.renameTitle')}
-        testId="rename-node-dialog"
-        dirtyGuard={renameGuard}
-        footer={({ requestClose }) => (
-          <>
-            <QButton variant="secondary" onClick={requestClose}>
-              {t('common.cancel')}
-            </QButton>
-            <QButton
-              variant="primary"
-              disabled={renameTitleInvalid || !renameHasChanges}
-              busy={renamePending}
-              testId="confirm-rename-node"
-              onClick={submitRename}
-            >
-              {t('common.save')}
-            </QButton>
-          </>
-        )}
-      >
-        <QInput
-          label={t('structure.nodeTitle')}
-          value={renameTitle}
-          placeholder={renamePlaceholder}
-          testId="rename-node-title"
-          onChange={(title) => rename.update((prev) => ({ ...prev, title }))}
-          onEnter={() => void submitRename()}
+  return (
+    <QDialog
+      open
+      onOpenChange={onOpenChange}
+      title={t('structure.renameTitle')}
+      testId="rename-node-dialog"
+      dirtyGuard={renameGuard}
+      footer={({ requestClose }) => (
+        <>
+          <QButton variant="secondary" onClick={requestClose}>
+            {t('common.cancel')}
+          </QButton>
+          <QButton
+            variant="primary"
+            disabled={renameTitleInvalid || !renameHasChanges}
+            busy={renamePending}
+            testId="confirm-rename-node"
+            onClick={submitRename}
+          >
+            {t('common.save')}
+          </QButton>
+        </>
+      )}
+    >
+      <QInput
+        label={t('structure.nodeTitle')}
+        value={renameTitle}
+        placeholder={initialState.placeholder}
+        testId="rename-node-title"
+        onChange={(title) => rename.update((prev) => ({ ...prev, title }))}
+        onEnter={() => void submitRename()}
+      />
+      <QSelect<NodeKind>
+        label={t('structure.nodeKind')}
+        value={renameKind}
+        testId="rename-node-kind"
+        onChange={(kind) => rename.update((prev) => ({ ...prev, kind }))}
+        options={[
+          { value: 'front_matter', label: t('structure.kind.front_matter') },
+          { value: 'part', label: t('structure.kind.part') },
+          { value: 'volume', label: t('structure.kind.volume') },
+          { value: 'book', label: t('structure.kind.book') },
+          { value: 'chapter', label: t('structure.kind.chapter') },
+          { value: 'back_matter', label: t('structure.kind.back_matter') },
+        ]}
+      />
+      {!isSelectedContainer && (
+        <QCheckbox
+          label={t('structure.includeInPrint')}
+          checked={renameIncluded}
+          testId="rename-node-include"
+          onChange={(included) => rename.update((prev) => ({ ...prev, included }))}
         />
-        <QSelect<NodeKind>
-          label={t('structure.nodeKind')}
-          value={renameKind}
-          testId="rename-node-kind"
-          onChange={(kind) => rename.update((prev) => ({ ...prev, kind }))}
-          options={[
-            { value: 'front_matter', label: t('structure.kind.front_matter') },
-            { value: 'part', label: t('structure.kind.part') },
-            { value: 'volume', label: t('structure.kind.volume') },
-            { value: 'book', label: t('structure.kind.book') },
-            { value: 'chapter', label: t('structure.kind.chapter') },
-            { value: 'back_matter', label: t('structure.kind.back_matter') },
-          ]}
-        />
-        {!isSelectedContainer && (
-          <QCheckbox
-            label={t('structure.includeInPrint')}
-            checked={renameIncluded}
-            testId="rename-node-include"
-            onChange={(included) => rename.update((prev) => ({ ...prev, included }))}
-          />
-        )}
-      </QDialog>
-    </>
+      )}
+    </QDialog>
   );
+}
 
-  return { openGroup, openRename, dialogs };
+/** First content-bearing leaf beneath `node` that belongs to a printed volume, returning its volume index. */
+function findFirstVolumeLeafIndex(
+  node: NodeSummary,
+  volumeIndexByNode: ReadonlyMap<number, number>,
+): number | undefined {
+  if (node.block_count > 0 || node.children.length === 0) {
+    const pos = volumeIndexByNode.get(node.id);
+    if (pos !== undefined) return pos;
+  }
+  for (const child of node.children) {
+    const pos = findFirstVolumeLeafIndex(child, volumeIndexByNode);
+    if (pos !== undefined) return pos;
+  }
+  return undefined;
 }
 
 export function StructureTab({
   dialogController,
 }: {
-  dialogController: Pick<StructureDialogController, 'openGroup' | 'openRename'>;
+  dialogController: StructureDialogActions;
 }) {
   const { locale, t, tp } = useI18n();
   const cmdLabel = (label: string, explicitAriaLabel?: string) =>
@@ -472,33 +524,38 @@ export function StructureTab({
     : hasTextDrafts
       ? t('structure.saveDraftsFirst')
       : t('tip.mergePrevious');
+  const volumeIndexByNode = useMemo(() => {
+    const map = new Map<number, number>();
+    for (const v of structure?.volumes ?? []) {
+      const ids = v.node_ids ?? [];
+      for (let i = 0; i < ids.length; i += 1) {
+        const prev = map.get(ids[i]);
+        if (prev === undefined || i > prev) {
+          map.set(ids[i], i);
+        }
+      }
+    }
+    return map;
+  }, [structure]);
+
   const boilerplateCount = useMemo(() => {
     const candidates = structure?.boilerplate_candidates ?? [];
     if (candidates.length === 0) return 0;
-    const assigned = new Set<number>();
-    for (const v of structure?.volumes ?? []) {
-      for (const nid of v.node_ids ?? []) assigned.add(nid);
-    }
-    if (assigned.size === 0) return candidates.length;
-    return candidates.filter((c) => assigned.has(c.node_id)).length;
-  }, [structure]);
+    if (volumeIndexByNode.size === 0) return candidates.length;
+    return candidates.filter((c) => volumeIndexByNode.has(c.node_id)).length;
+  }, [structure, volumeIndexByNode]);
 
   // Mirrors the store's splitVolumeAtNode: a container splits at its first printed chapter, and
   // a chapter that already opens its book has nothing to split.
   const canSplitHere = useMemo(() => {
     if (!structure || selectedNodeId === null || !canSplitVolumes) return false;
-    const inVolume = (id: number) => structure.volumes.some((v) => (v.node_ids ?? []).includes(id));
-    let leafId: number | undefined = selectedNodeId;
-    if (!inVolume(selectedNodeId)) {
-      const summary = findNodeSummary(structure.tree, selectedNodeId);
-      // Outside the loaded tree window: let the store load the full tree and decide.
-      if (!summary) return structure.tree_truncated;
-      leafId = collectLeafIds([summary]).find(inVolume);
-    }
-    if (leafId === undefined) return false;
-    const at = leafId;
-    return structure.volumes.some((v) => (v.node_ids ?? []).indexOf(at) > 0);
-  }, [structure, selectedNodeId, canSplitVolumes]);
+    const directPos = volumeIndexByNode.get(selectedNodeId);
+    if (directPos !== undefined) return directPos > 0;
+    // Outside the loaded tree window: let the store load the full tree and decide.
+    if (!selectedNode) return structure.tree_truncated;
+    const leafPos = findFirstVolumeLeafIndex(selectedNode, volumeIndexByNode);
+    return leafPos !== undefined && leafPos > 0;
+  }, [structure, selectedNodeId, selectedNode, canSplitVolumes, volumeIndexByNode]);
 
   return (
     <QToolbar
@@ -605,7 +662,9 @@ export function StructureTab({
             title={t('tip.renameNode')}
             disabled={!selectedNode || structuralBusy}
             testId="ribbon-rename-node"
-            onClick={openRename}
+            onClick={() => {
+              if (selectedNode) openRename();
+            }}
             {...cmdLabel(t('structure.renameNode'))}
           />
         </QToolbarGroup>

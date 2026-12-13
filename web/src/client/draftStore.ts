@@ -119,21 +119,104 @@ const txDone = (tx: IDBTransaction, label: string): Promise<void> =>
     tx.onabort = () => reject(tx.error ?? new Error(`${label} aborted`));
   });
 
-async function withDb<T>(idb: IDBFactory | undefined, fn: (db: IDBDatabase) => Promise<T>): Promise<T> {
-  if (!idb) throw new Error('IndexedDB unavailable');
-  const db = await new Promise<IDBDatabase>((resolve, reject) => {
-    const req = idb.open(DRAFT_DB_NAME, DB_VERSION);
+const draftDbCache = new WeakMap<IDBFactory, Promise<IDBDatabase>>();
+
+function isInvalidStateError(err: unknown): boolean {
+  return (
+    typeof err === 'object' &&
+    err !== null &&
+    'name' in err &&
+    (err as { name?: unknown }).name === 'InvalidStateError'
+  );
+}
+
+function openDraftDb(idb: IDBFactory): Promise<IDBDatabase> {
+  const cached = draftDbCache.get(idb);
+  if (cached) return cached;
+
+  let req: IDBOpenDBRequest;
+  try {
+    req = idb.open(DRAFT_DB_NAME, DB_VERSION);
+  } catch (err) {
+    return Promise.reject(err);
+  }
+
+  const promise = new Promise<IDBDatabase>((resolve, reject) => {
     req.onupgradeneeded = () => {
       const target = req.result;
       for (const name of ALL_STORES) {
-        if (!target.objectStoreNames.contains(name)) target.createObjectStore(name, { keyPath: 'id' });
+        if (!target.objectStoreNames.contains(name)) {
+          target.createObjectStore(name, { keyPath: 'id' });
+        }
       }
     };
-    req.onsuccess = () => { req.result.onversionchange = () => req.result.close(); resolve(req.result); };
-    req.onblocked = () => reject(new Error('IndexedDB upgrade blocked by another tab'));
-    req.onerror = () => reject(req.error ?? new Error('Failed to open IndexedDB'));
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onversionchange = () => {
+        if (draftDbCache.get(idb) === promise) draftDbCache.delete(idb);
+        db.close();
+      };
+      db.onclose = () => {
+        if (draftDbCache.get(idb) === promise) draftDbCache.delete(idb);
+      };
+      if (draftDbCache.get(idb) !== promise) {
+        db.close();
+        reject(new Error('IndexedDB connection closed while opening'));
+        return;
+      }
+      resolve(db);
+    };
+    req.onblocked = () => {
+      if (draftDbCache.get(idb) === promise) draftDbCache.delete(idb);
+      reject(new Error('IndexedDB upgrade blocked by another tab'));
+    };
+    req.onerror = () => {
+      if (draftDbCache.get(idb) === promise) draftDbCache.delete(idb);
+      reject(req.error ?? new Error('Failed to open IndexedDB'));
+    };
   });
-  try { return await fn(db); } finally { db.close(); }
+
+  draftDbCache.set(idb, promise);
+  return promise;
+}
+
+/** Closes and evicts any cached browser draft IndexedDB handle (for storage reset or cleanup). */
+export async function closeBrowserDraftDb(idb?: IDBFactory): Promise<void> {
+  const target = idb ?? (typeof indexedDB !== 'undefined' ? indexedDB : undefined);
+  if (!target) return;
+  const cached = draftDbCache.get(target);
+  if (!cached) return;
+  draftDbCache.delete(target);
+  try {
+    const db = await cached;
+    db.close();
+  } catch {
+    // Failed or already closed during open.
+  }
+}
+
+async function withDb<T>(
+  idb: IDBFactory | undefined,
+  fn: (db: IDBDatabase) => Promise<T>,
+): Promise<T> {
+  if (!idb) throw new Error('IndexedDB unavailable');
+  const dbPromise = openDraftDb(idb);
+  const db = await dbPromise;
+  try {
+    return await fn(db);
+  } catch (err) {
+    if (isInvalidStateError(err)) {
+      if (draftDbCache.get(idb) === dbPromise) draftDbCache.delete(idb);
+      try {
+        db.close();
+      } catch {
+        // Already closed.
+      }
+      const freshDb = await openDraftDb(idb);
+      return await fn(freshDb);
+    }
+    throw err;
+  }
 }
 
 function deleteEntryStores(tx: IDBTransaction, id: string): void {

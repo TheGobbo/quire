@@ -1,12 +1,11 @@
 import { type RefObject, useLayoutEffect, useRef } from 'react';
 import { useI18n } from '@/i18n';
-import { useStudioShallow } from '@/state/studioStore';
-import { QButton, useTopLayer } from '@/ui';
-import { GraduationCap } from '@/ui/icons';
-import { onTutorialBook } from './progress';
+import { useTopLayer } from '@/ui';
 import { useTutorial } from './TutorialRuntime';
 import { GuideBody, PinCard } from './tutorialView';
 import styles from './Tutorial.module.css';
+
+export { TutorialToggle } from './TutorialToggle';
 
 /**
  * Keeps `--q-guide-lane` at the rail column's width while `on`, so centred dialogs open beside
@@ -124,36 +123,5 @@ export function TutorialPin() {
     <section className={styles.pin} aria-label={t('file.tutorialBook')} data-testid="tutorial-pin">
       <PinCard state={state} actions={actions} />
     </section>
-  );
-}
-
-/**
- * Top-bar toggle: closes the open tutorial, or reopens it at its saved step while the tutorial
- * book is the open book.
- */
-export function TutorialToggle() {
-  const { t } = useI18n();
-  const { tutorialStep, resumeStep, setTutorialStep } = useStudioShallow((s) => {
-    const progress = s.tutorialProgress;
-    return {
-      tutorialStep: s.tutorialStep,
-      resumeStep: progress?.status === 'active' && onTutorialBook(s) ? progress.step - 1 : null,
-      setTutorialStep: s.setTutorialStep,
-    };
-  });
-  const open = tutorialStep !== null;
-  if (!open && resumeStep === null) return null;
-  return (
-    <QButton
-      variant="ghost"
-      size="xs"
-      icon={<GraduationCap size={14} />}
-      ariaLabel={t('file.tutorialBook')}
-      title={t('file.tutorialBook')}
-      pressed={open}
-      active={open}
-      testId="btn-tutorial"
-      onClick={() => setTutorialStep(open ? null : resumeStep)}
-    />
   );
 }

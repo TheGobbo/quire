@@ -1,14 +1,58 @@
 import { humanizeError } from '@/client/humanizeError';
-import type { ChapterView, QuireClient, VolumeSettingsView } from '@/client/types';
+import { sumShelfBytes } from '@/client/shelf';
+import type { ChapterView, MemoryProfile, QuireClient, VolumeSettingsView } from '@/client/types';
 import type { ToastNotice } from '@/ui';
 import {
   applyOptimisticImposition,
   applyOptimisticTypography,
+  cacheCompiledVolume,
   ENGINE_MAX_UNDO_DEPTH,
   MAX_PROBLEMS,
   writeStoredProblems,
 } from './helpers';
-import type { BusyKind, StoreGet, StoreSet, StudioDeps, StudioRuntime } from './types';
+import type {
+  BusyKind,
+  CachedVolumeCompile,
+  StoreGet,
+  StoreSet,
+  StudioDeps,
+  StudioRuntime,
+} from './types';
+
+const MIB = 1024 * 1024;
+export const COMPILED_PDF_CACHE_BYTE_CAP: Record<MemoryProfile, number> = {
+  low_memory: 64 * MIB,
+  balanced: 192 * MIB,
+  fast: 384 * MIB,
+};
+
+/**
+ * Stores a compiled volume in `rt.compiledByVol` (respecting the volume-count LRU and
+ * low_memory/PDF rules) and evicts the oldest non-current volume entries whenever total
+ * cached PDF bytes exceed the active memory profile's heap budget.
+ */
+export function storeCompiledPdf(
+  rt: Pick<StudioRuntime, 'compiledByVol'>,
+  volumeId: number,
+  entry: CachedVolumeCompile,
+  memoryProfile: MemoryProfile,
+  isPdfProject = false,
+): void {
+  cacheCompiledVolume(rt.compiledByVol, volumeId, entry, memoryProfile, isPdfProject);
+  const capBytes = COMPILED_PDF_CACHE_BYTE_CAP[memoryProfile] ?? COMPILED_PDF_CACHE_BYTE_CAP.balanced;
+  let totalBytes = 0;
+  for (const cached of rt.compiledByVol.values()) {
+    totalBytes += cached.compiledPdfBytes?.byteLength ?? 0;
+  }
+  if (totalBytes <= capBytes) return;
+  // Map iterates oldest-first; drop oldest non-current volumes until total bytes fit under budget.
+  for (const [vid, cached] of rt.compiledByVol) {
+    if (totalBytes <= capBytes) break;
+    if (vid === volumeId) continue;
+    totalBytes -= cached.compiledPdfBytes?.byteLength ?? 0;
+    rt.compiledByVol.delete(vid);
+  }
+}
 
 /**
  * Remaps a `${nodeId}:${blockIndex}` draft or error key after blocks in `nodeId` are deleted.
@@ -538,7 +582,26 @@ export function createRuntimeHelpers(
           rt.draftBlockedByFull = false;
           rt.shelfCapacityFreed = false;
           if (rt.shelf?.kind === 'browser_storage') {
-            await refreshShelfState({ isCancelled: () => gen !== get().projectGen });
+            if (get().shelfUsage !== null) {
+              rt.shelfRefreshSeq += 1;
+              set((s) => {
+                if (s.shelfUsage === null) return s;
+                const nextEntries = [
+                  ...s.bookshelf.filter((e) => e.id !== res.entry.id),
+                  res.entry,
+                ].sort((a, b) => b.savedAtUnix - a.savedAtUnix || a.id.localeCompare(b.id));
+                return {
+                  bookshelf: nextEntries,
+                  shelfUsage: {
+                    ...s.shelfUsage,
+                    count: nextEntries.length,
+                    totalBytes: sumShelfBytes(nextEntries),
+                  },
+                };
+              });
+            } else {
+              await refreshShelfState({ isCancelled: () => gen !== get().projectGen });
+            }
           }
         } else if (res.kind === 'full') {
           rt.draftBlockedByFull = true;

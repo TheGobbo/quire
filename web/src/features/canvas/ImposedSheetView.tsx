@@ -1,7 +1,7 @@
 import { ChevronLeft, ChevronRight, MoveHorizontal, Play, X } from '@/ui/icons';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { formatStructuredWarning } from '@/client/humanizeError';
-import { signatureOfSheet } from '@/features/panels/SignaturesMapDialog';
+import { signatureOfSheet } from './signatureRuns';
 import { useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
 import { QBadge, QButton, QSheet, QSwitch, usePhoneLayout } from '@/ui';

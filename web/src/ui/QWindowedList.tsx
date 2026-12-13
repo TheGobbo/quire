@@ -1,4 +1,13 @@
-import React, { Fragment, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  Fragment,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { rowOffsets, windowRange } from './windowRange';
 
 export interface QWindowedListHandle {
@@ -74,6 +83,26 @@ export function QWindowedList<T>({
   const [initialTop] = useState(() => offsetFor(Math.max(0, initialIndex)));
   const [scrollTop, setScrollTop] = useState(initialTop);
   const [height, setHeight] = useState(initialHeight);
+  const scrollRafRef = useRef<number | null>(null);
+
+  useEffect(
+    () => () => {
+      if (scrollRafRef.current !== null) {
+        window.cancelAnimationFrame(scrollRafRef.current);
+        scrollRafRef.current = null;
+      }
+    },
+    [],
+  );
+
+  const handleScroll = useCallback(() => {
+    if (scrollRafRef.current !== null) return;
+    scrollRafRef.current = window.requestAnimationFrame(() => {
+      scrollRafRef.current = null;
+      const el = ref.current;
+      if (el) setScrollTop(el.scrollTop);
+    });
+  }, []);
 
   useLayoutEffect(() => {
     const el = ref.current;
@@ -109,6 +138,10 @@ export function QWindowedList<T>({
             nextTop = itemTop + itemH - viewH;
           }
         }
+        if (scrollRafRef.current !== null) {
+          window.cancelAnimationFrame(scrollRafRef.current);
+          scrollRafRef.current = null;
+        }
         el.scrollTop = nextTop;
         setScrollTop(el.scrollTop);
       },
@@ -138,7 +171,7 @@ export function QWindowedList<T>({
       data-testid={testId}
       onKeyDown={onKeyDown}
       onPointerLeave={onPointerLeave}
-      onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
+      onScroll={handleScroll}
     >
       <div style={{ height: totalHeight, flexShrink: 0 }}>
         <div style={{ transform: `translateY(${translateY}px)` }}>

@@ -1,43 +1,20 @@
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, type ReactNode, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { resetQuireBrowserStorage } from '@/client/browserStorageReset';
 import { humanizeError } from '@/client/humanizeError';
 import { LeftPane } from '@/components/LeftPane';
 import { BareTopBar, EmptyShellTopBar } from '@/components/TopBar';
 import styles from '@/components/studio.module.css';
-import { BookPagesDialog } from '@/features/bookPages';
 import { BusyOverlay } from '@/features/canvas/BusyOverlay';
-import { ImposedSheetView } from '@/features/canvas/ImposedSheetView';
 import { OversizeGuidance } from '@/features/canvas/OversizeGuidance';
+import { setPhoneKeyBarHostEl } from '@/features/canvas/phoneKeyBarHost';
 import { SpreadView } from '@/features/canvas/SpreadView';
-import { setPhoneKeyBarHostEl, TextEditView } from '@/features/canvas/TextEditView';
-import { EditReviewPanel } from '@/features/editReview';
-import { ExportManuscriptDialog } from '@/features/exportManuscript';
-import { IllustrationsDialog } from '@/features/illustrations';
-import { CombineImportDialog } from '@/features/importCombine';
-import { CraftInspectorDock } from '@/features/inspector';
+import { CraftInspectorDock } from '@/features/inspector/CraftInspectorDock';
 import { StudioLanding } from '@/features/landing/StudioLanding';
-import { PresetDialog } from '@/features/presets';
-import { ReplaceSourceDialog } from '@/features/replaceSource';
-import { AssetsDialog } from '@/features/panels/AssetsDialog';
 import { QuarantinedFontBanner } from '@/features/panels/FontQuarantine';
-import { BookshelfDialog } from '@/features/panels/BookshelfDialog';
-import { CommandPalette } from '@/features/panels/CommandPalette';
-import { DownloadView } from '@/features/panels/DownloadView';
-import { ExportPreflightDialog } from '@/features/panels/ExportPreflightDialog';
-import { SettingsDialog } from '@/features/panels/SettingsDialog';
-import { SignaturesMapDialog } from '@/features/panels/SignaturesMapDialog';
-import { SplitBooksDialog } from '@/features/splits';
 import { SpotlightLayer } from '@/features/panels/SpotlightLayer';
 import { StatusBar } from '@/features/panels/StatusBar';
 import { Ribbon } from '@/features/ribbon/Ribbon';
-import {
-  TutorialBottom,
-  TutorialConfirmDialog,
-  TutorialLayer,
-  TutorialPin,
-  TutorialProvider,
-  TutorialRail,
-} from '@/features/tutorial';
+import { TutorialProvider, useTutorial } from '@/features/tutorial/TutorialRuntime';
 import { I18nProvider, type LocaleMessages, useI18n } from '@/i18n';
 import { StudioProvider, useStudioShallow } from '@/state/studioStore';
 import { ThemeProvider } from '@/theme/ThemeProvider';
@@ -61,6 +38,92 @@ import {
   usePhoneLayout,
 } from '@/ui';
 import { BookOpen, ChevronDown, ChevronLeft, ChevronUp, X } from '@/ui/icons';
+
+// Conditional route, canvas view, and dock chunks loaded on demand.
+const DownloadView = lazy(() =>
+  import('@/features/panels/DownloadView').then((m) => ({ default: m.DownloadView })),
+);
+const EditReviewPanel = lazy(() =>
+  import('@/features/editReview/EditReviewPanel').then((m) => ({ default: m.EditReviewPanel })),
+);
+const TextEditView = lazy(() =>
+  import('@/features/canvas/TextEditView').then((m) => ({ default: m.TextEditView })),
+);
+const ImposedSheetView = lazy(() =>
+  import('@/features/canvas/ImposedSheetView').then((m) => ({ default: m.ImposedSheetView })),
+);
+
+// Conditional modal dialog chunks loaded only while open.
+const IllustrationsDialog = lazy(() =>
+  import('@/features/illustrations/IllustrationsDialog').then((m) => ({
+    default: m.IllustrationsDialog,
+  })),
+);
+const BookPagesDialog = lazy(() =>
+  import('@/features/bookPages/BookPagesDialog').then((m) => ({ default: m.BookPagesDialog })),
+);
+const SplitBooksDialog = lazy(() =>
+  import('@/features/splits/SplitBooksDialog').then((m) => ({ default: m.SplitBooksDialog })),
+);
+const AssetsDialog = lazy(() =>
+  import('@/features/panels/AssetsDialog').then((m) => ({ default: m.AssetsDialog })),
+);
+const CommandPalette = lazy(() =>
+  import('@/features/panels/CommandPalette').then((m) => ({ default: m.CommandPalette })),
+);
+const SettingsDialog = lazy(() =>
+  import('@/features/panels/SettingsDialog').then((m) => ({ default: m.SettingsDialog })),
+);
+const SignaturesMapDialog = lazy(() =>
+  import('@/features/panels/SignaturesMapDialog').then((m) => ({
+    default: m.SignaturesMapDialog,
+  })),
+);
+const BookshelfDialog = lazy(() =>
+  import('@/features/panels/BookshelfDialog').then((m) => ({ default: m.BookshelfDialog })),
+);
+const ExportPreflightDialog = lazy(() =>
+  import('@/features/panels/ExportPreflightDialog').then((m) => ({
+    default: m.ExportPreflightDialog,
+  })),
+);
+const ReplaceSourceDialog = lazy(() =>
+  import('@/features/replaceSource/ReplaceSourceDialog').then((m) => ({
+    default: m.ReplaceSourceDialog,
+  })),
+);
+const PresetDialog = lazy(() =>
+  import('@/features/presets/PresetDialog').then((m) => ({ default: m.PresetDialog })),
+);
+const ExportManuscriptDialog = lazy(() =>
+  import('@/features/exportManuscript/ExportManuscriptDialog').then((m) => ({
+    default: m.ExportManuscriptDialog,
+  })),
+);
+const CombineImportDialog = lazy(() =>
+  import('@/features/importCombine/CombineImportDialog').then((m) => ({
+    default: m.CombineImportDialog,
+  })),
+);
+
+// Tutorial UI chunks loaded only when the tutorial or its confirmation dialog is active.
+const TutorialConfirmDialog = lazy(() =>
+  import('@/features/tutorial/TutorialConfirmDialog').then((m) => ({
+    default: m.TutorialConfirmDialog,
+  })),
+);
+const TutorialRail = lazy(() =>
+  import('@/features/tutorial/TutorialDock').then((m) => ({ default: m.TutorialRail })),
+);
+const TutorialPin = lazy(() =>
+  import('@/features/tutorial/TutorialDock').then((m) => ({ default: m.TutorialPin })),
+);
+const TutorialBottom = lazy(() =>
+  import('@/features/tutorial/TutorialStrip').then((m) => ({ default: m.TutorialBottom })),
+);
+const TutorialLayer = lazy(() =>
+  import('@/features/tutorial/TutorialStrip').then((m) => ({ default: m.TutorialLayer })),
+);
 
 function MissingGlyphBanner() {
   const { t } = useI18n();
@@ -196,10 +259,11 @@ function ReplaceBookConfirmDialog() {
 function CanvasArea() {
   const { t } = useI18n();
   const isPhone = usePhoneLayout();
-  const { canvasView, canEditText, rightToolPanel } = useStudioShallow((s) => ({
+  const { canvasView, canEditText, rightToolPanel, tutorialActive } = useStudioShallow((s) => ({
     canvasView: s.canvasView,
     canEditText: s.capabilities.can_edit_text,
     rightToolPanel: s.rightToolPanel,
+    tutorialActive: s.tutorialStep !== null,
   }));
   const [dismissedCjkHintKey, setDismissedCjkHintKey] = useState<string | null>(null);
   const isCompactReview = useMediaQuery('(max-width: 720px)');
@@ -212,12 +276,16 @@ function CanvasArea() {
       <QuarantinedFontBanner />
       {canvasView !== 'edit' && <MissingGlyphBanner />}
       {canvasView === 'edit' && canEditText ? (
-        <TextEditView
-          dismissedCjkHintKey={dismissedCjkHintKey}
-          onDismissCjkHint={setDismissedCjkHintKey}
-        />
+        <Suspense fallback={null}>
+          <TextEditView
+            dismissedCjkHintKey={dismissedCjkHintKey}
+            onDismissCjkHint={setDismissedCjkHintKey}
+          />
+        </Suspense>
       ) : canvasView === 'imposed' ? (
-        <ImposedSheetView />
+        <Suspense fallback={null}>
+          <ImposedSheetView />
+        </Suspense>
       ) : (
         <SpreadView />
       )}
@@ -229,7 +297,11 @@ function CanvasArea() {
     return (
       <div className={styles.canvasHost}>
         <div className={styles.canvasRow}>{canvasColumn}</div>
-        {showEditReview && <EditReviewPanel />}
+        {showEditReview && (
+          <Suspense fallback={null}>
+            <EditReviewPanel />
+          </Suspense>
+        )}
         <CraftInspectorDock />
       </div>
     );
@@ -250,7 +322,9 @@ function CanvasArea() {
             minSize={isCompactReview ? '200px' : '260px'}
             maxSize={isCompactReview ? 75 : 64}
           >
-            <EditReviewPanel showInlineRules={isCompactReview} />
+            <Suspense fallback={null}>
+              <EditReviewPanel showInlineRules={isCompactReview} />
+            </Suspense>
           </QSplitPanel>
         )}
         {showSplitEditReview && (
@@ -267,7 +341,17 @@ function CanvasArea() {
         >
           <div className={styles.canvasRow}>
             {canvasColumn}
-            {!showSplitEditReview && <CraftInspectorDock topSlot={<TutorialPin />} />}
+            {!showSplitEditReview && (
+              <CraftInspectorDock
+                topSlot={
+                  tutorialActive ? (
+                    <Suspense fallback={null}>
+                      <TutorialPin />
+                    </Suspense>
+                  ) : undefined
+                }
+              />
+            )}
           </div>
         </QSplitPanel>
       </QSplitPane>
@@ -606,6 +690,12 @@ function StudioOverlays() {
     setCommandPaletteOpen: s.setCommandPaletteOpen,
   }));
 
+  const { active: tutorialActive, arrivalKey: tutorialArrivalKey, burst: tutorialBurst } = useTutorial();
+  // Once opened in a session, keep TutorialLayer mounted so the Finish card's file picker
+  // and confetti burst outlive finishTutorial() and open dialogs resolve tutorial-layer-host.
+  const showTutorialLayer =
+    tutorialActive || tutorialBurst !== null || !tutorialArrivalKey.startsWith('0:0:');
+
   const commandPaletteOpen = activeModal === 'commandPalette';
 
   useEffect(() => {
@@ -623,22 +713,82 @@ function StudioOverlays() {
 
   return (
     <>
-      {activeModal === 'images' && <IllustrationsDialog />}
-      {activeModal === 'pageDesign' && <BookPagesDialog />}
-      {bookshelfOpen && <BookshelfDialog />}
-      {activeModal === 'exportManuscript' && <ExportManuscriptDialog />}
-      {activeModal === 'preset' && <PresetDialog />}
-      {activeModal === 'replaceSource' && <ReplaceSourceDialog />}
-      {activeModal === 'assets' && <AssetsDialog />}
-      {settingsOpen && <SettingsDialog />}
-      {activeModal === 'splitBooks' && <SplitBooksDialog />}
-      {activeModal === 'signatures' && <SignaturesMapDialog />}
-      {commandPaletteOpen && <CommandPalette />}
-      {exportPreflightOpen && <ExportPreflightDialog />}
-      {activeModal === 'tutorialConfirm' && <TutorialConfirmDialog />}
-      {combineImportOpen && <CombineImportDialog />}
+      {activeModal === 'images' && (
+        <Suspense fallback={null}>
+          <IllustrationsDialog />
+        </Suspense>
+      )}
+      {activeModal === 'pageDesign' && (
+        <Suspense fallback={null}>
+          <BookPagesDialog />
+        </Suspense>
+      )}
+      {bookshelfOpen && (
+        <Suspense fallback={null}>
+          <BookshelfDialog />
+        </Suspense>
+      )}
+      {activeModal === 'exportManuscript' && (
+        <Suspense fallback={null}>
+          <ExportManuscriptDialog />
+        </Suspense>
+      )}
+      {activeModal === 'preset' && (
+        <Suspense fallback={null}>
+          <PresetDialog />
+        </Suspense>
+      )}
+      {activeModal === 'replaceSource' && (
+        <Suspense fallback={null}>
+          <ReplaceSourceDialog />
+        </Suspense>
+      )}
+      {activeModal === 'assets' && (
+        <Suspense fallback={null}>
+          <AssetsDialog />
+        </Suspense>
+      )}
+      {settingsOpen && (
+        <Suspense fallback={null}>
+          <SettingsDialog />
+        </Suspense>
+      )}
+      {activeModal === 'splitBooks' && (
+        <Suspense fallback={null}>
+          <SplitBooksDialog />
+        </Suspense>
+      )}
+      {activeModal === 'signatures' && (
+        <Suspense fallback={null}>
+          <SignaturesMapDialog />
+        </Suspense>
+      )}
+      {commandPaletteOpen && (
+        <Suspense fallback={null}>
+          <CommandPalette />
+        </Suspense>
+      )}
+      {exportPreflightOpen && (
+        <Suspense fallback={null}>
+          <ExportPreflightDialog />
+        </Suspense>
+      )}
+      {activeModal === 'tutorialConfirm' && (
+        <Suspense fallback={null}>
+          <TutorialConfirmDialog />
+        </Suspense>
+      )}
+      {combineImportOpen && (
+        <Suspense fallback={null}>
+          <CombineImportDialog />
+        </Suspense>
+      )}
       {pendingReplaceOpen && <ReplaceBookConfirmDialog />}
-      <TutorialLayer />
+      {showTutorialLayer && (
+        <Suspense fallback={null}>
+          <TutorialLayer />
+        </Suspense>
+      )}
       {spotlightActive && <SpotlightLayer />}
       <HoverTipLayer />
       <QToastStack toasts={toasts} onDismiss={dismissToast} onPauseChange={setToastsPaused} />
@@ -909,7 +1059,9 @@ function StudioShell() {
       {route === 'download' ? (
         <>
           <BareTopBar />
-          <DownloadView />
+          <Suspense fallback={null}>
+            <DownloadView />
+          </Suspense>
         </>
       ) : !ready ? (
         <>
@@ -1000,10 +1152,18 @@ function StudioShell() {
                 setLeftPaneOpen={setLeftPaneOpen}
                 fileDragActive={windowDragOver}
               />
-              <TutorialRail />
+              {tutorialStep !== null && (
+                <Suspense fallback={null}>
+                  <TutorialRail />
+                </Suspense>
+              )}
             </div>
 
-            <TutorialBottom />
+            {tutorialStep !== null && (
+              <Suspense fallback={null}>
+                <TutorialBottom />
+              </Suspense>
+            )}
 
             {isPhone && phoneKeyBarActive ? (
               <div className={styles.phoneBottomSlot}>

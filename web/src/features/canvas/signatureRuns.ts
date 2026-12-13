@@ -45,6 +45,17 @@ export interface BuildSignatureRunsOptions {
   clampToSourcePages?: boolean;
 }
 
+/** 1-based signature that holds 1-based `sheetNum`, or 0 when the sheet is outside the plan. */
+export function signatureOfSheet(plan: SignaturePlan | null | undefined, sheetNum: number): number {
+  if (!plan) return 0;
+  let last = 0;
+  for (let i = 0; i < plan.sheets_per_sig.length; i++) {
+    last += plan.sheets_per_sig[i];
+    if (sheetNum <= last) return sheetNum > 0 ? i + 1 : 0;
+  }
+  return 0;
+}
+
 /**
  * Walks a `SignaturePlan`'s gatherings in sheet order and derives each signature's sheet cursor,
  * physical slot classification (flyleaf / blank / text), source page list, and compact range label.

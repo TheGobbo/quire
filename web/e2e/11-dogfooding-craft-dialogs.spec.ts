@@ -221,7 +221,7 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
       mimeType: 'image/svg+xml',
       buffer: FULL_PAGE_SVG,
     });
-    await expect(page.getByTestId('book-pages-stage-paper').locator('img')).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByTestId('book-pages-artwork-frame')).toBeVisible({ timeout: 15_000 });
     await pageDialog.getByRole('button', { name: 'Close', exact: true }).click();
     await expect(pageDialog).toBeHidden();
 

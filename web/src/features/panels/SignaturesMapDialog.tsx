@@ -21,13 +21,19 @@ import {
 } from '@/ui';
 import studioStyles from '@/components/studio.module.css';
 import styles from './SignaturesMapDialog.module.css';
-import { buildSignatureRuns, type SignatureSlot } from '@/features/canvas/signatureRuns';
+import {
+  buildSignatureRuns,
+  signatureOfSheet,
+  type SignatureSlot,
+} from '@/features/canvas/signatureRuns';
 import {
   decodeOutputSide,
   encodeOutputSide,
   type PageRefFormatter,
   resolveSelectedPages,
 } from '@/features/canvas/spreadMath';
+
+export { signatureOfSheet } from '@/features/canvas/signatureRuns';
 
 type SlotKind = 'flyleaf' | 'blank' | 'text';
 
@@ -165,17 +171,6 @@ export function buildSignaturesMapSettingsSections(
   };
 
   return [gatheringsSection, blanksSection];
-}
-
-/** 1-based signature that holds 1-based `sheetNum`, or 0 when the sheet is outside the plan. */
-export function signatureOfSheet(plan: SignaturePlan | null | undefined, sheetNum: number): number {
-  if (!plan) return 0;
-  let last = 0;
-  for (let i = 0; i < plan.sheets_per_sig.length; i++) {
-    last += plan.sheets_per_sig[i];
-    if (sheetNum <= last) return sheetNum > 0 ? i + 1 : 0;
-  }
-  return 0;
 }
 
 function formatSlot(slot: SignatureSlot, labels: SlotLabels): SigSlot {

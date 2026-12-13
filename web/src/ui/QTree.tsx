@@ -121,6 +121,7 @@ export function QTree<N extends QTreeNode>({
 
   const [range, setRange] = useState(() => windowRange(offsets, 0, 0, OVERSCAN * 2));
   const offsetsRef = useRef(offsets);
+  const scrollRafRef = useRef<number | null>(null);
   const updateRange = useCallback(() => {
     const body = bodyRef.current;
     const scroller = scrollerRef.current;
@@ -158,11 +159,22 @@ export function QTree<N extends QTreeNode>({
       observer.observe(el);
     }
     if (scroller) observer.observe(scroller);
+    const onScroll = () => {
+      if (scrollRafRef.current !== null) return;
+      scrollRafRef.current = window.requestAnimationFrame(() => {
+        scrollRafRef.current = null;
+        updateRange();
+      });
+    };
     const target = scroller ?? window;
-    target.addEventListener('scroll', updateRange, { passive: true });
+    target.addEventListener('scroll', onScroll, { passive: true });
     return () => {
+      if (scrollRafRef.current !== null) {
+        window.cancelAnimationFrame(scrollRafRef.current);
+        scrollRafRef.current = null;
+      }
       observer.disconnect();
-      target.removeEventListener('scroll', updateRange);
+      target.removeEventListener('scroll', onScroll);
     };
   }, [updateRange]);
 

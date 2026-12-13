@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   type BrowserDraftStore,
+  closeBrowserDraftDb,
   createBrowserDraftStore,
   MAX_BROWSER_DRAFTS,
   releaseAllBrowserDocLocks,
@@ -27,7 +28,8 @@ import {
 } from '@/features/tutorial/progress';
 import { defaultTranslator } from '@/i18n';
 import { createStudioStore } from './createStudioStore';
-import type { StorageLike, StudioStore } from './types';
+import { COMPILED_PDF_CACHE_BYTE_CAP, storeCompiledPdf } from './runtimeHelpers';
+import type { CachedVolumeCompile, StorageLike, StudioStore } from './types';
 import { BASE_SIGNATURE_PLAN, makeTestVolumeSettings } from './testFixtures';
 import { createMockClient, makeChapter, makeEpubReport, makeFile } from './testHarness';
 
@@ -2133,6 +2135,7 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
       expect(browser.idb.ids('draft_snapshots')).toEqual([docId]);
 
       // Faulting IDB on Discard surfaces a storage warning toast instead of failing silently.
+      await closeBrowserDraftDb(browser.idb.asFactory);
       browser.idb.failNext('open', 'throw');
       s2().requestCloseProject();
       await s2().confirmPendingReplace();
@@ -3086,5 +3089,123 @@ describe('createStudioStore (boot concurrency & PDF fetch elision)', () => {
     } finally {
       handle.dispose();
     }
+  });
+
+  it('updates browser bookshelf incrementally on autosave without rescanning IDB, and falls back to full list when shelfUsage is null', async () => {
+    vi.useFakeTimers();
+    let exportedBytes = new Uint8Array([1, 2, 3, 4]);
+    const mockClient = createMockClient({
+      exportProjectArchive: vi.fn(async () => exportedBytes),
+    });
+    mockClient.info.capabilities.draftRecovery = true;
+    const { browser, browserDraftStore } = browserStorage();
+    browser.idb.seedEntry('doc-older', 'Older Book', new Uint8Array([9, 9]), 1_600_000_000);
+    const listSpy = vi.spyOn(browserDraftStore, 'list');
+
+    const handle = createStudioStore({
+      createClient: async () => mockClient,
+      browserDraftStore,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    try {
+      const state = () => handle.store.getState();
+      await state().connectClient();
+      expect(listSpy).toHaveBeenCalledTimes(1);
+      expect(state().shelfUsage).toEqual({
+        count: 1,
+        maxEntries: MAX_BROWSER_DRAFTS,
+        totalBytes: 2,
+      });
+
+      await state().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+      const docId = state().activeShelfDocId!;
+      await vi.advanceTimersByTimeAsync(1400);
+      await settle();
+
+      // Incremental upsert updated bookshelf and shelfUsage without calling list() again.
+      expect(listSpy).toHaveBeenCalledTimes(1);
+      expect(state().bookshelf.map((e) => e.id)).toEqual([docId, 'doc-older']);
+      expect(state().shelfUsage).toEqual({
+        count: 2,
+        maxEntries: MAX_BROWSER_DRAFTS,
+        totalBytes: 6,
+      });
+
+      // Subsequent edit autosave replaces the same entry in place and updates totalBytes.
+      exportedBytes = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]);
+      await state().updateTypography({ font_size_pt: 13 }, false);
+      await vi.advanceTimersByTimeAsync(1400);
+      await settle();
+      expect(listSpy).toHaveBeenCalledTimes(1);
+      expect(state().bookshelf.map((e) => e.id)).toEqual([docId, 'doc-older']);
+      expect(state().shelfUsage).toEqual({
+        count: 2,
+        maxEntries: MAX_BROWSER_DRAFTS,
+        totalBytes: 10,
+      });
+
+      // If shelfUsage is null (e.g. boot outage), autosave falls back to refreshShelfState().
+      handle.store.setState({ shelfUsage: null });
+      await state().updateTypography({ font_size_pt: 14 }, false);
+      await vi.advanceTimersByTimeAsync(1400);
+      await settle();
+      expect(listSpy).toHaveBeenCalledTimes(2);
+      expect(state().shelfUsage).toEqual({
+        count: 2,
+        maxEntries: MAX_BROWSER_DRAFTS,
+        totalBytes: 10,
+      });
+    } finally {
+      handle.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it('caps compiledByVol total cached PDF bytes per memory profile and evicts oldest non-current volumes first', () => {
+    const mib = 1024 * 1024;
+    const makeEntry = (sizeMib: number): CachedVolumeCompile => ({
+      diagnostics: {
+        total_pages: 10,
+        blank_verso_pages: [],
+        estimated_spine_mm: 1.0,
+        chapters: [],
+        short_trailing_pages: [],
+        widows_and_orphans: [],
+        image_warnings: [],
+        signature_plan: BASE_SIGNATURE_PLAN,
+        warnings: [],
+        structured_warnings: [],
+      },
+      compiledPdfBytes: { byteLength: sizeMib * mib } as unknown as Uint8Array,
+      activeSpreadPage: 1,
+    });
+
+    expect(COMPILED_PDF_CACHE_BYTE_CAP).toEqual({
+      low_memory: 64 * mib,
+      balanced: 192 * mib,
+      fast: 384 * mib,
+    });
+
+    // Balanced (192 MiB): two 100 MiB volumes exceed budget, so oldest vol 1 is evicted while current vol 2 stays.
+    const balancedRt = { compiledByVol: new Map<number, CachedVolumeCompile>() };
+    storeCompiledPdf(balancedRt, 1, makeEntry(100), 'balanced', false);
+    expect(Array.from(balancedRt.compiledByVol.keys())).toEqual([1]);
+    storeCompiledPdf(balancedRt, 2, makeEntry(100), 'balanced', false);
+    expect(Array.from(balancedRt.compiledByVol.keys())).toEqual([2]);
+
+    // Fast (384 MiB): three 100 MiB volumes fit; adding a fourth evicts oldest vol 1.
+    const fastRt = { compiledByVol: new Map<number, CachedVolumeCompile>() };
+    storeCompiledPdf(fastRt, 1, makeEntry(100), 'fast', false);
+    storeCompiledPdf(fastRt, 2, makeEntry(100), 'fast', false);
+    storeCompiledPdf(fastRt, 3, makeEntry(100), 'fast', false);
+    expect(Array.from(fastRt.compiledByVol.keys())).toEqual([1, 2, 3]);
+    storeCompiledPdf(fastRt, 4, makeEntry(100), 'fast', false);
+    expect(Array.from(fastRt.compiledByVol.keys())).toEqual([2, 3, 4]);
+
+    // A single volume larger than the cap evicts all older entries while retaining the active volume.
+    storeCompiledPdf(fastRt, 5, makeEntry(400), 'fast', false);
+    expect(Array.from(fastRt.compiledByVol.keys())).toEqual([5]);
   });
 });
