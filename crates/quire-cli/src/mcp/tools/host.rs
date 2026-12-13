@@ -55,8 +55,11 @@ impl McpServer {
             bytes,
             parsed.overwrite,
         )?;
-        if report.reloaded_session_fonts && self.cjk_fonts_loaded {
-            self.host.assets().load_cjk_fonts_into(&mut self.session);
+        if report.reloaded_session_fonts {
+            self.cjk_checked_state_version = None;
+            if self.cjk_fonts_loaded {
+                self.host.assets().load_cjk_fonts_into(&mut self.session);
+            }
         }
         if report.font_rev == self.synced_font_rev.wrapping_add(1) {
             self.synced_font_rev = report.font_rev;
@@ -128,6 +131,7 @@ impl McpServer {
         )?;
         if removed {
             if category == "fonts" {
+                self.cjk_checked_state_version = None;
                 if self.cjk_fonts_loaded {
                     self.host.assets().load_cjk_fonts_into(&mut self.session);
                 }
@@ -160,6 +164,7 @@ impl McpServer {
         let (reenabled, rev) =
             assets.reenable_quarantined_font(&mut self.session, &parsed.asset_id)?;
         if reenabled {
+            self.cjk_checked_state_version = None;
             if self.cjk_fonts_loaded {
                 self.host.assets().load_cjk_fonts_into(&mut self.session);
             }

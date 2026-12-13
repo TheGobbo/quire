@@ -6,6 +6,7 @@ import {
   closeModalPatch,
   commitTutorialProgress,
   isDownloadPathname,
+  trimCompiledVolumeCache,
   writeCompileLimitOverride,
   writeMemoryProfile,
   writeRibbonCollapsed,
@@ -202,9 +203,7 @@ export function createUiSlice(
 
   return {
     setMemoryProfile: (profile: MemoryProfile) => {
-      if (profile === 'low_memory') {
-        rt.compiledByVol.clear();
-      }
+      trimCompiledVolumeCache(rt.compiledByVol, profile, get().activeVolumeId);
       set({ memoryProfile: profile });
       writeMemoryProfile(deps.localStorage, profile);
       void get()

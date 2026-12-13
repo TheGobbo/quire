@@ -119,16 +119,6 @@
   border-radius: var(--q-radius-sm);
   scroll-margin-top: 72px;
   transition: background-color 120ms ease;
-  content-visibility: auto;
-  contain-intrinsic-size: auto 72px;
-}
-
-/* Hovered, focused, or active blocks release paint containment so the compact vertical
-   tool column and focus rings can extend cleanly outside a short paragraph's box. */
-.msBlock:hover,
-.msBlock:focus-within,
-.msBlockEditing {
-  content-visibility: visible;
 }
 
 .msBlock:hover {

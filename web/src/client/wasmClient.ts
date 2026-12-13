@@ -1113,8 +1113,26 @@ export class WasmWorkerQuireClient implements QuireClient {
     );
   }
 
-  getCompiledPdf(volumeId: number): Promise<Uint8Array> {
-    return this.call('getCompiledPdf', [volumeId]);
+  async getCompiledPdf(volumeId: number): Promise<Uint8Array> {
+    try {
+      return await this.call<Uint8Array>('getCompiledPdf', [volumeId]);
+    } catch (err) {
+      if (
+        err instanceof QuireError &&
+        err.code !== undefined &&
+        (FATAL_WASM_ERROR_CODES.has(err.code) || err.code === 'no_project')
+      ) {
+        throw err;
+      }
+      if (!this.worker || !this.initialized) {
+        throw err;
+      }
+    }
+    const { pdfBytes } = await this.compileBook(volumeId);
+    if (!pdfBytes) {
+      throw new Error('WASM worker did not return compiled PDF bytes');
+    }
+    return pdfBytes;
   }
 
   imposePdf(volumeId: number, signatureIndex?: number): Promise<ImposedOutput> {

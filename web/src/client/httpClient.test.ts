@@ -1843,4 +1843,184 @@ describe('LocalHttpQuireClient', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('skips fetching revoked download_url and rejects with no_project when closeProject races with exportProjectArchive or compileBook', async () => {
+    let releaseArchive!: () => void;
+    let releaseCompile!: () => void;
+    const downloadedUrls: string[] = [];
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/mcp') && init?.method === 'DELETE') {
+        return new Response(null, { status: 204 });
+      }
+      if (url.endsWith('/api/close')) {
+        return jsonResponse({ closed: true });
+      }
+      if (url.includes('/api/files/')) {
+        downloadedUrls.push(url);
+        return new Response('Not Found', { status: 404 });
+      }
+      const req = JSON.parse(String(init?.body ?? '{}')) as {
+        id: number;
+        method: string;
+        params?: { name?: string };
+      };
+      if (req.method === 'initialize') {
+        return jsonResponse({ jsonrpc: '2.0', id: req.id, result: {} }, 200, {
+          'Mcp-Session-Id': 'sid-close-race',
+        });
+      }
+      if (req.params?.name === 'save_project_archive') {
+        await new Promise<void>((resolve) => {
+          releaseArchive = resolve;
+        });
+        return jsonResponse({
+          jsonrpc: '2.0',
+          id: req.id,
+          result: {
+            content: [{ type: 'text', text: JSON.stringify({ download_url: '/api/files/revoked-archive.quire' }) }],
+          },
+        });
+      }
+      if (req.params?.name === 'compile_book') {
+        await new Promise<void>((resolve) => {
+          releaseCompile = resolve;
+        });
+        return jsonResponse({
+          jsonrpc: '2.0',
+          id: req.id,
+          result: {
+            content: [
+              {
+                type: 'text',
+                text: JSON.stringify({ total_pages: 10, download_url: '/api/files/revoked-vol-1.pdf' }),
+              },
+            ],
+          },
+        });
+      }
+      throw new Error(`Unexpected request: ${url} ${req.method}`);
+    });
+
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const client = makeClient();
+      await client.init();
+
+      const archiveP = client.exportProjectArchive();
+      const compileP = client.compileBook(1);
+      await Promise.resolve();
+      await Promise.resolve();
+
+      await client.closeProject();
+      releaseArchive();
+      releaseCompile();
+
+      await expect(archiveP).rejects.toMatchObject({ name: 'QuireError', code: 'no_project' });
+      await expect(compileP).rejects.toMatchObject({ name: 'QuireError', code: 'no_project' });
+      expect(downloadedUrls).toEqual([]);
+
+      await client.dispose();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('rethrows session_expired and network_error in getCompiledPdf, preserves cached PDF URLs on dry-run typography, and clears them on low_memory', async () => {
+    let compileCalls = 0;
+    let fileMode: 'ok' | 'expired' | 'network' = 'ok';
+    const expectedPdf = new Uint8Array([0x25, 0x50, 0x44, 0x46]);
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/mcp') && init?.method === 'DELETE') {
+        return new Response(null, { status: 204 });
+      }
+      if (url.includes('/api/files/')) {
+        if (fileMode === 'expired') return sessionExpiredResponse();
+        if (fileMode === 'network') throw new TypeError('Failed to fetch');
+        return new Response(expectedPdf, {
+          status: 200,
+          headers: { 'Content-Type': 'application/pdf' },
+        });
+      }
+      const req = JSON.parse(String(init?.body ?? '{}')) as {
+        id: number;
+        method: string;
+        params?: { name?: string };
+      };
+      if (req.method === 'initialize') {
+        return jsonResponse({ jsonrpc: '2.0', id: req.id, result: {} }, 200, {
+          'Mcp-Session-Id': `sid-pdf-${compileCalls}`,
+        });
+      }
+      if (req.params?.name === 'compile_book') {
+        compileCalls += 1;
+        return jsonResponse({
+          jsonrpc: '2.0',
+          id: req.id,
+          result: {
+            content: [
+              {
+                type: 'text',
+                text: JSON.stringify({
+                  total_pages: 8,
+                  download_url: `/api/files/compiled-${compileCalls}.pdf`,
+                }),
+              },
+            ],
+          },
+        });
+      }
+      return jsonResponse({
+        jsonrpc: '2.0',
+        id: req.id,
+        result: { content: [{ type: 'text', text: '{}' }] },
+      });
+    });
+
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const client = makeClient();
+      await client.init();
+
+      await client.compileBook(1, { fetchPdf: false });
+      expect(compileCalls).toBe(1);
+
+      // Dry-run typography preview must NOT invalidate cached compiled PDF URL.
+      await client.previewTypographyImpact(1, { font_size_pt: 12 });
+      const cached = await client.getCompiledPdf(1);
+      expect(Array.from(cached)).toEqual(Array.from(expectedPdf));
+      expect(compileCalls).toBe(1);
+
+      // network_error must be rethrown rather than falling back to compileBook.
+      fileMode = 'network';
+      await expect(client.getCompiledPdf(1)).rejects.toMatchObject({
+        name: 'QuireError',
+        code: 'network_error',
+      });
+      expect(compileCalls).toBe(1);
+
+      // session_expired must be rethrown rather than falling back to compileBook.
+      fileMode = 'expired';
+      await expect(client.getCompiledPdf(1)).rejects.toMatchObject({
+        name: 'QuireError',
+        code: 'session_expired',
+      });
+      expect(compileCalls).toBe(1);
+
+      // Re-cache and verify switching to low_memory clears cached PDF URLs.
+      fileMode = 'ok';
+      await client.compileBook(1, { fetchPdf: false });
+      expect(compileCalls).toBe(2);
+      await client.setMemoryProfile('low_memory');
+      await client.getCompiledPdf(1);
+      expect(compileCalls).toBe(3);
+
+      await client.dispose();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

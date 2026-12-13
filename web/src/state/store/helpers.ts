@@ -1012,10 +1012,48 @@ export function isCaliperOnlyPatch(patch: ImpositionPatch): boolean {
 }
 
 const MAX_CACHED_COMPILED_VOLS = 4;
+const MIB = 1024 * 1024;
+
+export const COMPILED_PDF_CACHE_BYTE_CAP: Record<MemoryProfile, number> = {
+  low_memory: 64 * MIB,
+  balanced: 192 * MIB,
+  fast: 384 * MIB,
+};
+
+/**
+ * Enforces the active memory profile's compiled-PDF cache policy on `cache`: clears cached
+ * volumes in `low_memory` mode, or evicts oldest non-active entries until total cached PDF bytes
+ * fit under `COMPILED_PDF_CACHE_BYTE_CAP[memoryProfile]`.
+ */
+export function trimCompiledVolumeCache(
+  cache: Map<number, CachedVolumeCompile>,
+  memoryProfile: MemoryProfile,
+  keepVolId?: number,
+): void {
+  if (memoryProfile === 'low_memory') {
+    cache.clear();
+    return;
+  }
+  const capBytes = COMPILED_PDF_CACHE_BYTE_CAP[memoryProfile] ?? COMPILED_PDF_CACHE_BYTE_CAP.balanced;
+  let totalBytes = 0;
+  for (const cached of cache.values()) {
+    totalBytes += cached.compiledPdfBytes?.byteLength ?? 0;
+  }
+  if (totalBytes <= capBytes) return;
+  // Map iterates oldest-first; drop oldest non-current volumes until total bytes fit under budget.
+  for (const [vid, cached] of cache) {
+    if (totalBytes <= capBytes) break;
+    if (vid === keepVolId) continue;
+    totalBytes -= cached.compiledPdfBytes?.byteLength ?? 0;
+    cache.delete(vid);
+  }
+}
 
 /**
  * Stores a volume's compiled diagnostics and PDF in a small LRU cache so switching volumes
- * does not discard an already-compiled book. Skips caching in `low_memory` mode or PDF projects.
+ * does not discard an already-compiled book. Skips caching in `low_memory` mode or PDF projects,
+ * and evicts the oldest non-current volume entries whenever total cached PDF bytes exceed the
+ * active memory profile's heap budget.
  */
 export function cacheCompiledVolume(
   cache: Map<number, CachedVolumeCompile>,
@@ -1035,4 +1073,5 @@ export function cacheCompiledVolume(
     if (oldest === undefined) break;
     cache.delete(oldest);
   }
+  trimCompiledVolumeCache(cache, memoryProfile, volId);
 }

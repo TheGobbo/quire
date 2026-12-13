@@ -81,7 +81,7 @@ Instead of a multi-step wizard, Quire uses a focused desktop studio workspace bu
 
 ## 5. Verification & Release Discipline
 
-- **Rust Core & Adapters (`make check-rust`):** `cargo fmt`, `cargo clippy --workspace --all-targets -- -D warnings` (run again on `quire-core` with `--features ts-rs,schemars`), workspace unit/integration tests (`quire-core`, `quire-import-epub`, `quire-import-docx`, `quire-wasm`, `quire-cli`, and the stubs under `crates/stubs`), `ts-rs` TypeScript contract generation check, and a `wasm32-unknown-unknown` typecheck (`cargo check`, no release build).
+- **Rust Core & Adapters (`make check-rust`):** `cargo fmt`, `cargo clippy --workspace --all-targets --features quire-core/ts-rs,quire-core/schemars -- -D warnings`, workspace unit/integration tests (`quire-core`, `quire-import-epub`, `quire-import-docx`, `quire-wasm`, `quire-cli`, and the stubs under `crates/stubs`), `ts-rs` TypeScript contract generation check, and a `wasm32-unknown-unknown` typecheck (`cargo check`, no release build).
 - **Frontend (`make check-web`):** Strict TypeScript build (`tsc -b`), Vitest unit test suite (`pnpm test:unit`), and ESLint (`pnpm lint`).
 - **Dual-Runtime E2E (`make e2e`):** Full Playwright suite executed against both the **Browser WASM** build and the embedded **Local Native** `quire` binary. It is a local gate: PR CI does not run it.
 - **Packaging:** Static Cloudflare Pages build + single-file native release binaries tagged with `YYYY.MM.DD`. `make wasm` and PR CI fail when `quire_wasm_bg.wasm` exceeds `24.50 MiB`, which keeps it under the Cloudflare Pages `25 MiB` per-file limit.

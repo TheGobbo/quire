@@ -1284,4 +1284,84 @@ describe('WasmWorkerQuireClient font quarantine', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('recompiles on getCompiledPdf cache miss without swallowing no_project, wasm_panic, or wasm_oom', async () => {
+    const pdfBytes = new Uint8Array([0x25, 0x50, 0x44, 0x46]);
+    let getPdfMode: 'hit' | 'miss' | 'no_project' | 'wasm_oom' | 'wasm_panic' = 'hit';
+    const workers: FakeWorker[] = [];
+
+    class FakeWorker {
+      onmessage: ((event: MessageEvent) => void) | null = null;
+      onerror: ((event: ErrorEvent) => void) | null = null;
+      readonly sent: PostedMessage[] = [];
+      constructor(_url: string | URL, _opts?: WorkerOptions) {
+        workers.push(this);
+      }
+      postMessage(data: PostedMessage) {
+        this.sent.push(data);
+        if (data.method === 'init') {
+          this.onmessage?.({ data: { id: data.id, ok: true, result: { version: '2026.12.01' } } } as MessageEvent);
+        } else if (data.method === 'getCompiledPdf') {
+          if (getPdfMode === 'hit') {
+            this.onmessage?.({ data: { id: data.id, ok: true, result: pdfBytes } } as MessageEvent);
+          } else if (getPdfMode === 'miss') {
+            this.onmessage?.({
+              data: { id: data.id, ok: false, error: 'volume has not been compiled yet', errorCode: 'invalid_input' },
+            } as MessageEvent);
+          } else {
+            this.onmessage?.({
+              data: { id: data.id, ok: false, error: `failure: ${getPdfMode}`, errorCode: getPdfMode },
+            } as MessageEvent);
+          }
+        } else if (data.method === 'compileBook') {
+          this.onmessage?.({
+            data: { id: data.id, ok: true, result: { diagnostics: { total_pages: 4 }, pdfBytes } },
+          } as MessageEvent);
+        }
+      }
+      terminate() {}
+    }
+
+    vi.stubGlobal('Worker', FakeWorker);
+    try {
+      const client = new WasmWorkerQuireClient();
+      await client.init();
+
+      // Cache hit returns directly without compiling.
+      expect(await client.getCompiledPdf(1)).toEqual(pdfBytes);
+      expect(workers[0].sent.filter((m) => m.method === 'compileBook')).toHaveLength(0);
+
+      // Cache miss falls back to compileBook.
+      getPdfMode = 'miss';
+      expect(await client.getCompiledPdf(1)).toEqual(pdfBytes);
+      expect(workers[0].sent.filter((m) => m.method === 'compileBook')).toHaveLength(1);
+
+      // no_project, wasm_oom, and wasm_panic rethrow without falling back to compileBook.
+      getPdfMode = 'no_project';
+      await expect(client.getCompiledPdf(1)).rejects.toMatchObject({
+        name: 'QuireError',
+        code: 'no_project',
+      });
+      expect(workers[0].sent.filter((m) => m.method === 'compileBook')).toHaveLength(1);
+
+      getPdfMode = 'wasm_oom';
+      await expect(client.getCompiledPdf(1)).rejects.toMatchObject({
+        name: 'QuireError',
+        code: 'wasm_oom',
+      });
+      expect(workers[0].sent.filter((m) => m.method === 'compileBook')).toHaveLength(1);
+
+      // Respawn after OOM and verify wasm_panic also rethrows without fallback.
+      getPdfMode = 'wasm_panic';
+      await expect(client.getCompiledPdf(1)).rejects.toMatchObject({
+        name: 'QuireError',
+        code: 'wasm_panic',
+      });
+      expect(workers[1].sent.filter((m) => m.method === 'compileBook')).toHaveLength(0);
+
+      await client.dispose();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

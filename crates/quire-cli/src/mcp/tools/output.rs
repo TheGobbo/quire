@@ -14,7 +14,9 @@ use quire_core::export::{
     ExportManuscriptArgs, ExportManuscriptFormat, ExportScope, MAX_PRESET_JSON_BYTES,
 };
 use quire_core::slugify_ascii;
-use quire_core::typeset::PreviewFormat;
+use quire_core::typeset::{
+    PreviewFormat, preset_json_cjk_requirements, typography_patch_needs_cjk_fonts,
+};
 
 use crate::mcp::args::{
     ApplyPresetMcpArgs, CompileBookMcpArgs, ExportManuscriptMcpArgs, ExportPresetMcpArgs,
@@ -52,7 +54,8 @@ impl McpServer {
             out
         };
         let extra_refs: Vec<&str> = extra_fams.iter().map(String::as_str).collect();
-        self.ensure_cjk_fonts_if_needed(&extra_refs);
+        let patch_needs_cjk = typography_patch_needs_cjk_fonts(&patch);
+        self.ensure_cjk_fonts_if_needed(&extra_refs, patch_needs_cjk);
         let host = dry_run.then(|| Arc::clone(&self.host));
         let _font_guard = host.as_ref().map(|h| {
             h.assets()
@@ -92,7 +95,7 @@ impl McpServer {
         args: &Value,
     ) -> Result<Value, McpToolError> {
         let parsed: NudgeTrailingPagesArgs = parse_args(args)?;
-        self.ensure_cjk_fonts_if_needed(&[]);
+        self.ensure_cjk_fonts_if_needed(&[], false);
         let host = Arc::clone(&self.host);
         let _font_guard =
             host.assets()
@@ -124,7 +127,7 @@ impl McpServer {
         let format = parsed.format;
         let volume_id = parsed.volume_id;
 
-        self.ensure_cjk_fonts_if_needed(&[]);
+        self.ensure_cjk_fonts_if_needed(&[], false);
         let host = Arc::clone(&self.host);
         let _font_guard = host
             .assets()
@@ -272,7 +275,7 @@ impl McpServer {
             false,
             "use the returned download_url",
         )?;
-        self.ensure_cjk_fonts_if_needed(&[]);
+        self.ensure_cjk_fonts_if_needed(&[], false);
         let host = Arc::clone(&self.host);
         let _font_guard = host
             .assets()
@@ -356,7 +359,7 @@ impl McpServer {
             true,
             "download via returned download_url",
         )?;
-        self.ensure_cjk_fonts_if_needed(&[]);
+        self.ensure_cjk_fonts_if_needed(&[], false);
         let host = Arc::clone(&self.host);
         let _font_guard = host
             .assets()
@@ -443,7 +446,7 @@ impl McpServer {
         )?;
         let volume_id = parsed.volume_id;
         let imposed_sheet = parsed.imposed_sheet;
-        self.ensure_cjk_fonts_if_needed(&[]);
+        self.ensure_cjk_fonts_if_needed(&[], false);
         let host = Arc::clone(&self.host);
         let _font_guard = host
             .assets()
@@ -497,7 +500,7 @@ impl McpServer {
             true,
             "download via returned download_url",
         )?;
-        self.ensure_cjk_fonts_if_needed(&[]);
+        self.ensure_cjk_fonts_if_needed(&[], false);
         let modified_utc = parsed.modified_utc.or_else(current_utc_rfc3339);
         let core_args = ExportManuscriptArgs {
             format: parsed.format,
@@ -687,13 +690,14 @@ impl McpServer {
                 })?
             }
         };
-        let out = self.run_json_command(CoreCommand::ApplyPreset(ApplyPresetArgs {
+        let (preset_fams, preset_needs_cjk) = preset_json_cjk_requirements(&preset_json);
+        let preset_fam_refs: Vec<&str> = preset_fams.iter().map(String::as_str).collect();
+        self.ensure_cjk_fonts_if_needed(&preset_fam_refs, preset_needs_cjk);
+        self.run_json_command(CoreCommand::ApplyPreset(ApplyPresetArgs {
             preset_json,
             volume_id: parsed.volume_id,
             apply_direction: parsed.apply_direction,
-        }))?;
-        self.ensure_cjk_fonts_if_needed(&[]);
-        Ok(out)
+        }))
     }
 
     pub(super) fn tool_generate_calibration_sheet(

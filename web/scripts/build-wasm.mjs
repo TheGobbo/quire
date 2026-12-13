@@ -162,10 +162,6 @@ if (cacheHit) {
     const reason = missing
       ? '`wasm-opt` (Binaryen) was not found in PATH'
       : `\`wasm-opt --version\` failed (${checkWasmOpt.error?.message || checkWasmOpt.stderr?.trim() || `exit ${checkWasmOpt.status}`})`;
-    if (requireWasmOpt) {
-      console.error(`[quire-wasm] ERROR: ${reason}, and QUIRE_REQUIRE_WASM_OPT=1 is set.`);
-      process.exit(1);
-    }
     console.log(
       `[quire-wasm] ${reason}; skipping -Oz optimization (Cloudflare Pages deploys install Binaryen).`,
     );

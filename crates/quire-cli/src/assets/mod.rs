@@ -235,6 +235,8 @@ struct CachedFontMeta {
 pub struct AssetLibrary {
     root: PathBuf,
     system_fonts: SystemFontsSource,
+    #[cfg(test)]
+    test_cjk_fonts: Mutex<Option<Arc<FontRegistry>>>,
     quarantine: FontQuarantineStore,
     font_rev_fast: AtomicU64,
     craft_rev_fast: AtomicU64,
@@ -321,12 +323,35 @@ impl AssetLibrary {
         Self {
             root,
             system_fonts,
+            #[cfg(test)]
+            test_cjk_fonts: Mutex::new(None),
             quarantine: FontQuarantineStore::open(quarantine_path),
             font_rev_fast: AtomicU64::new(1),
             craft_rev_fast: AtomicU64::new(0),
             state: RwLock::new(AssetLibraryState::new(max_history_entries)),
             font_meta_cache: Mutex::new(HashMap::new()),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_cjk_fonts(&self, cjk: Arc<FontRegistry>) {
+        *self
+            .test_cjk_fonts
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(cjk);
+    }
+
+    fn resolve_cjk_fonts(&self) -> Option<Arc<FontRegistry>> {
+        #[cfg(test)]
+        if let Some(cjk) = self
+            .test_cjk_fonts
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+        {
+            return Some(cjk);
+        }
+        self.system_fonts.cjk_fonts()
     }
 
     /// Records the session's active non-bundled fonts referenced by `volume_id` (plus any
@@ -423,7 +448,7 @@ impl AssetLibrary {
         }
         let base_fonts = self.system_fonts.base_fonts();
         let _ = session.add_shared_fonts(&base_fonts);
-        if include_cjk && let Some(cjk_fonts) = self.system_fonts.cjk_fonts() {
+        if include_cjk && let Some(cjk_fonts) = self.resolve_cjk_fonts() {
             let _ = session.add_shared_fonts(&cjk_fonts);
         }
         Ok(())
@@ -444,7 +469,7 @@ impl AssetLibrary {
 
     /// Attaches the lazy CJK system font tier to `session` when backed by host system fonts.
     pub fn load_cjk_fonts_into(&self, session: &mut QuireSession) -> usize {
-        let Some(cjk_fonts) = self.system_fonts.cjk_fonts() else {
+        let Some(cjk_fonts) = self.resolve_cjk_fonts() else {
             return 0;
         };
         session.add_shared_fonts(&cjk_fonts)
@@ -588,90 +613,7 @@ impl AssetLibrary {
         overwrite: bool,
     ) -> Result<InstalledFontsReport, HostOpError> {
         if raw_filename.to_ascii_lowercase().ends_with(".zip") || is_zip_bytes(&bytes) {
-            let extracted = extract_font_upload_zip(&bytes)?;
-            let mut prepared: Vec<(String, Vec<u8>)> = Vec::with_capacity(extracted.fonts.len());
-            let mut faces_added = 0usize;
-            for font in extracted.fonts {
-                let faces = validate_font_upload(&font.bytes)?;
-                faces_added = faces_added.saturating_add(faces);
-                prepared.push((font.filename, font.bytes));
-            }
-
-            let mut st = self.write_state();
-            let dst_dir = self.root.join("fonts");
-            let mut stored_names = Vec::new();
-            let mut existing_paths: Vec<Option<PathBuf>> = Vec::with_capacity(prepared.len());
-            for (safe_name, _) in &prepared {
-                let existing = find_colliding_font_file(&dst_dir, safe_name)?;
-                if let Some(ref existing_path) = existing {
-                    stored_names.push(stored_file_name(existing_path, safe_name));
-                }
-                existing_paths.push(existing);
-            }
-            check_font_conflicts(&stored_names, overwrite)?;
-            let existed_any = !stored_names.is_empty();
-
-            fs::create_dir_all(&dst_dir)
-                .map_err(|e| HostOpError::io(format!("create fonts dir: {e}")))?;
-            let mut written_paths: Vec<PathBuf> = Vec::with_capacity(prepared.len());
-            let mut filenames: Vec<String> = Vec::with_capacity(prepared.len());
-            let mut saved_paths: Vec<String> = Vec::with_capacity(prepared.len());
-            for ((safe_name, font_bytes), old_opt) in prepared.iter().zip(existing_paths) {
-                let old_digest = old_opt
-                    .as_ref()
-                    .and_then(|p| fs::read(p).ok())
-                    .map(|b| font_bytes_digest(&b));
-                let new_digest = font_bytes_digest(font_bytes);
-                let dst = dst_dir.join(safe_name);
-                if let Err(err) = atomic_write(&dst, font_bytes) {
-                    if !existed_any {
-                        for prev in &written_paths {
-                            let _ = fs::remove_file(prev);
-                        }
-                    }
-                    return Err(err);
-                }
-                if let Some(old_path) = old_opt {
-                    remove_superseded_file(&dst_dir, &old_path, safe_name);
-                }
-                if let Some(ref replaced) = old_digest
-                    && replaced != &new_digest
-                {
-                    let _ = self.quarantine.remove_matching(replaced);
-                }
-                written_paths.push(dst.clone());
-                filenames.push(safe_name.clone());
-                saved_paths.push(dst.display().to_string());
-            }
-
-            st.font_rev = st.font_rev.wrapping_add(1);
-            if st.font_rev == 0 {
-                st.font_rev = 1;
-            }
-            let new_rev = st.font_rev;
-            self.font_rev_fast.store(new_rev, Ordering::Release);
-            self.invalidate_font_meta_cache();
-
-            if existed_any {
-                self.reload_session_fonts_locked(session, false)?;
-            } else {
-                let quarantined = self.quarantine.quarantined_digests();
-                for (safe_name, font_bytes) in prepared {
-                    if quarantined.contains(&font_bytes_digest(&font_bytes)) {
-                        continue;
-                    }
-                    let _ = session.add_user_font_bytes(safe_name, font_bytes);
-                }
-            }
-
-            return Ok(InstalledFontsReport {
-                filenames,
-                saved_paths,
-                faces_added,
-                skipped_variable_count: extracted.skipped_variable_count,
-                font_rev: new_rev,
-                reloaded_session_fonts: existed_any,
-            });
+            return self.install_font_zip_with_writer(session, bytes, overwrite, atomic_write);
         }
 
         let (saved_path, faces_added, font_rev, reloaded_session_fonts) =
@@ -688,6 +630,102 @@ impl AssetLibrary {
             skipped_variable_count: 0,
             font_rev,
             reloaded_session_fonts,
+        })
+    }
+
+    fn install_font_zip_with_writer(
+        &self,
+        session: &mut QuireSession,
+        bytes: Vec<u8>,
+        overwrite: bool,
+        mut write_fn: impl FnMut(&Path, &[u8]) -> Result<(), HostOpError>,
+    ) -> Result<InstalledFontsReport, HostOpError> {
+        let extracted = extract_font_upload_zip(&bytes)?;
+        let mut prepared: Vec<(String, Vec<u8>)> = Vec::with_capacity(extracted.fonts.len());
+        let mut faces_added = 0usize;
+        for font in extracted.fonts {
+            let faces = validate_font_upload(&font.bytes)?;
+            faces_added = faces_added.saturating_add(faces);
+            prepared.push((font.filename, font.bytes));
+        }
+
+        let mut st = self.write_state();
+        let dst_dir = self.root.join("fonts");
+        let mut stored_names = Vec::new();
+        let mut existing_paths: Vec<Option<PathBuf>> = Vec::with_capacity(prepared.len());
+        for (safe_name, _) in &prepared {
+            let existing = find_colliding_font_file(&dst_dir, safe_name)?;
+            if let Some(ref existing_path) = existing {
+                stored_names.push(stored_file_name(existing_path, safe_name));
+            }
+            existing_paths.push(existing);
+        }
+        check_font_conflicts(&stored_names, overwrite)?;
+        let existed_any = !stored_names.is_empty();
+
+        fs::create_dir_all(&dst_dir)
+            .map_err(|e| HostOpError::io(format!("create fonts dir: {e}")))?;
+        let mut written_paths: Vec<PathBuf> = Vec::with_capacity(prepared.len());
+        let mut filenames: Vec<String> = Vec::with_capacity(prepared.len());
+        let mut saved_paths: Vec<String> = Vec::with_capacity(prepared.len());
+        for ((safe_name, font_bytes), old_opt) in prepared.iter().zip(existing_paths) {
+            let old_digest = old_opt
+                .as_ref()
+                .and_then(|p| fs::read(p).ok())
+                .map(|b| font_bytes_digest(&b));
+            let new_digest = font_bytes_digest(font_bytes);
+            let dst = dst_dir.join(safe_name);
+            if let Err(err) = write_fn(&dst, font_bytes) {
+                if !existed_any {
+                    for prev in &written_paths {
+                        let _ = fs::remove_file(prev);
+                    }
+                }
+                if !written_paths.is_empty() {
+                    self.invalidate_font_meta_cache();
+                }
+                return Err(err);
+            }
+            if let Some(old_path) = old_opt {
+                remove_superseded_file(&dst_dir, &old_path, safe_name);
+            }
+            if let Some(ref replaced) = old_digest
+                && replaced != &new_digest
+            {
+                let _ = self.quarantine.remove_matching(replaced);
+            }
+            written_paths.push(dst.clone());
+            filenames.push(safe_name.clone());
+            saved_paths.push(dst.display().to_string());
+        }
+
+        st.font_rev = st.font_rev.wrapping_add(1);
+        if st.font_rev == 0 {
+            st.font_rev = 1;
+        }
+        let new_rev = st.font_rev;
+        self.font_rev_fast.store(new_rev, Ordering::Release);
+        self.invalidate_font_meta_cache();
+
+        if existed_any {
+            self.reload_session_fonts_locked(session, false)?;
+        } else {
+            let quarantined = self.quarantine.quarantined_digests();
+            for (safe_name, font_bytes) in prepared {
+                if quarantined.contains(&font_bytes_digest(&font_bytes)) {
+                    continue;
+                }
+                let _ = session.add_user_font_bytes(safe_name, font_bytes);
+            }
+        }
+
+        Ok(InstalledFontsReport {
+            filenames,
+            saved_paths,
+            faces_added,
+            skipped_variable_count: extracted.skipped_variable_count,
+            font_rev: new_rev,
+            reloaded_session_fonts: existed_any,
         })
     }
 
@@ -1417,5 +1455,88 @@ fn guess_mime(path: &Path) -> &'static str {
         Some("gif") => "image/gif",
         Some("webp") => "image/webp",
         _ => "application/octet-stream",
+    }
+}
+
+#[cfg(test)]
+mod font_cache_tests {
+    use std::io::{Cursor, Write as _};
+
+    use super::system_fonts::BUNDLED_LIBERATION_SERIF;
+    use super::*;
+
+    fn build_font_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut buf = Cursor::new(Vec::new());
+        {
+            let mut zip = zip::ZipWriter::new(&mut buf);
+            let opts = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            for (name, bytes) in entries {
+                zip.start_file(*name, opts).unwrap();
+                zip.write_all(bytes).unwrap();
+            }
+            zip.finish().unwrap();
+        }
+        buf.into_inner()
+    }
+
+    #[test]
+    fn zip_font_overwrite_partial_write_error_invalidates_font_meta_cache() {
+        let regular = BUNDLED_LIBERATION_SERIF[0];
+        let bold = BUNDLED_LIBERATION_SERIF[2];
+        let tmp =
+            std::env::temp_dir().join(format!("quire-zip-cache-invalidate-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let lib = AssetLibrary::with_system_fonts(tmp.clone(), Arc::new(FontRegistry::new()));
+        let mut session = QuireSession::new();
+
+        lib.install_font_bytes(&mut session, "FontA.ttf", regular.to_vec(), false)
+            .unwrap();
+        lib.install_font_bytes(&mut session, "FontB.ttf", regular.to_vec(), false)
+            .unwrap();
+
+        let before = lib.list();
+        let old_digest_a = before.font_digests["FontA.ttf"].clone();
+        assert_eq!(old_digest_a, font_bytes_digest(regular));
+        assert!(
+            !lib.font_meta_cache
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .is_empty(),
+            "list() must populate font_meta_cache"
+        );
+
+        let zip_bytes = build_font_zip(&[("FontA.ttf", bold), ("FontB.ttf", bold)]);
+        let err = lib
+            .install_font_zip_with_writer(&mut session, zip_bytes, true, |dst, data| {
+                if dst.file_name().and_then(|n| n.to_str()) == Some("FontB.ttf") {
+                    Err(HostOpError::io("simulated write failure on second font"))
+                } else {
+                    atomic_write(dst, data)
+                }
+            })
+            .expect_err("second font write failure must return error");
+        assert!(err.contains("simulated write failure"));
+
+        assert!(
+            lib.font_meta_cache
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .is_empty(),
+            "partial ZIP overwrite failure must invalidate font_meta_cache"
+        );
+        let after = lib.list();
+        assert_eq!(
+            after.font_digests["FontA.ttf"],
+            font_bytes_digest(bold),
+            "listing after partial ZIP overwrite error must read updated FontA.ttf digest"
+        );
+        assert_eq!(
+            after.font_digests["FontB.ttf"],
+            font_bytes_digest(regular),
+            "unwritten FontB.ttf must keep its original digest"
+        );
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

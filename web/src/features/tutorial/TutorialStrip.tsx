@@ -1,4 +1,4 @@
-import { type RefObject, useLayoutEffect, useRef } from 'react';
+import { type RefObject, useEffect, useLayoutEffect, useRef } from 'react';
 import { useI18n } from '@/i18n';
 import { IMPORT_ACCEPT } from '@/state/store/helpers';
 import { useStudioSelector } from '@/state/studioStore';
@@ -36,10 +36,13 @@ function usePublishedDockBottom(ref: RefObject<HTMLElement | null>, on: boolean)
  */
 function TutorialStrip({ layered }: { layered: boolean }) {
   const { t } = useI18n();
-  const { state, actions, phone, expanded, expand } = useTutorial();
+  const { state, actions, phone, expanded, expand, notifySurfaceMount } = useTutorial();
   const ref = useRef<HTMLDivElement | null>(null);
   useTopLayer(ref, layered, 0);
   usePublishedDockBottom(ref, layered);
+  useEffect(() => {
+    notifySurfaceMount();
+  }, [expanded, notifySurfaceMount]);
   return (
     <div
       ref={ref}
@@ -85,15 +88,19 @@ export function TutorialBottom() {
 }
 
 /**
- * Always mounted, so open dialogs keep it usable: the ring, the strip at a dialog's foot, the
- * finish celebration, and the Finish card's file picker, which must outlive the tutorial it closes.
+ * Hosted inside the always-mounted `tutorial-layer-host` container so open dialogs keep it usable:
+ * the ring, the strip at a dialog's foot, the finish celebration, and the Finish card's file
+ * picker, which must outlive the tutorial it closes.
  */
 export function TutorialLayer() {
   const { t } = useI18n();
-  const { placement, pickerRef, burst, endBurst } = useTutorial();
+  const { placement, pickerRef, burst, endBurst, notifySurfaceMount } = useTutorial();
   const importDroppedFiles = useStudioSelector((s) => s.importDroppedFiles);
+  useEffect(() => {
+    notifySurfaceMount();
+  }, [notifySurfaceMount]);
   return (
-    <div data-testid="tutorial-layer-host">
+    <>
       <TutorialRing />
       {burst !== null && <TutorialBurst key={burst} onDone={endBurst} />}
       {placement.surface === 'strip' && placement.stripLayer && <TutorialStrip layered />}
@@ -111,6 +118,6 @@ export function TutorialLayer() {
           e.target.value = '';
         }}
       />
-    </div>
+    </>
   );
 }

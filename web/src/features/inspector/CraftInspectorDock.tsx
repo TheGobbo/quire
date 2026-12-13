@@ -1,13 +1,10 @@
-import { lazy, type ReactNode, Suspense, useCallback, useEffect, useRef } from 'react';
+import { type ReactNode, useCallback, useEffect, useRef } from 'react';
 import { useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
 import { modalDialogOpen, QButton, QSheet, useBackDismiss, usePhoneLayout } from '@/ui';
 import { Ruler, X } from '@/ui/icons';
+import { InspectorBody } from './InspectorBody';
 import styles from './Inspector.module.css';
-
-const InspectorBody = lazy(() =>
-  import('./InspectorBody').then((m) => ({ default: m.InspectorBody })),
-);
 
 /**
  * Craft Inspector right-hand workspace dock on desktop/tablet/short-landscape and full-screen
@@ -113,9 +110,7 @@ export function CraftInspectorDock({ topSlot }: { topSlot?: ReactNode }) {
         testId="craft-inspector"
         bodyScrollable={false}
       >
-        <Suspense fallback={null}>
-          <InspectorBody phoneMode />
-        </Suspense>
+        <InspectorBody phoneMode />
       </QSheet>
     );
   }
@@ -143,9 +138,7 @@ export function CraftInspectorDock({ topSlot }: { topSlot?: ReactNode }) {
           onClick={closeDock}
         />
       </div>
-      <Suspense fallback={null}>
-        <InspectorBody />
-      </Suspense>
+      <InspectorBody />
     </aside>
   );
 }

@@ -7,7 +7,9 @@ use quire_core::error::SessionError;
 use quire_core::importer::{
     AppendOptions, CombineOptions, ImporterRegistry, MAX_COMBINE_FILES, MAX_COMBINE_INPUT_BYTES,
 };
-use quire_core::session::{ApplyReplaceManuscriptArgs, ReplaceManuscriptStageOptions};
+use quire_core::session::{
+    ApplyReplaceManuscriptArgs, ReplaceManuscriptStageOptions, StructureReport,
+};
 use quire_import_docx::DocxImporter;
 use quire_import_epub::{EpubImporter, HtmlImporter};
 
@@ -31,8 +33,9 @@ pub(crate) fn full_importer_registry() -> ImporterRegistry {
 }
 
 impl McpServer {
-    /// Resets per-project adapter state after a tool replaced the open project.
-    fn finish_project_open(&mut self, bookshelf_id: Option<String>) {
+    /// Resets per-project adapter state after a tool replaced the open project and refreshes
+    /// `report.loaded_font_families` if lazy CJK system fonts were newly attached.
+    fn finish_project_open(&mut self, bookshelf_id: Option<String>, report: &mut StructureReport) {
         self.active_bookshelf_id = bookshelf_id;
         self.cached_source_pdf_token = None;
         self.cjk_checked_state_version = None;
@@ -41,7 +44,9 @@ impl McpServer {
             .assets()
             .load_craft_assets_into(&mut self.session, &mut self.library_craft_ids);
         self.synced_craft_rev = craft_rev;
-        self.ensure_cjk_fonts_if_needed(&[]);
+        if self.ensure_cjk_fonts_if_needed(&[], false) {
+            report.loaded_font_families = self.session.font_families();
+        }
     }
 
     pub(super) fn tool_import_source(
@@ -51,13 +56,13 @@ impl McpServer {
     ) -> Result<Value, McpToolError> {
         let parsed: ImportSourceMcpArgs = parse_args(args)?;
         let (filename_opt, bytes) = parsed.input.resolve_bytes_opt(http_ctx, None)?;
-        let report = self.session.import_with_registry_and_policy(
+        let mut report = self.session.import_with_registry_and_policy(
             &full_importer_registry(),
             filename_opt.as_deref(),
             bytes,
             parsed.structure_policy.unwrap_or_default(),
         )?;
-        self.finish_project_open(None);
+        self.finish_project_open(None, &mut report);
         to_json(report)
     }
 
@@ -75,7 +80,7 @@ impl McpServer {
             structure_policy: parsed.structure_policy.unwrap_or_default(),
         };
         let registry = full_importer_registry();
-        let report = match (parsed.files, has_bundle) {
+        let mut report = match (parsed.files, has_bundle) {
             (Some(_), true) | (None, false) => {
                 return Err(McpToolError::invalid_input(
                     "pass exactly one of 'files' or a Stored '.zip' bundle",
@@ -155,7 +160,7 @@ impl McpServer {
                 )?
             }
         };
-        self.finish_project_open(None);
+        self.finish_project_open(None, &mut report);
         to_json(report)
     }
 
@@ -167,7 +172,7 @@ impl McpServer {
         let parsed: AppendManuscriptMcpArgs = parse_args(args)?;
         let (filename_opt, bytes) = parsed.input.resolve_bytes_opt(http_ctx, None)?;
         let registry = full_importer_registry();
-        let report = self.session.append_manuscript_with_registry(
+        let mut report = self.session.append_manuscript_with_registry(
             &registry,
             filename_opt.as_deref(),
             bytes,
@@ -178,7 +183,9 @@ impl McpServer {
                 structure_policy: parsed.structure_policy.unwrap_or_default(),
             },
         )?;
-        self.ensure_cjk_fonts_if_needed(&[]);
+        if self.ensure_cjk_fonts_if_needed(&[], false) {
+            report.loaded_font_families = self.session.font_families();
+        }
         to_json(report)
     }
 
@@ -213,8 +220,10 @@ impl McpServer {
             .session
             .execute(CoreCommand::ApplyReplaceManuscript(parsed))?
         {
-            CoreOutput::Structure(report) => {
-                self.ensure_cjk_fonts_if_needed(&[]);
+            CoreOutput::Structure(mut report) => {
+                if self.ensure_cjk_fonts_if_needed(&[], false) {
+                    report.loaded_font_families = self.session.font_families();
+                }
                 to_json(report)
             }
             _ => unreachable!(),
@@ -255,7 +264,7 @@ impl McpServer {
             true,
             "use the returned download_url",
         )?;
-        self.ensure_cjk_fonts_if_needed(&[]);
+        self.ensure_cjk_fonts_if_needed(&[], false);
         let exported = self
             .session
             .export_project_archive_with_options(parsed.include_system_fonts)?;
@@ -290,8 +299,8 @@ impl McpServer {
     ) -> Result<Value, McpToolError> {
         let parsed: FileOnlyMcpArgs = parse_args(args)?;
         let (_, bytes) = parsed.input.resolve_bytes(http_ctx, "project.quire")?;
-        let report = self.session.load_project_archive(&bytes)?;
-        self.finish_project_open(None);
+        let mut report = self.session.load_project_archive(&bytes)?;
+        self.finish_project_open(None, &mut report);
         to_json(report)
     }
 
@@ -318,12 +327,12 @@ impl McpServer {
 
     pub(super) fn tool_open_from_bookshelf(&mut self, args: &Value) -> Result<Value, McpToolError> {
         let parsed: OpenFromBookshelfMcpArgs = parse_args(args)?;
-        let report = self.host.bookshelf().open(
+        let mut report = self.host.bookshelf().open(
             &mut self.session,
             &parsed.project_id,
             parsed.checkpoint.as_deref(),
         )?;
-        self.finish_project_open(Some(parsed.project_id));
+        self.finish_project_open(Some(parsed.project_id), &mut report);
         to_json(report)
     }
 
