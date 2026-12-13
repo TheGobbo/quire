@@ -64,10 +64,17 @@
   gap: 4px;
 }
 
+/* Two selects side by side in equal columns while each shows its whole value; when they do not
+   fit, each takes the whole row. */
 .policyGrid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  display: flex;
+  flex-wrap: wrap;
   gap: 10px;
+}
+
+.policyGrid > * {
+  flex: 1 1 0;
+  min-width: max-content;
 }
 
 .hint {
@@ -228,8 +235,9 @@
 }
 
 @media (max-width: 560px) {
-  .policyGrid {
-    grid-template-columns: minmax(0, 1fr);
+  .policyGrid > * {
+    flex-basis: 100%;
+    min-width: 0;
   }
 }
 
