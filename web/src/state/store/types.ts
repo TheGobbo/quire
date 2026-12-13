@@ -914,7 +914,7 @@ export interface StoreInternals {
   refreshQuickPreview: (volId: number, nodeId: number | null) => Promise<void>;
   /**
    * Resolves when the running preview render loop ends, follow-up renders included: at once when
-   * none runs, and early when the store is disposed or the project changes while it waits.
+   * none runs, and after the render in hand when the store is disposed while it waits.
    */
   previewSettled: () => Promise<void>;
   scheduleQuickPreview: (volId: number, nodeId: number | null, delayMs?: number) => void;

@@ -131,7 +131,8 @@ export function createUiSlice(
    * after Close, so it carries the preview busy signal (status bar, progress thread, canvas card)
    * from Close until the new pages are in, an engine reply still in flight included. The signal
    * goes up only when the wait passes `DEFERRED_PREVIEW_BUSY_DELAY_MS`, so a quick refresh never
-   * flashes it, and it always comes down when the refresh settles.
+   * flashes it, and it always comes down when the refresh settles. A book closed before then never
+   * raises it; one closed after keeps it until the render in hand returns.
    */
   const flushDeferredPreview = () => {
     const owed = rt.pendingPreviewRefresh || rt.typoInFlight || rt.typoPendingByVol.size > 0;
@@ -148,7 +149,7 @@ export function createUiSlice(
     })();
     // A settled refresh clears the timer in a microtask, before any timer can fire.
     const timer = globalThis.setTimeout(() => {
-      if (rt.disposed) return;
+      if (rt.disposed || get().projectGen !== gen) return;
       void h.withBusy(deps.i18n.t('busy.preview'), () => refresh, 'preview');
     }, DEFERRED_PREVIEW_BUSY_DELAY_MS);
     void refresh.finally(() => globalThis.clearTimeout(timer));

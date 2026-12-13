@@ -184,16 +184,29 @@ describe('deferred preview refresh after a Typeset dialog closes', () => {
     handle.dispose();
   });
 
-  it('comes down when the project changes while the refresh waits on a running render', async () => {
+  it('raises nothing on the empty workspace when the book closes while the refresh waits', async () => {
     vi.useFakeTimers();
     const running = deferred<void>();
     const never = new Promise<void>(() => {});
-    const { handle, store } = await closeDuringRunningRender(running.promise, never);
-    expect(store.getState().previewBusyLabel).not.toBeNull();
+    const book = await openBook();
+    const { handle, store, client } = book;
+    vi.mocked(client.previewChapterSvg)
+      .mockImplementationOnce(gatedPreview(client, running.promise))
+      .mockImplementationOnce(gatedPreview(client, never));
+    await store.getState().updateTypography({ chapter_after_space_mm: 10 });
+    await vi.advanceTimersByTimeAsync(200);
+    store.getState().setBookOptionsOpen(true);
+    await store.getState().updateTypography({ chapter_after_space_mm: 12 });
+    store.getState().setBookOptionsOpen(false);
+    // The refresh is now waiting on the running render; the book closes before the signal is due.
+    await vi.advanceTimersByTimeAsync(DEFERRED_PREVIEW_BUSY_DELAY_MS / 2);
     void store.getState().closeProject();
-    running.resolve();
-    await vi.advanceTimersByTimeAsync(DEFERRED_PREVIEW_BUSY_DELAY_MS);
+    await vi.advanceTimersByTimeAsync(DEFERRED_PREVIEW_BUSY_DELAY_MS * 3);
+    expect(store.getState().structure).toBeNull();
     expect(store.getState().previewBusyLabel).toBeNull();
+    running.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.getState().busyLabel).toBeNull();
     handle.dispose();
   });
 
