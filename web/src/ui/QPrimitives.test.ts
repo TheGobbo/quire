@@ -5,10 +5,12 @@ import { QPreviewStage } from './QPreviewStage';
 import {
   QSectionHeading,
   TOAST_DOCK_MIN_BODY_PX,
+  TOAST_LANE_MIN_PX,
   toastBottomSheetLift,
   toastDockMaxWidth,
   toastDockPlacement,
   toastFitsOverBody,
+  toastFooterLane,
   toastStackTouchesDialog,
 } from './QPrimitives';
 
@@ -94,6 +96,32 @@ describe('toast over an open dialog', () => {
       expect(Math.abs(centre - (dialog.left + dialog.right) / 2)).toBeLessThanOrEqual(1);
       expect(viewport.width - place.rightPx - place.leftPx).toBe(dialog.right - dialog.left - 24);
     }
+  });
+});
+
+describe('a notice in a dialog footer row', () => {
+  it('takes the widest stretch the row leaves free, clear of its content', () => {
+    // Illustrations at 1366: Show in Text, Show in Spread, Reset and Close sit at the right.
+    const lane = toastFooterLane({ left: 80, right: 1286 }, [
+      [1141, 1221],
+      [865, 984],
+      [1230, 1286],
+      [991, 1125],
+    ]);
+    expect(lane).toEqual({ left: 80, right: 865 - 12 });
+    // Between two groups, when that is the widest.
+    expect(toastFooterLane({ left: 0, right: 900 }, [[0, 100], [600, 900]])).toEqual({ left: 112, right: 588 });
+    // A row with nothing in it is free from edge to edge.
+    expect(toastFooterLane({ left: 20, right: 520 }, [])).toEqual({ left: 20, right: 520 });
+  });
+
+  it('holds no notice when the row leaves less than the narrowest notice free', () => {
+    // A phone footer full of buttons.
+    expect(toastFooterLane({ left: 16, right: 374 }, [[16, 120], [128, 250], [258, 374]])).toBeNull();
+    // A button ending at 100 keeps 12px; the row's own edge keeps none (its padding is outside).
+    const edge = 112 + TOAST_LANE_MIN_PX;
+    expect(toastFooterLane({ left: 0, right: edge - 1 }, [[0, 100]])).toBeNull();
+    expect(toastFooterLane({ left: 0, right: edge }, [[0, 100]])).toEqual({ left: 112, right: edge });
   });
 });
 

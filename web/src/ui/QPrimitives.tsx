@@ -257,16 +257,72 @@ export function toastBottomSheetLift(
 }
 
 const TOAST_DOCK_ONE_ATTR = 'data-q-toast-dock-one';
+const TOAST_LANE_ATTR = 'data-q-toast-lane';
 
 function shownBox(el: Element): boolean {
   const r = el.getBoundingClientRect();
   return r.width > 0 && r.height > 0;
 }
 
+/** Narrowest free stretch of a footer row that holds a notice. */
+export const TOAST_LANE_MIN_PX = 200;
+/** Space a notice in a footer row keeps from the row's content on either side. */
+const TOAST_LANE_GAP_PX = 12;
+
 /**
- * Keeps the stack at its bottom-centre place. While it would touch the top modal dialog, it sits
- * over the lower edge of that dialog's body, centred on the dialog and just above its footer, so a
- * notice never covers a dialog action and nothing in the dialog moves when it comes or goes. When
+ * The widest stretch between `inner.left` and `inner.right` (a footer row's content box) that the
+ * row's content leaves free, keeping `TOAST_LANE_GAP_PX` from each span in `taken`, or null when
+ * it is narrower than `TOAST_LANE_MIN_PX`.
+ */
+export function toastFooterLane(
+  inner: { left: number; right: number },
+  taken: readonly (readonly [number, number])[],
+): { left: number; right: number } | null {
+  const spans = taken
+    .map(([l, r]) => [l - TOAST_LANE_GAP_PX, r + TOAST_LANE_GAP_PX] as const)
+    .sort((x, y) => x[0] - y[0]);
+  let best = { left: 0, right: 0 };
+  let cursor = inner.left;
+  const consider = (left: number, right: number) => {
+    if (right - left > best.right - best.left) best = { left, right };
+  };
+  for (const [l, r] of spans) {
+    consider(cursor, Math.min(l, inner.right));
+    cursor = Math.max(cursor, r);
+  }
+  consider(cursor, inner.right);
+  return best.right - best.left >= TOAST_LANE_MIN_PX ? best : null;
+}
+
+/** The free stretch of a footer row (see `toastFooterLane`): its controls, text and icons take room. */
+function footerLane(footer: HTMLElement): { left: number; right: number } | null {
+  const f = footer.getBoundingClientRect();
+  const cs = getComputedStyle(footer);
+  const taken: [number, number][] = [];
+  for (const node of footer.querySelectorAll<Element>('*')) {
+    const content =
+      node.matches('button, a, input, select, textarea, [role], svg, img') ||
+      Array.from(node.childNodes).some((n) => n.nodeType === Node.TEXT_NODE && n.textContent?.trim());
+    if (!content || !shownBox(node)) continue;
+    const r = node.getBoundingClientRect();
+    taken.push([r.left, r.right]);
+  }
+  return toastFooterLane(
+    {
+      left: f.left + Number.parseFloat(cs.paddingLeft || '0'),
+      right: f.right - Number.parseFloat(cs.paddingRight || '0'),
+    },
+    taken,
+  );
+}
+
+/**
+ * Keeps the stack at its bottom-centre place. While it would touch the top modal dialog, the newest
+ * notice sits compact in the free stretch of the dialog's footer row, when the row has one wide
+ * enough (`TOAST_LANE_MIN_PX`) and tall enough, so it covers nothing in the body. Otherwise the stack
+ * sits over the lower edge of that dialog's body, centred on the dialog and just above its footer.
+ * Either way a notice never covers a dialog action and nothing in the dialog moves when it comes or
+ * goes. Over the body, when
  * the whole stack would leave less than `TOAST_DOCK_MIN_BODY_PX` of the body uncovered, it shows one
  * notice (the newest error, else the newest); when even that is too tall, every notice shows,
  * lifted clear of the footer. Otherwise the stack is lifted above open bottom sheets.
@@ -303,6 +359,7 @@ function useToastPlacement(ref: React.RefObject<HTMLElement | null>, active: boo
       for (const node of next) sheetResizeObserver.observe(node);
     };
     const resetStack = () => {
+      el.removeAttribute(TOAST_LANE_ATTR);
       el.removeAttribute('data-q-toast-docked');
       el.removeAttribute(TOAST_DOCK_ONE_ATTR);
       el.style.removeProperty('--q-toast-lift');
@@ -431,12 +488,42 @@ function useToastPlacement(ref: React.RefObject<HTMLElement | null>, active: boo
         return;
       }
 
+      // A footer row with a free stretch holds the newest notice, compact and centred in that
+      // stretch, so nothing in the body is covered. A notice too tall for the row falls back to
+      // the body's lower edge.
+      const lane = footer ? footerLane(footer) : null;
+      if (lane && footer) {
+        const oneBefore = el.hasAttribute(TOAST_DOCK_ONE_ATTR);
+        el.setAttribute(TOAST_LANE_ATTR, '');
+        el.setAttribute(TOAST_DOCK_ONE_ATTR, '');
+        el.style.setProperty('--q-toast-max-w', `${Math.floor(lane.right - lane.left)}px`);
+        const height = el.getBoundingClientRect().height;
+        const row = footer.getBoundingClientRect();
+        if (height <= row.height - 4) {
+          el.setAttribute('data-q-toast-docked', '');
+          el.style.setProperty('--q-toast-left', `${Math.round(lane.left)}px`);
+          el.style.setProperty('--q-toast-right', `${Math.round(window.innerWidth - lane.right)}px`);
+          el.style.setProperty(
+            '--q-toast-lift',
+            `${Math.round(window.innerHeight - row.bottom + (row.height - height) / 2)}px`,
+          );
+          return;
+        }
+        el.removeAttribute(TOAST_LANE_ATTR);
+        el.toggleAttribute(TOAST_DOCK_ONE_ATTR, oneBefore);
+        el.style.setProperty(
+          '--q-toast-max-w',
+          `${toastDockMaxWidth(rect.width, Number.isFinite(restingMaxWidth) ? restingMaxWidth : Infinity)}px`,
+        );
+      }
+
       // Over the body's lower edge, just above the footer; the dialog itself is never written to.
       const place = toastDockPlacement(rect, edge, { width: window.innerWidth, height: window.innerHeight });
       el.setAttribute('data-q-toast-docked', '');
       el.style.setProperty('--q-toast-left', `${place.leftPx}px`);
       el.style.setProperty('--q-toast-right', `${place.rightPx}px`);
       el.style.setProperty('--q-toast-lift', `${place.insetBlockEndPx}px`);
+
     };
     const schedule = () => {
       if (frame === 0) frame = window.requestAnimationFrame(() => update());
