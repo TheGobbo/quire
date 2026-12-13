@@ -8,6 +8,7 @@ import {
   useTrackedRect,
 } from '@/ui';
 import { topModalDialog } from './dialogPresence';
+import { useRingFit, useRingRepeat } from './ringFit';
 import type { TutorialSlice } from './steps';
 import { useTutorial } from './TutorialRuntime';
 import { RingFrame } from './tutorialView';
@@ -256,8 +257,11 @@ export function TutorialRing() {
       },
     },
   );
-  useTopLayer(ringRef, box !== null, 1);
-  useRingGlide(ringRef, box, key);
-  useRingShape(ringRef, targetRef, box);
-  return box ? <RingFrame ref={ringRef} box={box} /> : null;
+  const fitted = useRingFit(box, key, targetRef);
+  const shown = fitted?.box ?? null;
+  useTopLayer(ringRef, shown !== null, 1);
+  useRingGlide(ringRef, shown, fitted?.key ?? null);
+  useRingShape(ringRef, targetRef, shown);
+  useRingRepeat(ringRef, targetRef, key, shown !== null);
+  return shown ? <RingFrame ref={ringRef} box={shown} /> : null;
 }

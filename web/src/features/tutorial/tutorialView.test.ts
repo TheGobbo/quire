@@ -198,14 +198,15 @@ describe('tutorial pieces', () => {
     expect(html).not.toContain('nextReady');
   });
 
-  it('keeps Ring target styling with no focus-state variant, natural-width Next, and clean done marks in Tutorial.module.css', () => {
+  it('keeps Ring target styling as a hugging border with no focus-state variant, natural-width Next, and clean done marks in Tutorial.module.css', () => {
     const css = readFileSync(
       resolve(dirname(fileURLToPath(import.meta.url)), 'Tutorial.module.css'),
       'utf8',
     );
     const ringBlock = css.match(/\.ring\s*\{[^}]*\}/)?.[0] ?? '';
-    expect(ringBlock).toContain('outline: var(--q-border-w-strong) solid var(--q-target-ring)');
-    expect(ringBlock).toContain('outline-offset: var(--q-target-offset)');
+    // The line is the box's own border, so the fitted box is the line's outer edge.
+    expect(ringBlock).toContain('border: var(--q-border-w-strong) solid var(--q-target-ring)');
+    expect(ringBlock).toContain('outline: none');
     expect(ringBlock).toContain('box-shadow: var(--q-target-shadow)');
     expect(css).not.toContain('data-target-focused');
     expect(css).not.toContain('tutorial-breathe');

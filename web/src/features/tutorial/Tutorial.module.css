@@ -611,34 +611,36 @@
   max-height: min(58dvh, calc(100dvh - 190px));
 }
 
-/* Ring tutorial target: crisp 2px solid --q-accent at 2px offset, zero halo wash. Its corners
-   follow the target's own (set from script), so the ring never clips a rounded control or rounds
-   a square one. A focused target's own focus ring (2 to 4px out) and the tutorial ring (its box
-   sits 4px out, the outline 6 to 8px out) are concentric and never overlap. */
+/* Ring tutorial target: a crisp 2px solid --q-accent line, zero halo wash. The ring's box is the
+   line's outer edge and hugs the target: the line sits just outside it, or just inside on a side
+   where outside would cross a neighbour, the target's panel or the window (fitted from script).
+   Its corners follow the target's own (also set from script), so the ring never clips a rounded
+   control or rounds a square one. A focused target's own focus ring (2 to 4px out) sits just
+   beyond the ring's line (0 to 2px out), so the two never overlap. */
 .ring {
   position: fixed;
   inset: auto;
   box-sizing: border-box;
   margin: 0;
   padding: 0;
-  border: 0;
+  border: var(--q-border-w-strong) solid var(--q-target-ring);
   overflow: visible;
   background: transparent;
   pointer-events: none;
   border-radius: var(--q-radius-md);
-  outline: var(--q-border-w-strong) solid var(--q-target-ring);
-  outline-offset: var(--q-target-offset);
+  outline: none;
   box-shadow: var(--q-target-shadow);
 }
 
-/* One outward ping when the ring lands on a new target, after its glide (--ring-ping-delay). */
+/* An outward ping when the ring lands on a new target, after its glide (--ring-ping-delay), and
+   again every few seconds while the row waits (data-ping-cycle flips between 1 and 2, and each
+   flip swaps between two copies of the ping, which restarts it). */
 .ring::after {
   content: '';
   position: absolute;
-  inset: 0;
+  inset: calc(-1 * var(--q-border-w-strong));
   border-radius: inherit;
-  outline: var(--q-border-w-strong) solid var(--q-target-ring);
-  outline-offset: var(--q-target-offset);
+  border: var(--q-border-w-strong) solid var(--q-target-ring);
   opacity: 0;
   pointer-events: none;
 }
@@ -647,15 +649,34 @@
   .ring::after {
     animation: ringPing 900ms var(--q-ease) var(--ring-ping-delay, 0ms) 1 both;
   }
+
+  .ring[data-ping-cycle='1']::after {
+    animation: ringPingAgain 900ms var(--q-ease) 0ms 1 both;
+  }
+
+  .ring[data-ping-cycle='2']::after {
+    animation: ringPing 900ms var(--q-ease) 0ms 1 both;
+  }
 }
 
 @keyframes ringPing {
   from {
-    outline-offset: var(--q-target-offset);
+    inset: calc(-1 * var(--q-border-w-strong));
     opacity: 0.85;
   }
   to {
-    outline-offset: 14px;
+    inset: -14px;
+    opacity: 0;
+  }
+}
+
+@keyframes ringPingAgain {
+  from {
+    inset: calc(-1 * var(--q-border-w-strong));
+    opacity: 0.85;
+  }
+  to {
+    inset: -14px;
     opacity: 0;
   }
 }

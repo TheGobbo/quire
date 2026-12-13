@@ -175,6 +175,43 @@ async function jumpToStep(page: Page, step: number) {
   await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-tutorial-step', String(step));
 }
 
+/**
+ * How the ring sits on the shown control `testId`: the gap from each of the control's edges out
+ * to the ring's outer edge (0 means the line sits just inside that edge), and whatever else lies
+ * under the ring's line where it runs outside the control.
+ */
+async function ringFit(page: Page, testId: string) {
+  return page.evaluate((id) => {
+    const ring = document.querySelector('[data-testid="tutorial-ring"]')?.getBoundingClientRect();
+    const target = Array.from(document.querySelectorAll(`[data-testid="${id}"]`)).find((el) => {
+      const b = el.getBoundingClientRect();
+      return b.width > 0 && b.height > 0;
+    });
+    if (!ring || !target) return null;
+    const t = target.getBoundingClientRect();
+    const gaps = {
+      top: Math.round(t.top - ring.top),
+      right: Math.round(ring.right - t.right),
+      bottom: Math.round(ring.bottom - t.bottom),
+      left: Math.round(ring.left - t.left),
+    };
+    const crossed: string[] = [];
+    const probe = (side: string, x: number, y: number) => {
+      const hit = document.elementFromPoint(x, y);
+      if (!hit || (hit !== target && !hit.contains(target) && !target.contains(hit))) {
+        crossed.push(`${side}: ${hit?.getAttribute('data-testid') ?? hit?.tagName ?? 'nothing'}`);
+      }
+    };
+    for (const f of [0.15, 0.5, 0.85]) {
+      if (gaps.top > 0) probe('top', t.left + t.width * f, (ring.top + t.top) / 2);
+      if (gaps.bottom > 0) probe('bottom', t.left + t.width * f, (ring.bottom + t.bottom) / 2);
+      if (gaps.left > 0) probe('left', (ring.left + t.left) / 2, t.top + t.height * f);
+      if (gaps.right > 0) probe('right', (ring.right + t.right) / 2, t.top + t.height * f);
+    }
+    return { gaps, crossed };
+  }, testId);
+}
+
 /** `testId`'s centre is not covered: the topmost element there sits inside `within`. */
 async function expectUncovered(page: Page, testId: string, within: string) {
   const hit = await page.evaluate(
@@ -631,6 +668,68 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     if (await replace.isVisible()) await replace.click();
     await expect(imported).toBeVisible({ timeout: 30_000 });
     await expect(page.getByTestId('btn-tutorial')).toHaveCount(0);
+  });
+
+  // The owner's crowded case: the Impose tab sits between two tabs, on top of the ribbon.
+  test('the ring hugs the Impose tab and never crosses its neighbours or the ribbon, at Web wide, Web tight and Phone', async ({
+    page,
+  }) => {
+    test.setTimeout(150_000);
+    await openTutorialBook(page, { width: 1366, height: 768 });
+    await jumpToStep(page, 5);
+    for (const viewport of [
+      { width: 1366, height: 768 },
+      { width: 1024, height: 768 },
+      { width: 390, height: 844 },
+    ]) {
+      await page.setViewportSize(viewport);
+      await expectRingOn(page, 'ribbon-tab-impose');
+      await expect
+        .poll(async () => {
+          const fit = await ringFit(page, 'ribbon-tab-impose');
+          if (!fit) return 'no ring or tab';
+          const { gaps, crossed } = fit;
+          const off = Object.entries(gaps).filter(([, gap]) => gap < 0 || gap > 2);
+          if (off.length > 0) return `not hugging: ${JSON.stringify(gaps)}`;
+          if (crossed.length > 0) return `crosses ${crossed.join(', ')}`;
+          // The tab meets the ribbon below it, so the line runs inside the tab's foot.
+          return gaps.bottom === 0 ? 'hugs' : `drops ${gaps.bottom}px into the ribbon`;
+        }, { message: `ring on the Impose tab at ${viewport.width}x${viewport.height}` })
+        .toBe('hugs');
+    }
+  });
+
+  test('the ring pings again every 3 s while its row waits and stops once its target is pressed', async ({ page }) => {
+    test.setTimeout(120_000);
+    await openTutorialBook(page, { width: 1366, height: 768 });
+    await jumpToStep(page, 5);
+    await page.getByTestId('ribbon-tab-impose').click();
+    await expectRingOn(page, 'ribbon-impose-options');
+    // Record each repeat in page time.
+    await page.evaluate(() => {
+      const w = window as unknown as { pings: number[] };
+      w.pings = [];
+      const ring = document.querySelector('[data-testid="tutorial-ring"]')!;
+      new MutationObserver(() => w.pings.push(performance.now())).observe(ring, {
+        attributes: true,
+        attributeFilter: ['data-ping-cycle'],
+      });
+    });
+    const pings = () => page.evaluate(() => (window as unknown as { pings: number[] }).pings);
+    await expect.poll(async () => (await pings()).length, { timeout: 10_000 }).toBeGreaterThanOrEqual(2);
+    const [first, second] = await pings();
+    expect(second! - first!).toBeGreaterThan(2_700);
+    expect(second! - first!).toBeLessThan(4_000);
+
+    // A press on the button, held so it does not open the dialog yet, ends the repeats.
+    const button = (await page.getByTestId('ribbon-impose-options').boundingBox())!;
+    await page.mouse.move(button.x + button.width / 2, button.y + button.height / 2);
+    await page.mouse.down();
+    const held = (await pings()).length;
+    await page.waitForTimeout(4_000);
+    expect((await pings()).length).toBe(held);
+    await page.mouse.up();
+    await expect(page.getByTestId('impose-options-dialog')).toBeVisible();
   });
 
   test('at 1024px the guide folds to a one-line strip under dialogs and pins above the open inspector', async ({ page }) => {
