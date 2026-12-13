@@ -80,7 +80,20 @@ export function createRenderSlice(
     return new Promise<void>((resolve) => settleWaiters.push(resolve));
   };
 
-  const refreshQuickPreview = async (volId: number, nodeId: number | null) => {
+  type PreviewAsk = NonNullable<StudioRuntime['previewFollowUp']>;
+  const askPreview = (volId: number, nodeId: number | null): PreviewAsk => ({
+    volId,
+    nodeId,
+    nodeSeq: rt.selectNodeSeq,
+    volSeq: rt.selectVolumeSeq,
+  });
+  /** The node asked for, or what is selected now once the user has picked since. */
+  const currentTarget = (ask: PreviewAsk): PreviewAsk =>
+    ask.nodeSeq === rt.selectNodeSeq && ask.volSeq === rt.selectVolumeSeq
+      ? ask
+      : askPreview(get().activeVolumeId, get().selectedNodeId);
+
+  const renderPreview = async (ask: PreviewAsk) => {
     const client = get().client;
     if (!client || !get().capabilities.can_preview_chapter) return;
     if (rt.previewDebounceTimer !== null) {
@@ -88,14 +101,15 @@ export function createRenderSlice(
       rt.previewDebounceTimer = null;
     }
     if (rt.previewInFlight) {
-      rt.previewFollowUp = { volId, nodeId };
+      rt.previewFollowUp = ask;
       return;
     }
     rt.previewInFlight = true;
-    let nextReq: { volId: number; nodeId: number | null } | null = { volId, nodeId };
+    let nextReq: PreviewAsk | null = ask;
     try {
       while (nextReq) {
-        const current = nextReq;
+        // An ask waits for a debounce or an earlier render; a pick made meanwhile wins.
+        const current = currentTarget(nextReq);
         nextReq = null;
         const reqSeq = ++rt.previewReqSeq;
         const gen = get().projectGen;
@@ -131,14 +145,18 @@ export function createRenderSlice(
     }
   };
 
+  const refreshQuickPreview = (volId: number, nodeId: number | null) =>
+    renderPreview(askPreview(volId, nodeId));
+
   const scheduleQuickPreview = (volId: number, nodeId: number | null, delayMs = 140) => {
     if (rt.previewDebounceTimer !== null) {
       globalThis.clearTimeout(rt.previewDebounceTimer);
     }
     if (rt.disposed) return;
+    const ask = askPreview(volId, nodeId);
     rt.previewDebounceTimer = globalThis.setTimeout(() => {
       rt.previewDebounceTimer = null;
-      void refreshQuickPreview(volId, nodeId);
+      void renderPreview(ask);
     }, delayMs);
   };
 

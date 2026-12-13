@@ -367,22 +367,20 @@ export function createProjectLifecycleSlice(
   };
 
   const refreshStructureAndSettings = async (
-    volId = get().activeVolumeId,
+    volId?: number,
     limit = get().treeLimit,
     opts?: { fromHistory?: boolean; historyEvicted?: boolean },
-  ): Promise<{
-    report: StructureReport;
-    volumeId: number;
-    selectedNodeId: number | null;
-  } | null> => {
+  ): Promise<{ report: StructureReport; volumeId: number } | null> => {
     const client = get().client;
     if (!client) return null;
     const gen = get().projectGen;
     const report = await client.inspectStructure(0, limit);
     if (get().projectGen !== gen) return null;
 
+    // Read the open book only now: a book picked while the structure was read stays open.
+    const keepVolId = volId ?? get().activeVolumeId;
     const nextVolId =
-      report.volumes.find((v) => v.volume_id === volId)?.volume_id ??
+      report.volumes.find((v) => v.volume_id === keepVolId)?.volume_id ??
       report.volumes[0]?.volume_id ??
       1;
 
@@ -420,7 +418,7 @@ export function createProjectLifecycleSlice(
       h.markUnsaved();
     }
     h.scheduleDraftSnapshot(report.title, report.asset_bytes);
-    return { report, volumeId: nextVolId, selectedNodeId: nextNodeId };
+    return { report, volumeId: nextVolId };
   };
 
 
@@ -706,11 +704,11 @@ export function createProjectLifecycleSlice(
           }
           set((s) => ({ assetVersion: s.assetVersion + 1 }));
           const refreshed = await internals.refreshStructureAndSettings(
-            get().activeVolumeId,
+            undefined,
             Math.max(get().treeLimit, report.tree.length),
           );
           if (!refreshed || gen !== get().projectGen) return false;
-          await internals.invalidateCompiled(true, refreshed.volumeId, refreshed.selectedNodeId);
+          await internals.invalidateCompiled(true);
           const added = Math.max(1, report.chapter_count - prevChapters);
           h.pushToast(
             'ok',
@@ -839,12 +837,12 @@ export function createProjectLifecycleSlice(
             },
           }));
           const refreshed = await internals.refreshStructureAndSettings(
-            get().activeVolumeId,
+            undefined,
             Math.max(get().treeLimit, report.tree.length),
           );
           if (!refreshed || get().projectGen !== genAtStart) return false;
           h.scheduleDraftSnapshot(refreshed.report.title, refreshed.report.asset_bytes);
-          await internals.invalidateCompiled(true, refreshed.volumeId, refreshed.selectedNodeId);
+          await internals.invalidateCompiled(true);
           h.pushToast(
             'ok',
             deps.i18n.tp('toast.replacedManuscriptSource', refreshed.report.chapter_count, {

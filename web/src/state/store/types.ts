@@ -837,7 +837,11 @@ export interface StudioRuntime {
   previewReqSeq: number;
   previewDebounceTimer: ReturnType<typeof setTimeout> | null;
   previewInFlight: boolean;
-  previewFollowUp: { volId: number; nodeId: number | null } | null;
+  /**
+   * The preview asked for while a render was in flight, with the pick sequences it was asked under:
+   * once the user picks since, the render follows the new selection instead.
+   */
+  previewFollowUp: { volId: number; nodeId: number | null; nodeSeq: number; volSeq: number } | null;
   spotlightTimer: ReturnType<typeof setTimeout> | null;
   typoPendingByVol: Map<number, PendingTypography>;
   typoInFlight: boolean;
@@ -898,15 +902,15 @@ export interface StoreInternals {
       markUnsaved?: boolean;
     },
   ) => Promise<boolean>;
+  /**
+   * Re-reads the structure and the open book's settings. `volId` names the book to open after a
+   * change that renumbers books; without it the book open when the structure arrives stays open.
+   */
   refreshStructureAndSettings: (
     volId?: number,
     limit?: number,
     opts?: { fromHistory?: boolean; historyEvicted?: boolean },
-  ) => Promise<{
-    report: StructureReport;
-    volumeId: number;
-    selectedNodeId: number | null;
-  } | null>;
+  ) => Promise<{ report: StructureReport; volumeId: number } | null>;
   /** Serializes project loads; `isLatest` turns false once a newer load or a close starts. */
   enqueueImport: (fn: (isLatest: () => boolean) => Promise<boolean>) => Promise<boolean>;
   /** Asks before replacing a book with unsaved work (resolving false); otherwise runs `action`. */
