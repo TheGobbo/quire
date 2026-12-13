@@ -3,8 +3,10 @@ import { buildSampleEpub } from './fixtures';
 import {
   importEpubFromWelcome,
   openStudio,
+  revealTreeRow,
   settleEdit,
   startTutorialFromWelcome,
+  TUTORIAL_STEP_COUNT,
 } from './helpers';
 
 const SAMPLE_EPUB = buildSampleEpub({ title: 'The Close Book Test', chapters: 4, paragraphsPerChapter: 10 });
@@ -385,7 +387,7 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
         timeout: 30_000,
       });
       // Its chapters are the book's final ones, loaded beyond the first 200 tree rows.
-      await expect(lastTree).toContainText('Chapter 230');
+      await expect(await revealTreeRow(lastTree, 'Chapter 230')).toBeVisible();
       return volumes;
     };
 
@@ -534,7 +536,7 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     await expect(studio).toHaveAttribute('data-quire-tutorial-step', '1');
 
     // Next never waits on a step; the finish card trades Back / Next for Done and Import a file.
-    for (let step = 2; step <= 7; step++) {
+    for (let step = 2; step <= TUTORIAL_STEP_COUNT + 1; step++) {
       await page.getByTestId('tutorial-next').click();
       await expect(studio).toHaveAttribute('data-quire-tutorial-step', String(step));
     }
