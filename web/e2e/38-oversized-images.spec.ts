@@ -1,6 +1,17 @@
 import { buildMonochromePng, buildSampleEpub, buildSamplePdf, buildSamplePng } from './fixtures';
 import { importEpubFromWelcome, importPdfFromWelcome, openOptionsSection, openStudio, readDownloadBuffer } from './helpers';
-import { expect, test } from './test';
+import { expect, type Page, test } from './test';
+
+// The square sits in the lower left of page 1, the right half of the first folio.
+// A visible canvas or a resolved render also occurs when PDF.js drops the whole scan.
+async function expectScan(page: Page, stage: 'imposed-sheet-stage' | 'spread-stage', gray: number) {
+  const canvas = page.getByTestId(stage).locator('canvas').first();
+  await expect(canvas).toBeVisible();
+  await expect.poll(() => canvas.evaluate((el: HTMLCanvasElement, x) => {
+    const ctx = el.getContext('2d')!;
+    return [...ctx.getImageData(el.width * x, el.height * 2 / 3, 1, 1).data];
+  }, stage === 'spread-stage' ? 1 / 3 : 2 / 3)).toEqual([gray, gray, gray, 255]);
+}
 
 for (const scan of ['jpeg2000', 'group4'] as const) {
   test(`PDF proofs paint ${scan} scans on both the sheet and the reading page`, async ({ page }) => {
@@ -8,20 +19,35 @@ for (const scan of ['jpeg2000', 'group4'] as const) {
     const pdf = buildSamplePdf({ title: 'Scanned page', scan });
     await importPdfFromWelcome(page, 'scanned.pdf', pdf, 'Scanned page');
 
-    // The black square sits in the lower left of page 1, the right half of the first folio.
-    // A visible canvas or a resolved render also occurs when PDF.js drops the whole scan.
-    const expectScan = async (stage: string, x: number) => {
-      const canvas = page.getByTestId(stage).locator('canvas').first();
-      await expect(canvas).toBeVisible();
-      await expect.poll(() => canvas.evaluate((el: HTMLCanvasElement, x) => {
-        const ctx = el.getContext('2d')!;
-        return [...ctx.getImageData(el.width * x, el.height * 2 / 3, 1, 1).data];
-      }, x)).toEqual([0, 0, 0, 255]);
-    };
-    await expectScan('imposed-sheet-stage', 2 / 3);
+    await expectScan(page, 'imposed-sheet-stage', 0);
     await page.getByTestId('view-mode-spread').click();
-    await expectScan('spread-stage', 1 / 3);
+    await expectScan(page, 'spread-stage', 0);
     await expect(page.getByTestId('pdf-preview-image-warning')).toHaveCount(0);
+  });
+}
+
+for (const kind of ['SMask', 'Mask'] as const) {
+  test(`the preview budget includes both dimensions of a PDF /${kind} composite`, async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem('quire.memoryProfile', 'low_memory'));
+    await openStudio(page);
+    const id = (name: string) => page.getByTestId(name);
+    // Each input fits on its own. The combined bitmap takes its long axes from different images.
+    const wide = { width: 2001, height: 100 };
+    const tall = { width: 100, height: 2000 };
+    const scan = kind === 'SMask'
+      ? { ...wide, mask: { kind, ...tall } }
+      : { ...tall, mask: { kind, ...wide } };
+    const pdf = buildSamplePdf({ title: 'Masked', scan });
+    await importPdfFromWelcome(page, 'masked.pdf', pdf, 'Masked');
+    await expect(id('pdf-preview-image-warning')).toContainText('Front');
+    await id('view-mode-spread').click();
+    await expect(id('pdf-preview-image-warning')).toContainText('p. 1');
+    await id('btn-settings').click();
+    await openOptionsSection(page, 'performance', 'settings-dialog');
+    await id('memory-profile-balanced').click();
+    await id('settings-dialog').getByRole('button', { name: 'Close' }).click();
+    await expectScan(page, 'spread-stage', 96);
+    await expect(id('pdf-preview-image-warning')).toHaveCount(0);
   });
 }
 
@@ -48,10 +74,10 @@ test('PDF previews report scans beyond the current memory profile without blocki
   await openOptionsSection(page, 'performance', 'settings-dialog');
   await id('memory-profile-balanced').click();
   await id('settings-dialog').getByRole('button', { name: 'Close' }).click();
-  await expect(id('spread-stage').locator('canvas').first()).toBeVisible();
+  await expectScan(page, 'spread-stage', 96);
   await expect(notice).toHaveCount(0);
   await id('view-mode-imposed').click();
-  await expect(id('imposed-sheet-stage').locator('canvas').first()).toBeVisible();
+  await expectScan(page, 'imposed-sheet-stage', 96);
   await expect(notice).toHaveCount(0);
 });
 

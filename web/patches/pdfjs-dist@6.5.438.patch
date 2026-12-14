@@ -14,13 +14,24 @@ index b3300439a5c0e7ef36c13d19794d172326169e24..0224d9cd3680db558ef1b6ea9e1d057f
        loadingTask._capability.reject(wrapReason(ex));
      });
 diff --git a/build/pdf.worker.mjs b/build/pdf.worker.mjs
-index e33f30991d4e81617c2fec43e4eec96de095a39d..da8315c829183d206d3f70ea24b8bd70158a2c50 100644
+index e33f30991d4e81617c2fec43e4eec96de095a39d..6908151537f22677892588e315e3fa407c78cf18 100644
 --- a/build/pdf.worker.mjs
 +++ b/build/pdf.worker.mjs
-@@ -34599,6 +34599,8 @@ class PartialEvaluator {
+@@ -34598,7 +34598,18 @@ class PartialEvaluator {
+       warn("Image dimensions are missing, or not numbers.");
        return;
      }
-     if (maxImageSize !== -1 && w * h > maxImageSize) {
+-    if (maxImageSize !== -1 && w * h > maxImageSize) {
++    // PDFImage.drawWidth and drawHeight take the larger dimension on each axis.
++    let pixels = w * h;
++    if (maxImageSize !== -1 && pixels <= maxImageSize) {
++      const smask = dict.get("SMask");
++      const mask = smask || dict.get("Mask");
++      if (mask instanceof BaseStream && (smask || mask.dict.get("IM", "ImageMask"))) {
++        pixels = Math.max(w, mask.dict.get("W", "Width") || 0) * Math.max(h, mask.dict.get("H", "Height") || 0);
++      }
++    }
++    if (maxImageSize !== -1 && pixels > maxImageSize) {
 +      // Quire: render() can succeed even when the page has lost an image.
 +      this.handler.send("ImageSizeLimit", this.pageIndex);
        const msg = "Image exceeded maximum allowed size and was removed.";
