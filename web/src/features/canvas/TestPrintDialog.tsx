@@ -1,4 +1,4 @@
-import { Download } from '@/ui/icons';
+import { Download, Layers } from '@/ui/icons';
 import { useMemo, useState } from 'react';
 import studioStyles from '@/components/studio.module.css';
 import { flipInstruction, PrintDetails, printSize } from '@/features/printSummary';
@@ -9,8 +9,8 @@ import { QButton, QDialog, QSectionHeading, QSegmentedControl } from '@/ui';
 import styles from './SpreadView.module.css';
 
 /**
- * Test Print: downloads one page, alone or on its imposed sheet, to check paper and printer
- * before the whole book. `visiblePages` are the pages on screen; the first is the default pick.
+ * Test Print samples one page or groups nearby pages on a single sheet.
+ * The Signatures Map offers the book's imposed signatures in their actual page order.
  */
 export function TestPrintDialog({
   open,
@@ -29,8 +29,15 @@ export function TestPrintDialog({
 }) {
   const i18n = useI18n();
   const { t, tp } = i18n;
-  const { downloadTestPrint, volumeSettings, textDraftCount, isPdfProject } = useStudioShallow((s) => ({
+  const {
+    downloadTestPrint,
+    setSignaturesDialogOpen,
+    volumeSettings,
+    textDraftCount,
+    isPdfProject,
+  } = useStudioShallow((s) => ({
     downloadTestPrint: s.downloadTestPrint,
+    setSignaturesDialogOpen: s.setSignaturesDialogOpen,
     isPdfProject: s.isPdfProject,
     volumeSettings: s.volumeSettings,
     textDraftCount: selectTextDraftCount(s),
@@ -56,9 +63,24 @@ export function TestPrintDialog({
       size="sm"
       testId="test-print-dialog"
       footer={
-        <QButton variant="secondary" size="sm" dialogDismiss onClick={() => onOpenChange(false)}>
-          {t('common.close')}
-        </QButton>
+        <div className={studioStyles.dialogFooterSpread}>
+          <QButton
+            variant="secondary"
+            size="sm"
+            icon={<Layers size={13} />}
+            title={t('tip.signaturesMap')}
+            testId="test-print-open-signatures-map"
+            onClick={() => {
+              onOpenChange(false);
+              setSignaturesDialogOpen(true);
+            }}
+          >
+            {t('canvas.testPrintCheckOrder')}
+          </QButton>
+          <QButton variant="secondary" size="sm" dialogDismiss onClick={() => onOpenChange(false)}>
+            {t('common.close')}
+          </QButton>
+        </div>
       }
     >
       <div className={styles.testPrintChoices}>

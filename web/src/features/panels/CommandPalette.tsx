@@ -46,6 +46,7 @@ export function CommandPalette() {
     structure,
     capabilities,
     isLocalBookshelf,
+    customSignatures,
     sewingEnabled,
     setRibbonTab,
     setCanvasView,
@@ -76,6 +77,7 @@ export function CommandPalette() {
     structure: s.structure,
     capabilities: s.capabilities,
     isLocalBookshelf: s.runtime?.capabilities.bookshelf ?? false,
+    customSignatures: Boolean(s.volumeSettings?.imposition.custom_signatures?.length),
     sewingEnabled: Boolean(
       s.volumeSettings?.imposition.sewing_marks?.mode &&
         s.volumeSettings.imposition.sewing_marks.mode !== 'none',
@@ -414,12 +416,23 @@ export function CommandPalette() {
       },
       {
         id: 'signatures',
-        label: t('palette.cmd.signatures.label'),
+        label: t('impose.sheetsPerSig'),
         group: gImpose,
-        hint: t('palette.cmd.signatures.hint'),
-        keywords: 'signatures sheets per sig balance zip per signature files',
+        hint: customSignatures ? t('tip.sheetsPerSigCustom') : t('tip.sheetsPerSig'),
+        keywords: 'signatures sheets per sig',
         requiresBook: true,
-        run: () => goImposeOpt('[data-testid="input-sheets-per-sig"]', t('palette.cmd.signatures.beacon')),
+        run: () => customSignatures
+          ? goImposeOpt('[data-testid="input-custom-signatures"]', t('impose.customSigs'))
+          : goImposeOpt('[data-testid="input-sheets-per-sig"]', t('impose.sheetsPerSig')),
+      },
+      {
+        id: 'signatures-map',
+        label: t('impose.signaturesMap'),
+        group: gImpose,
+        hint: t('tip.signaturesMap'),
+        keywords: `signatures map check page order reprint zip per signature pdf files download balance uniform ${t('impose.balanceSigs')} ${t('sig.uniform')}`,
+        requiresBook: true,
+        run: () => setSignaturesDialogOpen(true),
       },
       {
         id: 'blanks-flyleaves',
@@ -593,10 +606,10 @@ export function CommandPalette() {
       },
       {
         id: 'page-range',
-        label: t('palette.cmd.pageRange.label'),
+        label: t('impose.pageRange'),
         group: gImpose,
         hint: t('palette.cmd.pageRange.hint'),
-        keywords: 'page range subset test print reprint partial signature',
+        keywords: 'source page range subset partial layout',
         requiresBook: true,
         run: () => goImposeOpt('[data-testid="input-page-range"]', t('palette.cmd.pageRange.beacon')),
       },
@@ -851,6 +864,7 @@ export function CommandPalette() {
     t,
     canTypeset,
     isLocalBookshelf,
+    customSignatures,
     sewingEnabled,
     goTab,
     setRibbonTab,
