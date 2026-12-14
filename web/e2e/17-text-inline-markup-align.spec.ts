@@ -291,6 +291,11 @@ test.describe('Text View Inline Formatting, Canonical Markup & Block Alignment',
 
     // Close and reload the saved .quire archive to verify markup + alignment persistence.
     await page.getByTestId('ribbon-close-book').click();
+    if (telemetry.runtime !== 'browser_wasm') {
+      // Playwright verified the archive on disk. Studio cannot observe that save.
+      await expect(page.getByTestId('replace-book-confirm')).toBeVisible();
+      await page.getByTestId('confirm-close-book').click();
+    }
     await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
 
     await page.getByTestId('input-import-file').setInputFiles(archivePath);
