@@ -207,7 +207,7 @@ describe('options dialogs preserve drafts and stay open when save-on-close fails
     // Switch to Image tab and change the Contrast slider (debounced step commit).
     const imageTab = document.querySelector<HTMLButtonElement>('[data-testid="image-tab-image"]');
     expect(imageTab).not.toBeNull();
-    act(() => {
+    await act(async () => {
       imageTab!.click();
     });
 

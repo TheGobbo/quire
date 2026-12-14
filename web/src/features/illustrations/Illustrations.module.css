@@ -122,9 +122,8 @@
   width: 100%;
   height: 100%;
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: center;
-  padding-block-start: 16px;
 }
 
 .imageCropCanvas {
@@ -258,7 +257,6 @@
 /* Live Page Inset button in Image view */
 .pageInsetBtn {
   position: absolute;
-  inset-block-start: 36px;
   inset-inline-end: 12px;
   padding: 0;
   background: var(--q-bg-paper);
@@ -329,7 +327,6 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  padding-block-end: 36px;
 }
 
 .mockPaper {
@@ -493,13 +490,36 @@
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  padding: 2px 6px;
+  padding: 2px var(--q-space-1);
   height: var(--q-canvas-pill-h);
-  border-radius: 999px;
-  background: var(--q-bg-surface);
-  border: 1px solid var(--q-border-strong);
-  box-shadow: var(--q-shadow-sm);
+  border-radius: var(--q-radius-md);
+  background-color: var(--q-bg-chrome);
+  background-image: var(--q-grad-bar);
+  border: var(--q-border-w) solid var(--q-border-subtle);
   z-index: 6;
+}
+
+.stageInner[data-side-tools] .pageInsetBtn {
+  inset-inline-end: 0;
+}
+
+.stageInner[data-side-tools] .zoomPill {
+  inset-inline-start: 0;
+  inset-block-end: 50%;
+  transform: translateY(50%);
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  height: auto;
+  padding: 3px;
+}
+
+.stageInner[data-side-tools] .zoomReadout {
+  grid-column: span 2;
+  grid-row: 1;
+}
+
+.stageInner[data-side-tools] .pillDivider {
+  display: none;
 }
 
 .zoomReadout {
@@ -665,6 +685,8 @@
 }
 
 .compactNoteError {
+  white-space: normal;
+  border-radius: var(--q-radius-sm);
   color: var(--q-danger);
   border-color: var(--q-danger);
   background: var(--q-danger-subtle);

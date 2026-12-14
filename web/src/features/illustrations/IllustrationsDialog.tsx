@@ -276,9 +276,18 @@ export function IllustrationsDialog() {
     [selected, commitCaption, commitPatchNow, setSelectedImageAssetId],
   );
 
-  // Each section shows its own stage view. A view picked by hand stays until the next section change.
-  const handleTabChange = (nextTab: ImageStageView) => {
+  // The caption belongs to Page. A refused draft must stay visible and editable.
+  const handleTabChange = async (nextTab: ImageStageView, link?: ImagePreviewLink) => {
+    if (nextTab === 'image' && !(await commitCaption())) return;
     setTab(nextTab);
+    // Stage links focus their control without switching away from the view the user clicked.
+    if (link) {
+      const selector = IMAGE_PREVIEW_LINKS[link].selector;
+      window.requestAnimationFrame(() => {
+        document.querySelector<HTMLElement>(selector)?.focus();
+      });
+      return;
+    }
     setPinnedView(false);
     setView(nextTab);
   };
@@ -372,15 +381,6 @@ export function IllustrationsDialog() {
     },
     [selected, flushBeforeClose, dismiss, showImageInView],
   );
-
-  // A click on a stage part opens the section that owns it and focuses its control, keeping the view.
-  const handleActivateLink = useCallback((link: ImagePreviewLink) => {
-    setTab(sectionForImageLink(link));
-    const selector = IMAGE_PREVIEW_LINKS[link].selector;
-    window.requestAnimationFrame(() => {
-      document.querySelector<HTMLElement>(selector)?.focus();
-    });
-  }, []);
 
   const title =
     scopedImages.length > 0
@@ -477,7 +477,10 @@ export function IllustrationsDialog() {
     t,
     formatNumber,
     onFollowView: followView,
-    onCommit: (patch) => void commitPatchNow(assetId, patch),
+    onCommit: async (patch) => {
+      if (patch.placement === 'hidden' && !(await commitCaption())) return;
+      await commitPatchNow(assetId, patch);
+    },
     onStepCommit: (patch) => scheduleStepPatch(assetId, patch),
     onDraft: (next) => setDrafts((prev) => ({ ...prev, ...next })),
     onCropHitMaxChange: setCropHitMax,
@@ -601,7 +604,7 @@ export function IllustrationsDialog() {
         bounds={bounds.image}
         onChange={() => {}}
         sectionId={tab}
-        onSectionChange={(id) => handleTabChange(id as ImageStageView)}
+        onSectionChange={(id) => void handleTabChange(id as ImageStageView)}
         subjects={{
           label: t('images.openGallery'),
           tabsLabel: t('images.tabsLabel'),
@@ -729,7 +732,7 @@ export function IllustrationsDialog() {
                       offset_y: next.offsetY,
                     });
                   }}
-                  onActivateLink={handleActivateLink}
+                  onActivateLink={(link) => void handleTabChange(sectionForImageLink(link), link)}
                 />
               </>
             ),
@@ -744,7 +747,7 @@ export function IllustrationsDialog() {
               dpiBadge={dpiBadge}
               dpiHint={dpiHint}
               onActivate={() => {
-                handleTabChange('page');
+                void handleTabChange('page');
                 window.requestAnimationFrame(() =>
                   widthBlockRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }),
                 );
