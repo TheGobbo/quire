@@ -457,6 +457,7 @@ export function Ribbon() {
           size="auto"
           id="phone-ribbon-sheet"
           testId="phone-ribbon-sheet"
+          closeTestId="phone-ribbon-close"
           title={t(activeTabMeta.label)}
           icon={activeTabMeta.icon}
           reserveReadout

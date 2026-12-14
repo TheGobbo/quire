@@ -502,7 +502,6 @@ function PhoneReturnBar() {
         >
           {config.label}
         </QButton>
-        <span className={styles.phoneReturnSpacer} />
         {config.total > 0 && (
           <>
             <QButton

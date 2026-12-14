@@ -2252,6 +2252,26 @@ describe('createStudioStore (guided tutorial progress)', () => {
     });
   }
 
+  it('a tutorial step change clears only plain success notices from the previous step', () => {
+    const { browserDraftStore } = browserStorage();
+    const handle = tutorialStore(memoryStorage(), browserDraftStore);
+    try {
+      const state = () => handle.store.getState();
+      state().setTutorialStep(0);
+      state().pushToast('ok', 'Done');
+      state().pushToast('ok', 'Saved', { label: 'View', onClick: vi.fn() });
+      state().pushToast('warn', 'Check settings');
+      state().setToastsPaused(true);
+      state().setTutorialStep(1);
+      expect(state().toasts).toHaveLength(3);
+      state().setToastsPaused(false);
+      state().setTutorialStep(2);
+      expect(state().toasts.map((t) => t.message)).toEqual(['Saved', 'Check settings']);
+    } finally {
+      handle.dispose();
+    }
+  });
+
   it('persists an active record on start, follows the step, and marks it done on finish', async () => {
     const storage = memoryStorage();
     const { browserDraftStore } = browserStorage();
@@ -2262,6 +2282,8 @@ describe('createStudioStore (guided tutorial progress)', () => {
       expect(state().tutorialProgress).toBeNull();
 
       await state().startTutorial();
+      // The guide itself confirms the sample opened. An import notice hides the first page.
+      expect(state().toasts.filter((toast) => toast.tone === 'ok')).toEqual([]);
       expect(state().tutorialStep).toBe(0);
       expect(state().tutorialProgress).toMatchObject({
         status: 'active',

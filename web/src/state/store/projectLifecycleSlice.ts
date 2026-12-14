@@ -497,7 +497,7 @@ export function createProjectLifecycleSlice(
     file: File,
     busyLabel: string,
     load: (client: QuireClient, bytes: Uint8Array) => Promise<StructureReport>,
-    onLoaded: (report: StructureReport) => void,
+    onLoaded?: (report: StructureReport) => void,
   ) =>
     enqueueImport(async (isLatest) => {
       const ok = await h.runAction(
@@ -508,7 +508,7 @@ export function createProjectLifecycleSlice(
           if (!isLatest()) return false;
           set({ recoveredDraft: null, treeLimit: 200, tutorialStep: null });
           if (!(await syncAfterProjectLoad(report, 1)) || !isLatest()) return false;
-          onLoaded(report);
+          onLoaded?.(report);
           return true;
         },
         busyLabel,
@@ -517,12 +517,14 @@ export function createProjectLifecycleSlice(
       return ok === true;
     });
 
-  const importManuscriptDirect = (file: File) =>
+  const importManuscriptDirect = (file: File, source: 'file' | 'tutorial') =>
     importSingleFile(
       file,
-      deps.i18n.t('busy.importEpub', { name: file.name }),
+      source === 'tutorial'
+        ? deps.i18n.t('busy.tutorial')
+        : deps.i18n.t('busy.importEpub', { name: file.name }),
       (client, bytes) => client.importManuscript(file.name, bytes),
-      announceImportedReport,
+      source === 'file' ? announceImportedReport : undefined,
     );
 
   const importManuscriptsDirect = (files: File[], options?: CombineInput) =>
@@ -672,7 +674,7 @@ export function createProjectLifecycleSlice(
     },
 
     importManuscript: (file: File) =>
-      guardReplaceOrRun(file.name, () => importManuscriptDirect(file)),
+      guardReplaceOrRun(file.name, () => importManuscriptDirect(file, 'file')),
 
     openCombineImport: (files: File[]) => {
       if (files.length === 0) return;
@@ -1196,7 +1198,7 @@ export function createProjectLifecycleSlice(
           // cannot trigger a competing auto-impose while the tutorial book loads.
           get().switchCanvasView('spread', { syncPosition: false });
           try {
-            if (await importManuscriptDirect(file)) {
+            if (await importManuscriptDirect(file, 'tutorial')) {
               set((s) => ({
                 canvasView: 'spread',
                 tutorialRunId: s.tutorialRunId + 1,

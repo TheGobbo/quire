@@ -171,10 +171,6 @@ export function validateLedger(
   return issues;
 }
 
-function plain(text: string): string {
-  return text.replace(/\*\*/g, '');
-}
-
 function message(messages: LocaleMessageMap, key: string): string {
   const text = messages[key];
   if (text === undefined) throw new Error(`Missing message "${key}"`);
@@ -182,7 +178,7 @@ function message(messages: LocaleMessageMap, key: string): string {
 }
 
 /** A row label with its `{placeholders}` filled from the studio's own labels in that locale. */
-function rowLabel(
+export function rowLabel(
   row: TutorialStep['rows'][number],
   messages: LocaleMessageMap,
 ): { key: MessageKey; text: string } {
@@ -197,7 +193,7 @@ const FINISH_KEYS = ['tutorial.finish.title', 'tutorial.finish.done', 'tutorial.
 
 /**
  * Names no concept before the step that teaches it, in any locale. A step may name its own
- * concepts. Scans each step's title, body, task and row labels. The finish card counts as after
+ * concepts. Scans each step's title, cue and row labels. The finish card counts as after
  * every step, so it may name any concept the steps teach and nothing they do not.
  */
 export function scanMentions(
@@ -219,7 +215,7 @@ export function scanMentions(
         for (const concept of concepts) {
           const at = taughtAt.get(concept);
           if (at !== undefined && at <= index) continue;
-          if (lexicon[concept][locale].test(plain(text))) {
+          if (lexicon[concept][locale].test(text)) {
             issues.push({ kind: 'forwardMention', step, concept, locale, key });
           }
         }
@@ -227,7 +223,7 @@ export function scanMentions(
     };
     steps.forEach((step, i) => {
       scan(i, step.id, [
-        ...[step.title, step.body, ...(step.bodyTouch ? [step.bodyTouch] : []), step.task].map((key) => ({
+        ...[step.title, step.body, ...(step.bodyTouch ? [step.bodyTouch] : [])].map((key) => ({
           key,
           text: message(messages, key),
         })),
