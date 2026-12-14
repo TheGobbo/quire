@@ -24,8 +24,12 @@ export function SpotlightLayer() {
       onResolve: (el) => {
         if (focusedFor.current === spotlight) return;
         focusedFor.current = spotlight;
-        scrollElementIntoContainer(el, { inline: 'center', block: 'nearest', behavior: 'auto' });
-        if (el instanceof HTMLElement) el.focus({ preventScroll: true });
+        // A sheet's bottom scroll cue can hide a control aligned to the nearest edge.
+        const block = el.closest('[data-q-slot="sheet-toolbar"]') ? 'center' : 'nearest';
+        scrollElementIntoContainer(el, { inline: 'center', block, behavior: 'auto' });
+        // Highlight the whole group, but give keyboard focus to its selected option.
+        const target = el.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]') ?? el;
+        if (target instanceof HTMLElement) target.focus({ preventScroll: true });
       },
     },
   );
