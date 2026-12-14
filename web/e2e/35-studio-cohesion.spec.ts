@@ -65,12 +65,19 @@ test('compact review has one rules drawer, a keyboard splitter and a visible app
     await grip.press(key);
     await expect.poll(size).toBeGreaterThan(before);
   }
-  const opener = page.getByTestId('btn-edit-open-rules');
-  await opener.click();
-  await expect(page.getByTestId('left-pane-drawer').getByTestId('edit-rules-pane')).toBeVisible();
-  await expect(page.getByTestId('edit-rules-pane')).toHaveCount(1);
-  await page.keyboard.press('Escape');
-  await expect(opener).toBeFocused();
+  const opener = page.getByTestId('toggle-left-pane');
+  const checkRules = async () => {
+    await expect(page.getByTestId('btn-edit-open-rules')).toHaveCount(0);
+    await expect(opener).toHaveAccessibleName(/Regeln und Kapitel/);
+    await opener.click();
+    await expect(opener).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByTestId('left-pane-drawer').getByTestId('edit-rules-pane')).toBeVisible();
+    await expect(page.getByTestId('edit-rules-pane')).toHaveCount(1);
+    await page.keyboard.press('Escape');
+    await expect(opener).toBeFocused();
+    await expect(opener).toHaveAttribute('aria-pressed', 'false');
+  };
+  await checkRules();
   await page.getByTestId('btn-edit-review-close').click();
   await page.keyboard.press('Control+f');
   const query = page.getByTestId('input-find-text');
@@ -78,6 +85,7 @@ test('compact review has one rules drawer, a keyboard splitter and a visible app
   await page.getByTestId('input-replace-text').fill('seam');
   await page.getByTestId('btn-quick-find-review').click();
   await expect(page.getByTestId('find-replace-dialog')).toBeVisible();
+  await checkRules();
   await page.keyboard.press('Control+f');
   await expect(query).toBeFocused();
   await expect(query).toHaveValue('stitch');
@@ -140,8 +148,43 @@ test.describe('touch studio', () => {
       await expect(page.getByTestId('btn-smart-apply')).toBeInViewport({ ratio: 0.99 });
       await expect(page.getByTestId('text-edit-scroll')).toBeInViewport();
     }
+    const edit = page.getByTestId('ribbon-tab-edit');
+    const collapse = page.getByTestId('ribbon-collapse');
+    for (const [width, height] of [[540, 375], [667, 375]]) {
+      await page.setViewportSize({ width, height });
+      await expect(edit).toHaveAttribute('aria-expanded', 'false');
+      await expect(edit.locator('svg:visible')).toHaveCount(1);
+      await edit.tap();
+      await expect(edit).toHaveAttribute('aria-expanded', 'true');
+      await expect(page.getByTestId('ribbon-smart-typography')).toBeInViewport();
+      await expect(page.getByTestId('edit-review-tree')).toBeInViewport();
+      await collapse.tap();
+      await edit.press('Enter');
+      await expect(edit).toHaveAttribute('aria-expanded', 'true');
+      await collapse.tap();
+    }
     await page.getByTestId('ribbon-tab-file').tap();
     await expect(page.getByTestId('ribbon-open-file')).toBeInViewport();
+  });
+
+  test('the disclosure fits every workflow tab without moving its neighbours', async ({ page }) => {
+    await openBook(page, 540, 375);
+    const tabs = page.getByTestId('top-bar').getByRole('tablist');
+    const positions = () => tabs.getByRole('tab').evaluateAll((items) =>
+      items.map((item) => Math.round(item.getBoundingClientRect().left)),
+    );
+    for (const width of [320, 540, 667]) {
+      await page.setViewportSize({ width, height: 375 });
+      for (const tab of await tabs.getByRole('tab').all()) {
+        await tab.tap();
+        await expect(tab).toHaveAttribute('aria-expanded', 'true');
+        const expanded = await positions();
+        await page.getByTestId('ribbon-collapse').tap();
+        await expect(tab).toHaveAttribute('aria-expanded', 'false');
+        await expect.poll(positions).toEqual(expanded);
+        expect(await tabs.evaluate((row) => row.scrollWidth <= row.clientWidth)).toBe(true);
+      }
+    }
   });
 
   test('quick find fields align across phone sizes and all its compact tools share one touch height', async ({ page }) => {

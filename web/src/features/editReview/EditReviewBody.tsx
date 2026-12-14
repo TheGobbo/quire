@@ -2,7 +2,6 @@ import {
   ChevronDown,
   ChevronRight,
   Image as ImageIcon,
-  PanelLeft,
   Quote,
   RefreshCw,
   Replace,
@@ -94,8 +93,6 @@ interface LoadedNodePage {
 export interface EditReviewBodyProps {
   mode: 'smart' | 'find';
   onClose: () => void;
-  /** Keep the drawer opener mounted to receive focus when the drawer closes. */
-  rulesInDrawer?: boolean;
   /** Phone full-sheet layout: header is owned by `QSheet`, Rule Line drills into Rules view, row taps peek. */
   phoneMode?: boolean;
   /** When `phoneMode` is true, renders the Rules sub-view inside the sheet body while keeping the same pinned footer. */
@@ -122,7 +119,6 @@ export interface EditReviewBodyProps {
 export function EditReviewBody({
   mode,
   onClose,
-  rulesInDrawer = false,
   phoneMode = false,
   rulesView = false,
   onOpenRules,
@@ -141,8 +137,6 @@ export function EditReviewBody({
     volumeSettings,
     selectedNodeId,
     activeChapter,
-    leftPaneOpen,
-    setLeftPaneOpen,
     textDrafts,
     editTool,
     patchEditTool,
@@ -157,8 +151,6 @@ export function EditReviewBody({
     volumeSettings: s.volumeSettings,
     selectedNodeId: s.selectedNodeId,
     activeChapter: s.activeChapter,
-    leftPaneOpen: s.leftPaneOpen,
-    setLeftPaneOpen: s.setLeftPaneOpen,
     textDrafts: s.textDrafts,
     editTool: s.editTool,
     patchEditTool: s.patchEditTool,
@@ -1067,18 +1059,6 @@ export function EditReviewBody({
             <h2 className={styles.reviewTitle}>{title}</h2>
           </div>
           <div className={styles.reviewHeaderActions}>
-            {(rulesInDrawer || !leftPaneOpen) && (
-              <QButton
-                variant="ghost"
-                size="xs"
-                icon={<PanelLeft size={13} />}
-                ariaLabel={t('edit.openRulesPane')}
-                title={t('edit.openRulesPane')}
-                ariaExpanded={leftPaneOpen}
-                testId="btn-edit-open-rules"
-                onClick={() => setLeftPaneOpen(true)}
-              />
-            )}
             <QButton
               variant="ghost"
               size="xs"
