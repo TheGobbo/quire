@@ -180,7 +180,7 @@ test.describe('Craft Bookbinding Workflow (Dual Runtime)', () => {
     await expect(page.getByTestId('export-preflight-dialog')).toBeVisible();
     await page.getByTestId('preflight-download-anyway').click();
     const sigDownload = await sigDownloadPromise;
-    expect(sigDownload.suggestedFilename()).toMatch(/-sig1\.pdf$/);
+    expect(sigDownload.suggestedFilename()).toMatch(/-sig1-manual\.pdf$/);
     const sigBytes = await readFile((await sigDownload.path())!);
     expect(sigBytes.subarray(0, 5).toString('ascii')).toBe('%PDF-');
     await sigMap.getByRole('button', { name: 'Close' }).last().click();
