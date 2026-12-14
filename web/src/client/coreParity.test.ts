@@ -486,10 +486,17 @@ describe('quire-core mirror parity', () => {
     try {
       // A one-pixel frame on a 9000 x 9000 GIF canvas.
       const gif = 'R0lGODlhKCMoI4AAAAAAAP///ywAAAAAAQABAAACAUwAOw==';
-      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><image href="data:image/gif;base64,${gif}"/></svg>`;
-      for (const [mime, bytes] of [
-        ['image/gif', Buffer.from(gif, 'base64')],
-        ['image/svg+xml', Buffer.from(svg)],
+      // The PNG header describes a 16-bit RGBA frame too large for wasm32.
+      // The limit must be recognized before sizing the buffer or reading pixels.
+      const png = 'iVBORw0KGgoAAAANSUhEUgAAQHQAAEB0EAYAAACWSaby';
+      const embedded = (mime: string, data: string) => Buffer.from(
+        `<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><image href="data:${mime};base64,${data}"/></svg>`,
+      );
+      for (const [mime, bytes, side] of [
+        ['image/gif', Buffer.from(gif, 'base64'), 9000],
+        ['image/png', Buffer.from(png, 'base64'), 16500],
+        ['image/svg+xml', embedded('image/gif', gif), 9000],
+        ['image/svg+xml', embedded('image/png', png), 16500],
       ] as const) {
         const book = `# Maps\n\n![Map](data:${mime};base64,${bytes.toString('base64')} "Plate 1")\n`;
         s.import_source_named('maps.md', new TextEncoder().encode(book));
@@ -497,6 +504,7 @@ describe('quire-core mirror parity', () => {
           s.execute_command(JSON.stringify({ inspect_images: { volume_id: 1 } })),
         ) as Array<{ asset_id: string }>;
         expect(images).toHaveLength(1);
+        expect(images[0]).toMatchObject({ raster_overflow: { width_px: side, height_px: side } });
         const id = images[0].asset_id;
         expect(s.get_asset_mime(id)).toBe(mime);
         expect(s.get_asset_bytes(id, true)).toBeUndefined();

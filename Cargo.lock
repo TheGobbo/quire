@@ -1517,6 +1517,7 @@ dependencies = [
  "flate2",
  "image",
  "lopdf",
+ "png",
  "quire-core",
  "roxmltree 0.21.2",
  "schemars",

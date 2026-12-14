@@ -1222,6 +1222,21 @@ pub fn probe_image_intrinsic_dims(
     ) {
         return Err(format!("unsupported raster image format {fmt:?}").into());
     }
+    if fmt == ImageFormat::Png {
+        // On wasm32 the decoder can reject the output buffer size before returning
+        // dimensions. Only skip the remaining header checks for unrenderable scans.
+        let mut decoder = png::Decoder::new(Cursor::new(bytes));
+        let header = decoder
+            .read_header_info()
+            .map_err(|e| format!("failed to read PNG header: {e}"))?;
+        let dims = ImageIntrinsicDims::Raster {
+            width_px: header.width,
+            height_px: header.height,
+        };
+        if dims.check_pixels().is_err() {
+            return Ok(dims);
+        }
+    }
     let (width_px, height_px) = reader
         .into_dimensions()
         .map_err(|e| format!("failed to read raster image dimensions: {e}"))?;
@@ -2630,6 +2645,16 @@ mod tests {
                 height_px: 9_000,
             })
         );
+
+        // A permitted frame must still reach the image data marker, including in SVG.
+        let small = header_only_png(32, 32);
+        let ihdr_only = &small[..33];
+        assert!(probe_image_intrinsic_dims("image/png", ihdr_only).is_err());
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg"><image href="data:image/png;base64,{}"/></svg>"#,
+            base64::Engine::encode(&base64::engine::general_purpose::STANDARD, ihdr_only)
+        );
+        assert!(super::check_image_preview("image/svg+xml", svg.as_bytes()).is_err());
 
         // Zero dimensions, bad IHDR CRC, empty bytes, corrupt bytes, and malformed SVG must still fail.
         assert!(probe_image_intrinsic_dims("image/png", &header_only_png(0, 9_000)).is_err());
