@@ -41,19 +41,14 @@ export function createExportSlice(
       const gen = get().projectGen;
       await h.waitForOutput();
       if (get().projectGen !== gen) return false;
-      const revAtStart = rt.editRevision;
-      const depthAtStart = get().structure?.undo_depth ?? 0;
       const downloaded = await h.runAction(
         async (client) => {
           const exported = await client.exportProjectArchiveWithReport();
           if (get().projectGen !== gen || rt.disposed) return false;
           const fname = slugFile(get().structure?.title ?? 'project', 'project.quire');
           deps.triggerDownload(exported.bytes, fname, 'application/octet-stream');
-          // A .quire download does not replace the browser's working copy.
-          if (!h.browserAutosaves()) {
-            rt.savedShelfEntry = null;
-            h.markSaved(revAtStart, depthAtStart);
-          }
+          // A link click cannot tell us whether the user saved or cancelled.
+          // Only a confirmed shelf write can move the saved revision.
           const notes = exported.structured_warnings
             .filter((w) => !isInformationalWarning(w))
             .map((w) => formatStructuredWarning(w, deps.i18n));

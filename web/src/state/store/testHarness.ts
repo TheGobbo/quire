@@ -111,6 +111,22 @@ export function makePreview(nodeId: number): ChapterPreview {
   };
 }
 
+/** A confirmed save point for undo and navigation tests, independent of browser downloads. */
+export function createShelfClient(overrides?: Partial<QuireClient>) {
+  const entry = {
+    project_id: 'book', title: 'Book', authors: [], volume_count: 1, total_words: 100,
+    archive_bytes: 2048, saved_at_unix: 1_700_000_000, checkpoints: [],
+  };
+  const client = createMockClient({
+    listBookshelf: async () => [entry],
+    saveToBookshelf: async () => entry,
+    ...overrides,
+  });
+  client.info.mode = 'local_native';
+  client.info.capabilities.bookshelf = true;
+  return client;
+}
+
 export function createMockClient(
   overrides?: Partial<QuireClient>,
   opts?: { spy?: boolean },

@@ -182,7 +182,8 @@ multi-alternative writeup (or this list grows past ~15 entries), graduate it to
   `.quire` remains the portable backup. Local Native keeps explicit library checkpoints. Saving
   back to an open book checks its identity and on-disk revision under a shared filesystem lock.
   A conflict leaves the open edits available for a separate save. An explicit project ID may
-  name the open book or create a new book.
+  name the open book or create a new book. A download request alone leaves the current save
+  point and recovery draft intact because a browser file prompt can be cancelled.
   *Revisit when:* browser storage moves to a dedicated File System
   Access API workspace backend.
 - **`DA-15` Truthful, transport-aware MCP tool schemas (`L2`, `L3`, `L5`):**

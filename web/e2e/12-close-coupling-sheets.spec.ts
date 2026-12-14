@@ -98,7 +98,23 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     await firstBlock.fill(corrected);
     await page.locator('[data-testid^="save-block-"]').first().click();
     // Home in the browser can arrive while Save is still writing the block.
-    if (native) await expect(page.getByTestId('btn-undo')).toBeEnabled();
+    if (native) {
+      await expect(page.getByTestId('btn-undo')).toBeEnabled();
+      // The browser can block the download or the user can cancel the save prompt.
+      await page.evaluate(() => {
+        const blockArchive = (event: MouseEvent) => {
+          if (!(event.target instanceof HTMLAnchorElement) || !event.target.download.endsWith('.quire')) return;
+          event.preventDefault();
+          document.removeEventListener('click', blockArchive, true);
+          document.body.dataset.blockedArchive = event.target.download;
+        };
+        document.addEventListener('click', blockArchive, true);
+      });
+      await page.getByTestId('ribbon-tab-file').click();
+      await page.getByTestId('ribbon-export-archive').click();
+      await expect(page.locator('body')).toHaveAttribute('data-blocked-archive', /\.quire$/);
+      await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-busy', '');
+    }
     await page.getByTestId('btn-close-book-home').click();
     if (native) {
       const confirm = page.getByTestId('replace-book-confirm');

@@ -7,6 +7,7 @@ import type { StudioStore } from './types';
 import { BASE_SIGNATURE_PLAN, makeTestVolumeSettings, TEST_CONTRACT_BOUNDS } from './testFixtures';
 import {
   createMockClient,
+  createShelfClient,
   makeChapter,
   makeEpubReport,
   makeFile,
@@ -71,7 +72,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
   });
 
   it('tracks textDrafts dirty state and clears hasUnsavedChanges when undoing back to clean depth', async () => {
-    const mockClient = createMockClient();
+    const mockClient = createShelfClient();
     const handle = createStudioStore({
       createClient: async () => mockClient,
       localStorage: null,
@@ -97,7 +98,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     // Save at depth 1, undo to 0, branch forward to depth 1, then undo + redo back to depth 1:
     // the save anchor was invalidated by branching, so depth 1 must NOT report clean!
     await store.getState().updateTypography({ font_size_pt: 12 }, false);
-    await store.getState().exportArchive();
+    expect(await store.getState().saveToBookshelf()).toBe(true);
     expect(store.getState().hasUnsavedChanges).toBe(false);
     await store.getState().undo();
     expect(store.getState().hasUnsavedChanges).toBe(true);
@@ -111,7 +112,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
 
     // Save at depth 1, push past ENGINE_MAX_UNDO_DEPTH (30) so the save anchor is evicted,
     // then undo all the way back to depth 1 -> must remain dirty because the saved snapshot was evicted.
-    await store.getState().exportArchive();
+    expect(await store.getState().saveToBookshelf()).toBe(true);
     expect(store.getState().hasUnsavedChanges).toBe(false);
     for (let i = 0; i < 30; i += 1) {
       await store.getState().updateTypography({ font_size_pt: 10 + (i % 4) }, false);
@@ -1263,7 +1264,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
 
   it('keeps drafts across append undo, keeps combine files across a cancelled replace prompt, and invalidates savedUndoDepth on budget eviction', async () => {
     let undoDepth = 0;
-    const mockClient = createMockClient({
+    const mockClient = createShelfClient({
       inspectStructure: vi.fn(async () => makeEpubReport({ undo_depth: undoDepth })),
       appendManuscript: vi.fn(async () => {
         undoDepth += 1;
@@ -1296,7 +1297,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     // editBlock -> appendManuscript -> open text draft -> undo appendManuscript keeps
     // undo scope alignment so unrelated text drafts stay intact and next undo knows edit_block.
     await store.getState().editBlock(1, 0, 'Saved edit');
-    await store.getState().exportArchive();
+    expect(await store.getState().saveToBookshelf()).toBe(true);
     expect(store.getState().hasUnsavedChanges).toBe(false);
     expect(store.getState().structure?.undo_depth).toBe(1);
 
@@ -1342,7 +1343,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     // invalidate savedUndoDepth so evicted unsaved edits are NEVER falsely marked clean!
     undoDepth = 1;
     await store.getState().importManuscript(makeFile('fresh.epub', [0x50, 0x4b, 0x03, 0x04]));
-    await store.getState().exportArchive(); // saves at undoDepth === 1
+    expect(await store.getState().saveToBookshelf()).toBe(true); // saves at undoDepth === 1
     expect(store.getState().hasUnsavedChanges).toBe(false);
 
     // Perform two edits -> undoDepth === 3 (saved anchor was at depth 1).
@@ -1373,7 +1374,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
   it('invalidates savedUndoDepth when text-budget eviction holds depth steady (6 -> 6) on generic edits', async () => {
     let undoDepth = 0;
     let evictNextEdit = false;
-    const mockClient = createMockClient({
+    const mockClient = createShelfClient({
       inspectStructure: vi.fn(async () => makeEpubReport({ undo_depth: undoDepth })),
       editBlock: vi.fn(async () => {
         if (!evictNextEdit) {
@@ -1406,7 +1407,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
       await store.getState().editBlock(1, 0, `Edit ${i}`);
     }
     expect(store.getState().structure?.undo_depth).toBe(5);
-    await store.getState().exportArchive();
+    expect(await store.getState().saveToBookshelf()).toBe(true);
     expect(store.getState().hasUnsavedChanges).toBe(false);
 
     // Edit 6 advances undo_depth 5 -> 6 (saved anchor is still at depth 5).
@@ -1765,7 +1766,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
       });
     const baseSettings = makeTestVolumeSettings();
     let currentSettings = baseSettings;
-    const mockClient = createMockClient({
+    const mockClient = createShelfClient({
       importManuscript: vi.fn(async () => reportWithCustomMax()),
       inspectStructure: vi.fn(async () => reportWithCustomMax()),
       setTypography: vi.fn(async (_volId, patch) => {
@@ -1804,7 +1805,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
 
     // Make 1 edit and save at depth 1.
     await store.getState().updateTypography({ chapter_after_space_mm: 10 }, false);
-    await store.getState().exportArchive();
+    expect(await store.getState().saveToBookshelf()).toBe(true);
     expect(store.getState().hasUnsavedChanges).toBe(false);
     expect(store.getState().structure?.undo_depth).toBe(1);
 
