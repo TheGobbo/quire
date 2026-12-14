@@ -46,6 +46,7 @@ export interface PlacementInput {
   beside: boolean;
   modal: boolean;
   inspectorOpen: boolean;
+  shortInspector: boolean;
   editReviewOpen: boolean;
   folded: boolean;
   /** Phone: the block-editor key bar or the peek Return bar owns the bottom slot. */
@@ -65,15 +66,10 @@ export function placeGuide(p: PlacementInput): GuidePlacement {
     if (p.bottomBusy) return { surface: 'none', ...NO_EXTRAS };
     return { surface: p.folded ? 'strip' : 'phoneDock', ...NO_EXTRAS };
   }
-  // The guide stays docked while it runs. The inspector takes the right of the canvas, so the
-  // guide pins above it in the same column; Edit Review splits the canvas on its left, so the
-  // rail stays wherever the window leaves both panes their minimum width.
-  const base: GuideSurface = p.inspectorOpen
-    ? 'pin'
-    : p.folded || (p.editReviewOpen && !p.roomy)
-      ? 'strip'
-      : 'rail';
-  if (!p.modal || base === 'pin') return { surface: base, ...NO_EXTRAS, lane: base === 'rail' && p.beside };
+  // A stacked inspector needs its full height for the scrollable controls.
+  if (p.inspectorOpen && !p.shortInspector) return { surface: 'pin', ...NO_EXTRAS };
+  const base = p.inspectorOpen || p.folded || (p.editReviewOpen && !p.roomy) ? 'strip' : 'rail';
+  if (!p.modal) return { surface: base, ...NO_EXTRAS, lane: base === 'rail' && p.beside };
   if (base === 'rail' && p.beside) return { surface: 'rail', ...NO_EXTRAS, lit: true, lane: true };
   return {
     surface: 'strip',
@@ -150,6 +146,7 @@ export interface TutorialRuntime {
   arrivalKey: string;
   phone: boolean;
   placement: GuidePlacement;
+  setShortInspector: (short: boolean) => void;
   expanded: boolean;
   /** Ring the control to touch next. */
   ringOn: boolean;
@@ -223,6 +220,7 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
   const beside = useMediaQuery('(min-width: 1121px) and (min-height: 701px)');
   const modal = useModalDialogShown(active);
 
+  const [shortInspector, setShortInspector] = useState(false);
   const [folded, setFolded] = useState(false);
   const [listOpen, setListOpen] = useState(false);
   const [expanded, setExpanded] = useState(false);
@@ -233,6 +231,7 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
         beside,
         modal,
         inspectorOpen,
+        shortInspector,
         editReviewOpen,
         folded,
         bottomBusy: phone && (phoneKeyBarActive || peekActive || findKeyboardOpen),
@@ -485,6 +484,7 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
     arrivalKey,
     phone,
     placement,
+    setShortInspector,
     expanded,
     ringOn,
     returnToSheet,

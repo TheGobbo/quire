@@ -124,14 +124,29 @@ export function TutorialPhoneDock() {
  */
 export function TutorialPin() {
   const { t } = useI18n();
-  const { placement, state, actions, notifySurfaceMount } = useTutorial();
+  const { placement, state, actions, notifySurfaceMount, setShortInspector } = useTutorial();
+  const pinRef = useRef<HTMLElement | null>(null);
   const shown = placement.surface === 'pin';
+  // Resizing the chapter pane can stack the inspector without resizing the window.
+  // Use the strip up to the stacked dock's 320px ceiling, including short landscape docks.
+  useLayoutEffect(() => {
+    const dock = pinRef.current?.parentElement;
+    if (!dock) return;
+    const measure = () => setShortInspector(dock.clientHeight <= 320);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(dock);
+    return () => {
+      observer.disconnect();
+      setShortInspector(false);
+    };
+  }, [setShortInspector]);
   useEffect(() => {
     if (shown) notifySurfaceMount();
   }, [shown, notifySurfaceMount]);
   if (!shown) return null;
   return (
-    <section className={styles.pin} aria-label={t('file.tutorialBook')} data-testid="tutorial-pin">
+    <section ref={pinRef} className={styles.pin} aria-label={t('file.tutorialBook')} data-testid="tutorial-pin">
       <PinCard state={state} actions={actions} />
     </section>
   );

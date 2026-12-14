@@ -217,11 +217,15 @@ test.describe('SEO Static Landing Page & Route Split', () => {
         await page.goto(path);
         const fit = await page.evaluate(() => ({
           overflow: document.documentElement.scrollHeight - window.innerHeight,
+          footerPadding: ['padding-top', 'padding-bottom'].map((key) =>
+            getComputedStyle(document.querySelector('footer')!).getPropertyValue(key),
+          ),
           footerGap: window.innerHeight - document.querySelector('footer')!.getBoundingClientRect().bottom,
           band: getComputedStyle(document.querySelector('.hero-band')!).paddingTop,
         }));
         const label = `${path} ${size.width}x${size.height}`;
         expect(fit.overflow, `${label}: no vertical scroll`).toBeLessThanOrEqual(0);
+        expect(fit.footerPadding[0], `${label}: balanced footer`).toBe(fit.footerPadding[1]);
         expect(Math.abs(fit.footerGap), `${label}: footer meets the viewport edge`).toBeLessThanOrEqual(1);
         if (size.height === 1200) expect(fit.band, `${label}: full gaps in a tall window`).toBe('64px');
       }
