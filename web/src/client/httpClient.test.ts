@@ -1,3 +1,4 @@
+import { setImmediate as flushRequests } from 'node:timers/promises';
 import { describe, expect, it, vi } from 'vitest';
 import { makeTestVolumeSettings } from '@/state/store/testFixtures';
 import { buildStoredZip, isSessionExpiredError, LocalHttpQuireClient } from './httpClient';
@@ -129,6 +130,210 @@ describe('LocalHttpQuireClient', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('bounds mixed bursts through body completion, keeping commands independent of retired previews', async () => {
+    const started: string[] = [];
+    const held: Array<() => void> = [];
+    let peak = 0;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (init?.method === 'DELETE') return new Response(null, { status: 204 });
+      const rpc = JSON.parse(String(init?.body ?? '{}'));
+      if (rpc.method === 'initialize') {
+        return jsonResponse({ result: {} }, 200, { 'Mcp-Session-Id': 'sid' });
+      }
+      const name = url.searchParams.get('id') ?? rpc.params.name;
+      started.push(name);
+      if (name === 'undo') return jsonResponse({ code: 'server_busy', error: 'busy' }, 503);
+      if (name === 'offline') throw new TypeError('offline');
+      // Headers arrive immediately. The server still owns the slot until it finishes writing.
+      return new Response(new ReadableStream({
+        start(controller) {
+          held.push(() => {
+            controller.enqueue(new TextEncoder().encode(rpc.method ? '{"result":{}}' : name));
+            controller.close();
+          });
+          peak = Math.max(peak, held.length);
+        },
+      }));
+    });
+    const client = makeClient();
+    try {
+      await client.init();
+      const categories = ['initials', 'ornaments', 'pages', undefined] as const;
+      const previews = Array.from({ length: 40 }, (_, i) => ({
+        id: `thumb-${i}`,
+        category: categories[i % categories.length],
+        controller: new AbortController(),
+      }));
+      const batch = Promise.all(previews.map(({ id, category, controller }) =>
+        client.getAssetPreview(id, category, controller.signal),
+      ));
+      await flushRequests();
+      for (let i = 1; i < previews.length; i += 3) previews[i].controller.abort();
+
+      const reads = Array.from({ length: 8 }, (_, i) => client.getAssetBytes(`original-${i}`));
+      const mutation = expect(client.undo()).rejects.toMatchObject({ code: 'server_busy' });
+      const offline = expect(client.getAssetPreview('offline')).rejects.toMatchObject({
+        code: 'network_error',
+      });
+      const last = client.getAssetPreview('last');
+      await flushRequests();
+      expect(started).toEqual(['thumb-0', 'original-0', 'original-1']);
+      // Let all the interactive work finish while the first preview is still streaming.
+      while (held.length > 1) {
+        held.pop()!();
+        await flushRequests();
+      }
+      await Promise.all([...reads, mutation]);
+      expect(started.filter((id) => id === 'undo')).toHaveLength(1);
+      while (held.length) {
+        held.shift()!();
+        await flushRequests();
+      }
+      await Promise.all([batch, offline, last]);
+      expect(peak).toBe(3);
+      expect(started.filter((id) => id.startsWith('thumb-'))).toEqual(
+        previews.filter(({ controller }) => !controller.signal.aborted).map(({ id }) => id),
+      );
+      expect(started.slice(-2)).toEqual(['offline', 'last']);
+    } finally {
+      await client.dispose();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each(['closeProject', 'dispose'] as const)(
+    'lets %s bypass a saturated session and retires waiting commands and previews',
+    async (exit) => {
+      const started: string[] = [];
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input));
+        const rpc = JSON.parse(String(init?.body ?? '{}'));
+        if (rpc.method === 'initialize') {
+          return jsonResponse({ result: {} }, 200, { 'Mcp-Session-Id': 'sid' });
+        }
+        if (init?.method === 'DELETE' || url.pathname === '/api/close') {
+          started.push('exit');
+          return jsonResponse({ closed: true });
+        }
+        started.push(url.searchParams.get('id') ?? rpc.params.name);
+        await gate;
+        return sessionExpiredResponse();
+      });
+      const client = makeClient();
+      try {
+        await client.init();
+        const settled = Promise.allSettled([
+          client.getAssetPreview('first'), client.getAssetPreview('queued', 'ornaments'),
+          client.inspectStructure(), client.inspectStructure(), client.undo(),
+        ]);
+        await flushRequests();
+        await client[exit]();
+        release();
+        const results = await settled;
+        expect(started).toEqual(['first', 'inspect_structure', 'inspect_structure', 'exit']);
+        for (const result of results) {
+          expect(result).toMatchObject({ status: 'rejected', reason: { code: 'no_project' } });
+        }
+      } finally {
+        release();
+        await client.dispose();
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
+  it.each(['preview', 'command'])(
+    'retires the session on an expired %s before sending waiting book or library reads',
+    async (source) => {
+      let session = 0;
+      const reads: string[] = [];
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (init?.method === 'DELETE') return new Response(null, { status: 204 });
+        const url = new URL(String(input));
+        const rpc = JSON.parse(String(init?.body ?? '{}'));
+        if (rpc.method === 'initialize') {
+          return jsonResponse({ result: {} }, 200, { 'Mcp-Session-Id': `sid-${++session}` });
+        }
+        if (rpc.params?.name === 'set_session_limits') return jsonResponse({ result: {} });
+        if (rpc.params?.name === 'inspect_structure') return sessionExpiredResponse();
+        const sid = new Headers(init?.headers).get('Mcp-Session-Id');
+        reads.push(`${sid}:${url.searchParams.get('id')}`);
+        if (source === 'preview' && sid === 'sid-1') return sessionExpiredResponse();
+        await gate;
+        return new Response('asset');
+      });
+      const client = makeClient();
+      try {
+        await client.init();
+        await client.setMemoryProfile('fast');
+        const lost = vi.fn();
+        client.onSessionLost(lost);
+        const first = client.getAssetPreview('first');
+        const book = client.getAssetPreview('book');
+        const library = client.getAssetPreview('library', 'pages');
+        const results = Promise.allSettled([first, book, library]);
+        if (source === 'command') {
+          await expect(client.inspectStructure()).rejects.toMatchObject({ code: 'session_expired' });
+        }
+        release();
+        const [, stale, recovered] = await results;
+        expect(stale).toMatchObject({ status: 'rejected', reason: { code: 'session_expired' } });
+        expect(recovered.status).toBe('fulfilled');
+        expect(reads).toEqual(['sid-1:first', 'sid-2:library']);
+        expect(lost).toHaveBeenCalledTimes(1);
+        expect(session).toBe(2);
+      } finally {
+        release();
+        await client.dispose();
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
+  it.each(['closeProject', 'dispose'] as const)(
+    'finishes a replacement handshake during %s without replaying old reads',
+    async (exit) => {
+      const calls: string[] = [];
+      let session = 0;
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+        const rpc = JSON.parse(String(init?.body ?? '{}'));
+        if (rpc.method === 'initialize') {
+          if (++session > 1) await gate;
+          return jsonResponse({ result: {} }, 200, { 'Mcp-Session-Id': `sid-${session}` });
+        }
+        const id = new URL(String(input)).searchParams.get('id');
+        const name = id ?? rpc.params?.name ?? init?.method;
+        calls.push(`${name}:${new Headers(init?.headers).get('Mcp-Session-Id')}`);
+        if (id) return sessionExpiredResponse();
+        return jsonResponse({ result: { content: [{ text: '{"projects":[]}' }] } });
+      });
+      const client = makeClient();
+      try {
+        await client.init();
+        const old = expect(client.getAssetPreview('old', 'pages')).rejects.toMatchObject({ code: 'no_project' });
+        await flushRequests();
+        expect(session).toBe(2);
+        const closing = client[exit]();
+        release();
+        await Promise.all([old, closing]);
+        if (exit === 'closeProject') await client.listBookshelf();
+        const final = exit === 'closeProject' ? 'list_bookshelf' : 'DELETE';
+        expect(calls).toEqual(['old:sid-1', `${final}:sid-2`]);
+      } finally {
+        release();
+        await client.dispose();
+        vi.unstubAllGlobals();
+      }
+    },
+  );
 
   it('preserves preview mode across library retries and keeps raw downloads separate', async () => {
     const requests: string[] = [];

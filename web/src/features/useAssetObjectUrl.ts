@@ -55,7 +55,7 @@ export function createAssetObjectUrlController(
   revokeDelayMs = REVOKE_DELAY_MS,
 ): AssetObjectUrlController {
   let current: LoadedAssetUrl | null = null;
-  let requestSeq = 0;
+  let pending: AbortController | null = null;
 
   const retireCurrent = (notify: boolean) => {
     if (!current) return;
@@ -68,8 +68,7 @@ export function createAssetObjectUrlController(
   return {
     sync(client, assetId, category, rev) {
       void rev;
-      requestSeq += 1;
-      const seq = requestSeq;
+      pending?.abort();
 
       if (!client || !assetId) {
         retireCurrent(false);
@@ -81,10 +80,12 @@ export function createAssetObjectUrlController(
         retireCurrent(true);
       }
 
+      pending = new AbortController();
+      const { signal } = pending;
       client
-        .getAssetPreview(assetId, category)
+        .getAssetPreview(assetId, category, signal)
         .then((bin) => {
-          if (seq !== requestSeq) return;
+          if (signal.aborted) return;
           if (!bin) {
             retireCurrent(true);
             return;
@@ -100,7 +101,7 @@ export function createAssetObjectUrlController(
           onChange(current);
         })
         .catch(() => {
-          if (seq !== requestSeq) return;
+          if (signal.aborted) return;
           retireCurrent(false);
           onChange(null);
         });
@@ -112,7 +113,7 @@ export function createAssetObjectUrlController(
     },
 
     dispose() {
-      requestSeq += 1;
+      pending?.abort();
       retireCurrent(false);
     },
   };
