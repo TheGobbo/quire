@@ -263,6 +263,7 @@ function localize(err: QuireError, t: Translate): string | HumanError | null {
   const stageCause = reason && STAGE_CAUSES[reason];
   if (stageCause) return t(stageCause[0], { cause: t(stageCause[1]) });
   if (limit !== undefined) {
+    if (reason === 'image_pixel_limit') return t('errors.imagePixelLimit', { max: limit / 1_000_000 });
     if (reason === 'combine_too_many_files') return t('errors.combineTooManyFiles', { max: limit });
     const size = formatByteLimit(limit, t);
     if (reason === 'combine_too_large') return t('errors.combineTooLarge', { size });

@@ -37,7 +37,8 @@ fn default_diag_zoom() -> f64 {
 
 /// Maximum allowed single image asset size (matches `.quire` archive per-entry cap: 64 MiB).
 pub const MAX_IMAGE_ASSET_BYTES: usize = crate::archive::MAX_ARCHIVE_ENTRY_BYTES;
-/// Maximum decoded raster pixel count (`8000 x 8000` = 64 MP, ~256 MiB RGBA8 ceiling).
+/// The corpus peaks at 28.12 MP in EPUBs and 43.12 MP in loose manuscript art.
+/// 64 MP leaves headroom for scans and costs 244 MiB for one RGBA8 buffer alone.
 pub const MAX_IMAGE_PIXELS: u64 = 64_000_000;
 
 /// Recommended print resolution threshold (DPI); below this classifies as `Low`.
@@ -223,6 +224,9 @@ pub struct ImageDiagnostic {
     /// Machine-readable counterpart to `warnings`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub structured_warnings: Vec<StructuredWarning>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub raster_overflow: Option<RasterOverflow>,
 }
 
 /// Per-row outcome computed by the core during staged batch illustration replacement.
@@ -276,6 +280,9 @@ pub struct AssetBatchRow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub mime: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub raster_overflow: Option<RasterOverflow>,
 }
 
 /// Summary and per-row report returned by `stage_book_asset_batch`.
@@ -339,6 +346,16 @@ pub enum AssetBatchPayload {
     Files(Vec<StagedBatchFileInput>),
 }
 
+/// Keep the dimensions for diagnostics even when the pixels may never be decoded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[error("{width_px} × {height_px} pixels exceeds the {max_pixels} pixel limit")]
+pub struct RasterOverflow {
+    pub width_px: u32,
+    pub height_px: u32,
+    pub max_pixels: u32,
+}
+
 /// Validated intrinsic dimensions: exact raster pixels, or SVG viewport units.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ImageIntrinsicDims {
@@ -347,6 +364,22 @@ pub enum ImageIntrinsicDims {
 }
 
 impl ImageIntrinsicDims {
+    pub fn check_pixels(self) -> Result<(), RasterOverflow> {
+        if let Self::Raster {
+            width_px,
+            height_px,
+        } = self
+            && u64::from(width_px) * u64::from(height_px) > MAX_IMAGE_PIXELS
+        {
+            return Err(RasterOverflow {
+                width_px,
+                height_px,
+                max_pixels: MAX_IMAGE_PIXELS as u32,
+            });
+        }
+        Ok(())
+    }
+
     pub fn aspect_dims(self) -> (f64, f64) {
         match self {
             Self::Raster {
@@ -958,6 +991,8 @@ pub enum ImageRejection {
     Empty,
     #[error("image file exceeds maximum size of {MAX_IMAGE_ASSET_BYTES} bytes")]
     TooLarge,
+    #[error(transparent)]
+    PixelLimit(#[from] RasterOverflow),
     #[error("{0}")]
     Invalid(String),
 }
@@ -973,12 +1008,38 @@ impl From<ImageRejection> for SessionError {
         let reason = match err {
             ImageRejection::Empty => ErrorReason::EmptyFile,
             ImageRejection::TooLarge => ErrorReason::ImageTooLarge,
+            ImageRejection::PixelLimit(_) => ErrorReason::ImagePixelLimit,
             ImageRejection::Invalid(_) => ErrorReason::InvalidImage,
         };
         SessionError::Rejected {
             reason,
             message: err.to_string(),
         }
+    }
+}
+
+/// Import keeps the original and its place in the manuscript even when raster
+/// decoding is unsafe. Direct asset replacement uses strict admission instead.
+pub(crate) fn manuscript_image(
+    mime: &str,
+    bytes: &[u8],
+) -> Option<(&'static str, ImageIntrinsicDims)> {
+    match validate_and_decode_image_asset(mime, bytes) {
+        Ok(image) => Some(image),
+        Err(ImageRejection::PixelLimit(RasterOverflow {
+            width_px,
+            height_px,
+            ..
+        })) => Some((
+            // A nested raster may have exceeded the limit within an SVG whose
+            // XML preamble is longer than the sniffing window.
+            sniff_safe_image_mime(bytes).unwrap_or("image/svg+xml"),
+            ImageIntrinsicDims::Raster {
+                width_px,
+                height_px,
+            },
+        )),
+        Err(_) => None,
     }
 }
 
@@ -1009,35 +1070,27 @@ pub fn validate_and_decode_image_asset(
                 .into());
             }
         };
-        let dims = validate_image_intrinsic_dims(canonical, bytes)?;
+        let dims = validate_raster(canonical, bytes)?;
         return Ok((canonical, dims));
     }
-    if looks_like_svg_bytes(bytes) {
-        let dims = validate_image_intrinsic_dims("image/svg+xml", bytes)?;
-        return Ok(("image/svg+xml", dims));
-    }
     let clean_hint = sanitize_mime_type(mime_hint, bytes);
-    if clean_hint == "image/svg+xml" {
-        let dims = validate_image_intrinsic_dims("image/svg+xml", bytes)?;
+    if clean_hint == "image/svg+xml"
+        || looks_like_svg_bytes(bytes)
+        || (clean_hint == "application/octet-stream"
+            && std::str::from_utf8(bytes).ok().is_some_and(|s| {
+                s.trim_start_matches('\u{feff}')
+                    .trim_start()
+                    .starts_with('<')
+            }))
+    {
+        let dims = probe_image_intrinsic_dims("image/svg+xml", bytes)?;
         return Ok(("image/svg+xml", dims));
-    }
-    if clean_hint == "application/octet-stream" {
-        let looks_like_markup = std::str::from_utf8(bytes).ok().is_some_and(|s| {
-            s.trim_start_matches('\u{feff}')
-                .trim_start()
-                .starts_with('<')
-        });
-        if looks_like_markup {
-            let dims = validate_image_intrinsic_dims("image/svg+xml", bytes)?;
-            return Ok(("image/svg+xml", dims));
-        }
     }
     let canonical = match clean_hint.as_str() {
         "image/png" => "image/png",
         "image/jpeg" | "image/jpg" => "image/jpeg",
         "image/gif" => "image/gif",
         "image/webp" => "image/webp",
-        "image/svg+xml" => "image/svg+xml",
         other => {
             return Err(format!(
                 "unsupported image MIME type '{other}'; use PNG, JPEG, WebP, GIF, or SVG"
@@ -1045,7 +1098,7 @@ pub fn validate_and_decode_image_asset(
             .into());
         }
     };
-    let dims = validate_image_intrinsic_dims(canonical, bytes)?;
+    let dims = validate_raster(canonical, bytes)?;
     Ok((canonical, dims))
 }
 
@@ -1145,11 +1198,15 @@ fn validate_svg_dimensions(bytes: &[u8]) -> Result<(f64, f64), String> {
 /// Validates image headers and returns intrinsic dimensions without decoding raster pixels.
 /// Used by manuscript importers (e.g. DOCX) so importing image-heavy books avoids paying a full
 /// raster decode up front while still catching corrupt headers, zero dimensions, and malformed SVGs.
-pub fn probe_image_intrinsic_dims(mime: &str, bytes: &[u8]) -> Result<ImageIntrinsicDims, String> {
+pub fn probe_image_intrinsic_dims(
+    mime: &str,
+    bytes: &[u8],
+) -> Result<ImageIntrinsicDims, ImageRejection> {
     if bytes.is_empty() {
-        return Err("empty image file (0 bytes)".into());
+        return Err(ImageRejection::Empty);
     }
-    if mime.eq_ignore_ascii_case("image/svg+xml") {
+    if mime.eq_ignore_ascii_case("image/svg+xml") && image::guess_format(bytes).is_err() {
+        crate::svg_images::check_svg_images(bytes)?;
         let (width, height) = validate_svg_dimensions(bytes)?;
         return Ok(ImageIntrinsicDims::Svg { width, height });
     }
@@ -1163,13 +1220,15 @@ pub fn probe_image_intrinsic_dims(mime: &str, bytes: &[u8]) -> Result<ImageIntri
         fmt,
         ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::Gif | ImageFormat::WebP
     ) {
-        return Err(format!("unsupported raster image format {fmt:?}"));
+        return Err(format!("unsupported raster image format {fmt:?}").into());
     }
     let (width_px, height_px) = reader
         .into_dimensions()
         .map_err(|e| format!("failed to read raster image dimensions: {e}"))?;
     if width_px == 0 || height_px == 0 {
-        return Err("raster image has zero width or height".into());
+        return Err(ImageRejection::Invalid(
+            "raster image has zero width or height".into(),
+        ));
     }
     Ok(ImageIntrinsicDims::Raster {
         width_px,
@@ -1177,29 +1236,39 @@ pub fn probe_image_intrinsic_dims(mime: &str, bytes: &[u8]) -> Result<ImageIntri
     })
 }
 
-/// Validates image bytes and returns their intrinsic dimensions (exact raster pixel dimensions or
-/// SVG viewport size).
+/// Browser previews use the same pixel limit as print. Raw downloads remain available.
+/// Do not send SVG through the layout parser a second time for a thumbnail.
+pub fn check_image_preview(mime: &str, bytes: &[u8]) -> Result<(), ImageRejection> {
+    if image::guess_format(bytes).is_ok() {
+        probe_image_intrinsic_dims(mime, bytes)?.check_pixels()?;
+    } else if mime.eq_ignore_ascii_case("image/svg+xml") || looks_like_svg_bytes(bytes) {
+        crate::svg_images::check_svg_images(bytes)?;
+    }
+    Ok(())
+}
+
+fn validate_raster(mime: &str, bytes: &[u8]) -> Result<ImageIntrinsicDims, ImageRejection> {
+    let dims = probe_image_intrinsic_dims(mime, bytes)?;
+    dims.check_pixels()?;
+    let decoded = image::load_from_memory(bytes)
+        .map_err(|e| format!("failed to decode raster image: {e}"))?;
+    if Some((decoded.width(), decoded.height())) != dims.raster_px() {
+        return Err("raster image dimensions differ from its header"
+            .to_string()
+            .into());
+    }
+    Ok(dims)
+}
+
+/// Validates the whole payload for rendering, unlike the header-only import probe.
 pub fn validate_image_intrinsic_dims(
     mime: &str,
     bytes: &[u8],
 ) -> Result<ImageIntrinsicDims, String> {
-    if bytes.is_empty() {
-        return Err("empty image file (0 bytes)".into());
+    if mime.eq_ignore_ascii_case("image/svg+xml") && image::guess_format(bytes).is_err() {
+        return probe_image_intrinsic_dims(mime, bytes).map_err(|e| e.to_string());
     }
-    if mime.eq_ignore_ascii_case("image/svg+xml") {
-        let (width, height) = validate_svg_dimensions(bytes)?;
-        return Ok(ImageIntrinsicDims::Svg { width, height });
-    }
-    let decoded = image::load_from_memory(bytes)
-        .map_err(|e| format!("failed to decode raster image: {e}"))?;
-    let (width_px, height_px) = (decoded.width(), decoded.height());
-    if width_px == 0 || height_px == 0 {
-        return Err("raster image has zero width or height".into());
-    }
-    Ok(ImageIntrinsicDims::Raster {
-        width_px,
-        height_px,
-    })
+    validate_raster(mime, bytes).map_err(|e| e.to_string())
 }
 
 /// Verifies that raw image bytes can actually be decoded cleanly (catching truncated PNGs,
@@ -1306,6 +1375,7 @@ pub(crate) fn inspect_image_with_occurrences_for_volume(
         effective_dpi: None,
         effective_width_percent: None,
         severity: DpiSeverity::Ok,
+        raster_overflow: None,
         note: None,
         export_name: None,
         page: None,
@@ -1450,6 +1520,21 @@ fn decode_or_finish(
             note: Some("vector SVG (resolution-independent)".into()),
             ..base.clone()
         })),
+        Err(_)
+            if let Err(ImageRejection::PixelLimit(limit)) =
+                check_image_preview(&asset.mime, &asset.bytes) =>
+        {
+            Err(Box::new(ImageDiagnostic {
+                severity: if base.placement == ImagePlacement::Hidden {
+                    DpiSeverity::Ok
+                } else {
+                    DpiSeverity::Critical
+                },
+                raster_overflow: Some(limit),
+                note: Some(format!("{limit}; {raster_fix}")),
+                ..base.clone()
+            }))
+        }
         Err(reason) if is_svg => Err(Box::new(ImageDiagnostic {
             severity: DpiSeverity::Critical,
             note: Some(format!("unreadable SVG image: {reason}")),
@@ -1483,6 +1568,9 @@ pub fn prepare_image_for_print(asset: &Asset, spec: &ImageSpec) -> (String, Vec<
         return (asset.mime.clone(), asset.bytes.clone());
     }
 
+    if check_image_preview(&asset.mime, &asset.bytes).is_err() {
+        return (asset.mime.clone(), asset.bytes.clone());
+    }
     let Ok(img) = image::load_from_memory(&asset.bytes) else {
         return (asset.mime.clone(), asset.bytes.clone());
     };
@@ -1588,6 +1676,7 @@ pub(crate) fn fade_image_for_print(
     if mime.eq_ignore_ascii_case("image/svg+xml") {
         return fade_svg(bytes, opacity).map(|svg| ("image/svg+xml".to_string(), svg));
     }
+    check_image_preview(mime, bytes).ok()?;
     let img = image::load_from_memory(bytes).ok()?;
     let mut alpha_lut = [0u8; 256];
     for (i, slot) in alpha_lut.iter_mut().enumerate() {
@@ -2086,6 +2175,7 @@ fn inspect_artwork(
         effective_dpi: None,
         effective_width_percent: None,
         severity: DpiSeverity::Ok,
+        raster_overflow: None,
         note: None,
         export_name: None,
         page: None,
@@ -2451,6 +2541,25 @@ mod tests {
     }
 
     #[test]
+    fn raster_budget_is_inclusive_in_both_orientations_without_product_overflow() {
+        let max = u32::try_from(super::MAX_IMAGE_PIXELS).unwrap();
+        for (width, height, allowed) in [
+            (1, max - 1, true),
+            (1, max, true),
+            (1, max + 1, false),
+            (u32::MAX, u32::MAX, false),
+        ] {
+            for (width_px, height_px) in [(width, height), (height, width)] {
+                let dims = super::ImageIntrinsicDims::Raster {
+                    width_px,
+                    height_px,
+                };
+                assert_eq!(dims.check_pixels().is_ok(), allowed);
+            }
+        }
+    }
+
+    #[test]
     fn probe_image_intrinsic_dims_reads_headers_without_decoding_pixels() {
         use super::{ImageIntrinsicDims, probe_image_intrinsic_dims};
 
@@ -2489,10 +2598,31 @@ mod tests {
         // Valid PNG signature + IHDR declaring 12000x9000 with empty IDAT proves probing reads
         // only headers without allocating or decoding a 400 MiB RGBA frame buffer.
         let big_header_png = header_only_png(12_000, 9_000);
-        assert!(
-            image::load_from_memory(&big_header_png).is_err(),
-            "header-only fixture has no pixel stream so full decode must fail"
-        );
+        // Oversized headers must be rejected before the missing pixel stream is read.
+        for mime in ["image/png", "image/svg+xml", "application/octet-stream"] {
+            let rejection = super::RasterOverflow {
+                width_px: 12_000,
+                height_px: 9_000,
+                max_pixels: super::MAX_IMAGE_PIXELS as u32,
+            };
+            assert!(matches!(
+                super::validate_and_decode_image_asset(mime, &big_header_png),
+                Err(super::ImageRejection::PixelLimit(limit)) if limit == rejection
+            ));
+            assert!(matches!(
+                super::check_image_preview(mime, &big_header_png),
+                Err(super::ImageRejection::PixelLimit(limit)) if limit == rejection
+            ));
+            let (kind, dims) = super::manuscript_image(mime, &big_header_png).unwrap();
+            assert_eq!(kind, "image/png");
+            for asset in [
+                super::Asset::new(kind, big_header_png.clone()),
+                super::Asset::with_intrinsic_dims(kind, big_header_png.clone(), Ok(dims)),
+            ] {
+                assert!(asset.cached_intrinsic_dims().is_err());
+                assert_eq!(asset.bytes, big_header_png);
+            }
+        }
         assert_eq!(
             probe_image_intrinsic_dims("image/png", &big_header_png),
             Ok(ImageIntrinsicDims::Raster {

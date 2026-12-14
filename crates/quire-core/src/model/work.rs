@@ -48,10 +48,19 @@ impl Asset {
         bytes: Vec<u8>,
         dims: Result<crate::images::ImageIntrinsicDims, String>,
     ) -> Self {
+        let mime = mime.into();
         let cell = OnceLock::new();
-        let _ = cell.set(dims);
+        // Importers may supply header-only dimensions. A cache hit must never
+        // let an oversized raster reach Typst without the same admission check.
+        let _ = cell.set(dims.and_then(|dims| {
+            dims.check_pixels().map_err(|e| e.to_string())?;
+            if matches!(dims, crate::images::ImageIntrinsicDims::Svg { .. }) {
+                crate::images::check_image_preview(&mime, &bytes).map_err(|e| e.to_string())?;
+            }
+            Ok(dims)
+        }));
         Self {
-            mime: mime.into(),
+            mime,
             bytes,
             intrinsic_dims: cell,
         }

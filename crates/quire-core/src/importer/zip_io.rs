@@ -7,8 +7,8 @@ use zip::ZipArchive;
 
 use crate::diagnostics::StructuredWarning;
 use crate::images::{
-    ImageIntrinsicDims, MAX_IMAGE_ASSET_BYTES, sanitize_mime_essence, sanitize_mime_type,
-    validate_image_intrinsic_dims,
+    ImageIntrinsicDims, MAX_IMAGE_ASSET_BYTES, manuscript_image, sanitize_mime_essence,
+    sanitize_mime_type,
 };
 use crate::importer::budget::{
     ImportWarningLog, MAX_IMPORT_PATH_BYTES, MAX_IMPORT_TEXT_BYTES, short_path,
@@ -965,11 +965,11 @@ pub fn decode_data_image_uri_unvalidated(uri: &str) -> Option<(String, Vec<u8>)>
 }
 
 /// Decodes and strictly validates a `data:image/...` URI via `sanitize_mime_type`,
-/// `validate_image_intrinsic_dims`, and `MAX_IMAGE_ASSET_BYTES`.
+/// `manuscript_image`, and `MAX_IMAGE_ASSET_BYTES`.
 pub fn decode_data_image_uri(uri: &str) -> Option<(String, Vec<u8>, ImageIntrinsicDims)> {
     let (mime, bytes) = decode_data_image_uri_unvalidated(uri)?;
-    let dims = validate_image_intrinsic_dims(&mime, &bytes).ok()?;
-    Some((mime, bytes, dims))
+    let (canonical, dims) = manuscript_image(&mime, &bytes)?;
+    Some((canonical.to_string(), bytes, dims))
 }
 
 pub fn mime_to_ext(mime: &str) -> &'static str {

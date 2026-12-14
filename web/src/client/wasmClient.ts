@@ -1050,6 +1050,13 @@ export class WasmWorkerQuireClient implements QuireClient {
     return this.call('getAssetBytes', [assetId, category]);
   }
 
+  getAssetPreview(
+    assetId: string,
+    category?: 'initials' | 'ornaments' | 'pages',
+  ): Promise<AssetBinary | null> {
+    return this.call('getAssetPreview', [assetId, category]);
+  }
+
   async setMemoryProfile(profile: MemoryProfile): Promise<void> {
     this.memoryProfile = profile;
     if (this.worker) {

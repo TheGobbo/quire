@@ -2148,3 +2148,100 @@ fn inspect_images_scopes_has_caption_to_target_volume_matching_compile() {
         "Vol 1 captioned vs Vol 2 uncaptioned height budgets should differ"
     );
 }
+
+#[test]
+fn oversized_scan_survives_archiving_and_reports_its_page_until_hidden_or_replaced() {
+    use base64::Engine;
+    use quire_core::diagnostics::WarningDetail;
+    use quire_core::images::{AssetBatchPayload, StagedBatchFileInput};
+
+    // A single tiny frame on a 9,000 px square logical canvas.
+    let scan = base64::engine::general_purpose::STANDARD
+        .decode("R0lGODlhKCMoI4AAAAAAAP///ywAAAAAAQABAAACAUwAOw==")
+        .unwrap();
+    let id = AssetId("scan.gif".into());
+    let mut assets = AssetStore::default();
+    assets.insert("scan.gif", "image/gif", scan.clone());
+    let work = Work {
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Art".into(),
+            blocks: vec![
+                Block::paragraph(vec![Inline::Text("Opening.".into())]),
+                Block::Image {
+                    asset_id: id.clone(),
+                    alt: "Fold".into(),
+                    caption: Some("Folding diagram".into()),
+                },
+            ],
+            children: Vec::new(),
+        }],
+        assets,
+        ..Default::default()
+    };
+    let Some(mut session) = common::make_session(work, true) else {
+        return;
+    };
+    let placement = |placement| ImageSpecPatch {
+        placement: Some(placement),
+        grayscale: Some(true),
+        ..Default::default()
+    };
+    for state in [
+        ImagePlacement::Inline,
+        ImagePlacement::FullPagePlate,
+        ImagePlacement::Hidden,
+    ] {
+        session
+            .configure_image(id.clone(), placement(state))
+            .unwrap();
+        let diag = session.compile_and_inspect(1).unwrap();
+        let note = diag.structured_warnings.iter().find(|w| matches!(
+            &w.detail, Some(WarningDetail::UnreadableImage { asset_id, .. }) if asset_id == &id.0
+        ));
+        if state == ImagePlacement::Hidden {
+            assert!(note.is_none() && diag.image_warnings.is_empty());
+        } else {
+            let [image] = diag.image_warnings.as_slice() else {
+                panic!("expected one image warning")
+            };
+            assert!(image.page.is_some());
+            assert_eq!(note.unwrap().page, image.page);
+            assert_eq!(image.raster_overflow.unwrap().width_px, 9000);
+            assert_eq!(image.severity, DpiSeverity::Critical);
+        }
+    }
+    session
+        .configure_image(id.clone(), placement(ImagePlacement::Inline))
+        .unwrap();
+    session
+        .replace_book_asset(&id, "image/png", common::make_png(1200, 1200))
+        .unwrap();
+    assert!(
+        session
+            .replace_book_asset(&id, "image/gif", scan.clone())
+            .is_err()
+    );
+    let staged = session
+        .stage_book_asset_batch(
+            AssetBatchPayload::Files(vec![StagedBatchFileInput {
+                filename: id.0.clone(),
+                bytes: scan,
+                mime: Some("image/gif".into()),
+                declared_size_bytes: None,
+            }]),
+            Some(1),
+        )
+        .unwrap();
+    assert_eq!(staged.too_large_count, 1);
+    assert!(staged.rows[0].raster_overflow.is_some());
+    assert!(
+        session
+            .compile_and_inspect(1)
+            .unwrap()
+            .image_warnings
+            .iter()
+            .all(|i| i.raster_overflow.is_none())
+    );
+}

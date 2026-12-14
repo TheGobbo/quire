@@ -208,10 +208,12 @@ export interface EngineWarningSources {
     'import_warnings' | 'structured_import_warnings' | 'warnings' | 'structured_warnings'
   > | null;
   volumeSettings?: Pick<VolumeSettingsView, 'warnings' | 'structured_warnings'> | null;
-  diagnostics?: Pick<BookDiagnostics, 'warnings' | 'structured_warnings'> | null;
+  diagnostics?: (Pick<BookDiagnostics, 'warnings' | 'structured_warnings'> &
+    Partial<Pick<BookDiagnostics, 'image_warnings'>>) | null;
   chapterPreview?: Pick<ChapterPreview, 'structured_warnings'> | null;
   imposedOutput?: Pick<ImposedOutput, 'warnings' | 'structured_warnings'> | null;
   extra?: InspectorWarning[];
+  imageWarnings?: ImageDiagnostic[];
 }
 
 /** A full compile supersedes the chapter preview, including when the book is clean. */
@@ -219,7 +221,14 @@ export function activeTypesetWarnings({
   diagnostics,
   chapterPreview,
 }: Pick<EngineWarningSources, 'diagnostics' | 'chapterPreview'>): InspectorWarning[] {
-  if (diagnostics) return toStructuredList(diagnostics.structured_warnings, diagnostics.warnings);
+  if (diagnostics) {
+    const warnings = toStructuredList(diagnostics.structured_warnings, diagnostics.warnings);
+    // The Images row already identifies the file, its dimensions and how to resolve it.
+    const oversized = new Set(diagnostics.image_warnings?.filter(isOversizedImage).map((i) => i.asset_id));
+    return oversized.size === 0 ? warnings : warnings.filter(
+      (w) => w.detail?.kind !== 'unreadable_image' || !oversized.has(w.detail.asset_id),
+    );
+  }
   // Only surface classified preview findings. Raw engine messages include preview-window limits.
   return (chapterPreview?.structured_warnings ?? [])
     .filter((w) => w.code !== 'general' || w.detail)
@@ -254,6 +263,8 @@ export function collectEngineWarnings(
   );
   const imposedScaleWarn = imposedWarnings.some((w) => w.code === 'pages_scaled_down');
   const diagWarnings = activeTypesetWarnings(sources);
+  const previewOversized = sources.diagnostics ? null
+    : new Set(sources.imageWarnings?.filter(isOversizedImage).map((img) => img.asset_id));
   const volumeWarnings = toStructuredList(
     sources.volumeSettings?.structured_warnings,
     sources.volumeSettings?.warnings,
@@ -276,6 +287,7 @@ export function collectEngineWarnings(
   ];
   const seen = new Set<string>();
   return rawWarnings.filter((w) => {
+    if (w.detail?.kind === 'unreadable_image' && previewOversized?.has(w.detail.asset_id)) return false;
     const formatted = formatStructuredWarning(w, i18n);
     const key =
       w.detail?.kind === 'static_index_pages'
@@ -383,7 +395,7 @@ export function statusWarningTally(
     sections.push('warnings');
   }
   if (imageCount > 0) {
-    tipParts.push(tp('preflight.imageDpiBadge', imageCount));
+    tipParts.push(tp('images.warningCount', imageCount));
     sections.push('images');
   }
   return {
@@ -602,6 +614,10 @@ export function activeImageWarnings(
   ];
 }
 
+export function isOversizedImage(img: ImageDiagnostic): boolean {
+  return img.placement !== 'hidden' && Boolean(img.raster_overflow);
+}
+
 const IMAGE_ROLE_KEYS = {
   title_page: 'images.roleTitlePage',
   divider_page: 'images.roleDividerPage',
@@ -638,7 +654,12 @@ export function imageWarningHint(
   t: I18nContextValue['t'],
   opts?: { widthPercent?: number },
 ): string | null {
-  if (img.severity === 'ok' || img.placement === 'hidden') return null;
+  if (img.placement === 'hidden') return null;
+  if (img.raster_overflow) {
+    const { width_px, height_px, max_pixels } = img.raster_overflow;
+    return t('images.pixelLimitHint', { width: width_px, height: height_px, max: max_pixels / 1_000_000 });
+  }
+  if (img.severity === 'ok') return null;
   if (img.effective_dpi == null) {
     return img.severity === 'critical' ? t('images.dpiHintUnreadable') : t('images.dpiLow');
   }

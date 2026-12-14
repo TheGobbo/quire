@@ -96,6 +96,40 @@ describe('LocalHttpQuireClient', () => {
     }
   });
 
+  it('preserves preview mode across library retries and keeps raw downloads separate', async () => {
+    const requests: string[] = [];
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (init?.method === 'DELETE') return new Response(null, { status: 204 });
+      if (url.pathname === '/mcp') {
+        const req = JSON.parse(String(init?.body)) as { id: number };
+        return jsonResponse({ jsonrpc: '2.0', id: req.id, result: {} }, 200, {
+          'Mcp-Session-Id': `sid-${requests.length}`,
+        });
+      }
+      requests.push(url.search);
+      if (requests.length === 1) return sessionExpiredResponse();
+      if (url.searchParams.has('preview')) return new Response(null, { status: 204 });
+      return new Response(new Uint8Array([1, 2, 3]));
+    });
+    try {
+      const client = makeClient();
+      await client.init();
+      expect(await client.getAssetPreview('plate', 'pages')).toBeNull();
+      expect(await client.getAssetPreview('plate')).toBeNull();
+      expect((await client.getAssetBytes('plate')).bytes).toEqual(new Uint8Array([1, 2, 3]));
+      expect(requests).toEqual([
+        '?id=plate&category=pages&preview=1',
+        '?id=plate&category=pages&preview=1',
+        '?id=plate&preview=1',
+        '?id=plate',
+      ]);
+      await client.dispose();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('waits for session init on getAssetBytes and previewImposition, and handles 404 session expiry cleanly', async () => {
     let releaseInit!: () => void;
     let initCalls = 0;

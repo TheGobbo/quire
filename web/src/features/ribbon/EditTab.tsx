@@ -50,7 +50,7 @@ export function EditTab() {
     const scopedImages = filterImagesForVolume(images, activeNodeIds);
     return scopedImages.filter((i) => i.severity !== 'ok' && i.placement !== 'hidden').length;
   }, [images, activeNodeIds]);
-  const lowDpiText = lowDpiCount > 0 ? tp('images.lowDpiCount', lowDpiCount) : '';
+  const lowDpiText = lowDpiCount > 0 ? tp('images.warningCount', lowDpiCount) : '';
   const findActive = editFindBarOpen || rightToolPanel === 'find';
 
   const openBookPages = () => {

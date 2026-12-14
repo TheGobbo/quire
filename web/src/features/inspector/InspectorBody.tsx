@@ -328,10 +328,10 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
   const allWarnings = useMemo(
     () =>
       collectEngineWarnings(
-        { structure, volumeSettings, diagnostics, chapterPreview, imposedOutput, extra: extraWarnings },
+        { structure, volumeSettings, diagnostics, chapterPreview, imposedOutput, imageWarnings, extra: extraWarnings },
         i18n,
       ),
-    [structure, volumeSettings, diagnostics, chapterPreview, imposedOutput, extraWarnings, i18n],
+    [structure, volumeSettings, diagnostics, chapterPreview, imposedOutput, imageWarnings, extraWarnings, i18n],
   );
   // Separate actionable warnings (which drive the badge and clean state) from calm informational
   // import notes so notes are never visually confused with warning rows.
@@ -484,6 +484,9 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
     imageWarnings.length === 0 &&
     warnCount === 0;
 
+  const imagesHeading = imageWarnings.some((i) => i.raster_overflow)
+    ? t('images.openGallery')
+    : t('inspector.tab.images');
   const hasCriticalImages = imageWarnings.some((i) => i.severity === 'critical');
   const creepAuto = volumeSettings?.imposition.creep_mode === 'auto';
 
@@ -709,9 +712,9 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
         {canTypeset && (
           <QCollapsibleSection
             id="images"
-            title={t('inspector.tab.images')}
+            title={imagesHeading}
             ariaLabel={headAria(
-              t('inspector.tab.images'),
+              imagesHeading,
               imageWarnings.length > 0 || isCompiled ? imageWarnings.length : null,
             )}
             open={openSet.has('images')}
@@ -746,7 +749,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
                   const dpiLabel =
                     img.effective_dpi != null
                       ? t('images.dpiValue', { dpi: Math.floor(img.effective_dpi) })
-                      : t('images.dpiCritical');
+                      : t(img.raster_overflow ? 'images.statusTooLarge' : 'images.unreadable');
                   const targetNodeId =
                     img.role === 'illustration'
                       ? pickIllustrationTargetNodeId(img, activeVolNodeSet)

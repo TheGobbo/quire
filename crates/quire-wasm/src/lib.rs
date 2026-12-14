@@ -6,7 +6,7 @@ use quire_core::command::{CoreCommand, CoreOutput};
 use quire_core::error::SessionError;
 use quire_core::export::ExportManuscriptArgs;
 use quire_core::images::{
-    AssetBatchPayload, StagedBatchFileInput, validate_and_decode_image_asset,
+    AssetBatchPayload, StagedBatchFileInput, check_image_preview, validate_and_decode_image_asset,
 };
 use quire_core::importer::{
     AppendOptions, CombineOptions, ImporterRegistry, MAX_COMBINE_FILES, MAX_COMBINE_INPUT_BYTES,
@@ -489,11 +489,20 @@ impl WasmQuireSession {
             .ok_or_else(|| session_err(SessionError::AssetNotFound(asset_id.to_string())))
     }
 
-    pub fn get_asset_bytes(&self, asset_id: &str) -> Result<Vec<u8>, JsValue> {
-        self.inner
+    /// A blocked preview is distinct from a missing asset: keep the original available to download.
+    pub fn get_asset_bytes(
+        &self,
+        asset_id: &str,
+        preview: bool,
+    ) -> Result<Option<Vec<u8>>, JsValue> {
+        let (mime, bytes) = self
+            .inner
             .get_asset(&AssetId(asset_id.to_string()))
-            .map(|(_, bytes)| bytes.to_vec())
-            .ok_or_else(|| session_err(SessionError::AssetNotFound(asset_id.to_string())))
+            .ok_or_else(|| session_err(SessionError::AssetNotFound(asset_id.to_string())))?;
+        if preview && check_image_preview(mime, bytes).is_err() {
+            return Ok(None);
+        }
+        Ok(Some(bytes.to_vec()))
     }
 
     /// Sniffs `bytes` (and `filename`) identically to the native MCP `import_source` path,

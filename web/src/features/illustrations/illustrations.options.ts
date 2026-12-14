@@ -102,7 +102,7 @@ export function buildIllustrationsSections(
   // marks it, so Page dims without a sentence; the Crop and Tone groups say why.
   const layoutOff = isHidden || isUnreadable;
   const offReason = isUnreadable
-    ? t('images.unreadable')
+    ? t(item.raster_overflow ? 'images.statusTooLarge' : 'images.unreadable')
     : isHidden
       ? t('images.hiddenLabel')
       : null;
@@ -402,6 +402,7 @@ export function buildIllustrationsSections(
           ariaLabel: t('images.resolution'),
           control: 'custom',
           part: 'cap',
+          show: () => !item.raster_overflow,
           wide: true,
           render: () => resolution,
         },

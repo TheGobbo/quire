@@ -2230,6 +2230,7 @@ impl QuireSession {
                      size_delta_bytes: i64| AssetBatchRow {
                         index: 0,
                         filename: cand.display_name.clone(),
+                        raster_overflow: None,
                         status,
                         matched_asset_id,
                         matched_export_name,
@@ -2310,36 +2311,35 @@ impl QuireSession {
                 let rank = rank_by_id.get(&aid).copied().unwrap_or(usize::MAX);
                 let export_name = export_by_id.get(&aid).cloned();
 
-                if cand.too_large {
-                    too_large_count += 1;
-                    pending_rows.push(PendingRow {
-                        sort_key: (2, rank, orig_idx),
-                        row: make_row(
-                            AssetBatchRowStatus::TooLarge,
-                            Some(aid),
-                            export_name,
-                            cand.size_bytes,
-                            0,
-                        ),
-                    });
-                    continue;
-                }
-
-                let Ok((canonical_mime, dims)) =
+                let admitted = if cand.too_large {
+                    Err(crate::images::ImageRejection::TooLarge)
+                } else {
                     validate_and_decode_image_asset(&cand.mime_hint, &cand.bytes)
-                else {
-                    unreadable_count += 1;
-                    pending_rows.push(PendingRow {
-                        sort_key: (3, rank, orig_idx),
-                        row: make_row(
-                            AssetBatchRowStatus::Unreadable,
-                            Some(aid),
-                            export_name,
-                            cand.size_bytes,
-                            0,
-                        ),
-                    });
-                    continue;
+                };
+                let (canonical_mime, dims) = match admitted {
+                    Ok(image) => image,
+                    Err(error) => {
+                        use crate::images::ImageRejection;
+                        let (status, order) = match error {
+                            ImageRejection::TooLarge | ImageRejection::PixelLimit(_) => {
+                                too_large_count += 1;
+                                (AssetBatchRowStatus::TooLarge, 2)
+                            }
+                            _ => {
+                                unreadable_count += 1;
+                                (AssetBatchRowStatus::Unreadable, 3)
+                            }
+                        };
+                        let mut row = make_row(status, Some(aid), export_name, cand.size_bytes, 0);
+                        if let ImageRejection::PixelLimit(limit) = error {
+                            row.raster_overflow = Some(limit);
+                        }
+                        pending_rows.push(PendingRow {
+                            sort_key: (order, rank, orig_idx),
+                            row,
+                        });
+                        continue;
+                    }
                 };
 
                 let Some(existing) = work.assets.get(&aid) else {

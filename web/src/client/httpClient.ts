@@ -1151,13 +1151,15 @@ export class LocalHttpQuireClient implements QuireClient {
   private async fetchAssetBytes(
     assetId: string,
     category: 'initials' | 'ornaments' | 'pages' | undefined,
-    allowRetry: boolean,
-  ): Promise<AssetBinary> {
+    purpose: 'preview' | 'download',
+    allowRetry = true,
+  ): Promise<AssetBinary | null> {
     await this.waitForSessionReady();
     const sentSid = this.sessionId;
     const catQuery = category ? `&category=${encodeURIComponent(category)}` : '';
+    const previewQuery = purpose === 'preview' ? '&preview=1' : '';
     const resp = await request(
-      `${this.baseUrl}/api/asset?id=${encodeURIComponent(assetId)}${catQuery}`,
+      `${this.baseUrl}/api/asset?id=${encodeURIComponent(assetId)}${catQuery}${previewQuery}`,
       {
         cache: 'no-store',
         headers: this.headers(),
@@ -1168,7 +1170,7 @@ export class LocalHttpQuireClient implements QuireClient {
       if (isSessionExpiredError(resp.status, raw)) {
         await this.initializeSession(sentSid);
         if (category !== undefined && allowRetry) {
-          return this.fetchAssetBytes(assetId, category, false);
+          return this.fetchAssetBytes(assetId, category, purpose, false);
         }
         throw this.sessionLost(sentSid);
       }
@@ -1180,6 +1182,7 @@ export class LocalHttpQuireClient implements QuireClient {
         resp.status === 404 ? 'asset_not_found' : resp.status >= 500 ? 'internal' : 'io_error',
       );
     }
+    if (resp.status === 204) return null;
     const mime = resp.headers.get('Content-Type') ?? 'application/octet-stream';
     return { mime, bytes: new Uint8Array(await resp.arrayBuffer()) };
   }
@@ -1188,7 +1191,16 @@ export class LocalHttpQuireClient implements QuireClient {
     assetId: string,
     category?: 'initials' | 'ornaments' | 'pages',
   ): Promise<AssetBinary> {
-    return this.fetchAssetBytes(assetId, category, true);
+    const asset = await this.fetchAssetBytes(assetId, category, 'download');
+    if (!asset) throw new QuireError(`Asset '${assetId}' unavailable`, 'asset_not_found');
+    return asset;
+  }
+
+  getAssetPreview(
+    assetId: string,
+    category?: 'initials' | 'ornaments' | 'pages',
+  ): Promise<AssetBinary | null> {
+    return this.fetchAssetBytes(assetId, category, 'preview');
   }
 
   async setTypography(

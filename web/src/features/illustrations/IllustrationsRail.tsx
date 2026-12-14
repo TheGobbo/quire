@@ -11,10 +11,15 @@ import {
   QSheet,
   QWindowedList,
 } from '@/ui';
-import { ChevronDown, Download, Upload } from '@/ui/icons';
+import { ChevronDown, Download, TriangleAlert, Upload } from '@/ui/icons';
 import styles from './Illustrations.module.css';
 
 const RAIL_PITCH_PX = 64;
+
+function thumbnail(item: ImageDiagnostic, url: string | null) {
+  if (item.raster_overflow) return <TriangleAlert size={14} aria-hidden="true" />;
+  return url ? <img src={url} alt="" /> : null;
+}
 
 /** Saved resolution badge for one image in the list (Hidden, Vector, or its effective DPI). */
 function railBadge(item: ImageDiagnostic, t: Translate): { tone: QBadgeTone; label: string } {
@@ -28,11 +33,11 @@ function railBadge(item: ImageDiagnostic, t: Translate): { tone: QBadgeTone; lab
         : 'ok';
   const label = isHidden
     ? t('images.placementHidden')
-    : item.mime.toLowerCase() === 'image/svg+xml'
+    : !item.raster_overflow && item.mime.toLowerCase() === 'image/svg+xml'
       ? t('images.vector')
       : item.effective_dpi != null
         ? t('images.dpiValue', { dpi: Math.floor(item.effective_dpi) })
-        : t('images.dpiLow');
+        : t(item.raster_overflow ? 'images.statusTooLarge' : 'images.unreadable');
   return { tone, label };
 }
 
@@ -120,7 +125,7 @@ function RailCard({
   onSelect: (assetId: string) => void;
 }) {
   const { t } = useI18n();
-  const thumbUrl = useAssetObjectUrl(item.asset_id);
+  const thumbUrl = useAssetObjectUrl(item.raster_overflow ? null : item.asset_id);
   const badge = railBadge(item, t);
 
   return (
@@ -133,7 +138,7 @@ function RailCard({
         onClick={() => onSelect(item.asset_id)}
       >
         <span className={styles.railThumb}>
-          {thumbUrl ? <img src={thumbUrl} alt="" /> : null}
+          {thumbnail(item, thumbUrl)}
         </span>
         <span className={styles.railCardBody}>
           <span className={styles.railCardName} data-q-user-text="">
@@ -193,7 +198,7 @@ export function IllustrationsPhoneRail({
         onClick={() => setPickerOpen(true)}
       >
         <span className={styles.phonePickerThumb}>
-          {previewUrl ? <img src={previewUrl} alt="" /> : null}
+          {thumbnail(selected, previewUrl)}
         </span>
         <span className={styles.phonePickerText}>
           <span className={styles.phonePickerName} data-q-user-text="">

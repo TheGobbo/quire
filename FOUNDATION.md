@@ -101,7 +101,11 @@ multi-alternative writeup (or this list grows past ~15 entries), graduate it to
   because inkjets and color or B&W lasers handle color PDFs natively. Grayscale and
   brightness/contrast levels are opt-in for raster images (with white-paper alpha compositing).
   SVG images are not rasterized to apply them; they emit an explicit warning and keep their
-  original colors. *Revisit when:* users need deterministic grayscale preflight for SVG plates.
+  original colors. Manuscript imports retain the original bytes of scans over 64 megapixels.
+  Proofs mark their position without decoding them. The Studio requires replacement or hiding
+  before a final reading PDF, imposed PDF or signature download. The ceiling applies to individual
+  rasters, including static image references inside SVGs. A large vector viewport is fine.
+  *Revisit when:* users need deterministic grayscale preflight for SVG plates.
 - **`DA-02` No automatic back-of-book index rewriter (`L1` vs `L2`):** Source-index remapping is
   brittle across editions and publishers. Quire does not scrape `#Page_N` anchors or
   regex-rewrite hardcoded index page numbers; it emits an explicit diagnostic warning on included

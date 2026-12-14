@@ -1513,9 +1513,12 @@ version = "2026.11.29"
 dependencies = [
  "base64",
  "comemo",
+ "data-url",
+ "flate2",
  "image",
  "lopdf",
  "quire-core",
+ "roxmltree 0.21.2",
  "schemars",
  "serde",
  "serde_json",

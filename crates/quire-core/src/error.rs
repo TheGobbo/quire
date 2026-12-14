@@ -152,6 +152,7 @@ pub enum ErrorReason {
     NoFonts,
     InvalidImposeOption,
     ImageTooLarge,
+    ImagePixelLimit,
     InvalidImage,
     NoIllustrations,
     SignatureIndexMin,
@@ -162,12 +163,13 @@ pub enum ErrorReason {
 }
 
 impl ErrorReason {
-    /// The cap a reason refers to, in files for `CombineTooManyFiles` and bytes otherwise.
+    /// The cap a reason refers to, in files for `CombineTooManyFiles`, pixels for `ImagePixelLimit`, bytes otherwise.
     const fn limit(self) -> Option<u64> {
         match self {
             Self::CombineTooManyFiles => Some(crate::model::bounds::MAX_COMBINE_FILES as u64),
             Self::CombineTooLarge => Some(crate::model::bounds::MAX_COMBINE_INPUT_BYTES as u64),
             Self::ImageTooLarge => Some(crate::images::MAX_IMAGE_ASSET_BYTES as u64),
+            Self::ImagePixelLimit => Some(crate::images::MAX_IMAGE_PIXELS),
             _ => None,
         }
     }

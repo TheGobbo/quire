@@ -1021,7 +1021,11 @@ fn handle_asset(
         content_security_policy: Some(SANDBOXED_ASSET_CSP),
         ..reply.ok_opts()
     };
-    if method == "HEAD" {
+    if query_param(query, "preview").as_deref() == Some("1")
+        && quire_core::images::check_image_preview(&safe_mime, &bytes).is_err()
+    {
+        write_response(stream, "204 No Content", &[], opts)?;
+    } else if method == "HEAD" {
         write_head_response(stream, "200 OK", bytes.len() as u64, opts)?;
     } else {
         write_response(stream, "200 OK", &bytes, opts)?;

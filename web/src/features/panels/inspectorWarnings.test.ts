@@ -9,6 +9,8 @@ import ptBrMessages from '@/i18n/locales/pt-BR.json';
 import { makeTestImageDiagnostic } from '@/state/store/testFixtures';
 import {
   activeImageWarnings,
+  activeTypesetWarnings,
+  isOversizedImage,
   buildImportReport,
   collectEngineWarnings,
   dpiSeverityLabel,
@@ -33,6 +35,33 @@ const fr = frI18n.t;
 const de = deI18n.t;
 
 describe('inspectorWarnings', () => {
+  it('shows a single actionable entry for each oversized image, with no block when hidden', () => {
+    const image = makeTestImageDiagnostic({
+      asset_id: 'plate.png',
+      placement: 'inline',
+      severity: 'critical',
+      effective_dpi: null,
+      raster_overflow: { width_px: 12000, height_px: 9000, max_pixels: 61_000_000 },
+    });
+    expect(isOversizedImage(image)).toBe(true);
+    for (const tr of [t, pt, es, fr, de]) {
+      expect(imageWarningHint(image, tr)).toBe(tr('images.pixelLimitHint', {
+        width: 12000, height: 9000, max: 61,
+      }));
+      const hidden = { ...image, placement: 'hidden' as const };
+      expect(isOversizedImage(hidden)).toBe(false);
+      expect(imageWarningHint(hidden, tr)).toBeNull();
+    }
+    const warnings = ['plate.png', 'other.png'].map((asset_id) => ({
+      code: 'general' as const,
+      detail: { kind: 'unreadable_image' as const, asset_id, chapter_title: 'Opening' },
+      informational: false,
+      message: asset_id,
+    }));
+    const diagnostics = { warnings: [], structured_warnings: warnings, image_warnings: [image] };
+    expect(activeTypesetWarnings({ diagnostics })).toEqual([warnings[1]]);
+  });
+
   it('routes every actionable WarningCode to its target tab, selector, and modal flag', () => {
     const cases: Array<{
       code: WarningCode;

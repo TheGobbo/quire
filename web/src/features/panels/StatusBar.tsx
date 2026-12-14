@@ -95,18 +95,18 @@ export function StatusBar() {
   const activeVolumeNodeIds = activeEstimate?.node_ids?.length
     ? new Set(activeEstimate.node_ids)
     : null;
-  const imageWarnCount = activeImageWarnings(
+  const imageWarnings = activeImageWarnings(
     diagnostics,
     images,
     volumeSettings?.artwork_diagnostics,
     isPdfProject,
     activeVolumeNodeIds,
-  ).length;
+  );
   const engineWarnCount = collectCountedEngineWarnings(
-    { structure, volumeSettings, diagnostics, chapterPreview, imposedOutput },
+    { structure, volumeSettings, diagnostics, chapterPreview, imposedOutput, imageWarnings },
     i18n,
   ).length;
-  const warningTally = statusWarningTally(engineWarnCount, imageWarnCount, tp);
+  const warningTally = statusWarningTally(engineWarnCount, imageWarnings.length, tp);
   const warningCount = warningTally.total;
   const draftKeys = Object.keys(textDrafts);
   const textDraftCount = draftKeys.length;

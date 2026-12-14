@@ -2608,9 +2608,17 @@ fn emit_image_block(
         };
         let _ = writeln!(
             out,
-            "#block(breakable: false, sticky: {sticky}, width: 100%, above: 2.5mm, below: 2.5mm, inset: 2.5mm, stroke: 0.4pt + luma(160))[#align(center)[#text(size: 8.5pt, style: \"italic\")[{}]]]\n",
+            "#block(breakable: false, sticky: {sticky}, width: 100%, above: 2.5mm, below: 2.5mm, inset: 2.5mm, stroke: 0.4pt + luma(160))[#align(center)[\n  #metadata((kind: \"image\", asset: \"{}\")) <quire-marker>\n  #set par(first-line-indent: 0pt, justify: false)\n  #text(size: 8.5pt, style: \"italic\")[{}]",
+            escape_typst_string(&asset_id.0),
             escape_typst_markup(&label)
         );
+        if let Some(caption) = caption_markup {
+            let _ = writeln!(
+                out,
+                "  #v(1.8mm)\n  #text(size: 8.5pt, style: \"italic\")[{caption}]"
+            );
+        }
+        out.push_str("]]\n\n");
     }
     false
 }

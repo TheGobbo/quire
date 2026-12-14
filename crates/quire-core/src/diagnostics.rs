@@ -407,6 +407,11 @@ pub fn analyze_document(
     let body_min_y = book.layout.margin_top_mm * MM_TO_PT - 1.5;
     let body_max_y = (book.layout.trim_height_mm - book.layout.margin_bottom_mm) * MM_TO_PT + 3.0;
     let mut structured_warnings = initial_warnings;
+    for warning in &mut structured_warnings {
+        if let Some(WarningDetail::UnreadableImage { asset_id, .. }) = &warning.detail {
+            warning.page = image_first_page.get(&AssetId(asset_id.clone())).copied();
+        }
+    }
     let page_summaries = summarize_pages(document, &book.layout, &mut structured_warnings);
 
     let blank_verso_pages: Vec<usize> = page_summaries

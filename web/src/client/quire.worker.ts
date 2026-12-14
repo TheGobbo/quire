@@ -282,16 +282,22 @@ function isZipUpload(filename: string, bytes: Uint8Array): boolean {
       bytes[3] === 0x04)
   );
 }
-const registeredCustomAssets: {
-  initials: Map<string, { mime: string; bytes: Uint8Array }>;
-  ornaments: Map<string, { mime: string; bytes: Uint8Array }>;
-  pages: Map<string, { mime: string; bytes: Uint8Array }>;
-} = {
+interface RegisteredCraftAsset {
+  mime: string;
+  bytes: Uint8Array;
+  /** Retain legacy originals for download, removal and name conflicts only. */
+  blocked?: boolean;
+}
+
+const CRAFT_CATEGORIES = ['initials', 'ornaments', 'pages'] as const;
+const registeredCustomAssets: Record<
+  (typeof CRAFT_CATEGORIES)[number],
+  Map<string, RegisteredCraftAsset>
+> = {
   initials: new Map(),
   ornaments: new Map(),
   pages: new Map(),
 };
-const CRAFT_CATEGORIES = ['initials', 'ornaments', 'pages'] as const;
 /** Craft asset IDs injected from browser storage into the current session (never archive-embedded). */
 const libraryCraftIds = new Set<string>();
 
@@ -311,6 +317,7 @@ function replayCustomAssetsIntoProject(s: WasmQuireSession): void {
     registeredCustomAssets.pages,
   ]) {
     for (const [assetId, entry] of map.entries()) {
+      if (entry.blocked) continue;
       try {
         if (s.ensure_custom_asset(assetId, entry.mime, entry.bytes)) {
           libraryCraftIds.add(assetId);
@@ -399,22 +406,26 @@ async function handleCall(
               ? new Uint8Array(item.bytes)
               : null;
         if (!bytes || bytes.byteLength === 0) continue;
-        try {
-          if (item.category === 'fonts') {
+        if (item.category === 'fonts') {
+          try {
             registerUserFontFile(s, item.id, bytes);
-          } else if (
-            item.category === 'initials' ||
-            item.category === 'ornaments' ||
-            item.category === 'pages'
-          ) {
-            s.validate_image_asset(item.mime, bytes);
-            registeredCustomAssets[item.category].set(item.id, {
-              mime: item.mime,
-              bytes,
-            });
+          } catch {
+            // Ignore corrupt persisted fonts.
           }
-        } catch {
-          // Ignore corrupt persisted entries.
+        } else if (
+          item.category === 'initials' ||
+          item.category === 'ornaments' ||
+          item.category === 'pages'
+        ) {
+          let blocked = false;
+          try {
+            s.validate_image_asset(item.mime, bytes);
+          } catch (err) {
+            const detail = parseErrorDetail((err as { structured?: unknown } | null)?.structured);
+            if (detail.reason !== 'image_pixel_limit') continue;
+            blocked = true;
+          }
+          registeredCustomAssets[item.category].set(item.id, { mime: item.mime, bytes, blocked });
         }
       }
       replayCustomAssetsIntoProject(s);
@@ -497,15 +508,17 @@ async function handleCall(
       const zipBytes = s.export_book_assets_zip();
       return { value: zipBytes, transfer: [zipBytes.buffer] };
     }
+    case 'getAssetPreview':
     case 'getAssetBytes': {
       const [assetId, category] = args as [string, ('initials' | 'ornaments' | 'pages')?];
       if (s.has_project()) {
         try {
           const mime = s.get_asset_mime(assetId);
-          const bytes = s.get_asset_bytes(assetId);
+          const bytes = s.get_asset_bytes(assetId, method === 'getAssetPreview');
+          if (!bytes) return { value: null };
           return { value: { mime, bytes }, transfer: [bytes.buffer] };
-        } catch {
-          // Fall through to persistent browser craft assets (e.g. uploaded before project load).
+        } catch (err) {
+          if (!(err instanceof Error && 'code' in err && err.code === 'asset_not_found')) throw err;
         }
       }
       const entry =
@@ -521,6 +534,7 @@ async function handleCall(
       if (!entry) {
         throw new QuireError(`Asset '${assetId}' not found`, 'asset_not_found');
       }
+      if (method === 'getAssetPreview' && entry.blocked) return { value: null };
       const copy = new Uint8Array(entry.bytes);
       return { value: { mime: entry.mime, bytes: copy }, transfer: [copy.buffer] };
     }

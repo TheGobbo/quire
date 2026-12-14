@@ -3943,6 +3943,27 @@ fn hand_authored_quire_chapter_without_outline_lvl_aligns_across_auto_and_explic
 }
 
 #[test]
+fn docx_preserves_the_original_and_alt_text_when_an_svg_contains_a_blocked_raster() {
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><image href="data:image/gif;base64,R0lGODlhKCMoI4AAAAAAAP///ywAAAAAAQABAAACAUwAOw=="/></svg>"#;
+    let mut builder = DocxBuilder::new();
+    builder.add_entry("word/media/map.svg", svg.to_vec());
+    builder.add_doc_rel("rMap", TRANS_IMAGE_REL, "media/map.svg", false);
+    let work = DocxImporter
+        .import(&builder.build_with_body(concat!(
+            r#"<w:p><w:r><w:t>Territories</w:t></w:r></w:p>"#,
+            r#"<w:p><w:r><w:drawing><wp:inline><wp:docPr id="1" descr="Map"/><a:blip r:embed="rMap"/></wp:inline></w:drawing></w:r></w:p>"#,
+        )))
+        .unwrap();
+    let id = AssetId("word/media/map.svg".into());
+    let map = work.assets.get(&id).unwrap();
+    assert_eq!(map.bytes, svg);
+    assert!(map.cached_intrinsic_dims().is_err());
+    assert!(work.tree[0].blocks.iter().any(|block| matches!(
+        block, Block::Image { asset_id, alt, .. } if asset_id == &id && alt == "Map"
+    )));
+}
+
+#[test]
 fn docx_media_import_probes_headers_without_full_pixel_decode_and_reports_typed_structure_reason() {
     use quire_core::importer::ImportStructureReason;
 
