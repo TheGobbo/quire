@@ -944,6 +944,8 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
                   customSignatures: Boolean(volumeSettings?.imposition.custom_signatures?.length),
                 });
                 const pageLink = warningPageLink(warn);
+                const limitedChapter = canTypeset && warn.detail?.kind === 'chapter_leading_limited'
+                  ? warn.detail.node_id : null;
                 const isOversizeWarn = warn.uiKind === 'oversize';
                 const isExcludedWarn = warn.uiKind === 'excluded' && selectedNodeId !== null;
                 const visibleActions = canTypeset
@@ -976,9 +978,18 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
                         {t('assets.usageBodyFont')} · {volumeSettings.layout.font_family}
                       </span>
                     )}
-                    {(pageLink || visibleActions.length > 0 || isOversizeWarn || isExcludedWarn) && (
+                    {(pageLink || limitedChapter != null || visibleActions.length > 0 || isOversizeWarn || isExcludedWarn) && (
                       <div className={styles.rowGuidedActions}>
                         {pageLink}
+                        {limitedChapter != null && (
+                          <QButton
+                            variant="secondary"
+                            size="xs"
+                            onClick={() => handleTuneChapter(limitedChapter)}
+                          >
+                            {t('inspector.tab.overrides')}
+                          </QButton>
+                        )}
                         {isOversizeWarn && (
                           <QButton
                             variant="secondary"

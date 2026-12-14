@@ -43,14 +43,21 @@ fn exact_baseline_leading_and_chapter_top_space_measured_on_frames() {
         ..Default::default()
     };
 
-    let measure = |leading_pt: f64, top_space_mm: f64| -> (f64, f64) {
-        let layout = LayoutSpec {
+    let measure = |leading_pt: f64, top_space_mm: f64, delta: f64| -> (f64, f64) {
+        let mut layout = LayoutSpec {
             font_size_pt: 10.0,
             leading_pt,
             chapter_top_space_mm: top_space_mm,
             include_title_page: false,
             ..LayoutSpec::default()
         };
+        if delta != 0.0 {
+            layout
+                .chapter_overrides
+                .entry(NodeId(1))
+                .or_default()
+                .leading_delta_pt = delta;
+        }
         let book = PhysicalBook {
             id: 1,
             title: work.metadata.title.clone(),
@@ -95,8 +102,16 @@ fn exact_baseline_leading_and_chapter_top_space_measured_on_frames() {
         (heading_y, avg_leading)
     };
 
-    let (heading_y_10, leading_13_5) = measure(13.5, 10.0);
-    let (heading_y_28, leading_16_0) = measure(16.0, 28.0);
+    let (heading_y_10, leading_13_5) = measure(13.5, 10.0, 0.0);
+    let (heading_y_28, leading_16_0) = measure(16.0, 28.0, 0.0);
+
+    for (delta, expected) in [(-4.0, 10.0), (-1.5, 10.0), (-0.5, 11.0), (1.0, 12.5)] {
+        let (_, pitch) = measure(11.5, 10.0, delta);
+        assert!(
+            (pitch - expected).abs() <= 0.01,
+            "{delta} pt gave {pitch} pt"
+        );
+    }
 
     assert!(
         (leading_13_5 - 13.5).abs() <= 0.25,

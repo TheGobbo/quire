@@ -629,6 +629,11 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
         : t('warn.verticalWritingFallback');
     case 'static_index_pages':
       return t('warn.staticIndexPages', { title: detail.title });
+    case 'chapter_leading_limited':
+      return t('warn.chapterLeadingLimited', {
+        requested: fmt(detail.requested_pt, 3),
+        effective: fmt(detail.effective_pt, 3),
+      });
     case 'text_outside_trim':
       return t('warn.textOutsideTrim', { sample: detail.sample });
     case 'chapter_folio_overlap':

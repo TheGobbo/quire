@@ -851,6 +851,7 @@
   "warn.chapterFolioOverlap": "“{sample}” overlaps the page number. Reduce the heading size or move it up.",
   "errors.textOutsideTrim": "Text would be cut off. Check the page layout in Craft Inspector.",
   "preflight.titleClipped": "Text would be cut off",
+  "warn.chapterLeadingLimited": "Leading set to {effective} pt. The requested {requested} pt is smaller than the type.",
   "warn.sewingMarksOmitted": "Sewing marks omitted. Adjust the inset, station count or tape width so the holes fit.",
   "warn.pagesScaledTo": "Pages ({page}) exceed {cell} and were scaled down to {pct}%.",
   "warn.pagesWillScale": "Pages ({page}) exceed {cell} and will be scaled down to fit.",

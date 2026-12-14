@@ -593,6 +593,7 @@ describe('humanizeError', () => {
       { kind: 'vertical_writing_fallback', right_bound: false },
       { kind: 'vertical_writing_fallback', right_bound: true },
       { kind: 'static_index_pages', node_id: 9, title: 'Index' },
+      { kind: 'chapter_leading_limited', node_id: 4, requested_pt: 9.998, effective_pt: 10 },
       { kind: 'text_outside_trim', sample: 'Chapter 1', signatures: [1, 4] },
       { kind: 'chapter_folio_overlap', sample: 'Edition', signatures: [] },
       { kind: 'line_overflow', page: 12, overflow_mm: 2.3, clipped: false, side: 'right', snippet: 'superlongtoken' },

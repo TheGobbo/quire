@@ -851,6 +851,7 @@
   "warn.chapterFolioOverlap": "«{sample}» se superpone al número de página. Reduce el tamaño del título o súbelo.",
   "errors.textOutsideTrim": "Se cortaría parte del texto. Revisa la maquetación en el Inspector.",
   "preflight.titleClipped": "Se cortaría parte del texto",
+  "warn.chapterLeadingLimited": "Interlineado ajustado a {effective} pt. El valor de {requested} pt es menor que el tamaño de letra.",
   "warn.sewingMarksOmitted": "Se omitieron las marcas de costura. Ajusta el margen, el número de estaciones o el ancho de la cinta para que quepan los orificios.",
   "warn.pagesScaledTo": "Las páginas ({page}) superan {cell} y se redujeron al {pct}%.",
   "warn.pagesWillScale": "Las páginas ({page}) superan {cell} y se reducirán para encajar.",

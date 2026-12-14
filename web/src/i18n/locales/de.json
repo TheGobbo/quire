@@ -851,6 +851,7 @@
   "warn.chapterFolioOverlap": "„{sample}“ überdeckt die Seitenzahl. Überschrift verkleinern oder nach oben verschieben.",
   "errors.textOutsideTrim": "Text würde abgeschnitten. Seitenlayout im Inspektor prüfen.",
   "preflight.titleClipped": "Text würde abgeschnitten",
+  "warn.chapterLeadingLimited": "Zeilenabstand auf {effective} pt begrenzt. Die gewählten {requested} pt liegen unter der Schriftgröße.",
   "warn.sewingMarksOmitted": "Heftmarken entfallen. Endabstand, Anzahl der Stationen oder Bandbreite anpassen, damit die Löcher Platz haben.",
   "warn.pagesScaledTo": "Seiten ({page}) überschreiten {cell} und wurden auf {pct}% verkleinert.",
   "warn.pagesWillScale": "Seiten ({page}) überschreiten {cell} und werden passend verkleinert.",

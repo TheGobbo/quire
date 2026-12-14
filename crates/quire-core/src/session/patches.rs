@@ -228,6 +228,10 @@ pub struct TypographyPreviewReport {
     pub estimated_spine_mm: f64,
     pub estimated_signature_plan: SignaturePlan,
     pub book_pages: Vec<BookPageEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub structured_warnings: Vec<StructuredWarning>,
 }
 
 /// Literary content one undo history step changes, in both directions, so a client knows which
