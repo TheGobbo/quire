@@ -441,6 +441,8 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
         : tp('warn.missingGlyphsGeneric', detail.distinct_count, {
             count: fi(detail.distinct_count),
           });
+    case 'fallback_font_used':
+      return t('warn.fallbackFontUsed', { font: detail.family, sample: detail.sample });
     case 'font_fallback':
       return t('warn.fontFallback', {
         font: detail.requested_font,

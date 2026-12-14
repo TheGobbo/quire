@@ -213,7 +213,7 @@ fn collect_imposition_structured_warnings(
         && !raw_range.trim().is_empty()
         && let Err(warn) = parse_page_range_structured(raw_range, total_pages)
     {
-        out.push(warn);
+        out.push(*warn);
     }
     out.extend(imposition_plan_structured_warnings(total_pages, imposition));
     let orientation_source = match pdf_source {
@@ -406,11 +406,8 @@ pub fn analyze_document(
 
     let body_min_y = book.layout.margin_top_mm * MM_TO_PT - 1.5;
     let body_max_y = (book.layout.trim_height_mm - book.layout.margin_bottom_mm) * MM_TO_PT + 3.0;
-    let page_summaries: Vec<PageFrameSummary> = document
-        .pages()
-        .iter()
-        .map(|page| extract_page_summary(&page.frame, body_min_y, body_max_y))
-        .collect();
+    let mut structured_warnings = initial_warnings;
+    let page_summaries = summarize_pages(document, &book.layout, &mut structured_warnings);
 
     let blank_verso_pages: Vec<usize> = page_summaries
         .iter()
@@ -617,7 +614,6 @@ pub fn analyze_document(
     let estimated_spine_mm =
         estimate_spine_thickness_mm(signature_plan.padded_pages, book.paper_caliper_mm);
 
-    let mut structured_warnings = initial_warnings;
     if book.layout.margin_outer_mm < 5.0
         || book.layout.margin_top_mm < 5.0
         || book.layout.margin_bottom_mm < 5.0
@@ -632,10 +628,10 @@ pub fn analyze_document(
     for node in nodes {
         let low = node.title.trim().to_ascii_lowercase();
         if (low == "index" || low.starts_with("index ")) && node_looks_like_static_index(node) {
-            structured_warnings.push(StructuredWarning::static_index_pages(
-                node.id.0,
-                node.title.clone(),
-            ));
+            structured_warnings.push(
+                StructuredWarning::static_index_pages(node.id.0, node.title.clone())
+                    .on_page(starts.get(&node.id).map(|pos| pos.page.get())),
+            );
         }
     }
     detect_line_overflows_from_summaries(&page_summaries, &book.layout, &mut structured_warnings);
@@ -799,19 +795,75 @@ fn page_horizontal_margins_pt(page_num: usize, layout: &LayoutSpec) -> (f64, f64
     }
 }
 
-/// Flags any text line extending noticeably past the left or right page margin / trim edge.
-pub(crate) fn detect_line_overflows(
+/// Use the shaped runs that actually printed. A font on the fallback list may
+/// never be used, and a character count alone cannot locate a page after reflow.
+#[derive(Default)]
+struct PrintedFonts {
+    first_missing: Option<usize>,
+    fallbacks: BTreeMap<String, (usize, String)>,
+}
+
+impl PrintedFonts {
+    fn observe(&mut self, layout: &LayoutSpec, page: usize, run: &typst::text::TextItem) {
+        let family = run.font.info().family.as_str();
+        let visible = |glyph: &typst::text::Glyph| {
+            run.text.get(glyph.range()).is_some_and(|s| {
+                s.chars()
+                    .any(|ch| !crate::typeset::is_ignorable_glyph_char(ch))
+            })
+        };
+        if self.first_missing.is_none() && run.glyphs.iter().any(|g| g.id == 0 && visible(g)) {
+            self.first_missing = Some(page);
+        }
+        if layout
+            .selected_fonts()
+            .any(|f| f.eq_ignore_ascii_case(family))
+            || self.fallbacks.contains_key(family)
+        {
+            return;
+        }
+        if let Some(g) = run.glyphs.iter().find(|g| g.id != 0 && visible(g)) {
+            let sample = run.text[g.range()].chars().take(8).collect();
+            self.fallbacks.insert(family.into(), (page, sample));
+        }
+    }
+}
+
+fn summarize_pages(
+    document: &PagedDocument,
+    layout: &LayoutSpec,
+    warnings: &mut Vec<StructuredWarning>,
+) -> Vec<PageFrameSummary> {
+    let min_y = layout.margin_top_mm * MM_TO_PT - 1.5;
+    let max_y = (layout.trim_height_mm - layout.margin_bottom_mm) * MM_TO_PT + 3.0;
+    let mut fonts = PrintedFonts::default();
+    let summaries = document
+        .pages()
+        .iter()
+        .enumerate()
+        .map(|(i, page)| {
+            extract_page_summary(&page.frame, min_y, max_y, &mut |run| {
+                fonts.observe(layout, i + 1, run)
+            })
+        })
+        .collect();
+    for warning in warnings.iter_mut() {
+        if warning.code == WarningCode::MissingGlyphs {
+            warning.page = fonts.first_missing;
+        }
+    }
+    for (family, (page, sample)) in fonts.fallbacks {
+        warnings.push(StructuredWarning::fallback_font_used(family, sample, page));
+    }
+    summaries
+}
+
+pub(crate) fn detect_preview_warnings(
     document: &PagedDocument,
     layout: &LayoutSpec,
     warnings: &mut Vec<StructuredWarning>,
 ) {
-    let min_y = layout.margin_top_mm * MM_TO_PT - 1.5;
-    let max_y = (layout.trim_height_mm - layout.margin_bottom_mm) * MM_TO_PT + 3.0;
-    let summaries: Vec<PageFrameSummary> = document
-        .pages()
-        .iter()
-        .map(|page| extract_page_summary(&page.frame, min_y, max_y))
-        .collect();
+    let summaries = summarize_pages(document, layout, warnings);
     detect_line_overflows_from_summaries(&summaries, layout, warnings);
 }
 
@@ -1243,7 +1295,12 @@ fn group_spans_into_lines(mut spans: Vec<(f64, f64, f64, &str)>) -> Vec<LineBox>
     lines
 }
 
-fn extract_page_summary(frame: &Frame, min_y_pt: f64, max_y_pt: f64) -> PageFrameSummary {
+fn extract_page_summary(
+    frame: &Frame,
+    min_y_pt: f64,
+    max_y_pt: f64,
+    observe: &mut impl FnMut(&typst::text::TextItem),
+) -> PageFrameSummary {
     let mut spans: Vec<(f64, f64, f64, &str)> = Vec::new();
     let mut has_any_text = false;
     let mut has_visual = false;
@@ -1255,6 +1312,7 @@ fn extract_page_summary(frame: &Frame, min_y_pt: f64, max_y_pt: f64) -> PageFram
         &mut has_any_text,
         &mut has_visual,
         &mut spans,
+        observe,
     );
     PageFrameSummary {
         has_any_text,
@@ -1294,10 +1352,11 @@ fn measure_page_body_lines(
     min_y_pt: f64,
     max_y_pt: f64,
 ) -> (usize, f64) {
-    let summary = extract_page_summary(frame, min_y_pt, max_y_pt);
+    let summary = extract_page_summary(frame, min_y_pt, max_y_pt, &mut |_| {});
     measure_lines_in_range(&summary.body_lines, layout, min_y_pt, max_y_pt)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn collect_page_summary_items<'a>(
     frame: &'a Frame,
     transform: Transform,
@@ -1306,6 +1365,7 @@ fn collect_page_summary_items<'a>(
     has_any_text: &mut bool,
     has_visual: &mut bool,
     out: &mut Vec<(f64, f64, f64, &'a str)>,
+    observe: &mut impl FnMut(&typst::text::TextItem),
 ) {
     for (pos, item) in frame.items() {
         let local = transform.pre_concat(Transform::translate(pos.x, pos.y));
@@ -1320,6 +1380,7 @@ fn collect_page_summary_items<'a>(
                     has_any_text,
                     has_visual,
                     out,
+                    observe,
                 );
             }
             FrameItem::Image(_, _, _) | FrameItem::Shape(_, _) => {
@@ -1330,6 +1391,7 @@ fn collect_page_summary_items<'a>(
                     continue;
                 }
                 *has_any_text = true;
+                observe(text);
                 let y = local.ty.to_pt();
                 if y >= min_y_pt && y <= max_y_pt {
                     let x0 = local.tx.to_pt();

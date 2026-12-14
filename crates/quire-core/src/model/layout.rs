@@ -1597,6 +1597,24 @@ pub struct LayoutSpec {
 }
 
 impl LayoutSpec {
+    /// Families the binder selected explicitly, excluding automatic script fallbacks.
+    pub(crate) fn selected_fonts(&self) -> impl Iterator<Item = &str> {
+        let drop_cap = match &self.drop_cap {
+            DropCapStyle::Typographic { font_family, .. } => font_family.as_deref(),
+            _ => None,
+        };
+        [
+            Some(self.font_family.as_str()),
+            self.chapter_heading_font.as_deref(),
+            self.monospace_font.as_deref(),
+            drop_cap,
+        ]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+    }
+
     /// The monospace font family when one is set and not blank; preformatted text otherwise uses
     /// the body font stack.
     pub fn monospace_font(&self) -> Option<&str> {

@@ -823,7 +823,13 @@ impl QuireSession {
         };
         let node_map = work.node_map();
         let titles = work.resolved_titles();
-        let text = crate::typeset::FontScanText::new(work, &titles, &project.image_overrides, true);
+        let text = crate::typeset::FontScanText::new(
+            work,
+            &titles,
+            &project.image_overrides,
+            true,
+            crate::typeset::SceneArtwork::Project(&project.custom_assets),
+        );
         let fonts = self.fonts.without_system_fonts();
         for book in &project.volumes {
             let nodes = volume_font_nodes(book, &node_map);
@@ -889,7 +895,13 @@ impl QuireSession {
         let mut needed: HashSet<String> = HashSet::new();
         let node_map = work.node_map();
         let titles = work.resolved_titles();
-        let text = crate::typeset::FontScanText::new(work, &titles, &project.image_overrides, true);
+        let text = crate::typeset::FontScanText::new(
+            work,
+            &titles,
+            &project.image_overrides,
+            true,
+            crate::typeset::SceneArtwork::Project(&project.custom_assets),
+        );
         for book in target_volumes {
             let nodes = volume_font_nodes(book, &node_map);
             let stack = crate::typeset::resolve_volume_font_stack(

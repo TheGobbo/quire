@@ -14,10 +14,10 @@ use crate::model::{
 };
 
 use super::fonts::FontRegistry;
-use super::markup::{
-    PreparedAsset, chapter_label, chapter_ordinals, line_column_pt, resolve_end_page_lines_for_work,
+use super::markup::{PreparedAsset, line_column_pt, resolve_end_page_lines_for_work};
+use super::script_fonts::{
+    FontScanText, is_cursive_joining_char, is_ignorable_glyph_char, is_rtl_script_char,
 };
-use super::script_fonts::{is_cursive_joining_char, is_ignorable_glyph_char, is_rtl_script_char};
 
 fn first_alphabetic_char(inlines: &[Inline]) -> Option<char> {
     for inline in inlines {
@@ -755,19 +755,23 @@ pub(super) fn collect_content_warnings(
         }
     }
     let resolved_titles = work.resolved_titles();
+    let text = FontScanText::new(
+        work,
+        &resolved_titles,
+        image_overrides,
+        emit_dividers,
+        super::SceneArtwork::Prepared(prepared_assets),
+    );
     if emit_dividers {
-        let ancestors_map = work.resolved_ancestor_containers_map(&resolved_titles);
         let mut seen_dividers = HashSet::new();
         for node in nodes {
-            if let Some(ancestors) = ancestors_map.get(&node.id) {
-                for &(anc_id, anc) in ancestors.iter().take(2) {
-                    if seen_dividers.insert((anc_id, anc)) {
-                        scan.scan_str(anc, false);
-                        if !layout.divider_page_assets.contains_key(&anc_id)
-                            && let Some(ref mut hg) = heading_glyphs
-                        {
-                            hg.scan_str(fonts, anc);
-                        }
+            for &(anc_id, anc) in text.dividers(node.id) {
+                if seen_dividers.insert((anc_id, anc)) {
+                    scan.scan_str(anc, false);
+                    if !layout.divider_page_assets.contains_key(&anc_id)
+                        && let Some(ref mut hg) = heading_glyphs
+                    {
+                        hg.scan_str(fonts, anc);
                     }
                 }
             }
@@ -799,20 +803,13 @@ pub(super) fn collect_content_warnings(
     }
 
     let mut skipped_cursive_drop_cap = false;
-    let ordinals = chapter_ordinals(work);
     for node in nodes {
-        let display_title = resolved_titles
-            .get(&node.id)
-            .map(String::as_str)
-            .unwrap_or(node.title.as_str());
+        let display_title = text.title(node);
         scan.scan_str(display_title, false);
         if let Some(ref mut hg) = heading_glyphs {
             hg.scan_str(fonts, display_title);
         }
-        if let Some(label) = ordinals
-            .get(&node.id)
-            .and_then(|&n| chapter_label(layout, work.effective_language(), n, display_title))
-        {
+        if let Some(label) = text.chapter_label(layout, node) {
             scan.scan_str(&label, false);
             if let Some(ref mut hg) = heading_glyphs {
                 hg.scan_str(fonts, &label);
@@ -838,7 +835,7 @@ pub(super) fn collect_content_warnings(
             skipped_cursive_drop_cap = true;
         }
     }
-    if scan.uses_scene_break && layout.scene_break_asset.is_none() {
+    if scan.uses_scene_break && !text.prints_scene_artwork(layout) {
         scan.scan_str(&layout.scene_break_glyph, false);
     }
     if scan.uses_preformatted {

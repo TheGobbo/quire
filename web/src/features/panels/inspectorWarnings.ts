@@ -44,6 +44,7 @@ export interface InspectorWarning {
   message: string;
   detail?: WarningDetail | null;
   source_file?: string | null;
+  page?: number | null;
   /** The core's `StructuredWarning.informational`; absent on warnings the Studio makes. */
   informational?: boolean;
   uiKind?: 'oversize' | 'excluded' | 'preview';

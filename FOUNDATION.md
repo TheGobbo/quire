@@ -39,9 +39,11 @@ Guided by the [No AI Slop Manifesto](https://www.slopmanifesto.com/):
 ```
 
 ### Runtime Parity & Distribution
-One Rust core compiles to two targets with identical behavior:
+Both targets run the same Rust layout engine. Reproducing a layout also requires the same fonts.
 1. **Browser WASM (`wasm32-unknown-unknown`) on `quire.magician.party`:** Zero install, offline PWA, zero backend compute. Includes full in-memory Undo/Redo, portable `.quire` archive export/import, and automatic bookshelf saves in IndexedDB, while clearly denoting *Browser Mode* in Settings and recommending the Local Native download for permanent multi-book storage, massive works, persistent asset libraries, and Local MCP.
 2. **Local Native Binary (`quire` for Linux / macOS / Windows):** Single executable embedding the static frontend + native Rust core + local web server (`http://127.0.0.1:<port>`) + **Local MCP server** (`http://127.0.0.1:<port>/mcp` and `quire mcp` stdio). Handles 3,000+ chapter books at native memory/speed, persists work in a `.quire`-backed **Local Bookshelf** with checkpoint history, saves reusable fonts/initials/ornaments/custom page artwork locally, and exposes copyable MCP snippets in Settings.
+
+Local Native can use installed fonts. The browser uses bundled, uploaded and archive fonts. Craft Inspector reports a fallback face used in print and links to its first affected page when the engine can locate it. Missing characters remain warnings. Portable saves include relevant user and archive fonts subject to archive limits. A system family must be explicitly selected and eligible for embedding to travel with the book. An automatic system fallback can differ on another device.
 
 ### Download, Updates & Date Versioning
 - **Versioning:** ISO CalVer **`YYYY.MM.DD`** (e.g., `2026.11.25`, with `.2` only for same-day hotfixes). The root `Cargo.toml` `[workspace.package]` version is the single source; it strips leading zeros where Cargo requires it, while user-facing tags and `/release.json` use `YYYY.MM.DD`. `web/package.json` has no `version` field.

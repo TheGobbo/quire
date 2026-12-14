@@ -122,6 +122,10 @@ pub enum WarningDetail {
         distinct_count: usize,
         samples: String,
     },
+    FallbackFontUsed {
+        family: String,
+        sample: String,
+    },
     FontFallback {
         requested_font: String,
         loaded_fonts: String,
@@ -573,7 +577,8 @@ impl WarningDetail {
     /// warnings. The match names every kind, so a new kind needs a decision here.
     pub fn is_informational(&self) -> bool {
         match self {
-            Self::EpubNavigationListsSkipped
+            Self::FallbackFontUsed { .. }
+            | Self::EpubNavigationListsSkipped
             | Self::DocxMacrosIgnored
             | Self::ExportWebpTranscodedToPng { .. }
             | Self::ImportStructureSummary { .. }
@@ -727,6 +732,10 @@ pub struct StructuredWarning {
     /// of `detail`: set by every constructor and recomputed when a warning is read back, so a
     /// stored value never decides it.
     informational: bool,
+    // First affected 1-based document page, when the engine can locate the finding.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub page: Option<usize>,
 }
 
 /// The fields a stored warning is read from; the informational flag is derived, not read.
@@ -738,11 +747,15 @@ struct StoredStructuredWarning {
     detail: Option<WarningDetail>,
     #[serde(default)]
     source_file: Option<String>,
+    #[serde(default)]
+    page: Option<usize>,
 }
 
 impl From<StoredStructuredWarning> for StructuredWarning {
     fn from(stored: StoredStructuredWarning) -> Self {
-        Self::new(stored.code, stored.message, stored.detail).with_source_file(stored.source_file)
+        Self::new(stored.code, stored.message, stored.detail)
+            .with_source_file(stored.source_file)
+            .on_page(stored.page)
     }
 }
 
@@ -760,9 +773,19 @@ fn round2(v: f64) -> f64 {
 /// English message, and the typed detail together at the source.
 impl StructuredWarning {
     pub fn new(code: WarningCode, message: String, detail: Option<WarningDetail>) -> Self {
+        let page = match &detail {
+            Some(
+                WarningDetail::LineOverflow { page, .. }
+                | WarningDetail::SourcePdfUnflattenedAnnotations { page, .. }
+                | WarningDetail::SourcePdfUndecodableStreams { page, .. },
+            ) => Some(*page),
+            Some(WarningDetail::SourcePdfDamaged { page, .. }) => *page,
+            _ => None,
+        };
         Self {
             code,
             message,
+            page: page.filter(|p| *p > 0),
             informational: detail.as_ref().is_some_and(WarningDetail::is_informational),
             detail,
             source_file: None,
@@ -772,6 +795,11 @@ impl StructuredWarning {
     /// The warning only records a decision; see [`WarningDetail::is_informational`].
     pub fn is_informational(&self) -> bool {
         self.informational
+    }
+
+    pub(crate) fn on_page(mut self, page: Option<usize>) -> Self {
+        self.page = self.page.or(page).filter(|p| *p > 0);
+        self
     }
 
     pub fn with_source_file(mut self, source_file: Option<String>) -> Self {
@@ -1583,6 +1611,15 @@ impl StructuredWarning {
                 samples,
             }),
         )
+    }
+
+    pub(crate) fn fallback_font_used(family: String, sample: String, page: usize) -> Self {
+        Self::new(
+            WarningCode::General,
+            format!("Page {page} uses fallback font {family} for “{sample}”."),
+            Some(WarningDetail::FallbackFontUsed { family, sample }),
+        )
+        .on_page(Some(page))
     }
 
     pub(crate) fn font_fallback(requested_font: String, loaded_fonts: String) -> Self {
@@ -2602,6 +2639,7 @@ mod tests {
             ("export_markdown_images_omitted", false),
             ("export_markdown_preformatted_flattened", false),
             ("export_webp_transcoded_to_png", true),
+            ("fallback_font_used", true),
             ("font_fallback", false),
             ("font_missing_style_face", false),
             ("heading_ornament_not_faded", false),
@@ -2720,6 +2758,7 @@ mod tests {
         // Notes a compile records on demand are never stored, so no reader meets them.
         const COMPILE_NOTES: &[&str] = &[
             "drawn_small_caps",
+            "fallback_font_used",
             "preformatted_without_monospace_font",
             "verse_paragraphs_set",
         ];
@@ -3058,6 +3097,7 @@ mod tests {
             "edit_lost_footnotes",
             "edit_lost_formatting",
             "edit_lost_ruby",
+            "fallback_font_used",
             "font_fallback",
             "font_missing_style_face",
             "heading_ornament_not_faded",

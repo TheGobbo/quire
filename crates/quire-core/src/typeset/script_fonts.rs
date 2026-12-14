@@ -3,18 +3,22 @@
 //! eligibility, and heading tracking all read it.
 
 use std::borrow::Cow;
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::export::{CraftPreset, MAX_PRESET_JSON_BYTES, PresetDropCapSpec};
 use crate::model::layout::BUNDLED_DEFAULT_FONT;
 use crate::model::{
-    AddedPage, AssetId, Block, Caption, DropCapStyle, ImageSpec, Inline, LayoutSpec, LiteraryNode,
-    NodeId, PhysicalBook, Project, ProjectSource, Work, primary_lang_subtag,
+    AddedPage, AssetId, AssetStore, Block, Caption, ChapterLabelMode, DropCapStyle, ImageSpec,
+    Inline, LayoutSpec, LiteraryNode, NodeId, PhysicalBook, Project, ProjectSource, Work,
+    primary_lang_subtag,
 };
 use crate::session::TypographyPatch;
 
 use super::fonts::FontRegistry;
-use super::markup::{escape_typst_string, resolve_end_page_lines_for_work};
+use super::markup::{
+    chapter_label, chapter_ordinals, escape_typst_string, resolve_end_page_lines_for_work,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Script {
@@ -600,7 +604,7 @@ fn fallback_script_bucket(ch: char, variant: Option<CjkVariant>) -> (u32, &'stat
 
 /// Shaping, variation and direction controls need no standalone glyph. Keep their
 /// base characters and ordinary combining marks in both coverage checks.
-pub(super) fn is_ignorable_glyph_char(ch: char) -> bool {
+pub(crate) fn is_ignorable_glyph_char(ch: char) -> bool {
     ch.is_whitespace()
         || ch.is_control()
         || matches!(
@@ -617,12 +621,20 @@ pub(super) fn is_ignorable_glyph_char(ch: char) -> bool {
         )
 }
 
+/// Archive selection and active font tracking run before artwork preparation.
+pub(crate) enum SceneArtwork<'a> {
+    Project(&'a AssetStore),
+    Prepared(&'a HashMap<AssetId, super::PreparedAsset>),
+}
+
 /// Resolve display titles and container paths once for all volumes in a project.
 pub(crate) struct FontScanText<'a> {
     work: &'a Work,
     titles: &'a HashMap<NodeId, String>,
     image_overrides: &'a BTreeMap<AssetId, ImageSpec>,
-    pub(super) ancestors: Option<HashMap<NodeId, Vec<(NodeId, &'a str)>>>,
+    artwork: SceneArtwork<'a>,
+    ancestors: Option<HashMap<NodeId, Vec<(NodeId, &'a str)>>>,
+    ordinals: OnceCell<HashMap<NodeId, usize>>,
 }
 
 impl<'a> FontScanText<'a> {
@@ -631,13 +643,63 @@ impl<'a> FontScanText<'a> {
         titles: &'a HashMap<NodeId, String>,
         image_overrides: &'a BTreeMap<AssetId, ImageSpec>,
         dividers: bool,
+        artwork: SceneArtwork<'a>,
     ) -> Self {
         Self {
             work,
             titles,
             image_overrides,
+            artwork,
             ancestors: dividers.then(|| work.resolved_ancestor_containers_map(titles)),
+            ordinals: OnceCell::new(),
         }
+    }
+
+    pub(super) fn prints_scene_artwork(&self, layout: &LayoutSpec) -> bool {
+        layout
+            .scene_break_asset
+            .as_ref()
+            .is_some_and(|id| match self.artwork {
+                SceneArtwork::Prepared(assets) => assets.contains_key(id),
+                SceneArtwork::Project(custom) => self
+                    .work
+                    .assets
+                    .get(id)
+                    .or_else(|| custom.get(id))
+                    .is_some_and(|asset| asset.cached_intrinsic_dims().is_ok()),
+            })
+    }
+
+    pub(super) fn title<'t>(&'t self, node: &'t LiteraryNode) -> &'t str {
+        self.titles
+            .get(&node.id)
+            .map_or(&node.title, String::as_str)
+    }
+
+    // Only the outer two levels print as dividers. A container with its own
+    // introduction opens that divider instead of a numbered chapter.
+    pub(super) fn dividers(&self, id: NodeId) -> &[(NodeId, &'a str)] {
+        self.ancestors
+            .as_ref()
+            .and_then(|map| map.get(&id))
+            .map_or(&[], |path| &path[..path.len().min(2)])
+    }
+
+    pub(super) fn opens_divider(&self, node: &LiteraryNode) -> bool {
+        self.ancestors.is_some() && !node.children.is_empty() && self.dividers(node.id).len() < 2
+    }
+
+    pub(super) fn chapter_label(&self, layout: &LayoutSpec, node: &LiteraryNode) -> Option<String> {
+        if layout.chapter_label_mode == ChapterLabelMode::None || self.opens_divider(node) {
+            return None;
+        }
+        let ordinals = self.ordinals.get_or_init(|| chapter_ordinals(self.work));
+        chapter_label(
+            layout,
+            self.work.effective_language(),
+            *ordinals.get(&node.id)?,
+            self.title(node),
+        )
     }
 }
 
@@ -754,7 +816,7 @@ fn scan_volume_fallbacks(
     let mut missing_candidates: HashSet<&'static str> = HashSet::new();
     let mut last_hit_face: Option<usize> = None;
 
-    let mut scan_str = |s: &str| {
+    let mut scan_families = |s: &str, extras: &mut Vec<String>| {
         if remaining_families.is_empty()
             || (profiled_misses >= max_misses_per_kind && unprofiled_misses >= max_misses_per_kind)
         {
@@ -890,7 +952,8 @@ fn scan_volume_fallbacks(
         path: &mut Vec<usize>,
         overrides: &BTreeMap<AssetId, ImageSpec>,
         scan: &mut impl FnMut(&str),
-    ) {
+    ) -> bool {
+        let mut uses_scene_break = false;
         let mut idx = 0;
         while idx < blocks.len() {
             match &blocks[idx] {
@@ -901,7 +964,7 @@ fn scan_volume_fallbacks(
                 }
                 Block::BlockQuote(inner) => {
                     path.push(idx);
-                    scan_blocks(inner, node_id, path, overrides, scan);
+                    uses_scene_break |= scan_blocks(inner, node_id, path, overrides, scan);
                     path.pop();
                 }
                 Block::List { items, .. } => {
@@ -929,12 +992,14 @@ fn scan_volume_fallbacks(
                     }
                     idx += usize::from(consumed);
                 }
-                Block::SceneBreak => {}
+                Block::SceneBreak => uses_scene_break = true,
             }
             idx += 1;
         }
+        uses_scene_break
     }
 
+    let mut scan_str = |s: &str| scan_families(s, &mut extras);
     scan_str(&book.title);
     if let Some(ref sub) = book.subtitle {
         scan_str(sub);
@@ -948,9 +1013,6 @@ fn scan_volume_fallbacks(
     }
     if book.toc.enabled {
         scan_str(book.toc.effective_title(work.effective_language()));
-    }
-    if book.layout.scene_break_asset.is_none() {
-        scan_str(&book.layout.scene_break_glyph);
     }
     if book.layout.include_end_page {
         let end_lines = resolve_end_page_lines_for_work(work, book);
@@ -977,21 +1039,18 @@ fn scan_volume_fallbacks(
 
     let mut path = Vec::new();
     let mut seen_dividers = HashSet::new();
+    let mut uses_scene_break = false;
     for node in nodes {
-        if let Some(ancs) = text.ancestors.as_ref().and_then(|map| map.get(&node.id)) {
-            for (anc_id, title) in ancs {
-                if seen_dividers.insert(*anc_id) {
-                    scan_str(title);
-                }
+        for (anc_id, title) in text.dividers(node.id) {
+            if seen_dividers.insert(*anc_id) {
+                scan_str(title);
             }
         }
-        let display_title = text
-            .titles
-            .get(&node.id)
-            .map(String::as_str)
-            .unwrap_or(node.title.as_str());
-        scan_str(display_title);
-        scan_blocks(
+        scan_str(text.title(node));
+        if let Some(label) = text.chapter_label(&book.layout, node) {
+            scan_str(&label);
+        }
+        uses_scene_break |= scan_blocks(
             &node.blocks,
             node.id,
             &mut path,
@@ -1000,6 +1059,14 @@ fn scan_volume_fallbacks(
         );
     }
 
+    if uses_scene_break {
+        // Consult the shared image cache only if the glyph would add a font.
+        let before = extras.len();
+        scan_families(&book.layout.scene_break_glyph, &mut extras);
+        if extras.len() > before && text.prints_scene_artwork(&book.layout) {
+            extras.truncate(before);
+        }
+    }
     extras
 }
 
@@ -1925,6 +1992,7 @@ mod tests {
                 &work_ref.resolved_titles(),
                 &proj.image_overrides,
                 true,
+                super::SceneArtwork::Project(&proj.custom_assets),
             ),
             &proj.volumes[0],
             &nodes,
@@ -1983,6 +2051,7 @@ mod tests {
                 &multi_work_ref.resolved_titles(),
                 &multi_proj.image_overrides,
                 true,
+                super::SceneArtwork::Project(&multi_proj.custom_assets),
             ),
             &multi_proj.volumes[0],
             &multi_nodes,
@@ -2193,6 +2262,7 @@ mod tests {
                                 &work.resolved_titles(),
                                 &BTreeMap::new(),
                                 true,
+                                super::SceneArtwork::Prepared(&Default::default()),
                             ),
                             &book,
                             &nodes,

@@ -72,7 +72,7 @@
 }
 
 .bodyWrap {
-  container: ci-dock / inline-size;
+  container: ci-dock / size;
   position: relative;
   flex: 1;
   min-height: 0;
@@ -86,6 +86,13 @@
   overflow-y: auto;
   scroll-padding-block-end: calc(var(--q-scroll-cue-h) + var(--q-space-2));
   background: var(--q-bg-surface);
+}
+
+/* In a short inspector, a sticky heading can cover the next highlighted action. */
+@container ci-dock (max-height: 240px) {
+  [data-quire-tutorial-step]:not([data-quire-tutorial-step='']) .bodyScroller [data-q-slot='panel-section-head'] {
+    position: relative;
+  }
 }
 
 /* State blocks: Not compiled, Compile failed, Compiled & clean */

@@ -477,29 +477,7 @@ impl Project {
             return fams;
         }
         for vol in &self.volumes {
-            let body = vol.layout.font_family.trim();
-            if !body.is_empty() {
-                fams.insert(body.to_lowercase());
-            }
-            for font in [&vol.layout.chapter_heading_font, &vol.layout.monospace_font]
-                .into_iter()
-                .flatten()
-            {
-                let trimmed = font.trim();
-                if !trimmed.is_empty() {
-                    fams.insert(trimmed.to_lowercase());
-                }
-            }
-            if let DropCapStyle::Typographic {
-                font_family: Some(ref dc_font),
-                ..
-            } = vol.layout.drop_cap
-            {
-                let trimmed = dc_font.trim();
-                if !trimmed.is_empty() {
-                    fams.insert(trimmed.to_lowercase());
-                }
-            }
+            fams.extend(vol.layout.selected_fonts().map(str::to_lowercase));
         }
         fams
     }

@@ -23,7 +23,7 @@ use typst_svg::SvgOptions;
 
 use crate::diagnostics::{
     BookDiagnostics, StructuredWarning, WarningCode, WarningDetail, analyze_document,
-    detect_line_overflows,
+    detect_preview_warnings,
 };
 use crate::impose::ImpositionSpec;
 use crate::model::{
@@ -59,7 +59,10 @@ use markup::{
 use preflight::{collect_content_warnings, collect_divider_warnings};
 pub use quarantine::{ActiveFontRef, FontQuarantineState, QuarantinedFontEntry, font_bytes_digest};
 use script_fonts::is_cursive_joining_char;
-pub(crate) use script_fonts::{FontScanText, resolve_volume_font_stack, volume_archive_fallbacks};
+pub(crate) use script_fonts::{
+    FontScanText, SceneArtwork, is_ignorable_glyph_char, resolve_volume_font_stack,
+    volume_archive_fallbacks,
+};
 pub use script_fonts::{
     font_family_hints_cjk, is_cjk_language, preset_json_cjk_requirements, project_needs_cjk_fonts,
     str_contains_cjk, typography_patch_needs_cjk_fonts,
@@ -297,6 +300,7 @@ fn detect_craft_layout_warnings(
     if !trunc_elems.is_empty() {
         let mut seen: HashSet<String> = HashSet::new();
         let mut first_sample: Option<String> = None;
+        let mut first_page = None;
         for elem in &trunc_elems {
             if let Some(meta) = elem.to_packed::<MetadataElem>()
                 && let Value::Str(s) = &meta.value
@@ -304,14 +308,17 @@ fn detect_craft_layout_warnings(
                 let text = s.as_str().trim().to_string();
                 if !text.is_empty() && seen.insert(text.clone()) && first_sample.is_none() {
                     first_sample = Some(text);
+                    first_page = elem
+                        .location()
+                        .and_then(|loc| document.introspector().position(loc))
+                        .map(|pos| pos.page.get());
                 }
             }
         }
         if let Some(sample) = first_sample {
-            out.push(StructuredWarning::running_head_truncated(
-                seen.len(),
-                sample,
-            ));
+            out.push(
+                StructuredWarning::running_head_truncated(seen.len(), sample).on_page(first_page),
+            );
         }
     }
 
@@ -392,7 +399,7 @@ fn detect_craft_layout_warnings(
 
     let small_caps = layout.chapter_title_case == TextCase::SmallCaps;
     let mut exceed_count = 0usize;
-    let mut worst: Option<(String, f64)> = None;
+    let mut worst: Option<(String, f64, usize)> = None;
 
     for heading in &headings {
         let Some(loc) = heading.location() else {
@@ -445,20 +452,23 @@ fn detect_craft_layout_warnings(
                 && (title_size_pt >= 20.0 || title_height_mm > reported_sink_mm + 8.0);
             if exceeds {
                 exceed_count += 1;
-                if worst.as_ref().is_none_or(|(_, h)| title_height_mm > *h) {
-                    worst = Some((plain_title, title_height_mm));
+                if worst.as_ref().is_none_or(|(_, h, _)| title_height_mm > *h) {
+                    worst = Some((plain_title, title_height_mm, pos.page.get()));
                 }
             }
         }
     }
 
-    if let Some((sample_title, title_height_mm)) = worst {
-        out.push(StructuredWarning::chapter_title_exceeds_sink(
-            exceed_count,
-            sample_title,
-            title_height_mm,
-            reported_sink_mm,
-        ));
+    if let Some((sample_title, title_height_mm, page)) = worst {
+        out.push(
+            StructuredWarning::chapter_title_exceeds_sink(
+                exceed_count,
+                sample_title,
+                title_height_mm,
+                reported_sink_mm,
+            )
+            .on_page(Some(page)),
+        );
     }
 }
 
@@ -864,7 +874,7 @@ pub(crate) fn preview_chapter_window_with_cache(
         }
     };
 
-    detect_line_overflows(&document, &preview_book.layout, &mut structured_warnings);
+    detect_preview_warnings(&document, &preview_book.layout, &mut structured_warnings);
     detect_craft_layout_warnings(&document, &preview_book.layout, &mut structured_warnings);
 
     let slice_pages = document.pages().len();
@@ -2857,7 +2867,13 @@ mod tests {
         let fonts = FontRegistry::new();
         let nodes = work.reading_order_nodes();
         let stack = resolve_volume_font_stack(
-            &super::FontScanText::new(&work, &work.resolved_titles(), &BTreeMap::new(), true),
+            &super::FontScanText::new(
+                &work,
+                &work.resolved_titles(),
+                &BTreeMap::new(),
+                true,
+                super::SceneArtwork::Prepared(&Default::default()),
+            ),
             &book,
             &nodes,
             Some(&fonts),
