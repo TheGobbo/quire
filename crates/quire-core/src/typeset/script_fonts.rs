@@ -3,13 +3,13 @@
 //! eligibility, and heading tracking all read it.
 
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::export::{CraftPreset, MAX_PRESET_JSON_BYTES, PresetDropCapSpec};
 use crate::model::layout::BUNDLED_DEFAULT_FONT;
 use crate::model::{
-    AddedPage, Block, DropCapStyle, Inline, LayoutSpec, LiteraryNode, PhysicalBook, Project,
-    ProjectSource, Work, primary_lang_subtag,
+    AddedPage, AssetId, Block, Caption, DropCapStyle, ImageSpec, Inline, LayoutSpec, LiteraryNode,
+    NodeId, PhysicalBook, Project, ProjectSource, Work, primary_lang_subtag,
 };
 use crate::session::TypographyPatch;
 
@@ -598,15 +598,87 @@ fn fallback_script_bucket(ch: char, variant: Option<CjkVariant>) -> (u32, &'stat
     }
 }
 
+/// Shaping, variation and direction controls need no standalone glyph. Keep their
+/// base characters and ordinary combining marks in both coverage checks.
+pub(super) fn is_ignorable_glyph_char(ch: char) -> bool {
+    ch.is_whitespace()
+        || ch.is_control()
+        || matches!(
+            ch,
+            '\u{00AD}' | '\u{034F}' | '\u{061C}'
+                | '\u{180B}'..='\u{180F}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{FE00}'..='\u{FE0F}'
+                | '\u{FEFF}'
+                | '\u{E0020}'..='\u{E007F}'
+                | '\u{E0100}'..='\u{E01EF}'
+        )
+}
+
+/// Resolve display titles and container paths once for all volumes in a project.
+pub(crate) struct FontScanText<'a> {
+    work: &'a Work,
+    titles: &'a HashMap<NodeId, String>,
+    image_overrides: &'a BTreeMap<AssetId, ImageSpec>,
+    pub(super) ancestors: Option<HashMap<NodeId, Vec<(NodeId, &'a str)>>>,
+}
+
+impl<'a> FontScanText<'a> {
+    pub(crate) fn new(
+        work: &'a Work,
+        titles: &'a HashMap<NodeId, String>,
+        image_overrides: &'a BTreeMap<AssetId, ImageSpec>,
+        dividers: bool,
+    ) -> Self {
+        Self {
+            work,
+            titles,
+            image_overrides,
+            ancestors: dividers.then(|| work.resolved_ancestor_containers_map(titles)),
+        }
+    }
+}
+
+/// A language preference can put a font on the stack even if the book never
+/// needs it. Only carry that file across devices when it supplies a character.
+pub(crate) fn volume_archive_fallbacks(
+    text: &FontScanText<'_>,
+    book: &PhysicalBook,
+    nodes: &[&LiteraryNode],
+    fonts: &FontRegistry,
+) -> Vec<String> {
+    let base = resolve_font_list_families(
+        &[book.layout.font_family.trim()],
+        text.work.effective_language(),
+        Some(fonts),
+        &collect_cjk_ext_b_chars(nodes),
+    );
+    scan_volume_fallbacks(text, book, nodes, fonts, &base, true)
+}
+
 /// Scans all rendered text in a physical volume for characters missing from `base_families`
 /// and resolves the loaded fallback font families Typst needs to render those scripts.
 pub(crate) fn collect_volume_fallback_families(
-    work: &Work,
+    text: &FontScanText<'_>,
     book: &PhysicalBook,
     nodes: &[&LiteraryNode],
     fonts: &FontRegistry,
     base_families: &[String],
 ) -> Vec<String> {
+    scan_volume_fallbacks(text, book, nodes, fonts, base_families, false)
+}
+
+fn scan_volume_fallbacks(
+    text: &FontScanText<'_>,
+    book: &PhysicalBook,
+    nodes: &[&LiteraryNode],
+    fonts: &FontRegistry,
+    base_families: &[String],
+    include_used_base_fallbacks: bool,
+) -> Vec<String> {
+    let work = text.work;
     let variant = work.effective_language().and_then(cjk_variant);
     fn add_covered_family(
         fonts: &FontRegistry,
@@ -653,6 +725,15 @@ pub(crate) fn collect_volume_fallback_families(
         remaining_families.insert(fam_lower);
         remaining_face_count += 1;
     }
+    if include_used_base_fallbacks {
+        for family in base_families {
+            if !family.eq_ignore_ascii_case(book.layout.font_family.trim())
+                && !family.eq_ignore_ascii_case(bundled_default_family())
+            {
+                remaining_families.insert(family.to_lowercase());
+            }
+        }
+    }
     if remaining_families.is_empty() {
         return Vec::new();
     }
@@ -680,17 +761,7 @@ pub(crate) fn collect_volume_fallback_families(
             return;
         }
         for ch in s.chars() {
-            if ch.is_whitespace()
-                || ch.is_control()
-                || matches!(
-                    ch,
-                    '\u{00AD}'
-                        | '\u{200B}'..='\u{200F}'
-                        | '\u{202A}'..='\u{202E}'
-                        | '\u{2060}'..='\u{2069}'
-                        | '\u{FEFF}'
-                )
-            {
+            if is_ignorable_glyph_char(ch) {
                 continue;
             }
             let cp = ch as u32;
@@ -713,7 +784,18 @@ pub(crate) fn collect_volume_fallback_families(
                 .iter()
                 .find(|&&idx| fonts.face_has_codepoint(idx, cp))
             {
-                last_hit_face = Some(hit_idx);
+                if include_used_base_fallbacks {
+                    // Respect stack order even when a later face also covers this character.
+                    let family = &fonts.fonts()[hit_idx].info().family;
+                    if remaining_families.remove(&family.to_lowercase()) {
+                        extras.push(family.to_string());
+                        if remaining_families.is_empty() {
+                            break;
+                        }
+                    }
+                } else {
+                    last_hit_face = Some(hit_idx);
+                }
                 continue;
             }
             let (raw_bucket, candidates) = fallback_script_bucket(ch, variant);
@@ -802,15 +884,26 @@ pub(crate) fn collect_volume_fallback_families(
         }
     }
 
-    fn scan_blocks(blocks: &[Block], scan: &mut impl FnMut(&str)) {
-        for b in blocks {
-            match b {
+    fn scan_blocks(
+        blocks: &[Block],
+        node_id: NodeId,
+        path: &mut Vec<usize>,
+        overrides: &BTreeMap<AssetId, ImageSpec>,
+        scan: &mut impl FnMut(&str),
+    ) {
+        let mut idx = 0;
+        while idx < blocks.len() {
+            match &blocks[idx] {
                 Block::Paragraph { content, .. }
                 | Block::Heading { content, .. }
                 | Block::Preformatted { content, .. } => {
                     scan_inlines(content, scan);
                 }
-                Block::BlockQuote(inner) => scan_blocks(inner, scan),
+                Block::BlockQuote(inner) => {
+                    path.push(idx);
+                    scan_blocks(inner, node_id, path, overrides, scan);
+                    path.pop();
+                }
                 Block::List { items, .. } => {
                     for item in items {
                         scan_inlines(item, scan);
@@ -826,13 +919,19 @@ pub(crate) fn collect_volume_fallback_families(
                         }
                     }
                 }
-                Block::Image { caption, .. } => {
-                    if let Some(cap) = caption {
-                        scan(cap);
+                Block::Image { asset_id, .. } => {
+                    let spec = overrides.get(asset_id).unwrap_or(ImageSpec::default_ref());
+                    let (printed, consumed) = spec.printed_caption_at(node_id, path, blocks, idx);
+                    match printed {
+                        Some(Caption::Text(caption)) => scan(caption),
+                        Some(Caption::Paired(inlines)) => scan_inlines(inlines, scan),
+                        None => {}
                     }
+                    idx += usize::from(consumed);
                 }
                 Block::SceneBreak => {}
             }
+            idx += 1;
         }
     }
 
@@ -876,23 +975,29 @@ pub(crate) fn collect_volume_fallback_families(
         }
     }
 
-    let resolved_titles = work.resolved_titles();
-    let ancestors_map = work.resolved_ancestor_containers_map(&resolved_titles);
+    let mut path = Vec::new();
     let mut seen_dividers = HashSet::new();
     for node in nodes {
-        if let Some(ancs) = ancestors_map.get(&node.id) {
+        if let Some(ancs) = text.ancestors.as_ref().and_then(|map| map.get(&node.id)) {
             for (anc_id, title) in ancs {
                 if seen_dividers.insert(*anc_id) {
                     scan_str(title);
                 }
             }
         }
-        let display_title = resolved_titles
+        let display_title = text
+            .titles
             .get(&node.id)
             .map(String::as_str)
             .unwrap_or(node.title.as_str());
         scan_str(display_title);
-        scan_blocks(&node.blocks, &mut scan_str);
+        scan_blocks(
+            &node.blocks,
+            node.id,
+            &mut path,
+            text.image_overrides,
+            &mut scan_str,
+        );
     }
 
     extras
@@ -1048,19 +1153,19 @@ pub(crate) struct VolumeFontStack<'a> {
 /// candidate `extra_primaries`. Resolves the body font stack alone first so a script-specific
 /// heading or drop-cap font never hides a body script fallback.
 pub(crate) fn resolve_volume_font_stack<'a>(
-    work: &Work,
+    text: &FontScanText<'_>,
     book: &'a PhysicalBook,
     nodes: &[&LiteraryNode],
     fonts: Option<&FontRegistry>,
     extra_primaries: &[&str],
 ) -> VolumeFontStack<'a> {
-    let eff_lang = work.effective_language();
+    let eff_lang = text.work.effective_language();
     let printed_layout = with_loaded_optional_fonts(&book.layout, fonts);
     let body = printed_layout.font_family.trim();
     let ext_b_chars = collect_cjk_ext_b_chars(nodes);
     let body_base_families = resolve_font_list_families(&[body], eff_lang, fonts, &ext_b_chars);
     let extra_script_fallbacks = fonts
-        .map(|reg| collect_volume_fallback_families(work, book, nodes, reg, &body_base_families))
+        .map(|reg| collect_volume_fallback_families(text, book, nodes, reg, &body_base_families))
         .unwrap_or_default();
 
     let mut seen: HashSet<String> = HashSet::new();
@@ -1815,7 +1920,12 @@ mod tests {
 
         let started = Instant::now();
         let extras = collect_volume_fallback_families(
-            work_ref,
+            &super::FontScanText::new(
+                work_ref,
+                &work_ref.resolved_titles(),
+                &proj.image_overrides,
+                true,
+            ),
             &proj.volumes[0],
             &nodes,
             &large,
@@ -1868,7 +1978,12 @@ mod tests {
 
         let started_multi = Instant::now();
         let multi_extras = collect_volume_fallback_families(
-            multi_work_ref,
+            &super::FontScanText::new(
+                multi_work_ref,
+                &multi_work_ref.resolved_titles(),
+                &multi_proj.image_overrides,
+                true,
+            ),
             &multi_proj.volumes[0],
             &multi_nodes,
             &large,
@@ -2072,8 +2187,18 @@ mod tests {
                 surfaces.extend(families.iter().map(|&face| vec![face, body]));
                 for primaries in &surfaces {
                     for (label, reg) in &registries {
-                        let stack =
-                            super::resolve_volume_font_stack(&work, &book, &nodes, Some(reg), &[]);
+                        let stack = super::resolve_volume_font_stack(
+                            &super::FontScanText::new(
+                                &work,
+                                &work.resolved_titles(),
+                                &BTreeMap::new(),
+                                true,
+                            ),
+                            &book,
+                            &nodes,
+                            Some(reg),
+                            &[],
+                        );
                         let emitted =
                             families_in_font_expr(&super::build_font_list_expr_with_extras(
                                 primaries,

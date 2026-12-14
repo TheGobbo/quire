@@ -834,6 +834,27 @@ impl FontRegistry {
         (added, families)
     }
 
+    /// The font choices available when opening this project on a different host.
+    /// Keep uploaded and archive faces even if this machine has another fallback.
+    pub(crate) fn without_system_fonts(&self) -> Cow<'_, Self> {
+        if self.system_fonts.is_empty() {
+            return Cow::Borrowed(self);
+        }
+        let excluded = self
+            .system_fonts
+            .iter()
+            .map(|entry| entry.digest.clone())
+            .collect();
+        let mut portable = Self::new();
+        portable.extend_from_unshadowed_excluding_digests(
+            self,
+            &FontShadowState::default(),
+            &mut FontShadowState::default(),
+            &excluded,
+        );
+        Cow::Owned(portable)
+    }
+
     /// Appends all font faces from another registry via cheap `Arc`-backed `Font` clones
     /// (allows cached system default fonts to share memory across sessions without duplicating buffers).
     pub fn extend_from(&mut self, other: &FontRegistry) -> usize {

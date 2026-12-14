@@ -11,7 +11,7 @@ import { SpreadView } from '@/features/canvas/SpreadView';
 import { CraftInspectorDock } from '@/features/inspector/CraftInspectorDock';
 import { StudioLanding } from '@/features/landing/StudioLanding';
 import { QuarantinedFontBanner } from '@/features/panels/FontQuarantine';
-import { activeTypesetWarnings } from '@/features/panels/inspectorWarnings';
+import { activeMissingGlyphWarning } from '@/features/panels/inspectorWarnings';
 import { SettingsDialog } from '@/features/panels/SettingsDialog';
 import { SpotlightLayer } from '@/features/panels/SpotlightLayer';
 import { StatusBar } from '@/features/panels/StatusBar';
@@ -156,9 +156,7 @@ function MissingGlyphBanner() {
     }),
   );
   if (!canTypeset) return null;
-  const warning = activeTypesetWarnings({ diagnostics, chapterPreview }).find(
-    (w) => w.code === 'missing_glyphs',
-  );
+  const warning = activeMissingGlyphWarning({ diagnostics, chapterPreview });
   if (!warning) return null;
   return (
     <MissingGlyphNotice

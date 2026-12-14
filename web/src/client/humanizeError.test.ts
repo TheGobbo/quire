@@ -499,6 +499,7 @@ describe('humanizeError', () => {
 
   it('localizes every WarningDetail kind via formatStructuredWarning across all 5 locales', () => {
     const details: WarningDetail[] = [
+      { kind: 'fallback_fonts_not_embedded' },
       { kind: 'trim_marks_suppressed' },
       { kind: 'pages_scaled_down', page_w_mm: 210, page_h_mm: 297, cell_w_mm: 148.5, cell_h_mm: 210, format: 'folio', scale_percent: 70.7 },
       { kind: 'pages_scaled_down', page_w_mm: 210, page_h_mm: 297, cell_w_mm: 148.5, cell_h_mm: 210, format: 'quarto', scale_percent: null },

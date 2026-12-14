@@ -955,6 +955,146 @@ fn portable_font_fixtures() -> Option<&'static PortableFontFixtures> {
 }
 
 #[test]
+fn archives_keep_font_fallbacks_only_when_the_book_uses_them() {
+    let regular = common::load_test_font_bytes().expect("bundled regular");
+    // Only the bundled italic face covers U+F001. Give it a separate family so the
+    // test exercises an automatic fallback without depending on host fonts.
+    let italic = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../web/public/fonts/LiberationSerif-Italic.ttf"),
+    )
+    .expect("bundled italic");
+    let fallback = synthesize_test_system_font(&italic, "PortSystem Serif", Some(0));
+    let mut author = QuireSession::new();
+    author.add_font_bytes(regular.clone());
+    author.add_user_font_bytes("Fallback.ttf", fallback.clone());
+    let mut work = portable_make_work();
+    let seed = |work: Work| export_project_archive(&Project::from_work(work)).unwrap();
+    author.load_project_archive(&seed(work.clone())).unwrap();
+    let plain = author.export_project_archive_with_report().unwrap();
+    assert!(
+        import_project_archive(&plain.bytes)
+            .unwrap()
+            .custom_fonts
+            .items
+            .is_empty()
+    );
+
+    let mut illustrated = work.clone();
+    illustrated.assets.insert("figure", "image/png", vec![1]);
+    let figure = AssetId("figure".into());
+    illustrated.tree[0]
+        .blocks
+        .push(Block::BlockQuote(vec![Block::Image {
+            asset_id: figure.clone(),
+            alt: "Illustration".into(),
+            caption: None,
+        }]));
+    let mut project = Project::from_work(illustrated);
+    let mut spec = quire_core::model::ImageSpec::default();
+    let key = quire_core::model::ImageSpec::occurrence_key_path(NodeId(1), &[1, 0]);
+    spec.occurrence_caption_overrides
+        .insert(key, "Music \u{f001}".into());
+    project.image_overrides.insert(figure.clone(), spec);
+    for (placement, count) in [
+        (quire_core::model::ImagePlacement::Inline, 1),
+        (quire_core::model::ImagePlacement::Hidden, 0),
+    ] {
+        project.image_overrides.get_mut(&figure).unwrap().placement = placement;
+        author
+            .load_project_archive(&export_project_archive(&project).unwrap())
+            .unwrap();
+        let archive = author.export_project_archive().unwrap();
+        assert_eq!(
+            import_project_archive(&archive)
+                .unwrap()
+                .custom_fonts
+                .items
+                .len(),
+            count
+        );
+    }
+
+    work.tree[0].blocks.push(Block::paragraph(vec![Inline::Text(
+        "Music \u{f001}".into(),
+    )]));
+    let source = seed(work);
+    author.load_project_archive(&source).unwrap();
+    let mut recipient = QuireSession::new();
+    recipient.add_font_bytes(regular);
+    recipient.load_project_archive(&source).unwrap();
+    assert_eq!(
+        recipient.project_archive_headroom_bytes().unwrap()
+            - author.project_archive_headroom_bytes().unwrap(),
+        fallback.len() as i64,
+    );
+    let headroom = author.project_archive_headroom_bytes().unwrap();
+    for bytes in [
+        author.export_project_archive().unwrap(),
+        author.export_project_archive_with_report().unwrap().bytes,
+    ] {
+        author.load_project_archive(&bytes).unwrap();
+        assert_eq!(author.project_archive_headroom_bytes().unwrap(), headroom);
+        recipient.load_project_archive(&bytes).unwrap();
+        assert!(
+            recipient
+                .font_families()
+                .iter()
+                .any(|f| f == "PortSystem Serif")
+        );
+        assert!(
+            !recipient
+                .compile_and_inspect(1)
+                .unwrap()
+                .warnings
+                .iter()
+                .any(|w| w.contains("U+F001"))
+        );
+        let saved = recipient.export_project_archive().unwrap();
+        assert_eq!(
+            import_project_archive(&saved)
+                .unwrap()
+                .custom_fonts
+                .items
+                .len(),
+            1
+        );
+    }
+
+    recipient.load_project_archive(&source).unwrap();
+    recipient.add_system_font_bytes("Fallback.ttf", fallback);
+    let draft = recipient.export_project_archive().unwrap();
+    assert!(
+        import_project_archive(&draft)
+            .unwrap()
+            .custom_fonts
+            .items
+            .is_empty()
+    );
+    let portable = recipient.export_project_archive_with_report().unwrap();
+    assert!(
+        import_project_archive(&portable.bytes)
+            .unwrap()
+            .custom_fonts
+            .is_empty(),
+        "an automatic OS fallback is not a request to package the host's font collection"
+    );
+
+    // A system face with the same family but another style must not ride along
+    // with a library fallback that the author actually supplied.
+    let sibling = synthesize_test_system_font(
+        &common::load_test_font_bytes().unwrap(),
+        "PortSystem Serif",
+        Some(0),
+    );
+    author.add_system_font_bytes("Regular.ttf", sibling);
+    let saved = author.export_project_archive_with_report().unwrap();
+    let fonts = import_project_archive(&saved.bytes).unwrap().custom_fonts;
+    assert_eq!(fonts.items.len(), 1);
+    assert!(fonts.get(&AssetId("Fallback.ttf".into())).is_some());
+}
+
+#[test]
 fn portable_system_fonts_embed_licensed_and_skip_bundled_restricted_or_local_draft() {
     use quire_core::diagnostics::{SystemFontSkipReason, WarningCode, WarningDetail};
     use quire_core::session::TypographyPatch;

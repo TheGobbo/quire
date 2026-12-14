@@ -23,8 +23,8 @@ use crate::model::{
     DropCapStyle, ImageAlignment, ImagePlacement, ImageRotation, ImageSpec, Inline, LayoutSpec,
     LiteraryNode, MM_TO_PT, NodeId, NodeKind, OpeningLeadIn, OpeningLeadInStyle, PageArtworkFit,
     PageArtworkFraming, PageDirection, PageNumberPosition, PhysicalBook, RunningHeadRecto,
-    TextAlign, TextCase, TextDirection, TocStyle, Work, has_visible_text, image_source_caption,
-    is_verse_paragraph, primary_lang_subtag, split_inline_lines, trim_blank_edge_lines,
+    TextAlign, TextCase, TextDirection, TocStyle, Work, has_visible_text, is_verse_paragraph,
+    primary_lang_subtag, split_inline_lines, trim_blank_edge_lines,
 };
 
 use super::fonts::FontRegistry;
@@ -277,20 +277,6 @@ pub(crate) fn generate_typst_source_with_options(
     continued_containers: &BTreeSet<NodeId>,
     zero_heading_tracking: bool,
 ) -> VolumeSource {
-    let font_stack = resolve_volume_font_stack(work, book, nodes, fonts, &[]);
-    let l: &LayoutSpec = &font_stack.printed_layout;
-    let mut out = String::with_capacity(64 * 1024);
-
-    let header_left = book
-        .author_line
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .or_else(|| work.metadata.authors.first().map(String::as_str))
-        .unwrap_or(&book.title);
-
-    let min_numbered_page: usize = if l.include_title_page { 3 } else { 1 };
-    let cost_pct = if l.widow_orphan_control { "100%" } else { "0%" };
-
     // Determine whether this book spans literary containers (Volume / Part / Book).
     // When containers exist, they print as divider pages at heading level 1..depth,
     // and each chapter prints at its own `ancestor_depth + 1` so uneven nesting stays accurate.
@@ -304,8 +290,22 @@ pub(crate) fn generate_typst_source_with_options(
     } else {
         HashMap::new()
     };
-    let ancestors_map =
-        emit_dividers.then(|| work.resolved_ancestor_containers_map(&resolved_titles));
+    let text = super::FontScanText::new(work, &resolved_titles, image_overrides, emit_dividers);
+    let font_stack = resolve_volume_font_stack(&text, book, nodes, fonts, &[]);
+    let l: &LayoutSpec = &font_stack.printed_layout;
+    let mut out = String::with_capacity(64 * 1024);
+
+    let header_left = book
+        .author_line
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .or_else(|| work.metadata.authors.first().map(String::as_str))
+        .unwrap_or(&book.title);
+
+    let min_numbered_page: usize = if l.include_title_page { 3 } else { 1 };
+    let cost_pct = if l.widow_orphan_control { "100%" } else { "0%" };
+
+    let ancestors_map = text.ancestors;
     let max_container_depth = if let Some(ref map) = ancestors_map {
         nodes
             .iter()
@@ -1925,16 +1925,12 @@ fn emit_chapter(
             drop_cap_applied = true;
         }
 
-        // Consume a paired "Fig. N" paragraph when the image is visible (including overridden
-        // captions so they never print twice). Hiding an image leaves a heuristically paired
-        // prose paragraph untouched.
         if let Block::Image { asset_id, alt, .. } = block {
             let spec = image_overrides
                 .get(asset_id)
                 .unwrap_or(ImageSpec::default_ref());
-            let source = image_source_caption(&node.blocks, bi);
-            let consumed_caption = spec.placement != ImagePlacement::Hidden
-                && matches!(source, Some(Caption::Paired(_)));
+            let (printed, consumed_caption) =
+                spec.printed_caption_at(node.id, &[], &node.blocks, bi);
             // A consumed caption prints inside the image block, so a keep-with-next flag set on
             // the caption paragraph belongs to that block too.
             let sticky = keep_with_next
@@ -1948,7 +1944,7 @@ fn emit_chapter(
                 out,
                 asset_id,
                 alt,
-                spec.resolve_caption_for_occurrence(node.id, bi, source),
+                printed,
                 spec,
                 layout,
                 prepared_assets,
@@ -2687,14 +2683,8 @@ fn emit_blockquote_blocks(
                 let spec = image_overrides
                     .get(asset_id)
                     .unwrap_or(ImageSpec::default_ref());
-                let source = image_source_caption(blocks, idx);
-                let mut path = Vec::with_capacity(path_prefix.len() + 1);
-                path.extend_from_slice(path_prefix);
-                path.push(idx);
-                let occ_key = ImageSpec::occurrence_key_path(node_id, &path);
-                let resolved_caption = spec.resolve_caption_for_key(&occ_key, source);
-                let consumed_caption = spec.placement != ImagePlacement::Hidden
-                    && matches!(source, Some(Caption::Paired(_)));
+                let (resolved_caption, consumed_caption) =
+                    spec.printed_caption_at(node_id, path_prefix, blocks, idx);
                 match spec.placement {
                     ImagePlacement::Hidden => {}
                     ImagePlacement::FullPagePlate => {

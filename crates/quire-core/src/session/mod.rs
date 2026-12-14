@@ -209,6 +209,17 @@ pub(super) struct CachedNudgePreview {
     pub(super) compiled_final: Option<CompiledBook>,
 }
 
+fn volume_font_nodes<'a>(
+    book: &PhysicalBook,
+    node_map: &HashMap<NodeId, &'a LiteraryNode>,
+) -> Vec<&'a LiteraryNode> {
+    crate::model::Work::expand_node_ids_with_map(&book.node_ids, node_map)
+        .unwrap_or_else(|_| book.node_ids.clone())
+        .iter()
+        .filter_map(|id| node_map.get(id).copied())
+        .collect()
+}
+
 struct CachedFontRefs {
     state_version: u64,
     font_rev: u64,
@@ -790,6 +801,47 @@ impl QuireSession {
         true
     }
 
+    fn archive_font_families(&self, project: &Project) -> HashSet<String> {
+        let mut families = project.referenced_font_families();
+        if self.user_fonts.is_empty() && self.archive_fonts.is_empty() {
+            return families;
+        }
+        let Some(work) = project.work() else {
+            return families;
+        };
+        let node_map = work.node_map();
+        let titles = work.resolved_titles();
+        let text = crate::typeset::FontScanText::new(work, &titles, &project.image_overrides, true);
+        let fonts = self.fonts.without_system_fonts();
+        for book in &project.volumes {
+            let nodes = volume_font_nodes(book, &node_map);
+            let fallbacks = crate::typeset::volume_archive_fallbacks(&text, book, &nodes, &fonts);
+            families.extend(fallbacks.into_iter().map(|family| family.to_lowercase()));
+        }
+        families
+    }
+
+    fn referenced_custom_font_bytes(&self, project: &Project) -> usize {
+        if self.user_fonts.is_empty() && self.archive_fonts.is_empty() {
+            return 0;
+        }
+        let families = self.archive_font_families(project);
+        let mut seen = HashSet::new();
+        self.user_fonts
+            .values()
+            .chain(self.archive_fonts.values())
+            .filter(|entry| {
+                (entry.face_count == 0 && self.is_font_quarantined(&entry.digest))
+                    || entry
+                        .families_lower
+                        .iter()
+                        .any(|family| families.contains(family))
+            })
+            .filter(|entry| seen.insert(&entry.digest))
+            .map(|entry| entry.bytes.len())
+            .sum()
+    }
+
     /// Lists active (non-quarantined) non-bundled fonts (`user_fonts`, `archive_fonts`, and OS
     /// `system_fonts`) actually referenced by the target volume's font stack (including resolved
     /// script fallbacks and any optional `extra_families` being previewed in a dry run).
@@ -824,16 +876,12 @@ impl QuireSession {
 
         let mut needed: HashSet<String> = HashSet::new();
         let node_map = work.node_map();
+        let titles = work.resolved_titles();
+        let text = crate::typeset::FontScanText::new(work, &titles, &project.image_overrides, true);
         for book in target_volumes {
-            let expanded_ids =
-                crate::model::Work::expand_node_ids_with_map(&book.node_ids, &node_map)
-                    .unwrap_or_else(|_| book.node_ids.clone());
-            let nodes: Vec<&LiteraryNode> = expanded_ids
-                .iter()
-                .filter_map(|id| node_map.get(id).copied())
-                .collect();
+            let nodes = volume_font_nodes(book, &node_map);
             let stack = crate::typeset::resolve_volume_font_stack(
-                work,
+                &text,
                 book,
                 &nodes,
                 Some(&self.fonts),
@@ -1794,17 +1842,7 @@ impl QuireSession {
             .filter(|(id, _)| ref_custom.contains(*id))
             .map(|(_, a)| a.bytes.len())
             .sum();
-        let ref_families = project.referenced_font_families();
-        let font_bytes: usize = self
-            .user_fonts
-            .values()
-            .chain(self.archive_fonts.values())
-            .filter(|e| {
-                (e.face_count == 0 && self.is_font_quarantined(&e.digest))
-                    || e.families_lower.iter().any(|f| ref_families.contains(f))
-            })
-            .map(|e| e.bytes.len())
-            .sum();
+        let font_bytes = self.referenced_custom_font_bytes(project);
         let manifest_headroom: usize = 4 * 1024 * 1024;
         let used = book_bytes
             .saturating_add(custom_bytes)

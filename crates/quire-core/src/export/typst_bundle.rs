@@ -422,7 +422,18 @@ pub(crate) fn prepare_typst_volume(
 
     // Collect every font family actually emitted into `main.typ` (body, heading, drop cap, plus
     // script / CJK Ext-B / DejaVu fallbacks) through the single shared volume stack resolver.
-    let font_stack = resolve_volume_font_stack(work, book, &nodes, Some(fonts), &[]);
+    let font_stack = resolve_volume_font_stack(
+        &crate::typeset::FontScanText::new(
+            work,
+            &work.resolved_titles(),
+            &project.image_overrides,
+            true,
+        ),
+        book,
+        &nodes,
+        Some(fonts),
+        &[],
+    );
     let ref_families_display: Vec<String> = font_stack.all_families;
     let ref_families: HashSet<String> = ref_families_display
         .iter()

@@ -26,7 +26,7 @@ import {
   quarantinedFontLabel,
   QuarantinedFontRemoveConfirm,
 } from './FontQuarantine';
-import { dpiSeverityLabel, imageWarningHint, inferInitialLetter } from './inspectorWarnings';
+import { activeMissingGlyphWarning, dpiSeverityLabel, imageWarningHint, inferInitialLetter } from './inspectorWarnings';
 
 const INITIAL_LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('');
 const MAX_ASSET_ID_BYTES = 80;
@@ -381,6 +381,7 @@ export function AssetsDialog() {
     projectGen,
     structure,
     volumeSettings,
+    missingSamples,
     assetsOpen,
     setAssetsOpen,
     localAssets,
@@ -400,6 +401,9 @@ export function AssetsDialog() {
     projectGen: s.projectGen,
     structure: s.structure,
     volumeSettings: s.volumeSettings,
+    missingSamples: s.capabilities.can_typeset && s.activeModal?.kind === 'assets'
+      ? activeMissingGlyphWarning(s)?.detail
+      : null,
     assetsOpen: s.activeModal?.kind === 'assets',
     setAssetsOpen: s.setAssetsOpen,
     localAssets: s.localAssets,
@@ -415,6 +419,7 @@ export function AssetsDialog() {
     pushToast: s.pushToast,
   }));
 
+  const samples = missingSamples?.kind === 'missing_glyphs' ? missingSamples.samples : null;
   const fontInputRef = useRef<HTMLInputElement | null>(null);
   const ornamentInputRef = useRef<HTMLInputElement | null>(null);
   const initialInputRef = useRef<HTMLInputElement | null>(null);
@@ -1003,7 +1008,13 @@ export function AssetsDialog() {
           <section className={styles.assetSection}>
             <div>
               <QSectionHeading ruled>{t('assets.fontsSection')}</QSectionHeading>
-              <div className={styles.optHint}>{t('assets.fontsHint')}</div>
+              <div className={styles.optHint}>
+                {samples ? (
+                  <>
+                    {t('assets.fallbackHint')} <bdi dir="ltr">{samples}</bdi>
+                  </>
+                ) : t('assets.fontsHint')}
+              </div>
             </div>
             <div className={localStyles.uploadRow}>
               <input
@@ -1034,13 +1045,13 @@ export function AssetsDialog() {
               </QButton>
               <QButton
                 variant="ghost"
-                href="https://fonts.google.com/"
+                href={samples ? 'https://fonts.google.com/noto' : 'https://fonts.google.com/'}
                 newTab
                 testId="assets-google-fonts-link"
                 title={t('assets.browseGoogleFonts')}
                 icon={<ExternalLink size={13} aria-hidden="true" />}
               >
-                {t('assets.googleFonts')}
+                {samples ? t('assets.notoFonts') : t('assets.googleFonts')}
               </QButton>
             </div>
 

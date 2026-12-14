@@ -241,6 +241,11 @@ test.describe('Informational import notes are not warnings', () => {
     await expect(warnings).toContainText(await page.getByTestId('select-font-family').innerText());
     await warnings.getByRole('button', { name: 'Add Font' }).click();
     await expect(page.getByTestId('assets-upload-font')).toBeVisible();
+    await expect(page.getByTestId('assets-dialog')).toContainText('U+E000');
+    await expect(page.getByTestId('assets-google-fonts-link')).toHaveAttribute(
+      'href',
+      'https://fonts.google.com/noto',
+    );
     await page.keyboard.press('Escape');
     await expect(page.getByTestId('assets-dialog')).toBeHidden();
     await expect(warnings).toContainText('U+E000');
