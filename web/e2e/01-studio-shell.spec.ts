@@ -257,7 +257,10 @@ test.describe('Studio Shell, Theme & Explicit Updates', () => {
         const keys = await caches.keys();
         const assets = await Promise.all(keys.map(async (key) => (await caches.open(key)).keys()));
         const urls = assets.flat().map((request) => request.url);
-        return urls.some((url) => url.includes('/assets/de-')) && urls.some((url) => url.endsWith('.wasm'));
+        return urls.some((url) => url.includes('/assets/de-')) &&
+          ['quire_wasm_bg', 'jbig2', 'openjpeg'].every((name) =>
+            urls.some((url) => url.includes(`/assets/${name}-`) && url.endsWith('.wasm')),
+          );
       }),
     ).toBe(true);
 

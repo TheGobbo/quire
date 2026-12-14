@@ -52,7 +52,7 @@ jobs:
         working-directory: web
         run: |
           pnpm install --frozen-lockfile
-          # Native build.rs skips .wasm and quire.worker; provide lightweight stubs so Vite
+          # Native build.rs skips quire_wasm_bg.wasm and quire.worker. Provide stubs so Vite
           # resolves quire.worker.ts and its WASM URL cleanly without compiling wasm32 on every runner.
           mkdir -p src/wasm-pkg
           printf '\x00asm\x01\x00\x00\x00' > src/wasm-pkg/quire_wasm_bg.wasm
