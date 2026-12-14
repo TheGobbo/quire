@@ -118,7 +118,9 @@ export function createBookshelfSlice(
         if (!shelf || !st) return false;
         const revAtStart = rt.editRevision;
         const depthAtStart = st.undo_depth;
-        h.cancelDraftSnapshot();
+        // A browser save replaces its own autosave. Native recovery is separate
+        // and stays live until the library accepts this revision.
+        if (shelf.kind === 'browser_storage') h.cancelDraftSnapshot();
         const seq = rt.draftWriteSeq;
         const current = () => !rt.disposed && get().projectGen === genAtStart &&
           (shelf.kind !== 'browser_storage' || (seq === rt.draftWriteSeq && revAtStart === rt.editRevision));
@@ -161,6 +163,7 @@ export function createBookshelfSlice(
           await h.refreshShelfState();
           return false;
         }
+        if (shelf.kind === 'local_bookshelf') h.cancelDraftSnapshot();
         rt.draftBlockedByFull = false;
         rt.shelfCapacityFreed = false;
         rt.draftFullWarnedGen = null;

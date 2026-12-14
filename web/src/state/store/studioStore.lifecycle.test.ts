@@ -3389,6 +3389,49 @@ describe('createStudioStore (edits, navigation and selection while a book opens 
     }
   });
 
+  it.each(['scheduled', 'in flight'])('preserves native recovery across a library conflict while the draft is %s', async (phase) => {
+    vi.useFakeTimers();
+    const bytes = new Uint8Array([42]);
+    let conflict = true;
+    const { client, handle, state, browserDraftStore } = transactionStore('local_native', {
+      openFromBookshelf: async () => makeEpubReport(),
+      exportProjectArchive: async () => bytes,
+      saveToBookshelf: async () => {
+        if (conflict) throw new QuireError('Book changed on disk', 'bookshelf_changed');
+        return {
+          project_id: 'native', title: 'Book', authors: [], volume_count: 1, total_words: 12,
+          archive_bytes: bytes.length, saved_at_unix: 1, checkpoints: [],
+        };
+      },
+    });
+    const hold = holdFirstReply(client, 'exportProjectArchive', () => true);
+    try {
+      await state().connectClient();
+      await state().openFromBookshelf('native');
+      const id = state().activeShelfDocId!;
+      await state().updateTypography({ font_size_pt: 16 }, false);
+      if (phase === 'in flight') {
+        await vi.advanceTimersByTimeAsync(1400);
+        await hold.entered;
+      }
+      expect(await state().saveToBookshelf()).toBe(false);
+      hold.release();
+      await vi.advanceTimersByTimeAsync(1400);
+      await settle();
+      expect(await browserDraftStore.read(id)).toMatchObject({ kind: 'ok', bytes });
+      expect(state().hasUnsavedChanges).toBe(true);
+
+      conflict = false;
+      expect(await state().saveToBookshelf()).toBe(true);
+      expect(state().hasUnsavedChanges).toBe(false);
+      expect((await browserDraftStore.read(id)).kind).toBe('missing');
+    } finally {
+      hold.release();
+      handle.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it.each(['saveToBookshelf', 'delete'])('keeps a later undo dirty across native %s', async (key) => {
     const { client, handle, state, browserDraftStore } = transactionStore('local_native', {
       saveToBookshelf: async () => ({
