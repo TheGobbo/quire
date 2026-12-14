@@ -32,7 +32,7 @@ export interface InspectorTrailingSectionProps {
 /**
  * Craft Inspector "Short Trailing Pages" section (`Inspector` spec 2.7):
  * - Bounds and defaults from core `ContractBounds`.
- * - Fixed 52px result slot + fixed 88px outcome badge slot per row (zero layout shift).
+ * - Reserve two lines for the summary and space for each chapter's outcome badge.
  */
 export function InspectorTrailingSection({
   items,
@@ -197,7 +197,6 @@ export function InspectorTrailingSection({
           </QButton>
         </div>
 
-        {/* Fixed 52px result slot: arriving/changing/clearing never moves the list below */}
         {nudgeSummarySlot}
       </div>
 

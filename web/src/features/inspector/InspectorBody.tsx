@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { ImageDiagnostic, NodeSummary, NudgeReport } from '@/client/types';
+import type { ImageDiagnostic, NodeSummary } from '@/client/types';
 import { formatStructuredWarning, isInformationalWarning } from '@/client/humanizeError';
 import {
   computeOversizeSplitTarget,
@@ -37,6 +37,7 @@ import {
 import { InspectorOverridesSection } from './InspectorOverridesSection';
 import { CappedSectionList, InspectorRow } from './InspectorRow';
 import { InspectorTrailingSection } from './InspectorTrailingSection';
+import { useNudgePreview } from './useNudgePreview';
 import styles from './Inspector.module.css';
 
 function collectChapterMaps(nodes: readonly NodeSummary[]): {
@@ -91,9 +92,6 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
     inspectorOpenSections,
     inspectorReveal,
     inspectorScrollTop,
-    inspectorNudgeMaxLeading,
-    inspectorNudgeMaxTracking,
-    inspectorNudgeState,
     toggleInspectorSection,
     clearInspectorReveal,
     openInspector,
@@ -138,9 +136,6 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
     inspectorOpenSections: s.inspectorOpenSections,
     inspectorReveal: s.inspectorReveal,
     inspectorScrollTop: s.inspectorScrollTop,
-    inspectorNudgeMaxLeading: s.inspectorNudgeMaxLeading,
-    inspectorNudgeMaxTracking: s.inspectorNudgeMaxTracking,
-    inspectorNudgeState: s.inspectorNudgeState,
     toggleInspectorSection: s.toggleInspectorSection,
     clearInspectorReveal: s.clearInspectorReveal,
     openInspector: s.openInspector,
@@ -345,99 +340,9 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
   );
   const warnCount = activeWarnings.length;
 
-  const chapterOverrides = useMemo(
-    () => volumeSettings?.layout.chapter_overrides ?? {},
-    [volumeSettings?.layout.chapter_overrides],
-  );
-  const overrideCount = Object.keys(chapterOverrides).length;
-
+  const overrideCount = Object.keys(volumeSettings?.layout.chapter_overrides ?? {}).length;
   const bounds = volumeSettings?.bounds ?? structure?.bounds;
-  const maxLeading =
-    inspectorNudgeMaxLeading ?? bounds?.nudge.max_leading_delta_pt.default ?? 0.5;
-  const maxTracking =
-    inspectorNudgeMaxTracking ?? bounds?.nudge.max_tracking_em.default ?? 0.01;
-
-  // All invalidation signatures from Inspector spec 2.11.
-  const layoutSig = useMemo(
-    () =>
-      volumeSettings
-        ? JSON.stringify([
-            { ...volumeSettings.layout, chapter_overrides: undefined },
-            volumeSettings.toc,
-          ])
-        : '',
-    [volumeSettings],
-  );
-  const trailingSig = useMemo(
-    () => shortTrailing.map((s) => `${s.node_id}@${s.page}:${s.trailing_lines}`).join(','),
-    [shortTrailing],
-  );
-  const overrideSig = useMemo(
-    () =>
-      Object.entries(chapterOverrides)
-        .map(([id, ov]) => `${id}:${ov.leading_delta_pt}:${ov.tracking_em}:${ov.drop_cap_asset ?? ''}`)
-        .sort()
-        .join(','),
-    [chapterOverrides],
-  );
-
-  const nudgePreview: NudgeReport | null = useMemo(() => {
-    if (!inspectorNudgeState || !diagnostics) return null;
-    const { report, meta } = inspectorNudgeState;
-    if (
-      meta.projectGen !== projectGen ||
-      meta.volumeId !== activeVolumeId ||
-      report.volume_id !== activeVolumeId ||
-      (meta.layoutSig !== '' && meta.layoutSig !== layoutSig)
-    ) {
-      return null;
-    }
-    if (report.dry_run) {
-      if (
-        diagnostics.total_pages !== report.before_pages ||
-        shortTrailing.length !== report.before_short_trailing ||
-        diagnostics.signature_plan.total_sheets !== report.before_sheets ||
-        meta.trailingSig !== trailingSig ||
-        meta.overrideSig !== overrideSig ||
-        Math.abs(meta.maxLeading - maxLeading) > 1e-6 ||
-        Math.abs(meta.maxTracking - maxTracking) > 1e-6
-      ) {
-        return null;
-      }
-      return report;
-    }
-    if (
-      diagnostics.total_pages !== report.after_pages ||
-      shortTrailing.length !== report.after_short_trailing ||
-      diagnostics.signature_plan.total_sheets !== report.after_sheets
-    ) {
-      return null;
-    }
-    for (const act of report.actions) {
-      if (!act.resolved) continue;
-      const savedOv = chapterOverrides[String(act.node_id)];
-      if (
-        !savedOv ||
-        Math.abs(savedOv.leading_delta_pt - act.leading_delta_pt) > 1e-4 ||
-        Math.abs(savedOv.tracking_em - act.tracking_em) > 1e-5
-      ) {
-        return null;
-      }
-    }
-    return report;
-  }, [
-    inspectorNudgeState,
-    diagnostics,
-    projectGen,
-    activeVolumeId,
-    layoutSig,
-    shortTrailing.length,
-    trailingSig,
-    overrideSig,
-    maxLeading,
-    maxTracking,
-    chapterOverrides,
-  ]);
+  const nudge = useNudgePreview();
 
   // When first compile completes and replaces the state card, move focus to the first section head
   // only if focus was inside the state card or on document.body (never steal focus from Left Pane/Ribbon).
@@ -467,52 +372,22 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
 
   const handleRunNudge = useCallback(
     async (dryRun: boolean) => {
-      if (!diagnostics) return;
+      if (!nudge) return;
+      const { meta, report: preview } = nudge;
       setNudgeBusyMode(dryRun ? 'preview' : 'apply');
       try {
-        const expectedStateVersion =
-          !dryRun && nudgePreview?.dry_run ? nudgePreview.state_version : undefined;
         const report = await nudgeTrailingPages({
-          maxLeadingDeltaPt: maxLeading,
-          maxTrackingEm: maxTracking,
+          maxLeadingDeltaPt: meta.maxLeading,
+          maxTrackingEm: meta.maxTracking,
           dryRun,
-          expectedStateVersion,
+          expectedStateVersion: !dryRun && preview?.dry_run ? preview.state_version : undefined,
         });
-        if (report) {
-          setInspectorNudgeState({
-            report,
-            meta: {
-              projectGen,
-              volumeId: activeVolumeId,
-              layoutSig,
-              trailingSig,
-              overrideSig,
-              totalPages: diagnostics.total_pages,
-              shortCount: shortTrailing.length,
-              totalSheets: diagnostics.signature_plan.total_sheets,
-              maxLeading,
-              maxTracking,
-            },
-          });
-        }
+        if (report) setInspectorNudgeState({ report, meta });
       } finally {
         setNudgeBusyMode(null);
       }
     },
-    [
-      diagnostics,
-      nudgePreview,
-      nudgeTrailingPages,
-      maxLeading,
-      maxTracking,
-      setInspectorNudgeState,
-      projectGen,
-      activeVolumeId,
-      layoutSig,
-      trailingSig,
-      overrideSig,
-      shortTrailing.length,
-    ],
+    [nudge, nudgeTrailingPages, setInspectorNudgeState],
   );
 
   const handleTuneChapter = useCallback(
@@ -665,14 +540,14 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
             headTestId="inspector-tab-trailing"
             bodyTestId="inspector-section-trailing"
           >
-            {isCompiled && bounds && (
+            {nudge && bounds && (
               <InspectorTrailingSection
                 items={shortTrailing}
                 bounds={bounds.nudge}
-                maxLeading={maxLeading}
-                maxTracking={maxTracking}
+                maxLeading={nudge.meta.maxLeading}
+                maxTracking={nudge.meta.maxTracking}
                 onLimitsChange={(l, tr) => setInspectorNudgeLimits(l, tr)}
-                nudgePreview={nudgePreview}
+                nudgePreview={nudge.report}
                 busyMode={nudgeBusyMode}
                 held={structuralBusy || isCompiling}
                 holdTip={holdTip}

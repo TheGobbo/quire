@@ -1397,7 +1397,7 @@
   "inspector.clearOverrides": "Limpar ajustes",
   "inspector.trailingLines.one": "{lines} linha na p. {page}",
   "inspector.trailingLines.other": "{lines} linhas na p. {page}",
-  "inspector.nudgeSummary": "{beforePages} → {afterPages} pp · finais curtos {beforeShort} → {afterShort} · folhas {beforeSheets} → {afterSheets}",
+  "inspector.nudgeSummary": "finais curtos {beforeShort} → {afterShort}\n{beforePages} → {afterPages} pp · folhas {beforeSheets} → {afterSheets}",
   "inspector.breakWidow": "viúva",
   "inspector.breakOrphan": "órfã",
   "settings.title": "Configurações do ateliê",

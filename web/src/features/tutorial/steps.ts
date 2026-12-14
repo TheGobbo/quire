@@ -363,7 +363,7 @@ export const STEPS: readonly TutorialStep[] = [
             overrideCount(s) > overrideCount(starter)
           );
         },
-        ring: (s) => trailingRing(s, ['inspector-nudge-apply-previewed', 'inspector-nudge-apply']),
+        ring: (s) => trailingRing(s, ['inspector-nudge-apply-previewed']),
         // Tighten spacing is enabled before any preview, and once it ran no short page is left
         // to see or preview: the rows before it can no longer pass.
         completesStep: true,

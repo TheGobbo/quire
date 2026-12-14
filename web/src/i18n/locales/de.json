@@ -1397,7 +1397,7 @@
   "inspector.clearOverrides": "Abweichungen löschen",
   "inspector.trailingLines.one": "{lines} Zeile auf S. {page}",
   "inspector.trailingLines.other": "{lines} Zeilen auf S. {page}",
-  "inspector.nudgeSummary": "{beforePages} → {afterPages} S. · kurze Enden {beforeShort} → {afterShort} · Bogen {beforeSheets} → {afterSheets}",
+  "inspector.nudgeSummary": "kurze Enden {beforeShort} → {afterShort}\n{beforePages} → {afterPages} S. · Bogen {beforeSheets} → {afterSheets}",
   "inspector.breakWidow": "Hurenkind",
   "inspector.breakOrphan": "Schusterjunge",
   "settings.title": "Studio-Einstellungen",

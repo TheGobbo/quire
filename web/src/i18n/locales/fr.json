@@ -1397,7 +1397,7 @@
   "inspector.clearOverrides": "Effacer les réglages",
   "inspector.trailingLines.one": "{lines} ligne p. {page}",
   "inspector.trailingLines.other": "{lines} lignes p. {page}",
-  "inspector.nudgeSummary": "{beforePages} → {afterPages} p. · fins courtes {beforeShort} → {afterShort} · feuilles {beforeSheets} → {afterSheets}",
+  "inspector.nudgeSummary": "fins courtes {beforeShort} → {afterShort}\n{beforePages} → {afterPages} p. · feuilles {beforeSheets} → {afterSheets}",
   "inspector.breakWidow": "veuve",
   "inspector.breakOrphan": "orpheline",
   "settings.title": "Paramètres de l'atelier",
