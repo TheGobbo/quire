@@ -578,20 +578,42 @@ export function createLayoutSlice(
       return h.runAction(
         async (client) => {
           const report = await client.nudgeTrailingPages({ volumeId: volId, ...opts });
-          if (gen !== get().projectGen) return report;
+          if (gen !== get().projectGen) return null;
           if (opts.dryRun) {
             set({
               dryRunSummary: `nudge dry-run: pages ${report.before_pages} -> ${report.after_pages}, short ends ${report.before_short_trailing} -> ${report.after_short_trailing}`,
             });
           } else {
             set({ dryRunSummary: null });
-            const compiled = await client.compileBook(volId);
-            const settings = await client.getVolumeSettings(volId);
-            const struct = await client.inspectStructure(0, get().treeLimit);
-            if (gen !== get().projectGen) return report;
-            set(structureSlicePatch(struct));
+            // The core commits only the overrides that resolve a short page.
+            if (!report.actions.some((action) => action.resolved)) return report;
+            const inspected = await inspectAfterWrite(client, gen);
+            if (gen !== get().projectGen) return null;
+            if (!inspected) advanceLayoutHistory();
             h.markUnsaved();
-            h.scheduleDraftSnapshot(struct.title, struct.asset_bytes);
+            const structure = get().structure;
+            if (structure) h.scheduleDraftSnapshot(structure.title, structure.asset_bytes);
+            let compiled;
+            let settings;
+            try {
+              compiled = await client.compileBook(volId);
+              if (gen !== get().projectGen) return null;
+              settings = await client.getVolumeSettings(volId);
+            } catch (error) {
+              if (gen !== get().projectGen) return null;
+              rt.compiledByVol.delete(volId);
+              if (get().activeVolumeId === volId) {
+                set({
+                  diagnostics: null,
+                  compiledPdfBytes: null,
+                  imposedOutput: null,
+                  reimposeOwed: false,
+                  compileState: 'error',
+                });
+              }
+              throw error;
+            }
+            if (gen !== get().projectGen) return null;
             if (get().activeVolumeId === volId) {
               const nextPage = Math.max(
                 1,

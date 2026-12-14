@@ -74,13 +74,7 @@ export function createBookshelfSlice(
           }
           set({ recoveredDraft: null, treeLimit: 200 });
           const isBrowserShelf = opts.shelf.kind === 'browser_storage';
-          const isPrimaryBrowserShelf = rt.shelf?.kind === 'browser_storage';
-          const hasUncommittedSnapshot = Boolean(
-            isPrimaryBrowserShelf && !opts.asCopy && res.hasUnsavedSnapshot,
-          );
-          const isUnsavedOpen = Boolean(
-            opts.asCopy || opts.markUnsavedAfter || hasUncommittedSnapshot,
-          );
+          const isUnsavedOpen = Boolean(opts.asCopy || opts.markUnsavedAfter);
           const synced = await internals.syncAfterProjectLoad(res.report, 1, {
             preserveDocId: isBrowserShelf ? res.id : undefined,
             savedShelfId: isUnsavedOpen ? null : res.id,
@@ -113,6 +107,8 @@ export function createBookshelfSlice(
 
     saveToBookshelf: async (projectId?: string, label?: string) => {
       const genAtStart = get().projectGen;
+      const pending = h.pendingBookWrites();
+      if (pending) await pending;
       await h.waitForPendingPatches();
       if (get().projectGen !== genAtStart) return false;
       const saved = await h.runAction(async () => {
@@ -121,12 +117,10 @@ export function createBookshelfSlice(
         if (!shelf || !st) return false;
         const revAtStart = rt.editRevision;
         const depthAtStart = st.undo_depth;
-        if (rt.draftTimer !== null) {
-          globalThis.clearTimeout(rt.draftTimer);
-          rt.draftTimer = null;
-        }
-        rt.draftPendingReschedule = null;
-        rt.draftWriteSeq += 1;
+        h.cancelDraftSnapshot();
+        const seq = rt.draftWriteSeq;
+        const current = () => !rt.disposed && get().projectGen === genAtStart &&
+          (shelf.kind !== 'browser_storage' || (seq === rt.draftWriteSeq && revAtStart === rt.editRevision));
         const targetId =
           projectId ??
           (shelf.kind === 'browser_storage'
@@ -137,9 +131,10 @@ export function createBookshelfSlice(
           title: st.title,
           label,
           sourceKind: st.source_kind,
-          isStillActive: () => get().projectGen === genAtStart && !rt.disposed,
+          isStillActive: current,
         });
-        if (get().projectGen !== genAtStart || rt.disposed) return false;
+        if (!current()) return false;
+        if (shelf.kind === 'browser_storage' && res.kind !== 'saved') set({ browserSave: 'failed' });
         if (res.kind === 'locked_by_other_tab') {
           await h.refreshShelfState();
           h.pushToast('warn', deps.i18n.t('toast.draftOpenInAnotherTab'));
@@ -170,7 +165,7 @@ export function createBookshelfSlice(
           }
           await h.refreshNativeRecoveryDraft();
         } else {
-          set({ activeShelfDocId: res.entry.id });
+          set({ activeShelfDocId: res.entry.id, browserSave: 'saved' });
           const progress = get().tutorialProgress;
           if (progress && get().tutorialBookOpen && progress.bookId !== res.entry.id) {
             commitTutorialProgress(deps.localStorage, set, {
@@ -184,8 +179,9 @@ export function createBookshelfSlice(
         rt.shelfCapacityFreed = false;
         rt.draftFullWarnedGen = null;
         rt.savedShelfId = res.entry.id;
-        await h.refreshShelfState();
         h.markSaved(revAtStart, depthAtStart);
+        await h.refreshShelfState();
+        if (!current()) return false;
         h.pushToast(
           'ok',
           deps.i18n.t(
@@ -215,6 +211,10 @@ export function createBookshelfSlice(
     },
 
     downloadFromBookshelf: async (id: string) => {
+      // The row for the open book must include edits still waiting for autosave.
+      if (rt.shelf?.kind === 'browser_storage' && id === get().activeShelfDocId) {
+        return get().exportArchive();
+      }
       const downloaded = await h.runAction(async () => {
         const shelf = rt.shelf;
         if (!shelf || !shelf.capabilities.downloadEntry) return false;
@@ -248,7 +248,17 @@ export function createBookshelfSlice(
         const shelf = rt.shelf;
         if (!shelf) return false;
         const title = get().bookshelf.find((b) => b.id === projectId)?.title ?? projectId;
+        const activeBrowserBook = shelf.kind === 'browser_storage' && get().activeShelfDocId === projectId;
+        const gen = get().projectGen;
+        // Invalidate the writer before its transaction can queue behind the delete.
+        if (activeBrowserBook) h.cancelDraftSnapshot();
+        const seq = rt.draftWriteSeq;
         const res = await shelf.delete(projectId);
+        if (rt.disposed || get().projectGen !== gen) return false;
+        if (activeBrowserBook && (res.kind === 'error' || res.kind === 'locked_by_other_tab') && get().browserSave === 'pending') {
+          const book = get().structure;
+          if (book) h.scheduleDraftSnapshot(book.title, book.asset_bytes);
+        }
         if (res.kind === 'locked_by_other_tab') {
           await h.refreshShelfState();
           h.pushToast('warn', deps.i18n.t('toast.draftOpenInAnotherTab'));
@@ -262,7 +272,7 @@ export function createBookshelfSlice(
           rt.savedShelfId === projectId ||
           (shelf.kind === 'browser_storage' && get().activeShelfDocId === projectId);
         if (isOpenEntry && open) {
-          rt.draftWriteSeq += 1;
+          if (activeBrowserBook && rt.draftWriteSeq === seq) set({ browserSave: 'deleted' });
           rt.savedShelfId = null;
           rt.savedRevision = -1;
           rt.savedUndoDepth = null;

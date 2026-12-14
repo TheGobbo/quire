@@ -6,9 +6,8 @@
  * archives directly, or clone a locked document onto a fresh `docId` ("Open a copy")
  * without overwriting or deleting another tab's work.
  *
- * Committed shelf books keep a pre-edit snapshot in `draft_snapshots` while background
- * autosaves update `drafts` for reload/crash recovery, so explicit Discard restores the
- * last committed snapshot byte-for-byte while explicit Save commits the new state.
+ * Every completed write replaces the browser working copy. Older versions kept a
+ * pre-edit backup in `draft_snapshots`. Retire it atomically on the next write or delete.
  */
 
 import { toNonEmptyUint8Array } from './browserAssetStore';
@@ -60,12 +59,6 @@ export interface BrowserShelfEnv {
 }
 
 export type DocLockAttempt = 'acquired' | 'held' | 'unavailable';
-export type DraftDiscardResult =
-  | { kind: 'restored' }
-  | { kind: 'deleted' }
-  | { kind: 'unchanged' }
-  | { kind: 'locked_by_other_tab' }
-  | { kind: 'error'; error?: unknown };
 
 export interface BrowserDraftStore {
   list(): Promise<ShelfListResult>;
@@ -74,15 +67,14 @@ export interface BrowserDraftStore {
     title: string,
     bytes: Uint8Array,
     sourceKind?: SourceKind,
-    opts?: { autosave?: boolean },
+    isStillActive?: () => boolean,
   ): Promise<ShelfSaveResult>;
   read(docId: string): Promise<ShelfReadResult>;
   delete(docId: string): Promise<ShelfDeleteResult>;
-  discardUnsaved(docId: string): Promise<DraftDiscardResult>;
   reserveNewDoc(): Promise<string>;
   startNewDoc(isStillCurrent?: () => boolean): Promise<string | null>;
   tryLockDoc(docId: string): Promise<DocLockAttempt>;
-  activateDoc(docId: string, opts?: { fromStorage?: boolean }): void;
+  activateDoc(docId: string): void;
   releaseLock(docId: string): void;
   releaseActiveDoc(): void;
   getActiveDocId(): string | null;
@@ -250,8 +242,6 @@ export function createBrowserDraftStore(env?: BrowserShelfEnv): BrowserDraftStor
   const heldLocks = new Map<string, () => void>();
   const pendingAcquires = new Map<string, Promise<DocLockAttempt>>();
   const rotationListeners = new Set<(newDocId: string) => void>();
-  // Active fresh documents created in this session and never saved, closed cleanly, or opened from storage.
-  const unsavedNewDocIds = new Set<string>();
   if (env?.onActiveDocRotated) rotationListeners.add(env.onActiveDocRotated);
   let activeDocId: string | null = null;
   let hooksInstalled = false;
@@ -260,7 +250,7 @@ export function createBrowserDraftStore(env?: BrowserShelfEnv): BrowserDraftStor
   const getLocks = (): LockManagerLike | undefined =>
     env && 'locks' in env ? env.locks : typeof navigator !== 'undefined' ? (navigator.locks as LockManagerLike | undefined) : undefined;
   const getWin = () => (env && 'window' in env ? env.window : typeof window !== 'undefined' ? window : undefined);
-  const nowUnix = () => (env?.nowUnix ? env.nowUnix() : Math.floor(Date.now() / 1000));
+  const nowUnix = () => (env?.nowUnix ? env.nowUnix() : Date.now() / 1000);
   const createId = () => (env?.createId ? env.createId() : createBrowserDocId());
 
   const releaseAllHeldLocks = () => {
@@ -398,8 +388,7 @@ export function createBrowserDraftStore(env?: BrowserShelfEnv): BrowserDraftStor
     checkpoints: [],
   });
 
-  const activateDoc = (docId: string, opts?: { fromStorage?: boolean }) => {
-    if (opts?.fromStorage) unsavedNewDocIds.delete(docId);
+  const activateDoc = (docId: string) => {
     activeDocId = docId;
     for (const [heldId, rel] of Array.from(heldLocks.entries())) {
       if (heldId !== docId) { heldLocks.delete(heldId); rel(); }
@@ -416,7 +405,6 @@ export function createBrowserDraftStore(env?: BrowserShelfEnv): BrowserDraftStor
 
   const reserveNewDoc = async (): Promise<string> => {
     const nextId = createId();
-    unsavedNewDocIds.add(nextId);
     await tryLockDoc(nextId);
     return nextId;
   };
@@ -462,7 +450,13 @@ export function createBrowserDraftStore(env?: BrowserShelfEnv): BrowserDraftStor
         if (removable.length > 0) {
           try {
             const tx = db.transaction([...ALL_STORES], 'readwrite');
-            for (const id of removable) deleteEntryStores(tx, id);
+            // A save can repair an orphan while we wait for the lock query.
+            for (const id of removable) {
+              const current = tx.objectStore(META_STORE_NAME).get(id);
+              current.onsuccess = () => {
+                if (!parseValidMeta(current.result)) deleteEntryStores(tx, id);
+              };
+            }
             await txDone(tx, 'Orphan draft cleanup');
           } catch { /* best-effort cleanup */ }
         }
@@ -478,71 +472,38 @@ export function createBrowserDraftStore(env?: BrowserShelfEnv): BrowserDraftStor
     title: string,
     bytes: Uint8Array,
     sourceKind?: SourceKind,
-    opts?: { autosave?: boolean },
+    isStillActive?: () => boolean,
   ): Promise<ShelfSaveResult> => {
     if (!docId || bytes.byteLength === 0) return { kind: 'error', error: new Error('Invalid draft payload') };
     try {
       ensureUnloadHooks();
       return await withExclusiveDocLock(docId, () =>
         withDb(getIdb(), async (db) => {
-          const savedAtUnix = nowUnix();
+          if (isStillActive && !isStillActive()) return { kind: 'error' as const };
           const tx = db.transaction([...ALL_STORES], 'readwrite');
-          const draftStore = tx.objectStore(STORE_NAME);
           const metaStore = tx.objectStore(META_STORE_NAME);
-          const snapStore = tx.objectStore(SNAPSHOT_STORE_NAME);
-          const isAutosave = Boolean(opts?.autosave);
-          let createdByThisAutosave = false;
-          let didSave = false;
           let outcome: ShelfSaveResult = { kind: 'error' };
           const allReq = metaStore.getAll();
           allReq.onsuccess = () => {
-            const validById = new Map<string, StoredDocMeta>();
-            for (const raw of Array.isArray(allReq.result) ? allReq.result : []) {
+            // This transaction may have queued behind a delete or a newer save.
+            if (isStillActive && !isStillActive()) return;
+            const validIds = new Set<string>();
+            for (const raw of allReq.result) {
               const parsed = parseValidMeta(raw);
-              if (parsed) validById.set(parsed.id, parsed);
+              if (parsed) validIds.add(parsed.id);
             }
-            const existingMeta = validById.get(docId);
-            const otherCount = validById.size - (existingMeta ? 1 : 0);
-            if (!existingMeta && otherCount >= MAX_BROWSER_DRAFTS) {
-              outcome = { kind: 'full', maxEntries: MAX_BROWSER_DRAFTS, count: otherCount };
+            if (!validIds.has(docId) && validIds.size >= MAX_BROWSER_DRAFTS) {
+              outcome = { kind: 'full', maxEntries: MAX_BROWSER_DRAFTS, count: validIds.size };
               return;
             }
-            createdByThisAutosave = isAutosave && !existingMeta;
-            const extra = sourceKind ? { sourceKind } : {};
-            const metaRow: StoredDocMeta = {
-              id: docId,
-              title,
-              savedAtUnix,
-              sizeBytes: bytes.byteLength,
-              ...extra,
-            };
-            const writeNew = () => {
-              draftStore.put({ id: docId, title, savedAtUnix, bytes, ...extra });
-              metaStore.put(metaRow);
-              if (!isAutosave) snapStore.delete(docId);
-              didSave = true;
-              outcome = { kind: 'saved', entry: toEntry(metaRow, new Set()) };
-            };
-            // Back up an existing committed/prior-session book once before overwriting with autosave edits.
-            if (isAutosave && existingMeta && !unsavedNewDocIds.has(docId)) {
-              const snapReq = snapStore.get(docId);
-              snapReq.onsuccess = () => {
-                if (snapReq.result !== undefined) { writeNew(); return; }
-                const curDraftReq = draftStore.get(docId);
-                curDraftReq.onsuccess = () => {
-                  if (curDraftReq.result !== undefined) snapStore.put(curDraftReq.result);
-                  writeNew();
-                };
-              };
-            } else {
-              writeNew();
-            }
+            const header = { id: docId, title, savedAtUnix: nowUnix(), ...(sourceKind ? { sourceKind } : {}) };
+            const metaRow = { ...header, sizeBytes: bytes.byteLength };
+            tx.objectStore(STORE_NAME).put({ ...header, bytes });
+            metaStore.put(metaRow);
+            tx.objectStore(SNAPSHOT_STORE_NAME).delete(docId);
+            outcome = { kind: 'saved', entry: toEntry(metaRow, new Set()) };
           };
           await txDone(tx, 'Draft save');
-          if (didSave) {
-            if (!isAutosave) unsavedNewDocIds.delete(docId);
-            else if (createdByThisAutosave) unsavedNewDocIds.add(docId);
-          }
           return outcome;
         }),
       );
@@ -553,11 +514,8 @@ export function createBrowserDraftStore(env?: BrowserShelfEnv): BrowserDraftStor
     if (!docId) return { kind: 'missing' };
     try {
       return await withDb(getIdb(), async (db) => {
-        const tx = db.transaction([STORE_NAME, SNAPSHOT_STORE_NAME], 'readonly');
-        const [raw, snapKey] = await Promise.all([
-          idbReq(tx.objectStore(STORE_NAME).get(docId), 'Draft read'),
-          idbReq(tx.objectStore(SNAPSHOT_STORE_NAME).getKey(docId), 'Snapshot key read'),
-        ]);
+        const tx = db.transaction([STORE_NAME], 'readonly');
+        const raw = await idbReq(tx.objectStore(STORE_NAME).get(docId), 'Draft read');
         if (raw === undefined) return { kind: 'missing' as const };
         const header = parseDocHeader(raw);
         const bytes = header ? toNonEmptyUint8Array(header.obj.bytes) : null;
@@ -567,7 +525,6 @@ export function createBrowserDraftStore(env?: BrowserShelfEnv): BrowserDraftStor
           id: header.id,
           title: header.title,
           bytes,
-          ...(snapKey !== undefined ? { hasUnsavedSnapshot: true } : {}),
         };
       });
     } catch (error) { return { kind: 'transient_error', error }; }
@@ -587,53 +544,7 @@ export function createBrowserDraftStore(env?: BrowserShelfEnv): BrowserDraftStor
             deleteEntryStores(tx, docId);
           };
           await txDone(tx, 'Draft delete');
-          if (docId === activeDocId) unsavedNewDocIds.add(docId);
-          else unsavedNewDocIds.delete(docId);
           return existed ? { kind: 'deleted' as const } : { kind: 'not_found' as const };
-        }),
-      );
-    } catch (error) { return { kind: 'error', error }; }
-  };
-
-  const discardUnsaved = async (docId: string): Promise<DraftDiscardResult> => {
-    if (!docId) return { kind: 'unchanged' };
-    try {
-      return await withExclusiveDocLock(docId, () =>
-        withDb(getIdb(), async (db) => {
-          const tx = db.transaction([...ALL_STORES], 'readwrite');
-          const draftStore = tx.objectStore(STORE_NAME);
-          const metaStore = tx.objectStore(META_STORE_NAME);
-          const snapStore = tx.objectStore(SNAPSHOT_STORE_NAME);
-          let outcome: DraftDiscardResult = { kind: 'unchanged' };
-          if (unsavedNewDocIds.has(docId)) {
-            const metaReq = metaStore.get(docId);
-            metaReq.onsuccess = () => {
-              const existed = metaReq.result !== undefined;
-              deleteEntryStores(tx, docId);
-              outcome = existed ? { kind: 'deleted' } : { kind: 'unchanged' };
-            };
-          } else {
-            const snapReq = snapStore.get(docId);
-            snapReq.onsuccess = () => {
-              const header = parseDocHeader(snapReq.result);
-              const snapBytes = header ? toNonEmptyUint8Array(header.obj.bytes) : null;
-              if (header && snapBytes) {
-                draftStore.put(snapReq.result);
-                metaStore.put({
-                  id: header.id,
-                  title: header.title,
-                  savedAtUnix: header.savedAtUnix,
-                  sizeBytes: snapBytes.byteLength,
-                  ...(header.sourceKind ? { sourceKind: header.sourceKind } : {}),
-                });
-                snapStore.delete(docId);
-                outcome = { kind: 'restored' };
-              }
-            };
-          }
-          await txDone(tx, 'Draft discard');
-          unsavedNewDocIds.delete(docId);
-          return outcome;
         }),
       );
     } catch (error) { return { kind: 'error', error }; }
@@ -644,7 +555,6 @@ export function createBrowserDraftStore(env?: BrowserShelfEnv): BrowserDraftStor
     save,
     read,
     delete: del,
-    discardUnsaved,
     reserveNewDoc,
     startNewDoc,
     tryLockDoc,
@@ -652,7 +562,6 @@ export function createBrowserDraftStore(env?: BrowserShelfEnv): BrowserDraftStor
     releaseLock,
     releaseActiveDoc: () => {
       activeDocId = null;
-      unsavedNewDocIds.clear();
       releaseAllHeldLocks();
     },
     getActiveDocId: () => activeDocId,
@@ -664,7 +573,6 @@ export function createBrowserDraftStore(env?: BrowserShelfEnv): BrowserDraftStor
     dispose: () => {
       activeStores.delete(instance);
       rotationListeners.clear();
-      unsavedNewDocIds.clear();
       activeDocId = null;
       releaseAllHeldLocks();
       if (hooksInstalled) {
@@ -706,7 +614,7 @@ export function createBrowserShelf(client: QuireClient, store: BrowserDraftStore
         return { kind: 'error', error };
       }
       if (opts.isStillActive && !opts.isStillActive()) return { kind: 'error', error: new Error('Project changed during save') };
-      return store.save(docId, opts.title, bytes, opts.sourceKind, { autosave: false });
+      return store.save(docId, opts.title, bytes, opts.sourceKind, opts.isStillActive);
     },
     async load(id, opts): Promise<ShelfOpenResult> {
       const asCopy = Boolean(opts?.asCopy);
@@ -746,16 +654,9 @@ export function createBrowserShelf(client: QuireClient, store: BrowserDraftStore
             finalReport = { ...report, title: copyTitle };
           }
         }
-        store.activateDoc(targetId, { fromStorage: !asCopy });
+        store.activateDoc(targetId);
         committed = true;
-        return asCopy
-          ? { kind: 'ok', id: targetId, report: finalReport, copiedFrom: id }
-          : {
-              kind: 'ok',
-              id: targetId,
-              report: finalReport,
-              ...(loaded.hasUnsavedSnapshot ? { hasUnsavedSnapshot: true } : {}),
-            };
+        return { kind: 'ok', id: targetId, report: finalReport, ...(asCopy ? { copiedFrom: id } : {}) };
       } finally {
         if (!committed) store.releaseLock(targetId);
       }

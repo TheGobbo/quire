@@ -40,7 +40,7 @@ Guided by the [No AI Slop Manifesto](https://www.slopmanifesto.com/):
 
 ### Runtime Parity & Distribution
 One Rust core compiles to two targets with identical behavior:
-1. **Browser WASM (`wasm32-unknown-unknown`) on `quire.magician.party`:** Zero install, offline PWA, zero backend compute. Includes full in-memory Undo/Redo, portable `.quire` archive export/import, and best-effort IndexedDB draft recovery, while clearly denoting *Browser Mode* in Settings and recommending the Local Native download for permanent multi-book storage, massive works, persistent asset libraries, and Local MCP.
+1. **Browser WASM (`wasm32-unknown-unknown`) on `quire.magician.party`:** Zero install, offline PWA, zero backend compute. Includes full in-memory Undo/Redo, portable `.quire` archive export/import, and automatic bookshelf saves in IndexedDB, while clearly denoting *Browser Mode* in Settings and recommending the Local Native download for permanent multi-book storage, massive works, persistent asset libraries, and Local MCP.
 2. **Local Native Binary (`quire` for Linux / macOS / Windows):** Single executable embedding the static frontend + native Rust core + local web server (`http://127.0.0.1:<port>`) + **Local MCP server** (`http://127.0.0.1:<port>/mcp` and `quire mcp` stdio). Handles 3,000+ chapter books at native memory/speed, persists work in a `.quire`-backed **Local Bookshelf** with checkpoint history, saves reusable fonts/initials/ornaments/custom page artwork locally, and exposes copyable MCP snippets in Settings.
 
 ### Download, Updates & Date Versioning
@@ -166,11 +166,15 @@ multi-alternative writeup (or this list grows past ~15 entries), graduate it to
   overrides unless the user explicitly accepts them. *Revisit when:* source formats carry stable
   persistent block/figure IDs across external round trips.
 - **`DA-14` One persistence concept across runtimes (`L2`, `L4`, `L6`, `L7`):**
-  Browser Mode drafts and the Local Native Bookshelf share one mental model (`Shelf`) keyed by
+  Browser Storage and the Local Native Bookshelf share one mental model (`Shelf`) keyed by
   document identity (with per-document Web Locks in Browser Mode rather than tab-slot rotation) and
   mount the same `BookshelfDialog` surface per `DA-10`, clearly denoting Browser Storage vs Local
   Bookshelf and exposing per-entry size, Delete, and `.quire` download from File, Welcome, and
-  storage-full recovery prompts. *Revisit when:* browser storage moves to a dedicated File System
+  storage-full recovery prompts. In Browser Mode, each completed save becomes the working copy.
+  Home and switching books wait for applied changes to reach storage. Unapplied text and failed
+  saves require an explicit decision. Clearing site data can remove books, so a downloaded
+  `.quire` remains the portable backup. Local Native keeps explicit library checkpoints.
+  *Revisit when:* browser storage moves to a dedicated File System
   Access API workspace backend.
 - **`DA-15` Truthful, transport-aware MCP tool schemas (`L2`, `L3`, `L5`):**
   Every MCP tool exposes one clear required-field set (splitting multi-shape multiplexers instead of

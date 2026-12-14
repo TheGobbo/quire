@@ -124,6 +124,9 @@
 }
 
 .topGroup > .projectTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   flex: 0 1 auto;
   min-width: 80px;
   max-width: 280px;
@@ -131,10 +134,24 @@
   font-weight: 600;
   color: var(--q-ink-primary);
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   padding-inline: 2px 4px;
   border-radius: var(--q-radius-xs);
+}
+
+.titleText {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.saveStatus {
+  display: inline-flex;
+  flex: none;
+  color: var(--q-ink-muted);
+}
+
+.saveStatus:is([data-state='failed'], [data-state='deleted']) {
+  color: var(--q-warn);
 }
 
 .topGroup > .projectTitle:focus-visible {

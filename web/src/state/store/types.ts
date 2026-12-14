@@ -419,7 +419,12 @@ export interface StudioState {
   /** Non-null when the Combine Manuscripts dialog/sheet is open with ordered source files. */
   pendingCombineFiles: File[] | null;
   /** Non-null when opening another book or closing the current book would discard unsaved edits. */
-  pendingReplace: { kind: 'replace' | 'close'; title: string; incomingName?: string } | null;
+  pendingReplace: {
+    kind: 'replace' | 'close';
+    title: string;
+    incomingName?: string;
+    browserReason?: 'text' | 'storage' | 'deleted';
+  } | null;
   /** Failed operations this session, newest first (in memory only; shown in Settings → Diagnostics). */
   problemLog: ProblemEntry[];
   /** Settings section to reveal when the dialog opens (e.g. from an error toast's "Details"). */
@@ -434,6 +439,8 @@ export interface StudioState {
   maxCompilePagesOverride: number | null;
   /** Most recently created literary container (with monotonic token so LeftPane expands it once). */
   lastGroupedNode: { id: number; token: number } | null;
+  /** A browser import needs its first shelf write even before the first edit. */
+  browserSave: 'pending' | 'saved' | 'failed' | 'deleted' | null;
   /** True when the open project has uncommitted text drafts or edits since load or last save. */
   hasUnsavedChanges: boolean;
   /** Uncommitted block-editor drafts keyed by `${nodeId}:${blockIndex}` so view switches never lose work. */
@@ -591,7 +598,7 @@ export interface StudioActions {
   /** Handles 1 dropped/picked file normally or opens CombineImportBody for 2+ files. */
   importDroppedFiles: (files: FileList | readonly File[]) => Promise<void>;
   loadArchive: (file: File) => Promise<void>;
-  exportArchive: () => Promise<void>;
+  exportArchive: () => Promise<boolean>;
   /** Exports the active literary manuscript (EPUB 3, DOCX, Markdown, or Typst bundle); returns report or null on error/abort. */
   exportManuscript: (args: ExportManuscriptInput) => Promise<ManuscriptExportReport | null>;
   /** Exports a portable `.quire-preset.json` craft recipe and triggers a file download. */
@@ -827,9 +834,6 @@ export interface StudioRuntime {
   toastPaused: boolean;
   problemSeq: number;
   shelf: Shelf | null;
-  draftTimer: ReturnType<typeof setTimeout> | null;
-  draftInFlight: boolean;
-  draftPendingReschedule: { gen: number; title: string; assetBytes?: number } | null;
   /** True when the latest browser autosave failed with `full`; clears once saved or project changes. */
   draftBlockedByFull: boolean;
   /** True after a peer Browser Storage entry was deleted while full, prompting autosave on dialog close. */
@@ -838,12 +842,11 @@ export interface StudioRuntime {
   draftFullWarnedGen: number | null;
   /** Monotonic sequence bumped on explicit shelf saves, deletes, and project transitions to drop stale autosaves. */
   draftWriteSeq: number;
+  editorWrites: Set<Promise<unknown>>;
   /** Monotonic sequence guarding concurrent shelf listings from overwriting newer state. */
   shelfRefreshSeq: number;
   /** Monotonic sequence guarding concurrent Native recovery-draft refreshes. */
   nativeRecoveryRefreshSeq: number;
-  /** Confirmed Browser Storage document waiting to revert/delete when the incoming replacement switches the active book. */
-  pendingDiscard: { docId: string } | null;
   imposeTimer: ReturnType<typeof setTimeout> | null;
   imposeSeq: number;
   /** Monotonic sequence so only the latest Reading or Imposed PDF export request proceeds. */
@@ -898,6 +901,7 @@ export interface StudioRuntime {
   /** Works in flight that renumber the books or take the selection, and the book picks waiting for them. */
   bookChanges: number;
   bookChangeWaiters: Array<() => void>;
+  assetFailureUnsub: (() => void) | null;
   fatalUnsub: (() => void) | null;
   sessionLostUnsub: (() => void) | null;
   disposed: boolean;

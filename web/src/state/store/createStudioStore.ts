@@ -43,6 +43,7 @@ export interface StudioStoreHandle {
   setI18n: (i18n: I18nBridge) => void;
   setThemeBridge: (theme: ThemeBridge) => void;
   hasPendingPatches: () => boolean;
+  flushBrowserSave: () => Promise<boolean>;
   activate: () => void;
   dispose: () => void;
 }
@@ -99,16 +100,13 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
     toastPaused: false,
     problemSeq: initialProblems.reduce((max, p) => Math.max(max, p.id), 0) + 1,
     shelf: null,
-    draftTimer: null,
-    draftInFlight: false,
-    draftPendingReschedule: null,
     draftBlockedByFull: false,
     shelfCapacityFreed: false,
     draftFullWarnedGen: null,
     draftWriteSeq: 0,
+    editorWrites: new Set(),
     shelfRefreshSeq: 0,
     nativeRecoveryRefreshSeq: 0,
-    pendingDiscard: null,
     imposeTimer: null,
     imposeSeq: 0,
     exportRequestSeq: 0,
@@ -152,6 +150,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
     bookChangeWaiters: [],
     previewBusyStack: [],
     unlabeledStructuralCount: 0,
+    assetFailureUnsub: null,
     fatalUnsub: null,
     sessionLostUnsub: null,
     disposed: false,
@@ -159,6 +158,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
 
   let clearTimersFn: () => void = () => {};
   let clearPendingPatchesFn: () => void = () => {};
+  let flushBrowserSave!: () => Promise<boolean>;
   let hasPendingPatchesFn: () => boolean = () => false;
   let onDocRotatedFn: (newDocId: string) => void = () => {};
 
@@ -170,10 +170,11 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
     const h = createRuntimeHelpers(sliceSet, get, rt, deps, selection, internals);
     clearTimersFn = h.clearTimers;
     clearPendingPatchesFn = h.clearPendingPatches;
+    flushBrowserSave = h.flushBrowserSave;
     hasPendingPatchesFn = h.hasPendingPatches;
     onDocRotatedFn = (newDocId: string) => {
       if (rt.disposed) return;
-      rt.draftWriteSeq += 1;
+      h.cancelDraftSnapshot();
       rt.draftBlockedByFull = false;
       rt.draftFullWarnedGen = null;
       sliceSet({ activeShelfDocId: newDocId });
@@ -218,6 +219,17 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
 
     const ui = createUiSlice(sliceSet, get, rt, deps, h, internals);
     const structure = createStructureSlice(sliceSet, get, rt, deps, h, internals, selection);
+
+    // A submitted edit can still be awaiting the engine when the user heads Home.
+    // Keep the original promise so callers can clear the draft before the exit check.
+    const trackEdit = <Args extends unknown[], T>(action: (...args: Args) => Promise<T>) =>
+      (...args: Args) => {
+        const write = action(...args);
+        rt.editorWrites.add(write);
+        const release = () => rt.editorWrites.delete(write);
+        void write.then(release, release);
+        return write;
+      };
 
     const initialState: StudioState = {
       ready: false,
@@ -316,6 +328,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       memoryProfile: readMemoryProfile(deps.localStorage),
       maxCompilePagesOverride: readCompileLimitOverride(deps.localStorage),
       lastGroupedNode: null,
+      browserSave: null,
       hasUnsavedChanges: false,
       textDrafts: {},
       textEditFormat: 'plain',
@@ -332,7 +345,16 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       ...exports,
       ...structure,
       ...editor.actions,
+      editBlock: trackEdit(editor.actions.editBlock),
+      deleteBlock: trackEdit(editor.actions.deleteBlock),
+      deleteBlocks: trackEdit(editor.actions.deleteBlocks),
+      replaceText: trackEdit(editor.actions.replaceText),
+      applySmartTypography: trackEdit(editor.actions.applySmartTypography),
+      configureImage: trackEdit(editor.actions.configureImage),
+      replaceBookAsset: trackEdit(editor.actions.replaceBookAsset),
+      applyBookAssetBatch: trackEdit(editor.actions.applyBookAssetBatch),
       ...layout.actions,
+      nudgeTrailingPages: trackEdit(layout.actions.nudgeTrailingPages),
       ...render.actions,
     };
   });
@@ -353,7 +375,8 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
     setThemeBridge: (theme: ThemeBridge) => {
       deps.theme = theme;
     },
-    hasPendingPatches: () => hasPendingPatchesFn(),
+    flushBrowserSave,
+    hasPendingPatches: () => hasPendingPatchesFn() || rt.editorWrites.size > 0 || rt.bookChanges > 0,
     activate: () => {
       rt.disposed = false;
       attachDocRotation();
@@ -364,6 +387,8 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       unsubDocRotation = null;
       clearTimersFn();
       clearPendingPatchesFn();
+      rt.assetFailureUnsub?.();
+      rt.assetFailureUnsub = null;
       rt.fatalUnsub?.();
       rt.fatalUnsub = null;
       rt.sessionLostUnsub?.();

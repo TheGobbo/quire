@@ -78,7 +78,7 @@ export function deriveLanding(input: LandingInput): LandingModel {
     head: {
       formatGuide: false,
       tutorial: !tutorialActive && !full,
-      manage: entries.length > 0 && (!tutorialCard || full),
+      manage: entries.length > 0 && (!tutorialCard || full || candidates.length > 0),
     },
   };
 }

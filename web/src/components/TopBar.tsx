@@ -1,14 +1,18 @@
 import {
   BookOpen,
+  Check,
   FileEdit,
   Layers,
   Moon,
   PanelLeft,
+  Pencil,
   Power,
   Redo2,
+  Save,
   Search,
   Settings,
   Sun,
+  TriangleAlert,
   Undo2,
 } from '@/ui/icons';
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react';
@@ -17,6 +21,14 @@ import { type CanvasViewMode, useStudioShallow } from '@/state/studioStore';
 import { useTheme } from '@/theme/ThemeProvider';
 import { BrandMark, modalDialogOpen, QButton, QDialog, QSegmentedControl } from '@/ui';
 import styles from './studio.module.css';
+
+const SAVE_STATES = {
+  failed: ['toast.browserSaveFailed', TriangleAlert],
+  deleted: ['bookshelf.removedHere', TriangleAlert],
+  pending: ['busy.browserSave', Save],
+  drafts: ['bookshelf.draftsPending', Pencil],
+  saved: ['bookshelf.savedHere', Check],
+} as const;
 
 /**
  * Leading half of the single header row: pane toggle, brand, book title, undo / redo.
@@ -27,6 +39,8 @@ export function TopBarStart({ bare = false }: { bare?: boolean }) {
   const {
     hasStructure,
     title,
+    browserSave,
+    hasDrafts,
     undoDepth,
     redoDepth,
     leftPaneOpen,
@@ -40,6 +54,8 @@ export function TopBarStart({ bare = false }: { bare?: boolean }) {
   } = useStudioShallow((s) => ({
     hasStructure: s.structure !== null,
     title: s.structure?.title,
+    browserSave: s.browserSave,
+    hasDrafts: Object.keys(s.textDrafts).length > 0,
     undoDepth: s.structure?.undo_depth ?? 0,
     redoDepth: s.structure?.redo_depth ?? 0,
     leftPaneOpen: s.leftPaneOpen,
@@ -51,6 +67,9 @@ export function TopBarStart({ bare = false }: { bare?: boolean }) {
     runtimeMode: s.runtime?.mode ?? s.detectedRuntimeMode,
     setRoute: s.setRoute,
   }));
+
+  const saveState = browserSave === 'saved' && hasDrafts ? 'drafts' : browserSave;
+  const [status, StatusIcon] = SAVE_STATES[saveState ?? 'saved'];
 
   const bareHome: { label: string; href?: string; onClick?: () => void } | null =
     runtimeMode === 'browser_wasm'
@@ -145,8 +164,20 @@ export function TopBarStart({ bare = false }: { bare?: boolean }) {
           </span>
         ))}
       {!bare && (
-        <span className={styles.projectTitle} data-testid="project-title" title={title}>
-          {title ?? t('app.name')}
+        <span className={styles.projectTitle} data-testid="project-title">
+          <span className={styles.titleText} title={title}>{title ?? t('app.name')}</span>
+          {browserSave && (
+            <span
+              role="img"
+              aria-label={t(status)}
+              data-q-tip={t(status)}
+              data-testid="browser-save-status"
+              data-state={saveState}
+              className={styles.saveStatus}
+            >
+              <StatusIcon size={13} />
+            </span>
+          )}
         </span>
       )}
       {!bare && (

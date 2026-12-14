@@ -655,6 +655,7 @@ export interface QuireClient {
   getCompiledPdf?(volumeId: number): Promise<Uint8Array>;
   setMemoryProfile?(profile: MemoryProfile): Promise<void>;
   setMaxCompilePagesOverride?(maxPages: number | null): Promise<void>;
+  onAssetStorageFailure?(listener: () => void): () => void;
   onFatalReset?(listener: (rawError: string, code?: string) => void): () => void;
   onSessionLost?(listener: (rawError: string) => void): () => void;
 

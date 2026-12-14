@@ -282,7 +282,7 @@ test.describe('Direct PDF Import & Imposition Workflow (Dual Runtime)', () => {
 
   test('preserves non-ASCII PDF filenames, maps page_range in sidebar, closes EPUB modals on switch, and formats diagnostic report', async ({
     page,
-  }) => {
+  }, testInfo) => {
     await page.goto('/studio');
     const studio = page.locator('[data-quire-studio]');
 
@@ -337,7 +337,7 @@ test.describe('Direct PDF Import & Imposition Workflow (Dual Runtime)', () => {
     expect(reportText).not.toContain('0 chapters · 0 words');
     await page.getByTestId('settings-dialog').getByRole('button', { name: 'Close' }).click();
 
-    // Switching back to EPUB after editing page_range prompts to confirm replacing the edited book
+    // Browser Storage keeps the edited page range. Local Native asks before replacing it.
     await page.getByTestId('ribbon-tab-file').click();
     const choose = page.waitForEvent('filechooser');
     await page.getByTestId('ribbon-open-file').click();
@@ -346,8 +346,10 @@ test.describe('Direct PDF Import & Imposition Workflow (Dual Runtime)', () => {
       mimeType: 'application/epub+zip',
       buffer: SAMPLE_EPUB,
     });
-    await expect(page.getByTestId('replace-book-confirm')).toBeVisible();
-    await page.getByTestId('confirm-replace-book').click();
+    if (testInfo.project.name === 'local-native') {
+      await expect(page.getByTestId('replace-book-confirm')).toBeVisible();
+      await page.getByTestId('confirm-replace-book').click();
+    }
     await expect(page.getByTestId('project-title')).toHaveText('Crossmode Test Book');
     await expect(studio).toHaveAttribute('data-quire-source-kind', 'epub');
     await expect(page.getByTestId('typeset-craft-dialog')).toBeHidden();

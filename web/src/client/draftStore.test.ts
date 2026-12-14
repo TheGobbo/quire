@@ -125,34 +125,87 @@ describe('createBrowserDraftStore: read and list outcomes', () => {
     expect(browser.idb.ids('drafts')).toEqual(['doc-orphan-live']);
   });
 
-  it('preserves a committed snapshot on autosave, restores it on discard, and preserves pdf sourceKind', async () => {
+  it('orders books by their latest edit even when saves share a whole second', async () => {
     const browser = createVirtualBrowser();
-    const a = openTab(browser, 'a');
-    await a.store.tryLockDoc('doc-pdf');
-    a.store.activateDoc('doc-pdf');
+    const { store, env } = openTab(browser, 'a');
+    delete env.nowUnix;
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_110);
+    await store.save('doc-z', 'Original', bytes(1));
+    now.mockReturnValue(1_700_000_000_220);
+    await store.save('doc-a', 'Second', bytes(2));
+    now.mockReturnValue(1_700_000_000_330);
+    await store.save('doc-z', 'Edited', bytes(3));
 
-    // Explicit save commits V1 with sourceKind 'pdf'.
-    expect((await a.store.save('doc-pdf', 'Scanned Book', bytes(1, 2, 3), 'pdf')).kind).toBe('saved');
-    // Autosave writes V2 into drafts while backing up V1 into draft_snapshots.
-    expect((await a.store.save('doc-pdf', 'Scanned Book (edited)', bytes(9, 9), 'pdf', { autosave: true })).kind).toBe('saved');
-    expect(await a.store.read('doc-pdf')).toMatchObject({ kind: 'ok', title: 'Scanned Book (edited)', bytes: bytes(9, 9) });
+    const listed = await store.list();
+    expect(listed.kind === 'ok' && listed.entries.map((e) => [e.title, e.savedAtUnix])).toEqual([
+      ['Edited', 1_700_000_000.33],
+      ['Second', 1_700_000_000.22],
+    ]);
+  });
 
-    // Second autosave does not clobber the original committed V1 snapshot.
-    expect((await a.store.save('doc-pdf', 'Scanned Book (v3)', bytes(8), 'pdf', { autosave: true })).kind).toBe('saved');
-    expect(await a.store.discardUnsaved('doc-pdf')).toEqual({ kind: 'restored' });
-    expect(await a.store.read('doc-pdf')).toMatchObject({ kind: 'ok', title: 'Scanned Book', bytes: bytes(1, 2, 3) });
-    const listed = await a.store.list();
-    expect(listed.kind === 'ok' && listed.entries[0]).toMatchObject({
-      id: 'doc-pdf',
-      sourceKind: 'pdf',
-      sizeBytes: 3,
+  it('keeps an orphan repaired by a concurrent save while the shelf is querying locks', async () => {
+    const browser = createVirtualBrowser();
+    const { env, store } = openTab(browser, 'a');
+    const peer = openTab(browser, 'b');
+    browser.idb.seedRaw('drafts', { id: 'doc-book', title: 'Old', savedAtUnix: 1, bytes: bytes(1) });
+    vi.spyOn(env.locks!, 'query').mockImplementationOnce(async () => {
+      await peer.store.save('doc-book', 'Repaired', bytes(2));
+      return { held: [] };
     });
-    expect(browser.idb.ids('draft_snapshots')).toEqual([]);
+    expect((await store.list()).kind).toBe('ok');
+    expect(await store.read('doc-book')).toMatchObject({ kind: 'ok', title: 'Repaired', bytes: bytes(2) });
+  });
 
-    // An ephemeral autosave that was never explicitly saved is deleted on discard.
-    expect((await a.store.save('doc-ephemeral', 'Scratch', bytes(4, 5), 'epub', { autosave: true })).kind).toBe('saved');
-    expect(await a.store.discardUnsaved('doc-ephemeral')).toEqual({ kind: 'deleted' });
-    expect(await a.store.read('doc-ephemeral')).toEqual({ kind: 'missing' });
+  it('abandons a write invalidated while queued behind a deletion', async () => {
+    const browser = createVirtualBrowser();
+    const { store } = openTab(browser, 'a');
+    await store.tryLockDoc('doc-book');
+    store.activateDoc('doc-book');
+    await store.save('doc-book', 'Original', bytes(1));
+
+    const deleting = store.delete('doc-book');
+    let current = true;
+    const saving = store.save('doc-book', 'Stale', bytes(2), 'epub', () => current);
+    queueMicrotask(() => { current = false; });
+    expect(await deleting).toEqual({ kind: 'deleted' });
+    expect((await saving).kind).toBe('error');
+    expect(await store.read('doc-book')).toEqual({ kind: 'missing' });
+    expect(browser.idb.ids()).toEqual([]);
+  });
+
+  it.each(['save', 'delete'] as const)('opens the latest v3 archive and retires the backup only on successful %s', async (action) => {
+    const browser = createVirtualBrowser();
+    const { store } = openTab(browser, 'a');
+    browser.idb.seedEntry('doc-pdf', 'Edited', bytes(2, 3), 2, 'pdf');
+    browser.idb.seedRaw('draft_snapshots', { id: 'doc-pdf', title: 'Old', savedAtUnix: 1, bytes: bytes(1) });
+    const report = makeEpubReport({ title: 'Edited', source_kind: 'pdf' });
+    const client = createMockClient({ loadProjectArchive: vi.fn(async () => report) });
+    const shelf = createBrowserShelf(client, store);
+
+    expect(await shelf.load('doc-pdf')).toEqual({ kind: 'ok', id: 'doc-pdf', report });
+    expect(client.loadProjectArchive).toHaveBeenCalledWith('draft.quire', bytes(2, 3));
+    const change = () => action === 'delete'
+      ? store.delete('doc-pdf')
+      : store.save('doc-pdf', 'New revision', bytes(4), 'pdf');
+
+    browser.idb.failNext('delete', 'error');
+    expect((await change()).kind).toBe('error');
+    expect(await store.read('doc-pdf')).toEqual({ kind: 'ok', id: 'doc-pdf', title: 'Edited', bytes: bytes(2, 3) });
+    expect(browser.idb.rows('draft_snapshots').get('doc-pdf')?.bytes).toEqual(bytes(1));
+    expect(browser.idb.rows('draft_meta').get('doc-pdf')).toMatchObject({ title: 'Edited', sourceKind: 'pdf', sizeBytes: 2 });
+
+    expect((await change()).kind).toBe(action === 'delete' ? 'deleted' : 'saved');
+    expect(browser.idb.ids('draft_snapshots')).toEqual([]);
+    store.releaseActiveDoc();
+    const next = openTab(browser, 'b');
+    if (action === 'delete') {
+      expect(await next.store.read('doc-pdf')).toEqual({ kind: 'missing' });
+      expect(browser.idb.ids()).toEqual([]);
+    } else {
+      expect(await next.store.read('doc-pdf')).toMatchObject({ kind: 'ok', title: 'New revision', bytes: bytes(4) });
+      const listed = await next.store.list();
+      expect(listed.kind === 'ok' && listed.entries[0]).toMatchObject({ id: 'doc-pdf', sourceKind: 'pdf', sizeBytes: 1 });
+    }
   });
 
   it('reuses one cached IndexedDB connection per factory and reopens cleanly on close, versionchange, or InvalidStateError', async () => {

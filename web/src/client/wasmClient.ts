@@ -2,7 +2,7 @@ import { APP_VERSION } from './version';
 import {
   deleteBrowserAsset,
   loadBrowserAssets,
-  saveBrowserAsset,
+  replaceBrowserAssets,
 } from './browserAssetStore';
 import {
   abandonOwnerSentinelsInStorage,
@@ -160,7 +160,11 @@ export class WasmWorkerQuireClient implements QuireClient {
   private seq = 1;
   private pending = new Map<number, PendingCall>();
   private fatalListeners = new Set<(rawError: string, code?: string) => void>();
+  private assetStorageFailureListeners = new Set<() => void>();
   private loadedUserFonts = new Map<string, Uint8Array>();
+  // A failed replacement leaves the previous bytes on disk. Keep the session's
+  // version when rebuilding the worker or merging other library changes.
+  private unsavedFontNames = new Set<string>();
   private onBootProgress?: (progress: BootProgress) => void;
   /** True while the open book may carry archive-embedded fonts (set by `loadProjectArchive`). */
   private archiveMayHoldFonts = false;
@@ -323,6 +327,25 @@ export class WasmWorkerQuireClient implements QuireClient {
     return () => {
       this.fatalListeners.delete(listener);
     };
+  }
+
+  onAssetStorageFailure(listener: () => void): () => void {
+    this.assetStorageFailureListeners.add(listener);
+    return () => { this.assetStorageFailureListeners.delete(listener); };
+  }
+
+  private async persistAssets(...args: Parameters<typeof replaceBrowserAssets>): Promise<boolean> {
+    const stored = await replaceBrowserAssets(...args);
+    if (!stored) {
+      for (const listener of this.assetStorageFailureListeners) {
+        try {
+          listener();
+        } catch {
+          // The worker has already accepted the upload.
+        }
+      }
+    }
+    return stored;
   }
 
   private resetBrokenWorker(
@@ -489,6 +512,7 @@ export class WasmWorkerQuireClient implements QuireClient {
       const hydratedFontIds = new Set<string>();
       for (const a of saved) {
         if (a.category === 'fonts') {
+          if (this.unsavedFontNames.has(a.id)) continue;
           // Keep an owned in-memory copy before transferring the IndexedDB buffer to the worker.
           this.loadedUserFonts.set(a.id, new Uint8Array(a.bytes));
           hydratedFontIds.add(a.id);
@@ -597,12 +621,14 @@ export class WasmWorkerQuireClient implements QuireClient {
     this.initPromise = null;
     this.initialized = false;
     this.loadedUserFonts.clear();
+    this.unsavedFontNames.clear();
     const err = new Error('WASM worker disposed');
     for (const entry of this.pending.values()) {
       entry.reject(err);
     }
     this.pending.clear();
     this.fatalListeners.clear();
+    this.assetStorageFailureListeners.clear();
   }
 
   private rawCall<T>(
@@ -1290,28 +1316,28 @@ export class WasmWorkerQuireClient implements QuireClient {
         supersededDigests?: string[];
       }
     >('registerUserFont', [filename, copy, overwrite], [copy.buffer]);
-    // New bytes under an old name end that file's quarantine, as on Local Native.
-    let lifted: QuarantinedFontEntry[] | null = null;
-    for (const digest of res.supersededDigests ?? []) {
-      const removal = await this.removeQuarantineRecord(digest);
-      if (removal && removal.removed.length > 0) lifted = removal.quarantined;
+    const fonts = res.extracted ?? res.filenames.map((name) => ({ filename: name, bytes }));
+    const stored = fonts.length > 0 && await this.persistAssets(
+      'fonts',
+      fonts.map((font) => ({ id: font.filename, mime: mimeForFont(font.filename), bytes: font.bytes })),
+      res.replacedNames,
+    );
+    for (const oldName of res.replacedNames ?? []) this.loadedUserFonts.delete(oldName);
+    for (const font of fonts) this.loadedUserFonts.set(font.filename, new Uint8Array(font.bytes));
+    for (const name of [...(res.replacedNames ?? []), ...res.filenames]) {
+      if (stored) this.unsavedFontNames.delete(name);
+      else this.unsavedFontNames.add(name);
     }
-    if (lifted) {
-      await this.call('setQuarantinedFontDigests', [quarantinedDigests(lifted)]);
-    }
-    for (const oldName of res.replacedNames ?? []) {
-      this.loadedUserFonts.delete(oldName);
-      await deleteBrowserAsset('fonts', oldName);
-    }
-    if (res.extracted && res.extracted.length > 0) {
-      for (const item of res.extracted) {
-        this.loadedUserFonts.set(item.filename, new Uint8Array(item.bytes));
-        await saveBrowserAsset('fonts', item.filename, mimeForFont(item.filename), item.bytes);
+    // Failed storage leaves the old bytes on disk. Never lift their quarantine on reload.
+    if (stored) {
+      let lifted: QuarantinedFontEntry[] | null = null;
+      for (const digest of res.supersededDigests ?? []) {
+        const removal = await this.removeQuarantineRecord(digest);
+        if (removal && removal.removed.length > 0) lifted = removal.quarantined;
       }
-    } else {
-      const [storedName] = res.filenames;
-      this.loadedUserFonts.set(storedName, new Uint8Array(bytes));
-      await saveBrowserAsset('fonts', storedName, mimeForFont(storedName), bytes);
+      if (lifted) {
+        await this.call('setQuarantinedFontDigests', [quarantinedDigests(lifted)]);
+      }
     }
     let families = res.families;
     if (res.overwroteExisting || (res.replacedNames?.length ?? 0) > 0) {
@@ -1340,7 +1366,7 @@ export class WasmWorkerQuireClient implements QuireClient {
     const merged = new Map<string, Uint8Array>();
     try {
       for (const a of await loadBrowserAssets()) {
-        if (a.category === 'fonts') merged.set(a.id, a.bytes);
+        if (a.category === 'fonts' && !this.unsavedFontNames.has(a.id)) merged.set(a.id, a.bytes);
       }
     } catch {
       // IndexedDB unavailable or evicted: preserve surviving in-memory fonts.
@@ -1383,16 +1409,11 @@ export class WasmWorkerQuireClient implements QuireClient {
       res && typeof res === 'object' && typeof res.mime === 'string' && res.mime.length > 0
         ? res.mime
         : mimeHint;
-    // Save the replacement before deleting any superseded case/NFC variant so a failed write
-    // never drops the previously stored asset.
-    await saveBrowserAsset(category, assetId, persistedMime, bytes);
-    if (replacedId && replacedId !== assetId) {
-      try {
-        await deleteBrowserAsset(category, replacedId);
-      } catch {
-        // Best-effort IndexedDB cleanup for superseded case/NFC variant.
-      }
-    }
+    await this.persistAssets(
+      category,
+      [{ id: assetId, mime: persistedMime, bytes }],
+      replacedId && replacedId !== assetId ? [replacedId] : [],
+    );
   }
 
   async listLocalAssets(): Promise<LocalAssetListing> {

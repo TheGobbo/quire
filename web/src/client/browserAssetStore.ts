@@ -175,30 +175,43 @@ export async function loadBrowserAssets(): Promise<StoredBrowserAsset[]> {
   }
 }
 
-export async function saveBrowserAsset(
+/** All faces from an upload and the names they replace commit together. */
+export async function replaceBrowserAssets(
   category: BrowserAssetCategory,
-  id: string,
-  mime: string,
-  bytes: Uint8Array,
-): Promise<void> {
+  assets: readonly Pick<StoredBrowserAsset, 'id' | 'mime' | 'bytes'>[],
+  replacedIds: readonly string[] = [],
+): Promise<boolean> {
+  if (!assets.length) return false;
   try {
-    await withAssetDb(async (db) => {
-      await new Promise<void>((resolve, reject) => {
+    await withAssetDb((db) =>
+      new Promise<void>((resolve, reject) => {
         const tx = db.transaction(STORE_NAME, 'readwrite');
-        tx.objectStore(STORE_NAME).put({
-          key: assetKey(category, id),
-          category,
-          id,
-          mime,
-          bytes: new Uint8Array(bytes),
-        } satisfies StoredBrowserAsset);
         tx.oncomplete = () => resolve();
         tx.onerror = () => reject(tx.error ?? new Error('Asset save failed'));
         tx.onabort = () => reject(tx.error ?? new Error('Asset save aborted'));
-      });
-    });
+        const store = tx.objectStore(STORE_NAME);
+        try {
+          for (const id of replacedIds) store.delete(assetKey(category, id));
+          for (const { id, mime, bytes } of assets) {
+            store.put({
+              key: assetKey(category, id),
+              category,
+              id,
+              mime,
+              bytes: new Uint8Array(bytes),
+            } satisfies StoredBrowserAsset);
+          }
+        } catch (error) {
+          // A synchronous exception does not roll back requests already queued.
+          tx.abort();
+          reject(error);
+        }
+      }),
+    );
+    return true;
   } catch {
-    // Best-effort only.
+    // The worker can still use the upload for this session without storage.
+    return false;
   }
 }
 

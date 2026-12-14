@@ -221,14 +221,12 @@ function MissingGlyphNotice({ samples }: { samples: string | null }) {
 function ReplaceBookConfirmDialog() {
   const { t, tp } = useI18n();
   const {
-    isLocalBookshelf,
     pendingReplace,
     textDraftCount,
     confirmPendingReplace,
     cancelPendingReplace,
     exportArchive,
   } = useStudioShallow((s) => ({
-    isLocalBookshelf: s.runtime?.capabilities.bookshelf ?? false,
     pendingReplace: s.pendingReplace,
     textDraftCount: Object.keys(s.textDrafts).length,
     confirmPendingReplace: s.confirmPendingReplace,
@@ -237,6 +235,18 @@ function ReplaceBookConfirmDialog() {
   }));
   const [saving, setSaving] = useState(false);
   const closing = pendingReplace?.kind === 'close';
+  const drafts = pendingReplace?.browserReason === 'text';
+  const storageFailed = pendingReplace?.browserReason === 'storage';
+  const message = () => {
+    if (!pendingReplace) return null;
+    const { title, incomingName = '' } = pendingReplace;
+    if (drafts) {
+      return closing ? t('close.browserDrafts') : t('replace.browserDrafts', { incoming: incomingName });
+    }
+    return closing
+      ? t(storageFailed ? 'close.confirmBodyBrowser' : 'close.confirmBody', { title })
+      : t(storageFailed ? 'replace.confirmBodyBrowser' : 'replace.confirmBody', { title, incoming: incomingName });
+  };
   return (
     <QDialog
       open={Boolean(pendingReplace)}
@@ -281,7 +291,7 @@ function ReplaceBookConfirmDialog() {
             testId={closing ? 'confirm-close-book' : 'confirm-replace-book'}
             onClick={() => void confirmPendingReplace()}
           >
-            {closing ? t('close.confirmAction') : t('replace.confirmAction')}
+            {drafts ? t('replace.discardDrafts') : closing ? t('close.confirmAction') : t('replace.confirmAction')}
           </QButton>
         </>
       }
@@ -289,14 +299,7 @@ function ReplaceBookConfirmDialog() {
       {pendingReplace && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           <p style={{ margin: 0, fontSize: 'var(--q-text-sm)', color: 'var(--q-ink-secondary)' }}>
-            {pendingReplace.kind === 'close'
-              ? t(isLocalBookshelf ? 'close.confirmBody' : 'close.confirmBodyBrowser', {
-                  title: pendingReplace.title,
-                })
-              : t(isLocalBookshelf ? 'replace.confirmBody' : 'replace.confirmBodyBrowser', {
-                  title: pendingReplace.title,
-                  incoming: pendingReplace.incomingName ?? '',
-                })}
+            {message()}
           </p>
           {textDraftCount > 0 && (
             <p
@@ -1123,6 +1126,7 @@ function StudioShell() {
   useEffect(() => {
     const windowDropBlocked = (): boolean =>
       route !== 'studio' ||
+      store.getState().structuralBusy ||
       document.querySelector(
         '[role="alertdialog"], [data-q-confirm="true"], [data-q-dirty="true"], [role="dialog"]:not([data-testid="typeset-craft-dialog"])',
       ) !== null;
@@ -1156,7 +1160,7 @@ function StudioShell() {
       window.removeEventListener('dragleave', onDragLeave);
       window.removeEventListener('drop', onDrop);
     };
-  }, [importDroppedFiles, route]);
+  }, [importDroppedFiles, route, store]);
 
   if (serverStopped) {
     return (

@@ -8,7 +8,6 @@ import {
   openStudio,
   readDownloadBuffer,
   settleEdit,
-  waitForDraftSaved,
 } from './helpers';
 
 const GRAND_CHRONICLE = loadGrandChronicleEpub();
@@ -350,13 +349,9 @@ test.describe('Layout Invariants, Dialog Geometry & Unsaved-Work Guards', () => 
       await page.getByTestId('bookshelf-save-btn').click();
       await expect(page.locator('[data-testid^="bookshelf-entry-"]').filter({ hasText: title })).toHaveCount(1);
       await page.getByTestId('bookshelf-dialog').getByRole('button', { name: 'Close' }).click();
-    } else {
-      await waitForDraftSaved(page, title);
     }
     // The book title on its shelf card is the user's text: it may end in an ellipsis.
     await page.getByTestId('ribbon-close-book').click();
-    const confirmClose = page.getByTestId('confirm-close-book');
-    if (await confirmClose.isVisible().catch(() => false)) await confirmClose.click();
     const card = page.locator('[data-testid^="welcome-shelf-open-"]', { hasText: title });
     await expect(card).toBeVisible({ timeout: 15_000 });
     for (const viewport of [

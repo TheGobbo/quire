@@ -347,7 +347,7 @@ test.describe('Word (.docx) importer & Multi-file CombineImportBody', () => {
 
   test('combines 9 loose files (> 8 Stored-ZIP batch threshold on HTTP) and appends a manuscript via ribbon-input-append', async ({
     page,
-  }) => {
+  }, testInfo) => {
     await openStudio(page, { width: 1366, height: 768 });
 
     const nineFiles = Array.from({ length: 9 }, (_, i) => ({
@@ -379,9 +379,14 @@ test.describe('Word (.docx) importer & Multi-file CombineImportBody', () => {
 
     await expect(page.getByTestId('left-pane')).toContainText('Episode 10', { timeout: 30_000 });
 
-    // With unsaved edits (from the append above), opening Combine, reordering files,
-    // editing the title, clicking Combine, and then Cancelling the Replace confirmation
-    // preserves the user's reordered file list and custom title.
+    // The append is unsaved on Local Native. Browser Storage keeps it, so leave an open text draft.
+    if (testInfo.project.name === 'browser-wasm') {
+      await page.getByTestId('view-mode-edit').click();
+      await page.locator('[data-testid^="block-prose-"]').first().click();
+      await page.locator('[data-testid^="block-editor-"]').first().fill('Unapplied episode edit');
+    }
+
+    // Cancelling the Replace confirmation preserves the reordered file list and custom title.
     await page.getByTestId('input-import-file').setInputFiles([
       { name: 'vol-2.md', mimeType: 'text/markdown', buffer: Buffer.from('# Vol 2\n\nTwo.\n') },
       { name: 'vol-1.md', mimeType: 'text/markdown', buffer: Buffer.from('# Vol 1\n\nOne.\n') },
