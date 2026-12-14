@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { QuireError, type VolumeSettingsView } from '@/client/types';
 import { defaultTranslator } from '@/i18n';
 import { createStudioStore } from './createStudioStore';
-import { applyOptimisticImposition, applyOptimisticTypography } from './helpers';
+import { applyOptimisticImposition, applyOptimisticTypography, isImposedViewCurrent } from './helpers';
 import { BASE_SIGNATURE_PLAN, makeTestVolumeSettings } from './testFixtures';
 import { createMockClient, makeEpubReport, makeFile } from './testHarness';
 
@@ -30,6 +30,43 @@ async function openImposeOptions() {
 }
 
 describe('Output tracks the accepted book revision', () => {
+  it.each([
+    ['undo', 'compileBook'],
+    ['redo', 'compileBook'],
+    ['applyPreset', 'compileBook'],
+    ['undo', 'imposePdf'],
+    ['redo', 'imposePdf'],
+  ] as const)('lets a PDF retry after %s succeeds but %s fails', async (action, failed) => {
+    const client = createMockClient();
+    const pdf = await client.importPdf('book.pdf', new Uint8Array());
+    vi.mocked(client.inspectStructure).mockResolvedValue(pdf);
+    const handle = createStudioStore({
+      createClient: async () => client, localStorage: null, sessionStorage: null, triggerDownload: vi.fn(),
+    });
+    const state = handle.store.getState;
+    try {
+      await state().connectClient();
+      await state().importPdf(makeFile('book.pdf', '%PDF-1.7\n'));
+      expect(isImposedViewCurrent(state())).toBe(true);
+      const before = state().imposedOutput;
+      const next = applyOptimisticImposition(state().volumeSettings!, { format: 'quarto' });
+      vi.mocked(client.getVolumeSettings).mockResolvedValue(next);
+      vi.mocked(client[failed]).mockRejectedValueOnce(new Error('refresh failed'));
+      if (action === 'applyPreset') await state().applyPreset('{}');
+      else await state()[action]();
+      expect(state().volumeSettings?.imposition.format).toBe('quarto');
+      expect(state().imposedOutput).toBeNull();
+      expect(state().compileState).toBe('error');
+      expect(isImposedViewCurrent(state())).toBe(false);
+      const retried = await state().imposeActiveVolume(false);
+      expect(retried).not.toBe(before);
+      expect(state().imposedOutput).toBe(retried);
+      expect(isImposedViewCurrent(state())).toBe(true);
+    } finally {
+      handle.dispose();
+    }
+  });
+
   it.each(['PDF open', 'book switch'] as const)(
     'replaces interrupted first sheets when a setting changes during %s',
     async (kind) => {

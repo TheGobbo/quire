@@ -328,6 +328,7 @@ export class LocalHttpQuireClient implements QuireClient {
   private memoryProfile: MemoryProfile = 'balanced';
   private maxCompilePagesOverride: number | null = null;
   private compiledPdfUrls = new Map<number, string>();
+  private compiledPdfGeneration = 0;
   private closeGen = 0;
   private sessionLostListeners = new Set<(rawError: string) => void>();
   private lastNotifiedExpiredSid: string | null | undefined = undefined;
@@ -402,7 +403,7 @@ export class LocalHttpQuireClient implements QuireClient {
     }
     const run = (async () => {
       this.sessionId = null;
-      this.compiledPdfUrls.clear();
+      this.invalidateCompiledUrls();
       await this.rpc('initialize', {
         protocolVersion: '2025-03-26',
         capabilities: {},
@@ -493,7 +494,7 @@ export class LocalHttpQuireClient implements QuireClient {
 
   async closeProject(): Promise<void> {
     this.closeGen += 1;
-    this.compiledPdfUrls.clear();
+    this.invalidateCompiledUrls();
     if (!this.sessionId) return;
     const resp = await request(`${this.baseUrl}/api/close`, {
       method: 'POST',
@@ -507,7 +508,7 @@ export class LocalHttpQuireClient implements QuireClient {
 
   async dispose(): Promise<void> {
     this.closeGen += 1;
-    this.compiledPdfUrls.clear();
+    this.invalidateCompiledUrls();
     this.sessionLostListeners.clear();
     if (!this.sessionId) return;
     const sid = this.sessionId;
@@ -560,6 +561,13 @@ export class LocalHttpQuireClient implements QuireClient {
     return { response: data };
   }
 
+  private invalidateCompiledUrls(volumeId?: unknown): void {
+    // A compile started before an edit can deliver its URL after the edit's reply.
+    this.compiledPdfGeneration += 1;
+    if (typeof volumeId === 'number') this.compiledPdfUrls.delete(volumeId);
+    else this.compiledPdfUrls.clear();
+  }
+
   private invalidateCompiledUrlsForTool(name: string, args: Record<string, unknown>): void {
     switch (name) {
       case 'import_source':
@@ -586,43 +594,24 @@ export class LocalHttpQuireClient implements QuireClient {
       case 'register_local_asset':
       case 'remove_local_asset':
       case 'reenable_font':
-        this.compiledPdfUrls.clear();
+        this.invalidateCompiledUrls();
         break;
       case 'set_explicit_splits':
       case 'auto_split_books':
       case 'replace_text':
       case 'smart_typography':
-        if (!args.dry_run) this.compiledPdfUrls.clear();
+        if (!args.dry_run) this.invalidateCompiledUrls();
         break;
-      case 'set_typography': {
-        if (!args.dry_run) {
-          const volId = typeof args.volume_id === 'number' ? args.volume_id : null;
-          if (volId !== null) this.compiledPdfUrls.delete(volId);
-          else this.compiledPdfUrls.clear();
-        }
+      case 'set_typography':
+      case 'nudge_trailing_pages':
+        if (!args.dry_run) this.invalidateCompiledUrls(args.volume_id);
         break;
-      }
-      case 'set_session_limits': {
-        if (args.memory_profile === 'low_memory') {
-          this.compiledPdfUrls.clear();
-        }
+      case 'set_session_limits':
+        if (args.memory_profile === 'low_memory') this.invalidateCompiledUrls();
         break;
-      }
       case 'set_imposition': {
         const patch = args.patch as Record<string, unknown> | undefined;
-        if (patch && patch.page_direction !== undefined) {
-          const volId = typeof args.volume_id === 'number' ? args.volume_id : null;
-          if (volId !== null) this.compiledPdfUrls.delete(volId);
-          else this.compiledPdfUrls.clear();
-        }
-        break;
-      }
-      case 'nudge_trailing_pages': {
-        if (!args.dry_run) {
-          const volId = typeof args.volume_id === 'number' ? args.volume_id : null;
-          if (volId !== null) this.compiledPdfUrls.delete(volId);
-          else this.compiledPdfUrls.clear();
-        }
+        if (patch?.page_direction !== undefined) this.invalidateCompiledUrls(args.volume_id);
         break;
       }
       default:
@@ -1294,6 +1283,7 @@ export class LocalHttpQuireClient implements QuireClient {
     opts?: { fetchPdf?: boolean },
   ): Promise<{ diagnostics: BookDiagnostics; pdfBytes: Uint8Array | null }> {
     const gen = this.closeGen;
+    const generation = this.compiledPdfGeneration;
     const skipFileOutput = opts?.fetchPdf === false;
     const diag = await this.callTool<BookDiagnostics>(
       'compile_book',
@@ -1303,8 +1293,9 @@ export class LocalHttpQuireClient implements QuireClient {
     if (this.closeGen !== gen) {
       throw new QuireError('Project closed', 'no_project');
     }
-    if (diag.download_url) {
-      this.compiledPdfUrls.set(volumeId, diag.download_url);
+    if (this.compiledPdfGeneration === generation) {
+      if (diag.download_url) this.compiledPdfUrls.set(volumeId, diag.download_url);
+      else this.compiledPdfUrls.delete(volumeId);
     }
     if (skipFileOutput) {
       return { diagnostics: diag, pdfBytes: null };

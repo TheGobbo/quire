@@ -207,7 +207,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
     const connection = createConnectionSlice(sliceSet, get, rt, deps, h, internals);
     const assets = createAssetsSlice(sliceSet, get, rt, deps, h, internals);
     const bookshelf = createBookshelfSlice(sliceSet, get, rt, deps, h, internals);
-    const exports = createExportSlice(sliceSet, get, rt, deps, h, internals);
+    const exports = createExportSlice(get, rt, deps, h, internals);
 
     const layout = createLayoutSlice(sliceSet, get, rt, deps, h, internals);
     internals.rollbackVolumeSettings = layout.rollbackVolumeSettings;
