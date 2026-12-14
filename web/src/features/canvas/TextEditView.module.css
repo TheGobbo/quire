@@ -486,7 +486,7 @@
   user-select: none;
 }
 
-/* Exact ED-2 review marks inside reading prose (zero padding/reflow) */
+/* Exact inline review marks inside reading prose (zero padding/reflow) */
 .edHit {
   background: var(--q-accent-subtle);
   color: inherit;

@@ -1,6 +1,7 @@
 import { expect, type Page, test } from './test';
 import { buildSampleEpub, buildSamplePdf } from './fixtures';
 import {
+  expectBackLayerReleased,
   importEpubFromWelcome,
   importPdfFromWelcome,
   openOptionsSection,
@@ -34,20 +35,6 @@ function expectCleanAudit(report: AuditReport, label: string) {
   expect(report.runtimeErrors, `${label} errors`).toEqual([]);
 }
 
-// Leaving the phone layout with a dialog open releases its back-dismiss history entry through an
-// async history.go(-1). A reload issued while that traversal is in flight is dropped after the
-// unsaved-work prompt, so a reload that follows such a resize waits until the entry is gone.
-async function expectBackLayerReleased(page: Page) {
-  await expect
-    .poll(() =>
-      page.evaluate(
-        () =>
-          (window.history.state as { __quireBackLayer?: number } | null)?.__quireBackLayer ?? null,
-      ),
-    )
-    .toBeNull();
-}
-
 async function importMarkdownFromWelcome(page: Page, name: string, markdown: string, title: string) {
   await page.getByTestId('input-import-file').setInputFiles({
     name,
@@ -57,7 +44,7 @@ async function importMarkdownFromWelcome(page: Page, name: string, markdown: str
   await expect(page.getByTestId('project-title')).toHaveText(title, { timeout: 30_000 });
 }
 
-test.describe('Wave 4F: Style & Imposition Presets and Staged Replace Manuscript Source', () => {
+test.describe('Style & Imposition Presets and Staged Replace Manuscript Source', () => {
   test('exports and applies .quire-preset.json across literary RTL and pre-typeset PDF books with Preset Report', async ({
     page,
     context,
@@ -312,7 +299,7 @@ test.describe('Wave 4F: Style & Imposition Presets and Staged Replace Manuscript
 
     const preview = page.getByTestId('replace-source-preview');
     await expect(preview).toBeVisible({ timeout: 20_000 });
-    await expect(page.getByTestId('replace-preview-chapters')).toContainText('2 -> 3');
+    await expect(page.getByTestId('replace-preview-chapters')).toContainText('2 → 3');
     await expect(page.getByTestId('replace-preview-splits')).toContainText(/preserved/i);
     await expect(page.getByTestId('replace-preview-added')).toContainText('Chapter Three');
 
@@ -325,11 +312,11 @@ test.describe('Wave 4F: Style & Imposition Presets and Staged Replace Manuscript
     // Each heading policy re-stages the dry run with that policy: one chapter, then three.
     await policySelect.click();
     await page.getByRole('option', { name: 'Single chapter', exact: true }).click();
-    await expect(page.getByTestId('replace-preview-chapters')).toContainText('2 -> 1');
+    await expect(page.getByTestId('replace-preview-chapters')).toContainText('2 → 1');
     await policySelect.click();
     await page.getByRole('option', { name: 'Level 1 chapters', exact: true }).click();
     await expect(policySelect).toContainText('Level 1 chapters');
-    await expect(page.getByTestId('replace-preview-chapters')).toContainText('2 -> 3');
+    await expect(page.getByTestId('replace-preview-chapters')).toContainText('2 → 3');
     await expect(page.getByTestId('replace-source-apply')).toBeEnabled();
 
     // Apply staged replacement -> v2 chapters render while font size 11.5 pt is preserved!
@@ -672,9 +659,9 @@ test.describe('Wave 4F: Style & Imposition Presets and Staged Replace Manuscript
     const nodeId = await stageReviewScenario();
 
     // All 4 uncorroborated pairings default to Drop, so only Chapter One matches.
-    await expect(reviewRow).toContainText('Chapter Two -> The Second Act');
+    await expect(reviewRow).toContainText('Chapter Two → The Second Act');
     await expect(page.getByTestId('replace-review-row-3')).toContainText(
-      'Chapter Five -> The Fifth Act',
+      'Chapter Five → The Fifth Act',
     );
     await expect(drop).toHaveAttribute('aria-checked', 'true');
     await expect(keep).toHaveAttribute('aria-checked', 'false');
@@ -687,7 +674,7 @@ test.describe('Wave 4F: Style & Imposition Presets and Staged Replace Manuscript
     await expect(preview).not.toHaveAttribute('aria-busy', 'true');
     await expect(page.getByTestId('replace-preview-stats')).toContainText('2 matched');
     await expect(page.getByTestId('replace-preview-positional')).toContainText('1 by position');
-    await expect(reviewRow).toContainText('Chapter Two -> The Second Act');
+    await expect(reviewRow).toContainText('Chapter Two → The Second Act');
 
     for (const theme of ['light', 'dark'] as const) {
       await page.evaluate((t) => {

@@ -38,7 +38,7 @@ pub struct ChapterMetrics {
     pub trailing_lines: usize,
     /// Fraction of body text height filled on this chapter's final page (0.0..=1.0).
     pub trailing_fill_ratio: f64,
-    /// Uppercased opening drop-cap letter of this chapter's first eligible paragraph (`CI-6`).
+    /// Uppercased opening drop-cap letter of this chapter's first eligible paragraph.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub opening_letter: Option<String>,
@@ -70,11 +70,11 @@ pub struct WidowOrphanIssue {
     pub page: usize,
     pub kind: BreakIssueKind,
     pub snippet: String,
-    /// Chapter node owning this page (`CI-4`).
+    /// Chapter node owning this page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub node_id: Option<NodeId>,
-    /// Block index inside `node_id` matching the stranded line (`CI-4`).
+    /// Block index inside `node_id` matching the stranded line.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub block_index: Option<usize>,
@@ -1026,7 +1026,7 @@ fn normalize_ws_for_match(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Resolves each widow/orphan issue's owning chapter `node_id` and paragraph `block_index` (`CI-4`).
+/// Resolves each widow/orphan issue's owning chapter `node_id` and paragraph `block_index`.
 /// Checks every chapter overlapping the page (supporting `SamePage` chapter starts) and leaves
 /// `block_index` as `None` whenever more than one paragraph matches an ambiguous snippet.
 fn attach_widow_orphan_locations(

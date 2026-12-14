@@ -1,4 +1,4 @@
-//! Bounded, memory-safe ZIP reader for bulk illustration replacement (`IL-R4`).
+//! Bounded, memory-safe ZIP reader for bulk illustration replacement.
 //!
 //! Security & cross-OS invariants (`L5`, `L8`):
 //! - Recognizes ZIP archives by magic signature (`PK\x03\x04` or `PK\x05\x06`), never by extension.
@@ -23,13 +23,13 @@ use zip::result::ZipError;
 use crate::archive::MAX_ARCHIVE_TOTAL_BYTES;
 use crate::images::MAX_IMAGE_ASSET_BYTES;
 
-/// Maximum number of loose files or extracted image entries accepted in a single batch (`IL-R2`).
+/// Maximum number of loose files or extracted image entries accepted in a single batch.
 pub const MAX_BATCH_FILES: usize = 500;
 
 /// Maximum number of central-directory entries inspected in an illustration replacement ZIP.
 pub use crate::policy::MAX_BATCH_ZIP_ENTRIES;
 
-/// Maximum compressed input bytes AND maximum total uncompressed bytes read from a batch ZIP (`IL-R4`).
+/// Maximum compressed input bytes AND maximum total uncompressed bytes read from a batch ZIP.
 pub const MAX_BATCH_INPUT_BYTES: usize = MAX_ARCHIVE_TOTAL_BYTES;
 
 /// Maximum unmatched rows serialized in a batch stage report (remaining count reported in `unmatched_omitted`).

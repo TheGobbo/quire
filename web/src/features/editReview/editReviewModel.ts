@@ -86,7 +86,7 @@ export type ReviewTreeRow =
       remaining: number;
     };
 
-/** Stable occurrence key matching `ChangeOccurrence` (`ED-1`). */
+/** Stable occurrence key matching `ChangeOccurrence`. */
 export function occurrenceKey(
   nodeId: number,
   blockIndex: number | null | undefined,
@@ -149,7 +149,7 @@ export function findNoEffectWholeWord(query: string): boolean {
   return !/[\p{L}\p{N}_]/u.test(query);
 }
 
-/** Maps `by_node` entries (including `ED-12` container subtree sums) to a fast lookup table. */
+/** Maps `by_node` entries (including container subtree sums) to a fast lookup table. */
 export function buildNodeMatchCounts(
   entries: ReadonlyArray<NodeMatchCount | NodeTypographyCount>,
 ): Record<number, number> {
@@ -277,7 +277,7 @@ export function extractSampleOccurrences(sample: TypographyDiffSample): SampleOc
   return items;
 }
 
-/** Builds the active chapter's `ED-2` mark table keyed by block index for `InlineRuns`. */
+/** Builds the active chapter's inline mark table keyed by block index for `InlineRuns`. */
 export function buildChapterMarks(
   samples: readonly TypographyDiffSample[],
   activeNodeId: number | null,
@@ -307,7 +307,7 @@ export function buildChapterMarks(
   return out;
 }
 
-/** Formats a Smart Typography rule's real first sample (`ED-11`) or fallback example pair. */
+/** Formats a Smart Typography rule's real first sample or fallback example pair. */
 export function formatRulePair(
   rule: SmartRule,
   firstSamples?: Partial<Record<SmartRule, RuleSamplePair>>,
@@ -343,7 +343,7 @@ export function buildContainerPathMap(tree: readonly NodeSummary[]): Map<number,
   return out;
 }
 
-/** Collects every valid `ED-1` occurrence key present in `samples`. */
+/** Collects every valid occurrence key present in `samples`. */
 export function collectOccurrenceKeys(samples: readonly TypographyDiffSample[]): Set<string> {
   const keys = new Set<string>();
   for (const sample of samples) {

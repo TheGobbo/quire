@@ -21,7 +21,7 @@ const BIG_PDF_160 = buildSamplePdf({
   title: 'Ten Signature Compendium',
 });
 
-test.describe('Pass 3 — Bindery Marks, Test Print, Signatures Map Dialog & Batch ZIP', () => {
+test.describe('Bindery Marks, Test Print, Signatures Map Dialog & Batch ZIP', () => {
   test('fold marks default OFF, mark appearance styles update options, and Test Print works from Quick Preview (trim + imposed sheet)', async ({
     page,
   }) => {
@@ -42,7 +42,7 @@ test.describe('Pass 3 — Bindery Marks, Test Print, Signatures Map Dialog & Bat
       timeout: 20_000,
     });
 
-    // 1. Test Print (Single trim page) directly from Quick Preview — choose p. 7 from the 2-page spread picker
+    // 1. Test Print (Single trim page) directly from Quick Preview: choose p. 7 from the 2-page spread picker
     await page.getByTestId('btn-open-test-print').click();
     await expect(page.getByTestId('test-print-dialog')).toBeVisible();
     await expect(page.getByTestId('test-print-page-picker')).toBeVisible();

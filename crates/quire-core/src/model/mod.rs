@@ -527,7 +527,7 @@ impl Project {
     }
 
     /// Validates every literary [`Project::validate`] invariant against a candidate staged plan
-    /// without cloning any `work.assets` or `custom_assets` byte buffers (`Wave 4F`).
+    /// without cloning any `work.assets` or `custom_assets` byte buffers.
     pub(crate) fn validate_literary_plan(
         version: &str,
         work: &Work,
@@ -1085,7 +1085,7 @@ mod tests {
     }
 
     #[test]
-    fn r3_07_project_validate_rejects_volume_id_zero() {
+    fn project_validate_rejects_volume_id_zero() {
         use super::{
             Block, Inline, LiteraryNode, NodeId, NodeKind, PdfSourceInfo, Project, Work,
             WorkMetadata,
@@ -1116,7 +1116,7 @@ mod tests {
             "unexpected validation message for volume id 0: {err}"
         );
 
-        // R3A-06: Pre-Typeset PDF projects must also reject volume id 0 via the shared validator.
+        // Pre-Typeset PDF projects must also reject volume id 0 via the shared validator.
         let mut pdf_proj = Project::from_pdf(
             "PDF Vol Zero".into(),
             Vec::new(),

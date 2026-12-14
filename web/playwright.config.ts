@@ -43,6 +43,22 @@ export default defineConfig({
         baseURL: 'http://127.0.0.1:7429',
       },
     },
+    {
+      name: 'firefox-smoke',
+      testMatch: /32-cross-engine-smoke\.spec\.ts/,
+      use: {
+        ...devices['Desktop Firefox'],
+        baseURL: 'http://127.0.0.1:4173',
+      },
+    },
+    {
+      name: 'webkit-smoke',
+      testMatch: /32-cross-engine-smoke\.spec\.ts/,
+      use: {
+        ...devices['Desktop Safari'],
+        baseURL: 'http://127.0.0.1:4173',
+      },
+    },
   ],
   webServer: [
     {

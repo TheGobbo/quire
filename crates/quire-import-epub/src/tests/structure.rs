@@ -636,7 +636,7 @@ fn emitted_import_warnings_carry_their_typed_details() {
 
 #[test]
 fn unclosed_table_anchor_split_duplicate_lead_image_and_list_item_anchor() {
-    // N8: A TOC anchor right after an unclosed table's rows keeps the table in Chapter One.
+    // A TOC anchor right after an unclosed table's rows keeps the table in Chapter One.
     let unclosed_anchor = import_fragment_book(
         &[("One", "s1"), ("Two", "c2")],
         r#"<h2 id="s1">One</h2><p>intro</p><table><tr><td>A</td></tr><a id="c2"/><h2>Two</h2><p>prose</p>"#,
@@ -654,7 +654,7 @@ fn unclosed_table_anchor_split_duplicate_lead_image_and_list_item_anchor() {
     assert_eq!(unclosed_anchor.tree[1].title, "Two");
     assert_eq!(block_texts(&unclosed_anchor.tree[1].blocks), vec!["prose"]);
 
-    // N9: A lead image inside a heading stripped as a duplicate book title stays in the preamble
+    // A lead image inside a heading stripped as a duplicate book title stays in the preamble
     // instead of keeping `HeadingLeadImage` and being adopted by the next heading during splitting.
     use base64::Engine as _;
     let png = base64::engine::general_purpose::STANDARD.encode(MINIMAL_PNG_BYTES);
@@ -687,7 +687,7 @@ fn unclosed_table_anchor_split_duplicate_lead_image_and_list_item_anchor() {
         dup_lead.tree
     );
 
-    // P12: A TOC fragment id on an `<li>` keeps the remaining items in a list.
+    // A TOC fragment id on an `<li>` keeps the remaining items in a list.
     let list_anchor = import_fragment_book(
         &[("First", "c1"), ("Second", "c2")],
         r#"<ul><li id="c1">a</li><li id="c2">b</li><li>c</li></ul>"#,
@@ -704,7 +704,7 @@ fn unclosed_table_anchor_split_duplicate_lead_image_and_list_item_anchor() {
         list_anchor.tree[1].blocks
     );
 
-    // L-3: Single-file heading split strips a duplicate title paragraph even after a heading lead image.
+    // Single-file heading split strips a duplicate title paragraph even after a heading lead image.
     let dup_after_lead = EpubImporter
         .import(&build_single_chapter_epub(
             &format!(
@@ -727,7 +727,7 @@ fn unclosed_table_anchor_split_duplicate_lead_image_and_list_item_anchor() {
         vec!["Body two."]
     );
 
-    // L-7: Repeated remote spine itemref emits only remote-omitted warnings, not duplicate-imported.
+    // Repeated remote spine itemref emits only remote-omitted warnings, not duplicate-imported.
     let repeated_remote_opf = br#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Remote Dup</dc:title><dc:language>en</dc:language></metadata><manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/><item id="ext" href="https://example.test/ext.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/><itemref idref="ext"/><itemref idref="ext"/></spine></package>"#;
     let repeated_remote = EpubImporter
         .import(&build_epub(&[
@@ -752,7 +752,7 @@ fn unclosed_table_anchor_split_duplicate_lead_image_and_list_item_anchor() {
 fn epub_definition_list_separates_dt_and_dd_blocks_and_tolerates_trailing_bytes() {
     use quire_core::importer::{ImporterRegistry, SniffedSource};
 
-    // W4C-12: EPUB `<dl><dt>/<dd>` elements must separate terms and definitions cleanly instead
+    // EPUB `<dl><dt>/<dd>` elements must separate terms and definitions cleanly instead
     // of merging them into a single run-on paragraph.
     let opf = br#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Glossary Book</dc:title><dc:language>en</dc:language></metadata><manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>"#;
     let xhtml = br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Glossary</title></head><body><h1>Glossary</h1><dl><dt>Quire</dt><dd>A folded gathering of printed sheets.</dd><dt>Creep</dt><dd>Outward shift of inner leaves in a thick signature.</dd></dl></body></html>"#;
@@ -772,7 +772,7 @@ fn epub_definition_list_separates_dt_and_dd_blocks_and_tolerates_trailing_bytes(
         ]
     );
 
-    // W4C-04: Valid EPUB with +1 NUL, +CRLF, and +512 NUL trailing bytes must pass BOTH
+    // Valid EPUB with +1 NUL, +CRLF, and +512 NUL trailing bytes must pass BOTH
     // `ImporterRegistry::sniff` AND full `EpubImporter` import cleanly.
     let registry = ImporterRegistry::new()
         .with_importer(EpubImporter)

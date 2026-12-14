@@ -641,7 +641,7 @@ fn chapter_heading_font_ornament_tracking_and_glyph_coverage_contracts() {
     };
     use quire_core::typeset::{PreparedAsset, PreviewFormat, generate_typst_source};
 
-    // 1. Typst scope (OD-4 Option A): heading font applies to chapter, flow chapter, divider, and
+    // 1. Typst heading-font scope: heading font applies to chapter, flow chapter, divider, and
     // Contents headings, and NEVER leaks into running headers, h2..h6 subheadings, or Added Pages.
     let work = Work {
         metadata: WorkMetadata {

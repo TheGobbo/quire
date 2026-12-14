@@ -33,7 +33,7 @@ async function importManuscript(
   }
 }
 
-test.describe('Wave 4C: Dual-door Welcome & manuscript importers (Markdown, Plain Text, HTML)', () => {
+test.describe('Dual-door Welcome & manuscript importers (Markdown, Plain Text, HTML)', () => {
   test('renders the first-visit pair cleanly across desktop, compact, and phone with a Format Guide dialog', async ({
     page,
   }) => {

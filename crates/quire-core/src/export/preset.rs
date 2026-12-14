@@ -1,4 +1,4 @@
-//! Portable Style & Imposition Presets (`.quire-preset.json`, `OD-6`).
+//! Portable Style & Imposition Presets (`.quire-preset.json`).
 //!
 //! Separates reusable bookbinding craft recipes (trim, margins, typography, TOC, ornaments,
 //! drop caps, imposition, paper caliper) from book-specific node IDs, intrinsic script/binding
@@ -31,7 +31,7 @@ pub const PRESET_SCHEMA_VERSION: u32 = 1;
 /// Maximum input byte size accepted for a `.quire-preset.json` payload (`256 KiB`).
 pub use crate::policy::MAX_PRESET_JSON_BYTES;
 
-/// Maximum woodcut drop-cap letter entries accepted in a `.quire-preset.json` (`W4F-10`).
+/// Maximum woodcut drop-cap letter entries accepted in a `.quire-preset.json`.
 pub const MAX_PRESET_DROP_CAP_LETTERS: usize = 256;
 
 const MAX_PRESET_WARNINGS: usize = 50;
@@ -630,7 +630,7 @@ impl Default for PresetLayoutSpec {
 }
 
 /// Reusable physical imposition fields scrubbed of `page_direction`, `page_range`,
-/// `custom_signatures`, and PDF-source-intrinsic `source_rotation` (`W4F-05`).
+/// `custom_signatures`, and PDF-source-intrinsic `source_rotation`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
@@ -741,7 +741,7 @@ impl From<&ImpositionSpec> for PresetImpositionSpec {
     }
 }
 
-/// Portable `.quire-preset.json` payload (`OD-6`).
+/// Portable `.quire-preset.json` payload.
 ///
 /// `Default` sets `schema_version = 0` so `{}` or unrelated JSON is rejected cleanly on import,
 /// while valid presets omitting optional fields inherit valid craft defaults and ignore unknown
@@ -858,7 +858,7 @@ fn build_asset_ref(
     work_assets: Option<&AssetStore>,
 ) -> Option<PresetAssetRef> {
     // Match `typeset/markup/assets.rs` precedence (`work.assets` wins over `custom_assets`):
-    // only export references that resolve from portable `project.custom_assets` (`W4F-08`).
+    // only export references that resolve from portable `project.custom_assets`.
     if work_assets.is_some_and(|w| w.get(asset_id).is_some()) {
         return None;
     }
@@ -2220,7 +2220,7 @@ mod tests {
         pdf_session
             .import_pdf(Some("press.pdf"), pdf_bytes)
             .expect("import pdf");
-        // Set RTL direction, page_range, & source_rotation on PDF project to verify all survive preset apply (`W4F-05`).
+        // Set RTL direction, page_range, & source_rotation on PDF project to verify all survive preset apply.
         pdf_session
             .set_imposition(
                 1,
@@ -2365,7 +2365,7 @@ mod tests {
 
     #[test]
     fn preset_asset_precedence_shadowing_and_caps() {
-        // 1. W4F-08a export: book-only and book-shadowed assets are NOT exported as portable refs.
+        // 1. Export precedence: book-only and book-shadowed assets are NOT exported as portable refs.
         let mut src_project = make_literary_project("Precedence Source", 1);
         src_project
             .custom_assets
@@ -2399,7 +2399,7 @@ mod tests {
             "book-only work asset must not export"
         );
 
-        // 2. W4F-08a apply: warn cleanly & refuse binding when matched custom asset is shadowed by work.assets.
+        // 2. Apply precedence: warn cleanly & refuse binding when matched custom asset is shadowed by work.assets.
         let mut dst_project = make_literary_project("Shadow Target", 1);
         dst_project
             .custom_assets
@@ -2445,7 +2445,7 @@ mod tests {
                 if asset_id == "ornaments/fleur.svg" && role == "scene_break"
         )));
 
-        // 3. W4F-10a: Reject `drop_cap.assets_by_letter` > 256 with InvalidInput.
+        // 3. Reject `drop_cap.assets_by_letter` > 256 with InvalidInput.
         let mut too_many = BTreeMap::new();
         for idx in 0..=(MAX_PRESET_DROP_CAP_LETTERS as u32) {
             let ch = char::from_u32(0x0100 + idx).unwrap();
@@ -2481,7 +2481,7 @@ mod tests {
             .expect_err("> 256 woodcut drop-cap letters must fail");
         assert!(matches!(err, SessionError::InvalidInput(_)));
 
-        // 4. W4F-10a: Cap total preset warnings cleanly (60 missing letters -> 50 + 1 omitted summary).
+        // 4. Cap total preset warnings cleanly (60 missing letters -> 50 + 1 omitted summary).
         let mut sixty_missing = BTreeMap::new();
         for idx in 0..60u32 {
             let ch = char::from_u32(0x0100 + idx).unwrap();

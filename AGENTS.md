@@ -21,10 +21,12 @@ Quire has three layers. Each change belongs in the layer that owns it.
    or the UI.
 2. **Typed contracts.** `QuireSession` with `CoreCommand` and `CoreOutput` owns command
    semantics. The CLI, HTTP, and MCP adapters route commands through `CoreCommand`; `quire-wasm`
-   sends JSON commands through one `execute_command` and binds only binary transfers directly.
-   `ts-rs` exports the shared `quire-core` DTOs to
-   `web/src/client/generated/core.ts`, and `schemars` derives the MCP tool input schemas. Never
-   edit the generated file by hand: change the Rust type and run `make ts-bindings`.
+   sends JSON commands through `execute_command`, binds binary transfers directly, and exports
+   lightweight JSON helpers for core asset/font naming, validation, and quarantine rules so the
+   single source of truth stays in Rust without TypeScript mirrors. `ts-rs` exports the shared
+   `quire-core` DTOs to `web/src/client/generated/core.ts`, and `schemars` derives the MCP tool
+   input schemas. Never edit the generated file by hand: change the Rust type and run
+   `make ts-bindings`.
 3. **Thin adapters.** `crates/quire-cli` (CLI, HTTP server, MCP), `crates/quire-wasm`
    (browser worker), and `web/` (Studio UI) translate requests into core commands and render
    the results.
@@ -81,7 +83,7 @@ coupled one.
 | **L3. Contracts & Single Truth** | `ts-rs`/`schemars` parity, Mirror Rule, `QuireError.code`, `@ui-sdk/*` boundary, honest docs/CI/Makefile. |
 | **L4. Runtime & Capability Parity** | Browser WASM == Local Native; EPUB (`can_typeset: true`) vs PDF (`can_typeset: false`) gated everywhere. |
 | **L5. Security & Cross-OS Safety** | CRLF/MIME/Typst safety, POSIX + Windows path checks, panic session wrapper, loopback-only bind + Host/Origin guards, isolation. |
-| **L6. UI Physics, Visual Grammar & Matrix** | `auditLayout()`, AA contrast, focus rings, tokens, consistent figure/dialog grammar, flicker-free interactions, 5 locales, desktop/compact/phone, 3 browsers. |
+| **L6. UI Physics, Visual Grammar & Matrix** | `auditLayout()`, AA contrast, focus rings, tokens, consistent figure/dialog grammar, flicker-free interactions, 5 locales, desktop/compact/phone, Chromium full dual-runtime matrix + Firefox/WebKit smoke. |
 | **L7. State & Sibling Symmetry** | Sibling Sweep, checked mutating returns, `projectGen`/seq race guards, `useDirtyState`, modal keyboard/drop guards. |
 | **L8. Budgets & Performance** | `quire_wasm_bg.wasm <= 24.50 MiB`, 3,000-chapter linear scaling, bounded undo/files memory, deterministic E2E. |
 
@@ -183,8 +185,10 @@ When your diff touches an area below, verify every listed lens before reporting 
   via `useStudioSelector` or `useStudioShallow`.
 - **Dead-code, CSS, i18n, and E2E floor (L2, L6, L8).** Zero `#[allow(dead_code)]` in production
   code, zero unused locale keys, zero unresolved CSS module keys, zero em-dashes in UI or CLI
-  copy, a unique numeric prefix for each E2E spec, and deterministic waits (no new
-  `page.waitForTimeout` sleeps).
+  copy, a unique numeric prefix for each E2E spec, deterministic waits (no new
+  `page.waitForTimeout` sleeps), and phone back-dismiss history waits: E2E tests that reload after
+  closing or leaving a phone dialog wait for `expectBackLayerReleased` from `web/e2e/helpers.ts`
+  so Chromium never drops a reload during `history.go(-1)`.
 - **Commit messages.** Use Conventional Commits with comma-separated layer scopes,
   `<type>(<layer-scopes>): <lowercase imperative summary>` (scopes: `core`, `epub`, `docx`,
   `cli`, `wasm`, `web`, `docs`, `ci`), and never add model or agent trailers.
@@ -197,7 +201,7 @@ Run these before you report a change as done:
 |---|---|
 | `make check` | Rust fmt, clippy, tests, the `ts-rs` contract, the wasm32 typecheck, then TypeScript, Vitest, and ESLint (bootstraps dev WASM bindings if `web/src/wasm-pkg` is missing). |
 | `make ts-bindings` | Regenerates `web/src/client/generated/core.ts` after a contract change. |
-| `make wasm` | Builds the release WASM. Warns above `24.00 MiB` and fails above `24.50 MiB` (the Cloudflare Pages cap is `25 MiB`). CI runs the same gate on release tags and manual runs, and on PRs when `crates/`, `Cargo.toml`, `Cargo.lock`, `web/scripts/build-wasm.mjs`, or `.github/workflows/ci.yml` change. |
+| `make wasm` | Builds the release WASM. Warns above `24.00 MiB` and fails above `24.50 MiB` (the Cloudflare Pages cap is `25 MiB`). CI runs the same gate on release tags and manual runs, and on PRs when `crates/`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `web/scripts/build-wasm.mjs`, or `.github/workflows/ci.yml` change. |
 | `make front` | Builds `web/dist`. The native binary embeds it, so rebuild before native tests. |
 | `make e2e` | Rebuilds the WASM, `web/dist`, and the debug `quire`, then runs Playwright against Browser WASM and Local Native. Local only: CI does not run it. |
 | `make build` | Full build: WASM, Studio, and the release native binary. |

@@ -47,7 +47,7 @@ fn scan_opening_letter(inlines: &[Inline]) -> OpeningLetterScan {
 }
 
 /// Returns the uppercased opening drop-cap letter of a chapter/node's first eligible paragraph,
-/// matching the exact extraction logic used when rendering drop caps (`CI-6`).
+/// matching the exact extraction logic used when rendering drop caps.
 pub fn chapter_opening_letter(node: &LiteraryNode) -> Option<String> {
     for block in &node.blocks {
         if let Block::Paragraph { content, .. } = block

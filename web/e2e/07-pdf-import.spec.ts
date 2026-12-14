@@ -228,9 +228,9 @@ test.describe('Direct PDF Import & Imposition Workflow (Dual Runtime)', () => {
     await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible({ timeout: 30_000 });
     const warnBanner = page.getByTestId('imposed-warnings-banner');
     await expect(warnBanner).toBeVisible();
-    // P3-14: Cell dimensions (mm) stay intact in the scale banner.
+    // Cell dimensions (mm) stay intact in the scale banner.
     await expect(warnBanner).toContainText(/148\.5×210\.0 mm/);
-    // P3-15: Craft Inspector shows Impose Options fix button for PDF oversize warnings.
+    // Craft Inspector shows Impose Options fix button for PDF oversize warnings.
     await page.getByTestId('status-inspector-toggle').click();
     await expect(page.getByTestId('craft-inspector')).toBeVisible();
     await expect(
@@ -258,7 +258,7 @@ test.describe('Direct PDF Import & Imposition Workflow (Dual Runtime)', () => {
     await page.getByTestId('btn-more-typeset-options').click();
     await expect(page.getByTestId('typeset-craft-dialog')).toBeVisible();
 
-    // P2-4 + P2-7 + P0-1: Drop a title-less PDF with non-ASCII UTF-8 filename over open Book Options modal
+    // Drop a title-less PDF with non-ASCII UTF-8 filename over open Book Options modal.
     const pdfB64 = NO_TITLE_PDF_32.toString('base64');
     await page.evaluate((b64) => {
       const raw = atob(b64);
@@ -273,13 +273,13 @@ test.describe('Direct PDF Import & Imposition Workflow (Dual Runtime)', () => {
     await expect(page.getByTestId('project-title')).toHaveText('日本語 — العربية');
     await expect(studio).toHaveAttribute('data-quire-source-kind', 'pdf');
 
-    // P3-12: Disabled ribbon tabs show not-allowed cursor
+    // Disabled ribbon tabs show not-allowed cursor.
     const disabledCursor = await page
       .getByTestId('ribbon-tab-typeset')
       .evaluate((el) => getComputedStyle(el).cursor);
     expect(disabledCursor).toBe('not-allowed');
 
-    // P2-6: Applying page_range 17-32 updates sidebar signature labels & Spread view jump target
+    // Applying page_range 17-32 updates sidebar signature labels & Spread view jump target.
     await page.getByTestId('ribbon-impose-options').click();
     await page.getByTestId('input-page-range').fill('17-32');
     await page.getByTestId('input-page-range').press('Enter');
@@ -289,7 +289,7 @@ test.describe('Direct PDF Import & Imposition Workflow (Dual Runtime)', () => {
     await page.getByTestId('pdf-sig-jump-1').click();
     await expect(page.getByTestId('spread-indicator')).toContainText('17');
 
-    // P3-13: Diagnostic report prints PDF page/size info instead of "0 chapters · 0 words"
+    // Diagnostic report prints PDF page/size info instead of "0 chapters · 0 words".
     await page.getByTestId('btn-settings').click();
     await openOptionsSection(page, 'help', 'settings-dialog');
     const reportDl = page.waitForEvent('download');

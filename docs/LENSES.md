@@ -129,7 +129,8 @@ To converge cleanly without stepping on earlier wins, Quire separates four disti
 - **Minimizes:** Clipped controls, overlapping chrome, occluded targets, hidden below-fold
   conditional reveals, WCAG AA contrast failures, clipped focus rings, raw hex colors bypassing
   `web/src/styles/tokens.css`, untranslated or overflowing strings across
-  `{Browser WASM, Local Native} x {light, dark} x {en, pt-BR, es, fr, de} x {1366x768, 1024x768, 760x700, 390x844} x {Chromium, Firefox, WebKit}`,
+  `{Browser WASM, Local Native} x {light, dark} x {en, pt-BR, es, fr, de} x {1366x768, 1024x768, 760x700, 390x844}`
+  on Chromium plus Firefox and WebKit smoke projects,
   inconsistent visual grammar across sibling figures or dialogs (paper surface, dotted baseline vs
   solid ink, stroke weights, section headers, off-palette fills), static documentation clutter
   inside live previews, silent no-op controls without an inline reason, settings detached from the

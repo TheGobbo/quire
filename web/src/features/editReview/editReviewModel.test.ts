@@ -57,7 +57,7 @@ describe('editReviewModel', () => {
     expect(visibleWhitespace('  ')).toBe('␣␣');
   });
 
-  it('maps ED-12 container sums for LeftPane and leaf-only groups for Review', () => {
+  it('maps container subtree sums for LeftPane and leaf-only groups for Review', () => {
     const byNode = [
       { node_id: 10, title: 'Part I', count: 5, is_container: true },
       { node_id: 11, title: 'Chapter 1', count: 3, is_container: false },
@@ -70,7 +70,7 @@ describe('editReviewModel', () => {
     ]);
   });
 
-  it('expands segments into occurrences and ED-2 chapter marks', () => {
+  it('expands segments into occurrences and chapter inline marks', () => {
     const sample: TypographyDiffSample = {
       node_id: 5,
       block_index: 2,

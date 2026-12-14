@@ -255,7 +255,7 @@ export function ReplaceSourceDialog() {
           queueStage(fileSnapshot, optionsSnapshot);
         } else {
           // If apply rejected before consuming (e.g. validation/stale when closed), discard
-          // this stage_id explicitly so parsed manuscript bytes are not orphaned (`W5-10`).
+          // this stage_id explicitly so parsed manuscript bytes are not orphaned.
           void discardReplaceManuscript(activeReport.stage_id);
           if (mountedRef.current) {
             resetDryRun();

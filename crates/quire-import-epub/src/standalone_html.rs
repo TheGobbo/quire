@@ -725,7 +725,7 @@ mod tests {
             .expect_err("plain text named .html must fail loud");
         assert!(matches!(plain_err, ImportError::TagSoup(ref msg) if !msg.contains(".docx")));
 
-        // W4C-14: Crafted 200 KB unclosed / mismatched HTML tag name must truncate cleanly.
+        // Crafted 200 KB unclosed / mismatched HTML tag name must truncate cleanly.
         let giant_tag = "x".repeat(200 * 1024);
         let unclosed_giant = format!("<html><body><{giant_tag}><p>hi</p></body></html>");
         let err_unclosed = import_html(Some("giant.html"), &unclosed_giant)
@@ -744,7 +744,7 @@ mod tests {
             err_close.to_string().len()
         );
 
-        // W4C-15: Long title & vertical-rl standalone HTML warnings must use format-neutral wording.
+        // Long title & vertical-rl standalone HTML warnings must use format-neutral wording.
         let long_title = "H".repeat(MAX_TITLE_CHARS + 20);
         let vert_html = format!(
             "<!DOCTYPE html><html lang=\"ja\"><head><title>{long_title}</title><style>body {{ writing-mode: vertical-rl; }}</style></head><body><p>本文</p></body></html>"
@@ -771,7 +771,7 @@ mod tests {
                 ))
         );
 
-        // P5-11: AO3-style HTML with Preface + 2 Chapters reports 2 chapters (not 3).
+        // AO3-style HTML with Preface + 2 Chapters reports 2 chapters (not 3).
         let ao3_html = concat!(
             "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"/>",
             "<title>Lanterns of the North</title></head><body>",

@@ -65,7 +65,7 @@ pub(crate) struct NumberingTable {
 
 impl NumberingTable {
     /// Resolves `(num_id, ilvl)` without cloning [`NumberingLevel`], returning the borrowed level
-    /// definition alongside any `w:startOverride` (`H-1`).
+    /// definition alongside any `w:startOverride`.
     pub(crate) fn resolve_level(
         &self,
         num_id: &str,
@@ -108,7 +108,7 @@ impl NumberingTable {
 /// Tracks running heading/outline counters for auto-numbered headings (`w:numPr` on heading styles).
 #[derive(Debug, Default)]
 pub(crate) struct HeadingNumberingTracker {
-    /// Active counters per `num_id`, indexed by `ilvl` (`0..9`) for O(1) level resets (`W4D-11`).
+    /// Active counters per `num_id`, indexed by `ilvl` (`0..9`) for O(1) level resets.
     counters: HashMap<String, [Option<u32>; NUM_LEVELS]>,
     fallback_seq: u32,
 }

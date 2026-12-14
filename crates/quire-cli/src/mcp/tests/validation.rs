@@ -213,7 +213,7 @@ fn mcp_strict_arg_validation_batch_rejection_and_http_path_guards() {
             .contains("URI prefix")
     );
 
-    // Slug helper preserves Unicode letters/digits matching Browser WASM `slugFile` (`R2-21`).
+    // Slug helper preserves Unicode letters/digits matching Browser WASM `slugFile`.
     assert_eq!(
         slug_download_name("Lord of the Mysteries: Vol. 1!", "imposed-a4.pdf"),
         "lord-of-the-mysteries-vol-1-imposed-a4.pdf"
@@ -242,7 +242,7 @@ fn mcp_strict_arg_validation_batch_rejection_and_http_path_guards() {
         "bookfdp-manuscript.epub"
     );
 
-    // A1c-2-01: Missing or non-object `params` on `tools/call` returns JSON-RPC -32602.
+    // Missing or non-object `params` on `tools/call` returns JSON-RPC -32602.
     let bad_params = srv
         .handle_message(
             r#"{"jsonrpc":"2.0","id":13,"method":"tools/call","params":[]}"#,

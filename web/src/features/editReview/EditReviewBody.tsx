@@ -117,7 +117,7 @@ export interface EditReviewBodyProps {
 /**
  * Shell-agnostic Edit Proofing Review body (`DA-10`).
  * Renders the center Review column (or phone sheet body) for Smart Typography and Find & Replace,
- * backed by `useSingleFlightDryRun`, `QWindowedList`, `ED-1` per-change skip/only, and `ED-2` marks.
+ * backed by `useSingleFlightDryRun`, `QWindowedList`, per-change skip/only, and exact inline marks.
  */
 export function EditReviewBody({
   mode,
@@ -356,7 +356,7 @@ export function EditReviewBody({
 
   const scan = dryRun.data && dryRun.data.kind === mode ? dryRun.data : null;
 
-  // Sync scan summary, rule counts, ED-11 examples, and ED-12 node match badges into store.
+  // Sync scan summary, rule counts, per-rule examples, and node match badges into store.
   useEffect(() => {
     if (!scan) {
       patchEditTool({ scanPending: dryRun.pending });
@@ -439,7 +439,7 @@ export function EditReviewBody({
     [scan, applySmartTypography, replaceText, storeApi, projectGen],
   );
 
-  // Prune stale ED-1 skip keys whenever a fresh scan/rescan finishes, rebuilding the valid
+  // Prune stale occurrence skip keys whenever a fresh scan/rescan finishes, rebuilding the valid
   // occurrence key set for every affected node so shifted or vanished skips never target wrong matches.
   useEffect(() => {
     if (!scan || !scanKey) return;

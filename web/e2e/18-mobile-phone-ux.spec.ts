@@ -1,6 +1,7 @@
 import { expect, type Page, test } from './test';
 import {
   closeTutorialGuide,
+  dismissVisibleNotices,
   expectRingOn,
   expectTutorialStepDone,
   openOptionsSection,
@@ -34,14 +35,6 @@ async function expectNoticesCoverNothing(page: Page, where: string): Promise<voi
   await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
   const audit = await auditLayout(page);
   expect([...audit.occludedControls, ...audit.overlayOverlaps], where).toEqual([]);
-}
-
-async function dismissVisibleToasts(page: Page): Promise<void> {
-  const dismiss = page.locator('[data-testid="toast-stack"] > [data-q-persistent-overlay]:visible button').last();
-  for (let i = 0; i < 4; i++) {
-    if (!(await dismiss.isVisible().catch(() => false))) break;
-    await dismiss.click();
-  }
 }
 
 /** Tutorial book open, tutorial closed, Impose & Sewing Options open on its default tab. */
@@ -922,7 +915,7 @@ test.describe('Mobile & phone UX invariants', () => {
     // Toast lifted clear of the phone footer; dismiss any transient import toast before body occlusion check.
     // The sheet may still be finishing its slide-in, so the audit is read until it settles.
     await expect.poll(async () => (await auditLayout(page)).overlayOverlaps).toEqual([]);
-    await dismissVisibleToasts(page);
+    await dismissVisibleNotices(page);
     const smartAudit = await auditLayout(page);
     expect(smartAudit.overlayOverlaps).toEqual([]);
     expect(smartAudit.occludedControls).toEqual([]);
@@ -934,7 +927,7 @@ test.describe('Mobile & phone UX invariants', () => {
     await expect(smartSheet).toBeVisible();
     await expect(page.getByTestId('edit-rules-pane')).toHaveCount(0);
 
-    // Peek at a match on the manuscript canvas, then return via real browser Back (W3-01) and button.
+    // Peek at a match on the manuscript canvas, then return via real browser Back and button.
     const firstMatchJump = smartSheet.locator('[data-testid^="diff-card-"] button[data-q-tip]').first();
     await expect(firstMatchJump).toBeVisible();
     await firstMatchJump.click();
@@ -1033,13 +1026,13 @@ test.describe('Mobile & phone UX invariants', () => {
     await expect(page.getByTestId('preview-svg-page-1')).toBeVisible({ timeout: 30_000 });
     await closeTutorialGuide(page);
 
-    // Compile book via Typeset Variant A tab sheet so Craft Inspector has compiled sections,
+    // Compile book via Typeset tab sheet so Craft Inspector has compiled sections,
     // and wait for CompiledSpread (`spread-toolbar`) to mount before opening Pill More.
     await page.getByTestId('ribbon-tab-typeset').click();
     await page.getByTestId('ribbon-compile-book').click();
     await expect(page.getByTestId('spread-toolbar')).toBeVisible({ timeout: 30_000 });
 
-    // Pill More sheet opens Customize Page (`canvas-customize-page`) -> Book Pages dialog with phone picker & Add page sheet (W3-01, W3-02).
+    // Pill More sheet opens Customize Page (`canvas-customize-page`) -> Book Pages dialog with phone picker & Add page sheet.
     await page.getByTestId('btn-pill-more').click();
     await expect(page.getByTestId('pill-more-sheet')).toBeVisible();
     const customizeRow = page.getByTestId('canvas-customize-page');
@@ -1058,7 +1051,7 @@ test.describe('Mobile & phone UX invariants', () => {
     await expect(page.getByTestId('book-pages-picker-sheet')).toHaveCount(0);
     await expect(pageDesignDialog).toBeVisible();
 
-    // Add page auto modal sheet stays inside SDK modal layer: tapping a kind keeps both open and Escape closes Add page first (W3-02).
+    // Add page auto modal sheet stays inside SDK modal layer: tapping a kind keeps both open and Escape closes Add page first.
     await page.getByTestId('book-pages-add-btn').click();
     const addPageSheet = page.getByTestId('book-pages-add-popover');
     await expect(addPageSheet).toBeVisible();
@@ -1072,13 +1065,13 @@ test.describe('Mobile & phone UX invariants', () => {
     await expect(addPageSheet).toHaveCount(0);
     await expect(pageDesignDialog).toBeVisible();
 
-    // Real browser Back closes Book Pages (after Pill More -> Dialog same-tick swap) without leaving Studio (W3-01).
+    // Real browser Back closes Book Pages (after Pill More -> Dialog same-tick swap) without leaving Studio.
     await page.goBack();
     await expect(pageDesignDialog).toHaveCount(0);
     await expect(page.locator('[data-quire-studio]')).toBeVisible();
 
-    // Craft Inspector full sheet + Peek/Return via browser Back and Escape (W3-05).
-    await dismissVisibleToasts(page);
+    // Craft Inspector full sheet + Peek/Return via browser Back and Escape.
+    await dismissVisibleNotices(page);
     await page.getByTestId('status-inspector-toggle').click();
     const inspector = page.getByTestId('craft-inspector');
     await expect(inspector).toBeVisible();
@@ -1103,7 +1096,7 @@ test.describe('Mobile & phone UX invariants', () => {
     await page.getByTestId('craft-inspector-close').click();
     await expect(inspector).toHaveCount(0);
 
-    // Illustrations phone picker trigger + picker sheet round trip + Ribbon -> Dialog Back swap (W3-01).
+    // Illustrations phone picker trigger + picker sheet round trip + Ribbon -> Dialog Back swap.
     await page.getByTestId('ribbon-tab-edit').click();
     await expect(page.getByTestId('phone-ribbon-sheet')).toBeVisible();
     await page.getByTestId('ribbon-open-images').click();
@@ -1119,7 +1112,7 @@ test.describe('Mobile & phone UX invariants', () => {
     await expect(page.getByTestId('images-dialog')).toHaveCount(0);
     await expect(page.locator('[data-quire-studio]')).toBeVisible();
 
-    // Simulated data-kb-open="true" collapse CSS behavior in Book Options (W3-03).
+    // Simulated data-kb-open="true" collapse CSS behavior in Book Options.
     await page.getByTestId('ribbon-tab-typeset').click();
     await expect(page.getByTestId('phone-ribbon-sheet')).toBeVisible();
     await page.getByTestId('btn-more-typeset-options').click();
@@ -1138,7 +1131,46 @@ test.describe('Mobile & phone UX invariants', () => {
     await page.keyboard.press('Escape');
     await expect(bookOptions).toHaveCount(0);
 
-    // Zero stray [inert] elements remain once all sheets and dialogs are closed (W3-11, W3-15).
+    // Zero stray [inert] elements remain once all sheets and dialogs are closed.
     await expect(page.locator('[inert]')).toHaveCount(0);
+  });
+
+  test('390x844 phone first Expand tap while a ribbon tab sheet is open closes the sheet and unfolds the tutorial dock', async ({
+    page,
+  }) => {
+    await openStudio(page, { width: 390, height: 844 });
+    await startTutorialFromWelcome(page);
+    await expect(page.getByTestId('preview-svg-page-1')).toBeVisible({ timeout: 30_000 });
+
+    const dock = page.getByTestId('tutorial-dock');
+    const strip = page.getByTestId('tutorial-strip');
+    const ribbonSheet = page.getByTestId('phone-ribbon-sheet');
+
+    // Fold the tutorial dock to the strip, then open a phone ribbon sheet so the strip layers at its foot.
+    await expect(dock).toBeVisible();
+    await page.getByTestId('tutorial-expand').click();
+    await expect(strip).toBeVisible();
+    await expect(dock).toHaveCount(0);
+
+    await page.getByTestId('ribbon-tab-edit').click();
+    await expect(ribbonSheet).toBeVisible();
+    await expect(strip).toBeVisible();
+
+    // First tap on Expand closes the ribbon tab sheet and unfolds the full dock in one step.
+    await strip.getByTestId('tutorial-expand').click();
+    await expect(ribbonSheet).toHaveCount(0);
+    await expect(dock).toBeVisible();
+    await expect(strip).toHaveCount(0);
+
+    // When the dock was already unfolded, opening a ribbon sheet layers the strip and tapping
+    // Expand raises the guide sheet above it cleanly without needing a second tap.
+    await page.getByTestId('ribbon-tab-edit').click();
+    await expect(ribbonSheet).toBeVisible();
+    await expect(strip).toBeVisible();
+    const stripExpand = strip.getByTestId('tutorial-expand');
+    await expect(stripExpand).toHaveAttribute('aria-expanded', 'false');
+    await stripExpand.click();
+    await expect(stripExpand).toHaveAttribute('aria-expanded', 'true');
+    await expect(strip.getByTestId('tutorial-dock')).toBeVisible();
   });
 });

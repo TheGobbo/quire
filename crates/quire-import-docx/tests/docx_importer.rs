@@ -773,8 +773,8 @@ fn golden_3_google_docs_libreoffice_prose_guard_alt_content_tables_and_diagnosti
     );
 
     // 3D. Full construct & diagnostic matrix: AlternateContent dedupe, floating anchor, nested list,
-    // wide/merged/nested tables, scene breaks (pBdr + o:hr + text), ruby, track changes (OD-2),
-    // textbox dropped (OD-3), shapes, charts, equations, comments, headers/footers, EMF media.
+    // wide/merged/nested tables, scene breaks (pBdr + o:hr + text), ruby, track changes,
+    // textbox dropped, shapes, charts, equations, comments, headers/footers, EMF media.
     let mut rich = DocxBuilder::new();
     rich.set_styles(standard_styles_xml());
     rich.set_numbering(
@@ -827,12 +827,12 @@ fn golden_3_google_docs_libreoffice_prose_guard_alt_content_tables_and_diagnosti
     <!-- Unsupported EMF media -->
     <w:p><w:r><w:drawing><wp:inline><wp:docPr id="2" name="Emf"/><a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip r:embed="rEmf"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>
 
-    <!-- Textbox dropped (OD-3), vector shape omitted, chart omitted -->
+    <!-- Textbox dropped, vector shape omitted, chart omitted -->
     <w:p><w:r><w:drawing><wp:inline><a:graphic><a:graphicData><wps:wsp><wps:txbx><w:txbxContent><w:p><w:r><w:t>Callout box</w:t></w:r></w:p></w:txbxContent></wps:txbx></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>
     <w:p><w:r><w:drawing><wp:inline><a:graphic><a:graphicData><wps:wsp/></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>
     <w:p><w:r><w:drawing><wp:inline><a:graphic><a:graphicData><c:chart/></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>
 
-    <!-- Track changes (OD-2), Ruby, Equation -->
+    <!-- Track changes, Ruby, Equation -->
     <w:p>
       <w:ins w:id="1"><w:r><w:t>Added </w:t></w:r></w:ins>
       <w:del w:id="2"><w:r><w:delText>Removed </w:delText></w:r></w:del>
@@ -1230,7 +1230,7 @@ fn golden_5_quire_local_evidence_styles_depth_nesting_and_rank_fallback() {
 }
 
 #[test]
-fn w4d_01_footnote_reference_memory_bomb_trips_budget() {
+fn footnote_reference_memory_bomb_trips_budget() {
     // One ~128 KiB footnote referenced 600 times (~76 MiB expanded > 48 MiB MAX_IMPORT_TEXT_BYTES)
     // must fail loudly on ImportContentBudget pre-clone rather than allocating unbounded memory.
     let mut b = DocxBuilder::new();
@@ -1265,7 +1265,7 @@ fn w4d_01_footnote_reference_memory_bomb_trips_budget() {
 }
 
 #[test]
-fn w4d_02_tracked_formatting_changes_accept_current_properties() {
+fn tracked_formatting_changes_accept_current_properties() {
     let mut b = DocxBuilder::new();
     b.set_styles(standard_styles_xml());
     let body = r#"
@@ -1327,7 +1327,7 @@ fn w4d_02_tracked_formatting_changes_accept_current_properties() {
 }
 
 #[test]
-fn w4d_03_quire_part_intro_prose_stays_inside_part() {
+fn quire_part_intro_prose_stays_inside_part() {
     let mut b = DocxBuilder::new();
     b.set_styles(
         r#"
@@ -1364,7 +1364,7 @@ fn w4d_03_quire_part_intro_prose_stays_inside_part() {
 }
 
 #[test]
-fn w4d_04_and_23_table_cell_images_preserved_and_ragged_rows_not_padded() {
+fn table_cell_images_preserved_and_ragged_rows_not_padded() {
     let mut b = DocxBuilder::new();
     b.set_styles(standard_styles_xml());
     b.add_entry("word/media/cellpic.png", tiny_png());
@@ -1421,7 +1421,7 @@ fn w4d_04_and_23_table_cell_images_preserved_and_ragged_rows_not_padded() {
 }
 
 #[test]
-fn w4d_12_invisible_core_title_does_not_flip_h2_split_or_delete_differing_title() {
+fn invisible_core_title_does_not_flip_h2_split_or_delete_differing_title() {
     // 1. Single leading H1 + >= 2 H2 chapters must split identically on H2 whether core.xml has
     //    dc:title or not!
     let body_h1_h2 = r#"
@@ -1451,7 +1451,7 @@ fn w4d_12_invisible_core_title_does_not_flip_h2_split_or_delete_differing_title(
         .import(&b_matching_core.build_with_body(body_h1_h2))
         .expect("import with matching core title");
 
-    // W4D-12: `core_title` alone must never flip Case A/B/C splitting; all three split on H2.
+    // `core_title` alone must never flip heading-level splitting; all three split on H2.
     for work in [&work_no_core, &work_with_core, &work_matching_core] {
         assert!(
             work.structured_import_warnings.iter().any(|w| matches!(
@@ -1472,7 +1472,7 @@ fn w4d_12_invisible_core_title_does_not_flip_h2_split_or_delete_differing_title(
     assert_eq!(work_matching_core.tree[0].title, "Chapter One");
     assert_eq!(work_matching_core.tree[1].title, "Chapter Two");
 
-    // M-1: When core.xml has a DIFFERENT title, the visible leading H1 must NOT be silently
+    // When core.xml has a DIFFERENT title, the visible leading H1 must NOT be silently
     // deleted; it stays preserved as a visible front-matter heading ahead of the H2 chapters.
     assert_eq!(work_with_core.metadata.title, "Hidden Metadata Title");
     assert_eq!(work_with_core.tree.len(), 3);
@@ -1522,7 +1522,7 @@ fn w4d_12_invisible_core_title_does_not_flip_h2_split_or_delete_differing_title(
 }
 
 #[test]
-fn w4d_14_unused_broken_or_bookmark_rels_do_not_abort_import() {
+fn unused_broken_or_bookmark_rels_do_not_abort_import() {
     let mut b = DocxBuilder::new();
     b.set_styles(standard_styles_xml());
     // Bookmark hyperlink without TargetMode="External" and unused broken relationship target.
@@ -1546,8 +1546,8 @@ fn w4d_14_unused_broken_or_bookmark_rels_do_not_abort_import() {
 }
 
 #[test]
-fn w4d_15_16_17_18_ilvl_clamp_heading_footnotes_unterminated_fields_and_prefix_boundary() {
-    // 1. W4D-15: ilvl="255" must not overflow u8 in debug or wrap to "%0".
+fn ilvl_clamp_heading_footnotes_unterminated_fields_and_prefix_boundary() {
+    // 1. ilvl="255" must not overflow u8 in debug or wrap to "%0".
     let mut b15 = DocxBuilder::new();
     b15.set_styles(
         r#"
@@ -1572,7 +1572,7 @@ fn w4d_15_16_17_18_ilvl_clamp_heading_footnotes_unterminated_fields_and_prefix_b
         .expect("ilvl=255 must clamp cleanly without overflow");
     assert_eq!(w15.tree[0].title, "1 Deep");
 
-    // 2. W4D-16: Footnote inside Heading1 is excluded from chapter title and preserved in chapter body.
+    // 2. Footnote inside Heading1 is excluded from chapter title and preserved in chapter body.
     let mut b16 = DocxBuilder::new();
     b16.set_styles(standard_styles_xml());
     b16.add_entry(
@@ -1605,7 +1605,7 @@ fn w4d_15_16_17_18_ilvl_clamp_heading_footnotes_unterminated_fields_and_prefix_b
         w16.tree[0].blocks
     );
 
-    // 3. W4D-17: Unterminated complex field (e.g. begin whose end was inside w:del) emits DocxFieldsOmitted.
+    // 3. Unterminated complex field (e.g. begin whose end was inside w:del) emits DocxFieldsOmitted.
     let mut b17 = DocxBuilder::new();
     b17.set_styles(standard_styles_xml());
     let w17 = DocxImporter
@@ -1630,7 +1630,7 @@ fn w4d_15_16_17_18_ilvl_clamp_heading_footnotes_unterminated_fields_and_prefix_b
         w17.structured_import_warnings
     );
 
-    // 4. W4D-18: Word/separator boundary on auto-numbering prefix so "1984" (prefix "1") and
+    // 4. Word/separator boundary on auto-numbering prefix so "1984" (prefix "1") and
     //    "I Am Legend" (prefix "I") keep their full text + auto-number prefix, while "I. Dawn"
     //    does not duplicate.
     let mut b18 = DocxBuilder::new();
@@ -1676,7 +1676,7 @@ fn w4d_15_16_17_18_ilvl_clamp_heading_footnotes_unterminated_fields_and_prefix_b
 }
 
 #[test]
-fn h1_one_mib_lvl_text_and_ten_thousand_list_paragraphs_stay_fast_and_capped() {
+fn one_mib_lvl_text_and_ten_thousand_list_paragraphs_stay_fast_and_capped() {
     let huge_lvl_text = format!("{}%1.", "A".repeat(1024 * 1024));
     let huge_style_name = "S".repeat(64 * 1024);
     let huge_lang = "en-US-".to_string() + &"x".repeat(4096);
@@ -1746,7 +1746,7 @@ fn h1_one_mib_lvl_text_and_ten_thousand_list_paragraphs_stay_fast_and_capped() {
 
 #[test]
 fn low_hardening_unresolved_notes_unterminated_drop_field_image_tables_and_bad_image_rel() {
-    // 1. L-5 (unresolved footnote/endnote refs) + L-6 (unterminated Drop-kind TOC field).
+    // 1. Unresolved footnote/endnote refs and unterminated Drop-kind TOC field emit warnings.
     let mut b_notes_field = DocxBuilder::new();
     b_notes_field.set_styles(standard_styles_xml());
     let work_nf = DocxImporter
@@ -1791,8 +1791,8 @@ fn low_hardening_unresolved_notes_unterminated_drop_field_image_tables_and_bad_i
         work_nf.import_warnings
     );
 
-    // 2. L-7 (image-only table skips empty Block::Table; nested table collects images)
-    //    + L-8 (single malformed image relationship warns and skips instead of aborting import).
+    // 2. Image-only table skips empty Block::Table, nested table collects images,
+    //    and a single malformed image relationship warns and skips instead of aborting import.
     let mut b_img = DocxBuilder::new();
     b_img.set_styles(standard_styles_xml());
     b_img.add_entry("word/media/direct.png", tiny_png());
@@ -1860,7 +1860,7 @@ fn low_hardening_unresolved_notes_unterminated_drop_field_image_tables_and_bad_i
 }
 
 #[test]
-fn wave4e_docx_export_round_trips_rich_corpus_hierarchy_styles_svg_and_webp() {
+fn docx_export_round_trips_rich_corpus_hierarchy_styles_svg_and_webp() {
     use quire_core::command::{CoreCommand, CoreOutput};
     use quire_core::diagnostics::WarningDetail;
     use quire_core::export::{ExportManuscriptArgs, ExportManuscriptFormat, ExportScope};
@@ -2430,7 +2430,7 @@ fn docx_export_preserves_container_own_prose_and_roundtrips() {
     assert_eq!(reimported.tree.len(), 1);
     assert_eq!(reimported.tree[0].kind, NodeKind::Part);
     assert_eq!(reimported.tree[0].title, "Part I");
-    // DocxImporter attaches Part intro prose directly onto Part I's own blocks, matching EPUB and Markdown (R2-20).
+    // DocxImporter attaches Part intro prose directly onto Part I's own blocks, matching EPUB and Markdown.
     assert_eq!(reimported.tree[0].blocks.len(), 1);
     assert_eq!(
         reimported.tree[0].blocks[0],
@@ -2720,8 +2720,8 @@ fn docx_deep_tree_quire_heading2_and_3_roundtrip_cleanly() {
 }
 
 #[test]
-fn docx_p5_altcontent_text_deleted_paragraph_mark_and_corrupt_png_warning() {
-    // 1. P5-15: mc:AlternateContent whose mc:Choice carries text runs must skip mc:Fallback.
+fn docx_altcontent_text_deleted_paragraph_mark_and_corrupt_png_warning() {
+    // 1. mc:AlternateContent whose mc:Choice carries text runs must skip mc:Fallback.
     let mut b_alt = DocxBuilder::new();
     b_alt.set_styles(standard_styles_xml());
     let work_alt = DocxImporter
@@ -2755,7 +2755,7 @@ fn docx_p5_altcontent_text_deleted_paragraph_mark_and_corrupt_png_warning() {
         vec!["Before CHOICETEXT after.", "UNKNOWNNSCHOICE"]
     );
 
-    // 2. P5-17: Tracked deletion of a paragraph mark (<w:pPr><w:rPr><w:del/>) merges the
+    // 2. Tracked deletion of a paragraph mark (<w:pPr><w:rPr><w:del/>) merges the
     //    following plain paragraph cleanly and counts toward DocxTrackChangesResolved.
     let mut b_del = DocxBuilder::new();
     b_del.set_styles(standard_styles_xml());
@@ -2782,7 +2782,7 @@ fn docx_p5_altcontent_text_deleted_paragraph_mark_and_corrupt_png_warning() {
         Some(WarningDetail::DocxTrackChangesResolved { deletions, .. }) if deletions >= 1
     )));
 
-    // 3. P5-25: Corrupt PNG must emit an unreadable/corrupt image warning, never
+    // 3. Corrupt PNG must emit an unreadable/corrupt image warning, never
     //    "unsupported format (PNG) ... convert to PNG".
     let mut b_png = DocxBuilder::new();
     b_png.set_styles(standard_styles_xml());
@@ -2816,7 +2816,7 @@ fn docx_p5_altcontent_text_deleted_paragraph_mark_and_corrupt_png_warning() {
 }
 
 #[test]
-fn r3_09_docx_roundtrip_preserves_vertical_rl_and_rtl_page_direction() {
+fn docx_roundtrip_preserves_vertical_rl_and_rtl_page_direction() {
     use quire_core::export::docx::export_docx;
     use quire_core::export::{ExportManuscriptArgs, ExportManuscriptFormat};
     use quire_core::model::{
@@ -2881,7 +2881,7 @@ fn r3_09_docx_roundtrip_preserves_vertical_rl_and_rtl_page_direction() {
         PageDirection::Rtl
     );
 
-    // R3A-16: Strict OOXML `w:textDirection` values `"rl"` and `"rlV"` must also resolve to
+    // Strict OOXML `w:textDirection` values `"rl"` and `"rlV"` must also resolve to
     // VerticalRl + PageDirection::Rtl (alongside transitional `"tbRl"` / `"tbRlV"`).
     for strict_val in ["rl", "rlV"] {
         let body_xml = format!(
@@ -2907,7 +2907,7 @@ fn r3_09_docx_roundtrip_preserves_vertical_rl_and_rtl_page_direction() {
 }
 
 #[test]
-fn wave5_r4_docx_empty_headings_ordered_list_starts_and_page_breaks() {
+fn docx_empty_headings_ordered_list_starts_and_page_breaks() {
     use quire_core::model::OrderedListStyle;
 
     // Empty Heading1 paragraphs split chapters with canonical `title == ""` and localized
@@ -2951,7 +2951,7 @@ fn wave5_r4_docx_empty_headings_ordered_list_starts_and_page_breaks() {
         untitled.import_warnings
     );
 
-    // R4-10: continuing numId after interrupting paragraph continues numbering (1, 2 -> 3),
+    // Continuing numId after interrupting paragraph continues numbering (1, 2 -> 3),
     // explicit `<w:start w:val="5"/>` starts at 5, and `lowerLetter` sets LowerAlpha.
     let numbering_xml = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
     <w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
@@ -3005,7 +3005,7 @@ fn wave5_r4_docx_empty_headings_ordered_list_starts_and_page_breaks() {
         }
     ));
 
-    // R4-12: mid-paragraph `<w:br w:type="page"/>` and `<w:br w:type="column"/>` (self-closing
+    // Mid-paragraph `<w:br w:type="page"/>` and `<w:br w:type="column"/>` (self-closing
     // and paired) insert `Inline::LineBreak` instead of fusing words, while standalone or
     // leading/trailing page breaks do not emit stray empty paragraphs or edge line breaks.
     let br_body = r#"
@@ -3140,7 +3140,7 @@ fn wave5_r4_docx_empty_headings_ordered_list_starts_and_page_breaks() {
     );
     assert_eq!(stray_h1_work.tree[0].blocks.len(), 1);
 
-    // F2 (b): stray empty Heading1 before intro in an H2-chaptered book must preserve front matter
+    // A stray empty Heading1 before intro in an H2-chaptered book must preserve front matter
     // + all 3 chapters instead of collapsing into one `"Chapter 1"`.
     let stray_h2_body = r#"
         <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr></w:p>
@@ -3168,7 +3168,7 @@ fn wave5_r4_docx_empty_headings_ordered_list_starts_and_page_breaks() {
         vec!["Chapter One", "Chapter Two", "Chapter Three"]
     );
 
-    // F2 (c): all-empty chapters alongside BackMatter (`Colophon`, like T5-02) still split cleanly.
+    // All-empty chapters alongside BackMatter (`Colophon`) still split cleanly.
     let colophon_untitled_body = r#"
         <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr></w:p>
         <w:p><w:r><w:t>Emma Woodhouse.</w:t></w:r></w:p>
@@ -3195,7 +3195,7 @@ fn wave5_r4_docx_empty_headings_ordered_list_starts_and_page_breaks() {
         ]
     );
 
-    // F4: nested ordered lists ("One / a, b / Two / a, b") under the same `numId` must restart
+    // Nested ordered lists ("One / a, b / Two / a, b") under the same `numId` must restart
     // sub-levels (`ilvl=1`) back to `1` (`a., b.`) when the parent level (`ilvl=0`) advances,
     // while honoring `<w:lvlRestart w:val="0"/>` when explicitly set.
     let nested_num_xml = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>

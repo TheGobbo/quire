@@ -1874,11 +1874,11 @@ fn occurrence_caption_overrides_bounds_anchoring_pruning_and_explicit_clear() {
 
     assert_eq!(*ImageSpec::default_ref(), ImageSpec::default());
 
-    // R2A-05: block index parsed as u32 for wasm32/native parity.
+    // Block index is parsed as u32 for wasm32/native parity.
     assert!(ImageSpec::parse_occurrence_key("1:4294967295").is_some());
     assert!(ImageSpec::parse_occurrence_key("1:4294967296").is_none());
 
-    // R2A-01: >256 keys rejected by ImageSpec::validate(), apply_patch, and Project::validate().
+    // >256 keys are rejected by ImageSpec::validate(), apply_patch, and Project::validate().
     let mut oversized_spec = ImageSpec::default();
     let mut oversized_patch_map = BTreeMap::new();
     for i in 0..=MAX_OCCURRENCE_CAPTION_OVERRIDES {
@@ -2002,7 +2002,7 @@ fn occurrence_caption_overrides_bounds_anchoring_pruning_and_explicit_clear() {
     )
     .expect("valid anchored occurrence key");
 
-    // R2A-06: Explicit asset-level caption_override (without occurrence_caption_overrides) clears
+    // Explicit asset-level caption_override (without occurrence_caption_overrides) clears
     // stale occurrence overrides so it is never silently shadowed.
     let updated = sess
         .configure_image(

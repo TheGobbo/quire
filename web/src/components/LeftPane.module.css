@@ -326,7 +326,7 @@
   padding: 8px;
 }
 
-/* "In print" ink checkbox (W1): membership mark in primary ink on --q-bg-active when checked. */
+/* "In print" ink checkbox: membership mark in primary ink on --q-bg-active when checked. */
 .treeExcludeBtn {
   position: relative;
   display: inline-grid;

@@ -147,7 +147,7 @@ function plainExpect(m: EditTextMark, marks: readonly EditTextMark[]): string | 
 /**
  * Pure semantic renderer for `quire-core`'s `Inline[]` AST inside Text view.
  * Renders real typography (strong, emphasis, super/subscript, line breaks, native ruby,
- * quiet inline footnote chips, and exact `ED-2` review marks) without WYSIWYG or `contentEditable`.
+ * quiet inline footnote chips, and exact inline review marks) without WYSIWYG or `contentEditable`.
  */
 export function InlineRuns({
   inlines,

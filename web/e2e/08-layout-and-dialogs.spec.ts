@@ -27,7 +27,7 @@ const SMALL_PDF = buildSamplePdf({
   title: 'Replacement Monograph',
 });
 
-test.describe('Pass 1 — Layout Invariants, Dialog Geometry & Unsaved-Work Guards', () => {
+test.describe('Layout Invariants, Dialog Geometry & Unsaved-Work Guards', () => {
   test('hover path stays continuous on short and long blocks, and multi-panel jumps keep ribbon & status bar pinned', async ({
     page,
   }) => {

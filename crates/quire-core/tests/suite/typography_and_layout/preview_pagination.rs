@@ -185,7 +185,7 @@ fn sliding_window_preview_keep_with_next_and_compile_limit_override() {
         .expect("compile with unlimited override");
     assert!(diag.total_pages >= 6);
 
-    // 5. H1: Single-page test print of a compiled Typst book prunes ALL other /Page objects
+    // 5. Single-page test print of a compiled Typst book prunes ALL other /Page objects
     //    (must strip catalog /Names -> /Dests so Typst chapter labels don't pull the full book in).
     let compiled_1p = session
         .export_test_print_pdf(1, None, 2, false)
@@ -204,10 +204,10 @@ fn sliding_window_preview_keep_with_next_and_compile_limit_override() {
         .count();
     assert_eq!(
         total_page_objs, 1,
-        "H1: single-page test print must contain exactly 1 /Page object after pruning, got {total_page_objs}"
+        "single-page test print must contain exactly 1 /Page object after pruning, got {total_page_objs}"
     );
 
-    // 6. H3 & M6: Explicit node_id takes precedence over compiled_cache even for excluded chapters.
+    // 6. Explicit node_id takes precedence over compiled_cache even for excluded chapters.
     let ex_1p = session
         .export_test_print_pdf(1, Some(NodeId(2)), 1, false)
         .expect("excluded chapter explicit test print");
@@ -219,10 +219,10 @@ fn sliding_window_preview_keep_with_next_and_compile_limit_override() {
         session
             .export_test_print_pdf(1, Some(NodeId(2)), 5, false)
             .is_err(),
-        "H3/M6: page 5 of 1-page excluded Node 2 must error instead of reading compiled Vol 1 page 5"
+        "page 5 of 1-page excluded Node 2 must error instead of reading compiled Vol 1 page 5"
     );
 
-    // 7. M7: Invalid keep_with_next block index is rejected, and valid index emits `sticky: true`.
+    // 7. Invalid keep_with_next block index is rejected, and valid index emits `sticky: true`.
     let mut bad_kwn = BTreeMap::new();
     bad_kwn.insert(NodeId(1), Some(vec![99_999]));
     assert!(
@@ -235,7 +235,7 @@ fn sliding_window_preview_keep_with_next_and_compile_limit_override() {
                 },
             )
             .is_err(),
-        "M7: out-of-bounds keep_with_next index must be rejected"
+        "out-of-bounds keep_with_next index must be rejected"
     );
     let proj = session.project().unwrap();
     let vol_nodes: Vec<&LiteraryNode> = proj.volumes[0]
@@ -252,7 +252,7 @@ fn sliding_window_preview_keep_with_next_and_compile_limit_override() {
     );
     assert!(
         generated_markup.contains("#block(sticky: true,"),
-        "M7: generated Typst markup must emit #block(sticky: true, ...) for keep_with_next_blocks"
+        "generated Typst markup must emit #block(sticky: true, ...) for keep_with_next_blocks"
     );
 
     // 8. Excluding a node with update_node preserves surviving volume's custom typography when an
@@ -306,7 +306,7 @@ fn sliding_window_preview_keep_with_next_and_compile_limit_override() {
         .update_node(NodeId(1), None, None, Some(false))
         .unwrap();
 
-    // 9. H2: Giant chapter (> 500 blocks) slides smoothly past the opening block cap.
+    // 9. Giant chapter (> 500 blocks) slides smoothly past the opening block cap.
     let giant_blocks: Vec<Block> = (0..620)
         .map(|i| {
             Block::paragraph(vec![Inline::Text(format!(
@@ -339,7 +339,7 @@ fn sliding_window_preview_keep_with_next_and_compile_limit_override() {
         .expect("giant offset 32");
     assert!(
         g_late.page_offset >= 30,
-        "H2: giant chapter must advance past the 500-block opening cap (got offset {})",
+        "giant chapter must advance past the 500-block opening cap (got offset {})",
         g_late.page_offset
     );
     assert_ne!(g_early.svgs[0], g_late.svgs[0]);

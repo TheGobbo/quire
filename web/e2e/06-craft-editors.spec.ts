@@ -6,7 +6,14 @@ import {
   buildSamplePng,
   buildShortTrailingEpub,
 } from './fixtures';
-import { importEpubFromWelcome, openAssetsFromPalette, openOptionsSection, openStudio } from './helpers';
+import {
+  dismissVisibleNotices,
+  expectStill,
+  importEpubFromWelcome,
+  openAssetsFromPalette,
+  openOptionsSection,
+  openStudio,
+} from './helpers';
 
 const SAMPLE_EPUB = buildSampleEpub({ chapters: 4, paragraphsPerChapter: 4 });
 const SAMPLE_PNG = buildSamplePng(48, 48);
@@ -41,7 +48,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     ]);
     await expect(page.getByTestId('assets-dialog')).toContainText('init-a');
     await expect(page.getByTestId('assets-dialog')).toContainText('init-b');
-    // Option 1 P2: verify uploaded woodcut initials render live thumbnails even before a book is open
+    // Uploaded woodcut initials render live thumbnails even before a book is open.
     await expect(page.getByTestId('asset-thumb-initials-init-a')).toBeVisible();
     await expect(page.getByTestId('asset-thumb-initials-init-b')).toBeVisible();
 
@@ -107,7 +114,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
       { timeout: 40_000 },
     );
 
-    // P1 #6 regression: deleting an in-use initial warns, cleanly unlinks from typography, and keeps compile green
+    // Deleting an in-use initial warns, cleanly unlinks from typography, and keeps compile green.
     await page.getByTestId('ribbon-tab-file').click();
     await page.getByTestId('ribbon-manage-assets').click();
     await expect(page.getByTestId('assets-dialog')).toBeVisible();
@@ -151,17 +158,19 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await page.getByTestId('confirm-group-nodes').click();
     await expect(page.getByTestId('group-nodes-dialog')).toBeHidden();
     await expect(page.getByTestId('left-pane')).toContainText('Part One');
-    // Option 1 P2: newly created container auto-expands so nested chapters are immediately visible
+    // Newly created container auto-expands so nested chapters are immediately visible.
     await expect(page.getByTestId('left-pane')).toContainText('Chapter 1');
 
-    // Settings → Memory & Performance switcher + hover-tip hints work cleanly
+    // Settings -> Memory & Performance switcher + hover-tip hints work cleanly.
     await page.getByTestId('btn-settings').click();
     await openOptionsSection(page, 'performance', 'settings-dialog');
     await expect(page.getByTestId('settings-memory-profile')).toBeVisible();
     await expect(page.getByTestId('settings-memory-hint')).toHaveCount(0);
     const lowMemBtn = page.getByTestId('memory-profile-low');
+    await expectStill(lowMemBtn);
+    await page.mouse.move(0, 0);
     await lowMemBtn.hover();
-    await expect(page.getByTestId('hover-tooltip')).toContainText('500 pp/book', { timeout: 2_000 });
+    await expect(page.getByTestId('hover-tooltip')).toContainText('500 pp/book');
     await lowMemBtn.click();
     await page.getByTestId('memory-profile-balanced').click();
     await page.getByTestId('settings-dialog').getByRole('button', { name: 'Close' }).click();
@@ -487,6 +496,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
         await keep.click();
         await expect(keep).toHaveAttribute('aria-pressed', 'true');
       }
+      await dismissVisibleNotices(page);
 
       // Marks in both blocks: the Smart Typography review on the web, Quick Find on the phone.
       await page.getByTestId('ribbon-tab-edit').click();

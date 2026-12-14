@@ -58,7 +58,7 @@ pub enum SystemFontSkipReason {
     TooLarge,
 }
 
-/// Why a referenced font family was skipped instead of bundled into a Typst source `.zip` archive (`OD-8`).
+/// Why a referenced font family was skipped instead of bundled into a Typst source `.zip` archive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
@@ -68,7 +68,7 @@ pub enum TypstFontSkipReason {
     TooLarge,
 }
 
-/// Structural chapter-splitting rule selected during manuscript import (`Wave 4C` / `Wave 4D`).
+/// Structural chapter-splitting rule selected during manuscript import.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
@@ -2851,7 +2851,7 @@ mod tests {
         let wire_missing = serde_json::to_string(&legacy_missing).unwrap();
         assert!(wire_missing.contains(r#""kind":"import_missing_image""#));
 
-        // Core diagnostic prose must never name a UI surface (W4C-16).
+        // Core diagnostic prose must never name a UI surface.
         let local_img = StructuredWarning::markdown_local_image_omitted("plate.png".into());
         assert!(!local_img.message.contains("Illustrations Studio"));
 

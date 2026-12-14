@@ -661,7 +661,7 @@ fn http_security_hardening_loopback_origin_host_rebinding_session_id_and_body_ca
     assert!(bad_sid.starts_with("HTTP/1.1 400 Bad Request"));
     assert!(!bad_sid.contains("Mcp-Session-Id:"));
 
-    // P2-9: Huge Content-Length on GET /health or POST /health is rejected immediately without reading body.
+    // Huge Content-Length on GET /health or POST /health is rejected immediately without reading body.
     let huge_health_post = send_raw_http(
         &loop_state,
         "POST /health HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nContent-Length: 134217728\r\n\r\n",
@@ -674,7 +674,7 @@ fn http_security_hardening_loopback_origin_host_rebinding_session_id_and_body_ca
     );
     assert!(huge_health_get.starts_with("HTTP/1.1 413 Payload Too Large"));
 
-    // P2-10: Oversized POST /mcp (>16 MiB) is rejected upfront with 413 guiding to /api/upload.
+    // Oversized POST /mcp (>16 MiB) is rejected upfront with 413 guiding to /api/upload.
     let huge_mcp = send_raw_http(
         &loop_state,
         "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nContent-Length: 20000000\r\n\r\n",
@@ -682,7 +682,7 @@ fn http_security_hardening_loopback_origin_host_rebinding_session_id_and_body_ca
     assert!(huge_mcp.starts_with("HTTP/1.1 413 Payload Too Large"));
     assert!(huge_mcp.contains("/api/upload"));
 
-    // Wave 0 hardening: missing/duplicate Host on HTTP/1.1 -> 400; duplicate Content-Length -> 400.
+    // HTTP/1.1 header hardening: missing/duplicate Host -> 400; duplicate Content-Length -> 400.
     let missing_host = send_raw_http(&loop_state, "GET /api/info HTTP/1.1\r\n\r\n");
     assert!(
         missing_host.starts_with("HTTP/1.1 400 Bad Request"),
@@ -705,7 +705,7 @@ fn http_security_hardening_loopback_origin_host_rebinding_session_id_and_body_ca
         "duplicate Content-Length must be rejected: {dup_cl}"
     );
 
-    // Wave 0 hardening: /api/files and /api/asset serve SVG with sandboxed CSP to block same-origin XSS.
+    // SVG hardening: /api/files and /api/asset serve SVG with sandboxed CSP to block same-origin XSS.
     let (file_sid, _) = loop_state.create_session().unwrap();
     let (tok, _) = loop_state
         .files
@@ -2427,11 +2427,11 @@ fn body_memory_budget_bounds_concurrent_bodies_and_upload_errors_carry_structure
 }
 
 #[test]
-fn p5_http_header_line_trickle_deadline_error_codes_and_midcall_delete_revocation() {
+fn http_header_line_trickle_deadline_error_codes_and_midcall_delete_revocation() {
     use std::io::{BufReader, Read as _, Write as _};
     use std::net::{TcpListener, TcpStream};
 
-    // 1. P5-07: Trickling 1 byte every 120 ms inside a single unfinished request line must trip
+    // 1. Trickling 1 byte every 120 ms inside a single unfinished request line must trip
     //    `header_deadline` (400 ms) rather than resetting SO_RCVTIMEO on each byte.
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
     let addr = listener.local_addr().unwrap();
@@ -2462,7 +2462,7 @@ fn p5_http_header_line_trickle_deadline_error_codes_and_midcall_delete_revocatio
     drop(reader);
     let _ = trickle.join();
 
-    // 2. P5-10: All HTTP JSON error responses populate stable `"code"`, and unknown sessions
+    // 2. All HTTP JSON error responses populate stable `"code"`, and unknown sessions
     //    consistently return `404` + `"code":"session_expired"` across /mcp and /api/*.
     let (tmp_root, host) = temp_host("p5-http");
     let state = Arc::new(
@@ -2548,7 +2548,7 @@ fn p5_http_header_line_trickle_deadline_error_codes_and_midcall_delete_revocatio
         );
     }
 
-    // 3. P5-19: DELETE /mcp while an MCP tool call is executing under the session lock revokes
+    // 3. DELETE /mcp while an MCP tool call is executing under the session lock revokes
     //    any files stored by that call and returns 404 `session_expired` instead of 200 OK.
     let (sid, srv) = state.create_session().expect("create session");
     {
@@ -2604,7 +2604,7 @@ fn p5_http_header_line_trickle_deadline_error_codes_and_midcall_delete_revocatio
 }
 
 #[test]
-fn http_wave5_r2_sec_fetch_site_strict_impose_preview_and_rfc5987_downloads() {
+fn http_sec_fetch_site_strict_impose_preview_and_rfc5987_downloads() {
     let (tmp_root, host) = temp_host("r2-http");
     let state = Arc::new(
         HttpAppState::new(
@@ -2616,7 +2616,7 @@ fn http_wave5_r2_sec_fetch_site_strict_impose_preview_and_rfc5987_downloads() {
         .unwrap(),
     );
 
-    // 1. R2-26: Reject Sec-Fetch-Site: cross-site and same-site on /api/* even without Origin.
+    // 1. Reject Sec-Fetch-Site: cross-site and same-site on /api/* even without Origin.
     let css = ":root{--secret-token:\"private\"}";
     let put_resp = send_raw_http(
         &state,
@@ -2653,7 +2653,7 @@ fn http_wave5_r2_sec_fetch_site_strict_impose_preview_and_rfc5987_downloads() {
         );
     }
 
-    // 2. R2-27: POST /api/impose/preview rejects unknown keys inside `spec` and `spec.sewing_marks`.
+    // 2. POST /api/impose/preview rejects unknown keys inside `spec` and `spec.sewing_marks`.
     let mut spec_val = serde_json::to_value(ImpositionSpec::default()).unwrap();
     spec_val
         .as_object_mut()
@@ -2702,7 +2702,7 @@ fn http_wave5_r2_sec_fetch_site_strict_impose_preview_and_rfc5987_downloads() {
         "unknown field inside spec.sewing_marks must return 400, got: {sm_resp}"
     );
 
-    // 3. R2-21: Non-ASCII download filename produces strict-ASCII RFC 5987 Content-Disposition.
+    // 3. Non-ASCII download filename produces strict-ASCII RFC 5987 Content-Disposition.
     let (sid, _srv) = state.create_session().expect("create session");
     let (tok, _) = state
         .files
@@ -3627,6 +3627,29 @@ fn http_structured_errors_skip_file_output_bookshelf_download_and_font_name() {
     let font_name_json: serde_json::Value =
         serde_json::from_str(font_name_resp.split("\r\n\r\n").nth(1).unwrap()).unwrap();
     assert_eq!(font_name_json["stored_name"], "源ノ明朝.otf");
+
+    // Non-font pre-checks return HTTP 200 with stored_name: null + structured error code
+    // so browsers do not log console errors on expected upload rejections.
+    let bad_font_body = serde_json::json!({
+        "filename": "notes.txt",
+        "header_base64": "bm90IGEgZm9udA==",
+    })
+    .to_string();
+    let bad_font_resp = send_raw_http(
+        &state,
+        &format!(
+            "POST /api/font-name HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{bad_font_body}",
+            bad_font_body.len()
+        ),
+    );
+    assert!(
+        bad_font_resp.starts_with("HTTP/1.1 200 OK\r\n"),
+        "{bad_font_resp}"
+    );
+    let bad_font_json: serde_json::Value =
+        serde_json::from_str(bad_font_resp.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    assert!(bad_font_json["stored_name"].is_null());
+    assert_eq!(bad_font_json["code"], "invalid_input");
 
     let _ = fs::remove_dir_all(&tmp_root);
 }

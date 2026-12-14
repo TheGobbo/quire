@@ -557,7 +557,7 @@ function WorkspaceBody({
   const backgroundRef = useRef<HTMLDivElement | null>(null);
   const drawerOpenerRef = useRef<HTMLElement | null>(null);
 
-  // Mark the covered canvas shell inert while the mobile drawer overlay is open (R2-23).
+  // Mark the covered canvas shell inert while the mobile drawer overlay is open.
   useEffect(() => {
     const bg = backgroundRef.current;
     if (!bg) return;
@@ -568,7 +568,7 @@ function WorkspaceBody({
   }, [mobileDrawerActive]);
 
   // Move initial focus into the mobile drawer, contain Tab/Shift+Tab inside it, and restore focus
-  // when closing (R2-23).
+  // when closing.
   useEffect(() => {
     if (!mobileDrawerActive) return;
     const prevActive = document.activeElement;

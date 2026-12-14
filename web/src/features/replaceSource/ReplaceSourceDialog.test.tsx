@@ -55,7 +55,7 @@ function makeStageReport(stageId: string): ReplaceManuscriptStageReport {
   };
 }
 
-describe('ReplaceSourceDialog stage-scoped discard (P5-01)', () => {
+describe('ReplaceSourceDialog stage-scoped discard', () => {
   afterEach(() => {
     document.body.innerHTML = '';
   });

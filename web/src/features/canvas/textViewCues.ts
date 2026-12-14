@@ -36,7 +36,7 @@ export function findRichInlineKinds(inlines?: readonly Inline[] | null): RichInl
 
 /**
  * Compares `baseline` and `draft` via common prefix/suffix (UTF-16 code units) and returns
- * any `ED-7` `PlainInlineSpan` overlapped by the changed range.
+ * any `PlainInlineSpan` overlapped by the changed range.
  */
 export function findTouchedPlainSpans(
   baseline: string,

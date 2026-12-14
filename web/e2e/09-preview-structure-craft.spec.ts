@@ -4,7 +4,7 @@ import { importEpubFromWelcome, openOptionsSection, openStudio } from './helpers
 
 const GRAND_CHRONICLE = loadGrandChronicleEpub();
 
-test.describe('Pass 2 — Sliding Preview, Exclusion, Keep-with-Next, Auto-Split & Red Paths', () => {
+test.describe('Sliding Preview, Exclusion, Keep-with-Next, Auto-Split & Red Paths', () => {
   test('sliding-window Quick Preview steps forward and backward across a long chapter and shows paper-proportioned end card', async ({
     page,
   }) => {

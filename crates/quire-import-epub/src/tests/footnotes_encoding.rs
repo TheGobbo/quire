@@ -289,7 +289,7 @@ fn epub_importer_detects_rtl_misdeclared_lang_vertical_css_and_parses_ruby() {
         "real vertical-rl EPUB warning must classify as VerticalWritingFallback, got {:?}",
         ja_structured
     );
-    // E1c-02: OPF page-progression-direction="rtl" MUST be honored even with vertical-rl CSS!
+    // OPF page-progression-direction="rtl" MUST be honored even with vertical-rl CSS!
     let ja_proj = Project::from_work(ja_work.clone());
     assert_eq!(ja_proj.volumes[0].layout.text_direction, TextDirection::Ltr);
     assert_eq!(ja_proj.volumes[0].layout.page_direction, PageDirection::Rtl);
@@ -345,7 +345,7 @@ fn epub_importer_detects_rtl_misdeclared_lang_vertical_css_and_parses_ruby() {
     assert_eq!(pl_work.effective_language(), Some("pl"));
     assert!(warnings_besides_summary(&pl_work).is_empty());
 
-    // 4. A2a-1-03 & A2a-1-04: `<meta name="primary-writing-mode" content="vertical-rl"/>`
+    // 4. `<meta name="primary-writing-mode" content="vertical-rl"/>`
     //    detected cleanly, and unrecognized `page-progression-direction` surfaces a warning.
     let mut pwm_buf = Cursor::new(Vec::new());
     {
@@ -383,7 +383,7 @@ fn epub_importer_detects_rtl_misdeclared_lang_vertical_css_and_parses_ruby() {
             .any(|w| w.contains("unrecognized page-progression-direction='sideways'"))
     );
 
-    // 5. A1a-1-01: Spineless 0-chapter EPUB is rejected cleanly rather than creating an empty project.
+    // 5. Spineless 0-chapter EPUB is rejected cleanly rather than creating an empty project.
     let mut empty_buf = Cursor::new(Vec::new());
     {
         let mut zw = zip::ZipWriter::new(&mut empty_buf);
@@ -544,7 +544,7 @@ fn footnote_text_that_does_not_repeat_the_noteref_label_is_untouched() {
         // A note that is only the marker keeps it. An empty note would lose the reference.
         ("1", "<p>1</p>", "1"),
         ("1", "<p>1.</p>", "1."),
-        // Bare leading numerals in prose, ranges, fractions, and book citations stay intact (R2-19).
+        // Bare leading numerals in prose, ranges, fractions, and book citations stay intact.
         (
             "1",
             "<p>1 – 3 pages later the text resumes.</p>",
@@ -771,7 +771,7 @@ fn noteref_anchor_direction_ends_with_the_anchor() {
 
 #[test]
 fn footnote_leading_quantity_numeral_before_lowercase_word_is_preserved() {
-    // P5-16: "1 mile north..." must not lose its leading "1".
+    // "1 mile north..." must not lose its leading "1".
     assert_eq!(
         imported_note_text("1", "<p>1 mile north of the village.</p>"),
         "1 mile north of the village."
@@ -800,7 +800,7 @@ fn cross_file_standard_ebooks_endnotes_resolve_without_duplicate_backmatter() {
     use std::io::Write;
     use zip::write::SimpleFileOptions;
 
-    // P5-05: Standard Ebooks pattern where chapter noterefs point to `endnotes.xhtml#note-N`.
+    // Standard Ebooks pattern where chapter noterefs point to `endnotes.xhtml#note-N`.
     let mut buf = Cursor::new(Vec::new());
     {
         let mut zw = zip::ZipWriter::new(&mut buf);
@@ -1161,7 +1161,7 @@ fn same_file_heading_with_noteref_preserves_part_divider_section() {
 }
 
 #[test]
-fn r3_02_notes_container_flushes_before_toc_fragment_splits() {
+fn notes_container_flushes_before_toc_fragment_splits() {
     use std::io::Write;
     use zip::write::SimpleFileOptions;
 
@@ -1271,7 +1271,7 @@ fn r3_02_notes_container_flushes_before_toc_fragment_splits() {
 }
 
 #[test]
-fn r3_04_multiblock_minified_footnotes_emit_line_breaks() {
+fn multiblock_minified_footnotes_emit_line_breaks() {
     use std::io::Write;
     use zip::write::SimpleFileOptions;
 
@@ -1338,7 +1338,7 @@ fn r3_04_multiblock_minified_footnotes_emit_line_breaks() {
 }
 
 #[test]
-fn r3_05_unreferenced_notes_and_sidebars_stay_in_place_in_document_order() {
+fn unreferenced_notes_and_sidebars_stay_in_place_in_document_order() {
     use std::io::Write;
     use zip::write::SimpleFileOptions;
 
@@ -1412,7 +1412,7 @@ fn r3_05_unreferenced_notes_and_sidebars_stay_in_place_in_document_order() {
 }
 
 #[test]
-fn r3a_07_toc_anchor_inside_heading_in_notes_container_preserves_heading_block() {
+fn toc_anchor_inside_heading_in_notes_container_preserves_heading_block() {
     use std::io::Write;
     use zip::write::SimpleFileOptions;
 
@@ -1498,7 +1498,7 @@ fn r3a_07_toc_anchor_inside_heading_in_notes_container_preserves_heading_block()
 }
 
 #[test]
-fn r3a_09_prescan_matches_whitespace_padded_anchor_and_nested_refs_inside_unreferenced_note() {
+fn prescan_matches_whitespace_padded_anchor_and_nested_refs_inside_unreferenced_note() {
     use std::io::Write;
     use zip::write::SimpleFileOptions;
 
@@ -1568,7 +1568,7 @@ fn r3a_09_prescan_matches_whitespace_padded_anchor_and_nested_refs_inside_unrefe
 }
 
 #[test]
-fn r3b_01_anchor_wrapping_sup_marker_inlines_once_without_duplicating_note_body() {
+fn anchor_wrapping_sup_marker_inlines_once_without_duplicating_note_body() {
     use std::io::Write;
     use zip::write::SimpleFileOptions;
 
@@ -1638,7 +1638,7 @@ fn r3b_01_anchor_wrapping_sup_marker_inlines_once_without_duplicating_note_body(
 }
 
 #[test]
-fn r3b_02_toc_fragment_heading_inside_endnotes_discards_when_empty_and_keeps_when_nonempty() {
+fn toc_fragment_heading_inside_endnotes_discards_when_empty_and_keeps_when_nonempty() {
     use std::io::Write;
     use zip::write::SimpleFileOptions;
 
@@ -1757,7 +1757,7 @@ fn r3b_02_toc_fragment_heading_inside_endnotes_discards_when_empty_and_keeps_whe
 }
 
 #[test]
-fn r3c_01_and_r3c_02_multi_split_all_consumed_endnotes_discard_and_blockquote_stays_intact() {
+fn multi_split_all_consumed_endnotes_discard_and_blockquote_stays_intact() {
     use std::io::Write;
     use zip::write::SimpleFileOptions;
 
@@ -1778,7 +1778,7 @@ fn r3c_01_and_r3c_02_multi_split_all_consumed_endnotes_discard_and_blockquote_st
     let container_xml = r#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#;
     let single_opf = r#"<?xml version="1.0" encoding="UTF-8"?><package xmlns="http://www.idpf.org/opf" version="3.0" unique-identifier="u"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="u">id</dc:identifier><dc:title>Multi Split Notes</dc:title><dc:language>en</dc:language></metadata><manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>"#;
 
-    // Shape 1 (`R3C-01`): `<h1 id="notes">` followed by `<h2 id="nch1">`, both in TOC, all notes consumed.
+    // Shape 1: `<h1 id="notes">` followed by `<h2 id="nch1">`, both in TOC, all notes consumed.
     let epub_s1 = build_epub(&[
         ("META-INF/container.xml", container_xml),
         ("OEBPS/content.opf", single_opf),
@@ -1799,10 +1799,10 @@ fn r3c_01_and_r3c_02_multi_split_all_consumed_endnotes_discard_and_blockquote_st
             .map(|n| n.title.as_str())
             .collect::<Vec<_>>(),
         vec!["Ch1"],
-        "R3C-01 shape 1: multi-split all-consumed endnotes container must leave no empty Notes node"
+        "shape 1: multi-split all-consumed endnotes container must leave no empty Notes node"
     );
 
-    // Shape 2 (`R3C-01`): `<section epub:type="endnotes" id="notes"><h1>Notes</h1><section id="nc1">...`
+    // Shape 2: `<section epub:type="endnotes" id="notes"><h1>Notes</h1><section id="nc1">...`
     let epub_s2 = build_epub(&[
         ("META-INF/container.xml", container_xml),
         ("OEBPS/content.opf", single_opf),
@@ -1823,10 +1823,10 @@ fn r3c_01_and_r3c_02_multi_split_all_consumed_endnotes_discard_and_blockquote_st
             .map(|n| n.title.as_str())
             .collect::<Vec<_>>(),
         vec!["Ch1"],
-        "R3C-01 shape 2: nested section endnotes container must leave no empty Notes node"
+        "shape 2: nested section endnotes container must leave no empty Notes node"
     );
 
-    // Shape 3 (`R3C-01`): Cross-file `notes.xhtml` with `#notes` > `#nc1`, `#nc2`, all typed endnotes consumed.
+    // Shape 3: Cross-file `notes.xhtml` with `#notes` > `#nc1`, `#nc2`, all typed endnotes consumed.
     let multi_opf = r#"<?xml version="1.0" encoding="UTF-8"?><package xmlns="http://www.idpf.org/opf" version="3.0" unique-identifier="u"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="u">id</dc:identifier><dc:title>Cross File Multi Split</dc:title><dc:language>en</dc:language></metadata><manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/><item id="notes" href="notes.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/><itemref idref="notes"/></spine></package>"#;
     let epub_s3 = build_epub(&[
         ("META-INF/container.xml", container_xml),
@@ -1852,10 +1852,10 @@ fn r3c_01_and_r3c_02_multi_split_all_consumed_endnotes_discard_and_blockquote_st
             .map(|n| n.title.as_str())
             .collect::<Vec<_>>(),
         vec!["Chapter 1"],
-        "R3C-01 shape 3: cross-file all-consumed multi-split endnotes must emit no Notes node"
+        "shape 3: cross-file all-consumed multi-split endnotes must emit no Notes node"
     );
 
-    // `R3C-02`: TOC anchor inside a `<blockquote>` inside an endnotes container must not tear the quote.
+    // TOC anchor inside a `<blockquote>` inside an endnotes container must not tear the quote.
     let epub_bq = build_epub(&[
         ("META-INF/container.xml", container_xml),
         ("OEBPS/content.opf", single_opf),
@@ -1883,25 +1883,25 @@ fn r3c_01_and_r3c_02_multi_split_all_consumed_endnotes_discard_and_blockquote_st
     assert_eq!(
         quote_blocks.len(),
         1,
-        "R3C-02: blockquote spanning a TOC anchor inside endnotes must stay one intact BlockQuote: {:?}",
+        "blockquote spanning a TOC anchor inside endnotes must stay one intact BlockQuote: {:?}",
         work_bq.tree
     );
     let quote_texts: Vec<String> = quote_blocks[0].iter().map(Block::plain_text).collect();
     assert_eq!(
         quote_texts,
         vec!["First quote paragraph.", "Second quote paragraph."],
-        "R3C-02: both paragraphs must stay inside the intact BlockQuote"
+        "both paragraphs must stay inside the intact BlockQuote"
     );
 }
 
 #[test]
-fn wave5_r4_footnotes_block_separators_pandoc_backlink_html5_and_data_uri_budget() {
+fn footnotes_block_separators_pandoc_backlink_html5_and_data_uri_budget() {
     use crate::HtmlImporter;
     use quire_core::importer::zip_io::decode_html_text_bytes;
 
     let single_opf = br#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Notes</dc:title><dc:language>en</dc:language></metadata><manifest><item id="c1" href="ch.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>"#;
 
-    // R4-14: minified footnotes using td, th, section, hr, aside, header emit LineBreak instead
+    // Minified footnotes using td, th, section, hr, aside, header emit LineBreak instead
     // of fusing words across block boundaries.
     let xhtml = concat!(
         r##"<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Ch</title></head><body><h1>Ch</h1>"##,
@@ -1938,11 +1938,11 @@ fn wave5_r4_footnotes_block_separators_pandoc_backlink_html5_and_data_uri_budget
                 Inline::LineBreak,
                 Inline::Text("Wbb".into()),
             ],
-            "R4-14 note {idx} fused words instead of separating blocks"
+            "note {idx} fused words instead of separating blocks"
         );
     }
 
-    // R4-16: Pandoc EPUB `<a role="doc-backlink">1</a>. Text` strips the leftover `". "` while
+    // Pandoc EPUB `<a role="doc-backlink">1</a>. Text` strips the leftover `". "` while
     // preserving ellipsis `...` and leading numbers like `1847 was the year`.
     let pandoc_epub_xhtml = concat!(
         r##"<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Ch</title></head><body><h1>Ch</h1>"##,
@@ -1983,7 +1983,7 @@ fn wave5_r4_footnotes_block_separators_pandoc_backlink_html5_and_data_uri_budget
         ]
     );
 
-    // R4-17: Pandoc standalone HTML5 `<aside role="doc-endnotes"><hr/><ol><li id="fn1">...`
+    // Pandoc standalone HTML5 `<aside role="doc-endnotes"><hr/><ol><li id="fn1">...`
     // attaches footnotes to `<a class="footnote-ref">` and discards the empty endnotes shell.
     let pandoc_html5 = concat!(
         r##"<!DOCTYPE html><html lang="en"><head><title>Doc</title></head><body>"##,
@@ -2019,7 +2019,7 @@ fn wave5_r4_footnotes_block_separators_pandoc_backlink_html5_and_data_uri_budget
         vec!["Member of the Royal College.", "Approximately 52,000."]
     );
 
-    // R4-18: standalone HTML > 48 MiB due to embedded base64 `data:image/` payloads passes the
+    // Standalone HTML > 48 MiB due to embedded base64 `data:image/` payloads passes the
     // HTML text budget, while > 48 MiB of non-data-image HTML text is still rejected.
     let big_b64 = "A".repeat(49 * 1024 * 1024);
     let big_data_uri_html = format!(
@@ -2027,7 +2027,7 @@ fn wave5_r4_footnotes_block_separators_pandoc_backlink_html5_and_data_uri_budget
     );
     assert!(
         decode_html_text_bytes(big_data_uri_html.as_bytes()).is_ok(),
-        "R4-18: HTML > 48 MiB solely due to base64 data:image/ payload must pass text cap"
+        "HTML > 48 MiB solely due to base64 data:image/ payload must pass text cap"
     );
     let big_prose_html = format!(
         "<!DOCTYPE html><html><body><p>{}</p></body></html>",
@@ -2035,10 +2035,10 @@ fn wave5_r4_footnotes_block_separators_pandoc_backlink_html5_and_data_uri_budget
     );
     assert!(
         decode_html_text_bytes(big_prose_html.as_bytes()).is_err(),
-        "R4-18: HTML > 48 MiB of non-image text must still be rejected"
+        "HTML > 48 MiB of non-image text must still be rejected"
     );
 
-    // F14: malformed HTML inside `<section class="footnotes">` (unclosed HTML5 `<p>` in standalone
+    // Malformed HTML inside `<section class="footnotes">` (unclosed HTML5 `<p>` in standalone
     // HTML, plus stray `</span>` in EPUB XHTML) must not desync footnote container tracking so
     // notes inside stay captured and a subsequent `<ol><li id="later">` outside the footnotes
     // container is NOT misread as a footnote.
@@ -2110,10 +2110,14 @@ fn wave5_r4_footnotes_block_separators_pandoc_backlink_html5_and_data_uri_budget
                 _ => {}
             }
         }
-        assert_eq!(fn_texts, vec!["Captured note."], "F14 ({label})");
+        assert_eq!(
+            fn_texts,
+            vec!["Captured note."],
+            "malformed footnotes ({label})"
+        );
         assert!(
             saw_regular_list,
-            "F14 ({label}): list item after </section> must remain normal body content"
+            "malformed footnotes ({label}): list item after </section> must remain normal body content"
         );
     }
 }

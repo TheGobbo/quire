@@ -803,7 +803,7 @@ fn craft_asset_and_font_collisions_fold_case_and_unicode_normalization() {
     );
 
     // Overwriting with a new case variant replaces cleanly without leaving duplicate files or
-    // deleting the newly written file, AND sibling sessions drop the superseded case ID (M2).
+    // deleting the newly written file, AND sibling sessions drop the superseded case ID.
     let mut sibling = session_with_project();
     let mut sibling_ids = HashSet::new();
     let rev1 = lib.sync_craft_assets_into(&mut sibling, &mut sibling_ids, 0);
@@ -860,7 +860,7 @@ fn craft_asset_and_font_collisions_fold_case_and_unicode_normalization() {
             .is_none()
     );
 
-    // Fonts fold case + NFC collisions, name the stored file on conflict, and remove symmetrically (L5).
+    // Fonts fold case + NFC collisions, name the stored file on conflict, and remove symmetrically.
     let regular = BUNDLED_LIBERATION_SERIF[0].to_vec();
     lib.install_font_bytes(&mut session, "Caf\u{00E9}.TTF", regular.clone(), false)
         .expect("install NFC font");
@@ -879,7 +879,7 @@ fn craft_asset_and_font_collisions_fold_case_and_unicode_normalization() {
     assert!(removed, "font removal must fold case + NFC symmetrically");
     assert!(lib.list().fonts.is_empty());
 
-    // ThemeCssStore::delete maps non-regular files to InvalidInput, matching write (L6).
+    // ThemeCssStore::delete maps non-regular files to InvalidInput, matching write.
     let dir_as_css = tmp.join("theme-dir");
     fs::create_dir_all(&dir_as_css).unwrap();
     let theme_store = ThemeCssStore::new(dir_as_css);

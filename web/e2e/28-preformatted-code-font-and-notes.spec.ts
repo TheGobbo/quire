@@ -163,7 +163,11 @@ test.describe('Book Options code font', () => {
     await page.getByTestId('ribbon-compile-book').click();
     const telemetry = await page.evaluate(() => window.__quireAgent.waitForCompile(60_000));
     expect(telemetry.compileState).toBe('ready');
-    await expect(page.getByTestId('status-warnings')).toHaveCount(0);
+    // Liberation Serif is proportional rather than fixed-pitch, so preflight warns when it is set as the code font.
+    await expect(page.getByTestId('status-warnings')).toHaveCount(1);
+    await page.getByTestId('status-warnings').click();
+    await expect(page.getByTestId('craft-inspector')).toContainText(/proportional/i);
+    await page.getByTestId('craft-inspector-close').click();
 
     // A PDF project cannot typeset, so Book Options and its code font stay out of reach.
     await page.getByTestId('ribbon-tab-file').click();

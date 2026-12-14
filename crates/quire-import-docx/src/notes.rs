@@ -23,7 +23,7 @@ use crate::styles::StyleSheet;
 
 /// Pre-parsed footnote or endnote definition with precomputed budget metrics so repeated
 /// `w:footnoteReference` / `w:endnoteReference` occurrences can charge `ImportContentBudget`
-/// before cloning (`W4D-01`).
+/// before cloning.
 #[derive(Debug, Clone)]
 pub(crate) struct ParsedNote {
     pub(crate) inlines: Vec<Inline>,

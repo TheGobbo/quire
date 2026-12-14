@@ -958,7 +958,7 @@ describe('LocalHttpQuireClient', () => {
     }
   });
 
-  it('forwards Wave 1A dry-run split previews, page_kind, and expected_state_version over MCP', async () => {
+  it('forwards dry-run split previews, page_kind, and expected_state_version over MCP', async () => {
     const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
@@ -1087,7 +1087,7 @@ describe('LocalHttpQuireClient', () => {
     }
   });
 
-  it('forwards Wave 2A batch replace, book-pages dry-run/added_page preview, and edit skip/only arguments', async () => {
+  it('forwards batch replace, book-pages dry-run/added_page preview, and edit skip/only arguments', async () => {
     const toolCalls: Array<{ name: string; args: Record<string, unknown> }> = [];
     const uploadedFilenames: string[] = [];
     let uploadSeq = 1;
@@ -2064,6 +2064,13 @@ describe('LocalHttpQuireClient', () => {
       }
       if (url.endsWith('/api/font-name')) {
         const body = JSON.parse(String(init?.body ?? '{}')) as { filename: string; header_base64?: string };
+        if (body.filename.endsWith('.txt')) {
+          return jsonResponse({
+            stored_name: null,
+            error: 'Unsupported font file extension.',
+            code: 'invalid_input',
+          });
+        }
         return jsonResponse({
           stored_name: body.header_base64 ? `${body.filename}.otf` : body.filename,
         });
@@ -2166,8 +2173,13 @@ describe('LocalHttpQuireClient', () => {
         code: 'asset_not_found',
       });
 
-      // 6. normalizeFontFilename routes to /api/font-name, and registerUserFont forwards skipped corrupt ZIP entries.
+      // 6. normalizeFontFilename routes to /api/font-name (throwing QuireError on HTTP 200 rejection),
+      //    and registerUserFont forwards skipped corrupt ZIP entries.
       expect(await client.normalizeFontFilename('源ノ明朝.otf')).toBe('源ノ明朝.otf');
+      await expect(client.normalizeFontFilename('notes.txt')).rejects.toMatchObject({
+        name: 'QuireError',
+        code: 'invalid_input',
+      });
       const reg = await client.registerUserFont('bundle.zip', new Uint8Array([0x50, 0x4b, 0x03, 0x04]));
       expect(reg.skippedVariableCount).toBe(1);
       expect(reg.skippedCorruptCount).toBe(2);

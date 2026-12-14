@@ -118,8 +118,8 @@ impl ImportError {
     }
 }
 
-/// Shared budgets, optional filename hint, and typed warning log threaded through every importer
-/// (`OD-13`). Enables single-file imports and multi-file series combines to enforce one aggregate
+/// Shared budgets, optional filename hint, and typed warning log threaded through every importer.
+/// Enables single-file imports and multi-file series combines to enforce one aggregate
 /// content budget and one aggregate ZIP inflate budget.
 pub struct ImportContext<'a> {
     pub filename: Option<&'a str>,
@@ -313,7 +313,7 @@ impl ImporterRegistry {
         let ext = filename.and_then(|n| self.declared_extension(n));
         let filename_display = filename.unwrap_or("uploaded file");
 
-        // 0. Uniform 0-byte input rejection across all formats so WASM and Native agree (P5-21).
+        // 0. Uniform 0-byte input rejection across all formats so WASM and Native agree.
         if bytes.is_empty() {
             let (trace_message, user_message) = match ext.as_deref() {
                 Some(declared) => (
@@ -1012,7 +1012,7 @@ mod tests {
             .expect("NUL bytes in .txt must fail loud");
         assert!(bad_bin.user_message.contains("UTF-8 or UTF-16"));
 
-        // Empty 0-byte files across all formats report empty (0 bytes) uniformly (W4C-13, P5-21).
+        // Empty 0-byte files across all formats report empty (0 bytes) uniformly.
         for empty_name in [
             "empty.md",
             "empty.txt",
@@ -1038,7 +1038,7 @@ mod tests {
             .expect("anonymous 0-byte input must fail loud");
         assert!(anon_empty.user_message.contains("empty (0 bytes)"));
 
-        // P5-26: Word (.docx) renamed .epub gets symmetric rename hint, and valid OPC .docx
+        // Word (.docx) renamed .epub gets symmetric rename hint, and valid OPC .docx
         // with officeDocument outside `word/` sniffs cleanly as Docx.
         let docx_bytes = make_zip(&[
             (
@@ -1084,7 +1084,7 @@ mod tests {
             "OPC .docx with officeDocument outside word/ must sniff as Docx"
         );
 
-        // Valid EPUB with trailing NUL / CRLF / padding bytes sniffs cleanly (W4C-04).
+        // Valid EPUB with trailing NUL / CRLF / padding bytes sniffs cleanly.
         let base_epub = stub_epub_bytes();
         for suffix in [vec![0u8; 1], b"\r\n".to_vec(), vec![0u8; 512]] {
             let mut padded = base_epub.clone();

@@ -92,7 +92,7 @@ export function linkedPreviewLink<T extends string>(state: PreviewLinkState<T>):
 
 /**
  * Bidirectional hover, focus, and click binding between a dialog's controls and its live preview
- * (`BO-W1` / `DA-10`):
+ * (`DA-10`):
  * - Hovering a control or preview part highlights the matching link (`hoverLink`).
  * - Focusing a control by keyboard, touch tap, or clicking a figure part keeps `focusLink`
  *   active. A mouse click on a control does not: the mouse already shows the link by hover, so

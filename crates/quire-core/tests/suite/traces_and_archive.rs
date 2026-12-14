@@ -2199,7 +2199,7 @@ fn lenient_quire_archive_tolerates_future_source_format_and_warning_variants() {
     assert_eq!(loaded_work.structured_import_warnings[2].detail, None);
 
     // Non-string `source_format` (`123`) and non-array `structured_import_warnings` (`{}`)
-    // must deserialize leniently without failing archive load (W4C-08).
+    // must deserialize leniently without failing archive load.
     manifest_val["work"]["source_format"] = serde_json::json!(123);
     manifest_val["work"]["structured_import_warnings"] = serde_json::json!({ "unexpected": true });
     let mut bad_types_buf = Cursor::new(Vec::new());
@@ -2317,7 +2317,7 @@ fn preformatted_blocks_survive_the_archive_and_retired_flattening_warnings_still
 }
 
 #[test]
-fn wave4e_markdown_export_roundtrip_zip_volume_and_pdf_rejection() {
+fn markdown_export_roundtrip_zip_volume_and_pdf_rejection() {
     use std::io::Read;
 
     use lopdf::dictionary;
@@ -2663,14 +2663,14 @@ fn patch_real_ttf_os2(
 }
 
 #[test]
-fn wave4e_os2_embed_policy_matrix_and_ttc_most_restrictive() {
+fn os2_embed_policy_matrix_and_ttc_most_restrictive() {
     use quire_core::typeset::{Os2EmbedPolicy, font_file_embed_policy};
 
     let Some(base_ttf) = common::load_test_font_bytes() else {
         return;
     };
 
-    // Total ordering invariant (`OD-8`).
+    // Total ordering invariant across OpenType OS/2 embedding tiers.
     assert!(Os2EmbedPolicy::Installable < Os2EmbedPolicy::Editable);
     assert!(Os2EmbedPolicy::Editable < Os2EmbedPolicy::PreviewAndPrint);
     assert!(Os2EmbedPolicy::PreviewAndPrint < Os2EmbedPolicy::Restricted);
@@ -2737,7 +2737,7 @@ fn wave4e_os2_embed_policy_matrix_and_ttc_most_restrictive() {
 }
 
 #[test]
-fn wave4e_typst_bundle_policy_separation_and_isolated_compile_parity() {
+fn typst_bundle_policy_separation_and_isolated_compile_parity() {
     use std::collections::HashMap;
     use std::io::Read;
 
@@ -2817,7 +2817,7 @@ fn wave4e_typst_bundle_policy_separation_and_isolated_compile_parity() {
     session.add_user_font_bytes("PrevCustom-Regular.ttf", preview_user_ttf.clone());
     session.load_project_archive(&seed_archive).unwrap();
 
-    // 1. Policy separation (`OD-8`):
+    // 1. Embedding policy separation between `.quire` archives and Typst source bundles:
     //    - PreviewAndPrint user font: `.quire` embeds unconditionally, Typst `.zip` skips (`LicenseNotEditable`).
     session
         .set_typography(
@@ -3150,7 +3150,7 @@ fn typst_bundle_preserves_literal_assets_prose_surfaces_bad_assets_and_lists_mis
         panic!("expected ManuscriptExported");
     };
 
-    // W4E-15: corrupt image must surface UnreadableImage instead of silently discarding bad_assets.
+    // Corrupt image must surface UnreadableImage instead of silently discarding bad_assets.
     assert!(
         structured_warnings.iter().any(|w| matches!(
             &w.detail,
@@ -3171,7 +3171,7 @@ fn typst_bundle_preserves_literal_assets_prose_surfaces_bad_assets_and_lists_mis
         .read_to_string(&mut readme)
         .unwrap();
 
-    // W4E-10: literal prose containing `"/assets/a0001.png"` must stay intact while real image uses `assets/a0001.png`.
+    // Literal prose containing `"/assets/a0001.png"` must stay intact while real image uses `assets/a0001.png`.
     assert!(
         main_typ
             .contains(r#"Literal path \"/assets/a0001.png\" must never be rewritten in prose."#),
@@ -3182,7 +3182,7 @@ fn typst_bundle_preserves_literal_assets_prose_surfaces_bad_assets_and_lists_mis
         "prepared image must be emitted directly with relative assets/ prefix:\n{main_typ}"
     );
 
-    // W4E-19: referenced-but-not-loaded font family must be listed explicitly in README.txt.
+    // Referenced-but-not-loaded font family must be listed explicitly in README.txt.
     assert!(
         readme.contains("Unloaded Missing Serif (not loaded in session)"),
         "README.txt must list referenced-but-not-loaded font families:\n{readme}"
@@ -3354,7 +3354,7 @@ fn remove_custom_asset_keeps_referenced_ornament_pinned_and_archive_valid() {
         .expect("saved archive with pinned ornament must reopen cleanly");
 
     // After unlinking from layout, the undo snapshot still references `fleuron`, so removal keeps
-    // its bytes pinned (`R2A-04`) and undoing the unlink still exports a valid reloadable archive.
+    // its bytes pinned and undoing the unlink still exports a valid reloadable archive.
     session
         .set_typography(
             1,
@@ -3410,7 +3410,7 @@ fn part_intro_prose_emits_divider_once_before_intro_and_mislabeled_png_compiles(
         &proj.image_overrides,
     );
 
-    // R2-08: `Part One` divider must appear ONCE, strictly BEFORE `INTROPROSE`, and never
+    // `Part One` divider must appear ONCE, strictly BEFORE `INTROPROSE`, and never
     // be repeated as a chapter heading or second divider before `Chapter 1`.
     let part_divider_tag = "#heading(level: 1)[#\"Part One\";] <quire-part-heading>";
     let part_divider_positions: Vec<_> = typ.match_indices(part_divider_tag).collect();
@@ -3429,7 +3429,7 @@ fn part_intro_prose_emits_divider_once_before_intro_and_mislabeled_png_compiles(
         "Part One intro prose must not print a duplicate chapter heading:\n{typ}"
     );
 
-    // R2-09: PNG bytes labeled as image/jpeg canonicalize to image/png and compile cleanly.
+    // PNG bytes labeled as image/jpeg canonicalize to image/png and compile cleanly.
     const PNG_1X1: &[u8] = &[
         0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, b'I', b'H', b'D',
         b'R', 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90,

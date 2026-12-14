@@ -301,7 +301,7 @@ pub(super) fn parse_drawing<R: Read + std::io::Seek>(
                     &mut found_svg_blip_rel,
                 )?;
                 if local_name(e.name().into_inner()) == b"txbxContent" {
-                    // Drop text box contents cleanly per OD-3.
+                    // Drop text box contents cleanly instead of flattening floating callouts into body prose.
                     skip_subtree(reader, depth, ctx.part_path, ctx.content_budget)?;
                 }
             }
@@ -348,7 +348,7 @@ pub(super) fn parse_drawing<R: Read + std::io::Seek>(
         return Ok(());
     }
     // Prefer vector `<asvg:svgBlip>` over raster `<a:blip>` fallback when both are present,
-    // automatically falling back to `<a:blip>` if the SVG is linked, missing, or invalid (`W4E-09`).
+    // automatically falling back to `<a:blip>` if the SVG is linked, missing, or invalid.
     let mut imported_image = false;
     let has_raster_fallback = found_blip_rel.is_some();
     if let Some((svg_rel_id, svg_is_link)) = found_svg_blip_rel {

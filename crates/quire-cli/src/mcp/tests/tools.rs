@@ -1033,7 +1033,7 @@ fn build_minimal_docx(title: &str, chapters: &[(&str, &str)]) -> Vec<u8> {
 }
 
 #[test]
-fn mcp_wave4d_docx_combine_http_stored_bundle_and_append_manuscript() {
+fn mcp_docx_combine_http_stored_bundle_and_append_manuscript() {
     use super::encode_base64;
     use std::io::{Cursor, Write as _};
     use zip::write::SimpleFileOptions;
@@ -1224,7 +1224,7 @@ fn mcp_wave4d_docx_combine_http_stored_bundle_and_append_manuscript() {
         .expect_err("append_manuscript must fail on PDF");
     assert_eq!(pdf_append_err.structured.code, "unsupported_for_pdf");
 
-    // 6. W4D-13: Missing filename on base64 DOCX in `files[]` sniffs cleanly by magic bytes,
+    // 6. Missing filename on base64 DOCX in `files[]` sniffs cleanly by magic bytes,
     //    and missing upload_id preserves its original structured error code (not `invalid_input`).
     let anon_docx_report = srv
         .dispatch_tool(
@@ -1263,7 +1263,7 @@ fn mcp_wave4d_docx_combine_http_stored_bundle_and_append_manuscript() {
 }
 
 #[test]
-fn mcp_wave4e_export_manuscript_http_stdio_and_pdf_gating() {
+fn mcp_export_manuscript_http_stdio_and_pdf_gating() {
     use super::encode_base64;
 
     let (tmp, host) = temp_mcp_host("wave4e-export");
@@ -2004,7 +2004,7 @@ fn mcp_preview_chapter_inline_svg_skips_file_store_writes() {
     )
     .expect("import md");
 
-    // R4-06: inline SVG preview over HTTP returns inline markup and MUST NOT write files into FileStore.
+    // Inline SVG preview over HTTP returns inline markup and MUST NOT write files into FileStore.
     let inline_res = srv
         .dispatch_tool(
             "preview_chapter",
@@ -2021,7 +2021,7 @@ fn mcp_preview_chapter_inline_svg_skips_file_store_writes() {
     assert_eq!(
         files.revoke_session("quire-test"),
         0,
-        "R4-06: inline_svg=true preview must not write temp files into FileStore"
+        "inline_svg=true preview must not write temp files into FileStore"
     );
 
     // Non-inline SVG preview over HTTP still writes downloadable SVG files into FileStore.

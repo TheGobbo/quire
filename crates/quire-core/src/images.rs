@@ -57,7 +57,7 @@ pub enum ImageHeldBy {
     MinimumSize,
 }
 
-/// One DPI threshold mark reported in `ImageLimits` (`IL-R1`), highest DPI first.
+/// One DPI threshold mark reported in `ImageLimits`, highest DPI first.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 pub struct ImageDpiMark {
@@ -72,7 +72,7 @@ pub struct ImageDpiMark {
     pub is_cap: bool,
 }
 
-/// Resolution and geometry limit marks computed by the core for an illustration (`IL-R1`).
+/// Resolution and geometry limit marks computed by the core for an illustration.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 pub struct ImageLimits {
@@ -118,7 +118,7 @@ pub enum ImageRole {
     DropCap,
 }
 
-/// One figure occurrence of a book illustration, carrying its own source/override caption (`R2-04`).
+/// One figure occurrence of a book illustration, carrying its own source/override caption.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 pub struct ImageOccurrenceCaption {
@@ -156,7 +156,7 @@ pub struct ImageDiagnostic {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
     pub used_in_node_ids: Vec<NodeId>,
-    /// Every figure occurrence of this illustration in reading order with its own caption (`R2-04`).
+    /// Every figure occurrence of this illustration in reading order with its own caption.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
     pub occurrences: Vec<ImageOccurrenceCaption>,
@@ -204,15 +204,15 @@ pub struct ImageDiagnostic {
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub note: Option<String>,
     /// Export filename written by `"Download all"` (`export_book_assets_zip`), populated by
-    /// `inspect_images` for book illustrations (`IL-R3`).
+    /// `inspect_images` for book illustrations.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub export_name: Option<String>,
-    /// First 1-based page where this image prints, populated in compiled diagnostics (`CI-3`).
+    /// First 1-based page where this image prints, populated in compiled diagnostics.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub page: Option<usize>,
-    /// DPI limit marks and column/page-height geometry ceilings (`IL-R1`), populated for
+    /// DPI limit marks and column/page-height geometry ceilings, populated for
     /// book illustrations.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
@@ -225,7 +225,7 @@ pub struct ImageDiagnostic {
     pub structured_warnings: Vec<StructuredWarning>,
 }
 
-/// Per-row outcome computed by the core during staged batch illustration replacement (`IL-R2`).
+/// Per-row outcome computed by the core during staged batch illustration replacement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
@@ -278,7 +278,7 @@ pub struct AssetBatchRow {
     pub mime: Option<String>,
 }
 
-/// Summary and per-row report returned by `stage_book_asset_batch` (`IL-R2`).
+/// Summary and per-row report returned by `stage_book_asset_batch`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 pub struct AssetBatchStageReport {
@@ -305,7 +305,7 @@ pub struct AssetBatchStageReport {
     pub rows: Vec<AssetBatchRow>,
 }
 
-/// Result returned by `apply_book_asset_batch` (`IL-R2`).
+/// Result returned by `apply_book_asset_batch`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 pub struct AssetBatchApplyReport {
@@ -668,7 +668,7 @@ fn round3_opt(v: Option<f64>) -> Option<f64> {
     v.map(|x| (x * 1000.0).round() / 1000.0)
 }
 
-/// Computes core resolution and geometry limit marks (`IL-R1`) from the exact same DPI
+/// Computes core resolution and geometry limit marks from the exact same DPI
 /// thresholds and box math as `classify_dpi` and `effective_inline_box_mm`.
 pub fn compute_image_limits(
     raster_px: Option<(u32, u32)>,
@@ -983,7 +983,7 @@ impl From<ImageRejection> for SessionError {
 }
 
 /// Validates image bytes, sniffs canonical MIME from content (never trusting extension/MIME
-/// alone), enforces `MAX_IMAGE_ASSET_BYTES`, and decodes intrinsic dimensions in one pass (`BP-11`).
+/// alone), enforces `MAX_IMAGE_ASSET_BYTES`, and decodes intrinsic dimensions in one pass.
 pub fn validate_and_decode_image_asset(
     mime_hint: &str,
     bytes: &[u8],
@@ -1231,7 +1231,7 @@ pub fn inspect_image_with_caption(
     inspect_image_with_occurrences(asset_id, asset, spec, layout, source_caption, Vec::new())
 }
 
-/// Inspects an image asset with its per-figure occurrences attached (`R2-04`).
+/// Inspects an image asset with its per-figure occurrences attached.
 pub fn inspect_image_with_occurrences(
     asset_id: &AssetId,
     asset: &Asset,
@@ -1721,7 +1721,7 @@ pub fn collect_source_captions(blocks: &[Block], out: &mut BTreeMap<AssetId, Opt
     }
 }
 
-/// Collects every figure occurrence of every referenced image in `node` in reading order (`R2-04`).
+/// Collects every figure occurrence of every referenced image in `node` in reading order.
 pub fn collect_image_occurrences(
     node: &LiteraryNode,
     overrides: &BTreeMap<AssetId, ImageSpec>,
@@ -2169,7 +2169,7 @@ fn collect_referenced_book_asset_ids<'a>(
 }
 
 /// Computes the deterministic, collision-free ZIP export filename for every asset in `work.assets`
-/// in reading-order-first sequence (`IL-R3`). Shared by `export_book_assets_zip` and `inspect_images`.
+/// in reading-order-first sequence. Shared by `export_book_assets_zip` and `inspect_images`.
 pub fn compute_book_asset_export_names(work: &Work) -> Vec<(AssetId, String)> {
     let mut ordered_ids: Vec<&AssetId> = Vec::with_capacity(work.assets.len());
     let mut seen: BTreeSet<&AssetId> = BTreeSet::new();
@@ -2375,7 +2375,7 @@ mod tests {
             "application/octet-stream"
         );
 
-        // R2-09: mislabeled image MIME (PNG bytes declared as image/jpeg) canonicalizes from magic bytes.
+        // Mislabeled image MIME (PNG bytes declared as image/jpeg) canonicalizes from magic bytes.
         assert_eq!(sanitize_mime_type("image/jpeg", PNG_MAGIC), "image/png");
         assert_eq!(
             sanitize_mime_type("application/octet-stream", PNG_MAGIC),

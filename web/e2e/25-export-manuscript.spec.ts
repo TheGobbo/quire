@@ -33,7 +33,7 @@ function expectCleanAudit(report: AuditReport, label: string) {
   expect(report.runtimeErrors, `${label} errors`).toEqual([]);
 }
 
-test.describe('Wave 4E: Exit Doors manuscript export (EPUB, DOCX, Markdown, Typst)', () => {
+test.describe('Exit Doors manuscript export (EPUB, DOCX, Markdown, Typst)', () => {
   test('exports all 4 formats from ribbon and Command Palette, verifies archives, and surfaces Export Report + Copy', async ({
     page,
     context,

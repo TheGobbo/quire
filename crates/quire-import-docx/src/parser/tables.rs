@@ -17,8 +17,8 @@ use crate::opc::{attr_value, local_name, skip_subtree};
 use crate::styles::parse_ooxml_bool;
 
 /// Parses a top-level `w:tbl` into `Block::Table { headers, rows }`, enforcing `MAX_TABLE_COLUMNS = 64`,
-/// collecting embedded cell images into `out_images` (`W4D-04`), and billing rendered row footprints
-/// against `ImportContentBudget` without padding ragged rows in memory (`W4D-23`).
+/// collecting embedded cell images into `out_images`, and billing rendered row footprints
+/// against `ImportContentBudget` without padding ragged rows in memory.
 pub(super) fn parse_table<R: Read + std::io::Seek>(
     reader: &mut Reader<&[u8]>,
     depth: &mut usize,
@@ -96,7 +96,7 @@ pub(super) fn parse_table<R: Read + std::io::Seek>(
     }
 
     // Image-only tables (zero text in every cell, images extracted to `out_images`) do not emit
-    // an empty ruled `Block::Table` (`L-7`).
+    // an empty ruled `Block::Table`.
     let has_any_cell_content = raw_rows
         .iter()
         .any(|(_, row)| row.iter().any(|cell| !cell.is_empty()));
@@ -119,7 +119,7 @@ pub(super) fn parse_table<R: Read + std::io::Seek>(
             row.truncate(MAX_TABLE_COLUMNS);
             is_complex = true;
         }
-        // Bill rendered column footprint without allocating padded empty cells for short ragged rows (`W4D-23`).
+        // Bill rendered column footprint without allocating padded empty cells for short ragged rows.
         ctx.content_budget.add_inlines(max_cols.max(1))?;
     }
 
@@ -341,7 +341,7 @@ fn parse_table_cell<R: Read + std::io::Seek>(
     }
     let cleaned = trim_inlines(merge_inlines(joined));
     if !cleaned.is_empty() {
-        // Footnote references are already billed pre-clone in `parse_run` (`W4D-01`).
+        // Footnote references are already billed pre-clone in `parse_run`.
         ctx.content_budget
             .add_inlines(count_non_footnote_inline_nodes(&cleaned))?;
         let non_note_plain = inlines_plain_text_without_footnotes(&cleaned);

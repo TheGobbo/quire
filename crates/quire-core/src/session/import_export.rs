@@ -314,7 +314,7 @@ impl QuireSession {
         })
     }
 
-    /// Combines multiple literary manuscript files in order into a fresh active project (`Wave 4D`).
+    /// Combines multiple literary manuscript files in order into a fresh active project.
     /// Parses, merges, and drops one file at a time under ONE shared `ImportContentBudget` and ONE
     /// shared `ZipBudget`, rejecting `.pdf` and `.quire` files cleanly.
     pub fn import_manuscripts_with_registry(
@@ -339,7 +339,7 @@ impl QuireSession {
     }
 
     /// Combines a fallible stream of literary manuscript files one at a time into a fresh active
-    /// project (`Wave 4D`) without buffering all inputs simultaneously in RAM.
+    /// project without buffering all inputs simultaneously in RAM.
     pub fn import_manuscripts_stream_with_registry(
         &mut self,
         registry: &ImporterRegistry,
@@ -394,7 +394,7 @@ impl QuireSession {
     }
 
     /// Appends a single literary manuscript onto the open project WITHOUT renumbering any
-    /// pre-existing `NodeId` or `NodeId`-keyed binding, in one undoable asset-delta step (`Wave 4D`).
+    /// pre-existing `NodeId` or `NodeId`-keyed binding, in one undoable asset-delta step.
     pub fn append_manuscript_with_registry(
         &mut self,
         registry: &ImporterRegistry,
@@ -445,7 +445,7 @@ impl QuireSession {
                 Ok(d) => d,
                 Err(err) => {
                     // Roll back cleanly via `before_snap` without bumping `state_version`,
-                    // invalidating compiled caches, or clearing `staged_asset_batch` (`W4D-05`, `L-2`).
+                    // invalidating compiled caches, or clearing `staged_asset_batch`.
                     let _ = self.apply_snapshot_to_project(before_snap);
                     return Err(err);
                 }
@@ -610,7 +610,7 @@ impl QuireSession {
 
     /// Shared tier-shadowing and face-selection engine (`user_fonts > archive_fonts > system_fonts
     /// > bundled`) used by BOTH `.quire` archive export (`PreviewAndPrint`, user/archive unchecked)
-    /// and Typst source `.zip` export (`Editable`, checking all tiers per `OD-8`).
+    /// and Typst source `.zip` export (`Editable`, checking all tiers).
     fn select_export_fonts(
         &self,
         ref_families: &HashSet<String>,
@@ -1209,7 +1209,7 @@ impl QuireSession {
     }
 
     /// Exports the active literary manuscript as Clean EPUB 3.3, Styled `.docx`, Clean Markdown
-    /// (`.md` or `.zip` with images), or a self-contained Typst source bundle `.zip` (`Wave 4E`).
+    /// (`.md` or `.zip` with images), or a self-contained Typst source bundle `.zip`.
     /// Rejects pre-typeset PDF projects with [`SessionError::UnsupportedForPdf`].
     pub fn export_manuscript(
         &mut self,

@@ -513,7 +513,7 @@ impl WasmQuireSession {
 
     /// Combines multiple literary manuscripts in order from one concatenated byte buffer +
     /// manifest (`[{ filename, byte_offset, byte_len }]`), streaming one file at a time into
-    /// `QuireSession::import_manuscripts_stream_with_registry` (`Wave 4D`).
+    /// `QuireSession::import_manuscripts_stream_with_registry`.
     pub fn import_manuscripts(
         &mut self,
         manifest_json: &str,
@@ -576,8 +576,7 @@ impl WasmQuireSession {
         serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
-    /// Appends one literary manuscript onto the open project without renumbering existing nodes
-    /// (`Wave 4D`).
+    /// Appends one literary manuscript onto the open project without renumbering existing nodes.
     pub fn append_manuscript_named(
         &mut self,
         filename: &str,
@@ -731,7 +730,7 @@ impl WasmQuireSession {
     }
 
     /// Exports the active literary manuscript as Clean EPUB 3.3, Styled `.docx`, Clean Markdown
-    /// (`.md` or `.zip` with images), or a self-contained Typst source bundle `.zip` (`Wave 4E`).
+    /// (`.md` or `.zip` with images), or a self-contained Typst source bundle `.zip`.
     pub fn export_manuscript(&mut self, options_json: &str) -> Result<JsValue, JsValue> {
         let args: ExportManuscriptArgs = parse_json_with_path(options_json)?;
         let res = self.inner.export_manuscript(&args).map_err(session_err)?;
@@ -740,7 +739,7 @@ impl WasmQuireSession {
         Ok(create_manuscript_export_result(&report_json, &res.bytes))
     }
 
-    /// Stages a literary manuscript replacement and returns the exact dry-run report (`Wave 4F`).
+    /// Stages a literary manuscript replacement and returns the exact dry-run report.
     pub fn stage_replace_manuscript(
         &mut self,
         filename: &str,

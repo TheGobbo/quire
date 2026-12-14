@@ -104,7 +104,7 @@ pub const TOC_DEPTH_MIN: usize = 1;
 pub const TOC_DEPTH_MAX: usize = 3;
 pub const TOC_DEPTH_DEFAULT: usize = 1;
 
-// ---- Nudge & Chapter Override bounds (CI-1 unified range, zero silent clamp) ----
+// ---- Nudge & Chapter Override bounds (unified range, zero silent clamp) ----
 pub const NUDGE_MIN_LEADING_PT: f64 = 0.0;
 pub const NUDGE_MAX_LEADING_PT: f64 = 1.2;
 pub const NUDGE_DEFAULT_LEADING_PT: f64 = 0.5;
@@ -155,7 +155,7 @@ pub const MAX_ADDED_PAGE_NAME_CHARS: usize = 120;
 pub const MAX_ADDED_PAGE_TEXT_CHARS: usize = 4_000;
 pub const MAX_ADDED_PAGE_SOURCE_CHARS: usize = 300;
 
-// ---- Edit Proofing bounds (ED-10) ----
+// ---- Edit Proofing bounds ----
 pub const MAX_FIND_REPLACE_CHARS: usize = 4_096;
 
 // ---- Import bounds ----

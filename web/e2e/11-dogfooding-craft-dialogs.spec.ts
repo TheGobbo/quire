@@ -89,7 +89,7 @@ const FULL_PAGE_SVG = Buffer.from(
   'utf8',
 );
 
-test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
+test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
   test('Exclude Boilerplate disables once excluded, excluded banner dismisses while staying in Craft Inspector, and rapid Hyphenate clicks stay responsive', async ({
     page,
   }) => {
@@ -429,7 +429,7 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
     await page.getByTestId('settings-dialog').getByRole('button', { name: 'Close' }).click();
   });
 
-  test('Wave 1 invariants: natural-DPI cap survives Width % lowering, low-res Title artwork warns everywhere, and pre-compile/TOC estimates match compiled counts', async ({
+  test('natural-DPI cap survives Width % lowering, low-res Title artwork warns everywhere, and pre-compile/TOC estimates match compiled counts', async ({
     page,
   }) => {
     await openStudio(page, { width: 1280, height: 800 });
@@ -558,7 +558,7 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
     await page.getByTestId('typeset-craft-dialog').getByRole('button', { name: 'Close' }).click();
   });
 
-  test('Wave 3B invariants: unified warning counts, Layout & Binding handoff, and consistent 200+ DPI threshold copy', async ({
+  test('unified warning counts, Layout & Binding handoff, and consistent 200+ DPI threshold copy', async ({
     page,
   }) => {
     await openStudio(page, { width: 1280, height: 800 });

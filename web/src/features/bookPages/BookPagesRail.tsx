@@ -152,7 +152,7 @@ export function useBookPagesRail({
     return () => document.removeEventListener('pointerdown', onPointerDown, true);
   }, [addPopoverOpen, isPhone, closeAddPopover]);
 
-  // Single-flight dry run for the Add popover impact line (BP-6)
+  // Single-flight dry run for the Add popover impact line
   const dryRun = useSingleFlightDryRun<AddedPage[], TypographyPreviewReport | null>({
     generation: projectGen,
     execute: async (nextAddedPages) => {

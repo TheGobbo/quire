@@ -1,4 +1,4 @@
-//! Wave 4E Clean EPUB 3.3 export + round-trip invariant suite (`OD-5`, `OD-10` Option A).
+//! Clean EPUB 3.3 export and round-trip invariant suite.
 
 use std::io::{Cursor, Read};
 
@@ -209,7 +209,7 @@ fn epub_export_round_trips_rich_corpus_hierarchy_heuristics_and_images() {
     let svg_id = assets.insert("crest.svg", "image/svg+xml", svg_bytes.clone());
     let hidden_id = assets.insert("hidden.png", "image/png", hidden_png.clone());
 
-    // Build a comprehensive mixed-depth + 3-tier corpus covering every OD-5 & OD-10 edge case.
+    // Build a comprehensive mixed-depth + 3-tier corpus covering nested hierarchy and media edge cases.
     let work = Work {
         metadata: WorkMetadata {
             title: "Wave 4E Proof Anthology".into(),
@@ -1017,7 +1017,7 @@ fn epub_unlinked_spine_item_inherits_active_nav_container() {
 
 #[test]
 fn epub_deep_large_nav_containers_with_10k_entries_import_fast_and_bounded() {
-    // H-1 regression: 8 nested <span epub:type="part"> containers each with a 16 KiB title
+    // 8 nested <span epub:type="part"> containers each with a 16 KiB title
     // (including multibyte UTF-8 characters across the 512-byte boundary) and 10,000 leaf <a>
     // entries must import quickly with bounded memory and capped container titles (<= 512 B).
     let opf = r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -1086,7 +1086,7 @@ fn epub_deep_large_nav_containers_with_10k_entries_import_fast_and_bounded() {
 
 #[test]
 fn epub_single_spine_fragment_split_places_unmatched_intro_inside_typed_nav_container() {
-    // L-1 regression: single-spine-file EPUB using fragment splits with a typed nav container
+    // Single-spine-file EPUB using fragment splits with a typed nav container
     // linked to the unfragmented file must keep the intro prose on that container rather than
     // dropping it at root beside an empty duplicate container.
     let opf = r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -1188,7 +1188,7 @@ fn epub_third_party_epub_type_without_quire_chapter_title_does_not_override_heur
     use std::io::Write;
     use zip::write::SimpleFileOptions;
 
-    // L-2 regression: third-party EPUBs (such as Standard Ebooks `<section epub:type="part">`
+    // Third-party EPUBs (such as Standard Ebooks `<section epub:type="part">`
     // divider pages or lightbox wrappers tagged with `epub:type="bodymatter chapter"`) without
     // `<h1 class="quire-chapter-title">` must NOT override `classify_node` / lightbox heuristics.
     let opf = r#"<?xml version="1.0" encoding="UTF-8"?>

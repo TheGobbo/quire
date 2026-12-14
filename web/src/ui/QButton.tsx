@@ -147,7 +147,7 @@ export function QButton({
       data-testid={testId}
       data-q-slot="button"
       data-q-variant={effectiveVariant}
-      data-q-dialog-dismiss={dialogDismiss ? '' : undefined}
+      data-q-dialog-exit={dialogDismiss ? '' : undefined}
       data-agent-confirm={agentConfirm}
       className={cls}
       onClick={handleClick}

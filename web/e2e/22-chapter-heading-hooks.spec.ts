@@ -101,7 +101,7 @@ async function cleanupUploadedOrnaments(
   await expect(assetsDialog).toBeHidden();
 }
 
-test.describe('Wave 4B: Book-Wide Chapter Heading Craft Hooks', () => {
+test.describe('Book-Wide Chapter Heading Craft Hooks', () => {
   test('ornament upload, live preview alignment/position/height, DPI badge, Inspector jump, compile spread, and Reset Defaults', async ({
     page,
   }, testInfo) => {

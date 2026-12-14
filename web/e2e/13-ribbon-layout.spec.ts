@@ -48,8 +48,16 @@ function measureTab(page: Page, tab: string): Promise<TabMetrics> {
     const toolbar = document.querySelector<HTMLElement>(`[data-testid="ribbon-panel-${tabId}"]`)!;
     const rect = (el: Element) => el.getBoundingClientRect();
     const rootStyle = getComputedStyle(document.documentElement);
-    const btnW = parseFloat(rootStyle.getPropertyValue('--q-ribbon-btn-w')) || 92;
-    const btnWWide = parseFloat(rootStyle.getPropertyValue('--q-ribbon-btn-w-wide')) || 104;
+    const readTokenPx = (name: string) => {
+      const raw = rootStyle.getPropertyValue(name).trim();
+      const px = Number.parseFloat(raw);
+      if (!Number.isFinite(px) || px <= 0) {
+        throw new Error(`Missing or invalid ribbon CSS token ${name}: ${JSON.stringify(raw)}`);
+      }
+      return px;
+    };
+    const btnW = readTokenPx('--q-ribbon-btn-w');
+    const btnWWide = readTokenPx('--q-ribbon-btn-w-wide');
     const commands = [
       ...toolbar.querySelectorAll<HTMLElement>(
         '[data-q-slot="button"][data-q-variant="ribbon"], [data-q-slot="button"][data-q-variant="ribbonPrimary"]',

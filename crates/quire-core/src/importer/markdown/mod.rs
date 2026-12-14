@@ -32,7 +32,7 @@ const MAX_HTML_TAG_NAME_BYTES: usize = 16;
 /// Deterministic CommonMark book-subset importer (`.md`, `.markdown`).
 ///
 /// Pure Rust `std` parser with linear-time scanning, explicit YAML frontmatter support, ATX &
-/// Setext headings with prose-guarded two-tier `#` Parts + `##` Chapters splitting (`F-2`),
+/// Setext headings with prose-guarded two-tier `#` Parts + `##` Chapters splitting,
 /// manuscript tab-indented paragraphs as prose, GFM tables, footnotes, inline HTML book subset
 /// (`<sup>`, `<sub>`, `<br>`, `<em>`/`<i>`, `<strong>`/`<b>`, `<ruby><rt>`), `^sup^`/`~sub~`/
 /// `~~strike~~`, and strict offline image handling (zero host filesystem reads).
@@ -384,7 +384,7 @@ mod tests {
 
     #[test]
     fn markdown_flat_chapters_with_subheadings_do_not_shatter_into_parts() {
-        // F-2 prose guard: `# Chapter` + direct prose + `## Subheading` MUST stay flat chapters!
+        // Prose guard: `# Chapter` + direct prose + `## Subheading` MUST stay flat chapters!
         let md = r#"---
 title: "The Flat Press"
 authors:
@@ -726,7 +726,7 @@ Third body paragraph.
         assert_eq!(work.tree[1].title, "Second");
 
         // Malformed frontmatter between `---` fences warns AND returns 0 so manuscript text
-        // between a leading `---` and a later `---` scene break is never silently dropped (P5-02).
+        // between a leading `---` and a later `---` scene break is never silently dropped.
         let bad_fm = "---\ntitle: Broken\nnot valid yaml line\n---\n\n# Chapter 1\n\nBody.\n";
         let bad_work = import_md(Some("bad.md"), bad_fm).unwrap();
         assert!(
@@ -774,7 +774,7 @@ Third body paragraph.
             Some(SourceWritingMode::HorizontalRtl)
         );
 
-        // R2-13: explicit `dir:` and `direction:` frontmatter keys (rtl, ltr, vertical-rl).
+        // Explicit `dir:` and `direction:` frontmatter keys (rtl, ltr, vertical-rl).
         for key in ["dir", "direction"] {
             let md = format!("---\ntitle: ספר\n{key}: rtl\n---\n\n# פרק א\n\nשלום.\n");
             let w = MarkdownImporter.import(md.as_bytes()).unwrap();
@@ -920,7 +920,7 @@ Third body paragraph.
     fn markdown_gfm_table_caps_columns_bills_rows_and_preserves_cell_images() {
         use base64::Engine as _;
 
-        // 1,000-column header + 10,000 `|` rows (W4C-02): must stay bounded in memory, cap at 64
+        // 1,000-column header + 10,000 `|` rows: must stay bounded in memory, cap at 64
         // columns with typed warning, and NOT pad short `|` rows with empty Vecs.
         let header = format!("|{}|", vec!["h"; 1000].join("|"));
         let delim = format!("|{}|", vec!["-"; 1000].join("|"));
@@ -972,7 +972,7 @@ Third body paragraph.
             .expect_err("table exceeding inline cell budget must be rejected");
         assert!(err.to_string().contains("exceeds import content limit"));
 
-        // Embedded `data:` image inside a table cell must be preserved rather than discarded (W4C-18).
+        // Embedded `data:` image inside a table cell must be preserved rather than discarded.
         let png_b64 = base64::engine::general_purpose::STANDARD.encode(MINIMAL_PNG);
         let img_table = format!(
             "| Col | Plate |\n| --- | --- |\n| One | ![Cell Fig](data:image/png;base64,{png_b64}) |\n"
@@ -990,7 +990,7 @@ Third body paragraph.
 
     #[test]
     fn markdown_mixed_flat_chapters_stay_flat_and_yaml_block_scalars_preserve_frontmatter() {
-        // W4C-05: 4 `#` chapters (2 with direct prose + `##` subheading, 2 pure containers) MUST
+        // Four `#` chapters (2 with direct prose + `##` subheading, 2 pure containers) MUST
         // stay a flat 4-chapter book rather than shattering into Parts.
         let mixed_md = r#"---
 title: Mixed Flat Book
@@ -1032,7 +1032,7 @@ Details for chapter 3.
 Chapter 4 also starts straight with a subheading.
 "#;
         let work = import_md(Some("mixed.md"), mixed_md).unwrap();
-        // W4C-07: YAML block scalars must preserve frontmatter cleanly with zero malformed warnings!
+        // YAML block scalars must preserve frontmatter cleanly with zero malformed warnings.
         assert_eq!(work.metadata.title, "Mixed Flat Book");
         assert_eq!(work.metadata.authors, vec!["Jane Binder"]);
         assert!(
@@ -1043,7 +1043,7 @@ Chapter 4 also starts straight with a subheading.
             "YAML block scalars must not emit malformed frontmatter warning: {:?}",
             work.import_warnings
         );
-        // W4C-05: Flat 4-chapter book, ZERO Parts!
+        // Flat 4-chapter book with zero Parts.
         assert_eq!(work.tree.len(), 4);
         assert!(work.tree.iter().all(|n| n.kind == NodeKind::Chapter));
         assert!(work.tree.iter().all(|n| n.children.is_empty()));
@@ -1057,7 +1057,7 @@ Chapter 4 also starts straight with a subheading.
             })
         )));
 
-        // W4C-15: Truncated Markdown title must use format-neutral wording (never "EPUB").
+        // Truncated Markdown title must use format-neutral wording (never "EPUB").
         let long_title = "T".repeat(MAX_TITLE_CHARS + 25);
         let long_md = format!("---\ntitle: {long_title}\n---\n\n# Chapter 1\n\nText.\n");
         let long_work = import_md(Some("long.md"), &long_md).unwrap();
@@ -1069,7 +1069,7 @@ Chapter 4 also starts straight with a subheading.
     }
 
     #[test]
-    fn markdown_n1_n2_n4_linear_delimiter_runs_ruby_scans_and_pipe_lines() {
+    fn markdown_linear_delimiter_runs_ruby_scans_and_pipe_lines() {
         use std::time::{Duration, Instant};
 
         let run_budgeted = |label: &str, md: &str, expect_steps: bool| -> (Work, usize, Duration) {
@@ -1104,7 +1104,7 @@ Chapter 4 also starts straight with a subheading.
             (work, steps, elapsed)
         };
 
-        // N1: 200,000 repeated `*` and `_` runs must scan in linear charged steps and < 200 ms.
+        // 200,000 repeated `*` and `_` runs must scan in linear charged steps and < 200 ms.
         let star_run = format!("a{}", "*".repeat(200_000));
         let under_run = format!("a{}", "_".repeat(200_000));
         let bare_under = "_".repeat(200_000);
@@ -1116,10 +1116,10 @@ Chapter 4 also starts straight with a subheading.
         };
 
         for (label, md, expect_steps) in [
-            ("N1 a + 200k *", &star_run, true),
-            ("N1 a + 200k _", &under_run, true),
-            ("N1 bare 200k _", &bare_under, false),
-            ("N1 bare 200k *", &bare_star, false),
+            ("a + 200k *", &star_run, true),
+            ("a + 200k _", &under_run, true),
+            ("bare 200k _", &bare_under, false),
+            ("bare 200k *", &bare_star, false),
         ] {
             let (work, _, elapsed) = run_budgeted(label, md, expect_steps);
             assert!(!work.tree.is_empty(), "{label} produced empty tree");
@@ -1129,7 +1129,7 @@ Chapter 4 also starts straight with a subheading.
             );
         }
 
-        // N2: `<ruby>` / `<rt>` / `<rp>` stress patterns (both open and closed) must stay linear.
+        // `<ruby>` / `<rt>` / `<rp>` stress patterns (both open and closed) must stay linear.
         let ruby_rt_open = format!("<ruby>{}", "a<rt>b</rt>".repeat(30_000));
         let ruby_rt_closed = format!("<ruby>{}</ruby>", "a<rt>b</rt>".repeat(30_000));
         let ruby_rp_open = format!("<ruby>{}", "a<rp>(".repeat(30_000));
@@ -1141,11 +1141,11 @@ Chapter 4 also starts straight with a subheading.
             Duration::from_millis(100)
         };
         for (label, md) in [
-            ("N2 unclosed ruby + 30k rt", &ruby_rt_open),
-            ("N2 closed ruby + 30k rt", &ruby_rt_closed),
-            ("N2 unclosed ruby + 30k rp", &ruby_rp_open),
-            ("N2 closed ruby + 30k rp", &ruby_rp_closed),
-            ("N2 closed ruby + 30k rt + unclosed rp", &ruby_rt_rp_closed),
+            ("unclosed ruby + 30k rt", &ruby_rt_open),
+            ("closed ruby + 30k rt", &ruby_rt_closed),
+            ("unclosed ruby + 30k rp", &ruby_rp_open),
+            ("closed ruby + 30k rp", &ruby_rp_closed),
+            ("closed ruby + 30k rt + unclosed rp", &ruby_rt_rp_closed),
         ] {
             let (work, _, elapsed) = run_budgeted(label, md, true);
             assert!(!work.tree.is_empty(), "{label} produced empty tree");
@@ -1155,7 +1155,7 @@ Chapter 4 also starts straight with a subheading.
             );
         }
 
-        // N4: two lines of 200,000 `|` must reject GFM table detection immediately without
+        // Two lines of 200,000 `|` must reject GFM table detection immediately without
         // allocating millions of cells.
         let pipe_line = "|".repeat(200_000);
         let t0 = Instant::now();
@@ -1166,7 +1166,7 @@ Chapter 4 also starts straight with a subheading.
             t0.elapsed()
         );
         let pipes_md = format!("{pipe_line}\n{pipe_line}\n");
-        let (pipes_work, _, pipes_elapsed) = run_budgeted("N4 2x200k pipes", &pipes_md, true);
+        let (pipes_work, _, pipes_elapsed) = run_budgeted("2x200k pipes", &pipes_md, true);
         assert!(
             pipes_elapsed < ruby_limit,
             "2x200k pipe lines took {pipes_elapsed:?}"
@@ -1178,8 +1178,8 @@ Chapter 4 also starts straight with a subheading.
     }
 
     #[test]
-    fn markdown_n3_n9_frontmatter_thematic_break_guard_and_block_scalars() {
-        // N3: leading `---` followed by blank line, `# Chapter 1`, prose, and another `---`
+    fn markdown_frontmatter_thematic_break_guard_and_block_scalars() {
+        // Leading `---` followed by blank line, `# Chapter 1`, prose, and another `---`
         // MUST be treated as thematic breaks (never frontmatter) and preserve every block.
         let thematic_md = "---\n\n# Chapter 1\n\nBody text.\n\n---\n\nAfter break.\n";
         let work = import_md(Some("thematic.md"), thematic_md).unwrap();
@@ -1218,7 +1218,7 @@ Chapter 4 also starts straight with a subheading.
         assert_eq!(dh_ch.blocks[0].plain_text(), "Body text.");
         assert_eq!(dh_ch.blocks[1], Block::SceneBreak);
 
-        // N9: YAML block scalars (`title: >-`, `author: |`, `lang: >-`) collect & fold values.
+        // YAML block scalars (`title: >-`, `author: |`, `lang: >-`) collect & fold values.
         let scalar_md = concat!(
             "---\n",
             "title: >-\n",
@@ -1251,7 +1251,7 @@ Chapter 4 also starts straight with a subheading.
     }
 
     #[test]
-    fn markdown_n5_n6_n7_n8_nested_emphasis_wrapped_inlines_link_apostrophe_and_year_lines() {
+    fn markdown_nested_emphasis_wrapped_inlines_link_apostrophe_and_year_lines() {
         let first_para_inlines = |md: &str| -> Vec<Inline> {
             let work = import_md(Some("inline.md"), md).unwrap();
             match &work.tree[0].blocks[0] {
@@ -1260,7 +1260,7 @@ Chapter 4 also starts straight with a subheading.
             }
         };
 
-        // N5: emphasis containing strong with the same delimiter (`*` and `_`).
+        // Emphasis containing strong with the same delimiter (`*` and `_`).
         let expected_em_strong = vec![Inline::Emphasis(vec![
             Inline::Text("italic with ".into()),
             Inline::Strong(vec![Inline::Text("bold".into())]),
@@ -1290,7 +1290,7 @@ Chapter 4 also starts straight with a subheading.
             ])]
         );
 
-        // N6: inlines crossing soft newlines in hard-wrapped paragraphs + explicit hard breaks.
+        // Inlines crossing soft newlines in hard-wrapped paragraphs + explicit hard breaks.
         assert_eq!(
             first_para_inlines("Before *italic\nacross lines* after."),
             vec![
@@ -1348,7 +1348,7 @@ Chapter 4 also starts straight with a subheading.
             ])]
         );
 
-        // N7: apostrophe inside a link URL must not open a title quote or poison later links.
+        // Apostrophe inside a link URL must not open a title quote or poison later links.
         let fable_md = "See [A](https://x.test/Don't_Stop) which isn't good, right) end and [B](https://y.test)";
         let fable_work = import_md(Some("fable.md"), fable_md).unwrap();
         assert_eq!(
@@ -1377,7 +1377,7 @@ Chapter 4 also starts straight with a subheading.
         let qp_work = import_md(Some("qp.md"), quoted_paren).unwrap();
         assert_eq!(qp_work.tree[0].blocks[0].plain_text(), "See A and B");
 
-        // N8: arbitrary `N.` line (`1987.`) must not interrupt a paragraph; `1.` still does.
+        // Arbitrary `N.` line (`1987.`) must not interrupt a paragraph; `1.` still does.
         let year_work = import_md(Some("year.md"), "We moved in\n1987. A great year").unwrap();
         assert_eq!(year_work.tree[0].blocks.len(), 1);
         assert_eq!(
@@ -1399,8 +1399,8 @@ Chapter 4 also starts straight with a subheading.
     }
 
     #[test]
-    fn markdown_p5_frontmatter_trap_entities_and_bundle_roundtrips() {
-        // P5-02: leading `---` + `Key: value` prose + blank line + body prose + scene break `---`
+    fn markdown_frontmatter_trap_entities_and_bundle_roundtrips() {
+        // Leading `---` + `Key: value` prose + blank line + body prose + scene break `---`
         // must preserve ALL manuscript text without dropping anything.
         let trap_md = "---\nWarning: contains themes.\n\nThe opening paragraph of the story PROSE_D.\n\n---\n\nThe second scene PROSE_E.\n";
         let trap_work = import_md(Some("trap.md"), trap_md).unwrap();
@@ -1415,7 +1415,7 @@ Chapter 4 also starts straight with a subheading.
         assert!(all_text.contains("PROSE_D"), "{all_text}");
         assert!(all_text.contains("PROSE_E"), "{all_text}");
 
-        // P5-03: HTML5 named and numeric entities decode cleanly in prose, <sup>/<sub>, and <ruby>,
+        // HTML5 named and numeric entities decode cleanly in prose, <sup>/<sub>, and <ruby>,
         // while backslash-escaped `\&amp;` and inline code stay literal.
         let ent_md = "## Entities\n\nFish &amp; Chips &mdash; &#8220;quoted&#8221; &nbsp;end &#x1F600; &#0; &#xD800; \\&amp; `&amp;` <sup>a&amp;b</sup> <ruby>X&amp;Y<rt>p&lt;q</rt></ruby>.\n";
         let ent_work = import_md(Some("entities.md"), ent_md).unwrap();
@@ -1435,7 +1435,7 @@ Chapter 4 also starts straight with a subheading.
     }
 
     #[test]
-    fn r3a_10_inline_html_comments_flanking_prose_are_never_dropped() {
+    fn inline_html_comments_flanking_prose_are_never_dropped() {
         assert!(is_standalone_html_comment("<!-- editorial note -->"));
         assert!(is_standalone_html_comment("  <!---->  "));
         assert!(!is_standalone_html_comment("<!-->"));
@@ -1464,7 +1464,7 @@ Chapter 4 also starts straight with a subheading.
     }
 
     #[test]
-    fn wave5_r4_markdown_empty_headings_ordered_list_start_and_html_comments() {
+    fn markdown_empty_headings_ordered_list_start_and_html_comments() {
         use crate::export::docx::export_docx;
         use crate::export::epub::export_epub;
         use crate::export::markdown::export_markdown;
@@ -1563,7 +1563,7 @@ Chapter 4 also starts straight with a subheading.
             ["Prologue", "Chapter 1", "Chapter 2"]
         );
 
-        // F2 (b): stray empty `#` before intro in an H2-chaptered book must preserve front matter
+        // A stray empty `#` before intro in an H2-chaptered book must preserve front matter
         // plus all 3 H2 chapters instead of collapsing into one `"Chapter 1"`.
         let stray_before_h2 = concat!(
             "#\n\n",
@@ -1585,7 +1585,7 @@ Chapter 4 also starts straight with a subheading.
             vec!["Chapter One", "Chapter Two", "Chapter Three"]
         );
 
-        // R4-10: ordered list starting at 3 preserves start: Some(3) across Typst, Markdown,
+        // Ordered list starting at 3 preserves start: Some(3) across Typst, Markdown,
         // EPUB, and DOCX exports.
         let list_md = "# Steps\n\n3. Step three\n4. Step four\n";
         let list_work = import_md(Some("steps.md"), list_md).expect("import ordered list");
@@ -1676,7 +1676,7 @@ Chapter 4 also starts straight with a subheading.
             "{num_xml}"
         );
 
-        // R4-15: inline and multi-line HTML comments are stripped while preserving quire:kind,
+        // Inline and multi-line HTML comments are stripped while preserving quire:kind,
         // fenced code, inline code spans, and backslash escapes.
         let comments_md = concat!(
             "# Appendix\n",

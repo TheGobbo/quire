@@ -36,7 +36,7 @@ describe('findRichInlineKinds', () => {
 });
 
 describe('findTouchedPlainSpans', () => {
-  it('detects overlapped ED-7 spans in UTF-16 coordinates and ignores untouched edits', () => {
+  it('detects overlapped plain inline spans in UTF-16 coordinates and ignores untouched edits', () => {
     const spans = [
       { kind: 'ruby' as const, start: 6, end: 8, annotation: 'かんじ' },
       { kind: 'footnote' as const, start: 12, end: 12 },

@@ -817,8 +817,8 @@ fn mcp_tools_list_is_transport_clean_within_byte_budget_and_free_of_ticket_refs(
         }
     }
 
-    // Matches internal tracking/finding IDs in parenthetical refs, e.g. `(BP-11)`, `(`W4D-02`)`,
-    // `(X9-42)`, while allowing standard technical identifiers like `(UTF-8)` or `(SHA-256)`.
+    // Matches internal tracking/finding IDs in parenthetical refs while allowing
+    // standard technical identifiers like `(UTF-8)` or `(SHA-256)`.
     fn find_ticket_ref(text: &str) -> Option<String> {
         const TECH_PREFIXES: &[&str] = &["UTF", "SHA", "ISO", "PDF", "RFC", "CRC", "CSS", "XML"];
         let bytes = text.as_bytes();

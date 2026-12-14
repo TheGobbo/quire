@@ -1,4 +1,4 @@
-//! Book-subset semantic OOXML `.docx` exporter (`RFC §2.2`).
+//! Book-subset semantic OOXML `.docx` exporter.
 //!
 //! Produces a clean `.docx` targeting Microsoft Word, Google Docs, LibreOffice Writer, Apple Pages,
 //! Affinity Publisher, and lossless Quire round-trip via `Quire*` local-evidence styles and direct
@@ -197,7 +197,7 @@ impl<'a> DocxBuildCtx<'a> {
                 self.record_omitted_image(asset_id, &format!("failed to encode PNG fallback: {e}"));
                 return Ok(None);
             }
-            // Enforce cumulative budget BEFORE retaining transcoded PNG bytes in RAM (`W4E-02`).
+            // Enforce cumulative budget BEFORE retaining transcoded PNG bytes in RAM.
             self.charge_bytes(png_out.len())?;
             self.webp_transcoded_count = self.webp_transcoded_count.saturating_add(1);
             (
@@ -224,7 +224,7 @@ impl<'a> DocxBuildCtx<'a> {
             )
         } else {
             self.charge_bytes(asset.bytes.len())?;
-            // Read intrinsic dims without full pixel decode when not already cached (`W4E-02`).
+            // Read intrinsic dims without full pixel decode when not already cached.
             let dims = if asset.has_cached_intrinsic_dims() {
                 asset.cached_intrinsic_dims().ok()
             } else {
@@ -1492,7 +1492,7 @@ fn export_docx_with_budget(
             DOCUMENT_XML_FOOTER.as_bytes(),
         ],
     )?;
-    // Release body_xml immediately before building footnotes or writing media (`M-2`).
+    // Release body_xml immediately before building footnotes or writing media.
     ctx.body_xml = String::new();
     if has_footnotes {
         let fn_xml = build_footnotes_xml(
@@ -1839,7 +1839,7 @@ mod tests {
         };
 
         let mut project = Project::from_work(work);
-        // Oversized trim > 22 in must clamp to 31680 twips (`W4E-21`).
+        // Oversized trim > 22 in must clamp to 31680 twips.
         project.volumes[0].layout.trim_width_mm = 700.0;
         project.volumes[0].layout.trim_height_mm = 800.0;
 
@@ -1865,32 +1865,32 @@ mod tests {
         let core_xml = read_part("docProps/core.xml");
         let content_types_xml = read_part("[Content_Types].xml");
 
-        // W4E-06: strict CT_PPr child ordering across all three XML parts.
+        // Strict CT_PPr child ordering across all three XML parts.
         assert_strict_ppr_order(&styles_xml, "word/styles.xml");
         assert_strict_ppr_order(&document_xml, "word/document.xml");
         assert_strict_ppr_order(&footnotes_xml, "word/footnotes.xml");
 
-        // W4E-06: `<w:tblGrid>` immediately after `</w:tblPr>` with 3 `<w:gridCol>` entries.
+        // `<w:tblGrid>` immediately after `</w:tblPr>` with 3 `<w:gridCol>` entries.
         assert!(document_xml.contains("</w:tblPr><w:tblGrid>"));
         assert_eq!(document_xml.matches("<w:gridCol ").count(), 3);
 
-        // W4E-07: non-body styles reset `firstLine="0"` and image paragraphs use `QuireFigure`.
+        // Non-body styles reset `firstLine="0"` and image paragraphs use `QuireFigure`.
         assert!(styles_xml.contains("w:styleId=\"QuireFigure\""));
         assert!(styles_xml.contains("w:styleId=\"QuireTableCell\""));
         assert!(document_xml.contains("<w:pStyle w:val=\"QuireFigure\"/>"));
         assert!(document_xml.contains("<w:pStyle w:val=\"QuireTableCell\"/>"));
 
-        // W4E-01: single `<dc:creator>` joined with `"; "`.
+        // Single `<dc:creator>` joined with `"; "`.
         assert_eq!(core_xml.matches("<dc:creator>").count(), 1);
         assert!(core_xml.contains("<dc:creator>Author A; Author B</dc:creator>"));
 
-        // W4E-14: deduplicated lowercase `Extension="jpg"` in `[Content_Types].xml`.
+        // Deduplicated lowercase `Extension="jpg"` in `[Content_Types].xml`.
         assert_eq!(content_types_xml.matches("Extension=\"jpg\"").count(), 1);
 
-        // W4E-21: clamped page size <= 31680 twips.
+        // Clamped page size <= 31680 twips.
         assert!(document_xml.contains("<w:pgSz w:w=\"31680\" w:h=\"31680\"/>"));
 
-        // W4E-03: container's own epigraph prose preserved in document.xml before child chapter.
+        // Container's own epigraph prose preserved in document.xml before child chapter.
         let part_pos = document_xml.find("Part I").unwrap();
         let epi_pos = document_xml.find("Part epigraph prose.").unwrap();
         let ch_pos = document_xml.find("Chapter 1").unwrap();
@@ -1899,7 +1899,7 @@ mod tests {
 
     #[test]
     fn docx_register_image_aborts_immediately_on_budget_and_skips_corrupt_or_missing_assets() {
-        // 1. Cumulative media budget enforced inside `register_image` (`W4E-02`).
+        // 1. Cumulative media budget enforced inside `register_image`.
         let webp_a = make_rgb_image(48, 48, ImageFormat::WebP);
         let webp_b = make_rgb_image(48, 48, ImageFormat::WebP);
         let mut assets = AssetStore::default();
@@ -1939,7 +1939,7 @@ mod tests {
         .expect_err("must abort immediately with ProjectArchiveFull when budget exceeded");
         assert!(matches!(err, SessionError::ProjectArchiveFull { .. }));
 
-        // 2. Corrupt WebP and missing asset emit structured warnings and skip cleanly (`W4E-15`).
+        // 2. Corrupt WebP and missing asset emit structured warnings and skip cleanly.
         let mut bad_assets = AssetStore::default();
         let bad_webp = bad_assets.insert(
             "corrupt.webp",

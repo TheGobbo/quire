@@ -1134,7 +1134,7 @@ impl QuireSession {
         })
     }
 
-    /// Dry-run explicit split evaluation using the cached per-leaf table (`SP-1`, `SP-2`, `SP-9`).
+    /// Dry-run explicit split evaluation using the cached per-leaf table.
     /// Never mutates project state, never pushes an undo snapshot, and never invalidates caches.
     pub fn preview_physical_splits(
         &mut self,
@@ -1183,7 +1183,7 @@ impl QuireSession {
         })
     }
 
-    /// Dry-run auto-split suggestion using the cached per-leaf table (`SP-1`, `SP-3`, `SP-9`).
+    /// Dry-run auto-split suggestion using the cached per-leaf table.
     /// Never mutates project state, never pushes an undo snapshot, and never invalidates caches.
     pub fn preview_auto_splits(
         &mut self,
@@ -2012,7 +2012,7 @@ impl QuireSession {
     }
 
     /// Stages a bulk illustration replacement batch from either one unopened ZIP archive or loose
-    /// named files (`IL-R2`, `IL-R4`). Validates content, decodes dimensions once, computes DPI
+    /// named files. Validates content, decodes dimensions once, computes DPI
     /// before -> after and project archive headroom, and stores at most one active staged batch in
     /// session memory keyed by `batch_id` + `state_version`.
     pub fn stage_book_asset_batch(
@@ -2080,7 +2080,7 @@ impl QuireSession {
                         let observed_size = file.declared_size_bytes.unwrap_or(file.bytes.len());
                         if !file.bytes.is_empty() && looks_like_zip_signature(&file.bytes) {
                             if saw_zip {
-                                // Second ZIP in a mixed pick becomes an Unreadable row (spec 2.11).
+                                // Second ZIP in a mixed pick becomes an Unreadable row.
                                 candidates.push(CandidateInput {
                                     display_name,
                                     raw_basename: raw_base,
@@ -2528,7 +2528,7 @@ impl QuireSession {
     }
 
     /// Applies the staged bulk illustration replacement batch (or a selected subset of its matched
-    /// `AssetId`s) as ONE single undo step (`IL-R2`), invalidating caches and dropping the staged batch.
+    /// `AssetId`s) as ONE single undo step, invalidating caches and dropping the staged batch.
     pub fn apply_book_asset_batch(
         &mut self,
         batch_id: &str,
@@ -2707,7 +2707,7 @@ impl QuireSession {
     }
 
     /// Discards the currently staged bulk illustration replacement batch (if any), freeing its
-    /// memory immediately (`IL-R2`, `L8`). Returns `true` if a staged batch was dropped.
+    /// memory immediately (`L8`). Returns `true` if a staged batch was dropped.
     pub fn discard_book_asset_batch(&mut self, batch_id: Option<&str>) -> bool {
         let matches = match (&self.staged_asset_batch, batch_id) {
             (Some(b), Some(id)) => b.batch_id == id,

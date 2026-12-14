@@ -227,7 +227,7 @@ fn css_descendant_matcher_resists_combinatorial_backtracking_and_noteref_stack_l
         .expect("import succeeds");
     assert!(!work_implicit.chapter_nodes()[0].blocks.is_empty());
 
-    // 5. F3 shapes: sibling `<li>` implicit close resets ancestor stack + stray `<li>` inside div.
+    // 5. Sibling `<li>` implicit close resets ancestor stack + stray `<li>` inside div.
     let epub_li = make_epub(
         ".a p { text-align: center; }",
         r#"<ul><li class="a">First<li><p>Second</p></li></ul>"#,
@@ -265,7 +265,7 @@ fn css_descendant_matcher_resists_combinatorial_backtracking_and_noteref_stack_l
         "noteref <a> and stray body <title> must not leak on ancestor stack"
     );
 
-    // 7. N1/N2/M-1: Subject-class caching keeps 12,000 normal `<p class="x">` across 120 complex
+    // 7. Subject-class caching keeps 12,000 normal `<p class="x">` across 120 complex
     //    `p.x` rules (1.44M uncached checks > 1M budget) aligned without tripping the budget, while
     //    unique-wrapper cache-thrashing across a multi-file spine trips the import-wide budget,
     //    emits at most one warning per import, and keeps simple `.class` rules active in every file.
@@ -493,7 +493,7 @@ fn epub_importer_rejects_footnote_byte_amplification_and_classifies_coverpg() {
     assert_eq!(work_cov.tree[0].title, "Cover");
     assert_eq!(work_cov.tree[0].kind, NodeKind::FrontMatter);
 
-    // 3. N4: Repeated TOC fragment anchor cloning a capped 16 KiB NCX label trips MAX_EPUB_TEXT_BYTES.
+    // 3. Repeated TOC fragment anchor cloning a capped 16 KiB NCX label trips MAX_EPUB_TEXT_BYTES.
     let big_label = "T".repeat(100_000);
     let ncx = format!(
         r#"<?xml version="1.0"?><ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1"><navMap><navPoint id="n1" playOrder="1"><navLabel><text>{big_label}</text></navLabel><content src="ch1.xhtml#x"/></navPoint></navMap></ncx>"#
@@ -551,7 +551,7 @@ fn epub_importer_rejects_footnote_byte_amplification_and_classifies_coverpg() {
         );
     }
 
-    // 4. L-14: Complex alignment rules from a manifest `.css` stylesheet combine cleanly with
+    // 4. Complex alignment rules from a manifest `.css` stylesheet combine cleanly with
     //    a per-chapter `<style>` overlay without cloning manifest rules, and local `<style>`
     //    source order continues after manifest order on equal-specificity ties.
     let mut css_buf = Cursor::new(Vec::new());
@@ -621,7 +621,7 @@ fn epub_importer_hardens_shared_css_cache_budgets_warnings_and_figure_noteref() 
         buf.into_inner()
     };
 
-    // 1. R4: Shared manifest ComplexCssRuleCache across 2,200 spine itemrefs × 500 complex rules
+    // 1. Shared manifest ComplexCssRuleCache across 2,200 spine itemrefs × 500 complex rules
     //    (1.1M uncached evaluations > 1M budget) completes with zero warnings and keeps alignment.
     //    Reverting to a per-file cache trips the 1M complex-CSS budget and fails this test.
     {
@@ -661,7 +661,7 @@ fn epub_importer_hardens_shared_css_cache_budgets_warnings_and_figure_noteref() 
         );
     }
 
-    // 2. P7: `<a epub:type="noteref">` inside `<figure><figcaption>` keeps FigureState depth
+    // 2. `<a epub:type="noteref">` inside `<figure><figcaption>` keeps FigureState depth
     //    balanced so subsequent paragraphs and figures do not get swallowed into the first caption.
     {
         let png_bytes: &[u8] = &[
@@ -688,7 +688,7 @@ fn epub_importer_hardens_shared_css_cache_budgets_warnings_and_figure_noteref() 
         assert!(matches!(&blocks[2], Block::Image { caption: Some(c), .. } if c == "Caption two."));
     }
 
-    // 3. P8 + C2: `<html class="centered">` is visible to `<head><style>` complex selectors once
+    // 3. `<html class="centered">` is visible to `<head><style>` complex selectors once
     //    `</style>` closes, while repeated non-complex `<style>` blocks do NOT re-tokenise a huge
     //    `<html class>` (200 × 100 KB = 20 MB >> 1M budget if re-tokenised on every `<style>`).
     {
@@ -715,7 +715,7 @@ fn epub_importer_hardens_shared_css_cache_budgets_warnings_and_figure_noteref() 
         );
     }
 
-    // 4. P1: Import warning log bounds per-item warnings to MAX_IMPORT_WARNINGS (+ omission note)
+    // 4. Import warning log bounds per-item warnings to MAX_IMPORT_WARNINGS (+ omission note)
     //    and truncates huge missing paths.
     {
         let mut manifest =
@@ -757,7 +757,7 @@ fn epub_importer_hardens_shared_css_cache_budgets_warnings_and_figure_noteref() 
         );
     }
 
-    // 5. P2: A corrupted (bad-CRC) 2 MiB image referenced 200 times (400 MiB > 256 MiB total
+    // 5. A corrupted (bad-CRC) 2 MiB image referenced 200 times (400 MiB > 256 MiB total
     //    decompression budget if uncached) is attempted once via `failed_assets` and emits a
     //    single warning. Removing `failed_assets` exceeds ZipBudget and fails this test.
     {
@@ -814,7 +814,7 @@ fn epub_importer_hardens_shared_css_cache_budgets_warnings_and_figure_noteref() 
         );
     }
 
-    // 6. B1 + P4 + P5 + P6 + B5 + C1: Spine/manifest caps (including duplicate ids), long-path
+    // 6. Spine/manifest caps (including duplicate ids), long-path
     //    caps, NCX TOC byte budget, end-to-end spine-work budget, bounded XML parse errors, and
     //    O(log N) tag.class lookup.
     {
@@ -836,7 +836,7 @@ fn epub_importer_hardens_shared_css_cache_budgets_warnings_and_figure_noteref() 
         .expect("oversized spine must be rejected");
         assert!(err.to_string().contains("spine itemrefs"), "{err}");
 
-        // B1: Repeated id="x" must still count toward MAX_EPUB_MANIFEST_ITEMS.
+        // Repeated id="x" must still count toward MAX_EPUB_MANIFEST_ITEMS.
         let dup_items = r#"<item id="x" href="a.png" media-type="image/png"/>"#
             .repeat(MAX_EPUB_MANIFEST_ITEMS + 1);
         let dup_opf = format!(
@@ -852,7 +852,7 @@ fn epub_importer_hardens_shared_css_cache_budgets_warnings_and_figure_noteref() 
         .expect("duplicate-id manifest flood must be rejected");
         assert!(dup_err.to_string().contains("manifest items"), "{dup_err}");
 
-        // B1: Manifest item resolving past MAX_EPUB_PATH_BYTES is rejected.
+        // Manifest item resolving past MAX_EPUB_PATH_BYTES is rejected.
         let long_href = format!("{}.xhtml", "d".repeat(budget::MAX_IMPORT_PATH_BYTES + 10));
         let long_opf = format!(
             r#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf"><metadata/><manifest><item id="c1" href="{long_href}" media-type="application/xhtml+xml"/></manifest><spine/></package>"#
@@ -867,7 +867,7 @@ fn epub_importer_hardens_shared_css_cache_budgets_warnings_and_figure_noteref() 
         .expect("oversized manifest path must be rejected");
         assert!(path_err.to_string().contains("archive path"), "{path_err}");
 
-        // P5: OPF metadata caps truncate huge title and cap authors at 256.
+        // OPF metadata caps truncate huge title and cap authors at 256.
         let huge_title = "T".repeat(32 * 1024);
         let creators = "<dc:creator>Author</dc:creator>".repeat(300);
         let meta_opf = format!(
@@ -883,7 +883,7 @@ fn epub_importer_hardens_shared_css_cache_budgets_warnings_and_figure_noteref() 
         assert!(meta_parsed.metadata.title.len() <= 16 * 1024);
         assert_eq!(meta_parsed.metadata.authors.len(), 256);
 
-        // P5: NCX TOC byte budget.
+        // NCX TOC byte budget.
         let long_label = "L".repeat(16 * 1024);
         let mut ncx = String::from(r#"<ncx><navMap>"#);
         for i in 0..1_100 {
@@ -901,7 +901,7 @@ fn epub_importer_hardens_shared_css_cache_budgets_warnings_and_figure_noteref() 
             "{ncx_err}"
         );
 
-        // P6: End-to-end spine path work budget via EpubImporter::import (10,000 × 1,800 B = 18 MiB > 16 MiB).
+        // End-to-end spine path work budget via EpubImporter::import (10,000 × 1,800 B = 18 MiB > 16 MiB).
         let long_rel = format!("{}/c.xhtml", "d".repeat(1_800));
         let spine_10k = r#"<itemref idref="c1"/>"#.repeat(10_000);
         let sw_opf = format!(
@@ -916,7 +916,7 @@ fn epub_importer_hardens_shared_css_cache_budgets_warnings_and_figure_noteref() 
             "{sw_err}"
         );
 
-        // B5: Malformed XML with a 100 KB mismatched tag name produces a bounded parse error (<= 600 B).
+        // Malformed XML with a 100 KB mismatched tag name produces a bounded parse error (<= 600 B).
         let huge_tag = "x".repeat(100_000);
         let bad_opf = format!("<package><{huge_tag}></mismatch></package>");
         let parse_err = parse_opf(
@@ -933,7 +933,7 @@ fn epub_importer_hardens_shared_css_cache_budgets_warnings_and_figure_noteref() 
             parse_err.to_string().len()
         );
 
-        // C1: BTreeMap-backed tag.class lookup handles thousands of distinct tags on one class.
+        // BTreeMap-backed tag.class lookup handles thousands of distinct tags on one class.
         let mut rules = css::CssRules::default();
         let mut alloc = css::OriginAllocator::new();
         for i in 0..4_000 {
@@ -974,7 +974,7 @@ fn epub_importer_meters_late_styles_html_class_path_work_and_empty_toc_hrefs() {
         buf.into_inner()
     };
 
-    // 1. M3 (pins C2 metering): 10 distinct complex `<style>` blocks on a 300 KB `<html class>`
+    // 1. Complex-CSS metering: 10 distinct complex `<style>` blocks on a 300 KB `<html class>`
     //    must trip the 1M complex-CSS budget (10 × 300 KB = 3M > 1M) and emit the single warning.
     //    Removing `meter_complex_css` in `close_head_style` leaves 0 warnings and fails this test.
     {
@@ -1008,7 +1008,7 @@ fn epub_importer_meters_late_styles_html_class_path_work_and_empty_toc_hrefs() {
         );
     }
 
-    // 2. H1: Late `<head><style>` inside `<body>` is ignored cleanly (zero complex-CSS work, no
+    // 2. Late `<head><style>` inside `<body>` is ignored cleanly (zero complex-CSS work, no
     //    style leakage), while repeated `<head><style>` at depth 200 without `<body>` still trips
     //    the complex-CSS budget instead of rehashing the entire ancestor stack per style.
     {
@@ -1039,7 +1039,7 @@ fn epub_importer_meters_late_styles_html_class_path_work_and_empty_toc_hrefs() {
                 ("OEBPS/content.opf", opf),
                 ("OEBPS/ch1.xhtml", ch_bodyless.as_bytes()),
             ]))
-            .expect("bodyless late-style H1 import degrades cleanly");
+            .expect("bodyless late-style import degrades cleanly");
         assert_eq!(
             work.import_warnings
                 .iter()
@@ -1053,7 +1053,7 @@ fn epub_importer_meters_late_styles_html_class_path_work_and_empty_toc_hrefs() {
         );
     }
 
-    // 3. H2 + H3 + H4: Missing `<img>` and local `<a href>` under a 1,800 B directory charge
+    // 3. Missing `<img>` and local `<a href>` under a 1,800 B directory charge
     //    MAX_EPUB_PATH_WORK (32 MiB) and abort cleanly instead of spinning across millions of tags.
     {
         let dir = "a/".repeat(900);
@@ -1094,7 +1094,7 @@ fn epub_importer_meters_late_styles_html_class_path_work_and_empty_toc_hrefs() {
         );
     }
 
-    // 4. H5: Empty-path `<content src="#"/>` at archive root still charges MAX_EPUB_TOC_BYTES.
+    // 4. Empty-path `<content src="#"/>` at archive root still charges MAX_EPUB_TOC_BYTES.
     {
         let label = "L".repeat(16 * 1024);
         let contents = r##"<content src="#"/>"##.repeat(1_100);
@@ -1111,7 +1111,7 @@ fn epub_importer_meters_late_styles_html_class_path_work_and_empty_toc_hrefs() {
         );
     }
 
-    // 5. M1: Repeated valid `<img>` blocks with a 1,800 B asset path charge MAX_EPUB_PATH_WORK /
+    // 5. Repeated valid `<img>` blocks with a 1,800 B asset path charge MAX_EPUB_PATH_WORK /
     //    MAX_EPUB_TEXT_BYTES cleanly instead of retaining gigabytes of cloned AssetId strings.
     {
         let png_bytes: &[u8] = &[
@@ -1142,7 +1142,7 @@ fn epub_importer_meters_late_styles_html_class_path_work_and_empty_toc_hrefs() {
         );
     }
 
-    // 6. M2: 20,000 elements each carrying 64 complex-CSS-referenced ancestor classes trip the
+    // 6. 20,000 elements each carrying 64 complex-CSS-referenced ancestor classes trip the
     //    1M complex-CSS budget (20k × 64 = 1.28M > 1M) cleanly with one warning.
     {
         let mut css = String::new();
@@ -1165,7 +1165,7 @@ fn epub_importer_meters_late_styles_html_class_path_work_and_empty_toc_hrefs() {
                 ("OEBPS/s.css", css.as_bytes()),
                 ("OEBPS/ch1.xhtml", ch1.as_bytes()),
             ]))
-            .expect("M2 metered push_ctx import succeeds");
+            .expect("metered push_ctx import succeeds");
         assert_eq!(
             work.import_warnings
                 .iter()
@@ -1278,7 +1278,7 @@ fn xml_element_budget_ncx_whitespace_collapse_and_bounded_stack_mismatches() {
                 .unwrap_or_else(|| panic!("Nav must charge its elements: {nav_xml}"));
             assert!(err.to_string().contains("XML elements"), "{err}");
         }
-        // N10: `container.xml` and `encryption.xml` charge their elements too.
+        // `container.xml` and `encryption.xml` charge their elements too.
         let drm_epub = build_single_chapter_epub("<p>Hi</p>", true);
         let mut archive = zip::ZipArchive::new(Cursor::new(drm_epub.as_slice())).unwrap();
         let mut warnings = budget::ImportWarningLog::new();

@@ -88,7 +88,7 @@ test.describe('Dual-Runtime Parity (Browser WASM vs Local Native)', () => {
       { upload: 'My:Font v1.ttf', name: 'MyFont_v1.ttf' },
       { upload: 'NoExtension', name: 'NoExtension.ttf' },
       { upload: `${'L'.repeat(150)}.ttf`, name: `${'L'.repeat(76)}.ttf` },
-      { upload: 'Déjà Vu ｆｕｌｌ.ttf', name: 'D_j__Vu_____.ttf' },
+      { upload: 'Déjà Vu ｆｕｌｌ.ttf', name: 'Déjà_Vu_ｆｕｌｌ.ttf' },
       { upload: '.ttf', name: 'ttf.ttf' },
       { upload: 'CON.ttf', name: 'file_CON.ttf' },
       { upload: 'nul.ttf', name: 'file_nul.ttf', zip: true },
@@ -220,7 +220,7 @@ test.describe('Dual-Runtime Parity (Browser WASM vs Local Native)', () => {
     });
     await expect(page.getByTestId('toast-danger')).toContainText(/not a valid ZIP\/EPUB archive/i);
 
-    // 2. Import a valid EPUB with a non-Latin-1 UTF-8 filename (P1 regression guard!), wait for draft save debounce, and reload WITHOUT saving to Bookshelf.
+    // 2. Import a valid EPUB with a non-Latin-1 UTF-8 filename, wait for draft save debounce, and reload WITHOUT saving to Bookshelf.
     await page.getByTestId('input-import-file').setInputFiles({
       name: '日本語の本 — العربية.epub',
       mimeType: 'application/epub+zip',

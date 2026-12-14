@@ -387,7 +387,7 @@ pub(crate) fn import_project_archive_with_metadata(
     let mut invalid_font_ids: Vec<AssetId> = Vec::new();
     for (id, font) in &mut manifest.custom_fonts.items {
         let bytes = read_archive_asset(&mut archive, "custom_fonts", id, &mut remaining_total)?;
-        // Keep the fast container/TTC bomb guard as a hard archive error (`R3A-03`), while
+        // Keep the fast container/TTC bomb guard as a hard archive error, while
         // dropping unsubsettable or glyf-corrupted embedded fonts with a clear warning so one
         // damaged font never locks the user out of their entire `.quire` project/draft.
         validate_font_container_bytes(&bytes)
@@ -785,7 +785,7 @@ mod tests {
     }
 
     #[test]
-    fn r3a_03_archive_drops_unsubsettable_embedded_font_with_warning_and_keeps_project() {
+    fn archive_drops_unsubsettable_embedded_font_with_warning_and_keeps_project() {
         let font_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../web/public/fonts/LiberationSerif-Regular.ttf");
         let mut zero_glyf = std::fs::read(&font_path).expect("read bundled test font");

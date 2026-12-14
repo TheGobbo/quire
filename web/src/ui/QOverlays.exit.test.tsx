@@ -43,6 +43,9 @@ describe('dialogExitButton dismiss restriction', () => {
 
     const dialog = host.querySelector('[role="dialog"]')!;
     dialog.querySelectorAll<HTMLElement>('button').forEach(makeBox);
+    // Header dismiss stays uniquely queryable by [data-q-dialog-dismiss], while footer exit carries data-q-dialog-exit.
+    expect(dialog.querySelectorAll('[data-q-dialog-dismiss]')).toHaveLength(1);
+    expect(dialog.querySelectorAll('[data-q-dialog-exit]')).toHaveLength(1);
     expect(dialogExitButton(dialog)?.getAttribute('data-testid')).toBe('footer-cancel');
 
     // When a dialog footer holds only a submit button (no dialogDismiss), fall back to header X.

@@ -83,10 +83,10 @@ pub const MAX_COMPILE_WORDS: usize = 450_000;
 /// Default pre-compile estimated single-volume page ceiling for Balanced / Fast profiles.
 pub const MAX_COMPILE_EST_PAGES: usize = 1_500;
 /// Default pre-compile single-table cell ceiling protecting Native and 4 GiB wasm32 against
-/// Typst's super-linear memory usage on a single giant multi-thousand-cell table (`P5-04`, `R2-11`).
+/// Typst's super-linear memory usage on a single giant multi-thousand-cell table.
 pub const MAX_SINGLE_TABLE_CELLS: usize = 4_000;
 /// Default pre-compile volume-wide total table-cell ceiling allowing books with many small
-/// tables (e.g. 200 recipe tables) while bounding total table work (`R2-11`).
+/// tables (e.g. 200 recipe tables) while bounding total table work.
 pub const MAX_COMPILE_TABLE_CELLS: usize = 40_000;
 /// Hard post-layout page cap protecting both native servers and the 4 GiB wasm32 heap
 /// against pathological layout combinations that bypass pre-compile heuristics.
@@ -1328,7 +1328,7 @@ pub(crate) fn preview_special_page_with_cache(
     })
 }
 
-/// Fast single-page preview of a user-added binder page (`BP-5`), honoring custom artwork and
+/// Fast single-page preview of a user-added binder page, honoring custom artwork and
 /// framing even when the page is currently toggled off.
 #[allow(clippy::too_many_arguments)]
 pub fn preview_added_page(

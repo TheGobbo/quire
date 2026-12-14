@@ -27,7 +27,7 @@ const MAX_CONTENT_TYPES: usize = 4_096;
 const MAX_CREATORS: usize = 64;
 /// Maximum UTF-8 bytes retained per `dc:creator` entry (`L8`).
 const MAX_CREATOR_BYTES: usize = 256;
-/// Maximum raw UTF-8 bytes buffered from one `dc:creator` element before splitting on `"; "` (`W4E-01`).
+/// Maximum raw UTF-8 bytes buffered from one `dc:creator` element before splitting on `"; "`.
 const MAX_CREATOR_RAW_BYTES: usize = MAX_CREATORS * (MAX_CREATOR_BYTES + 2);
 /// Maximum UTF-8 bytes retained for `docProps/core.xml` `dc:title` (`L8`).
 const MAX_CORE_TITLE_BYTES: usize = 512;
@@ -267,7 +267,7 @@ pub(crate) struct RelMap {
 }
 
 impl RelMap {
-    /// Lazily resolves and validates the first internal relationship matching `role` (`W4D-14`).
+    /// Lazily resolves and validates the first internal relationship matching `role`.
     pub(crate) fn first_internal_by_role(
         &self,
         role: RelRole,
@@ -283,7 +283,7 @@ impl RelMap {
         Ok(None)
     }
 
-    /// Lazily resolves and validates all internal relationships matching `role` (`W4D-14`).
+    /// Lazily resolves and validates all internal relationships matching `role`.
     pub(crate) fn all_internal_by_role(&self, role: RelRole) -> Result<Vec<String>, ImportError> {
         let mut out = Vec::new();
         for id in &self.ordered_ids {
@@ -297,7 +297,7 @@ impl RelMap {
         Ok(out)
     }
 
-    /// Lazily resolves an internal relationship's raw target against `source_part_dir` (`W4D-14`).
+    /// Lazily resolves an internal relationship's raw target against `source_part_dir`.
     pub(crate) fn resolve_internal_target(&self, raw_target: &str) -> Result<String, ImportError> {
         resolve_opc_target(&self.source_part_dir, raw_target)
     }
@@ -475,7 +475,7 @@ fn record_relationship(e: &BytesStart<'_>, map: &mut RelMap) -> Result<(), Impor
     let target_mode = attr_value_capped(e, b"TargetMode", 32)?.unwrap_or_default();
     let role = classify_rel_type(&rel_type);
 
-    // Store raw target lazily; resolve and validate internal paths only when actually consumed (`W4D-14`).
+    // Store raw target lazily; resolve and validate internal paths only when actually consumed.
     let target = if target_mode.eq_ignore_ascii_case("External") {
         RelTarget::External(raw_target)
     } else {

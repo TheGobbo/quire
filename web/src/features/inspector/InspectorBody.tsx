@@ -64,7 +64,7 @@ function formatBadgeCount(count: number, formatNumber: (n: number, d?: number) =
 
 /**
  * Pure reusable Craft Inspector body (`DA-10`):
- * Mounts identically inside the desktop right-hand dock (`CraftInspectorDock`) and Wave 3's phone
+ * Mounts identically inside the desktop right-hand dock (`CraftInspectorDock`) and the phone
  * inspector sheet with zero duplicated state or business logic.
  */
 export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {}) {
@@ -253,7 +253,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
 
   const { titles: chapterTitleById, openingLetters: openingLetterById } = useMemo(() => {
     const maps = collectChapterMaps(structure?.tree ?? []);
-    // Enrich with compiled chapter metrics (covers chapters beyond a truncated tree window + CI-6).
+    // Enrich with compiled chapter metrics (covers chapters beyond a truncated tree window and opening letters).
     for (const ch of diagnostics?.chapters ?? []) {
       if (ch.title.trim() || !maps.titles.has(ch.node_id)) maps.titles.set(ch.node_id, ch.title);
       if (ch.opening_letter) maps.openingLetters.set(ch.node_id, ch.opening_letter);

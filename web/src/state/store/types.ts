@@ -170,13 +170,13 @@ export interface EditToolState {
   skipsResetChapter: string | null;
   /** Currently highlighted occurrence key synced between list, find bar, and Text view marks. */
   currentOccurrenceKey: string | null;
-  /** Match counts per node ID (including `ED-12` container sums) shown as badges in LeftPane. */
+  /** Match counts per node ID (including container subtree sums) shown as badges in LeftPane. */
   nodeMatchCounts: Record<number, number>;
-  /** Exact `ED-2` marks for the active chapter keyed by block index. */
+  /** Exact inline review marks for the active chapter keyed by block index. */
   activeChapterMarks: Record<number, EditTextMark[]>;
   /** `by_rule` counts from the latest Smart Typography dry run. */
   smartByRule: Partial<Record<SmartRule, number>>;
-  /** First example pair per rule (`ED-11`) from the latest Smart Typography dry run. */
+  /** First example pair per rule from the latest Smart Typography dry run. */
   smartRuleExamples: Partial<Record<SmartRule, RuleSamplePair>>;
   /** Total matched changes for the latest Find & Replace scan (for rule card preview). */
   findTotalCount: number | null;

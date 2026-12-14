@@ -8,7 +8,7 @@ use crate::warning_classify::StructuredWarning;
 use super::layout::{PageDirection, SourceWritingMode};
 
 /// Maximum literary tree nesting depth permitted across all importers and `.quire` archives
-/// (`W4E-05`, keeping JSON depth well below `serde_json`'s 128 recursion limit).
+/// (keeping JSON depth well below `serde_json`'s 128 recursion limit).
 pub const MAX_TREE_DEPTH: usize = 16;
 
 /// Stable identifier for a node in the literary hierarchy.
@@ -206,7 +206,7 @@ pub enum TextAlign {
     Right,
 }
 
-/// Kind of rich inline cue exposed on `ReadableBlock.plain_spans` (`ED-7`).
+/// Kind of rich inline cue exposed on `ReadableBlock.plain_spans`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
@@ -216,7 +216,7 @@ pub enum PlainSpanKind {
     LineBreak,
 }
 
-/// Exact span of a footnote, ruby annotation, or line break in `ReadableBlock.text` (`ED-7`).
+/// Exact span of a footnote, ruby annotation, or line break in `ReadableBlock.text`.
 ///
 /// Offsets are UTF-16 code-unit indices into `ReadableBlock.text` (identical to Unicode scalar
 /// indices for BMP text and matching JavaScript `String.slice` / `textarea.selectionStart`).
@@ -232,7 +232,7 @@ pub struct PlainInlineSpan {
 }
 
 /// Renders `inlines` using the exact `Inline::plain_text` formula while recording UTF-16 cue
-/// spans for every `Footnote`, `Ruby`, and `LineBreak` (`ED-7`).
+/// spans for every `Footnote`, `Ruby`, and `LineBreak`.
 pub fn collect_plain_inline_spans(inlines: &[Inline]) -> (String, Vec<PlainInlineSpan>) {
     fn walk(
         inlines: &[Inline],
@@ -773,7 +773,7 @@ impl LiteraryNode {
 }
 
 /// Origin literary format of a [`Work`]. Stored inside `Work` (not on top-level `.quire`
-/// `ImportManifest`) so `SourceKind` stays binary (`epub` | `pdf`) on the wire (`OD-7`).
+/// `ImportManifest`) so `SourceKind` stays binary (`epub` | `pdf`) on the wire.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
@@ -814,7 +814,7 @@ pub struct Work {
     /// images, DRM declarations, duplicate spine entries, etc.) so nothing is dropped silently.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub import_warnings: Vec<String>,
-    /// Typed non-fatal warnings recorded during source ingestion (`OD-9`).
+    /// Typed non-fatal warnings recorded during source ingestion.
     /// Unknown future `WarningDetail` or `WarningCode` variants deserialize leniently.
     #[serde(
         default,
@@ -828,12 +828,12 @@ pub struct Work {
     pub next_node_id: Option<u32>,
     /// Book illustration `AssetId`s explicitly replaced in Quire (single or batch Replace All),
     /// persisted in `.quire` archives so staged Replace Manuscript Source protects upgraded print
-    /// artwork by default (`OD-11`).
+    /// artwork by default.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub replaced_asset_ids: BTreeSet<AssetId>,
     /// Original pre-replacement manuscript SHA-256 (lowercase hex) for book illustrations upgraded
     /// in Quire, enabling shift-proof Tier 1 content matching during Replace Manuscript Source
-    /// even when Word/EPUB renumbers media filenames (`W4F-04`).
+    /// even when Word/EPUB renumbers media filenames.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub replaced_asset_source_hashes: BTreeMap<AssetId, String>,
     /// Observable record of how the importer normalized headings into `self.tree` (`DA-12`).

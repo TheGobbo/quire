@@ -1,4 +1,4 @@
-//! Clean Markdown (`.md` or `.zip` with `images/*`) exporter (`RFC §2.3`).
+//! Clean Markdown (`.md` or `.zip` with `images/*`) exporter.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -140,7 +140,7 @@ impl<'a> MdBuildCtx<'a> {
             } else {
                 // Top-level leaf nodes (e.g. Foreword, Prologue, Epilogue) stay `#` even in a
                 // Parts book so re-import does not merge them into a preamble or nest a trailing
-                // Epilogue under the previous Part (`R2-07`). Only leaves inside a container emit `##`.
+                // Epilogue under the previous Part. Only leaves inside a container emit `##`.
                 let hashes = if ancestors.is_empty() { "#" } else { "##" };
                 let heading = escape_md_heading_text(node.title);
                 let kind_marker = match node.kind {
@@ -1357,7 +1357,7 @@ mod tests {
         use crate::importer::ImporterRegistry;
         use crate::model::AssetStore;
 
-        // 1. P5-03: `<sup>` and `<ruby>` containing `&` and `<`, plus literal `&amp;` and `—`.
+        // 1. `<sup>` and `<ruby>` containing `&` and `<`, plus literal `&amp;` and `—`.
         let mut ent_work = Work::default();
         ent_work.metadata.title = "Entity Roundtrip".into();
         ent_work.tree.push(LiteraryNode {
@@ -1397,7 +1397,7 @@ mod tests {
             annotation: "p<q".into(),
         }));
 
-        // 2. P5-18 scenario A: Parts WITH intro prose + child chapters round-trip identically.
+        // 2. Scenario A: Parts WITH intro prose + child chapters round-trip identically.
         let mut parts_work = Work::default();
         parts_work.metadata.title = "Parts With Intro".into();
         parts_work.tree = vec![
@@ -1473,7 +1473,7 @@ mod tests {
         );
         assert_eq!(parts_re.tree[1].children.len(), 1);
 
-        // 3. P5-18 scenario B: Flat chapter opening directly with a `## Notes` subheading stays flat.
+        // 3. Scenario B: Flat chapter opening directly with a `## Notes` subheading stays flat.
         let mut flat_work = Work::default();
         flat_work.metadata.title = "Flat Chapter With Heading".into();
         flat_work.tree.push(LiteraryNode {
@@ -1503,7 +1503,7 @@ mod tests {
             Block::Heading { level: 2, .. }
         ));
 
-        // 4. P5-24: Markdown export with bundled images (`.zip`) re-imports via ImporterRegistry
+        // 4. Markdown export with bundled images (`.zip`) re-imports via ImporterRegistry
         // preserving both prose and embedded images.
         const PNG_1X1: &[u8] = &[
             0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48,
@@ -1629,7 +1629,7 @@ mod tests {
     }
 
     #[test]
-    fn r3_11_markdown_roundtrip_preserves_explicit_front_back_and_chapter_kinds() {
+    fn markdown_roundtrip_preserves_explicit_front_back_and_chapter_kinds() {
         use crate::importer::{Importer, MarkdownImporter};
 
         let src = "---\ntitle: Kinds\nquire_structure: parts\n---\n\n# Note to the Reader\n\nFront prose.\n\n# Part I\n\n## Chapter 1\n\nBody 1.\n\n## Preface\n\nActually a chapter.\n\n# Sources\n\nBack prose.\n";
