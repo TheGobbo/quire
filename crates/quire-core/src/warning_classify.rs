@@ -3045,7 +3045,8 @@ mod tests {
             custom_signatures: Some(vec![1]),
             ..Default::default()
         };
-        let dup_warns = imposition_plan_structured_warnings(20, &dup_spec);
+        let plan = crate::impose::plan_signatures_for_document(20, &dup_spec);
+        let dup_warns = imposition_plan_structured_warnings(20, &dup_spec, &plan);
         assert_eq!(dup_warns[0].code, WarningCode::PageRangeApplied);
         assert_eq!(
             dup_warns[0].detail,

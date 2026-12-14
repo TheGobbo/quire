@@ -583,11 +583,7 @@ page_range?: string | null,
  */
 source_rotation: SourceRotation, };
 
-export type SignaturePlan = { logical_pages: number, padded_pages: number, blank_pages: number, pages_per_sheet: number, front_flyleaf_pages: number, back_flyleaf_pages: number, leading_blank_pages: number, trailing_blank_pages: number, total_sheets: number, 
-/**
- * Number of folded sheets per signature (each sheet = `pages_per_sheet` pages: 4 Folio, 8 Quarto, 16 Octavo, 32 Sextodecimo).
- */
-sheets_per_sig: Array<number>, };
+export type SignaturePlan = { logical_pages: number, padded_pages: number, blank_pages: number, pages_per_sheet: number, front_flyleaf_pages: number, back_flyleaf_pages: number, leading_blank_pages: number, trailing_blank_pages: number, minimum_sheets: number, total_sheets: number, sheets_per_sig: Array<number>, };
 
 export type MarkLine = { x1: number, y1: number, x2: number, y2: number, 
 /**

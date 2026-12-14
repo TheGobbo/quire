@@ -647,7 +647,7 @@
   "impose.caliperStackSheets": "Feuilles dans la pile",
   "impose.caliperStackHeight": "Épaisseur de la pile",
   "impose.caliperStackRange": "{mm} mm / feuille est hors de {min} à {max} mm",
-  "impose.sigPresetsBookletLimit": "Un cahier unique accepte 64 feuilles au maximum (ce livre en compte {sheets}).",
+  "impose.sigPresetsBookletLimit": "Un cahier unique contient au plus {max} feuilles. Il en faut {sheets} pour cette sélection.",
   "impose.presetStandard": "Standard",
   "impose.presetBooklet": "Cahier unique",
   "impose.presetPerfect": "Dos carré collé",

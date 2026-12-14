@@ -647,7 +647,7 @@
   "impose.caliperStackSheets": "Hojas en la pila",
   "impose.caliperStackHeight": "Grosor de la pila",
   "impose.caliperStackRange": "{mm} mm / hoja está fuera de {min} a {max} mm",
-  "impose.sigPresetsBookletLimit": "El folleto único admite hasta 64 pliegos (este libro tiene {sheets}).",
+  "impose.sigPresetsBookletLimit": "El folleto único admite hasta {max} pliegos. Esta selección requiere {sheets}.",
   "impose.presetStandard": "Estándar",
   "impose.presetBooklet": "Folleto único",
   "impose.presetPerfect": "Rústica fresada",

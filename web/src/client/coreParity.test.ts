@@ -183,6 +183,7 @@ describe('quire-core mirror parity', () => {
         leading_blank_pages: leadingBlanks,
         trailing_blank_pages: 2,
         sheets_per_sig: [...fmt.sheetsPerSig],
+        minimum_sheets: totalSheets,
         total_sheets: totalSheets,
       };
 
@@ -960,7 +961,7 @@ describe('quire-core mirror parity', () => {
     const imposeSections = buildImposeOptionsSections({
       bounds: TEST_CONTRACT_BOUNDS.imposition,
       summary: null,
-      totalSheets: 8,
+      minimumSheets: 8,
       previewFresh: true,
       uprightSource: true,
       customSheetForced: false,

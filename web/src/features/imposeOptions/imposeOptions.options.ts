@@ -39,6 +39,8 @@ import {
   type ImposeOptionsFormValues,
   type ImposePreviewLink,
   type ImposePreviewTab,
+  PRESET_PERFECT_SHEETS,
+  PRESET_STANDARD_SHEETS,
   resolveSigPreset,
   type SigPresetId,
 } from './imposeOptionsModel';
@@ -51,7 +53,7 @@ type FormatNumber = I18nContextValue['formatNumber'];
 export interface ImposeOptionsBuilderContext {
   bounds: ContractBounds['imposition'];
   summary: ImpositionSummary | null;
-  totalSheets: number;
+  minimumSheets: number;
   previewFresh: boolean;
   uprightSource: boolean;
   customSheetForced: boolean;
@@ -113,7 +115,7 @@ export function buildImposeOptionsSections(
   const {
     bounds,
     summary,
-    totalSheets,
+    minimumSheets,
     previewFresh,
     uprightSource,
     customSheetForced,
@@ -171,16 +173,18 @@ export function buildImposeOptionsSections(
       {
         id: 'sig_preset',
         label: t('impose.sigPresets'),
-        title: (v) =>
-          resolveSigPreset(v, totalSheets, previewFresh, bounds.sheets_per_signature.max)
-            .bookletUnsupported
-            ? t('impose.sigPresetsBookletLimit', { sheets: totalSheets })
-            : t('impose.sigPresetsHint'),
+        title: (v) => {
+          if (!minimumSheets) return t('sig.estimatedTip');
+          const max = bounds.sheets_per_signature.max;
+          return resolveSigPreset(v, minimumSheets, previewFresh, max).bookletUnsupported
+            ? t('impose.sigPresetsBookletLimit', { sheets: minimumSheets, max })
+            : t('impose.sigPresetsHint');
+        },
         control: 'select',
         part: 'gathering',
         testId: 'select-sig-preset',
         get: (v) =>
-          resolveSigPreset(v, totalSheets, previewFresh, bounds.sheets_per_signature.max).activePreset,
+          resolveSigPreset(v, minimumSheets, previewFresh, bounds.sheets_per_signature.max).activePreset,
         set: (next) => {
           onSelectPreset(next as SigPresetId);
           return {};
@@ -188,18 +192,22 @@ export function buildImposeOptionsSections(
         options: (v): readonly QSelectOption<SigPresetId>[] => {
           const { activePreset, bookletDisabled } = resolveSigPreset(
             v,
-            totalSheets,
+            minimumSheets,
             previewFresh,
             bounds.sheets_per_signature.max,
           );
-          return [
-            { value: 'standard', label: t('impose.presetStandard') },
-            { value: 'booklet', label: t('impose.presetBooklet'), disabled: bookletDisabled },
-            { value: 'perfect', label: t('impose.presetPerfect') },
-            ...(activePreset === 'custom'
-              ? [{ value: 'custom' as const, label: t('impose.presetCustom') }]
-              : []),
-          ];
+          // A one- or four-sheet booklet can be identical to another shortcut.
+          // Offer each resulting setting once, under the label the field will keep.
+          const options: QSelectOption<SigPresetId>[] = [];
+          if (bookletDisabled || minimumSheets !== PRESET_STANDARD_SHEETS) {
+            options.push({ value: 'standard', label: t('impose.presetStandard') });
+          }
+          options.push({ value: 'booklet', label: t('impose.presetBooklet'), disabled: bookletDisabled });
+          if (bookletDisabled || minimumSheets !== PRESET_PERFECT_SHEETS) {
+            options.push({ value: 'perfect', label: t('impose.presetPerfect') });
+          }
+          if (activePreset === 'custom') options.push({ value: 'custom', label: t('impose.presetCustom') });
+          return options;
         },
       },
       {

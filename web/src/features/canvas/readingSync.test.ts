@@ -45,6 +45,7 @@ function makeDiagnostics(): BookDiagnostics {
       front_flyleaf_pages: 0,
       back_flyleaf_pages: 0,
       pages_per_sheet: 4,
+      minimum_sheets: 3,
       total_sheets: 4,
       sheets_per_sig: [4],
     },

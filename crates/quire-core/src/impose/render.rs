@@ -732,7 +732,7 @@ fn impose_pdf_impl(
 
     let final_scale = checks.scale();
     let mut structured_warnings =
-        imposition_plan_structured_warnings(all_source_page_ids.len(), spec);
+        imposition_plan_structured_warnings(all_source_page_ids.len(), spec, &plan);
     structured_warnings.extend(sheet_orientation_mismatch_structured_warning(
         spec,
         reference_mm,

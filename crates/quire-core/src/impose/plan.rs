@@ -120,6 +120,7 @@ pub fn plan_signatures_for_document(total_pages: usize, spec: &ImpositionSpec) -
 pub(crate) fn imposition_plan_structured_warnings(
     total_pages: usize,
     spec: &ImpositionSpec,
+    plan: &SignaturePlan,
 ) -> Vec<StructuredWarning> {
     let mut warnings = Vec::new();
     if total_pages == 0 {
@@ -157,12 +158,9 @@ pub(crate) fn imposition_plan_structured_warnings(
             ));
         }
     }
-    let plan = plan_signatures_for_document(total_pages, spec);
     if let Some(ref custom) = spec.custom_signatures {
         let requested: usize = custom.iter().sum();
-        let min_needed = (plan.front_flyleaf_pages + plan.logical_pages + plan.back_flyleaf_pages)
-            .div_ceil(plan.pages_per_sheet)
-            .max(1);
+        let min_needed = plan.minimum_sheets;
         if requested < min_needed {
             warnings.push(StructuredWarning::custom_signatures_short(
                 requested, min_needed,
@@ -270,6 +268,7 @@ pub fn plan_signatures_for_spec(logical_pages: usize, spec: &ImpositionSpec) -> 
         back_flyleaf_pages,
         leading_blank_pages,
         trailing_blank_pages,
+        minimum_sheets: min_sheets,
         total_sheets,
         sheets_per_sig,
     }

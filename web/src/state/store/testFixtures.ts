@@ -114,6 +114,7 @@ export const BASE_SIGNATURE_PLAN: SignaturePlan = {
   leading_blank_pages: 0,
   trailing_blank_pages: 0,
   sheets_per_sig: [2],
+  minimum_sheets: 2,
   total_sheets: 2,
   pages_per_sheet: 4,
 };

@@ -582,6 +582,9 @@ impl Default for ImpositionSpec {
     }
 }
 
+/// `minimum_sheets` fits the selected pages and flyleaves before any gathering
+/// padding. `sheets_per_sig` lists the folded sheets in each actual gathering.
+/// Each sheet holds `pages_per_sheet` pages (4 Folio, 8 Quarto, 16 Octavo, 32 Sextodecimo).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
@@ -599,8 +602,9 @@ pub struct SignaturePlan {
     pub leading_blank_pages: usize,
     #[serde(default)]
     pub trailing_blank_pages: usize,
+    #[serde(default)]
+    pub minimum_sheets: usize,
     pub total_sheets: usize,
-    /// Number of folded sheets per signature (each sheet = `pages_per_sheet` pages: 4 Folio, 8 Quarto, 16 Octavo, 32 Sextodecimo).
     pub sheets_per_sig: Vec<usize>,
 }
 

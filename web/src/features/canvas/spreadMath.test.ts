@@ -62,6 +62,7 @@ describe('spreadMath', () => {
       leading_blank_pages: 0,
       trailing_blank_pages: 2,
       sheets_per_sig: [5],
+      minimum_sheets: 5,
       total_sheets: 5,
       pages_per_sheet: 4,
     };
@@ -79,6 +80,7 @@ describe('spreadMath', () => {
       leading_blank_pages: 0,
       trailing_blank_pages: 0,
       sheets_per_sig: [1],
+      minimum_sheets: 1,
       total_sheets: 1,
       pages_per_sheet: 32,
     };
@@ -117,6 +119,7 @@ describe('spreadMath', () => {
       leading_blank_pages: 0,
       trailing_blank_pages: 0,
       sheets_per_sig: [2],
+      minimum_sheets: 2,
       total_sheets: 2,
       pages_per_sheet: 4,
     };

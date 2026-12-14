@@ -647,7 +647,7 @@
   "impose.caliperStackSheets": "Folhas na pilha",
   "impose.caliperStackHeight": "Altura da pilha",
   "impose.caliperStackRange": "{mm} mm / folha está fora de {min} a {max} mm",
-  "impose.sigPresetsBookletLimit": "O livreto único aceita no máximo 64 folhas (este livro tem {sheets}).",
+  "impose.sigPresetsBookletLimit": "O livreto único aceita até {max} folhas. Esta seleção precisa de {sheets}.",
   "impose.presetStandard": "Padrão",
   "impose.presetBooklet": "Livreto único",
   "impose.presetPerfect": "Lombada quadrada",
