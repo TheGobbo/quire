@@ -59,7 +59,8 @@
 use std::collections::BTreeMap;
 
 use quick_xml::Reader;
-use quick_xml::events::{BytesStart, Event};
+use quick_xml::errors::IllFormedError;
+use quick_xml::events::{BytesEnd, BytesStart, Event};
 
 use quire_core::importer::ImportError;
 use quire_core::importer::budget::ImportContentBudget;
@@ -523,30 +524,45 @@ impl Builder {
         let mut reader = Reader::from_str(xhtml);
         reader.config_mut().check_end_names = false;
         loop {
-            match reader.read_event() {
-                Ok(Event::Start(e)) => {
+            let event = match reader.read_event() {
+                Ok(event) => event,
+                // A stray end consumes a slot in the XML reader even when it closes
+                // nothing in HTML. Recover only an exact close of the current element.
+                Err(quick_xml::Error::IllFormed(IllFormedError::UnmatchedEndTag(name)))
+                    if self.overflow == 0
+                        && self.stack.last().is_some_and(|open| {
+                            self.dom
+                                .name(open.node)
+                                .eq_ignore_ascii_case(local_name(&name))
+                        }) =>
+                {
+                    Event::End(BytesEnd::new(name))
+                }
+                Err(err) => return Ok(Some(format_xml_error(source_path, &err))),
+            };
+            match event {
+                Event::Start(e) => {
                     budget.add_xml_element()?;
                     self.start(&e, false, budget)?;
                 }
-                Ok(Event::Empty(e)) => {
+                Event::Empty(e) => {
                     budget.add_xml_element()?;
                     self.start(&e, true, budget)?;
                 }
-                Ok(Event::Text(e)) => self.text(e.as_ref(), budget)?,
+                Event::Text(e) => self.text(e.as_ref(), budget)?,
                 // A CDATA section is character data: it takes the same path as a text node.
-                Ok(Event::CData(e)) => self.text(e.as_ref(), budget)?,
-                Ok(Event::GeneralRef(e)) => {
+                Event::CData(e) => self.text(e.as_ref(), budget)?,
+                Event::GeneralRef(e) => {
                     let mut decoded = String::new();
                     push_entity_ref(e.as_ref(), &mut decoded);
                     self.text(&decoded, budget)?;
                 }
-                Ok(Event::End(e)) => {
+                Event::End(e) => {
                     if self.end(&ascii_lowercase(local_name(e.name().as_ref()))) {
                         budget.add_xml_element()?;
                     }
                 }
-                Ok(Event::Eof) => return Ok(None),
-                Err(err) => return Ok(Some(format_xml_error(source_path, &err))),
+                Event::Eof => return Ok(None),
                 _ => {}
             }
         }
@@ -1348,15 +1364,29 @@ mod tests {
     }
 
     #[test]
+    fn an_exhausted_xml_reader_can_still_close_the_current_html_element() {
+        assert_eq!(
+            tree("<section>a</span></SECTION><p>b</p>"),
+            "<section>a</><p>b</>"
+        );
+        assert_eq!(
+            tree("<x:html><body>a</em></b></body></x:html>"),
+            "<html><body>a</></>"
+        );
+    }
+
+    #[test]
     fn malformed_xml_keeps_the_tree_before_the_error() {
-        let built = build(
+        for xhtml in [
             "<p>a</p></div><p>b</p>",
-            "t.xhtml",
-            &mut ImportContentBudget::new(),
-        )
-        .unwrap();
-        assert!(built.error.is_some());
-        assert_eq!(built.dom.children(ROOT).count(), 1);
+            "<p>a</span></div><p>b</p>",
+            "<section><p>a</span></em></section><p>b</p>",
+            "<p>a</span></p><!--",
+        ] {
+            let built = build(xhtml, "t.xhtml", &mut ImportContentBudget::new()).unwrap();
+            assert!(built.error.is_some(), "{xhtml}");
+            assert_eq!(built.dom.children(ROOT).count(), 1, "{xhtml}");
+        }
     }
 
     #[test]
