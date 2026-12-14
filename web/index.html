@@ -833,7 +833,7 @@
       /* Footer */
       .foot {
         margin-block-start: auto;
-        padding-block: calc(24px - 24 * var(--x-squeeze)) calc(48px - 48 * var(--x-squeeze));
+        padding-block: calc(36px - 36 * var(--x-squeeze));
         border-block-start: var(--q-border-w) solid var(--q-border-subtle);
         color: var(--q-ink-secondary);
         font-size: var(--q-land-text-small);
@@ -846,10 +846,9 @@
       }
       .foot a {
         color: inherit;
-        text-decoration-line: underline;
-        text-decoration-thickness: var(--q-border-w);
-        text-decoration-color: var(--q-border-strong);
+        text-decoration: underline solid var(--q-border-strong) var(--q-border-w);
         text-underline-offset: 4px;
+        text-decoration-skip-ink: none;
         border-radius: var(--q-radius-xs);
       }
       .foot a:hover {

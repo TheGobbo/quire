@@ -204,7 +204,8 @@
 
 /* A setting the engine will not honour as asked (e.g. trim marks with no room to print). A short
    state label; the reason is its hover tip. */
-.bookOptNote {
+.bookOptNote,
+.optWhyUnder[data-tone='warn'] {
   display: block;
   width: fit-content;
   max-width: 100%;
@@ -1144,7 +1145,7 @@
   cursor: default;
 }
 
-.optWhy[data-tone='warn'] {
+.optWhy:not(.optWhyUnder)[data-tone='warn'] {
   color: var(--q-warn);
   font-weight: var(--q-weight-medium);
 }
@@ -1155,11 +1156,14 @@
   box-shadow: var(--q-focus-shadow);
 }
 
-.optWhyUnder {
+.optControl > .optWhyUnder {
+  /* Explanations wrap to the field. Their length must never move the field to a new row. */
+  contain: inline-size;
   flex: 1 1 100%;
 }
 
 .optReasonSlot {
+  contain: inline-size;
   flex: 1 1 100%;
   min-height: 16px;
   display: flex;

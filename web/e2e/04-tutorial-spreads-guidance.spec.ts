@@ -995,6 +995,28 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await expect(dock.getByTestId('tutorial-title')).toBeFocused();
   });
 
+  test('guided inspector actions stay reachable as the dock moves below the book', async ({ page }) => {
+    await openTutorialBook(page, { width: 1024, height: 768 });
+    await jumpToStep(page, 4);
+    await expectRingOn(page, 'status-inspector-toggle');
+    await page.getByTestId('status-inspector-toggle').click();
+    await expect(page.getByTestId('tutorial-pin')).toBeVisible();
+    await page.setViewportSize({ width: 760, height: 700 });
+    await expect(page.getByTestId('tutorial-strip')).toBeVisible();
+
+    const followRing = async (target: string) => {
+      await expectRingOn(page, target);
+      await expectUncovered(page, target, target);
+      await page.getByTestId(target).click();
+    };
+    await followRing('inspector-tab-trailing');
+    await followRing(await firstShortPageLink(page));
+    await followRing('inspector-nudge-preview');
+    await followRing('inspector-nudge-apply-previewed');
+    await expectTutorialStepDone(page, 4);
+    await expect(page.getByTestId('tutorial-dock')).toBeVisible();
+  });
+
   test('the guide leads back to the marked paragraph and settings after detours, and never rings its own sheet', async ({
     page,
   }) => {

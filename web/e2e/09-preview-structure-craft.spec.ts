@@ -238,9 +238,14 @@ test.describe('Sliding Preview, Exclusion, Keep-with-Next, Auto-Split & Red Path
     // Clicking "Raise limit" opens Settings; selecting Unlimited shows explicit warning & clears Oversize block
     await page.getByTestId('oversize-open-settings').click();
     await expect(page.getByTestId('settings-dialog')).toBeVisible();
-    await page.getByTestId('settings-compile-limit').click();
+    const limit = page.getByTestId('settings-compile-limit');
+    const before = (await limit.boundingBox())!;
+    await limit.click();
     await page.getByRole('option', { name: /Unlimited/i }).click();
     await expect(page.getByTestId('settings-compile-limit-warning')).toBeVisible();
+    const after = (await limit.boundingBox())!;
+    expect(Math.abs(after.x - before.x)).toBeLessThanOrEqual(1);
+    expect(Math.abs(after.y - before.y)).toBeLessThanOrEqual(1);
     await page.getByTestId('settings-dialog').getByRole('button', { name: 'Close' }).click();
     await expect(page.getByTestId('oversize-guidance')).toHaveCount(0);
 
