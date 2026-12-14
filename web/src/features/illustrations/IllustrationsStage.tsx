@@ -3,7 +3,7 @@ import type {
   ContractBounds,
   ImageDiagnostic,
 } from '@/client/types';
-import { fitScale, useElementSize, useFitZoom } from '@/features/canvas/canvasHooks';
+import { useElementSize, useFitZoom } from '@/features/canvas/canvasHooks';
 import {
   applyDragDeltaToOffsets,
   computeImagePreviewFrame,
@@ -39,7 +39,8 @@ import {
 } from './illustrationsModel';
 import styles from './Illustrations.module.css';
 
-const PAGE_STAGE_PAD = { top: 16, inline: 16, bottom: 52 };
+// The short phone figure fits the zoom controls beside the artwork, with the page inset opposite.
+const SIDE_TOOLS_WIDTH = 84;
 
 const ALL_HANDLES: readonly {
   id: CropHandleId;
@@ -239,10 +240,19 @@ export function IllustrationsStage({
   const rotW = swapped ? srcH : srcW;
   const rotH = swapped ? srcW : srcH;
 
-  // Page view geometry
+  const stageW = stageSize.width || 560;
+  const stageH = stageSize.height || 440;
+  // A fitted figure must clear the zoom bar, DPI notice and page inset at either pointer size.
+  const sideTools = stageH < 200 && stageW >= 260;
+  const bottomSpace = sideTools ? 0 : isCoarse ? 62 : 52;
+  const topSpace = sideTools ? 4 : 26;
+  const sideSpace = sideTools ? SIDE_TOOLS_WIDTH + 4 : 16;
+  const availableHeight = Math.max(1, stageH - topSpace - bottomSpace);
+  const bottomInset = sideTools ? 0 : bottomSpace - topSpace;
   const pagePt = trimSizePt(layout);
-  const scale = fitScale(stageSize, pagePt, PAGE_STAGE_PAD, zoomState.zoom, zoomState.mode);
-  const baseScale = fitScale(stageSize, pagePt, PAGE_STAGE_PAD, 1, 'spread');
+  const widthScale = Math.max(1, stageW - 2 * sideSpace) / pagePt.width;
+  const baseScale = Math.min(widthScale, availableHeight / pagePt.height);
+  const scale = zoomState.mode === 'width' ? widthScale : baseScale * zoomState.zoom;
   const relativeZoom = baseScale > 0 ? scale / baseScale : 1;
   const { mockW, mockH } = mockPageSizePx(scale, layout);
   const marginRect = rectoMarginRectPx(mockW, mockH, layout);
@@ -279,12 +289,17 @@ export function IllustrationsStage({
           return { w, h };
         })();
 
-  // Image view fitted box geometry (spec 2.4 & phone/spec.md §2.10)
+  const insetW = Math.min(
+    SIDE_TOOLS_WIDTH,
+    Math.round(stageW / 5),
+    Math.floor((availableHeight * pagePt.width) / pagePt.height),
+  );
+  const insetH = Math.round(insetW * pagePt.height / pagePt.width);
   const imageBox = useMemo(() => {
-    const stageW = stageSize.width || 560;
-    const horizPad = stageW < 520 ? 48 : isCoarse ? 232 : 224;
-    const availW = Math.max(120, stageW - horizPad);
-    const availH = Math.max(120, (stageSize.height || 440) - (stageW < 520 ? 52 : isCoarse ? 88 : 68));
+    const handle = isCoarse ? 18 : 12;
+    const rail = sideTools ? SIDE_TOOLS_WIDTH : insetW + 12;
+    const availW = stageW - 2 * (rail + handle);
+    const availH = sideTools ? stageH - 2 * handle : availableHeight - handle;
     const aspect = rotW / Math.max(1e-3, rotH);
     let w = availW;
     let h = w / aspect;
@@ -296,7 +311,7 @@ export function IllustrationsStage({
       w: Math.max(48, Math.round(w * relativeZoom)),
       h: Math.max(48, Math.round(h * relativeZoom)),
     };
-  }, [stageSize.width, stageSize.height, isCoarse, rotW, rotH, relativeZoom]);
+  }, [stageW, stageH, sideTools, insetW, availableHeight, isCoarse, rotW, rotH, relativeZoom]);
 
   const crop = computeCropRect({
     placement: values.placement,
@@ -427,7 +442,7 @@ export function IllustrationsStage({
   });
 
   // Handle drag callbacks
-  const handleResizeStart = useCallback(() => {
+  const handleResizeStart = () => {
     dragStartRef.current = {
       zoom: values.zoom,
       offsetX: values.offsetX,
@@ -439,7 +454,7 @@ export function IllustrationsStage({
       offsetX: values.offsetX,
       offsetY: values.offsetY,
     };
-  }, [values.zoom, values.offsetX, values.offsetY, crop]);
+  };
 
   const handleResizeMove = useCallback(
     (handle: CropHandleId, clientX: number, clientY: number) => {
@@ -536,9 +551,6 @@ export function IllustrationsStage({
 
   const imgRotDeg = rotationDegrees(showOriginal ? 'deg0' : values.rotation);
 
-  // Page inset size (84px wide by trim aspect)
-  const insetW = 84;
-  const insetH = Math.round((insetW * layout.trim_height_mm) / Math.max(10, layout.trim_width_mm));
   const insetMargin = rectoMarginRectPx(insetW, insetH, layout);
   const insetImgW =
     values.placement === 'full_page_plate'
@@ -555,9 +567,17 @@ export function IllustrationsStage({
 
   return (
     <>
-      <div ref={stageRef} className={styles.stageInner} {...stageHandlers}>
+      <div
+        ref={stageRef}
+        className={styles.stageInner}
+        data-side-tools={sideTools || undefined}
+        {...stageHandlers}
+      >
         {view === 'image' ? (
-          <div className={styles.imageViewWrap}>
+          <div
+            className={styles.imageViewWrap}
+            style={{ paddingBlockEnd: bottomInset }}
+          >
             {isUnreadable || !shownUrl ? (
               <div className={styles.unreadableFrame} data-testid="image-unreadable-frame">
                 <span>{item.mime || t('images.unreadable')}</span>
@@ -820,7 +840,11 @@ export function IllustrationsStage({
             <button
               type="button"
               className={styles.pageInsetBtn}
-              style={{ width: insetW, height: insetH }}
+              style={{
+                width: insetW,
+                height: insetH,
+                insetBlockStart: (stageH - insetH - bottomInset) / 2,
+              }}
               aria-label={t('images.viewPage')}
               title={t('images.viewPage')}
               data-testid="image-page-inset"
@@ -879,7 +903,10 @@ export function IllustrationsStage({
           </div>
         ) : (
           /* Page View */
-          <div className={styles.pageViewWrap}>
+          <div
+            className={styles.pageViewWrap}
+            style={{ paddingBlockEnd: bottomInset }}
+          >
             <div
               className={styles.mockPaper}
               style={{ width: mockW, height: mockH }}
@@ -1147,7 +1174,7 @@ export function IllustrationsStage({
             icon={<ZoomOut size={13} />}
             ariaLabel={t('canvas.zoomOut')}
             title={t('canvas.zoomOut')}
-            onClick={zoomState.zoomOut}
+            onClick={() => zoomState.zoomOut(relativeZoom)}
           />
           <span className={`${styles.zoomReadout} q-mono`}>
             {Math.round(relativeZoom * 100)}%
@@ -1158,7 +1185,7 @@ export function IllustrationsStage({
             icon={<ZoomIn size={13} />}
             ariaLabel={t('canvas.zoomIn')}
             title={t('canvas.zoomIn')}
-            onClick={zoomState.zoomIn}
+            onClick={() => zoomState.zoomIn(relativeZoom)}
           />
           <span className={styles.pillDivider} aria-hidden="true" />
           <QButton

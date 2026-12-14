@@ -113,6 +113,40 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
     expect(compiled.compileState).toBe('ready');
   });
 
+  test('A refused caption stays editable on every route away from the Page controls', async ({ page }) => {
+    // A long translated error must fit without moving the settings out of view.
+    await page.addInitScript(() => localStorage.setItem('quire.locale', 'fr'));
+    await openStudio(page, { width: 1024, height: 768 });
+    await importEpubFromWelcome(page, 'captions.epub', buildSampleEpub(), 'The Bindery Chronicles');
+    await page.getByTestId('ribbon-tab-edit').click();
+    await page.getByTestId('ribbon-open-images').click();
+    const caption = page.getByTestId('image-caption-input');
+    const refused = 'x'.repeat(501);
+    await caption.fill(refused);
+    for (const leave of [
+      () => page.getByTestId('image-tab-image').click(),
+      () => page.getByTestId('image-page-preview').locator('[data-link="crop"]').click(),
+      () => page.getByTestId('image-placement-control').getByRole('radio', { name: 'Masquée' }).click(),
+      () => page.keyboard.press('Escape'),
+      () => page.getByTestId('images-close').click(),
+    ]) {
+      await leave();
+      await expect(page.getByTestId('image-caption-error')).toBeVisible();
+      await expect(caption).toBeFocused();
+      await expect(caption).toHaveValue(refused);
+    }
+    const settings = page.getByTestId('images-dialog').locator('[data-q-slot="options-scroll"]');
+    expect(await settings.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+
+    await caption.fill('Revised caption');
+    await page.getByTestId('image-tab-image').click();
+    await expect(page.getByTestId('image-tab-image')).toHaveAttribute('aria-selected', 'true');
+    await page.getByTestId('images-close').click();
+    await expect(page.getByTestId('images-dialog')).toBeHidden();
+    await page.getByTestId('ribbon-open-images').click();
+    await expect(caption).toHaveValue('Revised caption');
+  });
+
   test('Illustrations Studio rotates, aligns, crops by dragging, switches Plate fit, resets, and compiles', async ({
     page,
   }) => {
@@ -339,6 +373,34 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
       }
       await page.getByTestId('replace-all-cancel').click();
       await expect(batchDialog, pick).toBeHidden();
+    }
+  });
+
+  test('Illustrations keeps both view choices and the fitted artwork clear of its tools', async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem('quire.locale', 'fr'));
+    await openStudio(page, { width: 1024, height: 768 });
+    await importEpubFromWelcome(page, 'artwork.epub', buildSampleEpub(), 'The Bindery Chronicles');
+    await page.getByTestId('ribbon-tab-edit').click();
+    await page.getByTestId('ribbon-open-images').click();
+    await dismissVisibleNotices(page);
+    const stage = page.getByTestId('image-stage-surface');
+    const views = page.getByTestId('image-stage-view-switch');
+    for (const [width, height] of [[719, 650], [641, 700], [390, 844], [320, 640]]) {
+      await page.setViewportSize({ width, height });
+      await expect.poll(() => views.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+      for (const view of ['page', 'image']) {
+        await views.getByRole('radio').nth(view === 'image' ? 0 : 1).click();
+        const target = view === 'page' ? 'image-page-preview' : 'image-crop-frame';
+        await expect(stage.getByTestId(target)).toBeVisible();
+        await expect.poll(() => stage.evaluate((el, id) => {
+          const rect = (name: string) => el.querySelector(`[data-testid="${name}"]`)!.getBoundingClientRect();
+          const bounds = el.getBoundingClientRect();
+          const art = rect(id);
+          const tools = rect('image-preview-zoom-pill');
+          const clear = art.right <= tools.left || art.left >= tools.right || art.bottom <= tools.top;
+          return clear && art.top >= bounds.top && art.bottom <= bounds.bottom;
+        }, target), `${view} at ${width}px`).toBe(true);
+      }
     }
   });
 
