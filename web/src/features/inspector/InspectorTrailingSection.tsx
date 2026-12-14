@@ -8,7 +8,7 @@ import { formatStructuredWarning } from '@/client/humanizeError';
 import { useI18n } from '@/i18n';
 import { type InspectorPeekItem, useStudioShallow } from '@/state/studioStore';
 import { QBadge, QButton, QNumberInput } from '@/ui';
-import { FoldVertical, Pencil, SlidersHorizontal } from '@/ui/icons';
+import { FoldVertical, Pencil, SlidersHorizontal, TriangleAlert } from '@/ui/icons';
 import { CappedSectionList, formatSignedDelta, InspectorRow } from './InspectorRow';
 import styles from './Inspector.module.css';
 
@@ -62,13 +62,9 @@ export function InspectorTrailingSection({
     return <p className={styles.emptyHint}>{t('inspector.noTrailing')}</p>;
   }
 
-  const isPreviewResult = Boolean(nudgePreview && nudgePreview.dry_run);
-  const resolvedCount = isPreviewResult
-    ? nudgePreview!.actions.filter((a) => a.resolved).length
-    : 0;
+  const isPreviewResult = nudgePreview?.dry_run === true;
+  const resolvedCount = nudgePreview?.actions.filter((a) => a.resolved).length ?? 0;
   const noneResolved = isPreviewResult && resolvedCount === 0;
-  // A run that resolved no chapter changed nothing, so it says why, after Preview and Apply alike.
-  const resolvedNothing = nudgePreview !== null && !nudgePreview.actions.some((a) => a.resolved);
 
   const nudgeSummarySlot = (
     <div
@@ -82,20 +78,19 @@ export function InspectorTrailingSection({
             <span className={styles.nudgeResultLabel}>
               {nudgePreview.dry_run ? t('inspector.nudgeDryRun') : t('inspector.nudgeApplied')}
             </span>{' '}
-            <span>
-              {t('inspector.nudgeSummary', {
+            {resolvedCount === 0 ? (
+              <span className={styles.nudgeWarnNote}>{t('inspector.nudgeNoResolved')}</span>
+            ) : (
+              t('inspector.nudgeSummary', {
                 beforePages: nudgePreview.before_pages,
                 afterPages: nudgePreview.after_pages,
                 beforeShort: nudgePreview.before_short_trailing,
                 afterShort: nudgePreview.after_short_trailing,
                 beforeSheets: nudgePreview.before_sheets,
                 afterSheets: nudgePreview.after_sheets,
-              })}
-            </span>
+              })
+            )}
           </div>
-          {resolvedNothing && (
-            <span className={styles.nudgeWarnNote}>{t('inspector.nudgeNoResolved')}</span>
-          )}
           {(nudgePreview.structured_warnings ?? []).map((w, idx) => (
             <span key={idx} className={styles.nudgeWarnNote}>
               {formatStructuredWarning(w, i18n)}
@@ -116,7 +111,7 @@ export function InspectorTrailingSection({
   }
 
   const actionByNode = new Map<number, NudgeAction>();
-  if (isPreviewResult && nudgePreview) {
+  if (isPreviewResult) {
     for (const act of nudgePreview.actions) {
       actionByNode.set(act.node_id, act);
     }
@@ -229,18 +224,22 @@ export function InspectorTrailingSection({
               current={activeSpreadPage !== null && item.page === activeSpreadPage}
               testId={`trailing-row-${item.node_id}`}
               outcomeSlot={
-                action ? (
+                isPreviewResult ? (
                   <QBadge
-                    tone={action.resolved ? 'ok' : 'neutral'}
-                    focusable
+                    tone={action?.resolved ? 'ok' : 'warn'}
+                    focusable={Boolean(action)}
                     title={wordedDelta}
                     testId={`trailing-outcome-${item.node_id}`}
                   >
-                    {action.resolved
+                    {action?.resolved
                       ? t('inspector.nudgeActionResolved')
                       : t('inspector.nudgeActionUnresolved')}
                   </QBadge>
-                ) : null
+                ) : (
+                  <QBadge tone="warn">
+                    <TriangleAlert size={14} />
+                  </QBadge>
+                )
               }
               meta={
                 <>

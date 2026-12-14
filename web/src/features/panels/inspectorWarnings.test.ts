@@ -64,6 +64,21 @@ describe('inspectorWarnings', () => {
     }
   });
 
+  it('names unavailable families and offers font upload for the affected role or style', () => {
+    const family = 'Folio Serif';
+    for (const detail of [
+      { kind: 'font_fallback', requested_font: family, loaded_fonts: 'Other Serif' },
+      { kind: 'chapter_heading_font_fallback', requested_font: family },
+      { kind: 'drop_cap_font_fallback', requested_font: family },
+      { kind: 'monospace_font_fallback', requested_font: family },
+      { kind: 'font_missing_style_face', font_family: family, italic: true },
+    ] as const) {
+      const parsed = warningActionsFor({ code: 'general', message: '', detail }, enI18n);
+      expect(parsed.text).toContain(family);
+      expect(parsed.actions).toMatchObject([{ openAssets: true, selector: '[data-testid="assets-upload-font"]' }]);
+    }
+  });
+
   it('prefers structured warnings over raw string fallbacks', () => {
     expect(
       toStructuredList(

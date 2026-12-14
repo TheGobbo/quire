@@ -4,7 +4,7 @@ import { isInformationalWarning } from '@/client/humanizeError';
 import type { StructuredWarning, WarningCode } from '@/client/types';
 import { defaultTranslator } from '@/i18n';
 import { createStudioStore } from '@/state/store/createStudioStore';
-import { createMockClient, makeFile } from '@/state/store/testHarness';
+import { createMockClient, makeFile, makePreview } from '@/state/store/testHarness';
 import {
   collectCountedEngineWarnings,
   collectEngineWarnings,
@@ -138,6 +138,56 @@ describe('warning surfaces', () => {
   const handles: { dispose: () => void }[] = [];
   afterEach(() => {
     for (const h of handles.splice(0)) h.dispose();
+  });
+
+  it('uses the current Quick Preview until a full compile, but never to gate exports', async () => {
+    const note = CASES.find((w) => w.informational)!;
+    const glyph: StructuredWarning = {
+      code: 'missing_glyphs',
+      message: 'Missing glyph',
+      detail: { kind: 'missing_glyphs', distinct_count: 1, samples: "'真' (U+771F)" },
+      informational: false,
+    };
+    const fallback: StructuredWarning = {
+      code: 'general',
+      message: 'Requested family unavailable',
+      detail: { kind: 'font_fallback', requested_font: 'Book Serif', loaded_fonts: 'Other Serif' },
+      informational: false,
+    };
+    const handle = await storeWithImportWarning(note);
+    handles.push(handle);
+    const { store } = handle;
+    const chapterPreview = {
+      ...makePreview(1),
+      structured_warnings: [
+        note,
+        glyph,
+        fallback,
+        { ...fallback, detail: null, message: 'Temporary preview window' },
+      ],
+    };
+    store.setState({ chapterPreview });
+    const state = store.getState();
+    state.openInspector();
+    expect(store.getState().inspectorReveal?.section).toBe('warnings');
+    expect(collectCountedEngineWarnings(state, defaultTranslator)).toEqual([
+      { ...glyph, uiKind: 'preview' },
+      { ...fallback, uiKind: 'preview' },
+    ]);
+    expect(collectEngineWarnings(state, defaultTranslator)).toHaveLength(3);
+    for (const kind of ['reading', 'imposed'] as const) {
+      expect(exportPreflightEngineWarnings(kind, state, defaultTranslator)).toEqual([]);
+    }
+
+    const clean = { warnings: [], structured_warnings: [] };
+    expect(collectCountedEngineWarnings({ chapterPreview, diagnostics: clean }, defaultTranslator)).toEqual([]);
+    expect(
+      collectCountedEngineWarnings(
+        { chapterPreview, diagnostics: { warnings: [], structured_warnings: [glyph] } },
+        defaultTranslator,
+      ),
+    ).toEqual([glyph]);
+    expect(collectCountedEngineWarnings({ chapterPreview: makePreview(2) }, defaultTranslator)).toEqual([]);
   });
 
   it('reads the core flag and nothing else', () => {

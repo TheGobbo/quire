@@ -409,15 +409,7 @@ export function createUiSlice(
               (s.volumeSettings?.artwork_diagnostics ?? []).filter((i) => i.severity !== 'ok').length;
             if (imgCount > 0) initial.push('images');
           }
-          const engineWarns = collectCountedEngineWarnings(
-            {
-              structure: s.structure,
-              volumeSettings: s.volumeSettings,
-              diagnostics: diag,
-              imposedOutput: s.imposedOutput,
-            },
-            deps.i18n,
-          );
+          const engineWarns = collectCountedEngineWarnings(s, deps.i18n);
           if (engineWarns.length > 0) initial.push('warnings');
           nextSections = initial;
           reveal = reveal ?? initial[0];

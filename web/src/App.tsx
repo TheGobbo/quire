@@ -11,6 +11,7 @@ import { SpreadView } from '@/features/canvas/SpreadView';
 import { CraftInspectorDock } from '@/features/inspector/CraftInspectorDock';
 import { StudioLanding } from '@/features/landing/StudioLanding';
 import { QuarantinedFontBanner } from '@/features/panels/FontQuarantine';
+import { activeTypesetWarnings } from '@/features/panels/inspectorWarnings';
 import { SettingsDialog } from '@/features/panels/SettingsDialog';
 import { SpotlightLayer } from '@/features/panels/SpotlightLayer';
 import { StatusBar } from '@/features/panels/StatusBar';
@@ -39,7 +40,7 @@ import {
   useMediaQuery,
   usePhoneLayout,
 } from '@/ui';
-import { BookOpen, ChevronDown, ChevronLeft, ChevronUp, X } from '@/ui/icons';
+import { BookOpen, ChevronDown, ChevronLeft, ChevronUp, TriangleAlert, X } from '@/ui/icons';
 
 // Conditional route, canvas view, and dock chunks loaded on demand.
 const DownloadView = lazy(() =>
@@ -144,35 +145,56 @@ function useChunkLoadRecovery() {
 }
 
 function MissingGlyphBanner() {
-  const { t } = useI18n();
-  const { diagnostics, chapterPreview, canTypeset, setAssetsOpen } = useStudioShallow((s) => ({
-    diagnostics: s.diagnostics,
-    chapterPreview: s.chapterPreview,
-    canTypeset: s.capabilities.can_typeset,
-    setAssetsOpen: s.setAssetsOpen,
-  }));
-  const [dismissedKey, setDismissedKey] = useState<string | null>(null);
+  const { diagnostics, chapterPreview, canTypeset, projectGen, activeVolumeId } = useStudioShallow(
+    (s) => ({
+      diagnostics: s.diagnostics,
+      chapterPreview: s.chapterPreview,
+      canTypeset: s.capabilities.can_typeset,
+      projectGen: s.projectGen,
+      activeVolumeId: s.activeVolumeId,
+    }),
+  );
   if (!canTypeset) return null;
-  // A full compile reports for the whole book and has the last word, even with no warnings.
-  // Before one, the Quick Preview reports for its chapter.
-  const sourceWarnings =
-    (diagnostics ? diagnostics.structured_warnings : chapterPreview?.structured_warnings) ?? [];
-  const glyphWarnings = sourceWarnings
-    .filter((w) => w.code === 'missing_glyphs')
-    .map((w) => w.message);
-  if (glyphWarnings.length === 0) return null;
-  const key = glyphWarnings.join('|');
-  if (dismissedKey === key) return null;
+  const warning = activeTypesetWarnings({ diagnostics, chapterPreview }).find(
+    (w) => w.code === 'missing_glyphs',
+  );
+  if (!warning) return null;
   return (
-    <div
-      className={`${styles.banner} ${styles.bannerWarn} ${styles.inlineBanner}`}
+    <MissingGlyphNotice
+      key={`${projectGen}:${activeVolumeId}:${warning.message}`}
+      samples={warning.detail?.kind === 'missing_glyphs' ? warning.detail.samples : null}
+    />
+  );
+}
+
+function MissingGlyphNotice({ samples }: { samples: string | null }) {
+  const { t } = useI18n();
+  const { setAssetsOpen } = useStudioShallow((s) => ({ setAssetsOpen: s.setAssetsOpen }));
+  const [dismissed, setDismissed] = useState(false);
+  if (dismissed) return null;
+  return (
+    <section
+      className={styles.guidance}
+      role="alert"
+      aria-labelledby="missing-glyph-title"
       data-testid="missing-glyph-banner"
     >
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-        <strong>{t('glyphBanner.title')}</strong>
-        <span style={{ fontSize: 'var(--q-text-xs)' }}>{t('glyphBanner.body')}</span>
+      <div className={styles.guidanceInfo}>
+        <span className={styles.guidanceIcon} aria-hidden="true">
+          <TriangleAlert />
+        </span>
+        <div className={styles.guidanceCopy}>
+          <h2 className={styles.guidanceTitle} id="missing-glyph-title">
+            {t('glyphBanner.title')}
+          </h2>
+          {samples && (
+            <bdi dir="ltr" className={styles.guidanceSamples}>
+              {samples}
+            </bdi>
+          )}
+        </div>
       </div>
-      <div className={styles.ribbonRow}>
+      <div className={styles.guidanceActions}>
         <QButton
           variant="primary"
           size="xs"
@@ -186,10 +208,12 @@ function MissingGlyphBanner() {
           size="xs"
           icon={<X size={13} />}
           ariaLabel={t('oversize.dismiss')}
-          onClick={() => setDismissedKey(key)}
+          title={t('oversize.dismiss')}
+          testId="missing-glyph-dismiss"
+          onClick={() => setDismissed(true)}
         />
       </div>
-    </div>
+    </section>
   );
 }
 

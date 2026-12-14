@@ -227,6 +227,25 @@ test.describe('Informational import notes are not warnings', () => {
       }),
       'Missing Mark Codex',
     );
+    // The banner is dismissible. Its Quick Preview finding stays actionable before compile.
+    const banner = page.getByTestId('missing-glyph-banner');
+    await expect(banner).toContainText('U+E000');
+    await page.getByTestId('missing-glyph-dismiss').click();
+    await expect(banner).toBeHidden();
+    const warningButton = page.getByTestId('status-warnings');
+    await expect(warningButton).toHaveAttribute('data-q-tip', /^1 layout/i);
+    await warningButton.click();
+    const warnings = page.getByTestId('inspector-section-warnings');
+    await expect(warnings).toContainText('Quick Preview');
+    await expect(warnings).toContainText('U+E000');
+    await expect(warnings).toContainText(await page.getByTestId('select-font-family').innerText());
+    await warnings.getByRole('button', { name: 'Add Font' }).click();
+    await expect(page.getByTestId('assets-upload-font')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('assets-dialog')).toBeHidden();
+    await expect(warnings).toContainText('U+E000');
+    await page.getByTestId('craft-inspector-close').click();
+
     await page.getByTestId('ribbon-tab-file').click();
     await page.getByTestId('ribbon-export-reading-pdf').click();
     const preflight = page.getByTestId('export-preflight-dialog');
@@ -234,6 +253,12 @@ test.describe('Informational import notes are not warnings', () => {
     await expect(preflight).toContainText('U+E000');
     await page.keyboard.press('Escape');
     await expect(preflight).toBeHidden();
+
+    // The compiled book replaces the preview scope without duplicating its count.
+    await expect(warningButton).toHaveAttribute('data-q-tip', /^1 layout/i);
+    await warningButton.click();
+    await expect(warnings).not.toContainText('Quick Preview');
+    await expect(warnings).toContainText('U+E000');
   });
 });
 

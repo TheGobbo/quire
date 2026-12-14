@@ -8,6 +8,7 @@ import {
 } from '@/client/humanizeError';
 import type {
   BookDiagnostics,
+  ChapterPreview,
   ChapterView,
   DpiSeverity,
   ImageDiagnostic,
@@ -45,7 +46,7 @@ export interface InspectorWarning {
   source_file?: string | null;
   /** The core's `StructuredWarning.informational`; absent on warnings the Studio makes. */
   informational?: boolean;
-  uiKind?: 'oversize' | 'excluded';
+  uiKind?: 'oversize' | 'excluded' | 'preview';
 }
 
 export function warningActionsFor(
@@ -110,19 +111,36 @@ export function warningActionsFor(
           },
         ],
       };
-    case 'missing_glyphs':
+    case 'general':
+    case 'missing_glyphs': {
+      // The core also reports a named but unavailable family or style as a general warning.
+      const kind = warn.detail?.kind;
+      const text = formatStructuredWarning(warn, i18n);
+      if (
+        warn.code !== 'missing_glyphs' &&
+        kind !== 'font_fallback' &&
+        kind !== 'chapter_heading_font_fallback' &&
+        kind !== 'drop_cap_font_fallback' &&
+        kind !== 'monospace_font_fallback' &&
+        kind !== 'font_missing_style_face'
+      ) {
+        return { text, actions: [] };
+      }
       return {
-        text: formatStructuredWarning(warn, i18n),
+        text,
         actions: [
           {
-            label: t('inspector.actFontsOrnaments'),
+            label: t('glyphBanner.addFont'),
             tab: 'file',
             selector: '[data-testid="assets-upload-font"]',
-            beaconLabel: t('inspector.beaconAddFont'),
+            beaconLabel: t(
+              warn.code === 'missing_glyphs' ? 'inspector.beaconAddFont' : 'glyphBanner.addFont',
+            ),
             openAssets: true,
           },
         ],
       };
+    }
     case 'creep_excessive':
       return {
         text: formatStructuredWarning(warn, i18n),
@@ -190,8 +208,21 @@ export interface EngineWarningSources {
   > | null;
   volumeSettings?: Pick<VolumeSettingsView, 'warnings' | 'structured_warnings'> | null;
   diagnostics?: Pick<BookDiagnostics, 'warnings' | 'structured_warnings'> | null;
+  chapterPreview?: Pick<ChapterPreview, 'structured_warnings'> | null;
   imposedOutput?: Pick<ImposedOutput, 'warnings' | 'structured_warnings'> | null;
   extra?: InspectorWarning[];
+}
+
+/** A full compile supersedes the chapter preview, including when the book is clean. */
+export function activeTypesetWarnings({
+  diagnostics,
+  chapterPreview,
+}: Pick<EngineWarningSources, 'diagnostics' | 'chapterPreview'>): InspectorWarning[] {
+  if (diagnostics) return toStructuredList(diagnostics.structured_warnings, diagnostics.warnings);
+  // Only surface classified preview findings. Raw engine messages include preview-window limits.
+  return (chapterPreview?.structured_warnings ?? [])
+    .filter((w) => w.code !== 'general' || w.detail)
+    .map((w) => ({ ...w, uiKind: 'preview' }));
 }
 
 /**
@@ -215,10 +246,7 @@ export function collectEngineWarnings(
     sources.imposedOutput?.warnings,
   );
   const imposedScaleWarn = imposedWarnings.some((w) => w.code === 'pages_scaled_down');
-  const diagWarnings = toStructuredList(
-    sources.diagnostics?.structured_warnings,
-    sources.diagnostics?.warnings,
-  );
+  const diagWarnings = activeTypesetWarnings(sources);
   const volumeWarnings = toStructuredList(
     sources.volumeSettings?.structured_warnings,
     sources.volumeSettings?.warnings,
@@ -310,7 +338,10 @@ export function exportPreflightEngineWarnings(
   sources: Pick<EngineWarningSources, 'diagnostics' | 'volumeSettings' | 'imposedOutput'>,
   i18n: WarningI18n,
 ): InspectorWarning[] {
-  if (kind === 'imposed') return collectCountedEngineWarnings(sources, i18n);
+  if (kind === 'imposed') {
+    const { diagnostics, volumeSettings, imposedOutput } = sources;
+    return collectCountedEngineWarnings({ diagnostics, volumeSettings, imposedOutput }, i18n);
+  }
   return collectCountedEngineWarnings({ diagnostics: sources.diagnostics }, i18n).filter(
     (w) => !isSheetImpositionOnlyWarning(w),
   );
