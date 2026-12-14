@@ -551,7 +551,11 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
         probe.remove();
         return colour;
       }, token);
-    await expect(lateBlock.locator('mark[data-ed-result]').first()).toHaveCSS('color', await tokenColour('--q-ok'));
+    const addition = lateBlock.locator('mark[data-ed-result]').first();
+    await expect(addition).toHaveCSS('color', await tokenColour('--q-ok'));
+    // Keep the same contrast as the rule chips even over selected and unsaved paragraphs.
+    const surface = await tokenColour('--q-bg-surface');
+    await expect(addition).toHaveCSS('background-color', surface);
     await viewOption('Now').click();
     await expect(lateBlock).toContainText('craftsperson');
     await expect(lateBlock).not.toContainText('bookbinder');
@@ -564,6 +568,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await expect(deletion).toHaveCSS('text-decoration-line', 'line-through');
     // A deletion is text that goes, so it stays red in After.
     await expect(deletion).toHaveCSS('color', await tokenColour('--q-danger'));
+    await expect(deletion).toHaveCSS('background-color', surface);
     await deletion.click();
     await expect(deletion).toHaveAttribute('aria-current', 'true');
   });

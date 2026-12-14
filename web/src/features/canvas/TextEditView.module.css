@@ -549,13 +549,16 @@
    takes out, green for the text it puts in. A deletion drawn in After is text taken out, so it
    stays red; the picked change is ringed in ink. */
 .edReview .edHit {
-  background: var(--q-danger-subtle);
+  /* Back the translucent ink with the same surface as the rule chips so a selected or dirty
+     paragraph cannot change the mark's contrast. */
+  --mark-tint: var(--q-danger-subtle);
+  background: linear-gradient(var(--mark-tint) 0 0), var(--q-bg-surface);
   color: var(--q-danger);
   box-shadow: inset 0 -1.5px 0 var(--q-danger);
 }
 
 .edReview .edHitResult {
-  background: var(--q-ok-subtle);
+  --mark-tint: var(--q-ok-subtle);
   color: var(--q-ok);
   box-shadow: inset 0 -1.5px 0 var(--q-ok);
 }

@@ -23,7 +23,10 @@ const PRECACHE_URLS = [
   '/fonts/LiberationSerif-BoldItalic.ttf',
   /* __QUIRE_PRECACHE_ASSETS__ */
 ];
+const STUDIO_LOCALES = /* __QUIRE_STUDIO_LOCALES__ */ {};
 const STUDIO_WARM_URLS = [
+  '/samples/canterville-ghost-cover.jpg',
+  '/samples/canterville-ghost.epub',
   /* __QUIRE_STUDIO_WARM_ASSETS__ */
 ];
 const WARM_CONCURRENCY = 4;
@@ -46,7 +49,6 @@ function putInCache(key, resp) {
 }
 
 async function warmStudioAssets() {
-  if (STUDIO_WARM_URLS.length === 0) return;
   const cache = await caches.open(CACHE_NAME);
   let cursor = 0;
   const worker = async () => {
@@ -106,6 +108,13 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('message', (event) => {
   if (event.data && event.data.type === 'QUIRE_WARM_STUDIO') {
+    // The first catalog can load before the worker controls the page. Only cache
+    // languages used by Studio, and only URLs from this build.
+    const { locale } = event.data;
+    if (typeof locale === 'string' && Object.hasOwn(STUDIO_LOCALES, locale)) {
+      const url = STUDIO_LOCALES[locale];
+      if (!STUDIO_WARM_URLS.includes(url)) STUDIO_WARM_URLS.push(url);
+    }
     if (!studioWarmPromise) {
       studioWarmPromise = warmStudioAssets()
         .catch(() => {})
@@ -140,13 +149,15 @@ self.addEventListener('fetch', (event) => {
     url.pathname.startsWith('/samples/')
   ) {
     let pendingWrite;
-    const responsePromise = caches.match(request).then((cached) => {
+    // Use the same URL key as install and warm-up. Module and font requests can carry
+    // Origin, which otherwise misses a precached response served with Vary: Origin.
+    const responsePromise = caches.match(request.url).then((cached) => {
       if (cached && isCacheableAssetResponse(url.pathname, cached)) {
         return cached;
       }
       return fetch(request).then((resp) => {
         if (isCacheableAssetResponse(url.pathname, resp)) {
-          pendingWrite = putInCache(request, resp.clone());
+          pendingWrite = putInCache(request.url, resp.clone());
         }
         return resp;
       });

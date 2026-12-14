@@ -43,8 +43,8 @@ function collectEntryPrecacheAssets(distDir: string, assetsDir: string): string[
   return Array.from(selected).sort();
 }
 
-function isNonEnglishLocaleChunk(filename: string, nonEnglishLocales: readonly string[]): boolean {
-  return nonEnglishLocales.some((code) => {
+function localeChunkCode(filename: string, nonEnglishLocales: readonly string[]): string | undefined {
+  return nonEnglishLocales.find((code) => {
     const prefix = `${code}-`;
     return (
       filename.startsWith(prefix) &&
@@ -56,29 +56,29 @@ function isNonEnglishLocaleChunk(filename: string, nonEnglishLocales: readonly s
 
 /**
  * Collects all Studio assets (entry chunks, worker, WASM binary, PDF.js worker, and lazy Studio
- * JS/CSS/media chunks) for idle background warming once Studio boots, excluding source maps and
- * non-English locale catalogs (cached on demand when selected).
+ * JS/CSS/media chunks) for idle background warming. Keep locale chunks separate so the
+ * first visit can cache its chosen language without fetching every catalog.
  */
 export function collectStudioWarmAssets(
   assetsDir: string,
   localesDir = STUDIO_LOCALES_DIR,
-): string[] {
+) {
   const nonEnglishLocales = fs.existsSync(localesDir)
     ? fs
         .readdirSync(localesDir)
         .filter((f) => f.endsWith('.json') && f !== 'en.json')
         .map((f) => f.slice(0, -'.json'.length))
     : ['de', 'es', 'fr', 'pt-BR'];
-  return fs
-    .readdirSync(assetsDir, { withFileTypes: true })
-    .filter(
-      (entry) =>
-        entry.isFile() &&
-        !entry.name.endsWith('.map') &&
-        !isNonEnglishLocaleChunk(entry.name, nonEnglishLocales),
-    )
-    .map((entry) => `/assets/${entry.name}`)
-    .sort();
+  const assets: string[] = [];
+  const locales: Record<string, string> = {};
+  for (const entry of fs.readdirSync(assetsDir, { withFileTypes: true })) {
+    if (!entry.isFile() || entry.name.endsWith('.map')) continue;
+    const url = `/assets/${entry.name}`;
+    const code = localeChunkCode(entry.name, nonEnglishLocales);
+    if (code) locales[code] = url;
+    else assets.push(url);
+  }
+  return { assets: assets.sort(), locales };
 }
 
 /**
@@ -97,7 +97,7 @@ function quireSwPrecachePlugin(): Plugin {
       if (!fs.existsSync(swPath) || !fs.existsSync(assetsDir)) return;
 
       const assetFiles = collectEntryPrecacheAssets(distDir, assetsDir);
-      const warmFiles = collectStudioWarmAssets(assetsDir);
+      const { assets: warmFiles, locales } = collectStudioWarmAssets(assetsDir);
       const hasher = crypto.createHash('sha256');
       const walkHash = (relDir: string) => {
         const abs = path.join(distDir, relDir);
@@ -134,6 +134,7 @@ function quireSwPrecachePlugin(): Plugin {
         '/* __QUIRE_STUDIO_WARM_ASSETS__ */',
         warmFiles.map((url) => JSON.stringify(url)).join(',\n  '),
       );
+      sw = sw.replace('/* __QUIRE_STUDIO_LOCALES__ */ {}', JSON.stringify(locales));
       fs.writeFileSync(swPath, sw, 'utf8');
     },
   };

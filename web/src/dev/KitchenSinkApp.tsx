@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useI18n } from '@/i18n';
-import { ACCENT_PRESETS, type AccentPresetId, customAccentHex, makeCustomAccent } from '@/theme/accents';
+import {
+  ACCENT_PRESETS,
+  type AccentPresetId,
+  customAccentHex,
+  DEFAULT_ACCENT_PRESET,
+  makeCustomAccent,
+} from '@/theme/accents';
 import { type ThemePreference, useTheme } from '@/theme/ThemeProvider';
 import {
   HoverTipLayer,
@@ -145,7 +151,7 @@ export function KitchenSinkApp() {
               onSelect={(id) => setAccent(id as AccentPresetId)}
               custom={{
                 value: customHex,
-                seed: resolved === 'dark' ? ACCENT_PRESETS[0].darkFill : ACCENT_PRESETS[0].lightFill,
+                seed: resolved === 'dark' ? DEFAULT_ACCENT_PRESET.darkFill : DEFAULT_ACCENT_PRESET.lightFill,
                 label: t('settings.accentCustomTip'),
                 testId: 'ks-accent-custom',
                 onInput: (hex) => setAccent(makeCustomAccent(hex)),

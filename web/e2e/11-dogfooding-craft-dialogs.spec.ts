@@ -658,10 +658,10 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
 
     // Activate a non-default bookcloth preset first so cascade specificity is truly tested.
     await page.getByTestId('settings-theme-control').getByRole('radio', { name: 'Light' }).click();
-    await page.getByTestId('settings-accent-forest').click();
+    await page.getByTestId('settings-accent-garnet').click();
     await expect
       .poll(() => page.evaluate(() => document.documentElement.dataset.accent ?? null))
-      .toBe('forest');
+      .toBe('garnet');
 
     const customCss = [
       ':root {',
@@ -686,7 +686,7 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
         timeout: 10_000,
       });
 
-      // Light mode: theme.css :root (0,1,0) must beat active :root:where([data-accent='forest']) (0,1,0).
+      // Light mode: theme.css :root (0,1,0) must beat active :root:where([data-accent='garnet']) (0,1,0).
       await expect.poll(async () => (await readResolvedAccent()).color).toBe('rgb(29, 78, 137)');
 
       // Dark mode: theme.css :root[data-theme='dark'] (0,2,0) must beat dark preset (0,2,0).
@@ -705,7 +705,7 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
         });
       }
       await openOptionsSection(page, 'appearance', 'settings-dialog');
-      await page.getByTestId('settings-accent-garnet').click().catch(() => {});
+      await page.getByTestId('settings-accent-forest').click().catch(() => {});
     }
   });
 

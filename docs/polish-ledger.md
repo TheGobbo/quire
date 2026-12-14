@@ -39,7 +39,7 @@ Design picks that apply across surfaces. Add a line when the owner decides one.
 
 | Rule | Decided in | Defined in |
 |---|---|---|
-| The room is constant: surfaces do not take the accent. The accent shows in hairlines only: `--q-border-subtle` leans to the accent for every reader, and dialogs and sheets wear a thin accent top edge | ROOM-1, `4e4b2a9` | `web/src/styles/tokens.css` (`--q-border-subtle`, `--q-overlay-edge`) |
+| Warm cream keeps the original light and dark surfaces, lighting and paper. Dividers mix chrome with ink across every accent. Forest is the default. Dialog and sheet headers keep their accent edge. | Paper and workbench D, supersedes the ROOM-1 hairlines | `web/src/styles/tokens.css` (`--q-border-subtle`, `--q-overlay-edge`), `web/src/theme/accents.ts` |
 | Preview highlights (hover, linked) use `--q-figure-accent`; guides (fold, trim, margin, crop) are muted ink, never blue | STATES-1, `741e56f`, `d809f0d` | `web/src/styles/tokens.css` (`--q-figure-accent`, `--q-guide-nonprint`), `web/src/styles/previewHighlights.test.ts` |
 | A spotlight or tutorial ring takes the shape of its target (the target's corner radii plus the ring inset); it never clips a corner | TUT-2, `6ba2605` | `web/src/features/tutorial/TutorialRing.tsx` |
 | A review that rewrites text (Smart Typography, Find & Replace) offers one Now / After switch in the Text view header; After shows the replacement in place | TYPO-2, `1045101` | `web/src/features/canvas/TextEditView.tsx`, `web/src/features/canvas/InlineRuns.tsx` |

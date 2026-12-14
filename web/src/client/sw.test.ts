@@ -18,6 +18,7 @@ interface MockSwHarness {
 
 function loadServiceWorker(opts: {
   warmUrls?: string[];
+  locales?: Record<string, string>;
   fetchImpl?: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
   putRejects?: boolean;
 }): MockSwHarness {
@@ -67,6 +68,7 @@ function loadServiceWorker(opts: {
       opts.warmUrls.map((u) => JSON.stringify(u)).join(',\n  '),
     );
   }
+  src = src.replace('/* __QUIRE_STUDIO_LOCALES__ */ {}', JSON.stringify(opts.locales ?? {}));
   const context = vm.createContext({
     self: selfMock,
     caches: cachesMock,
@@ -192,6 +194,7 @@ describe('Service Worker offline PWA & Studio warming', () => {
 
     const harness = loadServiceWorker({
       warmUrls,
+      locales: { de: '/assets/de-12345678.js', es: '/assets/es-12345678.js' },
       fetchImpl: async (input, init) => {
         const url = String(input);
         seenFetches.push({ url, cache: init?.cache });
@@ -231,13 +234,15 @@ describe('Service Worker offline PWA & Studio warming', () => {
     const waitUntils: Array<Promise<unknown>> = [];
     for (const fn of harness.listeners.get('message') ?? []) {
       fn({
-        data: { type: 'QUIRE_WARM_STUDIO' },
+        data: { type: 'QUIRE_WARM_STUDIO', locale: 'de' },
         waitUntil: (p: Promise<unknown>) => waitUntils.push(p),
       });
     }
     expect(waitUntils).toHaveLength(1);
     await Promise.all(waitUntils);
 
+    expect(harness.cacheMap.has('/assets/de-12345678.js')).toBe(true);
+    expect(harness.cacheMap.has('/assets/es-12345678.js')).toBe(false);
     expect(peakConcurrency).toBeLessThanOrEqual(4);
     expect(seenFetches.every((f) => f.cache === 'default')).toBe(true);
     expect(seenFetches.map((f) => f.url)).not.toContain('/assets/studio-11111111.js');
@@ -248,7 +253,7 @@ describe('Service Worker offline PWA & Studio warming', () => {
     expect(harness.cacheMap.has('/assets/SplitBooksDialog-77777777.js')).toBe(true);
   });
 
-  it('collectStudioWarmAssets includes Studio chunks, worker, WASM, and PDF.js while excluding maps and non-English locales', () => {
+  it('separates locale chunks from shared offline assets and excludes source maps', () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'quire-sw-warm-'));
     try {
       const files = [
@@ -268,8 +273,14 @@ describe('Service Worker offline PWA & Studio warming', () => {
       for (const name of files) {
         fs.writeFileSync(path.join(tmpDir, name), '');
       }
-      const collected = collectStudioWarmAssets(tmpDir);
-      expect(collected).toEqual([
+      const { assets, locales } = collectStudioWarmAssets(tmpDir);
+      expect(locales).toEqual({
+        de: '/assets/de-6TKYo0eZ.js',
+        es: '/assets/es-v6AarPyO.js',
+        fr: '/assets/fr-Du1aAjB7.js',
+        'pt-BR': '/assets/pt-BR-Cbm_liDu.js',
+      });
+      expect(assets).toEqual([
         '/assets/BookOptionsDialog-C0LuKHhQ.css',
         '/assets/BookOptionsDialog-CZvdBWjB.js',
         '/assets/pdf.worker.min-CIqJB0yW.mjs',

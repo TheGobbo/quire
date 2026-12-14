@@ -27,7 +27,7 @@ describe('SettingsDialog MCP snippet helpers', () => {
 });
 
 describe('STARTER_THEME_CSS defaults', () => {
-  it('stays synced with tokens.css Light and Dark default Garnet seeds', () => {
+  it('stays synced with tokens.css Light and Dark default accent seeds', () => {
     const tokensCss = readFileSync(resolve(__dirname, '../../styles/tokens.css'), 'utf8');
     const block = (css: string, sel: string) => {
       const escaped = sel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

@@ -24,7 +24,7 @@ if ('serviceWorker' in navigator && import.meta.env.PROD && window.location.prot
       void navigator.serviceWorker.ready
         .then((reg) => {
           const warm = () => {
-            reg.active?.postMessage({ type: 'QUIRE_WARM_STUDIO' });
+            reg.active?.postMessage({ type: 'QUIRE_WARM_STUDIO', locale: document.documentElement.lang });
           };
           if (typeof window.requestIdleCallback === 'function') {
             window.requestIdleCallback(warm, { timeout: 4000 });
