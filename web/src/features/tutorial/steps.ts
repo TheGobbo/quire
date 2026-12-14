@@ -94,7 +94,6 @@ export interface TutorialStep {
   body: MessageKey;
   /** The body on a touch screen, when `body` names a key to press. */
   bodyTouch?: MessageKey;
-  task: MessageKey;
   teaches: readonly ConceptKey[];
   requires: readonly ConceptKey[];
   rows: readonly TutorialRow[];
@@ -185,7 +184,6 @@ export const STEPS: readonly TutorialStep[] = [
     id: 'spreads',
     title: 'tutorial.step.spreads.title',
     body: 'tutorial.step.spreads.body',
-    task: 'tutorial.step.spreads.task',
     teaches: ['spread', 'text_view'],
     requires: [],
     // Both page counters start at 1 with no position carried over from Text view, so a return
@@ -223,7 +221,6 @@ export const STEPS: readonly TutorialStep[] = [
     id: 'edit',
     title: 'tutorial.step.edit.title',
     body: 'tutorial.step.edit.body',
-    task: 'tutorial.step.edit.task',
     teaches: ['paragraph_edit', 'ribbon_tab', 'smart_typography'],
     requires: ['text_view'],
     // Opens Chapter I in the current view: the spread moves to its first page and its text loads,
@@ -259,8 +256,7 @@ export const STEPS: readonly TutorialStep[] = [
     id: 'typeset',
     title: 'tutorial.step.typeset.title',
     body: 'tutorial.step.typeset.body',
-    task: 'tutorial.step.typeset.task',
-    teaches: ['book_options', 'running_head', 'compile'],
+    teaches: ['book_options', 'compile'],
     requires: ['ribbon_tab'],
     starter: async () => {},
     rows: [
@@ -302,8 +298,7 @@ export const STEPS: readonly TutorialStep[] = [
     id: 'inspect',
     title: 'tutorial.step.inspect.title',
     body: 'tutorial.step.inspect.body',
-    task: 'tutorial.step.inspect.task',
-    teaches: ['craft_inspector', 'short_trailing_page', 'tighten_spacing', 'widows_orphans'],
+    teaches: ['craft_inspector', 'short_trailing_page', 'tighten_spacing'],
     requires: ['compile'],
     starter: async (get) => {
       // Without this the first open expands every section with findings, Short Trailing Pages
@@ -379,7 +374,6 @@ export const STEPS: readonly TutorialStep[] = [
     id: 'impose',
     title: 'tutorial.step.impose.title',
     body: 'tutorial.step.impose.body',
-    task: 'tutorial.step.impose.task',
     teaches: ['signature', 'sewing_marks', 'imposition'],
     requires: ['ribbon_tab', 'compile'],
     starter: async (get) => {
@@ -426,7 +420,6 @@ export const STEPS: readonly TutorialStep[] = [
     id: 'export',
     title: 'tutorial.step.export.title',
     body: 'tutorial.step.export.body',
-    task: 'tutorial.step.export.task',
     teaches: ['export_notes'],
     requires: ['imposition', 'craft_inspector'],
     starter: async (get, m, isCurrent) => {
@@ -477,7 +470,6 @@ export const STEPS: readonly TutorialStep[] = [
     title: 'tutorial.step.search.title',
     body: 'tutorial.step.search.body',
     bodyTouch: 'tutorial.step.search.bodyTouch',
-    task: 'tutorial.step.search.task',
     teaches: ['search'],
     requires: ['ribbon_tab'],
     starter: async (get) => {

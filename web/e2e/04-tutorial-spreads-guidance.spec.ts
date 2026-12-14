@@ -358,7 +358,7 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await dock.getByTestId('tutorial-expand').click();
     await expect(strip.getByTestId('tutorial-expand')).toBeFocused();
     await page.keyboard.press('Enter');
-    await expect(dock).toBeVisible();
+    await expect(dock.getByTestId('tutorial-title')).toBeFocused();
 
     await page.getByTestId('btn-next-spread').click();
     await expectRows(page, ['done', 'current', 'upcoming']);
@@ -441,6 +441,8 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await page.getByTestId('book-options-close').click();
     await expect(bookOptions).toHaveCount(0);
     await expectRingOn(page, 'ribbon-compile-book');
+    const guideRing = page.getByTestId('tutorial-ring');
+    await expect(guideRing).toHaveCSS('box-shadow', /inset/);
     await page.getByTestId('ribbon-compile-book').click();
     await expectTutorialStepDone(page, 3);
     await expect(studio).toHaveAttribute('data-quire-compile-state', 'ready');
@@ -627,7 +629,16 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     const studio = page.locator('[data-quire-studio]');
     await page.getByTestId('tutorial-next').click();
     await expect(studio).toHaveAttribute('data-quire-tutorial-step', '2');
+    // A click can remove its own button. The next Tab must still start in the guide.
+    await page.getByTestId('tutorial-expand').click();
+    await page.getByTestId('tutorial-strip').getByTestId('tutorial-expand').click();
+    await expect(page.getByTestId('tutorial-title')).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(page.getByTestId('tutorial-prev')).toBeFocused();
     await closeTutorialGuide(page);
+    const resume = page.getByTestId('btn-tutorial');
+    await expect(resume).toBeFocused();
+    expect(await resume.evaluate((button) => button.matches(':focus-visible'))).toBe(false);
     const progress = await page.evaluate(() => JSON.parse(window.localStorage.getItem('quire.tutorial') ?? 'null'));
     expect(progress).toMatchObject({ status: 'active', step: 2, total: TUTORIAL_STEP_COUNT });
 
@@ -635,6 +646,30 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await expect(studio).toHaveAttribute('data-quire-tutorial-step', '2');
     await expect(page.getByTestId('tutorial-dock')).toBeVisible();
     await expect(page.getByTestId('tutorial-title')).toHaveText('Fix a paragraph');
+  });
+
+  test('keyboard focus follows the guide through close, resume and finish', async ({ page }) => {
+    await openTutorialBook(page, { width: 1366, height: 768 });
+    const title = page.getByTestId('tutorial-title');
+    await page.getByTestId('tutorial-next').press('Enter');
+    await expect(title).toHaveText('Fix a paragraph');
+    await expect(title).toBeFocused();
+    await page.keyboard.press('Shift+Tab');
+    await expect(page.getByTestId('tutorial-close')).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('btn-tutorial')).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(title).toHaveText('Fix a paragraph');
+    await expect(title).toBeFocused();
+
+    await jumpToStep(page, TUTORIAL_STEP_COUNT);
+    await page.getByTestId('tutorial-next').press('Enter');
+    await expect(page.getByTestId('tutorial-finish')).toBeVisible();
+    await expect(title).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(page.getByTestId('tutorial-finish-done')).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('[data-testid^="ribbon-tab-"][aria-selected="true"]')).toBeFocused();
   });
 
   test('Tighten spacing before seeing or previewing completes step 4 and leaves those two rows unticked', async ({
@@ -678,7 +713,11 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await page.getByTestId('command-palette-input').press('Enter');
     await expect(studio).toHaveAttribute('data-quire-tutorial-step', String(TUTORIAL_STEP_COUNT + 1));
     await expect(page.getByTestId('tutorial-finish')).toBeVisible();
+    await expect(page.getByTestId('select-trim-preset')).toBeFocused();
     await expect(page.getByTestId('tutorial-finish-burst')).toHaveCount(1);
+    // On the finish card the top-bar toggle disappears too, just as it does after Done.
+    await page.getByTestId('btn-tutorial').press('Enter');
+    await expect(page.locator('[data-testid^="ribbon-tab-"][aria-selected="true"]')).toBeFocused();
   });
 
   test('reduced motion opens the finish card with no confetti and no horn', async ({ page }) => {
@@ -755,6 +794,7 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
           const off = Object.entries(gaps).filter(([, gap]) => gap < 0 || gap > 2);
           if (off.length > 0) return `not hugging: ${JSON.stringify(gaps)}`;
           if (crossed.length > 0) return `crosses ${crossed.join(', ')}`;
+          if (gaps.left !== gaps.right || gaps.top !== gaps.bottom) return `uneven: ${JSON.stringify(gaps)}`;
           // The tab meets the ribbon below it, so the line runs inside the tab's foot.
           return gaps.bottom === 0 ? 'hugs' : `drops ${gaps.bottom}px into the ribbon`;
         }, { message: `ring on the Impose tab at ${viewport.width}x${viewport.height}` })
@@ -808,7 +848,15 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await jumpToStep(page, TUTORIAL_STEP_COUNT);
     await expectRingOn(page, 'btn-command-palette');
     await page.getByTestId('btn-command-palette').click();
+    await expectRingOn(page, 'command-palette-input');
+    const search = page.getByTestId('command-palette-input');
+    await expect(search).toBeFocused();
+    // The focused field paints a single line even when it also carries the guide.
+    await expect(search).toHaveCSS('outline-style', 'solid');
+    await expect(page.getByTestId('tutorial-ring')).toHaveCSS('border-color', 'rgba(0, 0, 0, 0)');
+    await search.fill('trim');
     await expectRingOn(page, 'palette-item-trim');
+    await expect(page.getByTestId('palette-item-trim')).toHaveAttribute('aria-selected', 'true');
     // The glide's last frame is the box the ring rests on, so the ring never jumps when it ends.
     await expect
       .poll(() =>
@@ -883,6 +931,8 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await expectRingOn(page, await firstShortPageLink(page));
     await expectQuietGuide(page, 'step 4 pin at 1024');
     await expectLayoutClean(page, 'step 4 pin at 1024');
+    await pin.getByTestId('tutorial-next').press('Enter');
+    await expect(dock.getByTestId('tutorial-title')).toBeFocused();
   });
 
   test('on a 390px phone the guide is a bottom dock, and a full-screen sheet keeps its strip at the foot', async ({
@@ -899,6 +949,17 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await expectRingOn(page, 'btn-next-spread');
     await expectQuietGuide(page, 'phone dock');
     await expectLayoutClean(page, 'step 1 phone dock at 390');
+
+    // An off-script detour must never frame an unrelated command over a hidden page turn.
+    for (const [open, close] of [
+      ['ribbon-tab-typeset', 'phone-ribbon-close'],
+      ['toggle-left-pane', 'left-pane-close'],
+    ]) {
+      await page.getByTestId(open).click();
+      await expectRingOn(page, close);
+      await page.getByTestId(close).click();
+      await expectRingOn(page, 'btn-next-spread');
+    }
 
     // A phone ribbon command rings its tab until the tab's sheet shows it.
     await jumpToStep(page, 3);

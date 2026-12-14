@@ -3,6 +3,7 @@ import { useStudioShallow } from '@/state/studioStore';
 import { QButton } from '@/ui';
 import { GraduationCap } from '@/ui/icons';
 import { onTutorialBook } from './progress';
+import { useTutorial } from './TutorialRuntime';
 
 /**
  * Top-bar toggle: closes the open tutorial, or reopens it at its saved step while the tutorial
@@ -10,6 +11,7 @@ import { onTutorialBook } from './progress';
  */
 export function TutorialToggle() {
   const { t } = useI18n();
+  const { actions } = useTutorial();
   const { tutorialStep, resumeStep, setTutorialStep } = useStudioShallow((s) => {
     const progress = s.tutorialProgress;
     return {
@@ -30,7 +32,7 @@ export function TutorialToggle() {
       pressed={open}
       active={open}
       testId="btn-tutorial"
-      onClick={() => setTutorialStep(open ? null : resumeStep)}
+      onClick={() => (open ? actions.close() : setTutorialStep(resumeStep))}
     />
   );
 }

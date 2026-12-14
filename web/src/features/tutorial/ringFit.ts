@@ -5,7 +5,6 @@ import { clipRectToScrollAncestors, type TrackedBox } from '@/ui';
 const LINE = 2;
 
 type Side = 'top' | 'right' | 'bottom' | 'left';
-const SIDES: readonly Side[] = ['top', 'right', 'bottom', 'left'];
 type Edges = Record<Side, number>;
 
 /** A line drawn outside this side would leave the window. */
@@ -37,22 +36,21 @@ function crowded(target: Element, raw: DOMRect, shown: Edges, side: Side): boole
 
 /**
  * The ring's box, which is the outer edge of its line: the line hugs the target from outside,
- * and moves just inside the target's edge on any side where outside would cross a neighbour,
- * leave the target's panel or leave the window. Null when nothing of the target is shown.
+ * moving both edges of an axis inside together when either would cross a neighbour,
+ * panel or the window. This keeps the frame centred on controls at the end of a row.
  */
 export function fitRing(target: Element): TrackedBox | null {
   const raw = target.getBoundingClientRect();
-  const clipped = clipRectToScrollAncestors(target, raw) ?? raw;
+  const clipped = clipRectToScrollAncestors(target, raw);
+  if (!clipped) return null;
   const shown: Edges = { top: clipped.top, right: clipped.right, bottom: clipped.bottom, left: clipped.left };
-  const edge: Edges = { ...shown };
-  for (const side of SIDES) {
-    if (atScreenEdge(raw, side) || crowded(target, raw, shown, side)) continue;
-    edge[side] += side === 'top' || side === 'left' ? -LINE : LINE;
-  }
-  const left = Math.round(Math.max(0, edge.left));
-  const top = Math.round(Math.max(0, edge.top));
-  const right = Math.round(Math.min(window.innerWidth, edge.right));
-  const bottom = Math.round(Math.min(window.innerHeight, edge.bottom));
+  const clear = (side: Side) => !atScreenEdge(raw, side) && !crowded(target, raw, shown, side);
+  const dx = clear('left') && clear('right') ? LINE : 0;
+  const dy = clear('top') && clear('bottom') ? LINE : 0;
+  const left = Math.round(Math.max(0, shown.left - dx));
+  const top = Math.round(Math.max(0, shown.top - dy));
+  const right = Math.round(Math.min(window.innerWidth, shown.right + dx));
+  const bottom = Math.round(Math.min(window.innerHeight, shown.bottom + dy));
   if (right <= left || bottom <= top) return null;
   return { top, left, width: right - left, height: bottom - top };
 }
@@ -83,10 +81,15 @@ export function useRingFit(
 ): FittedRing | null {
   const [fitted, setFitted] = useState<FittedRing | null>(null);
   useLayoutEffect(() => {
-    const next = box && targetRef.current ? fitRing(targetRef.current) : null;
-    setFitted((prev) =>
-      next === null ? null : prev && prev.key === key && sameBox(prev.box, next) ? prev : { box: next, key },
-    );
+    const target = targetRef.current;
+    const next = box && target ? fitRing(target) : null;
+    // A row can hand the guide from a section tab to a field or from search to its result.
+    const targetKey = key && target ? `${key}:${target.getAttribute('data-testid')}` : null;
+    setFitted((prev) => {
+      if (!next) return null;
+      if (prev?.key === targetKey && sameBox(prev.box, next)) return prev;
+      return { box: next, key: targetKey };
+    });
   }, [box, key, targetRef]);
   return box ? fitted : null;
 }

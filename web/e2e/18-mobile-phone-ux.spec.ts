@@ -1,9 +1,11 @@
 import { expect, type Page, test } from './test';
+import { buildSampleEpub } from './fixtures';
 import {
   closeTutorialGuide,
   dismissVisibleNotices,
   expectRingOn,
   expectTutorialStepDone,
+  importEpubFromWelcome,
   openOptionsSection,
   openStudio,
   startTutorialFromWelcome,
@@ -35,6 +37,31 @@ async function expectNoticesCoverNothing(page: Page, where: string): Promise<voi
   await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
   const audit = await auditLayout(page);
   expect([...audit.occludedControls, ...audit.overlayOverlaps], where).toEqual([]);
+}
+
+/** The phone strip must spell out the setting value even while its dialog is open. */
+async function expectStripInstruction(page: Page, value: string) {
+  const strip = page.getByTestId('tutorial-strip');
+  await expect(strip).toContainText(value);
+  const clipped = await strip.evaluate((el) =>
+    [...el.querySelectorAll('span')]
+      .filter((s) => s.clientWidth && (s.scrollWidth > s.clientWidth + 1 || s.scrollHeight > s.clientHeight + 1))
+      .map((s) => s.textContent),
+  );
+  expect(clipped).toEqual([]);
+}
+
+/** A drawn ring can still be underneath an opaque scroll cue or an earlier success message. */
+async function expectGuidedField(page: Page, id: string) {
+  await expectRingOn(page, id);
+  const field = page.getByTestId(id);
+  const clear = await field.evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    const cue = el.closest('[data-q-slot="dialog"]')?.querySelector('[data-testid="dialog-scroll-cue"]');
+    return (!cue || r.bottom <= cue.getBoundingClientRect().top) &&
+      [r.top + 2, r.bottom - 2].every((y) => el.contains(document.elementFromPoint(r.left + r.width / 2, y)));
+  });
+  expect(clear, `${id} visible and tappable through its full height`).toBe(true);
 }
 
 /** Tutorial book open, tutorial closed, Impose & Sewing Options open on its default tab. */
@@ -118,8 +145,8 @@ test.describe('Mobile & phone UX invariants', () => {
     const stepButtonBox = (await page.getByTestId('tutorial-step-button').boundingBox())!;
     const closeBox = (await page.getByTestId('tutorial-close').boundingBox())!;
     expect(Math.abs(stepButtonBox.y - closeBox.y)).toBeLessThan(16);
-    // Notices rise above the bottom dock and the canvas pill riding on it, so the import notice
-    // covers nothing.
+    // The guide confirms that the sample opened without a notice covering the page.
+    await expect(page.getByTestId('toast-ok')).toHaveCount(0);
     await expectNoticesCoverNothing(page, 'step 1 phone dock');
 
     // Single-page Spread default on the narrow phone stage. Folded to its strip, the guide leaves
@@ -140,8 +167,7 @@ test.describe('Mobile & phone UX invariants', () => {
     await expect(page.getByTestId('preview-svg-page-2')).toBeVisible();
     await page.getByTestId('tutorial-next').click();
 
-    // Step 2: Text view usable width; while the block editor's key bar owns the bottom slot the
-    // guide and its ring step aside.
+    // Step 2: the phone key bar takes the dock's slot, keeping the ring on Save.
     await step(2);
     await expectRingOn(page, 'view-mode-edit');
     await page.getByTestId('view-mode-edit').click();
@@ -155,8 +181,10 @@ test.describe('Mobile & phone UX invariants', () => {
     await textarea.fill(oldText.replace(/\s*REMOVE ME\s*/g, ' ').trim());
     // On portrait phones, Save/Discard live in the portaled 36px phone key bar.
     await expect(page.getByTestId('phone-key-bar')).toBeVisible();
-    await expect(page.locator(TUTORIAL_GUIDE_SURFACES)).toHaveCount(0);
-    await page.locator('[data-testid="phone-key-bar"] [data-testid^="save-block-"]').click();
+    const save = page.getByTestId('phone-key-bar').locator('[data-testid^="save-block-"]');
+    await expectRingOn(page, (await save.getAttribute('data-testid'))!);
+    await expect(page.locator(TUTORIAL_GUIDE_SURFACES)).toHaveCount(1);
+    await save.click();
     await expect(dock).toBeVisible();
     await expect.poll(rows).toEqual(['done', 'current']);
 
@@ -235,7 +263,8 @@ test.describe('Mobile & phone UX invariants', () => {
 
     await expectRingOn(page, 'options-section-heads');
     await page.getByTestId('options-section-heads').click();
-    await expectRingOn(page, 'select-page-number-position');
+    await expectStripInstruction(page, 'Bottom outer');
+    await expectGuidedField(page, 'select-page-number-position');
     await page.getByTestId('select-page-number-position').click();
     await page.getByRole('option', { name: 'Bottom outer', exact: true }).click();
     await expectRingOn(page, 'book-options-close');
@@ -263,6 +292,7 @@ test.describe('Mobile & phone UX invariants', () => {
     const shortPageId = (await shortPage.getAttribute('data-testid'))!;
     await expectRingOn(page, shortPageId);
     await shortPage.click();
+    await expectRingOn(page, 'phone-return-back');
     await page.getByTestId('phone-return-back').click();
     await expect(page.getByTestId('craft-inspector')).toBeVisible();
     await expectRingOn(page, 'inspector-nudge-preview');
@@ -296,7 +326,8 @@ test.describe('Mobile & phone UX invariants', () => {
     await imposeOptBtn.click();
     await expect(page.getByTestId('impose-options-dialog')).toBeVisible();
     await expect(strip).toBeVisible();
-    await expectRingOn(page, 'select-sewing-mode');
+    await expectStripInstruction(page, 'Signature centerfold');
+    await expectGuidedField(page, 'select-sewing-mode');
     await page.getByTestId('select-sewing-mode').click();
     await page.getByRole('option', { name: 'Signature centerfold', exact: true }).click();
     await expectRingOn(page, 'impose-options-close');
@@ -569,8 +600,7 @@ test.describe('Mobile & phone UX invariants', () => {
     await startTutorialFromWelcome(page);
     await expect(page.getByTestId('preview-svg-page-1')).toBeVisible({ timeout: 30_000 });
 
-    // The guide stands in its rail on the right edge, above the status bar; the toast clears
-    // the CanvasPill.
+    // The guide stands in its rail on the right edge, above the status bar.
     const studio = page.locator('[data-quire-studio]');
     const guide = page.getByTestId('tutorial-dock');
     await expect(guide).toBeVisible();
@@ -578,12 +608,7 @@ test.describe('Mobile & phone UX invariants', () => {
     const landscapeStatus = (await page.getByTestId('status-bar').boundingBox())!;
     expect(guideBox.y + guideBox.height).toBeLessThanOrEqual(landscapeStatus.y + 1);
     expect(guideBox.x + guideBox.width).toBeLessThanOrEqual(845);
-    const toast = page.getByTestId('toast-ok');
-    if (await toast.isVisible()) {
-      const tBox = (await toast.boundingBox())!;
-      const pBox = (await page.getByTestId('preview-toolbar').boundingBox())!;
-      expect(tBox.y + tBox.height).toBeLessThanOrEqual(pBox.y + 1);
-    }
+    await expect(page.getByTestId('toast-ok')).toHaveCount(0);
 
     // Escape closes a docked tool panel without ending the tutorial.
     await page.getByTestId('tutorial-next').click();
@@ -677,6 +702,35 @@ test.describe('Mobile & phone UX invariants', () => {
       .locator('[data-testid="ribbon-tab-file"] [data-q-slot="tabs-tab-icon"]')
       .evaluate((el) => getComputedStyle(el).display);
     expect(desktopTabIconDisplay).toBe('none');
+  });
+
+  test.describe('Narrow touch screen', () => {
+    test.use({ hasTouch: true, locale: 'pt-BR' });
+
+    test('320px peek keeps both arrows and a long return label inside the phone bar', async ({ page }) => {
+      await openStudio(page, { width: 320, height: 680 });
+      await startTutorialFromWelcome(page);
+      await expect(page.getByTestId('preview-svg-page-1')).toBeVisible({ timeout: 30_000 });
+      await page.getByTestId('tutorial-step-button').tap();
+      await page.getByTestId('tutorial-step-list').getByRole('option').nth(3).tap();
+      await expectRingOn(page, 'status-inspector-toggle');
+      await page.getByTestId('status-inspector-toggle').tap();
+      await page.getByTestId('inspector-tab-trailing').tap();
+      await page.locator('[data-testid^="trailing-page-"]').first().tap();
+      await expectRingOn(page, 'phone-return-back');
+
+      const bar = page.getByTestId('phone-return-bar');
+      expect(await bar.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+      expect((await auditLayout(page)).clippedControls.filter((c) => c.testId?.startsWith('phone-return-'))).toEqual([]);
+      const position = page.getByTestId('phone-return-pos');
+      const first = await position.innerText();
+      await page.getByTestId('phone-return-next').tap();
+      await expect(position).not.toHaveText(first);
+      await page.getByTestId('phone-return-prev').tap();
+      await expect(position).toHaveText(first);
+      await page.getByTestId('phone-return-back').tap();
+      await expect(page.getByTestId('craft-inspector')).toBeVisible();
+    });
   });
 
   test('coarse touch context enforces 16px input font floor, larger touch targets, clean 360px header/palette, and touch tutorial copy', async ({
@@ -904,11 +958,10 @@ test.describe('Mobile & phone UX invariants', () => {
 
   test('390x844 Settings toast stays clear of footer buttons and body controls', async ({ page }) => {
     await openStudio(page, { width: 390, height: 844 });
-    // Loading the tutorial book queues an import toast; opening Settings and triggering Copy Report
-    // raises a second toast so the phone modal toast cap and footer-lane placement are both exercised.
-    await startTutorialFromWelcome(page);
-    await expect(page.getByTestId('preview-svg-page-1')).toBeVisible({ timeout: 30_000 });
-    await closeTutorialGuide(page);
+    // A user import and Copy Report exercise the phone's single visible notice slot.
+    const sample = buildSampleEpub({ title: 'Settings notices', chapters: 2, paragraphsPerChapter: 2 });
+    await importEpubFromWelcome(page, 'settings.epub', sample, 'Settings notices');
+    await expect(page.getByTestId('toast-ok')).toBeVisible();
 
     await page.getByTestId('btn-settings').click();
     const settingsDialog = page.getByTestId('settings-dialog');
@@ -957,7 +1010,6 @@ test.describe('Mobile & phone UX invariants', () => {
     expect(applyBox.y + applyBox.height).toBeLessThanOrEqual(stripBox.y + 1);
     expect(applyBox.y + applyBox.height).toBeLessThanOrEqual(668);
 
-    // Toast lifted clear of the phone footer; dismiss any transient import toast before body occlusion check.
     // The sheet may still be finishing its slide-in, so the audit is read until it settles.
     await expect.poll(async () => (await auditLayout(page)).overlayOverlaps).toEqual([]);
     await dismissVisibleNotices(page);
@@ -977,8 +1029,9 @@ test.describe('Mobile & phone UX invariants', () => {
     await expect(firstMatchJump).toBeVisible();
     await firstMatchJump.click();
     await expect(page.getByTestId('phone-return-bar')).toBeVisible();
-    // The Return bar owns the bottom slot while peeking, so the guide and its ring step aside.
-    await expect(page.locator(TUTORIAL_GUIDE_SURFACES)).toHaveCount(0);
+    // Peeking hides the guide and keeps its ring on the way back to the sheet.
+    await expectRingOn(page, 'phone-return-back');
+    await expect(page.locator(TUTORIAL_GUIDE_SURFACES)).toHaveCount(1);
     await page.goBack();
     await expect(smartSheet).toBeVisible();
     await expect(page.getByTestId('phone-return-bar')).toHaveCount(0);
@@ -1217,5 +1270,64 @@ test.describe('Mobile & phone UX invariants', () => {
     await stripExpand.click();
     await expect(stripExpand).toHaveAttribute('aria-expanded', 'true');
     await expect(strip.getByTestId('tutorial-dock')).toBeVisible();
+  });
+});
+
+test.describe('French tutorial on a narrow touch screen', () => {
+  test.use({ locale: 'fr', hasTouch: true });
+
+  test('every step shows one action above the footer with most of the screen left for the book', async ({
+    page,
+  }) => {
+    await openStudio(page, { width: 320, height: 568 });
+    await startTutorialFromWelcome(page);
+    const dock = page.getByTestId('tutorial-dock');
+    const next = dock.getByTestId('tutorial-next');
+    for (let i = 1; i <= TUTORIAL_STEP_COUNT; i++) {
+      await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-tutorial-step', String(i));
+      const visible = dock.locator('[data-testid^="tutorial-row-"]:visible');
+      await expect(visible).toHaveCount(1);
+      await expect(visible).toHaveAttribute('aria-current', 'step');
+      await expect(visible).toBeInViewport({ ratio: 1 });
+      const rect = (await dock.boundingBox())!;
+      expect(rect.height).toBeLessThan(568 / 2);
+      const action = (await visible.boundingBox())!;
+      expect(action.y + action.height).toBeLessThanOrEqual((await next.boundingBox())!.y);
+      if (i < TUTORIAL_STEP_COUNT) await next.tap();
+    }
+  });
+
+  test('the marker stays together and the focused paragraph clears the tools and guide', async ({ page }) => {
+    await openStudio(page, { width: 320, height: 680 });
+    await startTutorialFromWelcome(page);
+    await page.getByTestId('tutorial-step-button').tap();
+    await page.getByTestId('tutorial-step-list').getByRole('option').nth(1).tap();
+    await expectRingOn(page, 'view-mode-edit');
+    await page.getByTestId('view-mode-edit').tap();
+    const card = page.locator('[data-testid^="block-card-"]').first();
+    await expect(card).toBeVisible();
+    await dismissVisibleNotices(page);
+    await page.evaluate(() => document.fonts.ready);
+
+    await card.tap({ position: { x: 160, y: 55 } });
+    const field = card.locator('textarea');
+    await expect(field).toBeFocused();
+    const markerLines = await card.locator('strong').first().evaluate((marker) => {
+      const range = document.createRange();
+      range.selectNodeContents(marker);
+      return range.getClientRects().length;
+    });
+    expect(markerLines).toBe(1);
+
+    const { right, secondLineBottom } = await field.evaluate((el) => {
+      const rect = el.getBoundingClientRect();
+      const style = getComputedStyle(el);
+      const top = rect.top + el.clientTop + parseFloat(style.paddingTop);
+      return { right: rect.right, secondLineBottom: top + 2 * parseFloat(style.lineHeight) };
+    });
+    const remove = (await card.locator('[data-testid^="delete-block-"]').boundingBox())!;
+    const dock = (await page.getByTestId('tutorial-dock').boundingBox())!;
+    expect(remove.x - right).toBeGreaterThanOrEqual(4);
+    expect(secondLineBottom).toBeLessThanOrEqual(dock.y);
   });
 });

@@ -3,6 +3,7 @@ import {
   CONCEPT_LEXICON,
   type LocaleCode,
   type LocaleMessageMap,
+  rowLabel,
   scanMentions,
   validateLedger,
 } from './ledger';
@@ -28,18 +29,23 @@ describe('tutorial concept ledger', () => {
     expect(validateLedger(STEPS)).toEqual([]);
   });
 
-  it('names no concept before its step, in any locale (title, body, task, rows, finish)', () => {
+  it('names no concept before its step, in any locale (title, cue, rows, finish)', () => {
     expect(scanMentions(STEPS, MESSAGES, CONCEPT_LEXICON)).toEqual([]);
   });
 
-  it('names every taught concept in the step body, its touch body too, in every locale', () => {
+  it('teaches each concept in the heading, cue or actions on every device and in every locale', () => {
     const missing: string[] = [];
     for (const locale of LOCALES) {
       for (const step of STEPS) {
         for (const key of [step.body, ...(step.bodyTouch ? [step.bodyTouch] : [])]) {
-          const body = MESSAGES[locale][key].replace(/\*\*/g, '');
+          const messages = MESSAGES[locale];
+          const copy = [
+            messages[step.title],
+            messages[key],
+            ...step.rows.map((row) => rowLabel(row, messages).text),
+          ].join(' ');
           for (const concept of step.teaches) {
-            if (!CONCEPT_LEXICON[concept][locale].test(body)) {
+            if (!CONCEPT_LEXICON[concept][locale].test(copy)) {
               missing.push(`${locale}:${key}:${concept}`);
             }
           }

@@ -765,6 +765,14 @@ export function createUiSlice(
         open ? { activeModal: { kind: 'tutorialConfirm' } } : closeModalPatch(s, 'tutorialConfirm'),
       ),
     setTutorialStep: (step: number | null) => {
+      const previous = get().tutorialStep;
+      // The previous step's completed work is ticked in the guide. Its success
+      // message must not sit over the next control in a short phone sheet.
+      if (previous !== null && step !== null && previous !== step && !rt.toastPaused) {
+        for (const toast of get().toasts) {
+          if (toast.tone === 'ok' && !toast.action) h.dismissToast(toast.id);
+        }
+      }
       set({ tutorialStep: step });
       const progress = get().tutorialProgress;
       if (step === null || progress?.status !== 'active') return;

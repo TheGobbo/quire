@@ -113,6 +113,20 @@ interface Arrival {
 
 const NO_ROWS: readonly number[] = [];
 
+/** When a guide button disappears, the next Tab should still start from the guide, even after a click. */
+function keepGuideFocus() {
+  if (modalDialogOpen()) return;
+  window.requestAnimationFrame(() => {
+    if (document.activeElement !== document.body || modalDialogOpen()) return;
+    const target =
+      document.querySelector<HTMLElement>('[data-testid="tutorial-title"]') ??
+      document.querySelector<HTMLElement>('[data-testid="tutorial-expand"]') ??
+      document.querySelector<HTMLElement>('[data-testid="btn-tutorial"]') ??
+      document.querySelector<HTMLElement>('[data-testid^="ribbon-tab-"][aria-selected="true"]');
+    target?.focus({ preventScroll: true });
+  });
+}
+
 /** How long a just-completed step stays still, with its ticks drawn, before the next one opens. */
 export const ADVANCE_MS = 1100;
 
@@ -138,6 +152,7 @@ export interface TutorialRuntime {
   expanded: boolean;
   /** Ring the control to touch next. */
   ringOn: boolean;
+  returnToSheet: boolean;
   state: GuideState;
   actions: GuideActions;
   /** Strip Expand: unfolds the dock when only a fold hid it, else raises the guide as a sheet. */
@@ -340,9 +355,12 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
     const id = window.setTimeout(() => setTutorialStep(Math.min(STEPS.length, index + 1)), ADVANCE_MS);
     return () => window.clearTimeout(id);
   }, [advancing, index, setTutorialStep]);
-  const ringOn = step !== null && !starting && placement.surface !== 'none';
+  // A phone bar replaces the guide, but Save and Return are still the learner's next targets.
+  const returnToSheet = placement.surface === 'none' && peekActive;
+  const savingMarker = phoneKeyBarActive && step?.rows[latched]?.id === 'edit.fixParagraph';
+  const ringOn = step !== null && !starting && (placement.surface !== 'none' || savingMarker || returnToSheet);
 
-  // A step change moves focus to the new title, unless a dialog holds focus.
+  // Automatic advances leave a dialog, a field being edited, or a spotlight target in control.
   // A fold from inside the dock hands focus to the strip's Expand button once the strip shows,
   // so the keyboard never drops to the page. Both wait until the lazy tutorial surface mounts
   // before latching.
@@ -360,7 +378,13 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
       }
     }
     if (!active || focusedKeyRef.current === arrivalKey) return;
-    if (modal) {
+    const focused = document.activeElement;
+    const spotlight = store.getState().spotlight;
+    if (
+      modal ||
+      focused?.matches('input, textarea, select, [contenteditable=""], [contenteditable="true"]') ||
+      (spotlight && focused?.closest(spotlight.selector))
+    ) {
       focusedKeyRef.current = arrivalKey;
       return;
     }
@@ -368,7 +392,7 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
     if (!title) return;
     focusedKeyRef.current = arrivalKey;
     title.focus({ preventScroll: true });
-  }, [active, arrivalKey, modal, placement.surface]);
+  }, [active, arrivalKey, modal, placement.surface, store]);
 
   useEffect(() => {
     if (!active) {
@@ -404,6 +428,7 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
         document.querySelector<HTMLElement>('[data-testid="tutorial-step-button"]')?.focus();
       } else if (expanded) {
         e.preventDefault();
+        keepGuideFocus();
         setExpanded(false);
       } else if (placement.surface === 'rail' || placement.surface === 'phoneDock') {
         e.preventDefault();
@@ -415,21 +440,31 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
   }, [active, listOpen, expanded, placement.surface, store, foldFromDock]);
 
   const pickerRef = useRef<HTMLInputElement | null>(null);
+  const navigate = useCallback(
+    (to: number | null) => {
+      keepGuideFocus();
+      setTutorialStep(to);
+    },
+    [setTutorialStep],
+  );
   const actions = useMemo<GuideActions>(
     () => ({
-      back: () => setTutorialStep(Math.max(0, index - 1)),
-      next: () => setTutorialStep(Math.min(STEPS.length, index + 1)),
-      close: () => setTutorialStep(null),
+      back: () => navigate(Math.max(0, index - 1)),
+      next: () => navigate(Math.min(STEPS.length, index + 1)),
+      close: () => navigate(null),
       toggleList: () => setListOpen((open) => !open),
-      jump: (to) => setTutorialStep(to),
-      done: finishTutorial,
+      jump: navigate,
+      done: () => {
+        keepGuideFocus();
+        finishTutorial();
+      },
       importFile: () => {
         // Inside the click, so the browser lets the picker open.
         pickerRef.current?.click();
         finishTutorial();
       },
     }),
-    [index, setTutorialStep, finishTutorial],
+    [index, navigate, finishTutorial],
   );
 
   const unfoldable = folded && !modal && (phone || (!inspectorOpen && (!editReviewOpen || roomy)));
@@ -443,9 +478,12 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
     placement,
     expanded,
     ringOn,
+    returnToSheet,
     state: { index, latched, skipped, listOpen, coarse, mac },
     actions,
     expand: () => {
+      // Unfolding re-enters the same step, including when a sheet opens above the strip.
+      if (!expanded) focusedKeyRef.current = null;
       if (!unfoldable) {
         setExpanded((open) => !open);
         return;

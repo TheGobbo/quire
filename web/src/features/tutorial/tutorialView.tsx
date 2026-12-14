@@ -73,11 +73,6 @@ export function stepBody(t: Translate, step: TutorialStep, state: Pick<GuideStat
   return t(key, { shortcut: searchShortcut(t, state.mac) });
 }
 
-/** Translated setting values the step's rows ask the learner to pick. */
-export function stepValues(t: Translate, step: TutorialStep): string[] {
-  return step.rows.flatMap((row) => (row.labelParams?.value ? [t(row.labelParams.value)] : []));
-}
-
 /** What the guide shows: `index === STEPS.length` is the finish card. */
 export interface GuideState {
   index: number;
@@ -106,7 +101,7 @@ function stepAt(index: number): TutorialStep | null {
   return STEPS[index] ?? null;
 }
 
-/** 1-based step number for "Step n of 6"; the finish card counts as the last step. */
+/** 1-based step number for "Step n of 7"; the finish card counts as the last step. */
 function stepNumber(index: number): number {
   return Math.min(index + 1, STEPS.length);
 }
@@ -137,7 +132,7 @@ export function RowChecklist({
   const { t } = useI18n();
   const states = markStates(step.rows.length, latched, skipped);
   return (
-    <ul className={styles.checks}>
+    <ul className={styles.checks} aria-label={t('tutorial.yourTask')}>
       {step.rows.map((row, i) => (
         <li
           key={row.id}
@@ -180,27 +175,6 @@ function CurrentRowText({ step, latched }: { step: TutorialStep; latched: number
   const { t } = useI18n();
   const row = step.rows[Math.min(latched, step.rows.length - 1)];
   return row ? <RowText row={row} /> : <>{t(step.title)}</>;
-}
-
-/**
- * Task copy marks studio labels with `**…**`; they render bold, never as HTML. A label that is
- * one of `values` is the setting value to pick and takes the accent ink.
- */
-export function TaskText({ text, values = [] }: { text: string; values?: readonly string[] }) {
-  const parts = text.split('**');
-  return (
-    <p className={styles.taskText}>
-      {parts.map((part, i) =>
-        i % 2 === 1 ? (
-          <strong key={i} className={values.includes(part) ? styles.value : undefined}>
-            {part}
-          </strong>
-        ) : (
-          part
-        ),
-      )}
-    </p>
-  );
 }
 
 /** One placement renders the guide at a time, so the step list's id is unique on the page. */
@@ -392,7 +366,7 @@ function FoldButton({ onFold }: { onFold: () => void }) {
 }
 
 /**
- * The full guide: header, step copy, task, checklist and the Back / Next foot. `onFold` adds the
+ * The full guide: header, cue, checklist and the Back / Next foot. `onFold` adds the
  * fold control where the body is the dock itself, not a sheet raised from the strip.
  */
 export function GuideBody({
@@ -424,10 +398,6 @@ export function GuideBody({
               {t(step.title)}
             </h2>
             <p className={styles.text}>{stepBody(t, step, state)}</p>
-            <div className={styles.task}>
-              <span className="q-sr-only">{t('tutorial.yourTask')}</span>
-              <TaskText text={t(step.task)} values={stepValues(t, step)} />
-            </div>
             <RowChecklist step={step} latched={state.latched} skipped={state.skipped} />
           </>
         ) : (

@@ -194,15 +194,19 @@
 }
 
 .msMarkerTag {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  margin: 4px 4px 0;
-  padding: 2px 8px;
-  border-radius: 999px;
+  display: inline-block;
+  text-align: center;
+  text-wrap: balance;
+  margin: var(--q-space-1);
+  padding: var(--q-space-05) var(--q-space-2);
+  border-radius: var(--q-radius-md);
   background: var(--q-warn-subtle);
   color: var(--q-warn);
   font-size: var(--q-text-xs);
+}
+
+.msMarkerTag strong {
+  white-space: nowrap;
 }
 
 .msGutter {
@@ -238,15 +242,9 @@
   pointer-events: auto;
 }
 
-/* Declared after base rules so compact panes keep symmetric prose margins, stand the block tools
-   upright in the right margin, and unpin wrapped headers so stacked panels never occlude
-   controls. The tools never cover text and nothing moves when the pointer crosses or a block
-   opens; on a short paragraph the column runs down the margin past it, above later blocks. */
+/* Compact panes keep symmetric prose margins and stand the block tools upright in the right
+   margin. On short paragraphs the tools continue down the margin above later blocks. */
 @container manuscript (max-width: 600px) {
-  .editorHeader {
-    position: static;
-  }
-
   .manuscriptSheet {
     padding: 16px 8px 22px 8px;
   }
@@ -819,17 +817,18 @@
     gap: 8px;
   }
 
-  /* Touch buttons are 36px: they fill the compact margin, and narrow ones fit its 30px. */
+  /* The touch controls and the field's outer focus line both need room in the margin. */
   @container manuscript (max-width: 600px) {
+    .msBlock {
+      --ms-side: calc(var(--q-control-h-sm) + var(--q-focus-w) + var(--q-focus-offset));
+    }
+
     .msTools {
       inset-inline-end: 0;
       padding: 0;
     }
-  }
 
-  @container manuscript (max-width: 400px) {
     .msTools button {
-      min-width: 28px;
       padding-inline: 0;
     }
   }
