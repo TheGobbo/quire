@@ -56,24 +56,35 @@ export function warningActionsFor(
   opts: { creepAuto?: boolean } = {},
 ): ParsedWarning {
   const { t } = i18n;
+  function imposeOption(label: string, testId: string, beaconLabel = label): GuidedWarningAction {
+    return { label, tab: 'impose', selector: `[data-testid="${testId}"]`, beaconLabel, openImposeOptions: true };
+  }
   switch (warn.code) {
     case 'trim_marks_suppressed':
       return {
-        text: t('inspector.warnTrimSuppressed'),
+        text: formatStructuredWarning(warn, i18n),
         actions: [
-          {
-            label: t('inspector.actTrimMarks'),
-            tab: 'impose',
-            selector: '[data-testid="switch-trim-marks"]',
-            beaconLabel: t('inspector.beaconTrimMarks'),
-          },
-          {
-            label: t('inspector.actTrimSize'),
-            tab: 'typeset',
-            selector: '[data-testid="select-trim-preset"]',
-            beaconLabel: t('inspector.beaconSmallerTrim'),
-          },
+          imposeOption(t('impose.sheetMargin'), 'input-sheet-margin'),
+          imposeOption(t('inspector.actTrimMarks'), 'switch-trim-marks-dialog', t('inspector.beaconTrimMarks')),
         ],
+      };
+    case 'back_marks_clipped':
+      return {
+        text: formatStructuredWarning(warn, i18n),
+        actions: [
+          imposeOption(t('impose.offsetX'), 'input-offset-x'),
+          imposeOption(t('impose.offsetY'), 'input-offset-y'),
+        ],
+      };
+    case 'spine_bounds_suppressed':
+      return {
+        text: formatStructuredWarning(warn, i18n),
+        actions: [imposeOption(t('impose.sheetMargin'), 'input-sheet-margin')],
+      };
+    case 'collation_marks_dense':
+      return {
+        text: formatStructuredWarning(warn, i18n),
+        actions: [imposeOption(t('impose.collationMarks'), 'switch-collation-marks-dialog')],
       };
     case 'pages_scaled_down':
       return {
@@ -145,57 +156,31 @@ export function warningActionsFor(
     case 'sewing_marks_suppressed':
       return {
         text: formatStructuredWarning(warn, i18n),
-        actions: [
-          {
-            label: t('impose.sewingMarks'),
-            tab: 'impose',
-            selector: '[data-testid="input-sewing-stations"]',
-            beaconLabel: t('impose.sewingMarks'),
-            openImposeOptions: true,
-          },
-        ],
+        actions: [imposeOption(t('impose.sewingMarks'), 'input-sewing-stations')],
       };
     case 'creep_excessive':
       return {
         text: formatStructuredWarning(warn, i18n),
         actions: [
-          {
-            label: t('inspector.actAdjustCreep'),
-            tab: 'impose',
-            // Auto mode makes the mm input read-only; the mode control is what changes it.
-            selector: opts.creepAuto
-              ? '[data-testid="creep-mode-control"]'
-              : '[data-testid="input-creep-mm"]',
-            beaconLabel: t('inspector.beaconReduceCreep'),
-            openImposeOptions: true,
-          },
+          imposeOption(
+            t('inspector.actAdjustCreep'),
+            // Auto mode makes the manual input read-only.
+            opts.creepAuto ? 'creep-mode-control' : 'input-creep-mm',
+            t('inspector.beaconReduceCreep'),
+          ),
         ],
       };
     case 'page_range_applied':
     case 'page_range_invalid':
       return {
         text: formatStructuredWarning(warn, i18n),
-        actions: [
-          {
-            label: t('inspector.actImposeOptions'),
-            tab: 'impose',
-            selector: '[data-testid="input-page-range"]',
-            beaconLabel: t('inspector.beaconPageRange'),
-            openImposeOptions: true,
-          },
-        ],
+        actions: [imposeOption(t('inspector.actImposeOptions'), 'input-page-range', t('inspector.beaconPageRange'))],
       };
     case 'custom_signatures_mismatch':
       return {
         text: formatStructuredWarning(warn, i18n),
         actions: [
-          {
-            label: t('inspector.actImposeOptions'),
-            tab: 'impose',
-            selector: '[data-testid="input-custom-signatures"]',
-            beaconLabel: t('inspector.beaconCustomSigs'),
-            openImposeOptions: true,
-          },
+          imposeOption(t('inspector.actImposeOptions'), 'input-custom-signatures', t('inspector.beaconCustomSigs')),
         ],
       };
     case 'sheet_orientation_mismatch':
@@ -347,6 +332,8 @@ export function collectCountedEngineWarnings(
  */
 const SHEET_IMPOSITION_ONLY_WARNING_CODES: Record<WarningCode, boolean> = {
   trim_marks_suppressed: true,
+  spine_bounds_suppressed: true,
+  back_marks_clipped: true,
   sewing_marks_suppressed: true,
   pages_scaled_down: true,
   inner_gutter_narrow: false,

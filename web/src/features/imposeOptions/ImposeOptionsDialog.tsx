@@ -7,6 +7,7 @@ import {
 import type {
   ImpositionFormat,
   SewingMarksMode,
+  WarningCode,
 } from '@/client/types';
 import { SHEET_PRESETS } from '@/features/ribbon/SheetControls';
 import { STEPS } from '@/features/tutorial/steps';
@@ -43,6 +44,17 @@ import {
 import { type CreepView, renderImposeOptionsPreview } from './ImposePreview';
 import { useImpositionPreview } from './useImpositionPreview';
 import styles from './ImposeOptions.module.css';
+
+// A newly empty preview clears geometry warnings from the previously saved settings.
+const previewWarningCodes = new Set<WarningCode>([
+  'creep_excessive',
+  'sheet_orientation_mismatch',
+  'trim_marks_suppressed',
+  'spine_bounds_suppressed',
+  'back_marks_clipped',
+  'collation_marks_dense',
+  'sewing_marks_suppressed',
+]);
 
 // `preview_imposition` clamps `sheet_in_sig` to `sheets_in_sig - 1`, so any large index
 // always selects the exact innermost sheet of the newly planned signature.
@@ -470,14 +482,7 @@ export function ImposeOptionsDialog() {
   const planWarnings = useMemo(() => {
     const saved = toStructuredList(volumeSettings?.structured_warnings, volumeSettings?.warnings);
     const warnings = liveWarnings
-      ? [
-          ...saved.filter((w) =>
-            w.code !== 'creep_excessive' &&
-            w.code !== 'sheet_orientation_mismatch' &&
-            w.code !== 'sewing_marks_suppressed',
-          ),
-          ...liveWarnings,
-        ]
+      ? [...saved.filter((w) => !previewWarningCodes.has(w.code)), ...liveWarnings]
       : saved;
     return warnings.filter((w) => !isInformationalWarning(w));
   }, [volumeSettings?.structured_warnings, volumeSettings?.warnings, liveWarnings]);

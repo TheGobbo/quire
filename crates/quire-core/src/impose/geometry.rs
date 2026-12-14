@@ -478,24 +478,17 @@ pub(crate) fn sheet_orientation_mismatch_structured_warning(
     ))
 }
 
-/// Computes `ImpositionSummary` for a volume or preview without generating a full PDF.
-pub fn compute_imposition_summary(
+/// Width, height and scale after the source turn. The scale calculation uses points
+/// because its tolerance for a nominally 1:1 placement is specified in PDF points.
+pub(crate) fn placed_source_mm(
     spec: &ImpositionSpec,
     source_page_mm: Option<(f64, f64)>,
     upright_source: bool,
-    caliper_mm: f64,
-    max_sheets_in_sig: usize,
-) -> ImpositionSummary {
-    let layout = spec.format.layout();
+) -> (f64, f64, f64) {
     let (avail_w, avail_h) = spec.cell_available_mm();
     let (src_w, src_h) = match source_page_mm {
-        Some((w, h)) => {
-            if upright_source {
-                (w, h)
-            } else {
-                spec.placed_source_dims(w, h)
-            }
-        }
+        Some((w, h)) if !upright_source => spec.placed_source_dims(w, h),
+        Some(size) => size,
         None => (avail_w, avail_h),
     };
     let scale = compute_placement_scale(
@@ -505,17 +498,26 @@ pub fn compute_imposition_summary(
         avail_h * MM_TO_PT,
         spec.scaling_mode,
     );
-    let placed_w = src_w * scale;
-    let placed_h = src_h * scale;
-    let (_, _, _, _, trim_room, trim_clearance_mm) =
-        compute_trim_bounds_mm(spec, placed_w, placed_h);
-    let sheet_h = spec.sheet_height_mm;
-    let (seg_bot, seg_top) = placed_row_vertical_span(spec, 0, placed_h);
+    (src_w * scale, src_h * scale, scale)
+}
+
+/// Computes `ImpositionSummary` for a volume or preview without generating a full PDF.
+pub fn compute_imposition_summary(
+    spec: &ImpositionSpec,
+    source_page_mm: Option<(f64, f64)>,
+    upright_source: bool,
+    caliper_mm: f64,
+    max_sheets_in_sig: usize,
+) -> ImpositionSummary {
+    let layout = spec.format.layout();
+    let (placed_w, placed_h, scale) = placed_source_mm(spec, source_page_mm, upright_source);
+    let marks = PrintMarkVisibility::for_placed_page(spec, placed_w, placed_h);
 
     // Suggest a 90° source rotation for imported PDFs whose pages lie cross-grain against the cell.
     let source_turn_suggestion = if !upright_source && spec.source_rotation == SourceRotation::None
     {
         source_page_mm.and_then(|(pw, ph)| {
+            let (avail_w, avail_h) = spec.cell_available_mm();
             let turned_scale = compute_placement_scale(
                 ph * MM_TO_PT,
                 pw * MM_TO_PT,
@@ -548,11 +550,10 @@ pub fn compute_imposition_summary(
         centerfold_is_back: layout.centerfold_is_back,
         vertical_fold_fracs: layout.vertical_fold_fracs.to_vec(),
         horizontal_fold_fracs: layout.horizontal_fold_fracs.to_vec(),
-        trim_suppressed: !trim_room,
-        trim_clearance_mm,
+        trim_suppressed: marks.trim_suppressed,
+        trim_clearance_mm: marks.trim_clearance_mm,
         trim_min_margin_mm: TRIM_MIN_MARGIN_MM,
-        spine_bounds_suppressed: !spine_tick_fits(seg_bot, sheet_h)
-            && !spine_tick_fits(seg_top, sheet_h),
+        spine_bounds_suppressed: marks.spine_head_suppressed && marks.spine_tail_suppressed,
         suggested_creep_mm: suggested_creep_mm(caliper_mm, max_sheets_in_sig, spec.format),
         effective_creep_mm: total_creep,
         creep_step_mm: creep_step(total_creep, max_sheets_in_sig, spec.format),
@@ -560,50 +561,91 @@ pub fn compute_imposition_summary(
     }
 }
 
-/// Computes `(left_x, right_x, bot_y, top_y, has_trim_room, min_clearance_mm)` from placed page
-/// dimensions (mm) using `FoldLayout`. Shared identically by `compute_imposition_summary` and
-/// `compute_sheet_marks_mm`.
-pub(super) fn compute_trim_bounds_mm(
-    spec: &ImpositionSpec,
-    placed_w_mm: f64,
-    placed_h_mm: f64,
-) -> (f64, f64, f64, f64, bool, f64) {
-    let layout = spec.format.layout();
-    let sheet_w = spec.sheet_width_mm;
-    let rows = layout.rows;
-    let margin = spec.sheet_margin_mm.max(0.0);
-    let (avail_w, _) = spec.cell_available_mm();
+// PDF mark coordinates use thousandths of a point. A smaller round-trip
+// difference in nominally exact sheet margins must not change mark visibility.
+const MARK_PRECISION_MM: f64 = 0.001 / MM_TO_PT;
 
-    let (left_x, right_x) = match spec.page_positioning {
-        PagePositioning::SpineAligned => {
-            let left_fold = sheet_w * layout.spine_fold_fracs[0];
-            let right_fold = sheet_w * layout.spine_fold_fracs[layout.spine_fold_fracs.len() - 1];
-            (
-                (left_fold - placed_w_mm).max(0.0),
-                (right_fold + placed_w_mm).min(sheet_w),
-            )
-        }
-        PagePositioning::Centered => {
-            let pad = (avail_w - placed_w_mm) * 0.5;
-            (
-                (margin + pad).max(0.0),
-                (sheet_w - margin - pad).min(sheet_w),
-            )
-        }
-    };
-    let (bot_y, _) = placed_row_vertical_span(spec, 0, placed_h_mm);
-    let (_, top_y) = placed_row_vertical_span(spec, rows - 1, placed_h_mm);
-    let clearance = left_x.min(bot_y).max(0.0);
-    let trim_room = left_x >= TRIM_MIN_MARGIN_MM && bot_y >= TRIM_MIN_MARGIN_MM;
-    (left_x, right_x, bot_y, top_y, trim_room, clearance)
+/// Space available for the requested marks, independent of the chosen print pass.
+pub(crate) struct PrintMarkVisibility {
+    pub trim_suppressed: bool,
+    pub trim_clearance_mm: f64,
+    pub spine_head_suppressed: bool,
+    pub spine_tail_suppressed: bool,
+    pub collation_capacity: usize,
+    left_x: f64,
+    right_x: f64,
+    bot_y: f64,
+    top_y: f64,
+    spine_head_y: f64,
+    collation_top_y: f64,
+    collation_span_mm: f64,
 }
 
-/// A head or tail spine tick never prints this close to the sheet edge, where printers cannot.
-const SPINE_TICK_DEAD_ZONE_MM: f64 = 4.5;
+impl PrintMarkVisibility {
+    /// The remaining 28% separates adjacent bars. Below 1 mm we flag dense bars
+    /// but keep scaling them down so their printed positions stay distinct.
+    const BAR_FRACTION: f64 = 0.72;
+    const READABLE_BAR_MM: f64 = 1.0;
 
-/// Whether a head or tail spine tick at height `y` has room to print on a sheet `sheet_h` tall.
-fn spine_tick_fits(y: f64, sheet_h: f64) -> bool {
-    y >= SPINE_TICK_DEAD_ZONE_MM && y <= sheet_h - SPINE_TICK_DEAD_ZONE_MM
+    pub(crate) fn for_placed_page(
+        spec: &ImpositionSpec,
+        placed_w_mm: f64,
+        placed_h_mm: f64,
+    ) -> Self {
+        let layout = spec.format.layout();
+        let (avail_w, _) = spec.cell_available_mm();
+        let left_x = match spec.page_positioning {
+            PagePositioning::SpineAligned => {
+                spec.sheet_width_mm * layout.spine_fold_fracs[0] - placed_w_mm
+            }
+            PagePositioning::Centered => spec.sheet_margin_mm + (avail_w - placed_w_mm) * 0.5,
+        }
+        .max(0.0);
+        let (bot_y, spine_head_y) = placed_row_vertical_span(spec, 0, placed_h_mm);
+        let (_, top_y) = placed_row_vertical_span(spec, layout.rows - 1, placed_h_mm);
+        let trim_clearance_mm = left_x.min(bot_y);
+        const SPINE_TICK_DEAD_ZONE_MM: f64 = 4.5;
+        let tick_suppressed =
+            |y: f64| y.min(spec.sheet_height_mm - y) + MARK_PRECISION_MM < SPINE_TICK_DEAD_ZONE_MM;
+
+        let spine_height = spine_head_y - bot_y;
+        let pad = 22.0_f64.min(spine_height * 0.16);
+        let collation_span_mm = spine_height - 2.0 * pad;
+        let collation_capacity =
+            (collation_span_mm * Self::BAR_FRACTION / Self::READABLE_BAR_MM).floor() as usize;
+        Self {
+            trim_suppressed: trim_clearance_mm + MARK_PRECISION_MM < TRIM_MIN_MARGIN_MM,
+            trim_clearance_mm,
+            spine_head_suppressed: tick_suppressed(spine_head_y),
+            spine_tail_suppressed: tick_suppressed(bot_y),
+            collation_capacity,
+            left_x,
+            right_x: spec.sheet_width_mm - left_x,
+            bot_y,
+            top_y,
+            spine_head_y,
+            collation_top_y: spine_head_y - pad,
+            collation_span_mm,
+        }
+    }
+
+    fn collation_bar(&self, fold_x: f64, sig_index: usize, num_sigs: usize) -> MarkBox {
+        let count = num_sigs.max(1);
+        let pitch = self.collation_span_mm / count as f64;
+        let h = (pitch * Self::BAR_FRACTION).min(4.0);
+        let step = if count > 1 {
+            ((self.collation_span_mm - h) / (count - 1) as f64).min(6.0)
+        } else {
+            0.0
+        };
+        let w = 1.4;
+        MarkBox {
+            x: fold_x - w * 0.5,
+            y: self.collation_top_y - sig_index.min(count - 1) as f64 * step - h,
+            w,
+            h,
+        }
+    }
 }
 
 /// Computes all vector print-mark primitives in sheet millimetres (PDF bottom-left origin).
@@ -618,7 +660,7 @@ pub(super) fn compute_sheet_marks_mm(
     num_sigs: usize,
     placed_w_mm: f64,
     placed_h_mm: f64,
-) -> (SheetMarksGeometry, bool, f64) {
+) -> SheetMarksGeometry {
     let layout = spec.format.layout();
     let sheet_w = spec.sheet_width_mm;
     let sheet_h = spec.sheet_height_mm;
@@ -679,10 +721,8 @@ pub(super) fn compute_sheet_marks_mm(
         }
     }
 
-    let (left_x, right_x, bot_y, top_y, trim_room, trim_clearance_mm) =
-        compute_trim_bounds_mm(spec, placed_w_mm, placed_h_mm);
-
-    if spec.trim_marks && trim_room {
+    let visibility = PrintMarkVisibility::for_placed_page(spec, placed_w_mm, placed_h_mm);
+    if spec.trim_marks && !visibility.trim_suppressed {
         let gap = 1.5;
         let len = 3.5;
         let mut draw_corner = |cx: f64, cy: f64, sx: f64, sy: f64| {
@@ -693,18 +733,17 @@ pub(super) fn compute_sheet_marks_mm(
             marks.trim.push(line(hx0, cy, hx1, cy, 0.25, true));
             marks.trim.push(line(cx, vy0, cx, vy1, 0.25, true));
         };
-        draw_corner(left_x, bot_y, -1.0, -1.0);
-        draw_corner(right_x, bot_y, 1.0, -1.0);
-        draw_corner(left_x, top_y, -1.0, 1.0);
-        draw_corner(right_x, top_y, 1.0, 1.0);
+        draw_corner(visibility.left_x, visibility.bot_y, -1.0, -1.0);
+        draw_corner(visibility.right_x, visibility.bot_y, 1.0, -1.0);
+        draw_corner(visibility.left_x, visibility.top_y, -1.0, 1.0);
+        draw_corner(visibility.right_x, visibility.top_y, 1.0, 1.0);
     }
 
     let outer_front = !is_back && sheet_in_sig == 0;
-    let (seg_bot, seg_top) = placed_row_vertical_span(spec, 0, placed_h_mm);
-
     if spec.spine_bounds_marks && outer_front {
         let half_tick = 2.2;
-        if spine_tick_fits(seg_bot, sheet_h) {
+        let (seg_bot, seg_top) = (visibility.bot_y, visibility.spine_head_y);
+        if !visibility.spine_tail_suppressed {
             marks.spine_bounds.push(line(
                 primary_fold_x - half_tick,
                 seg_bot,
@@ -714,7 +753,7 @@ pub(super) fn compute_sheet_marks_mm(
                 true,
             ));
         }
-        if spine_tick_fits(seg_top, sheet_h) {
+        if !visibility.spine_head_suppressed {
             let hits_hfold = spec.fold_marks
                 && layout
                     .horizontal_fold_fracs
@@ -753,30 +792,9 @@ pub(super) fn compute_sheet_marks_mm(
     }
 
     if spec.collation_marks && outer_front {
-        let seg_h = (seg_top - seg_bot).max(12.0);
-        let mark_w = 1.4;
-        let pad = 22.0f64.min(seg_h * 0.16);
-        let total_span = (seg_h - 2.0 * pad).max(8.0);
-        let raw_step = if num_sigs > 1 {
-            (total_span / num_sigs as f64).min(6.0)
-        } else {
-            6.0
-        };
-        let mark_h = 4.0f64.min((raw_step * 0.72).max(1.0));
-        let usable = (total_span - mark_h).max(mark_h);
-        let step = if num_sigs > 1 {
-            (usable / (num_sigs - 1) as f64).min(6.0)
-        } else {
-            0.0
-        };
-        let y_top = seg_top - pad - (sig_index as f64) * step;
-        let y_bot = (y_top - mark_h).max(seg_bot + pad);
-        marks.collation.push(MarkBox {
-            x: primary_fold_x - mark_w * 0.5,
-            y: y_bot,
-            w: mark_w,
-            h: y_top - y_bot,
-        });
+        marks
+            .collation
+            .push(visibility.collation_bar(primary_fold_x, sig_index, num_sigs));
     }
 
     if let Some(sewing) = SewingLayout::for_sheet(spec, placed_h_mm) {
@@ -802,7 +820,57 @@ pub(super) fn compute_sheet_marks_mm(
         }
     }
 
-    (marks, trim_room, trim_clearance_mm)
+    marks
+}
+
+#[derive(Default)]
+pub(crate) struct BackMarkOverhang {
+    pub fold: bool,
+    pub trim: bool,
+    pub sewing: bool,
+}
+
+/// Back registration is in upright sheet coordinates. Turning the whole back
+/// by 180° preserves whether a stroke crosses the paper edge.
+pub(crate) fn back_mark_overhang(
+    spec: &ImpositionSpec,
+    placed_w_mm: f64,
+    placed_h_mm: f64,
+) -> BackMarkOverhang {
+    let (dx, dy) = (spec.back_offset_x_mm, spec.back_offset_y_mm);
+    if !spec.duplex_mode.prints_side(true) || (dx == 0.0 && dy == 0.0) {
+        return BackMarkOverhang::default();
+    }
+
+    // The innermost sheet includes the centerfold stations when sewn on the back.
+    // All other back guides repeat on every sheet.
+    let marks = compute_sheet_marks_mm(spec, true, 0, 0, 1, 1, placed_w_mm, placed_h_mm);
+    let outside = |x: f64, y: f64| {
+        x + dx < -MARK_PRECISION_MM
+            || x + dx > spec.sheet_width_mm + MARK_PRECISION_MM
+            || y + dy < -MARK_PRECISION_MM
+            || y + dy > spec.sheet_height_mm + MARK_PRECISION_MM
+    };
+    let clipped = |line: &MarkLine| {
+        // PDF butt caps extend only across the stroke, never past its ends.
+        let half = line.width_pt * 0.5 / MM_TO_PT;
+        let (rx, ry) = if line.x1 == line.x2 {
+            (half, 0.)
+        } else {
+            (0., half)
+        };
+        outside(line.x1.min(line.x2) - rx, line.y1.min(line.y2) - ry)
+            || outside(line.x1.max(line.x2) + rx, line.y1.max(line.y2) + ry)
+    };
+    BackMarkOverhang {
+        fold: marks.fold.iter().any(clipped),
+        trim: marks.trim.iter().any(clipped),
+        sewing: marks.sewing_lines.iter().any(clipped)
+            || marks
+                .sewing_dots
+                .iter()
+                .any(|b| outside(b.x, b.y) || outside(b.x + b.w, b.y + b.h)),
+    }
 }
 
 /// Computes the exact `SheetGeometry` for a single sheet side in millimetres.
@@ -835,25 +903,7 @@ pub fn compute_sheet_geometry(
     } else {
         spec.source_rotation
     };
-    let (src_w, src_h) = match source_page_mm {
-        Some((w, h)) => {
-            if effective_rotation == SourceRotation::None {
-                (w, h)
-            } else {
-                (h, w)
-            }
-        }
-        None => (avail_w, avail_h),
-    };
-    let scale = compute_placement_scale(
-        src_w * MM_TO_PT,
-        src_h * MM_TO_PT,
-        avail_w * MM_TO_PT,
-        avail_h * MM_TO_PT,
-        spec.scaling_mode,
-    );
-    let placed_w = src_w * scale;
-    let placed_h = src_h * scale;
+    let (placed_w, placed_h, _) = placed_source_mm(spec, source_page_mm, upright_source);
 
     let sheets_in_sig = sheets_in_sig.max(1);
     let sheet_in_sig = sheet_in_sig.min(sheets_in_sig - 1);
@@ -917,7 +967,7 @@ pub fn compute_sheet_geometry(
         })
         .collect();
 
-    let (marks, _, _) = compute_sheet_marks_mm(
+    let marks = compute_sheet_marks_mm(
         spec,
         is_back,
         sig_index,
@@ -1139,9 +1189,11 @@ pub fn preview_imposition(
         structured_warnings.push(w);
     }
 
-    structured_warnings.extend(SewingLayout::warning(
-        &spec.sewing_marks,
-        summary.sewing_layout.as_ref(),
+    structured_warnings.extend(super::mark_warnings(
+        spec,
+        source_page_mm,
+        query.upright_source,
+        num_sigs,
     ));
 
     Ok(ImpositionPreviewResult {

@@ -1022,10 +1022,16 @@ fn quarto_octavo_pdf_rendering_portrait_duplex_sewing_custom_sigs_and_per_sig_ex
     assert_eq!(q_imp.plan.sheets_per_sig, vec![2, 1]);
     assert_eq!(q_imp.output_pdf_pages, 6);
     assert!((q_imp.scale_factor - 1.0).abs() < 0.01);
-    assert!(
-        q_imp.warnings.is_empty(),
-        "got warnings: {:?}",
-        q_imp.warnings
+    // The head lands at the horizontal fold, but the tail has only 0.5 mm of sheet.
+    assert_eq!(q_imp.structured_warnings.len(), 1);
+    assert_eq!(
+        q_imp.structured_warnings[0].detail,
+        Some(
+            quire_core::diagnostics::WarningDetail::SpineBoundsSuppressed {
+                head: false,
+                tail: true,
+            }
+        )
     );
     assert!(
         !quarto_spec.back_needs_180_rotation(),
@@ -2871,3 +2877,5 @@ fn whole_leaf_leading_blanks_and_landscape_quarto_structured_core_diagnostics() 
         "upper-bound signature_index failure must populate structured range details: {over_structured:?}"
     );
 }
+
+mod marks;

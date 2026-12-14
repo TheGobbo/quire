@@ -10,6 +10,8 @@ use crate::model::{ImpositionFormat, SourceFormat};
 #[serde(rename_all = "snake_case")]
 pub enum WarningCode {
     TrimMarksSuppressed,
+    SpineBoundsSuppressed,
+    BackMarksClipped,
     SewingMarksSuppressed,
     PagesScaledDown,
     InnerGutterNarrow,
@@ -96,6 +98,15 @@ pub enum ImportSplitRule {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum WarningDetail {
     TrimMarksSuppressed,
+    SpineBoundsSuppressed {
+        head: bool,
+        tail: bool,
+    },
+    BackMarksClipped {
+        fold: bool,
+        trim: bool,
+        sewing: bool,
+    },
     SewingMarksSuppressed,
     PagesScaledDown {
         page_w_mm: f64,
@@ -588,6 +599,8 @@ impl WarningDetail {
             | Self::PreformattedWithoutMonospaceFont
             | Self::DrawnSmallCaps { .. } => true,
             Self::TrimMarksSuppressed
+            | Self::SpineBoundsSuppressed { .. }
+            | Self::BackMarksClipped { .. }
             | Self::SewingMarksSuppressed
             | Self::PagesScaledDown { .. }
             | Self::InnerGutterNarrow { .. }
@@ -812,6 +825,34 @@ impl StructuredWarning {
 
     pub fn general(message: String) -> Self {
         Self::new(WarningCode::General, message, None)
+    }
+
+    pub(crate) fn spine_bounds_suppressed(head: bool, tail: bool) -> Self {
+        let missing = if head && tail {
+            "either spine tick"
+        } else if head {
+            "the head spine tick"
+        } else {
+            "the tail spine tick"
+        };
+        Self::new(
+            WarningCode::SpineBoundsSuppressed,
+            format!("No room for {missing}. Increase the sheet margin or sheet size."),
+            Some(WarningDetail::SpineBoundsSuppressed { head, tail }),
+        )
+    }
+
+    pub(crate) fn back_marks_clipped(fold: bool, trim: bool, sewing: bool) -> Self {
+        let marks = [(fold, "fold"), (trim, "trim"), (sewing, "sewing")]
+            .into_iter()
+            .filter_map(|(clipped, name)| clipped.then_some(name))
+            .collect::<Vec<_>>()
+            .join(", ");
+        Self::new(
+            WarningCode::BackMarksClipped,
+            format!("Back offset clips print marks ({marks}). Reduce the offset."),
+            Some(WarningDetail::BackMarksClipped { fold, trim, sewing }),
+        )
     }
 
     pub(crate) fn sewing_marks_suppressed() -> Self {
@@ -2705,6 +2746,8 @@ mod tests {
             ("system_font_not_embedded", false),
             ("text_page_direction_mismatch", false),
             ("trim_marks_suppressed", false),
+            ("spine_bounds_suppressed", false),
+            ("back_marks_clipped", false),
             ("sewing_marks_suppressed", false),
             ("typst_bundle_font_skipped", false),
             ("unassigned_chapters", false),
@@ -3141,6 +3184,8 @@ mod tests {
             "system_font_not_embedded",
             "text_page_direction_mismatch",
             "trim_marks_suppressed",
+            "spine_bounds_suppressed",
+            "back_marks_clipped",
             "sewing_marks_suppressed",
             "unassigned_chapters",
             "unreadable_image",

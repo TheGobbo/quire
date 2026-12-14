@@ -2,6 +2,7 @@ pub mod calibration;
 pub mod fold;
 pub mod geometry;
 pub mod plan;
+mod preflight;
 pub mod render;
 mod sewing;
 
@@ -37,6 +38,7 @@ pub use plan::{
     plan_signatures_for_spec, sheet_size_slug,
 };
 pub(crate) use plan::{imposition_plan_structured_warnings, parse_page_range_structured};
+pub(crate) use preflight::mark_warnings;
 pub use render::{
     ImposedResult, impose_folio_pdf, impose_loaded_pdf_with_options, impose_pdf_with_options,
 };
