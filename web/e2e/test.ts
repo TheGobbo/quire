@@ -75,11 +75,10 @@ const BASELINE_RUNTIME_ERRORS = [
 ];
 
 /**
- * Empties the Local Native library. Each worker owns its own throwaway `QUIRE_DATA_DIR`, and the
- * empty shell shows the first-visit pair only while it holds no book, so a spec that saves one
- * must not change what later specs on the same worker see.
+ * Read the identities assigned by the native store. Only cleanup between specs empties
+ * the isolated worker library, so the next spec starts with a first-visit shelf.
  */
-async function emptyNativeLibrary(request: APIRequestContext) {
+export async function nativeLibraryEntries(request: APIRequestContext, options?: { clear: true }) {
   const call = async (sid: string | null, method: string, params: Record<string, unknown>, id: number) => {
     const resp = await request.post('/mcp', {
       headers: {
@@ -97,18 +96,21 @@ async function emptyNativeLibrary(request: APIRequestContext) {
     clientInfo: { name: 'quire-e2e-cleanup', version: '1' },
   }, 1);
   const sid = init.headers()['mcp-session-id'];
-  if (!sid) return;
+  if (!sid) throw new Error('Could not start the native library test session');
   try {
     const listed = (await (await call(sid, 'tools/call', { name: 'list_bookshelf', arguments: {} }, 2)).json()) as {
       result?: { content?: Array<{ text?: string }> };
     };
     const projects = (JSON.parse(listed.result?.content?.[0]?.text ?? '{}') as {
-      projects?: Array<{ project_id: string }>;
+      projects?: Array<{ project_id: string; book_key: string }>;
     }).projects ?? [];
-    let id = 3;
-    for (const { project_id } of projects) {
-      await call(sid, 'tools/call', { name: 'delete_from_bookshelf', arguments: { project_id } }, id++);
+    if (options?.clear) {
+      let id = 3;
+      for (const { project_id, book_key } of projects) {
+        await call(sid, 'tools/call', { name: 'delete_from_bookshelf', arguments: { project_id, book_key } }, id++);
+      }
     }
+    return projects;
   } finally {
     await request.delete('/mcp', { headers: { 'Mcp-Session-Id': sid } });
   }
@@ -237,7 +239,7 @@ export const test = base.extend<
         await page.close({ runBeforeUnload: true });
         await closed;
       }
-      await emptyNativeLibrary(request);
+      await nativeLibraryEntries(request, { clear: true });
     },
     { auto: true },
   ],

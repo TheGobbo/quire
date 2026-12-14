@@ -40,6 +40,12 @@ export function createDraftPersistence(
       set({ browserSave: 'failed' });
     };
     try {
+      // During a switch the engine can lead the visible book, then the visible book
+      // can lead its storage lock. Never pair bytes and an ID from different books.
+      if (rt.opening && (get().openingProject || get().activeShelfDocId === null)) {
+        await rt.opening;
+        if (!current()) return;
+      }
       const bytes = await client.exportProjectArchive();
       if (!current()) return;
       let id = deps.browserDraftStore.getActiveDocId();
@@ -66,7 +72,7 @@ export function createDraftPersistence(
       rt.draftFullWarnedGen = null;
       if (!browserAutosaves()) return;
 
-      rt.savedShelfId = result.entry.id;
+      rt.savedShelfEntry = result.entry;
       h.markSaved(rev, structure.undo_depth);
       set({ browserSave: 'saved' });
       if (get().shelfUsage === null || rt.shelfRefreshSeq !== shelfSeq) {

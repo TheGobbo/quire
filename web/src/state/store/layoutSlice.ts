@@ -132,7 +132,7 @@ export function createLayoutSlice(
   // Geometry previews take the complete spec. Keep continuous edits in the ordinary per-volume
   // queue until leaving Options or a command needs committed settings, without a promise per step.
   const enqueueImposition = (patch: ImpositionPatch, resolveResult?: (ok: boolean) => void) => {
-    if (rt.opening?.published === false) {
+    if (get().openingProject) {
       resolveResult?.(false);
       return;
     }
@@ -310,7 +310,7 @@ export function createLayoutSlice(
       autoPreview = true,
       opts?: { recompileIfCompiled?: boolean; volumeId?: number },
     ): Promise<boolean> => {
-      if (rt.opening?.published === false) return false;
+      if (get().openingProject) return false;
       const callGen = get().projectGen;
       const targetVolId = opts?.volumeId ?? get().activeVolumeId;
       const shownBefore = get().volumeSettings;

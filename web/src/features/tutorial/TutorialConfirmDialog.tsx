@@ -2,7 +2,7 @@ import { useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
 import { QButton, QDialog } from '@/ui';
 import { GraduationCap } from '@/ui/icons';
-import { onTutorialBook } from './progress';
+import { matchesTutorialBook, onTutorialBook } from './progress';
 import styles from './Tutorial.module.css';
 
 /**
@@ -11,13 +11,16 @@ import styles from './Tutorial.module.css';
  */
 export function TutorialConfirmDialog() {
   const { t } = useI18n();
-  const { open, hasBook, earlierCopy, openIsTutorial, setTutorialConfirmOpen, startTutorial } =
+  const { open, hasBook, native, earlierCopy, openIsTutorial, setTutorialConfirmOpen, startTutorial } =
     useStudioShallow((s) => {
       const earlierId = s.tutorialProgress?.bookId ?? '';
+      const native = s.runtime?.capabilities.bookshelf ?? false;
       return {
         open: s.activeModal?.kind === 'tutorialConfirm',
         hasBook: s.structure !== null,
-        earlierCopy: earlierId !== '',
+        native,
+        earlierCopy: earlierId !== '' &&
+          (!native || matchesTutorialBook(s.tutorialProgress, s.recoveredDraft?.id)),
         openIsTutorial: onTutorialBook(s),
         setTutorialConfirmOpen: s.setTutorialConfirmOpen,
         startTutorial: s.startTutorial,
@@ -26,7 +29,7 @@ export function TutorialConfirmDialog() {
   const restart = !hasBook || openIsTutorial;
   const title = restart ? 'bookshelf.tutorialRestartTitle' : 'tour.confirmTitle';
   const body = restart
-    ? 'bookshelf.tutorialRestartBody'
+    ? native ? 'bookshelf.tutorialRestartBodyNative' : 'bookshelf.tutorialRestartBody'
     : earlierCopy
       ? 'tour.confirmBodyReplace'
       : 'tour.confirmBody';

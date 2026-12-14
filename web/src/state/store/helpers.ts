@@ -16,6 +16,7 @@ import type {
 } from '@/client/types';
 import {
   clearTutorialProgress,
+  matchesTutorialBook,
   type TutorialProgress,
   writeTutorialProgress,
 } from '@/features/tutorial/progress';
@@ -317,14 +318,17 @@ export function forgetTutorialBook(
   set: SliceSet,
   progress: TutorialProgress | null,
   bookId: string | null,
+  bookKey?: string,
   keepActive = false,
 ) {
-  if (!progress || !bookId || progress.bookId !== bookId) return;
+  if (!progress || !matchesTutorialBook(progress, bookId, bookKey)) return;
   if (progress.status === 'active' && !keepActive) {
     clearTutorialProgress(storage);
     set({ tutorialProgress: null });
   } else {
-    commitTutorialProgress(storage, set, { ...progress, bookId: '', updatedAt: Date.now() });
+    commitTutorialProgress(storage, set, {
+      ...progress, bookId: '', bookKey: undefined, updatedAt: Date.now(),
+    });
   }
 }
 

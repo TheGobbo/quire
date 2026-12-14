@@ -364,7 +364,7 @@ export function BookshelfDialog() {
                     { title: entry.title },
                   );
                   return (
-                    <div key={entry.id} className={`${styles.blockCard} ${shelfStyles.entry}`} data-testid={`bookshelf-entry-${entry.id}`}>
+                    <div key={entry.bookKey ?? entry.id} className={`${styles.blockCard} ${shelfStyles.entry}`} data-testid={`bookshelf-entry-${entry.id}`}>
                       <div className={styles.blockCardHeader}>
                         <div className={shelfStyles.book}>
                           <div className={shelfStyles.details}>
@@ -415,7 +415,7 @@ export function BookshelfDialog() {
                             disabled={isThisTab}
                             title={isThisTab ? t('bookshelf.alreadyOpenThisTab') : undefined}
                             onClick={() =>
-                              requestGuard(() => void openFromBookshelf(entry.id, lockedOther ? { asCopy: true } : undefined))
+                              requestGuard(() => void openFromBookshelf(entry.id, { asCopy: lockedOther, bookKey: entry.bookKey }))
                             }
                           >
                             {openLabel}
@@ -427,7 +427,7 @@ export function BookshelfDialog() {
                             testId={`bookshelf-download-${entry.id}`}
                             ariaLabel={t('bookshelf.downloadQuire')}
                             title={compactDownload ? t('bookshelf.downloadQuire') : undefined}
-                            onClick={() => void downloadFromBookshelf(entry.id)}
+                            onClick={() => void downloadFromBookshelf(entry.id, entry.bookKey)}
                           >
                             {!compactDownload && t('bookshelf.downloadQuire')}
                           </QButton>
@@ -461,7 +461,7 @@ export function BookshelfDialog() {
                                 variant="ghost"
                                 size="xs"
                                 title={cp}
-                                onClick={() => requestGuard(() => void openFromBookshelf(entry.id, { checkpoint: cp }))}
+                                onClick={() => requestGuard(() => void openFromBookshelf(entry.id, { checkpoint: cp, bookKey: entry.bookKey }))}
                               >
                                 {t('common.colonPair', { a: t('bookshelf.restoreCheckpoint'), b: labels[idx] })}
                               </QButton>
@@ -497,7 +497,7 @@ export function BookshelfDialog() {
               onClick={() => {
                 const target = pendingDelete;
                 setPendingDelete(null);
-                void deleteFromBookshelf(target.id);
+                void deleteFromBookshelf(target.id, target.bookKey);
               }}
             >
               {t('common.delete')}

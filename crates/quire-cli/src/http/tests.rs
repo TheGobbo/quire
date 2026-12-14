@@ -3587,6 +3587,16 @@ fn http_structured_errors_skip_file_output_bookshelf_download_and_font_name() {
         "bookshelf download must return valid .quire zip archive"
     );
 
+    for kind in ["download", "cover"] {
+        let stale = send_raw_http(
+            &state,
+            &format!(
+                "GET /api/bookshelf/{kind}?id=shelf-dl-book&book_key=stale HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid}\r\n\r\n"
+            ),
+        );
+        assert!(stale.starts_with("HTTP/1.1 409 Conflict\r\n"), "{stale}");
+        assert!(stale.contains("\"code\":\"bookshelf_changed\""), "{stale}");
+    }
     let missing_dl = send_raw_http(
         &state,
         &format!(

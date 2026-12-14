@@ -9,7 +9,11 @@ import {
   type ReplaceManuscriptStageReport,
   type StructureReport,
 } from '@/client/types';
-import { clearTutorialProgress, TUTORIAL_STEP_COUNT } from '@/features/tutorial/progress';
+import {
+  clearTutorialProgress,
+  matchesTutorialBook,
+  TUTORIAL_STEP_COUNT,
+} from '@/features/tutorial/progress';
 import {
   STUDIO_READ_CHAPTER_OPTS,
   cacheCompiledVolume,
@@ -126,7 +130,7 @@ export function createProjectLifecycleSlice(
     rt.savedRevision = rt.editRevision;
     rt.savedUndoDepth = opts.savedUndoDepth;
     rt.lastUndoDepth = opts.savedUndoDepth;
-    rt.savedShelfId = null;
+    rt.savedShelfEntry = null;
   };
 
   const closeProjectDialogsPatch = (): SliceStatePatch => ({
@@ -175,6 +179,7 @@ export function createProjectLifecycleSlice(
     textScrollTops: {},
     textSelection: null,
     ...structureSlicePatch(report),
+    volumeSettings: null,
     images: [],
     diagnostics: null,
     compiledPdfBytes: null,
@@ -205,7 +210,6 @@ export function createProjectLifecycleSlice(
         projectGen: s.projectGen + 1,
         activeShelfDocId: null,
         treeLimit: 200,
-        volumeSettings: null,
         compileState: nextCompileState,
         previewSpreadPage: 1,
         ribbonTab: 'file',
@@ -274,16 +278,11 @@ export function createProjectLifecycleSlice(
     }
   };
 
-  const syncAfterProjectLoad = async (
-    report: StructureReport,
+  const syncAfterProjectLoad: StoreInternals['syncAfterProjectLoad'] = async (
+    report,
     preferredVolId = 1,
-    opts?: {
-      preserveDocId?: string;
-      savedShelfId?: string | null;
-      skipInitialDraft?: boolean;
-      markUnsaved?: boolean;
-    },
-  ): Promise<boolean> => {
+    opts,
+  ) => {
     const client = get().client;
     if (!client) return false;
     const isPdf = report.source_kind === 'pdf';
@@ -295,7 +294,7 @@ export function createProjectLifecycleSlice(
         : null;
     // Do not bump rt.importSeq here: syncAfterProjectLoad runs inside enqueueImport's own turn.
     resetRuntimeForProjectTransition({ bumpImportSeq: false, savedUndoDepth: report.undo_depth });
-    rt.savedShelfId = opts?.savedShelfId ?? null;
+    rt.savedShelfEntry = opts?.savedShelfEntry ?? null;
 
     const volId =
       report.volumes.find((v) => v.volume_id === preferredVolId)?.volume_id ??
@@ -309,7 +308,6 @@ export function createProjectLifecycleSlice(
     const preservedDocId = opts?.preserveDocId ?? null;
     // The tree is clickable as soon as the structure is published below, so a node picked while
     // this load still awaits keeps its chapter and preview over the load's first-node replies.
-    if (rt.opening) rt.opening.published = true;
     const openPick = selection.pick({
       volumeId: volId,
       nodeId: firstNode,
@@ -321,6 +319,7 @@ export function createProjectLifecycleSlice(
       extra: (s) => ({
         ...projectResetBasePatch(s, report),
         projectGen: nextGen,
+        openingProject: false,
         activeShelfDocId: preservedDocId,
         browserSave: h.browserAutosaves() ? (opts?.skipInitialDraft ? 'saved' : 'pending') : null,
         compileState: isPdf ? 'imposing' : 'idle',
@@ -499,8 +498,11 @@ export function createProjectLifecycleSlice(
     if (rt.opening) return Promise.resolve(false);
     const done = changeBook().finally(() => {
       rt.opening = null;
+      // A rejected file leaves its predecessor and any uncommitted text in place.
+      if (get().openingProject) set({ openingProject: false });
     });
-    rt.opening = { published: false, done };
+    rt.opening = done;
+    set({ openingProject: true });
     return done;
   };
 
@@ -515,7 +517,7 @@ export function createProjectLifecycleSlice(
     if (rt.opening) {
       if (incomingName !== undefined) return false;
       // Home is available as soon as the book appears, before its first preview finishes.
-      await rt.opening.done;
+      await rt.opening;
     }
     if (rt.disposed || get().pendingReplace) return false;
     const action = () => {
@@ -647,24 +649,6 @@ export function createProjectLifecycleSlice(
       (report) => h.pushToast('ok', deps.i18n.t('toast.loadedArchive', { title: report.title })),
     );
 
-  /**
-   * Deletes the tutorial book a fresh tutorial replaced, so the sample never sits on the shelf
-   * twice. Local Native keeps an unsaved tutorial book as a draft and a saved one in the library.
-   * A refusal (another tab holds the book) leaves it in place; nothing is lost either way.
-   */
-  const removeReplacedTutorialBook = async (bookId: string) => {
-    const shelf = rt.shelf;
-    if (!shelf) return;
-    if (shelf.kind === 'browser_storage' || get().bookshelf.some((b) => b.id === bookId)) {
-      await shelf.delete(bookId);
-    }
-    if (shelf.kind === 'local_bookshelf') await deps.browserDraftStore.delete(bookId);
-    set((cur) => ({
-      recoveredDraft: cur.recoveredDraft?.id === bookId ? null : cur.recoveredDraft,
-    }));
-    await h.refreshShelfState();
-  };
-
   const launchTutorial = async () => {
     // One busy span covers download + import so the canvas card does not blink between them.
     await h.withBusy(
@@ -681,7 +665,11 @@ export function createProjectLifecycleSlice(
           );
           return;
         }
-        const replacedTutorialId = get().tutorialProgress?.bookId || null;
+        // Restart retires the working draft. A native library save belongs to the user.
+        const previous = get().tutorialProgress;
+        const replacedDraftId =
+          h.browserAutosaves() || matchesTutorialBook(previous, get().recoveredDraft?.id)
+            ? previous?.bookId : null;
         // Only cancel in-flight work and bump projectGen once the tutorial bytes are ready
         // to import, so a failed download leaves the currently open book intact.
         rt.imposeSeq += 1;
@@ -706,9 +694,8 @@ export function createProjectLifecycleSlice(
             tutorialStep: 0,
             tutorialBookOpen: true,
           }));
-          // A Save to Library during the load already moved the book to its library id.
-          const savedToLibrary = rt.shelf?.kind === 'local_bookshelf' ? rt.savedShelfId : null;
-          const bookId = savedToLibrary ?? get().activeShelfDocId ?? '';
+          // An explicit library save waits for this opening task before moving the record.
+          const bookId = get().activeShelfDocId ?? '';
           commitTutorialProgress(deps.localStorage, set, {
             v: 1,
             bookId,
@@ -717,8 +704,9 @@ export function createProjectLifecycleSlice(
             status: 'active',
             updatedAt: Date.now(),
           });
-          if (replacedTutorialId && replacedTutorialId !== bookId) {
-            await removeReplacedTutorialBook(replacedTutorialId);
+          if (replacedDraftId && replacedDraftId !== bookId) {
+            await deps.browserDraftStore.delete(replacedDraftId);
+            if (h.browserAutosaves()) await h.refreshShelfState();
           }
         }
       },
@@ -727,6 +715,7 @@ export function createProjectLifecycleSlice(
     return get().tutorialBookOpen;
   };
 
+  let loadingVolume: SelectionPick | null = null;
   const actions: ProjectLifecycleSliceActions = {
     closeProject: async () => {
       const client = get().client;
@@ -1068,12 +1057,18 @@ export function createProjectLifecycleSlice(
       const cur = get();
       const targetVol = cur.structure?.volumes.find((v) => v.volume_id === volumeId);
       const firstNode = targetVol?.first_node ?? null;
-      // Clicking the already-active volume resets cleanly to its start without discarding compiled output.
-      if (volumeId === cur.activeVolumeId && (cur.compiledPdfBytes || cur.imposedOutput)) {
+      const sameBook = volumeId === cur.activeVolumeId;
+      // A repeated click keeps the switch that owns the settings, cache check and first sheets.
+      if (sameBook && loadingVolume && selection.isPickCurrent(loadingVolume)) {
+        set({ activeSpreadPage: 1, previewSpreadPage: 1, activeSheetIndex: 0 });
+        return;
+      }
+      // Returning to the start of a loaded book only supersedes the chapter pick.
+      if (sameBook && cur.volumeSettings && (cur.compiledPdfBytes || cur.imposedOutput)) {
         const pick = selection.pick({
           volumeId,
           ...(firstNode !== null ? { nodeId: firstNode } : {}),
-          bumpVolume: true,
+          bumpVolume: false,
           bumpNode: firstNode !== null,
           extra: (s) => ({
             pendingVolumeId: null,
@@ -1105,7 +1100,7 @@ export function createProjectLifecycleSlice(
         cur.compileState === 'ready' &&
         !rt.typoInFlight &&
         !rt.impInFlight &&
-        cur.activeVolumeId !== volumeId
+        !sameBook
       ) {
         cacheCompiledVolume(
           rt.compiledByVol,
@@ -1123,6 +1118,7 @@ export function createProjectLifecycleSlice(
         !cur.isPdfProject && cur.memoryProfile !== 'low_memory'
           ? rt.compiledByVol.get(volumeId)
           : undefined;
+      let started: SelectionPick | null = null;
       await h.runAction(
         async (client) => {
           if (rt.imposeTimer !== null) {
@@ -1134,11 +1130,13 @@ export function createProjectLifecycleSlice(
           // picks, and a node picked while the switch still awaits keeps its chapter and preview.
           const pick = selection.pick({
             volumeId,
-            ...(firstNode !== null ? { nodeId: firstNode } : {}),
+            nodeId: firstNode,
+            ...(!sameBook && { chapter: null, preview: null }),
             bumpVolume: true,
             bumpNode: firstNode !== null,
             extra: (s) => ({
               pendingVolumeId: null,
+              ...(!sameBook && { volumeSettings: null, images: [] }),
               inspectorOverrideDrafts: {},
               inspectorPeek: null,
               inspectorScrollTop: 0,
@@ -1155,6 +1153,8 @@ export function createProjectLifecycleSlice(
               activeSheetIndex: 0,
             }),
           });
+          started = pick;
+          loadingVolume = pick;
           const [settings, imgs] = await Promise.all([
             client.getVolumeSettings(volumeId),
             client.inspectImages(volumeId),
@@ -1172,7 +1172,7 @@ export function createProjectLifecycleSlice(
             selection.showForPick(selection.volumeScope(pick), {
               clearPreviewIfMismatch: !selection.isPickCurrent(pick),
               extra: {
-                volumeSettings: settings,
+                volumeSettings: h.withQueuedOptimistic(volumeId, settings),
                 images: imgs,
                 diagnostics: null,
                 compiledPdfBytes: null,
@@ -1181,7 +1181,7 @@ export function createProjectLifecycleSlice(
               },
             });
           } else {
-            set({ volumeSettings: settings, images: imgs });
+            set({ volumeSettings: h.withQueuedOptimistic(volumeId, settings), images: imgs });
           }
           if (firstNode !== null) {
             try {
@@ -1253,6 +1253,7 @@ export function createProjectLifecycleSlice(
         deps.i18n.t('busy.openVolume', { id: volumeId }),
         'structural',
       );
+      if (loadingVolume === started) loadingVolume = null;
     },
 
     startTutorial: async () => {
@@ -1267,19 +1268,20 @@ export function createProjectLifecycleSlice(
     resumeTutorial: async () => {
       const progress = get().tutorialProgress;
       if (progress?.status !== 'active') return false;
-      const entry = progress.bookId
-        ? get().bookshelf.find((b) => b.id === progress.bookId)
-        : undefined;
+      const entry = get().bookshelf.find((b) => matchesTutorialBook(progress, b.id, b.bookKey));
       const recovered = get().recoveredDraft;
       // Local Native keeps an unsaved tutorial book as a recovery draft, not as a library entry.
-      const fromDraft = !entry && progress.bookId !== '' && recovered?.id === progress.bookId;
+      const fromDraft = !entry && matchesTutorialBook(progress, recovered?.id);
       if (!entry && !fromDraft) {
         const runBefore = get().tutorialRunId;
         await get().startTutorial();
         return get().tutorialRunId > runBefore;
       }
       const opened = entry
-        ? await get().openFromBookshelf(entry.id, { asCopy: entry.lockState === 'other_tab' })
+        ? await get().openFromBookshelf(entry.id, {
+            bookKey: entry.bookKey,
+            asCopy: entry.lockState === 'other_tab',
+          })
         : await get().restoreDraft(progress.bookId);
       if (!opened) return false;
       set((s) => ({

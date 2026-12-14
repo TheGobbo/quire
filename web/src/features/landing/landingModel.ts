@@ -1,5 +1,5 @@
 import type { ShelfEntry } from '@/client/shelf';
-import type { TutorialProgress } from '@/features/tutorial/progress';
+import { matchesTutorialBook, type TutorialProgress } from '@/features/tutorial/progress';
 
 /** One row of four cells keeps the Import cell above the fold at 768 px. */
 export const SHELF_CELLS = 4;
@@ -53,13 +53,14 @@ export function deriveLanding(input: LandingInput): LandingModel {
   // out-of-memory crash the bar wins, so its memory hint and Settings link stay on screen.
   // Otherwise the tutorial card wins, and its Continue restores the draft at the saved step.
   const recoveredTutorial =
-    tutorialActive && recoveredDraft !== null && recoveredDraft.id === progress.bookId;
+    tutorialActive && recoveredDraft !== null && matchesTutorialBook(progress, recoveredDraft.id);
   const tutorialCard = tutorialActive && !(recoveredTutorial && recoveredDraft.afterOom);
   const recovered = recoveredTutorial && tutorialCard ? null : recoveredDraft;
 
   // A book never shows twice: the active tutorial card and the recovery bar stand in for theirs.
   const candidates = entries.filter(
-    (e) => e.id !== recoveredDraft?.id && !(tutorialActive && e.id === progress.bookId),
+    (e) => (native || e.id !== recoveredDraft?.id) &&
+      !(tutorialActive && matchesTutorialBook(progress, e.id, e.bookKey)),
   );
   const slots = SHELF_CELLS - 1 - (tutorialCard ? 1 : 0);
   const overflow = candidates.length > slots;
@@ -70,7 +71,8 @@ export function deriveLanding(input: LandingInput): LandingModel {
     tutorial: tutorialCard ? 'active' : null,
     books: shown.map((entry) => ({
       entry,
-      cover: progress?.status === 'done' && entry.id === progress.bookId ? 'tutorial' : 'leaf',
+      cover: progress?.status === 'done' && matchesTutorialBook(progress, entry.id, entry.bookKey)
+        ? 'tutorial' : 'leaf',
     })),
     recovered,
     viewAll: overflow ? { hidden: candidates.length - shown.length, total: entries.length } : null,

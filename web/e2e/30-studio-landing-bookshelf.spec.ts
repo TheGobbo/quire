@@ -1,4 +1,4 @@
-import { expect, type Page, test } from './test';
+import { expect, nativeLibraryEntries, type Page, test } from './test';
 import { buildSampleEpub } from './fixtures';
 import {
   closeTutorialGuide,
@@ -137,13 +137,16 @@ async function writeTutorialRecord(
   page: Page,
   record: { bookId: string; step: number; status: 'active' | 'done' },
 ) {
+  const bookKey = isNative(test.info().project.name)
+    ? (await nativeLibraryEntries(page.request)).find((book) => book.project_id === record.bookId)?.book_key
+    : undefined;
   await page.evaluate(
     ({ key, record, total }) =>
       window.localStorage.setItem(
         key,
         JSON.stringify({ v: 1, total, updatedAt: Date.now(), ...record }),
       ),
-    { key: TUTORIAL_KEY, record, total: TUTORIAL_STEPS },
+    { key: TUTORIAL_KEY, record: { ...record, bookKey }, total: TUTORIAL_STEPS },
   );
   await page.reload();
   await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
@@ -161,7 +164,7 @@ async function closeBookToShelf(page: Page) {
  * Keeps the open tutorial book once it closes: the browser shelf autosaves it, and Local Native,
  * which deletes an unsaved draft on Close Book, needs it saved to the library.
  */
-async function keepTutorialBook(page: Page, projectName: string) {
+async function keepTutorialBook(page: Page, projectName: string, savedCopies = 1) {
   await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-tutorial-step', '1');
   if (!isNative(projectName)) {
     await waitForDraftSaved(page, TUTORIAL_TITLE);
@@ -170,18 +173,21 @@ async function keepTutorialBook(page: Page, projectName: string) {
   await page.getByTestId('ribbon-tab-file').click();
   await page.getByTestId('ribbon-open-bookshelf').click();
   await page.getByTestId('bookshelf-save-btn').click();
-  await expect(page.locator('[data-testid^="bookshelf-entry-"]').filter({ hasText: TUTORIAL_TITLE })).toHaveCount(1);
+  await expect(page.locator('[data-testid^="bookshelf-entry-"]').filter({ hasText: TUTORIAL_TITLE })).toHaveCount(savedCopies);
   await page.getByTestId('bookshelf-dialog').getByRole('button', { name: 'Close' }).click();
 }
 
-/** The tutorial book shows once: as the active card, never also as a grid entry or a recovery bar. */
-async function expectOneTutorialBook(page: Page, where: string) {
+/** The active tutorial appears once. A separately saved native checkpoint remains a library book. */
+async function expectOneTutorialBook(page: Page, where: string, priorNativeId?: string) {
   await expect(page.getByTestId('welcome-tutorial-card'), where).toHaveCount(1);
   await expect(page.getByTestId('draft-recovery-banner'), where).toHaveCount(0);
   await expect(
     page.locator('[data-testid^="welcome-shelf-open-"]').filter({ hasText: TUTORIAL_TITLE }),
     where,
-  ).toHaveCount(0);
+  ).toHaveCount(priorNativeId ? 1 : 0);
+  if (priorNativeId) {
+    await expect(page.getByTestId(`welcome-shelf-open-${priorNativeId}`)).toHaveText(TUTORIAL_TITLE);
+  }
   const covers = await page
     .locator('img[src*="canterville-ghost-cover"]')
     .evaluateAll((els) => els.filter((el) => el.getBoundingClientRect().width > 0).length);
@@ -656,26 +662,30 @@ test.describe('Studio landing bookshelf', () => {
     expect(await page.evaluate((key) => window.localStorage.getItem(key), TUTORIAL_KEY)).toBe(before);
   });
 
-  test('Restart replaces the tutorial book, so the shelf holds one copy of it', async ({ page }, testInfo) => {
+  test('Restart replaces the working tutorial and keeps explicit native saves', async ({ page }, testInfo) => {
     await openStudio(page, DESKTOP);
     await page.getByTestId('welcome-tutorial-book').click();
     await expect(page.getByTestId('project-title')).toHaveText(TUTORIAL_TITLE, { timeout: 30_000 });
     await keepTutorialBook(page, testInfo.project.name);
     await closeBookToShelf(page);
     await expectOneTutorialBook(page, 'after the first run');
+    const priorNativeId = isNative(testInfo.project.name)
+      ? await page.evaluate((key) => JSON.parse(window.localStorage.getItem(key)!).bookId as string, TUTORIAL_KEY)
+      : undefined;
+    if (isNative(testInfo.project.name)) expect(priorNativeId).toBeTruthy();
 
     await page.getByTestId('welcome-tutorial-restart').click();
     await page.getByTestId('confirm-open-tutorial').click();
     await expect(page.getByTestId('project-title')).toHaveText(TUTORIAL_TITLE, { timeout: 30_000 });
     await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-tutorial-step', '1');
     await expect(page.getByTestId('tutorial-dock')).toBeVisible();
-    await keepTutorialBook(page, testInfo.project.name);
+    await keepTutorialBook(page, testInfo.project.name, priorNativeId ? 2 : 1);
     await closeBookToShelf(page);
-    await expectOneTutorialBook(page, 'after Restart');
+    await expectOneTutorialBook(page, 'after Restart', priorNativeId);
 
     await page.reload();
     await expect(page.getByTestId('welcome-dropzone')).toHaveAttribute('data-landing-state', 'shelf');
-    await expectOneTutorialBook(page, 'after reload');
+    await expectOneTutorialBook(page, 'after reload', priorNativeId);
     if (!isNative(testInfo.project.name)) {
       const stored = (await readDraftMetas(page)).filter((m) => m.title === TUTORIAL_TITLE);
       expect(stored, 'browser shelf copies of the tutorial book').toHaveLength(1);

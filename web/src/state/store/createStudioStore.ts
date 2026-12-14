@@ -145,7 +145,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
     savedRevision: 0,
     savedUndoDepth: 0,
     lastUndoDepth: null,
-    savedShelfId: null,
+    savedShelfEntry: null,
     structuralBusyStack: [],
     bookChanges: 0,
     bookChangeWaiters: [],
@@ -181,7 +181,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       sliceSet({ activeShelfDocId: newDocId });
       const st = get().structure;
       if (rt.shelf?.kind === 'browser_storage') {
-        rt.savedShelfId = null;
+        rt.savedShelfEntry = null;
         if (st) {
           h.markUnsaved();
           h.scheduleDraftSnapshot(st.title, st.asset_bytes);
@@ -278,6 +278,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       exportedImposedPdfCount: 0,
       showPrintGuides: readShowPrintGuides(deps.localStorage),
       projectGen: 0,
+      openingProject: false,
       assetVersion: 0,
 
       ...INITIAL_SELECTION,
