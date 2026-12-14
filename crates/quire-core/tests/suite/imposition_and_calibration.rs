@@ -914,77 +914,82 @@ fn folded_sheet_3d_physical_folding_invariants_all_formats_ltr_and_rtl() {
         let pps = format.pages_per_sheet();
         let half = pps / 2;
         for &dir in &[PageDirection::Ltr, PageDirection::Rtl] {
-            for &logical_pages in &[1usize, 7, 8, 15, 16, 17, 29, 32, 41, 64, 73] {
-                for &target_sheets in &[1usize, 2, 3] {
-                    let spec = ImpositionSpec {
-                        format,
-                        sheets_per_signature: target_sheets,
-                        balance_signatures: true,
-                        page_direction: dir,
-                        front_flyleaves: 1,
-                        back_flyleaves: 1,
-                        blank_placement: BlankPlacement::Split,
-                        ..Default::default()
-                    };
-                    let plan = plan_signatures_for_spec(logical_pages, &spec);
-                    assert_eq!(plan.pages_per_sheet, pps);
-                    let sides = build_sheet_sides(&plan, format, dir);
-                    assert_eq!(sides.len(), plan.total_sheets * 2);
+            // The proofs cover local page addresses. Simulate the actual folded
+            // stacks through the public planner, including every supported depth.
+            let full = (1..=quire_core::model::MAX_SHEETS_PER_SIGNATURE).map(|k| (k * pps, k, 0));
+            let padded = [1usize, 7, 8, 15, 16, 17, 29, 32, 41, 64, 73]
+                .into_iter()
+                .flat_map(|n| (1..=3).map(move |k| (n, k, 1)));
+            for (logical_pages, target_sheets, flyleaves) in full.chain(padded) {
+                let spec = ImpositionSpec {
+                    format,
+                    sheets_per_signature: target_sheets,
+                    balance_signatures: true,
+                    page_direction: dir,
+                    front_flyleaves: flyleaves,
+                    back_flyleaves: flyleaves,
+                    blank_placement: BlankPlacement::Split,
+                    ..Default::default()
+                };
+                let plan = plan_signatures_for_spec(logical_pages, &spec);
+                if flyleaves == 0 {
+                    assert_eq!(plan.sheets_per_sig, [target_sheets]);
+                }
+                assert_eq!(plan.pages_per_sheet, pps);
+                let sides = build_sheet_sides(&plan, format, dir);
+                assert_eq!(sides.len(), plan.total_sheets * 2);
 
-                    let mut assembled: Vec<Option<usize>> = Vec::with_capacity(plan.padded_pages);
-                    let mut cursor = 0usize;
-                    for &k in &plan.sheets_per_sig {
-                        let sig_sides = &sides[cursor..cursor + k * 2];
-                        cursor += k * 2;
-                        let mut folded_sheets: Vec<Vec<Option<usize>>> = Vec::with_capacity(k);
-                        for s in 0..k {
-                            let front = &sig_sides[s * 2];
-                            let back = &sig_sides[s * 2 + 1];
-                            assert!(!front.is_back && back.is_back);
-                            let folds: &[FoldAxis] = match format {
-                                ImpositionFormat::Folio => &[FoldAxis::Vertical],
-                                ImpositionFormat::Quarto => {
-                                    &[FoldAxis::Horizontal, FoldAxis::Vertical]
-                                }
-                                ImpositionFormat::Octavo => {
-                                    &[FoldAxis::Vertical, FoldAxis::Horizontal, FoldAxis::Vertical]
-                                }
-                                ImpositionFormat::Sextodecimo => &[
-                                    FoldAxis::Horizontal,
-                                    FoldAxis::Vertical,
-                                    FoldAxis::Horizontal,
-                                    FoldAxis::Vertical,
-                                ],
-                            };
-                            let seq = simulate_folded_sheet(front, back, dir, folds);
-                            assert_eq!(seq.len(), pps);
-                            folded_sheets.push(seq);
-                        }
-                        // Nest sheets 0..k-1: first half outer->inner, second half inner->outer.
-                        for seq in &folded_sheets {
-                            assembled.extend_from_slice(&seq[..half]);
-                        }
-                        for seq in folded_sheets.iter().rev() {
-                            assembled.extend_from_slice(&seq[half..]);
-                        }
+                let mut assembled: Vec<Option<usize>> = Vec::with_capacity(plan.padded_pages);
+                let mut cursor = 0usize;
+                for &k in &plan.sheets_per_sig {
+                    let sig_sides = &sides[cursor..cursor + k * 2];
+                    cursor += k * 2;
+                    let mut folded_sheets: Vec<Vec<Option<usize>>> = Vec::with_capacity(k);
+                    for s in 0..k {
+                        let front = &sig_sides[s * 2];
+                        let back = &sig_sides[s * 2 + 1];
+                        assert!(!front.is_back && back.is_back);
+                        let folds: &[FoldAxis] = match format {
+                            ImpositionFormat::Folio => &[FoldAxis::Vertical],
+                            ImpositionFormat::Quarto => &[FoldAxis::Horizontal, FoldAxis::Vertical],
+                            ImpositionFormat::Octavo => {
+                                &[FoldAxis::Vertical, FoldAxis::Horizontal, FoldAxis::Vertical]
+                            }
+                            ImpositionFormat::Sextodecimo => &[
+                                FoldAxis::Horizontal,
+                                FoldAxis::Vertical,
+                                FoldAxis::Horizontal,
+                                FoldAxis::Vertical,
+                            ],
+                        };
+                        let seq = simulate_folded_sheet(front, back, dir, folds);
+                        assert_eq!(seq.len(), pps);
+                        folded_sheets.push(seq);
                     }
+                    // Nest sheets 0..k-1: first half outer->inner, second half inner->outer.
+                    for seq in &folded_sheets {
+                        assembled.extend_from_slice(&seq[..half]);
+                    }
+                    for seq in folded_sheets.iter().rev() {
+                        assembled.extend_from_slice(&seq[half..]);
+                    }
+                }
 
-                    assert_eq!(assembled.len(), plan.padded_pages);
-                    let start = plan.front_flyleaf_pages + plan.leading_blank_pages;
-                    let end = start + logical_pages;
-                    for (pos, slot) in assembled.iter().enumerate() {
-                        if pos >= start && pos < end {
-                            assert_eq!(
-                                *slot,
-                                Some(pos - start),
-                                "3D fold mismatch format={format:?} dir={dir:?} logical={logical_pages} k={target_sheets} pos={pos}"
-                            );
-                        } else {
-                            assert_eq!(
-                                *slot, None,
-                                "expected blank/flyleaf at pos={pos} format={format:?}"
-                            );
-                        }
+                assert_eq!(assembled.len(), plan.padded_pages);
+                let start = plan.front_flyleaf_pages + plan.leading_blank_pages;
+                let end = start + logical_pages;
+                for (pos, slot) in assembled.iter().enumerate() {
+                    if pos >= start && pos < end {
+                        assert_eq!(
+                            *slot,
+                            Some(pos - start),
+                            "3D fold mismatch format={format:?} dir={dir:?} logical={logical_pages} k={target_sheets} pos={pos}"
+                        );
+                    } else {
+                        assert_eq!(
+                            *slot, None,
+                            "expected blank/flyleaf at pos={pos} format={format:?}"
+                        );
                     }
                 }
             }

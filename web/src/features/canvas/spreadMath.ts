@@ -88,7 +88,7 @@ export function spreadIndex(page: number, numPages: number): number {
  * logical `pageNumber` under Folio (4 pp/sheet), Quarto (8 pp/sheet), Octavo (16 pp/sheet),
  * or Sextodecimo (32 pp/sheet), independent of duplex output filtering, or null if out of range.
  */
-// mirrors crates/quire-core/src/impose/fold.rs (FoldCellTemplate::sig_page, FOLIO/QUARTO/OCTAVO/SEXTODECIMO tables)
+// mirrors crates/quire-core/src/impose/fold/cells.rs (FoldCellTemplate::sig_page and fold tables)
 export function sheetLocationForPage(
   plan: SignaturePlan,
   pageNumber: number,

@@ -65,7 +65,7 @@ interface RustFoldCell {
 }
 
 function parseFoldTable(rustSource: string, constName: string): RustFoldCell[] {
-  const start = rustSource.indexOf(`const ${constName}: &[FoldCellTemplate]`);
+  const start = rustSource.indexOf(`const ${constName}:`);
   if (start < 0) throw new Error(`Missing Rust fold table: ${constName}`);
   const end = rustSource.indexOf('];', start);
   const block = rustSource.slice(start, end);
@@ -153,8 +153,8 @@ describe('quire-core mirror parity', () => {
     }
   });
 
-  it('matches spreadMath sheetLocationForPage against every Rust fold table in fold.rs', () => {
-    const rust = readRust('crates/quire-core/src/impose/fold.rs');
+  it('matches spreadMath sheetLocationForPage against every Rust fold table', () => {
+    const rust = readRust('crates/quire-core/src/impose/fold/cells.rs');
     const formats = [
       { name: 'FOLIO', pps: 4, sheetsPerSig: [4, 3] },
       { name: 'QUARTO', pps: 8, sheetsPerSig: [2, 2] },
