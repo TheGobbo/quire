@@ -1,5 +1,7 @@
 import { memo, useEffect, useRef, useState } from 'react';
 import type { PDFDocumentProxy, PDFWorker } from 'pdfjs-dist';
+import dingbatsUrl from 'pdfjs-dist/standard_fonts/FoxitDingbats.pfb?url';
+import symbolUrl from 'pdfjs-dist/standard_fonts/FoxitSymbol.pfb?url';
 import jbig2Url from 'pdfjs-dist/wasm/jbig2.wasm?url';
 import openJpegUrl from 'pdfjs-dist/wasm/openjpeg.wasm?url';
 import { MEMORY_PROFILE_VIEW } from '@/state/store/helpers';
@@ -8,16 +10,18 @@ import { useStudioSelector } from '@/state/studioStore';
 let pdfjsPromise: Promise<typeof import('pdfjs-dist')> | null = null;
 let sharedPdfWorker: PDFWorker | null = null;
 
-// PDF.js requests fixed filenames. Resolve only its scan codecs to Vite's hashed
-// URLs so ordinary pages need no decoder download. JBIG2 also handles CCITT fax.
-const scanDecoders = new Map([
-  ['jbig2.wasm', jbig2Url],
-  ['openjpeg.wasm', openJpegUrl],
+// Only fetch bundled resources requested by PDF.js. JBIG2 also handles CCITT fax.
+const pdfResources = new Map([
+  ['wasmUrl/jbig2.wasm', jbig2Url],
+  ['wasmUrl/openjpeg.wasm', openJpegUrl],
+  ['standardFontDataUrl/FoxitDingbats.pfb', dingbatsUrl],
+  ['standardFontDataUrl/FoxitSymbol.pfb', symbolUrl],
 ]);
 
 class PdfBinaryDataFactory {
   async fetch({ kind, filename }: { kind: string; filename: string }) {
-    const url = kind === 'wasmUrl' && scanDecoders.get(filename);
+    if (kind === 'cMapUrl') return (await import('./pdfCMaps')).getCMap(filename);
+    const url = pdfResources.get(`${kind}/${filename}`);
     if (!url) throw new Error(`Unbundled PDF.js resource: ${filename}`);
     const response = await fetch(url);
     if (!response.ok) throw new Error(response.statusText);

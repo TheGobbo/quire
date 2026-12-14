@@ -436,6 +436,31 @@ export function buildSamplePdf(opts?: {
     }
   }
 
+  return assemblePdf(objects);
+}
+
+/** Three lines of black type with no embedded fonts: Japanese, Symbol and Zapf Dingbats. */
+export function buildFontProofPdf(): Buffer {
+  const text = Buffer.from('日本語の本と印刷', 'utf16le').swap16().toString('hex');
+  const stream = `BT /JP 32 Tf 48 450 Td <${text}> Tj ET
+BT /Math 32 Tf 48 300 Td <414247444546> Tj ET
+BT /Marks 32 Tf 48 150 Td <2c2d3334> Tj ET
+`;
+  return assemblePdf([
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 420 595] >>',
+    '<< /Type /Page /Parent 2 0 R /Resources << /Font << /JP 5 0 R /Math 8 0 R /Marks 9 0 R >> >> /Contents 10 0 R >>',
+    '<< /Title (Font proof) >>',
+    '<< /Type /Font /Subtype /Type0 /BaseFont /HeiseiMin-W3-UniJIS-UCS2-H /Encoding /UniJIS-UCS2-H /DescendantFonts [6 0 R] >>',
+    '<< /Type /Font /Subtype /CIDFontType0 /BaseFont /HeiseiMin-W3 /CIDSystemInfo << /Registry (Adobe) /Ordering (Japan1) /Supplement 2 >> /FontDescriptor 7 0 R /DW 1000 >>',
+    '<< /Type /FontDescriptor /FontName /HeiseiMin-W3 /Flags 6 /FontBBox [-123 -257 1001 910] /Ascent 723 /Descent -257 /StemV 65 /ItalicAngle 0 /CapHeight 690 >>',
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Symbol >>',
+    '<< /Type /Font /Subtype /Type1 /BaseFont /ZapfDingbats >>',
+    `<< /Length ${stream.length} >>\nstream\n${stream}endstream`,
+  ]);
+}
+
+function assemblePdf(objects: string[]): Buffer {
   const chunks: Buffer[] = [Buffer.from('%PDF-1.5\n%\xE2\xE3\xCF\xD3\n', 'latin1')];
   let offset = chunks[0].length;
   const offsets: number[] = [0]; // obj 0 free entry
