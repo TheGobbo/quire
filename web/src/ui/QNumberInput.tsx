@@ -45,8 +45,8 @@ export function isMaxOnStepGrid(min: number | undefined, max: number, step: numb
 }
 
 /** Display precision shared by `@ui-sdk/core` formatting and typed-number parsing. */
-export function displayMaxFractionDigits(step: number, integer: boolean): number {
-  return integer ? 0 : Math.max(3, decimalsOfStep(step));
+export function displayMaxFractionDigits(step: number, integer: boolean, precision = 3): number {
+  return integer ? 0 : Math.max(precision, decimalsOfStep(step));
 }
 
 const FORMAT_CHARS = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g;
@@ -182,6 +182,8 @@ export interface QNumberInputProps {
   min?: number;
   max?: number;
   step?: number;
+  /** Keeps finer values from the engine editable without changing the arrow increment. */
+  precision?: number;
   /** Restricts the field to whole numbers (rounds typed decimals and formats with 0 fraction digits). */
   integer?: boolean;
   unit?: string;
@@ -203,6 +205,7 @@ export function QNumberInput({
   min,
   max,
   step = 1,
+  precision,
   integer = false,
   unit,
   disabled = false,
@@ -234,7 +237,7 @@ export function QNumberInput({
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [controller] = useState(() => createNumberInputController());
   const [groupEl, setGroupEl] = useState<HTMLDivElement | null>(null);
-  const maxFractionDigits = displayMaxFractionDigits(step, integer);
+  const maxFractionDigits = displayMaxFractionDigits(step, integer, precision);
   const numberFormat = formatForFractionDigits(maxFractionDigits);
 
   // The wheel steps one `step` per notch (up = increment, down = decrement), clamped without

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { useI18n } from '@/i18n';
+import { type I18nContextValue, useI18n } from '@/i18n';
 import styles from './Inspector.module.css';
 
 export const INSPECTOR_PAGE_STEP = 50;
@@ -7,11 +7,12 @@ export const INSPECTOR_PAGE_STEP = 50;
 /** Formats a signed typographic delta with typographic minus (`−`) for Inspector rows. */
 export function formatSignedDelta(
   val: number,
-  decimals: number,
-  formatNumber: (n: number, minDecimals?: number, maxDecimals?: number) => string,
+  minDecimals: number,
+  formatNumber: I18nContextValue['formatNumber'],
 ): string {
   const sign = val > 0 ? '+' : val < 0 ? '−' : '';
-  return `${sign}${formatNumber(Math.abs(val), decimals, decimals)}`;
+  // Trial reductions can carry one more digit than the usual override values.
+  return `${sign}${formatNumber(Math.abs(val), minDecimals + 1, minDecimals)}`;
 }
 
 export interface InspectorRowProps {
