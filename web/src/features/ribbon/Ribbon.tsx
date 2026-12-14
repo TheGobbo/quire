@@ -16,7 +16,7 @@ import { TutorialToggle } from '@/features/tutorial/TutorialToggle';
 import { type MessageKey, useI18n } from '@/i18n';
 import { suspendedModalOf } from '@/state/store/helpers';
 import { type RibbonTabId, useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
-import { ChevronUp, FolderOpen, FolderTree, Pencil, Printer, Type } from '@/ui/icons';
+import { ChevronDown, ChevronUp, FolderOpen, FolderTree, Pencil, Printer, Type } from '@/ui/icons';
 import {
   flushFocusedNumberInput,
   LazySlot,
@@ -365,6 +365,13 @@ export function Ribbon() {
               const disabled = noBook || capabilityDisabled;
               const labelText = t(tab.label);
               const isSelected = ribbonTab === tab.id;
+              const folded = !isPhone && ribbonCollapsed && isSelected;
+              let hint = compactTabs ? labelText : undefined;
+              if (capabilityDisabled && tab.id !== 'impose') {
+                hint = t('ribbon.pdfOnlyEpub');
+              } else if (!disabled && !isPhone && (folded || !compactTabs)) {
+                hint = ribbonCollapsed ? t('ribbon.expand') : t('ribbon.toggleHint');
+              }
               return (
                 <QTabsTab
                   key={tab.id}
@@ -372,26 +379,12 @@ export function Ribbon() {
                   icon={tab.icon}
                   ariaLabel={labelText}
                   disabled={disabled}
-                  ariaExpanded={isPhone ? ribbonSheetOpen && isSelected : undefined}
+                  ariaExpanded={isPhone ? ribbonSheetOpen && isSelected : isSelected ? !ribbonCollapsed : undefined}
                   ariaControls={
                     isPhone && ribbonSheetOpen && isSelected ? 'phone-ribbon-sheet' : undefined
                   }
                   testId={`ribbon-tab-${tab.id}`}
-                  title={
-                    noBook
-                      ? compactTabs
-                        ? labelText
-                        : undefined
-                      : capabilityDisabled
-                        ? tab.id === 'impose'
-                          ? compactTabs
-                            ? labelText
-                            : undefined
-                          : t('ribbon.pdfOnlyEpub')
-                        : compactTabs
-                          ? labelText
-                          : t('ribbon.toggleHint')
-                  }
+                  title={hint}
                   onClick={(clickCount) => {
                     if (disabled) return;
                     if (isPhone) {
@@ -418,7 +411,14 @@ export function Ribbon() {
                     setRibbonCollapsed(!ribbonCollapsed);
                   }}
                 >
-                  {labelText}
+                  {folded ? (
+                    <span className={styles.foldedTabLabel}>
+                      {labelText}
+                      <ChevronDown size={12} aria-hidden="true" />
+                    </span>
+                  ) : (
+                    labelText
+                  )}
                 </QTabsTab>
               );
             })}

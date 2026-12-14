@@ -72,6 +72,13 @@
   min-height: var(--q-ribbon-tabs-h);
 }
 
+/* Use the tab's existing gutters for the disclosure, keeping neighbouring tabs still. */
+.foldedTabLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--q-space-05);
+}
+
 .phoneHideTheme {
   display: inline-flex;
 }
@@ -1026,8 +1033,31 @@
   }
 }
 
+/* Inline ribbon tabs reserve the same width with or without the disclosure. */
+@media (min-width: 360px) and (max-height: 500px) {
+  .topBar > [data-q-slot='tabs-list'] > [data-q-slot='tabs-tab'][aria-selected='true'] {
+    padding-inline: 12px;
+  }
+}
+
+.topBar[data-ribbon-collapsed] > [data-q-slot='tabs-list'] > [aria-selected='true'] {
+  padding-inline: 5px;
+}
+
+.topBar[data-ribbon-collapsed] > [data-q-slot='tabs-list'] > [aria-selected='true']::after {
+  inset-inline: var(--q-space-1);
+}
+
 /* At 320px the longest active tab needs the gutters to keep all four icon targets intact. */
 @media (max-width: 359px) {
+  .topBar[data-ribbon-collapsed] > [data-q-slot='tabs-list'] > [aria-selected='true'] {
+    padding-inline: 0;
+  }
+
+  .foldedTabLabel {
+    gap: 0;
+  }
+
   .topBar:not([data-bare], [data-empty-shell]) > [data-q-slot='tabs-list'] {
     padding-inline: 0;
     gap: 0;

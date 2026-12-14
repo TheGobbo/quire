@@ -376,7 +376,7 @@ function CanvasArea() {
             maxSize={stackReview ? 75 : 64}
           >
             <LazySlot resetKey={rightToolPanel} onError={handleEditReviewError}>
-              <EditReviewPanel rulesInDrawer={rulesInDrawer} />
+              <EditReviewPanel />
             </LazySlot>
           </QSplitPanel>
         )}
