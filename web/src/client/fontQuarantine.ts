@@ -128,12 +128,22 @@ interface OwnerLockManager {
 /**
  * Serializes cross-tab read-modify-write transitions on `FONT_QUARANTINE_STORAGE_KEY` through an
  * exclusive Web Lock (matching Local Native's `.font-quarantine.lock`). Falls back to direct
- * execution in runtimes without Web Locks.
+ * execution when Web Locks are absent or the browser denies the request.
  */
 export async function withQuarantineStateLock<T>(fn: () => Promise<T>): Promise<T> {
   const locks = ownerLockManager();
   if (!locks) return fn();
-  return locks.request(QUARANTINE_STATE_LOCK_NAME, fn);
+  let started = false;
+  try {
+    return await locks.request(QUARANTINE_STATE_LOCK_NAME, () => {
+      started = true;
+      return fn();
+    });
+  } catch (error) {
+    // A rejected transition may already have changed storage. Never replay it.
+    if (started) throw error;
+    return fn();
+  }
 }
 
 function ownerLockManager(): OwnerLockManager | null {

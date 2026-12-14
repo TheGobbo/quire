@@ -91,7 +91,7 @@ export function createLayoutSlice(
     try {
       const report = await client.inspectStructure(0, get().treeLimit);
       if (get().projectGen !== gen) return false;
-      set(structureSlicePatch(report));
+      set(structureSlicePatch(deps.browserDraftStore.withShelfTitle(report)));
       return true;
     } catch (error) {
       if (get().projectGen === gen) h.reportProblem(error, null);

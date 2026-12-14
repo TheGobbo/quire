@@ -84,7 +84,7 @@ export function createAssetsSlice(
     if (get().structure && gen === get().projectGen) {
       const updated = await client.inspectStructure(0, get().treeLimit);
       if (gen === get().projectGen) {
-        set(structureSlicePatch(updated));
+        set(structureSlicePatch(deps.browserDraftStore.withShelfTitle(updated)));
       }
     }
     await refreshVolumeAfterAssetChange(client, gen, { refreshPreview: true });
@@ -132,7 +132,7 @@ export function createAssetsSlice(
         if (get().structure && gen === get().projectGen) {
           const updated = await client.inspectStructure(0, get().treeLimit);
           if (gen === get().projectGen) {
-            set(structureSlicePatch(updated));
+            set(structureSlicePatch(deps.browserDraftStore.withShelfTitle(updated)));
           }
         }
         await refreshVolumeAfterAssetChange(client, gen, { refreshPreview: true });
@@ -327,7 +327,7 @@ export function createAssetsSlice(
         if (category === 'fonts' && get().structure && gen === get().projectGen) {
           const updated = await client.inspectStructure(0, get().treeLimit);
           if (gen === get().projectGen) {
-            set(structureSlicePatch(updated));
+            set(structureSlicePatch(deps.browserDraftStore.withShelfTitle(updated)));
           }
         }
         await refreshVolumeAfterAssetChange(client, gen, { refreshPreview: category === 'fonts' });
