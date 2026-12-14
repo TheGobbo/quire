@@ -239,23 +239,6 @@ fn apply_typography_patch(
     if let Some(v) = patch.running_head_recto {
         next.layout.running_head_recto = v;
     }
-    if let Some(v) = patch.include_toc {
-        next.toc.enabled = v;
-    }
-    if let Some(tp) = patch.toc {
-        if let Some(e) = tp.enabled {
-            next.toc.enabled = e;
-        }
-        if let Some(t) = tp.title {
-            next.toc.title = t;
-        }
-        if let Some(s) = tp.style {
-            next.toc.style = s;
-        }
-        if let Some(d) = tp.depth {
-            next.toc.depth = d;
-        }
-    }
     if let Some(v) = patch.scene_break_glyph {
         next.layout.scene_break_glyph = v;
     }
@@ -512,7 +495,7 @@ fn apply_typography_patch(
     }
 
     // Validate candidate settings strictly BEFORE mutating live volume.
-    next.toc.validate().map_err(SessionError::from)?;
+    next.toc = next.toc.with_patch(patch.include_toc, patch.toc)?;
     next.layout
         .validate(Some(&work.assets), Some(&project.custom_assets))
         .map_err(SessionError::from)?;

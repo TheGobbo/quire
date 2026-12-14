@@ -883,9 +883,9 @@ fn continuation_physical_book_does_not_repeat_divider_of_volume_opened_earlier()
         author_line: None,
         node_ids: ids.iter().copied().map(NodeId).collect(),
         include_toc: Some(true),
-        toc: Some(TocConfig {
-            enabled: true,
-            depth: 2,
+        toc: Some(TocPatch {
+            enabled: Some(true),
+            depth: Some(2),
             ..Default::default()
         }),
     };

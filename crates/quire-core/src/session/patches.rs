@@ -11,12 +11,13 @@ use crate::impose::{
     ImpositionSummary, MarkLineStyle, MarkTone, PagePositioning, ScalingMode, SewingMarkStyle,
     SewingMarksMode, SignaturePlan, SourceRotation,
 };
+pub use crate::model::layout::TocPatch;
 use crate::model::{
     AccentTargetsPatch, AddedPage, AssetId, ChapterHeadingOrnamentPosition, ChapterHeadingStyle,
     ChapterLabelMode, ChapterLabelWord, ChapterStart, ContractBounds, DropCapStyle, LayoutSpec,
     NodeId, NodeKind, OpeningLeadIn, OpeningLeadInStyle, PageArtworkFramingPatch, PageDirection,
     PageNumberPosition, PdfSourceInfo, ProjectCapabilities, RunningHeadRecto, SourceFormat,
-    SourceKind, SourceWritingMode, TextCase, TextDirection, TocConfig, TocStyle,
+    SourceKind, SourceWritingMode, TextCase, TextDirection, TocConfig,
 };
 use crate::structure::{BookPageEntry, TocPreviewEntry, VolumeEstimate};
 use crate::typeset::{EndPageLines, TitlePageLines};
@@ -304,20 +305,6 @@ pub struct RedoReport {
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(optional_fields))]
 #[serde(deny_unknown_fields)]
-pub struct TocPatch {
-    pub enabled: Option<bool>,
-    /// TOC heading (default: `'Contents'`).
-    #[cfg_attr(feature = "schemars", schemars(description = ""))]
-    pub title: Option<String>,
-    pub style: Option<TocStyle>,
-    #[cfg_attr(feature = "schemars", schemars(range(min = 1, max = 3)))]
-    pub depth: Option<u8>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(optional_fields))]
-#[serde(deny_unknown_fields)]
 pub struct TypographyPatch {
     /// Page trim width in mm (A5 default: 148).
     #[cfg_attr(
@@ -492,13 +479,10 @@ pub struct TypographyPatch {
     #[cfg_attr(feature = "schemars", schemars(range(min = 0.0, max = 0.3)))]
     pub running_head_tracking_em: Option<f64>,
     pub running_head_recto: Option<RunningHeadRecto>,
-    /// Shorthand for `toc.enabled`.
-    #[cfg_attr(
-        feature = "schemars",
-        schemars(description = "Shorthand for toc.enabled.")
-    )]
+    /// Shorthand for `toc.enabled`. Both values must agree.
+    #[cfg_attr(feature = "schemars", schemars(description = "= toc.enabled"))]
     pub include_toc: Option<bool>,
-    /// Full TOC customization (`enabled`, `title`, `style`, `depth`).
+    /// Partial TOC update. Omitted fields keep their current values.
     #[cfg_attr(feature = "schemars", schemars(description = ""))]
     pub toc: Option<TocPatch>,
     pub scene_break_glyph: Option<String>,

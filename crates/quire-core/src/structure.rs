@@ -12,6 +12,7 @@ use crate::model::{
         MAX_PAGE_SUBTITLE_CHARS, MAX_PAGE_TITLE_CHARS, SPLIT_TARGET_PAGES_MAX,
         SPLIT_TARGET_PAGES_MIN,
     },
+    layout::TocPatch,
     plain_lines, validate_text_field,
 };
 use crate::policy::MAX_TITLE_CHARS;
@@ -28,10 +29,10 @@ pub struct PhysicalSplitSpec {
     pub author_line: Option<String>,
     pub node_ids: Vec<NodeId>,
     #[serde(default)]
+    #[cfg_attr(feature = "schemars", schemars(description = "= toc.enabled"))]
     pub include_toc: Option<bool>,
     #[serde(default)]
-    #[cfg_attr(feature = "ts-rs", ts(optional, type = "Partial<TocConfig>"))]
-    pub toc: Option<TocConfig>,
+    pub toc: Option<TocPatch>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1058,22 +1059,16 @@ fn build_draft_volumes(
         if let Some(ref sub) = spec.subtitle {
             validate_text_field(sub, "split.subtitle", MAX_PAGE_SUBTITLE_CHARS)?;
         }
-        if let Some(toc) = &spec.toc {
-            toc.validate()?;
-        }
     }
 
     let donors = inherited_volume_indices(prev_volumes, &specs, node_map);
     let mut volumes = Vec::with_capacity(total_books);
     for (idx, (spec, donor)) in specs.into_iter().zip(donors).enumerate() {
         let prev = donor.map(|i| &prev_volumes[i]);
-        let mut toc = spec
-            .toc
-            .or_else(|| prev.map(|v| v.toc.clone()))
-            .unwrap_or_default();
-        if let Some(inc) = spec.include_toc {
-            toc.enabled = inc;
-        }
+        let toc = prev
+            .map(|v| v.toc.clone())
+            .unwrap_or_default()
+            .with_patch(spec.include_toc, spec.toc)?;
 
         volumes.push(PhysicalBook {
             id: (idx + 1) as u32,

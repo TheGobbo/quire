@@ -728,7 +728,7 @@ bifolium_creep_mm: Array<number>, summary: ImpositionSummary,
  */
 structured_warnings: Array<StructuredWarning>, };
 
-export type PhysicalSplitSpec = { title: string, subtitle?: string, author_line?: string, node_ids: Array<NodeId>, include_toc?: boolean, toc?: Partial<TocConfig>, };
+export type PhysicalSplitSpec = { title: string, subtitle?: string, author_line?: string, node_ids: Array<NodeId>, include_toc?: boolean, toc?: TocPatch, };
 
 export type VolumeEstimate = { volume_id: number, title: string, subtitle?: string | null, author_line?: string | null, 
 /**
@@ -1269,11 +1269,11 @@ chapter_heading_ornament_height_mm?: number,
  */
 chapter_heading_ornament_opacity?: number, include_title_page?: boolean, justify?: boolean, hyphenate?: boolean, widow_orphan_control?: boolean, running_headers?: boolean, page_number_position?: PageNumberPosition, running_head_size_pt?: number, running_head_case?: TextCase, running_head_italic?: boolean, running_head_tracking_em?: number, running_head_recto?: RunningHeadRecto, 
 /**
- * Shorthand for `toc.enabled`.
+ * Shorthand for `toc.enabled`. Both values must agree.
  */
 include_toc?: boolean, 
 /**
- * Full TOC customization (`enabled`, `title`, `style`, `depth`).
+ * Partial TOC update. Omitted fields keep their current values.
  */
 toc?: TocPatch, scene_break_glyph?: string, scene_break_asset?: AssetId | null, 
 /**
