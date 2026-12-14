@@ -365,7 +365,9 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
   // A phone bar replaces the guide, but Save and Return are still the learner's next targets.
   const returnToSheet = placement.surface === 'none' && peekActive;
   const savingMarker = phoneKeyBarActive && step?.rows[latched]?.id === 'edit.fixParagraph';
-  const ringOn = step !== null && !starting && (placement.surface !== 'none' || savingMarker || returnToSheet);
+  // A raised guide covers the action beneath it. A top-layer ring would frame the guide's own controls.
+  const ringOn =
+    step !== null && !starting && !expanded && (placement.surface !== 'none' || savingMarker || returnToSheet);
 
   // Automatic advances leave a dialog, a field being edited, or a spotlight target in control.
   // A fold from inside the dock hands focus to the strip's Expand button once the strip shows,

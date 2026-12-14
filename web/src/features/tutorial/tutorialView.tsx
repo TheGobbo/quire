@@ -482,6 +482,7 @@ export function StripBar({
   const { t } = useI18n();
   const step = stepAt(state.index);
   const n = stepNumber(state.index);
+  const toggleLabel = t(expanded ? 'tutorial.fold' : 'tutorial.expand');
   return (
     <>
       {sheet}
@@ -511,8 +512,8 @@ export function StripBar({
         variant="ghost"
         size="xs"
         icon={expanded ? <ChevronDown size={15} /> : <ChevronUp size={15} />}
-        ariaLabel={t('tutorial.expand')}
-        title={t('tutorial.expand')}
+        ariaLabel={toggleLabel}
+        title={toggleLabel}
         ariaExpanded={expanded}
         testId="tutorial-expand"
         onClick={onExpand}
