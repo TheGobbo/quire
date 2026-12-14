@@ -498,6 +498,10 @@ test.describe('Impose & Sewing Options figures', () => {
     const stations = page.getByTestId('schematic-printed-ink').locator(':scope > i');
     await pickOption(page, 'select-sewing-mode', 'Outside spine');
     await expect(stations).toHaveCount(5);
+    await expect(page.getByTestId('select-sewing-style')).toContainText('Hollow circle');
+    await expect(stations.first().locator('i')).toHaveCSS('border-radius', '50%');
+    await expect(stations.first().locator('i')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+    await expect(stations.first()).not.toHaveAttribute('data-tick');
     await expect(page.getByTestId('impose-preview-not-to-scale')).toBeVisible();
     for (const width of [1366, 390]) {
       await page.setViewportSize({ width, height: 768 });

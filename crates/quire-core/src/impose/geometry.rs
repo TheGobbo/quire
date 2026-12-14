@@ -878,7 +878,7 @@ pub(super) fn compute_sheet_marks_mm(
                             .sewing_lines
                             .push(line(fx - 1.15, y, fx + 1.15, y, 0.3, false));
                     }
-                    SewingMarkStyle::MicroDot => {
+                    SewingMarkStyle::Ring | SewingMarkStyle::MicroDot => {
                         marks.sewing_dots.push(MarkBox {
                             x: fx - 0.28,
                             y: y - 0.28,

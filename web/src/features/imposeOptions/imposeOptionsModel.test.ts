@@ -14,7 +14,6 @@ import {
   buildImposeDialogResetPatch,
   IMPOSE_DIALOG_ENUM_DEFAULTS,
   IMPOSE_PREVIEW_LINKS,
-  IMPOSE_SEWING_ENUM_DEFAULTS,
   type ImposeOptionsFormValues,
   isImposeOptionsAtDefaults,
   leaveAfterFlush,
@@ -129,7 +128,8 @@ describe('Impose Options Reset Defaults invariants', () => {
     const a = buildDefaultSewing(bounds);
     const b = buildDefaultSewing(bounds);
     expect(a).toEqual({
-      ...IMPOSE_SEWING_ENUM_DEFAULTS,
+      mode: bounds.default_sewing_mode,
+      style: bounds.default_sewing_style,
       stations: bounds.sewing_stations.default,
       margin_mm: bounds.sewing_margin_mm.default,
       tape_width_mm: bounds.sewing_tape_width_mm.default,

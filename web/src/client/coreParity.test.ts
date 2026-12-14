@@ -346,11 +346,11 @@ describe('quire-core mirror parity', () => {
       impositionRust.indexOf('impl Default for SewingMarksSpec'),
       impositionRust.indexOf('impl SewingMarksSpec'),
     );
-    expect(sewingDefault).toContain('mode: SewingMarksMode::None');
+    expect(sewingDefault).toContain('BOUNDS.imposition.default_sewing_mode');
     expect(sewingDefault).toContain(`stations: ${defaultSewing.stations}`);
     expect(sewingDefault).toContain(`margin_mm: ${defaultSewing.margin_mm}.0`);
     expect(sewingDefault).toContain(`tape_width_mm: ${defaultSewing.tape_width_mm}.0`);
-    expect(sewingDefault).toContain('style: SewingMarkStyle::Crosshair');
+    expect(sewingDefault).toContain('BOUNDS.imposition.default_sewing_style');
 
     const imposeReset = buildImposeDialogResetPatch(TEST_CONTRACT_BOUNDS.imposition);
     const imposeDefault = impositionRust.slice(

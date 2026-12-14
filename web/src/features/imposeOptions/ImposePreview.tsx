@@ -955,6 +955,7 @@ export function renderImposeOptionsPreview({
             style={{ '--x-l': st.x, '--x-t': st.y } as CssVars}
             data-compact={sewingLayout.small ? '' : undefined}
             data-dense={sewingLayout.dense ? '' : undefined}
+            data-ring={sewing.style === 'ring' ? '' : undefined}
             data-tick={marks?.sewing_lines.length ? '' : undefined}
             aria-hidden="true"
           >

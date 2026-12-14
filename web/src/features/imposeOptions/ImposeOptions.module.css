@@ -279,8 +279,7 @@
   background: transparent;
 }
 
-/* The PDF combines a horizontal tick and a square piercing point. Only their
-   size is schematic, so even a narrow tape pair stays distinguishable. */
+/* Enlarge the printed shapes without enlarging the gap between paired stations. */
 .station {
   position: absolute;
   left: calc(var(--x-l) * var(--pz));
@@ -309,6 +308,15 @@
   height: 4px;
 }
 
+.station[data-ring] > i {
+  box-sizing: border-box;
+  width: 5px;
+  height: 5px;
+  border: var(--q-border-w) solid currentColor;
+  border-radius: 50%;
+  background: transparent;
+}
+
 .station[data-tick] > i {
   width: 6px;
   height: 6px;
@@ -323,6 +331,7 @@
   height: 3px;
 }
 
+.station[data-compact][data-ring] > i,
 .station[data-compact][data-tick] > i {
   width: 4px;
   height: 4px;

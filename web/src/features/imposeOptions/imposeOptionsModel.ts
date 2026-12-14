@@ -3,8 +3,6 @@ import type {
   ImpositionPatch,
   ImpositionSpec,
   IntBound,
-  SewingMarkStyle,
-  SewingMarksMode,
 } from '@/client/types';
 import type { I18nContextValue } from '@/i18n';
 import type { ImposePreviewLink, ImposePreviewTab } from './imposePreviewStage';
@@ -36,17 +34,10 @@ export function canStageImposition(patch: ImpositionPatch): boolean {
   return Object.keys(patch).every((field) => PREVIEW_FIELDS.has(field));
 }
 
-/** Non-numeric sewing defaults (numeric defaults come from `ContractBounds['imposition']`). */
-// mirrors crates/quire-core/src/model/imposition.rs (SewingMarksSpec::default)
-export const IMPOSE_SEWING_ENUM_DEFAULTS = {
-  mode: 'none' as SewingMarksMode,
-  style: 'crosshair' as SewingMarkStyle,
-} as const;
-
-/** Builds full default sewing settings combining enum defaults with core `ContractBounds`. */
 export function buildDefaultSewing(bounds: ContractBounds['imposition']) {
   return {
-    ...IMPOSE_SEWING_ENUM_DEFAULTS,
+    mode: bounds.default_sewing_mode,
+    style: bounds.default_sewing_style,
     stations: bounds.sewing_stations.default,
     margin_mm: bounds.sewing_margin_mm.default,
     tape_width_mm: bounds.sewing_tape_width_mm.default,
