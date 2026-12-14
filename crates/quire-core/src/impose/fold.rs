@@ -1,3 +1,4 @@
+use super::packing::selected_page;
 use crate::model::{DuplexMode, ImpositionFormat, ImpositionSpec, PageDirection, SignaturePlan};
 
 mod cells;
@@ -217,7 +218,7 @@ pub(super) fn planned_sides(
     let layout = format.layout();
     let mut offset = 0;
     let content_start = plan.front_flyleaf_pages + plan.leading_blank_pages;
-    let content = content_start..content_start + plan.logical_pages;
+    let logical_pages = plan.logical_pages;
     plan.sheets_per_sig
         .iter()
         .enumerate()
@@ -227,7 +228,6 @@ pub(super) fn planned_sides(
             offset += sig_pages;
             let included = signature_1based.is_none_or(|chosen| sig_index + 1 == chosen);
             let sides = if included { count * 2 } else { 0 };
-            let content = content.clone();
             (0..sides).map(move |side| {
                 let sheet_in_sig = side / 2;
                 let is_back = side % 2 == 1;
@@ -237,10 +237,7 @@ pub(super) fn planned_sides(
                     sig_pages,
                     sheet_in_sig,
                     is_back,
-                    |local| {
-                        let global = start + local;
-                        content.contains(&global).then(|| global - content.start)
-                    },
+                    |local| selected_page(start, local, content_start, logical_pages),
                 );
                 SheetSide {
                     sig_index,

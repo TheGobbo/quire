@@ -1,22 +1,42 @@
-# Verifying the fold tables
+# Verifying signature packing and folding
 
 Run `make verify-imposition` at the repository root with
 [Verus 0.2026.12.13.c2ee748](https://github.com/verus-lang/verus/releases/tag/release/0.2026.12.13.c2ee748)
 and the repository's Rust 1.100.1 toolchain. Use the solver bundled with that release.
 If the executable is outside `PATH`, pass `VERUS=/path/to/verus` to Make.
 
-This optional target uses `--no-cheating`. Ordinary Cargo, Studio and WASM builds
-require no verifier or proof dependencies.
+The optional [driver](imposition.rs) uses `--no-cheating`. Each proof includes the
+production Rust source. Verus enables the specifications with `verus_keep_ghost`.
+Only the driver enables `proc_macro_hygiene` for the loop invariant. Cargo, Studio
+and WASM builds require no verifier or proof dependencies.
 
-## What the proof checks
+## Sheets and signatures
 
-[fold.rs](fold.rs) includes the production [cell definitions](../src/impose/fold/cells.rs).
-Verus enables each method's specification with `verus_keep_ghost`. The tables and
-executable arithmetic have a single definition.
+[packing.rs](packing.rs) checks the [planner arithmetic](../src/impose/packing.rs)
+for any positive capacity.
 
+- `groups_needed` computes the smallest positive number of groups that can hold
+  the items. The planner uses it for pages per sheet and sheets per signature.
+  An empty job still gets one sheet. A nonempty job leaves less than one group
+  unused.
+- `append_signatures` preserves any existing custom entries. Its loop checks
+  every new entry in the Rust vector against the expected span of sheets.
+  Each signature has at least one sheet and respects the limit. Fixed schedules
+  fill every new signature except possibly the last. Balanced sizes differ by
+  at most one sheet, with larger signatures first.
+- `covers_book` proves by induction that the new entries add exactly the
+  requested sheets. `one_booklet` checks that using the minimum sheet count
+  as the target gives a single signature for a nonempty job.
+- `uniform_signatures` fills every signature to capacity and returns the
+  corresponding total. It requires room in `usize` for up to one signature
+  less one sheet of padding.
+
+## Fold tables and page addresses
+
+[fold.rs](fold.rs) checks the [cell definitions](../src/impose/fold/cells.rs).
 For one complete signature with padding already counted, each side has
 `pages_per_sheet / 2` cells. The two halves of the **page sequence** count inward
-from opposite ends of the book. Both halves occur on each **printed side**.
+from opposite ends of the signature. Both halves occur on each **printed side**.
 
 - `all_formats` checks both grids in row order and all half-and-offset pairs
   for Folio, Quarto, Octavo and Sextodecimo. No slot is missing or repeated.
@@ -28,8 +48,20 @@ from opposite ends of the book. Both halves occur on each **printed side**.
 - The Rust methods for mirrored columns and leaf depth must satisfy their
   bounds and exact reflection and distance formulas.
 
-These claims assume a consistent sheet count and a signature size representable
-by `usize`. They do not depend on an example length or a test corpus.
+## Reading pages and padding
+
+The packing proof also checks `selected_page`. Given a signature's offset and
+a position inside it, the function returns the zero-based reading index or
+`None` for a flyleaf or padding. For any schedule with a consistent, representable
+total large enough for the leading blanks and content, `every_page` and
+`page_order` prove that each reading index has a unique position in reading order.
+A page range can intentionally select the same source page more than once.
+
+The proofs assume consistent sheet counts, offsets and sizes representable by
+`usize`. They do not verify the caller's choice of schedule, format dispatch,
+page-range parsing, placement of blanks, accumulation of offsets in the iterator,
+allocation failures, paper geometry, rendered ink, PDF serialization or a
+printer's duplex settings.
 
 ## How to change a format
 
@@ -39,11 +71,9 @@ page exactly once while putting a heading upside down or two pages out of order.
 
 ```sh
 make verify-imposition
-cargo test -p quire-core --test suite folded_sheet_3d_physical_folding_invariants_all_formats_ltr_and_rtl
+cargo test -p quire-core --test suite imposition_and_calibration
 ```
 
-The Rust test uses the public planner and an independent fold simulation. It
-checks both binding directions, every supported signature depth, and additional
-jobs with blanks and flyleaves. The proof does not cover format dispatch, the
-selection of source pages, the partition into signatures, paper geometry,
-rendered ink, PDF serialization or a physical printer's duplex settings.
+The Rust suite exercises the public planner and an independent fold simulation
+for both binding directions, every supported signature depth, and additional
+jobs with blanks and flyleaves.
