@@ -10,6 +10,7 @@ import {
   useState,
 } from 'react';
 import type { StoreApi } from 'zustand/vanilla';
+import { useNudgePreview } from '@/features/inspector/useNudgePreview';
 import { detectVisitorPlatform } from '@/features/panels/visitorPlatform';
 import { type StudioStore, useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import { modalDialogOpen, useCoarsePointer, useMediaQuery, usePhoneLayout } from '@/ui';
@@ -347,7 +348,13 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
     });
   }, [currentKey, step, store]);
 
-  const latched = current?.latched ?? 0;
+  // Keep earned progress, but point the checklist and ring back to Check while the preview
+  // is stale. Restoring the checked limits makes that preview usable again.
+  const completed = current?.latched ?? 0;
+  const atTighten = step?.rows[completed]?.id === 'inspect.tightenSpacing';
+  const preview = useNudgePreview(atTighten)?.report;
+  const needsCheck = atTighten && !(preview?.dry_run && preview.actions.some((a) => a.resolved));
+  const latched = needsCheck ? completed - 1 : completed;
   const skipped = current?.skipped ?? NO_ROWS;
   const advancing = step !== null && current !== null && shouldAdvance(step.rows.length, current);
   useEffect(() => {

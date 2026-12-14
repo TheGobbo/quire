@@ -682,6 +682,42 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await expect(page.locator('[data-testid^="ribbon-tab-"][aria-selected="true"]')).toBeFocused();
   });
 
+  test('Check keeps page links in place and the guide asks for a fresh preview after a limit changes', async ({
+    page,
+  }) => {
+    await openTutorialBook(page, { width: 1366, height: 850 });
+    await jumpToStep(page, 4);
+    await page.getByTestId('status-inspector-toggle').click();
+    await page.getByTestId('inspector-tab-trailing').click();
+    const links = page.locator('[data-testid^="trailing-page-"]');
+    const positions = () => links.evaluateAll((els) => els.map((el) => {
+      const { x, y } = el.getBoundingClientRect();
+      return [Math.round(x), Math.round(y)];
+    }));
+    await expectRingOn(page, await firstShortPageLink(page));
+    const initial = await positions();
+    await links.first().click();
+    await expectRingOn(page, 'inspector-nudge-preview');
+    await expect.poll(positions).toEqual(initial);
+    await page.getByTestId('inspector-nudge-preview').click();
+    await expectRingOn(page, 'inspector-nudge-apply-previewed');
+    await expect.poll(positions).toEqual(initial);
+
+    const limit = page.getByTestId('inspector-max-leading');
+    const original = await limit.inputValue();
+    await limit.fill('0.55');
+    await limit.blur();
+    await expect(page.getByTestId('inspector-nudge-apply-previewed')).toHaveCount(0);
+    await expectRingOn(page, 'inspector-nudge-preview');
+    await expectPips(page, ['done', 'done', 'done', 'current', 'upcoming']);
+    await expect(page.getByTestId('tutorial-pin')).toContainText('Check');
+    await expect.poll(positions).toEqual(initial);
+    await limit.fill(original);
+    await limit.blur();
+    await expectRingOn(page, 'inspector-nudge-apply-previewed');
+    await expectPips(page, ['done', 'done', 'done', 'done', 'current']);
+  });
+
   test('Tighten spacing before seeing or previewing completes step 4 and leaves those two rows unticked', async ({
     page,
   }) => {

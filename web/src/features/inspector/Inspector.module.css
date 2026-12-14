@@ -165,8 +165,8 @@
 }
 
 .row[aria-current='true'] {
-  background: var(--q-accent-subtle);
-  border-inline-start: 2px solid var(--q-accent);
+  background: var(--q-selected-bg);
+  border-color: var(--q-selected-edge);
 }
 
 .rowTextOnly {
@@ -218,6 +218,7 @@
   min-width: 0;
   flex-wrap: nowrap;
   font-size: var(--q-text-xs);
+  line-height: var(--q-leading-xs);
   color: var(--q-ink-secondary);
 }
 
@@ -228,6 +229,7 @@
   color: var(--q-accent);
   font-family: var(--q-font-ui);
   font-size: var(--q-text-xs);
+  line-height: inherit;
   font-weight: 500;
   cursor: pointer;
   text-align: start;
@@ -338,31 +340,26 @@
 }
 
 .nudgeResult {
-  min-height: 52px;
+  /* Reserve the two summary lines so Check never shifts the page links below it. */
+  min-height: calc(2lh + var(--q-space-2) + var(--q-border-w));
   display: flex;
   flex-direction: column;
   justify-content: center;
   gap: 3px;
-  font-size: var(--q-text-xs);
+  font-size: var(--q-text-md);
   line-height: 1.35;
-  color: var(--q-ink-secondary);
+  color: var(--q-ink-primary);
   font-variant-numeric: tabular-nums;
 }
 
-/* A run's result is a line of its own in body size, so a Check or a Tighten is seen to answer. */
 .nudgeResultShown {
-  min-height: 0;
-  padding: 8px 10px;
-  border-inline-start: var(--q-border-w-strong) solid var(--q-accent);
-  border-radius: var(--q-radius-sm);
-  background: var(--q-accent-subtle);
-  color: var(--q-ink-primary);
-  font-size: var(--q-text-md);
+  border-block-start: var(--q-border-w) solid var(--q-border-subtle);
+  padding-block-start: var(--q-space-2);
+  white-space: pre-line;
 }
 
 .nudgeResultLabel {
   font-weight: 650;
-  color: var(--q-ink-primary);
 }
 
 .nudgeWarnNote {

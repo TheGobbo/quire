@@ -1397,7 +1397,7 @@
   "inspector.clearOverrides": "Clear Overrides",
   "inspector.trailingLines.one": "{lines} line on p. {page}",
   "inspector.trailingLines.other": "{lines} lines on p. {page}",
-  "inspector.nudgeSummary": "{beforePages} → {afterPages} pp · short ends {beforeShort} → {afterShort} · sheets {beforeSheets} → {afterSheets}",
+  "inspector.nudgeSummary": "short ends {beforeShort} → {afterShort}\n{beforePages} → {afterPages} pp · sheets {beforeSheets} → {afterSheets}",
   "inspector.breakWidow": "widow",
   "inspector.breakOrphan": "orphan",
   "settings.title": "Studio Settings",
