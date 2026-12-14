@@ -1699,18 +1699,22 @@ impl StructuredWarning {
         format: ImpositionFormat,
         scale_percent: f64,
     ) -> Self {
-        let (page_w_mm, page_h_mm, cell_w_mm, cell_h_mm, scale_percent) = (
+        let (page_w_mm, page_h_mm, cell_w_mm, cell_h_mm) = (
             round1(page_w_mm),
             round1(page_h_mm),
             round1(cell_w_mm),
             round1(cell_h_mm),
-            round2(scale_percent),
         );
+        let percent = if scale_percent < 0.01 {
+            "<0.01".to_owned()
+        } else {
+            format!("{scale_percent:.2}")
+        };
         let cell_desc = format.layout().cell_desc_short;
         Self::new(
             WarningCode::PagesScaledDown,
             format!(
-                "source pages ({page_w_mm:.1}×{page_h_mm:.1} mm) exceed {cell_desc} ({cell_w_mm:.1}×{cell_h_mm:.1} mm) and were scaled down to {scale_percent:.2}%; adjust trim, sheet size, or switch Scaling to Fit"
+                "source pages ({page_w_mm:.1}×{page_h_mm:.1} mm) exceed {cell_desc} ({cell_w_mm:.1}×{cell_h_mm:.1} mm) and were scaled down to {percent}%. Adjust trim or sheet size"
             ),
             Some(WarningDetail::PagesScaledDown {
                 page_w_mm,

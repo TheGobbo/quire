@@ -1042,9 +1042,11 @@ fn quarto_octavo_pdf_rendering_portrait_duplex_sewing_custom_sigs_and_per_sig_ex
     let q_front1 = decode_page_ops(&q_doc, 1);
     let q_front2 = decode_page_ops(&q_doc, 3); // sheet 1 (innermost of 2-sheet sig 1): has SignatureCenter sewing marks!
     let q_back1 = decode_page_ops(&q_doc, 2);
-    // Top row cells have negative scale (`-1.000000 0 0 -1.000000`) for 180° head-to-head rotation.
+    // A head-to-head pair uses a 180° turn, independent of number formatting.
     assert!(
-        q_front1.contains("-1.000000 0 0 -1.000000"),
+        page_placements(&q_doc, 1)
+            .iter()
+            .any(|p| p.m[..4] == [-1., 0., 0., -1.]),
         "top row must rotate 180°: {q_front1}"
     );
     // Back side on Portrait + LongEdge must NOT have outer `-1 0 0 -1` page flip.
@@ -2881,3 +2883,4 @@ fn whole_leaf_leading_blanks_and_landscape_quarto_structured_core_diagnostics() 
 
 mod marks;
 mod placement;
+mod units;
