@@ -195,6 +195,23 @@ test.describe('Book Options chapter craft', () => {
     await expect(leadIn).toHaveAttribute('data-lead-style', 'small_caps');
     await expect(leadIn).toHaveAttribute('data-lead-words', '3');
 
+    // A preview jump frames the field once. Keyboard navigation keeps the same focus cue.
+    await page.getByTestId('book-preview-body').click();
+    const sceneBreak = page.getByTestId('book-options-preview').locator('[data-link="sceneBreak"]');
+    const glyph = page.getByTestId('input-scene-break-glyph');
+    await sceneBreak.click();
+    await expect(glyph).toBeFocused();
+    await expect(glyph).toHaveCSS('box-shadow', /inset/);
+    await expect(dialog.locator('[data-field][data-linked]')).toHaveCSS('outline-style', 'none');
+    await expect(sceneBreak).toHaveAttribute('data-linked', '');
+    await page.keyboard.press('Tab');
+    await expect(page.getByTestId('book-options-open-assets')).toBeFocused();
+    await expect(dialog.locator('[data-field][data-linked]')).toHaveCount(0);
+    await expect(sceneBreak.and(page.locator('[data-linked]'))).toHaveCount(0);
+    await page.keyboard.press('Shift+Tab');
+    await expect(glyph).toBeFocused();
+    await expect(glyph).toHaveCSS('box-shadow', /inset/);
+
     await expectAuditClean(page);
 
     // Reset Defaults clears every craft setting back to core defaults, disables itself, and hands focus to Close.

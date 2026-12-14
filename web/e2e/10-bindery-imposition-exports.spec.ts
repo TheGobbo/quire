@@ -797,6 +797,9 @@ test.describe('Impose & Sewing Options figures', () => {
     await gathering.click();
     const sheetsRow = dialog.locator('[data-field="sheets_per_signature"]');
     await expect(sheetsRow).toHaveAttribute('data-linked', '');
+    await expect.poll(() => outlineIn(sheetsRow, '--q-focus-ring')).toBe(true);
+    const signatures = page.getByTestId('impose-preview-signatures');
+    await expect(signatures).toHaveAttribute('data-linked', '');
     await expect(markedRows).toHaveCount(1);
     await expect(page.getByTestId('input-sheets-per-sig')).not.toBeFocused();
 
@@ -808,6 +811,9 @@ test.describe('Impose & Sewing Options figures', () => {
 
     // A scroll keeps it: a press on the scroller itself (its scrollbar), or a touch that turns
     // into a scroll. A touch that ends as a tap outside the row ends it.
+    // Move off the figure so the mouse's own hover cannot mask the end of the touch link.
+    await heading.hover();
+    await expect(signatures).toHaveAttribute('data-linked', '');
     await dialog.locator('[data-q-keep-scroll="options"]').dispatchEvent('pointerdown', { pointerType: 'mouse' });
     await heading.dispatchEvent('pointerdown', { pointerType: 'touch' });
     await heading.dispatchEvent('pointercancel', { pointerType: 'touch' });
@@ -815,6 +821,7 @@ test.describe('Impose & Sewing Options figures', () => {
     await heading.dispatchEvent('pointerdown', { pointerType: 'touch' });
     await heading.dispatchEvent('pointerup', { pointerType: 'touch' });
     await expect(markedRows).toHaveCount(0);
+    await expect(signatures).not.toHaveAttribute('data-linked', '');
 
     // Focus moving on outside the row ends it.
     await gathering.click();
@@ -827,6 +834,7 @@ test.describe('Impose & Sewing Options figures', () => {
     await expect(sheetsRow).toHaveAttribute('data-linked', '');
     await heading.click();
     await expect(markedRows).toHaveCount(0);
+    await expect(signatures).not.toHaveAttribute('data-linked', '');
 
     // A second part click marks its own row and only that one; pressing that part again keeps
     // the mark on a row that holds focus too.
@@ -837,6 +845,7 @@ test.describe('Impose & Sewing Options figures', () => {
     await expect(scalingRow).toHaveAttribute('data-linked', '');
     await expect(markedRows).toHaveCount(1);
     await expect(page.getByTestId('select-scaling-mode')).toBeFocused();
+    await expect(scalingRow).toHaveCSS('outline-style', 'none');
     await watchUnmarks();
     await cells.click();
     await expect(page.getByTestId('select-scaling-mode')).toBeFocused();

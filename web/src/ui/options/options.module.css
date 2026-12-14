@@ -980,17 +980,16 @@
   min-width: 0;
 }
 
-/* The row a preview part click led to wears the figure's linked-part look (`.dgPart[data-linked]`
-   in `diagram.module.css`), so the click and the field it reached read as one link. */
-.optRow[data-linked] {
+/* A disabled row or a pointer-focused control may have no focus cue of its own. */
+.optRow[data-linked]:not(:has(:focus-visible)) {
   border-radius: var(--q-radius-xs);
-  outline: var(--q-border-w-strong) solid var(--q-figure-accent);
+  outline: var(--q-focus-w) solid var(--q-focus-ring);
   outline-offset: var(--q-space-05);
   background-color: var(--q-accent-subtle);
 }
 
 @media (forced-colors: active) {
-  .optRow[data-linked] {
+  .optRow[data-linked]:not(:has(:focus-visible)) {
     outline: 2px solid Highlight;
     background-color: transparent;
   }
