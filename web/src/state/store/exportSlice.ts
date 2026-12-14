@@ -173,12 +173,10 @@ export function createExportSlice(
               if (get().capabilities.can_typeset) {
                 await internals.invalidateCompiled(true);
               } else {
-                rt.compiledByVol.clear();
+                h.invalidateOutput();
+                const current = h.captureOutput();
                 const out = await client.compileBook(refreshed.volumeId);
-                if (
-                  get().projectGen !== genAtStart ||
-                  get().activeVolumeId !== refreshed.volumeId
-                ) {
+                if (!current() || get().activeVolumeId !== refreshed.volumeId) {
                   return;
                 }
                 set({

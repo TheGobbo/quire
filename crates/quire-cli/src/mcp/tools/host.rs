@@ -91,6 +91,9 @@ impl McpServer {
     ) -> Result<Value, McpToolError> {
         let parsed: RegisterLocalAssetMcpArgs = parse_args(args)?;
         let (filename, bytes) = parsed.input.resolve_bytes(http_ctx, "asset.png")?;
+        let project_changed = self
+            .session
+            .craft_upload_changes_project(&parsed.asset_id, &bytes);
         let (saved_path, new_rev) = self.host.assets().install_craft_asset_bytes(
             &mut self.session,
             &mut self.library_craft_ids,
@@ -112,7 +115,8 @@ impl McpServer {
         let mut out = json!({
             "category": parsed.category.as_str(),
             "asset_id": parsed.asset_id,
-            "filenames": [saved_name]
+            "filenames": [saved_name],
+            "project_changed": project_changed
         });
         // Host filesystem locations are reported to the local stdio client only.
         if http_ctx.is_none()

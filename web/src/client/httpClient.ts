@@ -11,6 +11,7 @@ import {
   type ChapterPreview,
   type ChapterView,
   type CombineInput,
+  type CraftRegisterResult,
   type EditBlockResult,
   type ExportedArchive,
   type ExportedManuscript,
@@ -1674,9 +1675,9 @@ export class LocalHttpQuireClient implements QuireClient {
     filename: string,
     bytes: Uint8Array,
     overwrite = true,
-  ): Promise<void> {
+  ): Promise<CraftRegisterResult> {
     const uploadId = await this.uploadFile(filename, bytes);
-    await this.callTool('register_local_asset', {
+    return this.callTool<CraftRegisterResult>('register_local_asset', {
       category,
       asset_id: assetId,
       upload_id: uploadId,

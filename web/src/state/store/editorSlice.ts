@@ -184,17 +184,21 @@ export function createEditorSlice(
     const loaded = get().activeChapter;
     const nodeId = get().selectedNodeId;
     if (loaded) {
-      const ch = await readChapterBlocks(client, loaded.node_id, Math.max(80, loaded.blocks.length));
+      const ch = await readAfterWrite(snap.gen, () =>
+        readChapterBlocks(client, loaded.node_id, Math.max(80, loaded.blocks.length)),
+      );
       // A refresh replaces only the chapter it re-read: a pick made before it started may still be
       // loading its own chapter, and a later one replaces this read anyway.
       selection.refreshInPlace({
         expectedGen: snap.gen,
-        chapter: ch,
-        onlyIfLoadedNode: ch.node_id,
+        chapter: ch ?? null,
+        onlyIfLoadedNode: loaded.node_id,
       });
     } else if (nodeId !== null) {
-      const ch = await client.readChapter(nodeId, 0, 80, STUDIO_READ_CHAPTER_OPTS);
-      selection.showForPick(snap, { chapter: ch });
+      const ch = await readAfterWrite(snap.gen, () =>
+        client.readChapter(nodeId, 0, 80, STUDIO_READ_CHAPTER_OPTS),
+      );
+      selection.showForPick(snap, { chapter: ch ?? null });
     }
   };
 
@@ -245,7 +249,7 @@ export function createEditorSlice(
       change.kind === 'configure' &&
       (change.patch.caption_override !== undefined || change.patch.occurrence_caption_overrides !== undefined)
     ) {
-      await readAfterWrite(gen, () => refreshLoadedChapter(client));
+      await refreshLoadedChapter(client);
     }
     if (gen !== get().projectGen) return false;
     const s = get();
@@ -274,7 +278,7 @@ export function createEditorSlice(
       ? await readAfterWrite(gen, () => readChapterBlocks(client, nodeId, count))
       : undefined;
     if (gen !== get().projectGen) return;
-    h.remapChapterTextDrafts(nodeId, indices, isStillViewingNode() ? chapter : undefined);
+    h.remapChapterTextDrafts(nodeId, indices, isStillViewingNode() ? chapter ?? null : undefined);
     await internals.refreshStructureAndSettings();
     if (gen !== get().projectGen) return;
     await internals.invalidateCompiled(true, get().activeVolumeId, get().selectedNodeId);
@@ -523,11 +527,12 @@ export function createEditorSlice(
         const volId = refreshed.volumeId;
         if (get().isPdfProject) {
           const impSeq = ++rt.imposeSeq;
+          const current = h.captureOutput();
           const compiled =
             get().canvasView === 'imposed'
               ? await client.compileBook(volId, { fetchPdf: false })
               : await client.compileBook(volId);
-          if (gen !== get().projectGen || get().activeVolumeId !== volId) return;
+          if (!current() || get().activeVolumeId !== volId || impSeq !== rt.imposeSeq) return;
           set({
             diagnostics: compiled.diagnostics,
             compiledPdfBytes: compiled.pdfBytes,
@@ -538,11 +543,7 @@ export function createEditorSlice(
             pdfImpose.seq = impSeq;
             pdfImpose.volId = volId;
             const imposed = await client.imposePdf(volId);
-            if (
-              gen !== get().projectGen ||
-              impSeq !== rt.imposeSeq ||
-              get().activeVolumeId !== volId
-            ) {
+            if (!current() || impSeq !== rt.imposeSeq) {
               return;
             }
             const dropReading = get().memoryProfile === 'low_memory';
@@ -1286,8 +1287,8 @@ export function createEditorSlice(
             readChapterBlocks(client, nodeId, Math.max(80, loadedCount)),
           );
           if (gen !== get().projectGen) return res;
-          if (ch && isStillViewingNode()) {
-            selection.refreshInPlace({ expectedGen: gen, chapter: ch });
+          if (isStillViewingNode()) {
+            selection.refreshInPlace({ expectedGen: gen, chapter: ch ?? null });
           }
           if (ch && opts.newText !== undefined) {
             const refreshed = ch.blocks.find((b) => b.index === blockIndex);

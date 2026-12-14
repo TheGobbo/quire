@@ -1625,6 +1625,7 @@ describe('LocalHttpQuireClient', () => {
       export_preset: { name: 'House', preset_json: '{}', bytes: 2 },
       discard_staged: { kind: 'manuscript', discarded: true },
       register_font: { filenames: ['a.ttf'], loaded_font_families: ['A'] },
+      register_local_asset: { project_changed: true },
       remove_local_asset: { removed: true },
       list_bookshelf: { projects: [] },
       delete_from_bookshelf: { project_id: 'p', deleted: true },
@@ -1681,7 +1682,9 @@ describe('LocalHttpQuireClient', () => {
       expect(await client.discardReplaceManuscript('stage-1')).toBe(true);
       await client.loadProjectArchive('p.quire', bytes);
       expect((await client.registerUserFont('a.ttf', bytes)).filenames).toEqual(['a.ttf']);
-      await client.registerCraftAsset('initials', 'drop-a', 'a.png', bytes);
+      expect(await client.registerCraftAsset('initials', 'drop-a', 'a.png', bytes)).toMatchObject({
+        project_changed: true,
+      });
       expect(await client.removeLocalAsset('initials', 'drop-a')).toBe(true);
       expect(await client.listBookshelf()).toEqual([]);
       await client.saveToBookshelf(undefined, 'Draft');

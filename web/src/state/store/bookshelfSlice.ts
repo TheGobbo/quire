@@ -93,7 +93,7 @@ export function createBookshelfSlice(
           return true;
         },
         opts.busyLabel,
-        'structural',
+        'open',
       );
       return ok === true;
     });
@@ -107,9 +107,7 @@ export function createBookshelfSlice(
 
     saveToBookshelf: async (projectId?: string, label?: string) => {
       const genAtStart = get().projectGen;
-      const pending = h.pendingBookWrites();
-      if (pending) await pending;
-      await h.waitForPendingPatches();
+      await h.waitForOutput();
       if (get().projectGen !== genAtStart) return false;
       const saved = await h.runAction(async () => {
         const shelf = rt.shelf;
@@ -151,9 +149,24 @@ export function createBookshelfSlice(
         if (res.kind === 'error') {
           throw res.error ?? new Error(deps.i18n.t('toast.draftStorageUnavailable'));
         }
+        // Record the durable checkpoint before draft cleanup. A history step during
+        // cleanup must compare against this checkpoint, not the previous one.
+        if (shelf.kind === 'local_bookshelf' && revAtStart !== rt.editRevision) {
+          rt.savedRevision = -1;
+          rt.savedUndoDepth = null;
+          h.syncDirtyFlag(true);
+          await h.refreshShelfState();
+          return false;
+        }
+        rt.draftBlockedByFull = false;
+        rt.shelfCapacityFreed = false;
+        rt.draftFullWarnedGen = null;
+        rt.savedShelfId = res.entry.id;
+        h.markSaved(revAtStart, depthAtStart);
         if (shelf.kind === 'local_bookshelf') {
           const activeDraft = deps.browserDraftStore.getActiveDocId() ?? get().activeShelfDocId;
           if (activeDraft) await deps.browserDraftStore.delete(activeDraft);
+          if (!current()) return false;
           // The library entry replaces the draft, so the tutorial record follows the book there.
           const progress = get().tutorialProgress;
           if (progress && (get().tutorialBookOpen || (activeDraft && progress.bookId === activeDraft))) {
@@ -164,6 +177,7 @@ export function createBookshelfSlice(
             });
           }
           await h.refreshNativeRecoveryDraft();
+          if (!current()) return false;
         } else {
           set({ activeShelfDocId: res.entry.id, browserSave: 'saved' });
           const progress = get().tutorialProgress;
@@ -175,11 +189,6 @@ export function createBookshelfSlice(
             });
           }
         }
-        rt.draftBlockedByFull = false;
-        rt.shelfCapacityFreed = false;
-        rt.draftFullWarnedGen = null;
-        rt.savedShelfId = res.entry.id;
-        h.markSaved(revAtStart, depthAtStart);
         await h.refreshShelfState();
         if (!current()) return false;
         h.pushToast(
@@ -314,12 +323,14 @@ export function createBookshelfSlice(
       }
       const client = get().client;
       if (!client) return false;
-      return openViaShelf(target.id, target.title, {
-        shelf: createBrowserShelf(client, deps.browserDraftStore),
-        busyLabel: deps.i18n.t('busy.restoreDraft'),
-        toastKey: 'toast.restoredDraft',
-        markUnsavedAfter: true,
-      });
+      return internals.guardReplaceOrRun(target.title, () =>
+        openViaShelf(target.id, target.title, {
+          shelf: createBrowserShelf(client, deps.browserDraftStore),
+          busyLabel: deps.i18n.t('busy.restoreDraft'),
+          toastKey: 'toast.restoredDraft',
+          markUnsavedAfter: true,
+        }),
+      );
     },
 
     discardDraft: async (draftId?: string) => {

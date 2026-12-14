@@ -99,6 +99,21 @@ export function createLayoutSlice(
     }
   };
 
+  // A committed layout change retires both copies before any follow-up read.
+  // Reselecting the book can supersede the recompile or restore a cached volume.
+  const retireLayoutOutput = (volId: number, compileState: 'idle' | 'compiling' | 'error') => {
+    h.invalidateOutput(volId);
+    if (get().activeVolumeId === volId) {
+      set({
+        diagnostics: null,
+        compiledPdfBytes: null,
+        imposedOutput: null,
+        reimposeOwed: false,
+        compileState,
+      });
+    }
+  };
+
   // Typography and imposition advance history without rewriting literary text.
   const advanceLayoutHistory = () => {
     const current = get().structure;
@@ -117,6 +132,10 @@ export function createLayoutSlice(
   // Geometry previews take the complete spec. Keep continuous edits in the ordinary per-volume
   // queue until leaving Options or a command needs committed settings, without a promise per step.
   const enqueueImposition = (patch: ImpositionPatch, resolveResult?: (ok: boolean) => void) => {
+    if (rt.opening?.published === false) {
+      resolveResult?.(false);
+      return;
+    }
     const callGen = get().projectGen;
     const targetVolId = get().activeVolumeId;
     const shownBefore = get().volumeSettings;
@@ -246,10 +265,10 @@ export function createLayoutSlice(
               return true;
             }
 
-            // Re-impose only sheets that exist; before the first explicit impose the Sheets view
-            // keeps showing its "Impose onto printer sheets" card.
-            if (get().imposedOutput === null) return true;
-
+            // A replacement for interrupted first sheets can be in flight before
+            // anything has reached the canvas. Retire it just like visible sheets.
+            if (!state.imposedOutput && !state.reimposeOwed) return true;
+            rt.imposeSeq += 1;
             set({ reimposeOwed: true });
             return true;
           });
@@ -266,7 +285,7 @@ export function createLayoutSlice(
       // Schedule once from the last confirmed settings, after every reply and rollback.
       const state = get();
       if (
-        !rt.disposed && state.projectGen === rt.impInFlightGen && state.imposedOutput &&
+        !rt.disposed && state.projectGen === rt.impInFlightGen &&
         state.reimposeOwed && state.volumeSettings
       ) {
         const modal = state.activeModal?.kind;
@@ -291,6 +310,7 @@ export function createLayoutSlice(
       autoPreview = true,
       opts?: { recompileIfCompiled?: boolean; volumeId?: number },
     ): Promise<boolean> => {
+      if (rt.opening?.published === false) return false;
       const callGen = get().projectGen;
       const targetVolId = opts?.volumeId ?? get().activeVolumeId;
       const shownBefore = get().volumeSettings;
@@ -435,6 +455,10 @@ export function createLayoutSlice(
                 return true;
               }
               typographyCommitted = true;
+              retireLayoutOutput(
+                volId,
+                entry.recompile && !hasQueuedTypoForGen(volId, entryGen) ? 'compiling' : 'idle',
+              );
 
               const state = get();
               const affectsPagination = typographyNeedsStructureInspect(entry.patch);
@@ -457,27 +481,24 @@ export function createLayoutSlice(
               const structure = get().structure;
               if (structure) h.scheduleDraftSnapshot(structure.title, structure.asset_bytes);
               h.markUnsaved();
-              rt.compiledByVol.delete(volId);
 
               // Compiled output and the preview on screen belong to the active volume only.
               if (get().activeVolumeId !== volId) return true;
               if (entry.recompile) {
                 // More patches queued for this volume will recompile once after they flush.
-                if (hasQueuedTypoForGen(volId, entryGen)) {
-                  set({ compileState: 'compiling' });
-                  return true;
-                }
+                if (hasQueuedTypoForGen(volId, entryGen)) return true;
                 set({ compileState: 'compiling' });
+                const current = h.captureOutput();
                 const out = await client.compileBook(volId);
                 if (get().projectGen !== entryGen) return false;
-                if (get().activeVolumeId !== volId) return true;
+                if (!current()) return true;
                 const nextPage = Math.max(
                   1,
                   Math.min(get().activeSpreadPage, Math.max(1, out.diagnostics.total_pages)),
                 );
                 const compiledSettings = await client.getVolumeSettings(volId);
                 if (get().projectGen !== entryGen) return false;
-                if (get().activeVolumeId !== volId) return true;
+                if (!current()) return true;
                 cacheCompiledVolume(
                   rt.compiledByVol,
                   volId,
@@ -500,13 +521,6 @@ export function createLayoutSlice(
                 });
                 return true;
               }
-              set({
-                compileState: 'idle',
-                diagnostics: null,
-                compiledPdfBytes: null,
-                imposedOutput: null,
-                reimposeOwed: false,
-              });
               if (entry.preview === 'onClose' || defersTypographyPreview(get().activeModal?.kind)) {
                 rt.pendingPreviewRefresh = true;
               } else if (
@@ -529,14 +543,7 @@ export function createLayoutSlice(
                 get().activeVolumeId === volId
               ) {
                 if (typographyCommitted) {
-                  rt.compiledByVol.delete(volId);
-                  set({
-                    diagnostics: null,
-                    compiledPdfBytes: null,
-                    imposedOutput: null,
-                    reimposeOwed: false,
-                    compileState: 'error',
-                  });
+                  retireLayoutOutput(volId, 'error');
                 } else {
                   set({ compileState: get().diagnostics ? 'ready' : 'error' });
                 }
@@ -587,33 +594,26 @@ export function createLayoutSlice(
             set({ dryRunSummary: null });
             // The core commits only the overrides that resolve a short page.
             if (!report.actions.some((action) => action.resolved)) return report;
+            retireLayoutOutput(volId, 'compiling');
             const inspected = await inspectAfterWrite(client, gen);
             if (gen !== get().projectGen) return null;
             if (!inspected) advanceLayoutHistory();
             h.markUnsaved();
             const structure = get().structure;
             if (structure) h.scheduleDraftSnapshot(structure.title, structure.asset_bytes);
+            const current = h.captureOutput();
             let compiled;
             let settings;
             try {
               compiled = await client.compileBook(volId);
-              if (gen !== get().projectGen) return null;
+              if (!current()) return null;
               settings = await client.getVolumeSettings(volId);
             } catch (error) {
-              if (gen !== get().projectGen) return null;
-              rt.compiledByVol.delete(volId);
-              if (get().activeVolumeId === volId) {
-                set({
-                  diagnostics: null,
-                  compiledPdfBytes: null,
-                  imposedOutput: null,
-                  reimposeOwed: false,
-                  compileState: 'error',
-                });
-              }
+              if (!current()) return null;
+              retireLayoutOutput(volId, 'error');
               throw error;
             }
-            if (gen !== get().projectGen) return null;
+            if (!current()) return null;
             if (get().activeVolumeId === volId) {
               const nextPage = Math.max(
                 1,

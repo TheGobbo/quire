@@ -14,6 +14,62 @@ import {
 } from './testHarness';
 
 describe('createStudioStore (editing, drafts & navigation)', () => {
+  const chapterChanges: Array<[string, (s: StudioStore) => Promise<unknown>]> = [
+    ['Replace All', (s) => s.replaceText({
+      find: 'First', replace: 'Updated', dryRun: false, caseSensitive: false, includeTitles: false,
+    })],
+    ['Smart Typography', (s) => s.applySmartTypography({ dryRun: false })],
+    ['replacing the source', (s) => s.applyReplaceManuscript({
+      stage_id: 'next', expected_state_version: 1, source_digest: 'a'.repeat(64),
+    })],
+    ['renaming', (s) => s.updateNode(1, 'Changed')],
+    ['merging', (s) => s.mergeNodeWithPrevious(2)],
+    ['splitting', (s) => s.splitChapterAtHeading(1, 1)],
+    ['editing a block', (s) => s.editBlock(1, 0, 'Updated')],
+    ['deleting a block', (s) => s.deleteBlock(1, 0)],
+    ['deleting multiple blocks', (s) => s.deleteBlocks(1, [0, 1])],
+    ['a caption change', (s) => s.configureImage('picture', { caption_override: 'Updated' })],
+  ];
+
+  it.each(chapterChanges)('drops stale text and output if the chapter read fails after %s', async (_, change) => {
+    const client = createMockClient();
+    const replace = vi.mocked(client.replaceText).getMockImplementation()!;
+    const smart = vi.mocked(client.applySmartTypography).getMockImplementation()!;
+    vi.mocked(client.replaceText).mockImplementation(async (args) => ({
+      ...await replace(args), dry_run: false, replacements: 1, affected_nodes: [1],
+    }));
+    vi.mocked(client.applySmartTypography).mockImplementation(async (args) => ({
+      ...await smart(args), dry_run: false, blocks_modified: 1, affected_nodes: [1],
+    }));
+    const compile = vi.mocked(client.compileBook).getMockImplementation()!;
+    let version = 1;
+    vi.mocked(client.compileBook).mockImplementation(async (id) => ({
+      ...await compile(id), pdfBytes: new Uint8Array([version]),
+    }));
+    const triggerDownload = vi.fn();
+    const handle = createStudioStore({
+      createClient: async () => client, triggerDownload, localStorage: null, sessionStorage: null,
+    });
+    const state = handle.store.getState;
+    try {
+      await state().connectClient();
+      await state().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+      await state().compileActiveVolume();
+      expect(state().compiledPdfBytes).toEqual(new Uint8Array([1]));
+      version += 1;
+      vi.mocked(client.readChapter).mockRejectedValueOnce(new Error('Chapter unavailable'));
+      await change(state());
+      expect(state().hasUnsavedChanges).toBe(true);
+      expect(state().compiledPdfBytes).toBeNull();
+      expect(state().activeChapter).toBeNull();
+      await state().requestExportPdf('reading');
+      if (state().exportPreflight) await state().confirmExportPreflight();
+      expect(triggerDownload.mock.calls[0]?.[0]).toEqual(new Uint8Array([version]));
+    } finally {
+      handle.dispose();
+    }
+  });
+
   it('tracks textDrafts dirty state and clears hasUnsavedChanges when undoing back to clean depth', async () => {
     const mockClient = createMockClient();
     const handle = createStudioStore({

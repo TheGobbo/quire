@@ -133,7 +133,7 @@ let engineRedo: EngineSnapshot[] = [];
 const renumbered = (lists: number[][]) =>
   Object.fromEntries(lists.filter((ids) => ids.length > 0).map((ids, i) => [i + 1, ids]));
 
-const FIXTURE_IMAGE_DIAGNOSTIC = [makeTestImageDiagnostic()];
+const imageForBook = (id: number) => id === 1 ? 'figure.png' : `book-${id}.png`;
 
 function fixtureClient() {
   engineBooks = BOOKS;
@@ -234,7 +234,8 @@ function fixtureClient() {
         }
         return exclude;
       },
-      inspectImages: async () => FIXTURE_IMAGE_DIAGNOSTIC,
+      getVolumeSettings: async (volume_id) => ({ ...await defaults.getVolumeSettings(volume_id), volume_id }),
+      inspectImages: async (volumeId) => [makeTestImageDiagnostic({ asset_id: imageForBook(volumeId) })],
       compileBook: async (volId: number) => {
         const nodeIds = BOOKS[volId] ?? [];
         return {
@@ -508,7 +509,11 @@ const WORKS: Work[] = [
   },
   {
     name: 'replacing the manuscript source',
-    covers: refreshCovers,
+    covers: [
+      'projectLifecycleSlice.ts:applyReplaceManuscript',
+      'editorSlice.ts:refreshLoadedChapter',
+      ...refreshCovers,
+    ],
     run: (s) =>
       s.applyReplaceManuscript({
         stage_id: 'replace-1',
@@ -689,6 +694,11 @@ async function pickDuring(work: Work, pick: Pick, order: ReplyOrder, step: numbe
           broken.push(`${at}: back in Spread it shows ${back}, selected ${shown}`);
         }
       }
+    }
+    const settingsBook = end.volumeSettings?.volume_id;
+    const asset = end.images[0]?.asset_id;
+    if (settingsBook !== end.activeVolumeId || asset !== imageForBook(end.activeVolumeId)) {
+      broken.push(`${at}: book ${end.activeVolumeId} shows settings ${settingsBook} and image ${asset}`);
     }
     if (pick.switchesBook && !moot && !engineBooks[end.activeVolumeId]?.includes(target.node)) {
       broken.push(`${at}: book ${end.activeVolumeId} is open, picked the book of ${target.node}`);
@@ -961,9 +971,12 @@ describe('a book picked while the books are being renumbered', () => {
     await queue.settle();
     const picked = s().selectVolume(2);
     expect(s().pendingVolumeId).toBe(2);
+    // Closing explicitly discards the outstanding change. A normal Open now
+    // waits for the change and asks before it can replace the book.
+    const closed = s().closeProject();
     const loaded = s().importManuscript(makeFile('other.epub', EPUB_BYTES));
     await queue.drain();
-    await Promise.all([done, picked, loaded]);
+    await Promise.all([done, picked, closed, loaded]);
     expect(s().pendingVolumeId).toBeNull();
     expect(s().activeVolumeId).toBe(1);
     expect(s().selectedNodeId).toBe(1);

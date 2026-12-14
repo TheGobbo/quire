@@ -386,6 +386,11 @@ export interface LocalAssetListing {
   quarantined_fonts?: QuarantinedFontEntry[];
 }
 
+export interface CraftRegisterResult {
+  /** Whether this upload changed the open project's archive. Older hosts omit it. */
+  project_changed?: boolean;
+}
+
 export interface FontRegisterResult {
   families: string[];
   filenames: string[];
@@ -732,7 +737,7 @@ export interface QuireClient {
     filename: string,
     bytes: Uint8Array,
     overwrite?: boolean,
-  ): Promise<void>;
+  ): Promise<CraftRegisterResult>;
   listLocalAssets(): Promise<LocalAssetListing>;
   /** Lifts the crash quarantine of one font, matched by filename or SHA-256 digest. */
   reenableQuarantinedFont(idOrDigest: string): Promise<boolean>;

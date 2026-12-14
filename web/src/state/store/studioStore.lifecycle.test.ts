@@ -3040,7 +3040,7 @@ describe('createStudioStore (guided tutorial progress)', () => {
   });
 });
 
-describe('createStudioStore (a pick made while a book opens or switches keeps its chapter)', () => {
+describe('createStudioStore (edits, navigation and selection while a book opens or switches)', () => {
   afterEach(() => {
     for (const store of draftStores.splice(0)) store.dispose();
   });
@@ -3073,6 +3073,213 @@ describe('createStudioStore (a pick made while a book opens or switches keeps it
       return reply;
     };
     return { entered, release };
+  }
+
+  function transactionStore(mode: 'browser_wasm' | 'local_native', overrides?: Partial<QuireClient>) {
+    const client = createMockClient({ listBookshelf: async () => [], ...overrides });
+    client.info.mode = mode;
+    client.info.capabilities.bookshelf = mode === 'local_native';
+    client.info.capabilities.draftRecovery = true;
+    const { browser, browserDraftStore } = browserStorage();
+    browser.idb.seedEntry('book', 'Book', new Uint8Array([1]));
+    const triggerDownload = vi.fn();
+    const handle = createStudioStore({
+      createClient: async () => client, browserDraftStore, triggerDownload,
+      localStorage: null, sessionStorage: null,
+    });
+    return { handle, client, state: handle.store.getState, browserDraftStore, triggerDownload };
+  }
+
+  const WRITES: Array<[keyof QuireClient, (s: StudioStore) => Promise<unknown>]> = [
+    ['appendManuscript', (s) => s.appendManuscript(makeFile('extra.epub', EPUB_BYTES))],
+    ['ungroupLiterary', (s) => s.ungroupLiterary(3)],
+    ['editBlock', (s) => s.editBlock(1, 0, { align: 'right' })],
+    ['updateNode', (s) => s.updateNode(1, 'Revised')],
+  ];
+
+  for (const mode of ['browser_wasm', 'local_native'] as const) {
+    it.each(WRITES)(`protects a submitted %s before Home in ${mode}`, async (key, change) => {
+      const latest = new Uint8Array([2]);
+      const { client, browserDraftStore, handle, state } = transactionStore(mode, {
+        exportProjectArchive: async () => latest,
+      });
+      const hold = holdFirstReply(client, key, () => true);
+      try {
+        await state().connectClient();
+        if (mode === 'browser_wasm') await state().openFromBookshelf('book');
+        else await state().importManuscript(makeFile('book.epub', EPUB_BYTES));
+        const editing = change(state());
+        await hold.entered;
+        state().requestCloseProject();
+        await settle();
+        expect(state().structure).not.toBeNull();
+        hold.release();
+        await editing;
+        await settle();
+        if (mode === 'browser_wasm') {
+          expect(state().structure).toBeNull();
+          expect(await browserDraftStore.read('book')).toMatchObject({ bytes: latest });
+        } else {
+          expect(state().pendingReplace?.kind).toBe('close');
+          expect(state().hasUnsavedChanges).toBe(true);
+        }
+      } finally {
+        hold.release();
+        handle.dispose();
+      }
+    });
+
+    it(`never downloads an incoming archive under the previous title in ${mode}`, async () => {
+      const { client, handle, state, triggerDownload } = transactionStore(mode, {
+        importManuscript: async (name) => makeEpubReport({ title: name }),
+      });
+      const hold = holdFirstReply(client, 'importManuscript', (args) => args[0] === 'next.epub');
+      try {
+        await state().connectClient();
+        await state().importManuscript(makeFile('previous.epub', EPUB_BYTES));
+        const opening = state().importManuscript(makeFile('next.epub', EPUB_BYTES));
+        await hold.entered;
+        const exporting = state().exportArchive();
+        await settle();
+        hold.release();
+        await Promise.all([opening, exporting]);
+        expect(triggerDownload).not.toHaveBeenCalled();
+        expect(state().structure?.title).toBe('next.epub');
+        expect(await state().exportArchive()).toBe(true);
+        expect(triggerDownload).toHaveBeenCalledTimes(1);
+      } finally {
+        hold.release();
+        handle.dispose();
+      }
+    });
+  }
+
+  it.each([
+    ['importManuscript', (s: StudioStore) => s.importManuscript(makeFile('next.epub', EPUB_BYTES))],
+    ['openFromBookshelf', (s: StudioStore) => s.openFromBookshelf('next')],
+  ] as const)('keeps %s and the native engine together during overlapping opens', async (key, open) => {
+    let engineTitle = 'Previous';
+    const load = async (name: string) => {
+      if (name === 'bad.epub') throw new Error('Malformed EPUB');
+      engineTitle = 'Next';
+      return makeEpubReport({ title: engineTitle });
+    };
+    const { client, handle, state } = transactionStore('local_native', {
+      loadProjectArchive: async () => makeEpubReport({ title: engineTitle }),
+      importManuscript: load,
+      openFromBookshelf: load,
+    });
+    const hold = holdFirstReply(client, key, () => true);
+    try {
+      await state().connectClient();
+      await state().loadArchive(makeFile('previous.quire', [1]));
+      const opening = open(state());
+      await hold.entered;
+      const overlapping = state().importManuscript(makeFile('bad.epub', [0]));
+      hold.release();
+      await Promise.all([opening, overlapping]);
+      expect(state().structure?.title).toBe(engineTitle);
+    } finally {
+      hold.release();
+      handle.dispose();
+    }
+  });
+
+  it.each([
+    ...WRITES,
+    ['setTypography', (s: StudioStore) => s.updateTypography({ font_size_pt: 16 })],
+    ['setImposition', (s: StudioStore) => s.updateImposition({ sheet_margin_mm: 4 })],
+    ['undo', (s: StudioStore) => s.undo()],
+  ] as const)('does not send %s from the outgoing book to the incoming session', async (key, change) => {
+    const { client, handle, state } = transactionStore('local_native');
+    const hold = holdFirstReply(client, 'importManuscript', (args) => args[0] === 'next.epub');
+    try {
+      await state().connectClient();
+      await state().importManuscript(makeFile('book.epub', EPUB_BYTES));
+      const opening = state().importManuscript(makeFile('next.epub', EPUB_BYTES));
+      await hold.entered;
+      const editing = change(state());
+      await settle();
+      hold.release();
+      await Promise.all([opening, editing]);
+      expect(client[key]).not.toHaveBeenCalled();
+      expect(state().hasUnsavedChanges).toBe(false);
+      await change(state());
+      expect(client[key]).toHaveBeenCalledTimes(1);
+    } finally {
+      hold.release();
+      handle.dispose();
+    }
+  });
+
+  it.each(['saveToBookshelf', 'delete'])('keeps a later undo dirty across native %s', async (key) => {
+    const { client, handle, state, browserDraftStore } = transactionStore('local_native', {
+      saveToBookshelf: async () => ({
+        project_id: 'book', title: 'Book', authors: [], volume_count: 1, total_words: 12,
+        archive_bytes: 128, saved_at_unix: 1, checkpoints: [],
+      }),
+    });
+    const hold = holdFirstReply(key === 'delete' ? browserDraftStore : client, key, () => true);
+    try {
+      await state().connectClient();
+      await state().importManuscript(makeFile('book.epub', EPUB_BYTES));
+      await state().updateTypography({ font_size_pt: 14 }, false);
+      const saving = state().saveToBookshelf();
+      await hold.entered;
+      await state().undo();
+      expect(state().structure?.undo_depth).toBe(0);
+      hold.release();
+      await saving;
+      expect(state().hasUnsavedChanges).toBe(true);
+      state().requestCloseProject();
+      expect(state().pendingReplace?.kind).toBe('close');
+    } finally {
+      hold.release();
+      handle.dispose();
+    }
+  });
+
+  for (const leave of ['Home', 'Open'] as const) {
+    it.each([
+      ['setTypography', 'editBlock'],
+      ['setTypography', 'updateNode'],
+      ['exportProjectArchive', 'editBlock'],
+      ['exportProjectArchive', 'updateNode'],
+    ])(`saves a change during %s followed by %s before ${leave}`, async (first, second) => {
+      let bytes = new Uint8Array([2]);
+      const { client, handle, state, browserDraftStore } = transactionStore('browser_wasm', {
+        exportProjectArchive: async () => bytes,
+      });
+      const early = holdFirstReply(client, first, () => true);
+      const late = holdFirstReply(client, second, () => true);
+      try {
+        await state().connectClient();
+        await state().openFromBookshelf('book');
+        const patching = state().updateTypography({ font_size_pt: 16 }, false);
+        const leaving = leave === 'Home'
+          ? state().requestCloseProject()
+          : state().importManuscript(makeFile('next.epub', EPUB_BYTES));
+        await early.entered;
+        const editing = second === 'editBlock'
+          ? state().editBlock(1, 0, { align: 'right' })
+          : state().updateNode(1, 'Revised');
+        await late.entered;
+        early.release();
+        await settle();
+        expect(state().activeShelfDocId).toBe('book');
+        bytes = new Uint8Array([3]);
+        late.release();
+        await Promise.all([patching, editing, leaving]);
+        await settle();
+        expect(state().activeShelfDocId).not.toBe('book');
+        expect(state().pendingReplace).toBeNull();
+        expect(await browserDraftStore.read('book')).toMatchObject({ bytes });
+      } finally {
+        early.release();
+        late.release();
+        handle.dispose();
+      }
+    });
   }
 
   type Hold = ReturnType<typeof holdFirstReply>;

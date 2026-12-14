@@ -484,7 +484,7 @@ export function createMockClient(
       filenames: [filename],
       skippedVariableCount: 0,
     }),
-    registerCraftAsset: async () => undefined,
+    registerCraftAsset: async () => ({ project_changed: false }),
     getTraces: async () => [],
     dispose: async () => undefined,
   };
