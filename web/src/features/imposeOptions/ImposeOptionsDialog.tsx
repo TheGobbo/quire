@@ -333,7 +333,9 @@ export function ImposeOptionsDialog() {
   const sheetsPerSig = livePreview.preview?.plan.sheets_per_sig.length
     ? livePreview.preview.plan.sheets_per_sig
     : fallbackSheetsPerSig;
-  const totalSheets = sheetsPerSig.reduce((a, b) => a + b, 0) || 1;
+  // A shortcut for one gathering must not inherit blanks from the old binding
+  // or turn a word-count estimate into a permanent sheet count.
+  const minimumSheets = compiledTotalPages ? livePreview.preview?.plan.minimum_sheets ?? 0 : 0;
   const summary = livePreview.preview?.summary ?? volumeSettings?.imposition_summary ?? null;
 
   const focusSewing = useCallback(
@@ -389,7 +391,7 @@ export function ImposeOptionsDialog() {
       if (!imp || !bounds) return;
       const { bookletDisabled } = resolveSigPreset(
         imp,
-        totalSheets,
+        minimumSheets,
         livePreview.fresh,
         bounds.sheets_per_signature.max,
       );
@@ -397,10 +399,7 @@ export function ImposeOptionsDialog() {
         preset === 'standard'
           ? PRESET_STANDARD_SHEETS
           : preset === 'booklet' && !bookletDisabled
-            ? Math.min(
-                bounds.sheets_per_signature.max,
-                Math.max(bounds.sheets_per_signature.min, totalSheets),
-              )
+            ? minimumSheets
             : preset === 'perfect'
               ? PRESET_PERFECT_SHEETS
               : null;
@@ -412,7 +411,7 @@ export function ImposeOptionsDialog() {
         sheets_per_signature: sheetsPerSignature,
       });
     },
-    [imp, bounds, totalSheets, livePreview.fresh, cancelCustomSigs, setCustomSigsInvalid, updateImposition],
+    [imp, bounds, minimumSheets, livePreview.fresh, cancelCustomSigs, setCustomSigsInvalid, updateImposition],
   );
 
   const handleSelectSheetPreset = useCallback(
@@ -531,7 +530,7 @@ export function ImposeOptionsDialog() {
   const sections = buildImposeOptionsSections({
     bounds: effectiveBounds,
     summary,
-    totalSheets,
+    minimumSheets,
     previewFresh: livePreview.fresh,
     uprightSource,
     customSheetForced,

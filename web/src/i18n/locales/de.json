@@ -647,7 +647,7 @@
   "impose.caliperStackSheets": "Blatt im Stapel",
   "impose.caliperStackHeight": "Stapelhöhe",
   "impose.caliperStackRange": "{mm} mm / Blatt liegt außerhalb von {min} bis {max} mm",
-  "impose.sigPresetsBookletLimit": "Einzelheft unterstützt höchstens 64 Bogen (dieses Buch hat {sheets}).",
+  "impose.sigPresetsBookletLimit": "Ein Einzelheft fasst bis zu {max} Bogen. Diese Auswahl benötigt {sheets}.",
   "impose.presetStandard": "Standard",
   "impose.presetBooklet": "Einzelheft",
   "impose.presetPerfect": "Klebebindung",

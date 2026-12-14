@@ -174,6 +174,7 @@ pub(crate) fn book_print_warnings(
     warnings.extend(super::imposition_plan_structured_warnings(
         total_pages,
         spec,
+        plan,
     ));
     warnings.extend(super::sheet_orientation_mismatch_structured_warning(
         spec,

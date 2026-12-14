@@ -48,7 +48,7 @@ function buildTestSections(uprightSource = true) {
   return buildImposeOptionsSections({
     bounds,
     summary: null,
-    totalSheets: 8,
+    minimumSheets: 8,
     previewFresh: true,
     uprightSource,
     customSheetForced: false,
@@ -205,6 +205,20 @@ describe('Impose Options presets, snapping, and section contracts', () => {
       resolveSigPreset(def, bounds.sheets_per_signature.max + 1, true, bounds.sheets_per_signature.max)
         .bookletDisabled,
     ).toBe(true);
+  });
+
+  it('matches only the minimum unpadded booklet and rejects stale or unknown counts', () => {
+    const max = bounds.sheets_per_signature.max;
+    const def = defaultSpec();
+    for (let sheets = 1; sheets <= max; sheets++) {
+      const imp = { ...def, sheets_per_signature: sheets };
+      expect(resolveSigPreset(imp, sheets, true, max).activePreset).toBe('booklet');
+      expect(resolveSigPreset(imp, sheets, false, max).bookletDisabled).toBe(true);
+      expect(resolveSigPreset(imp, 0, true, max).bookletDisabled).toBe(true);
+      expect(resolveSigPreset(imp, sheets - 1, true, max).activePreset).not.toBe('booklet');
+      expect(resolveSigPreset({ ...imp, custom_signatures: [sheets] }, sheets, true, max).activePreset)
+        .toBe('custom');
+    }
   });
 
   it("snaps creep to the field's 0.001 mm and rounds both pages of a bifolium alike", () => {

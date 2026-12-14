@@ -76,6 +76,7 @@ describe('Signatures Map QOptionsSheet settings contract', () => {
   it('maps 1-based sheet numbers to their owning 1-based signature', () => {
     const plan = {
       sheets_per_sig: [4, 3, 2],
+      minimum_sheets: 8,
       total_sheets: 9,
       logical_pages: 32,
       padded_pages: 36,

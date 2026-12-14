@@ -1,9 +1,66 @@
-use super::synthetic_pdf;
+use super::{
+    ImpositionFormat, ImpositionPreviewQuery, ImpositionSpec, plan_signatures_for_document,
+    preview_imposition, synthetic_pdf,
+};
 use quire_core::command::{CoreCommand, CoreOutput, ExportTestPrintArgs, ImposePdfArgs};
 use quire_core::diagnostics::{StructuredWarning, WarningCode, WarningDetail};
 use quire_core::model::NodeId;
 use quire_core::session::{ImpositionPatch, QuireSession};
 use quire_core::structure::PhysicalSplitSpec;
+
+#[test]
+fn one_gathering_uses_only_the_sheets_required_by_selected_pages_and_flyleaves() {
+    use ImpositionFormat::{Folio, Octavo, Quarto, Sextodecimo};
+    for format in [Folio, Quarto, Octavo, Sextodecimo] {
+        let pps = format.pages_per_sheet();
+        for count in [1, 2, 4, 5, 63, 64, 65] {
+            for surplus in [0, 1, pps - 1] {
+                let pages = count * pps - surplus;
+                for uniform_signatures in [false, true] {
+                    for custom_signatures in [None, Some(vec![8, 8]), Some(vec![64, 1])] {
+                        let mut spec = ImpositionSpec {
+                            format,
+                            uniform_signatures,
+                            custom_signatures,
+                            page_range: Some(format!("3-{}", pages + 2)),
+                            ..Default::default()
+                        };
+                        let total = pages + 9;
+                        for (front, back) in [(0, 0), (1, 2), (3, 1)] {
+                            spec.front_flyleaves = front;
+                            spec.back_flyleaves = back;
+                            let occupied = pages + 2 * (front + back);
+                            let plan = plan_signatures_for_document(total, &spec);
+                            let needed = plan.minimum_sheets;
+                            assert!(needed <= plan.total_sheets);
+                            assert!((needed - 1) * pps < occupied && occupied <= needed * pps);
+                            let preview = preview_imposition(
+                                &spec,
+                                &ImpositionPreviewQuery {
+                                    logical_pages: Some(total),
+                                    ..Default::default()
+                                },
+                            )
+                            .unwrap();
+                            assert_eq!(preview.plan, plan);
+                            if needed <= quire_core::model::MAX_SHEETS_PER_SIGNATURE {
+                                let booklet = ImpositionSpec {
+                                    sheets_per_signature: needed,
+                                    custom_signatures: None,
+                                    ..spec.clone()
+                                };
+                                let single = plan_signatures_for_document(total, &booklet);
+                                assert_eq!(single.sheets_per_sig, [needed]);
+                                assert!(single.blank_pages < pps);
+                                assert_eq!(single.blank_pages + occupied, single.padded_pages);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
 
 fn print_reports(session: &mut QuireSession) -> Vec<Vec<StructuredWarning>> {
     let mut reports = vec![session.compile_and_inspect(1).unwrap().structured_warnings];

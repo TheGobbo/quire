@@ -647,7 +647,7 @@
   "impose.caliperStackSheets": "Sheets in stack",
   "impose.caliperStackHeight": "Stack thickness",
   "impose.caliperStackRange": "{mm} mm / sheet is outside {min} to {max} mm",
-  "impose.sigPresetsBookletLimit": "Single Booklet needs 64 sheets or fewer (this book has {sheets}).",
+  "impose.sigPresetsBookletLimit": "Single Booklet fits up to {max} sheets. This selection needs {sheets}.",
   "impose.presetStandard": "Standard",
   "impose.presetBooklet": "Single Booklet",
   "impose.presetPerfect": "Perfect Bound",

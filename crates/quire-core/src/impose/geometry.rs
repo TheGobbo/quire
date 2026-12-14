@@ -1060,6 +1060,7 @@ pub fn preview_imposition(
                 back_flyleaf_pages: spec.back_flyleaves.min(MAX_FLYLEAVES) * 2,
                 leading_blank_pages: 0,
                 trailing_blank_pages: fallback_sheets * pps,
+                minimum_sheets: 0,
                 total_sheets: fallback_sheets,
                 sheets_per_sig: vec![fallback_sheets],
             }

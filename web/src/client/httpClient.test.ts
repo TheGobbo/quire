@@ -405,6 +405,7 @@ describe('LocalHttpQuireClient', () => {
         leading_blank_pages: 0,
         trailing_blank_pages: 0,
         sheets_per_sig: [1],
+        minimum_sheets: 1,
         total_sheets: 1,
         pages_per_sheet: 4,
       },

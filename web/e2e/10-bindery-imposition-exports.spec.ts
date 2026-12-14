@@ -515,6 +515,35 @@ test('the signature map and PDF sidebar reveal the current gathering without fol
   await expect(last).toBeInViewport({ ratio: 1 });
 });
 
+test('Single Booklet removes custom padding even when Uniform was on and the old plan exceeds the booklet limit', async ({ page }) => {
+  const id = (name: string) => page.getByTestId(name);
+  await openStudio(page);
+  const pdf = buildSamplePdf({ pages: 17, title: 'One Gathering' });
+  await importPdfFromWelcome(page, 'booklet.pdf', pdf, 'One Gathering');
+  await expect(id('imposed-sheet-stage')).toBeVisible();
+  await id('status-open-signatures-map').click();
+  await id('sig-dialog-uniform-sigs').click();
+  await expect(id('sig-dialog-uniform-sigs')).toBeChecked();
+  await id('signatures-dialog').getByRole('button', { name: 'Close' }).click();
+  await id('ribbon-impose-options').click();
+  await openOptionsSection(page, 'signatures', 'impose-options-dialog');
+  await setField(page, 'input-custom-signatures', '64, 1');
+  const telemetry = () => page.evaluate(() => window.__quireAgent.getCraftTelemetry());
+  await expect.poll(telemetry).toMatchObject({ sheets: 65, signatures: 2 });
+  await id('select-sig-preset').click();
+  const booklet = page.getByRole('option', { name: 'Single Booklet' });
+  await expect(booklet).toBeEnabled();
+  await booklet.click();
+  await expect(id('select-sig-preset')).toContainText('Single Booklet');
+  await expect(id('input-custom-signatures')).toHaveValue('');
+  await expect(id('input-sheets-per-sig')).toHaveValue('5');
+  await expect.poll(telemetry).toMatchObject({ sheets: 5, blanks: 3, signatures: 1 });
+  await id('impose-options-open-signatures-map').click();
+  await expect(id('sig-dialog-uniform-sigs')).toBeChecked();
+  await expect(id('sig-dialog-row-1')).toContainText('1–17');
+  await expect(id('sig-dialog-row-2')).toHaveCount(0);
+});
+
 test('blank-only signatures have a Sheets target but no source spread', async ({ page }) => {
   const id = (name: string) => page.getByTestId(name);
   await openStudio(page);

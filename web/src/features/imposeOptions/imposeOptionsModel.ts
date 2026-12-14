@@ -152,7 +152,7 @@ export function gatheringMode(
 /** Resolves the named gathering preset matching the current signature settings. */
 export function resolveSigPreset(
   imp: Pick<ImpositionSpec, 'custom_signatures' | 'sheets_per_signature'>,
-  totalSheets: number,
+  minimumSheets: number,
   previewFresh: boolean,
   sheetsMax: number,
 ): {
@@ -161,14 +161,9 @@ export function resolveSigPreset(
   bookletDisabled: boolean;
 } {
   const hasCustom = hasCustomSignatures(imp);
-  const bookletUnsupported = totalSheets > sheetsMax;
-  const bookletDisabled = !previewFresh || bookletUnsupported;
-  const isBooklet =
-    previewFresh &&
-    !hasCustom &&
-    !bookletUnsupported &&
-    totalSheets > 1 &&
-    imp.sheets_per_signature >= totalSheets;
+  const bookletUnsupported = minimumSheets > sheetsMax;
+  const bookletDisabled = !previewFresh || minimumSheets < 1 || bookletUnsupported;
+  const isBooklet = !bookletDisabled && !hasCustom && imp.sheets_per_signature === minimumSheets;
   const isStandard = !hasCustom && imp.sheets_per_signature === PRESET_STANDARD_SHEETS && !isBooklet;
   const isPerfect = !hasCustom && imp.sheets_per_signature === PRESET_PERFECT_SHEETS && !isBooklet;
   const activePreset: SigPresetId = isStandard

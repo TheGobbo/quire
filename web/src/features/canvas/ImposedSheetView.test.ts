@@ -89,6 +89,7 @@ describe('ImposedSheetView Back toggle behavior', () => {
         imposedOutput: {
           pdfBytes: new Uint8Array([0x25, 0x50, 0x44, 0x46]),
           plan: {
+            minimum_sheets: 3,
             total_sheets: totalSheets,
             pages_per_sheet: 4,
             logical_pages: 12,
