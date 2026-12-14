@@ -2,6 +2,7 @@ import { expect, type Locator, type Page, test } from './test';
 import { buildSampleEpub } from './fixtures';
 import {
   importEpubFromWelcome,
+  openOptionsSection,
   openStudio,
   revealTreeRow,
   settleEdit,
@@ -330,6 +331,44 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
       await expect(page.locator('html')).toHaveAttribute('data-theme', scheme);
       await expectCleanAudit(page, `Quarto front and back, ${scheme}`);
     }
+  });
+
+  test('selected pages keep their source numbers from the estimated map through imposition', async ({ page }) => {
+    const id = (key: string) => page.getByTestId(key);
+    await openStudio(page);
+    await importEpubFromWelcome(page, 'range.epub', SAMPLE_EPUB, 'The Close Book Test');
+    const bookPages = await id('status-telemetry').getAttribute('data-quire-status-pages');
+    await id('ribbon-tab-impose').click();
+    await id('ribbon-impose-options').click();
+    await openOptionsSection(page, 'signatures', 'impose-options-dialog');
+    await id('input-page-range').fill('7-8, 3, 5-6');
+    await id('input-page-range').press('Enter');
+    await id('impose-options-dialog').getByRole('button', { name: 'Close' }).click();
+
+    await id('ribbon-tab-edit').click();
+    await id('ribbon-book-pages').click();
+    await expect(id('book-pages-footer-metrics')).toContainText(`~${bookPages} pp`);
+    await id('book-pages-close').click();
+
+    const expectSourceOrder = async () => {
+      const row = id('sig-dialog-row-1');
+      await expect(row).toContainText('pp. 7–8, 3, 5–6');
+      const slots = row.locator('[data-q-tip^="Page "]');
+      for (const [index, source] of [7, 8, 3, 5, 6].entries()) {
+        await expect(slots.nth(index)).toHaveAttribute('data-q-tip', `Page ${source}`);
+      }
+    };
+    await id('view-mode-spread').click();
+    await id('btn-open-test-print').click();
+    await id('test-print-open-signatures-map').click();
+    await expect(id('sig-dialog-estimated-badge')).toBeVisible();
+    await expectSourceOrder();
+
+    await id('sig-dialog-jump-1').click();
+    await expect(id('imposed-sheet-stage')).toBeVisible({ timeout: 40_000 });
+    await id('status-open-signatures-map').click();
+    await expectSourceOrder();
+    await expect(id('sig-dialog-estimated-badge')).toHaveCount(0);
   });
 
   test('Signatures Map opens from the ribbon and from the Status Bar on Spread view; Guides hide non-printing guides', async ({
