@@ -95,7 +95,7 @@ describe('QToastStack DOM placement', () => {
     expect(stack!.style.getPropertyValue('--q-toast-lift')).toBeTruthy();
   });
 
-  it('falls back to docking over the lower body edge for multiple notices or a full footer', () => {
+  it('keeps the active footer clear when an inert sheet follows its dialog in the DOM', async () => {
     const dialog = document.createElement('div');
     dialog.setAttribute('data-q-slot', 'dialog');
     setBox(dialog, 240, 80, 800, 680);
@@ -113,6 +113,18 @@ describe('QToastStack DOM placement', () => {
     footer.append(fullRowBtn);
     dialog.appendChild(footer);
     document.body.appendChild(dialog);
+
+    const workspace = document.createElement('div');
+    workspace.setAttribute('inert', '');
+    const sheet = document.createElement('div');
+    sheet.setAttribute('data-q-slot', 'dialog');
+    setBox(sheet, 0, 0, 1280, 800);
+    const sheetBody = document.createElement('div');
+    sheetBody.setAttribute('data-q-dialog-body', '');
+    setBox(sheetBody, 0, 60, 1280, 740);
+    sheet.append(sheetBody);
+    workspace.append(sheet);
+    document.body.append(workspace);
 
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
       this: HTMLElement,
@@ -136,10 +148,13 @@ describe('QToastStack DOM placement', () => {
     expect(stack).not.toBeNull();
     expect(stack!.hasAttribute('data-q-toast-docked')).toBe(true);
     expect(stack!.hasAttribute('data-q-toast-lane')).toBe(false);
-    // Seated just above the footer top (700) in an 800px viewport.
-    expect(Number.parseFloat(stack!.style.getPropertyValue('--q-toast-lift'))).toBeGreaterThanOrEqual(
-      100,
-    );
+    const lift = () => Number.parseFloat(stack!.style.getPropertyValue('--q-toast-lift'));
+    // The footer starts at 700 in an 800px viewport.
+    expect(lift()).toBeGreaterThanOrEqual(100);
+    workspace.removeAttribute('inert');
+    await vi.waitFor(() => expect(lift()).toBeLessThan(100));
+    workspace.setAttribute('inert', '');
+    await vi.waitFor(() => expect(lift()).toBeGreaterThanOrEqual(100));
   });
 
   it('clears only carried, non-actionable successes when a new dialog has no spare footer room', () => {

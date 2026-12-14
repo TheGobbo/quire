@@ -438,9 +438,9 @@ function useToastPlacement(
     };
     const update = (force = false) => {
       frame = 0;
-      // Dialogs mount in stacking order, so the last shown one is the modal the pointer can reach.
+      // A sheet behind the active dialog can come later in the DOM and still have a box.
       const dialog = Array.from(document.querySelectorAll<HTMLElement>('[data-q-slot="dialog"]'))
-        .filter(shownBox)
+        .filter((node) => !node.closest('[inert]') && shownBox(node))
         .at(-1);
       // Modal sheets are dialogs and hold the stack; non-modal bottom sheets and bottom bars that
       // mark themselves `data-q-toast-clear` (the tutorial strip and phone dock) lift the stack,
@@ -604,7 +604,7 @@ function useToastPlacement(
     // Dialogs and bottom sheets open, close, and change height while a notice is shown. Most of
     // these mutations change nothing the stack reads, and update() returns before any write.
     const observer = new MutationObserver(schedule);
-    observer.observe(document.body, { childList: true, subtree: true });
+    observer.observe(document.body, { childList: true, subtree: true, attributeFilter: ['inert'] });
     window.addEventListener('resize', schedule);
     document.addEventListener('animationend', onDialogMotionEnd, true);
     document.addEventListener('transitionend', onDialogMotionEnd, true);
