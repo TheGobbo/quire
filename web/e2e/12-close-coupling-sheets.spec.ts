@@ -478,7 +478,7 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     // Navigation and the guide's own controls only: no button does a step's task for the learner.
     const dockButtons = () =>
       dock.locator('button').evaluateAll((els) => els.map((el) => el.getAttribute('data-testid')));
-    expect(await dockButtons()).toEqual([
+    await expect.poll(dockButtons).toEqual([
       'tutorial-step-button',
       'tutorial-expand',
       'tutorial-close',

@@ -27,6 +27,7 @@ export async function openStudio(
  * on the empty shell, which has no Ribbon.
  */
 export async function openAssetsFromPalette(page: Page) {
+  await expect(page.locator('[data-quire-studio]')).toBeVisible();
   await page.keyboard.press('Control+k');
   await expect(page.getByTestId('command-palette')).toBeVisible();
   await page.getByTestId('command-palette-input').fill('assets');
@@ -219,6 +220,8 @@ export async function importEpubFromWelcome(
   });
   if (expectedTitle) {
     await expect(page.getByTestId('project-title')).toHaveText(expectedTitle, { timeout: 30_000 });
+    // The busy card appears only after a delay. A hidden card alone can mean the import just started.
+    await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-busy', '', { timeout: 30_000 });
     await expect(page.getByTestId('busy-overlay')).toBeHidden({ timeout: 30_000 });
   }
 }

@@ -19,6 +19,7 @@ async function auditLayout(page: Page): Promise<AuditReport> {
 
 async function expectCleanAudit(page: Page, context: string) {
   await expect(page.getByTestId('busy-overlay')).toBeHidden({ timeout: 30_000 });
+  await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-busy', '', { timeout: 30_000 });
   const report = await auditLayout(page);
   expect(report.clippedControls, `${context} clipped`).toEqual([]);
   expect(report.horizontalOverflows, `${context} overflow`).toEqual([]);
