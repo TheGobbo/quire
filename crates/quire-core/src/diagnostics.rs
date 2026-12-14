@@ -149,10 +149,6 @@ pub struct BookDiagnostics {
     /// Machine-readable counterpart to `warnings` with stable `WarningCode` tags.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub structured_warnings: Vec<StructuredWarning>,
-    // Largest raster area in the typeset frames or imported PDF, saturated at u32::MAX.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts-rs", ts(optional))]
-    pub max_raster_pixels: Option<u32>,
 }
 
 impl BookDiagnostics {
@@ -687,10 +683,6 @@ pub fn analyze_document(
         short_trailing_pages,
         widows_and_orphans,
         image_warnings,
-        max_raster_pixels: page_summaries
-            .iter()
-            .filter_map(|p| p.max_raster_pixels)
-            .max(),
         signature_plan,
         signature_overflow_pages,
         warnings,
@@ -762,7 +754,6 @@ pub fn analyze_pdf_document(
         short_trailing_pages: Vec::new(),
         widows_and_orphans: Vec::new(),
         image_warnings: Vec::new(),
-        max_raster_pixels: pdf_info.max_raster_pixels,
         signature_plan,
         signature_overflow_pages,
         warnings,
@@ -959,11 +950,9 @@ fn detect_line_overflows_from_summaries(
     }
 }
 
-#[derive(Default)]
 struct PageFrameSummary {
     has_any_text: bool,
     has_visual: bool,
-    max_raster_pixels: Option<u32>,
     body_lines: Vec<LineBox>,
 }
 
@@ -1338,18 +1327,23 @@ fn extract_page_summary(
     observe: &mut impl FnMut(&typst::text::TextItem),
 ) -> PageFrameSummary {
     let mut spans: Vec<(f64, f64, f64, &str)> = Vec::new();
-    let mut summary = PageFrameSummary::default();
+    let mut has_any_text = false;
+    let mut has_visual = false;
     collect_page_summary_items(
         frame,
         Transform::identity(),
         min_y_pt,
         max_y_pt,
-        &mut summary,
+        &mut has_any_text,
+        &mut has_visual,
         &mut spans,
         observe,
     );
-    summary.body_lines = group_spans_into_lines(spans);
-    summary
+    PageFrameSummary {
+        has_any_text,
+        has_visual,
+        body_lines: group_spans_into_lines(spans),
+    }
 }
 
 fn measure_lines_in_range(
@@ -1387,12 +1381,14 @@ fn measure_page_body_lines(
     measure_lines_in_range(&summary.body_lines, layout, min_y_pt, max_y_pt)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn collect_page_summary_items<'a>(
     frame: &'a Frame,
     transform: Transform,
     min_y_pt: f64,
     max_y_pt: f64,
-    summary: &mut PageFrameSummary,
+    has_any_text: &mut bool,
+    has_visual: &mut bool,
     out: &mut Vec<(f64, f64, f64, &'a str)>,
     observe: &mut impl FnMut(&typst::text::TextItem),
 ) {
@@ -1406,24 +1402,20 @@ fn collect_page_summary_items<'a>(
                     child,
                     min_y_pt,
                     max_y_pt,
-                    summary,
+                    has_any_text,
+                    has_visual,
                     out,
                     observe,
                 );
             }
-            FrameItem::Image(image, _, _) => {
-                summary.has_visual = true;
-                if let typst::visualize::ImageKind::Raster(raster) = image.kind() {
-                    let pixels = raster.width().saturating_mul(raster.height());
-                    summary.max_raster_pixels = summary.max_raster_pixels.max(Some(pixels));
-                }
+            FrameItem::Image(_, _, _) | FrameItem::Shape(_, _) => {
+                *has_visual = true;
             }
-            FrameItem::Shape(_, _) => summary.has_visual = true,
             FrameItem::Text(text) => {
                 if text.text.trim().is_empty() {
                     continue;
                 }
-                summary.has_any_text = true;
+                *has_any_text = true;
                 observe(text);
                 let y = local.ty.to_pt();
                 if y >= min_y_pt && y <= max_y_pt {
@@ -1750,7 +1742,6 @@ mod tests {
             short_trailing_pages: Vec::new(),
             widows_and_orphans: Vec::new(),
             image_warnings: Vec::new(),
-            max_raster_pixels: None,
             signature_plan: plan.clone(),
             signature_overflow_pages: compute_signature_overflow_pages(&plan),
             warnings: Vec::new(),

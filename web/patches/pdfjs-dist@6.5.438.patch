@@ -1,0 +1,41 @@
+diff --git a/build/pdf.mjs b/build/pdf.mjs
+index b3300439a5c0e7ef36c13d19794d172326169e24..0224d9cd3680db558ef1b6ea9e1d057fdf78ff37 100644
+--- a/build/pdf.mjs
++++ b/build/pdf.mjs
+@@ -17421,6 +17421,10 @@ class WorkerTransport {
+       delete pdfInfo.htmlForXfa;
+       loadingTask._capability.resolve(new PDFDocumentProxy(pdfInfo, this));
+     });
++    // Quire: notify the owner of this document, even when it shares a PDFWorker.
++    messageHandler.on("ImageSizeLimit", pageIndex => {
++      loadingTask.onImageSizeLimit?.(pageIndex);
++    });
+     messageHandler.on("DocException", ex => {
+       loadingTask._capability.reject(wrapReason(ex));
+     });
+diff --git a/build/pdf.worker.mjs b/build/pdf.worker.mjs
+index e33f30991d4e81617c2fec43e4eec96de095a39d..da8315c829183d206d3f70ea24b8bd70158a2c50 100644
+--- a/build/pdf.worker.mjs
++++ b/build/pdf.worker.mjs
+@@ -34599,6 +34599,8 @@ class PartialEvaluator {
+       return;
+     }
+     if (maxImageSize !== -1 && w * h > maxImageSize) {
++      // Quire: render() can succeed even when the page has lost an image.
++      this.handler.send("ImageSizeLimit", this.pageIndex);
+       const msg = "Image exceeded maximum allowed size and was removed.";
+       if (!ignoreErrors) {
+         throw new Error(msg);
+diff --git a/types/src/display/api.d.ts b/types/src/display/api.d.ts
+index 6ea28a65b05845ceff91cfcd1c061a8223ba1d76..d0a65bd67289d7beeed8c3805ca4eea648db8d3e 100644
+--- a/types/src/display/api.d.ts
++++ b/types/src/display/api.d.ts
+@@ -866,6 +866,8 @@ export class PDFDocumentLoadingTask {
+      * @type {Function}
+      */
+     onProgress: Function;
++    /** Quire: zero-based page index when the worker skips a raster for maxImageSize. */
++    onImageSizeLimit?: (pageIndex: number) => void;
+     /**
+      * Promise for document loading task completion.
+      * @type {Promise<PDFDocumentProxy>}

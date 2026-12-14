@@ -168,48 +168,6 @@ fn a5_pages(count: usize) -> Vec<SyntheticPage> {
 }
 
 #[test]
-fn raster_extent_uses_image_headers_without_decoding_or_changing_pdf_streams() {
-    let source = build_synthetic_pdf(&SyntheticPdfOpts {
-        pages: a5_pages(1),
-        title: None,
-        title_utf16be: false,
-        author: None,
-        rtl_viewer: false,
-        indirect_contents_array: false,
-    });
-    assert_eq!(
-        inspect_pdf(&source, None).unwrap().info.max_raster_pixels,
-        None
-    );
-    let mut doc = Document::load_mem(&source).unwrap();
-    let height = doc.add_object(4_000);
-    let image = doc.add_object(Object::Name(b"Image".to_vec()));
-    for (subtype, width, expected) in [
-        (Object::Name(b"Form".to_vec()), 99_999_i64, None),
-        (Object::Reference(image), -1, None),
-        (Object::Reference(image), 4_001, Some(16_004_000)),
-        (Object::Reference(image), 32, Some(16_004_000)),
-        (Object::Reference(image), i64::MAX, Some(u32::MAX)),
-    ] {
-        doc.add_object(Stream::new(
-            dictionary! {
-                "Type" => "XObject", "Subtype" => subtype,
-                "Width" => width, "Height" => height,
-            },
-            Vec::new(),
-        ));
-        let mut bytes = Vec::new();
-        doc.save_to(&mut bytes).unwrap();
-        let mut session = QuireSession::new();
-        let report = session.import_pdf(None, bytes.clone()).unwrap();
-        assert_eq!(report.pdf_source.unwrap().max_raster_pixels, expected);
-        let diag = session.compile_and_inspect(1).unwrap();
-        assert_eq!(diag.max_raster_pixels, expected);
-        assert_eq!(session.compiled_pdf(1), Some(bytes.as_slice()));
-    }
-}
-
-#[test]
 fn import_pdf_imposes_roundtrips_archive_and_supports_undo_redo() {
     let pdf_bytes = build_synthetic_pdf(&SyntheticPdfOpts {
         pages: a5_pages(16),

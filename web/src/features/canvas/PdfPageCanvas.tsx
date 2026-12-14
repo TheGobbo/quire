@@ -11,7 +11,8 @@ async function loadPdfJs() {
     pdfjsPromise = (async () => {
       const [pdfjs, workerUrlMod] = await Promise.all([
         import('pdfjs-dist'),
-        import('pdfjs-dist/build/pdf.worker.min.mjs?url'),
+        // Bundle the patched worker as a module so it matches the document API.
+        import('pdfjs-dist/build/pdf.worker.mjs?worker&url'),
       ]);
       pdfjs.GlobalWorkerOptions.workerSrc = workerUrlMod.default;
       return pdfjs;
@@ -31,6 +32,7 @@ export function usePdfDocument(pdfBytes: Uint8Array | null) {
     doc: PDFDocumentProxy | null;
     numPages: number;
     error: string | null;
+    skippedImagePages?: ReadonlySet<number>;
   } | null>(null);
 
   useEffect(() => {
@@ -57,6 +59,16 @@ export function usePdfDocument(pdfBytes: Uint8Array | null) {
           void task.destroy();
           return;
         }
+        // A render can succeed without an oversized image. The worker reports
+        // the actual omission, including inline images and rasterized SVGs.
+        task.onImageSizeLimit = (index) => {
+          if (cancelled) return;
+          const page = index + 1;
+          setLoaded((current) => {
+            if (current?.doc !== loadedDoc || current.skippedImagePages?.has(page)) return current;
+            return { ...current, skippedImagePages: new Set(current.skippedImagePages).add(page) };
+          });
+        };
         setLoaded({ source: pdfBytes, doc: loadedDoc, numPages: loadedDoc.numPages, error: null });
       } catch (err) {
         if (!cancelled) {
@@ -81,9 +93,9 @@ export function usePdfDocument(pdfBytes: Uint8Array | null) {
   }, [pdfBytes, maxImageSize]);
 
   if (!pdfBytes || loaded?.source !== pdfBytes) {
-    return { doc: null, numPages: 0, error: null };
+    return { doc: null, numPages: 0, error: null, skippedImagePages: undefined };
   }
-  return { doc: loaded.doc, numPages: loaded.numPages, error: loaded.error };
+  return loaded;
 }
 
 export const PdfPageCanvas = memo(function PdfPageCanvas({

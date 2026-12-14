@@ -4,6 +4,9 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+patchedDependencies:
+  pdfjs-dist@6.5.438: 5912c947450d1054d9cb43583efdad3cc0ae09333fa335a1f4492cacfce31612
+
 importers:
 
   .:
@@ -15,8 +18,8 @@ importers:
         specifier: 0.1.0-beta.17
         version: 0.1.0-beta.17(@types/react@19.3.3)(@ui-sdk/core@0.1.0-beta.17)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       pdfjs-dist:
-        specifier: ^6.5.438
-        version: 6.5.438
+        specifier: 6.5.438
+        version: 6.5.438(patch_hash=5912c947450d1054d9cb43583efdad3cc0ae09333fa335a1f4492cacfce31612)
       react:
         specifier: ^19.3.1
         version: 19.3.1
@@ -2067,7 +2070,7 @@ snapshots:
 
   path-key@3.1.1: {}
 
-  pdfjs-dist@6.5.438:
+  pdfjs-dist@6.5.438(patch_hash=5912c947450d1054d9cb43583efdad3cc0ae09333fa335a1f4492cacfce31612):
     optionalDependencies:
       '@napi-rs/canvas': 1.2.0
 

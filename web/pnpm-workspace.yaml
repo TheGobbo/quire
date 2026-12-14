@@ -3,3 +3,7 @@ minimumReleaseAgeExclude:
   - '@vitest/mocker@5.1.2'
   - '@vitest/spy@5.1.2'
   - vitest@5.1.2
+patchedDependencies:
+  # PDF.js resolves a render even when it drops an image. Recheck the worker
+  # notification with the oversized-images suite when updating this pin.
+  pdfjs-dist@6.5.438: patches/pdfjs-dist@6.5.438.patch

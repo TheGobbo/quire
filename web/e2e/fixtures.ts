@@ -199,7 +199,7 @@ export function buildSampleEpub(opts?: {
   const png = buildSamplePng(96, 96);
 
   const manifestItems: string[] = [
-    `<item id="plate" href="${imageFilename}" media-type="image/png"/>`,
+    `<item id="plate" href="${imageFilename}" media-type="${imageFilename.endsWith('.svg') ? 'image/svg+xml' : 'image/png'}"/>`,
   ];
   const spineItems: string[] = [];
   const entries: ZipEntry[] = [
@@ -337,7 +337,7 @@ export function buildSamplePdf(opts?: {
   author?: string;
   rtl?: boolean;
   /** A solid, compressed grayscale image on the first page. */
-  scan?: { width: number; height: number };
+  scan?: { width: number; height: number; inline?: boolean };
 }): Buffer {
   const pageCount = Math.max(1, opts?.pages ?? 16);
   const widthPt = ((opts?.widthMm ?? 148) * 72) / 25.4;
@@ -354,7 +354,11 @@ export function buildSamplePdf(opts?: {
   // 5 .. 4 + pageCount: Page objects
   // 5 + pageCount .. 4 + 2*pageCount: Content stream objects
   const scan = opts?.scan;
-  const scanResource = scan ? ` /XObject << /Scan ${5 + 2 * pageCount} 0 R >>` : '';
+  const scanResource = scan && !scan.inline ? ` /XObject << /Scan ${5 + 2 * pageCount} 0 R >>` : '';
+  const scanData = scan ? deflateSync(Buffer.alloc(scan.width * scan.height, 96)) : null;
+  const scanOp = scan?.inline && scanData
+    ? `BI /W ${scan.width} /H ${scan.height} /BPC 8 /CS /G /F [/AHx /Fl] ID\n${scanData.toString('hex')}>\nEI`
+    : '/Scan Do';
   const objects: string[] = [];
   const kidsRefs = Array.from({ length: pageCount }, (_, i) => `${5 + i} 0 R`).join(' ');
   const viewerPrefs = rtl ? ' /ViewerPreferences << /Direction /R2L >>' : '';
@@ -375,17 +379,16 @@ export function buildSamplePdf(opts?: {
   }
   for (let i = 0; i < pageCount; i++) {
     const labelY = Math.max(48, heightPt - 96).toFixed(1);
-    const paint = scan && i === 0 ? 'q 200 0 0 200 48 80 cm /Scan Do Q\n' : '';
+    const paint = scan && i === 0 ? `q 200 0 0 200 48 80 cm ${scanOp} Q\n` : '';
     const stream = `${paint}BT /F1 20 Tf 48 ${labelY} Td (${escapePdfLiteral(title)} - Page ${i + 1}) Tj ET\n`;
     const byteLen = Buffer.byteLength(stream, 'latin1');
     objects.push(`<< /Length ${byteLen} >>\nstream\n${stream}endstream`);
   }
-  if (scan) {
-    const data = deflateSync(Buffer.alloc(scan.width * scan.height, 96));
+  if (scan && !scan.inline && scanData) {
     objects.push(
       `<< /Type /XObject /Subtype /Image /Width ${scan.width} /Height ${scan.height} ` +
-      `/ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode /Length ${data.length} >>\n` +
-      `stream\n${data.toString('latin1')}\nendstream`,
+      `/ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode /Length ${scanData.length} >>\n` +
+      `stream\n${scanData.toString('latin1')}\nendstream`,
     );
   }
 

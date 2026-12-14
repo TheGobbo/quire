@@ -123,7 +123,7 @@ export function ImposedSheetView() {
   const [dismissedScaleKey, setDismissedScaleKey] = useState<string | null>(null);
   const zoomState = useFitZoom();
   const scrollStageRef = useRef<HTMLDivElement | null>(null);
-  const { doc, numPages, error: pdfError } = usePdfDocument(imposedOutput?.pdfBytes ?? null);
+  const { doc, numPages, error: pdfError, skippedImagePages } = usePdfDocument(imposedOutput?.pdfBytes ?? null);
   const sheetSize = usePdfPageSize(doc) ?? A4_LANDSCAPE_PT;
   const clampedIdx = Math.max(0, Math.min(numPages - 1, activeSheetIndex));
   const plan = imposedOutput?.plan ?? diagnostics?.signature_plan ?? null;
@@ -142,10 +142,8 @@ export function ImposedSheetView() {
     duplexMode,
   });
   // Front and back together whenever showing both costs neither side any scale.
-  const pair =
-    arrangement === 'single'
-      ? null
-      : sheetSidePages(clampedIdx, totalSheets, numPages, duplexMode, reverseManualBacks);
+  const sheetSides = sheetSidePages(clampedIdx, totalSheets, numPages, duplexMode, reverseManualBacks);
+  const pair = arrangement === 'single' ? null : sheetSides;
 
   // First show waits for the explicit Impose Sheets action. After the book has sheets once,
   // losing them (an invalidating setting, undo) re-imposes without asking again.
@@ -277,16 +275,22 @@ export function ImposedSheetView() {
     .join(' ');
   const canSwitchSide = duplexMode === 'duplex' || duplexMode === 'manual_duplex';
   // The back shows as printed, the way the PDF holds it, never turned upright.
-  const shownSides: { side: 'front' | 'back'; idx: number }[] = pair
+  const sheetFaces: { side: 'front' | 'back'; idx: number }[] = sheetSides
     ? [
-        { side: 'front', idx: pair.front },
-        { side: 'back', idx: pair.back },
+        { side: 'front', idx: sheetSides.front },
+        { side: 'back', idx: sheetSides.back },
       ]
     : [{ side, idx: clampedIdx }];
+  const shownSides = pair ? sheetFaces : [{ side, idx: clampedIdx }];
+  // Scope the notice to the physical sheet. Its own height can change whether
+  // both sides fit, so tying it to the arrangement would make the stage flicker.
+  const skippedSides = sheetFaces
+    .filter(({ idx }) => skippedImagePages?.has(idx + 1))
+    .map((face) => t(face.side === 'front' ? 'canvas.sheetFront' : 'canvas.sheetBack'));
 
   return (
     <>
-      <PdfPreviewNotice />
+      <PdfPreviewNotice locations={skippedSides} />
       {showScaleBanner && (
         <div
           className={`${styles.banner} ${styles.bannerWarn} ${styles.inlineBanner}`}
