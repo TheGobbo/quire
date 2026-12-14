@@ -156,6 +156,7 @@ impl McpServer {
             upright_source: !project.is_pdf(),
             caliper_mm: Some(vol.paper_caliper_mm),
             margin_inner_mm,
+            margin_outer_mm: margin_inner_mm.map(|_| vol.layout.margin_outer_mm),
             include_light_table: matches!(view, ImpositionPreviewView::LightTable),
         };
         let mut spec = vol.imposition.clone();
@@ -521,6 +522,9 @@ impl McpServer {
                 Ok(out)
             }
             CoreOutput::ImposedPdf(imposed) => {
+                if full_volume && !parsed.proof {
+                    imposed.ensure_pages_visible()?;
+                }
                 if let Some(path) = output_path {
                     write_output_file(path, &imposed.pdf_bytes)?;
                 }

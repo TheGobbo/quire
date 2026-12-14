@@ -5,9 +5,7 @@ use crate::batch_zip::{
     extract_asset_batch_zip, is_ignored_os_metadata, is_safe_cross_os_basename,
     looks_like_zip_signature, sanitize_display_filename,
 };
-use crate::diagnostics::{
-    StructuredWarning, WarningDetail, analyze_pdf_document, pdf_oversize_structured_warning,
-};
+use crate::diagnostics::{StructuredWarning, WarningDetail, analyze_pdf_document};
 use crate::edit::{
     BlockAlignPatch, ChapterView, EditBlockError, EditBlockResult, ReadChapterOptions,
     ReplaceOptions, ReplaceReport, SampleWindow, SmartTypographyOptions, TextFormat,
@@ -24,9 +22,7 @@ use crate::images::{
     validate_and_decode_image_asset,
 };
 use crate::impose::{
-    compute_imposition_summary, creep_excessive_structured_warning,
-    imposition_plan_structured_warnings, mark_warnings, plan_signatures_for_document,
-    sheet_orientation_mismatch_structured_warning,
+    PageSource, book_print_warnings, compute_imposition_summary, plan_signatures_for_document,
 };
 use crate::model::{
     AddedPagePosition, Asset, AssetId, ContractBounds, ImageSpec, ImageSpecPatch, LayoutSpec,
@@ -255,13 +251,11 @@ impl QuireSession {
             chapter_count,
             node_count,
             page_basis,
-            mut warnings,
             compiled_signature_plan,
             compiled_spine_mm,
             compiled_warnings,
             compiled_structured_warnings,
-            source_page_mm,
-            upright_source,
+            print_source,
             artwork_diagnostics,
             toc_preview,
             est_positions,
@@ -269,10 +263,6 @@ impl QuireSession {
         ) = match &project.source {
             ProjectSource::PreTypesetPdf(pdf) => {
                 let page_basis = pdf.info.page_count;
-                let mut warnings = imposition_plan_structured_warnings(page_basis, &vol.imposition);
-                if let Some(w) = pdf_oversize_structured_warning(&pdf.info, &vol.imposition) {
-                    warnings.push(w);
-                }
                 // A PDF source is its own compiled book: its page count is exact, so its diagnostics are
                 // known without a compile (the same ones `compile_and_inspect` reports for it).
                 let diag =
@@ -281,13 +271,11 @@ impl QuireSession {
                     0,
                     0,
                     page_basis,
-                    warnings,
                     Some(diag.signature_plan),
                     Some(diag.estimated_spine_mm),
                     Some(diag.warnings),
                     Some(diag.structured_warnings),
-                    Some((pdf.info.page_width_mm, pdf.info.page_height_mm)),
-                    false,
+                    PageSource::for_book(&vol.layout, Some(&pdf.info)),
                     Vec::new(),
                     Vec::new(),
                     None,
@@ -322,18 +310,15 @@ impl QuireSession {
                         )
                     }
                 };
-                let warnings = imposition_plan_structured_warnings(page_basis, &vol.imposition);
                 (
                     chapter_count,
                     expanded.len(),
                     page_basis,
-                    warnings,
                     compiled.map(|c| c.diagnostics.signature_plan.clone()),
                     compiled.map(|c| c.diagnostics.estimated_spine_mm),
                     compiled.map(|c| c.diagnostics.warnings.clone()),
                     compiled.map(|c| c.diagnostics.structured_warnings.clone()),
-                    Some((vol.layout.trim_width_mm, vol.layout.trim_height_mm)),
-                    true,
+                    PageSource::for_book(&vol.layout, None),
                     artwork_diagnostics,
                     toc_preview,
                     est_positions,
@@ -353,31 +338,18 @@ impl QuireSession {
             .max(1);
         let imposition_summary = compute_imposition_summary(
             &vol.imposition,
-            source_page_mm,
-            upright_source,
+            print_source.nominal,
+            print_source.upright,
             vol.paper_caliper_mm,
             max_sheets_in_sig,
         );
-        warnings.extend(mark_warnings(
+        let structured_warnings = book_print_warnings(
+            page_basis,
             &vol.imposition,
-            source_page_mm,
-            upright_source,
-            active_plan.sheets_per_sig.len(),
-        ));
-        warnings.extend(sheet_orientation_mismatch_structured_warning(
-            &vol.imposition,
-            source_page_mm,
-            upright_source,
-        ));
-        if !project.is_pdf() {
-            warnings.extend(creep_excessive_structured_warning(
-                &vol.imposition,
-                vol.paper_caliper_mm,
-                &active_plan,
-                vol.layout.margin_inner_mm,
-            ));
-        }
-        let structured_warnings = warnings;
+            vol.paper_caliper_mm,
+            &active_plan,
+            print_source,
+        );
         let warnings = structured_warnings
             .iter()
             .map(|w| w.message.clone())

@@ -1112,6 +1112,7 @@ mod tests {
                 max_page_width_mm: Some(148.2),
                 max_page_height_mm: Some(209.9),
                 mixed_page_sizes: false,
+                page_sizes_mm: Default::default(),
             },
             pdf_bytes,
         );

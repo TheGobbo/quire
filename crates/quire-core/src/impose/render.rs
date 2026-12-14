@@ -7,7 +7,7 @@ use crate::diagnostics::StructuredWarning;
 use crate::error::{RangeViolation, SessionError};
 use crate::model::{
     DEFAULT_PAPER_CALIPER_MM, DuplexMode, FlipEdge, ImpositionFormat, ImpositionSpec, MarkTone,
-    PageDirection, ScalingMode, SewingMarkStyle, SewingMarksMode, SignaturePlan,
+    PageDirection, SewingMarkStyle, SewingMarksMode, SignaturePlan,
 };
 use crate::pdf::{
     ImposeError, LoadedPdf, clone_passthrough_stream, load_pdf_for_imposition, parse_pdf_rect,
@@ -15,14 +15,15 @@ use crate::pdf::{
     resolve_page_rotate, resolve_page_user_unit, resolve_visible_box,
 };
 
-use super::fold::{SheetSide, build_sheet_sides, cell_creep, order_sides_for_output};
+use super::fold::{SheetSide, order_sides_for_output, planned_sides};
 use super::geometry::{
-    MarkLine, cell_origin, compute_placement_scale, compute_sheet_marks_mm, effective_creep_mm,
-    sheet_orientation_mismatch_structured_warning,
+    MarkLine, compute_sheet_marks_mm, sheet_orientation_mismatch_structured_warning,
 };
+use super::placement::PlacementGrid;
 use super::plan::{
     imposition_plan_structured_warnings, parse_page_range, plan_signatures_for_spec,
 };
+use super::preflight::{PlacementChecks, creep_limit_warning};
 use super::{MM_TO_PT, mark_warnings};
 
 const MAX_PAGE_CONTENT_DECOMPRESS_BYTES: usize = 16 * 1024 * 1024;
@@ -42,6 +43,23 @@ pub struct ImposedResult {
 }
 
 impl ImposedResult {
+    /// The sheet preview is still useful for diagnosis. A final file must
+    /// contain every selected source rectangle on the requested print pass.
+    pub fn ensure_pages_visible(&self) -> Result<(), SessionError> {
+        for warning in &self.structured_warnings {
+            if !warning.hidden_page_signatures().is_empty() {
+                let location = warning
+                    .page
+                    .map_or_else(String::new, |p| format!("Page {p}. "));
+                return Err(SessionError::Rejected {
+                    reason: crate::error::ErrorReason::PageHidden,
+                    message: format!("{location}{}", warning.message),
+                });
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn push_structured_warning(&mut self, warning: StructuredWarning) {
         self.warnings.push(warning.message.clone());
         self.structured_warnings.push(warning);
@@ -108,6 +126,7 @@ pub(crate) fn impose_owned_pdf_with_options(
         dangling_content_pages,
         sanitized_object_ids,
         dominant_page_size_pt,
+        facing_margins_mm,
     } = loaded;
     let meta = LoadedPdf {
         doc: Document::new(),
@@ -117,6 +136,7 @@ pub(crate) fn impose_owned_pdf_with_options(
         dangling_content_pages,
         sanitized_object_ids,
         dominant_page_size_pt,
+        facing_margins_mm,
     };
     impose_pdf_impl(&meta, Some(doc), spec, paper_caliper_mm, signature_index)
 }
@@ -453,17 +473,24 @@ fn impose_pdf_impl(
     validate_signature_index_range(num_sigs, signature_index)
         .map_err(|violation| ImposeError::InvalidOption(violation.to_string()))?;
 
-    let raw_sides = build_sheet_sides(&plan, spec.format, spec.page_direction);
-    let sides = order_sides_for_output(
-        raw_sides,
-        spec.duplex_mode,
-        spec.reverse_manual_backs,
+    let sheet_count =
+        signature_index.map_or(plan.total_sheets, |index| plan.sheets_per_sig[index - 1]);
+    let mut raw_sides = Vec::with_capacity(sheet_count * 2);
+    raw_sides.extend(planned_sides(
+        &plan,
+        spec.format,
+        spec.page_direction,
         signature_index,
-    );
+    ));
+    let sides =
+        order_sides_for_output(raw_sides, spec.duplex_mode, spec.reverse_manual_backs, None);
 
     // 1. Convert each unique referenced source /Page into a Form XObject in-place (preserving shared font/image refs).
     // When exporting a single signature, only convert the source pages that actually appear on its sheets.
-    let referenced_src_indices: Vec<usize> = if signature_index.is_some() {
+    let referenced_src_indices: Vec<usize> = if signature_index.is_some()
+        || !spec.duplex_mode.prints_side(true)
+        || !spec.duplex_mode.prints_side(false)
+    {
         let mut needed = BTreeSet::new();
         for side in &sides {
             for cell in &side.cells {
@@ -528,20 +555,11 @@ fn impose_pdf_impl(
 
     let sheet_w = spec.sheet_width_mm * MM_TO_PT;
     let sheet_h = spec.sheet_height_mm * MM_TO_PT;
-    let (cols, rows) = spec.format.grid_dims();
-    let cell_w = sheet_w / cols as f64;
-    let cell_h = sheet_h / rows as f64;
-    let margin_pt = spec.sheet_margin_mm * MM_TO_PT;
-    let (avail_w_mm, avail_h_mm) = spec.cell_available_mm();
-    let avail_w = avail_w_mm * MM_TO_PT;
-    let avail_h = avail_h_mm * MM_TO_PT;
-
     let max_sheets_in_sig = plan.sheets_per_sig.iter().copied().max().unwrap_or(1);
-    let total_creep_pt = effective_creep_mm(spec, paper_caliper_mm, max_sheets_in_sig) * MM_TO_PT;
-
-    let mut reported_scale: Option<f64> = None;
-    let mut min_scale = f64::INFINITY;
-    let mut scaled_src_dims: Option<(f64, f64)> = None;
+    let grid = PlacementGrid::new(spec, paper_caliper_mm, max_sheets_in_sig);
+    let cell_w = grid.cell_w * MM_TO_PT;
+    let cell_h = grid.cell_h * MM_TO_PT;
+    let mut checks = PlacementChecks::default();
 
     // 2. Create fresh root /Pages tree and attach new output sheet sides.
     let pages_root_id = doc.new_object_id();
@@ -608,34 +626,24 @@ fn impose_pdf_impl(
             xobjects.set(xobj_name.as_bytes(), Object::Reference(f.xobj_id));
 
             let turns = spec.source_rotation.quarter_turns_for_page(src_idx + 1);
-            let (src_w, src_h) = spec.placed_source_dims(f.width_pt, f.height_pt);
-            let scale = compute_placement_scale(src_w, src_h, avail_w, avail_h, spec.scaling_mode);
-            if scale < min_scale {
-                min_scale = scale;
-                scaled_src_dims = Some((src_w / MM_TO_PT, src_h / MM_TO_PT));
-            }
-            if reported_scale.is_none() || scale < reported_scale.unwrap_or(f64::INFINITY) {
-                reported_scale = Some(scale);
-            }
-
-            let w = src_w * scale;
-            let h = src_h * scale;
-
-            let clip_x = cell.col as f64 * cell_w;
-            let clip_y = cell.row as f64 * cell_h;
-            let creep_pt = cell_creep(
-                total_creep_pt,
-                side.sheet_in_sig,
-                cell.leaf_depth,
-                max_sheets_in_sig,
-                spec.format,
+            let source_mm = (f.width_pt / MM_TO_PT, f.height_pt / MM_TO_PT);
+            let placed = grid.place(cell, side.sheet_in_sig, Some(source_mm), false);
+            checks.observe(
+                spec,
+                side,
+                logical_idx,
+                src_idx,
+                &placed,
+                loaded.facing_margins_mm,
             );
 
-            let (px0, py0) = cell_origin(
-                spec, cell.col, cell.row, rows, cell_w, cell_h, avail_w, avail_h, margin_pt, w, h,
-                creep_pt,
-            );
-
+            let scale = placed.scale;
+            let w = placed.page_w * MM_TO_PT;
+            let h = placed.page_h * MM_TO_PT;
+            let px0 = placed.page_x * MM_TO_PT;
+            let py0 = placed.page_y * MM_TO_PT;
+            let clip_x = placed.clip_x * MM_TO_PT;
+            let clip_y = placed.clip_y * MM_TO_PT;
             let [a, b, c, d, tx, ty] =
                 placement_matrix(turns, f.width_pt, f.height_pt, scale, cell.rotate_180, w, h);
             if b == 0.0 && c == 0.0 {
@@ -743,7 +751,7 @@ fn impose_pdf_impl(
     });
     doc.save_to(&mut out)?;
 
-    let final_scale = reported_scale.unwrap_or(1.0);
+    let final_scale = checks.scale();
     let mut structured_warnings =
         imposition_plan_structured_warnings(all_source_page_ids.len(), spec);
     structured_warnings.extend(sheet_orientation_mismatch_structured_warning(
@@ -752,18 +760,14 @@ fn impose_pdf_impl(
         false,
     ));
     structured_warnings.extend(mark_warnings(spec, reference_mm, false, num_sigs));
+    structured_warnings.extend(checks.warnings());
+    structured_warnings.extend(creep_limit_warning(
+        spec,
+        paper_caliper_mm,
+        max_sheets_in_sig,
+    ));
+    structured_warnings.extend(checks.scaling_warning(spec, true));
     structured_warnings.extend(page_warnings);
-    if spec.scaling_mode == ScalingMode::Original && final_scale < 0.999 {
-        let (sw, sh) = scaled_src_dims.unwrap_or((0.0, 0.0));
-        structured_warnings.push(StructuredWarning::pages_scaled_down_impose(
-            sw,
-            sh,
-            avail_w_mm,
-            avail_h_mm,
-            spec.format,
-            final_scale * 100.0,
-        ));
-    }
     let warnings = structured_warnings
         .iter()
         .map(|w| w.message.clone())

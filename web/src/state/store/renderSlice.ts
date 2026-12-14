@@ -1,12 +1,13 @@
 import type { BookDiagnostics } from '@/client/generated/core';
 import type { ImposedOutput, QuireClient } from '@/client/types';
-import { activeImageWarnings, exportPreflightEngineWarnings, isOversizedImage } from '@/features/panels/inspectorWarnings';
+import { activeImageWarnings, exportPreflightEngineWarnings, hidesPage, isOversizedImage } from '@/features/panels/inspectorWarnings';
 import { DEFAULT_PAPER_CALIPER_MM } from '@/features/imposeOptions/caliperStack';
 import {
   cacheCompiledVolume,
   imposedFilenameSuffix,
   isCompileCurrent,
   MEMORY_PROFILE_VIEW,
+  selectCurrentSheets,
   selectTextDraftCount,
   sheetSizeSlug,
   slugFile,
@@ -395,7 +396,7 @@ export function createRenderSlice(
     );
     const engineWarns = exportPreflightEngineWarnings(
       kind,
-      { diagnostics: s.diagnostics, volumeSettings: s.volumeSettings, imposedOutput: s.imposedOutput },
+      { diagnostics: s.diagnostics, volumeSettings: s.volumeSettings, imposedOutput: selectCurrentSheets(s) },
       deps.i18n,
     );
     return (
@@ -875,7 +876,15 @@ export function createRenderSlice(
         h.pushToast('warn', deps.i18n.t('toast.exportInterrupted'));
         return;
       }
-      if (get().diagnostics?.image_warnings.some(isOversizedImage)) return;
+      const state = get();
+      const { diagnostics, volumeSettings } = state;
+      if (diagnostics?.image_warnings.some(isOversizedImage)) return;
+      const warnings = exportPreflightEngineWarnings(
+        preflight.kind,
+        { diagnostics, volumeSettings, imposedOutput: selectCurrentSheets(state) },
+        deps.i18n,
+      );
+      if (warnings.some((w) => hidesPage(w, preflight.delivery))) return;
       get().cancelExportPreflight();
       await downloadExport(preflight);
     },

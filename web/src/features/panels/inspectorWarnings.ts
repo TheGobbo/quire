@@ -23,6 +23,7 @@ import type {
   WarningDetail,
 } from '@/client/types';
 import type { I18nContextValue } from '@/i18n';
+import type { ExportPreflightDelivery } from '@/state/store/types';
 import type { RibbonTabId } from '@/state/studioStore';
 
 export interface GuidedWarningAction {
@@ -53,7 +54,7 @@ export interface InspectorWarning {
 export function warningActionsFor(
   warn: InspectorWarning,
   i18n: WarningI18n,
-  opts: { creepAuto?: boolean } = {},
+  opts: { creepAuto?: boolean; customSignatures?: boolean } = {},
 ): ParsedWarning {
   const { t } = i18n;
   function imposeOption(label: string, testId: string, beaconLabel = label): GuidedWarningAction {
@@ -68,6 +69,13 @@ export function warningActionsFor(
           imposeOption(t('inspector.actTrimMarks'), 'switch-trim-marks-dialog', t('inspector.beaconTrimMarks')),
         ],
       };
+    case 'back_page_clipped': {
+      const clip = warn.detail?.kind === 'back_page_clipped' ? warn.detail : null;
+      const actions: GuidedWarningAction[] = [];
+      if (!clip || clip.horizontal) actions.push(imposeOption(t('impose.offsetX'), 'input-offset-x'));
+      if (!clip || clip.vertical) actions.push(imposeOption(t('impose.offsetY'), 'input-offset-y'));
+      return { text: formatStructuredWarning(warn, i18n), actions };
+    }
     case 'back_marks_clipped':
       return {
         text: formatStructuredWarning(warn, i18n),
@@ -153,11 +161,20 @@ export function warningActionsFor(
         ],
       };
     }
+    case 'sewing_tape_ignored':
     case 'sewing_marks_suppressed':
       return {
         text: formatStructuredWarning(warn, i18n),
         actions: [imposeOption(t('impose.sewingMarks'), 'input-sewing-stations')],
       };
+    case 'creep_limited':
+      return {
+        text: formatStructuredWarning(warn, i18n),
+        actions: [opts.customSignatures
+          ? imposeOption(t('impose.customSigs'), 'input-custom-signatures')
+          : imposeOption(t('impose.sheetsPerSig'), 'input-sheets-per-sig')],
+      };
+    case 'creep_clips_page':
     case 'creep_excessive':
       return {
         text: formatStructuredWarning(warn, i18n),
@@ -170,6 +187,7 @@ export function warningActionsFor(
           ),
         ],
       };
+    case 'page_sides_swapped':
     case 'page_range_applied':
     case 'page_range_invalid':
       return {
@@ -280,7 +298,7 @@ export function collectEngineWarnings(
     ...(sources.extra ?? []),
     ...structureImportWarnings,
     ...structureWarnings,
-    ...volumeWarnings,
+    ...volumeWarnings.filter((w) => !(imposedScaleWarn && w.code === 'pages_scaled_down')),
     ...diagWarnings.filter((w) => !(imposedScaleWarn && w.code === 'pages_scaled_down')),
     ...imposedWarnings,
   ];
@@ -298,6 +316,15 @@ export function collectEngineWarnings(
   });
 }
 
+/** Book-wide preflight must leave an unaffected reprint available. */
+export function hidesPage(warning: InspectorWarning, delivery?: ExportPreflightDelivery): boolean {
+  const detail = warning.detail;
+  if (detail?.kind !== 'back_page_clipped' && detail?.kind !== 'creep_clips_page') return false;
+  return delivery?.type === 'signature'
+    ? detail.hidden_signatures.includes(delivery.signatureIndex)
+    : detail.hidden_signatures.length > 0;
+}
+
 /** The warnings that count toward any warning total: `warnings` without informational notices. */
 export function countedWarnings(warnings: InspectorWarning[]): InspectorWarning[] {
   // The download dialog shows only the first few items. Keep missing content in view
@@ -306,7 +333,7 @@ export function countedWarnings(warnings: InspectorWarning[]): InspectorWarning[
   const others: InspectorWarning[] = [];
   for (const warning of warnings) {
     if (isInformationalWarning(warning)) continue;
-    if (warning.code === 'missing_glyphs' || warning.code === 'dropped_content') missing.push(warning);
+    if (hidesPage(warning) || warning.code === 'missing_glyphs' || warning.code === 'dropped_content') missing.push(warning);
     else others.push(warning);
   }
   return missing.length ? missing.concat(others) : others;
@@ -333,6 +360,11 @@ export function collectCountedEngineWarnings(
 const SHEET_IMPOSITION_ONLY_WARNING_CODES: Record<WarningCode, boolean> = {
   trim_marks_suppressed: true,
   spine_bounds_suppressed: true,
+  sewing_tape_ignored: true,
+  page_sides_swapped: true,
+  creep_limited: true,
+  creep_clips_page: true,
+  back_page_clipped: true,
   back_marks_clipped: true,
   sewing_marks_suppressed: true,
   pages_scaled_down: true,

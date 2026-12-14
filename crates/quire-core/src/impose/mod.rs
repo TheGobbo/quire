@@ -1,6 +1,7 @@
 pub mod calibration;
 pub mod fold;
 pub mod geometry;
+mod placement;
 pub mod plan;
 mod preflight;
 pub mod render;
@@ -24,21 +25,19 @@ pub use fold::{
     FoldCellTemplate, FoldLayout, SheetCell, SheetHalf, SheetSide, build_sheet_sides,
     order_sides_for_output,
 };
+pub(crate) use geometry::sheet_orientation_mismatch_structured_warning;
 pub use geometry::{
     ImpositionPreviewQuery, ImpositionPreviewResult, ImpositionSummary, LightTableGeometry,
     MarkBox, MarkLine, PlacedCellGeometry, SheetGeometry, SheetMarksGeometry, SourceTurnSuggestion,
     ThroughCellGeometry, compute_imposition_summary, compute_sheet_geometry, effective_creep_mm,
     preview_imposition, suggested_creep_mm,
 };
-pub(crate) use geometry::{
-    creep_excessive_structured_warning, sheet_orientation_mismatch_structured_warning,
-};
 pub use plan::{
     effective_logical_pages, parse_page_range, plan_signatures, plan_signatures_for_document,
     plan_signatures_for_spec, sheet_size_slug,
 };
 pub(crate) use plan::{imposition_plan_structured_warnings, parse_page_range_structured};
-pub(crate) use preflight::mark_warnings;
+pub(crate) use preflight::{PageSource, book_print_warnings, mark_warnings, placement_warnings};
 pub use render::{
     ImposedResult, impose_folio_pdf, impose_loaded_pdf_with_options, impose_pdf_with_options,
 };
@@ -122,6 +121,7 @@ mod tests {
                 upright_source: false,
                 caliper_mm: Some(0.105),
                 margin_inner_mm: None,
+                margin_outer_mm: None,
                 include_light_table: true,
             },
         )

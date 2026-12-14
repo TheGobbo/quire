@@ -153,6 +153,7 @@ pub enum ErrorReason {
     InvalidImposeOption,
     ImageTooLarge,
     ImagePixelLimit,
+    PageHidden,
     InvalidImage,
     NoIllustrations,
     SignatureIndexMin,

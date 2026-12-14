@@ -696,6 +696,37 @@ test.describe('Impose & Sewing Options figures', () => {
     await expect(inspector).not.toContainText('Back offset clips marks');
   });
 
+  test('repairing a hidden page releases reprints even before the canvas redraws', async ({ page }) => {
+    const id = (key: string) => page.getByTestId(key);
+    await openStudio(page, { width: 1366, height: 768 });
+    const pdf = buildSamplePdf({ pages: 8, widthMm: 12, heightMm: 38, title: 'Pocket' });
+    await importPdfFromWelcome(page, 'pocket.pdf', pdf, 'Pocket');
+    await expect(id('imposed-sheet-stage')).toBeVisible();
+    await dismissVisibleNotices(page);
+    await id('ribbon-tab-impose').click();
+    await id('ribbon-impose-options').click();
+    await openOptionsSection(page, 'creep', 'impose-options-dialog');
+    await setField(page, 'input-creep-mm', '15');
+    await expect(id('impose-options-warnings')).toContainText('Creep hides a whole page');
+    await id('impose-options-close').click();
+    await id('ribbon-impose-download').click();
+    await expect(id('export-preflight-dialog')).toContainText('A page would be missing');
+    await expect(id('preflight-download-anyway')).toHaveCount(0);
+    await id('preflight-inspect').click();
+    await expect(id('inspector-warning-page')).toBeVisible();
+    await id('craft-inspector-body').getByRole('button', { name: 'Adjust Creep' }).click();
+    await setField(page, 'input-creep-mm', '0');
+    await expect(id('impose-options-warnings')).toHaveCount(0);
+    await openOptionsSection(page, 'signatures', 'impose-options-dialog');
+    await id('impose-options-open-signatures-map').click();
+    await expect(id('status-warnings')).toHaveCount(0);
+    const [download] = await Promise.all([
+      page.waitForEvent('download'),
+      id('sig-dialog-download-1').click(),
+    ]);
+    expectValidPdfBuffer(await readDownloadBuffer(download), 300);
+  });
+
   test('sewing stations own their clicks and stay on the sewn side through ink changes', async ({ page }) => {
     await openTutorialImpose(page, { width: 1366, height: 768 });
     await openOptionsSection(page, 'marks', 'impose-options-dialog');

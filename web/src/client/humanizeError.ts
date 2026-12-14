@@ -244,6 +244,7 @@ function localize(err: QuireError, t: Translate): string | HumanError | null {
     };
   }
   if (detail.markup) return humanizeMarkupError(detail.markup, t);
+  if (reason === 'page_hidden') return t('errors.pageHidden');
   if (reason === 'invalid_inline_markup') return t('errors.markupInvalid');
   if (detail.range) return formatRange(detail.range, t);
   const archiveCause = reason && ARCHIVE_CAUSES[reason];
@@ -406,6 +407,18 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
   switch (detail.kind) {
     case 'trim_marks_suppressed':
       return t('warn.trimMarksOmitted');
+    case 'back_page_clipped': {
+      const axis = [detail.horizontal && 'ΔX', detail.vertical && 'ΔY'].filter(Boolean).join(' / ');
+      return t(detail.hidden_signatures.length ? 'warn.backPageHidden' : 'warn.backPageClipped', { axis });
+    }
+    case 'creep_clips_page':
+      return detail.hidden_signatures.length ? t('warn.creepHidesPage') : t('warn.creepClipsPage', { loss: fmt(detail.loss_mm, 2) });
+    case 'creep_limited':
+      return t('warn.creepLimited', { required: fmt(detail.required_mm, 2), applied: fmt(detail.applied_mm, 2) });
+    case 'sewing_tape_ignored':
+      return t('warn.sewingTapeIgnored');
+    case 'page_sides_swapped':
+      return t('warn.pageSidesSwapped');
     case 'back_marks_clipped': {
       const marks = [
         detail.fold && t('impose.foldMarks'),

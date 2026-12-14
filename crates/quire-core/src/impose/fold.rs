@@ -690,44 +690,58 @@ pub fn build_sheet_sides(
     format: ImpositionFormat,
     page_direction: PageDirection,
 ) -> Vec<SheetSide> {
-    let layout = format.layout();
-    let pps = layout.pages_per_sheet;
     let mut sides = Vec::with_capacity(plan.total_sheets * 2);
-    let mut page_offset = 0usize;
-    let content_start = plan.front_flyleaf_pages + plan.leading_blank_pages;
-    let content_end = content_start + plan.logical_pages;
+    sides.extend(planned_sides(plan, format, page_direction, None));
+    sides
+}
 
-    for (sig_index, &k) in plan.sheets_per_sig.iter().enumerate() {
-        let sig_pages = k * pps;
-        for s in 0..k {
-            for is_back in [false, true] {
+/// Stream sides for preflight. A reprint skips other signatures before
+/// allocating their cells, but their page spans still contribute to the offset.
+pub(super) fn planned_sides(
+    plan: &SignaturePlan,
+    format: ImpositionFormat,
+    page_direction: PageDirection,
+    signature_1based: Option<usize>,
+) -> impl Iterator<Item = SheetSide> + '_ {
+    let layout = format.layout();
+    let mut offset = 0;
+    let content_start = plan.front_flyleaf_pages + plan.leading_blank_pages;
+    let content = content_start..content_start + plan.logical_pages;
+    plan.sheets_per_sig
+        .iter()
+        .enumerate()
+        .flat_map(move |(sig_index, &count)| {
+            let sig_pages = count * layout.pages_per_sheet;
+            let start = offset;
+            offset += sig_pages;
+            let included = signature_1based.is_none_or(|chosen| sig_index + 1 == chosen);
+            let sides = if included { count * 2 } else { 0 };
+            let content = content.clone();
+            (0..sides).map(move |side| {
+                let sheet_in_sig = side / 2;
+                let is_back = side % 2 == 1;
                 let cells = build_side_cells_from_layout(
                     layout,
                     page_direction,
                     sig_pages,
-                    s,
+                    sheet_in_sig,
                     is_back,
                     |local| {
-                        let global = page_offset + local;
-                        (global >= content_start && global < content_end)
-                            .then(|| global - content_start)
+                        let global = start + local;
+                        content.contains(&global).then(|| global - content.start)
                     },
                 );
-                sides.push(SheetSide {
+                SheetSide {
                     sig_index,
-                    sheet_in_sig: s,
-                    sheets_in_sig: k,
+                    sheet_in_sig,
+                    sheets_in_sig: count,
                     is_back,
                     cols: layout.cols,
                     rows: layout.rows,
                     cells,
-                });
-            }
-        }
-        page_offset += sig_pages;
-    }
-
-    sides
+                }
+            })
+        })
 }
 
 /// Orders interleaved `[F0, B0, F1, B1, ...]` sheet sides according to `DuplexMode`

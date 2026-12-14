@@ -12,6 +12,11 @@ pub enum WarningCode {
     TrimMarksSuppressed,
     SpineBoundsSuppressed,
     BackMarksClipped,
+    SewingTapeIgnored,
+    PageSidesSwapped,
+    CreepLimited,
+    CreepClipsPage,
+    BackPageClipped,
     SewingMarksSuppressed,
     PagesScaledDown,
     InnerGutterNarrow,
@@ -102,6 +107,21 @@ pub enum WarningDetail {
         head: bool,
         tail: bool,
     },
+    BackPageClipped {
+        horizontal: bool,
+        vertical: bool,
+        hidden_signatures: Vec<usize>,
+    },
+    CreepClipsPage {
+        loss_mm: f64,
+        hidden_signatures: Vec<usize>,
+    },
+    CreepLimited {
+        required_mm: f64,
+        applied_mm: f64,
+    },
+    PageSidesSwapped,
+    SewingTapeIgnored,
     BackMarksClipped {
         fold: bool,
         trim: bool,
@@ -600,6 +620,11 @@ impl WarningDetail {
             | Self::DrawnSmallCaps { .. } => true,
             Self::TrimMarksSuppressed
             | Self::SpineBoundsSuppressed { .. }
+            | Self::BackPageClipped { .. }
+            | Self::CreepClipsPage { .. }
+            | Self::CreepLimited { .. }
+            | Self::PageSidesSwapped
+            | Self::SewingTapeIgnored
             | Self::BackMarksClipped { .. }
             | Self::SewingMarksSuppressed
             | Self::PagesScaledDown { .. }
@@ -813,6 +838,22 @@ impl StructuredWarning {
         self.informational
     }
 
+    /// One-based signatures where a whole source page falls outside the
+    /// printed area. Other signatures can still be reprinted independently.
+    pub fn hidden_page_signatures(&self) -> &[usize] {
+        match &self.detail {
+            Some(
+                WarningDetail::BackPageClipped {
+                    hidden_signatures, ..
+                }
+                | WarningDetail::CreepClipsPage {
+                    hidden_signatures, ..
+                },
+            ) => hidden_signatures,
+            _ => &[],
+        }
+    }
+
     pub(crate) fn on_page(mut self, page: Option<usize>) -> Self {
         self.page = self.page.or(page).filter(|p| *p > 0);
         self
@@ -852,6 +893,78 @@ impl StructuredWarning {
             WarningCode::BackMarksClipped,
             format!("Back offset clips print marks ({marks}). Reduce the offset."),
             Some(WarningDetail::BackMarksClipped { fold, trim, sewing }),
+        )
+    }
+
+    pub(crate) fn back_page_clipped(
+        horizontal: bool,
+        vertical: bool,
+        hidden_signatures: Vec<usize>,
+    ) -> Self {
+        let axis = match (horizontal, vertical) {
+            (true, true) => "X and Y",
+            (true, _) => "X",
+            _ => "Y",
+        };
+        let effect = if !hidden_signatures.is_empty() {
+            "hides an entire page"
+        } else {
+            "clips a page"
+        };
+        Self::new(
+            WarningCode::BackPageClipped,
+            format!("Back offset {effect}. Reduce the {axis} offset."),
+            Some(WarningDetail::BackPageClipped {
+                horizontal,
+                vertical,
+                hidden_signatures,
+            }),
+        )
+    }
+
+    pub(crate) fn creep_clips_page(loss_mm: f64, hidden_signatures: Vec<usize>) -> Self {
+        let loss_mm = round2(loss_mm);
+        Self::new(
+            WarningCode::CreepClipsPage,
+            if !hidden_signatures.is_empty() {
+                "Creep hides an entire page. Reduce creep or use a larger sheet.".into()
+            } else {
+                format!("Creep cuts {loss_mm:.2} mm from a page at the fold. Check the gutter.")
+            },
+            Some(WarningDetail::CreepClipsPage {
+                loss_mm,
+                hidden_signatures,
+            }),
+        )
+    }
+
+    pub(crate) fn creep_limited(required_mm: f64, applied_mm: f64) -> Self {
+        let required_mm = round2(required_mm);
+        Self::new(
+            WarningCode::CreepLimited,
+            format!(
+                "Automatic creep needs {required_mm:.2} mm but stops at {applied_mm} mm. Use fewer sheets per signature."
+            ),
+            Some(WarningDetail::CreepLimited {
+                required_mm,
+                applied_mm,
+            }),
+        )
+    }
+
+    pub(crate) fn page_sides_swapped() -> Self {
+        Self::new(
+            WarningCode::PageSidesSwapped,
+            "The page range puts outside margins at the fold. Check odd and even pages.".into(),
+            Some(WarningDetail::PageSidesSwapped),
+        )
+    }
+
+    pub(crate) fn sewing_tape_ignored() -> Self {
+        Self::new(
+            WarningCode::SewingTapeIgnored,
+            "Two sewing stations leave no space for tapes. Use at least three stations or set tape width to zero.".into(),
+            Some(WarningDetail::SewingTapeIgnored),
         )
     }
 
@@ -1942,7 +2055,7 @@ impl StructuredWarning {
         Self::new(
             WarningCode::CreepExcessive,
             format!(
-                "creep ({creep_mm:.2} mm) approaches or exceeds margin_inner_mm ({margin_inner_mm:.1} mm); innermost sheets are clipped at the spine fold and text near the gutter may clip"
+                "Creep ({creep_mm:.2} mm) leaves less than 2 mm of the printed gutter ({margin_inner_mm:.1} mm). Text may be clipped at the fold."
             ),
             Some(WarningDetail::CreepExcessive {
                 creep_mm,
@@ -2568,8 +2681,8 @@ impl StructuredWarning {
 mod tests {
     use super::*;
     use crate::impose::{
-        ImpositionSpec, creep_excessive_structured_warning, imposition_plan_structured_warnings,
-        plan_signatures_for_document, sheet_orientation_mismatch_structured_warning,
+        ImpositionSpec, imposition_plan_structured_warnings,
+        sheet_orientation_mismatch_structured_warning,
     };
 
     /// Builds a sample of `kind` from serde's own errors: each missing field is added and its
@@ -2747,6 +2860,11 @@ mod tests {
             ("text_page_direction_mismatch", false),
             ("trim_marks_suppressed", false),
             ("spine_bounds_suppressed", false),
+            ("back_page_clipped", false),
+            ("creep_clips_page", false),
+            ("creep_limited", false),
+            ("page_sides_swapped", false),
+            ("sewing_tape_ignored", false),
             ("back_marks_clipped", false),
             ("sewing_marks_suppressed", false),
             ("typst_bundle_font_skipped", false),
@@ -2854,14 +2972,6 @@ mod tests {
             })
         );
 
-        let three_sheet_plan = plan_signatures_for_document(
-            9,
-            &ImpositionSpec {
-                custom_signatures: Some(vec![3]),
-                ..Default::default()
-            },
-        );
-
         let quarto_land = ImpositionSpec {
             format: ImpositionFormat::Quarto,
             sheet_width_mm: 297.0,
@@ -2895,12 +3005,7 @@ mod tests {
             "landscape sheet where pages already fit 1:1 must not warn"
         );
 
-        let creep_spec = ImpositionSpec {
-            creep_mm: 6.5,
-            ..Default::default()
-        };
-        let creep = creep_excessive_structured_warning(&creep_spec, 0.105, &three_sheet_plan, 8.0)
-            .expect("excessive creep");
+        let creep = StructuredWarning::creep_excessive(6.5, 8.0);
         assert_eq!(
             creep.detail,
             Some(WarningDetail::CreepExcessive {
@@ -3185,6 +3290,11 @@ mod tests {
             "text_page_direction_mismatch",
             "trim_marks_suppressed",
             "spine_bounds_suppressed",
+            "back_page_clipped",
+            "creep_clips_page",
+            "creep_limited",
+            "page_sides_swapped",
+            "sewing_tape_ignored",
             "back_marks_clipped",
             "sewing_marks_suppressed",
             "unassigned_chapters",

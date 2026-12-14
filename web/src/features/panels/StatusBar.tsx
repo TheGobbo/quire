@@ -1,3 +1,4 @@
+import { selectCurrentSheets } from '@/state/store/helpers';
 import { Book, Checklist, ChevronUp, FileEdit } from '@/ui/icons';
 import styles from './StatusBar.module.css';
 import { useI18n } from '@/i18n';
@@ -42,7 +43,7 @@ export function StatusBar() {
     volumeSettings: s.volumeSettings,
     diagnostics: s.diagnostics,
     chapterPreview: s.chapterPreview,
-    imposedOutput: s.imposedOutput,
+    imposedOutput: selectCurrentSheets(s),
     images: s.images,
     compileState: s.compileState,
     inspectorOpen: s.inspectorOpen,

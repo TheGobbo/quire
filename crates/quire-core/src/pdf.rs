@@ -180,7 +180,7 @@ pub fn inspect_pdf(bytes: &[u8], filename: Option<&str>) -> Result<InspectedPdf,
 
     // Preserve the print geometry. Even rounding to a tenth of a millimetre can
     // change whether a pair of sewing marks fits on the trimmed spine.
-    let (page_width_mm, page_height_mm) = dominant_page_size_pt(all_dims_pt)
+    let (page_width_mm, page_height_mm) = dominant_page_size_pt(all_dims_pt.iter().copied())
         .map(|(w_pt, h_pt)| (w_pt / MM_TO_PT, h_pt / MM_TO_PT))
         .or(first_dims_mm)
         .unwrap_or((148.0, 210.0));
@@ -243,6 +243,16 @@ pub fn inspect_pdf(bytes: &[u8], filename: Option<&str>) -> Result<InspectedPdf,
             max_page_width_mm: Some(max_w),
             max_page_height_mm: Some(max_h),
             mixed_page_sizes,
+            // The public mixed-size flag tolerates minor differences, but
+            // even a fraction of a millimetre can cross a printable edge.
+            page_sizes_mm: if max_w > min_w || max_h > min_h {
+                all_dims_pt
+                    .into_iter()
+                    .map(|(w, h)| (w / MM_TO_PT, h / MM_TO_PT))
+                    .collect()
+            } else {
+                Default::default()
+            },
         },
         warnings,
         repaired_bytes,
@@ -638,6 +648,8 @@ pub struct LoadedPdf {
     pub(crate) doc: Document,
     pub(crate) all_source_page_ids: Vec<ObjectId>,
     pub(crate) dominant_page_size_pt: Option<(f64, f64)>,
+    /// Inner and outer margins, known only for books typeset in this session.
+    pub(crate) facing_margins_mm: Option<(f64, f64)>,
     pub(crate) dangling_content_pages: HashSet<usize>,
     pub(crate) sanitized_object_ids: HashSet<ObjectId>,
     pub(crate) raw_len: usize,
@@ -690,6 +702,7 @@ pub fn load_pdf_for_imposition(source_pdf: &[u8]) -> Result<LoadedPdf, ImposeErr
         doc,
         all_source_page_ids,
         dominant_page_size_pt,
+        facing_margins_mm: None,
         dangling_content_pages,
         sanitized_object_ids,
         raw_len: source_pdf.len(),

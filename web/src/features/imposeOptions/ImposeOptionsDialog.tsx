@@ -13,7 +13,7 @@ import { SHEET_PRESETS } from '@/features/ribbon/SheetControls';
 import { STEPS } from '@/features/tutorial/steps';
 import { useDirtyGuard, useDirtyState } from '@/features/useDirtyGuard';
 import { useI18n } from '@/i18n';
-import { suspendedModalOf } from '@/state/store/helpers';
+import { selectCurrentSheets, suspendedModalOf } from '@/state/store/helpers';
 import { useStudioSelector, useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import { QOptionsDialog, type QDialogActions, useBlurCommitField } from '@/ui';
 import { RotateCcw } from '@/ui/icons';
@@ -48,6 +48,12 @@ import styles from './ImposeOptions.module.css';
 // A newly empty preview clears geometry warnings from the previously saved settings.
 const previewWarningCodes = new Set<WarningCode>([
   'creep_excessive',
+  'sewing_tape_ignored',
+  'page_sides_swapped',
+  'creep_limited',
+  'creep_clips_page',
+  'back_page_clipped',
+
   'sheet_orientation_mismatch',
   'trim_marks_suppressed',
   'spine_bounds_suppressed',
@@ -118,7 +124,7 @@ export function ImposeOptionsDialog() {
     activeVolumeId: s.activeVolumeId,
     volumeSettings: s.volumeSettings,
     diagnostics: s.diagnostics,
-    imposedOutput: s.imposedOutput,
+    imposedOutput: selectCurrentSheets(s),
     spotlight: s.spotlight,
     tutorialStep: s.tutorialStep,
     imposeOptionsOpen: s.activeModal?.kind === 'imposeOptions',
@@ -316,6 +322,7 @@ export function ImposeOptionsDialog() {
       upright_source: uprightSource,
       caliper_mm: caliperMm,
       margin_inner_mm: marginInnerMm,
+      margin_outer_mm: capabilities.can_typeset && layout ? layout.margin_outer_mm : null,
       is_back: !isCreep && side === 'back',
       sheet_in_sig: isCreep || innerSheet ? INNER_SHEET_IN_SIG : 0,
       include_light_table: renderedView === 'duplex',
@@ -481,11 +488,19 @@ export function ImposeOptionsDialog() {
   const liveWarnings = livePreview.preview?.structured_warnings;
   const planWarnings = useMemo(() => {
     const saved = toStructuredList(volumeSettings?.structured_warnings, volumeSettings?.warnings);
+    // The schematic knows a single trim size. For mixed PDFs keep the
+    // engine's checks against every selected source page.
+    const fromPreview = (code: WarningCode) => {
+      if (code === 'back_page_clipped' || code === 'creep_clips_page' || code === 'pages_scaled_down') {
+        return Boolean(pdf && !pdf.mixed_page_sizes);
+      }
+      return previewWarningCodes.has(code);
+    };
     const warnings = liveWarnings
-      ? [...saved.filter((w) => !previewWarningCodes.has(w.code)), ...liveWarnings]
+      ? [...saved.filter((w) => !fromPreview(w.code)), ...liveWarnings.filter((w) => fromPreview(w.code))]
       : saved;
     return warnings.filter((w) => !isInformationalWarning(w));
-  }, [volumeSettings?.structured_warnings, volumeSettings?.warnings, liveWarnings]);
+  }, [volumeSettings?.structured_warnings, volumeSettings?.warnings, liveWarnings, pdf]);
 
   if (!imp || !bounds || !volumeSettings) return null;
 

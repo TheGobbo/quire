@@ -17,6 +17,11 @@ import {
 const EVERY_CODE: Record<WarningCode, true> = {
   trim_marks_suppressed: true,
   spine_bounds_suppressed: true,
+  sewing_tape_ignored: true,
+  page_sides_swapped: true,
+  creep_limited: true,
+  creep_clips_page: true,
+  back_page_clipped: true,
   back_marks_clipped: true,
   sewing_marks_suppressed: true,
   pages_scaled_down: true,

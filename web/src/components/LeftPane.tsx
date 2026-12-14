@@ -1,3 +1,4 @@
+import { selectCurrentSheets } from '@/state/store/helpers';
 import { Book, Check, ChevronRight, EyeOff, FileText, FolderTree, Layers, X } from '@/ui/icons';
 import { lazy, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { NodeSummary, StructureReport, VolumeEstimate } from '@/client/types';
@@ -345,7 +346,7 @@ export function LeftPane({ onRequestClose }: { onRequestClose?: () => void } = {
     structure: s.structure,
     isPdfProject: s.isPdfProject,
     diagnostics: s.diagnostics,
-    imposedOutput: s.imposedOutput,
+    imposedOutput: selectCurrentSheets(s),
     volumeSettings: s.volumeSettings,
     canvasView: s.canvasView,
     leftPaneTab: s.leftPaneTab,

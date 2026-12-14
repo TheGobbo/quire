@@ -610,7 +610,7 @@ fn build_tool_definitions(transport: McpTransport) -> Value {
         tool_def::<ImposePdfMcpArgs>(
             transport,
             "impose_pdf",
-            "Impose PDF or signature ZIP. Proof allows placeholders on full PDFs only.",
+            "Impose PDF or ZIP. Proof allows missing pages or art on full PDFs only.",
             true,
         ),
         tool_def::<ExportTestPrintMcpArgs>(

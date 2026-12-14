@@ -1,4 +1,11 @@
+use super::SheetSide;
+use super::fold::planned_sides;
+use super::geometry::{caliper_creep_mm, effective_creep_mm};
+use super::placement::{PlacedPage, PlacementGrid};
+use super::{CreepMode, PagePositioning, ScalingMode, SignaturePlan};
 use crate::diagnostics::StructuredWarning;
+use crate::model::{LayoutSpec, MAX_CREEP_MM, PdfSourceInfo};
+use std::collections::BTreeSet;
 
 use super::geometry::{PrintMarkVisibility, back_mark_overhang, placed_source_mm};
 use super::{ImpositionSpec, SewingLayout, SewingMarksMode};
@@ -20,6 +27,12 @@ pub(crate) fn mark_warnings(
     if spec.duplex_mode.prints_side(sewing_on_back) {
         let layout = SewingLayout::for_sheet(spec, h);
         warnings.extend(SewingLayout::warning(&spec.sewing_marks, layout.as_ref()));
+        if layout.is_some()
+            && spec.sewing_marks.stations == 2
+            && spec.sewing_marks.tape_width_mm > 0.0
+        {
+            warnings.push(StructuredWarning::sewing_tape_ignored());
+        }
     }
     if spec.trim_marks && marks.trim_suppressed {
         warnings.push(StructuredWarning::trim_marks_suppressed());
@@ -49,4 +62,366 @@ pub(crate) fn mark_warnings(
         ));
     }
     warnings
+}
+
+/// Only the compiled text has known facing margins. A stateless schematic
+/// may know a nominal trim without knowing the individual PDF page sizes.
+#[derive(Clone, Copy)]
+pub(crate) struct PageSource<'a> {
+    pub nominal: Option<(f64, f64)>,
+    pub upright: bool,
+    pub margins: Option<(f64, f64)>,
+    pub sizes: &'a [(f64, f64)],
+}
+
+impl<'a> PageSource<'a> {
+    pub fn for_book(layout: &LayoutSpec, pdf: Option<&'a PdfSourceInfo>) -> Self {
+        match pdf {
+            Some(p) => Self {
+                nominal: Some((p.page_width_mm, p.page_height_mm)),
+                upright: false,
+                margins: None,
+                sizes: &p.page_sizes_mm,
+            },
+            None => Self {
+                nominal: Some((layout.trim_width_mm, layout.trim_height_mm)),
+                upright: true,
+                margins: Some((layout.margin_inner_mm, layout.margin_outer_mm)),
+                sizes: &[],
+            },
+        }
+    }
+}
+
+/// Checks shared by compile, settings and re-imposition. Resolve the
+/// original page numbers before diagnosing any selected range.
+pub(crate) fn book_print_warnings(
+    total_pages: usize,
+    spec: &ImpositionSpec,
+    caliper: f64,
+    plan: &SignaturePlan,
+    source: PageSource<'_>,
+) -> Vec<StructuredWarning> {
+    let mut warnings = Vec::new();
+    let selection = spec
+        .page_range
+        .as_deref()
+        .filter(|r| !r.trim().is_empty())
+        .and_then(
+            |range| match super::parse_page_range_structured(range, total_pages) {
+                Ok(pages) => Some(pages),
+                Err(warning) => {
+                    warnings.push(*warning);
+                    None
+                }
+            },
+        );
+    warnings.extend(super::imposition_plan_structured_warnings(
+        total_pages,
+        spec,
+    ));
+    warnings.extend(super::sheet_orientation_mismatch_structured_warning(
+        spec,
+        source.nominal,
+        source.upright,
+    ));
+    warnings.extend(mark_warnings(
+        spec,
+        source.nominal,
+        source.upright,
+        plan.sheets_per_sig.len(),
+    ));
+    warnings.extend(placement_warnings(
+        spec,
+        caliper,
+        plan,
+        source,
+        selection.as_deref(),
+    ));
+    warnings
+}
+
+/// Use the same occupied slots as the writer. Ignore blank leaves and
+/// unprinted faces, and map the selected logical index back to the source.
+pub(crate) fn placement_warnings(
+    spec: &ImpositionSpec,
+    caliper: f64,
+    plan: &SignaturePlan,
+    source: PageSource<'_>,
+    selection: Option<&[usize]>,
+) -> Vec<StructuredWarning> {
+    let max_sheets = plan.sheets_per_sig.iter().copied().max().unwrap_or(1);
+    let grid = PlacementGrid::new(spec, caliper, max_sheets);
+    let mut checks = PlacementChecks::default();
+    let mut warnings = Vec::new();
+    if source.nominal.is_some() || source.margins.is_some() {
+        let uniform = source.sizes.is_empty()
+            && spec.back_offset_x_mm == 0.0
+            && spec.back_offset_y_mm == 0.0
+            && effective_creep_mm(spec, caliper, max_sheets) == 0.0
+            && (selection.is_none() || source.margins.is_none());
+        'sides: for side in planned_sides(plan, spec.format, spec.page_direction, None) {
+            if !spec.duplex_mode.prints_side(side.is_back) {
+                continue;
+            }
+            for cell in &side.cells {
+                let Some(index) = cell.page else { continue };
+                let src = selection
+                    .and_then(|pages| pages.get(index))
+                    .copied()
+                    .unwrap_or(index);
+                let size = source.sizes.get(src).copied().or(source.nominal);
+                let placed = grid.place(cell, side.sheet_in_sig, size, source.upright);
+                checks.observe(spec, &side, index, src, &placed, source.margins);
+                if uniform {
+                    break 'sides;
+                }
+            }
+        }
+        warnings.extend(checks.warnings());
+        if !source.upright {
+            warnings.extend(checks.scaling_warning(spec, false));
+        }
+    }
+    warnings.extend(creep_limit_warning(spec, caliper, max_sheets));
+    warnings
+}
+
+pub(super) fn creep_limit_warning(
+    spec: &ImpositionSpec,
+    caliper: f64,
+    max_sheets: usize,
+) -> Option<StructuredWarning> {
+    if spec.creep_mode != CreepMode::Auto {
+        return None;
+    }
+    let required = caliper_creep_mm(caliper, max_sheets, spec.format);
+    (required > MAX_CREEP_MM + EDGE_EPSILON)
+        .then(|| StructuredWarning::creep_limited(required, MAX_CREEP_MM))
+}
+
+// A PDF has no declared gutter. Allow ordinary creep, but flag loss larger
+// than the same 2 mm reserve we keep inside a known typeset gutter.
+const GUTTER_RESERVE_MM: f64 = 2.0;
+// Endpoints within one thousandth of a PDF point are indistinguishable at
+// the precision used for the content stream and media box.
+const EDGE_EPSILON: f64 = 0.001 / super::MM_TO_PT;
+
+/// One representative page per risk, even for very long books. A page that
+/// disappears completely always takes priority over a partly cropped one.
+#[derive(Default)]
+pub(super) struct PlacementChecks {
+    back: Option<BackClip>,
+    gutter: Option<GutterClip>,
+    scale: Option<Reduction>,
+    swapped: Option<usize>,
+    back_hidden: BTreeSet<usize>,
+    gutter_hidden: BTreeSet<usize>,
+}
+
+struct BackClip {
+    page: usize,
+    horizontal: bool,
+    vertical: bool,
+    hidden: bool,
+}
+
+struct GutterClip {
+    page: usize,
+    creep: f64,
+    margin: Option<f64>,
+    lost: f64,
+    hidden: bool,
+}
+
+struct Reduction {
+    page: usize,
+    scale: f64,
+    source_w: f64,
+    source_h: f64,
+}
+
+impl PlacementChecks {
+    pub fn observe(
+        &mut self,
+        spec: &ImpositionSpec,
+        side: &SheetSide,
+        index: usize,
+        src: usize,
+        placed: &PlacedPage,
+        margins: Option<(f64, f64)>,
+    ) {
+        let page = src + 1;
+        // Front flyleaves and leading blanks come in pairs. A range that
+        // exchanges recto and verso puts the outside edge against the fold.
+        let facing_margin = margins.map(|(inner, outer)| {
+            if index % 2 != src % 2 {
+                if inner != outer {
+                    self.swapped = Some(self.swapped.map_or(page, |old| old.min(page)));
+                }
+                outer
+            } else {
+                inner
+            }
+        });
+        if self.scale.as_ref().is_none_or(|s| placed.scale < s.scale) {
+            self.scale = Some(Reduction {
+                page,
+                scale: placed.scale,
+                source_w: placed.page_w / placed.scale,
+                source_h: placed.page_h / placed.scale,
+            });
+        }
+        self.check_gutter(spec, side.sig_index + 1, page, placed, facing_margin);
+        if side.is_back && placed.w > EDGE_EPSILON && placed.h > EDGE_EPSILON {
+            self.check_back(spec, side.sig_index + 1, page, placed);
+        }
+    }
+
+    fn check_gutter(
+        &mut self,
+        spec: &ImpositionSpec,
+        signature: usize,
+        page: usize,
+        placed: &PlacedPage,
+        facing_margin: Option<f64>,
+    ) {
+        let creep = placed.creep_dx.abs();
+        if creep > 0.0 {
+            // A centred page first crosses the unused gap, then its own
+            // binding margin. Only the latter scales with the source.
+            let gap = match spec.page_positioning {
+                PagePositioning::SpineAligned => 0.0,
+                PagePositioning::Centered => {
+                    ((spec.cell_available_mm().0 - placed.page_w) * 0.5).max(0.0)
+                }
+            };
+            let margin = facing_margin.map(|m| m * placed.scale + gap);
+            let lost = (creep - gap).min(placed.page_w).max(0.0);
+            let hidden = placed.w <= EDGE_EPSILON;
+            if hidden {
+                self.gutter_hidden.insert(signature);
+            }
+            let unsafe_gutter = match margin {
+                Some(m) => creep + GUTTER_RESERVE_MM >= m - EDGE_EPSILON,
+                None => lost > GUTTER_RESERVE_MM + EDGE_EPSILON,
+            };
+            if (hidden || unsafe_gutter)
+                && self.gutter.as_ref().is_none_or(|old| {
+                    (hidden, creep - margin.unwrap_or(gap))
+                        > (old.hidden, old.margin.map_or(old.lost, |m| old.creep - m))
+                })
+            {
+                self.gutter = Some(GutterClip {
+                    page,
+                    creep,
+                    margin,
+                    lost,
+                    hidden,
+                });
+            }
+        }
+    }
+
+    fn check_back(
+        &mut self,
+        spec: &ImpositionSpec,
+        signature: usize,
+        page: usize,
+        placed: &PlacedPage,
+    ) {
+        // Clip to the cell before translating it. The optional 180° turn
+        // preserves these overhangs, only exchanging the affected edges.
+        let x = placed.x + spec.back_offset_x_mm;
+        let y = placed.y + spec.back_offset_y_mm;
+        let horizontal = x < -EDGE_EPSILON || x + placed.w > spec.sheet_width_mm + EDGE_EPSILON;
+        let vertical = y < -EDGE_EPSILON || y + placed.h > spec.sheet_height_mm + EDGE_EPSILON;
+        if horizontal || vertical {
+            let hidden = x + placed.w <= EDGE_EPSILON
+                || x >= spec.sheet_width_mm - EDGE_EPSILON
+                || y + placed.h <= EDGE_EPSILON
+                || y >= spec.sheet_height_mm - EDGE_EPSILON;
+            if hidden {
+                self.back_hidden.insert(signature);
+            }
+            if let Some(clip) = &mut self.back {
+                clip.horizontal |= horizontal;
+                clip.vertical |= vertical;
+                if hidden && !clip.hidden {
+                    clip.page = page;
+                    clip.hidden = true;
+                }
+            } else {
+                self.back = Some(BackClip {
+                    page,
+                    horizontal,
+                    vertical,
+                    hidden,
+                });
+            }
+        }
+    }
+
+    pub fn scale(&self) -> f64 {
+        self.scale.as_ref().map_or(1.0, |s| s.scale)
+    }
+
+    pub fn warnings(&self) -> Vec<StructuredWarning> {
+        let mut warnings = Vec::new();
+        if let Some(b) = &self.back {
+            warnings.push(
+                StructuredWarning::back_page_clipped(
+                    b.horizontal,
+                    b.vertical,
+                    self.back_hidden.iter().copied().collect(),
+                )
+                .on_page(Some(b.page)),
+            );
+        }
+        if let Some(g) = &self.gutter {
+            let warning = match g.margin {
+                Some(m) if !g.hidden => StructuredWarning::creep_excessive(g.creep, m),
+                _ => StructuredWarning::creep_clips_page(
+                    g.lost,
+                    self.gutter_hidden.iter().copied().collect(),
+                ),
+            };
+            warnings.push(warning.on_page(Some(g.page)));
+        }
+        if let Some(page) = self.swapped {
+            warnings.push(StructuredWarning::page_sides_swapped().on_page(Some(page)));
+        }
+        warnings
+    }
+
+    pub fn scaling_warning(
+        &self,
+        spec: &ImpositionSpec,
+        exported: bool,
+    ) -> Option<StructuredWarning> {
+        let reduced = self.scale.as_ref()?;
+        if spec.scaling_mode != ScalingMode::Original || reduced.scale >= 0.999 {
+            return None;
+        }
+        let (aw, ah) = spec.cell_available_mm();
+        let warning = if exported {
+            StructuredWarning::pages_scaled_down_impose(
+                reduced.source_w,
+                reduced.source_h,
+                aw,
+                ah,
+                spec.format,
+                reduced.scale * 100.0,
+            )
+        } else {
+            StructuredWarning::pages_scaled_down_pdf(
+                reduced.source_w,
+                reduced.source_h,
+                aw,
+                ah,
+                spec.format,
+            )
+        };
+        Some(warning.on_page(Some(reduced.page)))
+    }
 }
