@@ -79,6 +79,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
     activeVolumeId,
     volumeSettings,
     diagnostics,
+    chapterPreview,
     imposedOutput,
     images,
     capabilities,
@@ -123,6 +124,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
     activeVolumeId: s.activeVolumeId,
     volumeSettings: s.volumeSettings,
     diagnostics: s.diagnostics,
+    chapterPreview: s.chapterPreview,
     imposedOutput: s.imposedOutput,
     images: s.images,
     capabilities: s.capabilities,
@@ -326,10 +328,10 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
   const allWarnings = useMemo(
     () =>
       collectEngineWarnings(
-        { structure, volumeSettings, diagnostics, imposedOutput, extra: extraWarnings },
+        { structure, volumeSettings, diagnostics, chapterPreview, imposedOutput, extra: extraWarnings },
         i18n,
       ),
-    [structure, volumeSettings, diagnostics, imposedOutput, extraWarnings, i18n],
+    [structure, volumeSettings, diagnostics, chapterPreview, imposedOutput, extraWarnings, i18n],
   );
   // Separate actionable warnings (which drive the badge and clean state) from calm informational
   // import notes so notes are never visually confused with warning rows.
@@ -929,7 +931,20 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
                     key={idx}
                     className={`${styles.row} ${styles.rowTextOnly}`}
                   >
+                    {warn.uiKind === 'preview' && (
+                      <span className={styles.rowWarningContext} data-q-tip={chapterPreview?.title}>
+                        {t('canvas.quickPreviewBadge')} · {chapterPreview?.title}
+                      </span>
+                    )}
                     <span className={styles.rowWarningText}>{text}</span>
+                    {warn.code === 'missing_glyphs' && volumeSettings?.layout.font_family && (
+                      <span
+                        className={styles.rowWarningContext}
+                        data-q-tip={volumeSettings.layout.font_family}
+                      >
+                        {t('assets.usageBodyFont')} · {volumeSettings.layout.font_family}
+                      </span>
+                    )}
                     {(visibleActions.length > 0 || isOversizeWarn || isExcludedWarn) && (
                       <div className={styles.rowGuidedActions}>
                         {isOversizeWarn && (

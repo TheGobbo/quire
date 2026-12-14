@@ -20,6 +20,7 @@ export function StatusBar() {
     activeVolumeId,
     volumeSettings,
     diagnostics,
+    chapterPreview,
     imposedOutput,
     images,
     compileState,
@@ -40,6 +41,7 @@ export function StatusBar() {
     activeVolumeId: s.activeVolumeId,
     volumeSettings: s.volumeSettings,
     diagnostics: s.diagnostics,
+    chapterPreview: s.chapterPreview,
     imposedOutput: s.imposedOutput,
     images: s.images,
     compileState: s.compileState,
@@ -101,7 +103,7 @@ export function StatusBar() {
     activeVolumeNodeIds,
   ).length;
   const engineWarnCount = collectCountedEngineWarnings(
-    { structure, volumeSettings, diagnostics, imposedOutput },
+    { structure, volumeSettings, diagnostics, chapterPreview, imposedOutput },
     i18n,
   ).length;
   const warningTally = statusWarningTally(engineWarnCount, imageWarnCount, tp);

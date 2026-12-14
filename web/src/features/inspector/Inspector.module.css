@@ -274,6 +274,14 @@
   white-space: nowrap;
 }
 
+.rowWarningContext {
+  font-size: var(--q-text-xs);
+  color: var(--q-ink-secondary);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
 .rowWarningText {
   font-size: var(--q-text-sm);
   line-height: 1.4;
@@ -566,6 +574,11 @@
   }
   .row {
     min-height: 52px;
+  }
+  .rowOutcomeSlot {
+    /* Reserve the touch target of a checked result before Check runs. */
+    min-height: 36px;
+    align-items: center;
   }
   .rowLink {
     min-height: 36px;
