@@ -3,7 +3,7 @@ import type { BookDiagnostics, StructuredWarning } from '@/client/generated/core
 import { defaultTranslator } from '@/i18n';
 import { createStudioStore } from './createStudioStore';
 import { isCompileCurrent, isImposedViewCurrent } from './helpers';
-import { BASE_SIGNATURE_PLAN, makeTestImageDiagnostic } from './testFixtures';
+import { BASE_SIGNATURE_PLAN, makeTestImageDiagnostic, makeTestVolumeSettings } from './testFixtures';
 import { createMockClient, makeEpubReport, makeFile } from './testHarness';
 import type { StudioStore } from './types';
 
@@ -571,6 +571,36 @@ describe('export preflight lists imposition warnings only for the Imposed PDF', 
 });
 
 describe('export retries, signature preflight, and no-op preset application', () => {
+  it.each([
+    ['duplex', ''],
+    ['manual_duplex', '-manual'],
+    ['fronts_only', '-fronts'],
+    ['backs_only', '-backs'],
+  ] as const)('keeps %s downloads identifiable across all imposed exports', async (mode, pass) => {
+    const settings = makeTestVolumeSettings();
+    settings.imposition.duplex_mode = mode;
+    const client = createMockClient({ getVolumeSettings: async () => settings });
+    const triggerDownload = vi.fn();
+    const handle = createStudioStore({
+      createClient: async () => client, localStorage: null, sessionStorage: null, triggerDownload,
+    });
+    const state = handle.store.getState;
+    try {
+      await state().connectClient();
+      await state().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+      await state().requestExportPdf('imposed');
+      await state().downloadSignaturePdf(1);
+      await state().downloadAllSignaturesZip();
+      expect(triggerDownload.mock.calls.map(([, name]) => name)).toEqual([
+        `sample-book-vol1-imposed${pass}-a4.pdf`,
+        `sample-book-vol1-sig1${pass}.pdf`,
+        `sample-book-vol1-signatures${pass}.zip`,
+      ]);
+    } finally {
+      handle.dispose();
+    }
+  });
+
   it('pushes a warning toast when continuous changes exhaust export compile/impose retries', async () => {
     const base = createMockClient();
     const triggerDownload = vi.fn();

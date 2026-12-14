@@ -641,6 +641,64 @@ fn every_tool_error_carries_meta_quire_error() {
 }
 
 #[test]
+fn imposed_downloads_and_extracted_signatures_identify_the_same_print_pass() {
+    let (tmp, host) = temp_mcp_host("pass-name");
+    let files = Arc::new(FileStore::new().unwrap());
+    let http = http_ctx(&files);
+    let mut srv = McpServer::with_host(host, false);
+    srv.session
+        .load_project_archive(&sample_archive("Press"))
+        .unwrap();
+    let download = |srv: &mut McpServer, args: Value| {
+        let out = srv.dispatch_tool("impose_pdf", &args, Some(&http)).unwrap();
+        let token = out["download_url"]
+            .as_str()
+            .unwrap()
+            .rsplit('/')
+            .next()
+            .unwrap();
+        files.get_for_session(token, &http.session_id).unwrap()
+    };
+    for (mode, pass) in [
+        ("duplex", ""),
+        ("manual_duplex", "-manual"),
+        ("fronts_only", "-fronts"),
+        ("backs_only", "-backs"),
+    ] {
+        srv.dispatch_tool(
+            "set_imposition",
+            &json!({ "volume_id": 1, "patch": {
+                "duplex_mode": mode, "sheet_width_mm": 420, "sheet_height_mm": 297,
+                "sheets_per_signature": 1, "front_flyleaves": 2
+            } }),
+            Some(&http),
+        )
+        .unwrap();
+        let whole = download(&mut srv, json!({ "volume_id": 1 }));
+        assert_eq!(whole.filename, format!("press-imposed{pass}-a3.pdf"));
+        let single = download(&mut srv, json!({ "volume_id": 1, "signature_index": 2 }));
+        assert_eq!(single.filename, format!("press-imposed-sig-2{pass}-a3.pdf"));
+        let bundle = download(
+            &mut srv,
+            json!({ "volume_id": 1, "all_signatures_zip": true }),
+        );
+        assert_eq!(bundle.filename, format!("press-signatures{pass}.zip"));
+        let mut archive = zip::ZipArchive::new(fs::File::open(bundle.path).unwrap()).unwrap();
+        let count = archive.len();
+        assert!(count >= 2);
+        for sig in 1..=count {
+            let entry = archive.by_index(sig - 1).unwrap();
+            assert_eq!(
+                entry.name().unwrap(),
+                format!("press-vol1-sig-{sig:02}-of-{count:02}{pass}-a3.pdf")
+            );
+        }
+    }
+    files.cleanup();
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
 fn compile_book_download_is_named_after_the_volume_trim_size() {
     let (tmp, host) = temp_mcp_host("trim-name");
     let files = Arc::new(FileStore::new().unwrap());

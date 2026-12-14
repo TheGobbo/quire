@@ -1586,6 +1586,7 @@ impl QuireSession {
             let plan = plan_signatures_for_document(loaded.page_count(), &imp_spec);
             let num_sigs = plan.sheets_per_sig.len().max(1);
             let pad_w = num_sigs.to_string().len().max(2);
+            let pass = imp_spec.duplex_mode.filename_suffix();
             let sheet_tag = sheet_size_slug(&imp_spec);
 
             let mut cursor = Cursor::new(Vec::new());
@@ -1597,7 +1598,7 @@ impl QuireSession {
                     let imposed =
                         impose_loaded_pdf_with_options(&loaded, &imp_spec, caliper_mm, Some(sig))?;
                     let fname = format!(
-                        "{title_slug}-vol{volume_id}-sig-{sig:0pad_w$}-of-{num_sigs:0pad_w$}-{sheet_tag}.pdf"
+                        "{title_slug}-vol{volume_id}-sig-{sig:0pad_w$}-of-{num_sigs:0pad_w$}{pass}-{sheet_tag}.pdf"
                     );
                     writer
                         .start_file(fname, opts)
