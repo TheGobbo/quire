@@ -73,6 +73,7 @@ export function IllustrationsDialog() {
   const {
     open,
     structure,
+    projectGen,
     activeVolumeId,
     images,
     selectedImageAssetId,
@@ -90,6 +91,7 @@ export function IllustrationsDialog() {
   } = useStudioShallow((s) => ({
     open: s.activeModal?.kind === 'images',
     structure: s.structure,
+    projectGen: s.projectGen,
     activeVolumeId: s.activeVolumeId,
     images: s.images,
     selectedImageAssetId: s.selectedImageAssetId,
@@ -179,11 +181,13 @@ export function IllustrationsDialog() {
       }
       const pending = pendingPatchRef.current;
       pendingPatchRef.current = {};
+      const state = storeApi.getState();
+      if (state.projectGen !== projectGen || state.activeVolumeId !== activeVolumeId) return;
       if (selectedAssetIdRef.current && Object.keys(pending).length > 0) {
-        void storeApi.getState().configureImage(selectedAssetIdRef.current, pending);
+        void state.configureImage(selectedAssetIdRef.current, pending);
       }
     };
-  }, [storeApi]);
+  }, [storeApi, projectGen, activeVolumeId]);
 
   const batch = useReplaceAllBatch(bounds);
   const { report: batchReport, close: closeBatch } = batch;
@@ -233,6 +237,8 @@ export function IllustrationsDialog() {
         const toSend = pendingPatchRef.current;
         pendingPatchRef.current = {};
         const seq = editSeqRef.current;
+        const state = storeApi.getState();
+        if (state.projectGen !== projectGen || state.activeVolumeId !== activeVolumeId) return;
         void configureImage(assetId, toSend).then((ok) => {
           if (ok) {
             if (editSeqRef.current === seq) setDrafts({});
@@ -242,7 +248,7 @@ export function IllustrationsDialog() {
         });
       }, KEY_DEBOUNCE_MS);
     },
-    [configureImage],
+    [activeVolumeId, configureImage, projectGen, storeApi],
   );
 
   const flushBeforeClose = useCallback(async (): Promise<boolean> => {

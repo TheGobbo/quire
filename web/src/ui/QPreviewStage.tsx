@@ -1,9 +1,25 @@
 import React from 'react';
+import { QButton } from './QButton';
 import { QSegmentedControl, type QSegmentedOption } from './QToggles';
 import { PREVIEW_SPINNER_DELAY_MS, useDelayedPending } from './useDelayedPending';
 import styles from './overlays.module.css';
 
 export { PREVIEW_SPINNER_DELAY_MS };
+
+/** Replaces unusable geometry in the same stage without closing the editor. */
+export function QPreviewError({ message, retryLabel, onRetry, testId }: {
+  message: string;
+  retryLabel: string;
+  onRetry: () => void;
+  testId?: string;
+}) {
+  return (
+    <div className={styles.previewError} data-testid={testId}>
+      <span role="alert">{message}</span>
+      <QButton size="sm" variant="secondary" onClick={onRetry}>{retryLabel}</QButton>
+    </div>
+  );
+}
 
 export interface QPendingSpinnerProps {
   /** True while an async preview or dry-run reply is in flight. */

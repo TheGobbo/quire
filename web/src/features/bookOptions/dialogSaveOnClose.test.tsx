@@ -165,7 +165,14 @@ describe('options dialogs preserve drafts and stay open when save-on-close fails
       document.querySelector<HTMLInputElement>('[data-testid="page-design-scale-input"]')?.value,
     ).toBe('140');
 
-    act(() => root.unmount());
+    // Replacing the book can unmount the editor with this refused draft still pending.
+    // A title page with the same rail id in the new book must not receive that retry.
+    vi.mocked(client.setTypography).mockClear();
+    act(() => {
+      store.setState({ projectGen: store.getState().projectGen + 1 });
+      root.unmount();
+    });
+    expect(client.setTypography).not.toHaveBeenCalled();
     handle.dispose();
   });
 
@@ -230,7 +237,12 @@ describe('options dialogs preserve drafts and stay open when save-on-close fails
     expect(configureImage).toHaveBeenCalled();
     expect(store.getState().activeModal?.kind).toBe('images');
 
-    act(() => root.unmount());
+    configureImage.mockClear();
+    act(() => {
+      store.setState({ projectGen: store.getState().projectGen + 1 });
+      root.unmount();
+    });
+    expect(configureImage).not.toHaveBeenCalled();
     handle.dispose();
   });
 });
