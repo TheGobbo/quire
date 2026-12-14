@@ -117,6 +117,76 @@ test.describe('Bindery Marks, Test Print, Signatures Map Dialog & Batch ZIP', ()
     await impDialog.getByRole('button', { name: 'Close' }).click();
   });
 
+  test('the Test Print shortcut and reprint searches preserve the signature plan and its PDFs', async ({ page }) => {
+    const id = (name: string) => page.getByTestId(name);
+    await openStudio(page);
+    await importPdfFromWelcome(page, 'folio.pdf', buildSamplePdf({ pages: 56, title: 'Folio' }), 'Folio');
+    await expect(id('imposed-sheet-stage')).toBeVisible();
+    await dismissVisibleNotices(page);
+    await id('ribbon-impose-options').click();
+    await openOptionsSection(page, 'signatures', 'impose-options-dialog');
+    await setField(page, 'input-custom-signatures', '4, 3, 3, 4');
+    await id('impose-options-dialog').getByRole('button', { name: 'Close' }).click();
+    await id('view-mode-spread').click();
+    await expect(id('spread-stage')).toBeVisible();
+
+    const expectPlan = async () => {
+      await expect(id('signatures-dialog')).toBeVisible();
+      await expect(page.getByRole('dialog')).toHaveCount(1);
+      await expect(id('test-print-dialog')).toBeHidden();
+      await expect(id('command-palette')).toBeHidden();
+      await expect(page.getByTestId(/^sig-dialog-row-/)).toContainText(['1–16', '17–28', '29–40', '41–56']);
+    };
+    const closeMap = async () => {
+      await page.keyboard.press('Escape');
+      await expect(page.getByRole('dialog')).toHaveCount(0);
+      await expect(id('spread-stage')).toBeVisible();
+      await expectBackLayerReleased(page);
+    };
+
+    await id('btn-open-test-print').click();
+    await expect(id('test-print-dialog')).toContainText('Sample sheet');
+    await expect(id('test-print-dialog')).toContainText('outside the selected range');
+    await id('test-print-open-signatures-map').click();
+    await expectPlan();
+    const [first] = await Promise.all([page.waitForEvent('download'), id('sig-dialog-download-1').click()]);
+    const firstPdf = await readDownloadBuffer(first);
+    expectValidPdfBuffer(firstPdf);
+    await closeMap();
+
+    const findMap = async (query: string) => {
+      await page.keyboard.press('Control+k');
+      await id('command-palette-input').fill(query);
+      await expect(id('palette-item-signatures-map')).toHaveAttribute('aria-selected', 'true');
+      await expect(id('palette-item-page-range')).toHaveCount(0);
+    };
+    await findMap('reprint');
+    await id('palette-item-signatures-map').click();
+    await expectPlan();
+    await closeMap();
+
+    await findMap('balance');
+    await id('command-palette-input').press('Enter');
+    await expectPlan();
+    await expect(id('sig-dialog-balance-sigs')).toBeVisible();
+    await closeMap();
+
+    await findMap('signature ZIP');
+    await id('command-palette-input').press('Enter');
+    await expectPlan();
+    const [zip] = await Promise.all([page.waitForEvent('download'), id('btn-download-all-sigs-zip').click()]);
+    const entries = expectValidSignaturesZip(await readDownloadBuffer(zip), 4);
+    expect(entries[0].data.equals(firstPdf)).toBe(true);
+    await closeMap();
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await id('btn-pill-more').click();
+    await id('btn-open-test-print').click();
+    await id('test-print-open-signatures-map').click();
+    await expectPlan();
+    await closeMap();
+  });
+
   test('large multi-signature book (10 sigs) uses Signatures Map Dialog, jumps cleanly, downloads individual PDF & full verified .zip', async ({
     page,
   }) => {
