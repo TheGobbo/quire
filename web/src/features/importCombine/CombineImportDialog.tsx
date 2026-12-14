@@ -91,10 +91,7 @@ function CombineImportModal({
         files,
         combineInputFor({ files, title, mode, structurePolicy }),
       );
-      if (ok) {
-        setDirty(false);
-        closeCombineImport();
-      }
+      if (ok) setDirty(false);
     } finally {
       setSubmitting(false);
     }

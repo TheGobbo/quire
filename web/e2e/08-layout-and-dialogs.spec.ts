@@ -490,7 +490,7 @@ test.describe('Layout Invariants, Dialog Geometry & Unsaved-Work Guards', () => 
 
     // Attempt to import another book over the active project via File ribbon
     await page.getByTestId('ribbon-tab-file').click();
-    await page.getByTestId('ribbon-input-pdf').setInputFiles({
+    await page.getByTestId('input-import-file').setInputFiles({
       name: 'replacement.pdf',
       mimeType: 'application/pdf',
       buffer: SMALL_PDF,
@@ -544,7 +544,7 @@ test.describe('Layout Invariants, Dialog Geometry & Unsaved-Work Guards', () => 
     await expect(confirmDialog).toBeHidden();
 
     // Red path B: Re-trigger replace -> "Save .quire First" downloads valid archive, then confirm replaces cleanly
-    await page.getByTestId('ribbon-input-pdf').setInputFiles({
+    await page.getByTestId('input-import-file').setInputFiles({
       name: 'replacement.pdf',
       mimeType: 'application/pdf',
       buffer: SMALL_PDF,

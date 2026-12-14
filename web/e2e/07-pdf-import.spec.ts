@@ -45,6 +45,36 @@ const NO_TITLE_PDF_32 = (() => {
 })();
 
 test.describe('Direct PDF Import & Imposition Workflow (Dual Runtime)', () => {
+  test('the same Open File picker handles a manuscript, PDF and saved book across layouts', async ({ page }) => {
+    const id = (name: string) => page.getByTestId(name);
+    await page.goto('/studio');
+    await expect(id('welcome-dropzone')).toBeVisible();
+    const accept = await id('input-import-file').getAttribute('accept');
+    await id('input-import-file').setInputFiles({
+      name: 'book.epub', mimeType: 'application/epub+zip', buffer: SAMPLE_EPUB,
+    });
+    await expect(id('project-title')).toHaveText('Crossmode Test Book');
+    await id('ribbon-tab-file').click();
+    const download = page.waitForEvent('download');
+    await id('ribbon-export-archive').click();
+    const archive = await readFile((await (await download).path())!);
+
+    for (const { width, file, title } of [
+      { width: 1024, file: { name: 'sample.pdf', mimeType: 'application/pdf', buffer: SAMPLE_PDF_16 }, title: 'The Typeset Monograph' },
+      { width: 390, file: { name: 'book.quire', mimeType: 'application/octet-stream', buffer: archive }, title: 'Crossmode Test Book' },
+    ]) {
+      await page.setViewportSize({ width, height: 844 });
+      if (!(await id('ribbon-open-file').isVisible())) await id('ribbon-tab-file').click();
+      const event = page.waitForEvent('filechooser');
+      await id('ribbon-open-file').click();
+      const chooser = await event;
+      expect(chooser.isMultiple()).toBe(true);
+      expect(await chooser.element().getAttribute('accept')).toBe(accept);
+      await chooser.setFiles(file);
+      await expect(id('project-title')).toHaveText(title);
+    }
+  });
+
   test('imports PDF, gates EPUB-only tools, toggles RTL + Quarto with undo/redo, exports imposed PDF & .quire, and persists', async ({
     page,
   }, testInfo) => {
@@ -301,7 +331,9 @@ test.describe('Direct PDF Import & Imposition Workflow (Dual Runtime)', () => {
 
     // Switching back to EPUB after editing page_range prompts to confirm replacing the edited book
     await page.getByTestId('ribbon-tab-file').click();
-    await page.getByTestId('ribbon-input-epub').setInputFiles({
+    const choose = page.waitForEvent('filechooser');
+    await page.getByTestId('ribbon-open-file').click();
+    await (await choose).setFiles({
       name: 'crossmode.epub',
       mimeType: 'application/epub+zip',
       buffer: SAMPLE_EPUB,

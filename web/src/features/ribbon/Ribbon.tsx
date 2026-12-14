@@ -11,6 +11,7 @@ import {
 import { DEFAULT_FONT_FAMILY } from '@/client/fontSummary';
 import { CanvasViewSwitch, TopBarEnd, TopBarStart } from '@/components/TopBar';
 import styles from '@/components/studio.module.css';
+import { BookFileInput } from '@/features/BookFileInput';
 import { TutorialToggle } from '@/features/tutorial/TutorialToggle';
 import { type MessageKey, useI18n } from '@/i18n';
 import { suspendedModalOf } from '@/state/store/helpers';
@@ -30,7 +31,7 @@ import {
   usePhoneLayout,
 } from '@/ui';
 import { EditTab } from './EditTab';
-import { FileImportInputs, type FileImportRefs, FileTab } from './FileTab';
+import { AppendManuscriptInput, FileTab } from './FileTab';
 import { ImpositionTab } from './ImpositionTab';
 import {
   type GroupKind,
@@ -129,13 +130,8 @@ export function Ribbon() {
   const ribbonPanelsRef = useRef<HTMLDivElement | null>(null);
 
   // Shell-mounted file inputs and Structure dialogs so closing a phone tab sheet never drops a pick or dialog.
-  const epubInputRef = useRef<HTMLInputElement | null>(null);
-  const pdfInputRef = useRef<HTMLInputElement | null>(null);
-  const archiveInputRef = useRef<HTMLInputElement | null>(null);
-  const fileImportRefs = useMemo<FileImportRefs>(
-    () => ({ epub: epubInputRef, pdf: pdfInputRef, archive: archiveInputRef }),
-    [],
-  );
+  const bookInputRef = useRef<HTMLInputElement | null>(null);
+  const openFile = () => bookInputRef.current?.click();
   const [groupOpen, setGroupOpen] = useState(false);
   const [renameOpen, setRenameOpen] = useState(false);
   const [lastGroupKind, setLastGroupKind] = useState<GroupKind>('volume');
@@ -274,7 +270,7 @@ export function Ribbon() {
   const renderActiveSheetTab = () => {
     switch (ribbonTab) {
       case 'file':
-        return <FileTab importRefs={fileImportRefs} />;
+        return <FileTab onOpen={openFile} />;
       case 'structure':
         return <StructureTab dialogController={structureDialogActions} />;
       case 'edit':
@@ -288,11 +284,8 @@ export function Ribbon() {
 
   return (
     <>
-      <FileImportInputs
-        epubRef={epubInputRef}
-        pdfRef={pdfInputRef}
-        archiveRef={archiveInputRef}
-      />
+      <BookFileInput ref={bookInputRef} />
+      <AppendManuscriptInput />
       {(groupOpen || renameOpen) && (
         <StructureDialogs
           groupOpen={groupOpen}
@@ -431,7 +424,7 @@ export function Ribbon() {
         {!isPhone && (
           <div ref={ribbonPanelsRef} className={styles.ribbonPanels} hidden={ribbonCollapsed}>
             <QTabsPanel value="file">
-              <FileTab importRefs={fileImportRefs} />
+              <FileTab onOpen={openFile} />
             </QTabsPanel>
             <QTabsPanel value="structure">
               <StructureTab dialogController={structureDialogActions} />

@@ -382,7 +382,7 @@ test.describe('Word (.docx) importer & Multi-file CombineImportBody', () => {
     // With unsaved edits (from the append above), opening Combine, reordering files,
     // editing the title, clicking Combine, and then Cancelling the Replace confirmation
     // preserves the user's reordered file list and custom title.
-    await page.getByTestId('ribbon-input-epub').setInputFiles([
+    await page.getByTestId('input-import-file').setInputFiles([
       { name: 'vol-2.md', mimeType: 'text/markdown', buffer: Buffer.from('# Vol 2\n\nTwo.\n') },
       { name: 'vol-1.md', mimeType: 'text/markdown', buffer: Buffer.from('# Vol 1\n\nOne.\n') },
     ]);

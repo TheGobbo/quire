@@ -32,7 +32,7 @@ const KEEP_PHRASES: Record<string, readonly string[]> = {
   de: ['& Ersetzen'],
   es: ['de imposición', 'de lectura', 'y reemplazar', 'del libro'],
   fr: [
-    'un manuscrit',
+    'un fichier',
     'des cahiers',
     'de lecture',
     'et remplacer',

@@ -19,9 +19,7 @@ const CATALOGS: ReadonlyArray<readonly [string, Record<string, string>]> = [
 ];
 
 const RIBBON_KEYS = [
-  'file.importEpub',
-  'file.importPdf',
-  'file.openArchive',
+  'file.openFile',
   'file.tutorialBook',
   'file.exportArchive',
   'file.replaceSource',
@@ -99,8 +97,8 @@ describe('ribbon two-line label formatting', () => {
     expect(formatRibbonLabel(esMessages['impose.optionsButton'], 'es').text).toBe(
       'Opciones de\u00A0imposición',
     );
-    expect(formatRibbonLabel(frMessages['file.importEpub'], 'fr').text).toBe(
-      'Ouvrir un\u00A0manuscrit',
+    expect(formatRibbonLabel(frMessages['file.openFile'], 'fr').text).toBe(
+      'Ouvrir un\u00A0fichier',
     );
     expect(formatRibbonLabel(frMessages['edit.findReplace'], 'fr').text).toBe(
       'Rechercher et\u00A0remplacer',
