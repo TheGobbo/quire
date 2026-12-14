@@ -15,7 +15,7 @@ export interface LandingInput {
 
 export interface GridBook {
   entry: ShelfEntry;
-  /** `tutorial`: the finished tutorial's book, which keeps the sample cover. Every other book gets a title leaf. */
+  /** `tutorial`: the finished tutorial's book, which keeps the sample cover. Other books fall back to a title leaf. */
   cover: 'tutorial' | 'leaf';
 }
 

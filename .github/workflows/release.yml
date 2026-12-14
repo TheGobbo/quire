@@ -58,7 +58,9 @@ jobs:
           printf '\x00asm\x01\x00\x00\x00' > src/wasm-pkg/quire_wasm_bg.wasm
           cat <<'EOF' > src/wasm-pkg/quire_wasm.js
           export default async function init() {}
+          export function initSync() {}
           export function quire_version() { return ''; }
+          export function shelf_cover_png() { return undefined; }
           export function extract_fonts_from_zip() { return { fonts: [], skipped_variable_count: 0 }; }
           export function inspect_font_families() { return '[]'; }
           export function font_bytes_digest() { return ''; }
@@ -76,9 +78,13 @@ jobs:
           export class WasmQuireSession {}
           EOF
           cat <<'EOF' > src/wasm-pkg/quire_wasm.d.ts
-          export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
+          export type SyncInitInput = BufferSource | WebAssembly.Module;
+          export type InitInput = RequestInfo | URL | Response | SyncInitInput;
+          export type InitOutput = unknown;
+          export function initSync(module: { module: SyncInitInput } | SyncInitInput): InitOutput;
           export default function init(input?: InitInput | { module_or_path?: InitInput }): Promise<unknown>;
           export function quire_version(): string;
+          export function shelf_cover_png(bytes: Uint8Array | number[]): Uint8Array | undefined;
           export function extract_fonts_from_zip(bytes: Uint8Array): unknown;
           export function inspect_font_families(bytes: Uint8Array): string;
           export function font_bytes_digest(bytes: Uint8Array): string;

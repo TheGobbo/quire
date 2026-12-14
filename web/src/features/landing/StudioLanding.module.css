@@ -177,6 +177,14 @@
   object-fit: cover;
 }
 
+.cover img.savedCover {
+  aspect-ratio: auto;
+  height: auto;
+  max-height: var(--x-leaf-h);
+  max-width: var(--x-leaf-h);
+  object-fit: contain;
+}
+
 /* TitleLeaf: flat paper with the bookcloth spine in the flat accent fill, no inset shade. */
 .leaf {
   box-sizing: border-box;

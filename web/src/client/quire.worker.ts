@@ -15,10 +15,12 @@ import initWasm, {
   inspect_font_families,
   normalized_asset_key,
   quire_version,
+  shelf_cover_png,
   validate_font_upload,
 } from '../wasm-pkg/quire_wasm.js';
 import { parseErrorDetail, QuireError, type ActiveFontRef, type QuireErrorDetail } from './types';
 import type { CoreCommand } from './generated/core';
+import { createBrowserDraftStore } from './draftStore';
 
 interface ExtractedFontEntry {
   filename: string;
@@ -580,6 +582,13 @@ async function handleCall(
       ];
       const pdfBytes = s.export_test_print_pdf(volumeId, nodeId, page, imposedSheet);
       return { value: pdfBytes, transfer: [pdfBytes.buffer] };
+    }
+    case 'getBookshelfCover': {
+      // Read IndexedDB inside the worker so archive bytes never cross the UI thread.
+      const [projectId] = args as [string];
+      const draft = await createBrowserDraftStore().read(projectId);
+      const png = draft.kind === 'ok' ? shelf_cover_png(draft.bytes) : null;
+      return png ? { value: png, transfer: [png.buffer] } : { value: null };
     }
     case 'exportProjectArchive': {
       const bytes = s.export_project_archive();

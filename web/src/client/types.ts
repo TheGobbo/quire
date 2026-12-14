@@ -745,6 +745,8 @@ export interface QuireClient {
   ): Promise<{ custom_theme_css_present: boolean; custom_theme_css_path?: string }>;
   deleteCustomThemeCss?(): Promise<boolean>;
 
+  /** PNG for one visible book, read without opening the saved project. */
+  getBookshelfCover?(projectId: string, signal?: AbortSignal): Promise<Uint8Array | null>;
   listBookshelf?(): Promise<BookshelfEntry[]>;
   saveToBookshelf?(projectId?: string, label?: string): Promise<BookshelfEntry>;
   openFromBookshelf?(projectId: string, checkpoint?: string): Promise<StructureReport>;

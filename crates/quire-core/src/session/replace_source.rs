@@ -272,7 +272,7 @@ impl QuireSession {
                             .unwrap_or(1)
                             .max(work.next_node_id.unwrap_or(1)),
                     );
-                    next_work.assets = std::mem::take(&mut work.assets);
+                    next_work.assets.items = std::mem::take(&mut work.assets.items);
                     std::mem::replace(work, next_work).tree
                 };
 
@@ -425,7 +425,7 @@ mod tests {
         ) -> Result<Work, ImportError> {
             let mut fixture: TestWorkFixture = serde_json::from_slice(bytes)
                 .map_err(|e| ImportError::InvalidArchive(format!("test json work: {e}")))?;
-            fixture.work.assets = AssetStore::default();
+            fixture.work.assets.items.clear();
             for (id, mime, data) in fixture.assets {
                 fixture.work.assets.insert(id, mime, data);
             }
@@ -759,7 +759,8 @@ mod tests {
 
         // Old work has `word/media/image1.png` (SVG_ALPHA bytes) with an image override.
         let mut old_assets = AssetStore::default();
-        old_assets.insert("word/media/image1.png", "image/svg+xml", SVG_ALPHA.to_vec());
+        old_assets.cover =
+            Some(old_assets.insert("word/media/image1.png", "image/svg+xml", SVG_ALPHA.to_vec()));
         let old_work = Work {
             metadata: WorkMetadata {
                 title: "Word Shifts".into(),
@@ -785,7 +786,8 @@ mod tests {
         // Incoming v2 inserts a brand-new image as `word/media/image1.png` (SVG_BETA bytes),
         // shifting the original SVG_ALPHA image to `word/media/image2.png`!
         let mut inc_assets = AssetStore::default();
-        inc_assets.insert("word/media/image1.png", "image/svg+xml", SVG_BETA.to_vec());
+        inc_assets.cover =
+            Some(inc_assets.insert("word/media/image1.png", "image/svg+xml", SVG_BETA.to_vec()));
         inc_assets.insert("word/media/image2.png", "image/svg+xml", SVG_ALPHA.to_vec());
         let inc_work = Work {
             metadata: WorkMetadata {
@@ -846,6 +848,8 @@ mod tests {
             .find(|(id, _)| id.0 != "word/media/image1.png")
             .expect("collision-safe renamed new image");
         assert_eq!(new_entry.1.bytes, SVG_BETA);
+        let new_cover = new_entry.0.clone();
+        assert_eq!(w.assets.cover.as_ref(), Some(&new_cover));
         // Undo delta holds 0 restore bytes because SVG_ALPHA was reused in-place and new asset is just removed on Undo!
         assert_eq!(session.total_history_asset_bytes(), 0);
 
@@ -854,12 +858,21 @@ mod tests {
         let w_undo = session.project().unwrap().work().unwrap();
         assert_eq!(w_undo.assets.len(), 1);
         assert_eq!(
+            w_undo.assets.cover,
+            Some(AssetId("word/media/image1.png".into()))
+        );
+        assert_eq!(
             w_undo
                 .assets
                 .get(&AssetId("word/media/image1.png".into()))
                 .unwrap()
                 .bytes,
             SVG_ALPHA
+        );
+        session.redo().expect("redo shifted images");
+        assert_eq!(
+            session.project().unwrap().work().unwrap().assets.cover,
+            Some(new_cover)
         );
     }
 

@@ -124,6 +124,17 @@ impl BookshelfStore {
         read_bookshelf_archive_opt_in(&self.root, project_id, checkpoint)
     }
 
+    /// Seek the cover inside the saved archive without opening a live project or loading
+    /// the manuscript and its other images. Failure is a missing thumbnail, never a failed open.
+    pub fn cover(&self, project_id: &str) -> Result<Option<Vec<u8>>, HostOpError> {
+        validate_slug_id(project_id, "project_id")?;
+        let file = {
+            let _guard = self.lock.read().unwrap_or_else(|e| e.into_inner());
+            File::open(self.root.join(project_id).join("current.quire")).ok()
+        };
+        Ok(file.and_then(quire_core::archive::shelf_cover_png))
+    }
+
     pub fn delete(&self, project_id: &str) -> Result<bool, HostOpError> {
         let _guard = self.lock.write().unwrap_or_else(|e| e.into_inner());
         delete_from_bookshelf_in(&self.root, project_id)

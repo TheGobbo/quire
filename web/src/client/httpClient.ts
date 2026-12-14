@@ -1790,13 +1790,20 @@ export class LocalHttpQuireClient implements QuireClient {
   }
 
   async downloadBookshelfArchive(projectId: string, checkpoint?: string): Promise<Uint8Array> {
-    return this.fetchBookshelfArchive(projectId, checkpoint, true);
+    return this.fetchBookshelfFile('download', projectId, checkpoint, true);
   }
 
-  private async fetchBookshelfArchive(
+  async getBookshelfCover(projectId: string, signal?: AbortSignal): Promise<Uint8Array | null> {
+    const png = await this.fetchBookshelfFile('cover', projectId, undefined, true, signal);
+    return png.length ? png : null;
+  }
+
+  private async fetchBookshelfFile(
+    kind: 'download' | 'cover',
     projectId: string,
     checkpoint: string | undefined,
     allowRetry: boolean,
+    signal?: AbortSignal,
   ): Promise<Uint8Array> {
     await this.waitForSessionReady();
     if (!this.sessionId) {
@@ -1805,8 +1812,9 @@ export class LocalHttpQuireClient implements QuireClient {
     const sentSid = this.sessionId;
     const cpQuery = checkpoint ? `&checkpoint=${encodeURIComponent(checkpoint)}` : '';
     const resp = await request(
-      `${this.baseUrl}/api/bookshelf/download?id=${encodeURIComponent(projectId)}${cpQuery}`,
+      `${this.baseUrl}/api/bookshelf/${kind}?id=${encodeURIComponent(projectId)}${cpQuery}`,
       {
+        signal,
         cache: 'no-store',
         headers: this.headers(),
       },
@@ -1816,7 +1824,7 @@ export class LocalHttpQuireClient implements QuireClient {
       if (isSessionExpiredError(resp.status, raw)) {
         await this.initializeSession(sentSid);
         if (allowRetry) {
-          return this.fetchBookshelfArchive(projectId, checkpoint, false);
+          return this.fetchBookshelfFile(kind, projectId, checkpoint, false, signal);
         }
         throw this.sessionLost(sentSid);
       }

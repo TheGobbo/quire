@@ -146,6 +146,12 @@ pub fn quire_version() -> String {
     QUIRE_VERSION.to_string()
 }
 
+/// A shelf preview does not open the project or disturb the current session.
+#[wasm_bindgen]
+pub fn shelf_cover_png(bytes: &[u8]) -> Option<Vec<u8>> {
+    quire_core::archive::shelf_cover_png(std::io::Cursor::new(bytes))
+}
+
 /// Extracts validated font files from an uploaded `.zip` archive, each under its stored upload
 /// name, as `{ fonts: [{ filename, bytes }], skipped_variable_count, skipped_corrupt_count, skipped_corrupt_names }`.
 #[wasm_bindgen]

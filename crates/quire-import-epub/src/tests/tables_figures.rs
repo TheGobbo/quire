@@ -1214,3 +1214,107 @@ Beta</figcaption></figure>
         ]
     );
 }
+
+#[test]
+fn shelf_cover_honors_epub_declarations_without_inventing_printed_art() {
+    use quire_core::archive::{export_project_archive, shelf_cover_png};
+    use quire_core::model::Project;
+    use quire_core::session::QuireSession;
+
+    let mut png = Cursor::new(Vec::new());
+    image::RgbImage::new(30, 60)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let bytes = png.into_inner();
+    for (meta, props, src, cover) in [
+        (
+            r#"<meta name="cover" content="jacket"/>"#,
+            "",
+            "plate.png",
+            true,
+        ),
+        ("", r#"properties="cover-image""#, "plate.png", true),
+        ("", r#"properties="cover-image""#, "jacket.png", true),
+        ("", "", "plate.png", false),
+        (
+            r#"<meta name="cover" content="absent"/>"#,
+            "",
+            "plate.png",
+            false,
+        ),
+    ] {
+        let opf = format!(
+            r#"<package><metadata><title>Cover</title>{meta}</metadata>
+          <manifest><item id="chapter" href="ch.xhtml" media-type="application/xhtml+xml"/>
+            <item id="jacket" href="jacket.png" media-type="image/png" {props}/>
+            <item id="plate" href="plate.png" media-type="image/png"/></manifest>
+          <spine><itemref idref="chapter"/></spine></package>"#
+        );
+        let html =
+            format!(r#"<html><body><h1>One</h1><p>Read me.</p><img src="{src}"/></body></html>"#);
+        let epub = build_epub(&[
+            ("OEBPS/content.opf", opf.as_bytes()),
+            ("OEBPS/ch.xhtml", html.as_bytes()),
+            ("OEBPS/jacket.png", &bytes),
+            ("OEBPS/plate.png", &bytes),
+        ]);
+        let work = EpubImporter.import(&epub).unwrap();
+        assert_eq!(
+            work.assets.cover,
+            cover.then(|| AssetId("OEBPS/jacket.png".into()))
+        );
+        let archive = export_project_archive(&Project::from_work(work)).unwrap();
+        let thumb = shelf_cover_png(Cursor::new(&archive));
+        assert_eq!(thumb.is_some(), cover);
+        let mut session = QuireSession::new();
+        session.load_project_archive(&archive).unwrap();
+        // Only the image in the chapter belongs in the print inspector.
+        assert_eq!(session.inspect_images(1).unwrap().len(), 1);
+        assert_eq!(
+            shelf_cover_png(Cursor::new(session.export_project_archive().unwrap())),
+            thumb
+        );
+    }
+}
+
+#[test]
+fn legacy_shelf_cover_requires_one_unambiguous_decodable_cover_name() {
+    use quire_core::archive::{export_project_archive, shelf_cover_png};
+    use quire_core::model::Project;
+
+    let mut png = Cursor::new(Vec::new());
+    image::RgbImage::new(60, 120)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let bytes = png.into_inner();
+    let mut work = EpubImporter
+        .import(&build_single_chapter_epub("<p>Text.</p>", false))
+        .unwrap();
+    let read_legacy = |work: &Work| {
+        let mut old = serde_json::to_value(work).unwrap();
+        old["assets"].as_object_mut().unwrap().remove("cover");
+        let mut reopened: Work = serde_json::from_value(old).unwrap();
+        reopened.assets.items.clone_from(&work.assets.items);
+        let archive = export_project_archive(&Project::from_work(reopened)).unwrap();
+        shelf_cover_png(Cursor::new(archive))
+    };
+    work.assets
+        .insert("art/illustration.png", "image/png", bytes.clone());
+    assert!(read_legacy(&work).is_none());
+    work.assets.insert(
+        "art/Cover-Image.png",
+        "image/png",
+        MINIMAL_PNG_BYTES.to_vec(),
+    );
+    assert!(read_legacy(&work).is_none());
+    work.assets
+        .insert("art/Cover-Image.png", "image/png", bytes.clone());
+    let thumb = image::load_from_memory(&read_legacy(&work).unwrap()).unwrap();
+    assert_eq!(thumb.width() * 2, thumb.height());
+
+    // A current source can explicitly have no cover while retaining that same image file.
+    let current = export_project_archive(&Project::from_work(work.clone())).unwrap();
+    assert!(shelf_cover_png(Cursor::new(current)).is_none());
+    work.assets.insert("cover.png", "image/png", bytes);
+    assert!(read_legacy(&work).is_none());
+}

@@ -168,6 +168,8 @@ export function buildSampleEpub(opts?: {
   openingParagraph?: string;
   /** Filename for the chapter 1 illustration inside `OEBPS/` (default `plate.png`). */
   imageFilename?: string;
+  /** Separate cover artwork declared in the EPUB manifest, outside the reading order. */
+  includeCover?: boolean;
 }): Buffer {
   const title = opts?.title ?? (opts?.rtl ? 'The Right-Bound Codex' : 'The Bindery Chronicles');
   const author = opts?.author ?? 'Clara Vellum';
@@ -200,6 +202,11 @@ export function buildSampleEpub(opts?: {
     },
     { name: `OEBPS/${imageFilename}`, data: png },
   ];
+
+  if (opts?.includeCover) {
+    manifestItems.push('<item id="jacket" href="jacket.png" media-type="image/png" properties="cover-image"/>');
+    entries.push({ name: 'OEBPS/jacket.png', data: buildSamplePng(360, 460) });
+  }
 
   if (opts?.includeBoilerplate) {
     manifestItems.push(`<item id="toc-html" href="toc.xhtml" media-type="application/xhtml+xml"/>`);

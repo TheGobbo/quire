@@ -82,10 +82,46 @@ impl Asset {
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct AssetStore {
+    /// Artwork declared as the cover by the manuscript, independent of printed front matter.
+    // Preserve an explicit null: only older work archives lack this field.
+    #[serde(default)]
+    pub cover: Option<AssetId>,
     pub items: BTreeMap<AssetId, Asset>,
 }
 
 impl AssetStore {
+    /// Only old book assets need cover recovery. An explicit null must stay empty even if
+    /// Replace Source retained a former cover's filename for an ordinary illustration.
+    pub(crate) fn deserialize_work<'de, D: serde::Deserializer<'de>>(
+        d: D,
+    ) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct SavedAssets {
+            #[serde(default, deserialize_with = "super::deserialize_double_option")]
+            cover: Option<Option<AssetId>>,
+            items: BTreeMap<AssetId, Asset>,
+        }
+        let SavedAssets { cover, items } = SavedAssets::deserialize(d)?;
+        let cover = cover.unwrap_or_else(|| {
+            let mut matches = items.keys().filter(|id| {
+                let Some((stem, _)) =
+                    id.0.rsplit('/')
+                        .next()
+                        .and_then(|name| name.rsplit_once('.'))
+                else {
+                    return false;
+                };
+                matches!(
+                    stem.to_ascii_lowercase().as_str(),
+                    "cover" | "cover-image" | "cover_image" | "front-cover" | "frontcover"
+                )
+            });
+            let one = matches.next()?;
+            matches.next().is_none().then(|| one.clone())
+        });
+        Ok(Self { cover, items })
+    }
+
     pub fn insert(
         &mut self,
         id: impl Into<String>,
@@ -792,6 +828,7 @@ pub enum SourceFormat {
 pub struct Work {
     pub metadata: WorkMetadata,
     pub tree: Vec<LiteraryNode>,
+    #[serde(deserialize_with = "AssetStore::deserialize_work")]
     pub assets: AssetStore,
     /// Origin literary format (`epub`, `docx`, `markdown`, `plain_text`, `html`, `combined`).
     /// Unknown future variants deserialize leniently as `None` for forward `.quire` compatibility.

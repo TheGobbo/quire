@@ -488,8 +488,16 @@ fn handle_single_request(
         ("GET" | "HEAD", "/api/asset") => {
             handle_asset(stream, method, query, req_session_id, state, reply)
         }
-        ("GET" | "HEAD", "/api/bookshelf/download") => {
-            handle_bookshelf_download(stream, method, query, req_session_id, state, reply)
+        ("GET" | "HEAD", "/api/bookshelf/download" | "/api/bookshelf/cover") => {
+            handle_bookshelf_file(
+                stream,
+                method,
+                query,
+                req_session_id,
+                state,
+                reply,
+                path == "/api/bookshelf/cover",
+            )
         }
         ("POST", "/api/font-name") => handle_font_name(stream, &body, reply),
         ("POST", "/api/impose/preview") => handle_impose_preview(stream, &body, reply),
@@ -1021,13 +1029,14 @@ fn handle_asset(
     Ok(reply.ok_action())
 }
 
-fn handle_bookshelf_download(
+fn handle_bookshelf_file(
     stream: &mut TcpStream,
     method: &str,
     query: &str,
     req_session_id: Option<&str>,
     state: &HttpAppState,
     reply: ReplyContext<'_>,
+    cover: bool,
 ) -> Result<ConnAction, String> {
     let Some((sid, _srv)) = require_session(stream, req_session_id, state, reply.cors_origin)?
     else {
@@ -1046,12 +1055,27 @@ fn handle_bookshelf_download(
         return Ok(ConnAction::Close);
     };
     let checkpoint = query_param(query, "checkpoint").filter(|s| !s.trim().is_empty());
-    let bytes = match state
-        .host
-        .bookshelf()
-        .read_archive(&project_id, checkpoint.as_deref())
-    {
+    let shelf = state.host.bookshelf();
+    let file = if cover {
+        shelf.cover(&project_id)
+    } else {
+        shelf.read_archive(&project_id, checkpoint.as_deref())
+    };
+    let bytes = match file {
         Ok(Some(bytes)) => bytes,
+        Ok(None) if cover => {
+            write_response(
+                stream,
+                "204 No Content",
+                &[],
+                ResponseOptions {
+                    session_id: Some(sid),
+                    cache_control: Some("no-store"),
+                    ..reply.ok_opts()
+                },
+            )?;
+            return Ok(reply.ok_action());
+        }
         Ok(None) => {
             write_json_error_for_method(
                 stream,
@@ -1092,8 +1116,12 @@ fn handle_bookshelf_download(
     let filename = format!("{project_id}.quire");
     let disp = format_content_disposition("attachment", &filename);
     let opts = ResponseOptions {
-        content_type: Some("application/octet-stream"),
-        content_disposition: Some(&disp),
+        content_type: Some(if cover {
+            "image/png"
+        } else {
+            "application/octet-stream"
+        }),
+        content_disposition: (!cover).then_some(disp.as_str()),
         session_id: Some(sid),
         cache_control: Some("no-store"),
         content_security_policy: Some(SANDBOXED_ASSET_CSP),
