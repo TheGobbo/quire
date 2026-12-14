@@ -2293,7 +2293,7 @@ impl StructuredWarning {
         Self::new(
             WarningCode::General,
             format!(
-                "source PDF page {page} has {count} printable annotation(s) without an appearance stream (/AP /N) that could not be flattened"
+                "page {page} is missing {count} printable annotation(s) without a usable appearance stream (/AP /N). Flatten annotations in the source PDF and try again"
             ),
             Some(WarningDetail::SourcePdfUnflattenedAnnotations { page, count }),
         )
