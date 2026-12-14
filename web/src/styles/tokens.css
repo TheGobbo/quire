@@ -123,6 +123,7 @@
   --q-ribbon-panel-h: 88px;
   --q-statusbar-h: 28px;
   --q-tree-row-h: 28px;
+  --q-pane-header-h: 47px;
   --q-canvas-bar-h: 32px;
   --q-canvas-pill-h: var(--q-canvas-bar-h);
   --q-bar-gutter: var(--q-space-2);
@@ -315,6 +316,7 @@
     --q-ribbon-panel-h: 96px;
     --q-statusbar-h: 32px;
     --q-tree-row-h: 40px;
+    --q-pane-header-h: 59px;
     --q-canvas-bar-h: 42px;
     --q-hit-min: 44px;
     --q-stepper-w: 24px;

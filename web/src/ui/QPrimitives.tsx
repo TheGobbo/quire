@@ -199,11 +199,11 @@ function boxesOverlap(a: Box, b: Box): boolean {
 }
 
 /**
- * Width cap for a toast stack docked inside a dialog `dialogWidth` px wide. `restingMaxWidth` is the
+ * Width cap for a toast stack inside a dialog or canvas `width` px wide. `restingMaxWidth` is the
  * stack's own cap (`--q-toast-w` in overlays.module.css).
  */
-export function toastDockMaxWidth(dialogWidth: number, restingMaxWidth: number): number {
-  return Math.max(0, Math.min(restingMaxWidth, Math.floor(dialogWidth - 2 * TOAST_DOCK_INSET_PX)));
+export function toastDockMaxWidth(width: number, restingMaxWidth: number): number {
+  return Math.max(0, Math.min(restingMaxWidth, Math.floor(width - 2 * TOAST_DOCK_INSET_PX)));
 }
 
 /** Whether the stack at its usual bottom-centre place would cover part of the dialog. */
@@ -374,24 +374,24 @@ function useToastPlacement(ref: React.RefObject<HTMLElement | null>, active: boo
     };
     let lastDialog: HTMLElement | null = null;
     let lastKey = '';
-    let observedSheets: Element[] = [];
-    const sheetResizeObserver =
+    let observedBounds: Element[] = [];
+    const boundsObserver =
       typeof ResizeObserver !== 'undefined'
         ? new ResizeObserver(() => {
             schedule();
           })
         : null;
-    const syncObservedSheets = (next: Element[]) => {
-      if (!sheetResizeObserver) return;
+    const syncObservedBounds = (next: Element[]) => {
+      if (!boundsObserver) return;
       if (
-        next.length === observedSheets.length &&
-        next.every((node, i) => node === observedSheets[i])
+        next.length === observedBounds.length &&
+        next.every((node, i) => node === observedBounds[i])
       ) {
         return;
       }
-      sheetResizeObserver.disconnect();
-      observedSheets = next;
-      for (const node of next) sheetResizeObserver.observe(node);
+      boundsObserver.disconnect();
+      observedBounds = next;
+      for (const node of next) boundsObserver.observe(node);
     };
     const resetStack = () => {
       el.removeAttribute(TOAST_LANE_ATTR);
@@ -401,6 +401,11 @@ function useToastPlacement(ref: React.RefObject<HTMLElement | null>, active: boo
       el.style.removeProperty('--q-toast-max-w');
       el.style.removeProperty('--q-toast-left');
       el.style.removeProperty('--q-toast-right');
+    };
+    const capStackWidth = (width: number) => {
+      const cap = Number.parseFloat(getComputedStyle(el).getPropertyValue('--q-toast-w'));
+      const maxWidth = toastDockMaxWidth(width, Number.isFinite(cap) ? cap : Infinity);
+      el.style.setProperty('--q-toast-max-w', `${maxWidth}px`);
     };
     const liftAboveSheets = (sheets: HTMLElement[], floats: HTMLElement[] = []) => {
       if (sheets.length === 0 && floats.length === 0) return;
@@ -437,7 +442,12 @@ function useToastPlacement(ref: React.RefObject<HTMLElement | null>, active: boo
           '[data-q-sheet="auto"]:not([data-q-slot="dialog"]), [data-q-toast-clear]',
         ),
       ).filter(shownBox);
-      syncObservedSheets(visibleAutoSheets);
+      // The toolbar stays centred in the canvas as its side panels resize. Sheets and
+      // dialogs keep their own placement even when the canvas remains visible behind them.
+      const area = !dialog && visibleAutoSheets.length === 0
+        ? document.querySelector<HTMLElement>('[data-q-toast-area]')
+        : null;
+      syncObservedBounds(area ? [area] : visibleAutoSheets);
       const barsKey = visibleAutoSheets.map((s) => s.offsetHeight).join(' ');
       if (lastBarsKey !== null && barsKey !== lastBarsKey) barsChanged = true;
       lastBarsKey = barsKey;
@@ -446,9 +456,15 @@ function useToastPlacement(ref: React.RefObject<HTMLElement | null>, active: boo
         lastDialog = null;
         lastKey = '';
         observeFooter(null);
+        const rect = area?.getBoundingClientRect();
         resetStack();
         el.removeAttribute('data-q-dialog-open');
         el.toggleAttribute('data-q-sheet-open', visibleAutoSheets.length > 0);
+        if (rect && rect.width > 0 && rect.height > 0) {
+          capStackWidth(rect.width);
+          el.style.setProperty('--q-toast-left', `${rect.left}px`);
+          el.style.setProperty('--q-toast-right', `${window.innerWidth - rect.right}px`);
+        }
         liftAboveSheets(
           visibleAutoSheets,
           Array.from(document.querySelectorAll<HTMLElement>('[data-q-toast-float]')).filter(shownBox),
@@ -494,11 +510,7 @@ function useToastPlacement(ref: React.RefObject<HTMLElement | null>, active: boo
       resetStack();
       el.setAttribute('data-q-dialog-open', '');
       el.toggleAttribute('data-q-sheet-open', visibleAutoSheets.length > 0);
-      const restingMaxWidth = Number.parseFloat(getComputedStyle(el).getPropertyValue('--q-toast-w'));
-      el.style.setProperty(
-        '--q-toast-max-w',
-        `${toastDockMaxWidth(rect.width, Number.isFinite(restingMaxWidth) ? restingMaxWidth : Infinity)}px`,
-      );
+      capStackWidth(rect.width);
       // The stack is fixed in the top layer, so these measurements lay out the stack alone.
       const stackRect = el.getBoundingClientRect();
       const touchesDialog = toastStackTouchesDialog(stackRect, rect);
@@ -545,10 +557,7 @@ function useToastPlacement(ref: React.RefObject<HTMLElement | null>, active: boo
           return;
         }
         el.removeAttribute(TOAST_LANE_ATTR);
-        el.style.setProperty(
-          '--q-toast-max-w',
-          `${toastDockMaxWidth(rect.width, Number.isFinite(restingMaxWidth) ? restingMaxWidth : Infinity)}px`,
-        );
+        capStackWidth(rect.width);
       }
 
       // Over the body's lower edge, just above the footer; the dialog itself is never written to.
@@ -586,7 +595,7 @@ function useToastPlacement(ref: React.RefObject<HTMLElement | null>, active: boo
       if (frame !== 0) window.cancelAnimationFrame(frame);
       observer.disconnect();
       footerObserver.disconnect();
-      sheetResizeObserver?.disconnect();
+      boundsObserver?.disconnect();
       window.removeEventListener('resize', schedule);
       document.removeEventListener('animationend', onDialogMotionEnd, true);
       document.removeEventListener('transitionend', onDialogMotionEnd, true);

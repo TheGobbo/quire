@@ -41,14 +41,14 @@
 }
 
 .dockHeader {
-  height: 46px;
+  min-height: var(--q-pane-header-h);
   flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding-inline: 12px;
-  border-block-end: 1px solid var(--q-border-subtle);
+  padding-inline: var(--q-space-3);
+  border-block-end: var(--q-border-w) solid var(--q-border-subtle);
   background: var(--q-bg-chrome);
 }
 

@@ -67,9 +67,11 @@
   text-align: start;
   cursor: pointer;
   min-width: 0;
-  /* A rule name wraps onto a second line rather than losing its end. */
+  /* Long compound words must shrink with the flex item beside the example. */
   white-space: normal;
-  overflow-wrap: break-word;
+  hyphens: auto;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
 }
 
 .ruleFilterBtn:focus-visible {
@@ -417,8 +419,9 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 9px 12px;
-  border-block-end: 1px solid var(--q-border-subtle);
+  min-height: var(--q-pane-header-h);
+  padding-inline: var(--q-space-3);
+  border-block-end: var(--q-border-w) solid var(--q-border-subtle);
   flex-shrink: 0;
 }
 
@@ -784,7 +787,7 @@
 
 .reviewFooter {
   display: flex;
-  align-items: center;
+  align-items: stretch;
   justify-content: space-between;
   gap: 8px;
   padding: 10px 12px;

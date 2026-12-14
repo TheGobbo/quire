@@ -1049,7 +1049,7 @@ export function EditReviewBody({
       data-testid={phoneMode ? undefined : mode === 'smart' ? 'smart-typography-dialog' : 'find-replace-dialog'}
     >
       {!phoneMode && (
-        <div className={styles.reviewHeader}>
+        <div className={styles.reviewHeader} data-q-slot="pane-header">
           <div className={styles.reviewHeaderTitle}>
             {mode === 'smart' ? (
               <Quote size={15} aria-hidden="true" />

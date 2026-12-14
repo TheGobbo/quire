@@ -315,7 +315,7 @@ function CanvasArea() {
   }, [store, notifyLoadError]);
 
   const canvasColumn = (
-    <div className={styles.canvasColumn} data-testid="canvas-area">
+    <div className={styles.canvasColumn} data-testid="canvas-area" data-q-toast-area="">
       {canvasView !== 'edit' && <OversizeGuidance />}
       <QuarantinedFontBanner />
       {canvasView !== 'edit' && <MissingGlyphBanner />}

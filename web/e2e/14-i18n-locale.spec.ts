@@ -660,6 +660,23 @@ const reviewPanelMisfits = (page: Page, panelId: string) =>
     return problems;
   }, panelId);
 
+test.describe('German Smart Typography', () => {
+  test.use({ locale: 'de' });
+
+  test('compound rule names fit beside both fallback and manuscript examples', async ({ page }) => {
+    await openStudio(page, { width: 760, height: 700 });
+    await page.getByTestId('input-import-file').setInputFiles({
+      name: 'rules.md',
+      mimeType: 'text/markdown',
+      buffer: Buffer.from('# Erstes Kapitel\n\nEin Buch...'),
+    });
+    await page.getByTestId('ribbon-tab-edit').click();
+    await page.getByTestId('ribbon-smart-typography').click();
+    await expect(page.getByTestId('edit-totals')).toContainText('1');
+    await expect.poll(() => reviewPanelMisfits(page, 'edit-rules-pane')).toEqual([]);
+  });
+});
+
 for (const locale of ['en-US', 'pt-BR', 'es', 'fr', 'de'] as const) {
   test.describe(`Locale: ${locale} docked review panel`, () => {
     test.use({ locale });
