@@ -71,10 +71,12 @@ export const TEST_CONTRACT_BOUNDS: ContractBounds = {
   edit: {
     max_find_replace_chars: 4096,
     max_block_bytes: 512 * 1024,
+    max_undo_depth: 30,
   },
   import: {
     max_combine_files: 200,
     max_combine_input_bytes: 256 * 1024 * 1024,
+    max_preset_json_bytes: 256 * 1024,
   },
   split_target_pages: { min: 24, max: 1200, default: 300 },
   preview_pages: { min: 1, max: 20, default: 4 },
@@ -97,7 +99,7 @@ export const TEST_CONTRACT_BOUNDS: ContractBounds = {
     low_memory: { max_words: 150_000, max_pages: 500 },
     balanced: { max_words: 450_000, max_pages: 1_500 },
     fast: { max_words: 450_000, max_pages: 1_500 },
-    words_per_override_page: 350,
+    words_per_override_page: 300,
   },
 };
 

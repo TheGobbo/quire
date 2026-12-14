@@ -6,6 +6,7 @@
 //! `deny_unknown_fields` for genuine forward compatibility, while rejecting missing or `< 1`
 //! `schema_version` so `{}` or unrelated JSON can never reset volumes to defaults.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
@@ -28,7 +29,7 @@ use crate::sha256::sha256_hex;
 pub const PRESET_SCHEMA_VERSION: u32 = 1;
 
 /// Maximum input byte size accepted for a `.quire-preset.json` payload (`256 KiB`).
-pub const MAX_PRESET_JSON_BYTES: usize = 256 * 1024;
+pub use crate::policy::MAX_PRESET_JSON_BYTES;
 
 /// Maximum woodcut drop-cap letter entries accepted in a `.quire-preset.json` (`W4F-10`).
 pub const MAX_PRESET_DROP_CAP_LETTERS: usize = 256;
@@ -36,6 +37,217 @@ pub const MAX_PRESET_DROP_CAP_LETTERS: usize = 256;
 const MAX_PRESET_WARNINGS: usize = 50;
 const MAX_PRESET_NAME_CHARS: usize = 160;
 const MAX_PRESET_DESC_CHARS: usize = 500;
+
+thread_local! {
+    static UNKNOWN_PRESET_ENUMS: RefCell<Option<Vec<(String, String)>>> = const { RefCell::new(None) };
+}
+
+struct UnknownEnumGuard;
+
+impl Drop for UnknownEnumGuard {
+    fn drop(&mut self) {
+        UNKNOWN_PRESET_ENUMS.with(|cell| {
+            *cell.borrow_mut() = None;
+        });
+    }
+}
+
+fn collect_unknown_preset_enums<T>(f: impl FnOnce() -> T) -> (T, Vec<(String, String)>) {
+    UNKNOWN_PRESET_ENUMS.with(|cell| {
+        *cell.borrow_mut() = Some(Vec::new());
+    });
+    let _guard = UnknownEnumGuard;
+    let out = f();
+    let recorded = UNKNOWN_PRESET_ENUMS
+        .with(|cell| cell.borrow_mut().take())
+        .unwrap_or_default();
+    (out, recorded)
+}
+
+fn record_unknown_preset_enum(field: &str, value: String) {
+    UNKNOWN_PRESET_ENUMS.with(|cell| {
+        if let Some(list) = cell.borrow_mut().as_mut() {
+            list.push((field.to_string(), value));
+        }
+    });
+}
+
+fn deserialize_lenient_enum_with<'de, T, D>(
+    deserializer: D,
+    field: &'static str,
+    fallback: fn() -> T,
+) -> Result<T, D::Error>
+where
+    T: serde::de::DeserializeOwned,
+    D: serde::Deserializer<'de>,
+{
+    let val = serde_json::Value::deserialize(deserializer)?;
+    match serde_json::from_value::<T>(val.clone()) {
+        Ok(parsed) => Ok(parsed),
+        Err(err) => {
+            if let serde_json::Value::String(unknown) = val {
+                record_unknown_preset_enum(field, unknown);
+                Ok(fallback())
+            } else {
+                Err(serde::de::Error::custom(err))
+            }
+        }
+    }
+}
+
+fn deserialize_lenient_enum<'de, T, D>(deserializer: D, field: &'static str) -> Result<T, D::Error>
+where
+    T: serde::de::DeserializeOwned + Default,
+    D: serde::Deserializer<'de>,
+{
+    deserialize_lenient_enum_with(deserializer, field, T::default)
+}
+
+fn default_flip_edge() -> FlipEdge {
+    ImpositionSpec::default().flip_edge
+}
+
+fn de_flip_edge<'de, D>(deserializer: D) -> Result<FlipEdge, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserialize_lenient_enum_with(deserializer, "imposition.flip_edge", default_flip_edge)
+}
+
+macro_rules! lenient_enum_de {
+    ($fn_name:ident, $ty:ty, $field:literal) => {
+        fn $fn_name<'de, D>(deserializer: D) -> Result<$ty, D::Error>
+        where
+            D: serde::Deserializer<'de>,
+        {
+            deserialize_lenient_enum::<$ty, D>(deserializer, $field)
+        }
+    };
+}
+
+lenient_enum_de!(de_text_direction, TextDirection, "direction.text_direction");
+lenient_enum_de!(de_page_direction, PageDirection, "direction.page_direction");
+lenient_enum_de!(de_toc_style, TocStyle, "toc.style");
+lenient_enum_de!(de_page_artwork_fit, PageArtworkFit, "framing.fit");
+lenient_enum_de!(de_image_rotation, ImageRotation, "framing.rotation");
+lenient_enum_de!(de_chapter_start, ChapterStart, "layout.chapter_start");
+lenient_enum_de!(
+    de_chapter_heading_style,
+    ChapterHeadingStyle,
+    "layout.chapter_heading_style"
+);
+lenient_enum_de!(de_chapter_title_case, TextCase, "layout.chapter_title_case");
+lenient_enum_de!(
+    de_chapter_label_mode,
+    ChapterLabelMode,
+    "layout.chapter_label_mode"
+);
+lenient_enum_de!(de_opening_lead_in, OpeningLeadIn, "layout.opening_lead_in");
+lenient_enum_de!(
+    de_opening_lead_in_style,
+    OpeningLeadInStyle,
+    "layout.opening_lead_in_style"
+);
+lenient_enum_de!(
+    de_ornament_position,
+    ChapterHeadingOrnamentPosition,
+    "layout.chapter_heading_ornament_position"
+);
+lenient_enum_de!(
+    de_page_number_position,
+    PageNumberPosition,
+    "layout.page_number_position"
+);
+lenient_enum_de!(de_running_head_case, TextCase, "layout.running_head_case");
+lenient_enum_de!(
+    de_running_head_recto,
+    RunningHeadRecto,
+    "layout.running_head_recto"
+);
+lenient_enum_de!(de_imposition_format, ImpositionFormat, "imposition.format");
+lenient_enum_de!(de_duplex_mode, DuplexMode, "imposition.duplex_mode");
+lenient_enum_de!(de_creep_mode, CreepMode, "imposition.creep_mode");
+lenient_enum_de!(de_scaling_mode, ScalingMode, "imposition.scaling_mode");
+lenient_enum_de!(
+    de_page_positioning,
+    PagePositioning,
+    "imposition.page_positioning"
+);
+lenient_enum_de!(de_mark_tone, MarkTone, "imposition.mark_tone");
+lenient_enum_de!(
+    de_mark_line_style,
+    MarkLineStyle,
+    "imposition.mark_line_style"
+);
+lenient_enum_de!(
+    de_blank_placement,
+    BlankPlacement,
+    "imposition.blank_placement"
+);
+
+fn de_drop_cap<'de, D>(deserializer: D) -> Result<PresetDropCapSpec, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let val = serde_json::Value::deserialize(deserializer)?;
+    match serde_json::from_value::<PresetDropCapSpec>(val.clone()) {
+        Ok(parsed) => Ok(parsed),
+        Err(err) => {
+            if let Some(mode) = val
+                .as_object()
+                .and_then(|o| o.get("mode"))
+                .and_then(|v| v.as_str())
+                && !matches!(mode, "none" | "typographic" | "woodcut_images")
+            {
+                record_unknown_preset_enum("layout.drop_cap.mode", mode.to_string());
+                return Ok(PresetDropCapSpec::None);
+            }
+            Err(serde::de::Error::custom(err))
+        }
+    }
+}
+
+fn de_sewing_marks<'de, D>(deserializer: D) -> Result<SewingMarksSpec, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let val = serde_json::Value::deserialize(deserializer)?;
+    match serde_json::from_value::<SewingMarksSpec>(val.clone()) {
+        Ok(parsed) => Ok(parsed),
+        Err(err) => {
+            let Some(mut map) = val.as_object().cloned() else {
+                return Err(serde::de::Error::custom(err));
+            };
+            let mut patched = false;
+            if let Some(serde_json::Value::String(m)) = map.get("mode").cloned()
+                && serde_json::from_value::<crate::model::SewingMarksMode>(
+                    serde_json::Value::String(m.clone()),
+                )
+                .is_err()
+            {
+                record_unknown_preset_enum("imposition.sewing_marks.mode", m);
+                map.remove("mode");
+                patched = true;
+            }
+            if let Some(serde_json::Value::String(s)) = map.get("style").cloned()
+                && serde_json::from_value::<crate::model::SewingMarkStyle>(
+                    serde_json::Value::String(s.clone()),
+                )
+                .is_err()
+            {
+                record_unknown_preset_enum("imposition.sewing_marks.style", s);
+                map.remove("style");
+                patched = true;
+            }
+            if patched {
+                serde_json::from_value::<SewingMarksSpec>(serde_json::Value::Object(map))
+                    .map_err(serde::de::Error::custom)
+            } else {
+                Err(serde::de::Error::custom(err))
+            }
+        }
+    }
+}
 
 fn default_drop_cap_lines() -> u8 {
     DROP_CAP_LINES_DEFAULT as u8
@@ -73,7 +285,9 @@ impl Default for PresetAssetRef {
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 #[serde(default)]
 pub struct PresetDirectionSpec {
+    #[serde(deserialize_with = "de_text_direction")]
     pub text_direction: TextDirection,
+    #[serde(deserialize_with = "de_page_direction")]
     pub page_direction: PageDirection,
 }
 
@@ -86,6 +300,7 @@ pub struct PresetDirectionSpec {
 pub struct PresetTocConfig {
     pub enabled: bool,
     pub title: String,
+    #[serde(deserialize_with = "de_toc_style")]
     pub style: TocStyle,
     pub depth: u8,
 }
@@ -171,7 +386,9 @@ impl From<PresetAccentTargets> for AccentTargets {
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 #[serde(default)]
 pub struct PresetPageArtworkFraming {
+    #[serde(deserialize_with = "de_page_artwork_fit")]
     pub fit: PageArtworkFit,
+    #[serde(deserialize_with = "de_image_rotation")]
     pub rotation: ImageRotation,
     pub zoom: f64,
     pub offset_x: f64,
@@ -281,9 +498,11 @@ pub struct PresetLayoutSpec {
     pub font_size_pt: f64,
     pub leading_pt: f64,
     pub indent_em: f64,
+    #[serde(deserialize_with = "de_chapter_start")]
     pub chapter_start: ChapterStart,
     pub chapter_break_space_mm: f64,
     pub chapter_top_space_mm: f64,
+    #[serde(deserialize_with = "de_chapter_heading_style")]
     pub chapter_heading_style: ChapterHeadingStyle,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
@@ -296,24 +515,29 @@ pub struct PresetLayoutSpec {
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub monospace_font: Option<String>,
     pub chapter_title_size_pt: f64,
+    #[serde(deserialize_with = "de_chapter_title_case")]
     pub chapter_title_case: TextCase,
     pub chapter_title_tracking_em: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub accent_color: Option<String>,
     pub accent_targets: PresetAccentTargets,
+    #[serde(deserialize_with = "de_chapter_label_mode")]
     pub chapter_label_mode: ChapterLabelMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub chapter_label_text: Option<String>,
+    #[serde(deserialize_with = "de_opening_lead_in")]
     pub opening_lead_in: OpeningLeadIn,
     pub opening_lead_in_words: u8,
+    #[serde(deserialize_with = "de_opening_lead_in_style")]
     pub opening_lead_in_style: OpeningLeadInStyle,
     pub chapter_ornament_gap_mm: f64,
     pub chapter_after_space_mm: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub chapter_heading_ornament_asset: Option<PresetAssetRef>,
+    #[serde(deserialize_with = "de_ornament_position")]
     pub chapter_heading_ornament_position: ChapterHeadingOrnamentPosition,
     pub chapter_heading_ornament_height_mm: f64,
     pub chapter_heading_ornament_opacity: f64,
@@ -323,17 +547,21 @@ pub struct PresetLayoutSpec {
     pub hyphenate: bool,
     pub widow_orphan_control: bool,
     pub running_headers: bool,
+    #[serde(deserialize_with = "de_page_number_position")]
     pub page_number_position: PageNumberPosition,
     pub running_head_size_pt: f64,
+    #[serde(deserialize_with = "de_running_head_case")]
     pub running_head_case: TextCase,
     pub running_head_italic: bool,
     pub running_head_tracking_em: f64,
+    #[serde(deserialize_with = "de_running_head_recto")]
     pub running_head_recto: RunningHeadRecto,
     pub scene_break_glyph: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub scene_break_asset: Option<PresetAssetRef>,
     pub scene_break_height_mm: f64,
+    #[serde(deserialize_with = "de_drop_cap")]
     pub drop_cap: PresetDropCapSpec,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
@@ -410,27 +638,37 @@ impl Default for PresetLayoutSpec {
 pub struct PresetImpositionSpec {
     pub sheet_width_mm: f64,
     pub sheet_height_mm: f64,
+    #[serde(deserialize_with = "de_imposition_format")]
     pub format: ImpositionFormat,
     pub sheets_per_signature: usize,
     pub balance_signatures: bool,
     pub uniform_signatures: bool,
+    #[serde(deserialize_with = "de_flip_edge")]
     pub flip_edge: FlipEdge,
+    #[serde(deserialize_with = "de_duplex_mode")]
     pub duplex_mode: DuplexMode,
     pub reverse_manual_backs: bool,
     pub creep_mm: f64,
+    #[serde(deserialize_with = "de_creep_mode")]
     pub creep_mode: CreepMode,
     pub back_offset_x_mm: f64,
     pub back_offset_y_mm: f64,
     pub sheet_margin_mm: f64,
+    #[serde(deserialize_with = "de_scaling_mode")]
     pub scaling_mode: ScalingMode,
+    #[serde(deserialize_with = "de_page_positioning")]
     pub page_positioning: PagePositioning,
     pub fold_marks: bool,
     pub trim_marks: bool,
     pub collation_marks: bool,
     pub spine_bounds_marks: bool,
+    #[serde(deserialize_with = "de_mark_tone")]
     pub mark_tone: MarkTone,
+    #[serde(deserialize_with = "de_mark_line_style")]
     pub mark_line_style: MarkLineStyle,
+    #[serde(deserialize_with = "de_sewing_marks")]
     pub sewing_marks: SewingMarksSpec,
+    #[serde(deserialize_with = "de_blank_placement")]
     pub blank_placement: BlankPlacement,
     pub front_flyleaves: usize,
     pub back_flyleaves: usize,
@@ -994,7 +1232,9 @@ pub(crate) fn prepare_preset_application(
         .preset_json
         .strip_prefix('\u{feff}')
         .unwrap_or(&args.preset_json);
-    let preset: CraftPreset = serde_json::from_str(preset_json)
+    let (preset_res, unknown_enums) =
+        collect_unknown_preset_enums(|| serde_json::from_str::<CraftPreset>(preset_json));
+    let preset: CraftPreset = preset_res
         .map_err(|e| SessionError::InvalidInput(format!("invalid craft preset JSON: {e}")))?;
 
     if preset.schema_version < 1 {
@@ -1027,6 +1267,13 @@ pub(crate) fn prepare_preset_application(
             &mut structured_warnings,
             &mut omitted_warnings,
             StructuredWarning::preset_newer_version(preset.schema_version, PRESET_SCHEMA_VERSION),
+        );
+    }
+    for (field, value) in unknown_enums {
+        push_preset_warning(
+            &mut structured_warnings,
+            &mut omitted_warnings,
+            StructuredWarning::preset_unknown_enum_value(field, value),
         );
     }
 
@@ -2299,5 +2546,83 @@ mod tests {
             })
             .expect("UTF-8 BOM preset must apply cleanly");
         assert_eq!(applied.preset_name, "BOM Recipe");
+    }
+
+    #[test]
+    fn apply_preset_accepts_unknown_future_enum_variants_with_warnings() {
+        let mut session = session_from_project(&make_literary_project("Forward Enum Book", 1));
+        let exported = session
+            .export_preset(&ExportPresetArgs {
+                volume_id: Some(1),
+                name: Some("Future Craft".into()),
+                description: None,
+                include_direction: true,
+            })
+            .expect("export preset");
+        let mut val: serde_json::Value =
+            serde_json::from_str(&exported.preset_json).expect("parse exported preset");
+        val["schema_version"] = serde_json::json!(2);
+        val["layout"]["trim_width_mm"] = serde_json::json!(140.0);
+        val["layout"]["chapter_title_case"] = serde_json::json!("title_case_v2");
+        val["layout"]["opening_lead_in"] = serde_json::json!("first_sentence");
+        val["layout"]["running_head_recto"] = serde_json::json!("section_only");
+        val["layout"]["drop_cap"] = serde_json::json!({
+            "mode": "illuminated_frame",
+            "lines": 4
+        });
+        val["toc"]["style"] = serde_json::json!("editorial_two_col");
+        val["imposition"]["format"] = serde_json::json!("duodecimo");
+        val["imposition"]["sewing_marks"]["style"] = serde_json::json!("french_link");
+
+        let applied = session
+            .apply_preset(&ApplyPresetArgs {
+                preset_json: serde_json::to_string(&val).unwrap(),
+                volume_id: Some(1),
+                apply_direction: false,
+            })
+            .expect("unknown future enum variants must degrade gracefully with warnings");
+
+        let vs = session.get_volume_settings(1).unwrap();
+        assert!((vs.layout.trim_width_mm - 140.0).abs() < 1e-6);
+        assert_eq!(vs.layout.chapter_title_case, TextCase::default());
+        assert_eq!(vs.layout.opening_lead_in, OpeningLeadIn::default());
+        assert_eq!(vs.layout.running_head_recto, RunningHeadRecto::default());
+        assert_eq!(vs.layout.drop_cap, DropCapStyle::None);
+        assert_eq!(vs.toc.style, TocStyle::default());
+        assert_eq!(vs.imposition.format, ImpositionFormat::default());
+
+        let unknown_fields: Vec<&str> = applied
+            .structured_warnings
+            .iter()
+            .filter_map(|w| match &w.detail {
+                Some(WarningDetail::PresetUnknownEnumValue { field, .. }) => Some(field.as_str()),
+                _ => None,
+            })
+            .collect();
+        for expected in [
+            "layout.chapter_title_case",
+            "layout.opening_lead_in",
+            "layout.running_head_recto",
+            "layout.drop_cap.mode",
+            "toc.style",
+            "imposition.format",
+            "imposition.sewing_marks.style",
+        ] {
+            assert!(
+                unknown_fields.contains(&expected),
+                "expected warning for {expected}, got {unknown_fields:?}"
+            );
+        }
+
+        // Wrong JSON type (non-string) on an enum field must still be rejected.
+        val["layout"]["chapter_start"] = serde_json::json!(42);
+        let err = session
+            .apply_preset(&ApplyPresetArgs {
+                preset_json: serde_json::to_string(&val).unwrap(),
+                volume_id: Some(1),
+                apply_direction: false,
+            })
+            .expect_err("non-string enum value must be rejected");
+        assert!(matches!(err, SessionError::InvalidInput(_)));
     }
 }

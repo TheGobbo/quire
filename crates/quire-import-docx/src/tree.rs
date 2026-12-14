@@ -1,13 +1,13 @@
 use std::collections::{HashMap, HashSet};
 
 use quire_core::diagnostics::ImportSplitRule;
-use quire_core::importer::ImportError;
 use quire_core::importer::budget::ImportContentBudget;
 use quire_core::importer::outline::{
     OutlineItem, OutlineMeta, OutlineTreeResult, PreambleDecision, StructureDecision,
     StructurePolicy, build_outline_tree, classify_preamble_kind, extract_footnotes,
 };
 use quire_core::importer::postprocess::classify_node;
+use quire_core::importer::{ImportError, ImportStructureReason};
 use quire_core::model::{
     Block, LiteraryNode, NodeId, NodeKind, OrderedListStyle, SourceFormat, TextAlign,
 };
@@ -301,12 +301,19 @@ impl BlockAccumulator {
     }
 }
 
-fn effective_docx_heading_level(p: &ParsedParagraph) -> Option<u8> {
+fn default_quire_leaf_level(has_containers: bool) -> u8 {
+    if has_containers { 2 } else { 1 }
+}
+
+fn effective_docx_heading_level(p: &ParsedParagraph, has_containers: bool) -> Option<u8> {
     p.heading_level.or_else(|| match p.quire_style {
         Some(QuireStyle::Container(_)) => {
             Some(p.direct_outline_lvl.map_or(1, |o| o.saturating_add(1)))
         }
-        Some(QuireStyle::Leaf(_)) => Some(p.direct_outline_lvl.map_or(2, |o| o.saturating_add(1))),
+        Some(QuireStyle::Leaf(_)) => Some(p.direct_outline_lvl.map_or_else(
+            || default_quire_leaf_level(has_containers),
+            |o| o.saturating_add(1),
+        )),
         Some(QuireStyle::Subheading(lvl)) => Some(lvl),
         _ => None,
     })
@@ -356,6 +363,12 @@ fn build_standard_heading_tree(
         }
     }
 
+    let has_containers = items.iter().any(|it| {
+        matches!(
+            it,
+            ParsedItem::Paragraph(p) if matches!(p.quire_style, Some(QuireStyle::Container(_)))
+        )
+    });
     let mut outline = Vec::with_capacity(items.len());
     let mut acc = BlockAccumulator::default();
     let mut list_counters = HashMap::new();
@@ -363,7 +376,7 @@ fn build_standard_heading_tree(
     for item in items {
         match item {
             ParsedItem::Paragraph(p) => {
-                if let Some(level) = effective_docx_heading_level(&p) {
+                if let Some(level) = effective_docx_heading_level(&p, has_containers) {
                     acc.drain_into_outline(&mut outline);
                     let footnotes = extract_footnotes(&p.inlines);
                     outline.push(OutlineItem::Heading {
@@ -544,12 +557,18 @@ fn build_quire_style_tree(items: Vec<ParsedItem>, fallback_title: &str) -> Outli
             toc: None,
         },
     };
+    let has_containers = items.iter().any(|it| {
+        matches!(
+            it,
+            ParsedItem::Paragraph(p) if matches!(p.quire_style, Some(QuireStyle::Container(_)))
+        )
+    });
     let mut list_counters = HashMap::new();
 
     for item in items {
         match item {
             ParsedItem::Paragraph(p) => {
-                if let Some(lvl) = effective_docx_heading_level(&p) {
+                if let Some(lvl) = effective_docx_heading_level(&p, has_containers) {
                     let idx = (lvl.clamp(1, 6) - 1) as usize;
                     st.decision.heading_counts[idx] =
                         st.decision.heading_counts[idx].saturating_add(1);
@@ -585,7 +604,10 @@ fn build_quire_style_tree(items: Vec<ParsedItem>, fallback_title: &str) -> Outli
                         st.flush_pending_prose();
                         let depth = p.direct_outline_lvl.unwrap_or_else(|| rank_depth(kind));
                         st.pop_to_depth(depth);
-                        let ch_lvl = p.direct_outline_lvl.map_or(1, |o| o.saturating_add(1));
+                        let ch_lvl = p.direct_outline_lvl.map_or_else(
+                            || default_quire_leaf_level(has_containers),
+                            |o| o.saturating_add(1),
+                        );
                         st.open_leaf(kind, p.plain, ch_lvl, &p.inlines);
                     }
                     Some(QuireStyle::Subheading(lvl)) => {
@@ -715,7 +737,10 @@ fn assign_ids(nodes: &mut [LiteraryNode], next: &mut u32) -> Result<usize, Impor
     for n in nodes {
         n.id = NodeId(*next);
         *next = next.checked_add(1).ok_or_else(|| {
-            ImportError::InvalidStructure("document exceeds maximum node count".into())
+            ImportError::invalid_structure(
+                ImportStructureReason::NodeLimit,
+                "document exceeds maximum node count",
+            )
         })?;
         count = count
             .saturating_add(1)

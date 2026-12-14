@@ -32,6 +32,19 @@ use zip_io::{
 /// OLE2 Compound File Binary Format signature (legacy Word `.doc`, Excel `.xls`, etc.).
 const OLE2_MAGIC: &[u8; 4] = &[0xD0, 0xCF, 0x11, 0xE0];
 
+/// Specific cause behind [`ImportError::InvalidStructure`], allowing adapters and the Studio
+/// UI to surface distinct localized causes instead of one generic structure error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ImportStructureReason {
+    ZipEntryLimit,
+    TextSizeLimit,
+    EmptyFile,
+    DocxStructure,
+    NodeLimit,
+    Other,
+}
+
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum ImportError {
@@ -39,8 +52,11 @@ pub enum ImportError {
     UnsupportedFormat(String),
     #[error("corrupt or unreadable container: {0}")]
     InvalidArchive(String),
-    #[error("invalid document structure: {0}")]
-    InvalidStructure(String),
+    #[error("invalid document structure: {message}")]
+    InvalidStructure {
+        reason: ImportStructureReason,
+        message: String,
+    },
     #[error("xml/html parse error: {0}")]
     Parse(String),
     #[error(
@@ -62,11 +78,34 @@ pub enum ImportError {
 }
 
 impl ImportError {
+    pub fn invalid_structure(reason: ImportStructureReason, message: impl Into<String>) -> Self {
+        Self::InvalidStructure {
+            reason,
+            message: message.into(),
+        }
+    }
+
+    /// Returns the typed structural failure reason when this error is [`Self::InvalidStructure`].
+    pub const fn structure_reason(&self) -> Option<ImportStructureReason> {
+        match self {
+            Self::InvalidStructure { reason, .. } => Some(*reason),
+            _ => None,
+        }
+    }
+
     pub const fn reason(&self) -> Option<ErrorReason> {
         Some(match self {
             Self::UnsupportedFormat(_) => ErrorReason::UnsupportedFormat,
             Self::InvalidArchive(_) => ErrorReason::CorruptContainer,
-            Self::InvalidStructure(_) => return None,
+            Self::InvalidStructure { reason, .. } => match reason {
+                ImportStructureReason::ZipEntryLimit | ImportStructureReason::NodeLimit => {
+                    ErrorReason::ContentLimit
+                }
+                ImportStructureReason::TextSizeLimit => ErrorReason::ImportSizeLimit,
+                ImportStructureReason::EmptyFile => ErrorReason::EmptyFile,
+                ImportStructureReason::DocxStructure => ErrorReason::InvalidDocx,
+                ImportStructureReason::Other => return None,
+            },
             Self::Parse(_) => ErrorReason::MalformedMarkup,
             Self::Drm => ErrorReason::Drm,
             Self::ContentLimit(_) => ErrorReason::ContentLimit,

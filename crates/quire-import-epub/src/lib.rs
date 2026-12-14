@@ -13,11 +13,11 @@ use zip::ZipArchive;
 use quire_core::diagnostics::StructuredWarning;
 use quire_core::importer::budget::{ImportContentBudget, short_path};
 use quire_core::importer::postprocess::{
-    classify_node, is_toc_title, split_single_file_heading_chapters,
+    classify_node, is_toc_title, normalize_heading_compare, split_single_file_heading_chapters,
 };
 use quire_core::importer::zip_io::{
-    ZipBudget, ZipIndex, decode_xml_bytes, file_stem, is_xhtml_media_type, parent_dir,
-    read_zip_into, read_zip_string,
+    ZipBudget, ZipIndex, decode_xml_bytes, is_xhtml_media_type, parent_dir, read_zip_into,
+    read_zip_string,
 };
 use quire_core::importer::{ImportContext, ImportError, Importer, TocResolution};
 use quire_core::model::{
@@ -111,6 +111,7 @@ impl Importer for EpubImporter {
         )?;
         let mut cross_file_footnotes = CrossFileFootnotes::default();
         let spine_files = spine_file_indices(&opf, &zip_index);
+        let has_multiple_spine_files = spine_files.len() > 1;
         let scans = scan_toc_files(
             &toc.entries,
             &spine_files,
@@ -165,6 +166,7 @@ impl Importer for EpubImporter {
         let mut any_quire_chapter_title = false;
         let mut active_container_id: Option<usize> = None;
         let mut untitled_chapter_count = 0usize;
+        let mut untitled_part_count = 0usize;
 
         let mut seen_assets: HashMap<String, AssetId> = HashMap::new();
         let mut failed_assets: HashSet<String> = HashSet::new();
@@ -178,8 +180,11 @@ impl Importer for EpubImporter {
         let mut nav_lists_skipped = 0usize;
         // Fragment entries the TOC model could not check, found missing while lowering.
         let mut missing_split_anchors = 0usize;
+        let mut reopened_formatting_count = 0usize;
+        let mut reopened_formatting_files = 0usize;
+        let mut unclosed_note_defs_at_eof = 0usize;
 
-        for idref in &opf.spine {
+        for (spine_idx, idref) in opf.spine.iter().enumerate() {
             let Some(item) = opf.manifest.get(idref) else {
                 if let Some(remote_href) = opf.remote_manifest_ids.get(idref) {
                     content_budget.add_spine_work(remote_href.len().max(1))?;
@@ -271,6 +276,8 @@ impl Importer for EpubImporter {
                 &file_dir,
                 SectionToc {
                     default_title: file_toc.map_or("", |f| f.default_title),
+                    book_title: &work.metadata.title,
+                    has_multiple_spine_files,
                     fragment_splits: file_toc
                         .map(|f| &f.frag_splits)
                         .filter(|_| use_fragment_splits),
@@ -311,6 +318,13 @@ impl Importer for EpubImporter {
             }
             nav_lists_skipped += doc_meta.skipped_navs;
             missing_split_anchors += doc_meta.missing_split_anchors;
+            if doc_meta.reopened_formatting_count > 0 {
+                reopened_formatting_count =
+                    reopened_formatting_count.saturating_add(doc_meta.reopened_formatting_count);
+                reopened_formatting_files += 1;
+            }
+            unclosed_note_defs_at_eof =
+                unclosed_note_defs_at_eof.saturating_add(doc_meta.unclosed_note_defs_at_eof);
             let has_prose_blocks = sections.iter().any(|s| {
                 s.blocks.iter().any(|b| {
                     matches!(
@@ -355,6 +369,36 @@ impl Importer for EpubImporter {
                     && sec_idx == 0
                     && let Some(prev) = pending_nodes.last_mut()
                     && prev.accepts_leading_continuation()
+                {
+                    prev.blocks.extend(sec.blocks);
+                    prev.align_origins.extend(sec.align_origins);
+                    continue;
+                }
+                // Merge an untitled linear spine file with no TOC entry (such as a chapter body
+                // split across multiple XHTML files after a TOC chapter opener) into the preceding
+                // TOC chapter instead of creating an orphan untitled chapter node.
+                if sec_idx == 0
+                    && file_toc.is_none()
+                    && toc_plan.has_structure()
+                    && !is_nav_document
+                    && !opf.non_linear_indices.contains(&spine_idx)
+                    && !sec.is_lightbox_wrapper
+                    && !sec.is_explicit_frontmatter
+                    && !sec.is_endnotes_section
+                    && !sec.has_quire_chapter_title
+                    && sec
+                        .explicit_node_kind
+                        .is_none_or(|k| k == NodeKind::Chapter)
+                    && classify_node(&item.path, &sec.title, false) == NodeKind::Chapter
+                    && let Some(prev) = pending_nodes.last_mut()
+                    && prev.toc_entry
+                    && prev.accepts_leading_continuation()
+                    && (sec.title.is_empty()
+                        || (sec.used_html_title_fallback
+                            && (seen_titles.contains(&sec.title)
+                                || (!prev.title.is_empty()
+                                    && normalize_heading_compare(&sec.title)
+                                        == normalize_heading_compare(&prev.title)))))
                 {
                     prev.blocks.extend(sec.blocks);
                     prev.align_origins.extend(sec.align_origins);
@@ -437,20 +481,26 @@ impl Importer for EpubImporter {
                     };
                     if inferred_kind == NodeKind::Chapter {
                         untitled_chapter_count += 1;
-                        let generated = format!("Chapter {untitled_chapter_count}");
-                        content_budget.add_text_bytes(generated.len())?;
-                        (generated, NodeKind::Chapter)
+                        (String::new(), NodeKind::Chapter)
                     } else {
+                        if matches!(
+                            inferred_kind,
+                            NodeKind::Part | NodeKind::Volume | NodeKind::Book
+                        ) {
+                            untitled_part_count += 1;
+                        }
                         let fallback_title = if sec.is_explicit_frontmatter {
                             "Preface".to_string()
                         } else {
-                            file_stem(&item.path)
+                            String::new()
                         };
                         content_budget.add_text_bytes(fallback_title.len())?;
                         (fallback_title, inferred_kind)
                     }
                 };
-                seen_titles.insert(title.clone());
+                if !title.is_empty() {
+                    seen_titles.insert(title.clone());
+                }
 
                 let toc_entry =
                     sec.matched_fragment.is_some() || (sec_idx == 0 && has_unfragmented_toc);
@@ -568,6 +618,7 @@ impl Importer for EpubImporter {
             &work.tree,
             split_at_headings,
             untitled_chapter_count,
+            untitled_part_count,
             TocResolution {
                 dangling_entries: missing_split_anchors,
                 nav_lists_skipped,
@@ -622,12 +673,30 @@ impl Importer for EpubImporter {
             work.source_writing_mode = Some(SourceWritingMode::HorizontalLtr);
         }
 
-        if untitled_chapter_count > 0 {
-            let msg = if untitled_chapter_count == 1 {
-                "1 chapter had an empty heading and was titled 'Chapter 1'.".to_string()
+        if untitled_chapter_count > 0 || untitled_part_count > 0 {
+            import_warnings.push_structured_summary(StructuredWarning::import_untitled_headings(
+                untitled_chapter_count,
+                untitled_part_count,
+            ));
+        }
+        if reopened_formatting_count > 0 {
+            let msg = if reopened_formatting_count == 1 {
+                "Recovered 1 inline formatting tag reopened across a block boundary in 1 XHTML file."
+                    .to_string()
             } else {
                 format!(
-                    "{untitled_chapter_count} chapters had empty headings and were assigned numbered Chapter titles."
+                    "Recovered {reopened_formatting_count} inline formatting tags reopened across block boundaries in {reopened_formatting_files} XHTML file(s)."
+                )
+            };
+            import_warnings.push_structured_summary(StructuredWarning::general(msg));
+        }
+        if unclosed_note_defs_at_eof > 0 {
+            let msg = if unclosed_note_defs_at_eof == 1 {
+                "Skipped indexing 1 unclosed note definition that reached end-of-file; its text remains in place."
+                    .to_string()
+            } else {
+                format!(
+                    "Skipped indexing {unclosed_note_defs_at_eof} unclosed note definitions that reached end-of-file; their text remains in place."
                 )
             };
             import_warnings.push_structured_summary(StructuredWarning::general(msg));

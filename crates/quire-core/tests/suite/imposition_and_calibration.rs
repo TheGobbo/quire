@@ -1251,13 +1251,22 @@ fn mark_appearance_styles_default_fold_off_test_print_and_signatures_zip() {
         2
     );
 
-    // M6 & L11: Out-of-range page and duplicate extraction pages are rejected (never silently clamped).
+    // Out-of-range page, PDF node_id test print, and duplicate extraction pages are rejected.
     assert!(session.export_test_print_pdf(1, None, 0, false).is_err());
     assert!(session.export_test_print_pdf(1, None, 999, false).is_err());
+    let pdf_node_err = session
+        .export_test_print_pdf(1, Some(quire_core::model::NodeId(1)), 1, false)
+        .expect_err("node_id test print must be rejected on PDF projects");
     assert!(
-        session
-            .export_test_print_pdf(1, Some(quire_core::model::NodeId(1)), 1, false)
-            .is_err()
+        matches!(
+            pdf_node_err,
+            quire_core::error::SessionError::UnsupportedForPdf(_)
+        ),
+        "expected UnsupportedForPdf, got {pdf_node_err:?}"
+    );
+    assert_eq!(
+        pdf_node_err.code(),
+        quire_core::error::ErrorCode::UnsupportedForPdf
     );
     assert!(extract_pdf_pages(&test_sheet, &[1, 1]).is_err());
 }
@@ -2557,15 +2566,39 @@ fn whole_leaf_leading_blanks_and_landscape_quarto_structured_core_diagnostics() 
 
     let mut session = quire_core::session::QuireSession::new();
     session.import_pdf(Some("sample.pdf"), pdf).unwrap();
-    for bad_sig in [0usize, 99usize] {
-        let err = session
-            .impose_volume_signature(1, Some(bad_sig))
-            .err()
-            .expect("out-of-range signature_index must fail");
-        assert_eq!(
-            err.code(),
-            quire_core::error::ErrorCode::InvalidInput,
-            "signature_index={bad_sig} should carry invalid_input code: {err}"
-        );
-    }
+
+    let zero_err = session
+        .impose_volume_signature(1, Some(0))
+        .err()
+        .expect("signature_index=0 must fail");
+    let zero_structured = zero_err.to_structured();
+    assert_eq!(
+        zero_structured.code,
+        quire_core::error::ErrorCode::InvalidInput
+    );
+    assert_eq!(
+        zero_structured.reason,
+        Some(quire_core::error::ErrorReason::SignatureIndexMin)
+    );
+
+    let over_err = session
+        .impose_volume_signature(1, Some(99))
+        .err()
+        .expect("signature_index=99 must fail");
+    let over_structured = over_err.to_structured();
+    assert_eq!(
+        over_structured.code,
+        quire_core::error::ErrorCode::InvalidInput
+    );
+    assert_eq!(
+        over_structured.range,
+        Some(quire_core::error::RangeViolation {
+            field: "signature_index".into(),
+            min: 1.0,
+            max: 1.0,
+            unit: None,
+            got: 99.0,
+        }),
+        "upper-bound signature_index failure must populate structured range details: {over_structured:?}"
+    );
 }

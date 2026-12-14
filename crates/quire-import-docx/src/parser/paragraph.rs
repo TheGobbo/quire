@@ -5,12 +5,12 @@ use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 
 use quire_core::edit::normalize_inlines as merge_inlines;
-use quire_core::importer::ImportError;
 use quire_core::importer::budget::format_bounded_display;
 use quire_core::importer::postprocess::{
     collapse_ws, is_text_scene_break, normalize_inlines as trim_inlines, strip_leading_list_bullet,
 };
-use quire_core::model::{Block, Inline, TextAlign};
+use quire_core::importer::{ImportError, ImportStructureReason};
+use quire_core::model::{Block, Inline, TAB_STOP_COLUMNS, TextAlign};
 use quire_core::policy::MAX_NESTING_DEPTH;
 
 use super::fields::{FieldKind, classify_field_instr, count_field, field_suppresses_output};
@@ -405,6 +405,12 @@ pub(super) fn parse_body_paragraph<R: Read + std::io::Seek>(
     if !plain.is_empty() {
         ctx.content_budget.add_text_words(&plain)?;
     }
+    if is_code {
+        let extra_tab_bytes = count_inline_tabs(&inlines).saturating_mul(TAB_STOP_COLUMNS);
+        if extra_tab_bytes > 0 {
+            ctx.content_budget.add_text_bytes(extra_tab_bytes)?;
+        }
+    }
 
     items.push(ParsedItem::Paragraph(ParsedParagraph {
         inlines,
@@ -428,22 +434,25 @@ pub(super) fn parse_body_paragraph<R: Read + std::io::Seek>(
     Ok(())
 }
 
-/// The inlines of a code paragraph: every space kept, and the spaces and tabs that end a line
-/// dropped. Its tabs stay; the preformatted block it joins expands them when it closes
-/// (`model::normalize_preformatted`), counting columns across the whole line.
-fn code_inlines(inlines: Vec<Inline>) -> Vec<Inline> {
-    let mut out: Vec<Inline> = Vec::new();
-    for inline in inlines.into_iter().chain([Inline::LineBreak]) {
-        if matches!(inline, Inline::LineBreak)
-            && let Some(Inline::Text(last)) = out.last_mut()
-        {
-            last.truncate(last.trim_end_matches([' ', '\t']).len());
-        }
-        out.push(inline);
-    }
-    out.pop();
-    out.retain(|i| !matches!(i, Inline::Text(s) if s.is_empty()));
-    out
+/// Counts tab characters stored in non-footnote inline text so code-paragraph tab expansion
+/// is charged against `ImportContentBudget` before `normalize_preformatted` expands them.
+fn count_inline_tabs(inlines: &[Inline]) -> usize {
+    inlines
+        .iter()
+        .map(|inline| match inline {
+            Inline::Text(s) => s.bytes().filter(|&b| b == b'\t').count(),
+            Inline::Emphasis(children) | Inline::Strong(children) => count_inline_tabs(children),
+            _ => 0,
+        })
+        .sum()
+}
+
+/// The inlines of a code paragraph: every space and tab stays intact (matching Markdown and
+/// `model::normalize_preformatted`, which expands tabs across each line and drops outer blank
+/// lines).
+fn code_inlines(mut inlines: Vec<Inline>) -> Vec<Inline> {
+    inlines.retain(|i| !matches!(i, Inline::Text(s) if s.is_empty()));
+    inlines
 }
 
 pub(super) fn parse_raw_paragraph<R: Read + std::io::Seek>(
@@ -459,17 +468,20 @@ pub(super) fn parse_raw_paragraph<R: Read + std::io::Seek>(
     let mut in_p_bdr = false;
     let mut alt_stack: Vec<AltContentFrame> = Vec::new();
     let styles = ctx.styles;
-    let mut cached_para_r_pr: Option<Cow<'_, RawRunProps>> = None;
+    let mut cached_para_run_ctx: Option<(Cow<'_, RawRunProps>, bool)> = None;
 
     loop {
         match reader.read_event() {
             Ok(Event::Start(e)) => {
                 *depth += 1;
                 if *depth > MAX_NESTING_DEPTH {
-                    return Err(ImportError::InvalidStructure(format!(
-                        "{}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}",
-                        ctx.part_path
-                    )));
+                    return Err(ImportError::invalid_structure(
+                        ImportStructureReason::DocxStructure,
+                        format!(
+                            "{}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}",
+                            ctx.part_path
+                        ),
+                    ));
                 }
                 ctx.content_budget.add_xml_element()?;
                 let loc = local_name(e.name().into_inner());
@@ -509,45 +521,58 @@ pub(super) fn parse_raw_paragraph<R: Read + std::io::Seek>(
                         in_p_pr = true;
                     }
                     b"r" => {
-                        let base_r_pr = cached_para_r_pr.get_or_insert_with(|| {
-                            let r = styles.resolve_paragraph(out.style_id.as_deref());
-                            let is_heading_style = r.heading_name_level.is_some()
-                                || r.p_pr.outline_lvl.is_some_and(|v| v <= 8)
-                                || matches!(
-                                    r.quire_style,
-                                    Some(
-                                        QuireStyle::Container(_)
-                                            | QuireStyle::Leaf(_)
-                                            | QuireStyle::Subheading(_)
-                                    )
-                                );
-                            if is_heading_style
-                                && (r.p_pr.r_pr.bold.is_some()
-                                    || r.p_pr.r_pr.bold_cs.is_some()
-                                    || r.p_pr.r_pr.italic.is_some()
-                                    || r.p_pr.r_pr.italic_cs.is_some())
-                            {
-                                // Heading paragraph styles visually style the whole heading (e.g. bold
-                                // Heading 2 or italic Heading 6); only run/character-level formatting
-                                // inside the heading is semantic inline Strong/Emphasis.
-                                let mut stripped = r.p_pr.r_pr.clone();
-                                stripped.bold = None;
-                                stripped.bold_cs = None;
-                                stripped.italic = None;
-                                stripped.italic_cs = None;
-                                Cow::Owned(stripped)
-                            } else {
-                                match r {
-                                    Cow::Borrowed(r) => Cow::Borrowed(&r.p_pr.r_pr),
-                                    Cow::Owned(r) => Cow::Owned(r.p_pr.r_pr),
-                                }
-                            }
-                        });
+                        let (base_r_pr, preserve_tabs) =
+                            cached_para_run_ctx.get_or_insert_with(|| {
+                                let r = styles.resolve_paragraph(out.style_id.as_deref());
+                                let eff_outline =
+                                    out.direct_p_pr.outline_lvl.or(r.p_pr.outline_lvl);
+                                let eff_num = out
+                                    .direct_p_pr
+                                    .num_id
+                                    .as_deref()
+                                    .or(r.p_pr.num_id.as_deref())
+                                    .filter(|id| !id.is_empty() && *id != "0");
+                                let is_heading_style = r.heading_name_level.is_some()
+                                    || eff_outline.is_some_and(|v| v <= 8)
+                                    || matches!(
+                                        r.quire_style,
+                                        Some(
+                                            QuireStyle::Container(_)
+                                                | QuireStyle::Leaf(_)
+                                                | QuireStyle::Subheading(_)
+                                        )
+                                    );
+                                let preserve_tabs =
+                                    r.is_code && !is_heading_style && eff_num.is_none();
+                                let r_pr = if is_heading_style
+                                    && (r.p_pr.r_pr.bold.is_some()
+                                        || r.p_pr.r_pr.bold_cs.is_some()
+                                        || r.p_pr.r_pr.italic.is_some()
+                                        || r.p_pr.r_pr.italic_cs.is_some())
+                                {
+                                    // Heading paragraph styles visually style the whole heading (e.g. bold
+                                    // Heading 2 or italic Heading 6); only run/character-level formatting
+                                    // inside the heading is semantic inline Strong/Emphasis.
+                                    let mut stripped = r.p_pr.r_pr.clone();
+                                    stripped.bold = None;
+                                    stripped.bold_cs = None;
+                                    stripped.italic = None;
+                                    stripped.italic_cs = None;
+                                    Cow::Owned(stripped)
+                                } else {
+                                    match r {
+                                        Cow::Borrowed(r) => Cow::Borrowed(&r.p_pr.r_pr),
+                                        Cow::Owned(r) => Cow::Owned(r.p_pr.r_pr),
+                                    }
+                                };
+                                (r_pr, preserve_tabs)
+                            });
                         parse_run(
                             reader,
                             depth,
                             ctx,
                             base_r_pr.as_ref(),
+                            *preserve_tabs,
                             &mut out.inlines,
                             &mut out.images,
                             &mut out.has_vml_hr,
@@ -636,10 +661,13 @@ pub(super) fn parse_raw_paragraph<R: Read + std::io::Seek>(
             }
             Ok(Event::Empty(e)) => {
                 if *depth + 1 > MAX_NESTING_DEPTH {
-                    return Err(ImportError::InvalidStructure(format!(
-                        "{}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}",
-                        ctx.part_path
-                    )));
+                    return Err(ImportError::invalid_structure(
+                        ImportStructureReason::DocxStructure,
+                        format!(
+                            "{}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}",
+                            ctx.part_path
+                        ),
+                    ));
                 }
                 ctx.content_budget.add_xml_element()?;
                 if in_p_pr && in_p_pr_r_pr && local_name(e.name().into_inner()) == b"del" {

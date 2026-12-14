@@ -6,13 +6,13 @@ use quick_xml::escape::unescape;
 use quick_xml::events::{BytesStart, Event};
 use zip::ZipArchive;
 
-use quire_core::importer::ImportError;
 use quire_core::importer::budget::{
     ImportContentBudget, ImportWarningLog, MAX_IMPORT_PATH_BYTES, format_bounded_display,
 };
 use quire_core::importer::zip_io::{
     ZipBudget, ZipIndex, parent_dir, percent_decode, read_zip_string,
 };
+use quire_core::importer::{ImportError, ImportStructureReason};
 use quire_core::policy::MAX_NESTING_DEPTH;
 
 /// Maximum attribute value byte length decoded by `attr_value` (`L5`/`L8`).
@@ -60,17 +60,23 @@ pub(crate) fn skip_subtree(
             Ok(Event::Start(_)) => {
                 *depth += 1;
                 if *depth > MAX_NESTING_DEPTH {
-                    return Err(ImportError::InvalidStructure(format!(
-                        "{part_path}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}"
-                    )));
+                    return Err(ImportError::invalid_structure(
+                        ImportStructureReason::DocxStructure,
+                        format!(
+                            "{part_path}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}"
+                        ),
+                    ));
                 }
                 content_budget.add_xml_element()?;
             }
             Ok(Event::Empty(_)) => {
                 if *depth + 1 > MAX_NESTING_DEPTH {
-                    return Err(ImportError::InvalidStructure(format!(
-                        "{part_path}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}"
-                    )));
+                    return Err(ImportError::invalid_structure(
+                        ImportStructureReason::DocxStructure,
+                        format!(
+                            "{part_path}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}"
+                        ),
+                    ));
                 }
                 content_budget.add_xml_element()?;
             }
@@ -416,9 +422,12 @@ pub(crate) fn parse_rels_xml(
             Ok(Event::Start(e)) => {
                 depth += 1;
                 if depth > MAX_NESTING_DEPTH {
-                    return Err(ImportError::InvalidStructure(format!(
-                        "{part_path}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}"
-                    )));
+                    return Err(ImportError::invalid_structure(
+                        ImportStructureReason::DocxStructure,
+                        format!(
+                            "{part_path}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}"
+                        ),
+                    ));
                 }
                 content_budget.add_xml_element()?;
                 if local_name(e.name().into_inner()) == b"Relationship" {
@@ -427,9 +436,12 @@ pub(crate) fn parse_rels_xml(
             }
             Ok(Event::Empty(e)) => {
                 if depth + 1 > MAX_NESTING_DEPTH {
-                    return Err(ImportError::InvalidStructure(format!(
-                        "{part_path}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}"
-                    )));
+                    return Err(ImportError::invalid_structure(
+                        ImportStructureReason::DocxStructure,
+                        format!(
+                            "{part_path}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}"
+                        ),
+                    ));
                 }
                 content_budget.add_xml_element()?;
                 if local_name(e.name().into_inner()) == b"Relationship" {
@@ -512,18 +524,24 @@ pub(crate) fn parse_content_types_xml(
             Ok(Event::Start(e)) => {
                 depth += 1;
                 if depth > MAX_NESTING_DEPTH {
-                    return Err(ImportError::InvalidStructure(format!(
-                        "[Content_Types].xml: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}"
-                    )));
+                    return Err(ImportError::invalid_structure(
+                        ImportStructureReason::DocxStructure,
+                        format!(
+                            "[Content_Types].xml: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}"
+                        ),
+                    ));
                 }
                 content_budget.add_xml_element()?;
                 handle_content_type_elem(&e, &mut ct)?;
             }
             Ok(Event::Empty(e)) => {
                 if depth + 1 > MAX_NESTING_DEPTH {
-                    return Err(ImportError::InvalidStructure(format!(
-                        "[Content_Types].xml: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}"
-                    )));
+                    return Err(ImportError::invalid_structure(
+                        ImportStructureReason::DocxStructure,
+                        format!(
+                            "[Content_Types].xml: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}"
+                        ),
+                    ));
                 }
                 content_budget.add_xml_element()?;
                 handle_content_type_elem(&e, &mut ct)?;
@@ -608,9 +626,12 @@ pub(crate) fn parse_core_properties_xml(
             Ok(Event::Start(e)) => {
                 depth += 1;
                 if depth > MAX_NESTING_DEPTH {
-                    return Err(ImportError::InvalidStructure(format!(
-                        "{part_path}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}"
-                    )));
+                    return Err(ImportError::invalid_structure(
+                        ImportStructureReason::DocxStructure,
+                        format!(
+                            "{part_path}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}"
+                        ),
+                    ));
                 }
                 content_budget.add_xml_element()?;
                 active_tag = match local_name(e.name().into_inner()) {
@@ -743,9 +764,12 @@ pub(crate) fn count_comments_xml(
             Ok(Event::Start(e)) => {
                 depth += 1;
                 if depth > MAX_NESTING_DEPTH {
-                    return Err(ImportError::InvalidStructure(format!(
-                        "{part_path}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}"
-                    )));
+                    return Err(ImportError::invalid_structure(
+                        ImportStructureReason::DocxStructure,
+                        format!(
+                            "{part_path}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}"
+                        ),
+                    ));
                 }
                 content_budget.add_xml_element()?;
                 if local_name(e.name().into_inner()) == b"comment" {
@@ -781,9 +805,12 @@ pub(crate) fn header_footer_has_content(
             Ok(Event::Start(e)) => {
                 depth += 1;
                 if depth > MAX_NESTING_DEPTH {
-                    return Err(ImportError::InvalidStructure(format!(
-                        "{part_path}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}"
-                    )));
+                    return Err(ImportError::invalid_structure(
+                        ImportStructureReason::DocxStructure,
+                        format!(
+                            "{part_path}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}"
+                        ),
+                    ));
                 }
                 content_budget.add_xml_element()?;
                 let loc = local_name(e.name().into_inner());

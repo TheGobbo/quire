@@ -3540,3 +3540,232 @@ fn typst_bundle_includes_fallback_script_fonts_and_matching_licenses() {
         assert!(readme.contains("LICENSE-Noto.txt"), "{readme}");
     }
 }
+
+#[test]
+fn legacy_text_only_pdf_archive_carries_damage_into_imposition_and_dedupes_mixed_sizes_by_code() {
+    use std::io::{Cursor, Read, Write};
+
+    use quire_core::diagnostics::WarningCode;
+
+    let rewrite_manifest = |zip_bytes: &[u8], edit: &dyn Fn(&mut serde_json::Value)| -> Vec<u8> {
+        let mut src = zip::ZipArchive::new(Cursor::new(zip_bytes)).unwrap();
+        let mut manifest: serde_json::Value =
+            serde_json::from_reader(src.by_name("project.json").unwrap()).unwrap();
+        edit(&mut manifest);
+        let new_manifest = serde_json::to_vec(&manifest).unwrap();
+        let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for i in 0..src.len() {
+            let mut entry = src.by_index(i).unwrap();
+            let name = entry.name().unwrap().into_owned();
+            let mut bytes = Vec::new();
+            entry.read_to_end(&mut bytes).unwrap();
+            if name == "project.json" {
+                bytes = new_manifest.clone();
+            }
+            out.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            out.write_all(&bytes).unwrap();
+        }
+        out.finish().unwrap().into_inner()
+    };
+
+    let make_pdf_with_boxes = |boxes: &[(f64, f64)]| -> Vec<u8> {
+        use lopdf::{Dictionary, Document, Object, Stream};
+
+        let mut doc = Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        let mut kids = Vec::new();
+        for &(w, h) in boxes {
+            let content_id = doc.add_object(Stream::new(Dictionary::new(), b"q Q".to_vec()));
+            let mut page = Dictionary::new();
+            page.set("Type", Object::Name(b"Page".to_vec()));
+            page.set("Parent", Object::Reference(pages_id));
+            page.set(
+                "MediaBox",
+                Object::Array(vec![
+                    0.into(),
+                    0.into(),
+                    (w as f32).into(),
+                    (h as f32).into(),
+                ]),
+            );
+            page.set("Contents", Object::Reference(content_id));
+            let pid = doc.add_object(Object::Dictionary(page));
+            kids.push(Object::Reference(pid));
+        }
+        let mut pages = Dictionary::new();
+        pages.set("Type", Object::Name(b"Pages".to_vec()));
+        pages.set("Count", Object::Integer(kids.len() as i64));
+        pages.set("Kids", Object::Array(kids));
+        doc.objects.insert(pages_id, Object::Dictionary(pages));
+        let mut catalog = Dictionary::new();
+        catalog.set("Type", Object::Name(b"Catalog".to_vec()));
+        catalog.set("Pages", Object::Reference(pages_id));
+        let catalog_id = doc.add_object(Object::Dictionary(catalog));
+        doc.trailer.set("Root", Object::Reference(catalog_id));
+        let mut out = Vec::new();
+        doc.save_to(&mut out).unwrap();
+        out
+    };
+
+    // 1. Legacy text-only damaged-source notice on an already-repaired PDF archive receives
+    //    WarningCode::SourcePdfDamaged at load time and is carried into impose_volume.
+    let intact_pdf = make_pdf_with_boxes(&[(420.0, 595.0), (420.0, 595.0)]);
+    let mut seed_sess = QuireSession::new();
+    seed_sess
+        .import_pdf(Some("repaired.pdf"), intact_pdf)
+        .expect("import intact pdf");
+    let base_archive = seed_sess.export_project_archive().expect("export archive");
+    let legacy_damaged_msg = "source PDF appears damaged or truncated: missing %%EOF marker and 1 page(s) reference missing content objects (those pages will render blank)";
+    let legacy_damaged_archive = rewrite_manifest(&base_archive, &|m| {
+        m["work"]["import_warnings"] = serde_json::json!([legacy_damaged_msg]);
+        m["work"]
+            .as_object_mut()
+            .unwrap()
+            .remove("structured_import_warnings");
+    });
+
+    let mut reopen_damaged = QuireSession::new();
+    let report = reopen_damaged
+        .load_project_archive(&legacy_damaged_archive)
+        .expect("load legacy damaged PDF archive");
+    assert_eq!(
+        report
+            .structured_import_warnings
+            .iter()
+            .filter(|w| w.code == WarningCode::SourcePdfDamaged)
+            .count(),
+        1,
+        "legacy damaged warning must load as SourcePdfDamaged: {:?}",
+        report.structured_import_warnings
+    );
+    let imposed = reopen_damaged
+        .impose_volume(1)
+        .expect("impose reopened PDF");
+    assert!(
+        imposed
+            .structured_warnings
+            .iter()
+            .any(|w| w.code == WarningCode::SourcePdfDamaged && w.message == legacy_damaged_msg),
+        "impose_volume must carry legacy damaged-source notice: {:?}",
+        imposed.structured_warnings
+    );
+
+    // 2. Legacy text-only mixed-page-size warning with outdated rounding text must deduplicate
+    //    against fresh inspect_pdf output by WarningCode rather than message text.
+    let mixed_pdf = make_pdf_with_boxes(&[(420.0, 595.0), (595.0, 842.0)]);
+    let mut mixed_seed = QuireSession::new();
+    mixed_seed
+        .import_pdf(Some("mixed.pdf"), mixed_pdf)
+        .expect("import mixed pdf");
+    let mixed_archive = mixed_seed.export_project_archive().expect("export mixed");
+    let legacy_mixed_archive = rewrite_manifest(&mixed_archive, &|m| {
+        m["work"]["import_warnings"] = serde_json::json!([
+            "source PDF contains mixed page sizes (148.0-210.0 x 210.0-297.0 mm); legacy wording"
+        ]);
+        m["work"]
+            .as_object_mut()
+            .unwrap()
+            .remove("structured_import_warnings");
+    });
+    let mut reopen_mixed = QuireSession::new();
+    let mixed_report = reopen_mixed
+        .load_project_archive(&legacy_mixed_archive)
+        .expect("load legacy mixed PDF archive");
+    let mixed_count = mixed_report
+        .structured_import_warnings
+        .iter()
+        .filter(|w| w.code == WarningCode::MixedPageSizes)
+        .count();
+    assert_eq!(
+        mixed_count, 1,
+        "reopen must deduplicate legacy MixedPageSizes by code: {:?}",
+        mixed_report.structured_import_warnings
+    );
+    assert_eq!(
+        mixed_report.structured_import_warnings.len(),
+        1,
+        "legacy MixedPageSizes must not linger as an extra General warning: {:?}",
+        mixed_report.structured_import_warnings
+    );
+}
+
+#[test]
+fn archive_roundtrip_preserves_deliberate_exclusions_and_merged_heading_kinds() {
+    use quire_core::diagnostics::WarningDetail;
+
+    let work = Work {
+        metadata: WorkMetadata {
+            title: "Archive Structural Metadata".into(),
+            ..Default::default()
+        },
+        tree: vec![
+            LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Chapter One".into(),
+                blocks: vec![Block::paragraph(vec![Inline::Text(
+                    "Opening chapter prose.".into(),
+                )])],
+                children: Vec::new(),
+            },
+            LiteraryNode {
+                id: NodeId(2),
+                kind: NodeKind::BackMatter,
+                title: "Afterword".into(),
+                blocks: vec![Block::paragraph(vec![Inline::Text(
+                    "Closing notes.".into(),
+                )])],
+                children: Vec::new(),
+            },
+            LiteraryNode {
+                id: NodeId(3),
+                kind: NodeKind::Chapter,
+                title: "Deleted Bonus".into(),
+                blocks: vec![Block::paragraph(vec![Inline::Text(
+                    "Deliberately omitted chapter.".into(),
+                )])],
+                children: Vec::new(),
+            },
+        ],
+        ..Default::default()
+    };
+
+    let mut sess = common::make_session(work, false).unwrap();
+    sess.update_node(NodeId(3), None, None, Some(true))
+        .expect("deliberately exclude chapter 3");
+    sess.merge_literary_with_previous(NodeId(2))
+        .expect("merge BackMatter into Chapter One");
+
+    let saved = sess.export_project_archive().expect("save archive");
+
+    let mut reopened = QuireSession::new();
+    let report = reopened
+        .load_project_archive(&saved)
+        .expect("reload archive");
+    assert!(
+        !report
+            .structured_warnings
+            .iter()
+            .any(|w| matches!(w.detail, Some(WarningDetail::UnassignedChapters { .. }))),
+        "reopened deliberately excluded chapter must not warn as unassigned: {:?}",
+        report.structured_warnings
+    );
+
+    let split_rep = reopened
+        .split_literary_at_heading(NodeId(1), 1)
+        .expect("split merged BackMatter heading after archive reopen");
+    assert_eq!(split_rep.title, "Afterword");
+    let created = reopened
+        .project()
+        .unwrap()
+        .work()
+        .unwrap()
+        .find_node(split_rep.created_node_id)
+        .expect("restored node");
+    assert_eq!(
+        created.kind,
+        NodeKind::BackMatter,
+        "original BackMatter kind must survive archive save/load across merge then split"
+    );
+}

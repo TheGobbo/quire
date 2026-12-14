@@ -1297,3 +1297,60 @@ fn every_flow_pre_becomes_one_preformatted_block_with_its_source_lines() {
         );
     });
 }
+
+#[test]
+fn css_white_space_pre_on_non_pre_blocks_emits_preformatted_and_matches_markdown_trailing_spaces() {
+    use quire_core::importer::{Importer, MarkdownImporter};
+
+    let css = ".code { white-space: pre; } .wrap { white-space: pre-wrap; }";
+    let html = concat!(
+        r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Code</title></head><body>"#,
+        "<div style=\"white-space: pre\">let x = 1;  \n  let y = 2;\t</div>",
+        "<p class=\"code\">alpha  \n  beta </p>",
+        "<p class=\"wrap\">prose line 1\nprose line 2</p>",
+        "<pre>  indent  \n\ttabbed   \nplain</pre>",
+        "</body></html>"
+    );
+    let work = import_styled_chapter(css, html);
+    let blocks = &work.tree[0].blocks;
+    assert_eq!(blocks.len(), 4, "{blocks:?}");
+    match &blocks[0] {
+        Block::Preformatted { content, .. } => {
+            assert_eq!(
+                quire_core::model::plain_lines(content),
+                vec!["let x = 1;  ", "  let y = 2;    "]
+            );
+        }
+        other => panic!("div with white-space: pre must emit Block::Preformatted, got {other:?}"),
+    }
+    match &blocks[1] {
+        Block::Preformatted { content, .. } => {
+            assert_eq!(
+                quire_core::model::plain_lines(content),
+                vec!["alpha  ", "  beta "]
+            );
+        }
+        other => panic!("p with white-space: pre must emit Block::Preformatted, got {other:?}"),
+    }
+    assert!(
+        matches!(&blocks[2], Block::Paragraph { .. }),
+        "white-space: pre-wrap stays Block::Paragraph, got {:?}",
+        blocks[2]
+    );
+
+    // Cross-importer parity: EPUB `<pre>` and Markdown fenced code keep identical leading/trailing
+    // spaces and tab expansion.
+    let epub_lines = match &blocks[3] {
+        Block::Preformatted { content, .. } => quire_core::model::plain_lines(content),
+        other => panic!("expected Preformatted for <pre>, got {other:?}"),
+    };
+    let md = "# Code\n\n```\n  indent  \n\ttabbed   \nplain\n```\n";
+    let md_work = MarkdownImporter
+        .import(md.as_bytes())
+        .expect("import markdown code parity");
+    let md_lines = match &md_work.tree[0].blocks[0] {
+        Block::Preformatted { content, .. } => quire_core::model::plain_lines(content),
+        other => panic!("expected Preformatted from markdown, got {other:?}"),
+    };
+    assert_eq!(epub_lines, md_lines);
+}

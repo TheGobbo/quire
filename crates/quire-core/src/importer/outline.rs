@@ -14,9 +14,9 @@ use std::collections::{HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 
 use crate::diagnostics::{ImportSplitRule, StructuredWarning};
-use crate::importer::ImportError;
 use crate::importer::budget::{ImportContentBudget, ImportWarningLog};
 use crate::importer::postprocess::classify_node;
+use crate::importer::{ImportError, ImportStructureReason};
 use crate::model::{Block, Inline, LiteraryNode, NodeId, NodeKind, SourceFormat, TextAlign};
 
 /// Maximum block count for an opening preamble to classify as `NodeKind::FrontMatter`.
@@ -256,6 +256,9 @@ impl SplitMode {
             (SourceFormat::PlainText, Self::TwoTier | Self::FlatH1 | Self::FlatH2) => {
                 ImportSplitRule::PlainTextHashHeadings
             }
+            (SourceFormat::Html, Self::TwoTier | Self::FlatH1 | Self::FlatH2) => {
+                ImportSplitRule::HtmlHeadings
+            }
             (_, Self::TwoTier) => ImportSplitRule::MarkdownPartsAndChapters,
             (_, Self::FlatH1) => ImportSplitRule::MarkdownH1Chapters,
             (_, Self::FlatH2) => ImportSplitRule::MarkdownH2Chapters,
@@ -272,6 +275,23 @@ struct OutlineCounts {
     prose_only_chapter_h1_count: usize,
     h1_with_body: usize,
     h2_with_body: usize,
+}
+
+/// Whether an outline block is direct running body prose under an H1 before its first H2.
+/// Mirrors the EPUB TOC model: images, scene breaks, headings, and epigraph blockquotes do not
+/// count as direct body prose and therefore do not veto Parts for a document.
+fn is_direct_body_prose_item(item: &OutlineItem) -> bool {
+    matches!(
+        item,
+        OutlineItem::Block { block, .. }
+            if !matches!(
+                block,
+                Block::Heading { .. }
+                    | Block::Image { .. }
+                    | Block::SceneBreak
+                    | Block::BlockQuote(_)
+            )
+    )
 }
 
 fn analyze_outline(items: &[OutlineItem]) -> OutlineCounts {
@@ -325,9 +345,7 @@ fn analyze_outline(items: &[OutlineItem]) -> OutlineCounts {
             .iter()
             .position(|it| matches!(it, OutlineItem::Heading { level: 2, .. }))
         {
-            let has_direct_prose = slice[..h2_rel]
-                .iter()
-                .any(|it| matches!(it, OutlineItem::Block { .. }));
+            let has_direct_prose = slice[..h2_rel].iter().any(is_direct_body_prose_item);
             let (mut titled_h2s, mut sub_h2s, mut active, mut has_blk) = (0, 0, false, false);
             for it in &slice[h2_rel..] {
                 match it {
@@ -345,7 +363,9 @@ fn analyze_outline(items: &[OutlineItem]) -> OutlineCounts {
             }
             sub_h2s += usize::from(active && has_blk);
             if has_direct_prose {
-                h1_with_h2_and_prose += 1;
+                if is_prose_chapter {
+                    h1_with_h2_and_prose += 1;
+                }
             } else if titled_h2s >= 1 || sub_h2s >= 2 {
                 part_container_h1_count += 1;
             } else if is_prose_chapter {
@@ -448,6 +468,8 @@ struct TreeBuilder<'a> {
     cur_ch: Option<OpenSection>,
     explicit_align: HashMap<NodeId, HashSet<usize>>,
     decision: StructureDecision,
+    h1_leaf_chapters: usize,
+    h2_leaf_chapters: usize,
 }
 
 impl<'a> TreeBuilder<'a> {
@@ -482,6 +504,8 @@ impl<'a> TreeBuilder<'a> {
                 preamble: PreambleDecision::None,
                 toc: None,
             },
+            h1_leaf_chapters: 0,
+            h2_leaf_chapters: 0,
         }
     }
 
@@ -489,16 +513,20 @@ impl<'a> TreeBuilder<'a> {
         self.budget.add_nodes(1)?;
         let id = NodeId(self.next_id);
         self.next_id = self.next_id.checked_add(1).ok_or_else(|| {
-            ImportError::InvalidStructure("document exceeds maximum node count".into())
+            ImportError::invalid_structure(
+                ImportStructureReason::NodeLimit,
+                "document exceeds maximum node count",
+            )
         })?;
         Ok(id)
     }
 
-    fn emit_leaf(&mut self, sec: OpenSection, to_part: bool) -> Result<(), ImportError> {
+    /// Emits a leaf section; returns `true` if a node was emitted (not dropped as empty).
+    fn emit_leaf(&mut self, sec: OpenSection, to_part: bool) -> Result<bool, ImportError> {
         if sec.title.is_empty() && sec.acc.blocks.is_empty() {
             self.decision.dropped_empty_sections =
                 self.decision.dropped_empty_sections.saturating_add(1);
-            return Ok(());
+            return Ok(false);
         }
         let id = self.alloc_id()?;
         let blocks = sec.acc.finish(id, &mut self.explicit_align);
@@ -523,13 +551,15 @@ impl<'a> TreeBuilder<'a> {
         } else {
             self.tree.push(node);
         }
-        Ok(())
+        Ok(true)
     }
 
     fn flush_chapter(&mut self) -> Result<(), ImportError> {
         if let Some(ch) = self.cur_ch.take() {
             let to_part = self.cur_part.is_some();
-            self.emit_leaf(ch, to_part)?;
+            if self.emit_leaf(ch, to_part)? && !to_part {
+                self.h2_leaf_chapters = self.h2_leaf_chapters.saturating_add(1);
+            }
         }
         Ok(())
     }
@@ -537,14 +567,16 @@ impl<'a> TreeBuilder<'a> {
     fn flush_part(&mut self) -> Result<(), ImportError> {
         if let Some(part) = self.cur_part.take() {
             if part.children.is_empty() {
-                self.emit_leaf(
+                if self.emit_leaf(
                     OpenSection {
                         title: part.title,
                         explicit_kind: part.explicit_kind,
                         acc: part.direct,
                     },
                     false,
-                )?;
+                )? {
+                    self.h1_leaf_chapters = self.h1_leaf_chapters.saturating_add(1);
+                }
             } else {
                 let id = self.alloc_id()?;
                 let blocks = part.direct.finish(id, &mut self.explicit_align);
@@ -691,7 +723,10 @@ fn reassign_preorder(
         let old_id = node.id;
         let new_id = NodeId(*seq);
         *seq = seq.checked_add(1).ok_or_else(|| {
-            ImportError::InvalidStructure("document exceeds maximum node count".into())
+            ImportError::invalid_structure(
+                ImportStructureReason::NodeLimit,
+                "document exceeds maximum node count",
+            )
         })?;
         node.id = new_id;
         if let Some(set) = old_align.remove(&old_id) {
@@ -756,9 +791,12 @@ pub fn build_outline_tree(
             }
         }
         StructurePolicy::Auto => {
-            let two_tier = counts.h1_with_h2_and_prose == 0
-                && counts.part_container_h1_count >= 2
-                && counts.part_container_h1_count > counts.prose_only_chapter_h1_count;
+            // Per-entry Parts rule: epigraphs, images, and scene breaks under an H1 do not
+            // veto Parts, and a strict majority of pure Part-container H1s keeps TwoTier even
+            // when a single H1 also carries direct prose before its H2 children.
+            let two_tier = counts.part_container_h1_count >= 2
+                && counts.part_container_h1_count
+                    > counts.prose_only_chapter_h1_count + counts.h1_with_h2_and_prose;
             if two_tier {
                 (SplitMode::TwoTier, false)
             } else if counts.h1_positions.len() == 1
@@ -825,18 +863,25 @@ pub fn build_outline_tree(
             });
             (SplitMode::Single, !suppress_no_headings)
         } else if mode == SplitMode::TwoTier && builder.decision.part_count == 0 {
-            let downgraded = if !counts.h1_positions.is_empty() {
-                SplitMode::FlatH1
-            } else if counts.h2_count > 0 {
-                SplitMode::FlatH2
-            } else {
-                SplitMode::Single
+            // Only downgrade a zero-part TwoTier run to FlatH1 or FlatH2 when every emitted
+            // top-level chapter came from that single heading level; a mixed H1+H2 top-level
+            // run keeps TwoTier with cleared part_level so it does not misreport one flat level.
+            let downgraded = match (builder.h1_leaf_chapters > 0, builder.h2_leaf_chapters > 0) {
+                (true, false) => SplitMode::FlatH1,
+                (false, true) => SplitMode::FlatH2,
+                (true, true) => SplitMode::TwoTier,
+                (false, false) => SplitMode::Single,
             };
             (downgraded, false)
         } else {
             (mode, mode == SplitMode::Single && !suppress_no_headings)
         };
-        let (part_lvl, chap_lvl) = final_mode.levels();
+        let (part_lvl, chap_lvl) =
+            if final_mode == SplitMode::TwoTier && builder.decision.part_count == 0 {
+                (None, None)
+            } else {
+                final_mode.levels()
+            };
         builder.decision.split_rule = final_mode.split_rule(meta.source_format);
         builder.decision.part_level = part_lvl;
         builder.decision.chapter_level = chap_lvl;
@@ -922,5 +967,180 @@ fn try_consume_leading_h1(
                 },
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::AssetId;
+
+    fn heading(level: u8, title: &str) -> OutlineItem {
+        OutlineItem::Heading {
+            level,
+            title: title.to_string(),
+            inlines: if title.is_empty() {
+                Vec::new()
+            } else {
+                vec![Inline::Text(title.to_string())]
+            },
+            align: None,
+            explicit_kind: None,
+            footnotes: Vec::new(),
+        }
+    }
+
+    fn para(text: &str) -> OutlineItem {
+        OutlineItem::Block {
+            block: Block::paragraph(vec![Inline::Text(text.to_string())]),
+            align_explicit: false,
+        }
+    }
+
+    #[test]
+    fn part_epigraph_or_image_under_h1_does_not_veto_two_tier_parts() {
+        let items = vec![
+            heading(1, "Act I"),
+            OutlineItem::Block {
+                block: Block::Image {
+                    asset_id: AssetId("act1.png".into()),
+                    alt: "Act I plate".into(),
+                    caption: None,
+                },
+                align_explicit: false,
+            },
+            OutlineItem::Block {
+                block: Block::BlockQuote(vec![Block::paragraph(vec![Inline::Text(
+                    "If music be the food of love, play on.".into(),
+                )])]),
+                align_explicit: false,
+            },
+            heading(2, "Scene I"),
+            para("Orsino's palace."),
+            heading(2, "Scene II"),
+            para("The sea-coast."),
+            heading(1, "Act II"),
+            heading(2, "Scene I"),
+            para("Another street."),
+        ];
+        let mut budget = ImportContentBudget::new();
+        let res = build_outline_tree(
+            items,
+            OutlineMeta {
+                source_format: SourceFormat::Docx,
+                explicit_title: Some("Twelfth Night"),
+                fallback_title: "Twelfth Night",
+                format_policy_hint: None,
+            },
+            StructurePolicy::Auto,
+            &mut budget,
+        )
+        .unwrap();
+        assert_eq!(
+            res.decision.split_rule,
+            ImportSplitRule::DocxPartsAndChapters
+        );
+        assert_eq!(res.decision.part_count, 2);
+        assert_eq!(res.decision.chapter_count, 3);
+        assert_eq!(res.tree.len(), 2);
+        assert_eq!(res.tree[0].kind, NodeKind::Part);
+        assert_eq!(res.tree[0].blocks.len(), 2);
+        assert_eq!(res.tree[0].children.len(), 2);
+        assert_eq!(res.tree[1].kind, NodeKind::Part);
+        assert_eq!(res.tree[1].children.len(), 1);
+    }
+
+    #[test]
+    fn single_part_with_direct_prose_among_pure_parts_keeps_two_tier() {
+        let items = vec![
+            heading(1, "Act I"),
+            para("Setting: Illyria."),
+            heading(2, "Scene I"),
+            para("Opening dialogue."),
+            heading(1, "Act II"),
+            heading(2, "Scene I"),
+            para("Second act dialogue."),
+            heading(1, "Act III"),
+            heading(2, "Scene I"),
+            para("Third act dialogue."),
+        ];
+        let mut budget = ImportContentBudget::new();
+        let res = build_outline_tree(
+            items,
+            OutlineMeta {
+                source_format: SourceFormat::Markdown,
+                explicit_title: None,
+                fallback_title: "Play",
+                format_policy_hint: None,
+            },
+            StructurePolicy::Auto,
+            &mut budget,
+        )
+        .unwrap();
+        assert_eq!(
+            res.decision.split_rule,
+            ImportSplitRule::MarkdownPartsAndChapters
+        );
+        assert_eq!(res.decision.part_count, 3);
+        assert_eq!(res.tree[0].blocks.len(), 1);
+        assert_eq!(res.tree[0].children.len(), 1);
+    }
+
+    #[test]
+    fn two_tier_downgrade_distinguishes_pure_h2_and_mixed_top_level_chapters() {
+        // Pure H2 after empty dropped H1 downgrades to FlatH2 (not FlatH1).
+        let pure_h2_items = vec![
+            heading(2, "Chapter One"),
+            para("First body."),
+            heading(1, ""),
+        ];
+        let mut budget = ImportContentBudget::new();
+        let pure_h2 = build_outline_tree(
+            pure_h2_items,
+            OutlineMeta {
+                source_format: SourceFormat::Markdown,
+                explicit_title: None,
+                fallback_title: "Book",
+                format_policy_hint: None,
+            },
+            StructurePolicy::H1PartsH2Chapters,
+            &mut budget,
+        )
+        .unwrap();
+        assert_eq!(pure_h2.decision.part_count, 0);
+        assert_eq!(
+            pure_h2.decision.split_rule,
+            ImportSplitRule::MarkdownH2Chapters
+        );
+        assert_eq!(pure_h2.decision.chapter_level, Some(2));
+
+        // Mixed H2-before-H1 + childless H1 does not falsely report FlatH1.
+        let mixed_items = vec![
+            heading(2, "Opening Note"),
+            para("Before any part."),
+            heading(1, "Standalone"),
+            para("No H2 under this H1."),
+        ];
+        let mut budget2 = ImportContentBudget::new();
+        let mixed = build_outline_tree(
+            mixed_items,
+            OutlineMeta {
+                source_format: SourceFormat::Markdown,
+                explicit_title: None,
+                fallback_title: "Book",
+                format_policy_hint: None,
+            },
+            StructurePolicy::H1PartsH2Chapters,
+            &mut budget2,
+        )
+        .unwrap();
+        assert_eq!(mixed.decision.part_count, 0);
+        assert_eq!(mixed.decision.chapter_count, 2);
+        assert_eq!(
+            mixed.decision.split_rule,
+            ImportSplitRule::MarkdownPartsAndChapters
+        );
+        assert_eq!(mixed.decision.part_level, None);
+        assert_eq!(mixed.decision.chapter_level, None);
     }
 }

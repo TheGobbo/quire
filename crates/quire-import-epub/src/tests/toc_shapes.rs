@@ -1739,3 +1739,94 @@ fn a_lone_chapter_between_story_matter_keeps_its_sections_in_text() {
     );
     assert_no_text_lost(&book, &work);
 }
+
+#[test]
+fn boilerplate_toc_child_splits_out_pgheader_footer_stays_footer_and_front_root_stays_frontmatter()
+{
+    // 1. A TOC child boilerplate entry ("Transcriber's Note") inside a chapter file splits into
+    //    its own auto-excludable BackMatter node, while ordinary child headings stay in-text.
+    let ch1_html = concat!(
+        r#"<h1>Chapter 1</h1><p>Main story text.</p>"#,
+        r#"<h2 id="sub">Ordinary Subheading</h2><p>More story.</p>"#,
+        r#"<h2 id="tn">Transcriber's Note</h2><p>Corrected minor typos.</p>"#,
+        r#"<section id="pg-footer" class="pg-boilerplate pgheader"><p>*** END OF THE PROJECT GUTENBERG EBOOK ***</p></section>"#,
+    );
+    let book = Book::new(
+        &[
+            ("ch1.xhtml", &body(ch1_html)),
+            (
+                "ch2.xhtml",
+                &body("<h1>Chapter 2</h1><p>Second chapter.</p>"),
+            ),
+        ],
+        vec![
+            e(1, "Chapter 1", "ch1.xhtml"),
+            e(2, "Ordinary Subheading", "ch1.xhtml#sub"),
+            e(2, "Transcriber's Note", "ch1.xhtml#tn"),
+            e(1, "Chapter 2", "ch2.xhtml"),
+        ],
+        TocDoc::Ncx,
+    );
+    let work = import(&book, StructurePolicy::Auto);
+    let tn = work
+        .tree
+        .iter()
+        .find(|n| n.title == "Transcriber's Note")
+        .expect("Transcriber's Note child must split into its own node");
+    assert_eq!(tn.kind, NodeKind::BackMatter);
+    assert!(
+        quire_core::model::is_auto_excluded_boilerplate(tn),
+        "split Transcriber's Note must be auto-excludable boilerplate"
+    );
+    assert!(
+        !work.tree.iter().any(|n| n.title == "Ordinary Subheading"),
+        "ordinary child heading in chapter file must stay in-text"
+    );
+
+    // 2. A `#pg-footer` section carrying class `pgheader` must become Project Gutenberg Footer
+    //    (BackMatter), never Project Gutenberg Header.
+    let pg_footer = work
+        .tree
+        .iter()
+        .find(|n| n.title == "Project Gutenberg Footer")
+        .expect("pg-footer with class pgheader must classify as Project Gutenberg Footer");
+    assert_eq!(pg_footer.kind, NodeKind::BackMatter);
+    assert!(
+        !work
+            .tree
+            .iter()
+            .any(|n| n.title == "Project Gutenberg Header"),
+        "pg-footer must never be misclassified as Project Gutenberg Header"
+    );
+
+    // 3. A front-matter TOC root with no prose beside Parts becomes a FrontMatter container, not
+    //    a Part, and does not inflate part_count.
+    let front_book = Book::new(
+        &[
+            ("front.xhtml", &body("<h1>Front</h1>")),
+            ("preface.xhtml", &body("<h1>Preface</h1><p>For Ada.</p>")),
+            ("pt1.xhtml", &body("<h1>Book One</h1>")),
+            ("c1.xhtml", &body("<h1>One</h1><p>First.</p>")),
+            ("pt2.xhtml", &body("<h1>Book Two</h1>")),
+            ("c2.xhtml", &body("<h1>Two</h1><p>Second.</p>")),
+        ],
+        vec![
+            e(1, "Front", "front.xhtml"),
+            e(2, "Preface", "preface.xhtml"),
+            e(1, "Book One", "pt1.xhtml"),
+            e(2, "One", "c1.xhtml"),
+            e(1, "Book Two", "pt2.xhtml"),
+            e(2, "Two", "c2.xhtml"),
+        ],
+        TocDoc::Nav,
+    );
+    let front_work = import(&front_book, StructurePolicy::Auto);
+    assert_eq!(front_work.tree.len(), 3, "{:?}", outline(&front_work));
+    assert_eq!(front_work.tree[0].kind, NodeKind::FrontMatter);
+    assert_eq!(front_work.tree[0].title, "Front");
+    assert_eq!(front_work.tree[1].kind, NodeKind::Part);
+    assert_eq!(front_work.tree[2].kind, NodeKind::Part);
+    let d = decision(&front_work);
+    assert_eq!(d.part_count, 2);
+    assert_eq!(d.chapter_count, 2);
+}

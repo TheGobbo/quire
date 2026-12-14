@@ -8,8 +8,8 @@ use crate::importer::zip_io::{
 use crate::importer::{ImportContext, ImportError, Importer};
 use crate::model::{Block, Inline, SourceFormat, Work, WorkMetadata};
 use crate::pdf::is_pdf_bytes;
-
-const MAX_HEADING_CHARS: usize = 120;
+use crate::policy::{MAX_TITLE_CHARS, truncate_title};
+use crate::warning_classify::StructuredWarning;
 
 /// Deterministic, language-agnostic plain text importer (`.txt`).
 ///
@@ -84,12 +84,21 @@ impl Importer for PlainTextImporter {
         };
 
         for line in text.split('\n') {
-            if line.trim().is_empty() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed == "#" {
                 flush_para(&mut para_lines, &mut items, ctx)?;
-            } else if let Some(title) = parse_plaintext_hash_heading(line) {
+            } else if let Some(raw_title) = parse_plaintext_hash_heading(trimmed) {
                 // Flush any pending paragraph immediately so `# Title\nFirst paragraph...`
                 // splits cleanly without requiring blank lines around explicit `# ` markers.
                 flush_para(&mut para_lines, &mut items, ctx)?;
+                let title = if let Some((truncated, orig_len)) = truncate_title(&raw_title) {
+                    ctx.warnings.push_structured_summary(
+                        StructuredWarning::import_title_truncated(orig_len, MAX_TITLE_CHARS),
+                    );
+                    truncated
+                } else {
+                    raw_title
+                };
                 ctx.content_budget.add_text_words(&title)?;
                 items.push(OutlineItem::Heading {
                     level: 1,
@@ -146,16 +155,17 @@ impl Importer for PlainTextImporter {
     }
 }
 
-/// Parses an explicit standalone `# Title` line (never a typographic scene break like `# # #`,
-/// and bounded to `MAX_HEADING_CHARS`). Uses zero heuristic regexes.
-fn parse_plaintext_hash_heading(line: &str) -> Option<String> {
-    let raw_line = line.trim();
+/// Parses an explicit standalone `# Title` line (never a typographic scene break like `# # #`).
+/// Uses zero heuristic regexes; callers bound overly long titles with [`truncate_title`].
+fn parse_plaintext_hash_heading(raw_line: &str) -> Option<String> {
     if is_text_scene_break(raw_line) {
         return None;
     }
-    let after_hash = raw_line.strip_prefix("# ")?;
+    let after_hash = raw_line
+        .strip_prefix("# ")
+        .or_else(|| raw_line.strip_prefix("#\t"))?;
     let title = collapse_ws(after_hash);
-    if title.is_empty() || title.chars().count() > MAX_HEADING_CHARS {
+    if title.is_empty() {
         return None;
     }
     Some(title)
@@ -293,5 +303,49 @@ mod tests {
             work.tree[2].blocks[0].plain_text(),
             "Second chapter body. ## Not a heading"
         );
+    }
+
+    #[test]
+    fn plaintext_long_hash_headings_split_and_truncate_at_policy_limit() {
+        let mid_title = "Chapter ".to_string() + &"a".repeat(160);
+        let over_title = "Long ".to_string() + &"b".repeat(MAX_TITLE_CHARS + 30);
+        let input = format!("# {mid_title}\n\nFirst body.\n\n# {over_title}\n\nSecond body.\n");
+        let work = import_txt(Some("long-headings.txt"), input.as_bytes()).unwrap();
+        assert_eq!(work.tree.len(), 2);
+        assert_eq!(work.tree[0].title, mid_title);
+        assert_eq!(work.tree[0].blocks[0].plain_text(), "First body.");
+        assert_eq!(work.tree[1].title.chars().count(), MAX_TITLE_CHARS);
+        assert!(work.tree[1].title.ends_with('…'));
+        assert_eq!(work.tree[1].blocks[0].plain_text(), "Second body.");
+        assert!(
+            work.structured_import_warnings.iter().any(|w| matches!(
+                w.detail,
+                Some(WarningDetail::EpubTitleTruncated {
+                    max_len,
+                    ..
+                }) if max_len == MAX_TITLE_CHARS
+            )),
+            "headings exceeding MAX_TITLE_CHARS must emit title-truncated notice: {:?}",
+            work.structured_import_warnings
+        );
+    }
+
+    #[test]
+    fn plaintext_lone_hash_lines_never_render_as_literal_prose() {
+        let input = "Opening paragraph.\n#\nSecond paragraph.\n\n  #   \n\nThird paragraph.\n";
+        let work = import_txt(Some("lone-hash.txt"), input.as_bytes()).unwrap();
+        assert_eq!(work.tree.len(), 1);
+        let texts: Vec<String> = work.tree[0].blocks.iter().map(Block::plain_text).collect();
+        assert_eq!(
+            texts,
+            vec![
+                "Opening paragraph.",
+                "Second paragraph.",
+                "Third paragraph."
+            ]
+        );
+
+        let only_hash = import_txt(Some("only-hash.txt"), b"#\n  #  \n");
+        assert!(matches!(only_hash, Err(ImportError::NoContent(_))));
     }
 }

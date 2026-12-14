@@ -23,6 +23,7 @@ const PLAIN_NEWLINE_ERR: &str = "plain text edits cannot contain line breaks; us
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum EditBlockError {
     PlainNewlineUnsupported,
+    Markup(MarkupParseError),
     InvalidInput(String),
     Spec(SpecError),
 }
@@ -31,9 +32,16 @@ impl EditBlockError {
     pub(crate) fn into_message(self) -> String {
         match self {
             Self::PlainNewlineUnsupported => PLAIN_NEWLINE_ERR.to_string(),
+            Self::Markup(err) => err.to_string(),
             Self::InvalidInput(msg) => msg,
             Self::Spec(err) => err.to_string(),
         }
+    }
+}
+
+impl From<MarkupParseError> for EditBlockError {
+    fn from(err: MarkupParseError) -> Self {
+        Self::Markup(err)
     }
 }
 
@@ -50,7 +58,12 @@ impl From<SpecError> for EditBlockError {
 }
 
 pub use crate::model::normalize_inlines;
-pub use markup::{MAX_MARKUP_BYTES, MAX_MARKUP_DEPTH, format_inlines_markup, parse_inlines_markup};
+pub use crate::structure::SplitChapterUnavailableReason;
+pub use markup::{
+    MAX_MARKUP_BYTES, MAX_MARKUP_DEPTH, MarkupParseError, format_inlines_markup,
+    parse_inlines_markup,
+};
+pub(crate) use replace::replace_text_with_archive_overhead;
 pub use replace::{
     ChangeOccurrence, DiffMark, DiffSegment, MAX_SAMPLE_LIMIT, NodeMatchCount, ReplaceOptions,
     ReplaceReport, SampleLocationKind, SampleWindow, TypographyDiffSample, replace_text,
@@ -166,6 +179,11 @@ pub struct ReadableBlock {
     /// Whether this top-level heading block can start a new chapter via `split_literary_at_heading`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub can_split_chapter: bool,
+    /// Specific reason a top-level heading block cannot start a new chapter when
+    /// `can_split_chapter` is `false`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub split_chapter_unavailable_reason: Option<SplitChapterUnavailableReason>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -242,7 +260,10 @@ pub fn read_chapter_with(
                 image_overrides,
                 options,
             );
-            block.can_split_chapter = crate::structure::can_split_node_at_heading(node, index);
+            let (can_split, unavailable_reason) =
+                crate::structure::split_node_at_heading_availability(node, index);
+            block.can_split_chapter = can_split;
+            block.split_chapter_unavailable_reason = unavailable_reason;
             block
         })
         .collect();
@@ -431,6 +452,7 @@ fn build_readable_block(
         alt,
         plain_spans,
         can_split_chapter: false,
+        split_chapter_unavailable_reason: None,
     }
 }
 
@@ -799,11 +821,6 @@ fn apply_inline_edit(
     let mut warnings = Vec::new();
 
     if let Some(next_text) = new_text {
-        if next_text.len() > MAX_MARKUP_BYTES {
-            return Err(EditBlockError::InvalidInput(format!(
-                "block text exceeds maximum size of {MAX_MARKUP_BYTES} bytes"
-            )));
-        }
         match format {
             TextFormat::Markup => {
                 let parsed = parse_inlines_markup(&next_text)?;
@@ -814,6 +831,11 @@ fn apply_inline_edit(
                 }
             }
             TextFormat::Plain => {
+                if next_text.len() > MAX_MARKUP_BYTES {
+                    return Err(EditBlockError::InvalidInput(format!(
+                        "block text exceeds maximum size of {MAX_MARKUP_BYTES} bytes"
+                    )));
+                }
                 if next_text.contains('\0') {
                     return Err(EditBlockError::InvalidInput(
                         "block text must not contain NUL bytes".into(),
@@ -854,15 +876,15 @@ fn apply_preformatted_edit(
     let Some(next_text) = new_text else {
         return Ok((false, false, Vec::new()));
     };
-    if next_text.len() > MAX_MARKUP_BYTES {
-        return Err(EditBlockError::InvalidInput(format!(
-            "block text exceeds maximum size of {MAX_MARKUP_BYTES} bytes"
-        )));
-    }
     let mut warnings = Vec::new();
     let next = match format {
         TextFormat::Markup => normalize_preformatted(parse_inlines_markup(&next_text)?),
         TextFormat::Plain => {
+            if next_text.len() > MAX_MARKUP_BYTES {
+                return Err(EditBlockError::InvalidInput(format!(
+                    "block text exceeds maximum size of {MAX_MARKUP_BYTES} bytes"
+                )));
+            }
             if next_text.contains('\0') {
                 return Err(EditBlockError::InvalidInput(
                     "block text must not contain NUL bytes".into(),

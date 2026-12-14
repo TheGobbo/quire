@@ -14,7 +14,7 @@ use quire_core::importer::outline::emit_structure_decision_warnings;
 use quire_core::importer::zip_io::{
     ZipIndex, has_zip_magic, read_zip_string, sanitized_filename_stem,
 };
-use quire_core::importer::{ImportContext, ImportError, Importer};
+use quire_core::importer::{ImportContext, ImportError, ImportStructureReason, Importer};
 use quire_core::model::{
     AssetStore, PageDirection, SourceFormat, SourceWritingMode, Work, WorkMetadata, is_rtl_language,
 };
@@ -58,8 +58,9 @@ impl Importer for DocxImporter {
 
         // 1. Validate `[Content_Types].xml`.
         if zip_index.resolve("[Content_Types].xml").is_none() {
-            return Err(ImportError::InvalidStructure(
-                "missing required [Content_Types].xml in .docx package".into(),
+            return Err(ImportError::invalid_structure(
+                ImportStructureReason::DocxStructure,
+                "missing required [Content_Types].xml in .docx package",
             ));
         }
         let ct_xml = read_zip_string(
@@ -73,8 +74,9 @@ impl Importer for DocxImporter {
 
         // 2. Parse root `_rels/.rels` to resolve `officeDocument` and optional `core-properties`.
         if zip_index.resolve("_rels/.rels").is_none() {
-            return Err(ImportError::InvalidStructure(
-                "missing required _rels/.rels in .docx package".into(),
+            return Err(ImportError::invalid_structure(
+                ImportStructureReason::DocxStructure,
+                "missing required _rels/.rels in .docx package",
             ));
         }
         let root_rels_xml = read_zip_string(
@@ -89,14 +91,16 @@ impl Importer for DocxImporter {
         let doc_path = root_rels
             .first_internal_by_role(RelRole::OfficeDocument)?
             .ok_or_else(|| {
-                ImportError::InvalidStructure(
-                    "missing officeDocument relationship in _rels/.rels".into(),
+                ImportError::invalid_structure(
+                    ImportStructureReason::DocxStructure,
+                    "missing officeDocument relationship in _rels/.rels",
                 )
             })?;
         if zip_index.resolve(&doc_path).is_none() {
-            return Err(ImportError::InvalidStructure(format!(
-                "missing document part '{doc_path}' referenced by _rels/.rels"
-            )));
+            return Err(ImportError::invalid_structure(
+                ImportStructureReason::DocxStructure,
+                format!("missing document part '{doc_path}' referenced by _rels/.rels"),
+            ));
         }
 
         // 3. Warn and ignore embedded macros (`word/vbaProject.bin`) if present in a renamed `.docx`.

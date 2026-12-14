@@ -13,8 +13,8 @@ use crate::error::SessionError;
 use crate::images::{ImageIntrinsicDims, validate_and_decode_image_asset};
 use crate::impose::{ImpositionSpec, LoadedPdf, SourceRotation};
 use crate::model::{
-    Asset, AssetId, AssetStore, Block, ImageSpec, Inline, LiteraryNode, NodeId, PageDirection,
-    PhysicalBook, Project, SourceFormat, SourceWritingMode, WorkMetadata,
+    Asset, AssetId, AssetStore, Block, ImageSpec, Inline, LiteraryNode, NodeId, NodeKind,
+    PageDirection, PhysicalBook, Project, SourceFormat, SourceWritingMode, WorkMetadata,
 };
 use crate::trace::{DiagnosticBundle, Stopwatch, TraceBuffer};
 use crate::typeset::fonts::{FontShadowState, font_mime_for_name};
@@ -38,7 +38,7 @@ pub use patches::{
 };
 
 pub const MAX_READ_CHAPTER_BLOCKS: usize = 200;
-const MAX_UNDO_DEPTH: usize = 30;
+use crate::policy::MAX_UNDO_DEPTH;
 /// Cap binary image bytes retained across undo + redo stacks (128 MiB) so repeated
 /// large illustration replacements cannot exhaust Browser WASM memory.
 const MAX_UNDO_ASSET_BYTES: usize = 128 * 1024 * 1024;
@@ -160,6 +160,12 @@ impl ProjectSnapshot {
     }
 }
 
+struct HistoryEntry {
+    snap: ProjectSnapshot,
+    excluded_node_ids: BTreeSet<NodeId>,
+    merged_heading_kinds: BTreeMap<(NodeId, usize), NodeKind>,
+}
+
 /// One staged replacement candidate held inside the active `StagedAssetBatch`.
 pub(super) struct StagedBatchReplacement {
     pub(super) asset_id: AssetId,
@@ -250,8 +256,14 @@ pub struct QuireSession {
     /// Optional user override for the single-volume page ceiling (`None` = profile default,
     /// `Some(0)` = unlimited at user's own risk, `Some(n)` = cap at `n` estimated pages).
     max_compile_pages_override: Option<usize>,
-    undo_stack: VecDeque<ProjectSnapshot>,
-    redo_stack: VecDeque<ProjectSnapshot>,
+    /// Leaf nodes explicitly excluded by the user (distinct from chapters left unassigned by a
+    /// partial manual split plan so deliberate exclusions never raise `unassigned_chapters`).
+    excluded_node_ids: BTreeSet<NodeId>,
+    /// Original `NodeKind` recorded at the separator heading index created by
+    /// `merge_literary_with_previous`, restored if that heading is later split back out.
+    merged_heading_kinds: BTreeMap<(NodeId, usize), NodeKind>,
+    undo_stack: VecDeque<HistoryEntry>,
+    redo_stack: VecDeque<HistoryEntry>,
     max_undo_asset_bytes: usize,
     traces: TraceBuffer,
 }
@@ -306,6 +318,8 @@ impl QuireSession {
             leaf_estimate_cache: None,
             memory_profile: MemoryProfile::Balanced,
             max_compile_pages_override: None,
+            excluded_node_ids: BTreeSet::new(),
+            merged_heading_kinds: BTreeMap::new(),
             undo_stack: VecDeque::with_capacity(MAX_UNDO_DEPTH),
             redo_stack: VecDeque::with_capacity(MAX_UNDO_DEPTH),
             max_undo_asset_bytes: MAX_UNDO_ASSET_BYTES,
@@ -469,8 +483,8 @@ impl QuireSession {
     }
 
     /// Sets an opt-in single-volume page ceiling override (`None` = profile default,
-    /// `Some(0)` = unlimited, `Some(n)` = raise ceiling to at least `n` estimated pages,
-    /// never lowering below the active memory profile's default ceiling).
+    /// `Some(0)` = unlimited, `Some(n)` = cap at `n` estimated pages and scale word / actual-page
+    /// ceilings proportionally against the active memory profile's defaults).
     pub fn set_max_compile_pages_override(&mut self, max_pages: Option<usize>) {
         if self.max_compile_pages_override != max_pages {
             self.compile_limits_rev = self.compile_limits_rev.wrapping_add(1);
@@ -511,19 +525,22 @@ impl QuireSession {
     fn effective_compile_limits(&self) -> (usize, usize, Option<usize>) {
         let base_words = self.memory_profile.max_compile_words();
         let base_pages = self.memory_profile.max_compile_est_pages();
+        let base_actual = self.memory_profile.max_actual_compile_pages();
         match self.max_compile_pages_override {
             None => (base_words, base_pages, None),
             Some(0) => (usize::MAX, usize::MAX, Some(0)),
             Some(n) => {
-                let est_pages = n.max(base_pages);
-                let max_words = est_pages
-                    .saturating_mul(crate::model::bounds::WORDS_PER_OVERRIDE_PAGE)
-                    .max(base_words);
-                let actual_pages = est_pages
-                    .saturating_mul(3)
-                    .saturating_div(2)
-                    .max(est_pages.saturating_add(500));
-                (max_words, est_pages, Some(actual_pages))
+                let denom = base_pages.max(1) as u128;
+                let max_words = (n as u128)
+                    .saturating_mul(base_words as u128)
+                    .div_ceil(denom)
+                    .min(usize::MAX as u128) as usize;
+                let actual_pages = (n as u128)
+                    .saturating_mul(base_actual as u128)
+                    .div_ceil(denom)
+                    .max(n as u128)
+                    .min(usize::MAX as u128) as usize;
+                (max_words, n, Some(actual_pages))
             }
         }
     }
@@ -556,6 +573,8 @@ impl QuireSession {
         self.staged_asset_batch = None;
         self.staged_replace = None;
         self.invalidate_compiled_all();
+        self.excluded_node_ids.clear();
+        self.merged_heading_kinds.clear();
         self.undo_stack.clear();
         self.redo_stack.clear();
         if !self.archive_fonts.is_empty() {
@@ -648,7 +667,7 @@ impl QuireSession {
                 .undo_stack
                 .iter()
                 .chain(self.redo_stack.iter())
-                .any(|snap| snap.references_asset_id(id));
+                .any(|entry| entry.snap.references_asset_id(id));
             if referenced_live || referenced_history {
                 return false;
             }
@@ -1018,6 +1037,8 @@ impl QuireSession {
         self.staged_asset_batch = None;
         self.staged_replace = None;
         self.invalidate_compiled_all();
+        self.excluded_node_ids.clear();
+        self.merged_heading_kinds.clear();
         self.undo_stack.clear();
         self.redo_stack.clear();
         if self.archive_fonts.is_empty() && embedded_fonts.items.is_empty() {
@@ -1271,6 +1292,21 @@ impl QuireSession {
     /// `max_undo_asset_bytes` (`OD-12` Option A). Returns `true` when the snapshot exceeded the
     /// asset memory budget and history had to be dropped cleanly.
     pub(super) fn push_snapshot(&mut self, snap: ProjectSnapshot) -> bool {
+        let prev_excluded = self.excluded_node_ids.clone();
+        let prev_merged_kinds = self.merged_heading_kinds.clone();
+        if snap.action == "replace_manuscript_source" {
+            self.merged_heading_kinds.clear();
+            self.prune_structural_metadata();
+        }
+        self.push_snapshot_with_meta(snap, prev_excluded, prev_merged_kinds)
+    }
+
+    pub(super) fn push_snapshot_with_meta(
+        &mut self,
+        snap: ProjectSnapshot,
+        excluded_node_ids: BTreeSet<NodeId>,
+        merged_heading_kinds: BTreeMap<(NodeId, usize), NodeKind>,
+    ) -> bool {
         if snap.asset_delta.asset_bytes() > self.max_undo_asset_bytes {
             self.undo_stack.clear();
             self.redo_stack.clear();
@@ -1279,10 +1315,78 @@ impl QuireSession {
         if self.undo_stack.len() == MAX_UNDO_DEPTH {
             self.undo_stack.pop_front();
         }
-        self.undo_stack.push_back(snap);
+        self.undo_stack.push_back(HistoryEntry {
+            snap,
+            excluded_node_ids,
+            merged_heading_kinds,
+        });
         self.redo_stack.clear();
         self.trim_history_budgets();
         false
+    }
+
+    pub(super) fn prune_structural_metadata(&mut self) {
+        let Some(project) = self.project.as_ref() else {
+            self.excluded_node_ids.clear();
+            self.merged_heading_kinds.clear();
+            return;
+        };
+        let Some(work) = project.work() else {
+            self.excluded_node_ids.clear();
+            self.merged_heading_kinds.clear();
+            return;
+        };
+        if self.excluded_node_ids.is_empty() && self.merged_heading_kinds.is_empty() {
+            return;
+        }
+        let node_map = work.node_map();
+        if !self.excluded_node_ids.is_empty() {
+            let assigned: HashSet<NodeId> = project
+                .volumes
+                .iter()
+                .flat_map(|v| {
+                    crate::model::Work::expand_node_ids_with_map(&v.node_ids, &node_map)
+                        .unwrap_or_else(|_| v.node_ids.clone())
+                })
+                .collect();
+            self.excluded_node_ids.retain(|id| {
+                !assigned.contains(id)
+                    && node_map
+                        .get(id)
+                        .is_some_and(|n| n.children.is_empty() || !n.blocks.is_empty())
+            });
+        }
+        if !self.merged_heading_kinds.is_empty() {
+            self.merged_heading_kinds.retain(|(nid, idx), _| {
+                node_map
+                    .get(nid)
+                    .and_then(|n| n.blocks.get(*idx))
+                    .is_some_and(|b| matches!(b, Block::Heading { .. }))
+            });
+        }
+    }
+
+    pub(super) fn remap_merged_heading_kinds_after_delete(
+        &mut self,
+        node_id: NodeId,
+        deleted: &[usize],
+    ) {
+        if deleted.is_empty() || self.merged_heading_kinds.is_empty() {
+            return;
+        }
+        let mut sorted_deleted: Vec<usize> = deleted.to_vec();
+        sorted_deleted.sort_unstable();
+        sorted_deleted.dedup();
+        let mut next = BTreeMap::new();
+        for ((nid, idx), kind) in std::mem::take(&mut self.merged_heading_kinds) {
+            if nid != node_id {
+                next.insert((nid, idx), kind);
+            } else if sorted_deleted.binary_search(&idx).is_err() {
+                let shift = sorted_deleted.partition_point(|&d| d < idx);
+                next.insert((nid, idx - shift), kind);
+            }
+        }
+        self.merged_heading_kinds = next;
     }
 
     #[cfg(test)]
@@ -1296,25 +1400,25 @@ impl QuireSession {
     }
 
     fn trim_asset_history_with_limit(&mut self, max_bytes: usize) {
-        self.trim_budget_with_limit(max_bytes, |s| s.asset_delta.asset_bytes());
+        self.trim_budget_with_limit(max_bytes, |e| e.snap.asset_delta.asset_bytes());
     }
 
     fn total_history_asset_bytes(&self) -> usize {
         self.undo_stack
             .iter()
             .chain(self.redo_stack.iter())
-            .map(|s| s.asset_delta.asset_bytes())
+            .map(|e| e.snap.asset_delta.asset_bytes())
             .fold(0usize, usize::saturating_add)
     }
 
     fn trim_text_history_with_limit(&mut self, max_bytes: usize) {
-        self.trim_budget_with_limit(max_bytes, |s| estimate_tree_snapshot_bytes(&s.tree));
+        self.trim_budget_with_limit(max_bytes, |e| estimate_tree_snapshot_bytes(&e.snap.tree));
     }
 
     fn trim_budget_with_limit(
         &mut self,
         max_bytes: usize,
-        measure: impl Fn(&ProjectSnapshot) -> usize,
+        measure: impl Fn(&HistoryEntry) -> usize,
     ) {
         let mut total: usize = self
             .undo_stack
@@ -1533,13 +1637,24 @@ impl QuireSession {
         ))
     }
 
-    fn swap_snapshot(
+    fn swap_history_entry(
         &mut self,
-        snap: ProjectSnapshot,
-    ) -> Result<(String, ProjectSnapshot), SessionError> {
-        let res = self.apply_snapshot_to_project(snap)?;
+        entry: HistoryEntry,
+    ) -> Result<(String, HistoryEntry), SessionError> {
+        let (action, inverse_snap) = self.apply_snapshot_to_project(entry.snap)?;
+        let inverse_excluded =
+            std::mem::replace(&mut self.excluded_node_ids, entry.excluded_node_ids);
+        let inverse_merged_kinds =
+            std::mem::replace(&mut self.merged_heading_kinds, entry.merged_heading_kinds);
         self.invalidate_compiled_all();
-        Ok(res)
+        Ok((
+            action,
+            HistoryEntry {
+                snap: inverse_snap,
+                excluded_node_ids: inverse_excluded,
+                merged_heading_kinds: inverse_merged_kinds,
+            },
+        ))
     }
 
     /// Reverts the most recent mutating text, structure, split, typography, imposition, or image edit.
@@ -1549,22 +1664,22 @@ impl QuireSession {
             if self.project.is_none() {
                 return Err(SessionError::NoProject);
             }
-            let snap = self
+            let entry = self
                 .undo_stack
                 .pop_back()
                 .ok_or(SessionError::NothingToUndo)?;
-            let (action, redo_snap) = self.swap_snapshot(snap)?;
-            let scope = redo_snap.scope.clone();
+            let (action, redo_entry) = self.swap_history_entry(entry)?;
+            let scope = redo_entry.snap.scope.clone();
             let mut structured_warnings = Vec::new();
             // OD-12 Option A: strictly bound combined undo + redo asset bytes <= max_undo_asset_bytes.
-            if redo_snap.asset_delta.asset_bytes() > self.max_undo_asset_bytes {
+            if redo_entry.snap.asset_delta.asset_bytes() > self.max_undo_asset_bytes {
                 self.redo_stack.clear();
                 structured_warnings.push(StructuredWarning::undo_budget_exceeded());
             } else {
                 if self.redo_stack.len() == MAX_UNDO_DEPTH {
                     self.redo_stack.pop_front();
                 }
-                self.redo_stack.push_back(redo_snap);
+                self.redo_stack.push_back(redo_entry);
                 self.trim_history_budgets();
                 if self.total_history_asset_bytes() > self.max_undo_asset_bytes {
                     self.redo_stack.clear();
@@ -1599,21 +1714,21 @@ impl QuireSession {
             if self.project.is_none() {
                 return Err(SessionError::NoProject);
             }
-            let snap = self
+            let entry = self
                 .redo_stack
                 .pop_back()
                 .ok_or(SessionError::NothingToRedo)?;
-            let (action, undo_snap) = self.swap_snapshot(snap)?;
-            let scope = undo_snap.scope.clone();
+            let (action, undo_entry) = self.swap_history_entry(entry)?;
+            let scope = undo_entry.snap.scope.clone();
             let mut structured_warnings = Vec::new();
-            if undo_snap.asset_delta.asset_bytes() > self.max_undo_asset_bytes {
+            if undo_entry.snap.asset_delta.asset_bytes() > self.max_undo_asset_bytes {
                 self.undo_stack.clear();
                 structured_warnings.push(StructuredWarning::undo_budget_exceeded());
             } else {
                 if self.undo_stack.len() == MAX_UNDO_DEPTH {
                     self.undo_stack.pop_front();
                 }
-                self.undo_stack.push_back(undo_snap);
+                self.undo_stack.push_back(undo_entry);
                 self.trim_history_budgets();
                 if self.total_history_asset_bytes() > self.max_undo_asset_bytes {
                     self.undo_stack.clear();
@@ -1931,7 +2046,7 @@ fn remap_keep_with_next_after_delete(
 fn summarize_siblings(
     nodes: &[LiteraryNode],
     preceding_sibling: Option<&LiteraryNode>,
-    included_ids: &HashSet<NodeId>,
+    owner_volumes: &HashMap<NodeId, u32>,
     resolved_titles: &HashMap<NodeId, String>,
 ) -> Vec<NodeSummary> {
     nodes
@@ -1945,8 +2060,7 @@ fn summarize_siblings(
             };
             let can_merge = node.children.is_empty()
                 && prev.is_some_and(|p| {
-                    p.children.is_empty()
-                        && included_ids.contains(&p.id) == included_ids.contains(&node.id)
+                    p.children.is_empty() && owner_volumes.get(&p.id) == owner_volumes.get(&node.id)
                 });
             let display_title = node
                 .title
@@ -1963,7 +2077,7 @@ fn summarize_siblings(
                 block_count: node.blocks.len(),
                 opening_letter: crate::typeset::chapter_opening_letter(node),
                 can_merge_with_previous: can_merge,
-                children: summarize_siblings(&node.children, None, included_ids, resolved_titles),
+                children: summarize_siblings(&node.children, None, owner_volumes, resolved_titles),
             }
         })
         .collect()
@@ -2053,20 +2167,20 @@ mod tests {
         session
             .update_node(NodeId(2), None, None, Some(true))
             .unwrap();
-        let step = session.undo_stack.back().unwrap();
+        let step = &session.undo_stack.back().unwrap().snap;
         assert_eq!(step.action, "set_node_excluded");
         assert_eq!(estimate_tree_snapshot_bytes(&step.tree), 0);
 
         session
             .update_node(NodeId(1), Some("Renamed".into()), None, None)
             .unwrap();
-        assert!(estimate_tree_snapshot_bytes(&session.undo_stack.back().unwrap().tree) > 0);
+        assert!(estimate_tree_snapshot_bytes(&session.undo_stack.back().unwrap().snap.tree) > 0);
 
         // A title that already matches leaves an exclusion-only step.
         session
             .update_node(NodeId(3), Some("Chapter 3".into()), None, Some(true))
             .unwrap();
-        let step = session.undo_stack.back().unwrap();
+        let step = &session.undo_stack.back().unwrap().snap;
         assert_eq!(step.action, "set_node_excluded");
         assert_eq!(estimate_tree_snapshot_bytes(&step.tree), 0);
 
@@ -2315,7 +2429,7 @@ mod tests {
             .expect("scoped replace");
         assert_eq!(r.replacements, 1);
         assert!(matches!(
-            session.undo_stack.back().map(|s| &s.tree),
+            session.undo_stack.back().map(|e| &e.snap.tree),
             Some(TreeSnapshot::Nodes(nodes)) if nodes.len() == 1 && nodes[0].0 == NodeId(1)
         ));
 
@@ -2936,5 +3050,67 @@ mod tests {
         fresh
             .load_project_archive(&saved_redo.bytes)
             .expect("reload archive after redo succeeds");
+    }
+
+    #[test]
+    fn max_compile_pages_override_lowers_below_default_and_scales_words_proportionally() {
+        for profile in [
+            MemoryProfile::LowMemory,
+            MemoryProfile::Balanced,
+            MemoryProfile::Fast,
+        ] {
+            let mut session = QuireSession::new();
+            session.set_memory_profile(profile);
+
+            let base_words = profile.max_compile_words();
+            let base_pages = profile.max_compile_est_pages();
+            let base_actual = profile.max_actual_compile_pages();
+
+            // Profile default when unset.
+            assert_eq!(
+                session.effective_compile_limits(),
+                (base_words, base_pages, None)
+            );
+
+            // Setting override equal to the profile default must NOT bump words or actual pages.
+            session.set_max_compile_pages_override(Some(base_pages));
+            assert_eq!(
+                session.effective_compile_limits(),
+                (base_words, base_pages, Some(base_actual)),
+                "override equal to default for {profile:?} must match profile limits exactly"
+            );
+
+            // Setting override below default actually lowers both page and word caps proportionally.
+            let lower_pages = base_pages / 5;
+            session.set_max_compile_pages_override(Some(lower_pages));
+            let (low_words, low_est, low_actual) = session.effective_compile_limits();
+            assert_eq!(low_est, lower_pages);
+            assert_eq!(low_words, base_words / 5);
+            assert!(low_words < base_words);
+            assert!(
+                low_actual.unwrap() >= lower_pages && low_actual.unwrap() < base_actual,
+                "lowered actual-page cap must stay between est cap and base actual cap for {profile:?}"
+            );
+
+            // Raising override above default scales proportionally.
+            let higher_pages = base_pages * 2;
+            session.set_max_compile_pages_override(Some(higher_pages));
+            assert_eq!(
+                session.effective_compile_limits(),
+                (base_words * 2, higher_pages, Some(base_actual * 2))
+            );
+
+            // Some(0) is unlimited and None restores defaults.
+            session.set_max_compile_pages_override(Some(0));
+            assert_eq!(
+                session.effective_compile_limits(),
+                (usize::MAX, usize::MAX, Some(0))
+            );
+            session.set_max_compile_pages_override(None);
+            assert_eq!(
+                session.effective_compile_limits(),
+                (base_words, base_pages, None)
+            );
+        }
     }
 }

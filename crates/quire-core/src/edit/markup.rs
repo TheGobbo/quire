@@ -1,3 +1,6 @@
+use thiserror::Error;
+
+use crate::error::MarkupErrorDetail;
 use crate::model::{Inline, normalize_inlines};
 
 /// Hard size cap for a single block's canonical markup payload (512 KiB).
@@ -5,6 +8,177 @@ pub const MAX_MARKUP_BYTES: usize = 512 * 1024;
 
 /// Maximum nesting depth for recursive inline containers (`<b>`, `<i>`, `<fn>`).
 pub const MAX_MARKUP_DEPTH: usize = 16;
+
+/// Typed parse failure returned by [`parse_inlines_markup`].
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum MarkupParseError {
+    #[error("markup exceeds {} KiB block limit ({bytes} bytes)", max_bytes / 1024)]
+    TooLarge { bytes: usize, max_bytes: usize },
+    #[error("markup must not contain NUL bytes")]
+    NulByte,
+    #[error("mismatched closing tag '</{found}>' at byte {pos}; expected '</{expected}>'")]
+    MismatchedClose {
+        found: String,
+        expected: String,
+        pos: usize,
+    },
+    #[error("'</br>' at byte {pos} is invalid; <br/> is self-closing")]
+    ClosingBr { pos: usize },
+    #[error("unexpected closing tag '</{tag}>' at byte {pos}")]
+    UnexpectedClose { tag: String, pos: usize },
+    #[error("unsupported tag '<{tag}>' at byte {pos}; use canonical '{canonical}'")]
+    UnsupportedTagAlias {
+        tag: String,
+        canonical: &'static str,
+        pos: usize,
+    },
+    #[error("unsupported tag '<{tag}/>' at byte {pos}; use canonical '<br/>'")]
+    UnsupportedSelfClosingBrAlias { tag: String, pos: usize },
+    #[error("tag '<{tag}/>' at byte {pos} cannot be self-closing; only <br/> is self-closing")]
+    InvalidSelfClosing { tag: String, pos: usize },
+    #[error(
+        "unsupported tag '<{tag}>' at byte {pos}; allowed tags are <b>, <i>, <sup>, <sub>, <br/>, <fn>, and <ruby>BASE<rt>RT</rt></ruby>"
+    )]
+    UnsupportedTag { tag: String, pos: usize },
+    #[error("nested <fn> tag at byte {pos} is not allowed")]
+    NestedFootnote { pos: usize },
+    #[error("<fn> footnote at byte {pos} must not be empty")]
+    EmptyFootnote { pos: usize },
+    #[error("<{tag}> at byte {pos} must not be empty")]
+    EmptyPlainElement { tag: String, pos: usize },
+    #[error("<{tag}> cannot contain nested tags (found tag at byte {pos})")]
+    NestedTagInPlainElement { tag: String, pos: usize },
+    #[error("<rt> at byte {pos} is only allowed inside <ruby>")]
+    RtOutsideRuby { pos: usize },
+    #[error("unclosed '<{tag}>' tag; expected '</{tag}>'")]
+    UnclosedTag { tag: String },
+    #[error("unclosed '<{tag}>' tag starting at byte {pos}; expected '</{tag}>'")]
+    UnclosedTagAt { tag: String, pos: usize },
+    #[error("markup nesting exceeds maximum depth of {max_depth} at byte {pos}")]
+    NestingTooDeep { max_depth: usize, pos: usize },
+    #[error("<ruby> base text before '</ruby>' at byte {pos} must be followed by <rt>...</rt>")]
+    RubyTrailingBase { pos: usize },
+    #[error("<ruby> at byte {pos} must contain base text and <rt>...</rt>")]
+    RubyEmpty { pos: usize },
+    #[error("<ruby> base text before <rt> at byte {pos} must not be empty")]
+    RubyEmptyBase { pos: usize },
+    #[error(
+        "mismatched closing tag '</{found}>' inside <ruby> at byte {pos}; expected '<rt>' or '</ruby>'"
+    )]
+    RubyMismatchedClose { found: String, pos: usize },
+    #[error(
+        "unexpected tag '<{tag}>' inside <ruby> at byte {pos}; only plain base text and <rt>...</rt> are allowed"
+    )]
+    RubyUnexpectedTag { tag: String, pos: usize },
+    #[error("empty numeric character reference '&#;' at byte {pos}")]
+    EmptyNumericEntity { pos: usize },
+    #[error("invalid numeric character reference '&{body};' at byte {pos}")]
+    InvalidNumericEntity { body: String, pos: usize },
+    #[error("invalid Unicode scalar value in character reference '&{body};' at byte {pos}")]
+    InvalidUnicodeEntity { body: String, pos: usize },
+    #[error(
+        "unsupported entity '&{body};' at byte {pos}; use literal UTF-8 characters or &amp;, &lt;, &gt;, &quot;, &apos;, or numeric references"
+    )]
+    UnsupportedEntity { body: String, pos: usize },
+    #[error("unescaped '<' or unclosed tag at byte {pos}; escape literal '<' as '&lt;'")]
+    UnclosedAngleBracket { pos: usize },
+    #[error("unescaped '<' at byte {pos}; escape literal '<' as '&lt;'")]
+    UnescapedLt { pos: usize },
+    #[error("empty tag '<>' at byte {pos}; escape literal '<' as '&lt;'")]
+    EmptyTag { pos: usize },
+    #[error("malformed closing tag '</{raw}>' at byte {pos}")]
+    MalformedClose { raw: String, pos: usize },
+    #[error(
+        "malformed or attributed tag '<{raw}>' at byte {pos}; canonical markup tags take no attributes"
+    )]
+    MalformedSelfClosingTag { raw: String, pos: usize },
+    #[error(
+        "tag '<{raw}>' at byte {pos} contains attributes or invalid characters; canonical markup tags take no attributes"
+    )]
+    TagAttributes { raw: String, pos: usize },
+}
+
+impl MarkupParseError {
+    /// Converts this parse failure into a transport-ready [`MarkupErrorDetail`].
+    pub fn to_detail(&self) -> MarkupErrorDetail {
+        match self {
+            Self::TooLarge { .. } => MarkupErrorDetail::TooLarge,
+            Self::NulByte => MarkupErrorDetail::NulByte,
+            Self::MismatchedClose {
+                found, expected, ..
+            } => MarkupErrorDetail::MismatchedClose {
+                found: format!("</{found}>"),
+                expected: format!("</{expected}>"),
+            },
+            Self::ClosingBr { .. } => MarkupErrorDetail::ClosingBr,
+            Self::UnexpectedClose { tag, .. } => MarkupErrorDetail::UnexpectedClose {
+                tag: format!("</{tag}>"),
+            },
+            Self::UnsupportedTagAlias { tag, canonical, .. } => {
+                MarkupErrorDetail::UnsupportedAlias {
+                    tag: format!("<{tag}>"),
+                    canonical: (*canonical).to_string(),
+                }
+            }
+            Self::UnsupportedSelfClosingBrAlias { tag, .. } => {
+                MarkupErrorDetail::UnsupportedAlias {
+                    tag: format!("<{tag}/>"),
+                    canonical: "<br/>".to_string(),
+                }
+            }
+            Self::InvalidSelfClosing { tag, .. } => MarkupErrorDetail::SelfClosing {
+                tag: format!("<{tag}/>"),
+            },
+            Self::UnsupportedTag { tag, .. } => MarkupErrorDetail::UnsupportedTag {
+                tag: format!("<{tag}>"),
+            },
+            Self::NestedFootnote { .. } => MarkupErrorDetail::NestedFootnote,
+            Self::EmptyFootnote { .. } => MarkupErrorDetail::EmptyTag {
+                tag: "<fn>".to_string(),
+            },
+            Self::EmptyPlainElement { tag, .. } => MarkupErrorDetail::EmptyTag {
+                tag: format!("<{tag}>"),
+            },
+            Self::NestedTagInPlainElement { tag, .. } => MarkupErrorDetail::NestedInPlainTag {
+                tag: format!("<{tag}>"),
+            },
+            Self::RtOutsideRuby { .. } => MarkupErrorDetail::RtOutsideRuby,
+            Self::UnclosedTag { tag } | Self::UnclosedTagAt { tag, .. } => {
+                MarkupErrorDetail::UnclosedTag {
+                    tag: format!("<{tag}>"),
+                    expected: format!("</{tag}>"),
+                }
+            }
+            Self::NestingTooDeep { max_depth, .. } => {
+                MarkupErrorDetail::NestingTooDeep { max: *max_depth }
+            }
+            Self::RubyTrailingBase { .. }
+            | Self::RubyEmpty { .. }
+            | Self::RubyEmptyBase { .. }
+            | Self::RubyMismatchedClose { .. }
+            | Self::RubyUnexpectedTag { .. } => MarkupErrorDetail::RubyFormat,
+            Self::EmptyNumericEntity { .. } => MarkupErrorDetail::InvalidEntity {
+                entity: "&#;".to_string(),
+            },
+            Self::InvalidNumericEntity { body, .. }
+            | Self::InvalidUnicodeEntity { body, .. }
+            | Self::UnsupportedEntity { body, .. } => MarkupErrorDetail::InvalidEntity {
+                entity: format!("&{body};"),
+            },
+            Self::UnclosedAngleBracket { .. }
+            | Self::UnescapedLt { .. }
+            | Self::EmptyTag { .. } => MarkupErrorDetail::UnescapedLt,
+            Self::MalformedClose { raw, .. } => MarkupErrorDetail::MalformedClose {
+                tag: format!("</{raw}>"),
+            },
+            Self::MalformedSelfClosingTag { raw, .. } | Self::TagAttributes { raw, .. } => {
+                MarkupErrorDetail::TagAttributes {
+                    tag: format!("<{raw}>"),
+                }
+            }
+        }
+    }
+}
 
 /// Serializes `Inline[]` into Quire's lossless canonical inline markup:
 /// `<b>`, `<i>`, `<sup>`, `<sub>`, `<br/>`, `<fn>`, and `<ruby>BASE<rt>RT</rt></ruby>`.
@@ -71,16 +245,15 @@ fn push_escaped_text(out: &mut String, s: &str) {
 /// `<fn>`, and `<ruby>BASE<rt>RT</rt></ruby>`.
 /// Unknown tags, tag attributes, unclosed/mismatched tags, nested `<fn>`, and nested tags
 /// inside `<sup>`, `<sub>`, `<ruby>`, or `<rt>` are rejected with actionable errors.
-pub fn parse_inlines_markup(input: &str) -> Result<Vec<Inline>, String> {
+pub fn parse_inlines_markup(input: &str) -> Result<Vec<Inline>, MarkupParseError> {
     if input.len() > MAX_MARKUP_BYTES {
-        return Err(format!(
-            "markup exceeds {} KiB block limit ({} bytes)",
-            MAX_MARKUP_BYTES / 1024,
-            input.len()
-        ));
+        return Err(MarkupParseError::TooLarge {
+            bytes: input.len(),
+            max_bytes: MAX_MARKUP_BYTES,
+        });
     }
     if input.contains('\0') {
-        return Err("markup must not contain NUL bytes".into());
+        return Err(MarkupParseError::NulByte);
     }
     let mut parser = MarkupParser { input, pos: 0 };
     let nodes = parser.parse_sequence(None, 0, false)?;
@@ -109,7 +282,7 @@ impl<'a> MarkupParser<'a> {
         closing_tag: Option<&str>,
         depth: usize,
         in_footnote: bool,
-    ) -> Result<Vec<Inline>, String> {
+    ) -> Result<Vec<Inline>, MarkupParseError> {
         let mut out = Vec::new();
         while self.pos < self.input.len() {
             let text = self.read_text_until_lt()?;
@@ -125,33 +298,36 @@ impl<'a> MarkupParser<'a> {
                 TagKind::Close(name) => match closing_tag {
                     Some(expected) if expected == name => return Ok(out),
                     Some(expected) => {
-                        return Err(format!(
-                            "mismatched closing tag '</{name}>' at byte {tag_start}; expected '</{expected}>'"
-                        ));
+                        return Err(MarkupParseError::MismatchedClose {
+                            found: name.to_string(),
+                            expected: expected.to_string(),
+                            pos: tag_start,
+                        });
                     }
                     None => {
                         if name == "br" {
-                            return Err(format!(
-                                "'</br>' at byte {tag_start} is invalid; <br/> is self-closing"
-                            ));
+                            return Err(MarkupParseError::ClosingBr { pos: tag_start });
                         }
-                        return Err(format!(
-                            "unexpected closing tag '</{name}>' at byte {tag_start}"
-                        ));
+                        return Err(MarkupParseError::UnexpectedClose {
+                            tag: name.to_string(),
+                            pos: tag_start,
+                        });
                     }
                 },
                 TagKind::SelfClosing("br") | TagKind::Open("br") => {
                     out.push(Inline::LineBreak);
                 }
                 TagKind::SelfClosing(name) if name.eq_ignore_ascii_case("br") => {
-                    return Err(format!(
-                        "unsupported tag '<{name}/>' at byte {tag_start}; use canonical '<br/>'"
-                    ));
+                    return Err(MarkupParseError::UnsupportedSelfClosingBrAlias {
+                        tag: name.to_string(),
+                        pos: tag_start,
+                    });
                 }
                 TagKind::SelfClosing(name) => {
-                    return Err(format!(
-                        "tag '<{name}/>' at byte {tag_start} cannot be self-closing; only <br/> is self-closing"
-                    ));
+                    return Err(MarkupParseError::InvalidSelfClosing {
+                        tag: name.to_string(),
+                        pos: tag_start,
+                    });
                 }
                 TagKind::Open("b") => {
                     self.check_depth(depth, tag_start)?;
@@ -169,9 +345,7 @@ impl<'a> MarkupParser<'a> {
                 }
                 TagKind::Open("fn") => {
                     if in_footnote {
-                        return Err(format!(
-                            "nested <fn> tag at byte {tag_start} is not allowed"
-                        ));
+                        return Err(MarkupParseError::NestedFootnote { pos: tag_start });
                     }
                     self.check_depth(depth, tag_start)?;
                     let children = self.parse_sequence(Some("fn"), depth + 1, true)?;
@@ -180,9 +354,7 @@ impl<'a> MarkupParser<'a> {
                         c.plain_text(&mut plain);
                     }
                     if plain.trim().is_empty() {
-                        return Err(format!(
-                            "<fn> footnote at byte {tag_start} must not be empty"
-                        ));
+                        return Err(MarkupParseError::EmptyFootnote { pos: tag_start });
                     }
                     out.push(Inline::Footnote(children));
                 }
@@ -199,9 +371,7 @@ impl<'a> MarkupParser<'a> {
                     out.extend(rubies);
                 }
                 TagKind::Open("rt") => {
-                    return Err(format!(
-                        "<rt> at byte {tag_start} is only allowed inside <ruby>"
-                    ));
+                    return Err(MarkupParseError::RtOutsideRuby { pos: tag_start });
                 }
                 TagKind::Open(other) => {
                     return Err(unsupported_tag_error(other, tag_start));
@@ -210,94 +380,105 @@ impl<'a> MarkupParser<'a> {
         }
 
         if let Some(expected) = closing_tag {
-            return Err(format!(
-                "unclosed '<{expected}>' tag; expected '</{expected}>'"
-            ));
+            return Err(MarkupParseError::UnclosedTag {
+                tag: expected.to_string(),
+            });
         }
         Ok(out)
     }
 
-    fn check_depth(&self, depth: usize, tag_start: usize) -> Result<(), String> {
+    fn check_depth(&self, depth: usize, tag_start: usize) -> Result<(), MarkupParseError> {
         if depth >= MAX_MARKUP_DEPTH {
-            return Err(format!(
-                "markup nesting exceeds maximum depth of {MAX_MARKUP_DEPTH} at byte {tag_start}"
-            ));
+            return Err(MarkupParseError::NestingTooDeep {
+                max_depth: MAX_MARKUP_DEPTH,
+                pos: tag_start,
+            });
         }
         Ok(())
     }
 
-    fn parse_plain_element(&mut self, name: &str, open_pos: usize) -> Result<String, String> {
+    fn parse_plain_element(
+        &mut self,
+        name: &str,
+        open_pos: usize,
+    ) -> Result<String, MarkupParseError> {
         let text = self.read_text_until_lt()?;
         if self.pos >= self.input.len() {
-            return Err(format!(
-                "unclosed '<{name}>' tag starting at byte {open_pos}; expected '</{name}>'"
-            ));
+            return Err(MarkupParseError::UnclosedTagAt {
+                tag: name.to_string(),
+                pos: open_pos,
+            });
         }
         let next_pos = self.pos;
         match self.parse_tag()? {
             TagKind::Close(close) if close == name => {
                 if text.is_empty() {
-                    return Err(format!("<{name}> at byte {open_pos} must not be empty"));
+                    return Err(MarkupParseError::EmptyPlainElement {
+                        tag: name.to_string(),
+                        pos: open_pos,
+                    });
                 }
                 Ok(text)
             }
-            TagKind::Close(other) => Err(format!(
-                "mismatched closing tag '</{other}>' at byte {next_pos}; expected '</{name}>'"
-            )),
-            TagKind::Open(_) | TagKind::SelfClosing(_) => Err(format!(
-                "<{name}> cannot contain nested tags (found tag at byte {next_pos})"
-            )),
+            TagKind::Close(other) => Err(MarkupParseError::MismatchedClose {
+                found: other.to_string(),
+                expected: name.to_string(),
+                pos: next_pos,
+            }),
+            TagKind::Open(_) | TagKind::SelfClosing(_) => {
+                Err(MarkupParseError::NestedTagInPlainElement {
+                    tag: name.to_string(),
+                    pos: next_pos,
+                })
+            }
         }
     }
 
-    fn parse_ruby_element(&mut self, open_pos: usize) -> Result<Vec<Inline>, String> {
+    fn parse_ruby_element(&mut self, open_pos: usize) -> Result<Vec<Inline>, MarkupParseError> {
         let mut out = Vec::new();
         loop {
             let base = self.read_text_until_lt()?;
             if self.pos >= self.input.len() {
-                return Err(format!(
-                    "unclosed '<ruby>' tag starting at byte {open_pos}; expected '</ruby>'"
-                ));
+                return Err(MarkupParseError::UnclosedTagAt {
+                    tag: "ruby".to_string(),
+                    pos: open_pos,
+                });
             }
             let next_pos = self.pos;
             match self.parse_tag()? {
                 TagKind::Close("ruby") => {
                     if !base.is_empty() {
-                        return Err(format!(
-                            "<ruby> base text before '</ruby>' at byte {next_pos} must be followed by <rt>...</rt>"
-                        ));
+                        return Err(MarkupParseError::RubyTrailingBase { pos: next_pos });
                     }
                     if out.is_empty() {
-                        return Err(format!(
-                            "<ruby> at byte {open_pos} must contain base text and <rt>...</rt>"
-                        ));
+                        return Err(MarkupParseError::RubyEmpty { pos: open_pos });
                     }
                     return Ok(out);
                 }
                 TagKind::Open("rt") => {
                     if base.is_empty() {
-                        return Err(format!(
-                            "<ruby> base text before <rt> at byte {next_pos} must not be empty"
-                        ));
+                        return Err(MarkupParseError::RubyEmptyBase { pos: next_pos });
                     }
                     let annotation = self.parse_plain_element("rt", next_pos)?;
                     out.push(Inline::Ruby { base, annotation });
                 }
                 TagKind::Close(other) => {
-                    return Err(format!(
-                        "mismatched closing tag '</{other}>' inside <ruby> at byte {next_pos}; expected '<rt>' or '</ruby>'"
-                    ));
+                    return Err(MarkupParseError::RubyMismatchedClose {
+                        found: other.to_string(),
+                        pos: next_pos,
+                    });
                 }
                 TagKind::Open(other) | TagKind::SelfClosing(other) => {
-                    return Err(format!(
-                        "unexpected tag '<{other}>' inside <ruby> at byte {next_pos}; only plain base text and <rt>...</rt> are allowed"
-                    ));
+                    return Err(MarkupParseError::RubyUnexpectedTag {
+                        tag: other.to_string(),
+                        pos: next_pos,
+                    });
                 }
             }
         }
     }
 
-    fn read_text_until_lt(&mut self) -> Result<String, String> {
+    fn read_text_until_lt(&mut self) -> Result<String, MarkupParseError> {
         let mut out = String::new();
         let bytes = self.input.as_bytes();
         let mut chunk_start = self.pos;
@@ -322,7 +503,7 @@ impl<'a> MarkupParser<'a> {
         Ok(out)
     }
 
-    fn parse_entity_or_literal_amp(&mut self) -> Result<char, String> {
+    fn parse_entity_or_literal_amp(&mut self) -> Result<char, MarkupParseError> {
         let start = self.pos;
         let rest = &self.rest()[1..];
         let mut scan = 0usize;
@@ -347,9 +528,7 @@ impl<'a> MarkupParser<'a> {
         let body = &rest[..semi];
         if let Some(num) = body.strip_prefix('#') {
             if num.is_empty() {
-                return Err(format!(
-                    "empty numeric character reference '&#;' at byte {start}"
-                ));
+                return Err(MarkupParseError::EmptyNumericEntity { pos: start });
             }
             let (codepoint, valid_syntax) =
                 if let Some(hex) = num.strip_prefix('x').or_else(|| num.strip_prefix('X')) {
@@ -376,14 +555,16 @@ impl<'a> MarkupParser<'a> {
                     (parsed, valid)
                 };
             if !valid_syntax {
-                return Err(format!(
-                    "invalid numeric character reference '&{body};' at byte {start}"
-                ));
+                return Err(MarkupParseError::InvalidNumericEntity {
+                    body: body.to_string(),
+                    pos: start,
+                });
             }
             let Some(ch) = codepoint.and_then(char::from_u32).filter(|&c| c != '\0') else {
-                return Err(format!(
-                    "invalid Unicode scalar value in character reference '&{body};' at byte {start}"
-                ));
+                return Err(MarkupParseError::InvalidUnicodeEntity {
+                    body: body.to_string(),
+                    pos: start,
+                });
             };
             self.pos = start + 1 + semi + 1;
             return Ok(ch);
@@ -403,50 +584,44 @@ impl<'a> MarkupParser<'a> {
             "quot" => '"',
             "apos" => '\'',
             _ => {
-                return Err(format!(
-                    "unsupported entity '&{body};' at byte {start}; use literal UTF-8 characters or &amp;, &lt;, &gt;, &quot;, &apos;, or numeric references"
-                ));
+                return Err(MarkupParseError::UnsupportedEntity {
+                    body: body.to_string(),
+                    pos: start,
+                });
             }
         };
         self.pos = start + 1 + semi + 1;
         Ok(decoded)
     }
 
-    fn parse_tag(&mut self) -> Result<TagKind<'a>, String> {
+    fn parse_tag(&mut self) -> Result<TagKind<'a>, MarkupParseError> {
         let start = self.pos;
         debug_assert_eq!(self.input.as_bytes()[start], b'<');
         let after_lt = &self.input[start + 1..];
         let Some(gt_rel) = after_lt.find('>') else {
-            return Err(format!(
-                "unescaped '<' or unclosed tag at byte {start}; escape literal '<' as '&lt;'"
-            ));
+            return Err(MarkupParseError::UnclosedAngleBracket { pos: start });
         };
         let inner = &after_lt[..gt_rel];
         if inner.contains('<') {
-            return Err(format!(
-                "unescaped '<' at byte {start}; escape literal '<' as '&lt;'"
-            ));
+            return Err(MarkupParseError::UnescapedLt { pos: start });
         }
         if inner.is_empty() {
-            return Err(format!(
-                "empty tag '<>' at byte {start}; escape literal '<' as '&lt;'"
-            ));
+            return Err(MarkupParseError::EmptyTag { pos: start });
         }
 
         let first = inner.as_bytes()[0];
         if first != b'/' && !first.is_ascii_alphabetic() {
-            return Err(format!(
-                "unescaped '<' at byte {start}; escape literal '<' as '&lt;'"
-            ));
+            return Err(MarkupParseError::UnescapedLt { pos: start });
         }
 
         self.pos = start + 1 + gt_rel + 1;
 
         if let Some(close_raw) = inner.strip_prefix('/') {
             if close_raw.is_empty() || !close_raw.bytes().all(|b| b.is_ascii_alphabetic()) {
-                return Err(format!(
-                    "malformed closing tag '</{close_raw}>' at byte {start}"
-                ));
+                return Err(MarkupParseError::MalformedClose {
+                    raw: close_raw.to_string(),
+                    pos: start,
+                });
             }
             return Ok(TagKind::Close(close_raw));
         }
@@ -454,40 +629,45 @@ impl<'a> MarkupParser<'a> {
         if let Some(self_close_raw) = inner.strip_suffix('/') {
             let trimmed = self_close_raw.trim_end_matches(' ');
             if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_alphabetic()) {
-                return Err(format!(
-                    "malformed or attributed tag '<{inner}>' at byte {start}; canonical markup tags take no attributes"
-                ));
+                return Err(MarkupParseError::MalformedSelfClosingTag {
+                    raw: inner.to_string(),
+                    pos: start,
+                });
             }
             return Ok(TagKind::SelfClosing(trimmed));
         }
 
         if !inner.bytes().all(|b| b.is_ascii_alphabetic()) {
-            return Err(format!(
-                "tag '<{inner}>' at byte {start} contains attributes or invalid characters; canonical markup tags take no attributes"
-            ));
+            return Err(MarkupParseError::TagAttributes {
+                raw: inner.to_string(),
+                pos: start,
+            });
         }
 
         Ok(TagKind::Open(inner))
     }
 }
 
-fn unsupported_tag_error(tag: &str, pos: usize) -> String {
-    match tag {
-        "strong" | "B" | "STRONG" => {
-            format!("unsupported tag '<{tag}>' at byte {pos}; use canonical '<b>...</b>'")
-        }
-        "em" | "I" | "EM" => {
-            format!("unsupported tag '<{tag}>' at byte {pos}; use canonical '<i>...</i>'")
-        }
-        "BR" => format!("unsupported tag '<{tag}>' at byte {pos}; use canonical '<br/>'"),
-        "SUP" => format!("unsupported tag '<{tag}>' at byte {pos}; use canonical '<sup>...</sup>'"),
-        "SUB" => format!("unsupported tag '<{tag}>' at byte {pos}; use canonical '<sub>...</sub>'"),
-        "FN" => format!("unsupported tag '<{tag}>' at byte {pos}; use canonical '<fn>...</fn>'"),
-        "RUBY" => format!(
-            "unsupported tag '<{tag}>' at byte {pos}; use canonical '<ruby>BASE<rt>RT</rt></ruby>'"
-        ),
-        _ => format!(
-            "unsupported tag '<{tag}>' at byte {pos}; allowed tags are <b>, <i>, <sup>, <sub>, <br/>, <fn>, and <ruby>BASE<rt>RT</rt></ruby>"
-        ),
+fn unsupported_tag_error(tag: &str, pos: usize) -> MarkupParseError {
+    let canonical = match tag {
+        "strong" | "B" | "STRONG" => Some("<b>...</b>"),
+        "em" | "I" | "EM" => Some("<i>...</i>"),
+        "BR" => Some("<br/>"),
+        "SUP" => Some("<sup>...</sup>"),
+        "SUB" => Some("<sub>...</sub>"),
+        "FN" => Some("<fn>...</fn>"),
+        "RUBY" => Some("<ruby>BASE<rt>RT</rt></ruby>"),
+        _ => None,
+    };
+    match canonical {
+        Some(canonical) => MarkupParseError::UnsupportedTagAlias {
+            tag: tag.to_string(),
+            canonical,
+            pos,
+        },
+        None => MarkupParseError::UnsupportedTag {
+            tag: tag.to_string(),
+            pos,
+        },
     }
 }

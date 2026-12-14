@@ -10,15 +10,15 @@ use crate::images::{
     ImageIntrinsicDims, MAX_IMAGE_ASSET_BYTES, sanitize_mime_essence, sanitize_mime_type,
     validate_image_intrinsic_dims,
 };
-use crate::importer::ImportError;
 use crate::importer::budget::{
     ImportWarningLog, MAX_IMPORT_PATH_BYTES, MAX_IMPORT_TEXT_BYTES, short_path,
 };
+use crate::importer::{ImportError, ImportStructureReason};
 
 use crate::policy::{MAX_ARCHIVE_ENTRY_BYTES, MAX_ARCHIVE_TOTAL_BYTES};
 
 /// Maximum number of ZIP central-directory entries accepted in a single archive.
-pub const MAX_IMPORT_ZIP_ENTRIES: usize = 20_000;
+pub use crate::policy::MAX_IMPORT_ZIP_ENTRIES;
 
 /// Maximum trailing window scanned for a ZIP End-of-Central-Directory (EOCD) record
 /// (`22`-byte fixed EOCD header + `65,535`-byte maximum ZIP comment).
@@ -516,11 +516,14 @@ impl ZipIndex {
         warnings: &mut ImportWarningLog,
     ) -> Result<Self, ImportError> {
         if archive.len() > MAX_IMPORT_ZIP_ENTRIES {
-            return Err(ImportError::InvalidStructure(format!(
-                "archive contains {} ZIP entries (maximum {}); split or simplify the source file first",
-                archive.len(),
-                MAX_IMPORT_ZIP_ENTRIES
-            )));
+            return Err(ImportError::invalid_structure(
+                ImportStructureReason::ZipEntryLimit,
+                format!(
+                    "archive contains {} ZIP entries (maximum {}); split or simplify the source file first",
+                    archive.len(),
+                    MAX_IMPORT_ZIP_ENTRIES
+                ),
+            ));
         }
         let mut exact = HashSet::with_capacity(archive.len());
         let mut by_nfc = HashMap::with_capacity(archive.len());
@@ -660,7 +663,10 @@ fn decode_strict_utf16(
     }
     // Each UTF-16 code unit maps to at most 3 UTF-8 bytes; check coarse upper bound early.
     if body.len() > max_utf8_bytes.saturating_mul(2) {
-        return Err(ImportError::InvalidStructure(limit_msg.to_string()));
+        return Err(ImportError::invalid_structure(
+            ImportStructureReason::TextSizeLimit,
+            limit_msg,
+        ));
     }
     let units = decode_utf16_units(body, big_endian);
     String::from_utf16(&units).map_err(|_| {
@@ -802,8 +808,9 @@ fn decode_text_bytes_bounded(
     limit_msg: &str,
 ) -> Result<String, ImportError> {
     if raw.is_empty() {
-        return Err(ImportError::InvalidStructure(
-            "text file is empty (0 bytes)".into(),
+        return Err(ImportError::invalid_structure(
+            ImportStructureReason::EmptyFile,
+            "text file is empty (0 bytes)",
         ));
     }
     // Reject UTF-32 BOMs explicitly (UTF-32 LE starts with FF FE 00 00, which would otherwise
@@ -821,7 +828,10 @@ fn decode_text_bytes_bounded(
     } else {
         let body = raw.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(raw);
         if body.len() > max_utf8_bytes {
-            return Err(ImportError::InvalidStructure(limit_msg.to_string()));
+            return Err(ImportError::invalid_structure(
+                ImportStructureReason::TextSizeLimit,
+                limit_msg,
+            ));
         }
         if body.contains(&0) {
             return Err(ImportError::TextEncoding(
@@ -838,7 +848,10 @@ fn decode_text_bytes_bounded(
     };
 
     if decoded.len() > max_utf8_bytes {
-        return Err(ImportError::InvalidStructure(limit_msg.to_string()));
+        return Err(ImportError::invalid_structure(
+            ImportStructureReason::TextSizeLimit,
+            limit_msg,
+        ));
     }
     if decoded.contains('\0') {
         return Err(ImportError::TextEncoding(
@@ -1292,7 +1305,17 @@ mod tests {
         let err = ZipIndex::build(&archive, &mut warnings)
             .err()
             .expect("archive past MAX_IMPORT_ZIP_ENTRIES must fail");
-        assert!(matches!(err, ImportError::InvalidStructure(msg) if msg.contains("ZIP entries")));
+        assert_eq!(
+            err.structure_reason(),
+            Some(ImportStructureReason::ZipEntryLimit)
+        );
+        assert!(matches!(
+            err,
+            ImportError::InvalidStructure {
+                reason: ImportStructureReason::ZipEntryLimit,
+                ref message,
+            } if message.contains("ZIP entries")
+        ));
     }
 
     #[test]

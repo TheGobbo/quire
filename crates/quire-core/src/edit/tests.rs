@@ -311,14 +311,19 @@ fn canonical_markup_rejects_malformed_and_non_canonical_inputs() {
         let err =
             parse_inlines_markup(input).expect_err(&format!("expected error for input: {input:?}"));
         assert!(
-            err.contains(needle),
+            err.to_string().contains(needle),
             "for {input:?}, expected error containing {needle:?}, got: {err}"
         );
     }
 
     // Excessive nesting depth (> 16).
     let deep = format!("{}x{}", "<b>".repeat(17), "</b>".repeat(17));
-    assert!(parse_inlines_markup(&deep).unwrap_err().contains("depth"));
+    assert!(
+        parse_inlines_markup(&deep)
+            .unwrap_err()
+            .to_string()
+            .contains("depth")
+    );
 }
 
 #[test]
@@ -1135,7 +1140,7 @@ fn qa_regressions_markup_normalization_splicer_smarten_and_read_chapter_markup()
 
     let br_err = parse_inlines_markup("line1<BR/>line2").unwrap_err();
     assert!(
-        br_err.contains("use canonical '<br/>'"),
+        br_err.to_string().contains("use canonical '<br/>'"),
         "expected canonical <br/> hint, got: {br_err}"
     );
 
@@ -2354,4 +2359,351 @@ fn preformatted_edits_and_replacements_keep_the_stored_shape() {
             &format!("replace x with {replacement:?}"),
         );
     });
+}
+
+#[test]
+fn replace_text_rejects_empty_or_whitespace_only_chapter_titles_on_dry_run_and_apply() {
+    let make_work = || Work {
+        tree: vec![
+            LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Prologue".into(),
+                blocks: vec![Block::paragraph(vec![Inline::Text(
+                    "Prologue body text.".into(),
+                )])],
+                children: Vec::new(),
+            },
+            LiteraryNode {
+                id: NodeId(2),
+                kind: NodeKind::Chapter,
+                title: "Chapter Two".into(),
+                blocks: vec![Block::paragraph(vec![Inline::Text(
+                    "Prologue reference here.".into(),
+                )])],
+                children: Vec::new(),
+            },
+        ],
+        ..Work::default()
+    };
+
+    let opts = ReplaceOptions {
+        case_sensitive: true,
+        include_titles: true,
+        whole_word: false,
+        samples: SampleWindow::default(),
+        skip: None,
+        only: None,
+    };
+
+    for replacement in ["", "   \t  "] {
+        for dry_run in [true, false] {
+            let mut work = make_work();
+            let err = replace_text(
+                &mut work,
+                &mut BTreeMap::new(),
+                None,
+                "Prologue",
+                replacement,
+                &opts,
+                dry_run,
+            )
+            .expect_err("emptying a chapter title must be rejected");
+            assert!(
+                err.contains("empty") && err.contains("title"),
+                "expected clear empty-title error, got: {err}"
+            );
+            // Zero partial mutations even on apply.
+            assert_eq!(work.tree[0].title, "Prologue");
+            assert_eq!(work.tree[0].blocks[0].plain_text(), "Prologue body text.");
+            assert_eq!(
+                work.tree[1].blocks[0].plain_text(),
+                "Prologue reference here."
+            );
+        }
+    }
+
+    // Partial replacement leaving non-whitespace text in the title still succeeds.
+    let mut partial = make_work();
+    let rep = replace_text(
+        &mut partial,
+        &mut BTreeMap::new(),
+        None,
+        "Chapter",
+        "Part",
+        &opts,
+        false,
+    )
+    .expect("partial title replacement must succeed");
+    assert_eq!(rep.replacements, 1);
+    assert_eq!(partial.tree[1].title, "Part Two");
+
+    // With include_titles: false, deleting the same word from body text is allowed.
+    let mut body_only = make_work();
+    let body_opts = ReplaceOptions {
+        case_sensitive: true,
+        include_titles: false,
+        whole_word: false,
+        samples: SampleWindow::default(),
+        skip: None,
+        only: None,
+    };
+    let rep = replace_text(
+        &mut body_only,
+        &mut BTreeMap::new(),
+        None,
+        "Prologue",
+        "",
+        &body_opts,
+        false,
+    )
+    .expect("deleting body text while keeping titles untouched must succeed");
+    assert_eq!(rep.replacements, 2);
+    assert_eq!(body_only.tree[0].title, "Prologue");
+}
+
+#[test]
+fn replace_text_enforces_whole_project_archive_growth_budget() {
+    use super::replace::replace_text_with_archive_overhead;
+    use crate::archive::export_project_archive;
+    use crate::model::Project;
+
+    // 1. Expanding many paragraphs past MAX_ARCHIVE_ENTRY_BYTES (64 MiB) is rejected atomically
+    //    on both dry_run and apply while keeping every single block below MAX_EDIT_BLOCK_BYTES.
+    let block_text = "x ".repeat(1_000); // 1,000 matches per block
+    let blocks_per_chapter = 20;
+    let chapters = 10; // 200,000 total matches; * 500B replacement = ~100 MiB (> 64 MiB entry cap)
+    let make_work = || Work {
+        tree: (1..=chapters as u32)
+            .map(|i| LiteraryNode {
+                id: NodeId(i),
+                kind: NodeKind::Chapter,
+                title: format!("Chapter {i}"),
+                blocks: (0..blocks_per_chapter)
+                    .map(|_| Block::paragraph(vec![Inline::Text(block_text.clone())]))
+                    .collect(),
+                children: Vec::new(),
+            })
+            .collect(),
+        ..Work::default()
+    };
+    let replacement = "y".repeat(500); // 1,000 * 500 = 500 KiB (< 512 KiB per-block cap)
+    let opts = ReplaceOptions {
+        case_sensitive: true,
+        include_titles: false,
+        whole_word: false,
+        samples: SampleWindow::default(),
+        skip: None,
+        only: None,
+    };
+
+    for dry_run in [true, false] {
+        let mut work = make_work();
+        let err = replace_text(
+            &mut work,
+            &mut BTreeMap::new(),
+            None,
+            "x",
+            &replacement,
+            &opts,
+            dry_run,
+        )
+        .expect_err("whole-project manifest growth past MAX_ARCHIVE_ENTRY_BYTES must be rejected");
+        assert!(
+            err.contains("archive") && err.contains("limit"),
+            "expected archive-limit error, got: {err}"
+        );
+        // Atomicity: first chapter remains completely untouched.
+        assert_eq!(work.tree[0].blocks[0].plain_text(), block_text);
+    }
+
+    // 2. When binary assets already consume nearly all of MAX_ARCHIVE_TOTAL_BYTES, even modest
+    //    text growth that would push project.json + binaries past MAX_ARCHIVE_TOTAL_BYTES fails.
+    let mut small_work = Work {
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Tight Budget".into(),
+            blocks: vec![Block::paragraph(vec![Inline::Text("a ".repeat(2_000))])],
+            children: Vec::new(),
+        }],
+        ..Work::default()
+    };
+    let tight_overhead = crate::policy::MAX_ARCHIVE_TOTAL_BYTES - 50_000;
+    let err = replace_text_with_archive_overhead(
+        &mut small_work,
+        &mut BTreeMap::new(),
+        None,
+        "a",
+        &"b".repeat(100),
+        &opts,
+        false,
+        tight_overhead,
+    )
+    .expect_err("growth exceeding remaining total archive budget must be rejected");
+    assert!(
+        err.contains("project archive limit"),
+        "expected project-archive-limit error, got: {err}"
+    );
+    assert!(small_work.tree[0].blocks[0].plain_text().starts_with("a "));
+
+    // 3. Shrinking replacements still succeed even under tight binary overhead.
+    let shrunk = replace_text_with_archive_overhead(
+        &mut small_work,
+        &mut BTreeMap::new(),
+        None,
+        "a ",
+        "z",
+        &opts,
+        false,
+        tight_overhead,
+    )
+    .expect("shrinking replacement must not be blocked by growth guard");
+    assert_eq!(shrunk.replacements, 2_000);
+
+    // 4. Growth that stays comfortably under the limit succeeds and saves via export_project_archive.
+    let mut saveable = Work {
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Saveable".into(),
+            blocks: vec![Block::paragraph(vec![Inline::Text("cat ".repeat(50))])],
+            children: Vec::new(),
+        }],
+        ..Work::default()
+    };
+    let ok = replace_text(
+        &mut saveable,
+        &mut BTreeMap::new(),
+        None,
+        "cat",
+        "elephant",
+        &opts,
+        false,
+    )
+    .expect("moderate growth under budget must succeed");
+    assert_eq!(ok.replacements, 50);
+    assert!(export_project_archive(&Project::from_work(saveable)).is_ok());
+}
+
+#[test]
+fn markup_parse_errors_produce_typed_details_across_all_variants() {
+    use crate::error::{ErrorCode, ErrorReason, MarkupErrorDetail, SessionError};
+
+    let cases: &[(&str, MarkupErrorDetail)] = &[
+        ("bad\0text", MarkupErrorDetail::NulByte),
+        ("a < b", MarkupErrorDetail::UnescapedLt),
+        (
+            "a <i>b",
+            MarkupErrorDetail::UnclosedTag {
+                tag: "<i>".into(),
+                expected: "</i>".into(),
+            },
+        ),
+        (
+            "a <b><i>b</b></i>",
+            MarkupErrorDetail::MismatchedClose {
+                found: "</b>".into(),
+                expected: "</i>".into(),
+            },
+        ),
+        ("a </br>", MarkupErrorDetail::ClosingBr),
+        (
+            "a </i>",
+            MarkupErrorDetail::UnexpectedClose { tag: "</i>".into() },
+        ),
+        (
+            "a <b/>",
+            MarkupErrorDetail::SelfClosing { tag: "<b/>".into() },
+        ),
+        (
+            "a <span>hi</span>",
+            MarkupErrorDetail::UnsupportedTag {
+                tag: "<span>".into(),
+            },
+        ),
+        (
+            "a <em>hi</em>",
+            MarkupErrorDetail::UnsupportedAlias {
+                tag: "<em>".into(),
+                canonical: "<i>...</i>".into(),
+            },
+        ),
+        (
+            "a <BR/> b",
+            MarkupErrorDetail::UnsupportedAlias {
+                tag: "<BR/>".into(),
+                canonical: "<br/>".into(),
+            },
+        ),
+        (
+            "<b class='x'>hi</b>",
+            MarkupErrorDetail::TagAttributes {
+                tag: "<b class='x'>".into(),
+            },
+        ),
+        (
+            "<fn>outer <fn>inner</fn></fn>",
+            MarkupErrorDetail::NestedFootnote,
+        ),
+        (
+            "<fn></fn>",
+            MarkupErrorDetail::EmptyTag { tag: "<fn>".into() },
+        ),
+        (
+            "<sup><i>x</i></sup>",
+            MarkupErrorDetail::NestedInPlainTag {
+                tag: "<sup>".into(),
+            },
+        ),
+        ("<rt>orphan</rt>", MarkupErrorDetail::RtOutsideRuby),
+        (
+            "<ruby>base<rt>ann</rt><rt>extra</rt></ruby>",
+            MarkupErrorDetail::RubyFormat,
+        ),
+        ("<ruby>base</ruby>", MarkupErrorDetail::RubyFormat),
+        ("<ruby><rt>ann</rt></ruby>", MarkupErrorDetail::RubyFormat),
+        (
+            "<ruby>base<rt></rt></ruby>",
+            MarkupErrorDetail::EmptyTag { tag: "<rt>".into() },
+        ),
+        (
+            "<ruby>base<rt>ann</rt>tail</ruby>",
+            MarkupErrorDetail::RubyFormat,
+        ),
+        (
+            "<ruby><i>base</i><rt>ann</rt></ruby>",
+            MarkupErrorDetail::RubyFormat,
+        ),
+        (
+            "a &nbsp; b",
+            MarkupErrorDetail::InvalidEntity {
+                entity: "&nbsp;".into(),
+            },
+        ),
+        (
+            "a &#xD800; b",
+            MarkupErrorDetail::InvalidEntity {
+                entity: "&#xD800;".into(),
+            },
+        ),
+    ];
+
+    for (input, expected_detail) in cases {
+        let err = parse_inlines_markup(input)
+            .expect_err(&format!("expected typed parse error for {input:?}"));
+        let detail = err.to_detail();
+        assert_eq!(&detail, expected_detail, "input={input:?}");
+        let structured = SessionError::InvalidMarkup(err).to_structured();
+        assert_eq!(structured.code, ErrorCode::InvalidInput);
+        assert_eq!(structured.reason, Some(ErrorReason::InvalidInlineMarkup));
+        assert_eq!(structured.markup.as_ref(), Some(expected_detail));
+    }
+
+    let deep = format!("{}x{}", "<b>".repeat(17), "</b>".repeat(17));
+    let deep_err = parse_inlines_markup(&deep).unwrap_err();
+    assert_eq!(
+        deep_err.to_detail(),
+        MarkupErrorDetail::NestingTooDeep { max: 16 }
+    );
 }

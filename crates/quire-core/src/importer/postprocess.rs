@@ -83,30 +83,45 @@ pub fn duplicate_leading_heading_range(
     }
 
     // 1. Handle split 2-line chapter headings (e.g. `<h1>Chapter I.</h1><h2>Down the Rabbit-Hole</h2>`
-    //    when the TOC title is `"Chapter I: Down the Rabbit-Hole"`).
+    //    when the TOC title is `"Chapter I: Down the Rabbit-Hole"`, or `<p>Chapter 1</p><h1>Topic</h1>`
+    //    when the TOC title is `"1. Topic"`).
     if blocks.len() >= 2
         && let Some(first) = block_heading_plain_text(&blocks[0], 120)
         && let Some(second) = block_heading_plain_text(&blocks[1], 140)
     {
         let combined = normalize_heading_compare(&format!("{first} {second}"));
-        if !combined.is_empty() && combined == norm_title {
+        let has_heading = matches!(
+            (&blocks[0], &blocks[1]),
+            (Block::Heading { .. }, _) | (_, Block::Heading { .. })
+        );
+        if !combined.is_empty()
+            && (combined == norm_title
+                || headings_differ_only_by_chapter_label(&combined, &norm_title, has_heading))
+        {
             return Some(0..2);
         }
     }
 
     // 2. Strip a matching leading Heading or short Paragraph, plus a consecutive duplicate Heading
     //    (e.g. `<h1>Chapter 1</h1><h2>Chapter 1</h2>`). Also strip a leading Heading whose text
-    //    duplicates the subtitle suffix of a numbered TOC label (e.g. TOC `"Chapter 1: Loomings"`
-    //    or `"I. Loomings"` followed by `<h1>Loomings</h1>`).
+    //    duplicates the subtitle suffix or chapter-prefix variant of a numbered TOC label (e.g.
+    //    TOC `"1. What Are Microservices?"` vs `<h1>Chapter 1. What Are Microservices?</h1>`,
+    //    its inverse, or TOC `"Chapter 1: Loomings"` vs `<h1>Loomings</h1>`).
     if let Some(first_block) = blocks.first()
         && let Some(first) = block_heading_plain_text(first_block, 200)
     {
         let norm_first = normalize_heading_compare(&first);
+        let is_heading = matches!(first_block, Block::Heading { .. });
         let is_exact = !norm_first.is_empty() && norm_first == norm_title;
+        let is_label_variant = !is_exact
+            && !norm_first.is_empty()
+            && headings_differ_only_by_chapter_label(&norm_first, &norm_title, is_heading);
         let is_heading_suffix = !is_exact
-            && matches!(first_block, Block::Heading { .. })
-            && heading_matches_numbered_title_suffix(&norm_first, title);
-        if is_exact || is_heading_suffix {
+            && !is_label_variant
+            && is_heading
+            && (heading_matches_numbered_title_suffix(&norm_first, title)
+                || heading_matches_numbered_title_suffix(&norm_title, &first));
+        if is_exact || is_label_variant || is_heading_suffix {
             if let Some(Block::Heading { content, .. }) = blocks.get(1) {
                 let mut h = String::new();
                 for i in content {
@@ -115,7 +130,9 @@ pub fn duplicate_leading_heading_range(
                 let norm_next = normalize_heading_compare(&h);
                 if !norm_next.is_empty()
                     && (norm_next == norm_title
-                        || heading_matches_numbered_title_suffix(&norm_next, title))
+                        || headings_differ_only_by_chapter_label(&norm_next, &norm_title, true)
+                        || heading_matches_numbered_title_suffix(&norm_next, title)
+                        || heading_matches_numbered_title_suffix(&norm_title, &h))
                 {
                     return Some(0..2);
                 }
@@ -139,7 +156,10 @@ pub fn duplicate_leading_heading_range(
         }
         let norm_h = normalize_heading_compare(&h);
         if !norm_h.is_empty()
-            && (norm_h == norm_title || heading_matches_numbered_title_suffix(&norm_h, title))
+            && (norm_h == norm_title
+                || headings_differ_only_by_chapter_label(&norm_h, &norm_title, true)
+                || heading_matches_numbered_title_suffix(&norm_h, title)
+                || heading_matches_numbered_title_suffix(&norm_title, &h))
         {
             return Some(idx..(idx + 1));
         }
@@ -167,6 +187,59 @@ pub fn heading_matches_numbered_title_suffix(norm_heading: &str, toc_title: &str
         }
     }
     false
+}
+
+/// Returns `true` when two already-normalized headings differ only by a leading section label
+/// keyword (such as `"chapter"`, `"part"`, `"book"`, `"section"`, `"capítulo"`, `"chapitre"`,
+/// `"kapitel"`) before the same chapter number (e.g. `"1 what are microservices"` vs
+/// `"chapter 1 what are microservices"`). Different numbers never match.
+fn headings_differ_only_by_chapter_label(
+    norm_a: &str,
+    norm_b: &str,
+    allow_bare_number: bool,
+) -> bool {
+    const LABELS: &[&str] = &[
+        "chapter ",
+        "chap ",
+        "ch ",
+        "part ",
+        "book ",
+        "volume ",
+        "vol ",
+        "section ",
+        "sec ",
+        "capítulo ",
+        "capitulo ",
+        "chapitre ",
+        "kapitel ",
+    ];
+    fn strip_labeled_number(s: &str, allow_bare_number: bool) -> Option<&str> {
+        let rest = LABELS.iter().find_map(|prefix| s.strip_prefix(prefix))?;
+        let first_tok = rest.split_whitespace().next()?;
+        if !looks_like_chapter_number_token(first_tok) {
+            return None;
+        }
+        let has_subtitle = rest.contains(' ');
+        if has_subtitle || allow_bare_number {
+            Some(rest)
+        } else {
+            None
+        }
+    }
+    strip_labeled_number(norm_a, allow_bare_number) == Some(norm_b)
+        || strip_labeled_number(norm_b, allow_bare_number) == Some(norm_a)
+}
+
+fn looks_like_chapter_number_token(tok: &str) -> bool {
+    !tok.is_empty()
+        && (tok.bytes().all(|b| b.is_ascii_digit())
+            || (tok.len() <= 8
+                && tok.bytes().all(|b| {
+                    matches!(
+                        b.to_ascii_uppercase(),
+                        b'I' | b'V' | b'X' | b'L' | b'C' | b'D' | b'M'
+                    )
+                })))
 }
 
 pub fn looks_like_chapter_number_prefix(prefix: &str) -> bool {
@@ -751,5 +824,63 @@ mod tests {
             &work.tree[CHAPTERS - 1].blocks[0],
             Block::Image { asset_id, .. } if asset_id.0 == format!("img-{}.png", CHAPTERS - 1)
         ));
+    }
+
+    #[test]
+    fn duplicate_leading_heading_strips_chapter_prefix_variants_symmetrically() {
+        use super::duplicate_leading_heading_range;
+        use crate::model::{Block, Inline};
+
+        let h1 = |s: &str| Block::heading(1, vec![Inline::Text(s.into())]);
+        let p = |s: &str| Block::paragraph(vec![Inline::Text(s.into())]);
+
+        // TOC `"1. What Are Microservices?"` vs heading `"Chapter 1. What Are Microservices?"`
+        let blocks = vec![h1("Chapter 1. What Are Microservices?"), p("Body.")];
+        assert_eq!(
+            duplicate_leading_heading_range(&blocks, "1. What Are Microservices?"),
+            Some(0..1)
+        );
+
+        // Inverse: TOC `"Chapter 1. What Are Microservices?"` vs heading `"1. What Are Microservices?"`
+        let blocks_inv = vec![h1("1. What Are Microservices?"), p("Body.")];
+        assert_eq!(
+            duplicate_leading_heading_range(&blocks_inv, "Chapter 1. What Are Microservices?"),
+            Some(0..1)
+        );
+
+        // Split 2-line opener (`<p>Chapter 1</p><h1>What Are Microservices?</h1>`) vs TOC `"1. What Are Microservices?"`
+        let split_blocks = vec![p("Chapter 1"), h1("What Are Microservices?"), p("Body.")];
+        assert_eq!(
+            duplicate_leading_heading_range(&split_blocks, "1. What Are Microservices?"),
+            Some(0..2)
+        );
+
+        // Roman numeral + different punctuation separator
+        let roman = vec![h1("Chapter IV: The Deep"), p("Body.")];
+        assert_eq!(
+            duplicate_leading_heading_range(&roman, "IV. The Deep"),
+            Some(0..1)
+        );
+
+        // Unnumbered TOC vs numbered heading
+        let unnumbered_toc = vec![h1("Chapter 1. What Are Microservices?"), p("Body.")];
+        assert_eq!(
+            duplicate_leading_heading_range(&unnumbered_toc, "What Are Microservices?"),
+            Some(0..1)
+        );
+
+        // Different numbers MUST NOT strip!
+        let mismatch = vec![h1("Chapter 2. What Are Microservices?"), p("Body.")];
+        assert_eq!(
+            duplicate_leading_heading_range(&mismatch, "1. What Are Microservices?"),
+            None
+        );
+
+        // Subtitle in heading MUST NOT be stripped when TOC has only `"Chapter 1"`.
+        let subtitle = vec![h1("Chapter 1: Loomings"), p("Body.")];
+        assert_eq!(
+            duplicate_leading_heading_range(&subtitle, "Chapter 1"),
+            None
+        );
     }
 }

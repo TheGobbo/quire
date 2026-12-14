@@ -12,8 +12,9 @@ use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use typst::foundations::Smart;
-use typst::layout::PageRanges;
+use typst::foundations::{Label, Selector, Smart, Value};
+use typst::introspection::MetadataElem;
+use typst::layout::{Frame, FrameItem, PageRanges, Transform};
 use typst::utils::LazyHash;
 use typst::{Library, LibraryExt};
 use typst_layout::PagedDocument;
@@ -26,7 +27,8 @@ use crate::diagnostics::{
 };
 use crate::impose::ImpositionSpec;
 use crate::model::{
-    AddedPage, AssetId, AssetStore, ImageSpec, LiteraryNode, NodeId, PhysicalBook, Work,
+    AddedPage, AssetId, AssetStore, ImageSpec, LayoutSpec, LiteraryNode, MM_TO_PT, NodeId,
+    PhysicalBook, TextCase, Work,
 };
 
 pub use font_validate::{
@@ -212,8 +214,9 @@ pub fn evict_typst_cache() {
 }
 
 /// Typst's own warnings are upstream text, not Quire prose, so this is the one place that reads
-/// warning text: Typst reports content it skipped as "... was ignored".
-fn typst_warning(message: &str) -> StructuredWarning {
+/// warning text: Typst reports skipped content as "... was ignored" and missing font families as
+/// "unknown font family: <name>".
+fn typst_warning(message: &str, loaded_fonts: &str) -> StructuredWarning {
     if message.ends_with(" was ignored")
         || message.contains("may not occur inside of a paragraph and was ignored")
     {
@@ -225,18 +228,237 @@ fn typst_warning(message: &str) -> StructuredWarning {
             }),
         );
     }
+    if let Some(rest) = message.strip_prefix("unknown font family:") {
+        let requested = rest.trim();
+        if !requested.is_empty() {
+            return StructuredWarning::font_fallback(
+                requested.to_string(),
+                loaded_fonts.to_string(),
+            );
+        }
+    }
     StructuredWarning::general(message.to_string())
 }
 
 fn push_typst_warnings(
     out: &mut Vec<StructuredWarning>,
     warnings: &[typst::diag::SourceDiagnostic],
+    fonts: &FontRegistry,
 ) {
     let mut seen = HashSet::new();
+    let mut loaded_fonts: Option<String> = None;
     for w in warnings {
-        if seen.insert(w.message.as_str()) {
-            out.push(typst_warning(&w.message));
+        if !seen.insert(w.message.as_str()) {
+            continue;
         }
+        let loaded = loaded_fonts
+            .get_or_insert_with(|| fonts.families().join(", "))
+            .as_str();
+        let classified = typst_warning(&w.message, loaded);
+        // Avoid duplicating a font-fallback warning already raised by preflight for the same family.
+        if let Some(WarningDetail::FontFallback {
+            ref requested_font, ..
+        }) = classified.detail
+        {
+            let already_reported = out.iter().any(|existing| match &existing.detail {
+                Some(
+                    WarningDetail::FontFallback {
+                        requested_font: f, ..
+                    }
+                    | WarningDetail::ChapterHeadingFontFallback { requested_font: f }
+                    | WarningDetail::DropCapFontFallback { requested_font: f }
+                    | WarningDetail::MonospaceFontFallback { requested_font: f },
+                ) => f.eq_ignore_ascii_case(requested_font),
+                _ => false,
+            });
+            if already_reported {
+                continue;
+            }
+        }
+        out.push(classified);
+    }
+}
+
+/// Post-compile layout checks for chapter craft invariants:
+/// 1. Running heads truncated with an ellipsis (`<quire-head-truncated>`).
+/// 2. Wrapped chapter titles whose height exceeds the configured chapter top sink.
+fn detect_craft_layout_warnings(
+    document: &PagedDocument,
+    layout: &LayoutSpec,
+    out: &mut Vec<StructuredWarning>,
+) {
+    // 1. Running heads truncated with an ellipsis.
+    let head_label = Label::new(typst::utils::PicoStr::intern("quire-head-truncated"))
+        .expect("valid static label");
+    let trunc_elems = document
+        .introspector()
+        .elements()
+        .query(&Selector::Label(head_label));
+    if !trunc_elems.is_empty() {
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut first_sample: Option<String> = None;
+        for elem in &trunc_elems {
+            if let Some(meta) = elem.to_packed::<MetadataElem>()
+                && let Value::Str(s) = &meta.value
+            {
+                let text = s.as_str().trim().to_string();
+                if !text.is_empty() && seen.insert(text.clone()) && first_sample.is_none() {
+                    first_sample = Some(text);
+                }
+            }
+        }
+        if let Some(sample) = first_sample {
+            out.push(StructuredWarning::running_head_truncated(
+                seen.len(),
+                sample,
+            ));
+        }
+    }
+
+    // 2. Wrapped chapter titles exceeding the configured chapter top sink.
+    let ch_label = Label::new(typst::utils::PicoStr::intern("quire-chapter-heading"))
+        .expect("valid static label");
+    let headings = document
+        .introspector()
+        .elements()
+        .query(&Selector::Label(ch_label));
+    if headings.is_empty() {
+        return;
+    }
+
+    let title_size_pt = layout.chapter_title_size_pt.clamp(
+        crate::model::bounds::CHAPTER_TITLE_SIZE_MIN_PT,
+        crate::model::bounds::CHAPTER_TITLE_SIZE_MAX_PT,
+    );
+    let drawn_sc_pt = title_size_pt * 0.78;
+    let margin_top_pt = layout.margin_top_mm * MM_TO_PT;
+    let sink_mm = layout.chapter_top_space_mm.max(0.0);
+    let body_h_mm =
+        (layout.trim_height_mm - layout.margin_top_mm - layout.margin_bottom_mm).max(20.0);
+    let effective_threshold_mm = if sink_mm > 0.0 {
+        sink_mm + 0.5
+    } else {
+        body_h_mm * 0.35
+    };
+    let reported_sink_mm = if sink_mm > 0.0 {
+        sink_mm
+    } else {
+        body_h_mm * 0.35
+    };
+
+    fn collect_title_runs(
+        frame: &Frame,
+        transform: Transform,
+        min_y_pt: f64,
+        title_size_pt: f64,
+        drawn_sc_pt: f64,
+        small_caps: bool,
+        out: &mut Vec<(f64, usize)>,
+    ) {
+        for (pos, item) in frame.items() {
+            let child_t = transform.pre_concat(Transform::translate(pos.x, pos.y));
+            match item {
+                FrameItem::Group(g) => {
+                    let group_t = child_t.pre_concat(g.transform);
+                    collect_title_runs(
+                        &g.frame,
+                        group_t,
+                        min_y_pt,
+                        title_size_pt,
+                        drawn_sc_pt,
+                        small_caps,
+                        out,
+                    );
+                }
+                FrameItem::Text(t) => {
+                    let y_pt = child_t.ty.to_pt();
+                    if y_pt < min_y_pt {
+                        continue;
+                    }
+                    let size_pt = t.size.to_pt();
+                    let matches_size = (size_pt - title_size_pt).abs() <= 0.6
+                        || (small_caps && (size_pt - drawn_sc_pt).abs() <= 0.6);
+                    if matches_size {
+                        let non_ws = t.text.chars().filter(|c| !c.is_whitespace()).count();
+                        if non_ws > 0 {
+                            out.push((y_pt, non_ws));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let small_caps = layout.chapter_title_case == TextCase::SmallCaps;
+    let mut exceed_count = 0usize;
+    let mut worst: Option<(String, f64)> = None;
+
+    for heading in &headings {
+        let Some(loc) = heading.location() else {
+            continue;
+        };
+        let Some(pos) = document.introspector().position(loc) else {
+            continue;
+        };
+        let page_idx = pos.page.get().saturating_sub(1);
+        let Some(page) = document.pages().get(page_idx) else {
+            continue;
+        };
+        let plain_title = heading
+            .to_packed::<typst::model::HeadingElem>()
+            .map(|h| h.body.plain_text().trim().to_string())
+            .unwrap_or_else(|| heading.plain_text().trim().to_string());
+        let target_chars = plain_title.chars().filter(|c| !c.is_whitespace()).count();
+        if target_chars == 0 {
+            continue;
+        }
+        let min_y_pt = (pos.point.y.to_pt() - title_size_pt).max(margin_top_pt - 1.0);
+        let mut runs: Vec<(f64, usize)> = Vec::new();
+        collect_title_runs(
+            &page.frame,
+            Transform::identity(),
+            min_y_pt,
+            title_size_pt,
+            drawn_sc_pt,
+            small_caps,
+            &mut runs,
+        );
+        runs.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+        let mut remaining = target_chars;
+        let mut baselines: Vec<f64> = Vec::new();
+        for (y_pt, chars) in runs {
+            if remaining == 0 {
+                break;
+            }
+            if baselines.last().is_none_or(|&prev| (y_pt - prev) > 2.0) {
+                baselines.push(y_pt);
+            }
+            remaining = remaining.saturating_sub(chars);
+        }
+        if baselines.len() >= 2 {
+            let min_y = baselines[0];
+            let max_y = *baselines.last().unwrap_or(&min_y);
+            let title_height_mm = ((max_y - min_y) + title_size_pt) / MM_TO_PT;
+            let exceeds = title_height_mm > effective_threshold_mm
+                && (title_size_pt >= 20.0 || title_height_mm > reported_sink_mm + 8.0);
+            if exceeds {
+                exceed_count += 1;
+                if worst.as_ref().is_none_or(|(_, h)| title_height_mm > *h) {
+                    worst = Some((plain_title, title_height_mm));
+                }
+            }
+        }
+    }
+
+    if let Some((sample_title, title_height_mm)) = worst {
+        out.push(StructuredWarning::chapter_title_exceeds_sink(
+            exceed_count,
+            sample_title,
+            title_height_mm,
+            reported_sink_mm,
+        ));
     }
 }
 
@@ -610,6 +832,7 @@ pub(crate) fn preview_chapter_window_with_cache(
         false,
         fonts,
         effective_image_overrides,
+        &prepared_assets,
         &bad_assets,
     );
     if was_truncated {
@@ -627,7 +850,7 @@ pub(crate) fn preview_chapter_window_with_cache(
             )));
         }
     }
-    push_typst_warnings(&mut structured_warnings, &warned.warnings);
+    push_typst_warnings(&mut structured_warnings, &warned.warnings, fonts);
     let document = match warned.output {
         Ok(doc) => doc,
         Err(errs) => {
@@ -642,6 +865,7 @@ pub(crate) fn preview_chapter_window_with_cache(
     };
 
     detect_line_overflows(&document, &preview_book.layout, &mut structured_warnings);
+    detect_craft_layout_warnings(&document, &preview_book.layout, &mut structured_warnings);
 
     let slice_pages = document.pages().len();
     let total_chapter_pages = stable_total_est
@@ -827,7 +1051,7 @@ pub(crate) fn preview_divider_page_with_cache(
         fonts,
         &bad_assets,
     );
-    push_typst_warnings(&mut structured_warnings, &warned.warnings);
+    push_typst_warnings(&mut structured_warnings, &warned.warnings, fonts);
     let document = match warned.output {
         Ok(doc) => doc,
         Err(errs) => {
@@ -1033,7 +1257,7 @@ pub(crate) fn preview_special_page_with_cache(
             reason,
         ));
     }
-    push_typst_warnings(&mut structured_warnings, &warned.warnings);
+    push_typst_warnings(&mut structured_warnings, &warned.warnings, fonts);
     let document = match warned.output {
         Ok(doc) => doc,
         Err(errs) => {
@@ -1190,7 +1414,14 @@ pub(crate) fn preview_added_page_with_cache(
         zero_heading_tracking,
     )
     .markup;
-    emit_added_page(&mut markup, page, false, &book.layout, &prepared_assets);
+    emit_added_page(
+        &mut markup,
+        page,
+        &book.title,
+        false,
+        &book.layout,
+        &prepared_assets,
+    );
 
     let world = QuireWorld::new_with_bytes(library, markup, fonts, virtual_files);
     let warned = typst::compile::<PagedDocument>(&world);
@@ -1206,7 +1437,7 @@ pub(crate) fn preview_added_page_with_cache(
             reason,
         ));
     }
-    push_typst_warnings(&mut structured_warnings, &warned.warnings);
+    push_typst_warnings(&mut structured_warnings, &warned.warnings, fonts);
     let document = match warned.output {
         Ok(doc) => doc,
         Err(errs) => {
@@ -1499,6 +1730,7 @@ fn compile_document_with_cache(
         true,
         fonts,
         image_overrides,
+        &prepared_assets,
         &bad_assets,
     );
     if source.verse_paragraphs > 0 {
@@ -1506,7 +1738,7 @@ fn compile_document_with_cache(
             source.verse_paragraphs,
         ));
     }
-    push_typst_warnings(&mut structured_warnings, &warned.warnings);
+    push_typst_warnings(&mut structured_warnings, &warned.warnings, fonts);
 
     let document = match warned.output {
         Ok(doc) => doc,
@@ -1535,6 +1767,8 @@ fn compile_document_with_cache(
             max_pages: max_actual_pages,
         });
     }
+
+    detect_craft_layout_warnings(&document, &book.layout, &mut structured_warnings);
 
     let initial_messages: Vec<String> = structured_warnings
         .iter()
@@ -1609,16 +1843,28 @@ fn truncate_block_for_preview(
 #[cfg(test)]
 mod tests {
     #[test]
-    fn typst_ignored_content_warnings_are_dropped_content_and_others_general() {
+    fn typst_warnings_classify_dropped_content_and_unknown_font_families() {
         use crate::diagnostics::{WarningCode, WarningDetail};
-        let dropped =
-            super::typst_warning("block may not occur inside of a paragraph and was ignored");
+        let dropped = super::typst_warning(
+            "block may not occur inside of a paragraph and was ignored",
+            "Liberation Serif",
+        );
         assert_eq!(dropped.code, WarningCode::DroppedContent);
         assert!(matches!(
             dropped.detail,
             Some(WarningDetail::DroppedContent { .. })
         ));
-        let other = super::typst_warning("unknown font family: page_range 'x'");
+        let unknown_font =
+            super::typst_warning("unknown font family: Garamond Pro", "Liberation Serif");
+        assert_eq!(unknown_font.code, WarningCode::General);
+        assert_eq!(
+            unknown_font.detail,
+            Some(WarningDetail::FontFallback {
+                requested_font: "Garamond Pro".into(),
+                loaded_fonts: "Liberation Serif".into(),
+            })
+        );
+        let other = super::typst_warning("layout did not converge within 5 attempts", "");
         assert_eq!(other.code, WarningCode::General);
         assert!(other.detail.is_none());
     }
@@ -2533,6 +2779,97 @@ mod tests {
         assert!(
             rules.contains("tracking: 0pt") && !rules.contains("tracking: 0.0"),
             "single-chapter preview of Latin Ch2 in mixed-script vol1 must emit tracking: 0pt:\n{rules}"
+        );
+    }
+
+    #[test]
+    fn font_zip_extraction_reports_corrupt_entries_alongside_valid_fonts() {
+        let Ok(ttf_bytes) =
+            std::fs::read("/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf")
+        else {
+            return;
+        };
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        {
+            let mut zip = zip::ZipWriter::new(&mut cursor);
+            let opts = zip::write::SimpleFileOptions::default();
+            zip.start_file("valid/LiberationSerif-Regular.ttf", opts)
+                .unwrap();
+            std::io::Write::write_all(&mut zip, &ttf_bytes).unwrap();
+            zip.start_file("broken/corrupt.ttf", opts).unwrap();
+            std::io::Write::write_all(&mut zip, b"not a valid font payload").unwrap();
+            zip.finish().unwrap();
+        }
+        let extracted = extract_fonts_from_zip(cursor.get_ref()).expect("extract mixed zip");
+        assert_eq!(extracted.fonts.len(), 1);
+        assert_eq!(extracted.skipped_corrupt_count, 1);
+        assert_eq!(extracted.skipped_corrupt_names, vec!["corrupt.ttf"]);
+    }
+
+    #[test]
+    fn push_typst_warnings_deduplicates_unknown_font_family_against_preflight() {
+        let fonts = FontRegistry::new();
+        let mut out = vec![StructuredWarning::font_fallback(
+            "NoSuchBody".into(),
+            String::new(),
+        )];
+        let diag = typst::diag::SourceDiagnostic::warning(
+            typst::syntax::Span::detached(),
+            "unknown font family: nosuchbody",
+        );
+        let extra = typst::diag::SourceDiagnostic::warning(
+            typst::syntax::Span::detached(),
+            "unknown font family: AnotherMissing",
+        );
+        push_typst_warnings(&mut out, &[diag, extra], &fonts);
+        assert_eq!(
+            out.len(),
+            2,
+            "duplicate body fallback must be suppressed while distinct unknown family is classified: {out:?}"
+        );
+        assert_eq!(
+            out[1].detail,
+            Some(WarningDetail::FontFallback {
+                requested_font: "AnotherMissing".into(),
+                loaded_fonts: String::new(),
+            })
+        );
+    }
+
+    #[test]
+    fn resolve_volume_font_stack_filters_unloaded_optional_fonts() {
+        let mut work = Work::default();
+        work.tree.push(LiteraryNode {
+            id: NodeId(1),
+            kind: crate::model::NodeKind::Chapter,
+            title: "One".into(),
+            blocks: vec![Block::paragraph(vec![Inline::Text("Hello.".into())])],
+            children: Vec::new(),
+        });
+        let mut book = crate::model::Project::from_work(work.clone()).volumes[0].clone();
+        book.layout.chapter_heading_font = Some("Unloaded Heading".into());
+        book.layout.monospace_font = Some("Unloaded Mono".into());
+        book.layout.drop_cap = crate::model::DropCapStyle::Typographic {
+            font_family: Some("Unloaded Drop".into()),
+            lines: 3,
+            gap_mm: 2.0,
+        };
+        let fonts = FontRegistry::new();
+        let nodes = work.reading_order_nodes();
+        let stack = resolve_volume_font_stack(&work, &book, &nodes, Some(&fonts), &[]);
+        assert!(stack.printed_layout.chapter_heading_font.is_none());
+        assert!(stack.printed_layout.monospace_font.is_none());
+        assert!(matches!(
+            stack.printed_layout.drop_cap,
+            crate::model::DropCapStyle::Typographic {
+                font_family: None,
+                ..
+            }
+        ));
+        assert!(
+            !stack.all_families.iter().any(|f| f.starts_with("Unloaded")),
+            "unloaded optional fonts must be filtered out of all_families: {:?}",
+            stack.all_families
         );
     }
 }

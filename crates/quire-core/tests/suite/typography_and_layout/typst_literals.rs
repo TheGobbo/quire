@@ -838,17 +838,12 @@ fn preformatted_and_verse_emit_one_unjustified_unhyphenated_paragraph_per_line()
 
     let src = typst_source_for(&work, |_| {});
     let nb = '\u{00A0}';
-    let turnover = |hang: &str| {
-        format!(
-            "#let quire-turnover(indent, unbroken: \"\", body) = context {{ let floor = {hang}.to-absolute(); "
-        )
-    };
+    let turnover = "#let quire-turnover(indent, unbroken: (), lead: \"\", lead-piece: \"\", body) = context { let col = ";
     let code_open = format!(
-        "breakable: true)[#set text(hyphenate: false, ligatures: false)\n#set par(first-line-indent: 0pt, justify: false, hanging-indent: 2em)\n\n{}",
-        turnover("2em")
+        "breakable: true)[#set text(hyphenate: false, ligatures: false)\n#set par(first-line-indent: 0pt, justify: false, hanging-indent: 2em)\n\n{turnover}"
     );
     let code_lines = format!(
-        "set par(hanging-indent: hang); indent; body }}\n\n#\"class Teal:\";\n\n#quire-turnover(\"{}\", unbroken: \"self):\")[#\"def run(\";#box(width: 0pt)#\"self):\";]\n\n~\n\n#quire-turnover(\"{}\", unbroken: \"x{nb}\")[#\"x{nb} = 1\";]\n\n]",
+        "if ind-fits {{ indent }} else if keep > 0 {{ \"\\u{{00A0}}\" * keep }}; body }}\n\n#\"class Teal:\";\n\n#quire-turnover(\"{}\", unbroken: (\"self):\",), lead: \"def\")[#\"def run(\";#box(width: 0pt)#\"self):\";]\n\n~\n\n#quire-turnover(\"{}\", unbroken: (\"x{nb}\",), lead: \"x{nb}\")[#\"x{nb} = 1\";]\n\n]",
         nb.to_string().repeat(4),
         nb.to_string().repeat(8)
     );
@@ -860,14 +855,13 @@ fn preformatted_and_verse_emit_one_unjustified_unhyphenated_paragraph_per_line()
     assert_eq!(src.matches(&code_lines).count(), 2, "{src}");
     assert!(
         src.contains(&format!(
-            "breakable: true)[#set text(hyphenate: false)\n#set par(first-line-indent: 0pt, justify: false, hanging-indent: 1em)\n\n{}",
-            turnover("1em")
+            "breakable: true)[#set text(hyphenate: false)\n#set par(first-line-indent: 0pt, justify: false, hanging-indent: 1em)\n\n{turnover}"
         )),
         "{src}"
     );
     assert!(
         src.contains(&format!(
-            "set par(hanging-indent: hang); indent; body }}\n\n#\"Full fathom five\";\n\n#quire-turnover(\"{nb}{nb}\")[#\"thy father lies\";]\n\n#emph[#\"Of his bones\";]\n\n#emph[#\"are coral made\";]\n\n]"
+            "if ind-fits {{ indent }} else if keep > 0 {{ \"\\u{{00A0}}\" * keep }}; body }}\n\n#\"Full fathom five\";\n\n#quire-turnover(\"{nb}{nb}\", lead: \"thy\")[#\"thy father lies\";]\n\n#emph[#\"Of his bones\";]\n\n#emph[#\"are coral made\";]\n\n]"
         )),
         "{src}"
     );
@@ -1629,5 +1623,214 @@ fn stanzas_print_a_blank_line_apart_and_the_compile_records_the_verse_paragraphs
             .iter()
             .any(|w| matches!(w.detail, Some(WarningDetail::VerseParagraphsSet { .. }))),
         "{prose_only:#?}"
+    );
+}
+
+#[test]
+fn preformatted_wrapping_preserves_styled_indent_deep_line_one_ellipses_medium_snake_graphemes_and_non_masking()
+ {
+    use quire_core::model::MM_TO_PT;
+
+    let Some(fonts) = common::load_test_font() else {
+        return;
+    };
+    let library = new_library();
+
+    let medium_snake = "service_configuration_value";
+    let ellipsis_line = "fn spread(prefix_alpha, prefix_beta, prefix_gamma, ...trailingArgs)";
+    let combining_blob: String = "e\u{0301}".repeat(38);
+    let deep_indent_wide = format!(
+        "{}wide_first_stretch_that_is_glued_to_a_deep_indent",
+        " ".repeat(44)
+    );
+    let huge_blob = "A".repeat(80);
+    let masked_check =
+        format!("                                {huge_blob} medium_fixed_stretch_here");
+
+    let blocks = vec![
+        Block::Preformatted {
+            content: vec![
+                // Styled leading indent must peel through outer Emphasis so turnovers hang under
+                // the line's indent rather than falling back to the block margin.
+                Inline::Emphasis(vec![Inline::Text(
+                    "        styled_indented_line_with_enough_words_to_wrap_onto_a_second_turnover_line_here"
+                        .into(),
+                )]),
+                Inline::LineBreak,
+                Inline::Text(deep_indent_wide),
+                Inline::LineBreak,
+                Inline::Text(format!("    result = prefix_call(arg_a, arg_b, {medium_snake})")),
+                Inline::LineBreak,
+                Inline::Text(ellipsis_line.into()),
+                Inline::LineBreak,
+                // Overlong unbroken run split across adjacent inline style boundaries.
+                Inline::Text("aaaaaaaaaaaaaa".into()),
+                Inline::Emphasis(vec![Inline::Text("bbbbbbbbbbbbbb".into())]),
+                Inline::Strong(vec![Inline::Text("cccccccccccccc".into())]),
+                Inline::LineBreak,
+                Inline::Text(combining_blob),
+                Inline::LineBreak,
+                Inline::Text(masked_check),
+            ],
+            language: None,
+        },
+    ];
+
+    let work = one_chapter_work(blocks);
+    let mut project = Project::from_work(work);
+    let layout = {
+        let l = &mut project.volumes[0].layout;
+        l.include_title_page = false;
+        l.trim_width_mm = 115.0;
+        l.margin_inner_mm = 15.0;
+        l.margin_outer_mm = 15.0;
+        l.font_size_pt = 9.0;
+        l.clone()
+    };
+    let book = project.volumes[0].clone();
+    let (doc, diag, _) = compile_document_with_library(
+        project.work().unwrap(),
+        &book,
+        &fonts,
+        &library,
+        &AssetStore::default(),
+        &project.image_overrides,
+        &book.imposition,
+    )
+    .expect("compile preformatted edge cases");
+
+    let left = layout.margin_inner_mm * MM_TO_PT;
+    let column = (layout.trim_width_mm - 30.0) * MM_TO_PT;
+    let lines = printed_lines(
+        doc.pages(),
+        layout.margin_top_mm * MM_TO_PT,
+        (layout.trim_height_mm - layout.margin_bottom_mm) * MM_TO_PT,
+    );
+
+    // Every single rendered line (including deep line-1 indent, cross-inline run, and non-masked
+    // fixed stretch) must stay strictly inside the column.
+    for line in &lines {
+        assert!(
+            line.end_x_pt <= left + column + 0.6,
+            "preformatted line overflowed column ({:.1}pt): {line:?}",
+            left + column
+        );
+    }
+
+    // Medium snake_case name that fits a line must appear whole on one line, never split at `_`.
+    assert!(
+        lines.iter().any(|l| l.text.contains(medium_snake)),
+        "medium snake_case name should stay intact on one line: {lines:#?}"
+    );
+
+    // Ellipsis `...trailingArgs` must never split the dots (`..` / `.`).
+    assert!(
+        lines.iter().any(|l| l.text.contains("...trailingArgs")),
+        "ellipsis must stay intact without splitting dots: {lines:#?}"
+    );
+
+    // Combining acute accents must never start a wrapped line detached from their base `e`.
+    for line in &lines {
+        assert!(
+            !line.text.starts_with('\u{0301}'),
+            "combining mark was split away from its base character: {line:?}"
+        );
+    }
+
+    // Styled leading indent line must have a turnover indented deeper than the bare 2em floor.
+    let styled_idx = lines
+        .iter()
+        .position(|l| l.text.contains("styled_indented_line"))
+        .expect("styled indented line");
+    assert!(
+        lines[styled_idx].start_x_pt > left + 1.0,
+        "styled line kept its leading indent: {:?}",
+        lines[styled_idx]
+    );
+
+    // Preflight must report that preformatted lines exceed the measure.
+    assert!(
+        diag.structured_warnings.iter().any(|w| matches!(
+            w.detail,
+            Some(quire_core::diagnostics::WarningDetail::PreformattedLinesExceedMeasure { .. })
+        )),
+        "expected PreformattedLinesExceedMeasure warning: {:?}",
+        diag.structured_warnings
+    );
+}
+
+#[test]
+fn preflight_reports_missing_code_font_glyphs_and_non_fixed_pitch_monospace_pick() {
+    use quire_core::diagnostics::WarningDetail;
+    use quire_core::session::TypographyPatch;
+
+    let work = one_chapter_work(vec![Block::Preformatted {
+        // Contains Tibetan characters missing from Liberation Serif.
+        content: vec![Inline::Text("let tibetan = \"བོད\";".into())],
+        language: None,
+    }]);
+    let Some(mut session) = common::make_session(work, true) else {
+        return;
+    };
+    session
+        .set_typography(
+            1,
+            TypographyPatch {
+                monospace_font: Some(Some("Liberation Serif".into())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let diag = session.compile_and_inspect(1).unwrap();
+    assert!(
+        diag.structured_warnings.iter().any(|w| matches!(
+            &w.detail,
+            Some(WarningDetail::MonospaceFontNotFixedPitch { font_family })
+                if font_family == "Liberation Serif"
+        )),
+        "expected MonospaceFontNotFixedPitch: {:?}",
+        diag.structured_warnings
+    );
+    assert!(
+        diag.structured_warnings.iter().any(|w| matches!(
+            &w.detail,
+            Some(WarningDetail::MonospaceFontMissingGlyphs { font_family, count, .. })
+                if font_family == "Liberation Serif" && *count >= 2
+        )),
+        "expected MonospaceFontMissingGlyphs: {:?}",
+        diag.structured_warnings
+    );
+}
+
+#[test]
+fn multiline_image_caption_text_emits_typst_linebreaks() {
+    use quire_core::model::AssetId;
+    use quire_core::typeset::{PreparedAsset, generate_typst_source};
+    use std::collections::HashMap;
+
+    let mut work = one_chapter_work(vec![Block::Image {
+        asset_id: AssetId("fig.png".into()),
+        alt: "Figure".into(),
+        caption: Some("First caption line\nSecond caption line".into()),
+    }]);
+    work.assets
+        .insert("fig.png", "image/png", common::make_png(120, 80));
+    let book = Project::from_work(work.clone()).volumes[0].clone();
+    let nodes = work.reading_order_nodes();
+    let mut prepared = HashMap::new();
+    prepared.insert(
+        AssetId("fig.png".into()),
+        PreparedAsset {
+            vpath: "assets/fig.png".into(),
+            width_px: Some(120),
+            height_px: Some(80),
+            intrinsic_size: Some((120.0, 80.0)),
+            faded_vpath: None,
+        },
+    );
+    let src = generate_typst_source(&work, &book, &nodes, &prepared, &BTreeMap::new());
+    assert!(
+        src.contains("First caption line\";#linebreak()#\"Second caption line"),
+        "embedded newline in Caption::Text must emit #linebreak():\n{src}"
     );
 }

@@ -1421,6 +1421,8 @@ fn epub3_nav_group_labels_and_toc_containers_stay_within_their_caps() {
             nav_kind: e.nav_kind,
             target_kind: None,
             matter: false,
+            boilerplate: false,
+            inferred_front_matter: false,
         })
         .collect();
     let structure = resolve_toc(
@@ -1454,6 +1456,8 @@ fn epub3_nav_group_labels_and_toc_containers_stay_within_their_caps() {
             nav_kind: Some(NodeKind::Part),
             target_kind: None,
             matter: false,
+            boilerplate: false,
+            inferred_front_matter: false,
         })
         .collect();
     nested.push(TocNode {
@@ -1468,6 +1472,8 @@ fn epub3_nav_group_labels_and_toc_containers_stay_within_their_caps() {
         nav_kind: None,
         target_kind: None,
         matter: false,
+        boilerplate: false,
+        inferred_front_matter: false,
     });
     let deep = resolve_toc(
         &TocInput {
@@ -1654,6 +1660,16 @@ fn import_time_grows_linearly_with_every_hostile_shape() {
                 ),
             )
         }),
+        ("a resolving link reopened in many blocks", &[], |n| {
+            hostile_doc(
+                "",
+                &format!(
+                    r#"<p><a href="{}ch1.xhtml">a</p>{}"#,
+                    "./".repeat(n),
+                    "<p>b</p>".repeat(n)
+                ),
+            )
+        }),
         (
             "a long class under complex rules, reopened in many blocks",
             &[],
@@ -1681,8 +1697,9 @@ fn import_time_grows_linearly_with_every_hostile_shape() {
             hostile_doc(
                 "",
                 &format!(
-                    r##"{NOTE_REF}<aside epub:type="footnote" id="n">{}Note.</aside>"##,
-                    r##"<a epub:type="backlink" href="#r">^</a><a href="#r">*</a>"##.repeat(n)
+                    r##"{NOTE_REF}<aside epub:type="footnote" id="n">{}{}Note.</aside>"##,
+                    "<em> </em>".repeat(n),
+                    r##"<a epub:type="backlink" href="#r">^</a><a href="#r"> </a>"##.repeat(n)
                 ),
             )
         }),
@@ -1795,6 +1812,8 @@ fn toc_parent_lookup_time_grows_linearly_with_nesting_depth() {
             nav_kind: None,
             target_kind: None,
             matter: false,
+            boilerplate: false,
+            inferred_front_matter: false,
         };
         let mut nodes: Vec<TocNode> = (0..n)
             .map(|i| node(i.checked_sub(1), at(1, i as u32)))

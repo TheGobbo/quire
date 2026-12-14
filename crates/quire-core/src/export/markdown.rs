@@ -286,18 +286,17 @@ impl<'a> MdBuildCtx<'a> {
                 if cols == 0 {
                     return Ok(());
                 }
-                if !headers.is_empty() {
-                    self.emit_table_row(headers, cols, quote_prefix)?;
-                } else {
-                    let before = self.out.len();
-                    self.out.push_str(quote_prefix);
-                    self.out.push('|');
-                    for _ in 0..cols {
-                        self.out.push_str("  |");
-                    }
-                    self.out.push('\n');
-                    self.check_out_growth(before)?;
-                }
+                let (header_row, body_rows): (&[Vec<Inline>], &[Vec<Vec<Inline>>]) =
+                    if !headers.is_empty() {
+                        (headers, rows)
+                    } else if let Some((first, rest)) = rows.split_first() {
+                        // GFM pipe tables require a header row before the delimiter line;
+                        // promote the first body row instead of fabricating an empty header row.
+                        (first.as_slice(), rest)
+                    } else {
+                        return Ok(());
+                    };
+                self.emit_table_row(header_row, cols, quote_prefix)?;
                 let sep_before = self.out.len();
                 self.out.push_str(quote_prefix);
                 self.out.push('|');
@@ -306,7 +305,7 @@ impl<'a> MdBuildCtx<'a> {
                 }
                 self.out.push('\n');
                 self.check_out_growth(sep_before)?;
-                for row in *rows {
+                for row in body_rows {
                     self.emit_table_row(row, cols, quote_prefix)?;
                 }
                 let end_before = self.out.len();
@@ -1663,5 +1662,64 @@ mod tests {
         assert_eq!(reimported.tree[1].children[1].title, "Preface");
         assert_eq!(reimported.tree[2].kind, NodeKind::BackMatter);
         assert_eq!(reimported.tree[2].title, "Sources");
+    }
+
+    #[test]
+    fn markdown_export_headerless_table_does_not_fabricate_empty_header_row() {
+        use crate::importer::{Importer, MarkdownImporter};
+
+        let mut work = Work::default();
+        work.metadata.title = "Tables".into();
+        work.tree.push(LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Data".into(),
+            blocks: vec![Block::Table {
+                headers: Vec::new(),
+                rows: vec![
+                    vec![
+                        vec![Inline::Text("Alpha".into())],
+                        vec![Inline::Text("Beta".into())],
+                    ],
+                    vec![
+                        vec![Inline::Text("Gamma".into())],
+                        vec![Inline::Text("Delta".into())],
+                    ],
+                ],
+            }],
+            children: Vec::new(),
+        });
+        let project = Project::from_work(work);
+        let exported = export_markdown(
+            &project,
+            &ExportManuscriptArgs::new(ExportManuscriptFormat::Markdown),
+        )
+        .expect("export markdown");
+        let md = String::from_utf8(exported.bytes.clone()).expect("utf8");
+        assert!(
+            !md.contains("|  |"),
+            "headerless table must not fabricate an empty header row:\n{md}"
+        );
+        assert!(
+            md.contains("| Alpha | Beta |\n| --- | --- |\n| Gamma | Delta |"),
+            "expected clean GFM table without synthetic empty header:\n{md}"
+        );
+
+        let reimported = MarkdownImporter
+            .import(&exported.bytes)
+            .expect("reimport markdown");
+        assert_eq!(
+            reimported.tree[0].blocks[0],
+            Block::Table {
+                headers: vec![
+                    vec![Inline::Text("Alpha".into())],
+                    vec![Inline::Text("Beta".into())],
+                ],
+                rows: vec![vec![
+                    vec![Inline::Text("Gamma".into())],
+                    vec![Inline::Text("Delta".into())],
+                ]],
+            }
+        );
     }
 }

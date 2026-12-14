@@ -4,6 +4,7 @@ use std::fmt::Write as _;
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
 
 use crate::diagnostics::StructuredWarning;
+use crate::error::{RangeViolation, SessionError};
 use crate::model::{
     DEFAULT_PAPER_CALIPER_MM, DuplexMode, FlipEdge, ImpositionFormat, ImpositionSpec, MarkTone,
     PageDirection, ScalingMode, SewingMarksMode, SignaturePlan,
@@ -378,6 +379,51 @@ fn clone_doc_for_pages(src: &Document, keep_page_ids: &[ObjectId]) -> Document {
     dst
 }
 
+/// Validates `signature_index` (1-based) against the total number of planned signatures,
+/// returning a structured [`RangeViolation`] when out of range.
+pub(crate) fn validate_signature_index_range(
+    num_sigs: usize,
+    signature_index: Option<usize>,
+) -> Result<(), RangeViolation> {
+    if let Some(sig_1based) = signature_index
+        && (sig_1based == 0 || sig_1based > num_sigs)
+    {
+        return Err(RangeViolation {
+            field: "signature_index".into(),
+            min: 1.0,
+            max: num_sigs as f64,
+            unit: None,
+            got: sig_1based as f64,
+        });
+    }
+    Ok(())
+}
+
+/// Validates `spec.page_range` and `signature_index` against a document's `total_pages` so
+/// session-level callers return a typed [`SessionError::OutOfRange`] on upper-bound overflow.
+pub(crate) fn check_impose_signature_index(
+    total_pages: usize,
+    spec: &ImpositionSpec,
+    signature_index: Option<usize>,
+) -> Result<(), SessionError> {
+    let logical_pages = match spec.page_range.as_deref().map(str::trim) {
+        Some(raw) if !raw.is_empty() => {
+            let selected = parse_page_range(raw, total_pages)
+                .map_err(|e| SessionError::Impose(ImposeError::InvalidOption(e)))?;
+            if selected.is_empty() {
+                return Err(SessionError::Impose(ImposeError::InvalidOption(
+                    "page_range selected 0 pages".into(),
+                )));
+            }
+            selected.len()
+        }
+        _ => total_pages,
+    };
+    let plan = plan_signatures_for_spec(logical_pages, spec);
+    let num_sigs = plan.sheets_per_sig.len().max(1);
+    validate_signature_index_range(num_sigs, signature_index).map_err(SessionError::OutOfRange)
+}
+
 fn impose_pdf_impl(
     loaded: &LoadedPdf,
     owned_doc: Option<Document>,
@@ -404,13 +450,8 @@ fn impose_pdf_impl(
     let logical_pages = selected_indices.len();
     let plan = plan_signatures_for_spec(logical_pages, spec);
     let num_sigs = plan.sheets_per_sig.len().max(1);
-    if let Some(sig_1based) = signature_index
-        && (sig_1based == 0 || sig_1based > num_sigs)
-    {
-        return Err(ImposeError::InvalidOption(format!(
-            "signature_index must be between 1 and {num_sigs} (got {sig_1based})"
-        )));
-    }
+    validate_signature_index_range(num_sigs, signature_index)
+        .map_err(|violation| ImposeError::InvalidOption(violation.to_string()))?;
 
     let raw_sides = build_sheet_sides(&plan, spec.format, spec.page_direction);
     let sides = order_sides_for_output(

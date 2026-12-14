@@ -158,9 +158,9 @@ pub const MAX_ADDED_PAGE_SOURCE_CHARS: usize = 300;
 // ---- Edit Proofing bounds (ED-10) ----
 pub const MAX_FIND_REPLACE_CHARS: usize = 4_096;
 
-// ---- Import bounds (Wave 4C) ----
+// ---- Import bounds ----
 pub const MAX_COMBINE_FILES: usize = 200;
-pub const MAX_COMBINE_INPUT_BYTES: usize = 256 * 1024 * 1024;
+pub const MAX_COMBINE_INPUT_BYTES: usize = crate::policy::MAX_ARCHIVE_TOTAL_BYTES;
 
 // ---- Split bounds ----
 pub const SPLIT_TARGET_PAGES_MIN: usize = 24;
@@ -336,6 +336,7 @@ pub struct PageDesignBounds {
 pub struct EditBounds {
     pub max_find_replace_chars: usize,
     pub max_block_bytes: usize,
+    pub max_undo_depth: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -344,6 +345,7 @@ pub struct EditBounds {
 pub struct ImportBounds {
     pub max_combine_files: usize,
     pub max_combine_input_bytes: usize,
+    pub max_preset_json_bytes: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -414,8 +416,8 @@ impl CompileLimits {
     }
 }
 
-/// Pre-compile size guards per memory profile. A page-limit override `n` raises the word guard
-/// to `n * words_per_override_page`.
+/// Pre-compile size guards per memory profile. A page-limit override `n` scales the word guard
+/// proportionally at `n * words_per_override_page`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
@@ -426,8 +428,9 @@ pub struct CompileBounds {
     pub words_per_override_page: usize,
 }
 
-/// Words per page the compile guard allows when the user overrides the page limit.
-pub const WORDS_PER_OVERRIDE_PAGE: usize = 350;
+/// Words per page the compile guard allows when the user overrides the page limit
+/// (matching every memory profile's 300 words/page baseline ratio).
+pub const WORDS_PER_OVERRIDE_PAGE: usize = 300;
 
 /// The bounds every core validator checks against.
 pub const BOUNDS: ContractBounds = ContractBounds::current();
@@ -654,10 +657,12 @@ impl ContractBounds {
             edit: EditBounds {
                 max_find_replace_chars: MAX_FIND_REPLACE_CHARS,
                 max_block_bytes: crate::edit::MAX_MARKUP_BYTES,
+                max_undo_depth: crate::policy::MAX_UNDO_DEPTH,
             },
             import: ImportBounds {
                 max_combine_files: MAX_COMBINE_FILES,
                 max_combine_input_bytes: MAX_COMBINE_INPUT_BYTES,
+                max_preset_json_bytes: crate::policy::MAX_PRESET_JSON_BYTES,
             },
             split_target_pages: IntBound {
                 min: SPLIT_TARGET_PAGES_MIN,

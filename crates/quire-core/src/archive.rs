@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Cursor, Read, Write};
 
 use serde::{Deserialize, Serialize};
@@ -6,12 +6,13 @@ use thiserror::Error;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
+use crate::diagnostics::{StructuredWarning, WarningCode};
 use crate::error::{ErrorReason, SpecError};
 use crate::images::sanitize_mime_type;
 use crate::model::{
-    AssetId, AssetStore, ImageSpec, MAX_SOURCE_PDF_BYTES, PdfProject, PdfSourceInfo, PhysicalBook,
-    Project, ProjectSource, QUIRE_VERSION, SourceKind, Work, WorkMetadata,
-    is_future_archive_version,
+    AssetId, AssetStore, Block, ImageSpec, MAX_SOURCE_PDF_BYTES, NodeId, NodeKind, PdfProject,
+    PdfSourceInfo, PhysicalBook, Project, ProjectSource, QUIRE_VERSION, SourceKind, Work,
+    WorkMetadata, is_future_archive_version,
 };
 use crate::typeset::{validate_font_container_bytes, validate_font_for_typst};
 
@@ -82,6 +83,10 @@ fn is_epub_source(kind: &SourceKind) -> bool {
     *kind == SourceKind::Epub
 }
 
+fn is_empty_merged_kinds(items: &&[(NodeId, usize, NodeKind)]) -> bool {
+    items.is_empty()
+}
+
 /// Wire manifest stored as `project.json` inside `.quire` archives.
 /// Keeps 100% backward compatibility with archives written by earlier Quire releases.
 #[derive(Serialize)]
@@ -97,6 +102,10 @@ struct ExportManifest<'a> {
     #[serde(skip_serializing_if = "AssetStore::is_empty")]
     custom_fonts: &'a AssetStore,
     image_overrides: &'a BTreeMap<AssetId, ImageSpec>,
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    excluded_node_ids: &'a BTreeSet<NodeId>,
+    #[serde(skip_serializing_if = "is_empty_merged_kinds")]
+    merged_heading_kinds: &'a [(NodeId, usize, NodeKind)],
 }
 
 #[derive(Deserialize)]
@@ -114,6 +123,17 @@ struct ImportManifest {
     custom_fonts: AssetStore,
     #[serde(default)]
     image_overrides: BTreeMap<AssetId, ImageSpec>,
+    #[serde(default)]
+    excluded_node_ids: BTreeSet<NodeId>,
+    #[serde(default)]
+    merged_heading_kinds: Vec<(NodeId, usize, NodeKind)>,
+}
+
+/// Project payload plus optional session-level structural metadata restored from a `.quire` archive.
+pub(crate) struct ImportedArchive {
+    pub(crate) project: Project,
+    pub(crate) excluded_node_ids: BTreeSet<NodeId>,
+    pub(crate) merged_heading_kinds: BTreeMap<(NodeId, usize), NodeKind>,
 }
 
 /// The one manifest field read again when the strict parse fails, so an archive from a later
@@ -154,6 +174,19 @@ pub(crate) fn export_project_archive_with_stores(
     project: &Project,
     custom_assets: &AssetStore,
     custom_fonts: &AssetStore,
+) -> Result<Vec<u8>, ArchiveError> {
+    let empty_excluded = BTreeSet::new();
+    export_project_archive_with_metadata(project, custom_assets, custom_fonts, &empty_excluded, &[])
+}
+
+/// Zero-copy archive export carrying session-level deliberate exclusions and merged-heading kind
+/// provenance alongside filtered custom assets and embedded fonts.
+pub(crate) fn export_project_archive_with_metadata(
+    project: &Project,
+    custom_assets: &AssetStore,
+    custom_fonts: &AssetStore,
+    excluded_node_ids: &BTreeSet<NodeId>,
+    merged_heading_kinds: &[(NodeId, usize, NodeKind)],
 ) -> Result<Vec<u8>, ArchiveError> {
     // Fast Deflate level 1 keeps archive exports snappy on large manifests while still compressing
     // repetitive JSON cleanly; binary assets/PDFs are stored uncompressed (`Stored`).
@@ -217,6 +250,8 @@ pub(crate) fn export_project_archive_with_stores(
         custom_assets,
         custom_fonts,
         image_overrides: &project.image_overrides,
+        excluded_node_ids,
+        merged_heading_kinds,
     };
     let manifest = serde_json::to_vec(&manifest_view)?;
     if manifest.len() > MAX_ARCHIVE_ENTRY_BYTES {
@@ -295,6 +330,14 @@ pub(crate) fn export_project_archive_with_stores(
 /// Rejects path-traversal or unexpected archive entries, enforces bounded decompression
 /// budgets, and rejects archives missing declared asset or font blobs.
 pub fn import_project_archive(bytes: &[u8]) -> Result<Project, ArchiveError> {
+    import_project_archive_with_metadata(bytes).map(|loaded| loaded.project)
+}
+
+/// Imports a portable `.quire` ZIP archive along with optional session-level structural metadata
+/// (deliberately excluded node IDs and merged-heading original `NodeKind` provenance).
+pub(crate) fn import_project_archive_with_metadata(
+    bytes: &[u8],
+) -> Result<ImportedArchive, ArchiveError> {
     let mut archive = ZipArchive::new(Cursor::new(bytes))?;
     validate_archive_entry_paths(&archive)?;
     let mut remaining_total = MAX_ARCHIVE_TOTAL_BYTES;
@@ -310,13 +353,21 @@ pub fn import_project_archive(bytes: &[u8]) -> Result<Project, ArchiveError> {
         .work
         .validate_tree_depth()
         .map_err(SpecError::Structure)?;
-    // Archives written before structured warnings stored only the message text.
+    // Archives written before structured warnings stored only the message text. Assign typed
+    // identity once at the archive load boundary for legacy PDF warnings so downstream reopen
+    // dedupe and imposition forwarding key off `WarningCode` rather than message text.
     if manifest.work.structured_import_warnings.is_empty() {
         manifest.work.structured_import_warnings = manifest
             .work
             .import_warnings
             .iter()
-            .map(|w| crate::diagnostics::StructuredWarning::general(w.clone()))
+            .map(|w| {
+                if manifest.source_kind == SourceKind::Pdf {
+                    classify_legacy_pdf_import_warning(w)
+                } else {
+                    StructuredWarning::general(w.clone())
+                }
+            })
             .collect();
     }
 
@@ -412,7 +463,80 @@ pub fn import_project_archive(bytes: &[u8]) -> Result<Project, ArchiveError> {
         }
     }
     project.prune_orphaned_occurrence_caption_overrides();
-    Ok(project)
+    let (excluded_node_ids, merged_heading_kinds) = if let Some(work) = project.work() {
+        let node_map = work.node_map();
+        let assigned: BTreeSet<NodeId> = project
+            .volumes
+            .iter()
+            .flat_map(|v| {
+                Work::expand_node_ids_with_map(&v.node_ids, &node_map)
+                    .unwrap_or_else(|_| v.node_ids.clone())
+            })
+            .collect();
+        let excluded: BTreeSet<NodeId> = manifest
+            .excluded_node_ids
+            .into_iter()
+            .filter(|id| {
+                !assigned.contains(id)
+                    && node_map
+                        .get(id)
+                        .is_some_and(|n| n.children.is_empty() || !n.blocks.is_empty())
+            })
+            .collect();
+        let merged_kinds: BTreeMap<(NodeId, usize), NodeKind> = manifest
+            .merged_heading_kinds
+            .into_iter()
+            .filter(|(nid, idx, kind)| {
+                matches!(
+                    kind,
+                    NodeKind::FrontMatter | NodeKind::Chapter | NodeKind::BackMatter
+                ) && node_map
+                    .get(nid)
+                    .and_then(|n| n.blocks.get(*idx))
+                    .is_some_and(|b| matches!(b, Block::Heading { .. }))
+            })
+            .map(|(nid, idx, kind)| ((nid, idx), kind))
+            .collect();
+        (excluded, merged_kinds)
+    } else {
+        (BTreeSet::new(), BTreeMap::new())
+    };
+    Ok(ImportedArchive {
+        project,
+        excluded_node_ids,
+        merged_heading_kinds,
+    })
+}
+
+/// Assigns typed `WarningCode` identity to legacy text-only PDF warnings loaded from archives
+/// written before `structured_import_warnings` existed.
+fn classify_legacy_pdf_import_warning(msg: &str) -> StructuredWarning {
+    if msg.starts_with("source PDF appears damaged or truncated")
+        || msg.contains("referenced a missing content object")
+        || msg.contains("undecodable content stream")
+    {
+        let page = msg
+            .strip_prefix("source PDF page ")
+            .and_then(|rest| rest.split_whitespace().next())
+            .and_then(|tok| tok.parse::<usize>().ok());
+        let missing_pages = msg
+            .find(" page(s) reference missing content objects")
+            .and_then(|pos| {
+                msg[..pos]
+                    .rsplit_once(' ')
+                    .map(|(_, n)| n)
+                    .or(Some(&msg[..pos]))
+            })
+            .and_then(|tok| tok.parse::<usize>().ok());
+        return StructuredWarning::source_pdf_damaged(page, missing_pages, msg.to_string());
+    }
+    if msg.starts_with("source PDF contains mixed page sizes") {
+        return StructuredWarning::new(WarningCode::MixedPageSizes, msg.to_string(), None);
+    }
+    if msg.starts_with("skipped unreadable embedded font") {
+        return StructuredWarning::new(WarningCode::DroppedContent, msg.to_string(), None);
+    }
+    StructuredWarning::general(msg.to_string())
 }
 
 fn validate_archive_entry_paths<R: Read + std::io::Seek>(
@@ -915,5 +1039,140 @@ mod tests {
             );
             assert_eq!(err.reason(), Some(ErrorReason::BadManifest), "case {idx}");
         }
+    }
+
+    #[test]
+    fn legacy_text_only_pdf_warnings_receive_typed_identity_at_archive_load_boundary() {
+        use crate::diagnostics::{WarningCode, WarningDetail};
+        use crate::model::PdfSourceInfo;
+
+        let pdf_bytes = b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Count 1/Kids[3 0 R]>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 420 595]>>endobj\nxref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n0000000052 00000 n \n0000000101 00000 n \ntrailer<</Size 4/Root 1 0 R>>\nstartxref\n169\n%%EOF\n".to_vec();
+        let project = Project::from_pdf(
+            "Legacy PDF".into(),
+            Vec::new(),
+            None,
+            Vec::new(),
+            PdfSourceInfo {
+                page_count: 1,
+                page_width_mm: 148.2,
+                page_height_mm: 209.9,
+                max_page_width_mm: Some(148.2),
+                max_page_height_mm: Some(209.9),
+                mixed_page_sizes: false,
+            },
+            pdf_bytes,
+        );
+        let base_zip = export_project_archive(&project).unwrap();
+        let legacy_zip = with_manifest(&base_zip, |m| {
+            m["work"]["import_warnings"] = serde_json::json!([
+                "source PDF appears damaged or truncated: missing %%EOF marker and 2 page(s) reference missing content objects (those pages will render blank)",
+                "source PDF page 4 contained 1 undecodable content stream(s) that were skipped",
+                "source PDF contains mixed page sizes (148.0–210.0 × 210.0–297.0 mm); each page will be scaled/placed individually inside its sheet cell",
+                "skipped unreadable embedded font 'Bad.ttf': invalid glyf",
+                "custom legacy advisory note"
+            ]);
+            m["work"]
+                .as_object_mut()
+                .unwrap()
+                .remove("structured_import_warnings");
+        });
+
+        let loaded = import_project_archive(&legacy_zip).expect("legacy PDF archive loads");
+        let crate::model::ProjectSource::PreTypesetPdf(pdf) = loaded.source else {
+            panic!("expected PDF project");
+        };
+        assert_eq!(pdf.import_warnings.len(), 5);
+        assert_eq!(pdf.import_warnings[0].code, WarningCode::SourcePdfDamaged);
+        assert_eq!(
+            pdf.import_warnings[0].detail,
+            Some(WarningDetail::SourcePdfDamaged {
+                page: None,
+                missing_pages: Some(2),
+            })
+        );
+        assert_eq!(pdf.import_warnings[1].code, WarningCode::SourcePdfDamaged);
+        assert_eq!(
+            pdf.import_warnings[1].detail,
+            Some(WarningDetail::SourcePdfDamaged {
+                page: Some(4),
+                missing_pages: None,
+            })
+        );
+        assert_eq!(pdf.import_warnings[2].code, WarningCode::MixedPageSizes);
+        assert_eq!(pdf.import_warnings[3].code, WarningCode::DroppedContent);
+        assert_eq!(pdf.import_warnings[4].code, WarningCode::General);
+    }
+
+    #[test]
+    fn archive_structural_metadata_roundtrips_and_omits_empty_fields() {
+        use std::collections::{BTreeMap, BTreeSet};
+        use std::io::{Cursor, Read};
+
+        use super::{export_project_archive_with_metadata, import_project_archive_with_metadata};
+
+        let work = Work {
+            metadata: WorkMetadata {
+                title: "Metadata Roundtrip".into(),
+                ..Default::default()
+            },
+            tree: vec![
+                LiteraryNode {
+                    id: NodeId(1),
+                    kind: NodeKind::Chapter,
+                    title: "Ch 1".into(),
+                    blocks: vec![
+                        Block::paragraph(vec![Inline::Text("First.".into())]),
+                        Block::heading(2, vec![Inline::Text("Epilogue".into())]),
+                        Block::paragraph(vec![Inline::Text("After.".into())]),
+                    ],
+                    children: Vec::new(),
+                },
+                LiteraryNode {
+                    id: NodeId(2),
+                    kind: NodeKind::Chapter,
+                    title: "Ch 2".into(),
+                    blocks: vec![Block::paragraph(vec![Inline::Text("Second.".into())])],
+                    children: Vec::new(),
+                },
+            ],
+            ..Default::default()
+        };
+        let mut project = Project::from_work(work);
+        project.volumes[0].node_ids = vec![NodeId(1)];
+
+        // Empty metadata must omit both JSON keys for backward compatibility.
+        let empty_zip = export_project_archive(&project).unwrap();
+        {
+            let mut reader = zip::ZipArchive::new(Cursor::new(&empty_zip)).unwrap();
+            let mut manifest = String::new();
+            reader
+                .by_name("project.json")
+                .unwrap()
+                .read_to_string(&mut manifest)
+                .unwrap();
+            assert!(!manifest.contains("excluded_node_ids"));
+            assert!(!manifest.contains("merged_heading_kinds"));
+        }
+
+        let excluded = BTreeSet::from([NodeId(2), NodeId(1), NodeId(99)]);
+        let merged_kinds = vec![
+            (NodeId(1), 1usize, NodeKind::BackMatter),
+            (NodeId(1), 0usize, NodeKind::BackMatter), // paragraph, not heading -> pruned
+            (NodeId(99), 0usize, NodeKind::Chapter),   // missing node -> pruned
+        ];
+        let zip_bytes = export_project_archive_with_metadata(
+            &project,
+            &project.custom_assets,
+            &project.custom_fonts,
+            &excluded,
+            &merged_kinds,
+        )
+        .unwrap();
+        let restored = import_project_archive_with_metadata(&zip_bytes).unwrap();
+        assert_eq!(restored.excluded_node_ids, BTreeSet::from([NodeId(2)]));
+        assert_eq!(
+            restored.merged_heading_kinds,
+            BTreeMap::from([((NodeId(1), 1usize), NodeKind::BackMatter)])
+        );
     }
 }

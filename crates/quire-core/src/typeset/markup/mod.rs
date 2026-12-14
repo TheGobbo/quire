@@ -3,7 +3,6 @@ mod craft;
 mod drop_cap;
 mod inlines;
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 
@@ -149,29 +148,46 @@ pub fn effective_chapter_break_space_mm(layout: &LayoutSpec) -> f64 {
         .max(crate::model::bounds::CHAPTER_BREAK_SPACE_FLOOR_MM)
 }
 
-/// Resolves the title, subtitle, and author line printed on a physical book's title page (`BO-C2`),
-/// matching `generate_typst_source_with_options` verbatim.
+/// Resolves the title, subtitle, and author line printed on a physical book's title page,
+/// matching `generate_typst_source_with_options` verbatim. Returns `author: None` when neither
+/// the volume nor the work metadata specifies a non-empty author so the title is never repeated.
 pub fn resolve_title_page_lines(work: &Work, book: &PhysicalBook) -> TitlePageLines {
     let author = book
         .author_line
         .as_deref()
+        .map(str::trim)
         .filter(|s| !s.is_empty())
-        .or_else(|| work.metadata.authors.first().map(String::as_str))
-        .unwrap_or(&book.title);
+        .or_else(|| {
+            work.metadata
+                .authors
+                .iter()
+                .map(|a| a.trim())
+                .find(|s| !s.is_empty())
+        })
+        .map(str::to_string);
     TitlePageLines {
         title: book.title.clone(),
         subtitle: book.subtitle.clone(),
-        author: Some(author.to_string()),
+        author,
     }
 }
-use inlines::{CODE_FIT_BINDING, emit_code_inlines, emit_inlines, escape_typst_markup_no_wrap};
+use inlines::{
+    CODE_FIT_BINDING, emit_code_inlines, emit_inlines, escape_typst_markup_no_wrap,
+    first_verse_lead_word,
+};
 pub(super) use inlines::{escape_typst_markup, escape_typst_string};
 
 /// Returns `true` when any printed heading in `book` (enabled TOC title, expanded volume
 /// chapters, or their printed top-2 ancestor containers) contains a cursive-joining script
 /// character that would break letter joining under positive Typst `tracking`.
 fn volume_has_cursive_heading(work: &Work, book: &PhysicalBook) -> bool {
-    if book.toc.enabled && book.toc.title.chars().any(is_cursive_joining_char) {
+    if book.toc.enabled
+        && book
+            .toc
+            .effective_title(work.effective_language())
+            .chars()
+            .any(is_cursive_joining_char)
+    {
         return true;
     }
     if book.node_ids.is_empty() {
@@ -242,42 +258,6 @@ pub fn generate_typst_source(
     .markup
 }
 
-/// The layout as printed against `fonts`: an optional font (monospace, chapter heading, drop cap) that
-/// the registry does not hold is dropped, so its text uses the body font and preflight reports
-/// the one cause as one structured warning, without Typst adding "unknown font family" for it.
-fn with_loaded_optional_fonts<'a>(
-    layout: &'a LayoutSpec,
-    fonts: Option<&FontRegistry>,
-) -> Cow<'a, LayoutSpec> {
-    let Some(fonts) = fonts else {
-        return Cow::Borrowed(layout);
-    };
-    let unloaded = |family: &str| !fonts.has_family(family.trim());
-    let monospace = layout.monospace_font().is_some_and(unloaded);
-    let heading = layout
-        .chapter_heading_font
-        .as_deref()
-        .is_some_and(|f| !f.trim().is_empty() && unloaded(f));
-    let drop_cap = matches!(
-        &layout.drop_cap,
-        DropCapStyle::Typographic { font_family: Some(f), .. } if unloaded(f)
-    );
-    if !(monospace || heading || drop_cap) {
-        return Cow::Borrowed(layout);
-    }
-    let mut printed = layout.clone();
-    if monospace {
-        printed.monospace_font = None;
-    }
-    if heading {
-        printed.chapter_heading_font = None;
-    }
-    if drop_cap && let DropCapStyle::Typographic { font_family, .. } = &mut printed.drop_cap {
-        *font_family = None;
-    }
-    Cow::Owned(printed)
-}
-
 /// The Typst source of a volume and the typesetting decisions made while writing it.
 pub(crate) struct VolumeSource {
     pub(crate) markup: String,
@@ -297,8 +277,8 @@ pub(crate) fn generate_typst_source_with_options(
     continued_containers: &BTreeSet<NodeId>,
     zero_heading_tracking: bool,
 ) -> VolumeSource {
-    let printed_layout = with_loaded_optional_fonts(&book.layout, fonts);
-    let l: &LayoutSpec = &printed_layout;
+    let font_stack = resolve_volume_font_stack(work, book, nodes, fonts, &[]);
+    let l: &LayoutSpec = &font_stack.printed_layout;
     let mut out = String::with_capacity(64 * 1024);
 
     let header_left = book
@@ -371,7 +351,6 @@ pub(crate) fn generate_typst_source_with_options(
         TextDirection::Rtl => "rtl",
     };
     let typst_lang = sanitize_typst_lang(work.effective_language());
-    let font_stack = resolve_volume_font_stack(work, book, nodes, fonts, &[]);
     let font_expr = build_font_list_expr_with_extras(
         &[l.font_family.trim()],
         work.effective_language(),
@@ -491,17 +470,75 @@ pub(crate) fn generate_typst_source_with_options(
 
 #let quire-is-chapter-open-page(target) = quire-has-on-page(query(<quire-chapter-top>), target)
 
-// Fits a running head on one line of its column: a slightly long head shrinks, a longer one is
-// cut at the column edge.
-#let quire-fit-head(body) = layout(region => {{
+#let quire-is-part-intro-page(target) = {{
+  let starts = query(<quire-part-intro-start>)
+  if starts.len() == 0 {{ return false }}
+  let ends = query(<quire-part-intro-end>)
+  let lo = 0
+  let hi = starts.len()
+  while lo < hi {{
+    let mid = calc.quo(lo + hi, 2)
+    if starts.at(mid).location().page() <= target {{
+      lo = mid + 1
+    }} else {{
+      hi = mid
+    }}
+  }}
+  let idx = lo - 1
+  idx >= 0 and idx < ends.len() and ends.at(idx).location().page() >= target
+}}
+
+#let quire-plain(c) = {{
+  if type(c) == str {{ c }}
+  else if c == [ ] {{ " " }}
+  else if c.has("text") {{ c.text }}
+  else if c.has("children") {{ c.children.map(quire-plain).join() }}
+  else if c.has("body") {{ quire-plain(c.body) }}
+  else {{ "" }}
+}}
+
+// Fits a running head on one line of its column: a slightly long head shrinks down to 85%;
+// a longer one is truncated with an ellipsis and records `<quire-head-truncated>`.
+#let quire-fit-head(render, body) = layout(region => {{
   set par(justify: false)
   set text(hyphenate: false)
-  let w = measure(body).width
+  let styled = render(body)
+  let w = measure(styled).width
   if w <= region.width {{
-    body
+    styled
+  }} else if w * 0.85 <= region.width {{
+    text(size: (region.width / w) * 1em, styled)
   }} else {{
-    let shrunk = text(size: calc.max(0.85, region.width / w) * 1em, body)
-    box(width: region.width, height: measure(shrunk).height, clip: true, shrunk)
+    let plain = quire-plain(body).replace("\u{{200B}}", "").trim()
+    let clusters = plain.clusters()
+    let lo = 0
+    let hi = clusters.len()
+    while lo < hi {{
+      let mid = calc.quo(lo + hi + 1, 2)
+      let cand = clusters.slice(0, mid).join() + "…"
+      if measure(text(size: 0.85em, render(cand))).width <= region.width {{
+        lo = mid
+      }} else {{
+        hi = mid - 1
+      }}
+    }}
+    let cut = lo
+    if cut < clusters.len() and cut > 4 {{
+      let sp = cut
+      while sp > calc.quo(cut, 2) and clusters.at(sp - 1) != " " {{
+        sp -= 1
+      }}
+      if sp > calc.quo(cut, 2) {{
+        cut = sp
+      }}
+    }}
+    let trim-tail = (" ", ",", ":", ";", "-", "·", "\u{{2013}}", "\u{{2014}}")
+    while cut > 0 and trim-tail.contains(clusters.at(cut - 1)) {{
+      cut -= 1
+    }}
+    let prefix = clusters.slice(0, cut).join()
+    let truncated = text(size: 0.85em, render(prefix + "…"))
+    [#metadata(plain) <quire-head-truncated>#truncated]
   }}
 }})
 
@@ -545,12 +582,15 @@ pub(crate) fn generate_typst_source_with_options(
 {heading_rules}
 
 // Lightweight horizontal ruby (furigana) helper with zero context/layout passes.
-#let quire-ruby(base, rt) = box(baseline: 0.28em)[
+// Fixing the outer box to `1em` height with `baseline: 0.28em` matches normal body line edges
+// (`top-edge: 0.72em`, `bottom-edge: -0.28em`) while a zero-height upper slot sets the reading
+// in the leading gap so ruby annotations never inflate line height or make line spacing uneven.
+#let quire-ruby(base, rt) = box(height: 1em, baseline: 0.28em)[
   #set text(hyphenate: false)
   #stack(
     dir: ttb,
-    spacing: 0.05em,
-    align(center)[#text(size: 0.46em, top-edge: "ascender", bottom-edge: "baseline")[#rt]],
+    spacing: 0pt,
+    box(height: 0pt, align(bottom + center, move(dy: -0.04em)[#text(size: 0.44em, top-edge: "ascender", bottom-edge: "baseline")[#rt]])),
     align(center)[#base],
   )
 ]
@@ -558,8 +598,9 @@ pub(crate) fn generate_typst_source_with_options(
 // Drop cap beside the opening lines. A typographic cap is sized from the measured height of
 // `H` in its own font so its capital height spans exactly from the cap line of the first line
 // to the baseline of the last; an image cap fills the same lines from the first line's top.
-// Each line is filled word by word to the narrowed measure, so lines never rewrap beside the
-// cap. `lead` styles the first `lead-words` words, or the first line when `lead-words` is 0.
+// Each line is filled token by token to the narrowed measure, so lines never rewrap beside the
+// cap. `lead` styles the first `lead-words` tokens, or the first line when `lead-words` is 0.
+// Each token is `(plain, [markup], space-before, [footnote])`.
 #let quire-dropcap(cap, lines: 3, gap: 2mm, lead: none, lead-words: 0, tokens) = layout(avail => {{
   let span = {leading}pt * (lines - 1)
   let cap-box = if type(cap) == dictionary {{
@@ -574,8 +615,8 @@ pub(crate) fn generate_typst_source_with_options(
   let cap-w = measure(cap-box).width
   let narrow-w = calc.max(12pt, avail.width - cap-w - gap)
   let styled(i, row) = lead != none and (if lead-words > 0 {{ i < lead-words }} else {{ row == 0 }})
-  let plain(i, row) = if styled(i, row) {{ lead(tokens.at(i).at(0)) }} else {{ tokens.at(i).at(0) }}
-  let shown(i, row) = if styled(i, row) {{ lead(tokens.at(i).at(1)) }} else {{ tokens.at(i).at(1) }}
+  let body-of(i, row) = if styled(i, row) {{ lead(tokens.at(i).at(1)) }} else {{ tokens.at(i).at(1) }}
+  let shown(i, row) = body-of(i, row) + tokens.at(i).at(3)
   let wrapped = ()
   let idx = 0
   for row in range(lines) {{
@@ -585,7 +626,7 @@ pub(crate) fn generate_typst_source_with_options(
       idx += 1
       continue
     }}
-    let cur-plain = plain(idx, row)
+    let cur-meas = body-of(idx, row)
     let cur-content = shown(idx, row)
     let hard-break = false
     idx += 1
@@ -595,10 +636,12 @@ pub(crate) fn generate_typst_source_with_options(
         idx += 1
         break
       }}
-      let cand-plain = cur-plain + " " + plain(idx, row)
-      if measure(cand-plain).width <= narrow-w {{
-        cur-plain = cand-plain
-        cur-content = [#cur-content #shown(idx, row)]
+      let sp = tokens.at(idx).at(2)
+      let next-meas = body-of(idx, row)
+      let cand-meas = if sp {{ [#cur-meas #next-meas] }} else {{ [#cur-meas#next-meas] }}
+      if measure(cand-meas).width <= narrow-w {{
+        cur-meas = cand-meas
+        cur-content = if sp {{ [#cur-content #shown(idx, row)] }} else {{ [#cur-content#shown(idx, row)] }}
         idx += 1
       }} else {{
         break
@@ -635,7 +678,7 @@ pub(crate) fn generate_typst_source_with_options(
         rest-content = rest-content + linebreak()
         need-space = false
       }} else {{
-        if need-space {{
+        if need-space and tokens.at(i).at(2) {{
           rest-content = rest-content + [ ] + shown(i, -1)
         }} else {{
           rest-content = rest-content + shown(i, -1)
@@ -647,14 +690,16 @@ pub(crate) fn generate_typst_source_with_options(
   }}
 }})
 
-// Opening paragraph whose first words are set by `lead`: the first `words` words, or with
-// `words: 0` as many as fit the first line, which then ends at the column edge.
+// Opening paragraph whose first words are set by `lead`: the first `words` tokens, or with
+// `words: 0` as many styled tokens as fit the first line, which then ends at the column edge.
 #let quire-lead-in(lead, words: 0, tokens) = layout(avail => {{
   let n = words
   if n == 0 {{
     let line = none
     while n < tokens.len() and tokens.at(n) != none {{
-      let cand = if line == none {{ lead(tokens.at(n).at(0)) }} else {{ line + " " + lead(tokens.at(n).at(0)) }}
+      let tok = tokens.at(n)
+      let item = lead(tok.at(1))
+      let cand = if line == none {{ item }} else if tok.at(2) {{ [#line #item] }} else {{ [#line#item] }}
       if line != none and measure(cand).width > avail.width {{ break }}
       line = cand
       n += 1
@@ -669,8 +714,8 @@ pub(crate) fn generate_typst_source_with_options(
       need-space = false
       continue
     }}
-    if need-space {{ body = body + [ ] }}
-    body = body + if i < n {{ lead(tok.at(1)) }} else {{ tok.at(1) }}
+    if need-space and tok.at(2) {{ body = body + [ ] }}
+    body = body + (if i < n {{ lead(tok.at(1)) }} else {{ tok.at(1) }}) + tok.at(3)
     need-space = true
     if words == 0 and i + 1 == n and n < tokens.len() and tokens.at(n) != none {{
       body = body + linebreak(justify: {justify})
@@ -737,7 +782,7 @@ pub(crate) fn generate_typst_source_with_options(
         }
         for page in &l.added_pages {
             if page.enabled && page.position == pos {
-                emit_added_page(out, page, *emitted, l, prepared_assets);
+                emit_added_page(out, page, &book.title, *emitted, l, prepared_assets);
                 *emitted = true;
             }
         }
@@ -769,6 +814,7 @@ pub(crate) fn generate_typst_source_with_options(
     );
 
     if book.toc.enabled {
+        let toc_title = book.toc.effective_title(work.effective_language());
         if emitted_any_body {
             emit_recto_break(&mut out);
         }
@@ -777,9 +823,9 @@ pub(crate) fn generate_typst_source_with_options(
         let _ = writeln!(
             out,
             "#metadata((kind: \"contents-page\", title: \"{}\")) <quire-marker>",
-            escape_typst_string(&book.toc.title),
+            escape_typst_string(toc_title),
         );
-        emit_toc(&mut out, &book.toc, max_container_depth > 0);
+        emit_toc(&mut out, &book.toc, toc_title, max_container_depth > 0);
         out.push_str("#metadata(true) <quire-toc-end>\n");
         emitted_any_body = true;
     }
@@ -882,6 +928,9 @@ pub(crate) fn generate_typst_source_with_options(
             let _ = writeln!(prelude, "#metadata({value}) <{PART_TITLE_LABEL}>");
             marked_part = Some(part);
         }
+        if is_self_container {
+            prelude.push_str("#metadata(true) <quire-part-intro-start>\n");
+        }
         active_ancestors = ancestors;
         let label = (node.kind == NodeKind::Chapter && !is_self_container)
             .then(|| ordinals.get(&node.id))
@@ -905,6 +954,9 @@ pub(crate) fn generate_typst_source_with_options(
             &opening,
             label.as_deref(),
         );
+        if is_self_container {
+            out.push_str("#metadata(true) <quire-part-intro-end>\n");
+        }
         emitted_any_body = true;
     }
 
@@ -941,7 +993,30 @@ pub(super) fn emit_title_page(
         );
     } else {
         let lines = resolve_title_page_lines(work, book);
-        let author = lines.author.as_deref().unwrap_or(&book.title);
+        let subtitle = lines
+            .subtitle
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| {
+                format!(
+                    "\n  #v(4mm)\n  #text(size: 12pt)[{}]",
+                    escape_typst_markup(s)
+                )
+            })
+            .unwrap_or_default();
+        let author = lines
+            .author
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|a| {
+                format!(
+                    "\n  #v(12mm)\n  #text(size: 11pt, style: \"italic\")[{}]",
+                    escape_typst_markup(a)
+                )
+            })
+            .unwrap_or_default();
         let _ = writeln!(
             out,
             r#"#metadata(true) <quire-title-page>
@@ -949,19 +1024,10 @@ pub(super) fn emit_title_page(
 #align(center + horizon)[
   #set text(hyphenate: false)
   #set par(justify: false, first-line-indent: 0pt)
-  #text(size: 20pt)[{title}]
-  {subtitle}
-  #v(12mm)
-  #text(size: 11pt, style: "italic")[{author}]
+  #text(size: 20pt)[{title}]{subtitle}{author}
 ]
 "#,
             title = escape_typst_markup(&lines.title),
-            subtitle = lines
-                .subtitle
-                .as_deref()
-                .map(|s| format!("#v(4mm)\n  #text(size: 12pt)[{}]", escape_typst_markup(s)))
-                .unwrap_or_default(),
-            author = escape_typst_markup(author),
         );
     }
 }
@@ -1026,6 +1092,7 @@ fn escape_typst_multiline(raw: &str) -> String {
 pub(super) fn emit_added_page(
     out: &mut String,
     page: &AddedPage,
+    book_title: &str,
     after_preceding_content: bool,
     layout: &LayoutSpec,
     prepared_assets: &HashMap<AssetId, PreparedAsset>,
@@ -1099,7 +1166,11 @@ pub(super) fn emit_added_page(
 
     match page.kind {
         AddedPageKind::HalfTitle => {
-            let title_str = heading_opt.or(text_opt).unwrap_or(page.name.as_str());
+            let book_title_opt = Some(book_title.trim()).filter(|s| !s.is_empty());
+            let title_str = heading_opt
+                .or(text_opt)
+                .or(book_title_opt)
+                .unwrap_or(page.name.as_str());
             let _ = writeln!(
                 out,
                 r#"#block(width: 100%, height: 100%, breakable: false)[
@@ -1261,8 +1332,13 @@ fn emit_recto_break(out: &mut String) {
     out.push_str("#metadata(\"end\") <quire-bg>\n");
 }
 
-fn emit_toc(out: &mut String, toc: &crate::model::TocConfig, has_containers: bool) {
-    let title = escape_typst_markup(&toc.title);
+fn emit_toc(
+    out: &mut String,
+    toc: &crate::model::TocConfig,
+    toc_title: &str,
+    has_containers: bool,
+) {
+    let title = escape_typst_markup(toc_title);
     let depth = toc.depth.clamp(1, 3);
     let bold_l1 = if has_containers && depth >= 2 {
         "  #show outline.entry.where(level: 1): set text(weight: \"bold\")\n"
@@ -1385,13 +1461,12 @@ fn build_header_snippet(
     if let Some(paint) = accent_paint(l, l.accent_targets.running_head) {
         style.push(format!("fill: {paint}"));
     }
-    let head = |body: &str| {
-        format!(
-            "quire-fit-head(text({})[#{}])",
-            style.join(", "),
-            case_expr(l.running_head_case, small_caps, body)
-        )
-    };
+    let render_fn = format!(
+        "(s => text({})[#{}])",
+        style.join(", "),
+        case_expr(l.running_head_case, small_caps, "s")
+    );
+    let head = |body: &str| format!("quire-fit-head({render_fn}, {body})");
     let verso = head(&format!("[{left_txt}]"));
     let recto = head("title");
     let recto_title = match l.running_head_recto {
@@ -1410,6 +1485,17 @@ fn build_header_snippet(
       let title = if ci < 0 {{ [{right_txt}] }} else if part == none {{ ch.at(ci).body }} else {{ [#part · #ch.at(ci).body] }}"
         ),
     };
+    let suppress_part_intro_guard = if l.running_head_recto == RunningHeadRecto::PartAndChapter {
+        if l.page_number_position == PageNumberPosition::TopOuter {
+            format!(
+                "if quire-is-part-intro-page(pg) {{ set text(size: 8.5pt); if calc.even(p) {{ align({even_outer})[#p] }} else {{ align({odd_outer})[#p] }}; return }}\n    "
+            )
+        } else {
+            "if quire-is-part-intro-page(pg) { return }\n    ".to_string()
+        }
+    } else {
+        String::new()
+    };
 
     if l.page_number_position == PageNumberPosition::TopOuter {
         // In Typst, `grid` places column 0 on the start edge (left in LTR text, right in RTL text).
@@ -1426,7 +1512,7 @@ fn build_header_snippet(
             format!("grid(columns: (1fr, auto), align({odd_inner})[#{recto}], [#p])")
         };
         format!(
-            r#"set text(size: {size}pt)
+            r#"{suppress_part_intro_guard}set text(size: {size}pt)
     if calc.even(p) {{
       {even_row}
     }} else {{
@@ -1436,7 +1522,7 @@ fn build_header_snippet(
         )
     } else {
         format!(
-            r#"set text(size: {size}pt)
+            r#"{suppress_part_intro_guard}set text(size: {size}pt)
     if calc.even(p) {{
       align({even_outer})[#{verso}]
     }} else {{
@@ -2158,15 +2244,21 @@ fn emit_line_block(
         let mut spaced = space_preserving_line(&line, keep_inner_runs);
         let indent = take_line_indent(&mut spaced);
         let mut rendered = String::new();
-        let unbroken = match kind {
+        let (unbroken_exprs, lead_expr, lead_piece_expr) = match kind {
             LineSet::Preformatted => {
-                let line = emit_code_inlines(&mut rendered, &spaced, fit_check_chars);
-                checks_fit |= line.checks_fit;
-                line.longest_unbroken
+                let code_line = emit_code_inlines(&mut rendered, &spaced, fit_check_chars);
+                checks_fit |= code_line.checks_fit;
+                (
+                    code_line.unbroken_exprs,
+                    code_line.lead_expr,
+                    code_line.lead_piece_expr,
+                )
             }
             LineSet::Verse => {
                 emit_inlines(&mut rendered, &spaced);
-                String::new()
+                let lead = first_verse_lead_word(&spaced)
+                    .map(|w| format!("\"{}\"", escape_typst_string(&w)));
+                (Vec::new(), lead, None)
             }
         };
         if !indent.is_empty() {
@@ -2174,12 +2266,17 @@ fn emit_line_block(
                 escape_typst_markup_no_wrap(&indent)
             } else {
                 indented_turnovers = true;
-                let unbroken = if unbroken.is_empty() {
-                    String::new()
-                } else {
-                    format!(", unbroken: \"{}\"", escape_typst_string(&unbroken))
-                };
-                format!("#{TURNOVER_BINDING}(\"{indent}\"{unbroken})[{rendered}]")
+                let mut extra = String::new();
+                if !unbroken_exprs.is_empty() {
+                    let _ = write!(extra, ", unbroken: ({},)", unbroken_exprs.join(", "));
+                }
+                if let Some(ref lead) = lead_expr {
+                    let _ = write!(extra, ", lead: {lead}");
+                }
+                if let Some(ref piece) = lead_piece_expr {
+                    let _ = write!(extra, ", lead-piece: {piece}");
+                }
+                format!("#{TURNOVER_BINDING}(\"{indent}\"{extra})[{rendered}]")
             };
         }
         if rendered.is_empty() {
@@ -2210,15 +2307,15 @@ fn emit_line_block(
     }
     if indented_turnovers {
         // An indented line turns over under its own text, `hanging` further in, measured in the
-        // font that sets it. A deep indent hangs no further than a share of the column, and no
-        // further than leaves room for the line's longest unbreakable stretch, so turnovers keep
-        // a readable measure and text that fits the column never runs past it; a stretch wider
-        // than a line breaks anyway (`CODE_FIT_BINDING`). The hang never drops below the one an
-        // unindented line gets.
+        // font that sets it. On line 1, a deep U+00A0 indent glued to a wide leading stretch is
+        // clamped so line 1 stays inside the column without overflowing; on turnovers, every
+        // candidate stretch (fixed or fit-checked) is measured so a broken overlong run never
+        // masks a narrower unbreakable stretch, and the hang never drops below the unindented
+        // floor or exceeds a readable share of the column.
         let cap_pt = column_pt * TURNOVER_MAX_COLUMN_SHARE;
         let _ = writeln!(
             out,
-            "#let {TURNOVER_BINDING}(indent, unbroken: \"\", body) = context {{ let floor = {hanging}.to-absolute(); let wide = measure(unbroken).width; let room = if wide > {column_pt:.3}pt - floor {{ {column_pt:.3}pt }} else {{ {column_pt:.3}pt - wide }}; let hang = calc.min(measure(indent).width + floor, {cap_pt:.3}pt, calc.max(room, floor)); set par(hanging-indent: hang); indent; body }}\n"
+            "#let {TURNOVER_BINDING}(indent, unbroken: (), lead: \"\", lead-piece: \"\", body) = context {{ let col = {column_pt:.3}pt; let floor = {hanging}.to-absolute(); let ind-w = measure(indent).width; let lead-w = measure(lead).width; let eff-lead = if lead-w > col - floor and lead-piece != \"\" {{ measure(lead-piece).width }} else {{ lead-w }}; let ind-fits = ind-w <= col and (eff-lead == 0pt or ind-w + eff-lead <= col); let sp = measure(\"\\u{{00A0}}\").width; let keep = if ind-fits {{ -1 }} else if sp > 0pt {{ calc.min(indent.clusters().len(), calc.max(0, calc.floor((col - eff-lead) / sp))) }} else {{ 0 }}; let eff-ind = if ind-fits {{ ind-w }} else {{ sp * keep }}; let wide = 0pt; for s in unbroken {{ let w = if type(s) == array {{ let full = measure(s.at(0)).width; if full > col - floor {{ measure(s.at(1)).width }} else {{ full }} }} else {{ measure(s).width }}; if w > wide {{ wide = w }} }}; let room = if wide > col - floor {{ col }} else {{ col - wide }}; let hang = calc.min(eff-ind + floor, {cap_pt:.3}pt, calc.max(room, floor)); set par(hanging-indent: hang); if ind-fits {{ indent }} else if keep > 0 {{ \"\\u{{00A0}}\" * keep }}; body }}\n"
         );
     }
     out.push_str(&lines);
@@ -2241,20 +2338,42 @@ const QUOTE_PAD_START_MM: f64 = 8.0;
 const QUOTE_PAD_END_MM: f64 = 4.0;
 
 /// Width of the text column `quote_depth` blockquotes deep.
-fn line_column_pt(layout: &LayoutSpec, quote_depth: usize) -> f64 {
+pub(super) fn line_column_pt(layout: &LayoutSpec, quote_depth: usize) -> f64 {
     let column_mm =
         body_width_mm(layout) - (QUOTE_PAD_START_MM + QUOTE_PAD_END_MM) * quote_depth as f64;
     column_mm.max(10.0) * MM_TO_PT
 }
 
-/// Removes the no-break spaces that indent a line (`space_preserving_line` output) from its first
-/// text run and returns them.
+/// Removes the no-break spaces that indent a line (`space_preserving_line` output) from its
+/// leading text runs, peeling through outer `Emphasis` / `Strong` wrappers so styled indented
+/// lines hang under their own indent rather than falling back to the block margin.
 fn take_line_indent(line: &mut [Inline]) -> String {
-    let Some(Inline::Text(first)) = line.first_mut() else {
-        return String::new();
-    };
-    let end = first.find(|c| c != '\u{00A0}').unwrap_or(first.len());
-    first.drain(..end).collect()
+    fn peel(inlines: &mut [Inline], out: &mut String) -> bool {
+        for inline in inlines {
+            match inline {
+                Inline::Text(text) => {
+                    let end = text.find(|c| c != '\u{00A0}').unwrap_or(text.len());
+                    if end > 0 {
+                        out.push_str(&text[..end]);
+                        text.drain(..end);
+                    }
+                    if !text.is_empty() {
+                        return true;
+                    }
+                }
+                Inline::Emphasis(children) | Inline::Strong(children) => {
+                    if peel(children, out) {
+                        return true;
+                    }
+                }
+                _ => return true,
+            }
+        }
+        false
+    }
+    let mut out = String::new();
+    peel(line, &mut out);
+    out
 }
 
 /// Rewrites the spaces of one line so Typst keeps their width. Code (`keep_inner_runs`): every
@@ -2344,7 +2463,12 @@ fn emit_image_block(
         .filter(|c| !c.trim().is_empty());
     let caption_markup: Option<String> = if caption_plain.is_some() {
         match caption {
-            Some(Caption::Text(c)) => Some(escape_typst_markup(c)),
+            Some(Caption::Text(c)) => Some(
+                c.split('\n')
+                    .map(escape_typst_markup)
+                    .collect::<Vec<_>>()
+                    .join("#linebreak()"),
+            ),
             Some(Caption::Paired(inlines)) => {
                 let mut buf = String::new();
                 emit_inlines(&mut buf, inlines);

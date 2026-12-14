@@ -12,7 +12,7 @@ use crate::edit::{
     BlockAlignPatch, ChapterView, EditBlockError, EditBlockResult, ReadChapterOptions,
     ReplaceOptions, ReplaceReport, SampleWindow, SmartTypographyOptions, TextFormat,
     TypographyCleanReport, apply_smart_typography, delete_blocks, detect_boilerplate,
-    edit_block_text_with_detail, read_chapter_with, replace_text,
+    edit_block_text_with_detail, read_chapter_with, replace_text_with_archive_overhead,
 };
 use crate::error::{RangeUnit, SessionError};
 use crate::images::{
@@ -35,12 +35,15 @@ use crate::model::{
     is_cjk_traditionally_vertical_language, is_rtl_language,
 };
 use crate::structure::{
-    PhysicalSplitSpec, SplitPreviewReport, VolumeEstimate, auto_split_physical_books,
-    build_book_pages_sequence, build_compiled_toc_preview, estimate_volume_pagination,
-    group_literary_nodes, merge_literary_with_previous, preceding_leaf_sibling_id,
-    preview_auto_splits_from_table, preview_explicit_splits_from_table,
-    set_physical_splits_with_pattern, split_literary_at_heading, summarize_volumes,
-    unassigned_non_boilerplate_nodes, ungroup_literary_node, update_node_metadata,
+    PhysicalSplitSpec, SplitPreviewReport, VolumeEstimate,
+    auto_split_physical_books_with_exclusions, build_book_pages_sequence,
+    build_compiled_toc_preview, estimate_volume_pagination, group_literary_nodes,
+    merge_literary_with_previous, preceding_leaf_sibling_id,
+    preview_auto_splits_from_table_with_exclusions,
+    preview_explicit_splits_from_table_with_exclusions,
+    set_physical_splits_with_pattern_and_exclusions, split_literary_at_heading_with_kind,
+    summarize_volumes, unassigned_non_boilerplate_nodes_excluding, ungroup_literary_node,
+    update_node_metadata,
 };
 use crate::trace::Stopwatch;
 use crate::typeset::{
@@ -102,8 +105,8 @@ impl QuireSession {
                     loaded_font_families: self.fonts.families(),
                     undo_depth: self.undo_stack.len(),
                     redo_depth: self.redo_stack.len(),
-                    undo_scope: self.undo_stack.back().map(|s| s.scope.clone()),
-                    redo_scope: self.redo_stack.back().map(|s| s.scope.clone()),
+                    undo_scope: self.undo_stack.back().map(|e| e.snap.scope.clone()),
+                    redo_scope: self.redo_stack.back().map(|e| e.snap.scope.clone()),
                     volumes: summarize_volumes(project),
                     boilerplate_candidates: Vec::new(),
                     import_warnings: pdf
@@ -130,7 +133,8 @@ impl QuireSession {
                     &work.tree[tree_offset..slice_end]
                 };
 
-                let unassigned = unassigned_non_boilerplate_nodes(project);
+                let unassigned =
+                    unassigned_non_boilerplate_nodes_excluding(project, &self.excluded_node_ids);
                 if !unassigned.is_empty() {
                     structured_warnings.push(StructuredWarning::unassigned_chapters(
                         unassigned.len(),
@@ -185,14 +189,14 @@ impl QuireSession {
 
                 let resolved_titles = work.resolved_titles();
                 let node_map = work.node_map();
-                let included_ids: HashSet<NodeId> = project
-                    .volumes
-                    .iter()
-                    .flat_map(|v| {
-                        Work::expand_node_ids_with_map(&v.node_ids, &node_map)
-                            .unwrap_or_else(|_| v.node_ids.clone())
-                    })
-                    .collect();
+                let mut owner_volumes: HashMap<NodeId, u32> = HashMap::new();
+                for v in &project.volumes {
+                    let expanded = Work::expand_node_ids_with_map(&v.node_ids, &node_map)
+                        .unwrap_or_else(|_| v.node_ids.clone());
+                    for id in expanded {
+                        owner_volumes.entry(id).or_insert(v.id);
+                    }
+                }
                 let preceding_top = if tree_offset > 0 && tree_offset <= total_top {
                     work.tree.get(tree_offset - 1)
                 } else {
@@ -218,8 +222,8 @@ impl QuireSession {
                     loaded_font_families: self.fonts.families(),
                     undo_depth: self.undo_stack.len(),
                     redo_depth: self.redo_stack.len(),
-                    undo_scope: self.undo_stack.back().map(|s| s.scope.clone()),
-                    redo_scope: self.redo_stack.back().map(|s| s.scope.clone()),
+                    undo_scope: self.undo_stack.back().map(|e| e.snap.scope.clone()),
+                    redo_scope: self.redo_stack.back().map(|e| e.snap.scope.clone()),
                     volumes: summarize_volumes(project),
                     boilerplate_candidates: detect_boilerplate(work),
                     import_warnings,
@@ -227,7 +231,12 @@ impl QuireSession {
                     warnings,
                     structured_warnings,
                     tree_truncated: slice_end < total_top,
-                    tree: summarize_siblings(slice, preceding_top, &included_ids, &resolved_titles),
+                    tree: summarize_siblings(
+                        slice,
+                        preceding_top,
+                        &owner_volumes,
+                        &resolved_titles,
+                    ),
                     structure_decision: work.structure_decision.as_deref().cloned(),
                     state_version: self.state_version,
                     bounds: ContractBounds::current(),
@@ -565,6 +574,8 @@ impl QuireSession {
     ) -> Result<(), SessionError> {
         let sw = Stopwatch::start();
         let mut snap = None;
+        let prev_excluded = self.excluded_node_ids.clone();
+        let prev_merged_kinds = self.merged_heading_kinds.clone();
         let mut metadata_changed = false;
         let mut exclusion_changed = false;
         let exclusion_only = title.is_none() && kind.is_none();
@@ -619,10 +630,12 @@ impl QuireSession {
                     s.scope = HistoryScope::default();
                     s.tree = TreeSnapshot::Unchanged;
                 }
-                self.push_snapshot(s);
+                self.push_snapshot_with_meta(s, prev_excluded, prev_merged_kinds);
             } else if res.is_err() && metadata_changed {
                 // The exclusion step validates before it mutates, so only the node's own
                 // metadata needs restoring, and no cache saw the change.
+                self.excluded_node_ids = prev_excluded;
+                self.merged_heading_kinds = prev_merged_kinds;
                 let _ = self.apply_snapshot_to_project(s);
             }
         }
@@ -699,11 +712,13 @@ impl QuireSession {
                 for (idx, vol) in project.volumes.iter_mut().enumerate() {
                     vol.id = (idx + 1) as u32;
                 }
+                self.excluded_node_ids.insert(node_id);
                 self.invalidate_compiled_all();
             } else {
                 let vol = &mut project.volumes[v_idx];
                 vol.node_ids = vol_leaves[v_idx].clone();
                 let vid = vol.id;
+                self.excluded_node_ids.insert(node_id);
                 self.invalidate_compiled_volume(vid);
             }
         } else {
@@ -729,6 +744,7 @@ impl QuireSession {
             let vol = &mut project.volumes[dest_idx];
             vol.node_ids = next_ids;
             let vid = vol.id;
+            self.excluded_node_ids.remove(&node_id);
             self.invalidate_compiled_volume(vid);
         }
         // Moving a chapter can change which volume opens a Volume/Part in a neighbour.
@@ -745,6 +761,8 @@ impl QuireSession {
     ) -> Result<LiteraryMergeReport, SessionError> {
         let sw = Stopwatch::start();
         let mut snap = None;
+        let prev_excluded = self.excluded_node_ids.clone();
+        let prev_merged_kinds = self.merged_heading_kinds.clone();
         let res = (|| {
             self.require_editable_work("merge_literary_with_previous")?;
             {
@@ -757,19 +775,30 @@ impl QuireSession {
                 }
                 if let Some(prev_id) = preceding_leaf_sibling_id(work, node_id) {
                     let node_map = work.node_map();
-                    let included: HashSet<NodeId> = project
-                        .volumes
-                        .iter()
-                        .flat_map(|v| {
-                            Work::expand_node_ids_with_map(&v.node_ids, &node_map)
-                                .unwrap_or_else(|_| v.node_ids.clone())
-                        })
-                        .collect();
-                    if included.contains(&node_id) != included.contains(&prev_id) {
-                        return Err(SessionError::InvalidInput(
-                            "cannot merge an included chapter with an excluded chapter; include or exclude both chapters first"
-                                .into(),
-                        ));
+                    let mut owner_volumes: HashMap<NodeId, u32> = HashMap::new();
+                    for v in &project.volumes {
+                        let expanded = Work::expand_node_ids_with_map(&v.node_ids, &node_map)
+                            .unwrap_or_else(|_| v.node_ids.clone());
+                        for id in expanded {
+                            owner_volumes.entry(id).or_insert(v.id);
+                        }
+                    }
+                    let node_vol = owner_volumes.get(&node_id).copied();
+                    let prev_vol = owner_volumes.get(&prev_id).copied();
+                    match (prev_vol, node_vol) {
+                        (Some(pv), Some(nv)) if pv != nv => {
+                            return Err(SessionError::InvalidInput(format!(
+                                "cannot merge node {} across physical book boundaries (belongs to volume {nv}, preceding chapter belongs to volume {pv}); adjust physical book splits first",
+                                node_id.0
+                            )));
+                        }
+                        (Some(_), None) | (None, Some(_)) => {
+                            return Err(SessionError::InvalidInput(
+                                "cannot merge an included chapter with an excluded chapter; include or exclude both chapters first"
+                                    .into(),
+                            ));
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -843,6 +872,22 @@ impl QuireSession {
                 spec.occurrence_caption_overrides = next;
             }
 
+            self.excluded_node_ids.remove(&node_id);
+            if !self.merged_heading_kinds.is_empty() || delta.heading_block_index.is_some() {
+                let mut next_kinds = BTreeMap::new();
+                for ((nid, idx), kind) in std::mem::take(&mut self.merged_heading_kinds) {
+                    if nid == node_id {
+                        next_kinds.insert((target_id, idx.saturating_add(delta.block_shift)), kind);
+                    } else {
+                        next_kinds.insert((nid, idx), kind);
+                    }
+                }
+                if let Some(heading_idx) = delta.heading_block_index {
+                    next_kinds.insert((target_id, heading_idx), delta.merged_kind);
+                }
+                self.merged_heading_kinds = next_kinds;
+            }
+
             self.invalidate_compiled_all();
             Ok(LiteraryMergeReport {
                 merged_node_id: node_id,
@@ -854,7 +899,7 @@ impl QuireSession {
             && let Some(mut s) = snap
         {
             s.scope = HistoryScope::nodes(vec![rep.target_node_id, rep.merged_node_id]);
-            self.push_snapshot(s);
+            self.push_snapshot_with_meta(s, prev_excluded, prev_merged_kinds);
         }
         self.record_result("merge_literary_with_previous", &sw, res, |rep| {
             format!(
@@ -874,6 +919,12 @@ impl QuireSession {
     ) -> Result<LiterarySplitReport, SessionError> {
         let sw = Stopwatch::start();
         let mut snap = None;
+        let prev_excluded = self.excluded_node_ids.clone();
+        let prev_merged_kinds = self.merged_heading_kinds.clone();
+        let recorded_kind = self
+            .merged_heading_kinds
+            .get(&(node_id, block_index))
+            .copied();
         let res = (|| {
             self.require_editable_work("split_literary_at_heading")?;
             if self
@@ -921,7 +972,12 @@ impl QuireSession {
                         .max(max_vol_ref.saturating_add(1)),
                 );
             }
-            let delta = match split_literary_at_heading(work, node_id, block_index) {
+            let delta = match split_literary_at_heading_with_kind(
+                work,
+                node_id,
+                block_index,
+                recorded_kind,
+            ) {
                 Ok(d) => d,
                 Err(msg) => {
                     work.next_node_id = prev_next_node_id;
@@ -976,6 +1032,24 @@ impl QuireSession {
                 spec.occurrence_caption_overrides = next;
             }
 
+            if self.excluded_node_ids.contains(&node_id) {
+                self.excluded_node_ids.insert(new_id);
+            }
+            if !self.merged_heading_kinds.is_empty() {
+                let mut next_kinds = BTreeMap::new();
+                for ((nid, idx), kind) in std::mem::take(&mut self.merged_heading_kinds) {
+                    if nid != node_id || idx < block_index {
+                        next_kinds.insert((nid, idx), kind);
+                    } else if idx > block_index {
+                        next_kinds.insert(
+                            (new_id, idx - block_index - 1 + delta.footnote_prefix_blocks),
+                            kind,
+                        );
+                    }
+                }
+                self.merged_heading_kinds = next_kinds;
+            }
+
             self.invalidate_compiled_all();
             Ok(LiterarySplitReport {
                 original_node_id: node_id,
@@ -987,7 +1061,7 @@ impl QuireSession {
             && let Some(mut s) = snap
         {
             s.scope = HistoryScope::nodes(vec![rep.original_node_id, rep.created_node_id]);
-            self.push_snapshot(s);
+            self.push_snapshot_with_meta(s, prev_excluded, prev_merged_kinds);
         }
         self.record_result("split_literary_at_heading", &sw, res, |rep| {
             format!(
@@ -1012,6 +1086,8 @@ impl QuireSession {
     ) -> Result<Vec<VolumeEstimate>, SessionError> {
         let sw = Stopwatch::start();
         let mut snap = None;
+        let prev_excluded = self.excluded_node_ids.clone();
+        let prev_merged_kinds = self.merged_heading_kinds.clone();
         let mut changed = false;
         let res = (|| {
             self.require_editable_work("set_physical_splits")?;
@@ -1019,9 +1095,19 @@ impl QuireSession {
             let project = self.project_mut()?;
             let before_vols = project.volumes.clone();
             let before_images = project.image_overrides.clone();
-            let out = set_physical_splits_with_pattern(project, specs, subtitle_pattern)
-                .map_err(SessionError::InvalidInput)?;
-            changed = project.volumes != before_vols;
+            let out = set_physical_splits_with_pattern_and_exclusions(
+                project,
+                specs,
+                subtitle_pattern,
+                &prev_excluded,
+            )
+            .map_err(SessionError::InvalidInput)?;
+            let assigned_leaves = project.included_leaf_ids();
+            for id in &assigned_leaves {
+                self.excluded_node_ids.remove(id);
+            }
+            changed =
+                self.project()?.volumes != before_vols || self.excluded_node_ids != prev_excluded;
             if changed {
                 snap = Some(super::ProjectSnapshot {
                     action: "set_physical_splits".into(),
@@ -1041,7 +1127,7 @@ impl QuireSession {
             && changed
             && let Some(s) = snap
         {
-            self.push_snapshot(s);
+            self.push_snapshot_with_meta(s, prev_excluded, prev_merged_kinds);
         }
         self.record_result("set_physical_splits", &sw, res, |vols| {
             format!("configured {} physical volume(s)", vols.len())
@@ -1080,7 +1166,7 @@ impl QuireSession {
                 .as_ref()
                 .expect("populated leaf_estimate_cache")
                 .1;
-            preview_explicit_splits_from_table(
+            preview_explicit_splits_from_table_with_exclusions(
                 project,
                 table,
                 specs,
@@ -1088,6 +1174,7 @@ impl QuireSession {
                 1.0,
                 state_version,
                 compile_limits,
+                &self.excluded_node_ids,
             )
             .map_err(SessionError::InvalidInput)
         })();
@@ -1157,7 +1244,7 @@ impl QuireSession {
                 .as_ref()
                 .expect("populated leaf_estimate_cache")
                 .1;
-            preview_auto_splits_from_table(
+            preview_auto_splits_from_table_with_exclusions(
                 project,
                 table,
                 &raw_ids,
@@ -1168,6 +1255,7 @@ impl QuireSession {
                 respect_containers,
                 state_version,
                 compile_limits,
+                &self.excluded_node_ids,
             )
             .map_err(SessionError::InvalidInput)
         })();
@@ -1212,6 +1300,8 @@ impl QuireSession {
     ) -> Result<Vec<VolumeEstimate>, SessionError> {
         let sw = Stopwatch::start();
         let mut snap = None;
+        let prev_excluded = self.excluded_node_ids.clone();
+        let prev_merged_kinds = self.merged_heading_kinds.clone();
         let mut changed = false;
         let res = (|| {
             self.require_editable_work("auto_split_volumes")?;
@@ -1240,7 +1330,7 @@ impl QuireSession {
                 .ok_or(SessionError::UnsupportedForPdf("auto_split_volumes"))?
                 .expand_node_ids(&raw_ids)
                 .map_err(SessionError::InvalidInput)?;
-            let out = auto_split_physical_books(
+            let out = auto_split_physical_books_with_exclusions(
                 project,
                 &ids,
                 target_pages,
@@ -1248,9 +1338,14 @@ impl QuireSession {
                 subtitle_pattern,
                 None,
                 respect_containers,
+                &prev_excluded,
             )
             .map_err(SessionError::InvalidInput)?;
-            changed = project.volumes != before_vols;
+            for id in &ids {
+                self.excluded_node_ids.remove(id);
+            }
+            changed =
+                self.project()?.volumes != before_vols || self.excluded_node_ids != prev_excluded;
             if changed {
                 snap = Some(super::ProjectSnapshot {
                     action: "auto_split_volumes".into(),
@@ -1270,7 +1365,7 @@ impl QuireSession {
             && changed
             && let Some(s) = snap
         {
-            self.push_snapshot(s);
+            self.push_snapshot_with_meta(s, prev_excluded, prev_merged_kinds);
         }
         self.record_result("auto_split_volumes", &sw, res, |vols| {
             format!(
@@ -1361,6 +1456,7 @@ impl QuireSession {
             )
             .map_err(|err| match err {
                 EditBlockError::PlainNewlineUnsupported => SessionError::PlainNewlineUnsupported,
+                EditBlockError::Markup(err) => SessionError::InvalidMarkup(err),
                 EditBlockError::InvalidInput(msg) => SessionError::InvalidInput(msg),
                 EditBlockError::Spec(err) => err.into(),
             })?;
@@ -1398,6 +1494,8 @@ impl QuireSession {
     ) -> Result<usize, SessionError> {
         let sw = Stopwatch::start();
         let mut snap = None;
+        let prev_excluded = self.excluded_node_ids.clone();
+        let prev_merged_kinds = self.merged_heading_kinds.clone();
         let res = (|| {
             self.require_editable_work("delete_blocks")?;
             if block_indices.is_empty() {
@@ -1418,6 +1516,7 @@ impl QuireSession {
                 node_id,
                 block_indices,
             );
+            self.remap_merged_heading_kinds_after_delete(node_id, block_indices);
             self.invalidate_compiled_all();
             Ok(n)
         })();
@@ -1427,7 +1526,7 @@ impl QuireSession {
             if deleted == 1 {
                 s.action = "delete_block".into();
             }
-            self.push_snapshot(s);
+            self.push_snapshot_with_meta(s, prev_excluded, prev_merged_kinds);
         }
         self.record_result("delete_blocks", &sw, res, |n| {
             format!("deleted {n} block(s) from node {}", node_id.0)
@@ -1507,11 +1606,41 @@ impl QuireSession {
                 let snap_scope = effective_snap_scope.as_deref().or(scope);
                 snap = self.capture_scoped_text_snapshot("replace_text", snap_scope);
             }
+            let extra_archive_bytes = if replace.len() > find.len()
+                || !opts.case_sensitive
+                || replace
+                    .bytes()
+                    .any(|b| matches!(b, b'"' | b'\\' | 0..=0x1F))
+            {
+                let project = self.project()?;
+                let ref_custom = project.referenced_custom_asset_ids();
+                let custom_bytes: usize = project
+                    .custom_assets
+                    .items
+                    .iter()
+                    .filter(|(id, _)| ref_custom.contains(*id))
+                    .map(|(_, a)| a.bytes.len())
+                    .sum();
+                let ref_families = project.referenced_font_families();
+                let font_bytes: usize = self
+                    .user_fonts
+                    .values()
+                    .chain(self.archive_fonts.values())
+                    .filter(|e| {
+                        (e.face_count == 0 && self.is_font_quarantined(&e.digest))
+                            || e.families_lower.iter().any(|f| ref_families.contains(f))
+                    })
+                    .map(|e| e.bytes.len())
+                    .sum();
+                custom_bytes.saturating_add(font_bytes)
+            } else {
+                0
+            };
             let project = self.project_mut()?;
             let ProjectSource::Literary(work) = &mut project.source else {
                 return Err(SessionError::UnsupportedForPdf("replace_text"));
             };
-            let mut report = replace_text(
+            let mut report = replace_text_with_archive_overhead(
                 work,
                 &mut project.image_overrides,
                 scope,
@@ -1519,6 +1648,7 @@ impl QuireSession {
                 replace,
                 opts,
                 dry_run,
+                extra_archive_bytes,
             )
             .map_err(SessionError::InvalidInput)?;
             if !dry_run && report.replacements > 0 {

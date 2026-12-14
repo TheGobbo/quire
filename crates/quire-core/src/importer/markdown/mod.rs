@@ -2,7 +2,7 @@ mod blocks;
 mod frontmatter;
 mod inlines;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::Cursor;
 
 use crate::importer::budget::short_path;
@@ -13,7 +13,7 @@ use crate::importer::zip_io::{
     ZipIndex, decode_text_bytes, has_zip_magic, is_decodable_text_bytes, read_zip_into,
     sanitized_filename_stem,
 };
-use crate::importer::{ImportContext, ImportError, Importer};
+use crate::importer::{ImportContext, ImportError, ImportStructureReason, Importer};
 use crate::model::{
     AssetId, AssetStore, Inline, PageDirection, SourceFormat, SourceWritingMode, Work,
     WorkMetadata, is_rtl_language,
@@ -105,9 +105,9 @@ fn import_markdown_bundle_zip(
     let md_entry = manuscript_entry
         .or_else(|| (root_md_entries.len() == 1).then(|| root_md_entries.remove(0)))
         .ok_or_else(|| {
-            ImportError::InvalidStructure(
-                "Markdown ZIP bundle does not contain manuscript.md or a single root .md file"
-                    .into(),
+            ImportError::invalid_structure(
+                ImportStructureReason::Other,
+                "Markdown ZIP bundle does not contain manuscript.md or a single root .md file",
             )
         })?;
 
@@ -236,6 +236,26 @@ fn import_markdown_bytes(
                 state.stats.strikethrough_flattened,
             ));
     }
+    if state.stats.unsupported_markup_count > 0 {
+        let samples = state
+            .stats
+            .unsupported_markup_samples
+            .iter()
+            .take(8)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ");
+        let count = state.stats.unsupported_markup_count;
+        let noun = if count == 1 {
+            "construct"
+        } else {
+            "constructs"
+        };
+        ctx.warnings
+            .push_structured_summary(StructuredWarning::general(format!(
+                "Markdown contains {count} unsupported inline HTML or Pandoc markup {noun} ({samples}) left as literal text"
+            )));
+    }
     emit_structure_decision_warnings(
         SourceFormat::Markdown,
         &built.decision,
@@ -287,6 +307,17 @@ struct MdStats {
     links_stripped: usize,
     nested_lists_flattened: usize,
     strikethrough_flattened: usize,
+    unsupported_markup_count: usize,
+    unsupported_markup_samples: BTreeSet<String>,
+}
+
+impl MdStats {
+    fn record_unsupported_markup(&mut self, label: impl Into<String>) {
+        self.unsupported_markup_count = self.unsupported_markup_count.saturating_add(1);
+        if self.unsupported_markup_samples.len() < 16 {
+            self.unsupported_markup_samples.insert(label.into());
+        }
+    }
 }
 
 struct CachedFootnote {
@@ -1701,6 +1732,58 @@ Chapter 4 also starts straight with a subheading.
             )),
             "quire_structure: flat on H2-only file must not emit no-headings warning: {:?}",
             work.structured_import_warnings
+        );
+    }
+
+    #[test]
+    fn markdown_warns_on_unsupported_inline_html_and_pandoc_markup_outside_allowlist() {
+        let md = concat!(
+            "# Chapter One\n\n",
+            "Allowed <em>italic</em>, <strong>bold</strong>, and <sup>2</sup> stay silent.\n\n",
+            "Unsupported <span class=\"sc\">text</span>, <div>block</div>, <small>note</small>, ",
+            "and <figure>caption</figure> warn.\n\n",
+            "Pandoc [Small Caps]{.smallcaps} also warns.\n\n",
+            "::: {.callout}\n",
+            "Inside fenced div.\n",
+            ":::\n\n",
+            "Code `<span>ignored</span>` and `{.smallcaps}` stay silent.\n\n",
+            "```\n<div>also ignored</div>\n:::\n```\n",
+        );
+        let work = import_md(Some("markup.md"), md).expect("import markdown");
+        let warning = work
+            .import_warnings
+            .iter()
+            .find(|w| w.contains("unsupported inline HTML or Pandoc markup"))
+            .expect("expected warning for unsupported inline HTML / Pandoc markup");
+        for expected in [
+            "<span>",
+            "<div>",
+            "<small>",
+            "<figure>",
+            "{.smallcaps}",
+            ":::",
+        ] {
+            assert!(
+                warning.contains(expected),
+                "warning should mention {expected}: {warning}"
+            );
+        }
+
+        // Clean Markdown with only allowlisted inline HTML, math `<`, and code spans must NOT warn.
+        let clean = concat!(
+            "# Clean Chapter\n\n",
+            "Where a < b and <em>emphasis</em> or <sub>2</sub> and `<span>code</span>` appear.\n\n",
+            "## Heading With Stripped Attr {#sec-1 .unnumbered}\n\n",
+            "Plain prose with {ordinary braces}.\n",
+        );
+        let clean_work = import_md(Some("clean.md"), clean).expect("import clean markdown");
+        assert!(
+            !clean_work
+                .import_warnings
+                .iter()
+                .any(|w| w.contains("unsupported inline HTML or Pandoc markup")),
+            "clean markdown must not emit unsupported markup warning: {:?}",
+            clean_work.import_warnings
         );
     }
 }

@@ -1251,9 +1251,22 @@ fn r3_02_notes_container_flushes_before_toc_fragment_splits() {
     }
     let mut titles_b = Vec::new();
     collect_titles(&work_b.tree, &mut titles_b);
+    // Plain `<li id>` inside `<section epub:type="backmatter endnotes">` resolves `#e1` into
+    // Chapter 1 as an inline footnote, dropping the fully-consumed `Notes to Chapter 1` shell
+    // while preserving the unconsumed `Notes to Chapter 2` TOC sub-section.
     assert!(
-        titles_b.contains(&"Notes to Chapter 1") && titles_b.contains(&"Notes to Chapter 2"),
-        "nested endnote sub-sections must survive TOC splitting: {titles_b:?}"
+        work_b.tree[0].blocks.iter().any(|b| match b {
+            quire_core::model::Block::Paragraph { content, .. } => content.iter().any(|i| {
+                matches!(i, Inline::Footnote(inls) if inls.iter().any(|inner| matches!(inner, Inline::Text(t) if t.contains("Endnote for one."))))
+            }),
+            _ => false,
+        }),
+        "Chapter 1 must inline endnote #e1 from epub:type=endnotes <li id>: {:?}",
+        work_b.tree[0].blocks
+    );
+    assert!(
+        !titles_b.contains(&"Notes to Chapter 1") && titles_b.contains(&"Notes to Chapter 2"),
+        "consumed sub-section must drop while unconsumed sub-section survives TOC splitting: {titles_b:?}"
     );
 }
 
@@ -2254,4 +2267,129 @@ fn content_that_never_reaches_the_flow_leaves_the_paragraph_around_it_whole() {
         r##"<p>x</p><p epub:type="footnote" id="f">A<blockquote>B</blockquote>C</p>"##,
     );
     assert_eq!(block_texts(&blocks), ["x", "A", "B", "C"]);
+}
+
+#[test]
+fn epub_type_endnote_li_nested_notes_reopened_attrs_and_recovery_warnings() {
+    use quire_core::model::{Block, TextAlign};
+
+    // 1. `<section epub:type="endnotes"><ol type="1"><li id>` and `<ol type="1" epub:type="endnotes">`
+    //    turn plain `<li id>` entries into inline footnotes and drop the consumed container.
+    let endnotes_body = concat!(
+        r##"<p>Alpha<a epub:type="noteref" href="#en1">1</a> and beta<a epub:type="noteref" href="#en2">2</a>.</p>"##,
+        r#"<section epub:type="endnotes"><ol type="1"><li id="en1"><p>First endnote.</p></li></ol></section>"#,
+        r#"<ol type="1" epub:type="endnotes"><li id="en2"><p>Second endnote.</p></li></ol>"#,
+    );
+    let blocks = import_chapter_blocks(endnotes_body);
+    assert_eq!(
+        block_texts(&blocks),
+        vec!["Alpha [First endnote.] and beta [Second endnote.]."],
+        "plain <li id> inside epub:type=endnotes must inline and drop container: {blocks:?}"
+    );
+
+    // 2. Nested note definitions inside an outer consumed note do not leak into body prose.
+    let nested_body = concat!(
+        r##"<p>Lead<a epub:type="noteref" href="#fn1">1</a>.</p>"##,
+        r#"<section epub:type="footnotes"><aside id="fn1" epub:type="footnote"><p>Outer note.</p><aside id="fn2" epub:type="footnote"><p>Inner note.</p></aside></aside></section>"#,
+        r#"<p>Tail.</p>"#,
+    );
+    let nested_blocks = import_chapter_blocks(nested_body);
+    assert_eq!(nested_blocks.len(), 2, "{nested_blocks:?}");
+    assert!(nested_blocks[0].plain_text().contains("Outer note."));
+    assert_eq!(nested_blocks[1].plain_text(), "Tail.");
+
+    // 3. Reopened formatting copies inherit `dir`, complex-CSS ancestor classes, and archive link
+    //    targets (lightbox thumbnail upgrade), and emit a recovery notice.
+    let make_png = |w: u32, h: u32| -> Vec<u8> {
+        let img: image::ImageBuffer<image::Rgb<u8>, Vec<u8>> =
+            image::ImageBuffer::from_pixel(w, h, image::Rgb([100, 120, 140]));
+        let mut cur = Cursor::new(Vec::new());
+        img.write_to(&mut cur, image::ImageFormat::Png).unwrap();
+        cur.into_inner()
+    };
+    let thumb_png = make_png(16, 16);
+    let full_png = make_png(200, 200);
+    let opf = br#"<?xml version="1.0"?>
+<package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <metadata><dc:title>Reopen</dc:title><dc:language>en</dc:language></metadata>
+  <manifest>
+    <item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="lb" href="plate.wrap-0.html.xhtml" media-type="application/xhtml+xml"/>
+    <item id="th" href="thumb.png" media-type="image/png"/>
+    <item id="full" href="full.png" media-type="image/png"/>
+  </manifest>
+  <spine><itemref idref="c1"/><itemref idref="lb"/></spine>
+</package>"#;
+    let c1 = concat!(
+        r#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">"#,
+        r#"<head><title>Reopen</title><style>.box p { text-align: right; }</style></head><body>"#,
+        r#"<div><em dir="rtl">a</div><div>x<p style="text-align: end">rtl-via-reopen</p></div>"#,
+        r#"<div><em class="box">b</div><div>y<p>css-via-reopen</p></div>"#,
+        r#"<p><a href="plate.wrap-0.html.xhtml">open</p><p><img src="thumb.png" alt="Thumb"/></p>"#,
+        r#"<aside id="eof-note" epub:type="footnote"><p>Unclosed note at EOF"#
+    );
+    let lb = br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Wrapper</title></head><body><img class="x-ebookmaker-wrapper" src="full.png" alt="Full"/><p><a href="c1.xhtml">back</a></p></body></html>"#;
+    let work = EpubImporter
+        .import(&build_epub(&[
+            ("OEBPS/content.opf", opf),
+            ("OEBPS/c1.xhtml", c1.as_bytes()),
+            ("OEBPS/plate.wrap-0.html.xhtml", lb),
+            ("OEBPS/thumb.png", &thumb_png),
+            ("OEBPS/full.png", &full_png),
+        ]))
+        .expect("import reopened attrs epub");
+    let ch_blocks = &work.tree[0].blocks;
+    let rtl_para = ch_blocks
+        .iter()
+        .find(|b| b.plain_text() == "rtl-via-reopen")
+        .expect("rtl-via-reopen paragraph");
+    assert!(
+        matches!(
+            rtl_para,
+            Block::Paragraph {
+                align: Some(TextAlign::Left),
+                ..
+            }
+        ),
+        "reopened <em dir=rtl> must pass RTL dir to inner end-aligned paragraph (resolving end -> Left): {rtl_para:?}"
+    );
+    let css_para = ch_blocks
+        .iter()
+        .find(|b| b.plain_text() == "css-via-reopen")
+        .expect("css-via-reopen paragraph");
+    assert!(
+        matches!(
+            css_para,
+            Block::Paragraph {
+                align: Some(TextAlign::Right),
+                ..
+            }
+        ),
+        "reopened <em class=box> must match complex descendant CSS rules: {css_para:?}"
+    );
+    let upgraded_img = ch_blocks
+        .iter()
+        .find_map(|b| match b {
+            Block::Image { asset_id, .. } => Some(asset_id.0.as_str()),
+            _ => None,
+        })
+        .expect("image from reopened link");
+    assert_eq!(
+        upgraded_img, "OEBPS/full.png",
+        "reopened <a> copy must retain its archive link target for lightbox upgrade"
+    );
+    assert!(
+        work.import_warnings
+            .iter()
+            .any(|w| w.contains("reopened across")),
+        "reopened formatting recovery must emit a warning: {:?}",
+        work.import_warnings
+    );
+    assert!(
+        work.import_warnings
+            .iter()
+            .any(|w| w.contains("unclosed note definition")),
+        "unclosed EOF note definition must emit a warning: {:?}",
+        work.import_warnings
+    );
 }

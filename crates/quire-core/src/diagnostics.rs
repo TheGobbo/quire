@@ -138,7 +138,7 @@ pub struct BookDiagnostics {
     /// Illustrations and layout artwork with low or critical effective print DPI (< 200 DPI).
     pub image_warnings: Vec<ImageDiagnostic>,
     pub signature_plan: SignaturePlan,
-    /// If non-zero, the book spills past an exact multiple of full signatures by 1..=4 pages.
+    /// If present, the final signature of `signature_plan` carries only 1..=4 placed pages.
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub signature_overflow_pages: Option<usize>,
     /// Actionable layout, font, overflow, and binding-thickness warnings surfaced during compilation.
@@ -151,11 +151,124 @@ pub struct BookDiagnostics {
 
 impl BookDiagnostics {
     /// Appends a pre-structured warning to both `warnings` and `structured_warnings` directly
-    /// without re-parsing its English prose.
+    /// without re-parsing its English prose, keeping non-imposition warnings ordered ahead of
+    /// imposition-dependent warnings so fresh compiles and `refresh_imposition_diagnostics`
+    /// always emit the exact same deterministic order.
     pub(crate) fn push_structured_warning(&mut self, structured: StructuredWarning) {
-        self.warnings.push(structured.message.clone());
-        self.structured_warnings.push(structured);
+        if is_imposition_dependent_warning(structured.code) {
+            self.warnings.push(structured.message.clone());
+            self.structured_warnings.push(structured);
+        } else {
+            let insert_at = self
+                .structured_warnings
+                .iter()
+                .position(|w| is_imposition_dependent_warning(w.code))
+                .unwrap_or(self.structured_warnings.len());
+            let msg = structured.message.clone();
+            self.structured_warnings.insert(insert_at, structured);
+            if insert_at <= self.warnings.len() {
+                self.warnings.insert(insert_at, msg);
+            } else {
+                self.warnings = self
+                    .structured_warnings
+                    .iter()
+                    .map(|w| w.message.clone())
+                    .collect();
+            }
+        }
     }
+}
+
+/// Returns `Some(n)` (`1..=4`) when a multi-signature plan's final signature carries only `1..=4`
+/// placed pages past the preceding signatures in `plan.sheets_per_sig`.
+fn compute_signature_overflow_pages(plan: &SignaturePlan) -> Option<usize> {
+    if plan.sheets_per_sig.len() <= 1 || plan.pages_per_sheet == 0 {
+        return None;
+    }
+    let preceding_sheets: usize = plan.sheets_per_sig[..plan.sheets_per_sig.len() - 1]
+        .iter()
+        .sum();
+    let preceding_capacity = preceding_sheets.saturating_mul(plan.pages_per_sheet);
+    let placed_pages = plan
+        .front_flyleaf_pages
+        .saturating_add(plan.logical_pages)
+        .saturating_add(plan.back_flyleaf_pages);
+    let trailing = placed_pages.saturating_sub(preceding_capacity);
+    (1..=4).contains(&trailing).then_some(trailing)
+}
+
+/// Emits all imposition-dependent structured warnings in one canonical order shared by
+/// `analyze_document`, `analyze_pdf_document`, and `refresh_imposition_diagnostics`.
+fn collect_imposition_structured_warnings(
+    total_pages: usize,
+    layout: &LayoutSpec,
+    pdf_source: Option<&PdfSourceInfo>,
+    imposition: &ImpositionSpec,
+    paper_caliper_mm: f64,
+    signature_plan: &SignaturePlan,
+    estimated_spine_mm: f64,
+) -> Vec<StructuredWarning> {
+    let mut out = Vec::new();
+    if let Some(ref raw_range) = imposition.page_range
+        && !raw_range.trim().is_empty()
+        && let Err(warn) = parse_page_range_structured(raw_range, total_pages)
+    {
+        out.push(warn);
+    }
+    out.extend(imposition_plan_structured_warnings(total_pages, imposition));
+    let orientation_source = match pdf_source {
+        Some(pdf_info) => (
+            Some((pdf_info.page_width_mm, pdf_info.page_height_mm)),
+            false,
+        ),
+        None => (Some((layout.trim_width_mm, layout.trim_height_mm)), true),
+    };
+    out.extend(sheet_orientation_mismatch_structured_warning(
+        imposition,
+        orientation_source.0,
+        orientation_source.1,
+    ));
+    if estimated_spine_mm > crate::policy::SPINE_THICKNESS_WARNING_MM {
+        out.push(StructuredWarning::spine_thick(
+            estimated_spine_mm,
+            crate::policy::SPINE_THICKNESS_WARNING_MM,
+            pdf_source.is_some(),
+        ));
+    }
+    if let Some(pdf_info) = pdf_source {
+        if let Some(w) = pdf_oversize_structured_warning(pdf_info, imposition) {
+            out.push(w);
+        }
+    } else {
+        out.extend(creep_excessive_structured_warning(
+            imposition,
+            paper_caliper_mm,
+            signature_plan,
+            layout.margin_inner_mm,
+        ));
+        let min_safe_gutter_mm = (estimated_spine_mm * 0.35 + 4.0).max(8.0);
+        if layout.margin_inner_mm < min_safe_gutter_mm {
+            out.push(StructuredWarning::inner_gutter_narrow(
+                layout.margin_inner_mm,
+                estimated_spine_mm,
+                min_safe_gutter_mm,
+            ));
+        }
+        let (cell_avail_w, cell_avail_h) = imposition.cell_available_mm();
+        if imposition.scaling_mode == crate::impose::ScalingMode::Original
+            && (layout.trim_width_mm > cell_avail_w + 0.2
+                || layout.trim_height_mm > cell_avail_h + 0.2)
+        {
+            out.push(StructuredWarning::pages_scaled_down_layout(
+                layout.trim_width_mm,
+                layout.trim_height_mm,
+                cell_avail_w,
+                cell_avail_h,
+                imposition.format,
+            ));
+        }
+    }
+    out
 }
 
 /// Programmatically inspects Typst's laid-out `PagedDocument` frames to compute
@@ -500,53 +613,11 @@ pub fn analyze_document(
         .collect();
 
     let signature_plan = plan_signatures_for_document(total_pages, imposition);
-    let full_sig_pages = imposition
-        .sheets_per_signature
-        .clamp(1, crate::impose::MAX_SHEETS_PER_SIGNATURE)
-        * imposition.format.pages_per_sheet();
-    let rem = signature_plan.logical_pages % full_sig_pages;
-    let signature_overflow_pages = if signature_plan.logical_pages > full_sig_pages && rem > 0 {
-        Some(rem)
-    } else {
-        None
-    };
+    let signature_overflow_pages = compute_signature_overflow_pages(&signature_plan);
     let estimated_spine_mm =
         estimate_spine_thickness_mm(signature_plan.padded_pages, book.paper_caliper_mm);
 
     let mut structured_warnings = initial_warnings;
-    if let Some(ref raw_range) = imposition.page_range
-        && !raw_range.trim().is_empty()
-        && let Err(warn) = parse_page_range_structured(raw_range, total_pages)
-    {
-        structured_warnings.push(warn);
-    }
-    structured_warnings.extend(imposition_plan_structured_warnings(total_pages, imposition));
-    structured_warnings.extend(sheet_orientation_mismatch_structured_warning(
-        imposition,
-        Some((book.layout.trim_width_mm, book.layout.trim_height_mm)),
-        true,
-    ));
-    if estimated_spine_mm > 40.0 {
-        structured_warnings.push(StructuredWarning::spine_thick(
-            estimated_spine_mm,
-            40.0,
-            false,
-        ));
-    }
-    structured_warnings.extend(creep_excessive_structured_warning(
-        imposition,
-        book.paper_caliper_mm,
-        &signature_plan,
-        book.layout.margin_inner_mm,
-    ));
-    let min_safe_gutter_mm = (estimated_spine_mm * 0.35 + 4.0).max(8.0);
-    if book.layout.margin_inner_mm < min_safe_gutter_mm {
-        structured_warnings.push(StructuredWarning::inner_gutter_narrow(
-            book.layout.margin_inner_mm,
-            estimated_spine_mm,
-            min_safe_gutter_mm,
-        ));
-    }
     if book.layout.margin_outer_mm < 5.0
         || book.layout.margin_top_mm < 5.0
         || book.layout.margin_bottom_mm < 5.0
@@ -556,19 +627,6 @@ pub fn analyze_document(
             book.layout.margin_top_mm,
             book.layout.margin_bottom_mm,
             5.0,
-        ));
-    }
-    let (cell_avail_w, cell_avail_h) = imposition.cell_available_mm();
-    if imposition.scaling_mode == crate::impose::ScalingMode::Original
-        && (book.layout.trim_width_mm > cell_avail_w + 0.2
-            || book.layout.trim_height_mm > cell_avail_h + 0.2)
-    {
-        structured_warnings.push(StructuredWarning::pages_scaled_down_layout(
-            book.layout.trim_width_mm,
-            book.layout.trim_height_mm,
-            cell_avail_w,
-            cell_avail_h,
-            imposition.format,
         ));
     }
     for node in nodes {
@@ -581,6 +639,15 @@ pub fn analyze_document(
         }
     }
     detect_line_overflows_from_summaries(&page_summaries, &book.layout, &mut structured_warnings);
+    structured_warnings.extend(collect_imposition_structured_warnings(
+        total_pages,
+        &book.layout,
+        None,
+        imposition,
+        book.paper_caliper_mm,
+        &signature_plan,
+        estimated_spine_mm,
+    ));
     let warnings = structured_warnings
         .iter()
         .map(|w| w.message.clone())
@@ -638,42 +705,20 @@ pub fn analyze_pdf_document(
 ) -> BookDiagnostics {
     let total_pages = pdf_info.page_count;
     let signature_plan = plan_signatures_for_document(total_pages, imposition);
-    let full_sig_pages = imposition
-        .sheets_per_signature
-        .clamp(1, crate::impose::MAX_SHEETS_PER_SIGNATURE)
-        * imposition.format.pages_per_sheet();
-    let rem = signature_plan.logical_pages % full_sig_pages;
-    let signature_overflow_pages = if signature_plan.logical_pages > full_sig_pages && rem > 0 {
-        Some(rem)
-    } else {
-        None
-    };
+    let signature_overflow_pages = compute_signature_overflow_pages(&signature_plan);
     let estimated_spine_mm =
         estimate_spine_thickness_mm(signature_plan.padded_pages, book.paper_caliper_mm);
 
     let mut structured_warnings = import_warnings.to_vec();
-    if let Some(ref raw_range) = imposition.page_range
-        && !raw_range.trim().is_empty()
-        && let Err(warn) = parse_page_range_structured(raw_range, total_pages)
-    {
-        structured_warnings.push(warn);
-    }
-    structured_warnings.extend(imposition_plan_structured_warnings(total_pages, imposition));
-    structured_warnings.extend(sheet_orientation_mismatch_structured_warning(
+    structured_warnings.extend(collect_imposition_structured_warnings(
+        total_pages,
+        &book.layout,
+        Some(pdf_info),
         imposition,
-        Some((pdf_info.page_width_mm, pdf_info.page_height_mm)),
-        false,
+        book.paper_caliper_mm,
+        &signature_plan,
+        estimated_spine_mm,
     ));
-    if estimated_spine_mm > 40.0 {
-        structured_warnings.push(StructuredWarning::spine_thick(
-            estimated_spine_mm,
-            40.0,
-            true,
-        ));
-    }
-    if let Some(w) = pdf_oversize_structured_warning(pdf_info, imposition) {
-        structured_warnings.push(w);
-    }
     let warnings = structured_warnings
         .iter()
         .map(|w| w.message.clone())
@@ -707,94 +752,27 @@ pub fn refresh_imposition_diagnostics(
 ) {
     let total_pages = diag.total_pages;
     let plan = plan_signatures_for_document(total_pages, imposition);
-    let full_sig_pages = imposition
-        .sheets_per_signature
-        .clamp(1, crate::impose::MAX_SHEETS_PER_SIGNATURE)
-        * imposition.format.pages_per_sheet();
-    let rem = plan.logical_pages % full_sig_pages;
-    diag.signature_overflow_pages = if plan.logical_pages > full_sig_pages && rem > 0 {
-        Some(rem)
-    } else {
-        None
-    };
+    diag.signature_overflow_pages = compute_signature_overflow_pages(&plan);
     diag.estimated_spine_mm = estimate_spine_thickness_mm(plan.padded_pages, paper_caliper_mm);
     diag.signature_plan = plan;
 
     diag.structured_warnings
         .retain(|w| !is_imposition_dependent_warning(w.code));
+    diag.structured_warnings
+        .extend(collect_imposition_structured_warnings(
+            total_pages,
+            layout,
+            pdf_source,
+            imposition,
+            paper_caliper_mm,
+            &diag.signature_plan,
+            diag.estimated_spine_mm,
+        ));
     diag.warnings = diag
         .structured_warnings
         .iter()
         .map(|w| w.message.clone())
         .collect();
-
-    if let Some(ref raw_range) = imposition.page_range
-        && !raw_range.trim().is_empty()
-        && let Err(warn) = parse_page_range_structured(raw_range, total_pages)
-    {
-        diag.push_structured_warning(warn);
-    }
-    for w in imposition_plan_structured_warnings(total_pages, imposition) {
-        diag.push_structured_warning(w);
-    }
-    let orientation_source = match pdf_source {
-        Some(pdf_info) => (
-            Some((pdf_info.page_width_mm, pdf_info.page_height_mm)),
-            false,
-        ),
-        None => (Some((layout.trim_width_mm, layout.trim_height_mm)), true),
-    };
-    if let Some(w) = sheet_orientation_mismatch_structured_warning(
-        imposition,
-        orientation_source.0,
-        orientation_source.1,
-    ) {
-        diag.push_structured_warning(w);
-    }
-
-    if diag.estimated_spine_mm > 40.0 {
-        diag.push_structured_warning(StructuredWarning::spine_thick(
-            diag.estimated_spine_mm,
-            40.0,
-            pdf_source.is_some(),
-        ));
-    }
-
-    if let Some(pdf_info) = pdf_source {
-        if let Some(w) = pdf_oversize_structured_warning(pdf_info, imposition) {
-            diag.push_structured_warning(w);
-        }
-    } else {
-        if let Some(w) = creep_excessive_structured_warning(
-            imposition,
-            paper_caliper_mm,
-            &diag.signature_plan,
-            layout.margin_inner_mm,
-        ) {
-            diag.push_structured_warning(w);
-        }
-        let min_safe_gutter_mm = (diag.estimated_spine_mm * 0.35 + 4.0).max(8.0);
-        if layout.margin_inner_mm < min_safe_gutter_mm {
-            diag.push_structured_warning(StructuredWarning::inner_gutter_narrow(
-                layout.margin_inner_mm,
-                diag.estimated_spine_mm,
-                min_safe_gutter_mm,
-            ));
-        }
-        let (cell_avail_w, cell_avail_h) = imposition.cell_available_mm();
-        if imposition.scaling_mode == crate::impose::ScalingMode::Original
-            && (layout.trim_width_mm > cell_avail_w + 0.2
-                || layout.trim_height_mm > cell_avail_h + 0.2)
-        {
-            diag.push_structured_warning(StructuredWarning::pages_scaled_down_layout(
-                layout.trim_width_mm,
-                layout.trim_height_mm,
-                cell_avail_w,
-                cell_avail_h,
-                imposition.format,
-            ));
-        }
-    }
 }
 
 fn page_horizontal_margins_pt(page_num: usize, layout: &LayoutSpec) -> (f64, f64) {
@@ -1133,8 +1111,81 @@ fn attach_widow_orphan_locations(
     }
 }
 
+/// Matches an alphanumeric section.item e-book locator such as `bm7.1`, `ch3.12`, or `pt1.2.3`.
+fn is_alphanumeric_index_locator_part(part: &str) -> bool {
+    if part.is_empty() || part.len() > 14 {
+        return false;
+    }
+    let mut segs = part.split('.');
+    let Some(first) = segs.next() else {
+        return false;
+    };
+    let Some(second) = segs.next() else {
+        return false;
+    };
+    let alpha_len = first.bytes().take_while(u8::is_ascii_alphabetic).count();
+    let digits = &first[alpha_len..];
+    if !(1..=4).contains(&alpha_len)
+        || !(1..=4).contains(&digits.len())
+        || !digits.bytes().all(|b| b.is_ascii_digit())
+    {
+        return false;
+    }
+    let mut seg_count = 1usize;
+    for seg in std::iter::once(second).chain(segs) {
+        seg_count += 1;
+        if seg_count > 4
+            || !(1..=4).contains(&seg.len())
+            || !seg.bytes().all(|b| b.is_ascii_digit())
+        {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_numeric_locator_tail(part: &str) -> bool {
+    !part.is_empty()
+        && part.len() <= 9
+        && part
+            .split('.')
+            .all(|seg| !seg.is_empty() && seg.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn token_looks_like_index_locator(raw_tok: &str) -> bool {
+    let tok = raw_tok
+        .trim_start_matches(['(', '['])
+        .trim_end_matches(['.', ',', ';', ')', ']']);
+    if tok.is_empty() {
+        return false;
+    }
+    if tok.len() <= 9
+        && tok.chars().any(|c| c.is_ascii_digit())
+        && tok
+            .chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, '-' | '\u{2013}' | '\u{2014}'))
+    {
+        return true;
+    }
+    if tok.len() > 24 {
+        return false;
+    }
+    let mut range_parts = tok.split(['-', '\u{2013}', '\u{2014}']);
+    let Some(start) = range_parts.next() else {
+        return false;
+    };
+    match (range_parts.next(), range_parts.next()) {
+        (None, None) => is_alphanumeric_index_locator_part(start),
+        (Some(end), None) => {
+            is_alphanumeric_index_locator_part(start)
+                && (is_alphanumeric_index_locator_part(end) || is_numeric_locator_tail(end))
+        }
+        _ => false,
+    }
+}
+
 fn node_looks_like_static_index(node: &LiteraryNode) -> bool {
-    let mut numeric_entries = 0usize;
+    let mut locator_entries = 0usize;
     let mut checked_lines = 0usize;
     for b in node.blocks.iter().take(40) {
         let plain = b.plain_text();
@@ -1143,17 +1194,10 @@ fn node_looks_like_static_index(node: &LiteraryNode) -> bool {
             if checked_lines > 80 {
                 return false;
             }
-            let trimmed = line.trim().trim_end_matches(['.', ',', ';', ')']);
-            let last_tok = trimmed.split_whitespace().last().unwrap_or("");
-            if !last_tok.is_empty()
-                && last_tok.len() <= 9
-                && last_tok.chars().any(|c| c.is_ascii_digit())
-                && last_tok
-                    .chars()
-                    .all(|c| c.is_ascii_digit() || matches!(c, '-' | '\u{2013}' | '\u{2014}'))
-            {
-                numeric_entries += 1;
-                if numeric_entries >= 3 {
+            let last_tok = line.split_whitespace().last().unwrap_or("");
+            if token_looks_like_index_locator(last_tok) {
+                locator_entries += 1;
+                if locator_entries >= 3 {
                     return true;
                 }
             }
@@ -1461,5 +1505,175 @@ mod tests {
             "same-page continuation chapter overlapping page 4 must be matched"
         );
         assert_eq!(issues[1].block_index, Some(0));
+    }
+
+    #[test]
+    fn signature_overflow_pages_reflects_actual_signature_plan_and_bounds_to_four() {
+        let balanced_default = ImpositionSpec::default();
+        // A balanced 299-page Folio plan (4 sheets/sig) places 11 pages in the final 3-sheet
+        // signature, so it must never report a 1..=4 page overflow.
+        let plan_299 = plan_signatures_for_document(299, &balanced_default);
+        assert_eq!(compute_signature_overflow_pages(&plan_299), None);
+
+        // Balancing a 289-page plan spreads sheets into [4; 16, 3, 3, 3] (9 pages in the last
+        // signature), so there is no 1..=4 page stub signature.
+        let plan_289_balanced = plan_signatures_for_document(289, &balanced_default);
+        assert_eq!(compute_signature_overflow_pages(&plan_289_balanced), None);
+
+        // Unbalanced 289..=292-page plans leave 1..=4 trailing pages in a 1-sheet final signature;
+        // 293 pages crosses into a 2-sheet signature (5 pages) and returns None.
+        let unbalanced = ImpositionSpec {
+            balance_signatures: false,
+            ..Default::default()
+        };
+        for overflow in 1..=4 {
+            let plan = plan_signatures_for_document(288 + overflow, &unbalanced);
+            assert_eq!(
+                compute_signature_overflow_pages(&plan),
+                Some(overflow),
+                "expected Some({overflow}) for unbalanced {} pages",
+                288 + overflow
+            );
+        }
+        assert_eq!(
+            compute_signature_overflow_pages(&plan_signatures_for_document(293, &unbalanced)),
+            None
+        );
+
+        // Even with signature balancing enabled, a 2-sheet target with 17..=20 pages produces
+        // [2, 2, 1], leaving 1..=4 trailing pages in the final signature.
+        let balanced_two_sheet = ImpositionSpec {
+            sheets_per_signature: 2,
+            balance_signatures: true,
+            ..Default::default()
+        };
+        for overflow in 1..=4 {
+            let plan = plan_signatures_for_document(16 + overflow, &balanced_two_sheet);
+            assert_eq!(compute_signature_overflow_pages(&plan), Some(overflow));
+        }
+
+        // Single-signature books and oversized custom signatures never report overflow.
+        assert_eq!(
+            compute_signature_overflow_pages(&plan_signatures_for_document(3, &balanced_default)),
+            None
+        );
+        let custom_extra = ImpositionSpec {
+            custom_signatures: Some(vec![4, 4, 4]),
+            ..Default::default()
+        };
+        assert_eq!(
+            compute_signature_overflow_pages(&plan_signatures_for_document(28, &custom_extra)),
+            None
+        );
+        let custom_spill = ImpositionSpec {
+            custom_signatures: Some(vec![4, 4, 2]),
+            ..Default::default()
+        };
+        assert_eq!(
+            compute_signature_overflow_pages(&plan_signatures_for_document(35, &custom_spill)),
+            Some(3)
+        );
+
+        // Flyleaves count toward placed pages in the final signature.
+        let with_flyleaves = ImpositionSpec {
+            balance_signatures: false,
+            front_flyleaves: 2,
+            ..Default::default()
+        };
+        assert_eq!(
+            compute_signature_overflow_pages(&plan_signatures_for_document(13, &with_flyleaves)),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn static_index_detection_catches_ebook_locators_without_false_positives_on_prose() {
+        use crate::model::{Inline, NodeKind};
+
+        let make_index = |lines: &[&str]| LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::BackMatter,
+            title: "Index".into(),
+            blocks: lines
+                .iter()
+                .map(|l| Block::paragraph(vec![Inline::Text((*l).into())]))
+                .collect(),
+            children: Vec::new(),
+        };
+
+        // Classic numeric page numbers and ranges still match.
+        assert!(node_looks_like_static_index(&make_index(&[
+            "Bookbinding, 12",
+            "Caliper, 44-48",
+            "Creep, 102–108",
+        ])));
+
+        // Alphanumeric e-book locators (single, ranges, multi-segment, parenthesized) match.
+        assert!(node_looks_like_static_index(&make_index(&[
+            "Architecture, bm7.1",
+            "Binding, ch3.12-ch3.14",
+            "Colophon (ap2.1.3)",
+        ])));
+        assert!(node_looks_like_static_index(&make_index(&[
+            "Alpha, bm7.1, bm7.4",
+            "Beta, bm7.1–3",
+            "Gamma, sec4.2-4.5",
+        ])));
+
+        // Ordinary prose, decimals, filenames, URLs, and fewer than 3 locator lines do not match.
+        assert!(!node_looks_like_static_index(&make_index(&[
+            "This index lists key themes in the book.",
+            "The golden ratio is approximately 1.618.",
+            "Illustrations are stored in plate1.png.",
+            "Visit https://example.com/ch1.2 for errata.",
+            "Model A380 and version 2.0 are discussed in text.",
+        ])));
+        assert!(!node_looks_like_static_index(&make_index(&[
+            "Alpha, bm7.1",
+            "Beta, bm7.2",
+            "Ordinary closing sentence without a locator.",
+        ])));
+    }
+
+    #[test]
+    fn push_structured_warning_keeps_non_imposition_warnings_before_imposition_warnings() {
+        let layout = LayoutSpec {
+            margin_outer_mm: 3.0,
+            margin_inner_mm: 4.0,
+            ..LayoutSpec::default()
+        };
+        let imp = ImpositionSpec::default();
+        let plan = plan_signatures_for_document(400, &imp);
+        let spine = estimate_spine_thickness_mm(plan.padded_pages, 0.12);
+
+        let mut fresh = BookDiagnostics {
+            total_pages: 400,
+            blank_verso_pages: Vec::new(),
+            estimated_spine_mm: spine,
+            chapters: Vec::new(),
+            special_pages: Vec::new(),
+            short_trailing_pages: Vec::new(),
+            widows_and_orphans: Vec::new(),
+            image_warnings: Vec::new(),
+            signature_plan: plan.clone(),
+            signature_overflow_pages: compute_signature_overflow_pages(&plan),
+            warnings: Vec::new(),
+            structured_warnings: Vec::new(),
+        };
+        fresh.push_structured_warning(StructuredWarning::outer_margins_narrow(
+            3.0, 16.0, 18.0, 5.0,
+        ));
+        for w in
+            collect_imposition_structured_warnings(400, &layout, None, &imp, 0.12, &plan, spine)
+        {
+            fresh.push_structured_warning(w);
+        }
+        // Late non-imposition warning (as appended by compile_and_inspect) inserts before imposition warnings.
+        fresh.push_structured_warning(StructuredWarning::unassigned_chapters(1, &[2]));
+
+        let mut refreshed = fresh.clone();
+        refresh_imposition_diagnostics(&mut refreshed, &layout, None, &imp, 0.12);
+        assert_eq!(fresh.structured_warnings, refreshed.structured_warnings);
+        assert_eq!(fresh.warnings, refreshed.warnings);
     }
 }

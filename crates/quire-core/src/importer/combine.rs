@@ -11,7 +11,10 @@ use crate::importer::budget::{ImportContentBudget, ImportWarningLog, MAX_IMPORT_
 use crate::importer::zip_io::{
     ZipBudget, ZipSniffError, has_zip_magic, sanitized_filename_stem, sniff_zip_container,
 };
-use crate::importer::{ImportContext, ImporterRegistry, SniffedSource, StructurePolicy};
+use crate::importer::{
+    ImportContext, ImporterRegistry, PreambleDecision, SniffedSource, StructureDecision,
+    StructurePolicy, TocResolution,
+};
 use crate::model::bounds::{MAX_COMBINE_FILES, MAX_COMBINE_INPUT_BYTES, MAX_PAGE_TITLE_CHARS};
 use crate::model::{
     AddedPagePosition, AssetId, AssetStore, Block, LiteraryNode, NodeId, NodeKind, PageDirection,
@@ -19,7 +22,7 @@ use crate::model::{
     is_auto_excluded_boilerplate, is_rtl_language, primary_lang_subtag, validate_text_field,
 };
 use crate::policy::{MAX_TITLE_CHARS, truncate_title};
-use crate::warning_classify::StructuredWarning;
+use crate::warning_classify::{ImportSplitRule, StructuredWarning};
 
 pub fn combine_too_many_files() -> SessionError {
     SessionError::Rejected {
@@ -156,6 +159,124 @@ fn rewrite_tree_asset_ids(nodes: &mut [LiteraryNode], remap: &HashMap<AssetId, A
     for node in nodes {
         rewrite_block_asset_ids(&mut node.blocks, remap);
         rewrite_tree_asset_ids(&mut node.children, remap);
+    }
+}
+
+fn count_combined_tree_structure(
+    nodes: &[LiteraryNode],
+    part_count: &mut usize,
+    chapter_count: &mut usize,
+    untitled_parts: &mut usize,
+    untitled_chapters: &mut usize,
+) {
+    for node in nodes {
+        match node.kind {
+            NodeKind::Part | NodeKind::Book | NodeKind::Volume => {
+                *part_count = part_count.saturating_add(1);
+                if node.title.trim().is_empty() {
+                    *untitled_parts = untitled_parts.saturating_add(1);
+                }
+            }
+            NodeKind::Chapter => {
+                *chapter_count = chapter_count.saturating_add(1);
+                if node.title.trim().is_empty() {
+                    *untitled_chapters = untitled_chapters.saturating_add(1);
+                }
+            }
+            NodeKind::FrontMatter | NodeKind::BackMatter => {}
+        }
+        count_combined_tree_structure(
+            &node.children,
+            part_count,
+            chapter_count,
+            untitled_parts,
+            untitled_chapters,
+        );
+    }
+}
+
+fn build_combined_structure_decision(
+    policy: StructurePolicy,
+    combined_tree: &[LiteraryNode],
+    file_decisions: &[StructureDecision],
+) -> StructureDecision {
+    let mut part_count = 0usize;
+    let mut chapter_count = 0usize;
+    let mut untitled_parts = 0usize;
+    let mut untitled_chapters = 0usize;
+    count_combined_tree_structure(
+        combined_tree,
+        &mut part_count,
+        &mut chapter_count,
+        &mut untitled_parts,
+        &mut untitled_chapters,
+    );
+
+    let mut heading_counts = [0usize; 6];
+    let mut dropped_empty_subheadings = 0usize;
+    let mut dropped_empty_sections = 0usize;
+    let mut toc_acc: Option<TocResolution> = None;
+
+    for dec in file_decisions {
+        for (dst, src) in heading_counts.iter_mut().zip(dec.heading_counts) {
+            *dst = dst.saturating_add(src);
+        }
+        dropped_empty_subheadings =
+            dropped_empty_subheadings.saturating_add(dec.dropped_empty_subheadings);
+        dropped_empty_sections = dropped_empty_sections.saturating_add(dec.dropped_empty_sections);
+        if let Some(t) = dec.toc {
+            let acc = toc_acc.get_or_insert_with(TocResolution::default);
+            acc.in_text_entries = acc.in_text_entries.saturating_add(t.in_text_entries);
+            acc.alias_entries = acc.alias_entries.saturating_add(t.alias_entries);
+            acc.dangling_entries = acc.dangling_entries.saturating_add(t.dangling_entries);
+            acc.nav_lists_skipped = acc.nav_lists_skipped.saturating_add(t.nav_lists_skipped);
+            acc.non_linear_items = acc.non_linear_items.saturating_add(t.non_linear_items);
+            acc.entries_over_limit = acc.entries_over_limit.saturating_add(t.entries_over_limit);
+            acc.lone_chapter_unwrapped |= t.lone_chapter_unwrapped;
+        }
+    }
+
+    let split_rule = file_decisions
+        .iter()
+        .find(|d| d.split_rule != ImportSplitRule::SingleChapter)
+        .or_else(|| file_decisions.first())
+        .map_or(ImportSplitRule::SingleChapter, |d| d.split_rule);
+    let unanimous_part_level = file_decisions
+        .first()
+        .and_then(|first| {
+            file_decisions
+                .iter()
+                .all(|d| d.part_level == first.part_level)
+                .then_some(first.part_level)
+        })
+        .flatten();
+    let unanimous_chapter_level = file_decisions
+        .first()
+        .and_then(|first| {
+            file_decisions
+                .iter()
+                .all(|d| d.chapter_level == first.chapter_level)
+                .then_some(first.chapter_level)
+        })
+        .flatten();
+    let preamble = file_decisions
+        .first()
+        .map_or(PreambleDecision::None, |d| d.preamble);
+
+    StructureDecision {
+        policy,
+        split_rule,
+        part_level: unanimous_part_level,
+        chapter_level: unanimous_chapter_level,
+        heading_counts,
+        part_count,
+        chapter_count,
+        untitled_chapters,
+        untitled_parts,
+        dropped_empty_subheadings,
+        dropped_empty_sections,
+        preamble,
+        toc: toc_acc,
     }
 }
 
@@ -400,6 +521,7 @@ pub fn merge_works_fallible(
     let mut has_ltr = false;
     let mut any_explicit_ltr_dir = false;
     let mut any_explicit_ltr_mode = false;
+    let mut file_decisions: Vec<StructureDecision> = Vec::new();
 
     for item in files {
         let (filename, bytes) = item?;
@@ -438,6 +560,9 @@ pub fn merge_works_fallible(
             .map_err(SessionError::Import)?;
         // Drop raw compressed/source input bytes before merging and before reading the next file.
         drop(bytes);
+        if let Some(dec) = file_work.structure_decision.take() {
+            file_decisions.push(*dec);
+        }
 
         let display_name = {
             let clean = sanitize_display_filename(&filename);
@@ -617,6 +742,12 @@ pub fn merge_works_fallible(
             )
         };
 
+    let combined_decision = build_combined_structure_decision(
+        options.structure_policy,
+        &combined_tree,
+        &file_decisions,
+    );
+
     let mut work = Work {
         metadata: WorkMetadata {
             title,
@@ -635,7 +766,7 @@ pub fn merge_works_fallible(
         next_node_id: Some(next_id),
         replaced_asset_ids: std::collections::BTreeSet::new(),
         replaced_asset_source_hashes: std::collections::BTreeMap::new(),
-        structure_decision: None,
+        structure_decision: Some(Box::new(combined_decision)),
     };
     work.attach_import_warnings(combined_warnings);
     Ok(work)
@@ -1901,5 +2032,42 @@ mod tests {
             );
         }
         assert_eq!(project.volumes.len(), 1);
+    }
+
+    #[test]
+    fn merge_works_records_structure_decision_matching_policy_and_combined_tree() {
+        let registry = ImporterRegistry::new().with_builtin_text_importers();
+        let files = vec![
+            (
+                "part-one.md".to_string(),
+                b"# Opening\n\n## Alpha\n\nFirst body.\n\n## Beta\n\nSecond body.\n".to_vec(),
+            ),
+            (
+                "part-two.md".to_string(),
+                b"# Closing\n\n## Gamma\n\nThird body.\n".to_vec(),
+            ),
+        ];
+        let work = merge_works(
+            &registry,
+            files,
+            CombineOptions {
+                title: Some("Combined Anthology".into()),
+                authors: None,
+                mode: CombineMode::WrapAsParts,
+                structure_policy: StructurePolicy::H2Chapters,
+            },
+        )
+        .expect("merge works");
+        let decision = work
+            .structure_decision
+            .as_ref()
+            .expect("combined work must record a StructureDecision");
+        assert_eq!(decision.policy, StructurePolicy::H2Chapters);
+        assert_eq!(decision.split_rule, ImportSplitRule::MarkdownH2Chapters);
+        assert_eq!(decision.chapter_level, Some(2));
+        assert_eq!(decision.part_count, 2);
+        assert_eq!(decision.chapter_count, 3);
+        assert_eq!(decision.heading_counts[0], 2);
+        assert_eq!(decision.heading_counts[1], 3);
     }
 }

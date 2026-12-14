@@ -14,8 +14,35 @@ use super::bounds::{
     OPENING_LEAD_IN_WORDS_DEFAULT, RUNNING_HEAD_SIZE_DEFAULT_PT, SCENE_BREAK_HEIGHT_DEFAULT_MM,
     TOC_DEPTH_DEFAULT, TRIM_HEIGHT_DEFAULT_MM, TRIM_WIDTH_DEFAULT_MM,
 };
-use super::work::{AssetId, AssetStore, Caption, NodeId};
+use super::work::{AssetId, AssetStore, Caption, NodeId, primary_lang_subtag};
 use crate::error::{RangeUnit, SpecError};
+
+/// Default bundled serif family name shipped with Quire.
+pub const BUNDLED_DEFAULT_FONT: &str = "Liberation Serif";
+
+/// Default English table-of-contents title stored when no custom heading has been set.
+pub const DEFAULT_TOC_TITLE: &str = "Contents";
+
+/// Returns the default localized table-of-contents heading for a BCP-47 language tag.
+pub fn default_toc_title_for_language(lang: Option<&str>) -> &'static str {
+    let primary = lang.map(primary_lang_subtag).unwrap_or_default();
+    match primary.as_str() {
+        "pt" | "por" => "Sumário",
+        "es" | "spa" => "Índice",
+        "fr" | "fra" | "fre" => "Table des matières",
+        "de" | "deu" | "ger" => "Inhalt",
+        "it" | "ita" => "Indice",
+        "nl" | "nld" | "dut" => "Inhoud",
+        "ru" | "rus" => "Содержание",
+        "pl" | "pol" => "Spis treści",
+        "ar" | "ara" => "المحتويات",
+        "he" | "heb" | "iw" => "תוכן העניינים",
+        "ja" | "jpn" => "目次",
+        "zh" | "zho" | "chi" => "目录",
+        "ko" | "kor" => "목차",
+        _ => DEFAULT_TOC_TITLE,
+    }
+}
 
 /// Reading / binding progression of physical pages across spreads and signatures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -289,7 +316,7 @@ pub struct TocConfig {
 }
 
 fn default_toc_title() -> String {
-    "Contents".to_string()
+    DEFAULT_TOC_TITLE.to_string()
 }
 
 fn default_toc_depth() -> u8 {
@@ -308,6 +335,17 @@ impl Default for TocConfig {
 }
 
 impl TocConfig {
+    /// Returns the heading to print for the table of contents: preserves any user-customized
+    /// title, and localizes the untouched default `"Contents"` (or blank title) to `lang`.
+    pub fn effective_title(&self, lang: Option<&str>) -> &str {
+        let trimmed = self.title.trim();
+        if trimmed.is_empty() || trimmed == DEFAULT_TOC_TITLE {
+            default_toc_title_for_language(lang)
+        } else {
+            self.title.as_str()
+        }
+    }
+
     pub fn validate(&self) -> Result<(), SpecError> {
         BOUNDS
             .layout
@@ -1680,7 +1718,7 @@ impl LayoutSpec {
             && normalize_hex_color(color).is_none()
         {
             return Err(SpecError::Settings(
-                "accent_color must be a 6-digit hex color such as #8B1A1A".into(),
+                "accent_color must be a 6-digit hex color such as #8B2626".into(),
             ));
         }
         if let Some(ref label) = self.chapter_label_text {
@@ -1876,7 +1914,7 @@ impl Default for LayoutSpec {
             margin_outer_mm: MARGIN_OUTER_DEFAULT_MM,
             margin_top_mm: MARGIN_TOP_DEFAULT_MM,
             margin_bottom_mm: MARGIN_BOTTOM_DEFAULT_MM,
-            font_family: "Liberation Serif".to_string(),
+            font_family: BUNDLED_DEFAULT_FONT.to_string(),
             font_size_pt: FONT_SIZE_DEFAULT_PT,
             leading_pt: LEADING_DEFAULT_PT,
             indent_em: INDENT_DEFAULT_EM,

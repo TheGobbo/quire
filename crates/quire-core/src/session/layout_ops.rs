@@ -12,8 +12,8 @@ use crate::model::{
     PageArtworkFraming, PhysicalBook, ProjectSource, format_f64_compact, normalize_hex_color,
 };
 use crate::structure::{
-    build_book_pages_sequence, estimate_volume_pagination, unassigned_non_boilerplate_nodes,
-    volume_printing_dividers,
+    build_book_pages_sequence, estimate_volume_pagination,
+    unassigned_non_boilerplate_nodes_excluding, volume_printing_dividers,
 };
 use crate::trace::Stopwatch;
 use crate::typeset::{
@@ -162,7 +162,7 @@ fn apply_typography_patch(
             Some(raw) => Some(
                 normalize_hex_color(raw).ok_or_else(|| SessionError::Rejected {
                     reason: ErrorReason::InvalidColor,
-                    message: "accent_color must be a 6-digit hex color such as #8B1A1A".into(),
+                    message: "accent_color must be a 6-digit hex color such as #8B2626".into(),
                 })?,
             ),
         };
@@ -1106,7 +1106,11 @@ impl QuireSession {
                     },
                     Some(&mut self.prepared_asset_cache),
                 )?;
-                append_unassigned_chapter_warning(project, &mut compiled.diagnostics);
+                append_unassigned_chapter_warning(
+                    project,
+                    &self.excluded_node_ids,
+                    &mut compiled.diagnostics,
+                );
                 compiled
             };
 
@@ -1672,6 +1676,10 @@ impl QuireSession {
                     volume_id,
                     table_cells: max_single_cells,
                     max_table_cells: max_single_table_cells,
+                    words: estimate.words,
+                    estimated_pages: estimate.estimated_pages,
+                    max_words,
+                    max_pages,
                 });
             }
             if table_cells > max_table_cells {
@@ -1679,6 +1687,10 @@ impl QuireSession {
                     volume_id,
                     table_cells,
                     max_table_cells,
+                    words: estimate.words,
+                    estimated_pages: estimate.estimated_pages,
+                    max_words,
+                    max_pages,
                 });
             }
 
@@ -1722,7 +1734,11 @@ impl QuireSession {
                 Some(&mut self.prepared_asset_cache),
             )?;
 
-            append_unassigned_chapter_warning(project, &mut compiled.diagnostics);
+            append_unassigned_chapter_warning(
+                project,
+                &self.excluded_node_ids,
+                &mut compiled.diagnostics,
+            );
 
             let diag = compiled.diagnostics.clone();
             self.insert_compiled_book(volume_id, compiled);
@@ -1742,8 +1758,12 @@ impl QuireSession {
     }
 }
 
-fn append_unassigned_chapter_warning(project: &Project, diagnostics: &mut BookDiagnostics) {
-    let unassigned = unassigned_non_boilerplate_nodes(project);
+fn append_unassigned_chapter_warning(
+    project: &Project,
+    excluded: &BTreeSet<NodeId>,
+    diagnostics: &mut BookDiagnostics,
+) {
+    let unassigned = unassigned_non_boilerplate_nodes_excluding(project, excluded);
     if !unassigned.is_empty() {
         diagnostics.push_structured_warning(StructuredWarning::unassigned_chapters(
             unassigned.len(),

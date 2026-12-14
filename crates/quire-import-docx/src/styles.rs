@@ -4,8 +4,8 @@ use std::collections::HashMap;
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 
-use quire_core::importer::ImportError;
 use quire_core::importer::budget::{ImportContentBudget, format_bounded_display};
+use quire_core::importer::{ImportError, ImportStructureReason};
 use quire_core::model::{NodeKind, TextAlign};
 use quire_core::policy::MAX_NESTING_DEPTH;
 
@@ -666,9 +666,12 @@ pub(crate) fn parse_styles_xml(
             Ok(Event::Start(e)) => {
                 depth += 1;
                 if depth > MAX_NESTING_DEPTH {
-                    return Err(ImportError::InvalidStructure(format!(
-                        "{part_path}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}"
-                    )));
+                    return Err(ImportError::invalid_structure(
+                        ImportStructureReason::DocxStructure,
+                        format!(
+                            "{part_path}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}"
+                        ),
+                    ));
                 }
                 content_budget.add_xml_element()?;
                 let loc = local_name(e.name().into_inner());
@@ -726,9 +729,12 @@ pub(crate) fn parse_styles_xml(
             }
             Ok(Event::Empty(e)) => {
                 if depth + 1 > MAX_NESTING_DEPTH {
-                    return Err(ImportError::InvalidStructure(format!(
-                        "{part_path}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}"
-                    )));
+                    return Err(ImportError::invalid_structure(
+                        ImportStructureReason::DocxStructure,
+                        format!(
+                            "{part_path}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}"
+                        ),
+                    ));
                 }
                 content_budget.add_xml_element()?;
                 handle_style_leaf(

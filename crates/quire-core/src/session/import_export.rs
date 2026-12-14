@@ -7,7 +7,7 @@ use zip::{CompressionMethod, ZipWriter};
 
 use crate::archive::{
     ArchiveError, MAX_ARCHIVE_ENTRY_BYTES, MAX_ARCHIVE_TOTAL_BYTES,
-    export_project_archive_with_stores, import_project_archive,
+    export_project_archive_with_metadata, import_project_archive_with_metadata,
 };
 use crate::diagnostics::{
     StructuredWarning, SystemFontSkipReason, TypstFontSkipReason, WarningCode,
@@ -36,7 +36,7 @@ use crate::impose::{
     impose_pdf_with_options, inspect_pdf, load_pdf_for_imposition, parse_page_range,
     plan_signatures_for_document, sheet_size_slug,
 };
-use crate::model::{AssetId, AssetStore, NodeId, Project, ProjectSource};
+use crate::model::{AssetId, AssetStore, NodeId, NodeKind, Project, ProjectSource};
 use crate::structure::estimate_volume_pagination;
 use crate::trace::Stopwatch;
 use crate::typeset::PreviewFormat;
@@ -522,16 +522,18 @@ impl QuireSession {
         let sw = Stopwatch::start();
         let input_bytes = bytes.len();
         let res = (|| {
-            let mut project = import_project_archive(bytes)?;
+            let imported = import_project_archive_with_metadata(bytes)?;
+            let mut project = imported.project;
             for vol in &mut project.volumes {
                 vol.layout.drop_cap.normalize_keys();
             }
             if let ProjectSource::PreTypesetPdf(ref mut pdf) = project.source {
-                // Keep previously recorded damaged-source notices when the embedded PDF was
-                // already repaired before saving (pages whose content streams were missing still
-                // render blank even after cross-reference repair). Archives written before typed
-                // warnings carry only text, which loads as `General` without detail; keep those
-                // too and let the message dedupe below drop any that re-inspection regenerates.
+                // Keep previously recorded damaged-source and dropped-content notices when the
+                // embedded PDF was already repaired before saving (pages whose content streams
+                // were missing still render blank after cross-reference repair). Legacy text-only
+                // PDF warnings are classified once at the archive load boundary in `archive.rs`,
+                // so `MixedPageSizes` is re-derived cleanly from `inspect_pdf` while
+                // `SourcePdfDamaged` deduplicates by `WarningCode` and carries into imposition.
                 let prior_preserved_warnings: Vec<StructuredWarning> = pdf
                     .import_warnings
                     .iter()
@@ -574,6 +576,9 @@ impl QuireSession {
                 .map_err(|e| SessionError::Archive(ArchiveError::InvalidProject(e)))?;
             let embedded_fonts = std::mem::take(&mut project.custom_fonts);
             self.replace_project(project, embedded_fonts);
+            self.excluded_node_ids = imported.excluded_node_ids;
+            self.merged_heading_kinds = imported.merged_heading_kinds;
+            self.prune_structural_metadata();
             self.inspect_structure(0, 40)
         })();
         self.record_result("load_project_archive", &sw, res, |r| {
@@ -1171,10 +1176,17 @@ impl QuireSession {
                 },
             );
 
-            let bytes = export_project_archive_with_stores(
+            let merged_kinds: Vec<(NodeId, usize, NodeKind)> = self
+                .merged_heading_kinds
+                .iter()
+                .map(|(&(nid, idx), &kind)| (nid, idx, kind))
+                .collect();
+            let bytes = export_project_archive_with_metadata(
                 project,
                 &filtered_custom_assets,
                 &selected.fonts,
+                &self.excluded_node_ids,
+                &merged_kinds,
             )?;
             let warnings = selected
                 .warnings
@@ -1369,7 +1381,7 @@ impl QuireSession {
             }
             let is_pdf = self.project()?.is_pdf();
             if is_pdf {
-                let (imp_spec, caliper_mm, import_warnings) = {
+                let (imp_spec, caliper_mm, pdf_page_count, import_warnings) = {
                     let project = self.project()?;
                     let vol = project
                         .volume(volume_id)
@@ -1380,10 +1392,18 @@ impl QuireSession {
                     (
                         vol.imposition.clone(),
                         vol.paper_caliper_mm,
+                        pdf.info.page_count,
                         pdf.import_warnings.clone(),
                     )
                 };
                 imp_spec.validate().map_err(SessionError::from)?;
+                if signature_index.is_some() {
+                    crate::impose::render::check_impose_signature_index(
+                        pdf_page_count,
+                        &imp_spec,
+                        signature_index,
+                    )?;
+                }
                 let mut imposed = if self.memory_profile == crate::typeset::MemoryProfile::LowMemory
                 {
                     let pdf_bytes = self.project()?.source_pdf_bytes().ok_or_else(|| {
@@ -1419,6 +1439,21 @@ impl QuireSession {
                 )
             };
             imp_spec.validate().map_err(SessionError::from)?;
+            if signature_index.is_some() {
+                let total_pages = self
+                    .compiled_cache
+                    .get(&volume_id)
+                    .ok_or_else(|| {
+                        SessionError::InvalidInput("missing compiled book in cache".into())
+                    })?
+                    .diagnostics
+                    .total_pages;
+                crate::impose::render::check_impose_signature_index(
+                    total_pages,
+                    &imp_spec,
+                    signature_index,
+                )?;
+            }
             let mut imposed = if self.memory_profile == crate::typeset::MemoryProfile::LowMemory {
                 let raw_pdf = &self
                     .compiled_cache
@@ -1575,8 +1610,8 @@ impl QuireSession {
             }
             let is_pdf = self.project()?.is_pdf();
             if is_pdf && node_id.is_some() {
-                return Err(SessionError::InvalidInput(
-                    "node_id cannot be specified for PDF-imported projects".into(),
+                return Err(SessionError::UnsupportedForPdf(
+                    "export_test_print with node_id",
                 ));
             }
             // Without `node_id` the page number always counts from volume page 1, so an

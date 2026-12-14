@@ -70,6 +70,10 @@ pub(crate) struct XhtmlDocMeta {
     pub(crate) skipped_navs: usize,
     /// TOC fragment splits whose anchor the document lacks; the TOC entries dangle.
     pub(crate) missing_split_anchors: usize,
+    /// Inline formatting reopenings recovered across block boundaries in this document.
+    pub(crate) reopened_formatting_count: usize,
+    /// Note definitions left unclosed at EOF and therefore not indexed as footnotes.
+    pub(crate) unclosed_note_defs_at_eof: usize,
 }
 
 /// What the parser knows about an emitted block that the block itself cannot carry. One entry
@@ -279,6 +283,10 @@ pub(crate) fn finalize_pending_nodes_with_alignment(
 pub(crate) struct SectionToc<'b> {
     /// The title of the document's first section, before any heading names it.
     pub(crate) default_title: &'b str,
+    /// Book-level title from OPF metadata, used to reject repeated book titles in `<title>` fallbacks.
+    pub(crate) book_title: &'b str,
+    /// Whether the spine holds more than one content document.
+    pub(crate) has_multiple_spine_files: bool,
     /// The fragment ids that start a new section, with their titles.
     pub(crate) fragment_splits: Option<&'b HashMap<&'b str, &'b str>>,
     /// A TOC entry that splits points at the whole document.
@@ -319,11 +327,13 @@ pub(crate) fn parse_xhtml_sections<'b, 'a>(
     if let Some(err) = built.error {
         return Err(ImportError::Parse(err));
     }
+    let reopened_formatting_count = built.reopened_formatting;
     let dom = built.dom;
     let index = match index {
         Some(index) => index,
         None => index_footnotes(&dom, source_path, file_dir, content_budget)?,
     };
+    let unclosed_note_defs_at_eof = index.unclosed_eof_defs;
     let head = head::read_head(
         &dom,
         source_path,
@@ -336,6 +346,8 @@ pub(crate) fn parse_xhtml_sections<'b, 'a>(
         source_path,
         file_dir,
         default_title: toc.default_title,
+        book_title: toc.book_title,
+        has_multiple_spine_files: toc.has_multiple_spine_files,
         fragment_splits: toc.fragment_splits,
         has_unfragmented_toc: toc.has_unfragmented_toc,
         allow_leading_continuation: toc.allow_leading_continuation,
@@ -369,6 +381,8 @@ pub(crate) fn parse_xhtml_sections<'b, 'a>(
     let mut meta = head.meta;
     meta.skipped_navs = counts.skipped_navs;
     meta.missing_split_anchors = counts.missing_split_anchors;
+    meta.reopened_formatting_count = reopened_formatting_count;
+    meta.unclosed_note_defs_at_eof = unclosed_note_defs_at_eof;
     let title = collapse_ws(&head.title);
     if !title.is_empty() {
         meta.title = Some(title);
