@@ -138,6 +138,17 @@ export function hasCustomSignatures(imp: Pick<ImpositionSpec, 'custom_signatures
   return Boolean(imp.custom_signatures && imp.custom_signatures.length > 0);
 }
 
+export type GatheringMode = 'custom' | 'uniform' | 'balanced' | 'fixed';
+
+/** Inactive switches keep their saved preference, but only the active mode is shown. */
+export function gatheringMode(
+  imp: Pick<ImpositionSpec, 'custom_signatures' | 'uniform_signatures' | 'balance_signatures'>,
+): GatheringMode {
+  if (hasCustomSignatures(imp)) return 'custom';
+  if (imp.uniform_signatures) return 'uniform';
+  return imp.balance_signatures ? 'balanced' : 'fixed';
+}
+
 /** Resolves the named gathering preset matching the current signature settings. */
 export function resolveSigPreset(
   imp: Pick<ImpositionSpec, 'custom_signatures' | 'sheets_per_signature'>,

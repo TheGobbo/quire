@@ -51,11 +51,12 @@ import {
 } from './imposeDiagramGeometry';
 import { type CreepView, renderCreepDiagram } from './ImposeCreepFigures';
 import { ImposeSheetFigure, SheetGuides } from './ImposeFigure';
-import type {
-  ImposeOptionsFormValues,
-  ImposePreviewLink,
-  ImposePreviewSide,
-  ImposePreviewTab,
+import {
+  gatheringMode,
+  type ImposeOptionsFormValues,
+  type ImposePreviewLink,
+  type ImposePreviewSide,
+  type ImposePreviewTab,
 } from './imposeOptionsModel';
 import { linkOf } from './imposePreviewStage';
 import { SignatureDiagram3D } from './SignatureDiagram3D';
@@ -489,13 +490,6 @@ export function renderImposeOptionsPreview({
     const numSigs = Math.max(1, sheetsPerSig.length);
     const firstSigSheets = Math.max(1, sheetsPerSig[0] ?? imp.sheets_per_signature);
     const totalSheets = sheetsPerSig.reduce((a, b) => a + b, 0) || firstSigSheets;
-    const gatheringMode = imp.custom_signatures?.length
-      ? 'custom'
-      : imp.uniform_signatures
-        ? 'uniform'
-        : (imp.balance_signatures ?? true)
-          ? 'balanced'
-          : 'fixed';
 
     return {
       figure: (
@@ -509,7 +503,7 @@ export function renderImposeOptionsPreview({
               format={format}
               pagesPerSheet={effectiveSummary?.pages_per_sheet ?? 4}
               spineFoldLayers={effectiveSummary?.spine_fold_layers ?? 1}
-              gatheringMode={gatheringMode}
+              gatheringMode={gatheringMode(imp)}
               sewingLayout={sewingLayout}
               collationMarks={imp.collation_marks}
               collationInk={markInk(imp.mark_tone ?? 'black')}
