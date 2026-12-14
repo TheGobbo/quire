@@ -193,7 +193,7 @@ export function IllustrationsDialog() {
   const { report: batchReport, close: closeBatch } = batch;
   const batchBusy = batch.staging || batch.applying;
 
-  const previewUrl = useAssetObjectUrl(open ? currentAssetId : null);
+  const previewUrl = useAssetObjectUrl(open && !selected?.raster_overflow ? currentAssetId : null);
 
   const cancelPendingTimer = useCallback(() => {
     if (commitTimerRef.current !== null) {
@@ -423,11 +423,12 @@ export function IllustrationsDialog() {
   }
   if (!bounds || !selected || !values || !metrics) return null;
 
-  const isSvg = selected.mime.toLowerCase() === 'image/svg+xml';
+  const isSvg = !selected.raster_overflow && selected.mime.toLowerCase() === 'image/svg+xml';
   const isUnreadable = !isSvg && (selected.width_px == null || selected.height_px == null);
   const isHidden = values.placement === 'hidden';
   const isPlate = values.placement === 'full_page_plate';
-  const flags = { isSvg, isHidden, isUnreadable };
+  const flags = { isSvg, isHidden, isUnreadable, oversized: Boolean(selected.raster_overflow) };
+  const dimensions = selected.raster_overflow ?? selected;
   const dpiBadge = imageDpiBadge(metrics, flags, t);
   const dpiHint = imageDpiHint(selected, values, metrics, t);
   const layout = imagePreviewLayout(volumeSettings?.layout);
@@ -556,10 +557,10 @@ export function IllustrationsDialog() {
           {shortAssetName(selected.export_name || assetId)}
         </h3>
         <span className={`${styles.identityMeta} q-mono`}>
-          {selected.width_px != null && selected.height_px != null
+          {dimensions.width_px != null && dimensions.height_px != null
             ? `${t('images.pixelSize', {
-                width: formatNumber(selected.width_px, 0),
-                height: formatNumber(selected.height_px, 0),
+                width: formatNumber(dimensions.width_px, 0),
+                height: formatNumber(dimensions.height_px, 0),
               })} · ${formatByteLimit(selected.size_bytes, t)}`
             : formatByteLimit(selected.size_bytes, t)}
         </span>
@@ -655,7 +656,7 @@ export function IllustrationsDialog() {
           viewSwitchTestId: 'image-stage-view-switch',
           testId: 'image-preview-stage',
           stageTestId: 'image-stage-surface',
-          pending: !previewUrl,
+          pending: !isUnreadable && !previewUrl,
           pendingLabel: t('common.loading'),
           view,
           onViewChange: (next, reason) => {
@@ -677,7 +678,7 @@ export function IllustrationsDialog() {
             figure: (
               <>
                 {/* On Phone the readout strip under the stage carries the warning. */}
-                {!isPhone && <StageDpiNotice hint={dpiHint} dpiBadge={dpiBadge} />}
+                {!isPhone && !flags.oversized && <StageDpiNotice hint={dpiHint} dpiBadge={dpiBadge} />}
                 <IllustrationsStage
                   item={selected}
                   previewUrl={previewUrl}
@@ -745,7 +746,11 @@ export function IllustrationsDialog() {
           }),
         }}
         stageAfter={
-          isPhone ? (
+          flags.oversized && dpiHint ? (
+            <div className={styles.imageLimitHint} role="note" data-testid="image-dpi-hint">
+              {dpiHint}
+            </div>
+          ) : isPhone ? (
             <PhoneReadoutStrip
               metrics={metrics}
               flags={flags}

@@ -10,6 +10,8 @@ import {
   dpiSeverityLabel,
   exportPreflightEngineWarnings,
   imageRoleLabel,
+  imageWarningHint,
+  isOversizedImage,
 } from './inspectorWarnings';
 
 /**
@@ -75,12 +77,17 @@ export function ExportPreflightDialog() {
   const warnCount = engineWarnings.length;
 
   const count = warnCount + imageCount + shortCount + widowCount;
-  const shownItems: string[] = [];
   const limit = 5;
-  for (const w of engineWarnings.slice(0, limit)) {
+  const oversized = imageItems.filter(isOversizedImage);
+  const blocked = oversized.length > 0;
+  const shownItems = oversized.slice(0, limit).map((img) => t('common.colonPair', {
+    a: img.export_name || img.asset_id.split('/').pop() || img.asset_id,
+    b: imageWarningHint(img, t) ?? t('images.statusTooLarge'),
+  }));
+  for (const w of engineWarnings.slice(0, limit - shownItems.length)) {
     shownItems.push(formatStructuredWarning(w, i18n));
   }
-  for (const img of imageItems.slice(0, limit - shownItems.length)) {
+  for (const img of imageItems.filter((i) => !isOversizedImage(i)).slice(0, limit - shownItems.length)) {
     const severity = dpiSeverityLabel(img.severity, t);
     const dpi =
       img.effective_dpi != null
@@ -105,7 +112,7 @@ export function ExportPreflightDialog() {
   if (imageCount > 0) listedSections.push('images');
   if (shortCount > 0) listedSections.push('trailing');
   if (widowCount > 0) listedSections.push('widows');
-  const firstTab: InspectorTabId = listedSections[0] ?? 'warnings';
+  const firstTab: InspectorTabId = blocked ? 'images' : listedSections[0] ?? 'warnings';
   // Open drafts alone also open the preflight; then Craft Inspector has nothing to show.
   const hasCraftNotes = count > 0;
   const draftsOnly = !hasCraftNotes && textDraftCount > 0;
@@ -116,7 +123,7 @@ export function ExportPreflightDialog() {
       onOpenChange={(open) => {
         if (!open) cancelExportPreflight();
       }}
-      title={t(draftsOnly ? 'preflight.titleDraftsOnly' : 'preflight.title')}
+      title={t(blocked ? 'preflight.titleOversized' : draftsOnly ? 'preflight.titleDraftsOnly' : 'preflight.title')}
       description={
         <PrintDetails
           items={exportDetails(i18n, exportPreflight, diagnostics, volumeSettings, structure?.volumes.length ?? 0)}
@@ -129,7 +136,7 @@ export function ExportPreflightDialog() {
         <>
           {hasCraftNotes && (
             <QButton
-              variant="secondary"
+              variant={blocked ? 'primary' : 'secondary'}
               size="sm"
               testId="preflight-inspect"
               onClick={() => {
@@ -146,14 +153,16 @@ export function ExportPreflightDialog() {
               {t('preflight.inspect')}
             </QButton>
           )}
-          <QButton
-            variant="primary"
-            size="sm"
-            testId="preflight-download-anyway"
-            onClick={() => void confirmExportPreflight()}
-          >
-            {t('preflight.downloadAnyway')}
-          </QButton>
+          {!blocked && (
+            <QButton
+              variant="primary"
+              size="sm"
+              testId="preflight-download-anyway"
+              onClick={() => void confirmExportPreflight()}
+            >
+              {t('preflight.downloadAnyway')}
+            </QButton>
+          )}
         </>
       }
     >
@@ -173,7 +182,7 @@ export function ExportPreflightDialog() {
               <span className={styles.optLabel}>{t('preflight.bookScope')}</span>
             )}
             {warnCount > 0 && <QBadge tone="warn">{tp('status.layoutWarnings', warnCount)}</QBadge>}
-            {imageCount > 0 && <QBadge tone="warn">{tp('preflight.imageDpiBadge', imageCount)}</QBadge>}
+            {imageCount > 0 && <QBadge tone="warn">{tp(blocked ? 'images.warningCount' : 'preflight.imageDpiBadge', imageCount)}</QBadge>}
             {shortCount > 0 && <QBadge>{tp('status.shortEnds', shortCount)}</QBadge>}
             {widowCount > 0 && <QBadge>{tp('status.widows', widowCount)}</QBadge>}
           </div>

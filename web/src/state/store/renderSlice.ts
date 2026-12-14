@@ -1,6 +1,6 @@
 import type { BookDiagnostics } from '@/client/generated/core';
 import type { ImposedOutput, QuireClient } from '@/client/types';
-import { activeImageWarnings, exportPreflightEngineWarnings } from '@/features/panels/inspectorWarnings';
+import { activeImageWarnings, exportPreflightEngineWarnings, isOversizedImage } from '@/features/panels/inspectorWarnings';
 import { DEFAULT_PAPER_CALIPER_MM } from '@/features/imposeOptions/caliperStack';
 import {
   cacheCompiledVolume,
@@ -406,6 +406,13 @@ export function createRenderSlice(
     );
   };
 
+  // A confirmation only covers the revision whose warnings the user inspected.
+  let preflightCurrent: (() => boolean) | null = null;
+  const openPreflight = (exportPreflight: ExportPreflightState) => {
+    preflightCurrent = h.captureOutput();
+    set({ exportPreflight });
+  };
+
   /** Shows the sheets and downloads `imposed`, the last step of an Imposed PDF export. */
   const deliverImposedPdf = (imposed: ImposedOutput, volId: number) => {
     if (get().ribbonTab !== 'impose') {
@@ -516,7 +523,7 @@ export function createRenderSlice(
     // open preflight there for craft/imposition warnings (and for drafts too from any other caller).
     const includeDrafts = get().activeModal?.kind !== 'signatures';
     if (exportPreflightDue('imposed', { includeDrafts })) {
-      set({ exportPreflight: { kind: 'imposed', delivery } });
+      openPreflight({ kind: 'imposed', delivery });
     } else {
       await deliverSignatureExport(delivery);
     }
@@ -851,7 +858,7 @@ export function createRenderSlice(
           preflight.imposed = { output: imposed, gen, volId };
         }
         if (exportPreflightDue(kind)) {
-          set({ exportPreflight: preflight });
+          openPreflight(preflight);
         } else {
           await downloadExport(preflight);
         }
@@ -863,12 +870,24 @@ export function createRenderSlice(
     },
 
     confirmExportPreflight: async () => {
-      const preflight = get().exportPreflight;
-      set({ exportPreflight: null });
-      if (preflight) await downloadExport(preflight);
+      const { exportPreflight: preflight } = get();
+      if (!preflight) return;
+      await h.waitForOutput();
+      if (get().exportPreflight !== preflight) return;
+      if (!preflightCurrent?.() || !get().diagnostics) {
+        get().cancelExportPreflight();
+        h.pushToast('warn', deps.i18n.t('toast.exportInterrupted'));
+        return;
+      }
+      if (get().diagnostics?.image_warnings.some(isOversizedImage)) return;
+      get().cancelExportPreflight();
+      await downloadExport(preflight);
     },
 
-    cancelExportPreflight: () => set({ exportPreflight: null }),
+    cancelExportPreflight: () => {
+      preflightCurrent = null;
+      set({ exportPreflight: null });
+    },
   };
 
   return {

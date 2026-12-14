@@ -364,16 +364,8 @@ pub fn shelf_cover_png<R: Read + std::io::Seek>(reader: R) -> Option<Vec<u8>> {
     let id = assets.cover.as_ref()?;
     assets.get(id)?;
     let bytes = read_archive_asset(&mut archive, "assets", id, &mut remaining).ok()?;
-    let crate::images::ImageIntrinsicDims::Raster {
-        width_px,
-        height_px,
-    } = crate::images::probe_image_intrinsic_dims("", &bytes).ok()?
-    else {
-        return None;
-    };
-    if u64::from(width_px) * u64::from(height_px) > crate::images::MAX_IMAGE_PIXELS {
-        return None;
-    }
+    let dims = crate::images::probe_image_intrinsic_dims("", &bytes).ok()?;
+    dims.check_pixels().ok()?;
 
     // Re-encode a static raster at twice the shelf card's display size. Never send the
     // original asset (including active formats and embedded metadata) to the landing page.

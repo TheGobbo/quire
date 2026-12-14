@@ -1300,6 +1300,10 @@ fn upload_and_download_tokens_are_session_scoped_and_revoked_on_delete_mcp() {
 }
 
 fn one_chapter_archive() -> Vec<u8> {
+    one_chapter_archive_with_assets(AssetStore::default())
+}
+
+fn one_chapter_archive_with_assets(assets: AssetStore) -> Vec<u8> {
     export_project_archive(&Project::from_work(Work {
         tree: vec![LiteraryNode {
             id: NodeId(1),
@@ -1308,7 +1312,7 @@ fn one_chapter_archive() -> Vec<u8> {
             blocks: Vec::new(),
             children: Vec::new(),
         }],
-        assets: AssetStore::default(),
+        assets,
         ..Default::default()
     }))
     .unwrap()
@@ -1587,6 +1591,59 @@ fn send_raw_http_bytes(state: &Arc<HttpAppState>, raw_req: &[u8]) -> Vec<u8> {
     client.read_to_end(&mut resp).unwrap();
     srv_handle.join().unwrap();
     resp
+}
+
+#[test]
+fn asset_previews_check_book_and_library_rasters_without_blocking_original_downloads() {
+    use base64::Engine;
+
+    // One pixel on a 9000 x 9000 GIF canvas. A preview would allocate the full canvas.
+    let large = base64::engine::general_purpose::STANDARD
+        .decode("R0lGODlhKCMoI4AAAAAAAP///ywAAAAAAQABAAACAUwAOw==")
+        .unwrap();
+    let small = br#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"/>"#;
+    let (tmp_root, host) = temp_host("asset-preview");
+    let pages = tmp_root.join("assets/pages");
+    fs::create_dir_all(&pages).unwrap();
+    fs::write(pages.join("book.svg"), small).unwrap();
+    fs::write(pages.join("library.svg"), &large).unwrap();
+    let state = Arc::new(
+        HttpAppState::new(
+            test_endpoints(),
+            false,
+            Arc::new(AtomicBool::new(false)),
+            host,
+        )
+        .unwrap(),
+    );
+    let (sid, srv) = state.create_session().unwrap();
+    let mut assets = AssetStore::default();
+    assets.insert("book", "image/gif", large.clone());
+    assets.insert("small", "image/svg+xml", small.to_vec());
+    srv.lock()
+        .unwrap()
+        .session
+        .load_project_archive(&one_chapter_archive_with_assets(assets))
+        .unwrap();
+
+    let fetch = |method: &str, query: &str| {
+        let req = format!(
+            "{method} /api/asset?id={query} HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid}\r\n\r\n"
+        );
+        send_raw_http_bytes(&state, req.as_bytes())
+    };
+    assert!(fetch("GET", "small&preview=1").ends_with(small));
+    for query in ["book", "library&category=pages"] {
+        for method in ["GET", "HEAD"] {
+            let preview = fetch(method, &format!("{query}&preview=1"));
+            assert!(preview.starts_with(b"HTTP/1.1 204 No Content\r\n"));
+            assert!(preview.ends_with(b"\r\n\r\n"));
+        }
+        let download = fetch("GET", query);
+        assert!(download.starts_with(b"HTTP/1.1 200 OK\r\n"));
+        assert!(download.ends_with(&large));
+    }
+    let _ = fs::remove_dir_all(tmp_root);
 }
 
 fn build_test_epub_with_crlf_mime() -> Vec<u8> {

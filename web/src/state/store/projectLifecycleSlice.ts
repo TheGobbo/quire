@@ -1194,6 +1194,7 @@ export function createProjectLifecycleSlice(
           });
           started = pick;
           loadingVolume = pick;
+          const { volumeSettings, images } = get();
           const [settings, imgs] = await Promise.all([
             client.getVolumeSettings(volumeId),
             client.inspectImages(volumeId),
@@ -1201,18 +1202,27 @@ export function createProjectLifecycleSlice(
           if (!selection.isVolumePickCurrent(pick)) {
             return;
           }
-          const targetStillCompiled = Boolean(
-            cachedTarget && settings.compiled_signature_plan != null,
-          );
-          if (cachedTarget && !targetStillCompiled) {
+          // A write or export may already have refreshed the selected book.
+          // Each opening read can replace only the data it started with.
+          const state = get();
+          const loaded = {
+            ...(state.volumeSettings === volumeSettings && {
+              volumeSettings: h.withQueuedOptimistic(volumeId, settings),
+            }),
+            ...(state.images === images && { images: imgs }),
+          };
+          if (
+            cachedTarget &&
+            state.diagnostics === cachedTarget.diagnostics &&
+            settings.compiled_signature_plan == null
+          ) {
             rt.compiledByVol.delete(volumeId);
             // If a chapter was picked while the stale cached compile still looked live, clear any
             // lingering preview from the previous book immediately as the cache is dropped.
             selection.showForPick(selection.volumeScope(pick), {
               clearPreviewIfMismatch: !selection.isPickCurrent(pick),
               extra: {
-                volumeSettings: h.withQueuedOptimistic(volumeId, settings),
-                images: imgs,
+                ...loaded,
                 diagnostics: null,
                 compiledPdfBytes: null,
                 compileState: 'idle',
@@ -1220,7 +1230,7 @@ export function createProjectLifecycleSlice(
               },
             });
           } else {
-            set({ volumeSettings: h.withQueuedOptimistic(volumeId, settings), images: imgs });
+            set(loaded);
           }
           if (firstNode !== null) {
             try {
@@ -1252,14 +1262,12 @@ export function createProjectLifecycleSlice(
               set({ volumeSettings: h.withQueuedOptimistic(volumeId, compiledSettings) });
             });
           }
-          if (targetStillCompiled) {
-            return true;
-          }
+          if (get().diagnostics) return true;
           // A node picked during the switch renders its own preview; do not supersede it. When a
           // stale cached compile made the book look compiled at the moment of that pick, drop any
           // old-book preview and render the picked chapter if Spread view is active.
           if (!selection.isPickCurrent(pick)) {
-            if (cachedTarget && !targetStillCompiled && selection.isVolumePickCurrent(pick)) {
+            if (cachedTarget && selection.isVolumePickCurrent(pick)) {
               selection.showForPick(selection.volumeScope(pick), { clearPreviewIfMismatch: true });
               if (
                 get().canvasView === 'spread' &&

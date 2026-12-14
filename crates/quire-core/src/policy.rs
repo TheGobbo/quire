@@ -74,6 +74,11 @@ pub const MAX_REOPENED_FORMATTING_PER_NAME: usize = 3;
 /// >6x headroom while bounding stack and ancestor-tracking memory.
 pub const MAX_NESTING_DEPTH: usize = 256;
 
+/// Nested SVG documents loaded through image data URLs, excluding the outer document.
+/// The bundled book and proof fixtures use none. Eight levels allow repeated artwork
+/// wrappers while bounding the recursive SVG parser stack on WASM.
+pub const MAX_EMBEDDED_SVG_DEPTH: usize = 8;
+
 /// Maximum length of a sanitized file name or stem written to disk or into an archive.
 ///
 /// Calibration: real book and font file names stay under 60 characters. 80 leaves room for a

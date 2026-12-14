@@ -1096,6 +1096,8 @@ export type ImageOccurrenceCaption = {
  */
 occurrence_key: string, node_id: NodeId, block_index: number, node_title: string, source_caption?: string | null, caption_override?: string | null, effective_caption?: string | null, };
 
+export type RasterOverflow = { width_px: number, height_px: number, max_pixels: number, };
+
 export type ImageDiagnostic = { role: ImageRole, 
 /**
  * The divider page's container, or the chapter whose override sets a drop-cap initial.
@@ -1144,7 +1146,7 @@ warnings?: Array<string>,
 /**
  * Machine-readable counterpart to `warnings`.
  */
-structured_warnings?: Array<StructuredWarning>, };
+structured_warnings?: Array<StructuredWarning>, raster_overflow?: RasterOverflow | null, };
 
 export type AssetBatchRowStatus = "matched" | "unchanged" | "too_large" | "unreadable" | "ambiguous" | "unmatched";
 
@@ -1156,7 +1158,7 @@ filename: string, status: AssetBatchRowStatus, matched_asset_id?: AssetId | null
 /**
  * Signed byte delta (`new_bytes - existing_bytes`) for `matched` rows, else `0`.
  */
-size_delta_bytes: number, width_px?: number | null, height_px?: number | null, dpi_before?: number | null, severity_before?: DpiSeverity | null, dpi_after?: number | null, severity_after?: DpiSeverity | null, mime?: string | null, };
+size_delta_bytes: number, width_px?: number | null, height_px?: number | null, dpi_before?: number | null, severity_before?: DpiSeverity | null, dpi_after?: number | null, severity_after?: DpiSeverity | null, mime?: string | null, raster_overflow?: RasterOverflow | null, };
 
 export type AssetBatchStageReport = { batch_id: string, volume_id: number, state_version: number, source_zip_name?: string | null, total_files: number, matched_count: number, unchanged_count: number, too_large_count: number, unreadable_count: number, ambiguous_count: number, unmatched_count: number, unmatched_omitted: number, 
 /**
@@ -1727,7 +1729,7 @@ export type OversizeErrorDetails = { volume_id: number, words: number, estimated
 
 export type MarkupErrorDetail = { "kind": "unsupported_alias", tag: string, canonical: string, } | { "kind": "unsupported_tag", tag: string, } | { "kind": "tag_attributes", tag: string, } | { "kind": "mismatched_close", found: string, expected: string, } | { "kind": "closing_br" } | { "kind": "unexpected_close", tag: string, } | { "kind": "self_closing", tag: string, } | { "kind": "unclosed_tag", tag: string, expected: string, } | { "kind": "nested_footnote" } | { "kind": "empty_tag", tag: string, } | { "kind": "nested_in_plain_tag", tag: string, } | { "kind": "rt_outside_ruby" } | { "kind": "ruby_format" } | { "kind": "unescaped_lt" } | { "kind": "malformed_close", tag: string, } | { "kind": "invalid_entity", entity: string, } | { "kind": "nesting_too_deep", max: number, } | { "kind": "too_large" } | { "kind": "nul_byte" };
 
-export type ErrorReason = "empty_file" | "quire_as_source" | "docm_unsupported" | "doc_legacy_unsupported" | "odt_unsupported" | "docx_not_enabled" | "docx_is_epub" | "invalid_docx" | "invalid_text_encoding" | "html_tag_soup" | "unsupported_format" | "not_zip" | "drm" | "content_limit" | "import_size_limit" | "missing_package" | "no_content" | "malformed_markup" | "corrupt_container" | "combine_too_many_files" | "combine_too_large" | "combine_pdf_or_quire" | "append_pdf_or_quire" | "pdf_invalid" | "pdf_encrypted" | "pdf_empty" | "pdf_too_large" | "missing_manifest" | "unsupported_version" | "missing_asset" | "archive_size_limit" | "unsafe_path" | "bad_manifest" | "corrupt_zip" | "invalid_structure" | "invalid_settings" | "no_fonts" | "invalid_impose_option" | "image_too_large" | "invalid_image" | "no_illustrations" | "signature_index_min" | "invalid_color" | "invalid_inline_markup";
+export type ErrorReason = "empty_file" | "quire_as_source" | "docm_unsupported" | "doc_legacy_unsupported" | "odt_unsupported" | "docx_not_enabled" | "docx_is_epub" | "invalid_docx" | "invalid_text_encoding" | "html_tag_soup" | "unsupported_format" | "not_zip" | "drm" | "content_limit" | "import_size_limit" | "missing_package" | "no_content" | "malformed_markup" | "corrupt_container" | "combine_too_many_files" | "combine_too_large" | "combine_pdf_or_quire" | "append_pdf_or_quire" | "pdf_invalid" | "pdf_encrypted" | "pdf_empty" | "pdf_too_large" | "missing_manifest" | "unsupported_version" | "missing_asset" | "archive_size_limit" | "unsafe_path" | "bad_manifest" | "corrupt_zip" | "invalid_structure" | "invalid_settings" | "no_fonts" | "invalid_impose_option" | "image_too_large" | "image_pixel_limit" | "invalid_image" | "no_illustrations" | "signature_index_min" | "invalid_color" | "invalid_inline_markup";
 
 export type RangeUnit = "mm" | "pt" | "em" | "percent" | "characters" | "pages" | "lines" | "stations";
 

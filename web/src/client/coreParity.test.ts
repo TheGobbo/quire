@@ -480,6 +480,33 @@ describe('quire-core mirror parity', () => {
     }
   });
 
+  it('withholds oversized rasters from WASM previews while retaining the original files', () => {
+    initSync({ module: readFileSync(path.join(REPO_ROOT, 'web/src/wasm-pkg/quire_wasm_bg.wasm')) });
+    const s = new WasmQuireSession();
+    try {
+      // A one-pixel frame on a 9000 x 9000 GIF canvas.
+      const gif = 'R0lGODlhKCMoI4AAAAAAAP///ywAAAAAAQABAAACAUwAOw==';
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><image href="data:image/gif;base64,${gif}"/></svg>`;
+      for (const [mime, bytes] of [
+        ['image/gif', Buffer.from(gif, 'base64')],
+        ['image/svg+xml', Buffer.from(svg)],
+      ] as const) {
+        const book = `# Maps\n\n![Map](data:${mime};base64,${bytes.toString('base64')} "Plate 1")\n`;
+        s.import_source_named('maps.md', new TextEncoder().encode(book));
+        const images = JSON.parse(
+          s.execute_command(JSON.stringify({ inspect_images: { volume_id: 1 } })),
+        ) as Array<{ asset_id: string }>;
+        expect(images).toHaveLength(1);
+        const id = images[0].asset_id;
+        expect(s.get_asset_mime(id)).toBe(mime);
+        expect(s.get_asset_bytes(id, true)).toBeUndefined();
+        expect(s.get_asset_bytes(id, false)).toEqual(new Uint8Array(bytes));
+      }
+    } finally {
+      s.free();
+    }
+  });
+
   it('runs browser asset-library keys and rules through the quire-core WASM exports', () => {
     initSync({ module: readFileSync(path.join(REPO_ROOT, 'web/src/wasm-pkg/quire_wasm_bg.wasm')) });
     const cases = JSON.parse(

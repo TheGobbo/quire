@@ -8,18 +8,18 @@ export interface IllustrationsFooterStartProps {
   onNextLowDpi: () => void;
 }
 
-/** Low-resolution count; selects the next image below the recommended resolution. */
+/** Selects the next image that needs attention. */
 export function IllustrationsFooterStart({ lowDpiCount, onNextLowDpi }: IllustrationsFooterStartProps) {
   const { t, tp, formatNumber } = useI18n();
   const isPhone = usePhoneLayout();
   if (lowDpiCount === 0) return null;
-  const label = tp('images.lowDpiCount', lowDpiCount);
+  const label = tp('images.warningCount', lowDpiCount);
   return (
     <button
       type="button"
       className={styles.statusWarnLink}
       aria-label={label}
-      data-q-tip={t('images.nextLowTip')}
+      data-q-tip={t('images.nextWarning')}
       data-testid="images-next-low-dpi"
       onClick={onNextLowDpi}
     >

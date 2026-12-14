@@ -12,6 +12,7 @@ export interface ImageReadoutFlags {
   isSvg: boolean;
   isHidden: boolean;
   isUnreadable: boolean;
+  oversized?: boolean;
 }
 
 export interface ImageDpiBadge {
@@ -22,7 +23,7 @@ export interface ImageDpiBadge {
 /** Badge shown on the phone picker trigger, the phone readout strip, and the resolution block. */
 export function imageDpiBadge(
   metrics: LiveImageMetrics,
-  { isSvg, isHidden, isUnreadable }: ImageReadoutFlags,
+  { isSvg, isHidden, isUnreadable, oversized }: ImageReadoutFlags,
   t: I18nContextValue['t'],
 ): ImageDpiBadge {
   const tone: QBadgeTone = isHidden
@@ -39,7 +40,7 @@ export function imageDpiBadge(
     : isSvg
       ? t('images.vector')
       : isUnreadable
-        ? t('images.dpiLow')
+        ? t(oversized ? 'images.statusTooLarge' : 'images.unreadable')
         : metrics.effectiveDpi != null
           ? t('images.dpiValue', { dpi: Math.floor(metrics.effectiveDpi) })
           : t('images.dpiLow');

@@ -391,6 +391,10 @@ describe('humanizeError', () => {
       t('errors.assetNotFound'),
     );
     expectLocalized(
+      new QuireError('x', 'invalid_input', { reason: 'image_pixel_limit', limit: 42_000_000 }),
+      (t) => t('errors.imagePixelLimit', { max: 42 }),
+    );
+    expectLocalized(
       new QuireError('x', 'invalid_input', { reason: 'image_too_large', limit: 64 * MIB }),
       (t) => t('errors.imageTooLarge', { size: formatByteLimit(64 * MIB, t) }),
     );

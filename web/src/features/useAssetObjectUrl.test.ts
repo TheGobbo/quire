@@ -66,7 +66,7 @@ describe('useAssetObjectUrl lifecycle', () => {
   it('defers revocation on rapid unmount instead of revoking synchronously on tick 0', async () => {
     const fetch1 = deferred<AssetBinary>();
     const client: AssetBytesFetcher = {
-      getAssetBytes: vi.fn(() => fetch1.promise),
+      getAssetPreview: vi.fn(() => fetch1.promise),
     };
     let latest: LoadedAssetUrl | null = null;
     const ctrl = createAssetObjectUrlController((entry) => {
@@ -98,11 +98,11 @@ describe('useAssetObjectUrl lifecycle', () => {
   it('keeps the previous valid URL displayed across a rev bump, then revokes it after REVOKE_DELAY_MS', async () => {
     const fetch1 = deferred<AssetBinary>();
     const fetch2 = deferred<AssetBinary>();
-    const getAssetBytes = vi
-      .fn<AssetBytesFetcher['getAssetBytes']>()
+    const getAssetPreview = vi
+      .fn<AssetBytesFetcher['getAssetPreview']>()
       .mockReturnValueOnce(fetch1.promise)
       .mockReturnValueOnce(fetch2.promise);
-    const client: AssetBytesFetcher = { getAssetBytes };
+    const client: AssetBytesFetcher = { getAssetPreview };
 
     let latest: LoadedAssetUrl | null = null;
     const ctrl = createAssetObjectUrlController((entry) => {
@@ -146,14 +146,33 @@ describe('useAssetObjectUrl lifecycle', () => {
     expect(revokedUrls).toEqual(['blob:test-asset-1', 'blob:test-asset-2']);
   });
 
+  it('clears a superseded thumbnail without creating a URL for a blocked preview', async () => {
+    const getAssetPreview = vi
+      .fn<AssetBytesFetcher['getAssetPreview']>()
+      .mockResolvedValueOnce(makeBinary(1))
+      .mockResolvedValue(null);
+    const onChange = vi.fn();
+    const ctrl = createAssetObjectUrlController(onChange);
+    ctrl.sync({ getAssetPreview }, 'plate', 'pages', 0);
+    await flushMicrotasks();
+    ctrl.sync({ getAssetPreview }, 'plate', 'pages', 1);
+    await flushMicrotasks();
+    expect(getAssetPreview).toHaveBeenLastCalledWith('plate', 'pages');
+    expect(createdUrls).toEqual(['blob:test-asset-1']);
+    expect(ctrl.getUrl('plate', 'pages')).toBeNull();
+    expect(onChange).toHaveBeenLastCalledWith(null);
+    vi.advanceTimersByTime(REVOKE_DELAY_MS);
+    expect(revokedUrls).toEqual(createdUrls);
+  });
+
   it('immediately hides the old URL and schedules deferred revocation when assetId changes or clears', async () => {
     const fetchA = deferred<AssetBinary>();
     const fetchB = deferred<AssetBinary>();
-    const getAssetBytes = vi
-      .fn<AssetBytesFetcher['getAssetBytes']>()
+    const getAssetPreview = vi
+      .fn<AssetBytesFetcher['getAssetPreview']>()
       .mockReturnValueOnce(fetchA.promise)
       .mockReturnValueOnce(fetchB.promise);
-    const client: AssetBytesFetcher = { getAssetBytes };
+    const client: AssetBytesFetcher = { getAssetPreview };
 
     const seen: Array<LoadedAssetUrl | null> = [];
     const ctrl = createAssetObjectUrlController((entry) => {
@@ -161,7 +180,7 @@ describe('useAssetObjectUrl lifecycle', () => {
     });
 
     ctrl.sync(client, 'img-a', undefined, 0);
-    expect(getAssetBytes).toHaveBeenCalledWith('img-a');
+    expect(getAssetPreview).toHaveBeenCalledWith('img-a', undefined);
     fetchA.resolve(makeBinary(1));
     await flushMicrotasks();
     expect(ctrl.getUrl('img-a', undefined)).toBe('blob:test-asset-1');
@@ -187,16 +206,16 @@ describe('useAssetObjectUrl lifecycle', () => {
     expect(revokedUrls).toEqual(['blob:test-asset-1', 'blob:test-asset-2']);
   });
 
-  it('creates zero object URLs when an in-flight getAssetBytes is cancelled by unmount or newer sync', async () => {
+  it('creates zero object URLs when an in-flight getAssetPreview is cancelled by unmount or newer sync', async () => {
     const staleFetch = deferred<AssetBinary>();
     const freshFetch = deferred<AssetBinary>();
     const unmountedFetch = deferred<AssetBinary>();
-    const getAssetBytes = vi
-      .fn<AssetBytesFetcher['getAssetBytes']>()
+    const getAssetPreview = vi
+      .fn<AssetBytesFetcher['getAssetPreview']>()
       .mockReturnValueOnce(staleFetch.promise)
       .mockReturnValueOnce(freshFetch.promise)
       .mockReturnValueOnce(unmountedFetch.promise);
-    const client: AssetBytesFetcher = { getAssetBytes };
+    const client: AssetBytesFetcher = { getAssetPreview };
 
     const ctrl = createAssetObjectUrlController(() => {});
 
@@ -230,12 +249,12 @@ describe('useAssetObjectUrl lifecycle', () => {
     const fetch1 = deferred<AssetBinary>();
     const fetch2 = deferred<AssetBinary>();
     const fetch3 = deferred<AssetBinary>();
-    const getAssetBytes = vi
-      .fn<AssetBytesFetcher['getAssetBytes']>()
+    const getAssetPreview = vi
+      .fn<AssetBytesFetcher['getAssetPreview']>()
       .mockReturnValueOnce(fetch1.promise)
       .mockReturnValueOnce(fetch2.promise)
       .mockReturnValueOnce(fetch3.promise);
-    const client: AssetBytesFetcher = { getAssetBytes };
+    const client: AssetBytesFetcher = { getAssetPreview };
 
     const ctrl = createAssetObjectUrlController(() => {});
     ctrl.sync(client, 'page-1', 'pages', 0);

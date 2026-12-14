@@ -25,7 +25,7 @@ import {
   useDragFrame,
   useMediaQuery,
 } from '@/ui';
-import { Maximize, MoveHorizontal, ZoomIn, ZoomOut } from '@/ui/icons';
+import { Maximize, MoveHorizontal, TriangleAlert, ZoomIn, ZoomOut } from '@/ui/icons';
 import {
   computeBoundaryRect,
   computeCropRect,
@@ -227,7 +227,10 @@ export function IllustrationsStage({
   }
   const shownUrl = previewUrl ?? lastPreviewUrl;
 
-  const isSvg = item.mime.toLowerCase() === 'image/svg+xml';
+  const isSvg = !item.raster_overflow && item.mime.toLowerCase() === 'image/svg+xml';
+  const fallback = item.raster_overflow
+    ? <TriangleAlert size={18} aria-hidden="true" />
+    : <span>{item.mime || t('images.unreadable')}</span>;
   const isUnreadable = !isSvg && (item.width_px == null || item.height_px == null);
   const isHidden = values.placement === 'hidden';
   const zoomBounds = bounds.image.zoom;
@@ -580,7 +583,7 @@ export function IllustrationsStage({
           >
             {isUnreadable || !shownUrl ? (
               <div className={styles.unreadableFrame} data-testid="image-unreadable-frame">
-                <span>{item.mime || t('images.unreadable')}</span>
+                {fallback}
               </div>
             ) : (
               <div
@@ -983,7 +986,7 @@ export function IllustrationsStage({
                   >
                     {isUnreadable || !shownUrl ? (
                       <div className={styles.unreadableFrame}>
-                        <span>{item.mime || t('images.unreadable')}</span>
+                        {fallback}
                       </div>
                     ) : (
                       <img
@@ -1099,7 +1102,7 @@ export function IllustrationsStage({
                       >
                         {isUnreadable || !shownUrl ? (
                           <div className={styles.unreadableFrame}>
-                            <span>{item.mime || t('images.unreadable')}</span>
+                            {fallback}
                           </div>
                         ) : (
                           <img

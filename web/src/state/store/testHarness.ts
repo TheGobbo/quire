@@ -391,6 +391,7 @@ export function createMockClient(
     discardBookAssetBatch: async () => true,
     exportBookAssetsZip: async () => new Uint8Array([0x50, 0x4b, 0x03, 0x04]),
     getAssetBytes: async () => ({ mime: 'image/png', bytes: new Uint8Array([1]) }),
+    getAssetPreview: async () => ({ mime: 'image/png', bytes: new Uint8Array([1]) }),
     previewChapterSvg: async (_volId, nodeId) => makePreview(nodeId ?? 1),
     compileBook: async (_volId, compileOpts) => ({
       diagnostics: {

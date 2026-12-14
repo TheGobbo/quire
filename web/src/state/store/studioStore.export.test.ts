@@ -3,7 +3,7 @@ import type { BookDiagnostics, StructuredWarning } from '@/client/generated/core
 import { defaultTranslator } from '@/i18n';
 import { createStudioStore } from './createStudioStore';
 import { isCompileCurrent, isImposedViewCurrent } from './helpers';
-import { BASE_SIGNATURE_PLAN } from './testFixtures';
+import { BASE_SIGNATURE_PLAN, makeTestImageDiagnostic } from './testFixtures';
 import { createMockClient, makeEpubReport, makeFile } from './testHarness';
 import type { StudioStore } from './types';
 
@@ -131,6 +131,45 @@ describe('export preflight decides from a compile of the current state', () => {
       vi.useRealTimers();
     }
   });
+
+  it.each(['reading', 'imposed', 'signature', 'zip'] as const)(
+    'binds %s confirmation to the inspected revision and never approves omitted images',
+    async (kind) => {
+      const { client } = versionedEngine();
+      const triggerDownload = vi.fn();
+      const handle = createStudioStore({
+        createClient: async () => client, localStorage: null, sessionStorage: null, triggerDownload,
+      });
+      const { getState, setState } = handle.store;
+      const request = () => kind === 'signature'
+        ? getState().downloadSignaturePdf(1)
+        : kind === 'zip' ? getState().downloadAllSignaturesZip() : getState().requestExportPdf(kind);
+      try {
+        await getState().connectClient();
+        await getState().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+        await request();
+        expect(getState().exportPreflight).not.toBeNull();
+        // A pending write can finish while the user is reading the warnings.
+        await getState().updateTypography({ font_size_pt: 12.5 });
+        await getState().confirmExportPreflight();
+        expect(triggerDownload).not.toHaveBeenCalled();
+        expect(getState().exportPreflight).toBeNull();
+
+        await request();
+        const diagnostics = getState().diagnostics!;
+        const blocked = makeTestImageDiagnostic({
+          placement: 'inline', severity: 'critical', effective_dpi: null,
+          raster_overflow: { width_px: 12000, height_px: 9000, max_pixels: 64_000_000 },
+        });
+        setState({ diagnostics: { ...diagnostics, image_warnings: [blocked] } });
+        await getState().confirmExportPreflight();
+        expect(triggerDownload).not.toHaveBeenCalled();
+        expect(getState().exportPreflight).not.toBeNull();
+      } finally {
+        handle.dispose();
+      }
+    },
+  );
 
   it.each(CASES)('$kind export, $label', async ({ kind, state, change }) => {
     const { engine, client } = versionedEngine();
@@ -702,7 +741,7 @@ describe('export retries, signature preflight, and no-op preset application', ()
     handle.dispose();
   });
 
-  it('skips writing PDF preset diagnostics when the active book changed mid-compile', async () => {
+  it.each(['success', 'failure'])('ignores late PDF preset compile %s after the book changed', async (result) => {
     let releaseCompile!: () => void;
     const base = createMockClient();
     const pdfReport = await base.importPdf('scan.pdf', new Uint8Array([0x25, 0x50, 0x44, 0x46]));
@@ -720,6 +759,7 @@ describe('export retries, signature preflight, and no-op preset application', ()
         await new Promise<void>((resolve) => {
           releaseCompile = resolve;
         });
+        if (result === 'failure') throw new Error('superseded compile');
         return { diagnostics: freshDiag, pdfBytes: new Uint8Array([2]) };
       }),
     });
@@ -741,6 +781,8 @@ describe('export retries, signature preflight, and no-op preset application', ()
     releaseCompile();
     await applying;
     expect(store.getState().diagnostics?.total_pages).toBe(staleDiag.total_pages);
+    expect(store.getState().lastError).toBeNull();
+    expect(store.getState().compileState).toBe('ready');
     handle.dispose();
   });
 });

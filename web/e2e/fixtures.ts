@@ -33,6 +33,21 @@ function pngChunk(type: string, data: Uint8Array): Buffer {
   return Buffer.concat([len, typeBuf, data, crcBuf]);
 }
 
+/** A one-bit scan compresses to a few KB even when its full raster is very large. */
+export function buildMonochromePng(width: number, height: number): Buffer {
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 1;
+  const raw = Buffer.alloc((1 + Math.ceil(width / 8)) * height);
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    pngChunk('IHDR', ihdr),
+    pngChunk('IDAT', deflateSync(raw)),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
 /** Generate a valid RGBA PNG (width x height) with a parchment/crimson geometric motif. */
 export function buildSamplePng(width = 64, height = 64): Buffer {
   const sig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
@@ -168,6 +183,7 @@ export function buildSampleEpub(opts?: {
   openingParagraph?: string;
   /** Filename for the chapter 1 illustration inside `OEBPS/` (default `plate.png`). */
   imageFilename?: string;
+  illustration?: Buffer;
   /** Separate cover artwork declared in the EPUB manifest, outside the reading order. */
   includeCover?: boolean;
 }): Buffer {
@@ -200,7 +216,7 @@ export function buildSampleEpub(opts?: {
         'utf8',
       ),
     },
-    { name: `OEBPS/${imageFilename}`, data: png },
+    { name: `OEBPS/${imageFilename}`, data: opts?.illustration ?? png },
   ];
 
   if (opts?.includeCover) {

@@ -338,6 +338,104 @@ describe('createStudioStore (assets, fonts & images)', () => {
     handle.dispose();
   });
 
+  it('ignores image edits pending at project close, including files still being read', async () => {
+    const client = createMockClient();
+    const handle = createStudioStore({ createClient: async () => client });
+    const state = handle.store.getState;
+    try {
+      await state().connectClient();
+      await state().importManuscript(makeFile('book.epub', [0x50, 0x4b]));
+      const configure = state().configureImage('art', { placement: 'inline' });
+      const replace = state().replaceBookAsset('art', makeFile('art.png', [137, 80, 78, 71]));
+      const batch = state().applyBookAssetBatch('batch');
+      await state().closeProject();
+      expect(await configure).toBe(false);
+      expect(await replace).toBeNull();
+      expect(await batch).toMatchObject({ ok: false });
+      expect(client.replaceBookAsset).not.toHaveBeenCalled();
+      expect(state().structure).toBeNull();
+      expect(state().hasUnsavedChanges).toBe(false);
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it.each(['configure', 'replace', 'batch'] as const)(
+    'refreshes the shared image and export across a book switch during %s',
+    async (edit) => {
+      const report = makeEpubReport();
+      report.volumes = [1, 2].map((id) => ({
+        ...report.volumes[0], volume_id: id, first_node: id, last_node: id, node_ids: [id],
+      }));
+      const client = createMockClient({
+        importManuscript: async () => report,
+        inspectStructure: async () => report,
+      });
+      const triggerDownload = vi.fn();
+      const handle = createStudioStore({ createClient: async () => client, triggerDownload });
+      const state = handle.store.getState;
+      let release!: () => void;
+      const delayed = new Promise<void>((resolve) => { release = resolve; });
+      try {
+        await state().connectClient();
+        await state().importManuscript(makeFile('book.epub', [0x50, 0x4b]));
+        await state().selectVolume(2);
+        const before = await state().compileActiveVolume();
+        await state().selectVolume(1);
+
+        const image = makeTestImageDiagnostic({ used_in_node_ids: [1, 2] });
+        const next = edit === 'configure' ? makeTestImageDiagnostic({
+          ...image, severity: 'critical',
+          raster_overflow: { width_px: 9000, height_px: 9000, max_pixels: 64_000_000 },
+        }) : image;
+        const settings = { ...makeTestVolumeSettings(), volume_id: 2 };
+        // The switch reads an old image list and a cache miss before the new export compiles.
+        vi.mocked(client.getVolumeSettings)
+          .mockImplementationOnce(async () => {
+            await delayed;
+            return { ...settings, compiled_signature_plan: null };
+          })
+          .mockResolvedValue({ ...settings, compiled_signature_plan: BASE_SIGNATURE_PLAN });
+        vi.mocked(client.inspectImages)
+          .mockResolvedValueOnce([{ ...image, placement: 'hidden' }])
+          .mockResolvedValue([next]);
+        vi.mocked(client.applyBookAssetBatch).mockResolvedValue({
+          replaced_count: 1, replaced_asset_ids: [image.asset_id], diagnostics: [image], state_version: 1,
+        });
+        const writing = edit === 'configure'
+          ? state().configureImage(image.asset_id, { placement: 'inline' })
+          : edit === 'replace'
+            ? state().replaceBookAsset(image.asset_id, makeFile('art.png', [137, 80, 78, 71]))
+            : state().applyBookAssetBatch('batch');
+        const switching = state().selectVolume(2);
+        await writing;
+        expect(state().compiledPdfBytes).toBeNull();
+
+        const output = {
+          pdfBytes: new Uint8Array([2]),
+          diagnostics: { ...before!, image_warnings: next.raster_overflow ? [next] : [] },
+        };
+        vi.mocked(client.compileBook).mockResolvedValue(output);
+        await state().requestExportPdf('reading');
+        release();
+        await switching;
+        expect(state().images).toEqual([next]);
+        expect(state().volumeSettings?.compiled_signature_plan).toEqual(BASE_SIGNATURE_PLAN);
+        expect(state().diagnostics).toEqual(output.diagnostics);
+        if (next.raster_overflow) {
+          expect(state().exportPreflight).not.toBeNull();
+          await state().confirmExportPreflight();
+          expect(triggerDownload).not.toHaveBeenCalled();
+        } else {
+          expect(triggerDownload.mock.calls[0]?.[0]).toEqual(output.pdfBytes);
+        }
+      } finally {
+        release();
+        handle.dispose();
+      }
+    },
+  );
+
   it('replaceBookAsset updates images, bumps assetVersion across replace/undo/redo, and downloads single or ZIP', async () => {
     const lowImg = makeTestImageDiagnostic({
       asset_id: 'OEBPS/images/fig-1.jpeg',

@@ -98,6 +98,7 @@ export function ReplaceAllDialog({
 
   const statusMeta = (
     status: AssetBatchRowStatus,
+    maxPixels?: number,
   ): { label: string; tone: 'accent' | 'neutral' | 'warn' | 'danger'; tip?: string } => {
     switch (status) {
       case 'matched':
@@ -108,8 +109,9 @@ export function ReplaceAllDialog({
         return {
           label: t('images.statusTooLarge'),
           tone: 'danger',
-          tip:
-            maxAssetBytes !== undefined
+          tip: maxPixels !== undefined
+            ? t('errors.imagePixelLimit', { max: maxPixels / 1_000_000 })
+            : maxAssetBytes !== undefined
               ? t('errors.imageTooLarge', { size: formatByteLimit(maxAssetBytes, t) })
               : undefined,
         };
@@ -292,7 +294,7 @@ export function ReplaceAllDialog({
                     </div>
                   );
                 }
-                const meta = statusMeta(entry.status);
+                const meta = statusMeta(entry.status, entry.raster_overflow?.max_pixels);
                 const isMatched = entry.status === 'matched' && Boolean(entry.matched_asset_id);
                 const checked = isMatched && selectedIds.has(entry.matched_asset_id!);
                 const hasDecoded = entry.status === 'matched' || entry.status === 'unchanged';

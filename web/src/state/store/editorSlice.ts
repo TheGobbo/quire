@@ -216,12 +216,17 @@ export function createEditorSlice(
   const refreshAfterImageEdit = async (
     client: QuireClient,
     gen: number,
-    volId: number,
     change:
       | { kind: 'configure'; patch: ImageSpecPatch }
       | { kind: 'replace' | 'batch'; prevUndoDepth: number },
   ) => {
-    if (gen !== get().projectGen) return false;
+    const current = () => gen === get().projectGen && !rt.disposed;
+    if (!current()) return false;
+    // Image bytes and overrides are shared across books. Retire all compiled
+    // pages on acknowledgement, even if another book is already on screen.
+    void internals.invalidateCompiled(false);
+    const pick = selection.snapshot();
+    const volId = pick.volumeId;
     const [images, report, settings] = await Promise.all([
       readAfterWrite(gen, () => client.inspectImages(volId)),
       readAfterWrite(gen, () => client.inspectStructure(0, get().treeLimit)),
@@ -229,11 +234,11 @@ export function createEditorSlice(
         ? undefined
         : readAfterWrite(gen, () => client.getVolumeSettings(volId)),
     ]);
-    if (gen !== get().projectGen) return false;
+    if (!current()) return false;
     if (!report || (change.kind !== 'configure' && report.undo_depth !== change.prevUndoDepth + 1)) {
       rt.savedUndoDepth = null;
     }
-    const sameVol = get().activeVolumeId === volId;
+    const sameVol = selection.isVolumePickCurrent(pick);
     set((s) => ({
       ...(report ? structureSlicePatch(deps.browserDraftStore.withShelfTitle(report)) : {}),
       ...(sameVol && images ? { images } : {}),
@@ -251,14 +256,12 @@ export function createEditorSlice(
     ) {
       await refreshLoadedChapter(client);
     }
-    if (gen !== get().projectGen) return false;
-    const s = get();
-    if (s.activeVolumeId === volId) {
-      const defer = s.activeModal?.kind === 'images';
-      if (defer) rt.pendingPreviewRefresh = true;
-      await internals.invalidateCompiled(!defer, volId, s.selectedNodeId);
+    if (!current()) return false;
+    if (selection.isVolumePickCurrent(pick)) {
+      if (get().activeModal?.kind === 'images') rt.pendingPreviewRefresh = true;
+      else await internals.refreshQuickPreview(volId, get().selectedNodeId);
     }
-    return gen === get().projectGen;
+    return current();
   };
 
   const refreshAfterDeletion = async (
@@ -1436,9 +1439,8 @@ export function createEditorSlice(
     configureImage: async (assetId: string, patch: ImageSpecPatch): Promise<boolean> => {
       const ok = await h.runAction(async (client) => {
         const gen = get().projectGen;
-        const volId = get().activeVolumeId;
         await client.configureImage(assetId, patch);
-        return refreshAfterImageEdit(client, gen, volId, { kind: 'configure', patch });
+        return refreshAfterImageEdit(client, gen, { kind: 'configure', patch });
       });
       return ok === true;
     },
@@ -1450,6 +1452,7 @@ export function createEditorSlice(
           const volId = get().activeVolumeId;
           const prevUndoDepth = get().structure?.undo_depth ?? 0;
           const bytes = new Uint8Array(await file.arrayBuffer());
+          if (gen !== get().projectGen || rt.disposed) return null;
           const updated = await client.replaceBookAsset(
             assetId,
             file.name,
@@ -1457,8 +1460,8 @@ export function createEditorSlice(
             file.type || undefined,
             volId,
           );
-          const current = await refreshAfterImageEdit(client, gen, volId, { kind: 'replace', prevUndoDepth });
-          if (!current) return updated;
+          const current = await refreshAfterImageEdit(client, gen, { kind: 'replace', prevUndoDepth });
+          if (!current) return null;
           h.pushToast('ok', deps.i18n.t('toast.imageReplaced', { name: shortAssetName(assetId) }));
           for (const warn of updated.structured_warnings ?? []) {
             if (warn.detail?.kind === 'undo_budget_exceeded') {
@@ -1517,7 +1520,6 @@ export function createEditorSlice(
       const report = await h.runAction(
         async (client) => {
           const gen = get().projectGen;
-          const volId = get().activeVolumeId;
           const prevUndoDepth = get().structure?.undo_depth ?? 0;
           let applied: AssetBatchApplyReport;
           try {
@@ -1526,8 +1528,8 @@ export function createEditorSlice(
             if (err instanceof QuireError) errorCode = err.code;
             throw err;
           }
-          const current = await refreshAfterImageEdit(client, gen, volId, { kind: 'batch', prevUndoDepth });
-          if (!current) return applied;
+          const current = await refreshAfterImageEdit(client, gen, { kind: 'batch', prevUndoDepth });
+          if (!current) return null;
           h.pushToast('ok', deps.i18n.tp('toast.imagesReplaced', applied.replaced_count));
           for (const warn of applied.structured_warnings ?? []) {
             if (warn.detail?.kind === 'undo_budget_exceeded') {

@@ -33,7 +33,7 @@ export interface LoadedAssetUrl {
 }
 
 export interface AssetBytesFetcher {
-  getAssetBytes: QuireClient['getAssetBytes'];
+  getAssetPreview: QuireClient['getAssetPreview'];
 }
 
 export interface AssetObjectUrlController {
@@ -81,13 +81,14 @@ export function createAssetObjectUrlController(
         retireCurrent(true);
       }
 
-      const request = category
-        ? client.getAssetBytes(assetId, category)
-        : client.getAssetBytes(assetId);
-
-      request
+      client
+        .getAssetPreview(assetId, category)
         .then((bin) => {
           if (seq !== requestSeq) return;
+          if (!bin) {
+            retireCurrent(true);
+            return;
+          }
           const nextUrl = URL.createObjectURL(
             new Blob([bin.bytes as BlobPart], { type: bin.mime }),
           );
