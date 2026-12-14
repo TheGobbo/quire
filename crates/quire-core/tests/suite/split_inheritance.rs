@@ -1,0 +1,259 @@
+use quire_core::archive::export_project_archive;
+use quire_core::importer::{Importer, MarkdownImporter};
+use quire_core::model::{
+    AddedPage, AddedPageKind, AddedPagePosition, AddedPageStart, NodeId, NodeKind, PhysicalBook,
+    Project,
+};
+use quire_core::session::QuireSession;
+use quire_core::structure::{PhysicalSplitSpec, set_physical_splits_with_pattern};
+
+fn partition(ends: &[u32]) -> Vec<PhysicalSplitSpec> {
+    let mut start = 1;
+    ends.iter()
+        .map(|&end| {
+            let node_ids = (start..=end).map(NodeId).collect();
+            start = end + 1;
+            PhysicalSplitSpec {
+                title: "Collected stories".into(),
+                subtitle: None,
+                author_line: None,
+                node_ids,
+                include_toc: None,
+                toc: None,
+            }
+        })
+        .collect()
+}
+
+fn bindings(ends: &[u32]) -> QuireSession {
+    custom_bindings(*ends.last().unwrap(), partition(ends), None)
+}
+
+fn custom_bindings(
+    chapters: u32,
+    specs: Vec<PhysicalSplitSpec>,
+    pattern: Option<&str>,
+) -> QuireSession {
+    let text = (1..=chapters)
+        .map(|n| format!("# Story {n}\n\nText of story {n}.\n\n"))
+        .collect::<String>();
+    let mut project = Project::from_work(MarkdownImporter.import(text.as_bytes()).unwrap());
+    set_physical_splits_with_pattern(&mut project, specs, pattern).unwrap();
+    for book in &mut project.volumes {
+        let n = book.id;
+        book.author_line = Some(format!("Editor {n}"));
+        book.toc.title = format!("Stories in book {n}");
+        book.layout.font_size_pt = 10.0 + f64::from(n);
+        book.layout.leading_pt = book.layout.font_size_pt * 1.25;
+        book.paper_caliper_mm = 0.08 + 0.02 * f64::from(n);
+        book.imposition.sheets_per_signature = n as usize + 1;
+        book.layout.added_pages.push(AddedPage {
+            id: format!("credits-{n}"),
+            kind: AddedPageKind::Credits,
+            position: AddedPagePosition::AfterTitle,
+            starts_on: AddedPageStart::NextPage,
+            name: format!("Credits {n}"),
+            heading: None,
+            text: Some(format!("Printed for book {n}")),
+            source: None,
+            asset_id: None,
+            framing: Default::default(),
+            list_in_contents: false,
+            enabled: true,
+        });
+    }
+    let mut session = QuireSession::new();
+    session
+        .load_project_archive(&export_project_archive(&project).unwrap())
+        .unwrap();
+    session
+}
+
+#[test]
+fn a_move_survives_an_unrelated_split_merge_or_replacement_even_when_renumbered() {
+    for (initial_pattern, next_pattern) in [
+        (None, None),
+        (None, Some("Book {n}")),
+        (Some("Book {n}"), Some("Book {n}")),
+        (Some("Book {n} of {total}"), Some("Book {n} of {total}")),
+    ] {
+        let named = |ends: &[u32]| {
+            let mut books = partition(ends);
+            if initial_pattern.is_none() {
+                for (i, book) in books.iter_mut().enumerate() {
+                    book.title = format!("Book {}", i + 1);
+                }
+            }
+            books
+        };
+        for (prior, next) in [
+            (&[1, 6, 8][..], &[3, 6, 7, 8][..]),
+            (&[1, 6, 7, 8], &[3, 6, 8]),
+            (&[1, 6, 7], &[3, 6, 8]),
+        ] {
+            let mut session = custom_bindings(8, named(prior), initial_pattern);
+            let original = session.project().unwrap().volumes.clone();
+            let mut specs = named(next);
+            if prior.last() == Some(&7) {
+                specs[2].node_ids = vec![NodeId(8)];
+            }
+            let draft = session
+                .preview_physical_splits(specs.clone(), next_pattern)
+                .unwrap();
+            session
+                .set_physical_splits_with_options(specs, next_pattern, Some(draft.state_version))
+                .unwrap();
+            let after = session.project().unwrap().volumes.clone();
+            for i in 0..2 {
+                assert_eq!(draft.volumes[i].author_line, original[i].author_line);
+                check_settings(&after[i], &original[i]);
+            }
+            session.undo().unwrap();
+            assert_eq!(session.project().unwrap().volumes, original);
+            session.redo().unwrap();
+            assert_eq!(session.project().unwrap().volumes, after);
+        }
+    }
+}
+
+#[test]
+fn a_move_between_identically_named_books_survives_a_split_at_either_end() {
+    for (prior, next, donors) in [
+        ([1, 6, 8], [3, 6, 7, 8], [0, 1, 2, 2]),
+        ([2, 3, 8], [1, 2, 5, 8], [0, 0, 1, 2]),
+    ] {
+        let mut session = bindings(&prior);
+        let original = session.project().unwrap().volumes.clone();
+        session.set_physical_splits(partition(&next)).unwrap();
+        for (book, donor) in session.project().unwrap().volumes.iter().zip(donors) {
+            check_settings(book, &original[donor]);
+        }
+    }
+}
+
+#[test]
+fn splitting_a_book_while_moving_its_edge_preserves_distinct_surviving_labels() {
+    let pattern = Some("Book {n}");
+    let mut session = custom_bindings(6, partition(&[1, 6]), pattern);
+    let original = session.project().unwrap().volumes.clone();
+    session
+        .set_physical_splits_with_options(partition(&[3, 5, 6]), pattern, None)
+        .unwrap();
+    for (book, donor) in session.project().unwrap().volumes.iter().zip([0, 1, 1]) {
+        check_settings(book, &original[donor]);
+    }
+    session.undo().unwrap();
+
+    // A merged book can keep the earlier name. Without two distinct surviving
+    // books, the largest overlap still determines its settings.
+    session
+        .set_physical_splits_with_options(partition(&[6]), pattern, None)
+        .unwrap();
+    check_settings(&session.project().unwrap().volumes[0], &original[1]);
+    session.undo().unwrap();
+
+    let mut duplicates = partition(&[3, 5, 6]);
+    duplicates[2].subtitle = original[1].subtitle.clone();
+    session
+        .set_physical_splits_with_options(duplicates, pattern, None)
+        .unwrap();
+    for book in &session.project().unwrap().volumes {
+        check_settings(book, &original[1]);
+    }
+}
+
+fn check_settings(after: &PhysicalBook, original: &PhysicalBook) {
+    assert_eq!(after.layout, original.layout);
+    assert_eq!(after.author_line, original.author_line);
+    assert_eq!(after.toc, original.toc);
+    assert_eq!(after.imposition, original.imposition);
+    assert_eq!(after.paper_caliper_mm, original.paper_caliper_mm);
+}
+
+#[test]
+fn moving_either_edge_preserves_every_surviving_books_settings_and_inserts() {
+    for initial in [&[1, 7][..], &[6, 7], &[2, 3, 9], &[4, 8, 9]] {
+        let mut session = bindings(initial);
+        let original = session.project().unwrap().volumes.clone();
+        for edge in 0..initial.len() - 1 {
+            let lower = if edge == 0 { 0 } else { initial[edge - 1] };
+            for end in lower + 1..initial[edge + 1] {
+                if end == initial[edge] {
+                    continue;
+                }
+                let mut next = initial.to_vec();
+                next[edge] = end;
+                let specs = partition(&next);
+                let draft = session
+                    .preview_physical_splits(specs.clone(), None)
+                    .unwrap();
+                assert_eq!(session.project().unwrap().volumes, original);
+                let applied = session
+                    .set_physical_splits_with_options(
+                        specs.clone(),
+                        None,
+                        Some(draft.state_version),
+                    )
+                    .unwrap();
+                for (i, book) in session.project().unwrap().volumes.iter().enumerate() {
+                    check_settings(book, &original[i]);
+                    assert_eq!(book.node_ids, specs[i].node_ids);
+                    assert_eq!(draft.volumes[i].author_line, original[i].author_line);
+                    assert_eq!(
+                        draft.volumes[i].estimated_signature_plan,
+                        applied[i].estimated_signature_plan
+                    );
+                    assert_eq!(
+                        draft.volumes[i].estimated_spine_mm,
+                        applied[i].estimated_spine_mm
+                    );
+                }
+                session.undo().unwrap();
+                assert_eq!(session.project().unwrap().volumes, original);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_boundary_move_uses_expanded_chapters_and_survives_an_archive_round_trip() {
+    let mut session = bindings(&[1, 7]);
+    let group = session
+        .group_literary(
+            NodeKind::Part,
+            "Prologue".into(),
+            &[NodeId(1), NodeId(2), NodeId(3)],
+        )
+        .unwrap();
+    let original = session.project().unwrap().volumes.clone();
+    let mut specs = partition(&[3, 7]);
+    specs[0].node_ids = vec![group];
+    specs[0].title = "Beginnings".into();
+    specs[1].include_toc = Some(true);
+    session.set_physical_splits(specs).unwrap();
+    let bytes = session.export_project_archive().unwrap();
+    session.load_project_archive(&bytes).unwrap();
+    let books = &session.project().unwrap().volumes;
+    check_settings(&books[0], &original[0]);
+    assert_eq!(books[0].title, "Beginnings");
+    assert!(books[1].toc.enabled);
+    assert_eq!(books[1].layout, original[1].layout);
+}
+
+#[test]
+fn splitting_a_surviving_book_after_removing_another_inherits_only_from_the_survivor() {
+    let mut session = bindings(&[2, 8]);
+    let original = session.project().unwrap().volumes.clone();
+    // Same count, but Book 1 disappears and both new books are portions of Book 2.
+    let mut replacement = partition(&[4, 8]);
+    replacement[0].node_ids = vec![NodeId(3), NodeId(4)];
+    session.set_physical_splits(replacement).unwrap();
+    for book in &session.project().unwrap().volumes {
+        check_settings(book, &original[1]);
+    }
+    session.undo().unwrap();
+    session.set_physical_splits(partition(&[2, 5, 8])).unwrap();
+    for (book, donor) in session.project().unwrap().volumes.iter().zip([0, 1, 1]) {
+        check_settings(book, &original[donor]);
+    }
+}
