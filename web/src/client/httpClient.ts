@@ -15,6 +15,7 @@ import {
   type EditBlockResult,
   type ExportedArchive,
   type ExportedManuscript,
+  type ExportedTestPrint,
   type ExportManuscriptFormat,
   type ExportManuscriptInput,
   type ExportPresetArgs,
@@ -1465,7 +1466,7 @@ export class LocalHttpQuireClient implements QuireClient {
   async exportTestPrintPdf(
     volumeId: number,
     opts: { nodeId?: number; page: number; imposedSheet: boolean },
-  ): Promise<Uint8Array> {
+  ): Promise<ExportedTestPrint> {
     const gen = this.closeGen;
     const args: Record<string, unknown> = {
       volume_id: volumeId,
@@ -1473,14 +1474,18 @@ export class LocalHttpQuireClient implements QuireClient {
       imposed_sheet: opts.imposedSheet,
     };
     if (opts.nodeId !== undefined) args.node_id = opts.nodeId;
-    const res = await this.callTool<{ download_url?: string }>('export_test_print', args);
+    const res = await this.callTool<{
+      download_url?: string;
+      structured_warnings?: StructuredWarning[];
+    }>('export_test_print', args);
     if (this.closeGen !== gen) {
       throw new QuireError('Project closed', 'no_project');
     }
     if (!res.download_url) {
       throw new QuireError('Server did not return test print download_url', 'internal');
     }
-    return this.fetchBinary(res.download_url, gen);
+    const bytes = await this.fetchBinary(res.download_url, gen);
+    return { bytes, structured_warnings: res.structured_warnings ?? [] };
   }
 
   async exportProjectArchiveWithReport(): Promise<ExportedArchive> {

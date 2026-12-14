@@ -11,6 +11,7 @@ import {
   countReportWarnings,
   formatByteLimit,
   formatStructuredWarning,
+  formatStructuredWarningAtPage,
   humanizeError,
   humanizeMarkupError,
   isInformationalWarning,
@@ -501,6 +502,23 @@ describe('humanizeError', () => {
     expect(humanizeError('', en.t).message).toBe(en.t('errors.unknown'));
   });
 
+
+  it.each(ALL)('locates print warnings once per source page in $code', ({ tr }) => {
+    const hidden: StructuredWarning = {
+      code: 'creep_clips_page', message: 'raw', informational: false, page: 17,
+      detail: { kind: 'creep_clips_page', hidden_signatures: [1], loss_mm: 12 },
+    };
+    const text = formatStructuredWarning(hidden, tr);
+    expect(formatStructuredWarningAtPage(hidden, tr)).toBe(`${tr.t('canvas.pageNum', { page: 17 })} · ${text}`);
+    expect(formatStructuredWarningAtPage({ ...hidden, page: null }, tr)).toBe(text);
+    for (const kind of ['source_pdf_unflattened_annotations', 'source_pdf_undecodable_streams'] as const) {
+      const warning: StructuredWarning = {
+        code: 'general', message: 'raw', informational: false, page: 17,
+        detail: { kind, page: 17, count: 1 },
+      };
+      expect(formatStructuredWarningAtPage(warning, tr).match(/17/g)).toHaveLength(1);
+    }
+  });
 
   it('localizes every WarningDetail kind via formatStructuredWarning across all 5 locales', () => {
     const details: WarningDetail[] = [

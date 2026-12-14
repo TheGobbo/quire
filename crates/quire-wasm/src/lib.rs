@@ -2,7 +2,8 @@ use std::sync::Once;
 
 use wasm_bindgen::prelude::*;
 
-use quire_core::command::{CoreCommand, CoreOutput};
+use quire_core::command::{CoreCommand, CoreOutput, ExportTestPrintArgs};
+use quire_core::diagnostics::StructuredWarning;
 use quire_core::error::SessionError;
 use quire_core::export::ExportManuscriptArgs;
 use quire_core::images::{
@@ -65,7 +66,7 @@ export function create_font_zip_result(
 export function push_font_zip_entry(result, filename, bytes) {
   result.fonts.push({ filename, bytes: bytes.slice() });
 }
-export function create_manuscript_export_result(report_json, bytes) {
+export function create_export_result(report_json, bytes) {
   const report = JSON.parse(report_json);
   return { ...report, bytes: bytes.slice() };
 }
@@ -79,7 +80,12 @@ extern "C" {
         skipped_corrupt_names_json: &str,
     ) -> JsValue;
     fn push_font_zip_entry(result: &JsValue, filename: &str, bytes: &[u8]);
-    fn create_manuscript_export_result(report_json: &str, bytes: &[u8]) -> JsValue;
+    fn create_export_result(report_json: &str, bytes: &[u8]) -> JsValue;
+}
+
+fn export_result(report: &impl serde::Serialize, bytes: &[u8]) -> Result<JsValue, JsValue> {
+    let json = serde_json::to_string(report).map_err(|e| JsValue::from_str(&e.to_string()))?;
+    Ok(create_export_result(&json, bytes))
 }
 
 static PANIC_HOOK_INIT: Once = Once::new();
@@ -734,10 +740,33 @@ impl WasmQuireSession {
         node_id: Option<u32>,
         page_1based: usize,
         imposed_sheet: bool,
-    ) -> Result<Vec<u8>, JsValue> {
-        self.inner
-            .export_test_print_pdf(volume_id, node_id.map(NodeId), page_1based, imposed_sheet)
-            .map_err(session_err)
+    ) -> Result<JsValue, JsValue> {
+        #[derive(serde::Serialize)]
+        struct TestPrintReport {
+            structured_warnings: Vec<StructuredWarning>,
+        }
+        let args = ExportTestPrintArgs {
+            volume_id,
+            node_id: node_id.map(NodeId),
+            page: page_1based,
+            imposed_sheet,
+        };
+        let CoreOutput::TestPrintPdf {
+            pdf_bytes,
+            structured_warnings,
+        } = self
+            .inner
+            .execute(CoreCommand::ExportTestPrint(args))
+            .map_err(session_err)?
+        else {
+            unreachable!()
+        };
+        export_result(
+            &TestPrintReport {
+                structured_warnings,
+            },
+            &pdf_bytes,
+        )
     }
 
     pub fn export_project_archive(&mut self) -> Result<Vec<u8>, JsValue> {
@@ -749,9 +778,7 @@ impl WasmQuireSession {
     pub fn export_manuscript(&mut self, options_json: &str) -> Result<JsValue, JsValue> {
         let args: ExportManuscriptArgs = parse_json_with_path(options_json)?;
         let res = self.inner.export_manuscript(&args).map_err(session_err)?;
-        let report_json =
-            serde_json::to_string(&res.report()).map_err(|e| JsValue::from_str(&e.to_string()))?;
-        Ok(create_manuscript_export_result(&report_json, &res.bytes))
+        export_result(&res.report(), &res.bytes)
     }
 
     /// Stages a literary manuscript replacement and returns the exact dry-run report.

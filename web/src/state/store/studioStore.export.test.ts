@@ -374,6 +374,10 @@ describe('export toasts count warnings, never informational notes', () => {
         warnings: structured.map((w) => w.message),
         structured_warnings: structured,
       })),
+      exportTestPrintPdf: async () => ({
+        bytes: new Uint8Array([1, 2, 3]),
+        structured_warnings: structured,
+      }),
     });
     const handle = createStudioStore({
       createClient: async () => client,
@@ -391,6 +395,9 @@ describe('export toasts count warnings, never informational notes', () => {
     if (warnings > 0) expect(manuscript?.message).toContain(String(warnings));
 
     await store.getState().exportArchive();
+    expect(store.getState().toasts.at(-1)?.tone).toBe(warnings > 0 ? 'warn' : 'ok');
+    const proof = await store.getState().downloadTestPrint({ page: 1, imposedSheet: true });
+    expect(proof?.warnings).toHaveLength(warnings);
     expect(store.getState().toasts.at(-1)?.tone).toBe(warnings > 0 ? 'warn' : 'ok');
     handle.dispose();
   });

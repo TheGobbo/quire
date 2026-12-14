@@ -1,6 +1,13 @@
 import type { BookDiagnostics } from '@/client/generated/core';
+import { formatStructuredWarningAtPage } from '@/client/humanizeError';
 import type { ImposedOutput, QuireClient } from '@/client/types';
-import { activeImageWarnings, exportPreflightEngineWarnings, hidesPage, isOversizedImage } from '@/features/panels/inspectorWarnings';
+import {
+  activeImageWarnings,
+  countedWarnings,
+  exportPreflightEngineWarnings,
+  hidesPage,
+  isOversizedImage,
+} from '@/features/panels/inspectorWarnings';
 import { DEFAULT_PAPER_CALIPER_MM } from '@/features/imposeOptions/caliperStack';
 import {
   cacheCompiledVolume,
@@ -700,21 +707,30 @@ export function createRenderSlice(
       const gen = get().projectGen;
       const volId = get().activeVolumeId;
       await h.waitForOutput();
-      if (!h.isStillActive(gen, volId)) return;
+      if (!h.isStillActive(gen, volId)) return null;
       const current = h.captureOutput();
-      await runOutput(
+      return runOutput(
         current,
         async (client) => {
-          const pdfBytes = await client.exportTestPrintPdf(volId, opts);
-          if (!current()) return;
+          const proof = await client.exportTestPrintPdf(volId, opts);
+          if (!current()) return null;
           const s = get();
           const kindTag = opts.imposedSheet ? 'test-sheet' : 'test-page';
-          const fname = slugFile(
+          const filename = slugFile(
             s.volumeSettings?.title ?? s.structure?.title ?? 'book',
             `vol${volId}-${kindTag}-p${Math.max(1, opts.page)}.pdf`,
           );
-          deps.triggerDownload(pdfBytes, fname, 'application/pdf');
-          h.pushToast('ok', deps.i18n.t('toast.downloadedTestPrint', { filename: fname }));
+          // Only the proof knows which neighboring pages landed on a sample sheet.
+          const warnings = countedWarnings(proof.structured_warnings)
+            .map((warning) => formatStructuredWarningAtPage(warning, deps.i18n));
+          deps.triggerDownload(proof.bytes, filename, 'application/pdf');
+          if (warnings.length) {
+            const note = deps.i18n.tp('status.warnings', warnings.length);
+            h.pushToast('warn', deps.i18n.t('toast.exportedArchiveWithWarning', { filename, note }));
+          } else {
+            h.pushToast('ok', deps.i18n.t('toast.downloadedTestPrint', { filename }));
+          }
+          return { filename, warnings };
         },
         deps.i18n.t('busy.testPrint'),
       );

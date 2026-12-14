@@ -972,6 +972,16 @@ export function formatStructuredWarning(
   return body;
 }
 
+/** Print reports need a source-page locator when the message does not already give one. */
+export function formatStructuredWarningAtPage(
+  warn: Pick<StructuredWarning, 'code' | 'message' | 'detail' | 'source_file' | 'page'>,
+  i18n: WarningI18n = defaultTranslator,
+): string {
+  const text = formatStructuredWarning(warn, i18n);
+  if (!warn.page || (warn.detail && 'page' in warn.detail && warn.detail.page != null)) return text;
+  return `${i18n.t('canvas.pageNum', { page: warn.page })} · ${text}`;
+}
+
 /** The typed warnings when the core sent them, else the plain strings as `general` warnings. */
 export function toStructuredList(
   structured: StructuredWarning[] | undefined,
