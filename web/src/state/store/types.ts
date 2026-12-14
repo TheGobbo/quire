@@ -880,6 +880,8 @@ export interface StudioRuntime {
   /** Opening baseline text/markup captured when a text draft starts, for save conflict checks. */
   textDraftBases: Map<string, { text: string; markup: string | null }>;
   importQueue: Promise<unknown>;
+  /** The engine may already hold the next book before the Studio has its identity. */
+  opening: { published: boolean; done: Promise<boolean> } | null;
   pendingReplace: (() => Promise<void>) | null;
   lastProblem: { raw: string; at: number } | null;
   togglingExclude: Set<number>;

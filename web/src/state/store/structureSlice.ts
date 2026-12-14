@@ -91,7 +91,7 @@ export function createStructureSlice(
                 prevLoaded && prevLoaded.node_id === selectId
                   ? Math.max(80, prevLoaded.blocks.length)
                   : 80;
-              const ch = await readChapterBlocks(client, selectId, needed);
+              const ch = await h.runAction((c) => readChapterBlocks(c, selectId, needed));
               if (startPick.gen !== get().projectGen) return false;
               selection.showForPick(resultPick, { chapter: ch });
             }
@@ -372,7 +372,7 @@ export function createStructureSlice(
               prevLoaded && prevLoaded.node_id === nodeId
                 ? Math.max(80, prevLoaded.blocks.length)
                 : 80;
-            const ch = await readChapterBlocks(client, nodeId, needed);
+            const ch = await h.runAction((c) => readChapterBlocks(c, nodeId, needed));
             if (gen !== get().projectGen) return false;
             selection.refreshInPlace({
               expectedGen: gen,

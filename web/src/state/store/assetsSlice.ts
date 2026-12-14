@@ -73,13 +73,36 @@ export function createAssetsSlice(
     }
   };
 
+  const uploadCraftAsset = async (
+    client: QuireClient,
+    gen: number,
+    category: 'initials' | 'ornaments' | 'pages',
+    assetId: string,
+    file: File,
+    overwrite: boolean,
+  ) => {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    if (gen !== get().projectGen || rt.disposed) return false;
+    const result = await client.registerCraftAsset(category, assetId, file.name, bytes, overwrite);
+    if (gen !== get().projectGen || rt.disposed) return false;
+    const { structure } = get();
+    // Older hosts cannot distinguish a library overwrite from an embedded artwork change.
+    // Save conservatively there. Embedded bytes change without adding an undo step.
+    if ((result.project_changed ?? overwrite) && structure?.capabilities.can_typeset) {
+      rt.savedUndoDepth = null;
+      h.markUnsaved();
+      h.scheduleDraftSnapshot(structure.title, structure.asset_bytes);
+      await internals.invalidateCompiled(false);
+    }
+    return true;
+  };
 
-  /**
-   * Shared tail of the quarantine actions: refreshes the listing, the structure report's
-   * loaded families, and the preview, since the set of fonts the core typesets with changed.
-   */
-  const refreshAfterFontQuarantineChange = async (client: QuireClient, gen: number) => {
-    rt.compiledByVol.clear();
+  // The engine invalidates typeset pages when its font registry changes.
+  // Discard those pages before a failed library refresh can leave them exportable.
+  const refreshAfterFontChange = async (client: QuireClient, gen: number) => {
+    if (gen === get().projectGen && get().capabilities.can_typeset) {
+      await internals.invalidateCompiled(false);
+    }
     set({ localAssets: await client.listLocalAssets() });
     if (get().structure && gen === get().projectGen) {
       const updated = await client.inspectStructure(0, get().treeLimit);
@@ -127,15 +150,7 @@ export function createAssetsSlice(
           }
           throw err;
         }
-        rt.compiledByVol.clear();
-        set({ localAssets: await client.listLocalAssets() });
-        if (get().structure && gen === get().projectGen) {
-          const updated = await client.inspectStructure(0, get().treeLimit);
-          if (gen === get().projectGen) {
-            set(structureSlicePatch(deps.browserDraftStore.withShelfTitle(updated)));
-          }
-        }
-        await refreshVolumeAfterAssetChange(client, gen, { refreshPreview: true });
+        await refreshAfterFontChange(client, gen);
         const replaced =
           result.filenames.length > 0
             ? result.filenames.some((name) => prevFonts.has(name.toLowerCase()))
@@ -200,9 +215,8 @@ export function createAssetsSlice(
           );
           return false;
         }
-        const bytes = new Uint8Array(await file.arrayBuffer());
         try {
-          await client.registerCraftAsset(category, assetId, file.name, bytes, overwrite);
+          if (!(await uploadCraftAsset(client, gen, category, assetId, file, overwrite))) return false;
         } catch (err) {
           if (!overwrite && err instanceof QuireError && err.code === 'asset_exists' && opts?.onConflict) {
             opts.onConflict();
@@ -211,9 +225,9 @@ export function createAssetsSlice(
           throw err;
         }
         const assets = await client.listLocalAssets();
-        rt.compiledByVol.clear();
+        h.invalidateOutput();
         set((s) => ({ localAssets: assets, assetVersion: s.assetVersion + 1 }));
-        await refreshVolumeAfterAssetChange(client, gen);
+        await refreshVolumeAfterAssetChange(client, gen, { refreshPreview: true });
         h.pushToast(
           'ok',
           deps.i18n.t(existed ? 'toast.assetReplaced' : 'toast.assetRegistered', {
@@ -239,14 +253,8 @@ export function createAssetsSlice(
       await h.runAction(async (client) => {
         for (const item of items) {
           try {
-            const bytes = new Uint8Array(await item.file.arrayBuffer());
-            await client.registerCraftAsset(
-              category,
-              item.assetId,
-              item.file.name,
-              bytes,
-              overwrite,
-            );
+            const ok = await uploadCraftAsset(client, gen, category, item.assetId, item.file, overwrite);
+            if (!ok) return;
             uploaded.push(item.assetId);
           } catch (err) {
             if (
@@ -262,13 +270,13 @@ export function createAssetsSlice(
           }
         }
         const assets = await client.listLocalAssets();
-        if (uploaded.length > 0) rt.compiledByVol.clear();
+        if (uploaded.length > 0) h.invalidateOutput();
         set((s) => ({
           localAssets: assets,
           assetVersion: uploaded.length > 0 ? s.assetVersion + 1 : s.assetVersion,
         }));
         if (uploaded.length > 0) {
-          await refreshVolumeAfterAssetChange(client, gen);
+          await refreshVolumeAfterAssetChange(client, gen, { refreshPreview: true });
           const summary = deps.i18n.t(
             overwrite ? 'toast.assetsBatchUpdated' : 'toast.assetsBatchRegistered',
             { count: uploaded.length, category: deps.i18n.t(`assets.category.${category}`) },
@@ -316,21 +324,14 @@ export function createAssetsSlice(
             if (firstErr === null) firstErr = err;
           }
         }
-        const assets = await client.listLocalAssets();
-        rt.compiledByVol.clear();
-        set((s) => ({
-          localAssets: assets,
-          assetVersion: category === 'fonts' ? s.assetVersion : s.assetVersion + 1,
-        }));
-        // The structure report lists the loaded families too: refresh it so a removed family
-        // leaves the font pickers.
-        if (category === 'fonts' && get().structure && gen === get().projectGen) {
-          const updated = await client.inspectStructure(0, get().treeLimit);
-          if (gen === get().projectGen) {
-            set(structureSlicePatch(deps.browserDraftStore.withShelfTitle(updated)));
-          }
+        if (category === 'fonts') {
+          await refreshAfterFontChange(client, gen);
+        } else {
+          const assets = await client.listLocalAssets();
+          h.invalidateOutput();
+          set((s) => ({ localAssets: assets, assetVersion: s.assetVersion + 1 }));
+          await refreshVolumeAfterAssetChange(client, gen);
         }
-        await refreshVolumeAfterAssetChange(client, gen, { refreshPreview: category === 'fonts' });
         if (firstErr !== null) {
           h.reportProblem(firstErr, null);
         } else {
@@ -348,7 +349,7 @@ export function createAssetsSlice(
       const gen = get().projectGen;
       const ok = await h.runAction(async (client) => {
         const reenabled = await client.reenableQuarantinedFont(idOrDigest);
-        await refreshAfterFontQuarantineChange(client, gen);
+        await refreshAfterFontChange(client, gen);
         h.pushToast(
           reenabled ? 'ok' : 'warn',
           deps.i18n.t(reenabled ? 'toast.fontReenabled' : 'toast.fontReenableFailed', {
@@ -365,7 +366,7 @@ export function createAssetsSlice(
       const ok = await h.runAction(async (client) => {
         if (!client.removeLocalAsset) return false;
         const removed = await client.removeLocalAsset('fonts', idOrDigest);
-        await refreshAfterFontQuarantineChange(client, gen);
+        await refreshAfterFontChange(client, gen);
         h.pushToast(
           removed ? 'neutral' : 'warn',
           deps.i18n.t(removed ? 'toast.assetRemoved' : 'toast.assetRemoveFailed', {

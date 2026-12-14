@@ -927,11 +927,7 @@ export function applyOptimisticImposition(
   if (patch.mark_line_style !== undefined) nextImp.mark_line_style = patch.mark_line_style;
   if (patch.sewing_marks) {
     nextImp.sewing_marks = {
-      mode: nextImp.sewing_marks?.mode ?? 'none',
-      stations: nextImp.sewing_marks?.stations ?? 5,
-      margin_mm: nextImp.sewing_marks?.margin_mm ?? 15,
-      tape_width_mm: nextImp.sewing_marks?.tape_width_mm ?? 0,
-      style: nextImp.sewing_marks?.style ?? 'crosshair',
+      ...nextImp.sewing_marks,
       ...patch.sewing_marks,
     };
   }

@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
+import { createBrowserDraftStore } from '@/client/draftStore';
+import { createVirtualBrowser } from '@/client/testBrowserStorage';
 import { type ChapterView, QuireError, type VolumeSettingsView } from '@/client/types';
 import { createStudioStore } from './createStudioStore';
 import {
@@ -9,6 +11,106 @@ import {
 import { createMockClient, makeEpubReport, makeFile } from './testHarness';
 
 describe('createStudioStore (assets, fonts & images)', () => {
+  for (const mode of ['browser_wasm', 'local_native'] as const) {
+    it.each([
+      ['single', 'ornaments'], ['batch', 'ornaments'],
+      ['single', 'initials'], ['batch', 'initials'],
+      ['single', 'pages'], ['batch', 'pages'],
+    ] as const)(
+      `Home waits for a %s replacement of embedded %s outside the active volume in ${mode}`,
+      async (delivery, category) => {
+        const browserDraftStore = createBrowserDraftStore(createVirtualBrowser().tabEnv('studio'));
+        const original = new Uint8Array([1, 2]);
+        let embedded: Uint8Array = original;
+        let projectChanged = false;
+        const base = makeEpubReport();
+        const report = makeEpubReport({
+          total_nodes: 3, chapter_count: 3,
+          tree: [...base.tree, { ...base.tree[1], id: 3, title: 'Excluded chapter' }],
+          volumes: [1, 2].map((volume_id) => ({
+            ...base.volumes[0], volume_id, node_ids: [volume_id], chapter_count: 1, node_count: 1,
+            first_node: volume_id, last_node: volume_id,
+          })),
+        });
+        // An excluded chapter's initial, a hidden page and other volumes' ornaments
+        // have no active print diagnostics. Only the engine knows what the archive embeds.
+        const client = createMockClient({
+          importManuscript: async () => report,
+          registerCraftAsset: async (_, id, _name, bytes) => {
+            if (id === 'bad') throw new Error('Unreadable image');
+            if (projectChanged) embedded = bytes;
+            return { project_changed: projectChanged };
+          },
+          exportProjectArchive: async () => embedded,
+        });
+        client.info.mode = mode;
+        client.info.capabilities.bookshelf = mode === 'local_native';
+        client.info.capabilities.draftRecovery = true;
+        const handle = createStudioStore({ createClient: async () => client, browserDraftStore });
+        const state = handle.store.getState;
+        const upload = (assetId: string, bytes: number[]) => {
+          const file = makeFile('rose.png', bytes);
+          return delivery === 'single'
+            ? state().registerCraftAsset(category, assetId, file, true)
+            : state().registerCraftAssetsBatch(category, [
+                { assetId, file }, { assetId: 'bad', file },
+              ], true);
+        };
+        try {
+          await state().connectClient();
+          await state().importManuscript(makeFile('book.epub', [0x50, 0x4b]));
+          expect(await handle.flushBrowserSave()).toBe(true);
+          const id = state().activeShelfDocId!;
+          await upload('unused', [3, 4]);
+          await upload('rose', [...original]);
+          expect(state().hasUnsavedChanges).toBe(false);
+          if (mode === 'browser_wasm') expect(state().browserSave).toBe('saved');
+
+          projectChanged = true;
+          const updating = upload('rose', [1, 3]);
+          state().requestCloseProject();
+          await updating;
+          expect(client.getAssetBytes).not.toHaveBeenCalled();
+          expect(client.getVolumeSettings).not.toHaveBeenCalledWith(2);
+          if (mode === 'browser_wasm') {
+            await vi.waitFor(() => expect(state().structure).toBeNull());
+            expect(await browserDraftStore.read(id)).toMatchObject({
+              kind: 'ok', bytes: new Uint8Array([1, 3]),
+            });
+          } else {
+            await vi.waitFor(() => expect(state().pendingReplace?.kind).toBe('close'));
+            expect(state().hasUnsavedChanges).toBe(true);
+          }
+        } finally {
+          handle.dispose();
+          browserDraftStore.dispose();
+        }
+      },
+    );
+  }
+
+  it.each([
+    { overwrite: true, pdf: false, dirty: true },
+    { overwrite: false, pdf: false, dirty: false },
+    { overwrite: true, pdf: true, dirty: false },
+  ])(
+    'protects changes on older hosts (overwrite=$overwrite, PDF=$pdf)',
+    async ({ overwrite, pdf, dirty }) => {
+      const client = createMockClient({ registerCraftAsset: async () => ({}) });
+      const handle = createStudioStore({ createClient: async () => client });
+      const state = handle.store.getState;
+      try {
+        await state().connectClient();
+        if (pdf) await state().importPdf(makeFile('book.pdf', [0x25, 0x50]));
+        else await state().importManuscript(makeFile('book.epub', [0x50, 0x4b]));
+        expect(await state().registerCraftAsset('pages', 'art', makeFile('art.png', [2]), overwrite)).toBe(true);
+        expect(state().hasUnsavedChanges).toBe(dirty);
+      } finally {
+        handle.dispose();
+      }
+    },
+  );
+
   it('refreshes artwork DPI after a craft asset changes and drops a compile the core invalidated', async () => {
     const lowTitle = makeTestImageDiagnostic({
       role: 'title_page',
@@ -483,6 +585,28 @@ describe('createStudioStore (assets, fonts & images)', () => {
 
     handle.dispose();
   });
+
+  it.each(['listLocalAssets', 'inspectStructure', 'getVolumeSettings'] as const)(
+    'drops printed output after a font install even when %s fails',
+    async (read) => {
+      const client = createMockClient();
+      const handle = createStudioStore({ createClient: async () => client });
+      const state = handle.store.getState;
+      try {
+        await state().connectClient();
+        await state().importManuscript(makeFile('book.epub', [0x50, 0x4b]));
+        await state().compileActiveVolume();
+        expect(state().compiledPdfBytes).not.toBeNull();
+        vi.mocked(client[read]).mockRejectedValueOnce(new Error('Read failed'));
+        await state().registerUserFont(makeFile('Serif.ttf', [1]));
+        expect(state().lastError).toBe('Read failed');
+        expect(state().compiledPdfBytes).toBeNull();
+        expect(state().diagnostics).toBeNull();
+      } finally {
+        handle.dispose();
+      }
+    },
+  );
 
   it('refreshes pre-compile chapterPreview warnings after font upload and removal', async () => {
     let hasCjkFont = false;

@@ -772,6 +772,7 @@ impl WasmQuireSession {
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 struct PreparedCraftUpload {
+    project_changed: bool,
     replaced_id: Option<String>,
     mime: &'static str,
 }
@@ -840,6 +841,7 @@ impl WasmQuireSession {
                 .map_err(CraftUploadCheckError::Session)?;
         }
         Ok(PreparedCraftUpload {
+            project_changed: self.inner.craft_upload_changes_project(asset_id, bytes),
             replaced_id: conflict_replaced,
             mime: upload.mime,
         })
@@ -944,6 +946,7 @@ mod tests {
                 r#"{"ornaments":["Vine"]}"#,
             )
             .expect("valid overwrite must succeed");
+        assert!(!prepared.project_changed);
         assert_eq!(prepared.mime, "image/svg+xml");
         assert_eq!(prepared.replaced_id.as_deref(), Some("Vine"));
 

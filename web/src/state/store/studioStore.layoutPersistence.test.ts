@@ -21,10 +21,12 @@ async function openSavedBook() {
   browser.idb.seedEntry('book', 'Book', new Uint8Array([1]));
   const storage = createBrowserDraftStore(browser.tabEnv('tab'));
   const client = createMockClient();
+  const triggerDownload = vi.fn();
   client.info.capabilities.draftRecovery = true;
   const handle = createStudioStore({
     createClient: async () => client,
     browserDraftStore: storage,
+    triggerDownload,
     localStorage: null,
     sessionStorage: null,
   });
@@ -35,7 +37,7 @@ async function openSavedBook() {
   expect(state().compileState).toBe('ready');
   expect(state().browserSave).toBe('saved');
   return {
-    client, state, storage, flush: handle.flushBrowserSave,
+    client, state, storage, triggerDownload, flush: handle.flushBrowserSave,
     dispose() {
       handle.dispose();
       storage.dispose();
@@ -44,6 +46,43 @@ async function openSavedBook() {
 }
 
 describe('saving accepted edits independently of their readback', () => {
+  it.each(['compileBook', 'getVolumeSettings'] as const)(
+    'never exports the earlier PDF when a volume is reselected during %s after a nudge',
+    async (read) => {
+      const { client, state, triggerDownload, dispose } = await openSavedBook();
+      let release!: () => void;
+      const pending = new Promise<void>((resolve) => { release = resolve; });
+      try {
+        const updated = new Uint8Array([2]);
+        const compile = vi.mocked(client.compileBook).getMockImplementation()!;
+        vi.mocked(client.compileBook).mockImplementation(async (id) => {
+          if (read === 'compileBook') await pending;
+          return { ...await compile(id), pdfBytes: updated };
+        });
+        if (read === 'getVolumeSettings') {
+          const settings = vi.mocked(client.getVolumeSettings).getMockImplementation()!;
+          vi.mocked(client.getVolumeSettings).mockImplementationOnce(async (id) => {
+            await pending;
+            return settings(id);
+          });
+        }
+        vi.mocked(client.nudgeTrailingPages).mockResolvedValueOnce(nudgeReport(true));
+        vi.mocked(client[read]).mockClear();
+        const applying = state().nudgeTrailingPages(nudge);
+        await vi.waitFor(() => expect(client[read]).toHaveBeenCalled());
+        await state().selectVolume(1);
+        release();
+        await applying;
+        await state().requestExportPdf('reading');
+        if (state().exportPreflight) await state().confirmExportPreflight();
+        expect(triggerDownload.mock.calls[0]?.[0]).toEqual(updated);
+      } finally {
+        release();
+        dispose();
+      }
+    },
+  );
+
   it.each([
     ['exclude', 'inspectStructure'],
     ['exclude', 'inspectImages'],

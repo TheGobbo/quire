@@ -18,7 +18,13 @@ import initWasm, {
   shelf_cover_png,
   validate_font_upload,
 } from '../wasm-pkg/quire_wasm.js';
-import { parseErrorDetail, QuireError, type ActiveFontRef, type QuireErrorDetail } from './types';
+import {
+  parseErrorDetail,
+  QuireError,
+  type ActiveFontRef,
+  type CraftRegisterResult,
+  type QuireErrorDetail,
+} from './types';
 import type { CoreCommand } from './generated/core';
 import { createBrowserDraftStore } from './draftStore';
 
@@ -790,11 +796,13 @@ async function handleCall(
       const ext = s as unknown as CraftUploadSessionExt;
       let replacedId: string | null;
       let sniffedMime = mimeHint;
+      let projectChanged: boolean | undefined;
       if (typeof ext.prepare_craft_upload === 'function') {
         const prepared = JSON.parse(
           ext.prepare_craft_upload(category, assetId, mimeHint, bytes, overwrite, storedJson),
-        ) as { replaced_id?: string | null; mime?: string };
+        ) as CraftRegisterResult & { replaced_id?: string | null; mime?: string };
         replacedId = prepared.replaced_id ?? null;
+        projectChanged = prepared.project_changed;
         if (typeof prepared.mime === 'string' && prepared.mime.length > 0) {
           sniffedMime = prepared.mime;
         }
@@ -826,7 +834,7 @@ async function handleCall(
         registeredCustomAssets[category].delete(replacedId);
       }
       registeredCustomAssets[category].set(assetId, { mime: sniffedMime, bytes });
-      return { value: { replacedId, mime: sniffedMime } };
+      return { value: { replacedId, mime: sniffedMime, project_changed: projectChanged } };
     }
     case 'removeLocalAsset': {
       if (args[0] === 'fonts') {

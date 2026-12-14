@@ -29,7 +29,7 @@ describe('AssetsDialog uploads before the engine has started', () => {
   });
 
   it('keeps every upload disabled until the engine is ready, then takes the files', async () => {
-    const registerCraftAsset = vi.fn(async () => undefined);
+    const registerCraftAsset = vi.fn(async () => ({ project_changed: false }));
     const client = createMockClient({ registerCraftAsset });
     const { store } = createStudioStore({
       createClient: async () => client,

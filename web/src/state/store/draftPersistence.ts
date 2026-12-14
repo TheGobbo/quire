@@ -4,7 +4,7 @@ import type { SliceSet, StoreGet, StudioDeps, StudioRuntime } from './types';
 
 type PersistenceHelpers = Pick<RuntimeHelpers,
   'markSaved' | 'refreshShelfState' | 'notifyDraftStorageFull' | 'pushToast' |
-  'waitForPendingPatches' | 'hasPendingPatches' | 'pendingBookWrites'
+  'waitForOutput' | 'hasPendingPatches' | 'pendingBookWrites'
 >;
 
 /** Browser Storage is the working copy. Native recovery writes never mark a library book saved. */
@@ -123,18 +123,25 @@ export function createDraftPersistence(
     if (!browserAutosaves()) return true;
     const gen = get().projectGen;
     const live = () => !rt.disposed && get().projectGen === gen;
-    const pending = h.pendingBookWrites();
-    if (pending) await pending;
-    if (!live()) return false;
-    await h.waitForPendingPatches();
-    if (writing) await writing;
-    if (!live() || !get().structure || get().browserSave === 'deleted') return false;
-    if (get().browserSave !== 'saved' || rt.editRevision !== rt.savedRevision) {
-      cancelDraftSnapshot();
-      await startWrite(get().structure!.title);
+    while (live()) {
+      await h.waitForOutput();
+      if (writing) await writing;
+      if (!live() || !get().structure || get().browserSave === 'deleted') return false;
+      const revision = rt.editRevision;
+      if (get().browserSave !== 'saved' || revision !== rt.savedRevision) {
+        cancelDraftSnapshot();
+        await startWrite(get().structure!.title);
+      }
+      // A new edit can start while the archive is being written. Only retry
+      // when the document actually changed, never on a storage failure alone.
+      const pending = h.pendingBookWrites();
+      if (pending) await pending;
+      if (!live() || h.hasPendingPatches()) return false;
+      if (revision === rt.editRevision) {
+        return get().browserSave === 'saved' && revision === rt.savedRevision;
+      }
     }
-    return live() && get().browserSave === 'saved' && rt.editRevision === rt.savedRevision &&
-      !h.hasPendingPatches();
+    return false;
   };
 
   return { browserAutosaves, cancelDraftSnapshot, scheduleDraftSnapshot, flushBrowserSave };

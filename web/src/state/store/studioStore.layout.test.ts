@@ -29,6 +29,176 @@ async function openImposeOptions() {
   return { handle, client, state };
 }
 
+describe('Output tracks the accepted book revision', () => {
+  it.each(['PDF open', 'book switch'] as const)(
+    'replaces interrupted first sheets when a setting changes during %s',
+    async (kind) => {
+      let settings = makeTestVolumeSettings();
+      const report = makeEpubReport();
+      report.volumes = [1, 2].map((id) => ({
+        ...report.volumes[0]!, volume_id: id, first_node: id, last_node: id, node_ids: [id],
+      }));
+      const client = createMockClient({
+        importManuscript: async () => report,
+        getVolumeSettings: async (id) => ({ ...settings, volume_id: id }),
+        setImposition: async (id, patch) => {
+          settings = { ...applyOptimisticImposition(settings, patch), volume_id: id };
+          return settings;
+        },
+      });
+      const handle = createStudioStore({
+        createClient: async () => client, localStorage: null, sessionStorage: null, triggerDownload: vi.fn(),
+      });
+      const state = handle.store.getState;
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      let releaseRetry!: () => void;
+      const retry = new Promise<void>((resolve) => { releaseRetry = resolve; });
+      try {
+        await state().connectClient();
+        if (kind === 'book switch') {
+          await state().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+          state().setCanvasView('imposed');
+          await state().imposeActiveVolume(false);
+        }
+        const impose = vi.mocked(client.imposePdf);
+        const render = impose.getMockImplementation()!;
+        impose.mockClear().mockImplementationOnce(async (...args) => {
+          const oldSheets = await render(...args);
+          await held;
+          return oldSheets;
+        }).mockImplementationOnce(async (...args) => {
+          const interim = await render(...args);
+          await retry;
+          return interim;
+        });
+        const opening = kind === 'PDF open'
+          ? state().importDroppedFile(makeFile('book.pdf', '%PDF-1.7\n'))
+          : state().selectVolume(2);
+        await vi.waitFor(() => expect(impose).toHaveBeenCalledTimes(1));
+        expect(state().compileState).toBe('imposing');
+        expect(await state().updateImposition({ fold_marks: false })).toBe(true);
+        release();
+        await opening;
+        await vi.waitFor(() => expect(impose).toHaveBeenCalledTimes(2));
+        expect(await state().updateImposition({ back_offset_x_mm: 2 })).toBe(true);
+        releaseRetry();
+        await vi.waitFor(() => expect(impose).toHaveBeenCalledTimes(3));
+        await vi.waitFor(() => expect(state().compileState).toBe('ready'));
+        expect(state().volumeSettings?.imposition.fold_marks).toBe(false);
+        expect(state().imposedOutput).not.toBeNull();
+        expect(state().volumeSettings?.imposition.back_offset_x_mm).toBe(2);
+        expect(state().lastError).toBeNull();
+      } finally {
+        release();
+        releaseRetry();
+        handle.dispose();
+      }
+    },
+  );
+
+  it.each(['refused', 'unchanged'])(
+    'retires the old PDF when an override is followed by a %s ribbon change',
+    async (tail) => {
+      const { handle, client, state } = await openImposeOptions();
+      try {
+        state().setImposeOptionsOpen(false);
+        await state().compileActiveVolume();
+        const setter = vi.mocked(client.setTypography);
+        const write = setter.getMockImplementation()!;
+        const first = write(1, { chapter_overrides: { 1: { leading_delta_pt: 0.2, tracking_em: 0 } } });
+        setter.mockReturnValueOnce(first);
+        if (tail === 'refused') setter.mockRejectedValueOnce(new Error('rejected'));
+        else setter.mockReturnValueOnce(first);
+        const override = state().updateTypography(
+          { chapter_overrides: { 1: { leading_delta_pt: 0.2, tracking_em: 0 } } },
+          true, { recompileIfCompiled: true },
+        );
+        const ribbon = state().updateTypography({ font_size_pt: tail === 'refused' ? 80 : 11 });
+        expect(await Promise.all([override, ribbon])).toEqual([true, tail === 'unchanged']);
+        expect(state().compileState).not.toBe('compiling');
+        expect(state().compiledPdfBytes).toBeNull();
+        await state().requestExportPdf('reading');
+        expect(client.compileBook).toHaveBeenCalledTimes(2);
+      } finally {
+        handle.dispose();
+      }
+    },
+  );
+
+  it.each(['compile', 'sheets', 'cached PDF', 'signature', 'test print'] as const)(
+    'drops %s responses if an edit invalidated the printed book in flight',
+    async (kind) => {
+      const triggerDownload = vi.fn();
+      const client = createMockClient({ getCompiledPdf: vi.fn(async () => new Uint8Array([1])) });
+      const handle = createStudioStore({
+        createClient: async () => client, localStorage: null, sessionStorage: null, triggerDownload,
+      });
+      const state = handle.store.getState;
+      let release!: () => void;
+      const pending = new Promise<void>((resolve) => { release = resolve; });
+      try {
+        await state().connectClient();
+        await state().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+        if (kind !== 'compile') await state().compileActiveVolume();
+        if (kind === 'cached PDF') handle.store.setState({ compiledPdfBytes: null });
+        const delay = <A extends unknown[], R>(fn: (...args: A) => Promise<R>) => {
+          const action = vi.mocked(fn);
+          const original = action.getMockImplementation()!;
+          action.mockClear().mockImplementationOnce(async (...args) => {
+            const result = await original(...args);
+            await pending;
+            return result;
+          });
+          return action;
+        };
+        const request = () => {
+          switch (kind) {
+            case 'compile': return [delay(client.compileBook), state().compileActiveVolume()] as const;
+            case 'sheets': return [delay(client.imposePdf), state().imposeActiveVolume(false)] as const;
+            case 'cached PDF': return [delay(client.getCompiledPdf!), state().downloadReadingPdf()] as const;
+            case 'signature': return [delay(client.imposePdf), state().downloadSignaturePdf(1)] as const;
+            case 'test print': return [delay(client.exportTestPrintPdf), state().downloadTestPrint({ page: 1, imposedSheet: false })] as const;
+          }
+        };
+        const [action, done] = request();
+        await vi.waitFor(() => expect(action).toHaveBeenCalled());
+        await state().updateTypography({ font_size_pt: 14 }, false);
+        release();
+        await done;
+        expect(triggerDownload).not.toHaveBeenCalled();
+        expect(state().compiledPdfBytes).toBeNull();
+        expect(state().imposedOutput).toBeNull();
+        expect(state().diagnostics).toBeNull();
+        expect(state().compileState).toBe('idle');
+        expect(state().lastError).toBeNull();
+      } finally {
+        release();
+        handle.dispose();
+      }
+    },
+  );
+
+  it('preserves the inspected sheet through PDF preflight and clamps it after reimposition', async () => {
+    const { handle, client, state } = await openImposeOptions();
+    try {
+      state().setImposeOptionsOpen(false);
+      await state().imposeActiveVolume(false);
+      handle.store.setState({ activeSheetIndex: 3, canvasView: 'imposed' });
+      await state().requestExportPdf('imposed');
+      state().cancelExportPreflight();
+      expect(state().activeSheetIndex).toBe(3);
+      const imposed = state().imposedOutput!;
+      vi.mocked(client.imposePdf).mockResolvedValueOnce({ ...imposed, outputPdfPages: 2 });
+      await state().imposeActiveVolume(false);
+      expect(state().activeSheetIndex).toBe(1);
+    } finally {
+      handle.dispose();
+    }
+  });
+
+});
+
 describe('Impose Options preview edits', () => {
   it('groups continuous adjustments into one undo step and leaves a saved book clean after Undo', async () => {
     const { handle, client, state } = await openImposeOptions();

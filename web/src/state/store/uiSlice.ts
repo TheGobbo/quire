@@ -166,7 +166,7 @@ export function createUiSlice(
     if (rt.impInFlight || !rt.pendingReimpose) return;
     rt.pendingReimpose = false;
     const s = get();
-    if (s.imposedOutput !== null) {
+    if (s.reimposeOwed) {
       const caliper = s.volumeSettings?.paper_caliper_mm ?? DEFAULT_PAPER_CALIPER_MM;
       internals.scheduleAutoImpose(s.activeVolumeId, caliper, 0);
     }

@@ -974,13 +974,15 @@ describe('WasmWorkerQuireClient font quarantine', () => {
 
   it('notifies subscribers when craft uploads only reached the worker', async () => {
     browserAssetMocks.replaceBrowserAssets.mockResolvedValue(false);
-    installFakeWorker({ registerCraftAsset: () => ({ result: { replacedId: 'Rose', mime: 'image/png' } }) });
+    installFakeWorker({
+      registerCraftAsset: () => ({ result: { replacedId: 'Rose', mime: 'image/png', project_changed: true } }),
+    });
     const client = new WasmWorkerQuireClient();
     const failed = vi.fn();
     const unsubscribe = client.onAssetStorageFailure(failed);
     try {
       const upload = () => client.registerCraftAsset('ornaments', 'rose', 'rose.png', new Uint8Array([5]));
-      await upload();
+      expect(await upload()).toEqual({ project_changed: true });
       expect(failed).toHaveBeenCalledTimes(1);
       unsubscribe();
       await upload();
@@ -1609,7 +1611,7 @@ describe('WasmWorkerQuireClient font quarantine', () => {
         if (data.method === 'init') {
           this.reply(data.id, { version: '2026.12.08' });
         } else if (data.method === 'registerCraftAsset') {
-          this.reply(data.id, { replacedId: 'OldVine', mime: 'image/png' });
+          this.reply(data.id, { replacedId: 'OldVine', mime: 'image/png', project_changed: false });
         } else if (data.method === 'normalizeFontFilename') {
           this.reply(data.id, '源ノ明朝.otf');
         } else if (data.method === 'registerUserFont') {
@@ -1638,7 +1640,8 @@ describe('WasmWorkerQuireClient font quarantine', () => {
 
       // Even though the filename says .jpg, IndexedDB persists the core-sniffed image/png MIME.
       const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
-      await client.registerCraftAsset('ornaments', 'vine', 'misnamed.jpg', pngBytes, true);
+      expect(await client.registerCraftAsset('ornaments', 'vine', 'misnamed.jpg', pngBytes, true))
+        .toEqual({ project_changed: false });
       expect(browserAssetMocks.replaceBrowserAssets).toHaveBeenCalledWith(
         'ornaments',
         [{ id: 'vine', mime: 'image/png', bytes: pngBytes }],

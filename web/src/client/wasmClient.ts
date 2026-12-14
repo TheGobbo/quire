@@ -28,6 +28,7 @@ import {
   type ChapterPreview,
   type ChapterView,
   type CombineInput,
+  type CraftRegisterResult,
   type EditBlockResult,
   type ExportedArchive,
   type ExportedManuscript,
@@ -1396,10 +1397,11 @@ export class WasmWorkerQuireClient implements QuireClient {
     filename: string,
     bytes: Uint8Array,
     overwrite = true,
-  ): Promise<void> {
+  ): Promise<CraftRegisterResult> {
     const mimeHint = guessImageMime(filename);
     const copy = new Uint8Array(bytes);
-    const res = await this.call<{ replacedId: string | null; mime: string } | string | null>(
+    type CraftReply = CraftRegisterResult & { replacedId: string | null; mime: string };
+    const res = await this.call<CraftReply | string | null>(
       'registerCraftAsset',
       [category, assetId, mimeHint, copy, overwrite],
       [copy.buffer],
@@ -1414,6 +1416,7 @@ export class WasmWorkerQuireClient implements QuireClient {
       [{ id: assetId, mime: persistedMime, bytes }],
       replacedId && replacedId !== assetId ? [replacedId] : [],
     );
+    return { project_changed: typeof res === 'object' ? res?.project_changed : undefined };
   }
 
   async listLocalAssets(): Promise<LocalAssetListing> {

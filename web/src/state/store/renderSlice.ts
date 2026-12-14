@@ -165,12 +165,37 @@ export function createRenderSlice(
     }, delayMs);
   };
 
+  const runOutput = <T>(
+    current: () => boolean,
+    operation: (client: QuireClient) => Promise<T>,
+    label?: string,
+  ) => h.runAction(async (client) => {
+    try {
+      return await operation(client);
+    } catch (err) {
+      if (current()) throw err;
+      return null;
+    }
+  }, label);
+
+  const finishInterrupted = (
+    current: () => boolean, gen: number, volId: number, pending: 'compiling' | 'imposing',
+  ) => {
+    if (current()) set({ compileState: 'error' });
+    else if (h.isStillActive(gen, volId) && get().compileState === pending && !get().typographyPending) {
+      set({ compileState: get().diagnostics ? 'ready' : 'idle' });
+    }
+  };
+
+  const sheetIndex = (index: number, output: ImposedOutput) =>
+    output.outputPdfPages ? Math.max(0, Math.min(index, output.outputPdfPages - 1)) : index;
+
   const invalidateCompiled = async (
     refreshPreview = true,
     volId = get().activeVolumeId,
     nodeId = get().selectedNodeId,
   ) => {
-    rt.compiledByVol.clear();
+    h.invalidateOutput();
     set({
       compileState: 'idle',
       diagnostics: null,
@@ -205,9 +230,7 @@ export function createRenderSlice(
             compiledPdfBytes: dropReading ? null : s.compiledPdfBytes,
             imposedOutput: imposed,
             reimposeOwed: false,
-            activeSheetIndex: imposed.outputPdfPages
-              ? Math.max(0, Math.min(imposed.outputPdfPages - 1, s.activeSheetIndex))
-              : s.activeSheetIndex,
+            activeSheetIndex: sheetIndex(s.activeSheetIndex, imposed),
             diagnostics:
               s.diagnostics && imposed.plan
                 ? {
@@ -268,24 +291,28 @@ export function createRenderSlice(
     volId: number,
     stillCurrent: () => boolean,
     fetchPdf = true,
+    requestedPage?: number,
   ) => {
     const out = fetchPdf
       ? await client.compileBook(volId)
       : await client.compileBook(volId, { fetchPdf: false });
     if (!stillCurrent()) return null;
+    const activeSpreadPage = requestedPage === undefined ? get().activeSpreadPage
+      : Math.max(1, Math.min(requestedPage, out.diagnostics.total_pages));
     cacheCompiledVolume(
       rt.compiledByVol,
       volId,
       {
         diagnostics: out.diagnostics,
         compiledPdfBytes: out.pdfBytes,
-        activeSpreadPage: get().activeSpreadPage,
+        activeSpreadPage,
       },
       get().memoryProfile,
       get().isPdfProject,
     );
     set({
       diagnostics: out.diagnostics,
+      activeSpreadPage,
       compiledPdfBytes: out.pdfBytes,
       imposedOutput: null,
       reimposeOwed: false,
@@ -320,21 +347,16 @@ export function createRenderSlice(
         if (get().compileState === 'error') set({ compileState: 'ready' });
         return 'ready';
       }
-      const revAtStart = rt.editRevision;
+      const unchanged = h.captureOutput();
+      const current = () => stillCurrent() && unchanged();
       set({ compileState: 'compiling' });
-      const compiled = await h.runAction(
-        (client) =>
-          compileIfStale(
-            client,
-            volId,
-            () => stillCurrent() && rt.editRevision === revAtStart,
-            fetchPdf,
-          ),
+      const compiled = await runOutput(
+        current,
+        (client) => compileIfStale(client, volId, current, fetchPdf),
         deps.i18n.t('busy.compile', { id: volId }),
-        'structural',
       );
-      if (!compiled) {
-        if (stillCurrent() && rt.editRevision !== revAtStart) {
+      if (!compiled || !current()) {
+        if (stillCurrent() && !unchanged()) {
           // A concurrent edit landed while compiling; loop to recompile from the newer state.
           continue;
         }
@@ -425,18 +447,20 @@ export function createRenderSlice(
     const volId = get().activeVolumeId;
     await h.waitForOutput();
     if (!h.isStillActive(gen, volId)) return;
+    const current = h.captureOutput();
     if (delivery.type === 'signature') {
       const { signatureIndex } = delivery;
-      await h.runAction(
+      await runOutput(
+        current,
         async (client) => {
           const compiles = get().diagnostics === null;
           const fetchPdf = get().canvasView !== 'imposed';
-          if (!(await compileIfStale(client, volId, () => h.isStillActive(gen, volId), fetchPdf))) {
+          if (!(await compileIfStale(client, volId, current, fetchPdf))) {
             return;
           }
           if (compiles) set({ compileState: 'ready' });
           const imposed = await client.imposePdf(volId, signatureIndex);
-          if (!h.isStillActive(gen, volId)) return;
+          if (!current()) return;
           const s = get();
           const fname = slugFile(
             s.volumeSettings?.title ?? s.structure?.title ?? 'book',
@@ -449,20 +473,20 @@ export function createRenderSlice(
           );
         },
         deps.i18n.t('busy.imposeSig', { sig: signatureIndex }),
-        'structural',
       );
       return;
     }
-    await h.runAction(
+    await runOutput(
+      current,
       async (client) => {
         const compiles = get().diagnostics === null;
         const fetchPdf = get().canvasView !== 'imposed';
-        if (!(await compileIfStale(client, volId, () => h.isStillActive(gen, volId), fetchPdf))) {
+        if (!(await compileIfStale(client, volId, current, fetchPdf))) {
           return;
         }
         if (compiles) set({ compileState: 'ready' });
         const zipBytes = await client.exportAllSignaturesZip(volId);
-        if (!h.isStillActive(gen, volId)) return;
+        if (!current()) return;
         const s = get();
         const fname = slugFile(
           s.volumeSettings?.title ?? s.structure?.title ?? 'book',
@@ -472,7 +496,6 @@ export function createRenderSlice(
         h.pushToast('ok', deps.i18n.t('toast.downloadedAllSigs', { filename: fname }));
       },
       deps.i18n.t('busy.imposeZip', { id: volId }),
-      'structural',
     );
   };
 
@@ -567,38 +590,17 @@ export function createRenderSlice(
       const volId = get().activeVolumeId;
       await h.waitForOutput();
       if (!h.isStillActive(gen, volId)) return null;
-      const preservePage = Boolean(opts && typeof opts === 'object' && opts.preservePage === true);
-      const previousPage = get().activeSpreadPage;
+      const current = h.captureOutput();
+      const preservePage = opts?.preservePage === true;
+      const requestedPage = preservePage ? get().activeSpreadPage : 1;
       set({ compileState: 'compiling' });
-      const res = await h.runAction(
+      const res = await runOutput(
+        current,
         async (client) => {
-          const out = await client.compileBook(volId);
-          if (!h.isStillActive(gen, volId)) return null;
-          const nextPage = preservePage
-            ? Math.max(1, Math.min(previousPage, Math.max(1, out.diagnostics.total_pages)))
-            : 1;
-          cacheCompiledVolume(
-            rt.compiledByVol,
-            volId,
-            {
-              diagnostics: out.diagnostics,
-              compiledPdfBytes: out.pdfBytes,
-              activeSpreadPage: nextPage,
-            },
-            get().memoryProfile,
-            get().isPdfProject,
-          );
-          set({
-            diagnostics: out.diagnostics,
-            compiledPdfBytes: out.pdfBytes,
-            imposedOutput: null,
-            reimposeOwed: false,
-            compileState: 'ready',
-            activeSpreadPage: nextPage,
-          });
+          const out = await compileVolume(client, volId, current, true, requestedPage);
+          if (!out || !current()) return null;
+          set({ compileState: 'ready' });
           rt.lastSyncedSpreadSeq = rt.spreadNavSeq;
-          await refreshCompiledVolumeSettings(client, volId, () => h.isStillActive(gen, volId));
-          if (!h.isStillActive(gen, volId)) return null;
           h.pushToast(
             'ok',
             deps.i18n.tp('toast.compiled', out.diagnostics.signature_plan.total_sheets, {
@@ -609,9 +611,8 @@ export function createRenderSlice(
           return out.diagnostics;
         },
         deps.i18n.t('busy.compile', { id: volId }),
-        'structural',
       );
-      if (!res && h.isStillActive(gen, volId)) set({ compileState: 'error' });
+      if (!res) finishInterrupted(current, gen, volId, 'compiling');
       return res;
     },
 
@@ -627,9 +628,11 @@ export function createRenderSlice(
         rt.imposeTimer = null;
       }
       const impSeq = ++rt.imposeSeq;
-      const current = () => h.isStillActive(gen, volId) && impSeq === rt.imposeSeq;
+      const unchanged = h.captureOutput();
+      const current = () => unchanged() && impSeq === rt.imposeSeq;
       set({ compileState: 'imposing' });
-      const res = await h.runAction(
+      const res = await runOutput(
+        current,
         async (client) => {
           const cur = get();
           const fetchPdf =
@@ -662,7 +665,7 @@ export function createRenderSlice(
                   }
                 : s.diagnostics,
             compileState: 'ready',
-            activeSheetIndex: 0,
+            activeSheetIndex: sheetIndex(s.activeSheetIndex, imposed),
           }));
           // Switch to Sheets when requested directly (download or while still on the Impose tab / PDF),
           // without yanking the user back if they switched away to Typeset or Edit mid-impose.
@@ -679,9 +682,8 @@ export function createRenderSlice(
           return imposed;
         },
         deps.i18n.t('busy.impose', { id: volId }),
-        'structural',
       );
-      if (!res && current()) set({ compileState: 'error' });
+      if (!res && impSeq === rt.imposeSeq) finishInterrupted(current, gen, volId, 'imposing');
       return res;
     },
 
@@ -695,10 +697,12 @@ export function createRenderSlice(
       const volId = get().activeVolumeId;
       await h.waitForOutput();
       if (!h.isStillActive(gen, volId)) return;
-      await h.runAction(
+      const current = h.captureOutput();
+      await runOutput(
+        current,
         async (client) => {
           const pdfBytes = await client.exportTestPrintPdf(volId, opts);
-          if (!h.isStillActive(gen, volId)) return;
+          if (!current()) return;
           const s = get();
           const kindTag = opts.imposedSheet ? 'test-sheet' : 'test-page';
           const fname = slugFile(
@@ -709,7 +713,6 @@ export function createRenderSlice(
           h.pushToast('ok', deps.i18n.t('toast.downloadedTestPrint', { filename: fname }));
         },
         deps.i18n.t('busy.testPrint'),
-        'structural',
       );
     },
 
@@ -719,6 +722,7 @@ export function createRenderSlice(
       const volId = get().activeVolumeId;
       await h.waitForOutput();
       if (!h.isStillActive(gen, volId)) return;
+      const current = h.captureOutput();
       // Compiled bytes in state are cleared on every settings change, so non-null bytes are current.
       // In low_memory mode, compiledPdfBytes is dropped while viewing sheets even though the
       // engine still holds the compiled PDF; fetch it directly before falling back to a recompile.
@@ -728,32 +732,32 @@ export function createRenderSlice(
         if (client?.getCompiledPdf) {
           try {
             const fetched = await client.getCompiledPdf(volId);
-            if (!h.isStillActive(gen, volId)) return;
+            if (!current()) return;
             bytes = fetched;
             if (get().memoryProfile !== 'low_memory') {
               set({ compiledPdfBytes: fetched });
             }
           } catch {
             // Engine cache may have been evicted; fall back to a fresh compile below.
-            if (!h.isStillActive(gen, volId)) return;
+            if (!current()) return;
           }
         }
       }
       if (!bytes) {
         set({ compileState: 'compiling' });
-        const compiled = await h.runAction(
-          (client) => compileVolume(client, volId, () => h.isStillActive(gen, volId)),
+        const compiled = await runOutput(
+          current,
+          (client) => compileVolume(client, volId, current),
           deps.i18n.t('busy.compile', { id: volId }),
-          'structural',
         );
-        if (!compiled?.pdfBytes) {
-          if (h.isStillActive(gen, volId)) set({ compileState: 'error' });
+        if (!compiled?.pdfBytes || !current()) {
+          finishInterrupted(current, gen, volId, 'compiling');
           return;
         }
         set({ compileState: 'ready' });
         bytes = compiled.pdfBytes;
       }
-      if (!h.isStillActive(gen, volId)) return;
+      if (!current()) return;
       const s = get();
       const fname = slugFile(
         s.volumeSettings?.title ?? s.structure?.title ?? 'book',
@@ -765,12 +769,13 @@ export function createRenderSlice(
 
     downloadCalibrationSheet: async () => {
       const { projectGen, activeVolumeId } = get();
-      await h.waitForPendingPatches();
+      await h.waitForOutput();
       if (!h.isStillActive(projectGen, activeVolumeId)) return;
-      await h.runAction(async (client) => {
+      const current = h.captureOutput();
+      await runOutput(current, async (client) => {
         const s = get();
         const bytes = await client.calibrationSheetPdf(s.structure ? s.activeVolumeId : undefined);
-        if (!h.isStillActive(projectGen, activeVolumeId)) return;
+        if (!current()) return;
         const sheetTag = sheetSizeSlug(s.volumeSettings?.imposition);
         const fname = `quire-calibration-${sheetTag}.pdf`;
         deps.triggerDownload(bytes, fname, 'application/pdf');

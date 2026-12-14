@@ -622,6 +622,18 @@ impl QuireSession {
             .is_some_and(|p| p.custom_assets.get(&AssetId(id.to_string())).is_some())
     }
 
+    /// A library upload changes the saved book only when it replaces bytes the archive
+    /// includes. Print diagnostics omit some assignments, including excluded chapters.
+    pub fn craft_upload_changes_project(&self, id: &str, bytes: &[u8]) -> bool {
+        let Some(project) = self.project.as_ref().filter(|p| !p.is_pdf()) else {
+            return false;
+        };
+        let id = AssetId(id.to_owned());
+        project.custom_assets.get(&id).is_some_and(|current| {
+            current.bytes.as_slice() != bytes && project.referenced_custom_asset_ids().contains(&id)
+        })
+    }
+
     /// Inserts a reusable craft asset into the active project only if that `AssetId`
     /// is not already present (used to make persistent local initials/ornaments available
     /// across projects without clobbering archive-embedded custom assets).
@@ -3019,6 +3031,39 @@ mod tests {
         assert!(!traces[0].summary.contains("secret-draft"));
         assert_eq!(session.state_version(), ver_before);
         assert!(session.staged_asset_batch.is_some());
+    }
+
+    #[test]
+    fn craft_replacements_follow_archive_references_even_for_excluded_initials() {
+        let mut session = make_session_with_asset("Introduction.", "cover", make_svg(16));
+        let first = make_svg(32);
+        let changed = make_svg(48);
+        let id = session
+            .add_custom_asset("initial", "image/svg+xml", first.clone())
+            .unwrap();
+        assert!(!session.craft_upload_changes_project("initial", &changed));
+        let project = session.project_mut().unwrap();
+        let work = project.work_mut().unwrap();
+        let mut chapter = work.tree[0].clone();
+        chapter.id = NodeId(2);
+        work.tree.push(chapter);
+        let volume = &mut project.volumes[0];
+        volume.node_ids.push(NodeId(2));
+        volume
+            .layout
+            .chapter_overrides
+            .entry(NodeId(2))
+            .or_default()
+            .drop_cap_asset = Some(id);
+        for excluded in [false, true] {
+            if excluded {
+                session
+                    .update_node(NodeId(2), None, None, Some(true))
+                    .unwrap();
+            }
+            assert!(!session.craft_upload_changes_project("initial", &first));
+            assert!(session.craft_upload_changes_project("initial", &changed));
+        }
     }
 
     #[test]

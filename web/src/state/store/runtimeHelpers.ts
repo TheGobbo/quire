@@ -51,10 +51,12 @@ export interface RuntimeHelpers {
   booksSettled: () => Promise<void> | null;
   pendingBookWrites: () => Promise<void> | null;
   waitForOutput: () => Promise<void>;
+  captureOutput: () => () => boolean;
+  invalidateOutput: (volId?: number) => void;
   runAction: <T>(
     fn: (client: QuireClient) => Promise<T>,
     busy?: string,
-    kind?: BusyKind,
+    kind?: BusyKind | 'open',
   ) => Promise<T | null>;
   pushToast: (
     tone: ToastNotice['tone'],
@@ -72,7 +74,7 @@ export interface RuntimeHelpers {
   remapChapterTextDrafts: (
     nodeId: number,
     deletedIndices: number[],
-    nextChapter?: ChapterView,
+    nextChapter?: ChapterView | null,
   ) => void;
   browserAutosaves: () => boolean;
   flushBrowserSave: () => Promise<boolean>;
@@ -169,8 +171,10 @@ export function createRuntimeHelpers(
       : new Promise<void>((resolve) => rt.bookChangeWaiters.push(resolve));
 
   const pendingBookWrites = (): Promise<void> | null => {
-    if (rt.disposed || (!rt.editorWrites.size && !rt.bookChanges)) return null;
-    return Promise.allSettled([booksSettled(), ...rt.editorWrites]).then(() => pendingBookWrites() ?? undefined);
+    if (rt.disposed || (!rt.opening && !rt.editorWrites.size && !rt.bookChanges)) return null;
+    return Promise.allSettled([rt.opening?.done, booksSettled(), ...rt.editorWrites]).then(
+      () => pendingBookWrites() ?? undefined,
+    );
   };
 
   const dismissToast = (id: number) => {
@@ -286,8 +290,11 @@ export function createRuntimeHelpers(
   const runAction = async <T>(
     fn: (client: QuireClient) => Promise<T>,
     busy?: string,
-    kind: BusyKind = 'structural',
+    kind: BusyKind | 'open' = 'structural',
   ): Promise<T | null> => {
+    // Until the incoming structure is published, the visible controls belong to
+    // the outgoing book but the engine can already be operating on its replacement.
+    if (kind !== 'open' && rt.opening?.published === false) return null;
     const client = get().client;
     if (!client) return null;
     const exec = async (): Promise<T | null> => {
@@ -299,7 +306,7 @@ export function createRuntimeHelpers(
         return null;
       }
     };
-    return busy ? withBusy(busy, exec, kind) : exec();
+    return busy ? withBusy(busy, exec, kind === 'open' ? 'structural' : kind) : exec();
   };
 
   const syncDirtyFlag = (committedDirty?: boolean) => {
@@ -339,6 +346,9 @@ export function createRuntimeHelpers(
   };
 
   const syncHistoryDirty = (currentUndoDepth: number, historyEvicted = false) => {
+    // Returning to the saved step is still a different document from the one
+    // a pending compile or save captured before the history move.
+    rt.editRevision += 1;
     rt.lastUndoDepth = currentUndoDepth;
     if (historyEvicted) {
       rt.savedUndoDepth = null;
@@ -347,7 +357,6 @@ export function createRuntimeHelpers(
       rt.savedRevision = rt.editRevision;
       syncDirtyFlag(false);
     } else {
-      rt.editRevision += 1;
       syncDirtyFlag(true);
     }
   };
@@ -399,7 +408,7 @@ export function createRuntimeHelpers(
   const remapChapterTextDrafts = (
     nodeId: number,
     deletedIndices: number[],
-    nextChapter?: ChapterView,
+    nextChapter?: ChapterView | null,
   ) => {
     const deletedSet = new Set(deletedIndices);
     const sortedDeleted = Array.from(deletedSet).sort((a, b) => a - b);
@@ -545,10 +554,16 @@ export function createRuntimeHelpers(
     }
   };
 
-  // The store keeps the old PDF and diagnostics until the engine acknowledges a submitted edit.
-  const waitForOutput = () => {
-    const pending = pendingBookWrites();
-    return pending ? pending.then(waitForPendingPatches) : waitForPendingPatches();
+  // Edits can arrive while settings flush, and settings can arrive while an edit saves.
+  const waitForOutput = async () => {
+    const gen = get().projectGen;
+    let pending = pendingBookWrites();
+    do {
+      if (pending) await pending;
+      if (rt.disposed || get().projectGen !== gen) return;
+      await waitForPendingPatches();
+      pending = pendingBookWrites();
+    } while (pending);
   };
 
   const clearPendingPatches = () => {
@@ -581,11 +596,28 @@ export function createRuntimeHelpers(
     return shown;
   };
 
+  // A selection can leave and return to the same volume. An undo can return to
+  // saved content. Neither makes an old response valid again.
+  let invalidation = 0;
+  const captureOutput = () => {
+    const pick = selection.snapshot();
+    const revision = rt.editRevision;
+    const epoch = invalidation;
+    return () => !rt.disposed && rt.opening?.published !== false &&
+      selection.isVolumePickCurrent(pick) && revision === rt.editRevision && epoch === invalidation;
+  };
+
+  const invalidateOutput = (volId?: number) => {
+    if (volId === undefined || volId === get().activeVolumeId) invalidation += 1;
+    if (volId === undefined) rt.compiledByVol.clear();
+    else rt.compiledByVol.delete(volId);
+  };
+
   const isStillActive = (gen: number, volId: number) =>
     get().projectGen === gen && get().activeVolumeId === volId;
 
   const persistence = createDraftPersistence(set, get, rt, deps, {
-    markSaved, refreshShelfState, notifyDraftStorageFull, pushToast, waitForPendingPatches,
+    markSaved, refreshShelfState, notifyDraftStorageFull, pushToast, waitForOutput,
     hasPendingPatches, pendingBookWrites,
   });
 
@@ -637,6 +669,8 @@ export function createRuntimeHelpers(
     clearPendingPatches,
     withQueuedOptimistic,
     isStillActive,
+    captureOutput,
+    invalidateOutput,
     clearTimers,
   };
 }
