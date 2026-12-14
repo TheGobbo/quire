@@ -2938,6 +2938,73 @@ fn book_pages_sequence_end_page_locales_added_pages_and_dry_run() {
 }
 
 #[test]
+fn selecting_a_part_title_preserves_its_children_and_round_trips_through_history() {
+    use quire_core::edit::{ChangeOccurrence, ReplaceOptions, SmartTypographyOptions};
+
+    for smart in [false, true] {
+        let mut work = make_flat_work(2, 1);
+        let mut chapters = std::mem::take(&mut work.tree);
+        chapters[0].title = "Chapter...".into();
+        work.tree.push(LiteraryNode {
+            id: NodeId(3),
+            kind: NodeKind::Part,
+            title: "Part...".into(),
+            blocks: Vec::new(),
+            children: chapters,
+        });
+        let mut session = common::make_session(work, false).unwrap();
+        let only = Some(vec![ChangeOccurrence {
+            node_id: NodeId(3),
+            block_index: None,
+            ordinal: 0,
+        }]);
+        if smart {
+            let report = session
+                .apply_smart_typography_with(
+                    None,
+                    false,
+                    &SmartTypographyOptions {
+                        only,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            assert_eq!(report.substitutions, 1);
+            assert_eq!(report.by_node[0].own_count, Some(1));
+        } else {
+            let report = session
+                .replace_text_with(
+                    None,
+                    "...",
+                    "…",
+                    &ReplaceOptions {
+                        case_sensitive: true,
+                        include_titles: true,
+                        whole_word: false,
+                        samples: Default::default(),
+                        skip: None,
+                        only,
+                    },
+                    false,
+                )
+                .unwrap();
+            assert_eq!(report.replacements, 1);
+            assert_eq!(report.by_node[0].own_count, Some(1));
+        }
+        let check = |session: &QuireSession, expected: &str| {
+            let part = &session.project().unwrap().work().unwrap().tree[0];
+            assert_eq!(part.title, expected);
+            assert_eq!(part.children[0].title, "Chapter...");
+        };
+        check(&session, "Part…");
+        session.undo().unwrap();
+        check(&session, "Part...");
+        session.redo().unwrap();
+        check(&session, "Part…");
+    }
+}
+
+#[test]
 fn edit_proofing_skip_only_diff_marks_spans_caps_and_container_sums() {
     use quire_core::edit::{
         ChangeOccurrence, ReadChapterOptions, ReplaceOptions, SampleLocationKind, SampleWindow,
@@ -3086,6 +3153,7 @@ fn edit_proofing_skip_only_diff_marks_spans_caps_and_container_sums() {
         .find(|n| n.node_id == NodeId(10))
         .expect("Part Alpha container sum in by_node");
     assert!(part_entry.is_container);
+    assert_eq!(part_entry.own_count, Some(1));
     let ch1_count = dry
         .by_node
         .iter()
@@ -3271,6 +3339,7 @@ fn edit_proofing_skip_only_diff_marks_spans_caps_and_container_sums() {
     );
     assert!(smart_dry.by_node.iter().any(|n| n.node_id == NodeId(10)
         && n.is_container
+        && n.own_count == Some(0)
         && n.substitutions == smart_dry.substitutions));
 
     // Skip occurrence 0 (the `--` dash in block 2) while applying all other smart typography in Ch 1.

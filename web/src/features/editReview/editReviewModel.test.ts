@@ -57,17 +57,22 @@ describe('editReviewModel', () => {
     expect(visibleWhitespace('  ')).toBe('␣␣');
   });
 
-  it('maps container subtree sums for LeftPane and leaf-only groups for Review', () => {
+  it('counts nested edits once in Review and includes descendants in the tree badges', () => {
     const byNode = [
-      { node_id: 10, title: 'Part I', count: 5, is_container: true },
+      { node_id: 9, title: 'Volume', count: 6, is_container: true, own_count: 0 },
+      { node_id: 10, title: 'Part I', count: 6, is_container: true, own_count: 1 },
       { node_id: 11, title: 'Chapter 1', count: 3, is_container: false },
       { node_id: 12, title: 'Chapter 2', count: 2, is_container: false },
     ];
-    expect(buildNodeMatchCounts(byNode)).toEqual({ 10: 5, 11: 3, 12: 2 });
-    expect(buildReviewGroups(byNode)).toEqual([
-      { nodeId: 11, title: 'Chapter 1', count: 3 },
-      { nodeId: 12, title: 'Chapter 2', count: 2 },
-    ]);
+    const smart = byNode.map(({ count, ...node }) => ({ ...node, blocks: 0, substitutions: count }));
+    for (const entries of [byNode, smart]) {
+      expect(buildNodeMatchCounts(entries)).toEqual({ 9: 6, 10: 6, 11: 3, 12: 2 });
+      expect(buildReviewGroups(entries)).toEqual([
+        { nodeId: 10, title: 'Part I', count: 1, isContainer: true },
+        { nodeId: 11, title: 'Chapter 1', count: 3, isContainer: false },
+        { nodeId: 12, title: 'Chapter 2', count: 2, isContainer: false },
+      ]);
+    }
   });
 
   it('expands segments into occurrences and chapter inline marks', () => {

@@ -4,7 +4,7 @@ import type { SmartRule } from '@/client/types';
 import { useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
 import { QCheckbox, QInput, QSectionHeading } from '@/ui';
-import { formatRulePair, SMART_RULES, visibleWhitespace } from './editReviewModel';
+import { canLimitToChapter, formatRulePair, SMART_RULES, visibleWhitespace } from './editReviewModel';
 import { FindOptionsBar } from './FindOptionsBar';
 import styles from './EditReview.module.css';
 
@@ -14,9 +14,9 @@ import styles from './EditReview.module.css';
  */
 export function EditRulesPane({ mode }: { mode: 'smart' | 'find' }) {
   const { t, formatNumber } = useI18n();
-  const { editTool, selectedNodeId, patchEditTool } = useStudioShallow((s) => ({
+  const { editTool, noChapterSelected, patchEditTool } = useStudioShallow((s) => ({
     editTool: s.editTool,
-    selectedNodeId: s.selectedNodeId,
+    noChapterSelected: !s.editTool.currentChapterOnly && !canLimitToChapter(s),
     patchEditTool: s.patchEditTool,
   }));
 
@@ -123,8 +123,8 @@ export function EditRulesPane({ mode }: { mode: 'smart' | 'find' }) {
           <QCheckbox
             label={t('edit.scopeCurrentChapter')}
             checked={editTool.currentChapterOnly}
-            disabled={selectedNodeId === null}
-            title={selectedNodeId === null ? t('edit.tip.pickChapterFirst') : undefined}
+            disabled={noChapterSelected}
+            title={noChapterSelected ? t('edit.tip.pickChapterFirst') : undefined}
             testId="smart-scope-current"
             onChange={(checked) =>
               patchEditTool({

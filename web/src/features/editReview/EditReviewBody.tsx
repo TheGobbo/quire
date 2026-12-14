@@ -171,7 +171,7 @@ export function EditReviewBody({
   const textDraftCount = Object.keys(textDrafts).length;
   const bookDir = volumeSettings?.layout.text_direction ?? 'ltr';
   const activeNodeId = activeChapter?.node_id ?? selectedNodeId;
-  const scopeNode = editTool.currentChapterOnly ? selectedNodeId : null;
+  const scopeNode = editTool.currentChapterOnly ? activeNodeId : null;
 
   const [applying, setApplying] = useState(false);
   const applyingRef = useRef(false);
@@ -401,6 +401,8 @@ export function EditReviewBody({
     [scan],
   );
 
+  const groupById = useMemo(() => new Map(groups.map((g) => [g.nodeId, g])), [groups]);
+
   const fetchNodeSamples = useCallback(
     async (
       nodeId: number,
@@ -408,20 +410,23 @@ export function EditReviewBody({
       limit = GROUP_PAGE_SIZE,
     ): Promise<{ samples: TypographyDiffSample[]; total: number } | null> => {
       if (!scan) return null;
+      // A chapter scope expands a part without prose into its children. Keep the original
+      // scope for containers and let the sample window select the exact node.
+      const scopeNodeIds = groupById.get(nodeId)?.isContainer ? scan.query.scopeNodeIds : [nodeId];
       const prevSummary = storeApi.getState().dryRunSummary;
       let res: TypographyCleanReport | ReplaceReport | null;
       if (scan.kind === 'smart') {
         if (scan.query.rules && scan.query.rules.length === 0) return { samples: [], total: 0 };
         res = await applySmartTypography({
           ...scan.query,
-          scopeNodeIds: [nodeId],
+          scopeNodeIds,
           dryRun: true,
           samples: { node_id: nodeId, offset, limit },
         });
       } else {
         res = await replaceText({
           ...scan.query,
-          scopeNodeIds: [nodeId],
+          scopeNodeIds,
           dryRun: true,
           samples: { node_id: nodeId, offset, limit },
         });
@@ -436,7 +441,7 @@ export function EditReviewBody({
         total: res.samples_total ?? res.samples.length,
       };
     },
-    [scan, applySmartTypography, replaceText, storeApi, projectGen],
+    [scan, groupById, applySmartTypography, replaceText, storeApi, projectGen],
   );
 
   // Prune stale occurrence skip keys whenever a fresh scan/rescan finishes, rebuilding the valid
@@ -451,7 +456,6 @@ export function EditReviewBody({
     if (currentSkipped.length === 0) return;
 
     const nodesWithSkips = skippedNodeIds(currentSkipped);
-    const groupById = new Map(groups.map((g) => [g.nodeId, g]));
     const scopeSet =
       scan.rescanScope === 'all' || scan.rescanScope === null
         ? null
@@ -512,7 +516,7 @@ export function EditReviewBody({
     return () => {
       cancelled = true;
     };
-  }, [scan, scanKey, groups, structure, fetchNodeSamples, patchEditTool, storeApi]);
+  }, [scan, scanKey, groupById, structure, fetchNodeSamples, patchEditTool, storeApi]);
 
   // Load samples for every open chapter group whenever scanKey or openNodes changes.
   useEffect(() => {
@@ -801,7 +805,7 @@ export function EditReviewBody({
       ? scan.report.substitutions
       : scan.report.replacements
     : 0;
-  const totalParagraphs = scan
+  const totalItems = scan
     ? scan.kind === 'smart'
       ? (scan.report.samples_total ?? scan.report.blocks_modified + scan.report.titles_modified)
       : (scan.report.samples_total ?? 0)
@@ -835,30 +839,33 @@ export function EditReviewBody({
   const applyScope = useCallback(
     (targetNodeId: number | undefined, closeAfter: boolean) => {
       if (!scan || !scanCurrent) return;
-      const skip = buildOccurrenceList(editTool.skippedKeys, targetNodeId);
-      const expectedStateVersion = scan.state_version;
-      const targetTitle =
-        targetNodeId !== undefined
-          ? groups.find((g) => g.nodeId === targetNodeId)?.title ?? null
-          : null;
+      const target = targetNodeId === undefined ? null : groupById.get(targetNodeId);
+      if (targetNodeId !== undefined && !target) return;
 
-      void runApply(() => {
-        if (scan.kind === 'smart') {
-          return applySmartTypography({
-            scopeNodeIds: targetNodeId !== undefined ? [targetNodeId] : scan.query.scopeNodeIds,
-            rules: scan.query.rules,
+      void runApply(async () => {
+        const options = { expectedStateVersion: scan.state_version, dryRun: false };
+        const skip = buildOccurrenceList(editTool.skippedKeys, targetNodeId);
+        let selection;
+        if (target?.isContainer) {
+          // Applying a part's own edits must never apply the chapters underneath it.
+          const samples = await fetchAllSamplePages(
+            (offset) => fetchNodeSamples(target.nodeId, offset, NODE_PAGE_SIZE),
+            () => !mountedRef.current || storeApi.getState().projectGen !== projectGen,
+          );
+          if (!samples) return null;
+          const included = [...collectOccurrenceKeys(samples)].filter((key) => !skippedSet.has(key));
+          const only = buildOccurrenceList(included, target.nodeId);
+          if (!only.length) return null;
+          selection = { only };
+        } else {
+          selection = {
+            scopeNodeIds: target ? [target.nodeId] : scan.query.scopeNodeIds,
             skip: skip.length > 0 ? skip : undefined,
-            expectedStateVersion,
-            dryRun: false,
-          });
+          };
         }
-        return replaceText({
-          ...scan.query,
-          scopeNodeIds: targetNodeId !== undefined ? [targetNodeId] : scan.query.scopeNodeIds,
-          skip: skip.length > 0 ? skip : undefined,
-          expectedStateVersion,
-          dryRun: false,
-        });
+        return scan.kind === 'smart'
+          ? applySmartTypography({ ...scan.query, ...selection, ...options })
+          : replaceText({ ...scan.query, ...selection, ...options });
       }).then((res) => {
         if (!mountedRef.current) return;
         if (!res) {
@@ -875,7 +882,7 @@ export function EditReviewBody({
           );
           patchEditTool({
             skippedKeys: nextSkipped,
-            skipsResetChapter: prunedCount > 0 ? targetTitle : null,
+            skipsResetChapter: prunedCount > 0 ? target?.title ?? null : null,
           });
         } else {
           patchEditTool({ skippedKeys: [], skipsResetChapter: null });
@@ -891,7 +898,10 @@ export function EditReviewBody({
       scan,
       scanCurrent,
       editTool.skippedKeys,
-      groups,
+      groupById,
+      projectGen,
+      fetchNodeSamples,
+      skippedSet,
       runApply,
       applySmartTypography,
       replaceText,
@@ -906,13 +916,12 @@ export function EditReviewBody({
       if (!scan || !scanCurrent) return;
       const occ = parseOccurrenceKey(itemKey);
       if (!occ) return;
-      const nodeTitle = groups.find((g) => g.nodeId === nodeId)?.title ?? null;
+      const nodeTitle = groupById.get(nodeId)?.title ?? null;
 
       void runApply(() => {
         if (scan.kind === 'smart') {
           return applySmartTypography({
-            scopeNodeIds: [nodeId],
-            rules: scan.query.rules,
+            ...scan.query,
             only: [occ],
             expectedStateVersion: scan.state_version,
             dryRun: false,
@@ -920,7 +929,6 @@ export function EditReviewBody({
         }
         return replaceText({
           ...scan.query,
-          scopeNodeIds: [nodeId],
           only: [occ],
           expectedStateVersion: scan.state_version,
           dryRun: false,
@@ -944,7 +952,7 @@ export function EditReviewBody({
     [
       scan,
       scanCurrent,
-      groups,
+      groupById,
       runApply,
       applySmartTypography,
       replaceText,
@@ -1128,14 +1136,14 @@ export function EditReviewBody({
           )}
 
           <div className={styles.reviewTotalsRow} aria-busy={dryRun.pending} data-testid="edit-totals">
-            {totalParagraphs === null ? (
+            {totalItems === null ? (
               <span>{dryRun.pending ? t('common.loading') : mode === 'find' ? t('edit.findPlaceholder') : null}</span>
             ) : totalRawChanges === 0 ? (
               <span>{t('edit.noChanges')}</span>
             ) : (
               <>
                 <QBadge tone="accent">{tp('edit.matchesSummary', includedCount)}</QBadge>
-                <span>{tp('edit.paragraphsCount', totalParagraphs)}</span>
+                <span>{tp('edit.itemsCount', totalItems)}</span>
                 {skippedCount > 0 && (
                   <QBadge tone="neutral" testId="edit-skipped-badge">
                     {tp('edit.skippedCount', skippedCount)}

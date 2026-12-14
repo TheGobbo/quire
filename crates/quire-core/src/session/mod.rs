@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use crate::command::SessionLimitsReport;
 use crate::diagnostics::StructuredWarning;
+use crate::edit::ChangeOccurrence;
 use crate::error::SessionError;
 use crate::images::{ImageIntrinsicDims, validate_and_decode_image_asset};
 use crate::impose::{ImpositionSpec, LoadedPdf, SourceRotation};
@@ -1216,17 +1217,22 @@ impl QuireSession {
         &self,
         action: impl Into<String>,
         scope: Option<&[NodeId]>,
+        only: Option<&[ChangeOccurrence]>,
     ) -> Option<ProjectSnapshot> {
         let p = self.project.as_ref()?;
-        if let Some(work) = p.work()
-            && let Some(ids) = scope
-            && let Ok(expanded) = work.expand_node_ids(ids)
-        {
+        let work = p.work()?;
+        // An occurrence identifies its exact owner. Expanding a part without prose would
+        // capture its children but leave the edited part title out of Undo.
+        let targets = match only {
+            Some(occurrences) => Some(occurrences.iter().map(|o| o.node_id).collect()),
+            None => scope.and_then(|ids| work.expand_node_ids(ids).ok()),
+        };
+        if let Some(ids) = targets {
             let node_map = work.node_map();
-            let mut seen = HashSet::with_capacity(expanded.len());
-            let mut saved = Vec::with_capacity(expanded.len());
+            let mut seen = HashSet::with_capacity(ids.len());
+            let mut saved = Vec::with_capacity(ids.len());
             let mut all_leaves = true;
-            for id in expanded {
+            for id in ids {
                 if !seen.insert(id) {
                     continue;
                 }

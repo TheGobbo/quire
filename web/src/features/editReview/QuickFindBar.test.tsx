@@ -16,7 +16,7 @@ describe('QuickFindBar external occurrence sync', () => {
     vi.restoreAllMocks();
   });
 
-  it('syncs the active match index when currentOccurrenceKey changes externally from Text view', async () => {
+  it.each(['one', 'all'])('uses the selected occurrence and scanned version for Replace %s', async (mode) => {
     const replaceText = vi.fn(async () => ({
       dry_run: true,
       chapters_changed: 1,
@@ -90,6 +90,20 @@ describe('QuickFindBar external occurrence sync', () => {
       expect(document.querySelector('[data-testid="quick-find-count"]')?.textContent).toBe('3 of 3');
     });
 
+    const button = host.querySelector<HTMLButtonElement>(`[data-testid="btn-quick-find-replace-${mode}"]`)!;
+    await act(async () => button.click());
+    expect(replaceText).toHaveBeenLastCalledWith(expect.objectContaining({
+      dryRun: false,
+      expectedStateVersion: 1,
+      ...(mode === 'one' ? { only: [{ node_id: 1, block_index: 0, ordinal: 2 }] } : {}),
+    }));
+
+    await vi.waitFor(() => {
+      expect(button.matches(':disabled, [aria-disabled="true"]')).toBe(false);
+    });
+    // A new edit invalidates the previous scan immediately, including the debounce interval.
+    act(() => store.getState().triggerEditToolRescan());
+    expect(button.matches(':disabled, [aria-disabled="true"]')).toBe(true);
     act(() => root.unmount());
     handle.dispose();
   });

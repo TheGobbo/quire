@@ -16,6 +16,7 @@ import {
 import {
   buildChapterMarks,
   buildNodeMatchCounts,
+  buildReviewGroups,
   extractSampleOccurrences,
   parseOccurrenceKey,
   readChapterMatches,
@@ -27,9 +28,17 @@ import styles from './EditReview.module.css';
 /** The core's sample window cap. */
 const CHAPTER_PAGE_SIZE = 200;
 
-interface QuickFindResult {
+interface QuickFindScan {
   query: Omit<ReplaceTextOptions, 'dryRun' | 'samples'>;
+  version: number | undefined;
+  rescanToken: number;
+  manualRescan: number;
+}
+
+interface QuickFindResult {
+  scan: QuickFindScan;
   report: ReplaceReport;
+  chapterId: number | null;
 }
 
 /**
@@ -83,7 +92,6 @@ export function QuickFindBar() {
   const activeNodeId = activeChapter?.node_id ?? selectedNodeId;
   const textDraftCount = Object.keys(textDrafts).length;
 
-  const [matchIdx, setMatchIdx] = useState(0);
   const [applying, setApplying] = useState(false);
   const applyingRef = useRef(false);
   const [manualRescan, setManualRescan] = useState(0);
@@ -193,14 +201,19 @@ export function QuickFindBar() {
   // Bumped on every new request, so a superseded chapter read stops paging.
   const runTokenRef = useRef(0);
   const dryRun = useSingleFlightDryRun<
-    { query: Omit<ReplaceTextOptions, 'dryRun' | 'samples'>; chapterId: number | null },
+    {
+      scan: QuickFindScan;
+      chapterId: number | null;
+      step?: 1 | -1;
+    },
     QuickFindResult | null
   >({
     generation: projectGen,
-    execute: async ({ query, chapterId }) => {
+    execute: async ({ scan, chapterId, step }) => {
+      const { query } = scan;
       if (chapterId === null) {
         const report = await replaceText({ ...query, dryRun: true, samples: { limit: 0 } });
-        return report ? { query, report } : null;
+        return report ? { scan, report, chapterId } : null;
       }
       // Every match of the open chapter, so Text view marks and stepping reach past one page.
       const run = runTokenRef.current;
@@ -211,11 +224,21 @@ export function QuickFindBar() {
         CHAPTER_PAGE_SIZE,
         () => run !== runTokenRef.current,
       );
-      return report ? { query, report } : null;
+      if (!report || run !== runTokenRef.current) return null;
+      if (step) {
+        // The first or last sample identifies the destination block without loading other chapters.
+        const sample = report.samples.at(step === 1 ? 0 : -1);
+        const match = sample && extractSampleOccurrences(sample).at(step === 1 ? 0 : -1);
+        if (match) {
+          patchEditTool({ currentOccurrenceKey: match.key });
+          void jumpToBlock(chapterId, match.blockIndex ?? 0);
+        }
+      }
+      return { scan, report, chapterId };
     },
   });
 
-  const scopeNode = editTool.currentChapterOnly ? selectedNodeId : null;
+  const scopeNode = editTool.currentChapterOnly ? activeNodeId : null;
   const findQuery = editTool.findQuery;
   const replaceVal = editTool.replaceText;
   const caseSensitive = editTool.caseSensitive;
@@ -223,11 +246,33 @@ export function QuickFindBar() {
   const includeTitles = editTool.includeTitles;
   const rescanToken = editTool.rescanToken;
 
+  // A chapter jump already reads its matches. Reuse that scan until the query or book changes.
+  const scan = useMemo<QuickFindScan>(
+    () => ({
+      query: {
+        scopeNodeIds: scopeNode !== null ? [scopeNode] : undefined,
+        find: findQuery,
+        replace: replaceVal,
+        caseSensitive,
+        wholeWord,
+        includeTitles,
+      },
+      version: structure?.state_version,
+      rescanToken,
+      manualRescan,
+    }),
+    [
+      scopeNode, findQuery, replaceVal, caseSensitive, wholeWord, includeTitles,
+      structure?.state_version, rescanToken, manualRescan,
+    ],
+  );
+  const scanCurrent = dryRun.data?.scan === scan && dryRun.data.chapterId === activeNodeId;
+  const { reset, run, cancel } = dryRun;
+
   useEffect(() => {
     if (!isShown || !structure) return;
     if (!findQuery) {
-      runTokenRef.current += 1;
-      dryRun.reset();
+      reset();
       patchEditTool({
         nodeMatchCounts: {},
         activeChapterMarks: {},
@@ -239,33 +284,15 @@ export function QuickFindBar() {
       });
       return;
     }
-    const query: Omit<ReplaceTextOptions, 'dryRun' | 'samples'> = {
-      scopeNodeIds: scopeNode !== null ? [scopeNode] : undefined,
-      find: findQuery,
-      replace: replaceVal,
-      caseSensitive,
-      wholeWord,
-      includeTitles,
-    };
-    const timer = window.setTimeout(() => {
-      runTokenRef.current += 1;
-      dryRun.run({ query, chapterId: activeNodeId });
+    const timer = scanCurrent ? undefined : window.setTimeout(() => {
+      run({ scan, chapterId: activeNodeId });
     }, 180);
-    return () => window.clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [
-    isShown,
-    structure,
-    findQuery,
-    replaceVal,
-    caseSensitive,
-    wholeWord,
-    includeTitles,
-    scopeNode,
-    activeNodeId,
-    rescanToken,
-    manualRescan,
-  ]);
+    return () => {
+      window.clearTimeout(timer);
+      runTokenRef.current += 1;
+      cancel();
+    };
+  }, [isShown, structure, findQuery, scan, scanCurrent, activeNodeId, reset, run, cancel, patchEditTool]);
 
   const chapterOccurrences = useMemo<SampleOccurrenceItem[]>(() => {
     const samples = dryRun.data?.report.samples ?? [];
@@ -277,31 +304,21 @@ export function QuickFindBar() {
     return out;
   }, [dryRun.data, activeNodeId]);
 
-  const externalKey = editTool.currentOccurrenceKey;
-  const externalSyncToken = `${externalKey ?? ''}:${chapterOccurrences.length}`;
-  const [syncedExternalToken, setSyncedExternalToken] = useState(externalSyncToken);
-  if (externalSyncToken !== syncedExternalToken) {
-    setSyncedExternalToken(externalSyncToken);
-    if (externalKey) {
-      const foundIdx = chapterOccurrences.findIndex((o) => o.key === externalKey);
-      if (foundIdx >= 0 && foundIdx !== matchIdx) {
-        setMatchIdx(foundIdx);
-      }
-    }
-  }
-
-  const clampedIdx =
-    chapterOccurrences.length > 0
-      ? Math.max(0, Math.min(matchIdx, chapterOccurrences.length - 1))
-      : 0;
-  const currentOcc = chapterOccurrences[clampedIdx] ?? null;
+  const matchIndex = Math.max(
+    0,
+    chapterOccurrences.findIndex((occ) => occ.key === editTool.currentOccurrenceKey),
+  );
+  const currentOcc = chapterOccurrences[matchIndex] ?? null;
 
   // Sync counts and active-chapter inline marks into store for LeftPane + TextEditView.
   useEffect(() => {
-    if (!isShown) return;
+    if (!isShown || !findQuery) return;
+    // A Text view click can land between the scan render and this effect. Keep the newer selection.
+    if (storeApi.getState().editTool.currentOccurrenceKey !== editTool.currentOccurrenceKey) return;
     const data = dryRun.data;
-    if (!data) {
-      patchEditTool({ scanPending: dryRun.pending });
+    // During a chapter jump the destination key arrives before the new chapter's samples.
+    if (!data || !scanCurrent || dryRun.pending) {
+      patchEditTool({ scanPending: dryRun.pending, activeChapterMarks: {} });
       return;
     }
     const counts = buildNodeMatchCounts(data.report.by_node);
@@ -316,41 +333,42 @@ export function QuickFindBar() {
       activeChapterMarks: marks,
       currentOccurrenceKey: currentOcc?.key ?? null,
       findTotalCount: data.report.replacements,
-      findScannedQuery: data.query.find,
-      findScannedReplacement: data.query.replace,
+      findScannedQuery: data.scan.query.find,
+      findScannedReplacement: data.scan.query.replace,
       scanPending: dryRun.pending,
     });
-  }, [isShown, dryRun.data, dryRun.pending, activeNodeId, currentOcc?.key, patchEditTool]);
+  }, [
+    isShown, findQuery, scanCurrent, dryRun.data, dryRun.pending, activeNodeId,
+    currentOcc?.key, editTool.currentOccurrenceKey, storeApi, patchEditTool,
+  ]);
 
-  const stepMatch = useCallback(
-    (delta: number) => {
-      if (chapterOccurrences.length === 0) return;
-      const next = (clampedIdx + delta + chapterOccurrences.length) % chapterOccurrences.length;
-      setMatchIdx(next);
-      const occ = chapterOccurrences[next];
-      if (occ) {
-        patchEditTool({ currentOccurrenceKey: occ.key });
-        if (occ.blockIndex !== null) {
-          void jumpToBlock(occ.nodeId, occ.blockIndex);
-        }
-      }
-    },
-    [chapterOccurrences, clampedIdx, jumpToBlock, patchEditTool],
-  );
+  const groups = useMemo(() => buildReviewGroups(dryRun.data?.report.by_node ?? []), [dryRun.data]);
+  const groupIndex = groups.findIndex((group) => group.nodeId === activeNodeId);
+  const preceding = groups.slice(0, Math.max(groupIndex, 0)).reduce((sum, group) => sum + group.count, 0);
 
   if (!isShown) return null;
 
   const report = dryRun.data?.report ?? null;
-  const scanCurrent =
-    dryRun.data !== null &&
-    dryRun.data.query.find === findQuery &&
-    dryRun.data.query.replace === replaceVal &&
-    dryRun.data.query.caseSensitive === caseSensitive &&
-    dryRun.data.query.wholeWord === wholeWord &&
-    dryRun.data.query.includeTitles === includeTitles &&
-    (dryRun.data.query.scopeNodeIds?.[0] ?? null) === scopeNode;
-
   const totalMatches = report?.replacements ?? 0;
+  const canStep = scanCurrent && totalMatches > 0 && !dryRun.pending && !applying;
+  const stepMatch = (delta: 1 | -1) => {
+    if (!canStep || !dryRun.data || !groups.length) return;
+    const next = matchIndex + delta;
+    if (!chapterOccurrences[next] && (groups.length > 1 || groupIndex < 0)) {
+      // Without a local match, start at the first or last match in scope.
+      const start = groupIndex < 0 && delta === -1 ? 0 : groupIndex;
+      const target = groups[(start + delta + groups.length) % groups.length];
+      run({ scan, chapterId: target.nodeId, step: delta });
+      return;
+    }
+    const count = chapterOccurrences.length;
+    const match = chapterOccurrences[(next + count) % count];
+    if (match) {
+      patchEditTool({ currentOccurrenceKey: match.key });
+      void jumpToBlock(match.nodeId, match.blockIndex ?? 0);
+    }
+  };
+
   const hasNoMatches = Boolean(findQuery && scanCurrent && totalMatches === 0);
   const replaceAllNeedsText = replaceVal.length === 0;
 
@@ -371,26 +389,25 @@ export function QuickFindBar() {
   };
 
   const replaceCurrent = () => {
-    if (!currentOcc || !dryRun.data || !scanCurrent) return;
+    if (!currentOcc || !report || !scanCurrent) return;
     const occ = parseOccurrenceKey(currentOcc.key);
     if (!occ) return;
     void runApply(() =>
       replaceText({
-        ...dryRun.data!.query,
-        scopeNodeIds: [occ.node_id],
+        ...scan.query,
         only: [occ],
-        expectedStateVersion: dryRun.stateVersion ?? undefined,
+        expectedStateVersion: report.state_version,
         dryRun: false,
       }),
     );
   };
 
   const replaceAll = () => {
-    if (!dryRun.data || !scanCurrent || totalMatches === 0 || replaceAllNeedsText) return;
+    if (!report || !scanCurrent || totalMatches === 0 || replaceAllNeedsText) return;
     void runApply(() =>
       replaceText({
-        ...dryRun.data!.query,
-        expectedStateVersion: dryRun.stateVersion ?? undefined,
+        ...scan.query,
+        expectedStateVersion: report.state_version,
         dryRun: false,
       }),
     );
@@ -425,8 +442,12 @@ export function QuickFindBar() {
               placeholder={t('edit.findPlaceholder')}
               testId="input-find-text"
               onChange={(val) => {
-                setMatchIdx(0);
-                patchEditTool({ findQuery: val, skippedKeys: [], skipsResetChapter: null });
+                patchEditTool({
+                  findQuery: val,
+                  currentOccurrenceKey: null,
+                  skippedKeys: [],
+                  skipsResetChapter: null,
+                });
               }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
@@ -438,7 +459,7 @@ export function QuickFindBar() {
           </div>
 
           <div className={styles.quickFindOptionsSlot}>
-            <FindOptionsBar onOptionChange={() => setMatchIdx(0)} />
+            <FindOptionsBar onOptionChange={() => patchEditTool({ currentOccurrenceKey: null })} />
           </div>
 
           <span
@@ -449,7 +470,7 @@ export function QuickFindBar() {
             {findQuery && report
               ? chapterOccurrences.length > 0
                 ? t('edit.findOfTotal', {
-                    current: formatNumber(clampedIdx + 1, 0),
+                    current: formatNumber(preceding + matchIndex + 1, 0),
                     total: formatNumber(totalMatches, 0),
                   })
                 : t('edit.findOfTotal', {
@@ -466,7 +487,7 @@ export function QuickFindBar() {
               icon={<ChevronUp size={13} />}
               ariaLabel={t('edit.findPrev')}
               title={t('edit.findPrev')}
-              disabled={chapterOccurrences.length === 0}
+              disabled={!canStep}
               testId="btn-quick-find-prev"
               onClick={() => stepMatch(-1)}
             />
@@ -476,7 +497,7 @@ export function QuickFindBar() {
               icon={<ChevronDown size={13} />}
               ariaLabel={t('edit.findNext')}
               title={t('edit.findNext')}
-              disabled={chapterOccurrences.length === 0}
+              disabled={!canStep}
               testId="btn-quick-find-next"
               onClick={() => stepMatch(1)}
             />
