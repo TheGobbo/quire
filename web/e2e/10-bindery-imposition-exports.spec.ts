@@ -3,6 +3,8 @@ import { expect, type Locator, type Page, test } from './test';
 import { buildSampleEpub, buildSamplePdf, loadGrandChronicleEpub } from './fixtures';
 import {
   closeTutorialGuide,
+  dismissVisibleNotices,
+  expectBackLayerReleased,
   expectValidPdfBuffer,
   expectValidSignaturesZip,
   importEpubFromWelcome,
@@ -359,11 +361,72 @@ async function openTutorialImpose(page: Page, viewport: { width: number; height:
   await expect(page.getByTestId('impose-options-dialog')).toBeVisible();
 }
 
+test('the signature map and PDF sidebar reveal the current gathering without following every page turn', async ({ page }) => {
+  const id = (name: string) => page.getByTestId(name);
+  await openStudio(page);
+  await importPdfFromWelcome(page, 'long.pdf', buildSamplePdf({ pages: 320, title: 'Gatherings' }), 'Gatherings');
+  await expect(id('imposed-sheet-stage')).toBeVisible();
+  await dismissVisibleNotices(page);
+  const last = id('pdf-sig-jump-20');
+  const second = id('pdf-sig-jump-2');
+  const mapRow = id('sig-dialog-row-20');
+  await last.click();
+  await expect(last).toHaveAttribute('aria-current', 'true');
+  await id('status-open-signatures-map').click();
+  await expect(mapRow).toHaveAttribute('aria-current', 'true');
+  await expect(mapRow).toBeInViewport({ ratio: 1 });
+  await id('sig-dialog-jump-2').click();
+  await expect(second).toHaveAttribute('aria-current', 'true');
+  await expect(second).toBeInViewport({ ratio: 1 });
+  await expect(last).not.toHaveAttribute('aria-current', 'true');
+
+  // Browsing other rows is intentional. Turning within the same gathering keeps that scroll.
+  await last.scrollIntoViewIfNeeded();
+  await expect(second).not.toBeInViewport();
+  await id('btn-next-sheet').click();
+  await expect(id('imposed-toolbar')).toHaveAttribute('data-quire-sheet-side', 'back');
+  await expect(last).toBeInViewport({ ratio: 1 });
+  await expect(second).toHaveAttribute('aria-current', 'true');
+
+  // The phone drawer remounts each time it opens.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(id('left-pane')).toBeHidden();
+  await id('ribbon-tab-impose').click();
+  await id('ribbon-signatures-map').click();
+  await id('sig-dialog-jump-20').click();
+  await expect(id('signatures-dialog')).toBeHidden();
+  await expectBackLayerReleased(page);
+  await id('toggle-left-pane').click();
+  await expect(last).toHaveAttribute('aria-current', 'true');
+  await expect(last).toBeInViewport({ ratio: 1 });
+});
+
+test('blank-only signatures have a Sheets target but no source spread', async ({ page }) => {
+  const id = (name: string) => page.getByTestId(name);
+  await openStudio(page);
+  await importPdfFromWelcome(page, 'short.pdf', buildSamplePdf({ pages: 16, title: 'Padded' }), 'Padded');
+  await expect(id('imposed-sheet-stage')).toBeVisible();
+  await id('ribbon-impose-options').click();
+  await openOptionsSection(page, 'signatures', 'impose-options-dialog');
+  await setField(page, 'input-custom-signatures', '4, 4');
+  await id('impose-options-dialog').getByRole('button', { name: 'Close' }).click();
+  const blanks = id('pdf-sig-jump-2');
+  await expect(blanks).toContainText('Blanks');
+  await id('view-mode-spread').click();
+  await expect(blanks).toBeDisabled();
+  await expect(id('pdf-sig-jump-1')).toBeEnabled();
+  await id('view-mode-imposed').click();
+  await expect(id('imposed-sheet-stage')).toBeVisible();
+  await blanks.click();
+  await expect(id('imposed-toolbar')).toHaveAttribute('data-quire-sheet-index', '5');
+  await expect(blanks).toHaveAttribute('aria-current', 'true');
+});
+
 test('the last signature opens on the right sheet when the printer mode changes the output length', async ({ page }) => {
   await openStudio(page, { width: 1280, height: 800 });
   await importPdfFromWelcome(page, 'ten-signatures.pdf', BIG_PDF_160, 'Ten Signature Compendium');
   await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible();
-  for (const mode of ['Fronts only', 'Auto duplex (interleaved)']) {
+  for (const mode of ['Fronts only', 'Backs only', 'Manual duplex (fronts → backs)', 'Auto duplex (interleaved)']) {
     await page.getByTestId('ribbon-impose-options').click();
     await openOptionsSection(page, 'duplex', 'impose-options-dialog');
     await pickOption(page, 'select-duplex-mode', mode);
@@ -371,6 +434,15 @@ test('the last signature opens on the right sheet when the printer mode changes 
     await page.getByTestId('impose-options-open-signatures-map').click();
     await page.getByTestId('sig-dialog-jump-10').click();
     await expect(page.getByTestId('imposed-toolbar')).toContainText('Sig 10');
+    if (mode.startsWith('Manual')) {
+      await page.getByTestId('sheet-side-switch').click();
+      await expect(page.getByTestId('imposed-toolbar')).toHaveAttribute('data-quire-sheet-side', 'back');
+    }
+    await expect(page.getByTestId('pdf-sig-jump-10')).toHaveAttribute('aria-current', 'true');
+    await page.getByTestId('status-open-signatures-map').click();
+    await expect(page.getByTestId('sig-dialog-row-10')).toHaveAttribute('aria-current', 'true');
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('signatures-dialog')).toBeHidden();
   }
 });
 

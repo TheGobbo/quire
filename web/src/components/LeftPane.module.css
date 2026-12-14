@@ -88,11 +88,16 @@
   transition-timing-function: var(--q-ease);
 }
 
-button.volumeCard:hover {
+button.volumeCard:enabled:hover {
   cursor: pointer;
   border-color: var(--q-border-strong);
   background-color: var(--q-bg-hover);
   transition-duration: var(--q-dur-in);
+}
+
+button.volumeCard:disabled {
+  cursor: not-allowed;
+  opacity: var(--q-disabled-opacity);
 }
 
 .volumeCardActive {

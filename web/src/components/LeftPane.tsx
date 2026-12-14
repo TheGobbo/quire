@@ -3,6 +3,7 @@ import { lazy, memo, useCallback, useEffect, useMemo, useRef, useState } from 'r
 import type { NodeSummary, StructureReport, VolumeEstimate } from '@/client/types';
 import { buildSignatureRuns } from '@/features/canvas/signatureRuns';
 import { encodeOutputSide, resolveSelectedPages } from '@/features/canvas/spreadMath';
+import { revealCurrentSignature, useActiveSignature } from '@/features/canvas/useActiveSignature';
 import { pageRefFormatter, useI18n } from '@/i18n';
 import {
   findAncestorIds,
@@ -371,26 +372,24 @@ export function LeftPane({ onRequestClose }: { onRequestClose?: () => void } = {
     diagnostics?.signature_plan ??
     structure?.volumes[0]?.estimated_signature_plan ??
     null;
+  const activeSig = useActiveSignature(isPdfProject ? pdfSigPlan : null);
+  const pageRange = volumeSettings?.imposition.page_range;
+  const pageCount = structure?.pdf_source?.page_count;
+  const sigItems = useMemo(() => {
+    if (!pdfSigPlan?.logical_pages || !pageCount) return [];
+    return buildSignatureRuns(pdfSigPlan, {
+      sourcePages: resolveSelectedPages(pageRange, pageCount),
+      emptyLabel: pdfSigPlan.blank_pages ? t('sig.rowBlanksOnly') : t('pane.pdfSigFlyleaves'),
+      pageRef: pageRefFormatter(t),
+      clampToSourcePages: true,
+    });
+  }, [pdfSigPlan, pageCount, pageRange, t]);
 
   if (isPdfProject && structure?.pdf_source) {
     const info = structure.pdf_source;
     const imp = volumeSettings?.imposition;
     const duplexMode = imp?.duplex_mode ?? 'duplex';
     const reverseBacks = imp?.reverse_manual_backs ?? true;
-    const selectedSourcePages = resolveSelectedPages(imp?.page_range, info.page_count);
-    const totalLogical = Math.min(
-      pdfSigPlan?.logical_pages ?? selectedSourcePages.length,
-      selectedSourcePages.length,
-    );
-    const sigItems =
-      pdfSigPlan && totalLogical > 0
-        ? buildSignatureRuns(pdfSigPlan, {
-            sourcePages: selectedSourcePages,
-            emptyLabel: t('pane.pdfSigFlyleaves'),
-            pageRef: pageRefFormatter(t),
-            clampToSourcePages: true,
-          })
-        : [];
 
     return (
       <aside className={styles.leftPane} aria-label={t('pane.pdfSource')} data-testid="left-pane">
@@ -454,7 +453,10 @@ export function LeftPane({ onRequestClose }: { onRequestClose?: () => void } = {
                   <button
                     key={item.sig}
                     type="button"
-                    className={styles.volumeCard}
+                    ref={item.sig === activeSig ? revealCurrentSignature : undefined}
+                    aria-current={item.sig === activeSig || undefined}
+                    className={`${styles.volumeCard} ${item.sig === activeSig ? styles.volumeCardActive : ''}`}
+                    disabled={canvasView === 'spread' && item.startPage === null}
                     data-testid={`pdf-sig-jump-${item.sig}`}
                     onClick={() => {
                       if (canvasView === 'spread') {
