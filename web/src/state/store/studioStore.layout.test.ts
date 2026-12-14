@@ -2,9 +2,118 @@ import { describe, expect, it, vi } from 'vitest';
 import { QuireError, type VolumeSettingsView } from '@/client/types';
 import { defaultTranslator } from '@/i18n';
 import { createStudioStore } from './createStudioStore';
-import { applyOptimisticTypography } from './helpers';
+import { applyOptimisticImposition, applyOptimisticTypography } from './helpers';
 import { BASE_SIGNATURE_PLAN, makeTestVolumeSettings } from './testFixtures';
-import { createMockClient, makeFile } from './testHarness';
+import { createMockClient, makeEpubReport, makeFile } from './testHarness';
+
+async function openImposeOptions() {
+  let settings = makeTestVolumeSettings();
+  const client = createMockClient({
+    getVolumeSettings: vi.fn(async () => settings),
+    setImposition: vi.fn(async (_id, patch) => {
+      settings = applyOptimisticImposition(settings, patch);
+      return settings;
+    }),
+  });
+  const handle = createStudioStore({
+    createClient: async () => client,
+    localStorage: null,
+    sessionStorage: null,
+    triggerDownload: vi.fn(),
+  });
+  const state = handle.store.getState;
+  await state().connectClient();
+  await state().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+  state().setImposeOptionsOpen(true);
+  vi.mocked(client.inspectStructure).mockClear();
+  return { handle, client, state };
+}
+
+describe('Impose Options preview edits', () => {
+  it('groups continuous adjustments into one undo step and leaves a saved book clean after Undo', async () => {
+    const { handle, client, state } = await openImposeOptions();
+    await state().exportArchive();
+    for (let i = 1; i <= 40; i++) {
+      state().stageImposition({ creep_mm: i / 100 });
+    }
+    state().stageImposition({ sewing_marks: { stations: 6 } });
+    state().stageImposition({ sewing_marks: { margin_mm: 16 } });
+    expect(state().volumeSettings?.imposition.creep_mm).toBe(0.4);
+    expect(handle.hasPendingPatches()).toBe(true);
+    expect(client.setImposition).not.toHaveBeenCalled();
+    expect(client.inspectStructure).not.toHaveBeenCalled();
+    vi.mocked(client.inspectStructure).mockResolvedValueOnce(makeEpubReport({ undo_depth: 1 }));
+    state().setImposeOptionsOpen(false);
+    await vi.waitFor(() => expect(handle.hasPendingPatches()).toBe(false));
+    expect(client.setImposition).toHaveBeenCalledExactlyOnceWith(1, {
+      creep_mm: 0.4, sewing_marks: { stations: 6, margin_mm: 16 },
+    });
+    expect(client.inspectStructure).toHaveBeenCalledTimes(1);
+    expect(state().hasUnsavedChanges).toBe(true);
+    await state().undo();
+    expect(state().hasUnsavedChanges).toBe(false);
+    handle.dispose();
+  });
+
+  it('keeps a reopened draft separate and flushes the final offsets before calibration', async () => {
+    const { handle, client, state } = await openImposeOptions();
+    let release!: () => void;
+    const first = applyOptimisticImposition(state().volumeSettings!, { back_offset_x_mm: 1 });
+    vi.mocked(client.setImposition).mockImplementationOnce(() =>
+      new Promise((resolve) => { release = () => resolve(first); }),
+    );
+    state().stageImposition({ back_offset_x_mm: 1 });
+    state().setImposeOptionsOpen(false);
+    state().setImposeOptionsOpen(true);
+    state().stageImposition({ back_offset_x_mm: 2 });
+    release();
+    await vi.waitFor(() => expect(state().impositionPending).toBe(false));
+    expect(state().volumeSettings?.imposition.back_offset_x_mm).toBe(2);
+    expect(client.setImposition).toHaveBeenCalledTimes(1);
+
+    state().stageImposition({ back_offset_x_mm: 3 });
+    const calibration = state().downloadCalibrationSheet();
+    expect(client.calibrationSheetPdf).not.toHaveBeenCalled();
+    await calibration;
+    expect(client.setImposition).toHaveBeenLastCalledWith(1, { back_offset_x_mm: 3 });
+    expect(client.calibrationSheetPdf).toHaveBeenCalledExactlyOnceWith(1);
+    expect(handle.hasPendingPatches()).toBe(false);
+    handle.dispose();
+  });
+
+  it('retains the confirmed geometry and refreshes existing sheets after a separate setting fails', async () => {
+    const { handle, client, state } = await openImposeOptions();
+    await state().imposeActiveVolume(false);
+    vi.mocked(client.imposePdf).mockClear();
+    const first = applyOptimisticImposition(state().volumeSettings!, { creep_mm: 0.7 });
+    vi.mocked(client.setImposition)
+      .mockResolvedValueOnce(first)
+      .mockRejectedValueOnce(new Error('sheet too small'));
+    vi.mocked(client.getVolumeSettings).mockResolvedValueOnce(first);
+    state().stageImposition({ creep_mm: 0.7 });
+    const result = state().updateImposition({ sheet_margin_mm: 20 });
+    state().setImposeOptionsOpen(false);
+    expect(await result).toBe(false);
+    expect(client.setImposition).toHaveBeenNthCalledWith(1, 1, { creep_mm: 0.7 });
+    expect(client.setImposition).toHaveBeenNthCalledWith(2, 1, { sheet_margin_mm: 20 });
+    expect(state().volumeSettings?.imposition).toEqual(first.imposition);
+    await vi.waitFor(() => expect(client.imposePdf).toHaveBeenCalledTimes(1));
+    expect(state().reimposeOwed).toBe(false);
+    handle.dispose();
+  });
+
+  it('keeps a successful Map handoff edit dirty if the structure refresh fails', async () => {
+    const { handle, client, state } = await openImposeOptions();
+    vi.mocked(client.inspectStructure).mockRejectedValueOnce(new Error('report unavailable'));
+    state().stageImposition({ creep_mm: 0.2 });
+    state().setSignaturesDialogOpen(true, { returnToImposeOptions: true });
+    await vi.waitFor(() => expect(handle.hasPendingPatches()).toBe(false));
+    expect(state().volumeSettings?.imposition.creep_mm).toBe(0.2);
+    expect(state().hasUnsavedChanges).toBe(true);
+    expect(state().lastError).toBe('report unavailable');
+    handle.dispose();
+  });
+});
 
 describe('createStudioStore (layout, compile & dialog handoffs)', () => {
   it('rolls a refused custom ink back and logs core\'s localized reason for the field', async () => {

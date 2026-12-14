@@ -22,6 +22,7 @@ import {
   type OptionsPreviewRenderContext,
   type OptionsPreviewRenderResult,
   QButton,
+  QPreviewError,
   QSegmentedControl,
 } from '@/ui';
 import {
@@ -349,6 +350,7 @@ export interface ImposePreviewRenderInput {
   bounds: ContractBounds['imposition'];
   preview: ImpositionPreviewResult | null;
   previewError: string | null;
+  onRetry: () => void;
   summary: ImpositionSummary | null;
   sheetsPerSig: number[];
   caliperMm: number;
@@ -376,6 +378,7 @@ export function renderImposeOptionsPreview({
   bounds,
   preview,
   previewError,
+  onRetry,
   summary,
   sheetsPerSig,
   caliperMm,
@@ -393,6 +396,19 @@ export function renderImposeOptionsPreview({
 }: ImposePreviewRenderInput): OptionsPreviewRenderResult {
   const format = imp.format ?? 'folio';
   const formatLabel = t(FORMAT_LABEL_KEY[format]);
+  if (previewError) {
+    return {
+      figure: (
+        <QPreviewError
+          testId="impose-preview-error"
+          message={previewError}
+          retryLabel={t('common.refresh')}
+          onRetry={onRetry}
+        />
+      ),
+    };
+  }
+
   const model = preview?.sheet ?? null;
   const effectiveSummary = preview?.summary ?? summary;
   const specs = buildImposeScaleSpecs(bounds);
@@ -518,17 +534,6 @@ export function renderImposeOptionsPreview({
       notToScale: true,
       notToScaleLabel: t('impose.preview.notToScale'),
       notToScaleTestId: 'impose-preview-not-to-scale',
-    };
-  }
-
-  /* ---- Preview error fallback when engine failed before supplying any geometry --------------- */
-  if (previewError && !model) {
-    return {
-      figure: (
-        <div className={styles.previewError} role="alert" data-testid="impose-preview-error">
-          {previewError}
-        </div>
-      ),
     };
   }
 

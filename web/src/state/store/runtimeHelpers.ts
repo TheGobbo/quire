@@ -14,6 +14,7 @@ import type {
   BusyKind,
   SliceSet,
   StoreGet,
+  StoreInternals,
   StudioDeps,
   StudioRuntime,
 } from './types';
@@ -97,6 +98,7 @@ export function createRuntimeHelpers(
   rt: StudioRuntime,
   deps: StudioDeps,
   selection: SelectionController,
+  internals: StoreInternals,
 ): RuntimeHelpers {
   const publishBusy = () => {
     const structuralBusyLabel =
@@ -609,26 +611,23 @@ export function createRuntimeHelpers(
         if (entry.gen === gen) return true;
       }
     }
-    for (const entry of rt.impPendingByVol.values()) {
-      if (entry.gen === gen) return true;
+    for (const queue of rt.impPendingByVol.values()) {
+      if (queue.some((entry) => entry.gen === gen)) return true;
     }
     return false;
   };
 
   const waitForPendingPatches = async () => {
-    while (
-      rt.typoInFlight ||
-      rt.typoPendingByVol.size > 0 ||
-      rt.impInFlight ||
-      rt.impPendingByVol.size > 0
-    ) {
+    // Release only edits already staged. A reopened Options dialog can start a new draft
+    // while this one is saving.
+    internals.flushImposition();
+    while (rt.typoInFlight || rt.impInFlight) {
       if (rt.typoInFlight) {
         await new Promise<void>((resolve) => rt.typoWaiters.push(resolve));
       }
       if (rt.impInFlight) {
         await new Promise<void>((resolve) => rt.impWaiters.push(resolve));
       }
-      if (!rt.typoInFlight && !rt.impInFlight) break;
     }
   };
 
@@ -639,8 +638,10 @@ export function createRuntimeHelpers(
       }
     }
     rt.typoPendingByVol.clear();
-    for (const entry of rt.impPendingByVol.values()) {
-      for (const resolve of entry.resolvers) resolve(false);
+    for (const queue of rt.impPendingByVol.values()) {
+      for (const entry of queue) {
+        for (const resolve of entry.resolvers) resolve(false);
+      }
     }
     rt.impPendingByVol.clear();
   };
@@ -654,8 +655,9 @@ export function createRuntimeHelpers(
         if (typo.gen === gen) shown = applyOptimisticTypography(shown, typo.patch);
       }
     }
-    const imp = rt.impPendingByVol.get(volId);
-    if (imp && imp.gen === gen) shown = applyOptimisticImposition(shown, imp.patch);
+    for (const imp of rt.impPendingByVol.get(volId) ?? []) {
+      if (imp.gen === gen) shown = applyOptimisticImposition(shown, imp.patch);
+    }
     return shown;
   };
 

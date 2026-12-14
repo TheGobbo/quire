@@ -165,7 +165,9 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
   const store = createStore<StudioStore>()((set, get) => {
     const sliceSet: SliceSet = set;
     const selection = createSelectionController(set, get);
-    const h = createRuntimeHelpers(sliceSet, get, rt, deps, selection);
+    // Cross-slice internal calls populated synchronously before any action can run.
+    const internals = {} as StoreInternals;
+    const h = createRuntimeHelpers(sliceSet, get, rt, deps, selection, internals);
     clearTimersFn = h.clearTimers;
     clearPendingPatchesFn = h.clearPendingPatches;
     hasPendingPatchesFn = h.hasPendingPatches;
@@ -187,9 +189,6 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       }
     };
 
-    // Cross-slice internal calls populated synchronously before any action can run.
-    const internals = {} as StoreInternals;
-
     const render = createRenderSlice(sliceSet, get, rt, deps, h, internals, selection);
     internals.refreshQuickPreview = render.refreshQuickPreview;
     internals.previewSettled = render.previewSettled;
@@ -210,6 +209,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
 
     const layout = createLayoutSlice(sliceSet, get, rt, deps, h, internals);
     internals.rollbackVolumeSettings = layout.rollbackVolumeSettings;
+    internals.flushImposition = layout.flushImposition;
 
     const editor = createEditorSlice(sliceSet, get, rt, deps, h, internals, selection);
     internals.refreshLoadedChapter = editor.refreshLoadedChapter;
@@ -251,6 +251,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       inspectorSeedOverride: null,
       inspectorOverrideDrafts: {},
       typographyPending: false,
+      impositionPending: false,
       activeModal: null,
       settingsOpen: false,
       bookshelfOpen: false,

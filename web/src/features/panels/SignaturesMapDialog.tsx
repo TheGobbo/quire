@@ -226,6 +226,8 @@ export function SignaturesMapDialog() {
     activeVolumeId,
     volumeSettings,
     imposedOutput,
+    impositionPending,
+    reimposeOwed,
     diagnostics,
     compileState,
     canvasView,
@@ -245,6 +247,8 @@ export function SignaturesMapDialog() {
     activeVolumeId: s.activeVolumeId,
     volumeSettings: s.volumeSettings,
     imposedOutput: s.imposedOutput,
+    impositionPending: s.impositionPending,
+    reimposeOwed: s.reimposeOwed,
     diagnostics: s.diagnostics,
     compileState: s.compileState,
     canvasView: s.canvasView,
@@ -321,7 +325,7 @@ export function SignaturesMapDialog() {
   const duplexMode = imp?.duplex_mode ?? 'duplex';
   const reverseManualBacks = imp?.reverse_manual_backs ?? true;
   const totalSheets = plan.total_sheets;
-  const busy = compileState === 'imposing' || compileState === 'compiling';
+  const busy = impositionPending || compileState === 'imposing' || compileState === 'compiling';
   const flyleafPages = (plan.front_flyleaf_pages ?? 0) + (plan.back_flyleaf_pages ?? 0);
 
   // The highlighted row follows the sheet on the canvas once the book has been imposed.
@@ -339,11 +343,11 @@ export function SignaturesMapDialog() {
     let outputPages = imposedOutput?.outputPdfPages;
     let firstSheet = row.firstSheet;
     let sheetsTotal = totalSheets;
-    if (!imposedOutput) {
+    if (!imposedOutput || reimposeOwed) {
       const imposed = await imposeActiveVolume(false);
       if (!imposed) return;
       outputPages = imposed.outputPdfPages;
-      // The row came from the estimate; the real compile may size the signatures differently.
+      // A new plan or duplex mode can change the sheet indices and output length.
       if (imposed.plan) {
         const perSig = imposed.plan.sheets_per_sig;
         const sigIdx = Math.min(row.sig, perSig.length) - 1;

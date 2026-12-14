@@ -158,8 +158,10 @@ export function createUiSlice(
 
   /** Flushes the preview refresh and re-impose deferred while an Impose dialog was open. */
   const flushDeferredImposeWork = () => {
+    internals.flushImposition();
     flushDeferredPreview();
-    if (!rt.pendingReimpose) return;
+    // A running write schedules from its confirmed settings after the queue settles.
+    if (rt.impInFlight || !rt.pendingReimpose) return;
     rt.pendingReimpose = false;
     const s = get();
     if (s.imposedOutput !== null) {
@@ -585,6 +587,7 @@ export function createUiSlice(
 
     setSignaturesDialogOpen: (open: boolean, options?: { returnToImposeOptions?: boolean }) => {
       if (open) {
+        internals.flushImposition();
         set({
           activeModal: {
             kind: 'signatures',
