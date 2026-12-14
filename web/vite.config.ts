@@ -87,11 +87,14 @@ export function collectStudioWarmAssets(
  * caches cleanly without forcing an eager multi-megabyte install download on `/` landing visits.
  */
 function quireSwPrecachePlugin(): Plugin {
+  let distDir: string;
   return {
     name: 'quire-sw-precache',
     apply: 'build',
+    configResolved(config) {
+      distDir = path.resolve(config.root, config.build.outDir);
+    },
     closeBundle() {
-      const distDir = path.join(__dirname, 'dist');
       const swPath = path.join(distDir, 'sw.js');
       const assetsDir = path.join(distDir, 'assets');
       if (!fs.existsSync(swPath) || !fs.existsSync(assetsDir)) return;
