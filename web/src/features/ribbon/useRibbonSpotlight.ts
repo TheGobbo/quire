@@ -19,3 +19,17 @@ export function useRibbonSpotlight() {
     [store],
   );
 }
+
+/** Pass the target on the first render so the dialog opens on its owning section. */
+export function useImposeOptionsSpotlight() {
+  const store = useStudioStoreApi();
+  return useCallback(
+    (selector: string, label: string) => {
+      const studio = store.getState();
+      studio.setRibbonTab('impose');
+      studio.setImposeOptionsOpen(true);
+      studio.pulseSpotlight(selector, label);
+    },
+    [store],
+  );
+}

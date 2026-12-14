@@ -1,7 +1,7 @@
 import { Search, X } from '@/ui/icons';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { resolveDefaultBookPagesTarget } from '@/features/bookPages/bookPagesModel';
-import { useRibbonSpotlight } from '@/features/ribbon/useRibbonSpotlight';
+import { useImposeOptionsSpotlight, useRibbonSpotlight } from '@/features/ribbon/useRibbonSpotlight';
 import { useI18n } from '@/i18n';
 import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import { useTheme } from '@/theme/ThemeProvider';
@@ -40,6 +40,7 @@ export function CommandPalette() {
   const { toggle: toggleTheme } = useTheme();
   const storeApi = useStudioStoreApi();
   const goTab = useRibbonSpotlight();
+  const goImposeOpt = useImposeOptionsSpotlight();
   const {
     commandPaletteOpen,
     setCommandPaletteOpen,
@@ -51,7 +52,6 @@ export function CommandPalette() {
     setRibbonTab,
     setCanvasView,
     setBookOptionsOpen,
-    setImposeOptionsOpen,
     setSignaturesDialogOpen,
     setRightToolPanel,
     openQuickFind,
@@ -85,7 +85,6 @@ export function CommandPalette() {
     setRibbonTab: s.setRibbonTab,
     setCanvasView: s.setCanvasView,
     setBookOptionsOpen: s.setBookOptionsOpen,
-    setImposeOptionsOpen: s.setImposeOptionsOpen,
     setSignaturesDialogOpen: s.setSignaturesDialogOpen,
     setRightToolPanel: s.setRightToolPanel,
     openQuickFind: s.openQuickFind,
@@ -130,11 +129,6 @@ export function CommandPalette() {
     const goBookOpt = (selector: string, label: string) => {
       setRibbonTab('typeset');
       setBookOptionsOpen(true);
-      pulseSpotlight(selector, label);
-    };
-    const goImposeOpt = (selector: string, label: string) => {
-      setRibbonTab('impose');
-      setImposeOptionsOpen(true);
       pulseSpotlight(selector, label);
     };
     const goSigMap = (selector: string, label: string) => {
@@ -867,9 +861,9 @@ export function CommandPalette() {
     customSignatures,
     sewingEnabled,
     goTab,
+    goImposeOpt,
     setRibbonTab,
     setBookOptionsOpen,
-    setImposeOptionsOpen,
     setSignaturesDialogOpen,
     setRightToolPanel,
     openQuickFind,
