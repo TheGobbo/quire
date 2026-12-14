@@ -366,6 +366,11 @@ impl McpServer {
             CoreOutput::BookCompiled(diag) => diag,
             _ => unreachable!(),
         };
+        if !parsed.proof
+            && (output_path.is_some() || http_ctx.is_some_and(|ctx| !ctx.skip_file_output))
+        {
+            self.session.ensure_print_ready(volume_id)?;
+        }
         let mut val = to_json(&diag)?;
         if let Some(pdf) = self.session.compiled_pdf(volume_id) {
             if let Some(out_path) = output_path {
@@ -434,6 +439,12 @@ impl McpServer {
     ) -> Result<Value, McpToolError> {
         let parsed: ImposePdfMcpArgs = parse_args(args)?;
         let volume_id = parsed.volume_id;
+        let full_volume = parsed.signature_index.is_none() && !parsed.all_signatures_zip;
+        if parsed.proof && !full_volume {
+            return Err(McpToolError::invalid_input(
+                "proof requires a full-volume PDF without signature_index or all_signatures_zip",
+            ));
+        }
         let output_path = resolve_output_path(
             parsed.output_path.as_deref(),
             http_ctx,
@@ -445,6 +456,9 @@ impl McpServer {
         let _font_guard = host
             .assets()
             .begin_compile_guard(&self.session, Some(volume_id), &[]);
+        if full_volume && !parsed.proof {
+            self.session.ensure_print_ready(volume_id)?;
+        }
         let output = self.session.execute(CoreCommand::ImposePdf(ImposePdfArgs {
             volume_id,
             signature_index: parsed.signature_index,

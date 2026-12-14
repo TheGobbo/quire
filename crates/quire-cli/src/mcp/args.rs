@@ -575,6 +575,8 @@ pub(super) struct CompileBookMcpArgs {
     #[schemars(range(min = 1))]
     pub(super) volume_id: u32,
     #[serde(default)]
+    pub(super) proof: bool,
+    #[serde(default)]
     pub(super) output_path: Option<String>,
 }
 
@@ -584,11 +586,13 @@ pub(super) struct ImposePdfMcpArgs {
     #[serde(default = "default_volume_id")]
     #[schemars(range(min = 1))]
     pub(super) volume_id: u32,
-    /// Export one signature alone.
+    #[serde(default)]
+    pub(super) proof: bool,
+    /// One signature.
     #[serde(default)]
     #[schemars(range(min = 1))]
     pub(super) signature_index: Option<usize>,
-    /// One PDF per signature in a `.zip`.
+    /// One PDF per signature.
     #[serde(default)]
     pub(super) all_signatures_zip: bool,
     #[serde(default)]

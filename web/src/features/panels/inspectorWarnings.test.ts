@@ -60,6 +60,7 @@ describe('inspectorWarnings', () => {
     }));
     const diagnostics = { warnings: [], structured_warnings: warnings, image_warnings: [image] };
     expect(activeTypesetWarnings({ diagnostics })).toEqual([warnings[1]]);
+    expect(collectEngineWarnings({ diagnostics, imposedOutput: diagnostics }, enI18n)).toEqual([warnings[1]]);
   });
 
   it('routes every actionable WarningCode to its target tab, selector, and modal flag', () => {

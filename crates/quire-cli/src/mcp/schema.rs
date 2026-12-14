@@ -586,7 +586,7 @@ fn build_tool_definitions(transport: McpTransport) -> Value {
         tool_def::<PreviewImpositionMcpArgs>(
             transport,
             "preview_imposition",
-            "Preview imposed sheet geometry, signatures, and creep.",
+            "Preview sheets, signatures, and creep.",
             false,
         ),
         tool_def::<NudgeTrailingPagesArgs>(
@@ -598,25 +598,25 @@ fn build_tool_definitions(transport: McpTransport) -> Value {
         tool_def::<PreviewChapterMcpArgs>(
             transport,
             "preview_chapter",
-            "Render 1-20 pages of a chapter or special page as SVG or PDF.",
+            "Render chapter or special pages as SVG or PDF.",
             false,
         ),
         tool_def::<CompileBookMcpArgs>(
             transport,
             "compile_book",
-            "Typeset a volume and return print diagnostics.",
+            "Typeset with diagnostics. Proof allows placeholders.",
             false,
         ),
         tool_def::<ImposePdfMcpArgs>(
             transport,
             "impose_pdf",
-            "Impose a volume to signature PDF or per-signature `.zip`.",
+            "Impose PDF or signature ZIP. Proof allows placeholders on full PDFs only.",
             true,
         ),
         tool_def::<ExportTestPrintMcpArgs>(
             transport,
             "export_test_print",
-            "Generate a 1-page trim or 1-sheet imposed test PDF.",
+            "Test PDF of one page or one imposed sheet.",
             true,
         ),
         tool_def::<ExportManuscriptMcpArgs>(

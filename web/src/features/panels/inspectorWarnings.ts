@@ -276,8 +276,9 @@ export function collectEngineWarnings(
   );
   const imposedScaleWarn = imposedWarnings.some((w) => w.code === 'pages_scaled_down');
   const diagWarnings = activeTypesetWarnings(sources);
-  const previewOversized = sources.diagnostics ? null
-    : new Set(sources.imageWarnings?.filter(isOversizedImage).map((img) => img.asset_id));
+  const oversized = new Set(
+    (sources.diagnostics?.image_warnings ?? sources.imageWarnings)?.filter(isOversizedImage).map((img) => img.asset_id),
+  );
   const volumeWarnings = toStructuredList(
     sources.volumeSettings?.structured_warnings,
     sources.volumeSettings?.warnings,
@@ -300,7 +301,7 @@ export function collectEngineWarnings(
   ];
   const seen = new Set<string>();
   return rawWarnings.filter((w) => {
-    if (w.detail?.kind === 'unreadable_image' && previewOversized?.has(w.detail.asset_id)) return false;
+    if (w.detail?.kind === 'unreadable_image' && oversized.has(w.detail.asset_id)) return false;
     const formatted = formatStructuredWarning(w, i18n);
     const key =
       w.detail?.kind === 'static_index_pages'

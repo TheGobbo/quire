@@ -937,6 +937,130 @@ fn oversize_error_forwards_structured_details_in_meta_quire_error() {
 }
 
 #[test]
+fn print_files_refuse_visible_oversize_art_while_proofs_report_it_and_allow_recovery() {
+    use base64::Engine;
+    use quire_core::model::AssetId;
+
+    // A 1 px GIF frame on a 9000 px square canvas.
+    let mut assets = AssetStore::default();
+    assets.insert(
+        "scan.gif",
+        "image/gif",
+        base64::engine::general_purpose::STANDARD
+            .decode("R0lGODlhKCMoI4AAAAAAAP///ywAAAAAAQABAAACAUwAOw==")
+            .unwrap(),
+    );
+    let work = Work {
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Art".into(),
+            blocks: vec![Block::Image {
+                asset_id: AssetId("scan.gif".into()),
+                alt: "Sample".into(),
+                caption: None,
+            }],
+            children: Vec::new(),
+        }],
+        assets,
+        ..Default::default()
+    };
+    let archive = export_project_archive(&Project::from_work(work)).unwrap();
+    let (tmp, host) = temp_mcp_host("print-proof");
+    let mut srv = McpServer::with_host(host, false);
+    let files = Arc::new(FileStore::new().unwrap());
+    let http = http_ctx(&files);
+    let target = tmp.join("print.pdf");
+    for ctx in [None, Some(&http)] {
+        srv.session.load_project_archive(&archive).unwrap();
+        let output = |mut args: Value| {
+            if ctx.is_none() {
+                args["output_path"] = json!(target);
+            }
+            args
+        };
+        let exports = [
+            ("impose_pdf", json!({})),
+            ("impose_pdf", json!({"signature_index": 1})),
+            ("impose_pdf", json!({"all_signatures_zip": true})),
+            ("compile_book", json!({})),
+        ];
+        for (name, args) in &exports {
+            let result = call(&mut srv, name, output(args.clone()), ctx);
+            let error = assert_structured_error(&result, name);
+            assert_eq!(error["reason"], "image_pixel_limit");
+            assert_eq!(error["limit"], quire_core::images::MAX_IMAGE_PIXELS);
+            assert!(error["message"].as_str().unwrap().contains("scan.gif"));
+            assert!(!target.exists());
+        }
+        let diag = srv
+            .dispatch_tool("compile_book", &output(json!({"proof":true})), ctx)
+            .unwrap();
+        let page = &diag["image_warnings"][0]["page"];
+        assert!(page.is_number());
+        for (name, args) in [
+            ("compile_book", json!({"proof": true})),
+            ("impose_pdf", json!({"proof": true})),
+            ("export_test_print", json!({"page":page})),
+            (
+                "export_test_print",
+                json!({"page":page,"imposed_sheet":true}),
+            ),
+            ("export_test_print", json!({"node_id":1})),
+            (
+                "export_test_print",
+                json!({"node_id":1,"imposed_sheet":true}),
+            ),
+        ] {
+            let result = srv.dispatch_tool(name, &output(args), ctx).unwrap();
+            assert!(
+                result["structured_warnings"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|w| w["detail"]["kind"] == "unreadable_image"),
+                "{name} {result}"
+            );
+            assert!(if ctx.is_some() {
+                result["download_url"].is_string()
+            } else {
+                target.exists()
+            });
+        }
+        for args in [
+            json!({"proof":true,"all_signatures_zip":true}),
+            json!({"proof":true,"signature_index":1}),
+        ] {
+            let result = call(&mut srv, "impose_pdf", output(args), ctx);
+            assert_eq!(
+                assert_structured_error(&result, "signature proof")["code"],
+                "invalid_input"
+            );
+        }
+        srv.dispatch_tool(
+            "configure_image",
+            &json!({"asset_id":"scan.gif","spec":{"placement":"hidden"}}),
+            ctx,
+        )
+        .unwrap();
+        for (name, args) in exports {
+            srv.dispatch_tool(name, &output(args), ctx).unwrap();
+        }
+        srv.dispatch_tool("undo", &json!({}), ctx).unwrap();
+        let result = call(&mut srv, "impose_pdf", output(json!({})), ctx);
+        assert_eq!(
+            assert_structured_error(&result, "undo hide")["reason"],
+            "image_pixel_limit"
+        );
+        if ctx.is_none() {
+            fs::remove_file(&target).unwrap();
+        }
+    }
+    files.cleanup();
+    let _ = fs::remove_dir_all(tmp);
+}
+
+#[test]
 fn host_io_failures_map_to_io_error_code() {
     let (tmp, host) = temp_mcp_host("host-io-error");
     fs::create_dir_all(&tmp).unwrap();
