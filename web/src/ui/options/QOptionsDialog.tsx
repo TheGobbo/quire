@@ -676,7 +676,11 @@ export function QOptionsDialog<
         data-q-slot="options-stage"
       >
         {hasBar && (
-          <div className={styles.optStageBar} data-q-slot="preview-row">
+          <div
+            className={styles.optStageBar}
+            data-q-slot="preview-row"
+            data-view-count={state.availableViews.length}
+          >
             {state.availableViews.length > 1 && (
               <QSegmentedControl<TView>
                 value={state.activeView}

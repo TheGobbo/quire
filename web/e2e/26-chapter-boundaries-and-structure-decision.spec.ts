@@ -700,3 +700,44 @@ test.describe('Chapter Boundaries, Untitled Labels & Structure Decision', () => 
     await expect(dialog).toBeHidden();
   });
 });
+
+test('Split into Books keeps actions in the list and gives Enter to the focused control', async ({
+  page,
+}) => {
+  await page.addInitScript(() => localStorage.setItem('quire.locale', 'de'));
+  await openStudio(page, { width: 760, height: 700 });
+  await importEpubFromWelcome(page, 'bounds.epub', buildSampleEpub(), 'The Bindery Chronicles');
+  await page.getByTestId('ribbon-tab-structure').click();
+  await page.getByTestId('ribbon-split-books').click();
+  const list = page.getByTestId('split-chapters-list');
+  const first = list.getByTestId('split-book-1');
+  const toggle = first.locator('button[aria-expanded]');
+  await first.focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(toggle).toBeFocused();
+  for (const expanded of ['false', 'true']) {
+    await page.keyboard.press('Enter');
+    await expect(toggle).toHaveAttribute('aria-expanded', expanded);
+  }
+  await list.locator('[data-testid^="split-here-"]').nth(1).click();
+  const merge = list.getByTestId('split-merge-2');
+  await expect(merge).toBeVisible();
+  // This short book mounts every row, so its virtual and rendered heights must agree exactly.
+  for (const width of [760, 390, 1024, 1366]) {
+    await page.setViewportSize({ width, height: 768 });
+    await expect(merge).toBeVisible();
+    await expect.poll(() => list.evaluate((el) => {
+      const rows = [...el.querySelectorAll<HTMLElement>('[role="row"]')];
+      const height = rows.reduce((sum, row) => sum + row.offsetHeight, 0);
+      return {
+        overflow: el.scrollWidth - el.clientWidth,
+        heightDrift: height - el.firstElementChild!.clientHeight,
+      };
+    })).toEqual({ overflow: 0, heightDrift: 0 });
+  }
+  await merge.press('Enter');
+  await expect(list.getByTestId('split-book-2')).toHaveCount(0);
+  await expect(first).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(first.getByRole('textbox').first()).toBeFocused();
+});

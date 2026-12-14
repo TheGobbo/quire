@@ -162,6 +162,7 @@
   --q-dialog-w-wide: 960px;
   --q-dialog-w-xl: 1240px;
   --q-scroll-fade: var(--q-space-6);
+  --q-scroll-cue-h: 36px;
   --q-disabled-opacity: 0.46;
 
   /* Form rhythm tokens */

@@ -684,12 +684,62 @@
 }
 
 .optStageBar {
+  container-type: inline-size;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--q-space-2);
   min-height: var(--q-control-h);
   flex: none;
   min-width: 0;
+}
+
+/* Give the view switch its own line before a badge or tools can squeeze it. */
+.optStageBar > [data-q-slot='segmented-control'] {
+  flex-wrap: wrap;
+}
+
+.optStageBar > [data-q-slot='segmented-control'] > [data-q-slot='segmented-item'] {
+  flex-grow: 1;
+  justify-content: center;
+}
+
+/* Reserve the tools line when the widest tool set cannot sit beside the four views.
+   Switching from a badge to buttons then leaves the targets in the same place. */
+@media (min-width: 641px) and (min-height: 501px) {
+  @container (width < 540px) {
+    .optStageBar[data-view-count='4'] > [data-q-slot='segmented-control'] {
+      flex-basis: 100%;
+    }
+
+    .optStageBar[data-view-count='4'] > .optStageTools {
+      min-height: var(--q-canvas-bar-h);
+    }
+  }
+}
+
+@container (width < 380px) {
+  .optStageBar:is([data-view-count='3'], [data-view-count='4']) > [data-q-slot='segmented-control'] {
+    flex-grow: 1;
+  }
+
+  .optStageBar:is([data-view-count='3'], [data-view-count='4'])
+    > [data-q-slot='segmented-control'] > [data-q-slot='segmented-item'] {
+    padding-inline: var(--q-space-1);
+  }
+}
+
+/* Keep all labels on narrow stages. Four views fit in two balanced rows. */
+@container (width < 320px) {
+  .optStageBar[data-view-count='3'] [data-q-slot='segmented-icon'] {
+    display: none;
+  }
+
+  .optStageBar[data-view-count='4'] > [data-q-slot='segmented-control'] {
+    display: grid;
+    grid-template-columns: auto auto;
+    width: 100%;
+  }
 }
 
 .optStageTools {
@@ -883,7 +933,7 @@
   margin-block-start: calc(-1 * var(--q-bleed));
   padding-inline: var(--q-bleed);
   padding-block: var(--q-bleed) var(--q-space-4);
-  scroll-padding-block: var(--q-space-3);
+  scroll-padding-block: var(--q-space-3) calc(var(--q-scroll-cue-h) + var(--q-space-2));
 }
 
 .optScroll::-webkit-scrollbar {
@@ -971,7 +1021,8 @@
 
 /* Selects, text inputs, and segmented controls fill the control column on one left edge. */
 .optControl > [data-q-slot='select'],
-.optControl > [data-q-slot='input'],
+.optControl > [data-q-slot='input-field'],
+.optControl > [data-q-slot='textarea-field'],
 .optControl > [data-q-slot='segmented-control'] {
   flex: 1 1 100%;
   width: 100%;
@@ -1344,6 +1395,10 @@
   .optStageBar > [data-q-slot='segmented-control'] > [data-q-slot='segmented-item'] {
     flex: 1 0 auto;
     padding-inline: var(--q-space-2);
+  }
+
+  .optStageBar[data-view-count='4'] > [data-q-slot='segmented-control'] > [data-q-slot='segmented-item'] {
+    padding-inline: var(--q-space-05);
   }
 }
 
