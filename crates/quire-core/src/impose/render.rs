@@ -23,7 +23,7 @@ use super::geometry::{
 use super::plan::{
     imposition_plan_structured_warnings, parse_page_range, plan_signatures_for_spec,
 };
-use super::{MM_TO_PT, SewingLayout};
+use super::{MM_TO_PT, mark_warnings};
 
 const MAX_PAGE_CONTENT_DECOMPRESS_BYTES: usize = 16 * 1024 * 1024;
 
@@ -542,7 +542,6 @@ fn impose_pdf_impl(
     let mut reported_scale: Option<f64> = None;
     let mut min_scale = f64::INFINITY;
     let mut scaled_src_dims: Option<(f64, f64)> = None;
-    let mut any_trim_marks_drawn = false;
 
     // 2. Create fresh root /Pages tree and attach new output sheet sides.
     let pages_root_id = doc.new_object_id();
@@ -553,14 +552,11 @@ fn impose_pdf_impl(
     // Marks on every sheet (including blank sides, page_range subsets, and single-signature
     // exports) follow the document's modal page size computed once on `LoadedPdf`, matching
     // `inspect_pdf` and the Studio preview without rescanning pages per signature.
-    let (ref_placed_w, ref_placed_h) =
-        loaded
-            .dominant_page_size_pt
-            .map_or((avail_w, avail_h), |(w_pt, h_pt)| {
-                let (fw, fh) = spec.placed_source_dims(w_pt, h_pt);
-                let scale = compute_placement_scale(fw, fh, avail_w, avail_h, spec.scaling_mode);
-                (fw * scale, fh * scale)
-            });
+    let reference_mm = loaded
+        .dominant_page_size_pt
+        .map(|(w, h)| (w / MM_TO_PT, h / MM_TO_PT));
+    let (ref_placed_w, ref_placed_h, _) =
+        super::geometry::placed_source_mm(spec, reference_mm, false);
 
     for side in &sides {
         let mut xobjects = Dictionary::new();
@@ -675,16 +671,7 @@ fn impose_pdf_impl(
 
         // Vector print marks (fold ticks, trim corner ticks, spine bounds, stepped collation, sewing stations).
         // Use reference placed dimensions (`ref_placed_w/h`) so mixed-page-size PDFs keep consistent marks.
-        if draw_print_marks(
-            &mut ops,
-            spec,
-            side,
-            num_sigs,
-            ref_placed_w / MM_TO_PT,
-            ref_placed_h / MM_TO_PT,
-        ) {
-            any_trim_marks_drawn = true;
-        }
+        draw_print_marks(&mut ops, spec, side, num_sigs, ref_placed_w, ref_placed_h);
 
         ops.push_str("Q\n");
 
@@ -761,13 +748,10 @@ fn impose_pdf_impl(
         imposition_plan_structured_warnings(all_source_page_ids.len(), spec);
     structured_warnings.extend(sheet_orientation_mismatch_structured_warning(
         spec,
-        loaded
-            .dominant_page_size_pt
-            .map(|(w_pt, h_pt)| (w_pt / MM_TO_PT, h_pt / MM_TO_PT)),
+        reference_mm,
         false,
     ));
-    let sewing = SewingLayout::for_sheet(spec, ref_placed_h / MM_TO_PT);
-    structured_warnings.extend(SewingLayout::warning(&spec.sewing_marks, sewing.as_ref()));
+    structured_warnings.extend(mark_warnings(spec, reference_mm, false, num_sigs));
     structured_warnings.extend(page_warnings);
     if spec.scaling_mode == ScalingMode::Original && final_scale < 0.999 {
         let (sw, sh) = scaled_src_dims.unwrap_or((0.0, 0.0));
@@ -779,12 +763,6 @@ fn impose_pdf_impl(
             spec.format,
             final_scale * 100.0,
         ));
-    }
-    if spec.trim_marks && !any_trim_marks_drawn {
-        structured_warnings.push(StructuredWarning::trim_marks_suppressed());
-    }
-    if spec.collation_marks && num_sigs > 140 {
-        structured_warnings.push(StructuredWarning::collation_marks_dense(num_sigs, 140));
     }
     let warnings = structured_warnings
         .iter()
@@ -867,7 +845,7 @@ fn draw_print_marks(
     num_sigs: usize,
     placed_w_mm: f64,
     placed_h_mm: f64,
-) -> bool {
+) {
     let want_sewing = spec.sewing_marks.mode != SewingMarksMode::None;
     if !spec.fold_marks
         && !spec.trim_marks
@@ -875,10 +853,10 @@ fn draw_print_marks(
         && !spec.spine_bounds_marks
         && !want_sewing
     {
-        return false;
+        return;
     }
 
-    let (marks, trim_room, _) = compute_sheet_marks_mm(
+    let marks = compute_sheet_marks_mm(
         spec,
         side.is_back,
         side.sig_index,
@@ -993,7 +971,6 @@ fn draw_print_marks(
     }
 
     ops.push_str("Q\n");
-    spec.trim_marks && trim_room
 }
 
 struct FlattenedAnnot {

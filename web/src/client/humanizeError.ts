@@ -406,6 +406,17 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
   switch (detail.kind) {
     case 'trim_marks_suppressed':
       return t('warn.trimMarksOmitted');
+    case 'back_marks_clipped': {
+      const marks = [
+        detail.fold && t('impose.foldMarks'),
+        detail.trim && t('impose.trimMarks'),
+        detail.sewing && t('impose.sewingMarks'),
+      ].filter(Boolean);
+      return t('warn.backMarksClipped', { marks: marks.join(', ') });
+    }
+    case 'spine_bounds_suppressed':
+      if (detail.head && detail.tail) return t('impose.spineBoundsSuppressed');
+      return detail.head ? t('warn.spineHeadOmitted') : t('warn.spineTailOmitted');
     case 'sewing_marks_suppressed':
       return t('warn.sewingMarksOmitted');
     case 'pages_scaled_down': {

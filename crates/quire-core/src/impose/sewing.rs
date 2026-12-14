@@ -187,7 +187,7 @@ mod tests {
                     fold_marks: true,
                     ..Default::default()
                 };
-                let (marks, _, _) =
+                let marks =
                     compute_sheet_marks_mm(&spec, false, sig_index, 0, 4, count, 148., 210.);
                 assert!(!marks.collation.is_empty());
                 assert!(!marks.fold.is_empty());
@@ -235,8 +235,7 @@ mod tests {
                     let layout =
                         compute_imposition_summary(&spec, Some((148., 210.)), false, 0.1, 4)
                             .sewing_layout;
-                    let (marks, _, _) =
-                        compute_sheet_marks_mm(&spec, false, 0, 0, 4, 4, 148., 210.);
+                    let marks = compute_sheet_marks_mm(&spec, false, 0, 0, 4, 4, 148., 210.);
                     let holes: Vec<_> = marks.sewing_dots.iter().map(|d| d.y + 0.5 * d.h).collect();
                     // Independent bound from the centres of the two closest holes.
                     let pitch = (210. - 2. * margin_mm) / (stations - 1) as f64;

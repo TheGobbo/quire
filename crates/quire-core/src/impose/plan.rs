@@ -47,6 +47,14 @@ pub(crate) fn parse_page_range_structured(
 }
 
 impl DuplexMode {
+    pub(super) fn prints_side(self, is_back: bool) -> bool {
+        match self {
+            Self::FrontsOnly => !is_back,
+            Self::BacksOnly => is_back,
+            Self::Duplex | Self::ManualDuplex => true,
+        }
+    }
+
     /// Keep separate print passes distinct on disk, including after extracting signature ZIPs.
     pub const fn filename_suffix(self) -> &'static str {
         match self {

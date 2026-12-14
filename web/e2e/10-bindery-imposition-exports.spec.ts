@@ -665,6 +665,37 @@ test.describe('Impose & Sewing Options figures', () => {
     await expect(id('status-warnings')).toHaveCount(0);
   });
 
+  test('back registration checks printed marks even when all source pages fit', async ({ page }) => {
+    const id = (key: string) => page.getByTestId(key);
+    await openStudio(page, { width: 1366, height: 768 });
+    const pdf = buildSamplePdf({ pages: 16, widthMm: 128, heightMm: 190, title: 'Registration' });
+    await importPdfFromWelcome(page, 'marks.pdf', pdf, 'Registration');
+    await expect(id('imposed-sheet-stage')).toBeVisible();
+    await dismissVisibleNotices(page);
+    await id('ribbon-tab-impose').click();
+    await id('ribbon-impose-options').click();
+    await openOptionsSection(page, 'marks', 'impose-options-dialog');
+    await id('switch-trim-marks-dialog').click();
+    await id('switch-fold-marks-dialog').click();
+    const warning = id('impose-options-warnings');
+    await expect(warning).toHaveCount(0);
+    await openOptionsSection(page, 'duplex', 'impose-options-dialog');
+    await setField(page, 'input-offset-y', '9');
+    await expect(warning).toContainText(/Back offset clips marks.*fold.*trim/i);
+    await id('impose-options-close').click();
+    await id('ribbon-impose-download').click();
+    await expect(id('export-preflight-dialog')).toContainText('Back offset clips marks');
+    await id('preflight-inspect').click();
+    const inspector = id('craft-inspector-body');
+    await inspector.getByRole('button', { name: 'Back ΔY' }).click();
+    await expect(id('input-offset-y')).toBeInViewport({ ratio: 1 });
+    await setField(page, 'input-offset-y', '0');
+    await expect(warning).toHaveCount(0);
+    await id('impose-options-close').click();
+    await expect(inspector).toBeVisible();
+    await expect(inspector).not.toContainText('Back offset clips marks');
+  });
+
   test('sewing stations own their clicks and stay on the sewn side through ink changes', async ({ page }) => {
     await openTutorialImpose(page, { width: 1366, height: 768 });
     await openOptionsSection(page, 'marks', 'impose-options-dialog');

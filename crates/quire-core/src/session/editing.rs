@@ -24,8 +24,8 @@ use crate::images::{
     validate_and_decode_image_asset,
 };
 use crate::impose::{
-    SewingLayout, compute_imposition_summary, creep_excessive_structured_warning,
-    imposition_plan_structured_warnings, plan_signatures_for_document,
+    compute_imposition_summary, creep_excessive_structured_warning,
+    imposition_plan_structured_warnings, mark_warnings, plan_signatures_for_document,
     sheet_orientation_mismatch_structured_warning,
 };
 use crate::model::{
@@ -358,9 +358,11 @@ impl QuireSession {
             vol.paper_caliper_mm,
             max_sheets_in_sig,
         );
-        warnings.extend(SewingLayout::warning(
-            &vol.imposition.sewing_marks,
-            imposition_summary.sewing_layout.as_ref(),
+        warnings.extend(mark_warnings(
+            &vol.imposition,
+            source_page_mm,
+            upright_source,
+            active_plan.sheets_per_sig.len(),
         ));
         warnings.extend(sheet_orientation_mismatch_structured_warning(
             &vol.imposition,
