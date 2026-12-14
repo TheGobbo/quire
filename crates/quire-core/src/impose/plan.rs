@@ -130,17 +130,30 @@ pub(crate) fn imposition_plan_structured_warnings(
         && let Ok(selected_indices) = parse_page_range(raw, total_pages)
     {
         let mut seen = std::collections::HashSet::with_capacity(selected_indices.len());
-        let mut dup_pages: Vec<usize> = Vec::new();
+        let mut duplicates = Vec::new();
+        let mut previous = None;
+        let mut reordered = false;
         for &idx in &selected_indices {
-            if !seen.insert(idx) {
-                dup_pages.push(idx + 1);
+            if seen.insert(idx) {
+                reordered |= previous.is_some_and(|last| idx < last);
+                previous = Some(idx);
+            } else if duplicates.len() < 4 {
+                duplicates.push(idx + 1);
             }
         }
-        if !dup_pages.is_empty() {
-            let sample: Vec<usize> = dup_pages.iter().take(4).copied().collect();
+        if !duplicates.is_empty() {
             warnings.push(StructuredWarning::page_range_duplicates(
-                dup_pages.len(),
-                sample,
+                selected_indices.len() - seen.len(),
+                duplicates,
+            ));
+        }
+        // A saved range can remain valid after a book grows, leaving out
+        // every new page. Count distinct pages, not printed copies.
+        if seen.len() < total_pages || reordered {
+            warnings.push(StructuredWarning::page_range_selection(
+                seen.len(),
+                total_pages,
+                reordered,
             ));
         }
     }

@@ -74,6 +74,13 @@ fn artwork_warnings(warnings: &[StructuredWarning]) -> impl Iterator<Item = &Str
     })
 }
 
+fn content_warnings(warnings: &[StructuredWarning]) -> impl Iterator<Item = &StructuredWarning> {
+    let unassigned = warnings
+        .iter()
+        .filter(|w| matches!(w.detail, Some(WarningDetail::UnassignedChapters { .. })));
+    unassigned.chain(artwork_warnings(warnings))
+}
+
 const ARCHIVE_MANIFEST_RESERVE_BYTES: usize = 8 * 1024 * 1024;
 
 /// Returns the supplemental font tier rank encoded in an archive font filename:
@@ -1574,7 +1581,7 @@ impl QuireSession {
                 impose_loaded_pdf_with_options(&loaded, &imp_spec, caliper_mm, signature_index)?
             };
             if let Some(diag) = self.compiled_diagnostics(volume_id) {
-                for warning in artwork_warnings(&diag.structured_warnings) {
+                for warning in content_warnings(&diag.structured_warnings) {
                     imposed.push_structured_warning(warning.clone());
                 }
             }
@@ -1702,8 +1709,12 @@ impl QuireSession {
                 warnings.push_structured_summary(warning);
             }
             if let Some(diag) = self.compiled_diagnostics(volume_id) {
-                for warning in artwork_warnings(&diag.structured_warnings) {
-                    warnings.push_structured_with(|| warning.clone());
+                for warning in content_warnings(&diag.structured_warnings) {
+                    if warning.page.is_none() {
+                        warnings.push_structured_summary(warning.clone());
+                    } else {
+                        warnings.push_structured_with(|| warning.clone());
+                    }
                 }
             }
             if let ProjectSource::PreTypesetPdf(pdf) = &self.project()?.source {
@@ -1929,7 +1940,13 @@ impl QuireSession {
                     structured_warnings: warnings,
                 });
             };
-            warnings.extend(imposed.structured_warnings);
+            // Test Print generates its own range, independent of the book's selection.
+            warnings.extend(
+                imposed
+                    .structured_warnings
+                    .into_iter()
+                    .filter(|w| w.code != WarningCode::PageRangeApplied),
+            );
             Ok(PrintExport {
                 bytes: imposed.pdf_bytes,
                 structured_warnings: warnings,

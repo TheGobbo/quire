@@ -845,6 +845,8 @@
   "warn.sewingTapeIgnored": "Bei zwei Heftstellen bleibt die Bandbreite ohne Wirkung. Mindestens drei wählen.",
   "preflight.titleHidden": "Eine Seite würde fehlen",
   "errors.pageHidden": "Eine Seite würde fehlen. Verdrängung und Rückseitenversatz prüfen.",
+  "warn.pageRangeSelected": "Der Bereich wählt {selected} von {total} Seiten aus. Leeren Sie ihn, um das ganze Buch zu drucken.",
+  "warn.pageRangeReordered": "Der Bereich wählt {selected} von {total} Seiten in anderer Reihenfolge aus. Leeren Sie ihn, um das ganze Buch in der ursprünglichen Reihenfolge zu drucken.",
   "warn.sewingMarksOmitted": "Heftmarken entfallen. Endabstand, Anzahl der Stationen oder Bandbreite anpassen, damit die Löcher Platz haben.",
   "warn.pagesScaledTo": "Seiten ({page}) überschreiten {cell} und wurden auf {pct}% verkleinert.",
   "warn.pagesWillScale": "Seiten ({page}) überschreiten {cell} und werden passend verkleinert.",
