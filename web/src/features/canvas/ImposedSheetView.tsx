@@ -2,7 +2,7 @@ import { ChevronLeft, ChevronRight, MoveHorizontal, Play, X } from '@/ui/icons';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { formatStructuredWarning } from '@/client/humanizeError';
 import { FoldGuides } from '@/components/FoldGuides';
-import { useRibbonSpotlight } from '@/features/ribbon/useRibbonSpotlight';
+import { useImposeOptionsSpotlight, useRibbonSpotlight } from '@/features/ribbon/useRibbonSpotlight';
 import { signatureOfSheet } from './signatureRuns';
 import { useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
@@ -69,6 +69,7 @@ export function ImposedSheetView() {
   const { t, formatNumber } = i18n;
   const isPhone = usePhoneLayout();
   const showRibbonControl = useRibbonSpotlight();
+  const showImposeControl = useImposeOptionsSpotlight();
   const {
     structure,
     isPdfProject,
@@ -82,14 +83,11 @@ export function ImposedSheetView() {
     activeSheetIndex,
     setActiveSheetIndex,
     imposeActiveVolume,
-    setRibbonTab,
     imposeOptionsOpen,
-    setImposeOptionsOpen,
     signaturesDialogOpen,
     showPrintGuides,
     setShowPrintGuides,
     projectGen,
-    pulseSpotlight,
     updateImposition,
     lowMemory,
   } = useStudioShallow((s) => ({
@@ -105,14 +103,11 @@ export function ImposedSheetView() {
     activeSheetIndex: s.activeSheetIndex,
     setActiveSheetIndex: s.setActiveSheetIndex,
     imposeActiveVolume: s.imposeActiveVolume,
-    setRibbonTab: s.setRibbonTab,
     imposeOptionsOpen: s.activeModal?.kind === 'imposeOptions',
-    setImposeOptionsOpen: s.setImposeOptionsOpen,
     signaturesDialogOpen: s.activeModal?.kind === 'signatures',
     showPrintGuides: s.showPrintGuides,
     setShowPrintGuides: s.setShowPrintGuides,
     projectGen: s.projectGen,
-    pulseSpotlight: s.pulseSpotlight,
     updateImposition: s.updateImposition,
     lowMemory: s.memoryProfile === 'low_memory',
   }));
@@ -314,15 +309,9 @@ export function ImposedSheetView() {
               size="xs"
               onClick={() => {
                 if (isPdfProject) {
-                  setRibbonTab('impose');
-                  setImposeOptionsOpen(true);
-                  window.setTimeout(
-                    () =>
-                      pulseSpotlight(
-                        '[data-testid="select-scaling-mode"]',
-                        t('inspector.beaconScalingMode'),
-                      ),
-                    120,
+                  showImposeControl(
+                    '[data-testid="select-scaling-mode"]',
+                    t('inspector.beaconScalingMode'),
                   );
                 } else {
                   showRibbonControl(

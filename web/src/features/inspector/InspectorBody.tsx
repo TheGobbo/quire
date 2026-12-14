@@ -17,7 +17,7 @@ import {
   structureDecisionRows,
   warningActionsFor,
 } from '@/features/panels/inspectorWarnings';
-import { useRibbonSpotlight } from '@/features/ribbon/useRibbonSpotlight';
+import { useImposeOptionsSpotlight, useRibbonSpotlight } from '@/features/ribbon/useRibbonSpotlight';
 import { useI18n } from '@/i18n';
 import { findNodeSummary, nodeDisplayTitle } from '@/state/structureTree';
 import { type InspectorPeekItem, type InspectorTabId, useStudioShallow } from '@/state/studioStore';
@@ -72,6 +72,7 @@ function formatBadgeCount(count: number, formatNumber: (n: number, d?: number) =
 export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {}) {
   const i18n = useI18n();
   const showRibbonControl = useRibbonSpotlight();
+  const showImposeControl = useImposeOptionsSpotlight();
   const { t, formatNumber } = i18n;
   const {
     projectGen,
@@ -113,7 +114,6 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
     setBookOptionsOpen,
     showImageInView,
     setRibbonTab,
-    setImposeOptionsOpen,
     pulseSpotlight,
     openSplitEditor,
     setNodeExcluded,
@@ -158,7 +158,6 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
     setBookOptionsOpen: s.setBookOptionsOpen,
     showImageInView: s.showImageInView,
     setRibbonTab: s.setRibbonTab,
-    setImposeOptionsOpen: s.setImposeOptionsOpen,
     pulseSpotlight: s.pulseSpotlight,
     openSplitEditor: s.openSplitEditor,
     setNodeExcluded: s.setNodeExcluded,
@@ -1004,14 +1003,15 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
                             variant="secondary"
                             size="xs"
                             onClick={() => {
-                              if (!act.openAssets && !act.openImposeOptions) {
+                              if (act.openImposeOptions) {
+                                showImposeControl(act.selector, act.beaconLabel);
+                              } else if (act.openAssets) {
+                                setRibbonTab(act.tab);
+                                setAssetsOpen(true);
+                                pulseSpotlight(act.selector, act.beaconLabel);
+                              } else {
                                 showRibbonControl(act.tab, act.selector, act.beaconLabel);
-                                return;
                               }
-                              setRibbonTab(act.tab);
-                              if (act.openAssets) setAssetsOpen(true);
-                              else setImposeOptionsOpen(true);
-                              window.setTimeout(() => pulseSpotlight(act.selector, act.beaconLabel), 120);
                             }}
                           >
                             {act.label}
