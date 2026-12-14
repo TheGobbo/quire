@@ -272,8 +272,9 @@ export function SignaturesMapDialog() {
   const activeSig = useActiveSignature(plan);
   // An uncompiled EPUB volume's plan comes from the core page estimate.
   const isEstimated = !isPdfProject && !diagnostics && !imposedOutput;
+  // Resolve the range against the full volume. The plan counts only selected pages.
   const totalSourcePages =
-    diagnostics?.total_pages ?? structure?.pdf_source?.page_count ?? plan?.logical_pages ?? 0;
+    diagnostics?.total_pages ?? structure?.pdf_source?.page_count ?? activeVolEst?.estimated_pages ?? 0;
   const pageRange = volumeSettings?.imposition?.page_range;
   const sourcePages = useMemo(
     () => (totalSourcePages > 0 ? resolveSelectedPages(pageRange, totalSourcePages) : undefined),

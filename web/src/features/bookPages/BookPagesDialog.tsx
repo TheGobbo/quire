@@ -175,11 +175,7 @@ export function BookPagesDialog() {
     activeVolEst?.estimated_signature_plan ??
     null;
   const exactNumbers = Boolean(volumeSettings?.compiled_signature_plan ?? diagnostics);
-  const curPages =
-    diagnostics?.total_pages ??
-    activePlan?.logical_pages ??
-    activeVolEst?.estimated_pages ??
-    0;
+  const curPages = diagnostics?.total_pages ?? activeVolEst?.estimated_pages ?? 0;
   const curSheets = activePlan?.total_sheets ?? 0;
   const curBlanks = activePlan?.blank_pages ?? 0;
 
