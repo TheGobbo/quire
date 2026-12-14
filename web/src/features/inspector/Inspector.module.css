@@ -84,6 +84,7 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  scroll-padding-block-end: calc(var(--q-scroll-cue-h) + var(--q-space-2));
   background: var(--q-bg-surface);
 }
 

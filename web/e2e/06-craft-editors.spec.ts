@@ -792,6 +792,63 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     expect(audit.occludedControls).toEqual([]);
   });
 
+  test('pinned Inspector headings conceal moving rows and leave focused actions visible', async ({
+    page,
+  }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await openStudio(page, { width: 1366, height: 425 });
+    await importEpubFromWelcome(page, 'short.epub', buildShortTrailingEpub(), 'Short Trailing Study');
+    await page.getByTestId('ribbon-tab-file').click();
+    await page.getByTestId('ribbon-export-reading-pdf').click();
+    await page.getByTestId('preflight-inspect').click({ timeout: 60_000 });
+    const inspector = page.getByTestId('craft-inspector');
+    const body = inspector.getByTestId('craft-inspector-body');
+    const head = inspector.getByTestId('inspector-tab-trailing');
+    const link = body.locator('[data-testid^="trailing-page-"]').first();
+    await expect(link).toBeVisible();
+    // Give the short fixture enough room to scroll in both the dock and the phone sheet.
+    for (const section of ['warnings', 'overrides']) {
+      const toggle = inspector.getByTestId(`inspector-tab-${section}`);
+      if ((await toggle.getAttribute('aria-expanded')) !== 'true') await toggle.click();
+    }
+    await page.evaluate(() => document.fonts.ready);
+
+    for (const [width, height] of [[1366, 425], [390, 540]]) {
+      await page.setViewportSize({ width, height });
+      await expect(body).toBeVisible();
+      const view = (await body.boundingBox())!;
+      const headerHeight = (await head.boundingBox())!.height;
+      const linkHeight = (await link.boundingBox())!.height;
+      const placeLinkAt = async (y: number) => {
+        const delta = (await link.boundingBox())!.y - y;
+        await body.evaluate((el, dy) => { el.scrollTop += dy; }, delta);
+      };
+      const underTitle = view.y + (headerHeight - linkHeight) / 2;
+      await placeLinkAt(underTitle);
+      await head.hover();
+      await expect(head).toHaveCSS('position', 'sticky');
+      // The link passes behind the hovered title. Only the contents below it should change.
+      const pinned = await head.screenshot();
+      const firstY = (await link.boundingBox())!.y;
+      await body.evaluate((el) => { el.scrollTop -= 16; });
+      expect((await link.boundingBox())!.y - firstY).toBeGreaterThan(10);
+      expect((await head.screenshot()).equals(pinned), `heading at ${width}px`).toBe(true);
+
+      // Reverse tabbing reveals the focused link between the heading and the scroll cue.
+      await link.focus();
+      const cue = inspector.getByTestId('dialog-scroll-cue').first();
+      for (const y of [underTitle, view.y + view.height - linkHeight - 8]) {
+        await page.keyboard.press('Tab');
+        await placeLinkAt(y);
+        await page.keyboard.press('Shift+Tab');
+        await expect(link).toBeFocused();
+        const focused = (await link.boundingBox())!;
+        expect(focused.y).toBeGreaterThanOrEqual(view.y + headerHeight);
+        expect(focused.y + focused.height).toBeLessThanOrEqual((await cue.boundingBox())!.y);
+      }
+    }
+  });
+
   test('Short Trailing Pages preview breakdown, cached apply, and stale-summary invalidation', async ({
     page,
   }) => {
