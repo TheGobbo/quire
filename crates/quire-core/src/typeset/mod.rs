@@ -283,6 +283,16 @@ fn push_typst_warnings(
     }
 }
 
+pub(crate) fn chapter_leading_warning(
+    layout: &LayoutSpec,
+    node_id: NodeId,
+) -> Option<StructuredWarning> {
+    let (requested, effective) = markup::chapter_leading_pt(layout, node_id);
+    // Typst paragraph gaps are emitted to 0.001 pt. Ignore differences within that precision.
+    (requested < effective - 0.001)
+        .then(|| StructuredWarning::chapter_leading_limited(node_id.0, requested, effective))
+}
+
 /// Post-compile layout checks for chapter craft invariants:
 /// 1. Running heads truncated with an ellipsis (`<quire-head-truncated>`).
 /// 2. Wrapped chapter titles whose height exceeds the configured chapter top sink.
@@ -892,6 +902,10 @@ pub(crate) fn preview_chapter_window_with_cache(
     let effective_offset = approx_page_base.saturating_add(local_offset);
     let remaining = slice_pages.saturating_sub(local_offset);
     let limit = target_pages_clamped.min(remaining.max(1));
+    if let Some(warning) = chapter_leading_warning(&preview_book.layout, node.id) {
+        let first_page = (!was_truncated && remaining > 0).then_some(local_offset + 1);
+        structured_warnings.push(warning.on_page(first_page));
+    }
     text_bounds::check_text_bounds(
         &document,
         local_offset..local_offset + limit,
@@ -1755,6 +1769,11 @@ fn compile_document_with_cache(
         image_overrides,
         &prepared_assets,
         &bad_assets,
+    );
+    structured_warnings.extend(
+        nodes
+            .iter()
+            .filter_map(|node| chapter_leading_warning(&book.layout, node.id)),
     );
     if source.verse_paragraphs > 0 {
         structured_warnings.push(StructuredWarning::verse_paragraphs_set(

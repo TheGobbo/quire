@@ -4,6 +4,7 @@ mod chapter_craft;
 mod drop_caps_alignment;
 mod font_safety;
 mod images;
+mod override_scope;
 mod preview_pagination;
 mod scripts_bidi;
 mod structure;

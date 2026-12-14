@@ -393,8 +393,14 @@ pub fn analyze_document(
     let body_max_y = (book.layout.trim_height_mm - book.layout.margin_bottom_mm) * MM_TO_PT + 3.0;
     let mut structured_warnings = initial_warnings;
     for warning in &mut structured_warnings {
-        if let Some(WarningDetail::UnreadableImage { asset_id, .. }) = &warning.detail {
-            warning.page = image_first_page.get(&AssetId(asset_id.clone())).copied();
+        match &warning.detail {
+            Some(WarningDetail::UnreadableImage { asset_id, .. }) => {
+                warning.page = image_first_page.get(&AssetId(asset_id.clone())).copied();
+            }
+            Some(WarningDetail::ChapterLeadingLimited { node_id, .. }) => {
+                warning.page = starts.get(&NodeId(*node_id)).map(|pos| pos.page.get());
+            }
+            _ => {}
         }
     }
     let page_summaries = summarize_pages(document, &book.layout, &mut structured_warnings);

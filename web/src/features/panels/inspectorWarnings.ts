@@ -307,7 +307,7 @@ export function collectEngineWarnings(
     if (w.detail?.kind === 'unreadable_image' && oversized.has(w.detail.asset_id)) return false;
     const formatted = formatStructuredWarning(w, i18n);
     const key =
-      w.detail?.kind === 'static_index_pages'
+      w.detail?.kind === 'static_index_pages' || w.detail?.kind === 'chapter_leading_limited'
         ? `${w.code}:${w.detail.node_id}:${formatted}`
         : w.page ? `${w.page}:${formatted}` : formatted;
     if (seen.has(key)) return false;

@@ -5,7 +5,7 @@ use quire_core::model::{
     AssetStore, Block, ChapterStart, DEFAULT_PAPER_CALIPER_MM, Inline, LayoutSpec, LiteraryNode,
     NodeId, NodeKind, PhysicalBook, TocConfig, Work, WorkMetadata,
 };
-use quire_core::session::{ImpositionPatch, TocPatch, TypographyPatch};
+use quire_core::session::{ChapterOverridePatch, ImpositionPatch, TocPatch, TypographyPatch};
 use quire_core::typeset::PreviewFormat;
 
 use crate::common;
@@ -831,6 +831,122 @@ fn truncated_chapter_preview_total_uses_raw_page_estimate() {
     assert_eq!(preview.total_chapter_pages, raw_pages);
 }
 
+#[test]
+fn chapter_leading_limits_follow_printed_chapters_and_preserve_requested_adjustments() {
+    use quire_core::diagnostics::{StructuredWarning, WarningDetail};
+
+    fn limits(warnings: &[StructuredWarning]) -> Vec<(u32, f64, f64, Option<usize>)> {
+        warnings
+            .iter()
+            .filter_map(|warning| {
+                let WarningDetail::ChapterLeadingLimited {
+                    node_id,
+                    requested_pt,
+                    effective_pt,
+                } = warning.detail.as_ref()?
+                else {
+                    return None;
+                };
+                assert!(!warning.is_informational());
+                Some((*node_id, *requested_pt, *effective_pt, warning.page))
+            })
+            .collect()
+    }
+
+    // IDs deliberately differ from chapter numbers. The second and third adjustments
+    // reach solid leading exactly or within the precision of the generated Typst source.
+    let chapters = [(7, -4.0), (2, -0.875), (3, -0.8754), (1, -1.0)];
+    let work = Work {
+        metadata: WorkMetadata {
+            title: "Tide tables".into(),
+            ..Default::default()
+        },
+        tree: chapters
+            .iter()
+            .map(|&(id, _)| LiteraryNode {
+                id: NodeId(id),
+                kind: NodeKind::Chapter,
+                title: format!("Section {id}"),
+                blocks: vec![Block::paragraph(vec![Inline::Text(
+                    "The tide turned in the harbour. ".repeat(200),
+                )])],
+                children: Vec::new(),
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let Some(mut session) = common::make_session(work, true) else {
+        return;
+    };
+    let patch = TypographyPatch {
+        font_size_pt: Some(10.25),
+        leading_pt: Some(11.125),
+        include_title_page: Some(true),
+        chapter_start: Some(ChapterStart::NextPage),
+        chapter_overrides: chapters
+            .into_iter()
+            .map(|(id, delta)| {
+                let adjustment = ChapterOverridePatch {
+                    leading_delta_pt: Some(delta),
+                    ..Default::default()
+                };
+                (NodeId(id), Some(adjustment))
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let version = session.state_version();
+    let estimate = session
+        .preview_typography_impact(1, patch.clone(), Some(version))
+        .unwrap();
+    assert_eq!(version, session.state_version());
+    assert_eq!(
+        limits(&estimate.structured_warnings),
+        [(7, 7.125, 10.25, None), (1, 10.125, 10.25, None)]
+    );
+    session.set_typography(1, patch).unwrap();
+    let compiled = session.compile_and_inspect(1).unwrap();
+    let first = compiled.chapters[0].start_page;
+    let last = compiled.chapters[3].start_page;
+    assert!(first > 1 && last > first);
+    assert_eq!(
+        limits(&compiled.structured_warnings),
+        [
+            (7, 7.125, 10.25, Some(first)),
+            (1, 10.125, 10.25, Some(last))
+        ]
+    );
+    for (offset, format) in [(0, PreviewFormat::Svg), (1, PreviewFormat::Pdf)] {
+        let preview = session
+            .preview_chapter_window(1, Some(NodeId(7)), 1, offset, false, format)
+            .unwrap();
+        assert_eq!(
+            limits(&preview.structured_warnings),
+            [(7, 7.125, 10.25, Some(offset + 1))]
+        );
+    }
+    let clear = session
+        .preview_chapter(1, Some(NodeId(3)), 1, PreviewFormat::Svg)
+        .unwrap();
+    assert!(limits(&clear.structured_warnings).is_empty());
+
+    let loosen = TypographyPatch {
+        leading_pt: Some(14.25),
+        ..Default::default()
+    };
+    let estimate = session
+        .preview_typography_impact(1, loosen.clone(), None)
+        .unwrap();
+    let wire = serde_json::to_value(estimate).unwrap();
+    assert!(wire.get("structured_warnings").is_none() && wire.get("warnings").is_none());
+    let updated = session.set_typography(1, loosen).unwrap();
+    assert_eq!(
+        updated.layout.chapter_overrides[&NodeId(7)].leading_delta_pt,
+        -4.0
+    );
+    assert!(limits(&session.compile_and_inspect(1).unwrap().structured_warnings).is_empty());
+}
+
 fn compile_trace_count(session: &quire_core::session::QuireSession) -> usize {
     session
         .export_trace_report()
@@ -842,7 +958,9 @@ fn compile_trace_count(session: &quire_core::session::QuireSession) -> usize {
 
 /// Builds a deterministic book whose single chapter ends with 1-3 trailing lines on its final
 /// page so `nudge_trailing_pages` can pull it back cleanly.
-fn build_short_trailing_work() -> Option<(Work, quire_core::session::QuireSession)> {
+fn build_short_trailing_work(
+    leading_pt: Option<f64>,
+) -> Option<(Work, quire_core::session::QuireSession)> {
     let sentence =
         "The binder folded linen sheets into signatures and pressed every spine under oak boards. ";
     let mut blocks: Vec<Block> = (0..18)
@@ -874,6 +992,17 @@ fn build_short_trailing_work() -> Option<(Work, quire_core::session::QuireSessio
             ..Default::default()
         };
         let mut s = common::make_session(work.clone(), true)?;
+        if let Some(leading) = leading_pt {
+            s.set_typography(
+                1,
+                TypographyPatch {
+                    font_size_pt: Some(10.0),
+                    leading_pt: Some(leading),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        }
         let diag = s.compile_and_inspect(1).unwrap();
         if diag.short_trailing_pages.len() == 1 && diag.short_trailing_pages[0].trailing_lines <= 3
         {
@@ -884,8 +1013,27 @@ fn build_short_trailing_work() -> Option<(Work, quire_core::session::QuireSessio
 }
 
 #[test]
+fn nudge_dry_run_only_proposes_leading_that_can_be_printed() {
+    for leading in [10.0, 10.036] {
+        let Some((_, mut session)) = build_short_trailing_work(Some(leading)) else {
+            return;
+        };
+        let version = session.state_version();
+        let dry = session.nudge_trailing_pages(1, 0.5, 0.0, true).unwrap();
+        assert_eq!(session.state_version(), version);
+        assert_eq!(dry.before_short_trailing, 1);
+        if leading == 10.0 {
+            assert!(dry.actions.is_empty());
+        } else {
+            assert_eq!(dry.actions.len(), 1);
+            assert_eq!(dry.actions[0].leading_delta_pt, 10.0 - leading);
+        }
+    }
+}
+
+#[test]
 fn nudge_trailing_pages_dry_run_cache_reuses_compile_supports_undo_and_invalidates_on_edits() {
-    let Some((work, mut session)) = build_short_trailing_work() else {
+    let Some((work, mut session)) = build_short_trailing_work(None) else {
         return;
     };
     let mut uncached_session = common::make_session(work.clone(), true).unwrap();

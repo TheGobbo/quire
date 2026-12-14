@@ -335,7 +335,7 @@ pub(crate) fn generate_typst_source_with_options(
     // Explicit `top-edge: 0.72em, bottom-edge: -0.28em` locks Typst's line box height to
     // EXACTLY 1.00em (`font_size_pt`), so `par.leading = leading_pt - font_size_pt` produces
     // true baseline-to-baseline pitch equal to `leading_pt` regardless of font metrics.
-    let leading_gap = (l.leading_pt - l.font_size_pt).max(0.0);
+    let leading_gap = body_leading_gap_pt(l);
     let binding_str = match l.page_direction {
         PageDirection::Ltr => "left",
         PageDirection::Rtl => "right",
@@ -1804,6 +1804,7 @@ fn emit_chapter(
     out.push_str(page_prelude);
 
     let override_cfg = layout.chapter_overrides.get(&node.id);
+    let eff_par_gap = chapter_par_gap(layout, node.id);
     let has_override = override_cfg
         .map(|o| o.leading_delta_pt.abs() > 1e-6 || o.tracking_em.abs() > 1e-6)
         .unwrap_or(false);
@@ -1812,8 +1813,10 @@ fn emit_chapter(
         out.push_str("#[\n");
         if let Some(ov) = override_cfg {
             if ov.leading_delta_pt.abs() > 1e-6 {
-                let gap = (layout.leading_pt + ov.leading_delta_pt - layout.font_size_pt).max(0.0);
-                let _ = writeln!(out, "#set par(leading: {gap:.3}pt, spacing: {gap:.3}pt)");
+                let _ = writeln!(
+                    out,
+                    "#set par(leading: {eff_par_gap:.3}pt, spacing: {eff_par_gap:.3}pt)"
+                );
             }
             if ov.tracking_em.abs() > 1e-6 {
                 let _ = writeln!(out, "#set text(tracking: {:.4}em)", ov.tracking_em);
@@ -1848,7 +1851,6 @@ fn emit_chapter(
     }
 
     let kwn_set = layout.keep_with_next_blocks.get(&node.id);
-    let eff_par_gap = chapter_par_gap(layout, node.id);
     let mut drop_cap_applied = false;
     let mut suppress_next_indent = true;
     let mut after_plate = false;
@@ -2118,14 +2120,24 @@ fn emit_paragraph(
 /// Typst binding the preamble defines for the monospace font stack when `monospace_font` is set.
 const MONOSPACE_FONT_BINDING: &str = "quire-monospace-font";
 
-/// Paragraph spacing inside a chapter: the gap between line boxes, with the chapter's leading
-/// override applied.
-fn chapter_par_gap(layout: &LayoutSpec, node_id: NodeId) -> f64 {
+/// The space available to tighten the book's default line boxes before they touch.
+pub(crate) fn body_leading_gap_pt(layout: &LayoutSpec) -> f64 {
+    (layout.leading_pt - layout.font_size_pt).max(0.0)
+}
+
+/// The requested and effective baseline pitches. A line box occupies one em even at solid leading.
+pub(super) fn chapter_leading_pt(layout: &LayoutSpec, node_id: NodeId) -> (f64, f64) {
     let delta = layout
         .chapter_overrides
         .get(&node_id)
         .map_or(0.0, |o| o.leading_delta_pt);
-    (layout.leading_pt + delta - layout.font_size_pt).max(0.0)
+    let requested = layout.leading_pt + delta;
+    (requested, requested.max(layout.font_size_pt))
+}
+
+fn chapter_par_gap(layout: &LayoutSpec, node_id: NodeId) -> f64 {
+    let (_, effective) = chapter_leading_pt(layout, node_id);
+    effective - layout.font_size_pt
 }
 
 fn has_preformatted_text(content: &[Inline]) -> bool {
@@ -2886,7 +2898,7 @@ fn emit_scene_break(
     // Lock scene-break vertical rhythm to an exact multiple of `leading_pt` so
     // body lines following the break stay aligned to the facing page's baseline grid.
     let lead = layout.leading_pt.max(4.0);
-    let gap = (layout.leading_pt - layout.font_size_pt).max(0.0);
+    let gap = body_leading_gap_pt(layout);
     let pad = lead + gap;
     if let Some(orn_id) = &layout.scene_break_asset
         && let Some(pa) = prepared_assets.get(orn_id)

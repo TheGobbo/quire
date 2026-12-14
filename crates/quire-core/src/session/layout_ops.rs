@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use crate::diagnostics::{
     BookDiagnostics, StructuredWarning, analyze_pdf_document, refresh_imposition_diagnostics,
@@ -9,7 +9,7 @@ use crate::impose::{ImpositionSpec, parse_page_range, plan_signatures_for_docume
 use crate::model::bounds::{BOUNDS, IntBound, MAX_PAGE_SUBTITLE_CHARS, MAX_PAGE_TITLE_CHARS};
 use crate::model::{
     AddedPagePosition, AssetId, Block, ChapterStart, CreepMode, DropCapStyle, NodeId,
-    PageArtworkFraming, PhysicalBook, ProjectSource, format_f64_compact, normalize_hex_color,
+    PageArtworkFraming, PhysicalBook, ProjectSource, Work, format_f64_compact, normalize_hex_color,
 };
 use crate::structure::{
     build_book_pages_sequence, estimate_volume_pagination,
@@ -23,8 +23,8 @@ use crate::typeset::{
 };
 
 use super::{
-    CachedNudgePreview, ImpositionPatch, NudgeAction, NudgeReport, Project, QuireSession,
-    TypographyPatch, TypographyPreviewReport, VolumeSettingsView,
+    CachedNudgePreview, ChapterOverridePatch, ImpositionPatch, NudgeAction, NudgeReport, Project,
+    QuireSession, TypographyPatch, TypographyPreviewReport, VolumeSettingsView,
 };
 
 fn normalized_f64_bits(v: f64) -> u64 {
@@ -421,18 +421,44 @@ fn apply_typography_patch(
     if patch.clear_chapter_overrides == Some(true) {
         next.layout.chapter_overrides.clear();
     }
-    for (nid, maybe_ov) in patch.chapter_overrides {
-        if work.find_node(nid).is_none() {
+    apply_node_overrides(
+        project,
+        work,
+        &mut next,
+        patch.chapter_overrides,
+        patch.keep_with_next_blocks,
+    )?;
+
+    // Validate candidate settings strictly BEFORE mutating live volume.
+    next.toc = next.toc.with_patch(patch.include_toc, patch.toc)?;
+    next.layout
+        .validate(Some(&work.assets), Some(&project.custom_assets))
+        .map_err(SessionError::from)?;
+
+    let will_change = next != *vol;
+    Ok((next, will_change))
+}
+
+fn apply_node_overrides(
+    project: &Project,
+    work: &Work,
+    next: &mut PhysicalBook,
+    chapter_overrides: BTreeMap<NodeId, Option<ChapterOverridePatch>>,
+    keep_with_next_blocks: BTreeMap<NodeId, Option<Vec<usize>>>,
+) -> Result<(), SessionError> {
+    if chapter_overrides.is_empty() && keep_with_next_blocks.is_empty() {
+        return Ok(());
+    }
+    let nodes = work.node_map();
+    let mut new_targets = HashSet::new();
+    for (nid, maybe_ov) in chapter_overrides {
+        if !nodes.contains_key(&nid) {
             return Err(SessionError::NodeNotFound(nid.0));
         }
         match maybe_ov {
             Some(ov_patch) => {
-                let mut merged = next
-                    .layout
-                    .chapter_overrides
-                    .get(&nid)
-                    .cloned()
-                    .unwrap_or_default();
+                let prior = next.layout.chapter_overrides.get(&nid);
+                let mut merged = prior.cloned().unwrap_or_default();
                 if let Some(ld) = ov_patch.leading_delta_pt {
                     merged.leading_delta_pt = ld;
                 }
@@ -448,6 +474,15 @@ fn apply_typography_patch(
                 if is_noop {
                     next.layout.chapter_overrides.remove(&nid);
                 } else {
+                    if prior.is_none_or(|old| {
+                        (merged.leading_delta_pt != 0.0
+                            && merged.leading_delta_pt != old.leading_delta_pt)
+                            || (merged.tracking_em != 0.0 && merged.tracking_em != old.tracking_em)
+                            || (merged.drop_cap_asset.is_some()
+                                && merged.drop_cap_asset != old.drop_cap_asset)
+                    }) {
+                        new_targets.insert(nid);
+                    }
                     next.layout.chapter_overrides.insert(nid, merged);
                 }
             }
@@ -456,8 +491,8 @@ fn apply_typography_patch(
             }
         }
     }
-    for (nid, maybe_indices) in patch.keep_with_next_blocks {
-        let Some(node) = work.find_node(nid) else {
+    for (nid, maybe_indices) in keep_with_next_blocks {
+        let Some(node) = nodes.get(&nid) else {
             return Err(SessionError::NodeNotFound(nid.0));
         };
         match maybe_indices {
@@ -486,6 +521,10 @@ fn apply_typography_patch(
                     }
                     set.insert(idx);
                 }
+                let prior = next.layout.keep_with_next_blocks.get(&nid);
+                if prior.is_none_or(|old| !set.is_subset(old)) {
+                    new_targets.insert(nid);
+                }
                 next.layout.keep_with_next_blocks.insert(nid, set);
             }
             _ => {
@@ -494,14 +533,21 @@ fn apply_typography_patch(
         }
     }
 
-    // Validate candidate settings strictly BEFORE mutating live volume.
-    next.toc = next.toc.with_patch(patch.include_toc, patch.toc)?;
-    next.layout
-        .validate(Some(&work.assets), Some(&project.custom_assets))
-        .map_err(SessionError::from)?;
-
-    let will_change = next != *vol;
-    Ok((next, will_change))
+    // Splits can leave dormant overrides behind. Allow cleanup and keep excluded
+    // chapters editable, but direct new settings to the book that prints them.
+    if !new_targets.is_empty() {
+        for other in project.volumes.iter().filter(|v| v.id != next.id) {
+            let leaves = Work::expand_node_ids_with_map(&other.node_ids, &nodes)
+                .map_err(SessionError::InvalidInput)?;
+            if let Some(id) = leaves.into_iter().find(|id| new_targets.contains(id)) {
+                return Err(SessionError::InvalidInput(format!(
+                    "node {} belongs to volume {}. Apply its overrides to that volume.",
+                    id.0, other.id
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 impl QuireSession {
@@ -620,6 +666,11 @@ impl QuireSession {
             after_pages,
         );
 
+        let structured_warnings: Vec<_> = after_est
+            .expanded_ids
+            .iter()
+            .filter_map(|&id| crate::typeset::chapter_leading_warning(&candidate.layout, id))
+            .collect();
         Ok(TypographyPreviewReport {
             volume_id,
             state_version: self.state_version,
@@ -634,6 +685,11 @@ impl QuireSession {
             estimated_spine_mm,
             estimated_signature_plan: after_plan,
             book_pages,
+            warnings: structured_warnings
+                .iter()
+                .map(|w| w.message.clone())
+                .collect(),
+            structured_warnings,
         })
     }
 
@@ -975,15 +1031,16 @@ impl QuireSession {
             }
 
             let before = self.compile_and_inspect(volume_id)?;
-            let is_same_page = self
+            let layout = &self
                 .project()?
                 .volume(volume_id)
                 .ok_or(SessionError::VolumeNotFound(volume_id))?
-                .layout
-                .chapter_start
-                == ChapterStart::SamePage;
+                .layout;
+            let is_same_page = layout.chapter_start == ChapterStart::SamePage;
 
-            // Validated range equals used range (zero silent clamp).
+            // Never propose a reduction past solid leading, even after rounding a nudge.
+            let available_lead =
+                max_leading_delta_pt.min(crate::typeset::markup::body_leading_gap_pt(layout));
             let max_lead = max_leading_delta_pt;
             let max_track = max_tracking_em;
 
@@ -1007,7 +1064,8 @@ impl QuireSession {
                         let min_lead = 0.12_f64.min(max_lead);
                         let needed_lead = raw_lead.clamp(min_lead, max_lead);
                         let f = (needed_lead / max_lead).clamp(0.25, 1.0);
-                        (-((needed_lead * 100.0).round() / 100.0), f)
+                        let rounded = (needed_lead * 100.0).round() / 100.0;
+                        (-rounded.min(available_lead), f)
                     } else {
                         (0.0, (raw_lead / 0.5).clamp(0.25, 1.0))
                     };

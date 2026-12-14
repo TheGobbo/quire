@@ -851,6 +851,7 @@
   "warn.chapterFolioOverlap": "« {sample} » chevauche le numéro de page. Réduisez le titre ou remontez-le.",
   "errors.textOutsideTrim": "Une partie du texte serait coupée. Vérifiez la mise en page dans l’inspecteur.",
   "preflight.titleClipped": "Du texte serait coupé",
+  "warn.chapterLeadingLimited": "Interligne porté à {effective} pt. La valeur de {requested} pt est inférieure au corps du texte.",
   "warn.sewingMarksOmitted": "Repères de couture omis. Ajustez le retrait, le nombre de stations ou la largeur du ruban pour espacer les trous.",
   "warn.pagesScaledTo": "Les pages ({page}) dépassent {cell} et ont été réduites à {pct} %.",
   "warn.pagesWillScale": "Les pages ({page}) dépassent {cell} et seront réduites pour tenir.",

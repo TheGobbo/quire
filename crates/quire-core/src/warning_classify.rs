@@ -209,6 +209,11 @@ pub enum WarningDetail {
         title_height_mm: f64,
         sink_mm: f64,
     },
+    ChapterLeadingLimited {
+        node_id: u32,
+        requested_pt: f64,
+        effective_pt: f64,
+    },
     HeadingOrnamentNotFaded {
         asset_id: String,
     },
@@ -659,6 +664,7 @@ impl WarningDetail {
             | Self::PreformattedLinesExceedMeasure { .. }
             | Self::RunningHeadTruncated { .. }
             | Self::ChapterTitleExceedsSink { .. }
+            | Self::ChapterLeadingLimited { .. }
             | Self::HeadingOrnamentNotFaded { .. }
             | Self::PresetUnknownEnumValue { .. }
             | Self::DropCapCursiveSkipped
@@ -1970,6 +1976,24 @@ impl StructuredWarning {
         )
     }
 
+    pub(crate) fn chapter_leading_limited(
+        node_id: u32,
+        requested_pt: f64,
+        effective_pt: f64,
+    ) -> Self {
+        Self::new(
+            WarningCode::General,
+            format!(
+                "chapter node {node_id} requested {requested_pt:.3} pt leading. The body type sets a minimum of {effective_pt:.3} pt. Reduce the chapter adjustment or increase the book's leading."
+            ),
+            Some(WarningDetail::ChapterLeadingLimited {
+                node_id,
+                requested_pt,
+                effective_pt,
+            }),
+        )
+    }
+
     pub(crate) fn heading_ornament_not_faded(asset_id: String) -> Self {
         Self::new(
             WarningCode::General,
@@ -2802,6 +2826,7 @@ mod tests {
             ("book_rtl_text_direction_mismatch", false),
             ("chapter_heading_font_fallback", false),
             ("chapter_heading_font_missing_glyphs", false),
+            ("chapter_leading_limited", false),
             ("chapter_title_exceeds_sink", false),
             ("monospace_font_fallback", false),
             ("monospace_font_missing_glyphs", false),
@@ -3313,6 +3338,7 @@ mod tests {
             "book_rtl_text_direction_mismatch",
             "chapter_heading_font_fallback",
             "chapter_heading_font_missing_glyphs",
+            "chapter_leading_limited",
             "chapter_title_exceeds_sink",
             "monospace_font_fallback",
             "monospace_font_missing_glyphs",
