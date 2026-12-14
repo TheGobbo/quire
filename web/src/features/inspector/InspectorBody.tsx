@@ -24,6 +24,7 @@ import { type InspectorPeekItem, type InspectorTabId, useStudioShallow } from '@
 import { QBadge, QButton, QCollapsibleSection, QScrollCue, useVerticalScrollEdges } from '@/ui';
 import {
   Check,
+  Checklist,
   Copy,
   Fleuron,
   Image as ImageIcon,
@@ -31,7 +32,6 @@ import {
   PageFrame,
   Pencil,
   Play,
-  Ruler,
   SlidersHorizontal,
 } from '@/ui/icons';
 import { InspectorOverridesSection } from './InspectorOverridesSection';
@@ -617,7 +617,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
             data-testid={compileFailed ? 'inspector-compile-failed' : 'inspector-not-compiled'}
           >
             <span className={styles.stateCardIcon} aria-hidden="true">
-              <Ruler size={20} />
+              <Checklist size={20} />
             </span>
             {compileFailed ? (
               <QBadge tone="danger">{t('status.error')}</QBadge>

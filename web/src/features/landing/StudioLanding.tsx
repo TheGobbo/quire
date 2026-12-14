@@ -60,7 +60,7 @@ export function StudioLanding({ fileDragActive }: { fileDragActive: boolean }) {
       </span>
     );
   } else {
-    usageLine = tp('canvas.shelfCountBrowser', usage.count, {
+    usageLine = t('canvas.shelfCountBrowser', {
       count: usage.count,
       max: usage.maxEntries ?? usage.count,
     });
@@ -76,14 +76,12 @@ export function StudioLanding({ fileDragActive }: { fileDragActive: boolean }) {
       <div className={styles.scroll}>
         <div className={styles.stage} data-testid="welcome-stage">
           <div className={styles.head}>
-            <div className={styles.headText}>
-              <h1 className={styles.heading} id="landing-heading">
-                {t('bookshelf.heading')}
-              </h1>
-              <p className={styles.usage} data-testid="welcome-shelf-usage">
-                {usageLine}
-              </p>
-            </div>
+            <h1 className={styles.heading} id="landing-heading">
+              {t('bookshelf.heading')}
+            </h1>
+            <p className={styles.usage} data-testid="welcome-shelf-usage">
+              {usageLine}
+            </p>
             {hasHeadActions && (
               <div className={styles.actions}>
                 {model.head.formatGuide && <FormatGuide />}

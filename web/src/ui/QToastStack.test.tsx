@@ -142,6 +142,30 @@ describe('QToastStack DOM placement', () => {
     );
   });
 
+  it('clears only carried, non-actionable successes when a new dialog has no spare footer room', () => {
+    const onDismiss = vi.fn();
+    const imported = notice(1, 'Imported');
+    const actionable = { ...notice(2, 'Saved'), action: { label: 'Details', onClick: vi.fn() } };
+    const warning = { ...notice(3, 'Low resolution'), tone: 'warn' as const };
+    const render = (toasts: ToastNotice[]) => {
+      act(() => root.render(<QToastStack toasts={toasts} onDismiss={onDismiss} />));
+    };
+    render([imported, actionable, warning]);
+    setBox(document.querySelector<HTMLElement>('[data-testid="toast-stack"]')!, 500, 720, 280, 64);
+
+    const dialog = document.createElement('div');
+    dialog.setAttribute('data-q-slot', 'dialog');
+    setBox(dialog, 0, 0, 1280, 800);
+    const body = document.createElement('div');
+    body.setAttribute('data-q-dialog-body', '');
+    setBox(body, 0, 60, 1280, 740);
+    dialog.append(body);
+    document.body.append(dialog);
+    render([imported, actionable, warning]);
+    render([actionable, warning, notice(4, 'Copied')]);
+    expect(onDismiss.mock.calls).toEqual([[imported.id]]);
+  });
+
   it('lifts the toast stack above a floating canvas bar sharing horizontal columns', () => {
     const pill = document.createElement('div');
     pill.setAttribute('data-q-toast-float', '');

@@ -25,6 +25,9 @@ const SAMPLE_EPUB = buildSampleEpub({ title: SAMPLE_TITLE, chapters: 2, paragrap
 const DESKTOP = { width: 1366, height: 768 };
 const COMPACT = { width: 1024, height: 768 };
 const PHONE = { width: 390, height: 844 };
+const SMALL_PHONE = { width: 320, height: 568 };
+const NARROW_TABLET = { width: 561, height: 760 };
+const TABLET = { width: 760, height: 768 };
 
 interface AuditReport {
   clippedControls: unknown[];
@@ -32,6 +35,7 @@ interface AuditReport {
   overlappingControls: unknown[];
   occludedControls: unknown[];
   contrastIssues: unknown[];
+  offCentreControls: unknown[];
 }
 
 const auditLayout = (page: Page): Promise<AuditReport> =>
@@ -367,6 +371,8 @@ test.describe('Studio landing bookshelf', () => {
         return {
           left: s.left - r.left - root.clientLeft,
           right: r.left + root.clientLeft + root.clientWidth - s.right,
+          top: s.top - r.top,
+          bottom: r.bottom - s.bottom,
           cards: cards.map((c) => ({ height: c.height, bottom: c.bottom })),
           innerHeight: innerHeight,
         };
@@ -374,6 +380,7 @@ test.describe('Studio landing bookshelf', () => {
       const where = `${vp.width}x${vp.height}`;
       testInfo.annotations.push({ type: 'geometry', description: `${where}: ${JSON.stringify(m)}` });
       expect(Math.abs(m.left - m.right), `${where}: stage margins ${m.left}/${m.right}`).toBeLessThanOrEqual(2);
+      expect(Math.abs(m.top - m.bottom), `${where}: stage margins ${m.top}/${m.bottom}`).toBeLessThanOrEqual(2);
       expect(m.cards).toHaveLength(2);
       expect(Math.abs(m.cards[0]!.height - m.cards[1]!.height), `${where}: card heights`).toBeLessThanOrEqual(0.5);
       for (const c of m.cards) expect(c.bottom, `${where}: above the fold`).toBeLessThanOrEqual(m.innerHeight);
@@ -385,6 +392,47 @@ test.describe('Studio landing bookshelf', () => {
       .evaluateAll((els) => els.map((el) => ({ id: el.getAttribute('data-testid'), ...el.getBoundingClientRect().toJSON() })));
     expect(first!.id).toBe('welcome-import-file');
     expect(second!.y).toBeGreaterThanOrEqual(first!.y + first!.height - 1);
+  });
+
+  test('long titles and author names stay on the paper while the shelf button keeps the full title', async ({
+    page,
+  }, testInfo) => {
+    await openStudio(page, DESKTOP);
+    const title = 'A Pocket Guide to the Arts of the Bindery and the Illustrated Book';
+    const author = 'AnAuthorWithAnUnusuallyLongUnbrokenSurname';
+    await page.getByTestId('input-import-file').setInputFiles({
+      name: 'bindery.epub',
+      mimeType: 'application/epub+zip',
+      buffer: buildSampleEpub({ title, author, chapters: 1, paragraphsPerChapter: 3 }),
+    });
+    await expect(page.getByTestId('project-title')).toHaveText(title);
+    if (isNative(testInfo.project.name)) {
+      await page.getByTestId('ribbon-tab-file').click();
+      await page.getByTestId('ribbon-open-bookshelf').click();
+      await page.getByTestId('bookshelf-save-btn').click();
+      await expect(page.locator('[data-testid^="bookshelf-entry-"]')).toHaveCount(1);
+      await page.getByTestId('bookshelf-dialog').getByRole('button', { name: 'Close' }).click();
+    } else {
+      await waitForDraftSaved(page, title);
+    }
+    await page.reload();
+    const shelf = page.getByTestId('welcome-shelf-card');
+    await expect(shelf.getByRole('button', { name: title, exact: true })).toBeVisible();
+    const leaf = shelf.locator('[data-shelf-cover] > div').filter({ hasText: title });
+    await expect(leaf).toBeVisible();
+    for (const viewport of [DESKTOP, TABLET, SMALL_PHONE]) {
+      await page.setViewportSize(viewport);
+      const outside = await leaf.evaluate((paper) =>
+        [paper, ...paper.children]
+          .filter((el) => {
+            const bounds = el.parentElement!.getBoundingClientRect();
+            const r = el.getBoundingClientRect();
+            return r.top < bounds.top || r.bottom > bounds.bottom || r.left < bounds.left || r.right > bounds.right;
+          })
+          .map((el) => el.textContent),
+      );
+      expect(outside, `cover at ${viewport.width}px`).toEqual([]);
+    }
   });
 
   test('shelf cells and covers share one geometry in every shelf state and width', async ({ page }, testInfo) => {
@@ -444,21 +492,26 @@ test.describe('Studio landing bookshelf', () => {
   test('a recovered draft shows in its bar once and not again in the grid', async ({ page }, testInfo) => {
     test.skip(!isNative(testInfo.project.name), 'Only Local Native surfaces an unsaved draft as a recovery bar');
     await openStudio(page, DESKTOP);
+    const title = 'FortyThousandLeaguesUnderTheSeaOrTheTalesOfALonelySailorInTheWrongBoat';
     await page.getByTestId('input-import-file').setInputFiles({
       name: 'unsaved.epub',
       mimeType: 'application/epub+zip',
-      buffer: SAMPLE_EPUB,
+      buffer: buildSampleEpub({ title, chapters: 1, paragraphsPerChapter: 3 }),
     });
-    await expect(page.getByTestId('project-title')).toHaveText(SAMPLE_TITLE, { timeout: 30_000 });
-    await waitForDraftSaved(page, SAMPLE_TITLE);
+    await expect(page.getByTestId('project-title')).toHaveText(title, { timeout: 30_000 });
+    await waitForDraftSaved(page, title);
     await page.reload();
 
     await expect(page.getByTestId('draft-recovery-banner')).toHaveCount(1);
     await expect(page.getByTestId('btn-restore-draft')).toBeVisible();
     await expect(page.getByTestId('btn-discard-draft')).toBeVisible();
-    await expect(page.locator('[data-testid^="welcome-shelf-open-"]').filter({ hasText: SAMPLE_TITLE })).toHaveCount(0);
+    await expect(page.locator('[data-testid^="welcome-shelf-open-"]').filter({ hasText: title })).toHaveCount(0);
     await expectNoDuplicateTitles(page, 'recovered draft');
     await expectNoOpenProjectCopy(page, 'recovered draft');
+    await page.setViewportSize(SMALL_PHONE);
+    const recovered = page.locator('#landing-recovery-title');
+    await expect(recovered).toHaveText(title);
+    expect(await recovered.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
   });
 
   test('the empty shell never offers Open project or Open .quire', async ({ page }, testInfo) => {
@@ -488,12 +541,27 @@ test.describe('Studio landing bookshelf', () => {
       expect(name, `${where} ${testId}: name contains "${visible}"`).toContain(visible);
     };
 
+    const expectTutorialFits = async (locale: string) => {
+      for (const viewport of [SMALL_PHONE, NARROW_TABLET, TABLET, COMPACT]) {
+        await page.setViewportSize(viewport);
+        const clipped = await page.getByTestId('welcome-tutorial-card').evaluate((card) =>
+          [...card.querySelectorAll<HTMLElement>('span, p, button')]
+            .filter((el) => el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1)
+            .map((el) => el.textContent),
+        );
+        expect(clipped, `${locale}: tutorial text at ${viewport.width}px`).toEqual([]);
+      }
+    };
+
     await openStudio(page, DESKTOP);
     for (const locale of ['en', 'de', 'fr', 'pt-BR', 'es']) {
       await page.evaluate((l) => window.localStorage.setItem('quire.locale', l), locale);
       await page.reload();
       await expect(page.getByTestId('welcome-format-guide-toggle')).toBeVisible();
       await expectNameHoldsText('welcome-format-guide-toggle', locale);
+      const picker = page.getByTestId('input-import-file');
+      await expect(page.getByTestId('welcome-import-file')).toHaveAccessibleName((await picker.getAttribute('aria-label'))!);
+      await expectTutorialFits(locale);
     }
     await page.evaluate(() => window.localStorage.removeItem('quire.locale'));
 
@@ -512,6 +580,7 @@ test.describe('Studio landing bookshelf', () => {
       await writeTutorialRecord(page, { bookId: ids[0]!, step: 3, status: 'active' });
       await expectNameHoldsText('welcome-tutorial-resume', locale);
       await expectNameHoldsText('welcome-tutorial-restart', locale);
+      await expectTutorialFits(locale);
     }
   });
 
@@ -649,15 +718,18 @@ test.describe('Studio landing bookshelf', () => {
       expect(report.overlappingControls, `${where}: overlaps`).toEqual([]);
       expect(report.occludedControls, `${where}: occluded`).toEqual([]);
       expect(report.contrastIssues, `${where}: contrast`).toEqual([]);
+      expect(report.offCentreControls, `${where}: alignment`).toEqual([]);
     };
     await openStudio(page, DESKTOP);
-    for (const vp of [DESKTOP, PHONE]) {
+    const viewports = [DESKTOP, TABLET, NARROW_TABLET, PHONE, SMALL_PHONE];
+    for (const vp of viewports) {
       await page.setViewportSize(vp);
       await expectClean(`first visit @ ${vp.width}`);
+      await expect(page.getByTestId('welcome-tutorial-book')).toBeInViewport({ ratio: 1 });
     }
     await page.setViewportSize(DESKTOP);
     await seedShelf(page, testInfo.project.name, 2);
-    for (const vp of [DESKTOP, PHONE]) {
+    for (const vp of viewports) {
       await page.setViewportSize(vp);
       await expectClean(`shelf @ ${vp.width}`);
     }

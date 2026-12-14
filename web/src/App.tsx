@@ -300,7 +300,15 @@ function CanvasArea() {
     tutorialActive: s.tutorialStep !== null,
   }));
   const [dismissedCjkHintKey, setDismissedCjkHintKey] = useState<string | null>(null);
-  const isCompactReview = useMediaQuery('(max-width: 720px)');
+  const rulesInDrawer = useMediaQuery('(max-width: 720px)');
+  // Stacking needs space for both panels below the ribbon. In short landscape they fit side by side.
+  const shortWindow = useMediaQuery('(max-height: 599px)');
+  const narrowWindow = useMediaQuery('(max-width: 479px)');
+  const stackReview = rulesInDrawer && (!shortWindow || narrowWindow);
+  // Pixel minimums can consume the whole workspace after rotating a short phone.
+  const compactSplit = rulesInDrawer && shortWindow;
+  const reviewMin = stackReview ? (compactSplit ? 44 : '200px') : '260px';
+  const textMin = compactSplit ? 40 : stackReview ? '180px' : '260px';
   const showEditReview = canEditText && canvasView === 'edit' && rightToolPanel !== null;
   const showSplitEditReview = showEditReview && !isPhone;
 
@@ -354,8 +362,8 @@ function CanvasArea() {
   return (
     <div className={styles.canvasHost}>
       <QSplitPane
-        orientation={isCompactReview ? 'vertical' : 'horizontal'}
-        autoSaveId={showSplitEditReview && !isCompactReview ? 'quire-edit-review-split-v1' : undefined}
+        orientation={stackReview ? 'vertical' : 'horizontal'}
+        autoSaveId={showSplitEditReview && !stackReview ? 'quire-edit-review-split-v1' : undefined}
         ariaLabel={t('edit.resizeReview')}
         className={styles.mainSplit}
       >
@@ -363,26 +371,26 @@ function CanvasArea() {
           <QSplitPanel
             key="edit-review-pane"
             id="edit-review-pane"
-            defaultSize={isCompactReview ? 54 : 42}
-            minSize={isCompactReview ? '200px' : '260px'}
-            maxSize={isCompactReview ? 75 : 64}
+            defaultSize={stackReview ? 54 : compactSplit ? 50 : 42}
+            minSize={reviewMin}
+            maxSize={stackReview ? 75 : 64}
           >
             <LazySlot resetKey={rightToolPanel} onError={handleEditReviewError}>
-              <EditReviewPanel showInlineRules={isCompactReview} />
+              <EditReviewPanel rulesInDrawer={rulesInDrawer} />
             </LazySlot>
           </QSplitPanel>
         )}
         {showSplitEditReview && (
           <QSplitHandle
             key="edit-review-handle"
-            orientation={isCompactReview ? 'vertical' : 'horizontal'}
+            orientation={stackReview ? 'vertical' : 'horizontal'}
             ariaLabel={t('edit.resizeReview')}
           />
         )}
         <QSplitPanel
           key="edit-text-pane"
           id="edit-text-pane"
-          minSize={showSplitEditReview ? (isCompactReview ? '180px' : '260px') : undefined}
+          minSize={showSplitEditReview ? textMin : undefined}
         >
           <div className={styles.canvasRow}>
             {canvasColumn}

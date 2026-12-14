@@ -90,9 +90,10 @@ function renameFormDiffers(values: RenameForm, initial: RenameForm): boolean {
   );
 }
 
-/** One member row in the Group Nodes picker: a 28px (or 40px coarse) row plus its 2px gap. */
+/** Uniform member slots include a 2px gap. The narrow layout puts metadata below the title. */
 const GROUP_ROW_HEIGHT = 30;
 const COARSE_GROUP_ROW_HEIGHT = 42;
+const STACKED_GROUP_ROW_HEIGHT = 50;
 
 export interface StructureDialogActions {
   openGroup: () => void;
@@ -145,6 +146,8 @@ function GroupNodesDialog({
 }) {
   const { t } = useI18n();
   const coarsePointer = useMediaQuery('(pointer: coarse)');
+  const stacked = useMediaQuery('(max-width: 480px)');
+  const rowHeight = stacked ? STACKED_GROUP_ROW_HEIGHT : coarsePointer ? COARSE_GROUP_ROW_HEIGHT : GROUP_ROW_HEIGHT;
   const { structure, selectedNodeId, organizeGroup } = useStudioShallow((s) => ({
     structure: s.structure,
     selectedNodeId: s.selectedNodeId,
@@ -285,7 +288,7 @@ function GroupNodesDialog({
         />
       )}
 
-      <div className={styles.nodePicker}>
+      <div className={styles.nodePicker} data-stacked={stacked ? '' : undefined}>
         <div className={styles.nodePickerHead}>
           <span className={styles.optLabel}>{t('structure.groupMembers')}</span>
           <QBadge tone={groupSelectionInfo.isContiguous ? 'accent' : 'neutral'}>
@@ -312,7 +315,7 @@ function GroupNodesDialog({
         <QWindowedList
           key={activeSiblingGroup?.parentId ?? 'root'}
           items={activeSiblingGroup?.children ?? []}
-          rowHeight={coarsePointer ? COARSE_GROUP_ROW_HEIGHT : GROUP_ROW_HEIGHT}
+          rowHeight={rowHeight}
           initialIndex={groupFirstSelectedIndex}
           className={styles.nodePickerList}
           testId="group-node-picker"
@@ -690,6 +693,7 @@ const GroupMemberRow = memo(function GroupMemberRow({
       <div className={styles.nodePickerMain}>
         <QCheckbox
           label={nodeDisplayTitle(node)}
+          title={nodeDisplayTitle(node)}
           checked={checked}
           testId={`group-member-${node.id}`}
           onChange={(next) => onToggle(node.id, next)}

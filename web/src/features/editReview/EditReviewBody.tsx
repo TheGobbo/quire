@@ -94,8 +94,8 @@ interface LoadedNodePage {
 export interface EditReviewBodyProps {
   mode: 'smart' | 'find';
   onClose: () => void;
-  /** Mounts `EditRulesPane` inline above the list (for narrow/phone sheets without a docked LeftPane). */
-  showInlineRules?: boolean;
+  /** Keep the drawer opener mounted to receive focus when the drawer closes. */
+  rulesInDrawer?: boolean;
   /** Phone full-sheet layout: header is owned by `QSheet`, Rule Line drills into Rules view, row taps peek. */
   phoneMode?: boolean;
   /** When `phoneMode` is true, renders the Rules sub-view inside the sheet body while keeping the same pinned footer. */
@@ -122,7 +122,7 @@ export interface EditReviewBodyProps {
 export function EditReviewBody({
   mode,
   onClose,
-  showInlineRules = false,
+  rulesInDrawer = false,
   phoneMode = false,
   rulesView = false,
   onOpenRules,
@@ -986,11 +986,11 @@ export function EditReviewBody({
           )}
           <span className={styles.groupTitle}>{row.title}</span>
           {pageRange && <span className={styles.groupPages}>{pageRange}</span>}
-          <span className={styles.groupCount}>
+          <QBadge tone="accent" className={styles.groupCount}>
             {row.skippedInGroup > 0
               ? `${formatNumber(chapterIncluded, 0)}/${formatNumber(row.count, 0)}`
               : formatNumber(row.count, 0)}
-          </span>
+          </QBadge>
         </button>
         <QButton
           variant="ghost"
@@ -1006,7 +1006,7 @@ export function EditReviewBody({
     );
   };
 
-  // Summary line describing the active rules/query (and showing LeftPane open button when collapsed).
+  // Summary line describing the active rules or query.
   const ruleLineSummary = useMemo(() => {
     if (mode === 'smart') {
       if (editTool.activeRuleFilter !== 'all') {
@@ -1060,13 +1060,25 @@ export function EditReviewBody({
         <div className={styles.reviewHeader} data-q-slot="pane-header">
           <div className={styles.reviewHeaderTitle}>
             {mode === 'smart' ? (
-              <Quote size={15} aria-hidden="true" />
+              <Quote size={16} aria-hidden="true" />
             ) : (
-              <Replace size={15} aria-hidden="true" />
+              <Replace size={16} aria-hidden="true" />
             )}
             <h2 className={styles.reviewTitle}>{title}</h2>
           </div>
           <div className={styles.reviewHeaderActions}>
+            {(rulesInDrawer || !leftPaneOpen) && (
+              <QButton
+                variant="ghost"
+                size="xs"
+                icon={<PanelLeft size={13} />}
+                ariaLabel={t('edit.openRulesPane')}
+                title={t('edit.openRulesPane')}
+                ariaExpanded={leftPaneOpen}
+                testId="btn-edit-open-rules"
+                onClick={() => setLeftPaneOpen(true)}
+              />
+            )}
             <QButton
               variant="ghost"
               size="xs"
@@ -1102,8 +1114,6 @@ export function EditReviewBody({
         </div>
       ) : (
         <>
-          {showInlineRules && !phoneMode && <EditRulesPane mode={mode} />}
-
           {phoneMode ? (
             <button
               type="button"
@@ -1118,17 +1128,6 @@ export function EditReviewBody({
             </button>
           ) : (
             <div className={styles.reviewRuleLine}>
-              {!showInlineRules && !leftPaneOpen && (
-                <QButton
-                  variant="ghost"
-                  size="xs"
-                  icon={<PanelLeft size={13} />}
-                  ariaLabel={t('edit.openRulesPane')}
-                  title={t('edit.openRulesPane')}
-                  testId="btn-edit-open-rules"
-                  onClick={() => setLeftPaneOpen(true)}
-                />
-              )}
               <span className={styles.reviewRuleSummary} title={ruleLineSummary}>
                 {ruleLineSummary}
               </span>
@@ -1157,10 +1156,11 @@ export function EditReviewBody({
               </span>
             )}
             {textDraftCount > 0 && (
-              <button
-                type="button"
+              <QButton
+                variant="ghost"
+                size="xs"
                 className={styles.reviewDraftsBtn}
-                data-testid="edit-panel-drafts-note"
+                testId="edit-panel-drafts-note"
                 onClick={() => {
                   if (phoneMode) saveListScrollForPeek();
                   jumpToTextDraft();
@@ -1168,7 +1168,7 @@ export function EditReviewBody({
                 }}
               >
                 {tp('edit.unsavedDraftsShort', textDraftCount)}
-              </button>
+              </QButton>
             )}
           </div>
 

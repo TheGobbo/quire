@@ -874,6 +874,8 @@
 
 .optSideTab {
   position: relative;
+  display: inline-flex;
+  align-items: center;
   flex: none;
   min-height: max(var(--q-control-h-lg), var(--q-hit-min));
   padding-inline: var(--q-space-2);
@@ -947,6 +949,14 @@
   min-width: 0;
 }
 
+/* Across a vertical rail, the first tab and the section heading share a centre line. */
+@media (min-width: 1025px) {
+  .optHasRail .optSection > [data-q-slot='section-heading'] {
+    min-height: max(var(--q-control-h-lg), var(--q-hit-min));
+    align-items: center;
+  }
+}
+
 /* ---- Property sheet (aligned 128px label / 1fr control, In-the-row cut) ----------------------- */
 
 .optSheet {
@@ -992,14 +1002,17 @@
   padding-block: var(--q-space-1);
 }
 
+/* Align the label with the first action even when a note, log or result follows it. */
+.optFixedCompact .optRow:not(.optRowWide),
 .optRow:not(.optRowWide):has(> .optControl > .optWhyUnder) {
   align-items: start;
 }
 
-.optRow:not(.optRowWide):has(> .optControl > .optWhyUnder) > .optLabel {
+.optFixedCompact .optRow:not(.optRowWide) > .optLabel,
+.optRow:not(.optRowWide):has(> .optControl > :where(.optWhyUnder)) > .optLabel {
   display: flex;
   align-items: center;
-  min-height: max(var(--q-control-h), var(--q-hit-min));
+  min-height: var(--q-action-h);
 }
 
 .optLabel {
@@ -1058,7 +1071,7 @@
   min-width: 0;
 }
 
-/* A segmented control holds only Quire's own labels, which always fit a phone row whole. */
+/* A segmented control needs enough width for every label. */
 .optControl > [data-q-slot='segmented-control'] {
   min-width: max-content;
 }
@@ -1353,6 +1366,42 @@
 
   .optStage[data-low-stage] > .optFigure {
     height: auto;
+  }
+}
+
+/* In the compact dialog a second column would leave too little width for swatches,
+   translated actions and diagnostic text. Give each label and control its own line. */
+@media (max-width: 520px) {
+  .optFixedCompact .optSheet {
+    --x-label: 100%;
+    gap: var(--q-space-3);
+  }
+
+  .optFixedCompact .optRow:not(.optRowWide) {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: var(--q-space-1);
+  }
+
+  .optFixedCompact .optRow:not(.optRowWide) > .optLabel {
+    min-height: 0;
+  }
+}
+
+/* Four full labels can exceed even a stacked row inside an indented group. */
+@media (max-width: 400px) {
+  .optFixedCompact .optControl > [data-q-slot='segmented-control']:has(> :nth-child(4 of [data-q-slot='segmented-item'])) {
+    min-width: 0;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* On very narrow phones the control column alone clips translated command labels and
+   examples in text fields. Keep short number inputs and toggles beside their labels. */
+@media (max-width: 360px) {
+  .optRow:not(.optRowWide):has(> .optControl > [data-q-slot='button'], > .optControl [data-q-slot='input-field']) {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: var(--q-space-1);
   }
 }
 

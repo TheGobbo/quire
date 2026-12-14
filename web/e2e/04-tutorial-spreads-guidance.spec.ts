@@ -397,6 +397,16 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await expect(dock).toBeVisible();
     await expect(page.getByTestId('tutorial-strip')).toHaveCount(0);
     await expectRingOn(page, 'btn-smart-apply');
+    // The guide and the adjacent review pane share a header and an action row.
+    for (const ids of [
+      ['tutorial-step-button', 'btn-edit-review-close'],
+      ['tutorial-prev', 'tutorial-next', 'btn-smart-apply'],
+    ]) {
+      const boxes = await Promise.all(ids.map((id) => page.getByTestId(id).boundingBox()));
+      const centres = boxes.map((box) => box!.y + box!.height / 2);
+      expect(Math.max(...centres) - Math.min(...centres), ids.join(', ')).toBeLessThanOrEqual(0.5);
+      expect(new Set(boxes.map((box) => box!.height)).size).toBe(1);
+    }
     await page.getByTestId('btn-smart-apply').click();
     await expectTutorialStepDone(page, 2);
 
@@ -747,19 +757,25 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     expect(progress).toMatchObject({ status: 'done', step: TUTORIAL_STEP_COUNT, total: TUTORIAL_STEP_COUNT });
   });
 
-  test('Import a file on the finish card ends the tutorial and opens the picked book', async ({ page }) => {
+  test('Open File on the finish card ends the tutorial and uses the same picker as the ribbon', async ({ page }) => {
     test.setTimeout(180_000);
     await openTutorialBook(page, { width: 1366, height: 768 });
     await jumpToStep(page, TUTORIAL_STEP_COUNT);
     await page.getByTestId('tutorial-next').click();
     await expect(page.getByTestId('tutorial-finish')).toBeVisible();
 
-    const chooser = page.waitForEvent('filechooser');
-    await page.getByTestId('tutorial-finish-import').click();
+    const input = page.getByTestId('input-import-file');
+    const open = page.getByTestId('tutorial-finish-import');
+    await expect(open).toHaveAccessibleName((await input.getAttribute('aria-label'))!);
+    const pick = page.waitForEvent('filechooser');
+    await open.click();
+    const chooser = await pick;
+    expect(chooser.isMultiple()).toBe(true);
+    expect(await chooser.element().getAttribute('accept')).toEqual(await input.getAttribute('accept'));
     await expect(page.locator(TUTORIAL_GUIDE_SURFACES)).toHaveCount(0);
     const progress = await page.evaluate(() => JSON.parse(window.localStorage.getItem('quire.tutorial') ?? 'null'));
     expect(progress).toMatchObject({ status: 'done', step: TUTORIAL_STEP_COUNT });
-    await (await chooser).setFiles({
+    await chooser.setFiles({
       name: 'after-tutorial.epub',
       mimeType: 'application/epub+zip',
       buffer: buildSampleEpub({ title: 'After the Tutorial', chapters: 2, paragraphsPerChapter: 3 }),

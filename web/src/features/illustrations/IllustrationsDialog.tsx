@@ -399,7 +399,7 @@ export function IllustrationsDialog() {
         testId="images-dialog"
         footer={
           <QButton
-            variant="primary"
+            variant="secondary"
             size="sm"
             dialogDismiss
             testId="images-close"

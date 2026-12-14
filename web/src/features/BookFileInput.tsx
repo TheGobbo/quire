@@ -3,8 +3,8 @@ import { useI18n } from '@/i18n';
 import { IMPORT_ACCEPT } from '@/state/store/helpers';
 import { useStudioSelector } from '@/state/studioStore';
 
-/** The landing card and File ribbon accept the same books and use the same drop workflow. */
-export function BookFileInput({ ref }: { ref: Ref<HTMLInputElement> }) {
+/** All Open File actions accept the same books and use the same drop workflow. */
+export function BookFileInput({ ref, testId = 'input-import-file' }: { ref: Ref<HTMLInputElement>; testId?: string }) {
   const { t } = useI18n();
   const importDroppedFiles = useStudioSelector((s) => s.importDroppedFiles);
   return (
@@ -16,7 +16,7 @@ export function BookFileInput({ ref }: { ref: Ref<HTMLInputElement> }) {
       tabIndex={-1}
       aria-label={t('file.openFile')}
       className="q-sr-only"
-      data-testid="input-import-file"
+      data-testid={testId}
       onChange={(e) => {
         const files = e.target.files;
         if (files?.length) void importDroppedFiles(files);

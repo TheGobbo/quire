@@ -328,3 +328,37 @@ test.describe('Large book chapter tree', () => {
     await expectWindowed(page, 'folders scrolled to the end');
   });
 });
+
+test.describe('Group Nodes on touch screens', () => {
+  test.use({ hasTouch: true });
+
+  test('the focused chapter stays in view when member rows change height', async ({ page }) => {
+    await openStudio(page, { width: 390, height: 844 });
+    const title = 'Forty Folios';
+    const book = buildSampleEpub({ title, chapters: 40, paragraphsPerChapter: 1 });
+    await importEpubFromWelcome(page, 'forty.epub', book, title);
+    await page.getByTestId('ribbon-tab-structure').tap();
+    await page.getByTestId('ribbon-group-nodes').tap();
+    const picker = page.getByTestId('group-node-picker');
+    const rows = picker.getByRole('checkbox');
+    await expect(rows.nth(1)).toBeVisible();
+    const pitch = () => rows.evaluateAll(([a, b]) => b.getBoundingClientRect().top - a.getBoundingClientRect().top);
+    const stacked = await pitch();
+
+    // Near the middle the old pixel offset would hide the focused row. At the end
+    // it would be past the new list height and unmount the entire window.
+    for (const chapter of [14, 40]) {
+      await picker.evaluate((el, top) => { el.scrollTop = top; }, (chapter - 1) * stacked);
+      const member = picker.getByRole('checkbox', { name: new RegExp('^Chapter ' + chapter + ':') });
+      await expect(member).toBeInViewport();
+      await member.focus();
+      for (const width of [500, 390]) {
+        await page.setViewportSize({ width, height: 844 });
+        if (width === 500) await expect.poll(pitch).toBeLessThan(stacked);
+        else await expect.poll(pitch).toBe(stacked);
+        await expect(member).toBeFocused();
+        await expect(member).toBeInViewport({ ratio: 1 });
+      }
+    }
+  });
+});

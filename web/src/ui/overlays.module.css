@@ -774,9 +774,14 @@
     padding-inline: 12px 6px;
   }
 
+  .dialogWide .dialogBody,
+  .dialogXl .dialogBody {
+    padding-inline: var(--q-space-3);
+  }
+
   .dialogWide .dialogBodyFill,
   .dialogXl .dialogBodyFill {
-    padding: 10px 12px;
+    padding-block: 10px;
   }
 
   .dialogWide .dialogTitle,

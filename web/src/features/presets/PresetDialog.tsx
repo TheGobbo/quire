@@ -239,7 +239,7 @@ export function PresetDialog() {
               testId="preset-export-submit"
               onClick={() => void handleExport()}
             >
-              {t('preset.exportSubmit')}
+              {t('common.download')}
             </QButton>
           ) : (
             <QButton
@@ -251,7 +251,7 @@ export function PresetDialog() {
               testId="preset-apply-submit"
               onClick={() => void handleApply()}
             >
-              {t('preset.applySubmit')}
+              {t('common.apply')}
             </QButton>
           )}
         </div>

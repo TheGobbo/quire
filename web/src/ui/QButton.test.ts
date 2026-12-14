@@ -51,3 +51,15 @@ describe('a button that reserves the busy spinner slot keeps its label centred',
     expect(/^<button[^>]*><svg><\/svg>Apply<\/button>$/.test(html)).toBe(true);
   });
 });
+
+describe('button links', () => {
+  it('opens external references in an isolated tab only when requested', () => {
+    const href = 'https://example.org/';
+    const link = (newTab: boolean) =>
+      renderToStaticMarkup(createElement(QButton, { href, newTab }, 'Reference'));
+    expect(link(true)).toContain('target="_blank"');
+    expect(link(true)).toContain('rel="noopener noreferrer"');
+    expect(link(false)).not.toMatch(/ (target|rel)=/);
+    expect(renderToStaticMarkup(createElement(QButton, { newTab: true }, 'Save'))).not.toMatch(/ (target|rel)=/);
+  });
+});

@@ -339,9 +339,10 @@ describe('humanizeError', () => {
         expectLocalized(new QuireError('reworded rejection', code, { reason }), (t) => t(key));
       }
     }
-    expect(
-      humanizeError(new QuireError('x', 'invalid_input', { reason: 'quire_as_source' }), en.t).message,
-    ).toContain('Open .quire');
+    const archive = new QuireError('x', 'invalid_input', { reason: 'quire_as_source' });
+    for (const { code, tr } of ALL) {
+      expect(humanizeError(archive, tr.t).message, code).toContain(tr.t('file.openFile'));
+    }
     expectLocalized(
       new QuireError('reworded', 'invalid_input', { reason: 'combine_too_many_files', limit: 200 }),
       (t) => t('errors.combineTooManyFiles', { max: 200 }),

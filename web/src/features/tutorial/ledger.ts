@@ -189,7 +189,7 @@ export function rowLabel(
   return { key: row.label, text };
 }
 
-const FINISH_KEYS = ['tutorial.finish.title', 'tutorial.finish.done', 'tutorial.finish.importFile'];
+const FINISH_KEYS = ['tutorial.finish.title', 'tutorial.finish.done', 'file.openFile'];
 
 /**
  * Names no concept before the step that teaches it, in any locale. A step may name its own

@@ -433,7 +433,7 @@ export function SettingsDialog() {
         />
         <QButton
           variant="secondary"
-          size="xs"
+          size="sm"
           icon={<Upload size={12} />}
           busy={themeBusy}
           title={t('settings.themeUploadTip')}
@@ -444,7 +444,7 @@ export function SettingsDialog() {
         </QButton>
         <QButton
           variant="ghost"
-          size="xs"
+          size="sm"
           icon={<Download size={12} />}
           title={t('settings.themeTemplateTip')}
           testId="settings-download-theme-template"
@@ -455,7 +455,7 @@ export function SettingsDialog() {
         {runtime?.customThemeCssPresent && (
           <QButton
             variant="ghost"
-            size="xs"
+            size="sm"
             icon={<Trash2 size={12} />}
             disabled={themeBusy}
             title={t('settings.themeResetTip')}
@@ -491,7 +491,7 @@ export function SettingsDialog() {
     <div className={styles.actionsRow}>
       <QButton
         variant="ghost"
-        size="xs"
+        size="sm"
         testId="settings-copy-mcp-url"
         icon={copiedKey === 'url' ? <Check size={12} /> : <Copy size={12} />}
         onClick={() => void copyText('url', mcpUrl)}
@@ -500,7 +500,7 @@ export function SettingsDialog() {
       </QButton>
       <QButton
         variant="secondary"
-        size="xs"
+        size="sm"
         testId="settings-copy-mcp-snippet"
         icon={copiedKey === provider ? <Check size={12} /> : <Copy size={12} />}
         onClick={() => void copyText(provider, mcpSnippetFor(provider))}
@@ -531,42 +531,38 @@ export function SettingsDialog() {
     </div>
   );
 
-  const renderDiagnosticsActions = () => (
-    <div className={styles.diagActionsGrid}>
-      <QButton
-        variant="secondary"
-        size="xs"
-        testId="settings-copy-report"
-        icon={copiedKey === 'report' ? <Check size={13} /> : <Copy size={13} />}
-        onClick={() => void handleCopyReport()}
-      >
-        {t('settings.copyReport')}
-      </QButton>
-      <QButton
-        variant="secondary"
-        size="xs"
-        testId="settings-save-report"
-        icon={<Download size={13} />}
-        onClick={() => void handleSaveReport()}
-      >
-        {t('settings.saveReport')}
-      </QButton>
-      <QButton
-        variant="secondary"
-        size="xs"
-        testId="settings-github-issues"
-        title={t('settings.reportOnGithubTip')}
-        icon={<ExternalLink size={13} />}
-        className={styles.diagGithubBtn}
-        onClick={handleReportOnGithub}
-      >
-        {t('settings.reportOnGithub')}
-      </QButton>
-    </div>
-  );
-
-  const renderDiagnosticsLog = () => (
-    <>
+  const renderDiagnostics = () => (
+    <div className={styles.stack}>
+      <div className={styles.diagActionsGrid}>
+        <QButton
+          variant="secondary"
+          size="sm"
+          testId="settings-copy-report"
+          icon={copiedKey === 'report' ? <Check size={13} /> : <Copy size={13} />}
+          onClick={() => void handleCopyReport()}
+        >
+          {t('settings.copyReport')}
+        </QButton>
+        <QButton
+          variant="secondary"
+          size="sm"
+          testId="settings-save-report"
+          icon={<Download size={13} />}
+          onClick={() => void handleSaveReport()}
+        >
+          {t('settings.saveReport')}
+        </QButton>
+        <QButton
+          variant="secondary"
+          size="sm"
+          testId="settings-github-issues"
+          title={t('settings.reportOnGithubTip')}
+          icon={<ExternalLink size={13} />}
+          onClick={handleReportOnGithub}
+        >
+          {t('settings.reportOnGithub')}
+        </QButton>
+      </div>
       <div className={styles.metaText}>{t('settings.diagnosticsHint')}</div>
       <div className={styles.metaText}>
         {problemLog.length > 0
@@ -585,14 +581,14 @@ export function SettingsDialog() {
               <strong>{p.message}</strong>
               <details open={p.rawIsCause}>
                 <summary>{t('settings.diagnosticsEngineText')}</summary>
-                <pre className={`${styles.codeBlock} ${styles.codeBlockWrap}`}>{p.raw}</pre>
+                <pre className={styles.codeBlock}>{p.raw}</pre>
               </details>
             </div>
           ))}
           <div className={styles.actionsRow}>
             <QButton
               variant="ghost"
-              size="xs"
+              size="sm"
               icon={<Trash2 size={13} />}
               testId="settings-clear-problems"
               onClick={clearProblemLog}
@@ -601,7 +597,7 @@ export function SettingsDialog() {
             </QButton>
             <QButton
               variant="ghost"
-              size="xs"
+              size="sm"
               icon={<Trash2 size={13} />}
               disabled={clearingTraces}
               title={t('settings.clearTracesTip')}
@@ -617,7 +613,7 @@ export function SettingsDialog() {
         <div className={styles.actionsRow}>
           <QButton
             variant="ghost"
-            size="xs"
+            size="sm"
             icon={<Trash2 size={13} />}
             disabled={clearingTraces}
             title={t('settings.clearTracesTip')}
@@ -628,7 +624,7 @@ export function SettingsDialog() {
           </QButton>
         </div>
       )}
-    </>
+    </div>
   );
 
   const renderRuntime = () => (
@@ -639,7 +635,7 @@ export function SettingsDialog() {
       {!isNative && (
         <QButton
           variant="secondary"
-          size="xs"
+          size="sm"
           icon={<Download size={13} />}
           onClick={openDownloadView}
         >
@@ -674,7 +670,7 @@ export function SettingsDialog() {
                   latest: updateState.manifest.version,
                 })}
           </span>
-          <QButton variant="primary" size="xs" onClick={openDownloadView}>
+          <QButton variant="primary" size="sm" onClick={openDownloadView}>
             {t('common.download')}
           </QButton>
         </div>
@@ -698,7 +694,7 @@ export function SettingsDialog() {
         </span>
         <QButton
           variant="secondary"
-          size="xs"
+          size="sm"
           disabled={checking}
           testId="settings-check-updates"
           icon={<RefreshCw size={13} />}
@@ -721,8 +717,7 @@ export function SettingsDialog() {
     renderCustomTheme,
     renderMcpActions,
     renderMcpSnippet,
-    renderDiagnosticsActions,
-    renderDiagnosticsLog,
+    renderDiagnostics,
     renderVersion,
   });
 

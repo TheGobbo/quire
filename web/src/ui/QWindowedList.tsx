@@ -81,7 +81,13 @@ export function QWindowedList<T>({
   };
 
   const [initialTop] = useState(() => offsetFor(Math.max(0, initialIndex)));
-  const [scrollTop, setScrollTop] = useState(initialTop);
+  // Store a fractional row for uniform lists. A responsive pitch change must render
+  // the same rows immediately, before a layout effect can restore the scroll box.
+  const unit = !getRowHeight && Number.isFinite(rowHeight) && rowHeight > 0 ? rowHeight : 1;
+  const unitRef = useRef(unit);
+  const atEndRef = useRef(false);
+  const [position, setPosition] = useState(initialTop / unit);
+  const scrollTop = position * unit;
   const [height, setHeight] = useState(initialHeight);
   const scrollRafRef = useRef<number | null>(null);
 
@@ -95,14 +101,20 @@ export function QWindowedList<T>({
     [],
   );
 
+  const readScroll = useCallback((el: HTMLElement) => {
+    const top = el.scrollTop;
+    atEndRef.current = top > 0 && top + el.clientHeight >= el.scrollHeight - 1;
+    setPosition(top / unitRef.current);
+  }, []);
+
   const handleScroll = useCallback(() => {
     if (scrollRafRef.current !== null) return;
     scrollRafRef.current = window.requestAnimationFrame(() => {
       scrollRafRef.current = null;
       const el = ref.current;
-      if (el) setScrollTop(el.scrollTop);
+      if (el) readScroll(el);
     });
-  }, []);
+  }, [readScroll]);
 
   useLayoutEffect(() => {
     const el = ref.current;
@@ -112,6 +124,22 @@ export function QWindowedList<T>({
     observer.observe(el);
     return () => observer.disconnect();
   }, [initialTop]);
+
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el || unitRef.current === unit) return;
+    unitRef.current = unit;
+    el.scrollTop = atEndRef.current ? el.scrollHeight : scrollTop;
+
+    // When rows grow, the last visible control can fall below the new window.
+    const focused = document.activeElement;
+    if (focused && el.contains(focused)) {
+      const view = el.getBoundingClientRect();
+      const control = focused.getBoundingClientRect();
+      if (control.top < view.top) el.scrollTop += control.top - view.top;
+      else if (control.bottom > view.bottom) el.scrollTop += control.bottom - view.bottom;
+    }
+  }, [scrollTop, unit]);
 
   useImperativeHandle(
     listRef,
@@ -143,11 +171,11 @@ export function QWindowedList<T>({
           scrollRafRef.current = null;
         }
         el.scrollTop = nextTop;
-        setScrollTop(el.scrollTop);
+        readScroll(el);
       },
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [items.length, offsets, rowHeight, height],
+    [items.length, offsets, rowHeight, height, readScroll],
   );
 
   const { visibleFirst, visibleLast, first, last } = windowRange(offsets, scrollTop, height, overscan);

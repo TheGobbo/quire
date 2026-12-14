@@ -81,7 +81,8 @@ export function Ribbon() {
     activeVolumeId,
     capabilities,
     ribbonTab,
-    ribbonCollapsed,
+    ribbonCollapsed: foldedByUser,
+    editing,
     ribbonSheetOpen,
     diagnostics,
     imposedOutput,
@@ -102,6 +103,7 @@ export function Ribbon() {
     capabilities: s.capabilities,
     ribbonTab: s.ribbonTab,
     ribbonCollapsed: s.ribbonCollapsed,
+    editing: s.canvasView === 'edit' && (s.editFindBarOpen || s.rightToolPanel !== null),
     ribbonSheetOpen: s.ribbonSheetOpen,
     diagnostics: s.diagnostics,
     imposedOutput: s.imposedOutput,
@@ -127,6 +129,12 @@ export function Ribbon() {
   const phoneJustSwitched = useRef(false);
   const compactTabs = useMediaQuery('(max-width: 560px)');
   const isPhone = usePhoneLayout();
+  // Leave room for both search rows and the manuscript in short landscape windows.
+  // A tab click can reveal the ribbon without saving this temporary fold as a preference.
+  const shortEditor = useMediaQuery('(max-height: 409px)') && editing;
+  const [revealed, setRevealed] = useState(false);
+  if (revealed && !shortEditor) setRevealed(false);
+  const ribbonCollapsed = foldedByUser || (shortEditor && !revealed);
   const ribbonPanelsRef = useRef<HTMLDivElement | null>(null);
 
   // Shell-mounted file inputs and Structure dialogs so closing a phone tab sheet never drops a pick or dialog.
@@ -398,7 +406,8 @@ export function Ribbon() {
                     }
                     if (clickCount > 1) return;
                     gestureExpanded.current = ribbonCollapsed;
-                    if (ribbonCollapsed) setRibbonCollapsed(false);
+                    if (shortEditor) setRevealed(true);
+                    if (foldedByUser) setRibbonCollapsed(false);
                   }}
                   onDoubleClick={() => {
                     if (disabled || isPhone) return;

@@ -45,8 +45,7 @@ export interface SettingsDialogBuilderContext {
   renderCustomTheme: () => ReactNode;
   renderMcpActions: (values: SettingsDialogValues) => ReactNode;
   renderMcpSnippet: (values: SettingsDialogValues) => ReactNode;
-  renderDiagnosticsActions: () => ReactNode;
-  renderDiagnosticsLog: () => ReactNode;
+  renderDiagnostics: () => ReactNode;
   /** The installed version, Check for Updates, and the result of the last check. */
   renderVersion: () => ReactNode;
 }
@@ -191,17 +190,11 @@ export function buildSettingsDialogSections(ctx: SettingsDialogBuilderContext): 
           render: ctx.renderVersion,
         },
         {
-          id: 'diagnosticsActions',
+          id: 'diagnostics',
           label: t('settings.diagnostics'),
           control: 'custom',
           testId: 'settings-copy-report',
-          render: ctx.renderDiagnosticsActions,
-        },
-        {
-          id: 'diagnosticsLog',
-          control: 'custom',
-          wide: true,
-          render: ctx.renderDiagnosticsLog,
+          render: ctx.renderDiagnostics,
         },
       ],
     },

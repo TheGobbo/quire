@@ -1,9 +1,8 @@
-import { Quote, Replace } from '@/ui/icons';
 import { useMemo } from 'react';
 import type { SmartRule } from '@/client/types';
 import { useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
-import { QCheckbox, QInput, QSectionHeading } from '@/ui';
+import { QCheckbox, QInput } from '@/ui';
 import { canLimitToChapter, formatRulePair, SMART_RULES, visibleWhitespace } from './editReviewModel';
 import { FindOptionsBar } from './FindOptionsBar';
 import styles from './EditReview.module.css';
@@ -35,8 +34,7 @@ export function EditRulesPane({ mode }: { mode: 'smart' | 'find' }) {
     const activeIncluded = Math.max(0, totalSmart - editTool.skippedKeys.length);
 
     return (
-      <section className={styles.rulesPane} aria-label={t('edit.rulesHeading')} data-testid="edit-rules-pane">
-        <QSectionHeading icon={<Quote size={13} />} label={t('edit.rulesHeading')} />
+      <section className={styles.rulesPane} aria-label={t('edit.rulesHeading')} data-q-slot="edit-rules" data-testid="edit-rules-pane">
         <div className={styles.rulesScroll}>
           <div
             className={`${styles.ruleRow} ${editTool.activeRuleFilter === 'all' ? styles.ruleRowActive : ''}`}
@@ -56,7 +54,6 @@ export function EditRulesPane({ mode }: { mode: 'smart' | 'find' }) {
                 }}
               />
             </span>
-            <span />
             <span className={styles.ruleCount}>
               {hasSkipped
                 ? `${formatNumber(activeIncluded, 0)}/${formatNumber(totalSmart, 0)}`
@@ -140,8 +137,7 @@ export function EditRulesPane({ mode }: { mode: 'smart' | 'find' }) {
   }
 
   return (
-    <section className={styles.rulesPane} aria-label={t('edit.findReplace')} data-testid="edit-rules-pane">
-      <QSectionHeading icon={<Replace size={13} />} label={t('edit.findReplace')} />
+    <section className={styles.rulesPane} aria-label={t('edit.findReplace')} data-q-slot="edit-rules" data-testid="edit-rules-pane">
       <div className={styles.findRuleCard}>
         <div
           className={styles.findPreviewRow}

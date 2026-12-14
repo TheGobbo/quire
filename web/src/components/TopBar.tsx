@@ -206,9 +206,11 @@ export function CanvasViewSwitch() {
       }
 
       wrap.removeAttribute('data-view-words');
-      const others = Array.from(bar.querySelectorAll<HTMLElement>('button, [role="tab"]')).filter(
-        (el) => !wrap.contains(el) && el.getClientRects().length > 0,
-      );
+      // Optional view labels only spend spare space. In a wrapped header the title
+      // can otherwise shrink to its padding before the label fit check notices.
+      const others = Array.from(
+        bar.querySelectorAll<HTMLElement>(`button, [role="tab"], .${styles.projectTitle}`),
+      ).filter((el) => !wrap.contains(el) && el.getClientRects().length > 0);
       const baselineHeight = bar.clientHeight;
       const baselineWidths = others.map((el) => el.getBoundingClientRect().width);
 
