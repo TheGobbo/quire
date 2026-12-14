@@ -569,6 +569,20 @@ fn fragment_anchor_in_a_table_moves_the_whole_table_to_its_section() {
 }
 
 #[test]
+fn stray_ends_after_a_plate_preserve_the_plate_and_following_prose() {
+    let png = base64::engine::general_purpose::STANDARD.encode(MINIMAL_PNG_BYTES);
+    for stray in ["</h1>", "</span>", "</h3></strong>"] {
+        let blocks = import_chapter_blocks(&format!(
+            r#"<img src="data:image/png;base64,{png}" alt="Plate"/>{stray}<p>After</p>"#
+        ));
+        assert!(
+            matches!(&blocks[..], [Block::Image { alt, .. }, tail] if alt == "Plate" && tail.plain_text() == "After"),
+            "{stray}: {blocks:?}"
+        );
+    }
+}
+
+#[test]
 fn heading_images_keep_source_order_and_follow_their_heading_across_splits() {
     let png = base64::engine::general_purpose::STANDARD.encode(MINIMAL_PNG_BYTES);
     let img = |alt: &str| format!(r#"<img src="data:image/png;base64,{png}" alt="{alt}"/>"#);

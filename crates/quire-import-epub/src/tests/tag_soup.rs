@@ -75,9 +75,8 @@ const OPENABLE: &[(&str, &str)] = &[
 /// Parts that open only inside their own parent.
 const PARTS: &[&str] = &["tbody", "tr", "td", "caption", "dt", "dd"];
 
-/// Open elements the XML reader must still hold when the chapter ends, for `</body></html>`.
-/// The reader pops one element per end tag whatever its name, and an end tag with nothing left
-/// to pop fails the whole import.
+/// Reserve slots for `</body></html>` in the XML reader. The generator can leave other
+/// elements open inside the body, so these end tags need not match the current HTML element.
 const RESERVED_DEPTH: usize = 2;
 
 struct Writer<'r> {
