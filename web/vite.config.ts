@@ -576,6 +576,17 @@ export default defineConfig({
   },
   plugins: [
     react(),
+    {
+      name: 'quire-pdf-decoder-licenses',
+      apply: 'build',
+      buildStart() {
+        const files = ['LICENSE_JBIG2', 'LICENSE_PDFJS_JBIG2', 'LICENSE_OPENJPEG', 'LICENSE_PDFJS_OPENJPEG'];
+        const notices = files.map((file) =>
+          fs.readFileSync(path.join(__dirname, 'node_modules/pdfjs-dist/wasm', file), 'utf8'),
+        );
+        this.emitFile({ type: 'asset', fileName: 'pdf-decoder-licenses.txt', source: notices.join('\n') });
+      },
+    },
     quireSpaRoutesPlugin(),
     quireHtmlPalettePlugin(),
     quireLandingGithubLinkPlugin(workspace.repository),

@@ -328,7 +328,37 @@ function escapePdfLiteral(text: string): string {
   return text.replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
 }
 
-/** Generate a valid multi-page PDF 1.4 document for E2E PDF-import tests. */
+type PdfScan = { width: number; height: number; inline?: boolean } | 'jpeg2000' | 'group4';
+
+function encodePdfScan(scan: PdfScan) {
+  if (typeof scan === 'string') {
+    // A solid black 16 × 16 square encoded as JPEG 2000 or CCITT Group 4.
+    const square = { width: 16, height: 16, inline: false };
+    return scan === 'jpeg2000'
+      ? {
+          ...square,
+          format: '/BitsPerComponent 8 /Filter /JPXDecode',
+          data: Buffer.from(
+            'AAAADGpQICANCocKAAAAFGZ0eXBqcDIgAAAAAGpwMiAAAAAtanAyaAAAABZpaGRyAAAAEAAAABAAAQcH' +
+            'AAAAAAAPY29scgEAAAAAABEAAABtanAyY/9P/1EAKQAAAAAAEAAAABAAAAAAAAAAAAAAABAAAAAQAAAA' +
+            'AAAAAAAAAQcBAf9SAAwAAAABAAQEBAAB/1wAEEBASEhQSEhQSEhQSEhQ/5AACgAAAAAAFgAB/5PfgAgHgICAgP/Z',
+            'base64',
+          ),
+        }
+      : {
+          ...square,
+          format: '/BitsPerComponent 1 /Filter /CCITTFaxDecode /DecodeParms << /K -1 /Columns 16 /Rows 16 /BlackIs1 true >>',
+          data: Buffer.from('ffff001001', 'hex'),
+        };
+  }
+  return {
+    ...scan,
+    format: '/BitsPerComponent 8 /Filter /FlateDecode',
+    data: deflateSync(Buffer.alloc(scan.width * scan.height, 96)),
+  };
+}
+
+/** Generate a valid multi-page PDF for E2E PDF-import tests. */
 export function buildSamplePdf(opts?: {
   pages?: number;
   widthMm?: number;
@@ -337,7 +367,7 @@ export function buildSamplePdf(opts?: {
   author?: string;
   rtl?: boolean;
   /** A solid, compressed grayscale image on the first page. */
-  scan?: { width: number; height: number; inline?: boolean };
+  scan?: PdfScan;
 }): Buffer {
   const pageCount = Math.max(1, opts?.pages ?? 16);
   const widthPt = ((opts?.widthMm ?? 148) * 72) / 25.4;
@@ -353,9 +383,9 @@ export function buildSamplePdf(opts?: {
   // 4: Info
   // 5 .. 4 + pageCount: Page objects
   // 5 + pageCount .. 4 + 2*pageCount: Content stream objects
-  const scan = opts?.scan;
+  const scan = opts?.scan && encodePdfScan(opts.scan);
   const scanResource = scan && !scan.inline ? ` /XObject << /Scan ${5 + 2 * pageCount} 0 R >>` : '';
-  const scanData = scan ? deflateSync(Buffer.alloc(scan.width * scan.height, 96)) : null;
+  const scanData = scan?.data;
   const scanOp = scan?.inline && scanData
     ? `BI /W ${scan.width} /H ${scan.height} /BPC 8 /CS /G /F [/AHx /Fl] ID\n${scanData.toString('hex')}>\nEI`
     : '/Scan Do';
@@ -387,12 +417,12 @@ export function buildSamplePdf(opts?: {
   if (scan && !scan.inline && scanData) {
     objects.push(
       `<< /Type /XObject /Subtype /Image /Width ${scan.width} /Height ${scan.height} ` +
-      `/ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode /Length ${scanData.length} >>\n` +
+      `/ColorSpace /DeviceGray ${scan.format} /Length ${scanData.length} >>\n` +
       `stream\n${scanData.toString('latin1')}\nendstream`,
     );
   }
 
-  const chunks: Buffer[] = [Buffer.from('%PDF-1.4\n%\xE2\xE3\xCF\xD3\n', 'latin1')];
+  const chunks: Buffer[] = [Buffer.from('%PDF-1.5\n%\xE2\xE3\xCF\xD3\n', 'latin1')];
   let offset = chunks[0].length;
   const offsets: number[] = [0]; // obj 0 free entry
 

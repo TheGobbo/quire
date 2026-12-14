@@ -2,6 +2,29 @@ import { buildMonochromePng, buildSampleEpub, buildSamplePdf, buildSamplePng } f
 import { importEpubFromWelcome, importPdfFromWelcome, openOptionsSection, openStudio, readDownloadBuffer } from './helpers';
 import { expect, test } from './test';
 
+for (const scan of ['jpeg2000', 'group4'] as const) {
+  test(`PDF proofs paint ${scan} scans on both the sheet and the reading page`, async ({ page }) => {
+    await openStudio(page);
+    const pdf = buildSamplePdf({ title: 'Scanned page', scan });
+    await importPdfFromWelcome(page, 'scanned.pdf', pdf, 'Scanned page');
+
+    // The black square sits in the lower left of page 1, the right half of the first folio.
+    // A visible canvas or a resolved render also occurs when PDF.js drops the whole scan.
+    const expectScan = async (stage: string, x: number) => {
+      const canvas = page.getByTestId(stage).locator('canvas').first();
+      await expect(canvas).toBeVisible();
+      await expect.poll(() => canvas.evaluate((el: HTMLCanvasElement, x) => {
+        const ctx = el.getContext('2d')!;
+        return [...ctx.getImageData(el.width * x, el.height * 2 / 3, 1, 1).data];
+      }, x)).toEqual([0, 0, 0, 255]);
+    };
+    await expectScan('imposed-sheet-stage', 2 / 3);
+    await page.getByTestId('view-mode-spread').click();
+    await expectScan('spread-stage', 1 / 3);
+    await expect(page.getByTestId('pdf-preview-image-warning')).toHaveCount(0);
+  });
+}
+
 test('PDF previews report scans beyond the current memory profile without blocking print', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('quire.memoryProfile', 'low_memory'));
   await openStudio(page);
