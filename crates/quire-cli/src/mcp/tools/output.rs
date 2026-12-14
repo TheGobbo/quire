@@ -101,53 +101,65 @@ impl McpServer {
     pub(super) fn tool_preview_imposition(&mut self, args: &Value) -> Result<Value, McpToolError> {
         let parsed: PreviewImpositionMcpArgs = parse_args(args)?;
         let volume_id = parsed.volume_id;
-        let vol = self.session.get_volume_settings(volume_id)?;
         let project = self.session.project()?;
-        let is_pdf = project.is_pdf();
-        let (logical_pages, source_page_w_mm, source_page_h_mm, upright_source, margin_inner_mm) =
-            if let Some(pdf_info) = project.pdf_source() {
-                (
-                    Some(pdf_info.page_count),
-                    Some(pdf_info.effective_max_width_mm()),
-                    Some(pdf_info.effective_max_height_mm()),
-                    false,
-                    None,
-                )
-            } else {
-                let pages = self
-                    .session
-                    .inspect_structure(0, 0)
-                    .ok()
-                    .and_then(|report| {
-                        report
-                            .volumes
-                            .into_iter()
-                            .find(|v| v.volume_id == volume_id)
-                            .map(|v| v.estimated_pages)
-                    });
+        let vol = project
+            .volume(volume_id)
+            .ok_or(quire_core::error::SessionError::VolumeNotFound(volume_id))?;
+        let compiled = self.session.compiled_diagnostics(volume_id);
+        let estimated = !project.is_pdf() && compiled.is_none();
+        // Ranges are relative to the complete source, before selecting pages or adding blanks.
+        let (pages, width, height, margin_inner_mm) = match &project.source {
+            quire_core::model::ProjectSource::PreTypesetPdf(pdf) => (
+                pdf.info.page_count,
+                pdf.info.page_width_mm,
+                pdf.info.page_height_mm,
+                None,
+            ),
+            quire_core::model::ProjectSource::Literary(work) => {
+                let pages = compiled.map_or_else(
+                    || {
+                        quire_core::structure::estimate_volume_pagination(
+                            work,
+                            vol,
+                            1.0,
+                            &project.containers_continued_in(volume_id),
+                        )
+                        .estimated_pages
+                    },
+                    |diag| diag.total_pages,
+                );
                 (
                     pages,
-                    Some(vol.layout.trim_width_mm),
-                    Some(vol.layout.trim_height_mm),
-                    true,
+                    vol.layout.trim_width_mm,
+                    vol.layout.trim_height_mm,
                     Some(vol.layout.margin_inner_mm),
                 )
-            };
+            }
+        };
+        if let Some(range) = &vol.imposition.page_range {
+            quire_core::impose::parse_page_range(range, pages).map_err(|message| {
+                McpToolError::invalid_input(if estimated {
+                    format!("{message}. Run compile_book to check the exact page count.")
+                } else {
+                    message
+                })
+            })?;
+        }
         let view = parsed.view.unwrap_or_default();
         let query = ImpositionPreviewQuery {
             is_back: matches!(view, ImpositionPreviewView::Back),
             sheet_in_sig: parsed.sheet_index.unwrap_or(0),
             sig_index: parsed.sig_index.unwrap_or(0),
-            logical_pages,
-            source_page_w_mm,
-            source_page_h_mm,
-            upright_source,
+            logical_pages: Some(pages),
+            source_page_w_mm: Some(width),
+            source_page_h_mm: Some(height),
+            upright_source: !project.is_pdf(),
             caliper_mm: Some(vol.paper_caliper_mm),
             margin_inner_mm,
             include_light_table: matches!(view, ImpositionPreviewView::LightTable),
         };
-        let mut spec = vol.imposition;
-        if !is_pdf {
+        let mut spec = vol.imposition.clone();
+        if !project.is_pdf() {
             spec.source_rotation = quire_core::model::SourceRotation::None;
         }
         match self
@@ -155,7 +167,11 @@ impl McpServer {
             .execute(CoreCommand::PreviewImposition(Box::new(
                 PreviewImpositionArgs { spec, query },
             )))? {
-            CoreOutput::ImpositionPreview(preview) => to_json(*preview),
+            CoreOutput::ImpositionPreview(preview) => {
+                let mut out = to_json(*preview)?;
+                out["total_pages_estimated"] = json!(estimated);
+                Ok(out)
+            }
             _ => unreachable!(),
         }
     }
