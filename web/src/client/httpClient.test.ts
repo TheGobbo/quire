@@ -96,6 +96,40 @@ describe('LocalHttpQuireClient', () => {
     }
   });
 
+  it('requests proofs only for the full-volume views that precede print preflight', async () => {
+    const requests: unknown[] = [];
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'DELETE') return new Response(null, { status: 204 });
+      if (String(input).includes('/api/files/')) return new Response(new Uint8Array([1]));
+      const { id, method, params } = JSON.parse(String(init?.body));
+      if (method === 'initialize') {
+        return jsonResponse({ jsonrpc: '2.0', id, result: {} }, 200, { 'Mcp-Session-Id': 'sid' });
+      }
+      requests.push(params);
+      return jsonResponse({
+        jsonrpc: '2.0', id,
+        result: { content: [{ type: 'text', text: '{"download_url":"/api/files/print"}' }] },
+      });
+    });
+    const client = makeClient();
+    try {
+      await client.init();
+      await client.compileBook(2);
+      await client.imposePdf(2);
+      await client.imposePdf(2, 3);
+      await client.exportAllSignaturesZip(2);
+      expect(requests).toEqual([
+        { name: 'compile_book', arguments: { volume_id: 2, proof: true } },
+        { name: 'impose_pdf', arguments: { volume_id: 2, proof: true } },
+        { name: 'impose_pdf', arguments: { volume_id: 2, signature_index: 3 } },
+        { name: 'impose_pdf', arguments: { volume_id: 2, all_signatures_zip: true } },
+      ]);
+    } finally {
+      await client.dispose();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('preserves preview mode across library retries and keeps raw downloads separate', async () => {
     const requests: string[] = [];
     vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {

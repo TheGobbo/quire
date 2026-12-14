@@ -1299,7 +1299,7 @@ export class LocalHttpQuireClient implements QuireClient {
     const skipFileOutput = opts?.fetchPdf === false;
     const diag = await this.callTool<BookDiagnostics>(
       'compile_book',
-      { volume_id: volumeId },
+      { volume_id: volumeId, proof: true },
       skipFileOutput ? { 'X-Quire-Skip-File-Output': '1' } : undefined,
     );
     if (this.closeGen !== gen) {
@@ -1352,10 +1352,10 @@ export class LocalHttpQuireClient implements QuireClient {
 
   async imposePdf(volumeId: number, signatureIndex?: number): Promise<ImposedOutput> {
     const gen = this.closeGen;
-    const args: Record<string, unknown> = { volume_id: volumeId };
-    if (signatureIndex !== undefined) {
-      args.signature_index = signatureIndex;
-    }
+    // Studio shows the full sheets before preflight can decide whether to offer a download.
+    const args = signatureIndex === undefined
+      ? { volume_id: volumeId, proof: true }
+      : { volume_id: volumeId, signature_index: signatureIndex };
     const res = await this.callTool<{
       download_url?: string;
       output_pdf_pages: number;

@@ -62,6 +62,8 @@ Workflow:
 
 Previews: parameter-only changes take `dry_run: true` (plus `expected_state_version` on apply). Byte-carrying changes stage first: `stage_replace_manuscript` / `stage_asset_batch`, then `apply_replace_manuscript` / `apply_asset_batch`, or `discard_staged`.
 
+Printing: `compile_book` and full-volume `impose_pdf` accept `proof: true` for previews with image placeholders. Replace or hide oversized images before final export. Signature PDFs and ZIPs are always final.
+
 Text markup (`format: 'markup'` on `read_chapter` and `edit_block`): `<b>`, `<i>`, `<sup>`, `<sub>`, `<br/>`, `<fn>`, `<ruby>BASE<rt>RT</rt></ruby>`.
 
 Tool inputs reject unknown fields and wrong types.";
