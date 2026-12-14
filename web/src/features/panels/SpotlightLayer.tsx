@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { type SpotlightTarget, useStudioShallow } from '@/state/studioStore';
 import { scrollElementIntoContainer, useTopLayer, useTrackedRect } from '@/ui';
@@ -14,22 +14,40 @@ export function SpotlightLayer() {
     clearSpotlight: s.clearSpotlight,
   }));
   const layerRef = useRef<HTMLDivElement | null>(null);
+  const [cue, setCue] = useState<{ hasFocusRing: boolean; labelFloor: number | null }>({
+    hasFocusRing: false,
+    labelFloor: null,
+  });
   // The spotlight whose target was already scrolled to and focused; each pulse does it once.
   const focusedFor = useRef<SpotlightTarget | null>(null);
   const box = useTrackedRect(
     spotlight?.selector ?? null,
-    () => (spotlight ? document.querySelector(spotlight.selector) : null),
+    () => {
+      const field = spotlight ? document.querySelector(spotlight.selector) : null;
+      // Include the unit and stepper, which share a single focus outline with the input.
+      return field?.closest('[data-q-slot="number-input"]') ?? field;
+    },
     {
       ignore: layerRef,
       onResolve: (el) => {
         if (focusedFor.current === spotlight) return;
         focusedFor.current = spotlight;
         // A sheet's bottom scroll cue can hide a control aligned to the nearest edge.
-        const block = el.closest('[data-q-slot="sheet-toolbar"]') ? 'center' : 'nearest';
+        const sheet = el.closest('[data-q-slot="sheet-toolbar"]');
+        const block = sheet ? 'center' : 'nearest';
         scrollElementIntoContainer(el, { inline: 'center', block, behavior: 'auto' });
-        // Highlight the whole group, but give keyboard focus to its selected option.
-        const target = el.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]') ?? el;
+        const target = el.querySelector<HTMLElement>(
+          '[role="radio"][aria-checked="true"], [data-q-slot="number-input"] input',
+        ) ?? el;
         if (target instanceof HTMLElement) target.focus({ preventScroll: true });
+        // Forms label their fields. The desktop ribbon abbreviates them, so put the full
+        // label below the entire toolbar where it can't cover another command.
+        const labelled = sheet || el.closest('[data-q-slot="options-dialog-body"]');
+        const ribbon = el.closest('[data-q-slot="ribbon-toolbar"]');
+        setCue({
+          hasFocusRing: target.matches(':focus-visible'),
+          labelFloor: labelled ? null : (ribbon?.getBoundingClientRect().bottom ?? 0),
+        });
       },
     },
   );
@@ -40,7 +58,7 @@ export function SpotlightLayer() {
     if (!spotlight) return;
     const dismiss = () => clearSpotlight();
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') dismiss();
+      if (e.key === 'Escape' || e.key === 'Tab') dismiss();
     };
     window.addEventListener('pointerdown', dismiss, true);
     window.addEventListener('keydown', onKey, true);
@@ -52,21 +70,21 @@ export function SpotlightLayer() {
 
   if (!spotlight || !box || typeof document === 'undefined') return null;
 
-  const labelBelow = box.top + box.height + 34 < window.innerHeight;
+  const labelTop = Math.max(box.top + box.height, cue.labelFloor ?? 0) + 8;
+  const center = Math.round(box.left + box.width / 2);
   return createPortal(
     <div ref={layerRef} className={styles.layer} data-testid="spotlight-beacon" aria-hidden="true">
       <div
         className={styles.beacon}
+        data-focused={cue.hasFocusRing ? '' : undefined}
         style={{ top: box.top, left: box.left, width: box.width, height: box.height }}
       />
-      {spotlight.label && (
+      {cue.labelFloor !== null && spotlight.label && (
         <span
           className={styles.tag}
           style={{
-            top: labelBelow ? box.top + box.height + 8 : Math.max(8, box.top - 28),
-            left: Math.round(
-              Math.max(12, Math.min(window.innerWidth - 220, box.left + box.width / 2 - 90)),
-            ),
+            top: labelTop + 26 < window.innerHeight ? labelTop : Math.max(8, box.top - 28),
+            transform: `translateX(clamp(12px, calc(${center}px - 50%), calc(100vw - 100% - 12px)))`,
           }}
         >
           {spotlight.label}

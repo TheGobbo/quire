@@ -753,6 +753,7 @@
 .optPhoneTools {
   display: none;
   align-items: center;
+  flex-wrap: wrap;
   gap: var(--q-space-2);
   min-height: var(--q-control-h);
   flex: none;
@@ -949,6 +950,11 @@
   min-width: 0;
 }
 
+/* Let a list after the settings use the remaining space in a single-section sheet. */
+.optScroll > .optSection:only-child {
+  min-height: 100%;
+}
+
 /* Across a vertical rail, the first tab and the section heading share a centre line. */
 @media (min-width: 1025px) {
   .optHasRail .optSection > [data-q-slot='section-heading'] {
@@ -969,6 +975,7 @@
 
 .optBody .optSheet {
   --x-label: inherit;
+  flex: 1 0 auto;
 }
 
 .optRow {

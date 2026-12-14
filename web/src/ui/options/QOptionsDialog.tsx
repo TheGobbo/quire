@@ -393,6 +393,7 @@ export function QOptionsDialog<
   const previewResult = preview
     ? preview.render({
         view: state.activeView,
+        sectionId: state.sectionId,
         values,
         box,
         phone,
@@ -415,7 +416,9 @@ export function QOptionsDialog<
     </QBadge>
   ) : null;
 
-  const scaleInFoot = Boolean(phone || previewResult?.tools);
+  // A new footer row on the first offset step would move the stepper out from under the finger.
+  const scaleInTools = phone && !state.landscapePhone && Boolean(previewResult?.phoneTools);
+  const scaleInFoot = !scaleInTools && Boolean(phone || previewResult?.tools);
   const toggleLabel = state.folded
     ? (labels?.showPreview ?? uiLabels.showPreview)
     : (labels?.hidePreview ?? uiLabels.hidePreview);
@@ -706,7 +709,7 @@ export function QOptionsDialog<
             )}
             <span className={styles.optStageTools}>
               {!phone && previewResult.tools}
-              {!scaleInFoot && scaleBadge}
+              {!scaleInFoot && !scaleInTools && scaleBadge}
               <QButton
                 variant="ghost"
                 size="xs"
@@ -729,7 +732,10 @@ export function QOptionsDialog<
         )}
 
         {phone && previewResult.phoneTools && !state.folded && (
-          <div className={styles.optPhoneTools}>{previewResult.phoneTools}</div>
+          <div className={styles.optPhoneTools}>
+            {previewResult.phoneTools}
+            {scaleInTools && scaleBadge}
+          </div>
         )}
 
         <div
@@ -825,6 +831,14 @@ export function QOptionsDialog<
           role={hasTabs ? 'tabpanel' : undefined}
           aria-label={hasTabs ? state.activeSection.label : undefined}
           data-q-slot="options-scroll"
+          onInput={(event) => {
+            // Wait for the control to read its draft before a render can restore its old value.
+            const el = event.target;
+            if (el instanceof HTMLTextAreaElement || (el instanceof HTMLInputElement && el.type === 'text')) {
+              state.setHoveredPart(null);
+              state.setFocusedPart(null);
+            }
+          }}
         >
           {sideTop}
           <QOptionsSheet<V, TPart, TView>

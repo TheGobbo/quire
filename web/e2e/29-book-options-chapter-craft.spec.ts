@@ -204,6 +204,11 @@ test.describe('Book Options chapter craft', () => {
     await expect(glyph).toHaveCSS('box-shadow', /inset/);
     await expect(dialog.locator('[data-field][data-linked]')).toHaveCSS('outline-style', 'none');
     await expect(sceneBreak).toHaveAttribute('data-linked', '');
+    const initialBreak = await glyph.inputValue();
+    await glyph.fill('*');
+    await expect(glyph).toBeFocused();
+    await expect(sceneBreak).not.toHaveAttribute('data-linked', '');
+    await glyph.fill(initialBreak);
     await page.keyboard.press('Tab');
     await expect(page.getByTestId('book-options-open-assets')).toBeFocused();
     await expect(dialog.locator('[data-field][data-linked]')).toHaveCount(0);

@@ -358,6 +358,16 @@ test.describe('Locale: Studio Settings and Command Palette', () => {
     await page.keyboard.press('Escape');
     await expect(palette).toBeHidden();
 
+    // The complete word in "In-folio" wins over a partial match in "Folios".
+    await switchInSettings('Français', 'fr', fr);
+    await page.keyboard.press('Control+k');
+    await input.fill('folio');
+    await expect(page.getByTestId('palette-item-impose-format')).toHaveAttribute('aria-selected', 'true');
+    await input.fill('folios');
+    await expect(page.getByTestId('palette-item-pageNumbers')).toHaveAttribute('aria-selected', 'true');
+    await page.keyboard.press('Escape');
+    await expect(palette).toBeHidden();
+
     // And back to English.
     await switchInSettings('English', 'en', en);
     await page.getByTestId('btn-command-palette').click();

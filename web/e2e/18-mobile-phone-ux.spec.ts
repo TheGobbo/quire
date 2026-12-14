@@ -446,21 +446,24 @@ test.describe('Mobile & phone UX invariants', () => {
     await startTutorialFromWelcome(page);
     await closeTutorialGuide(page);
     const sheet = page.getByTestId('phone-ribbon-sheet');
-    for (const [command, target] of [
-      ['rename-node', 'ribbon-rename-node'],
-      ['margin-inner', 'input-margin-inner'],
-      ['sheet-orientation', 'sheet-orientation-control'],
-      ['marks', 'switch-trim-marks'],
+    for (const [query, target] of [
+      ['rename', 'ribbon-rename-node'],
+      ['inner margin', 'input-margin-inner'],
+      ['font size', 'input-font-size'],
+      ['line spacing', 'input-leading'],
+      ['indent', 'input-indent'],
+      ['justify', 'switch-justify'],
+      ['hyphenate', 'switch-hyphenate'],
     ] as const) {
       await page.getByTestId('btn-command-palette').click();
-      await page.getByTestId(`palette-item-${command}`).click();
+      const search = page.getByTestId('command-palette-input');
+      await search.fill(query);
+      await search.press('Enter');
       const control = sheet.getByTestId(target);
       await expect(control).toBeInViewport();
-      const focusTarget = command === 'sheet-orientation'
-        ? control.getByRole('radio', { checked: true })
-        : control;
-      await expect(focusTarget).toBeFocused();
+      await expect(control).toBeFocused();
       await expect(page.getByTestId('spotlight-beacon')).toBeVisible();
+      await expect(page.getByTestId('spotlight-beacon')).toHaveText('');
       await expect
         .poll(() =>
           control.evaluate((el) => {
@@ -471,6 +474,55 @@ test.describe('Mobile & phone UX invariants', () => {
         .toBe(true);
       await page.keyboard.press('Escape');
       await expect(sheet).toBeHidden();
+    }
+    // A setting shared with the ribbon opens in context, even when a synonym in another
+    // command also matches (e.g. "folio" in Page numbers).
+    const options = page.getByTestId('impose-options-dialog');
+    for (const [query, target, view] of [
+      ['folio', 'select-impose-format-dialog', 'sheet'],
+      ['rotate', 'sheet-orientation-control-dialog', 'sheet'],
+      ['sheet size', 'select-sheet-preset-dialog', 'sheet'],
+      ['trim marks', 'switch-trim-marks-dialog', 'sheet'],
+      ['fold marks', 'switch-fold-marks-dialog', 'sheet'],
+      ['collation marks', 'switch-collation-marks-dialog', 'sheet'],
+      ['spine ticks', 'switch-spine-bounds', 'sheet'],
+      ['mark tone', 'select-mark-tone', 'sheet'],
+      ['line style', 'select-mark-line-style', 'sheet'],
+      ['Back ΔX', 'input-offset-x', 'duplex'],
+      ['back offset y', 'input-offset-y', 'duplex'],
+      ['caliper', 'input-caliper', 'creep-tab'],
+    ] as const) {
+      await page.getByTestId('btn-command-palette').click();
+      const search = page.getByTestId('command-palette-input');
+      await expect(page.getByTestId('palette-item-source-rotation')).toHaveCount(0);
+      await search.fill(query);
+      await search.press('Enter');
+      const control = options.getByTestId(target);
+      await expect(control).toBeInViewport();
+      const focusTarget = query === 'rotate' ? control.getByRole('radio', { checked: true }) : control;
+      await expect(focusTarget).toBeFocused();
+      await expect(options.getByTestId(`impose-preview-${view}`)).toHaveAttribute('aria-checked', 'true');
+      await expect(sheet).toBeHidden();
+      const beacon = page.getByTestId('spotlight-beacon');
+      await expect(beacon).toBeVisible();
+      await expect(beacon).toHaveText('');
+      await page.keyboard.press('Tab');
+      await expect(beacon).toBeHidden();
+      await page.keyboard.press('Escape');
+      await expect(options).toBeHidden();
+    }
+    for (const [query, target, view] of [
+      ['scene break', 'input-scene-break-glyph', 'body'],
+      ['drop cap', 'select-drop-cap', 'chapter'],
+    ] as const) {
+      await page.getByTestId('btn-command-palette').click();
+      const search = page.getByTestId('command-palette-input');
+      await search.fill(query);
+      await search.press('Enter');
+      await expect(page.getByTestId(target)).toBeFocused();
+      await expect(page.getByTestId(`book-preview-${view}`)).toHaveAttribute('aria-checked', 'true');
+      await page.keyboard.press('Escape');
+      await expect(page.getByTestId('typeset-craft-dialog')).toBeHidden();
     }
     await page.getByTestId('btn-command-palette').click();
     await page.getByTestId('palette-item-toc').click();

@@ -181,11 +181,19 @@ test.describe('Direct PDF Import & Imposition Workflow (Dual Runtime)', () => {
     await page.keyboard.press('Control+k');
     await expect(page.getByTestId('command-palette')).toBeVisible();
     await expect(page.getByTestId('palette-item-trim')).toHaveCount(0);
-    await expect(page.getByTestId('palette-item-font')).toHaveCount(0);
+    for (const id of ['font', 'font-size', 'leading', 'indent', 'justify', 'hyphenate', 'scene-break', 'drop-cap']) {
+      await expect(page.getByTestId(`palette-item-${id}`)).toHaveCount(0);
+    }
     await expect(page.getByTestId('palette-item-direction')).toBeVisible();
     await expect(page.getByTestId('palette-item-impose-format')).toBeVisible();
+    const search = page.getByTestId('command-palette-input');
+    await search.fill('rotate source');
+    await expect(page.getByTestId('palette-item-source-rotation')).toHaveAttribute('aria-selected', 'true');
+    await search.press('Enter');
+    await expect(page.getByTestId('select-source-rotation')).toBeFocused();
+    await expect(page.getByTestId('impose-preview-sheet')).toHaveAttribute('aria-checked', 'true');
     await page.keyboard.press('Escape');
-    await expect(page.getByTestId('command-palette')).toBeHidden();
+    await expect(page.getByTestId('impose-options-dialog')).toBeHidden();
 
     // 7. Download Imposed Sheets PDF (A5 on Quarto triggers scale preflight warning -> confirm Download Anyway)
     await page.getByTestId('ribbon-impose-download').click();

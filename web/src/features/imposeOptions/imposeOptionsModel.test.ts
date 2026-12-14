@@ -248,6 +248,9 @@ describe('Impose Options presets, snapping, and section contracts', () => {
       ['[data-testid="input-sheets-per-sig"]', 'signatures', 'signatures'],
       ['[data-testid="input-custom-signatures"]', 'signatures', 'signatures'],
       ['[data-testid="input-page-range"]', 'signatures', 'signatures'],
+      ['[data-testid="select-sheet-preset-dialog"]', 'layout', 'sheet'],
+      ['[data-testid="sheet-orientation-control-dialog"]', 'layout', 'sheet'],
+      ['[data-testid="select-impose-format-dialog"]', 'layout', 'sheet'],
       ['[data-testid="select-impose-page-direction"]', 'layout', 'sheet'],
       ['[data-testid="input-sheet-margin"]', 'layout', 'sheet'],
       ['[data-testid="select-scaling-mode"]', 'layout', 'sheet'],
@@ -256,8 +259,13 @@ describe('Impose Options presets, snapping, and section contracts', () => {
       ['[data-testid="select-duplex-mode"]', 'duplex', 'duplex'],
       ['[data-testid="select-flip-edge"]', 'duplex', 'duplex'],
       ['[data-testid="creep-mode-control"]', 'creep', 'creep'],
-      ['[data-testid="select-sewing-mode"]', 'marks', 'signatures'],
-      ['[data-testid="input-sewing-margin"]', 'marks', 'signatures'],
+      ['[data-testid="input-offset-x"]', 'duplex', 'duplex'],
+      ['[data-testid="input-offset-y"]', 'duplex', 'duplex'],
+      ['[data-testid="switch-fold-marks-dialog"]', 'marks', 'sheet'],
+      ['[data-testid="switch-trim-marks-dialog"]', 'marks', 'sheet'],
+      ['[data-testid="switch-collation-marks-dialog"]', 'marks', 'sheet'],
+      ['[data-testid="select-sewing-mode"]', 'marks', 'sheet'],
+      ['[data-testid="input-sewing-margin"]', 'marks', 'sheet'],
     ];
 
     const allViews = ['signatures', 'sheet', 'duplex', 'creep'] as const;
@@ -267,7 +275,7 @@ describe('Impose Options presets, snapping, and section contracts', () => {
       expect(owner!.section.id, selector).toBe(expectedSection);
       const resolvedView = resolveTargetView(
         values,
-        'signatures',
+        null,
         owner!.section,
         owner!.field,
         allViews,

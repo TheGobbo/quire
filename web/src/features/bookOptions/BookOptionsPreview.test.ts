@@ -118,6 +118,7 @@ describe('BookOptionsPreview schematic diagram', () => {
       renderBookOptionsPreview({
         ctx: {
           view,
+          sectionId: 'openings',
           values: v,
           box: { w: 520, h: 380 },
           phone: false,
@@ -175,6 +176,7 @@ describe('BookOptionsPreview schematic diagram', () => {
     const res = renderBookOptionsPreview({
       ctx: {
         view: 'pages',
+        sectionId: 'pages',
         values: v,
         box: { w: 520, h: 380 },
         phone: false,

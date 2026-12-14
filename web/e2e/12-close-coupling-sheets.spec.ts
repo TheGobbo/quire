@@ -340,6 +340,10 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     await expect(guides).toHaveText('Guides');
     await expect(guides).toHaveAttribute('aria-pressed', 'true');
     await expect(page.getByTestId('sheet-fold-guides')).toHaveCount(1);
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    const canvasGuide = page.getByTestId('sheet-fold-guides').locator('line').first();
+    const motion = await canvasGuide.evaluate((line) => getComputedStyle(line).animationName);
+    expect(motion).not.toBe('none');
     await guides.click();
     await expect(guides).toHaveAttribute('aria-pressed', 'false');
     await expect(page.getByTestId('sheet-fold-guides')).toHaveCount(0);
@@ -351,8 +355,17 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     await expect(page.getByTestId('schematic-guides')).toHaveCount(0);
     await page.getByTestId('toggle-print-guides-dialog').click();
     await expect(page.getByTestId('schematic-guides')).toHaveCount(1);
+    const diagramGuide = page.getByTestId('schematic-guides').locator('line').first();
+    for (const tab of ['sheet', 'duplex', 'creep-tab']) {
+      await page.getByTestId(`impose-preview-${tab}`).click();
+      if (tab === 'creep-tab') await page.getByTestId('impose-preview-creep-view-sheet').click();
+      await expect(diagramGuide).toHaveCSS('animation-name', motion);
+    }
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await expect(diagramGuide).toHaveCSS('animation-name', 'none');
     await impDialog.getByRole('button', { name: 'Close' }).click();
     await expect(page.getByTestId('sheet-fold-guides')).toHaveCount(1);
+    await expect(canvasGuide).toHaveCSS('animation-name', 'none');
   });
 
   test('more than 200 chapters: Auto-Split twice keeps folders in step with the volumes and the last book is not empty', async ({
