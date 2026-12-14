@@ -263,6 +263,95 @@ fn mixed_signature_creep_consistency_scaling_warnings_and_marks() {
 }
 
 #[test]
+fn calibration_requests_one_duplex_sheet_independently_of_the_book_pass() {
+    for mode in [
+        DuplexMode::Duplex,
+        DuplexMode::ManualDuplex,
+        DuplexMode::FrontsOnly,
+        DuplexMode::BacksOnly,
+    ] {
+        for (flip_edge, expected) in [
+            (FlipEdge::LongEdge, "DuplexFlipLongEdge"),
+            (FlipEdge::ShortEdge, "DuplexFlipShortEdge"),
+        ] {
+            let spec = ImpositionSpec {
+                duplex_mode: mode,
+                flip_edge,
+                ..Default::default()
+            };
+            let doc = Document::load_mem(&generate_calibration_sheet_pdf(&spec).unwrap()).unwrap();
+            assert_eq!(doc.get_pages().len(), 2);
+            let prefs = doc
+                .catalog()
+                .unwrap()
+                .get(b"ViewerPreferences")
+                .unwrap()
+                .as_dict()
+                .unwrap();
+            assert_eq!(
+                prefs.get(b"Duplex").unwrap().as_name().unwrap(),
+                expected.as_bytes()
+            );
+            assert_eq!(
+                prefs.get(b"PrintScaling").unwrap().as_name().unwrap(),
+                b"None"
+            );
+        }
+    }
+}
+
+#[test]
+fn calibration_labels_stay_inside_the_frame_and_clear_of_each_other() {
+    for (w, h) in [
+        (100., 100.),
+        (100., 210.),
+        (148., 105.),
+        (210., 297.),
+        (297., 210.),
+    ] {
+        let sheet = generate_calibration_sheet_pdf(&ImpositionSpec {
+            sheet_width_mm: w,
+            sheet_height_mm: h,
+            ..Default::default()
+        })
+        .unwrap();
+        let Some(bbox) = crate::common::pdftotext(&sheet, &["-bbox"]) else {
+            return;
+        };
+        let xml = roxmltree::Document::parse(&bbox[bbox.find("<html").unwrap()..]).unwrap();
+        let pages: Vec<_> = xml
+            .descendants()
+            .filter(|n| n.has_tag_name("page"))
+            .collect();
+        assert_eq!(pages.len(), 2);
+        for page in pages {
+            let words: Vec<_> = page
+                .descendants()
+                .filter(|n| n.has_tag_name("word"))
+                .map(|word| {
+                    let [l, t, r, b] = ["xMin", "yMin", "xMax", "yMax"]
+                        .map(|key| word.attribute(key).unwrap().parse::<f64>().unwrap() / MM_TO_PT);
+                    assert!(
+                        l >= 15.0 && t >= 15.0 && r <= w - 15.0 && b <= h - 15.0,
+                        "{w} x {h} mm: word outside the registration frame: {word:?}"
+                    );
+                    (l, t, r, b, word.text().unwrap())
+                })
+                .collect();
+            assert!(!words.is_empty());
+            for (i, &(l, t, r, b, text)) in words.iter().enumerate() {
+                for &(x, y, x2, y2, other) in &words[i + 1..] {
+                    assert!(
+                        r <= x || b <= y || x2 <= l || y2 <= t,
+                        "{w} x {h} mm: {text} overlaps {other}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn calibration_sheet_axes_flip_edges_and_corner_wedge() {
     // ShortEdge (+1.0 mm X, -0.5 mm Y)
     let short_spec = ImpositionSpec {
