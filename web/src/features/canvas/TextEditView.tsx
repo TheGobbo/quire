@@ -1107,7 +1107,7 @@ export function TextEditView({
   dismissedCjkHintKey?: string | null;
   onDismissCjkHint?: (key: string) => void;
 } = {}) {
-  const { t, locale, formatNumber } = useI18n();
+  const { t, tp, locale, formatNumber } = useI18n();
   const storeApi = useStudioStoreApi();
   const {
     runtime,
@@ -1647,9 +1647,17 @@ export function TextEditView({
     setPlainEnterErrorKey(null);
   };
 
+  const chapterMeta = tp('edit.chapterMeta', activeChapter.word_count, {
+    id: activeChapter.node_id,
+    kind: NODE_KIND_KEYS[activeChapter.kind]
+      ? t(NODE_KIND_KEYS[activeChapter.kind])
+      : activeChapter.kind,
+    count: formatNumber(activeChapter.word_count, 0),
+  });
+
   return (
     <div className={styles.textViewShell} data-testid="text-edit-view">
-      <div className={styles.edTextHead}>
+      <div className={styles.edTextHead} data-q-slot="pane-header">
         <div className={styles.editorContainer}>
           {selectedContainer && (
             <div className={`${studioStyles.banner} ${studioStyles.inlineBanner}`}>
@@ -1675,18 +1683,14 @@ export function TextEditView({
           )}
 
           <div className={styles.editorHeader} data-sticky-header="">
-            <h2 className={styles.editorTitle} title={nodeDisplayTitle(activeChapter)}>
-              {nodeDisplayTitle(activeChapter)}
-            </h2>
-            <span className={styles.editorMeta}>
-              {t('edit.chapterMeta', {
-                id: activeChapter.node_id,
-                kind: NODE_KIND_KEYS[activeChapter.kind]
-                  ? t(NODE_KIND_KEYS[activeChapter.kind])
-                  : activeChapter.kind,
-                words: formatNumber(activeChapter.word_count, 0),
-              })}
-            </span>
+            <div className={styles.editorIdentity}>
+              <h2 className={styles.editorTitle} title={nodeDisplayTitle(activeChapter)}>
+                {nodeDisplayTitle(activeChapter)}
+              </h2>
+              <span className={styles.editorMeta} title={chapterMeta}>
+                {chapterMeta}
+              </span>
+            </div>
 
             <div className={styles.editorHeaderActions}>
               {reviewPanel !== null && (
@@ -1708,11 +1712,12 @@ export function TextEditView({
                 size="xs"
                 pressed={textEditFormat === 'markup'}
                 icon={<Code2 size={13} />}
+                ariaLabel={t('edit.markupMode')}
                 title={t('edit.markupModeTip')}
                 testId="btn-toggle-markup-mode"
                 onClick={toggleHeaderMarkupMode}
               >
-                {t('edit.markupMode')}
+                <span className={styles.editorMarkupLabel}>{t('edit.markupMode')}</span>
               </QButton>
 
               {selectedIndices.size > 0 && (

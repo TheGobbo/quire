@@ -123,7 +123,7 @@ export function CraftInspectorDock({ topSlot }: { topSlot?: ReactNode }) {
       aria-busy={isBusy ? true : undefined}
     >
       {topSlot}
-      <div className={styles.dockHeader}>
+      <div className={styles.dockHeader} data-q-slot="pane-header">
         <div className={styles.dockHeaderTitle}>
           <Ruler size={16} aria-hidden="true" />
           <h2 className={styles.dockTitle}>{t('status.inspectorToggle')}</h2>

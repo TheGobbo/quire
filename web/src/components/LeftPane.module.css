@@ -11,9 +11,9 @@
 .leftPaneHeader {
   display: flex;
   flex-direction: column;
-  align-items: stretch;
-  gap: 8px;
-  padding: var(--q-bar-gutter);
+  justify-content: center;
+  min-height: var(--q-pane-header-h);
+  padding-inline: var(--q-bar-gutter);
   background-color: var(--q-bg-chrome);
   background-image: var(--q-grad-bar);
   border-block-end: var(--q-border-w) solid var(--q-border-subtle);

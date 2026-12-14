@@ -12,6 +12,8 @@
 
 .edTextHead {
   display: flex;
+  align-items: center;
+  min-height: var(--q-pane-header-h);
   justify-content: center;
   padding: var(--q-space-1) var(--q-space-4);
   background: var(--q-bg-chrome);
@@ -31,12 +33,18 @@
 .editorHeader {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 6px 10px;
+  gap: var(--q-space-2);
   min-width: 0;
-  max-width: 100%;
-  min-height: var(--q-canvas-bar-h);
-  padding: 2px 0;
+}
+
+/* Long titles move the metadata below the title while the actions stay centred. */
+.editorIdentity {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: var(--q-space-2);
 }
 
 .editorHeaderActions {
@@ -47,8 +55,7 @@
   gap: 6px;
   flex: 0 1 auto;
   min-width: 0;
-  max-width: 100%;
-  margin-inline-start: auto;
+  max-width: calc(100% - 64px);
 }
 
 .editorTitle {
@@ -68,10 +75,17 @@
   flex: 1 1 auto;
   min-width: 0;
   font-size: var(--q-text-sm);
+  line-height: var(--q-leading-sm);
   color: var(--q-ink-muted);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+@container canvas-stage (max-width: 400px) {
+  .editorHeaderActions:has([data-q-slot='segmented-control']) .editorMarkupLabel {
+    display: none;
+  }
 }
 
 /* Text Edit: flat bench (no paper pool halo) under one continuous manuscript card. */

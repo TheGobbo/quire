@@ -394,7 +394,7 @@ export function LeftPane({ onRequestClose }: { onRequestClose?: () => void } = {
 
     return (
       <aside className={styles.leftPane} aria-label={t('pane.pdfSource')} data-testid="left-pane">
-        <div className={styles.leftPaneHeader}>
+        <div className={styles.leftPaneHeader} data-q-slot="pane-header">
           <div className={styles.leftPaneHeaderRow}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
               <FileText size={14} aria-hidden="true" />
@@ -518,7 +518,7 @@ export function LeftPane({ onRequestClose }: { onRequestClose?: () => void } = {
 
   return (
     <aside className={styles.leftPane} aria-label={t('pane.navAria')} data-testid="left-pane">
-      <div className={styles.leftPaneHeader}>
+      <div className={styles.leftPaneHeader} data-q-slot="pane-header">
         <div className={styles.leftPaneHeaderRow}>
           <QSegmentedControl<LeftPaneTab>
             ariaLabel={t('pane.navModeAria')}

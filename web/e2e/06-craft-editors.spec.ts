@@ -234,6 +234,59 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await expect(page.getByTestId('volume-card-2')).toBeVisible();
   });
 
+  test('Docked workspace headers align and review actions share a height at compact and full widths', async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem('quire.locale', 'de'));
+    await openStudio(page, { width: 1024, height: 768 });
+    await importEpubFromWelcome(page, 'headers.epub', SAMPLE_EPUB, 'The Bindery Chronicles');
+    await page.getByTestId('view-mode-edit').click();
+
+    const headers = page.locator('[data-q-slot="pane-header"]');
+    const checkHeaders = async () => {
+      await expect(headers).toHaveCount(3);
+      for (const width of [1024, 1366]) {
+        await page.setViewportSize({ width, height: 768 });
+        await expect.poll(() => headers.evaluateAll((panes) => {
+          const rows = panes.map((pane) => pane.getBoundingClientRect());
+          const bottoms = rows.map((row) => row.bottom);
+          const centres = panes.flatMap((pane) =>
+            [...pane.querySelectorAll('button, [role="radio"]')].map((control) => {
+              const box = control.getBoundingClientRect();
+              return box.top + box.height / 2;
+            }),
+          );
+          const spread = (values: number[]) => Math.max(...values) - Math.min(...values);
+          return Math.max(spread(bottoms), spread(centres));
+        })).toBeLessThanOrEqual(1);
+      }
+    };
+    const checkReviewFooter = async (mode: 'smart' | 'replace') => {
+      // The German Apply label wraps in a compact panel. Both actions should fill that row.
+      await page.setViewportSize({ width: 900, height: 768 });
+      const buttons = page.getByTestId(`btn-${mode}-apply`).locator('..').getByRole('button');
+      await expect(buttons).toHaveCount(2);
+      await expect.poll(() => buttons.evaluateAll(([close, apply]) => {
+        const a = close.getBoundingClientRect();
+        const b = apply.getBoundingClientRect();
+        return Math.max(Math.abs(a.top - b.top), Math.abs(a.bottom - b.bottom));
+      })).toBeLessThanOrEqual(1);
+    };
+
+    await page.getByTestId('status-inspector-toggle').click();
+    await expect(page.getByTestId('craft-inspector')).toBeVisible();
+    await checkHeaders();
+    await page.getByTestId('craft-inspector-close').click();
+    await page.getByTestId('ribbon-tab-edit').click();
+    await page.getByTestId('ribbon-smart-typography').click();
+    await expect(page.getByTestId('text-result-view')).toBeVisible();
+    await checkHeaders();
+    await checkReviewFooter('smart');
+    await page.getByTestId('ribbon-find-replace').click();
+    await page.getByTestId('btn-quick-find-review').click();
+    await expect(page.getByTestId('find-replace-dialog')).toBeVisible();
+    await checkHeaders();
+    await checkReviewFooter('replace');
+  });
+
   test('Smart Typography and Find & Replace group a 230-chapter book by chapter with per-rule counts', async ({
     page,
   }) => {
