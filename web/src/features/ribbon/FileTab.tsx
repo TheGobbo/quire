@@ -10,7 +10,6 @@ import {
   SlidersHorizontal,
   X,
 } from '@/ui/icons';
-import styles from '@/components/studio.module.css';
 import { useI18n } from '@/i18n';
 import { MANUSCRIPT_ACCEPT } from '@/state/store/helpers';
 import { useStudioSelector, useStudioShallow } from '@/state/studioStore';
@@ -39,7 +38,7 @@ export function AppendManuscriptInput() {
 
 export function FileTab({ onOpen }: { onOpen: () => void }) {
   const { locale, t, tp } = useI18n();
-  const cmdLabel = (label: string) => ribbonCmdProps(label, locale, styles.ribbonBtnWide);
+  const cmdLabel = (label: string) => ribbonCmdProps(label, locale);
   const {
     hasProject,
     canTypeset,

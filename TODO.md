@@ -18,7 +18,6 @@ Medium and Low findings that the blind audits of the release candidate raised an
 
 Items the polish pass left open when it closed. They were listed in `docs/polish-ledger.md` until this file became the one place for open work.
 
-- **Long book title in the top bar, owner decision (Medium, L6, `web/src/components/TopBar.tsx`, `web/src/components/studio.module.css`):** A long book title does not shrink, so on Local Native at 1024 px the Quit icon pushes the bar 21 px (English) to 77 px (German) past the window. Letting the title shrink broke the 80 px legibility floor in four locales, so the owner decides which gives way first, the title or the view-switch words.
 - **Smart Typography review marks, owner decision (Low, L6, `web/src/features/editReview/`):** The review marks are red and green only while a review is open, and a deletion stays red in the After view. An agent made both calls during the pass; they wait for the owner's confirmation.
 - **Notice over a full footer on a phone, owner decision (Medium, L6, `web/src/ui/QPrimitives.tsx`):** A notice that finds the footer row full falls back to the body edge (Theme Slice 7 Pick B) and can cover a control (the Book Options group title, a Smart Typography change card at 390 px). No layout audit measures these two.
 

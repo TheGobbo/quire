@@ -479,7 +479,7 @@ export function StructureTab({
 }) {
   const { locale, t, tp } = useI18n();
   const cmdLabel = (label: string, explicitAriaLabel?: string) =>
-    ribbonCmdProps(label, locale, styles.ribbonBtnWide, explicitAriaLabel);
+    ribbonCmdProps(label, locale, explicitAriaLabel);
   const {
     structure,
     canSplitVolumes,
@@ -666,7 +666,7 @@ export function StructureTab({
             onClick={() => {
               if (selectedNode) openRename();
             }}
-            {...cmdLabel(t('structure.renameNode'))}
+            {...cmdLabel(t('structure.renameTitle'))}
           />
         </QToolbarGroup>
       </QToolbar>

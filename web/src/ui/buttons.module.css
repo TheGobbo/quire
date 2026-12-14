@@ -154,10 +154,8 @@
   color: var(--q-ink-on-accent);
 }
 
-/* Large ribbon command: uniform width with a two-line label slot, so every command's glyph sits on
-   one row and every first line sits on one baseline across tabs and locales. Labels wrap only at
-   spaces and explicit soft hyphens; commands whose label would need a third line widen via
-   --q-ribbon-cmd-w or [data-ribbon-wide]. */
+/* The two-line slot keeps icons on one row. Centre the words within it so a short label
+   shares its visual centre with its two-line neighbours. */
 .btn-ribbon {
   flex: none;
   flex-direction: column;
@@ -183,6 +181,7 @@
 
 .ribbonLabel {
   display: block;
+  align-content: center;
   width: 100%;
   min-height: calc(2 * var(--q-ribbon-label-leading));
   line-height: var(--q-ribbon-label-leading);

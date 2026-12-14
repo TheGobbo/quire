@@ -1,6 +1,5 @@
 import { useMemo } from 'react';
 import { BookPages, FindReplace, Image as ImageIcon, SmartTypography } from '@/ui/icons';
-import styles from '@/components/studio.module.css';
 import { resolveDefaultBookPagesTarget } from '@/features/bookPages/bookPagesModel';
 import { filterImagesForVolume } from '@/features/panels/inspectorWarnings';
 import { useI18n } from '@/i18n';
@@ -12,7 +11,7 @@ export function EditTab() {
   const { locale, t, tp } = useI18n();
   const storeApi = useStudioStoreApi();
   const cmdLabel = (label: string, explicitAriaLabel?: string) =>
-    ribbonCmdProps(label, locale, styles.ribbonBtnWide, explicitAriaLabel);
+    ribbonCmdProps(label, locale, explicitAriaLabel);
   const {
     hasProject,
     volumes,

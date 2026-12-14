@@ -181,9 +181,7 @@ export function Ribbon() {
         if (button.hasAttribute('data-ribbon-wide')) {
           button.removeAttribute('data-ribbon-wide');
         }
-        if (!button.classList.contains(styles.ribbonBtnWide)) {
-          candidates.push({ button, label });
-        }
+        candidates.push({ button, label });
       }
       // Pass 2 (pure DOM reads): measure all candidates in one layout pass.
       const needsWide: HTMLElement[] = [];

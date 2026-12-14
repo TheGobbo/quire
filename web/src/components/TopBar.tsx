@@ -209,10 +209,14 @@ export function CanvasViewSwitch() {
       const others = Array.from(bar.querySelectorAll<HTMLElement>('button, [role="tab"]')).filter(
         (el) => !wrap.contains(el) && el.getClientRects().length > 0,
       );
+      const baselineHeight = bar.clientHeight;
       const baselineWidths = others.map((el) => el.getBoundingClientRect().width);
 
+      const start = bar.querySelector<HTMLElement>(`.${styles.topGroupStart}`);
       const fits = () => {
-        if (bar.scrollWidth > bar.clientWidth + 1) return false;
+        if (bar.clientHeight > baselineHeight || bar.scrollWidth > bar.clientWidth + 1) return false;
+        // The title can ellipsize, but Undo and Redo must still fit before the tabs.
+        if (start && start.scrollWidth > start.clientWidth) return false;
         const segments = wrap.querySelectorAll<HTMLElement>('[data-q-slot="segmented-item"]');
         for (const seg of segments) {
           if (seg.scrollWidth > seg.clientWidth + 1) return false;
@@ -228,17 +232,19 @@ export function CanvasViewSwitch() {
 
       wrap.setAttribute('data-view-words', 'all');
       if (fits()) return;
+      // Tab changes also switch the canvas. Reserve its longest choice so a
+      // shorter word never moves the title, Undo/Redo or the entire tab strip.
+      const choices = wrap.querySelectorAll<HTMLElement>('[data-q-slot="segmented-item"]');
+      const widest = Math.max(0, ...Array.from(choices, (el) => el.getBoundingClientRect().width));
+      wrap.style.setProperty('--view-choice-w', `${widest}px`);
       wrap.setAttribute('data-view-words', 'selected');
       if (fits()) return;
       wrap.setAttribute('data-view-words', 'none');
     };
 
     measure();
-    let resizeObserver: ResizeObserver | null = null;
-    if (typeof ResizeObserver !== 'undefined') {
-      resizeObserver = new ResizeObserver(measure);
-      resizeObserver.observe(bar);
-    }
+    // The bar spans the viewport. Fitting labels can change its own row count during a resize.
+    window.addEventListener('resize', measure);
     let mutationObserver: MutationObserver | null = null;
     if (typeof MutationObserver !== 'undefined') {
       mutationObserver = new MutationObserver((records) => {
@@ -262,7 +268,7 @@ export function CanvasViewSwitch() {
     }
     return () => {
       cancelled = true;
-      resizeObserver?.disconnect();
+      window.removeEventListener('resize', measure);
       mutationObserver?.disconnect();
     };
   }, [hasStructure, locale, canvasView, canEditText]);
