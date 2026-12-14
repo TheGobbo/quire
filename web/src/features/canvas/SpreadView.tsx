@@ -44,7 +44,6 @@ import {
   useElementSize,
   useFitZoom,
   usePageTurnKeys,
-  useSwipeTurn,
 } from './canvasHooks';
 import {
   CanvasPill,
@@ -66,6 +65,7 @@ import {
   spreadIndex,
   spreadStart,
 } from './spreadMath';
+import { useCanvasGestures } from './useCanvasGestures';
 import { SvgPageImage } from './SvgPageImage';
 
 const LazyTestPrintDialog = lazy(() =>
@@ -88,6 +88,8 @@ interface SpreadBookProps {
   pageSizePt: { width: number; height: number };
   /** CSS px per pt, already fitted to the stage. */
   scale: number;
+  zoom: FitZoomState;
+  relative: number;
   /** Measured stage width in CSS px (0 before the first measure). */
   stageWidth: number;
   /** Optional predicate filtering which absolute page numbers are currently loaded into memory. */
@@ -141,6 +143,8 @@ const SpreadBook = memo(function SpreadBook({
   singlePage = false,
   pageSizePt,
   scale,
+  zoom,
+  relative,
   stageWidth,
   isPageLoaded,
   renderPage,
@@ -160,12 +164,6 @@ const SpreadBook = memo(function SpreadBook({
     [measureRef],
   );
   const noop = useCallback(() => {}, []);
-  useSwipeTurn(stageRef, {
-    enabled: numPages > 1 && Boolean(onPrev || onNext),
-    dir,
-    onPrev: onPrev ?? noop,
-    onNext: onNext ?? noop,
-  });
   const spread = singlePage ? singlePageSpread(page, numPages, dir) : spreadFor(page, numPages, dir);
   const pw = Math.round(pageSizePt.width * scale);
   const ph = Math.round(pageSizePt.height * scale);
@@ -232,6 +230,15 @@ const SpreadBook = memo(function SpreadBook({
     lastView.current = stageView(el);
   }, [scale, spreadStartVal, collapseSpacer]);
 
+  useCanvasGestures(stageRef, {
+    zoom,
+    relative,
+    enabled: numPages > 1 && Boolean(onPrev || onNext),
+    dir,
+    onPrev: onPrev ?? noop,
+    onNext: onNext ?? noop,
+  });
+
   const onStageScroll = useCallback(() => {
     if (scrollRafRef.current !== null) return;
     scrollRafRef.current = window.requestAnimationFrame(() => {
@@ -253,6 +260,7 @@ const SpreadBook = memo(function SpreadBook({
         className={`${styles.paperSlot} ${solo ? styles.paperSlotSolo : ''}`}
         style={{ width: pw, height: ph }}
         data-testid={pageTestId(p)}
+        data-canvas-page={p}
         onDoubleClick={onPageDoubleClick ? () => onPageDoubleClick(p) : undefined}
       >
         {scale > 0 && renderPage(p, scale)}
@@ -647,6 +655,8 @@ function CompiledSpread({ doc, numPages }: { doc: PDFDocumentProxy; numPages: nu
         singlePage={singlePage}
         pageSizePt={pageSize}
         scale={scale}
+        zoom={zoomState}
+        relative={relative}
         stageWidth={stageWidth}
         onPrev={goPrev}
         onNext={goNext}
@@ -1051,6 +1061,7 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
         className={styles.previewEndCard}
         style={{ width: pw, height: ph }}
         data-testid="preview-end-card"
+        data-canvas-card=""
       >
         <div className={styles.previewEndInner}>
           <QBadge tone="accent">{t('canvas.quickPreviewBadge')}</QBadge>
@@ -1203,6 +1214,8 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
           singlePage={singlePage}
           pageSizePt={pageSize}
           scale={scale}
+          zoom={zoomState}
+          relative={relative}
           stageWidth={stageWidth}
           isPageLoaded={isLoaded}
           onPrev={goPrev}

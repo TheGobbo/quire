@@ -675,6 +675,15 @@
   background-image: var(--q-grad-bench);
 }
 
+.spreadStage[data-can-pan] {
+  cursor: grab;
+}
+
+.spreadStage[data-panning] {
+  cursor: grabbing;
+  user-select: none;
+}
+
 .spreadStage[data-swipe-turn='true'] {
   touch-action: pan-y pinch-zoom;
 }
