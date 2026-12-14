@@ -9,8 +9,7 @@ use crate::model::{
 };
 
 use super::fold::{
-    bifolium_creeps, bifolium_index, build_side_cells_from_layout, cell_creep, creep_step,
-    primary_spine_fold_x,
+    bifolium_creeps, bifolium_index, build_side_cells_from_layout, creep_step, primary_spine_fold_x,
 };
 use super::plan::{parse_page_range, plan_signatures_for_document};
 use super::{MM_TO_PT, SewingLayout};
@@ -362,6 +361,11 @@ pub struct ImpositionPreviewQuery {
     #[serde(default)]
     #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
     pub include_light_table: bool,
+    // The outer edge faces the fold when a range exchanges recto and verso.
+    #[serde(default)]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    #[cfg_attr(feature = "schemars", schemars(range(min = 0.0)))]
+    pub margin_outer_mm: Option<f64>,
 }
 
 /// Single-source-of-truth imposition preview payload returned by Rust to the Studio UI.
@@ -383,13 +387,17 @@ pub struct ImpositionPreviewResult {
 
 /// Creep (mm) that aligns the fore-edges of the largest signature: the innermost bifolium
 /// wraps `max_sheets_in_sig * spine_fold_layers - 1` outer layers of paper, pushing out by
-/// roughly one leaf caliper per wrapped layer. Capped at the `creep_mm` maximum.
-fn caliper_creep_mm(caliper_mm: f64, max_sheets_in_sig: usize, format: ImpositionFormat) -> f64 {
+/// roughly one leaf caliper per wrapped layer. Keep the uncapped value for preflight.
+pub(super) fn caliper_creep_mm(
+    caliper_mm: f64,
+    max_sheets_in_sig: usize,
+    format: ImpositionFormat,
+) -> f64 {
     let total_bifolia = max_sheets_in_sig * format.spine_fold_layers();
     if total_bifolia <= 1 || !caliper_mm.is_finite() || caliper_mm <= 0.0 {
         return 0.0;
     }
-    (caliper_mm * (total_bifolia - 1) as f64).min(MAX_CREEP_MM)
+    caliper_mm * (total_bifolia - 1) as f64
 }
 
 /// `caliper_creep_mm` rounded to 0.05 mm, offered as a starting value for manual `creep_mm`.
@@ -398,7 +406,8 @@ pub fn suggested_creep_mm(
     max_sheets_in_sig: usize,
     format: ImpositionFormat,
 ) -> f64 {
-    (caliper_creep_mm(caliper_mm, max_sheets_in_sig, format) * 20.0).round() / 20.0
+    (caliper_creep_mm(caliper_mm, max_sheets_in_sig, format).min(MAX_CREEP_MM) * 20.0).round()
+        / 20.0
 }
 
 /// Total creep (mm) the imposer applies for `spec` on a plan whose largest signature has
@@ -410,22 +419,10 @@ pub fn effective_creep_mm(spec: &ImpositionSpec, caliper_mm: f64, max_sheets_in_
     }
     match spec.creep_mode {
         CreepMode::Manual => spec.creep_mm,
-        CreepMode::Auto => caliper_creep_mm(caliper_mm, max_sheets_in_sig, spec.format),
+        CreepMode::Auto => {
+            caliper_creep_mm(caliper_mm, max_sheets_in_sig, spec.format).min(MAX_CREEP_MM)
+        }
     }
-}
-
-/// Structured `creep_excessive` warning when the creep applied to `plan` leaves less than 2 mm of
-/// the typeset inner margin. Imported PDFs carry no known margin, so callers skip it for them.
-pub(crate) fn creep_excessive_structured_warning(
-    spec: &ImpositionSpec,
-    caliper_mm: f64,
-    plan: &SignaturePlan,
-    margin_inner_mm: f64,
-) -> Option<StructuredWarning> {
-    let max_sheets_in_sig = plan.sheets_per_sig.iter().copied().max().unwrap_or(1);
-    let creep = effective_creep_mm(spec, caliper_mm, max_sheets_in_sig);
-    (creep > 0.0 && creep >= margin_inner_mm - 2.0)
-        .then(|| StructuredWarning::creep_excessive(creep, margin_inner_mm))
 }
 
 /// Returns structured sheet-orientation guidance when Quarto (2×2) or Sextodecimo (4×4) runs on a
@@ -893,11 +890,7 @@ pub fn compute_sheet_geometry(
     let sheet_h = spec.sheet_height_mm;
     let cols = layout.cols;
     let rows = layout.rows;
-    let cell_w = sheet_w / cols as f64;
-    let cell_h = sheet_h / rows as f64;
     let margin = spec.sheet_margin_mm.max(0.0);
-    let (avail_w, avail_h) = spec.cell_available_mm();
-
     let effective_rotation = if upright_source {
         SourceRotation::None
     } else {
@@ -908,7 +901,7 @@ pub fn compute_sheet_geometry(
     let sheets_in_sig = sheets_in_sig.max(1);
     let sheet_in_sig = sheet_in_sig.min(sheets_in_sig - 1);
     let max_sheets_in_sig = max_sheets_in_sig.max(sheets_in_sig);
-    let total_creep = effective_creep_mm(spec, caliper_mm, max_sheets_in_sig);
+    let grid = super::placement::PlacementGrid::new(spec, caliper_mm, max_sheets_in_sig);
 
     let sig_pages = sheets_in_sig * layout.pages_per_sheet;
     let side_cells = build_side_cells_from_layout(
@@ -924,28 +917,7 @@ pub fn compute_sheet_geometry(
         .into_iter()
         .map(|c| {
             let sig_page_1based = c.page.unwrap_or(0) + 1;
-            let creep = cell_creep(
-                total_creep,
-                sheet_in_sig,
-                c.leaf_depth,
-                max_sheets_in_sig,
-                spec.format,
-            );
-            let bifolium = bifolium_index(sheet_in_sig, c.leaf_depth, spec.format);
-            let (px0, py0) = cell_origin(
-                spec, c.col, c.row, rows, cell_w, cell_h, avail_w, avail_h, margin, placed_w,
-                placed_h, creep,
-            );
-            let (flat_x0, _) = cell_origin(
-                spec, c.col, c.row, rows, cell_w, cell_h, avail_w, avail_h, margin, placed_w,
-                placed_h, 0.0,
-            );
-            let clip_x0 = c.col as f64 * cell_w;
-            let clip_y0 = c.row as f64 * cell_h;
-            let x0 = px0.max(clip_x0);
-            let y0 = py0.max(clip_y0);
-            let x1 = (px0 + placed_w).min(clip_x0 + cell_w);
-            let y1 = (py0 + placed_h).min(clip_y0 + cell_h);
+            let placed = grid.place(&c, sheet_in_sig, source_page_mm, upright_source);
             let src_page = source_page_of
                 .and_then(|f| f(sig_page_1based))
                 .unwrap_or(sig_page_1based);
@@ -955,14 +927,14 @@ pub fn compute_sheet_geometry(
                 rotate_180: c.rotate_180,
                 quarter_turn: effective_rotation.quarter_turns_for_page(src_page),
                 label: sig_page_1based,
-                x: x0,
-                y: y0,
-                w: (x1 - x0).max(0.0),
-                h: (y1 - y0).max(0.0),
-                page_x: px0,
-                page_w: placed_w,
-                creep_dx_mm: px0 - flat_x0,
-                bifolium,
+                x: placed.x,
+                y: placed.y,
+                w: placed.w,
+                h: placed.h,
+                page_x: placed.page_x,
+                page_w: placed.page_w,
+                creep_dx_mm: placed.creep_dx,
+                bifolium: bifolium_index(sheet_in_sig, c.leaf_depth, spec.format),
             }
         })
         .collect();
@@ -1046,13 +1018,18 @@ pub fn preview_imposition(
         ));
     }
 
-    if let Some(m) = query.margin_inner_mm
-        && (!m.is_finite() || m < 0.0)
-    {
-        return Err(format!(
-            "margin_inner_mm must be finite and >= 0 (got {})",
-            crate::model::format_f64_compact(m)
-        ));
+    for (name, margin) in [
+        ("margin_inner_mm", query.margin_inner_mm),
+        ("margin_outer_mm", query.margin_outer_mm),
+    ] {
+        if let Some(m) = margin
+            && (!m.is_finite() || m < 0.0)
+        {
+            return Err(format!(
+                "{name} must be finite and >= 0 (got {})",
+                crate::model::format_f64_compact(m)
+            ));
+        }
     }
     let caliper = query.caliper_mm.unwrap_or(DEFAULT_PAPER_CALIPER_MM);
 
@@ -1177,12 +1154,16 @@ pub fn preview_imposition(
         max_sheets_in_sig,
         spec.format,
     );
-    let mut structured_warnings = Vec::new();
-    if let Some(m) = query.margin_inner_mm
-        && let Some(w) = creep_excessive_structured_warning(spec, caliper, &plan, m)
-    {
-        structured_warnings.push(w);
-    }
+    let source = super::PageSource {
+        nominal: source_page_mm,
+        upright: query.upright_source,
+        margins: query
+            .margin_inner_mm
+            .map(|inner| (inner, query.margin_outer_mm.unwrap_or(inner))),
+        sizes: &[],
+    };
+    let mut structured_warnings =
+        super::placement_warnings(spec, caliper, &plan, source, selected_pages.as_deref());
     if let Some(w) =
         sheet_orientation_mismatch_structured_warning(spec, source_page_mm, query.upright_source)
     {

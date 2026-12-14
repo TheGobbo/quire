@@ -704,6 +704,52 @@ describe('export retries, signature preflight, and no-op preset application', ()
     handle.dispose();
   });
 
+  it.each(['back_page_clipped', 'creep_clips_page'] as const)(
+    'a whole page lost to %s stops only the affected print files, even on direct confirmation',
+    async (code) => {
+      const warning: StructuredWarning = {
+        code, message: 'Hidden page', page: 20, informational: false,
+        detail: code === 'back_page_clipped'
+          ? { kind: code, horizontal: true, vertical: false, hidden_signatures: [2] }
+          : { kind: code, loss_mm: 10, hidden_signatures: [2] },
+      };
+      const base = createMockClient();
+      const client = createMockClient({
+        compileBook: async () => {
+          const out = await base.compileBook(1);
+          return { ...out, diagnostics: { ...out.diagnostics, structured_warnings: [warning] } };
+        },
+      });
+      const triggerDownload = vi.fn();
+      const handle = createStudioStore({
+        createClient: async () => client,
+        localStorage: null,
+        sessionStorage: null,
+        triggerDownload,
+      });
+      const { getState } = handle.store;
+      await getState().connectClient();
+      await getState().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+      for (const request of [
+        () => getState().requestExportPdf('imposed'),
+        () => getState().downloadSignaturePdf(2),
+        () => getState().downloadAllSignaturesZip(),
+      ]) {
+        await request();
+        await getState().confirmExportPreflight();
+        expect(getState().exportPreflight?.kind).toBe('imposed');
+        expect(triggerDownload).not.toHaveBeenCalled();
+        getState().cancelExportPreflight();
+      }
+      await getState().downloadSignaturePdf(1);
+      await getState().confirmExportPreflight();
+      expect(triggerDownload).toHaveBeenCalledTimes(1);
+      await getState().requestExportPdf('reading');
+      expect(triggerDownload).toHaveBeenCalledTimes(2);
+      handle.dispose();
+    },
+  );
+
   it('gates direct signature exports on open text drafts when Signatures Map is not open', async () => {
     const client = createMockClient();
     const triggerDownload = vi.fn();

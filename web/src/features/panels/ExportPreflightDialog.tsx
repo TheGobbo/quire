@@ -1,7 +1,7 @@
 import { formatStructuredWarning } from '@/client/humanizeError';
 import { exportDetails, PrintDetails } from '@/features/printSummary';
 import { useI18n } from '@/i18n';
-import { selectTextDraftCount } from '@/state/store/helpers';
+import { selectCurrentSheets, selectTextDraftCount } from '@/state/store/helpers';
 import { type InspectorTabId, useStudioShallow } from '@/state/studioStore';
 import { QBadge, QButton, QDialog } from '@/ui';
 import styles from '@/components/studio.module.css';
@@ -9,6 +9,7 @@ import {
   activeImageWarnings,
   dpiSeverityLabel,
   exportPreflightEngineWarnings,
+  hidesPage,
   imageRoleLabel,
   imageWarningHint,
   isOversizedImage,
@@ -42,7 +43,7 @@ export function ExportPreflightDialog() {
     activeVolumeId: s.activeVolumeId,
     volumeSettings: s.volumeSettings,
     diagnostics: s.diagnostics,
-    imposedOutput: s.imposedOutput,
+    imposedOutput: selectCurrentSheets(s),
     images: s.images,
     isPdfProject: s.isPdfProject,
     textDraftCount: selectTextDraftCount(s),
@@ -79,7 +80,8 @@ export function ExportPreflightDialog() {
   const count = warnCount + imageCount + shortCount + widowCount;
   const limit = 5;
   const oversized = imageItems.filter(isOversizedImage);
-  const blocked = oversized.length > 0;
+  const hidden = engineWarnings.some((w) => hidesPage(w, exportPreflight.delivery));
+  const blocked = oversized.length > 0 || hidden;
   const shownItems = oversized.slice(0, limit).map((img) => t('common.colonPair', {
     a: img.export_name || img.asset_id.split('/').pop() || img.asset_id,
     b: imageWarningHint(img, t) ?? t('images.statusTooLarge'),
@@ -112,10 +114,13 @@ export function ExportPreflightDialog() {
   if (imageCount > 0) listedSections.push('images');
   if (shortCount > 0) listedSections.push('trailing');
   if (widowCount > 0) listedSections.push('widows');
-  const firstTab: InspectorTabId = blocked ? 'images' : listedSections[0] ?? 'warnings';
+  const firstTab: InspectorTabId = oversized.length ? 'images' : listedSections[0] ?? 'warnings';
   // Open drafts alone also open the preflight; then Craft Inspector has nothing to show.
   const hasCraftNotes = count > 0;
   const draftsOnly = !hasCraftNotes && textDraftCount > 0;
+  const title = oversized.length
+    ? 'preflight.titleOversized'
+    : hidden ? 'preflight.titleHidden' : draftsOnly ? 'preflight.titleDraftsOnly' : 'preflight.title';
 
   return (
     <QDialog
@@ -123,7 +128,7 @@ export function ExportPreflightDialog() {
       onOpenChange={(open) => {
         if (!open) cancelExportPreflight();
       }}
-      title={t(blocked ? 'preflight.titleOversized' : draftsOnly ? 'preflight.titleDraftsOnly' : 'preflight.title')}
+      title={t(title)}
       description={
         <PrintDetails
           items={exportDetails(i18n, exportPreflight, diagnostics, volumeSettings, structure?.volumes.length ?? 0)}
@@ -182,7 +187,7 @@ export function ExportPreflightDialog() {
               <span className={styles.optLabel}>{t('preflight.bookScope')}</span>
             )}
             {warnCount > 0 && <QBadge tone="warn">{tp('status.layoutWarnings', warnCount)}</QBadge>}
-            {imageCount > 0 && <QBadge tone="warn">{tp(blocked ? 'images.warningCount' : 'preflight.imageDpiBadge', imageCount)}</QBadge>}
+            {imageCount > 0 && <QBadge tone="warn">{tp(oversized.length ? 'images.warningCount' : 'preflight.imageDpiBadge', imageCount)}</QBadge>}
             {shortCount > 0 && <QBadge>{tp('status.shortEnds', shortCount)}</QBadge>}
             {widowCount > 0 && <QBadge>{tp('status.widows', widowCount)}</QBadge>}
           </div>

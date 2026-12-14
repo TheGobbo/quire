@@ -71,6 +71,11 @@ describe('inspectorWarnings', () => {
       openAssets?: boolean;
     }> = [
       { code: 'trim_marks_suppressed', expectedTabs: ['impose', 'impose'], openImposeOptions: true },
+      { code: 'sewing_tape_ignored', expectedTabs: ['impose'], openImposeOptions: true },
+      { code: 'page_sides_swapped', expectedTabs: ['impose'], openImposeOptions: true },
+      { code: 'creep_limited', expectedTabs: ['impose'], openImposeOptions: true },
+      { code: 'creep_clips_page', expectedTabs: ['impose'], openImposeOptions: true },
+      { code: 'back_page_clipped', expectedTabs: ['impose', 'impose'], openImposeOptions: true },
       { code: 'back_marks_clipped', expectedTabs: ['impose', 'impose'], openImposeOptions: true },
       { code: 'spine_bounds_suppressed', expectedTabs: ['impose'], openImposeOptions: true },
       { code: 'collation_marks_dense', expectedTabs: ['impose'], openImposeOptions: true },

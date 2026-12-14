@@ -32,10 +32,10 @@ use crate::importer::{
     StructurePolicy, append_into, merge_works, merge_works_fallible, open_combine_bundle_zip,
 };
 use crate::impose::{
-    CreepMode, DuplexMode, ImposedResult, LoadedPdf, creep_excessive_structured_warning,
-    effective_creep_mm, extract_pdf_pages, generate_calibration_sheet_pdf,
-    impose_loaded_pdf_with_options, impose_pdf_with_options, inspect_pdf, load_pdf_for_imposition,
-    parse_page_range, plan_signatures_for_document, sheet_size_slug,
+    CreepMode, DuplexMode, ImposedResult, LoadedPdf, effective_creep_mm, extract_pdf_pages,
+    generate_calibration_sheet_pdf, impose_loaded_pdf_with_options, impose_pdf_with_options,
+    inspect_pdf, load_pdf_for_imposition, parse_page_range, plan_signatures_for_document,
+    sheet_size_slug,
 };
 use crate::model::layout::BUNDLED_DEFAULT_FONT;
 use crate::model::{AssetId, AssetStore, ImagePlacement, NodeId, NodeKind, Project, ProjectSource};
@@ -1443,7 +1443,16 @@ impl QuireSession {
                 .pdf_bytes
                 .as_slice()
         };
-        let loaded = Arc::new(load_pdf_for_imposition(raw_pdf)?);
+        let mut loaded = load_pdf_for_imposition(raw_pdf)?;
+        if !is_pdf {
+            let layout = &self
+                .project()?
+                .volume(volume_id)
+                .ok_or(SessionError::VolumeNotFound(volume_id))?
+                .layout;
+            loaded.facing_margins_mm = Some((layout.margin_inner_mm, layout.margin_outer_mm));
+        }
+        let loaded = Arc::new(loaded);
         if self.memory_profile != crate::typeset::MemoryProfile::LowMemory {
             self.loaded_pdf_cache = Some((key, Arc::clone(&loaded)));
         }
@@ -1517,7 +1526,7 @@ impl QuireSession {
             } else if !self.compiled_cache.contains_key(&volume_id) {
                 self.compile_and_inspect(volume_id)?;
             }
-            let (imp_spec, caliper_mm, margin_inner_mm) = {
+            let (imp_spec, caliper_mm, margins) = {
                 let vol = self
                     .project()?
                     .volume(volume_id)
@@ -1525,7 +1534,7 @@ impl QuireSession {
                 (
                     engine_imposition(&vol.imposition, false),
                     vol.paper_caliper_mm,
-                    vol.layout.margin_inner_mm,
+                    (vol.layout.margin_inner_mm, vol.layout.margin_outer_mm),
                 )
             };
             imp_spec.validate().map_err(SessionError::from)?;
@@ -1552,19 +1561,18 @@ impl QuireSession {
                         SessionError::InvalidInput("missing compiled book in cache".into())
                     })?
                     .pdf_bytes;
-                impose_pdf_with_options(raw_pdf, &imp_spec, caliper_mm, signature_index)?
+                let mut loaded = load_pdf_for_imposition(raw_pdf)?;
+                loaded.facing_margins_mm = Some(margins);
+                crate::impose::render::impose_owned_pdf_with_options(
+                    loaded,
+                    &imp_spec,
+                    caliper_mm,
+                    signature_index,
+                )?
             } else {
                 let loaded = self.ensure_loaded_pdf(volume_id, false)?;
                 impose_loaded_pdf_with_options(&loaded, &imp_spec, caliper_mm, signature_index)?
             };
-            if let Some(w) = creep_excessive_structured_warning(
-                &imp_spec,
-                caliper_mm,
-                &imposed.plan,
-                margin_inner_mm,
-            ) {
-                imposed.push_structured_warning(w);
-            }
             if let Some(diag) = self.compiled_diagnostics(volume_id) {
                 for warning in artwork_warnings(&diag.structured_warnings) {
                     imposed.push_structured_warning(warning.clone());
@@ -1572,6 +1580,12 @@ impl QuireSession {
             }
             Ok(imposed)
         })();
+        let res = res.and_then(|imposed| {
+            if signature_index.is_some() {
+                imposed.ensure_pages_visible()?;
+            }
+            Ok(imposed)
+        });
         self.record_result("impose_pdf", &sw, res, |r| {
             format!(
                 "vol={volume_id} sig={:?} sides={} sheets={} bytes={}",
@@ -1636,7 +1650,6 @@ impl QuireSession {
             let title_slug = ascii_slug(&vol.title);
             let imp_spec = engine_imposition(&vol.imposition, is_pdf);
             let caliper_mm = vol.paper_caliper_mm;
-            let margin_inner_mm = vol.layout.margin_inner_mm;
             imp_spec.validate().map_err(SessionError::from)?;
             let loaded = self.ensure_loaded_pdf(volume_id, is_pdf)?;
             let plan = plan_signatures_for_document(loaded.page_count(), &imp_spec);
@@ -1656,6 +1669,7 @@ impl QuireSession {
                 for sig in 1..=num_sigs {
                     let imposed =
                         impose_loaded_pdf_with_options(&loaded, &imp_spec, caliper_mm, Some(sig))?;
+                    imposed.ensure_pages_visible()?;
                     // Each signature repeats plan-wide notices. Keep the worst actual reduction
                     // across the set and bound page-specific source PDF warnings separately.
                     for warning in imposed.structured_warnings {
@@ -1698,10 +1712,6 @@ impl QuireSession {
                         warnings.push_structured_summary(warning.clone());
                     }
                 }
-            } else if let Some(warning) =
-                creep_excessive_structured_warning(&imp_spec, caliper_mm, &plan, margin_inner_mm)
-            {
-                warnings.push_structured_summary(warning);
             }
             let file = PrintExport {
                 bytes: cursor.into_inner(),
@@ -1767,7 +1777,7 @@ impl QuireSession {
             if node_id.is_none() && !is_pdf && !self.compiled_cache.contains_key(&volume_id) {
                 self.compile_and_inspect(volume_id)?;
             }
-            let (imp_spec, caliper_mm, real_max_sheets) = {
+            let (imp_spec, caliper_mm, real_max_sheets, margins) = {
                 let project = self.project()?;
                 let vol = project
                     .volume(volume_id)
@@ -1802,7 +1812,8 @@ impl QuireSession {
                         .clone(),
                 };
                 let real_max = sheets_per_sig.into_iter().max().unwrap_or(1).max(1);
-                (imp, vol.paper_caliper_mm, real_max)
+                let margins = (vol.layout.margin_inner_mm, vol.layout.margin_outer_mm);
+                (imp, vol.paper_caliper_mm, real_max, margins)
             };
             imp_spec.validate().map_err(SessionError::from)?;
 
@@ -1882,7 +1893,19 @@ impl QuireSession {
                         structured_warnings: warnings,
                     });
                 }
-                impose_pdf_with_options(&sample, &test_imp, caliper_mm, None)?
+                let mut loaded = load_pdf_for_imposition(&sample)?;
+                loaded.facing_margins_mm = Some(margins);
+                let mut imposed = crate::impose::render::impose_owned_pdf_with_options(
+                    loaded, &test_imp, caliper_mm, None,
+                )?;
+                // The extracted chapter window restarts at 1. Link warnings
+                // to the chapter pages the user requested.
+                for warning in &mut imposed.structured_warnings {
+                    if let Some(page) = &mut warning.page {
+                        *page += start_page - 1;
+                    }
+                }
+                imposed
             } else if imposed_sheet {
                 // Use the job's modal page size for trim and sewing marks even when
                 // the sample includes an odd-sized cover.

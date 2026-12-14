@@ -11,9 +11,7 @@ use crate::images::{
     collect_source_captions, inspect_image_with_occurrences, inspect_layout_artwork,
 };
 use crate::impose::{
-    ImpositionSpec, SignaturePlan, creep_excessive_structured_warning,
-    imposition_plan_structured_warnings, mark_warnings, parse_page_range_structured,
-    plan_signatures_for_document, sheet_orientation_mismatch_structured_warning,
+    ImpositionSpec, PageSource, SignaturePlan, book_print_warnings, plan_signatures_for_document,
 };
 use crate::model::{
     AssetId, AssetStore, Block, ChapterStart, ImageSpec, LayoutSpec, LiteraryNode, MM_TO_PT,
@@ -120,6 +118,11 @@ fn is_imposition_dependent_warning(code: WarningCode) -> bool {
             | WarningCode::CreepExcessive
             | WarningCode::TrimMarksSuppressed
             | WarningCode::SpineBoundsSuppressed
+            | WarningCode::BackPageClipped
+            | WarningCode::CreepClipsPage
+            | WarningCode::CreepLimited
+            | WarningCode::PageSidesSwapped
+            | WarningCode::SewingTapeIgnored
             | WarningCode::BackMarksClipped
             | WarningCode::CollationMarksDense
             | WarningCode::SewingMarksSuppressed
@@ -213,32 +216,13 @@ fn collect_imposition_structured_warnings(
     signature_plan: &SignaturePlan,
     estimated_spine_mm: f64,
 ) -> Vec<StructuredWarning> {
-    let mut out = Vec::new();
-    if let Some(ref raw_range) = imposition.page_range
-        && !raw_range.trim().is_empty()
-        && let Err(warn) = parse_page_range_structured(raw_range, total_pages)
-    {
-        out.push(*warn);
-    }
-    out.extend(imposition_plan_structured_warnings(total_pages, imposition));
-    let orientation_source = match pdf_source {
-        Some(pdf_info) => (
-            Some((pdf_info.page_width_mm, pdf_info.page_height_mm)),
-            false,
-        ),
-        None => (Some((layout.trim_width_mm, layout.trim_height_mm)), true),
-    };
-    out.extend(sheet_orientation_mismatch_structured_warning(
+    let mut out = book_print_warnings(
+        total_pages,
         imposition,
-        orientation_source.0,
-        orientation_source.1,
-    ));
-    out.extend(mark_warnings(
-        imposition,
-        orientation_source.0,
-        orientation_source.1,
-        signature_plan.sheets_per_sig.len(),
-    ));
+        paper_caliper_mm,
+        signature_plan,
+        PageSource::for_book(layout, pdf_source),
+    );
     if estimated_spine_mm > crate::policy::SPINE_THICKNESS_WARNING_MM {
         out.push(StructuredWarning::spine_thick(
             estimated_spine_mm,
@@ -246,17 +230,7 @@ fn collect_imposition_structured_warnings(
             pdf_source.is_some(),
         ));
     }
-    if let Some(pdf_info) = pdf_source {
-        if let Some(w) = pdf_oversize_structured_warning(pdf_info, imposition) {
-            out.push(w);
-        }
-    } else {
-        out.extend(creep_excessive_structured_warning(
-            imposition,
-            paper_caliper_mm,
-            signature_plan,
-            layout.margin_inner_mm,
-        ));
+    if pdf_source.is_none() {
         let min_safe_gutter_mm = (estimated_spine_mm * 0.35 + 4.0).max(8.0);
         if layout.margin_inner_mm < min_safe_gutter_mm {
             out.push(StructuredWarning::inner_gutter_narrow(
@@ -679,32 +653,6 @@ pub fn analyze_document(
         warnings,
         structured_warnings,
     }
-}
-
-/// Returns a structured pre-impose oversize warning if the largest page in `pdf_info`, turned by
-/// `source_rotation`, exceeds the configured imposition sheet cell under `ScalingMode::Original`.
-pub(crate) fn pdf_oversize_structured_warning(
-    pdf_info: &PdfSourceInfo,
-    imposition: &ImpositionSpec,
-) -> Option<StructuredWarning> {
-    if imposition.scaling_mode != crate::impose::ScalingMode::Original {
-        return None;
-    }
-    let (cell_avail_w, cell_avail_h) = imposition.cell_available_mm();
-    let (max_w, max_h) = imposition.placed_source_dims(
-        pdf_info.effective_max_width_mm(),
-        pdf_info.effective_max_height_mm(),
-    );
-    if max_w <= cell_avail_w + 0.2 && max_h <= cell_avail_h + 0.2 {
-        return None;
-    }
-    Some(StructuredWarning::pages_scaled_down_pdf(
-        max_w,
-        max_h,
-        cell_avail_w,
-        cell_avail_h,
-        imposition.format,
-    ))
 }
 
 /// Computes exact imposition and spine diagnostics for an imported pre-typeset PDF without

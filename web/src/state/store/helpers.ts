@@ -170,6 +170,14 @@ export function isCompileCurrent(
   return s.diagnostics !== null && s.compileState === 'ready' && !s.typographyPending;
 }
 
+/** Keep the previous PDF on the canvas during a deferred re-impose.
+ * Its plan and warnings no longer describe the current settings. */
+export function selectCurrentSheets(
+  s: Pick<StudioState, 'imposedOutput' | 'reimposeOwed'>,
+) {
+  return s.reimposeOwed ? null : s.imposedOutput;
+}
+
 /**
  * The Sheets view already shows sheets imposed from the current state, so imposing again would
  * show the same sheets. From another view, imposing also navigates to Sheets, so it stays useful.
@@ -178,11 +186,10 @@ export function isImposedViewCurrent(
   s: Pick<StudioState, 'imposedOutput' | 'canvasView' | 'compileState' | 'impositionPending' | 'reimposeOwed'>,
 ): boolean {
   return (
-    s.imposedOutput !== null &&
+    selectCurrentSheets(s) !== null &&
     s.canvasView === 'imposed' &&
     s.compileState === 'ready' &&
-    !s.impositionPending &&
-    !s.reimposeOwed
+    !s.impositionPending
   );
 }
 

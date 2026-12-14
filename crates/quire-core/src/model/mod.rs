@@ -161,6 +161,10 @@ pub struct PdfSourceInfo {
     pub max_page_height_mm: Option<f64>,
     #[serde(default)]
     pub mixed_page_sizes: bool,
+    /// Rebuilt from the source PDF on open. Uniform books need no table.
+    #[serde(skip)]
+    #[cfg_attr(feature = "ts-rs", ts(skip))]
+    pub(crate) page_sizes_mm: std::sync::Arc<[(f64, f64)]>,
 }
 
 impl PdfSourceInfo {
@@ -1105,6 +1109,7 @@ mod tests {
                 page_width_mm: 148.0,
                 page_height_mm: 210.0,
                 mixed_page_sizes: false,
+                page_sizes_mm: Default::default(),
                 max_page_width_mm: None,
                 max_page_height_mm: None,
             },

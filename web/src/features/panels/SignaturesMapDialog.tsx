@@ -8,7 +8,7 @@ import type {
   SignaturePlan,
 } from '@/client/types';
 import { pageRefFormatter, useI18n, type Translate } from '@/i18n';
-import { selectTextDraftCount } from '@/state/store/helpers';
+import { selectCurrentSheets, selectTextDraftCount } from '@/state/store/helpers';
 import { useStudioShallow } from '@/state/studioStore';
 import {
   type OptionsSectionDef,
@@ -224,7 +224,6 @@ export function SignaturesMapDialog() {
     volumeSettings,
     imposedOutput,
     impositionPending,
-    reimposeOwed,
     diagnostics,
     compileState,
     canvasView,
@@ -242,9 +241,8 @@ export function SignaturesMapDialog() {
     isPdfProject: s.isPdfProject,
     activeVolumeId: s.activeVolumeId,
     volumeSettings: s.volumeSettings,
-    imposedOutput: s.imposedOutput,
+    imposedOutput: selectCurrentSheets(s),
     impositionPending: s.impositionPending,
-    reimposeOwed: s.reimposeOwed,
     diagnostics: s.diagnostics,
     compileState: s.compileState,
     canvasView: s.canvasView,
@@ -331,7 +329,7 @@ export function SignaturesMapDialog() {
     let outputPages = imposedOutput?.outputPdfPages;
     let firstSheet = row.firstSheet;
     let sheetsTotal = totalSheets;
-    if (!imposedOutput || reimposeOwed) {
+    if (!imposedOutput) {
       const imposed = await imposeActiveVolume(false);
       if (!imposed) return;
       outputPages = imposed.outputPdfPages;

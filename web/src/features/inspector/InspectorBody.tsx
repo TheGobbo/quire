@@ -1,3 +1,4 @@
+import { selectCurrentSheets } from '@/state/store/helpers';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ImageDiagnostic, NodeSummary } from '@/client/types';
 import { formatStructuredWarning, isInformationalWarning } from '@/client/humanizeError';
@@ -125,7 +126,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
     volumeSettings: s.volumeSettings,
     diagnostics: s.diagnostics,
     chapterPreview: s.chapterPreview,
-    imposedOutput: s.imposedOutput,
+    imposedOutput: selectCurrentSheets(s),
     images: s.images,
     capabilities: s.capabilities,
     isPdfProject: s.isPdfProject,
@@ -938,7 +939,10 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
               resetKey={resetKey}
               showMoreTestId="inspector-warnings-show-more"
               renderRow={(warn, idx) => {
-                const parsed = warningActionsFor(warn, i18n, { creepAuto });
+                const parsed = warningActionsFor(warn, i18n, {
+                  creepAuto,
+                  customSignatures: Boolean(volumeSettings?.imposition.custom_signatures?.length),
+                });
                 const pageLink = warningPageLink(warn);
                 const isOversizeWarn = warn.uiKind === 'oversize';
                 const isExcludedWarn = warn.uiKind === 'excluded' && selectedNodeId !== null;

@@ -14,7 +14,7 @@ import styles from '@/components/studio.module.css';
 import { BookFileInput } from '@/features/BookFileInput';
 import { TutorialToggle } from '@/features/tutorial/TutorialToggle';
 import { type MessageKey, useI18n } from '@/i18n';
-import { suspendedModalOf } from '@/state/store/helpers';
+import { selectCurrentSheets, suspendedModalOf } from '@/state/store/helpers';
 import { type RibbonTabId, useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import { ChevronDown, ChevronUp, FolderOpen, FolderTree, Pencil, Printer, Type } from '@/ui/icons';
 import {
@@ -106,7 +106,7 @@ export function Ribbon() {
     editing: s.canvasView === 'edit' && (s.editFindBarOpen || s.rightToolPanel !== null),
     ribbonSheetOpen: s.ribbonSheetOpen,
     diagnostics: s.diagnostics,
-    imposedOutput: s.imposedOutput,
+    imposedOutput: selectCurrentSheets(s),
     compileState: s.compileState,
     typographyPending: s.typographyPending,
     bookOptionsMounted:

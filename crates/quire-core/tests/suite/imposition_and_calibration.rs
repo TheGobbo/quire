@@ -1840,6 +1840,7 @@ fn preview_imposition_matches_imposed_pdf_cell_geometry_across_formats() {
                             upright_source: true,
                             caliper_mm: Some(0.105),
                             margin_inner_mm: None,
+                            margin_outer_mm: None,
                             include_light_table: false,
                         },
                     )
@@ -2879,3 +2880,4 @@ fn whole_leaf_leading_blanks_and_landscape_quarto_structured_core_diagnostics() 
 }
 
 mod marks;
+mod placement;
