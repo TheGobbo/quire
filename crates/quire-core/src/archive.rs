@@ -1111,7 +1111,6 @@ mod tests {
                 page_height_mm: 209.9,
                 max_page_width_mm: Some(148.2),
                 max_page_height_mm: Some(209.9),
-                max_raster_pixels: None,
                 mixed_page_sizes: false,
             },
             pdf_bytes,

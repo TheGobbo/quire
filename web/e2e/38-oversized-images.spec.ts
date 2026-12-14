@@ -11,6 +11,7 @@ test('PDF previews report scans beyond the current memory profile without blocki
   await importPdfFromWelcome(page, 'scan.pdf', pdf, 'Scan');
   await expect(id('imposed-sheet-stage').locator('canvas').first()).toBeVisible();
   await expect(notice).toContainText('4 MP');
+  await expect(notice).toContainText('Front');
   const output = page.waitForEvent('download');
   await id('ribbon-impose-download').click();
   const imposed = await readDownloadBuffer(await output);
@@ -19,6 +20,7 @@ test('PDF previews report scans beyond the current memory profile without blocki
   await id('view-mode-spread').click();
   await expect(id('spread-stage').locator('canvas').first()).toBeVisible();
   await expect(notice).toContainText('4 MP');
+  await expect(notice).toContainText('p. 1');
   await id('btn-settings').click();
   await openOptionsSection(page, 'performance', 'settings-dialog');
   await id('memory-profile-balanced').click();
@@ -27,6 +29,51 @@ test('PDF previews report scans beyond the current memory profile without blocki
   await expect(notice).toHaveCount(0);
   await id('view-mode-imposed').click();
   await expect(id('imposed-sheet-stage').locator('canvas').first()).toBeVisible();
+  await expect(notice).toHaveCount(0);
+});
+
+test('an inline scan marks only the affected sheet and spread, including on a return visit', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('quire.memoryProfile', 'low_memory'));
+  await openStudio(page);
+  const id = (name: string) => page.getByTestId(name);
+  const notice = id('pdf-preview-image-warning');
+  const pdf = buildSamplePdf({ title: 'Inline', scan: { width: 2001, height: 2000, inline: true } });
+  await importPdfFromWelcome(page, 'inline.pdf', pdf, 'Inline');
+  await expect(notice).toContainText('Front');
+  await id('btn-next-sheet').click();
+  await id('btn-next-sheet').click();
+  await expect(notice).toHaveCount(0);
+  await id('btn-prev-sheet').click();
+  await id('btn-prev-sheet').click();
+  await expect(notice).toContainText('Front');
+  await id('view-mode-spread').click();
+  await expect(notice).toContainText('p. 1');
+  await id('btn-next-spread').click();
+  await expect(notice).toHaveCount(0);
+  await id('btn-prev-spread').click();
+  await expect(notice).toContainText('p. 1');
+});
+
+test('a small SVG with a large embedded scan is flagged where its raster is painted', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('quire.memoryProfile', 'low_memory'));
+  await openStudio(page);
+  const id = (name: string) => page.getByTestId(name);
+  const notice = id('pdf-preview-image-warning');
+  const data = buildMonochromePng(2001, 2000).toString('base64');
+  const illustration = Buffer.from(
+    '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="360" height="360">' +
+    `<image width="360" height="360" xlink:href="data:image/png;base64,${data}"/></svg>`,
+  );
+  const epub = buildSampleEpub({ chapters: 1, paragraphsPerChapter: 1, imageFilename: 'plate.svg', illustration });
+  await importEpubFromWelcome(page, 'plate.epub', epub, 'The Bindery Chronicles');
+  await id('ribbon-tab-typeset').click();
+  await id('ribbon-compile-book').click();
+  await expect(id('spread-stage').locator('canvas').first()).toBeVisible();
+  await expect(notice).toHaveCount(0);
+  await id('btn-next-spread').click();
+  await expect(notice).toContainText('p. 3');
+  await expect(notice).toContainText('4 MP');
+  await id('btn-prev-spread').click();
   await expect(notice).toHaveCount(0);
 });
 

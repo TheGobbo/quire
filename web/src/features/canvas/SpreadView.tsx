@@ -509,7 +509,7 @@ export function SpreadView() {
     selectedNodeId: s.selectedNodeId,
     chapterPreview: s.chapterPreview,
   }));
-  const { doc, numPages, error } = usePdfDocument(compiledPdfBytes);
+  const { doc, numPages, error, skippedImagePages } = usePdfDocument(compiledPdfBytes);
   const selectedExcluded = useMemo(() => {
     if (isPdfProject || !structure || selectedNodeId === null) return false;
     const assigned = new Set<number>();
@@ -539,7 +539,7 @@ export function SpreadView() {
     return <PreviewSpread isExcluded />;
   }
   if (doc && numPages > 0) {
-    return <CompiledSpread doc={doc} numPages={numPages} />;
+    return <CompiledSpread doc={doc} numPages={numPages} skippedImagePages={skippedImagePages} />;
   }
   return <PreviewSpread isExcluded={selectedExcluded} />;
 }
@@ -558,7 +558,13 @@ function specialPageDesignTarget(
   return { kind: 'title_page' };
 }
 
-function CompiledSpread({ doc, numPages }: { doc: PDFDocumentProxy; numPages: number }) {
+function CompiledSpread({
+  doc, numPages, skippedImagePages,
+}: {
+  doc: PDFDocumentProxy;
+  numPages: number;
+  skippedImagePages?: ReadonlySet<number>;
+}) {
   const { t } = useI18n();
   const store = useStudioStoreApi();
   const isPhone = usePhoneLayout();
@@ -653,7 +659,11 @@ function CompiledSpread({ doc, numPages }: { doc: PDFDocumentProxy; numPages: nu
 
   return (
     <div className={studioStyles.stageMeasure}>
-      <PdfPreviewNotice />
+      <PdfPreviewNotice
+        locations={[spread?.leftPage, spread?.rightPage]
+          .filter((n): n is number => n != null && !!skippedImagePages?.has(n))
+          .map((page) => t('canvas.pageNum', { page }))}
+      />
       <SpreadBook
         testId="spread-stage"
         measureRef={measureRef}

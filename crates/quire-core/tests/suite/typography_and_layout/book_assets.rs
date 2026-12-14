@@ -93,8 +93,7 @@ fn replace_book_asset_updates_dpi_invalidates_cache_and_roundtrips_undo_redo() {
     assert_eq!(before_fig2.used_in_node_ids, vec![NodeId(2)]);
 
     // Populate compile cache, then verify replacement invalidates it.
-    let before = session.compile_and_inspect(1).unwrap();
-    assert_eq!(before.max_raster_pixels, Some(400 * 300));
+    session.compile_and_inspect(1).unwrap();
     assert!(
         session
             .get_volume_settings(1)
@@ -138,11 +137,6 @@ fn replace_book_asset_updates_dpi_invalidates_cache_and_roundtrips_undo_redo() {
         session.get_asset(&fig2),
         Some(("image/png", other_png.as_slice()))
     );
-
-    // High-DPI images still take up pixels in a PDF viewer even when no DPI warning applies.
-    let after = session.compile_and_inspect(1).unwrap();
-    assert_eq!(after.max_raster_pixels, Some(1200 * 800));
-    assert!(!after.image_warnings.iter().any(|d| d.asset_id == fig1));
 
     // Undo restores exact original bytes and DPI; Redo restores exact replacement.
     let undo_rep = session.undo().unwrap();
