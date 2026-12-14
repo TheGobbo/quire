@@ -238,7 +238,7 @@
   --q-border-subtle: color-mix(in srgb, var(--q-bg-chrome) 86%, var(--q-ink-primary));
   --q-border-strong: #797570;
   /* The accent top edge of every dialog and sheet header, inside the header (both themes) */
-  --q-overlay-edge-w: 3px;
+  --q-overlay-edge-w: var(--q-border-w-strong);
   --q-overlay-edge: inset 0 var(--q-overlay-edge-w) 0 var(--q-accent-fill);
   --q-border-card-pool: color-mix(in oklab, var(--q-border-strong) 25%, var(--q-border-subtle));
 

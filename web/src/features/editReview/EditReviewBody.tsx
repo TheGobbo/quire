@@ -27,7 +27,6 @@ import {
   QPendingSpinner,
   QWindowedList,
   type QWindowedListHandle,
-  useDelayedPending,
   useSingleFlightDryRun,
 } from '@/ui';
 import {
@@ -101,7 +100,7 @@ export interface EditReviewBodyProps {
   onOpenRules?: () => void;
   /** External rescan counter bumped by the phone `QSheet` header Rescan button. */
   rescanRequest?: number;
-  /** Reports delayed pending state so the phone `QSheet` header Rescan button shows a spinner. */
+  /** Reports a rescan of existing results so the phone `QSheet` header Rescan button shows a spinner. */
   onScanPendingChange?: (pending: boolean) => void;
   /** Initial expanded chapter node IDs restored across phone peek/return. */
   initialOpenNodes?: ReadonlySet<number> | null;
@@ -250,12 +249,6 @@ export function EditReviewBody({
       };
     },
   });
-
-  const showRescanSpinner = useDelayedPending(dryRun.pending, 400);
-
-  useEffect(() => {
-    onScanPendingChange?.(showRescanSpinner);
-  }, [showRescanSpinner, onScanPendingChange]);
 
   // Trigger single-flight dry run on query/filter/scope/rescan changes.
   useEffect(() => {
@@ -792,6 +785,11 @@ export function EditReviewBody({
     editTool.includeTitles,
   ]);
 
+  const refreshing = dryRun.pending && treeRows.length > 0;
+  useEffect(() => {
+    onScanPendingChange?.(refreshing);
+  }, [refreshing, onScanPendingChange]);
+
   const totalRawChanges = scan
     ? scan.kind === 'smart'
       ? scan.report.substitutions
@@ -1064,11 +1062,12 @@ export function EditReviewBody({
               size="xs"
               disabled={mode === 'find' && !editTool.findQuery}
               icon={
-                showRescanSpinner ? (
-                  <QPendingSpinner pending={showRescanSpinner} variant="compact" label={t('common.loading')} />
-                ) : (
-                  <RefreshCw size={12} />
-                )
+                <QPendingSpinner
+                  pending={refreshing}
+                  variant="compact"
+                  label={t('common.loading')}
+                  fallback={<RefreshCw size={12} />}
+                />
               }
               ariaLabel={t('edit.dryRun')}
               title={t('edit.dryRun')}
@@ -1115,11 +1114,7 @@ export function EditReviewBody({
           )}
 
           <div className={styles.reviewTotalsRow} aria-busy={dryRun.pending} data-testid="edit-totals">
-            {totalItems === null ? (
-              <span>{dryRun.pending ? t('common.loading') : mode === 'find' ? t('edit.findPlaceholder') : null}</span>
-            ) : totalRawChanges === 0 ? (
-              <span>{t('edit.noChanges')}</span>
-            ) : (
+            {totalItems !== null && totalRawChanges > 0 && (
               <>
                 <QBadge tone="accent">{tp('edit.matchesSummary', includedCount)}</QBadge>
                 <span>{tp('edit.itemsCount', totalItems)}</span>
@@ -1161,11 +1156,13 @@ export function EditReviewBody({
 
             {treeRows.length === 0 ? (
               <div className={styles.reviewEmpty}>
-                {dryRun.pending
-                  ? t('common.loading')
-                  : mode === 'find' && !editTool.findQuery
-                    ? t('edit.findPlaceholder')
-                    : t('edit.noChanges')}
+                {dryRun.pending ? (
+                  <QPendingSpinner pending variant="inline" label={t('common.loading')} />
+                ) : mode === 'find' && !editTool.findQuery ? (
+                  t('edit.findPlaceholder')
+                ) : scan ? (
+                  t('edit.noChanges')
+                ) : null}
               </div>
             ) : (
               <QWindowedList
@@ -1185,7 +1182,11 @@ export function EditReviewBody({
                     return renderGroupRow(row, false);
                   }
                   if (row.kind === 'loading') {
-                    return <div className={styles.moreRow}>{t('common.loading')}</div>;
+                    return (
+                      <div className={styles.moreRow}>
+                        <QPendingSpinner pending variant="inline" label={t('common.loading')} />
+                      </div>
+                    );
                   }
                   if (row.kind === 'more') {
                     return (

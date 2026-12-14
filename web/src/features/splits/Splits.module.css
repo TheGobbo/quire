@@ -62,10 +62,9 @@
 
 .sugDiamond {
   position: absolute;
-  top: 2px;
-  width: 8px;
-  height: 8px;
-  transform: translateX(-50%) rotate(45deg);
+  top: 50%;
+  aspect-ratio: 1;
+  transform: translate(-50%, -50%) rotate(45deg);
   border: 1.2px solid var(--q-accent);
   background: var(--q-bg-surface);
   transition: left 250ms ease-out;
@@ -83,7 +82,7 @@
 }
 
 .sugDiamondLinked {
-  transform: translateX(-50%) rotate(45deg) scale(1.2);
+  transform: translate(-50%, -50%) rotate(45deg) scale(1.2);
 }
 
 .barTrack {
@@ -96,6 +95,10 @@
 
 .segment {
   position: relative;
+  padding: 0;
+  font: inherit;
+  text-align: start;
+  min-inline-size: 0;
   height: 48px;
   box-sizing: border-box;
   background: var(--q-paper-tint);
@@ -113,10 +116,15 @@
   border-inline: 0;
 }
 
-.segmentLinked {
+.segmentLinked,
+.segment:focus-visible {
   outline: 2px solid var(--q-figure-accent);
-  outline-offset: -1px;
+  outline-offset: -2px;
   z-index: 2;
+}
+
+.barRegion[data-overview] .segmentLinked {
+  background: color-mix(in srgb, var(--q-figure-accent) 18%, var(--q-paper-tint));
 }
 
 .segmentLabel {
@@ -132,6 +140,12 @@
   line-height: 1.25;
   font-variant-numeric: tabular-nums;
   z-index: 1;
+}
+
+.barRegion[data-overview] .segmentLabel {
+  inset: 0 1px;
+  justify-content: center;
+  text-align: center;
 }
 
 .segmentTitle {
@@ -221,8 +235,13 @@
   justify-content: center;
 }
 
-.barRegion[data-overview] .handleGap {
-  width: 2px;
+.overviewSeam {
+  position: relative;
+  flex: 0 0 2px;
+  margin-inline: -1px;
+  background: var(--q-accent);
+  pointer-events: none;
+  z-index: 3;
 }
 
 .handle {
@@ -239,13 +258,6 @@
   background: transparent;
   border: 0;
   padding: 0;
-}
-
-.handleOverview {
-  width: 2px;
-  margin-inline: 0;
-  cursor: default;
-  pointer-events: none;
 }
 
 .handleLine {
@@ -344,6 +356,11 @@
   color: var(--q-ink-primary);
 }
 
+.readoutTitle {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .readoutRefusal {
   display: inline-flex;
   align-items: center;
@@ -365,6 +382,13 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
+}
+
+.loadingStage {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+  padding: var(--q-space-3);
 }
 
 .statusError {
@@ -414,7 +438,9 @@
 .listWrap {
   container-type: inline-size;
   position: relative;
-  flex: 1;
+  /* The phone sheet has no definite height. Give the virtual list a viewport
+     there too, rather than sizing it to the combined height of all chapters. */
+  flex: 1 1 clamp(180px, 36dvh, 360px);
   min-height: 220px;
   border: 1px solid var(--q-border-subtle);
   border-radius: var(--q-radius-md);

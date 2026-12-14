@@ -537,6 +537,59 @@ test.describe('Chapter Boundaries, Untitled Labels & Structure Decision', () => 
       expect(await loadedChapters()).toBe(loadedBefore);
     }
 
+    // Dense maps still identify their target before activation. Selecting a distant book
+    // must reveal its first chapter, even if its header could fit at the very bottom.
+    await target.fill('96');
+    await target.blur();
+    await expect(suggest).toBeEnabled({ timeout: 60_000 });
+    await suggest.click();
+    const bar = dialog.getByTestId('split-volume-bar');
+    await expect(bar).toHaveAttribute('data-overview', '');
+    await expect(bar).not.toHaveAttribute('aria-busy', 'true', { timeout: 60_000 });
+    const segment = (n: number) => bar.getByTestId(`split-segment-${n}`);
+    const readout = bar.getByTestId('split-bar-readout');
+    const expectAtTop = async (n: number) => {
+      const header = dialog.getByTestId(`split-book-${n}`);
+      await expect(header.locator('button[aria-expanded]')).toHaveAttribute('aria-expanded', 'true');
+      await expect(segment(n)).toHaveAttribute('aria-current', 'true');
+      await expect.poll(() => header.evaluate((row) => {
+        const list = row.closest('[role="grid"]')!.getBoundingClientRect();
+        return Math.abs(row.getBoundingClientRect().top - list.top);
+      })).toBeLessThanOrEqual(1);
+      await expect(dialog.locator('[data-testid^="split-node-"]').first()).toBeInViewport({ ratio: 1 });
+      await expectWindowed(`book ${n} selected`);
+    };
+    await segment(30).hover();
+    await expect(readout).toHaveText(/Book 30 · \d+ ch · ~\d+ pp/);
+    await segment(30).click();
+    await expectAtTop(30);
+    await segment(30).press('ArrowLeft');
+    await expect(segment(29)).toBeFocused();
+    await expect(readout).toContainText('Book 29');
+    await segment(29).press('Enter');
+    await expectAtTop(29);
+    await page.keyboard.press('Home');
+    await page.keyboard.press('Space');
+    await expectAtTop(1);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await segment(30).click();
+    await expectAtTop(30);
+    await expect(readout).toContainText('Book 30');
+    await expect.poll(() => bar.evaluate((el) => {
+      const marks = Array.from(el.querySelectorAll('[class*="sugDiamondFilled"]'), (mark) =>
+        mark.getBoundingClientRect(),
+      );
+      return marks.length > 1 && marks.every((mark, i) => i === 0 || marks[i - 1].right < mark.left);
+    })).toBe(true);
+    const unused = await dialog.getByTestId('split-chapters-list').evaluate((list) => {
+      const scroll = list.closest('[data-q-slot="options-scroll"]')!;
+      return scroll.getBoundingClientRect().bottom - list.getBoundingClientRect().bottom
+        - parseFloat(getComputedStyle(scroll).paddingBottom);
+    });
+    expect(unused).toBeLessThanOrEqual(1);
+    await expectCleanAudit(page, 'dense book map');
+    await page.setViewportSize({ width: 1366, height: 768 });
+
     await dialog.getByRole('button', { name: 'Cancel' }).click();
     await dialog.getByTestId('dialog-dirty-discard').click();
     await expect(dialog).toBeHidden();

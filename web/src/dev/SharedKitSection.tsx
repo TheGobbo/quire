@@ -11,6 +11,7 @@ import {
   QInput,
   QOptionsDialog,
   QOptionsSheet,
+  QBusyCard,
   QPreviewStage,
   QSectionHeading,
   QSegmentedControl,
@@ -356,6 +357,7 @@ export function SharedKitSection() {
               Fixed-height stage body ({stageTab}). Uniform cream paper on lit bench; contrast stays 100% while pending.
             </div>
           </QPreviewStage>
+          <QBusyCard label="Loading chapters…" />
         </div>
 
         <div className={styles.patternBox}>

@@ -3,7 +3,7 @@ import type { StructuredWarning } from '@/client/types';
 import { formatStructuredWarning } from '@/client/humanizeError';
 import { useI18n } from '@/i18n';
 import { nodeDisplayTitle } from '@/state/structureTree';
-import { QBadge, QButton, QScrollCue, QWindowedList, useMediaQuery, useVerticalScrollEdges } from '@/ui';
+import { QBadge, QButton, QWindowedList, useMediaQuery } from '@/ui';
 import {
   BookMarked,
   Check,
@@ -60,15 +60,12 @@ export function SplitsList({ editor }: { editor: SplitsEditor }) {
 
   const coarsePointer = useMediaQuery('(pointer: coarse)');
   const rowHeight = coarsePointer ? COARSE_ROW_HEIGHT : FINE_ROW_HEIGHT;
-  const [listScrollerEl, setListScrollerEl] = useState<HTMLDivElement | null>(null);
-  const { canScrollBottom } = useVerticalScrollEdges(listScrollerEl);
 
   // The desktop settings column can leave less space for the list than a phone sheet does.
   const [stacked, setStacked] = useState(false);
   useLayoutEffect(() => {
     const list = listRef.current?.element;
     if (!list) return;
-    setListScrollerEl(list);
     const measure = () => setStacked(list.clientWidth < 560);
     measure();
     const observer = new ResizeObserver(measure);
@@ -194,7 +191,6 @@ export function SplitsList({ editor }: { editor: SplitsEditor }) {
                 onFocus={() => {
                   editor.setFocusedRowIdx(rowIndex);
                   editor.setLinked(b, null);
-                  if (b > 0) editor.setActiveOverviewBookIdx(b);
                 }}
                 onKeyDown={(e) => {
                   if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === 'F2')) {
@@ -428,7 +424,6 @@ export function SplitsList({ editor }: { editor: SplitsEditor }) {
           );
         }}
       />
-      <QScrollCue visible={canScrollBottom} />
     </div>
   );
 }

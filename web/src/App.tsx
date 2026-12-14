@@ -26,6 +26,7 @@ import {
   LazySlot,
   modalDialogOpen,
   QButton,
+  QBusyCard,
   QDialog,
   QErrorBoundary,
   type QErrorBoundaryLabels,
@@ -40,7 +41,7 @@ import {
   useMediaQuery,
   usePhoneLayout,
 } from '@/ui';
-import { BookOpen, ChevronDown, ChevronLeft, ChevronUp, TriangleAlert, X } from '@/ui/icons';
+import { ChevronDown, ChevronLeft, ChevronUp, TriangleAlert, X } from '@/ui/icons';
 
 // Conditional route, canvas view, and dock chunks loaded on demand.
 const DownloadView = lazy(() =>
@@ -1236,65 +1237,47 @@ function StudioShell() {
         <>
           <BareTopBar />
           <div className={styles.bootLoadingStage} data-testid="studio-loading">
-            <div
-              className={styles.busyCard}
-              role="status"
-              aria-live="polite"
-              aria-label={t('common.loading')}
-            >
-              <span className={styles.busyMark} aria-hidden="true">
-                <BookOpen />
-              </span>
-              <div className={styles.bootCardBody}>
-                <p className={styles.busyTitle}>
-                  <span>{t('common.loading').replace(/(?:\u2026|\.{3})$/, '')}</span>
-                  <span className={styles.loadingDots} aria-hidden="true">
-                    <span className={styles.loadingDot}>.</span>
-                    <span className={styles.loadingDot}>.</span>
-                    <span className={styles.loadingDot}>.</span>
-                  </span>
-                </p>
-                {bootProgress && (() => {
-                  const hasDeterminatePct =
-                    bootProgress.phase === 'downloading' && bootProgress.total > 0;
-                  const pct = hasDeterminatePct
-                    ? Math.min(100, Math.round((bootProgress.loaded / bootProgress.total) * 100))
-                    : undefined;
-                  const label =
-                    bootProgress.phase === 'compiling' ||
-                    (bootProgress.loaded <= 0 && bootProgress.total <= 0)
-                      ? t('common.compilingEngine')
-                      : hasDeterminatePct
-                        ? t('common.loadingEnginePct', {
-                            pct: pct!,
-                            loaded: formatNumber(bootProgress.loaded / (1024 * 1024), 1, 1),
-                            total: formatNumber(bootProgress.total / (1024 * 1024), 1, 1),
-                          })
-                        : t('common.loadingEngineMb', {
-                            loaded: formatNumber(bootProgress.loaded / (1024 * 1024), 1, 1),
-                          });
-                  return (
-                    <div className={styles.bootProgressWrap} data-testid="boot-progress">
+            <QBusyCard label={t('common.loading')}>
+              {bootProgress && (() => {
+                const hasDeterminatePct =
+                  bootProgress.phase === 'downloading' && bootProgress.total > 0;
+                const pct = hasDeterminatePct
+                  ? Math.min(100, Math.round((bootProgress.loaded / bootProgress.total) * 100))
+                  : undefined;
+                const label =
+                  bootProgress.phase === 'compiling' ||
+                  (bootProgress.loaded <= 0 && bootProgress.total <= 0)
+                    ? t('common.compilingEngine')
+                    : hasDeterminatePct
+                      ? t('common.loadingEnginePct', {
+                          pct: pct!,
+                          loaded: formatNumber(bootProgress.loaded / (1024 * 1024), 1, 1),
+                          total: formatNumber(bootProgress.total / (1024 * 1024), 1, 1),
+                        })
+                      : t('common.loadingEngineMb', {
+                          loaded: formatNumber(bootProgress.loaded / (1024 * 1024), 1, 1),
+                        });
+                return (
+                  <div className={styles.bootProgressWrap} data-testid="boot-progress">
+                    <div
+                      className={styles.bootProgressTrack}
+                      role="progressbar"
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      aria-valuenow={pct}
+                    >
                       <div
-                        className={styles.bootProgressTrack}
-                        role="progressbar"
-                        aria-valuemin={0}
-                        aria-valuemax={100}
-                        aria-valuenow={pct}
-                      >
-                        <div
-                          className={`${styles.bootProgressFill} ${
-                            hasDeterminatePct ? '' : styles.bootProgressIndeterminate
-                          }`}
-                          style={hasDeterminatePct ? { width: `${pct}%` } : undefined}
-                        />
-                      </div>
-                      <p className={styles.bootProgressText}>{label}</p>
+                        className={`${styles.bootProgressFill} ${
+                          hasDeterminatePct ? '' : styles.bootProgressIndeterminate
+                        }`}
+                        style={hasDeterminatePct ? { width: `${pct}%` } : undefined}
+                      />
                     </div>
-                  );
-                })()}
-              </div>
-            </div>
+                    <p className={styles.bootProgressText}>{label}</p>
+                  </div>
+                );
+              })()}
+            </QBusyCard>
           </div>
         </>
       ) : (

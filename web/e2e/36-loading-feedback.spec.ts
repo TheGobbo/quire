@@ -1,0 +1,100 @@
+import type { Page } from '@playwright/test';
+import { buildSampleEpub } from './fixtures';
+import { importEpubFromWelcome, openStudio } from './helpers';
+import { expect, test } from './test';
+
+type Gate = Window & { releaseCommands?: () => void };
+
+/** Hold the real worker request so both sides of the loading transition are observable. */
+async function holdCommands(page: Page, operation: 'chapters' | 'scan') {
+  await page.evaluate((operation) => {
+    const post = Worker.prototype.postMessage;
+    const queued: (() => void)[] = [];
+    Worker.prototype.postMessage = function (this: Worker, ...args: unknown[]) {
+      const message = args[0] as {
+        method?: string;
+        args?: {
+          inspect_structure?: { tree_limit?: number };
+          edit_text?: { smart_typography?: { dry_run?: boolean } };
+        }[];
+      };
+      const cmd = message?.args?.[0];
+      const hold = operation === 'chapters'
+        ? (cmd?.inspect_structure?.tree_limit ?? 0) > 200
+        : cmd?.edit_text?.smart_typography?.dry_run;
+      const send = () => post.apply(this, args as Parameters<Worker['postMessage']>);
+      if (message?.method === 'command' && hold) queued.push(send);
+      else send();
+    };
+    (window as Gate).releaseCommands = () => {
+      Worker.prototype.postMessage = post;
+      if (!queued.length) throw new Error('Expected a pending worker request');
+      queued.forEach((send) => send());
+    };
+  }, operation);
+  return () => page.evaluate(() => (window as Gate).releaseCommands!());
+}
+
+test.beforeEach(async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== 'browser-wasm', 'Controls worker delivery in the WASM runtime');
+  await openStudio(page);
+  const title = 'Folio study';
+  const book = buildSampleEpub({ title, chapters: 240, paragraphsPerChapter: 1 });
+  await importEpubFromWelcome(page, 'folios.epub', book, title);
+});
+
+test('slow chapter loading stays centered and a late reply respects Escape', async ({ page }) => {
+  const release = await holdCommands(page, 'chapters');
+  await page.getByTestId('ribbon-tab-structure').click();
+  await page.getByTestId('ribbon-split-books').click();
+  const dialog = page.getByTestId('split-books-dialog');
+  const stage = dialog.getByTestId('split-books-loading');
+  const card = stage.getByRole('status', { name: /Loading chapters/ });
+  await expect(card).toBeVisible();
+  const offset = await card.evaluate((el) => {
+    const body = el.parentElement!.getBoundingClientRect();
+    const rect = el.getBoundingClientRect();
+    return Math.hypot(
+      rect.x + rect.width / 2 - (body.x + body.width / 2),
+      rect.y + rect.height / 2 - (body.y + body.height / 2),
+    );
+  });
+  expect(offset).toBeLessThanOrEqual(1);
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  await release();
+  // A subsequent worker round trip must complete without the old dialog reclaiming focus.
+  await page.getByTestId('ribbon-tab-edit').click();
+  await page.getByTestId('ribbon-smart-typography').click();
+  await expect(page.getByTestId('edit-review-tree')).toBeVisible();
+  await expect(dialog).toBeHidden();
+});
+
+test('initial scan has one status and a rescan never blanks the refresh button', async ({ page }) => {
+  const release = await holdCommands(page, 'scan');
+  await page.getByTestId('ribbon-tab-edit').click();
+  await page.getByTestId('ribbon-smart-typography').click();
+  const panel = page.getByTestId('smart-typography-dialog');
+  const refresh = panel.getByTestId('btn-smart-dry-run');
+  await expect(panel.getByRole('status', { name: 'Loading…' })).toBeVisible();
+  await expect(panel.getByText('Loading…', { exact: true })).toHaveCount(1);
+  await expect(refresh.locator('svg')).toBeVisible();
+  await release();
+  await expect(panel.getByTestId('edit-review-tree')).toBeVisible();
+
+  const finish = await holdCommands(page, 'scan');
+  await refresh.evaluate((button) => {
+    const observer = new MutationObserver(() => {
+      if (!button.querySelector('svg, [data-q-slot="pending-spinner"]')) {
+        button.dataset.blanked = 'true';
+      }
+    });
+    observer.observe(button, { childList: true, subtree: true });
+  });
+  await refresh.click();
+  await expect(refresh.locator('[data-q-slot="pending-spinner"]')).toBeVisible();
+  await expect(panel.getByTestId('edit-review-tree')).toBeVisible();
+  await finish();
+  await expect(refresh.locator('svg')).toBeVisible();
+  await expect(refresh).not.toHaveAttribute('data-blanked', 'true');
+});
