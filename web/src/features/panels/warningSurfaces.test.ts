@@ -140,6 +140,20 @@ describe('warning surfaces', () => {
     for (const h of handles.splice(0)) h.dispose();
   });
 
+  it('keeps missing text and dropped content visible ahead of layout advice on long lists', () => {
+    const diagnostics = { warnings: [], structured_warnings: CASES };
+    const listed = collectEngineWarnings({ diagnostics }, defaultTranslator);
+    const active = countedWarnings(listed);
+    const risks = ['missing_glyphs', 'dropped_content'];
+    const codes = (warnings: typeof active) => warnings.map((w) => w.code);
+    const advice = listed.filter((w) => !isInformationalWarning(w) && !risks.includes(w.code));
+    expect(codes(active)).toEqual([...risks, ...codes(advice)]);
+    for (const kind of ['reading', 'imposed'] as const) {
+      const shown = exportPreflightEngineWarnings(kind, { diagnostics }, defaultTranslator);
+      expect(codes(shown.slice(0, risks.length))).toEqual(risks);
+    }
+  });
+
   it('uses the current Quick Preview until a full compile, but never to gate exports', async () => {
     const note = CASES.find((w) => w.informational)!;
     const glyph: StructuredWarning = {

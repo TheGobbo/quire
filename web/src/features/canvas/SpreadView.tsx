@@ -300,6 +300,7 @@ function SpreadIndicator({
   numPages,
   dir,
   singlePage = false,
+  previewLabel,
   visibleMin,
   visibleMax,
   estimated,
@@ -309,6 +310,7 @@ function SpreadIndicator({
   numPages: number;
   dir: PageDirection;
   singlePage?: boolean;
+  previewLabel?: string;
   visibleMin?: number;
   visibleMax?: number;
   /** `numPages` is the core's page estimate, not a typeset count. */
@@ -330,6 +332,7 @@ function SpreadIndicator({
     safeStart === safeEnd
       ? t('canvas.spreadPage', { page: safeStart, total })
       : t('canvas.spreadPages', { left: safeStart, right: safeEnd, total });
+  const description = previewLabel ? `${previewLabel} · ${fullLabel}` : fullLabel;
   const shortLabel = t('canvas.pageShort', {
     pages: safeStart === safeEnd ? String(safeStart) : `${safeStart}–${safeEnd}`,
     total,
@@ -338,10 +341,10 @@ function SpreadIndicator({
     <span
       className={studioStyles.pageIndicator}
       data-testid="spread-indicator"
-      aria-label={compact ? fullLabel : undefined}
+      aria-label={compact || previewLabel ? description : undefined}
       data-q-tip={
-        compact
-          ? fullLabel
+        compact || previewLabel
+          ? description
           : singlePage
             ? t('canvas.spreadPage', { page: safeStart, total })
             : t('canvas.spreadOf', {
@@ -350,6 +353,7 @@ function SpreadIndicator({
               })
       }
     >
+      {previewLabel && <span className={styles.previewScope}>{previewLabel}</span>}
       {compact ? shortLabel : fullLabel}
     </span>
   );
@@ -370,6 +374,7 @@ function SpreadPager({
   numPages,
   dir,
   singlePage = false,
+  previewLabel,
   visibleMin,
   visibleMax,
   estimated,
@@ -383,6 +388,7 @@ function SpreadPager({
   numPages: number;
   dir: PageDirection;
   singlePage?: boolean;
+  previewLabel?: string;
   visibleMin?: number;
   visibleMax?: number;
   estimated?: boolean;
@@ -416,6 +422,7 @@ function SpreadPager({
         numPages={numPages}
         dir={dir}
         singlePage={singlePage}
+        previewLabel={previewLabel}
         visibleMin={visibleMin}
         visibleMax={visibleMax}
         estimated={estimated}
@@ -887,6 +894,10 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
     () => (selectedSummary && selectedSummary.children.length > 0 ? collectLeafIds(selectedSummary.children)[0] : undefined),
     [selectedSummary],
   );
+  const previewKind = selectedSummary?.id === chapterPreview?.node_id ? selectedSummary?.kind : undefined;
+  const previewLabel = previewKind === 'chapter'
+    ? t('canvas.quickPreviewBadge')
+    : previewKind && t(`structure.kind.${previewKind}`);
   const zoomState = useFitZoom();
   const svgs = useMemo(() => chapterPreview?.svgs ?? [], [chapterPreview?.svgs]);
   const numPages = svgs.length;
@@ -1268,6 +1279,7 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
           numPages={totalChapterPages}
           dir={dir}
           singlePage={singlePage}
+          previewLabel={isPhone && previewKind === 'chapter' ? t('structure.kind.chapter') : previewLabel}
           visibleMin={shownStart}
           visibleMax={shownEnd}
           estimated={totalPagesEstimated}
@@ -1417,6 +1429,7 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
             onOpenChange={setTestPrintOpen}
             visiblePages={visibleLoadedPages}
             nodeId={chapterPreview.node_id}
+            previewLabel={previewLabel}
           />
         </LazySlot>
       )}

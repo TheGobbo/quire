@@ -179,6 +179,7 @@ export function StatusBar() {
             className={styles.statusState}
             data-tone={stateTone}
             data-testid="status-compile-badge"
+            data-q-tip={stateTone === 'neutral' && structure ? estimateTip : undefined}
           >
             {stateLabel}
           </span>

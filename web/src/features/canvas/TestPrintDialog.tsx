@@ -1,6 +1,7 @@
-import { Printer } from '@/ui/icons';
+import { Download } from '@/ui/icons';
 import { useMemo, useState } from 'react';
 import studioStyles from '@/components/studio.module.css';
+import { flipInstruction, PrintDetails, printSize } from '@/features/printSummary';
 import { useI18n } from '@/i18n';
 import { selectTextDraftCount } from '@/state/store/helpers';
 import { useStudioShallow } from '@/state/studioStore';
@@ -17,16 +18,20 @@ export function TestPrintDialog({
   visiblePages,
   blankPages,
   nodeId,
+  previewLabel,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   visiblePages: number[];
   blankPages?: number[];
   nodeId?: number;
+  previewLabel?: string;
 }) {
-  const { t, tp } = useI18n();
-  const { downloadTestPrint, volumeSettings, textDraftCount } = useStudioShallow((s) => ({
+  const i18n = useI18n();
+  const { t, tp } = i18n;
+  const { downloadTestPrint, volumeSettings, textDraftCount, isPdfProject } = useStudioShallow((s) => ({
     downloadTestPrint: s.downloadTestPrint,
+    isPdfProject: s.isPdfProject,
     volumeSettings: s.volumeSettings,
     textDraftCount: selectTextDraftCount(s),
   }));
@@ -37,16 +42,17 @@ export function TestPrintDialog({
     selectedPage !== null && choices.includes(selectedPage) ? selectedPage : choices[0];
   const isBlankActive = blankSet.has(activePage);
 
-  const imp = volumeSettings?.imposition;
-  const sheetDesc = imp
-    ? t('pane.pdfSize', { w: Math.round(imp.sheet_width_mm), h: Math.round(imp.sheet_height_mm) })
-    : 'A4';
+  if (!volumeSettings) return null;
+  const { imposition, layout } = volumeSettings;
+  // Imported PDFs keep each source page's own size, including mixed-size documents.
+  const pageSize = isPdfProject ? null : printSize(i18n, layout);
+  const description = t('canvas.testPrintDesc', { page: activePage });
   return (
     <QDialog
       open={open}
       onOpenChange={onOpenChange}
       title={t('canvas.testPrintTitle')}
-      description={t('canvas.testPrintDesc', { page: activePage })}
+      description={<PrintDetails items={[previewLabel, description]} />}
       size="sm"
       testId="test-print-dialog"
       footer={
@@ -93,36 +99,36 @@ export function TestPrintDialog({
           </p>
         )}
 
-        <div className={studioStyles.blockCard}>
-          <QSectionHeading>{t('canvas.testPrintSingleTitle')}</QSectionHeading>
+        <div className={styles.testPrintOption}>
+          <QSectionHeading ruled badge={pageSize}>{t('canvas.testPrintSingleTitle')}</QSectionHeading>
           <p className={`${studioStyles.optHint} ${styles.testPrintCardHint}`}>
             {t('canvas.testPrintSingleHint')}
           </p>
           <QButton
             variant="secondary"
             size="sm"
-            icon={<Printer size={13} />}
+            icon={<Download size={13} />}
             testId="btn-test-print-single"
             onClick={() => {
               onOpenChange(false);
               void downloadTestPrint({ page: activePage, imposedSheet: false, nodeId });
             }}
           >
-            {t('canvas.testPrintSingleAction', { page: activePage })}
+            {t('canvas.testPrintSingleAction')}
           </QButton>
         </div>
 
-        <div className={studioStyles.blockCard}>
-          <QSectionHeading>
-            {t('canvas.testPrintSheetTitle', { sheet: sheetDesc })}
+        <div className={styles.testPrintOption}>
+          <QSectionHeading ruled badge={printSize(i18n, imposition)}>
+            {t('canvas.testPrintSheetTitle')}
           </QSectionHeading>
           <p className={`${studioStyles.optHint} ${styles.testPrintCardHint}`}>
-            {t('canvas.testPrintSheetHint')}
+            {t('canvas.testPrintSheetHint', { flip: flipInstruction(t, imposition) })}
           </p>
           <QButton
             variant="primary"
             size="sm"
-            icon={<Printer size={13} />}
+            icon={<Download size={13} />}
             testId="btn-test-print-sheet"
             onClick={() => {
               onOpenChange(false);

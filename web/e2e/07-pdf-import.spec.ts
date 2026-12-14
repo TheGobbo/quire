@@ -197,7 +197,7 @@ test.describe('Direct PDF Import & Imposition Workflow (Dual Runtime)', () => {
 
     // 7. Download Imposed Sheets PDF (A5 on Quarto triggers scale preflight warning -> confirm Download Anyway)
     await page.getByTestId('ribbon-impose-download').click();
-    const preflightDialog = page.getByRole('dialog', { name: /Craft Warnings Before Export/i });
+    const preflightDialog = page.getByRole('dialog', { name: /Review Before Download/i });
     await expect(preflightDialog).toBeVisible();
     const imposedDlPromise = page.waitForEvent('download');
     await preflightDialog.getByRole('button', { name: /Download Anyway/i }).click();

@@ -49,6 +49,60 @@ test('narrowing the sidebar preserves readable rule names, checkboxes and separa
   }
 });
 
+test('review columns stay aligned and a pinned chapter leaves every focused change visible', async ({ page }) => {
+  await openBook(page, 1366, 768);
+  await openReview(page);
+  const tree = page.getByTestId('edit-review-tree');
+  const checks = tree.locator('[data-testid^="edit-occ-check-"]');
+  await expect(checks.nth(6)).toBeVisible();
+  for (const region of [page.getByTestId('edit-rules-pane'), tree]) {
+    const columns = await region.getByText('→', { exact: true }).evaluateAll((arrows) =>
+      arrows.map((arrow) => arrow.getBoundingClientRect().left),
+    );
+    expect(columns.length).toBeGreaterThan(1);
+    expect(Math.max(...columns) - Math.min(...columns)).toBeLessThanOrEqual(1);
+  }
+
+  const check = checks.nth(4);
+  const top = (await tree.boundingBox())!.y;
+  await check.focus();
+  await page.keyboard.press('Tab');
+  await check.evaluate((el) => {
+    const list = el.closest('[role="tree"]')!;
+    list.scrollTop += el.getBoundingClientRect().top - list.getBoundingClientRect().top - 8;
+  });
+  await expect.poll(async () => (await tree.boundingBox())!.y).toBeGreaterThan(top);
+  await page.keyboard.press('Shift+Tab');
+  await expect(check).toBeFocused();
+  await expect.poll(() => check.evaluate((el) => {
+    const box = el.getBoundingClientRect();
+    const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+    return hit !== null && el.contains(hit);
+  })).toBe(true);
+});
+
+test('long replacements fit each review row and keep the full change in its tip', async ({ page }) => {
+  await openBook(page, 1024, 768);
+  await page.getByTestId('ribbon-tab-edit').click();
+  await page.getByTestId('ribbon-find-replace').click();
+  const replacement = 'an artisan with a remarkable talent for binding and repairing books';
+  await page.getByTestId('input-find-text').fill('craftsperson');
+  await page.getByTestId('input-replace-text').fill(replacement);
+  await page.getByTestId('btn-quick-find-review').click();
+  const change = page.getByTestId('edit-review-tree').locator('button').filter({ hasText: replacement }).first();
+  await expect(change).toHaveAttribute('data-q-tip', new RegExp(replacement));
+  for (const width of [1024, 760]) {
+    await page.setViewportSize({ width, height: 768 });
+    await expect.poll(() => change.evaluate((button) => {
+      const box = button.getBoundingClientRect();
+      return [...button.querySelectorAll('ins,del')].map((part) => {
+        const rect = part.getBoundingClientRect();
+        return rect.y >= box.y && rect.bottom <= box.bottom && rect.width > 0;
+      });
+    })).toEqual([true, true]);
+  }
+});
+
 test('compact review has one rules drawer, a keyboard splitter and a visible apply action', async ({ page }) => {
   await openBook(page, 700, 700);
   await openReview(page);

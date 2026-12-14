@@ -377,9 +377,8 @@ export function EditReviewBody({
     }
   }, [scan, dryRun.pending, patchEditTool, storeApi]);
 
-  const scanKey = scan
-    ? `${scan.kind}:${scan.state_version}:${JSON.stringify(scan.query)}:${editTool.activeRuleFilter}`
-    : '';
+  // A rule filter only changes which loaded rows are visible, never the scan or its samples.
+  const scanKey = scan ? `${scan.kind}:${scan.state_version}:${JSON.stringify(scan.query)}` : '';
 
   const groups = useMemo<ReviewGroupRow[]>(
     () => (scan ? buildReviewGroups(scan.report.by_node) : []),
@@ -960,11 +959,11 @@ export function EditReviewBody({
         role={isSticky ? undefined : 'treeitem'}
         aria-expanded={isSticky ? undefined : row.open}
         aria-level={isSticky ? undefined : 1}
-        data-q-tip={row.containerPath ?? undefined}
       >
         <button
           type="button"
           className={styles.groupToggle}
+          data-q-tip={row.containerPath ? `${row.containerPath} › ${row.title}` : row.title}
           aria-expanded={row.open}
           data-testid={isSticky ? undefined : `edit-group-${row.nodeId}`}
           onClick={() => toggleGroup(row.nodeId)}
@@ -974,13 +973,13 @@ export function EditReviewBody({
           ) : (
             <ChevronRight size={13} aria-hidden="true" />
           )}
-          <span className={styles.groupTitle}>{row.title}</span>
+          <span className={styles.groupTitle} data-q-user-text="">{row.title}</span>
           {pageRange && <span className={styles.groupPages}>{pageRange}</span>}
-          <QBadge tone="accent" className={styles.groupCount}>
+          <span className={styles.groupCount}>
             {row.skippedInGroup > 0
               ? `${formatNumber(chapterIncluded, 0)}/${formatNumber(row.count, 0)}`
               : formatNumber(row.count, 0)}
-          </QBadge>
+          </span>
         </button>
         <QButton
           variant="ghost"
@@ -1093,7 +1092,7 @@ export function EditReviewBody({
         </div>
       ) : (
         <>
-          {phoneMode ? (
+          {phoneMode && (
             <button
               type="button"
               className={styles.reviewRuleLineBtn}
@@ -1105,12 +1104,6 @@ export function EditReviewBody({
               </span>
               <ChevronRight size={15} aria-hidden="true" />
             </button>
-          ) : (
-            <div className={styles.reviewRuleLine}>
-              <span className={styles.reviewRuleSummary} title={ruleLineSummary}>
-                {ruleLineSummary}
-              </span>
-            </div>
           )}
 
           <div className={styles.reviewTotalsRow} aria-busy={dryRun.pending} data-testid="edit-totals">
@@ -1145,11 +1138,16 @@ export function EditReviewBody({
                 {tp('edit.unsavedDraftsShort', textDraftCount)}
               </QButton>
             )}
+            {!phoneMode && (mode === 'smart' || editTool.findQuery) && (
+              <span className={`${styles.reviewRuleLine} ${styles.reviewRuleSummary}`} title={ruleLineSummary}>
+                {ruleLineSummary}
+              </span>
+            )}
           </div>
 
           <div className={styles.reviewListHost}>
             {stickyGroup && (
-              <div className={styles.reviewStickyHead} aria-hidden="true">
+              <div className={styles.reviewStickyHead}>
                 {renderGroupRow(stickyGroup, true)}
               </div>
             )}
@@ -1206,6 +1204,8 @@ export function EditReviewBody({
                   const { item, skipped } = row;
                   const isCurrent = editTool.currentOccurrenceKey === item.key;
                   const useGlyph = isGlyphChange(item.before, item.after);
+                  const before = visibleWhitespace(item.before);
+                  const after = visibleWhitespace(item.after);
                   const locIcon =
                     item.locationKind === 'title' ? (
                       <Type size={11} aria-hidden="true" />
@@ -1258,7 +1258,9 @@ export function EditReviewBody({
                         type="button"
                         className={styles.changeMainBtn}
                         dir={bookDir}
-                        data-q-tip={t('edit.clickToJump')}
+                        data-q-tip={
+                          useGlyph ? t('edit.clickToJump') : `${before} → ${after}\n${t('edit.clickToJump')}`
+                        }
                         onClick={() => {
                           if (phoneMode) saveListScrollForPeek();
                           patchEditTool({ currentOccurrenceKey: item.key });
@@ -1266,16 +1268,14 @@ export function EditReviewBody({
                           if (phoneMode) onJumpPeek?.();
                         }}
                       >
-                        {item.leftContext && (
-                          <span className={styles.changeCtxLeft} data-q-user-text="">{item.leftContext}</span>
-                        )}
+                        <span className={styles.changeCtxLeft} data-q-user-text="">{item.leftContext}</span>
                         <span className={styles.changePairCell}>
                           {useGlyph ? (
                             <>
                               <span
                                 className={`${styles.glyphBoxBefore} ${skipped ? styles.glyphBoxSkipped : ''}`}
                               >
-                                {visibleWhitespace(item.before)}
+                                {before}
                               </span>
                               <span className={styles.changeArrow} aria-hidden="true">
                                 →
@@ -1283,26 +1283,24 @@ export function EditReviewBody({
                               <span
                                 className={`${styles.glyphBoxAfter} ${skipped ? styles.glyphBoxSkipped : ''}`}
                               >
-                                {visibleWhitespace(item.after)}
+                                {after}
                               </span>
                             </>
                           ) : (
                             <>
                               <del className={styles.wordDel} data-q-user-text="">
-                                {visibleWhitespace(item.before)}
+                                {before}
                               </del>
                               <span className={styles.changeArrow} aria-hidden="true">
                                 →
                               </span>
                               <ins className={styles.wordIns} data-q-user-text="">
-                                {visibleWhitespace(item.after)}
+                                {after}
                               </ins>
                             </>
                           )}
                         </span>
-                        {item.rightContext && (
-                          <span className={styles.changeCtxRight} data-q-user-text="">{item.rightContext}</span>
-                        )}
+                        <span className={styles.changeCtxRight} data-q-user-text="">{item.rightContext}</span>
                       </button>
                       <span className={styles.changeRowAction}>
                         <QButton

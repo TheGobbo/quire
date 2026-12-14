@@ -21,23 +21,23 @@
   padding-inline: 6px;
 }
 
-.tabsList[data-scroll-start] {
-  --q-tabs-fade-start: 16px;
+.tabsFade[data-scroll-start] {
+  --q-tabs-fade-start: var(--q-space-4);
 }
-.tabsList[data-scroll-end] {
-  --q-tabs-fade-end: 16px;
+.tabsFade[data-scroll-end] {
+  --q-tabs-fade-end: var(--q-space-4);
 }
-.tabsList:is([data-scroll-start], [data-scroll-end]) {
+.tabsFade:is([data-scroll-start], [data-scroll-end]) {
   --q-tabs-fade-dir: to right;
   mask-image: linear-gradient(
     var(--q-tabs-fade-dir),
     transparent,
-    black var(--q-tabs-fade-start, 0px),
-    black calc(100% - var(--q-tabs-fade-end, 0px)),
+    var(--q-ink-primary) var(--q-tabs-fade-start, 0px),
+    var(--q-ink-primary) calc(100% - var(--q-tabs-fade-end, 0px)),
     transparent
   );
 }
-.tabsList:is([data-scroll-start], [data-scroll-end]):dir(rtl) {
+.tabsFade:is([data-scroll-start], [data-scroll-end]):dir(rtl) {
   --q-tabs-fade-dir: to left;
 }
 

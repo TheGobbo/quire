@@ -293,15 +293,16 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
     await page.getByTestId('ribbon-smart-typography').click();
     const smart = page.getByTestId('smart-typography-dialog');
     await expect(smart.getByTestId('edit-totals')).toContainText(/changes/, { timeout: 30_000 });
-    const nestedGroup = smart.locator('[role="treeitem"][data-q-tip]').first();
-    await expect(nestedGroup).toHaveAttribute('data-q-tip', 'Book 1');
+    const nestedGroup = smart.getByTestId(/^edit-group-\d+$/).filter({ hasText: 'Chapter 1: The Guildhall Apprentice' });
+    const path = 'Book 1 › Chapter 1: The Guildhall Apprentice';
+    await expect(nestedGroup).toHaveAttribute('data-q-tip', path);
     if ((await nestedGroup.getAttribute('aria-expanded')) !== 'true') {
-      await nestedGroup.locator('[data-testid^="edit-group-"]').click();
+      await nestedGroup.click();
     }
     await expect(nestedGroup).toHaveAttribute('aria-expanded', 'true');
     await page.mouse.move(0, 0);
     await nestedGroup.hover();
-    await expect(page.getByTestId('hover-tooltip')).toHaveText('Book 1', { timeout: 2_000 });
+    await expect(page.getByTestId('hover-tooltip')).toHaveText(path, { timeout: 2_000 });
     await page.keyboard.press('Escape');
     await expect(smart).toBeHidden();
   });

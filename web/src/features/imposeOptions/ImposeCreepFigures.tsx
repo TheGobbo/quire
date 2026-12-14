@@ -10,11 +10,13 @@ import type { OptionsPreviewRenderContext } from '@/ui';
 import {
   createDiagramScale,
   DIAGRAM_DIM_PX,
+  DIAGRAM_LABEL_PX,
   DiagramBook,
   DiagramBox,
   DiagramPaper,
   DiagramPart,
   DiagramTag,
+  type DiagramScale,
 } from '@/ui/diagram';
 import {
   computeCreepEdge,
@@ -64,13 +66,23 @@ export function creepSummaryLine(
     : null;
 }
 
+const BLOCK_INSET = 0.14;
+
 function pageTextBlock(r: SheetRect): SheetRect {
   return {
-    l: r.l + r.w * 0.14,
+    l: r.l + r.w * BLOCK_INSET,
     t: r.t + r.h * 0.12,
-    w: r.w * 0.72,
+    w: r.w * (1 - 2 * BLOCK_INSET),
     h: r.h * 0.76,
   };
+}
+
+/** Leave a fifth of the gutter clear even at maximum creep. Shrink the whole curve so
+ * every step still moves on pages narrower than the diagram kit's usual pixel floor. */
+function drawnCreep(scale: DiagramScale, spec: ImposeScaleSpecs['creep'], mm: number, cellW: number) {
+  const limit = cellW * BLOCK_INSET * 0.8;
+  const peak = scale.scaled(spec, spec.max);
+  return scale.scaled(spec, mm) * (peak > limit ? limit / peak : 1);
 }
 
 function boxVars(r: SheetRect): CssVars {
@@ -306,9 +318,16 @@ export function renderCreepDiagram({
         : 0;
     const pageW = Math.max(1, sheetW - 2 * mg) / 2;
     const pageH = Math.max(1, sheetH - 2 * mg);
-    const leftCell: SheetRect = { l: mg, t: mg, w: pageW, h: pageH };
-    const rightCell: SheetRect = { l: mg + pageW, t: mg, w: pageW, h: pageH };
-    const drawn = hasCreep ? scale.scaled(specs.creep, effectiveCreepMm, pageW * 0.24) : 0;
+    // Reserve a line on the paper for the caption. At extreme aspect ratios keep the
+    // numbered blocks legible and omit the caption rather than drawing over them.
+    const block = pageTextBlock({ l: mg, t: mg, w: pageW, h: pageH });
+    const labelH = scale.u(DIAGRAM_LABEL_PX);
+    const labelTop = sheetH - scale.edge - labelH;
+    const available = labelTop - scale.edge - block.t;
+    const showLabel = available >= scale.u(24) && sheetW >= scale.u(100);
+    const lb = { ...block, h: showLabel ? Math.min(block.h, available) : block.h };
+    const rb = { ...lb, l: lb.l + pageW };
+    const drawn = hasCreep ? drawnCreep(scale, specs.creep, effectiveCreepMm, pageW) : 0;
     const maxLadder = values[values.length - 1] ?? effectiveCreepMm;
     const k = hasCreep && effectiveCreepMm * K > 0 ? drawn / (effectiveCreepMm * K) : 1;
     const scaleNoteText = hasCreep ? formatScaleNote({ t, formatNumber }, k) : null;
@@ -351,8 +370,6 @@ export function renderCreepDiagram({
                   : 0;
             const shift = drawn * ratio;
             const innermost = layerIdx === n - 1;
-            const lb = pageTextBlock(leftCell);
-            const rb = pageTextBlock(rightCell);
             return (
               <div key={layerIdx} style={{ display: 'contents' }}>
                 <DiagramPaper
@@ -431,14 +448,17 @@ export function renderCreepDiagram({
               </div>
             );
           })}
-          <DiagramTag
-            text={t('impose.preview.diagram.centreSheet')}
-            l={frontOx + sheetW / 2 - scale.u(50)}
-            t={frontOy + sheetH - scale.u(22)}
-            w={scale.u(100)}
-            h={scale.u(16)}
-            strong
-          />
+          {showLabel && (
+            <DiagramTag
+              text={t('impose.preview.diagram.centreSheet')}
+              l={frontOx}
+              t={frontOy + labelTop}
+              w={sheetW}
+              h={labelH}
+              onPaperLabel
+              strong
+            />
+          )}
           <DiagramPart
             part="creep"
             l={frontOx + sheetW / 2 - scale.u(40)}
@@ -471,7 +491,7 @@ export function renderCreepDiagram({
   const minCellW = Math.min(...g.cells.map((c) => c.flatRect.w), g.cw);
   const drawnMax =
     hasCreep && maxRefMm > 0
-      ? scale.scaled(specs.creep, maxRefMm, Math.max(scale.u(DIAGRAM_DIM_PX), minCellW * 0.24))
+      ? drawnCreep(scale, specs.creep, maxRefMm, minCellW)
       : 0;
   const k = hasCreep && maxRefMm * g.K > 0 ? drawnMax / (maxRefMm * g.K) : 1;
   const scaleNoteText = hasCreep ? formatScaleNote({ t, formatNumber }, k) : null;

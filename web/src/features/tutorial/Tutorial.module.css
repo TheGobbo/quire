@@ -89,7 +89,20 @@
 /* Keep the current action beside the book. The last check stays visible during advancement. */
 .phoneDock .scroll {
   gap: var(--q-space-1);
-  padding-block: 6px 8px;
+  padding-block: var(--q-space-1) var(--q-space-2);
+}
+
+.phoneDock .head .title {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: var(--q-text-lg);
+  line-height: var(--q-leading-md);
+}
+
+/* The current instruction is a label. Reserve the larger touch targets for its controls. */
+.phoneDock .check {
+  min-height: calc(var(--q-leading-sm) + var(--q-space-3));
 }
 
 .phoneDock .foot {
@@ -245,6 +258,7 @@
   margin-block: var(--q-space-1);
 }
 
+.phoneDock .progress,
 .pin .progress {
   margin: 0;
 }

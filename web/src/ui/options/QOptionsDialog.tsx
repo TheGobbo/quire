@@ -157,6 +157,7 @@ export function QOptionsDialog<
   });
 
   const railRef = useRef<HTMLDivElement | null>(null);
+  const sideTabsRef = useRef<HTMLDivElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [scrollEl, setScrollEl] = useState<HTMLDivElement | null>(null);
   const setScrollNode = useCallback((node: HTMLDivElement | null) => {
@@ -182,10 +183,13 @@ export function QOptionsDialog<
   const resetBtnWrapRef = useRef<HTMLSpanElement | null>(null);
   const resetClickedRef = useRef(false);
 
+  const tabsKey = `${open}:${narrowRail}:${phone}:${state.visibleSections.length}:${state.sectionId}`;
   const railScroll = useHorizontalScrollEdges(
     railRef,
-    `${open}:${narrowRail}:${state.visibleSections.length}`,
+    `${tabsKey}:${subjects?.activeId ?? ''}`,
+    '[aria-selected="true"]',
   );
+  const sideTabsScroll = useHorizontalScrollEdges(sideTabsRef, tabsKey, '[aria-selected="true"]');
   const sideScroll = useVerticalScrollEdges(scrollEl, open);
 
   // Measure the preview stage content box so schematic diagrams size floors cleanly in px.
@@ -206,21 +210,6 @@ export function QOptionsDialog<
     observer.observe(figureEl);
     return () => observer.disconnect();
   }, [open, figureEl, state.folded, state.activeView]);
-
-  // Keep the selected rail tab scrolled into view when the rail is a horizontal strip.
-  useEffect(() => {
-    const railEl = railRef.current;
-    if (!open || !railEl) return;
-    const selected = railEl.querySelector<HTMLElement>('[aria-selected="true"]');
-    if (selected) {
-      scrollElementIntoContainer(selected, {
-        inline: 'nearest',
-        block: 'nearest',
-        behavior: 'auto',
-        container: railEl,
-      });
-    }
-  }, [open, state.sectionId, subjects?.activeId]);
 
   // Reset vertical scroll position on section switch, or scroll & focus the field jumped to from a part click.
   useEffect(() => {
@@ -389,6 +378,7 @@ export function QOptionsDialog<
 
   const hasSectionRail = !subjects && state.visibleSections.length > 1;
   const hasRail = Boolean(subjects) || hasSectionRail;
+  const railClassName = narrowRail ? `${styles.optRail} ${navStyles.tabsFade}` : styles.optRail;
 
   const previewResult = preview
     ? preview.render({
@@ -561,7 +551,7 @@ export function QOptionsDialog<
       return (
         <div
           ref={railRef}
-          className={styles.optRail}
+          className={railClassName}
           data-q-slot="options-subject-rail"
           data-scroll-start={railScroll.canScrollStart ? '' : undefined}
           data-scroll-end={railScroll.canScrollEnd ? '' : undefined}
@@ -621,7 +611,7 @@ export function QOptionsDialog<
     return (
       <div
         ref={railRef}
-        className={styles.optRail}
+        className={railClassName}
         role="tablist"
         aria-orientation={narrowRail ? 'horizontal' : 'vertical'}
         aria-label={title}
@@ -786,7 +776,10 @@ export function QOptionsDialog<
       {subjects?.head && <div className={styles.optSideHead}>{subjects.head}</div>}
       {subjects && state.visibleSections.length > 1 && (
         <div
-          className={styles.optSideTabs}
+          ref={sideTabsRef}
+          className={`${styles.optSideTabs} ${navStyles.tabsFade}`}
+          data-scroll-start={sideTabsScroll.canScrollStart ? '' : undefined}
+          data-scroll-end={sideTabsScroll.canScrollEnd ? '' : undefined}
           role="tablist"
           aria-orientation="horizontal"
           aria-label={subjects.tabsLabel ?? title}
@@ -845,7 +838,7 @@ export function QOptionsDialog<
             section={state.activeSection}
             values={values}
             bounds={bounds}
-            hideHeading={Boolean(subjects) || state.visibleSections.length < 2}
+            hideHeading={phone || Boolean(subjects) || state.visibleSections.length < 2}
             onChange={(patch, field?: OptionsFieldDef<V, TPart, TView>) => {
               resetClickedRef.current = false;
               if (field) state.handleFieldChange(patch, field, state.activeSection);

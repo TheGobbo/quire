@@ -177,11 +177,11 @@ const trims = await page.evaluate(() => window.__quireAgent.query({ within: 'Tri
 const sizes = await page.evaluate(() => window.__quireAgent.query({ text: 'size', kind: 'number-input' }));
 
 // Many steps in one call. Check `ok` and `error.step`. A pressed button's step waits for its
-// work, so after `Compile Book` the compile has already settled.
+// work, so after `Typeset Full Book`, the book layout has settled.
 const result = await page.evaluate(() => window.__quireAgent.act({ steps: [
   { ref: 'Trim preset', action: 'setValue', args: ['trade'] },
   { ref: 'Size (pt)', action: 'setValue', args: [11] },
-  { ref: 'Compile Book', action: 'press' },
+  { ref: 'Typeset Full Book', action: 'press' },
 ] }));
 
 // Record every change while you probe. Each change has `ref`, `component`, `label`, `key`

@@ -399,7 +399,7 @@ class Walk {
     };
   }
 
-  /** Download PDF: the preflight opens when there are notes, otherwise the file downloads. */
+  /** Print Sheets PDF: the preflight opens when there are notes, otherwise the file downloads. */
   requestImposedExport() {
     this.impose();
     const n = this.exportNotes();
@@ -496,7 +496,7 @@ const ACTIONS: Record<StepId, readonly LearnerAction[]> = {
     { does: 'impose the sheets', run: (w) => w.impose(), latched: 3 },
   ],
   export: [
-    { does: 'click Download PDF', run: (w) => w.requestImposedExport(), latched: 1 },
+    { does: 'click Print Sheets PDF', run: (w) => w.requestImposedExport(), latched: 1 },
     { does: 'choose Download Anyway', run: (w) => w.confirmExportPreflight(), latched: 2 },
   ],
   search: [
@@ -774,7 +774,7 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
   );
 
   it(
-    'lists only the image notes in the step 6 export preflight, so Download PDF opens it and Download Anyway downloads',
+    'lists only the image notes in the step 6 export preflight, so Print Sheets PDF opens it and Download Anyway downloads',
     () => {
       const starter = begin(w, 'export');
       const ctx = w.ctx(starter);

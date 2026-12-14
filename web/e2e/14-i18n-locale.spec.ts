@@ -352,7 +352,7 @@ test.describe('Locale: Studio Settings and Command Palette', () => {
     await page.keyboard.press('Control+k');
     await expect(palette).toBeVisible();
     await input.fill('ausschiessen');
-    await expect(page.getByTestId('palette-item-impose')).toContainText(de['palette.cmd.impose.label']);
+    await expect(page.getByTestId('palette-item-impose')).toContainText(de['impose.imposeAndView']);
     await input.fill('satzprufer');
     await expect(page.getByTestId('palette-item-inspector')).toContainText(de['palette.cmd.inspector.label']);
     await page.keyboard.press('Escape');

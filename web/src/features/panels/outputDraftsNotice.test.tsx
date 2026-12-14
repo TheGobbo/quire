@@ -85,7 +85,7 @@ const printExport =
       // Drafts-only preflight uses its dedicated title and omits empty craft warning chip rows.
       const dialogEl = byTestId('export-preflight-dialog');
       expect(dialogEl?.textContent).toContain('Unsaved Text Drafts Before Export');
-      expect(dialogEl?.textContent).not.toContain('Craft Warnings Before Export');
+      expect(dialogEl?.textContent).not.toContain('Review Before Download');
       // The draft alone opened it: Craft Inspector has nothing to show.
       expect(byTestId('preflight-inspect')).toBeNull();
       await act(() => store.getState().confirmExportPreflight());

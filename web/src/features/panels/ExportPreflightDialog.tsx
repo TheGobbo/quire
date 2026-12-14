@@ -1,5 +1,5 @@
-import { TriangleAlert } from '@/ui/icons';
 import { formatStructuredWarning } from '@/client/humanizeError';
+import { exportDetails, PrintDetails } from '@/features/printSummary';
 import { useI18n } from '@/i18n';
 import { selectTextDraftCount } from '@/state/store/helpers';
 import { type InspectorTabId, useStudioShallow } from '@/state/studioStore';
@@ -32,6 +32,7 @@ export function ExportPreflightDialog() {
     textDraftCount,
     confirmExportPreflight,
     cancelExportPreflight,
+    setSignaturesDialogOpen,
     openInspector,
   } = useStudioShallow((s) => ({
     exportPreflight: s.exportPreflight,
@@ -45,6 +46,7 @@ export function ExportPreflightDialog() {
     textDraftCount: selectTextDraftCount(s),
     confirmExportPreflight: s.confirmExportPreflight,
     cancelExportPreflight: s.cancelExportPreflight,
+    setSignaturesDialogOpen: s.setSignaturesDialogOpen,
     openInspector: s.openInspector,
   }));
 
@@ -72,9 +74,13 @@ export function ExportPreflightDialog() {
   const imageCount = imageItems.length;
   const warnCount = engineWarnings.length;
 
-  const summaryItems: string[] = [];
-  for (const w of engineWarnings) summaryItems.push(formatStructuredWarning(w, i18n));
-  for (const img of imageItems) {
+  const count = warnCount + imageCount + shortCount + widowCount;
+  const shownItems: string[] = [];
+  const limit = 5;
+  for (const w of engineWarnings.slice(0, limit)) {
+    shownItems.push(formatStructuredWarning(w, i18n));
+  }
+  for (const img of imageItems.slice(0, limit - shownItems.length)) {
     const severity = dpiSeverityLabel(img.severity, t);
     const dpi =
       img.effective_dpi != null
@@ -82,18 +88,17 @@ export function ExportPreflightDialog() {
         : severity;
     const name = img.asset_id.split('/').pop() ?? img.asset_id;
     const role = imageRoleLabel(img.role, t);
-    summaryItems.push(t('common.colonPair', { a: role ? `${role} (${name})` : name, b: dpi }));
+    shownItems.push(t('common.colonPair', { a: role ? `${role} (${name})` : name, b: dpi }));
   }
-  for (const s of shortItems) {
-    summaryItems.push(tp('preflight.shortItem', s.trailing_lines, { title: s.title, page: s.page }));
+  for (const s of shortItems.slice(0, limit - shownItems.length)) {
+    shownItems.push(tp('preflight.shortItem', s.trailing_lines, { title: s.title, page: s.page }));
   }
-  for (const w of widowItems) {
+  for (const w of widowItems.slice(0, limit - shownItems.length)) {
     const kind = w.kind === 'orphan' ? t('inspector.breakOrphan') : t('inspector.breakWidow');
-    summaryItems.push(t('preflight.breakItem', { kind, page: w.page }));
+    shownItems.push(t('preflight.breakItem', { kind, page: w.page }));
   }
 
-  const shownItems = summaryItems.slice(0, 5);
-  const overflowCount = summaryItems.length - shownItems.length;
+  const overflowCount = count - shownItems.length;
 
   const listedSections: InspectorTabId[] = [];
   if (warnCount > 0) listedSections.push('warnings');
@@ -102,7 +107,7 @@ export function ExportPreflightDialog() {
   if (widowCount > 0) listedSections.push('widows');
   const firstTab: InspectorTabId = listedSections[0] ?? 'warnings';
   // Open drafts alone also open the preflight; then Craft Inspector has nothing to show.
-  const hasCraftNotes = summaryItems.length > 0;
+  const hasCraftNotes = count > 0;
   const draftsOnly = !hasCraftNotes && textDraftCount > 0;
 
   return (
@@ -112,6 +117,11 @@ export function ExportPreflightDialog() {
         if (!open) cancelExportPreflight();
       }}
       title={t(draftsOnly ? 'preflight.titleDraftsOnly' : 'preflight.title')}
+      description={
+        <PrintDetails
+          items={exportDetails(i18n, exportPreflight, diagnostics, volumeSettings, structure?.volumes.length ?? 0)}
+        />
+      }
       size="md"
       testId="export-preflight-dialog"
       confirm
@@ -124,8 +134,11 @@ export function ExportPreflightDialog() {
               testId="preflight-inspect"
               onClick={() => {
                 cancelExportPreflight();
+                if (exportPreflight.delivery) {
+                  setSignaturesDialogOpen(false, { returnToImposeOptions: false });
+                }
                 openInspector({
-                  sections: listedSections.length > 0 ? listedSections : [firstTab],
+                  sections: listedSections,
                   reveal: firstTab,
                 });
               }}
@@ -144,41 +157,36 @@ export function ExportPreflightDialog() {
         </>
       }
     >
-      <div className={styles.preflightBody}>
-        <span className={styles.guidanceIcon} aria-hidden="true">
-          <TriangleAlert />
-        </span>
-        <div style={{ flex: 1, minWidth: 0 }}>
-          {hasCraftNotes && <p className={styles.preflightLead}>{t('preflight.body')}</p>}
-          {hasCraftNotes && (
-            <div className={styles.bookOptChips} style={{ marginBlockStart: 8 }}>
-              {warnCount > 0 && <QBadge tone="warn">{tp('status.layoutWarnings', warnCount)}</QBadge>}
-              {imageCount > 0 && <QBadge tone="warn">{tp('preflight.imageDpiBadge', imageCount)}</QBadge>}
-              {shortCount > 0 && <QBadge tone="warn">{tp('status.shortEnds', shortCount)}</QBadge>}
-              {widowCount > 0 && <QBadge tone="warn">{tp('status.widows', widowCount)}</QBadge>}
-            </div>
+      {textDraftCount > 0 && (
+        <p
+          role="note"
+          data-testid="export-preflight-drafts-note"
+          className={`${styles.optHint} ${styles.optHintWarn}`}
+        >
+          {tp('edit.unsavedDraftsExcluded', textDraftCount)}
+        </p>
+      )}
+      {hasCraftNotes && (
+        <>
+          <div className={styles.preflightSummary}>
+            {exportPreflight.delivery?.type === 'signature' && (
+              <span className={styles.optLabel}>{t('preflight.bookScope')}</span>
+            )}
+            {warnCount > 0 && <QBadge tone="warn">{tp('status.layoutWarnings', warnCount)}</QBadge>}
+            {imageCount > 0 && <QBadge tone="warn">{tp('preflight.imageDpiBadge', imageCount)}</QBadge>}
+            {shortCount > 0 && <QBadge>{tp('status.shortEnds', shortCount)}</QBadge>}
+            {widowCount > 0 && <QBadge>{tp('status.widows', widowCount)}</QBadge>}
+          </div>
+          <ul className={styles.preflightList}>
+            {shownItems.map((line, i) => (
+              <li key={i}>{line}</li>
+            ))}
+          </ul>
+          {overflowCount > 0 && (
+            <p className={styles.preflightMore}>{t('preflight.moreInInspector', { count: overflowCount })}</p>
           )}
-          {shownItems.length > 0 && (
-            <ul className={styles.preflightList}>
-              {shownItems.map((line, i) => (
-                <li key={i}>{line}</li>
-              ))}
-              {overflowCount > 0 && (
-                <li className={styles.preflightMore}>{t('preflight.moreInInspector', { count: overflowCount })}</li>
-              )}
-            </ul>
-          )}
-          {textDraftCount > 0 && (
-            <p
-              role="note"
-              data-testid="export-preflight-drafts-note"
-              className={`${styles.optHint} ${styles.optHintWarn}`}
-            >
-              {tp('edit.unsavedDraftsExcluded', textDraftCount)}
-            </p>
-          )}
-        </div>
-      </div>
+        </>
+      )}
     </QDialog>
   );
 }

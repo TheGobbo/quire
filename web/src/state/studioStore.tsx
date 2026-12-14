@@ -175,7 +175,7 @@ function StudioLifecycle({ handle }: { handle: StudioStoreHandle }) {
         }
       })
       .catch(() => {
-        // Ignore if compiled cache was cleared; user can click Compile Book.
+        // Ignore if compiled cache was cleared; user can click Typeset Full Book.
       });
     return () => {
       cancelled = true;

@@ -115,7 +115,7 @@ test.describe('RTL Isolation & @ui-sdk/react/agent Bridge', () => {
     );
   });
 
-  test('@ui-sdk/react/agent drives closed selects, batched Typeset act, Compile Book, unique dialog Close, and confirm gate', async ({
+  test('@ui-sdk/react/agent drives closed selects, batched Typeset act, Typeset Full Book, unique dialog Close, and confirm gate', async ({
     page,
   }, testInfo) => {
     await page.goto('/studio');
@@ -148,7 +148,7 @@ test.describe('RTL Isolation & @ui-sdk/react/agent Bridge', () => {
     expect(check.hasOffPageInVisible).toBe(false);
     expect(check.presetValues).toContain('trade');
 
-    // 2. Single batched act(): switch Trim preset, set Font size = 11, disable Hyphenate, press unique "Compile Book".
+    // 2. Single batched act(): switch Trim preset, set Font size = 11, disable Hyphenate, press unique "Typeset Full Book".
     const batched = await page.evaluate(async () => {
       const api = (window as unknown as { __quireAgent: AgentBridge }).__quireAgent;
       const actRes = await api.act({
@@ -156,7 +156,7 @@ test.describe('RTL Isolation & @ui-sdk/react/agent Bridge', () => {
           { ref: 'Trim preset', action: 'setValue', args: ['trade'] },
           { ref: 'Size (pt)', action: 'setValue', args: [11] },
           { ref: 'Hyphenate', action: 'setChecked', args: [false] },
-          { ref: 'Compile Book', action: 'press' },
+          { ref: 'Typeset Full Book', action: 'press' },
         ],
       });
       const telemetry = await api.waitForCompile(35_000);

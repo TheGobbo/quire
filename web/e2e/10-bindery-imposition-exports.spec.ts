@@ -47,6 +47,12 @@ test.describe('Bindery Marks, Test Print, Signatures Map Dialog & Batch ZIP', ()
     await expect(page.getByTestId('test-print-dialog')).toBeVisible();
     await expect(page.getByTestId('test-print-page-picker')).toBeVisible();
     await page.getByTestId('test-print-pick-p7').click();
+    const proof = page.getByTestId('test-print-dialog');
+    await expect(proof).toHaveAccessibleDescription(/Chapter preview.*Page 7.*100%/);
+    await expect(proof).toContainText('148 × 210 mm');
+    await expect(proof).toContainText('297 × 210 mm');
+    await expect(proof).toContainText('Flip on the short edge');
+    await expect(proof).not.toContainText('fold and trim marks');
     const [singleDl] = await Promise.all([
       page.waitForEvent('download'),
       page.getByTestId('btn-test-print-single').click(),
@@ -1088,6 +1094,9 @@ test.describe('Export preflight decides from a compile of the current state', ()
       await requestExport();
       await expect(preflight).toBeVisible({ timeout: 60_000 });
       await expect(preflight).toContainText('U+E000');
+      await expect(preflight).toHaveAccessibleDescription(
+        kind === 'reading' ? /Reading PDF.*\d+ pp.*148\s×\s210\smm/ : /Print Sheets PDF.*\d+ sheets?.*297\s×\s210\smm/,
+      );
       await page.keyboard.press('Escape');
       await expect(preflight).toBeHidden();
 
@@ -1109,6 +1118,28 @@ test.describe('Export preflight decides from a compile of the current state', ()
     });
   }
 });
+
+for (const width of [390, 1366]) {
+  test(`inspecting a signature download reveals the warnings without a dialog above them at ${width}px`, async ({ page }) => {
+    await openStudio(page, { width, height: 844 });
+    await importEpubFromWelcome(page, 'missing-mark.epub', MISSING_GLYPH_EPUB, 'Missing Mark Codex');
+    await page.getByTestId('ribbon-tab-impose').click();
+    await page.getByTestId('ribbon-impose-options').click();
+    await openOptionsSection(page, 'signatures', 'impose-options-dialog');
+    await page.getByTestId('impose-options-open-signatures-map').click();
+    await page.getByTestId('sig-dialog-download-1').click();
+    const preflight = page.getByTestId('export-preflight-dialog');
+    await expect(preflight).toHaveAccessibleDescription(/Signature 1 PDF.*sheets?/);
+    await expect(preflight).toContainText('Across this book');
+    await page.getByTestId('preflight-inspect').click();
+    await expect(preflight).toBeHidden();
+    await expect(page.getByTestId('signatures-dialog')).toBeHidden();
+    await expect(page.getByTestId('impose-options-dialog')).toBeHidden();
+    const warning = page.getByTestId('craft-inspector-body').getByText(/U\+E000/).first();
+    await expect(warning).toBeInViewport();
+    await warning.click({ trial: true });
+  });
+}
 
 test.describe('Export preflight says an unsaved text draft is left out of the PDF', () => {
   test.use({ locale: 'de' });
