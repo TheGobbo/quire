@@ -388,9 +388,15 @@ test.describe('Mobile & phone UX invariants', () => {
     await page.getByTestId('command-palette-input').fill('trim');
     await expectRingOn(page, 'palette-item-trim');
     await page.getByTestId('palette-item-trim').click();
-    // The finish card opens by itself once step 7 is complete, with search closed.
+    const sheet = page.getByTestId('phone-ribbon-sheet');
+    await expect(sheet.getByTestId('select-trim-preset')).toBeInViewport();
+    await expect(page.getByTestId('spotlight-beacon')).toBeVisible();
+    // The guide stays at the sheet's foot until the learner leaves the search result.
     await step(8);
     await expect(page.getByTestId('command-palette')).toHaveCount(0);
+    await expect(strip.getByTestId('tutorial-finish-done')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(sheet).toBeHidden();
     await expect(page.getByTestId('tutorial-finish')).toBeVisible();
     await expectNoticesCoverNothing(page, 'finish card');
 
@@ -400,6 +406,45 @@ test.describe('Mobile & phone UX invariants', () => {
       document.documentElement.style.getPropertyValue('--q-guide-dock-bottom'),
     );
     expect(dockBottom).toBe('');
+  });
+
+  test('palette jumps reveal ribbon controls in the phone sheet and dialog controls in their own dialog', async ({
+    page,
+  }) => {
+    await openStudio(page, { width: 390, height: 844 });
+    await startTutorialFromWelcome(page);
+    await closeTutorialGuide(page);
+    const sheet = page.getByTestId('phone-ribbon-sheet');
+    for (const [command, target] of [
+      ['rename-node', 'ribbon-rename-node'],
+      ['margin-inner', 'input-margin-inner'],
+      ['sheet-orientation', 'sheet-orientation-control'],
+      ['marks', 'switch-trim-marks'],
+    ] as const) {
+      await page.getByTestId('btn-command-palette').click();
+      await page.getByTestId(`palette-item-${command}`).click();
+      const control = sheet.getByTestId(target);
+      await expect(control).toBeInViewport();
+      const focusTarget = command === 'sheet-orientation'
+        ? control.getByRole('radio', { checked: true })
+        : control;
+      await expect(focusTarget).toBeFocused();
+      await expect(page.getByTestId('spotlight-beacon')).toBeVisible();
+      await expect
+        .poll(() =>
+          control.evaluate((el) => {
+            const cue = el.closest('[data-q-sheet]')?.querySelector('[data-testid="dialog-scroll-cue"]');
+            return !cue || el.getBoundingClientRect().bottom <= cue.getBoundingClientRect().top;
+          }),
+        )
+        .toBe(true);
+      await page.keyboard.press('Escape');
+      await expect(sheet).toBeHidden();
+    }
+    await page.getByTestId('btn-command-palette').click();
+    await page.getByTestId('palette-item-toc').click();
+    await expect(page.getByTestId('switch-toc-enabled')).toBeInViewport();
+    await expect(sheet).toBeHidden();
   });
 
   test('360x740 German fits all five ribbon tabs, Settings wraps cleanly, 1p/2p toggle & Sheets swipe work, and long-press opens tooltip without click', async ({

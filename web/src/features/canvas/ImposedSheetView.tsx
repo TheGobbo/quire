@@ -1,6 +1,7 @@
 import { ChevronLeft, ChevronRight, MoveHorizontal, Play, X } from '@/ui/icons';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { formatStructuredWarning } from '@/client/humanizeError';
+import { useRibbonSpotlight } from '@/features/ribbon/useRibbonSpotlight';
 import { signatureOfSheet } from './signatureRuns';
 import { useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
@@ -64,6 +65,7 @@ export function ImposedSheetView() {
   const i18n = useI18n();
   const { t, formatNumber } = i18n;
   const isPhone = usePhoneLayout();
+  const showRibbonControl = useRibbonSpotlight();
   const {
     structure,
     isPdfProject,
@@ -313,14 +315,10 @@ export function ImposedSheetView() {
                     120,
                   );
                 } else {
-                  setRibbonTab('typeset');
-                  window.setTimeout(
-                    () =>
-                      pulseSpotlight(
-                        '[data-testid="select-trim-preset"]',
-                        t('inspector.beaconAdjustTrim'),
-                      ),
-                    60,
+                  showRibbonControl(
+                    'typeset',
+                    '[data-testid="select-trim-preset"]',
+                    t('inspector.beaconAdjustTrim'),
                   );
                 }
               }}

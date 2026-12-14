@@ -1,6 +1,7 @@
 import { Search, X } from '@/ui/icons';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { resolveDefaultBookPagesTarget } from '@/features/bookPages/bookPagesModel';
+import { useRibbonSpotlight } from '@/features/ribbon/useRibbonSpotlight';
 import { useI18n } from '@/i18n';
 import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import { useTheme } from '@/theme/ThemeProvider';
@@ -37,6 +38,7 @@ export function CommandPalette() {
   const { t } = useI18n();
   const { toggle: toggleTheme } = useTheme();
   const storeApi = useStudioStoreApi();
+  const goTab = useRibbonSpotlight();
   const {
     commandPaletteOpen,
     setCommandPaletteOpen,
@@ -120,10 +122,6 @@ export function CommandPalette() {
   const canTypeset = capabilities.can_typeset;
 
   const commands = useMemo<CommandItem[]>(() => {
-    const goTab = (tab: 'file' | 'structure' | 'edit' | 'typeset' | 'impose', selector: string, label: string) => {
-      setRibbonTab(tab);
-      window.setTimeout(() => pulseSpotlight(selector, label), 60);
-    };
     const goBookOpt = (selector: string, label: string) => {
       setRibbonTab('typeset');
       setBookOptionsOpen(true);
@@ -741,6 +739,7 @@ export function CommandPalette() {
     canTypeset,
     isLocalBookshelf,
     sewingEnabled,
+    goTab,
     setRibbonTab,
     setBookOptionsOpen,
     setImposeOptionsOpen,
@@ -877,7 +876,7 @@ export function CommandPalette() {
               aria-selected={idx === clampedIdx}
               data-testid={`palette-item-${item.id}`}
               className={`${styles.paletteItem} ${idx === clampedIdx ? styles.paletteItemActive : ''}`}
-              onMouseEnter={() => setActiveIdx(idx)}
+              onMouseMove={() => setActiveIdx(idx)}
               onClick={() => runItem(item)}
             >
               <div className={styles.paletteItemHead}>

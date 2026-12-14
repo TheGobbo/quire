@@ -17,6 +17,7 @@ import {
   structureDecisionRows,
   warningActionsFor,
 } from '@/features/panels/inspectorWarnings';
+import { useRibbonSpotlight } from '@/features/ribbon/useRibbonSpotlight';
 import { useI18n } from '@/i18n';
 import { findNodeSummary, nodeDisplayTitle } from '@/state/structureTree';
 import { type InspectorPeekItem, type InspectorTabId, useStudioShallow } from '@/state/studioStore';
@@ -69,6 +70,7 @@ function formatBadgeCount(count: number, formatNumber: (n: number, d?: number) =
  */
 export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {}) {
   const i18n = useI18n();
+  const showRibbonControl = useRibbonSpotlight();
   const { t, formatNumber } = i18n;
   const {
     projectGen,
@@ -112,7 +114,6 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
     setBookOptionsOpen,
     showImageInView,
     setRibbonTab,
-    setRibbonSheetOpen,
     setImposeOptionsOpen,
     pulseSpotlight,
     openSplitEditor,
@@ -160,7 +161,6 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
     setBookOptionsOpen: s.setBookOptionsOpen,
     showImageInView: s.showImageInView,
     setRibbonTab: s.setRibbonTab,
-    setRibbonSheetOpen: s.setRibbonSheetOpen,
     setImposeOptionsOpen: s.setImposeOptionsOpen,
     pulseSpotlight: s.pulseSpotlight,
     openSplitEditor: s.openSplitEditor,
@@ -1085,26 +1085,14 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
                             variant="secondary"
                             size="xs"
                             onClick={() => {
-                              setRibbonTab(act.tab);
-                              if (act.openAssets) {
-                                setAssetsOpen(true);
-                                window.setTimeout(
-                                  () => pulseSpotlight(act.selector, act.beaconLabel),
-                                  120,
-                                );
-                              } else if (act.openImposeOptions) {
-                                setImposeOptionsOpen(true);
-                                window.setTimeout(
-                                  () => pulseSpotlight(act.selector, act.beaconLabel),
-                                  120,
-                                );
-                              } else {
-                                if (phoneMode) setRibbonSheetOpen(true);
-                                window.setTimeout(
-                                  () => pulseSpotlight(act.selector, act.beaconLabel),
-                                  phoneMode ? 120 : 60,
-                                );
+                              if (!act.openAssets && !act.openImposeOptions) {
+                                showRibbonControl(act.tab, act.selector, act.beaconLabel);
+                                return;
                               }
+                              setRibbonTab(act.tab);
+                              if (act.openAssets) setAssetsOpen(true);
+                              else setImposeOptionsOpen(true);
+                              window.setTimeout(() => pulseSpotlight(act.selector, act.beaconLabel), 120);
                             }}
                           >
                             {act.label}

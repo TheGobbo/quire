@@ -43,6 +43,21 @@ test.describe('Dual-Runtime Parity (Browser WASM vs Local Native)', () => {
     await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible({ timeout: 40_000 });
     await expect(page.getByTestId('imposed-warnings-banner')).toBeVisible();
     await expect(page.getByTestId('imposed-toolbar')).toContainText(/scale\s+\d+\.\d+%/i);
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    const sheet = page.getByTestId('phone-ribbon-sheet');
+    await page.getByTestId('status-inspector-toggle').click();
+    const inspector = page.getByTestId('craft-inspector');
+    await inspector.getByRole('button', { name: 'Sheet size', exact: true }).click();
+    await expect(inspector).toBeHidden();
+    await expect(sheet.getByTestId('select-sheet-preset')).toBeInViewport();
+    await expect(page.getByTestId('spotlight-beacon')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(sheet).toBeHidden();
+
+    await page.getByRole('button', { name: 'Adjust Trim' }).click();
+    await expect(sheet.getByTestId('select-trim-preset')).toBeInViewport();
+    await expect(page.getByTestId('spotlight-beacon')).toBeVisible();
   });
 
   test('uploads an ornament before opening any book, persists across reload, and removes cleanly', async ({
