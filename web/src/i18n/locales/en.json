@@ -1136,7 +1136,7 @@
   "errors.pdfInvalid": "Couldn't read this PDF. The file is not a valid PDF document.",
   "errors.pdfEmpty": "This PDF contains no pages.",
   "errors.noIllustrations": "This book has no illustrations to export.",
-  "errors.bookshelfChanged": "This book was deleted or replaced. Refresh the bookshelf. To keep open edits, save a .quire file.",
+  "errors.bookshelfChanged": "This book changed on disk. Save your edits as a .quire file before refreshing the bookshelf.",
   "errors.assetNotFound": "That illustration could not be found in this book.",
   "errors.invalidImage": "Couldn't read this image. Choose a valid PNG, JPEG, WebP, GIF, or SVG file.",
   "errors.imageTooLarge": "This image exceeds the {size} maximum file size.",

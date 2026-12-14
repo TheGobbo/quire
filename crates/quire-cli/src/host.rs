@@ -151,7 +151,9 @@ impl HostOpError {
             Self::InvalidInput(m) | Self::Conflict(m) | Self::Io(m) => m,
             Self::FontAdmission { message, .. } => message,
             Self::Session(se) => &se.message,
-            Self::BookshelfChanged => "This book was deleted or replaced. Refresh the bookshelf.",
+            Self::BookshelfChanged => {
+                "This book changed or was deleted. Refresh the bookshelf. Save open edits to a .quire file before reopening."
+            }
         }
     }
 

@@ -175,7 +175,10 @@ multi-alternative writeup (or this list grows past ~15 entries), graduate it to
   storage-full recovery prompts. In Browser Mode, each completed save becomes the working copy.
   Home and switching books wait for applied changes to reach storage. Unapplied text and failed
   saves require an explicit decision. Clearing site data can remove books, so a downloaded
-  `.quire` remains the portable backup. Local Native keeps explicit library checkpoints.
+  `.quire` remains the portable backup. Local Native keeps explicit library checkpoints. Saving
+  back to an open book checks its identity and on-disk revision under a shared filesystem lock.
+  A conflict leaves the open edits available for a separate save. An explicit project ID may
+  name the open book or create a new book.
   *Revisit when:* browser storage moves to a dedicated File System
   Access API workspace backend.
 - **`DA-15` Truthful, transport-aware MCP tool schemas (`L2`, `L3`, `L5`):**
