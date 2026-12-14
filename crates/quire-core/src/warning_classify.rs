@@ -617,6 +617,11 @@ pub enum WarningDetail {
         estimated_pages: usize,
         target_pages: usize,
     },
+    /// Draft-wide change in printed copies of user-added book pages.
+    SplitAddedPagesChanged {
+        removed: usize,
+        added: usize,
+    },
     SplitCompileLimitExceeded {
         volume_id: u32,
         estimated_pages: usize,
@@ -778,6 +783,7 @@ impl WarningDetail {
             | Self::SystemFontNotEmbedded { .. }
             | Self::SplitContainerExceeded { .. }
             | Self::SplitVolumeOvershoot { .. }
+            | Self::SplitAddedPagesChanged { .. }
             | Self::SplitCompileLimitExceeded { .. } => false,
         }
     }
@@ -2741,6 +2747,16 @@ impl StructuredWarning {
         )
     }
 
+    pub(crate) fn split_added_pages_changed(removed: usize, added: usize) -> Self {
+        Self::new(
+            WarningCode::General,
+            format!(
+                "this split changes which copies of added pages print ({removed} removed, {added} added). Review the inserts in each book"
+            ),
+            Some(WarningDetail::SplitAddedPagesChanged { removed, added }),
+        )
+    }
+
     pub(crate) fn split_compile_limit_exceeded(
         volume_id: u32,
         estimated_pages: usize,
@@ -2941,6 +2957,7 @@ mod tests {
             ("source_pdf_undecodable_streams", false),
             ("source_pdf_unflattened_annotations", false),
             ("spine_thick", false),
+            ("split_added_pages_changed", false),
             ("split_compile_limit_exceeded", false),
             ("split_container_exceeded", false),
             ("split_volume_overshoot", false),
@@ -3384,6 +3401,7 @@ mod tests {
             "source_pdf_undecodable_streams",
             "source_pdf_unflattened_annotations",
             "spine_thick",
+            "split_added_pages_changed",
             "split_compile_limit_exceeded",
             "split_container_exceeded",
             "split_volume_overshoot",

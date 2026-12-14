@@ -13,10 +13,12 @@ import {
   buildLeafGroupMap,
   draftToSpecs,
   edgeMoveAtLeaf,
+  isSplitImpact,
   mergeBookIntoPrev,
   shownSuggestion,
   type SplitDraft,
   splitDraftsEqual,
+  splitImpact,
   splitInsideGroup,
 } from './splitsModel';
 
@@ -136,14 +138,15 @@ export function useSplitsEditor({ structure, initialTargetPages, onApplied }: Us
   // Single-flight stale-safe dry run for the current draft partition.
   const draftDryRun = useSingleFlightDryRun<
     { specs: ReturnType<typeof draftToSpecs>; subtitlePattern: string },
-    SplitPreviewReport
+    { specs: ReturnType<typeof draftToSpecs>; report: SplitPreviewReport }
   >({
     generation: projectGen,
     execute: async ({ specs, subtitlePattern }) => {
       if (!client) throw new Error('Engine not ready');
-      return client.previewPhysicalSplits(specs, {
+      const report = await client.previewPhysicalSplits(specs, {
         subtitlePattern: subtitlePattern.trim() || undefined,
       });
+      return { specs, report };
     },
   });
 
@@ -193,7 +196,9 @@ export function useSplitsEditor({ structure, initialTargetPages, onApplied }: Us
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [client, suggestArgs]);
 
-  const previewReport = draftDryRun.data;
+  const previewReport = draftDryRun.data?.report;
+  // A preview for the previous partition can still be visible while this one runs.
+  const draftCurrent = draftDryRun.data?.specs === draftSpecs && !draftDryRun.pending && !draftDryRun.error;
   /** True once the suggestion held was worked out for the settings shown. */
   const suggestionCurrent = suggestDryRun.data?.args === suggestArgs;
   // A stale suggestion stays on screen (marked stale) only while a newer request runs.
@@ -206,10 +211,16 @@ export function useSplitsEditor({ structure, initialTargetPages, onApplied }: Us
   const hasDraftError = draftDryRun.error !== null;
   const previewError = draftDryRun.error ?? suggestDryRun.error;
 
-  const volumes = useMemo<readonly VolumeEstimate[]>(
-    () => (hasDraftError ? [] : (previewReport?.volumes ?? structure.volumes)),
-    [hasDraftError, previewReport?.volumes, structure.volumes],
-  );
+  const { volumes, impact } = useMemo(() => {
+    const books: VolumeEstimate[] = hasDraftError ? [] : previewReport?.volumes ?? structure.volumes;
+    const impact = splitImpact(books);
+    if (impact.length === 0) return { volumes: books, impact };
+    const [first, ...rest] = books;
+    return {
+      volumes: [{ ...first, structured_warnings: (first.structured_warnings ?? []).filter((w) => !isSplitImpact(w)) }, ...rest],
+      impact,
+    };
+  }, [hasDraftError, previewReport?.volumes, structure.volumes]);
   const groupMap = useMemo(() => buildLeafGroupMap(previewReport?.leaves), [previewReport?.leaves]);
   const leafWeights = useMemo(() => {
     const map = new Map<number, number>();
@@ -284,7 +295,11 @@ export function useSplitsEditor({ structure, initialTargetPages, onApplied }: Us
   const isDirty = normalizedInterleaved || editingDirty || !splitDraftsEqual(draft, initialDraft);
 
   const apply = useCallback(async (): Promise<boolean> => {
-    if (applyingRef.current) return false;
+    if (applyingRef.current || draftDryRun.pending) return false;
+    if (!draftCurrent || !previewReport) {
+      draftDryRun.run({ specs: draftSpecs, subtitlePattern: draft.subtitlePattern });
+      return false;
+    }
     const finalized = commitInlineEdit(draft);
     if (finalized !== draft) setDraft(finalized);
     const specs = draftToSpecs(finalized, leaves, structure.title);
@@ -294,13 +309,13 @@ export function useSplitsEditor({ structure, initialTargetPages, onApplied }: Us
     try {
       const ok = await setPhysicalSplits(specs, {
         subtitlePattern: finalized.subtitlePattern.trim() || undefined,
-        expectedStateVersion: draftDryRun.stateVersion ?? structure.state_version,
+        expectedStateVersion: previewReport.state_version,
       });
       if (ok) {
         onApplied();
-      } else {
-        // Refresh the dry run so a retry carries the latest state_version.
-        draftDryRun.run({ specs, subtitlePattern: finalized.subtitlePattern });
+      } else if (finalized === draft) {
+        // A finalized inline edit already triggers its own new preview.
+        draftDryRun.run({ specs: draftSpecs, subtitlePattern: draft.subtitlePattern });
       }
       return ok;
     } finally {
@@ -312,7 +327,9 @@ export function useSplitsEditor({ structure, initialTargetPages, onApplied }: Us
     draft,
     leaves,
     structure.title,
-    structure.state_version,
+    previewReport,
+    draftCurrent,
+    draftSpecs,
     setPhysicalSplits,
     draftDryRun,
     onApplied,
@@ -573,6 +590,8 @@ export function useSplitsEditor({ structure, initialTargetPages, onApplied }: Us
     sugHasOvershoot,
     insideGroupTitle,
     draftPending: draftDryRun.pending,
+    draftCurrent,
+    impact,
     anyPending,
     hasDraftError,
     previewError,

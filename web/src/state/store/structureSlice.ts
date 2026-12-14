@@ -1,5 +1,7 @@
+import { formatStructuredWarning } from '@/client/humanizeError';
 import type { NodeKind, PhysicalSplitSpec, QuireClient, VolumeEstimate } from '@/client/types';
 import { pruneSkippedKeysForNodes } from '@/features/editReview/editReviewModel';
+import { splitImpact } from '@/features/splits/splitsModel';
 import {
   collectLeafIds,
   findNodeDisplayTitle,
@@ -42,6 +44,15 @@ export function createStructureSlice(
   internals: StoreInternals,
   selection: SelectionController,
 ): StructureSliceActions {
+  const reportPartition = (books: VolumeEstimate[], message: string) => {
+    const impact = splitImpact(books);
+    if (impact.length) {
+      h.pushToast('warn', impact.map((w) => formatStructuredWarning(w, deps.i18n)).join(' '));
+    } else {
+      h.pushToast('ok', message);
+    }
+  };
+
   /**
    * Runs a merge or split that moves blocks between chapters, then selects the resulting chapter
    * (unless the user picked another chapter meanwhile) and re-reads its text. Text drafts are
@@ -140,7 +151,7 @@ export function createStructureSlice(
           const refreshed = await internals.refreshStructureAndSettings(vols[0]?.volume_id ?? 1);
           if (!refreshed) return false;
           await internals.invalidateCompiled(true);
-          h.pushToast('ok', deps.i18n.tp('toast.booksUpdated', vols.length));
+          reportPartition(vols, deps.i18n.tp('toast.booksUpdated', vols.length));
           return true;
         },
         deps.i18n.t('busy.splits'),
@@ -197,7 +208,7 @@ export function createStructureSlice(
           const specs: PhysicalSplitSpec[] = parts.map((p, pos) =>
             volumeSpec(p.v, p.ids, p.numbered ? numberedSubtitle(p.v, pos + 1) : undefined),
           );
-          await client.setPhysicalSplits(specs);
+          const vols = await client.setPhysicalSplits(specs);
           if (gen !== get().projectGen) return false;
           // Keep the reader on the same book: volumes after the split shift up by one.
           const activeIdx = cur.volumes.findIndex((v) => v.volume_id === get().activeVolumeId);
@@ -205,7 +216,7 @@ export function createStructureSlice(
           const refreshed = await internals.refreshStructureAndSettings(nextVol);
           if (!refreshed) return false;
           await internals.invalidateCompiled(true);
-          h.pushToast('ok', deps.i18n.tp('toast.booksUpdated', specs.length));
+          reportPartition(vols, deps.i18n.tp('toast.booksUpdated', specs.length));
           return true;
         },
         deps.i18n.t('busy.splits'),
@@ -240,14 +251,14 @@ export function createStructureSlice(
       await h.whileBooksChange(() => h.runAction(
         async (client) => {
           const gen = get().projectGen;
-          await client.setPhysicalSplits(kept.map((k) => k.spec));
+          const vols = await client.setPhysicalSplits(kept.map((k) => k.spec));
           if (gen !== get().projectGen) return;
           const keptActive = kept.findIndex((k) => k.fromIdx >= activeIdx);
           const nextVol = (keptActive >= 0 ? keptActive : kept.length - 1) + 1;
           const refreshed = await internals.refreshStructureAndSettings(nextVol);
           if (!refreshed) return;
           await internals.invalidateCompiled(true);
-          h.pushToast('ok', deps.i18n.tp('toast.excludedBoilerplate', removed));
+          reportPartition(vols, deps.i18n.tp('toast.excludedBoilerplate', removed));
         },
         deps.i18n.t('busy.splits'),
         'structural',

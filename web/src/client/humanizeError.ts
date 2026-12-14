@@ -940,6 +940,11 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
         target: fi(detail.target_pages),
         books: fi(detail.volume_count),
       });
+    case 'split_added_pages_changed':
+      return [
+        detail.removed ? tp('warn.splitInsertsRemoved', detail.removed) : '',
+        detail.added ? tp('warn.splitInsertsAdded', detail.added) : '',
+      ].filter(Boolean).join(' ');
     case 'split_volume_overshoot':
       return t('warn.splitVolumeOvershoot', {
         id: fi(detail.volume_id),

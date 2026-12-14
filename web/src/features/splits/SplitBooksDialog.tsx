@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { StructureReport } from '@/client/types';
-import { humanizeError } from '@/client/humanizeError';
+import { formatStructuredWarning, humanizeError } from '@/client/humanizeError';
 import { useDirtyGuard, useDirtyState, useReportDirty } from '@/features/useDirtyGuard';
 import { useI18n } from '@/i18n';
 import { activeModalOf, useStudioShallow } from '@/state/studioStore';
@@ -240,6 +240,12 @@ function SplitBooksEditor({ structure, initialTargetPages, onClose }: SplitBooks
         }),
       }}
       footer={{
+        start: editor.draftCurrent && editor.impact.length > 0 ? (
+          <span className={styles.statusWarn} role="status" data-testid="splits-impact">
+            <TriangleAlert size={13} aria-hidden="true" />
+            <span>{editor.impact.map((w) => formatStructuredWarning(w, i18n)).join(' ')}</span>
+          </span>
+        ) : undefined,
         end: ({ requestClose }) => (
           <>
             <QButton
@@ -256,14 +262,14 @@ function SplitBooksEditor({ structure, initialTargetPages, onClose }: SplitBooks
             <QButton
               variant="primary"
               size="sm"
-              disabled={!editor.isDirty}
+              disabled={!editor.isDirty || (!editor.draftCurrent && !editor.hasDraftError) || editor.draftPending}
               busy={applying}
               reserveBusyWidth
               title={!editor.isDirty ? t('tip.nothingToSave') : undefined}
               testId="confirm-split-books"
               onClick={() => void editor.apply()}
             >
-              {t('common.apply')}
+              {t(editor.hasDraftError ? 'pane.retryLoadChapters' : 'common.apply')}
             </QButton>
           </>
         ),

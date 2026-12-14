@@ -737,6 +737,9 @@ describe('humanizeError', () => {
         target_pages: 300,
         volume_count: 2,
       },
+      { kind: 'split_added_pages_changed', removed: 1, added: 0 },
+      { kind: 'split_added_pages_changed', removed: 0, added: 1 },
+      { kind: 'split_added_pages_changed', removed: 3, added: 2 },
       {
         kind: 'split_volume_overshoot',
         volume_id: 2,

@@ -234,6 +234,37 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await expect(page.getByTestId('volume-card-2')).toBeVisible();
   });
 
+  test('split and merge previews account for printed inserts before and after Apply', async ({ page }) => {
+    await openStudio(page, { width: 1366, height: 768 });
+    await importEpubFromWelcome(page, 'inserts.epub', SAMPLE_EPUB, 'The Bindery Chronicles');
+    const id = (key: string) => page.getByTestId(key);
+    await id('ribbon-tab-edit').click();
+    await id('ribbon-book-pages').click();
+    await id('book-pages-add-btn').click();
+    await id('book-pages-add-kind-blank_leaf').click();
+    await id('book-pages-add-confirm').click();
+    await id('book-pages-close').click();
+    await id('ribbon-tab-structure').click();
+    for (const extra of [true, false]) {
+      await id('ribbon-split-books').click();
+      await expect(id('split-book-1')).toBeVisible();
+      await expect(id('splits-impact')).toHaveCount(0);
+      if (extra) {
+        const row = page.locator('[data-testid^="split-node-"]').filter({ hasText: 'Chapter 3' }).first();
+        await row.hover();
+        await row.locator('[data-testid^="split-here-"]').click();
+      } else {
+        await id('split-merge-2').click();
+      }
+      const change = extra ? '1 extra insert will print.' : '1 insert will no longer print.';
+      await expect(id('splits-impact')).toHaveText(change);
+      await id('confirm-split-books').click();
+      await expect(id('split-books-dialog')).toBeHidden();
+      await expect(id('toast-warn')).toContainText(change);
+      await dismissVisibleNotices(page);
+    }
+  });
+
   test('Docked workspace headers align and review actions share a height at compact and full widths', async ({ page }) => {
     await page.addInitScript(() => localStorage.setItem('quire.locale', 'de'));
     await openStudio(page, { width: 1024, height: 768 });
