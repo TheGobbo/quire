@@ -1367,6 +1367,31 @@ test.describe('Export preflight decides from a compile of the current state', ()
     imposed: { tab: 'ribbon-tab-impose', button: 'ribbon-impose-download' },
   } as const;
 
+  test('a chapter heading beyond the trim stops both exports and links to its page', async ({ page }) => {
+    const id = (name: string) => page.getByTestId(name);
+    await openStudio(page, { width: 1366, height: 800 });
+    const epub = buildSampleEpub({ title: 'Small Page', chapters: 1, paragraphsPerChapter: 2 });
+    await importEpubFromWelcome(page, 'pocket.epub', epub, 'Small Page');
+    await id('ribbon-tab-typeset').click();
+    await pickOption(page, 'select-trim-preset', 'Custom (mm)');
+    await setField(page, 'input-trim-height', '105');
+    await id('btn-more-typeset-options').click();
+    await setField(page, 'input-chapter-top-space', '90');
+    await page.keyboard.press('Escape');
+    await expect(id('typeset-craft-dialog')).toBeHidden();
+    for (const [kind, { tab, button }] of Object.entries(EXPORTS)) {
+      await id(tab).click();
+      await id(button).click();
+      await expect(id('export-preflight-dialog')).toContainText('Text would be cut off');
+      await expect(id('export-preflight-dialog')).toContainText(/p\. \d+ · .+ crosses the trim edge/);
+      await expect(id('preflight-download-anyway')).toHaveCount(0);
+      if (kind === 'reading') await page.keyboard.press('Escape');
+    }
+    await id('preflight-inspect').click();
+    await expect(id('craft-inspector-body')).toContainText('crosses the trim edge');
+    await expect(id('inspector-warning-page').first()).toBeVisible();
+  });
+
   for (const kind of ['reading', 'imposed'] as const) {
     test(`${kind} PDF export lists missing glyphs with no compile and after a setting change`, async ({
       page,

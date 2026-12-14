@@ -32,6 +32,8 @@ pub enum WarningCode {
     VerticalWritingFallback,
     StaticIndexPages,
     LineOverflow,
+    TextOutsideTrim,
+    ChapterFolioOverlap,
     SourcePdfDamaged,
     MixedPageSizes,
     DroppedContent,
@@ -287,6 +289,16 @@ pub enum WarningDetail {
         clipped: bool,
         side: OverflowSide,
         snippet: String,
+    },
+    TextOutsideTrim {
+        sample: String,
+        #[serde(default)]
+        signatures: Vec<usize>,
+    },
+    ChapterFolioOverlap {
+        sample: String,
+        #[serde(default)]
+        signatures: Vec<usize>,
     },
     LineOverflowSummary {
         additional_pages: usize,
@@ -664,6 +676,8 @@ impl WarningDetail {
             | Self::VerticalWritingFallback { .. }
             | Self::StaticIndexPages { .. }
             | Self::LineOverflow { .. }
+            | Self::TextOutsideTrim { .. }
+            | Self::ChapterFolioOverlap { .. }
             | Self::LineOverflowSummary { .. }
             | Self::SourcePdfDamaged { .. }
             | Self::SourcePdfUnflattenedAnnotations { .. }
@@ -2267,6 +2281,22 @@ impl StructuredWarning {
         )
     }
 
+    pub(crate) fn text_outside_trim(page: usize, sample: String) -> Self {
+        Self::new(
+            WarningCode::TextOutsideTrim,
+            format!("text on page {page} extends past the trim edge ({sample}). Shorten the text or adjust the layout"),
+            Some(WarningDetail::TextOutsideTrim { sample, signatures: Vec::new() }),
+        ).on_page(Some(page))
+    }
+
+    pub(crate) fn chapter_folio_overlap(page: usize, sample: String) -> Self {
+        Self::new(
+            WarningCode::ChapterFolioOverlap,
+            format!("a heading on page {page} overlaps the page number ({sample}). Reduce the heading size or chapter offset"),
+            Some(WarningDetail::ChapterFolioOverlap { sample, signatures: Vec::new() }),
+        ).on_page(Some(page))
+    }
+
     pub(crate) fn line_overflow_summary(additional_pages: usize, max_reported: usize) -> Self {
         Self::new(
             WarningCode::LineOverflow,
@@ -2850,6 +2880,8 @@ mod tests {
             ("import_untitled_headings", false),
             ("inner_gutter_narrow", false),
             ("line_overflow", false),
+            ("text_outside_trim", false),
+            ("chapter_folio_overlap", false),
             ("line_overflow_summary", false),
             ("markdown_code_blocks_flattened", false),
             ("markdown_complex_table_truncated", false),
@@ -3305,6 +3337,8 @@ mod tests {
             "heading_ornament_not_faded",
             "inner_gutter_narrow",
             "line_overflow",
+            "text_outside_trim",
+            "chapter_folio_overlap",
             "line_overflow_summary",
             "missing_glyphs",
             "mixed_page_sizes",

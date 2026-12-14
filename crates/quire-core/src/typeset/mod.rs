@@ -5,6 +5,7 @@ pub mod markup;
 mod preflight;
 mod quarantine;
 mod script_fonts;
+mod text_bounds;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::num::NonZeroUsize;
@@ -891,6 +892,12 @@ pub(crate) fn preview_chapter_window_with_cache(
     let effective_offset = approx_page_base.saturating_add(local_offset);
     let remaining = slice_pages.saturating_sub(local_offset);
     let limit = target_pages_clamped.min(remaining.max(1));
+    text_bounds::check_text_bounds(
+        &document,
+        local_offset..local_offset + limit,
+        approx_page_base,
+        &mut structured_warnings,
+    );
 
     let res = match format {
         PreviewFormat::Svg => {
@@ -1074,6 +1081,8 @@ pub(crate) fn preview_divider_page_with_cache(
             return Err(TypesetError::Compile(joined));
         }
     };
+
+    text_bounds::check_text_bounds(&document, 0..1, 0, &mut structured_warnings);
 
     let res = match format {
         PreviewFormat::Svg => {
@@ -1281,6 +1290,8 @@ pub(crate) fn preview_special_page_with_cache(
         }
     };
 
+    text_bounds::check_text_bounds(&document, 0..1, 0, &mut structured_warnings);
+
     let res = match format {
         PreviewFormat::Svg => {
             let opts = SvgOptions::default();
@@ -1460,6 +1471,8 @@ pub(crate) fn preview_added_page_with_cache(
             return Err(TypesetError::Compile(joined));
         }
     };
+
+    text_bounds::check_text_bounds(&document, 0..1, 0, &mut structured_warnings);
 
     let res = match format {
         PreviewFormat::Svg => {
@@ -1779,6 +1792,12 @@ fn compile_document_with_cache(
     }
 
     detect_craft_layout_warnings(&document, &book.layout, &mut structured_warnings);
+    text_bounds::check_text_bounds(
+        &document,
+        0..document.pages().len(),
+        0,
+        &mut structured_warnings,
+    );
 
     let initial_messages: Vec<String> = structured_warnings
         .iter()

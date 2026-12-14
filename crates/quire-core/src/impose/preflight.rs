@@ -3,12 +3,67 @@ use super::fold::planned_sides;
 use super::geometry::{caliper_creep_mm, effective_creep_mm};
 use super::placement::{PlacedPage, PlacementGrid};
 use super::{CreepMode, PagePositioning, ScalingMode, SignaturePlan};
-use crate::diagnostics::StructuredWarning;
+use crate::diagnostics::{StructuredWarning, WarningDetail};
 use crate::model::{LayoutSpec, MAX_CREEP_MM, PdfSourceInfo};
 use std::collections::BTreeSet;
 
 use super::geometry::{PrintMarkVisibility, back_mark_overhang, placed_source_mm};
 use super::{ImpositionSpec, SewingLayout, SewingMarksMode};
+
+/// A page with a text warning may be repeated, omitted by a page range or
+/// printed only on a different pass. Follow the same side and cell iterator
+/// as the renderer. Clean books do not need a second traversal.
+pub(crate) fn locate_text_warnings(
+    warnings: &mut [StructuredWarning],
+    spec: &ImpositionSpec,
+    plan: &SignaturePlan,
+    total_pages: usize,
+) {
+    let mut affected = std::collections::HashMap::new();
+    for warning in warnings {
+        if let Some(
+            WarningDetail::TextOutsideTrim { signatures, .. }
+            | WarningDetail::ChapterFolioOverlap { signatures, .. },
+        ) = &mut warning.detail
+            && let Some(page) = warning.page
+        {
+            signatures.clear();
+            affected
+                .entry(page)
+                .or_insert_with(Vec::new)
+                .push(signatures);
+        }
+    }
+    if affected.is_empty() {
+        return;
+    }
+    let selection = spec
+        .page_range
+        .as_deref()
+        .filter(|range| !range.trim().is_empty())
+        .and_then(|raw| super::parse_page_range(raw, total_pages).ok());
+    for side in planned_sides(plan, spec.format, spec.page_direction, None) {
+        if !spec.duplex_mode.prints_side(side.is_back) {
+            continue;
+        }
+        let sig = side.sig_index + 1;
+        for index in side.cells.iter().filter_map(|cell| cell.page) {
+            let page = selection
+                .as_ref()
+                .and_then(|pages| pages.get(index))
+                .copied()
+                .unwrap_or(index)
+                + 1;
+            if let Some(targets) = affected.get_mut(&page) {
+                for signatures in targets {
+                    if signatures.last() != Some(&sig) {
+                        signatures.push(sig);
+                    }
+                }
+            }
+        }
+    }
+}
 
 /// Marks use the book's reference trim even on odd-sized covers, blank sides
 /// and reprints. Judge only the faces included in this print pass.

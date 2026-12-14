@@ -474,7 +474,7 @@ impl McpServer {
             .assets()
             .begin_compile_guard(&self.session, Some(volume_id), &[]);
         if full_volume && !parsed.proof {
-            self.session.ensure_print_ready(volume_id)?;
+            self.session.ensure_imposed_print_ready(volume_id, None)?;
         }
         let output = self.session.execute(CoreCommand::ImposePdf(ImposePdfArgs {
             volume_id,

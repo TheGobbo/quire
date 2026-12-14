@@ -711,14 +711,16 @@ describe('export retries, signature preflight, and no-op preset application', ()
     handle.dispose();
   });
 
-  it.each(['back_page_clipped', 'creep_clips_page'] as const)(
-    'a whole page lost to %s stops only the affected print files, even on direct confirmation',
+  it.each(['back_page_clipped', 'creep_clips_page', 'text_outside_trim'] as const)(
+    '%s stops only the affected files, even on direct confirmation',
     async (code) => {
       const warning: StructuredWarning = {
         code, message: 'Hidden page', page: 20, informational: false,
         detail: code === 'back_page_clipped'
           ? { kind: code, horizontal: true, vertical: false, hidden_signatures: [2] }
-          : { kind: code, loss_mm: 10, hidden_signatures: [2] },
+          : code === 'creep_clips_page'
+            ? { kind: code, loss_mm: 10, hidden_signatures: [2] }
+            : { kind: code, sample: 'Title', signatures: [2] },
       };
       const base = createMockClient();
       const client = createMockClient({
@@ -752,7 +754,13 @@ describe('export retries, signature preflight, and no-op preset application', ()
       await getState().confirmExportPreflight();
       expect(triggerDownload).toHaveBeenCalledTimes(1);
       await getState().requestExportPdf('reading');
-      expect(triggerDownload).toHaveBeenCalledTimes(2);
+      if (code === 'text_outside_trim') {
+        await getState().confirmExportPreflight();
+        expect(getState().exportPreflight?.kind).toBe('reading');
+        expect(triggerDownload).toHaveBeenCalledTimes(1);
+      } else {
+        expect(triggerDownload).toHaveBeenCalledTimes(2);
+      }
       handle.dispose();
     },
   );

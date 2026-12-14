@@ -625,6 +625,12 @@ pub fn analyze_document(
         }
     }
     detect_line_overflows_from_summaries(&page_summaries, &book.layout, &mut structured_warnings);
+    crate::impose::locate_text_warnings(
+        &mut structured_warnings,
+        imposition,
+        &signature_plan,
+        total_pages,
+    );
     structured_warnings.extend(collect_imposition_structured_warnings(
         total_pages,
         &book.layout,
@@ -718,6 +724,12 @@ pub fn refresh_imposition_diagnostics(
 
     diag.structured_warnings
         .retain(|w| !is_imposition_dependent_warning(w.code));
+    crate::impose::locate_text_warnings(
+        &mut diag.structured_warnings,
+        imposition,
+        &diag.signature_plan,
+        total_pages,
+    );
     diag.structured_warnings
         .extend(collect_imposition_structured_warnings(
             total_pages,
@@ -1222,7 +1234,7 @@ fn node_looks_like_static_index(node: &LiteraryNode) -> bool {
     false
 }
 
-fn truncate_snippet(s: &str, max_chars: usize) -> String {
+pub(crate) fn truncate_snippet(s: &str, max_chars: usize) -> String {
     let trimmed = s.trim();
     if trimmed.chars().count() <= max_chars {
         trimmed.to_string()

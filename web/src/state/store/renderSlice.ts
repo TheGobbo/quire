@@ -5,7 +5,7 @@ import {
   activeImageWarnings,
   countedWarnings,
   exportPreflightEngineWarnings,
-  hidesPage,
+  blocksPrint,
   isOversizedImage,
 } from '@/features/panels/inspectorWarnings';
 import { DEFAULT_PAPER_CALIPER_MM } from '@/features/imposeOptions/caliperStack';
@@ -388,7 +388,7 @@ export function createRenderSlice(
    */
   const exportPreflightDue = (
     kind: 'reading' | 'imposed',
-    opts?: { includeDrafts?: boolean },
+    opts?: { includeDrafts?: boolean; delivery?: ExportPreflightDelivery },
   ) => {
     const s = get();
     if (opts?.includeDrafts !== false && selectTextDraftCount(s) > 0) return true;
@@ -405,6 +405,7 @@ export function createRenderSlice(
       kind,
       { diagnostics: s.diagnostics, volumeSettings: s.volumeSettings, imposedOutput: selectCurrentSheets(s) },
       deps.i18n,
+      opts?.delivery,
     );
     return (
       (s.diagnostics?.short_trailing_pages.length ?? 0) > 0 ||
@@ -526,7 +527,7 @@ export function createRenderSlice(
     // Signatures Map already renders the unsaved-drafts note inline above its download buttons;
     // open preflight there for craft/imposition warnings (and for drafts too from any other caller).
     const includeDrafts = get().activeModal?.kind !== 'signatures';
-    if (exportPreflightDue('imposed', { includeDrafts })) {
+    if (exportPreflightDue('imposed', { includeDrafts, delivery })) {
       openPreflight({ kind: 'imposed', delivery });
     } else {
       await deliverSignatureExport(delivery);
@@ -899,8 +900,9 @@ export function createRenderSlice(
         preflight.kind,
         { diagnostics, volumeSettings, imposedOutput: selectCurrentSheets(state) },
         deps.i18n,
+        preflight.delivery,
       );
-      if (warnings.some((w) => hidesPage(w, preflight.delivery))) return;
+      if (warnings.some((w) => blocksPrint(w, preflight.delivery))) return;
       get().cancelExportPreflight();
       await downloadExport(preflight);
     },

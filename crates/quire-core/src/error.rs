@@ -154,6 +154,7 @@ pub enum ErrorReason {
     ImageTooLarge,
     ImagePixelLimit,
     PageHidden,
+    TextOutsideTrim,
     InvalidImage,
     NoIllustrations,
     SignatureIndexMin,

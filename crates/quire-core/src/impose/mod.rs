@@ -37,7 +37,9 @@ pub use plan::{
     plan_signatures_for_spec, sheet_size_slug,
 };
 pub(crate) use plan::{imposition_plan_structured_warnings, parse_page_range_structured};
-pub(crate) use preflight::{PageSource, book_print_warnings, mark_warnings, placement_warnings};
+pub(crate) use preflight::{
+    PageSource, book_print_warnings, locate_text_warnings, mark_warnings, placement_warnings,
+};
 pub use render::{
     ImposedResult, impose_folio_pdf, impose_loaded_pdf_with_options, impose_pdf_with_options,
 };

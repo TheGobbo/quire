@@ -7,4 +7,5 @@ mod images;
 mod preview_pagination;
 mod scripts_bidi;
 mod structure;
+mod text_bounds;
 mod typst_literals;
