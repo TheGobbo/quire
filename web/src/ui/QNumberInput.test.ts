@@ -40,6 +40,8 @@ describe('parseTypedNumber', () => {
     expect(decimalsOfStep(0.0001)).toBe(4);
     expect(displayMaxFractionDigits(1, false)).toBe(3);
     expect(displayMaxFractionDigits(0.005, false)).toBe(3);
+    expect(displayMaxFractionDigits(0.005, false, 4)).toBe(4);
+    expect(displayMaxFractionDigits(0.005, true, 4)).toBe(0);
     expect(displayMaxFractionDigits(0.0001, false)).toBe(4);
     expect(displayMaxFractionDigits(0.5, true)).toBe(0);
 

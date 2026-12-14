@@ -150,13 +150,13 @@ export function InspectorOverridesSection({
   const fieldsDisabled = isBusy || held;
 
   const leadingRangeTip = t('inspector.overrideRangeHint', {
-    min: formatNumber(bounds.leading_delta_pt.min, 0, 2),
-    max: formatNumber(bounds.leading_delta_pt.max, 0, 2),
+    min: formatNumber(bounds.leading_delta_pt.min, 2),
+    max: formatNumber(bounds.leading_delta_pt.max, 2),
     unit: t('unit.pt'),
   });
   const trackingRangeTip = t('inspector.overrideRangeHint', {
-    min: formatNumber(bounds.tracking_em.min, 0, 3),
-    max: formatNumber(bounds.tracking_em.max, 0, 3),
+    min: formatNumber(bounds.tracking_em.min, 3),
+    max: formatNumber(bounds.tracking_em.max, 3),
     unit: t('unit.em'),
   });
 
@@ -284,6 +284,7 @@ export function InspectorOverridesSection({
               min={bounds.tracking_em.min}
               max={bounds.tracking_em.max}
               step={0.005}
+              precision={4}
               unit={t('unit.em')}
               disabled={fieldsDisabled}
               testId="override-tracking-input"

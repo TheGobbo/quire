@@ -1,6 +1,7 @@
 pub mod editing;
 pub mod import_export;
 pub mod layout_ops;
+mod nudge;
 pub mod patches;
 pub mod replace_source;
 
@@ -197,18 +198,6 @@ struct UserFontEntry {
     bytes: Vec<u8>,
 }
 
-/// Cached `nudge_trailing_pages` dry-run result so an immediate apply with matching parameters
-/// can reuse the verified overrides and compiled book without recompiling from scratch.
-pub(super) struct CachedNudgePreview {
-    pub(super) volume_id: u32,
-    pub(super) state_version: u64,
-    pub(super) max_leading_bits: u64,
-    pub(super) max_tracking_bits: u64,
-    pub(super) report: NudgeReport,
-    pub(super) resolved_overrides: Vec<(NodeId, f64, f64)>,
-    pub(super) compiled_final: Option<CompiledBook>,
-}
-
 fn volume_font_nodes<'a>(
     book: &PhysicalBook,
     node_map: &HashMap<NodeId, &'a LiteraryNode>,
@@ -263,7 +252,7 @@ pub struct QuireSession {
     next_batch_seq: u64,
     staged_asset_batch: Option<StagedAssetBatch>,
     staged_replace: Option<crate::replace_plan::StagedReplacePlan>,
-    nudge_cache: Option<CachedNudgePreview>,
+    nudge_cache: Option<nudge::CachedNudgePreview>,
     leaf_estimate_cache: Option<(u64, crate::structure::LeafEstimateTable)>,
     memory_profile: MemoryProfile,
     /// Optional user override for the single-volume page ceiling (`None` = profile default,
@@ -398,7 +387,7 @@ impl QuireSession {
         if self
             .nudge_cache
             .as_ref()
-            .is_some_and(|c| c.volume_id == volume_id)
+            .is_some_and(|c| c.report.volume_id == volume_id)
         {
             self.nudge_cache = None;
         }
@@ -477,6 +466,7 @@ impl QuireSession {
 
     pub fn set_memory_profile(&mut self, profile: MemoryProfile) {
         if self.memory_profile != profile {
+            self.nudge_cache = None;
             self.compile_limits_rev = self.compile_limits_rev.wrapping_add(1);
         }
         self.memory_profile = profile;

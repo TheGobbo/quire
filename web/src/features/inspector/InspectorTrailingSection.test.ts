@@ -74,6 +74,13 @@ function renderSummary(nudgePreview: NudgeReport): string {
 }
 
 describe('InspectorTrailingSection chapter outcomes', () => {
+  it('keeps trial precision in the visible row and its accessible description', () => {
+    const trial = { ...UNRESOLVED, leading_delta_pt: -0.035, tracking_em: 0.0135 };
+    const html = renderSection(report(true, [trial], 1), [SHORT]);
+    expect(html).toContain('−0.035 pt · +0.0135 em');
+    expect(html).toContain('tracking +0.0135 em');
+  });
+
   it('marks a short page without implying a result before Check or after Apply', () => {
     for (const state of [null, report(false, [UNRESOLVED], 1)]) {
       const html = renderSection(state, [SHORT]);
