@@ -34,6 +34,7 @@ import {
 } from './ImposeOptionsControls';
 import {
   buildDefaultSewing,
+  gatheringMode,
   hasCustomSignatures,
   type ImposeOptionsFormValues,
   type ImposePreviewLink,
@@ -154,14 +155,12 @@ export function buildImposeOptionsSections(
   const spineSuppressedFor = (v: ImposeOptionsFormValues): boolean =>
     Boolean(v.spine_bounds_marks && summary?.spine_bounds_suppressed);
 
-  const gatheringModeLabelFor = (v: ImposeOptionsFormValues): string =>
-    hasCustomSignatures(v)
-      ? t('impose.gatheringModeCustom')
-      : v.uniform_signatures
-        ? t('impose.gatheringModeUniform')
-        : (v.balance_signatures ?? true)
-          ? t('impose.gatheringModeBalanced')
-          : t('impose.gatheringModeFixed');
+  const gatheringLabels = {
+    custom: 'impose.gatheringModeCustom',
+    uniform: 'impose.gatheringModeUniform',
+    balanced: 'impose.gatheringModeBalanced',
+    fixed: 'impose.gatheringModeFixed',
+  } as const;
 
   const signaturesSection: ImposeOptionsSection = {
     id: 'signatures',
@@ -255,7 +254,7 @@ export function buildImposeOptionsSections(
       },
       {
         id: 'signatures_map',
-        label: (v) => t('impose.gatheringBanner', { mode: gatheringModeLabelFor(v) }),
+        label: (v) => t('impose.gatheringBanner', { mode: t(gatheringLabels[gatheringMode(v)]) }),
         ariaLabel: t('impose.signaturesMap'),
         title: t('impose.openSignaturesMapHint'),
         control: 'button',

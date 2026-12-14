@@ -23,6 +23,7 @@ import studioStyles from '@/components/studio.module.css';
 import styles from './SignaturesMapDialog.module.css';
 import { buildSignatureRuns, type SignatureSlot } from '@/features/canvas/signatureRuns';
 import { revealCurrentSignature, useActiveSignature } from '@/features/canvas/useActiveSignature';
+import { gatheringMode, hasCustomSignatures } from '@/features/imposeOptions/imposeOptionsModel';
 import {
   encodeOutputSide,
   type PageRefFormatter,
@@ -86,31 +87,31 @@ export function buildSignaturesMapSettingsSections(
         kind: 'group',
         id: 'gatherings',
         label: t('sig.groupGatherings'),
-        off: (v) => (v.custom_signatures?.length ? t('sig.customSizesActive') : false),
+        off: (v) => (hasCustomSignatures(v) ? t('sig.customSizesActive') : false),
         fields: [
           {
             id: 'uniform_signatures',
             label: t('sig.uniform'),
             title: (v) =>
-              v.custom_signatures?.length ? t('sig.customSizesActive') : t('sig.uniformTip'),
+              hasCustomSignatures(v) ? t('sig.customSizesActive') : t('sig.uniformTip'),
             control: 'switch',
             testId: 'sig-dialog-uniform-sigs',
-            get: (v) => Boolean(v.uniform_signatures),
+            get: (v) => gatheringMode(v) === 'uniform',
             set: (next) => ({ uniform_signatures: Boolean(next) }),
           },
           {
             id: 'balance_signatures',
             label: t('impose.balanceSigs'),
             title: (v) =>
-              v.custom_signatures?.length
+              hasCustomSignatures(v)
                 ? t('sig.customSizesActive')
                 : v.uniform_signatures
                   ? t('sig.balanceOffUniform')
                   : t('sig.balanceTip'),
             control: 'switch',
             testId: 'sig-dialog-balance-sigs',
-            off: (v) => (v.uniform_signatures ? t('sig.balanceOffUniform') : false),
-            get: (v) => !v.uniform_signatures && (v.balance_signatures ?? true),
+            off: (v) => (gatheringMode(v) === 'uniform' ? t('sig.balanceOffUniform') : false),
+            get: (v) => gatheringMode(v) === 'balanced',
             set: (next) => ({ balance_signatures: Boolean(next) }),
           },
         ],

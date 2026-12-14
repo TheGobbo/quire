@@ -53,13 +53,24 @@ describe('Signatures Map QOptionsSheet settings contract', () => {
     expect(groupOffCustom.disabled).toBe(true);
     expect(groupOffCustom.note?.text).toBe('sig.customSizesActive');
 
+    const uniform = group.fields.find((f) => f.id === 'uniform_signatures')!;
+    const balance = group.fields.find((f) => f.id === 'balance_signatures')!;
+    for (const uniform_signatures of [false, true]) {
+      for (const balance_signatures of [false, true]) {
+        const saved = { ...customImp, uniform_signatures, balance_signatures };
+        expect([uniform.get?.(saved), balance.get?.(saved)]).toEqual([false, false]);
+        const restored = { ...saved, custom_signatures: null };
+        expect([uniform.get?.(restored), balance.get?.(restored)]).toEqual([
+          uniform_signatures, !uniform_signatures && balance_signatures,
+        ]);
+      }
+    }
+
     const uniformImp = baseImp({ uniform_signatures: true, custom_signatures: null });
     expect(resolveOffState(group.off?.(uniformImp)).disabled).toBe(false);
-    const balanceField = group.fields.find((f) => f.id === 'balance_signatures')!;
-    const balanceOffUniform = resolveOffState(balanceField.off?.(uniformImp));
+    const balanceOffUniform = resolveOffState(balance.off?.(uniformImp));
     expect(balanceOffUniform.disabled).toBe(true);
     expect(balanceOffUniform.note?.text).toBe('sig.balanceOffUniform');
-    expect(balanceField.get?.(uniformImp)).toBe(false);
   });
 
   it('maps 1-based sheet numbers to their owning 1-based signature', () => {

@@ -1,6 +1,7 @@
 import { useId, type ReactNode } from 'react';
 import type { ImpositionFormat, SewingLayout } from '@/client/types';
 import { useI18n } from '@/i18n';
+import type { GatheringMode } from './imposeOptionsModel';
 import type { ImposePreviewLink } from './imposePreviewStage';
 
 export interface SignatureDiagram3DProps {
@@ -18,8 +19,8 @@ export interface SignatureDiagram3DProps {
   pagesPerSheet: number;
   /** Nested bifolia per printed sheet (from engine FoldLayout: 1, 2, 4, or 8). */
   spineFoldLayers: number;
-  /** How the plan sizes its gatherings; 'fixed' is every signature at the set sheet count. */
-  gatheringMode: 'uniform' | 'balanced' | 'fixed' | 'custom';
+  /** A fixed schedule permits a short last signature. A uniform schedule pads it. */
+  gatheringMode: GatheringMode;
   /** Core positions on the folded spine. Absent when marks are off or do not fit. */
   sewingLayout?: SewingLayout | null;
   /** Whether stepped spine collation marks are enabled. */

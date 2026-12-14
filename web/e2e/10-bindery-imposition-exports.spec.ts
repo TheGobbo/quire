@@ -136,6 +136,10 @@ test.describe('Bindery Marks, Test Print, Signatures Map Dialog & Batch ZIP', ()
       await expect(id('test-print-dialog')).toBeHidden();
       await expect(id('command-palette')).toBeHidden();
       await expect(page.getByTestId(/^sig-dialog-row-/)).toContainText(['1–16', '17–28', '29–40', '41–56']);
+      for (const switchId of ['sig-dialog-balance-sigs', 'sig-dialog-uniform-sigs']) {
+        await expect(id(switchId)).toBeDisabled();
+        await expect(id(switchId)).not.toBeChecked();
+      }
     };
     const closeMap = async () => {
       await page.keyboard.press('Escape');
@@ -168,7 +172,6 @@ test.describe('Bindery Marks, Test Print, Signatures Map Dialog & Batch ZIP', ()
     await findMap('balance');
     await id('command-palette-input').press('Enter');
     await expectPlan();
-    await expect(id('sig-dialog-balance-sigs')).toBeVisible();
     await closeMap();
 
     await findMap('signature ZIP');
