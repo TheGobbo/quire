@@ -14,7 +14,9 @@ use super::bounds::{
     OPENING_LEAD_IN_WORDS_DEFAULT, RUNNING_HEAD_SIZE_DEFAULT_PT, SCENE_BREAK_HEIGHT_DEFAULT_MM,
     TOC_DEPTH_DEFAULT, TRIM_HEIGHT_DEFAULT_MM, TRIM_WIDTH_DEFAULT_MM,
 };
-use super::work::{AssetId, AssetStore, Caption, NodeId, primary_lang_subtag};
+use super::work::{
+    AssetId, AssetStore, Block, Caption, NodeId, image_source_caption, primary_lang_subtag,
+};
 use crate::error::{RangeUnit, SpecError};
 
 /// Default bundled serif family name shipped with Quire.
@@ -997,6 +999,31 @@ impl ImageSpec {
             return None;
         }
         Some((node_id, path))
+    }
+
+    /// A visible figure consumes a paired paragraph even if an override replaces its
+    /// caption. Hiding the figure leaves that paragraph in the flow of the text.
+    pub(crate) fn printed_caption_at<'a>(
+        &'a self,
+        node_id: NodeId,
+        path_prefix: &[usize],
+        blocks: &'a [Block],
+        index: usize,
+    ) -> (Option<Caption<'a>>, bool) {
+        if self.placement == ImagePlacement::Hidden {
+            return (None, false);
+        }
+        let source = image_source_caption(blocks, index);
+        let consumed = matches!(source, Some(Caption::Paired(_)));
+        let printed = if self.occurrence_caption_overrides.is_empty() {
+            self.resolve_caption(source)
+        } else {
+            let mut path = Vec::with_capacity(path_prefix.len() + 1);
+            path.extend_from_slice(path_prefix);
+            path.push(index);
+            self.resolve_caption_for_key(&Self::occurrence_key_path(node_id, &path), source)
+        };
+        (printed, consumed)
     }
 
     /// Resolves the caption that prints, given the image's `source` caption

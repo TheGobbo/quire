@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import type { Page } from '@playwright/test';
 import { expect, test } from './test';
-import { buildFormattedInlineEpub } from './fixtures';
+import { buildFormattedInlineEpub, extractZipEntries } from './fixtures';
 import { importEpubFromWelcome, openStudio } from './helpers';
 
 const FORMATTED_EPUB = buildFormattedInlineEpub();
@@ -283,19 +283,17 @@ test.describe('Text View Inline Formatting, Canonical Markup & Block Alignment',
       page.waitForEvent('download'),
       page.getByTestId('ribbon-export-archive').click(),
     ]);
-    const archivePath = await download.path();
-    expect(archivePath).toBeTruthy();
-    const archiveBytes = await readFile(archivePath!);
+    const archivePath = test.info().outputPath('typesetter-proof.quire');
+    await download.saveAs(archivePath);
+    // Japanese ruby in a default-font book must not bundle the host's CJK collections.
+    const names = extractZipEntries(await readFile(archivePath)).map((entry) => entry.name);
+    expect(names.filter((name) => name.startsWith('custom_fonts/'))).toEqual([]);
 
     // Close and reload the saved .quire archive to verify markup + alignment persistence.
     await page.getByTestId('ribbon-close-book').click();
     await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
 
-    await page.getByTestId('input-import-file').setInputFiles({
-      name: 'typesetter-proof.quire',
-      mimeType: 'application/octet-stream',
-      buffer: archiveBytes,
-    });
+    await page.getByTestId('input-import-file').setInputFiles(archivePath);
     await expect(page.getByTestId('project-title')).toHaveText('Typesetter Proof', {
       timeout: 20_000,
     });

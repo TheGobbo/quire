@@ -225,6 +225,12 @@ export function activeTypesetWarnings({
     .map((w) => ({ ...w, uiKind: 'preview' }));
 }
 
+export function activeMissingGlyphWarning(
+  sources: Pick<EngineWarningSources, 'diagnostics' | 'chapterPreview'>,
+) {
+  return activeTypesetWarnings(sources).find((w) => w.code === 'missing_glyphs');
+}
+
 /**
  * Single source of truth for deduplicating non-image engine warnings across Status Bar, Craft
  * Inspector, and Export Preflight. Deduplicates by localized message and suppresses duplicate

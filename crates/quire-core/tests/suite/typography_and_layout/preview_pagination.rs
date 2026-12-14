@@ -1123,7 +1123,7 @@ fn preview_chapter_window_populates_structured_warnings_for_missing_glyphs() {
                 kind: NodeKind::Chapter,
                 title: "Uncovered Script".into(),
                 blocks: vec![Block::paragraph(vec![Inline::Text(
-                    "Latin prose followed by Tibetan བོད glyphs.".into(),
+                    "Latin\u{2066}\u{2069} prose followed by Tibetan བོད glyphs.".into(),
                 )])],
                 children: Vec::new(),
             },
@@ -1132,7 +1132,7 @@ fn preview_chapter_window_populates_structured_warnings_for_missing_glyphs() {
                 kind: NodeKind::Chapter,
                 title: "Clean Latin".into(),
                 blocks: vec![Block::paragraph(vec![Inline::Text(
-                    "Plain Latin text covered by the loaded font.".into(),
+                    "Plain \u{2066}Latin\u{2069} text\u{FE0F}\u{E0100}\u{061C}\u{200D}.".into(),
                 )])],
                 children: Vec::new(),
             },

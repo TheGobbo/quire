@@ -877,6 +877,8 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
         before: fi(detail.before_count),
         after: fi(detail.after_count),
       });
+    case 'fallback_fonts_not_embedded':
+      return t('warn.fallbackFontsNotEmbedded');
     case 'system_font_not_embedded':
       return detail.reason === 'restricted_license'
         ? t('warn.systemFontNotEmbeddedRestricted', { font: detail.family })

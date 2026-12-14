@@ -9,15 +9,15 @@ use crate::model::{
     AddedPageKind, AssetId, Block, Caption, ChapterHeadingOrnamentPosition, DropCapStyle,
     ImagePlacement, ImageSpec, Inline, LayoutSpec, LiteraryNode, MM_TO_PT, NodeId, OpeningLeadIn,
     OpeningLeadInStyle, PageDirection, PhysicalBook, SourceWritingMode, TextCase, TextDirection,
-    Work, image_source_caption, is_cjk_traditionally_vertical_language, is_rtl_language,
-    split_inline_lines, trim_blank_edge_lines,
+    Work, is_cjk_traditionally_vertical_language, is_rtl_language, split_inline_lines,
+    trim_blank_edge_lines,
 };
 
 use super::fonts::FontRegistry;
 use super::markup::{
     PreparedAsset, chapter_label, chapter_ordinals, line_column_pt, resolve_end_page_lines_for_work,
 };
-use super::script_fonts::{is_cursive_joining_char, is_rtl_script_char};
+use super::script_fonts::{is_cursive_joining_char, is_ignorable_glyph_char, is_rtl_script_char};
 
 fn first_alphabetic_char(inlines: &[Inline]) -> Option<char> {
     for inline in inlines {
@@ -38,12 +38,6 @@ fn first_alphabetic_char(inlines: &[Inline]) -> Option<char> {
         }
     }
     None
-}
-
-fn is_ignorable_glyph_char(ch: char) -> bool {
-    ch.is_whitespace()
-        || ch.is_control()
-        || matches!(ch, '\u{00AD}' | '\u{200B}' | '\u{2060}' | '\u{FEFF}')
 }
 
 struct MissingGlyphTracker {
@@ -658,26 +652,13 @@ pub(super) fn collect_content_warnings(
                     Block::Image { asset_id, .. } => {
                         let spec = self.image_overrides.get(asset_id);
                         let hidden = spec.is_some_and(|s| s.placement == ImagePlacement::Hidden);
-                        let source = image_source_caption(blocks, idx);
-                        let consumed_caption =
-                            !hidden && matches!(source, Some(Caption::Paired(_)));
-                        let printed = match spec {
-                            Some(s) if !s.occurrence_caption_overrides.is_empty() => {
-                                let mut path = Vec::with_capacity(path_prefix.len() + 1);
-                                path.extend_from_slice(path_prefix);
-                                path.push(idx);
-                                let occ_key = ImageSpec::occurrence_key_path(node_id, &path);
-                                s.resolve_caption_for_key(&occ_key, source)
-                            }
-                            Some(s) => s.resolve_caption(source),
-                            None => source,
-                        };
-                        if !hidden {
-                            match printed {
-                                Some(Caption::Text(c)) => self.scan_str(c, false),
-                                Some(Caption::Paired(inlines)) => self.scan_inlines(inlines),
-                                None => {}
-                            }
+                        let (printed, consumed_caption) = spec
+                            .unwrap_or(ImageSpec::default_ref())
+                            .printed_caption_at(node_id, path_prefix, blocks, idx);
+                        match printed {
+                            Some(Caption::Text(c)) => self.scan_str(c, false),
+                            Some(Caption::Paired(inlines)) => self.scan_inlines(inlines),
+                            None => {}
                         }
                         if let Some(s) = spec
                             && s.placement == ImagePlacement::FullPagePlate

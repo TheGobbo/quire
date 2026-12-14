@@ -542,6 +542,7 @@ pub enum WarningDetail {
         before_count: usize,
         after_count: usize,
     },
+    FallbackFontsNotEmbedded,
     SystemFontNotEmbedded {
         family: String,
         reason: SystemFontSkipReason,
@@ -701,6 +702,7 @@ impl WarningDetail {
             | Self::SvgIgnoresRasterSettings { .. }
             | Self::UnassignedChapters { .. }
             | Self::NudgeSamePageSkipped { .. }
+            | Self::FallbackFontsNotEmbedded
             | Self::SystemFontNotEmbedded { .. }
             | Self::SplitContainerExceeded { .. }
             | Self::SplitVolumeOvershoot { .. }
@@ -2650,6 +2652,7 @@ mod tests {
             ("split_volume_overshoot", false),
             ("static_index_pages", false),
             ("svg_ignores_raster_settings", false),
+            ("fallback_fonts_not_embedded", false),
             ("system_font_not_embedded", false),
             ("text_page_direction_mismatch", false),
             ("trim_marks_suppressed", false),
@@ -3082,6 +3085,7 @@ mod tests {
             "split_volume_overshoot",
             "static_index_pages",
             "svg_ignores_raster_settings",
+            "fallback_fonts_not_embedded",
             "system_font_not_embedded",
             "text_page_direction_mismatch",
             "trim_marks_suppressed",

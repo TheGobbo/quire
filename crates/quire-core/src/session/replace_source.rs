@@ -88,17 +88,7 @@ impl QuireSession {
             let old_work = project
                 .work()
                 .ok_or(SessionError::UnsupportedForPdf("replace_manuscript_source"))?;
-            let ref_families = project.referenced_font_families();
-            let referenced_font_bytes: usize = self
-                .user_fonts
-                .values()
-                .chain(self.archive_fonts.values())
-                .filter(|e| {
-                    (e.face_count == 0 && self.is_font_quarantined(&e.digest))
-                        || e.families_lower.iter().any(|f| ref_families.contains(f))
-                })
-                .map(|e| e.bytes.len())
-                .sum();
+            let referenced_font_bytes = self.referenced_custom_font_bytes(project);
 
             let next_seq = self.next_batch_seq.wrapping_add(1);
             let stage_id = format!("replace-{next_seq}");

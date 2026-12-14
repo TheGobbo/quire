@@ -59,7 +59,7 @@ use markup::{
 use preflight::{collect_content_warnings, collect_divider_warnings};
 pub use quarantine::{ActiveFontRef, FontQuarantineState, QuarantinedFontEntry, font_bytes_digest};
 use script_fonts::is_cursive_joining_char;
-pub(crate) use script_fonts::resolve_volume_font_stack;
+pub(crate) use script_fonts::{FontScanText, resolve_volume_font_stack, volume_archive_fallbacks};
 pub use script_fonts::{
     font_family_hints_cjk, is_cjk_language, preset_json_cjk_requirements, project_needs_cjk_fonts,
     str_contains_cjk, typography_patch_needs_cjk_fonts,
@@ -2856,7 +2856,13 @@ mod tests {
         };
         let fonts = FontRegistry::new();
         let nodes = work.reading_order_nodes();
-        let stack = resolve_volume_font_stack(&work, &book, &nodes, Some(&fonts), &[]);
+        let stack = resolve_volume_font_stack(
+            &super::FontScanText::new(&work, &work.resolved_titles(), &BTreeMap::new(), true),
+            &book,
+            &nodes,
+            Some(&fonts),
+            &[],
+        );
         assert!(stack.printed_layout.chapter_heading_font.is_none());
         assert!(stack.printed_layout.monospace_font.is_none());
         assert!(matches!(
