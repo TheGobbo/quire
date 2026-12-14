@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -836,40 +836,107 @@ pub(crate) fn split_literary_at_heading_with_kind(
     Ok(delta)
 }
 
-/// Picks the existing volume whose settings the new book at `new_idx` inherits: the one sharing
-/// the most chapters with it, so deleting or reordering books never moves one book's settings
-/// onto another. Both halves of a split volume inherit from it. Ties go to a matching title and
-/// subtitle, then to the nearer position. With no shared chapters, the volume at the same
-/// position is used; the caller falls back to the first volume when there is none.
-fn inherited_volume_index(
+/// A true split can pass settings to both halves. Prefer the most shared chapters,
+/// then the closest name, then the nearer position. With no shared chapters, try
+/// the same position.
+fn overlapping_volume_index(
     prev_volumes: &[PhysicalBook],
-    prev_leaves: &[HashSet<NodeId>],
+    shared: &BTreeMap<usize, usize>,
     new_idx: usize,
-    title: &str,
-    subtitle: Option<&str>,
-    new_leaves: &[NodeId],
+    spec: &PhysicalSplitSpec,
 ) -> Option<usize> {
-    let name_score = |v: &PhysicalBook| {
-        let title_eq = v.title == title;
-        u8::from(title_eq) * 2 + u8::from(title_eq && v.subtitle.as_deref() == subtitle)
-    };
-    let overlap_best = prev_leaves
+    shared
         .iter()
-        .enumerate()
-        .map(|(i, leaves)| {
-            let overlap = new_leaves.iter().filter(|id| leaves.contains(id)).count();
-            (i, overlap)
-        })
-        .filter(|&(_, overlap)| overlap > 0)
-        .max_by_key(|&(i, overlap)| {
+        .max_by_key(|&(&i, &count)| {
+            let prev = &prev_volumes[i];
+            let title_eq = prev.title == spec.title;
+            let subtitle_eq = title_eq && prev.subtitle == spec.subtitle;
             (
-                overlap,
-                name_score(&prev_volumes[i]),
+                count,
+                title_eq,
+                subtitle_eq,
                 std::cmp::Reverse(i.abs_diff(new_idx)),
             )
         })
-        .map(|(i, _)| i);
-    overlap_best.or_else(|| (new_idx < prev_volumes.len()).then_some(new_idx))
+        .map(|(&i, _)| i)
+        .or_else(|| (new_idx < prev_volumes.len()).then_some(new_idx))
+}
+
+/// A boundary move can give a short book more chapters from its neighbour than
+/// it kept. Match the surviving books in order so each keeps its own inserts.
+fn inherited_volume_indices(
+    prev_volumes: &[PhysicalBook],
+    specs: &[PhysicalSplitSpec],
+    node_map: &HashMap<NodeId, &LiteraryNode>,
+) -> Vec<Option<usize>> {
+    let mut owner = HashMap::new();
+    for (i, book) in prev_volumes.iter().enumerate() {
+        let leaves = Work::expand_node_ids_with_map(&book.node_ids, node_map)
+            .unwrap_or_else(|_| book.node_ids.clone());
+        owner.extend(leaves.into_iter().map(|id| (id, i)));
+    }
+
+    let mut shared = vec![BTreeMap::new(); specs.len()];
+    let mut last_draft = vec![0; prev_volumes.len()];
+    for (i, spec) in specs.iter().enumerate() {
+        for id in &spec.node_ids {
+            if let Some(&prior) = owner.get(id) {
+                *shared[i].entry(prior).or_insert(0) += 1;
+                last_draft[prior] = i;
+            }
+        }
+    }
+
+    let mut donors: Vec<_> = shared
+        .iter()
+        .enumerate()
+        .map(|(i, counts)| overlapping_volume_index(prev_volumes, counts, i, &specs[i]))
+        .collect();
+
+    // Edits are independent wherever no previous book crosses a new boundary.
+    // A split elsewhere must not change which books survive a boundary move.
+    let mut prior_books = BTreeSet::new();
+    let mut named = HashMap::new();
+    let mut start = 0;
+    let mut end = 0;
+    for (i, counts) in shared.iter().enumerate() {
+        for &prior in counts.keys() {
+            prior_books.insert(prior);
+            end = end.max(last_draft[prior]);
+            let book = &prev_volumes[prior];
+            if book.title == specs[i].title && book.subtitle == specs[i].subtitle {
+                named
+                    .entry((&book.title, &book.subtitle))
+                    .and_modify(|pair| *pair = None)
+                    .or_insert(Some((i, prior)));
+            }
+        }
+        if i < end {
+            continue;
+        }
+
+        let run = start..i + 1;
+        if prior_books.len() == run.len()
+            && run
+                .clone()
+                .zip(&prior_books)
+                .all(|(idx, prior)| shared[idx].contains_key(prior))
+        {
+            for (idx, &prior) in run.zip(&prior_books) {
+                donors[idx] = Some(prior);
+            }
+        } else if named.values().flatten().count() >= 2 {
+            // A split and a move can leave distinct named books. A single
+            // matching label could simply be the name chosen for a merger.
+            for &(idx, prior) in named.values().flatten() {
+                donors[idx] = Some(prior);
+            }
+        }
+        start = i + 1;
+        prior_books.clear();
+        named.clear();
+    }
+    donors
 }
 
 struct BuiltDraftVolumes {
@@ -883,7 +950,7 @@ struct BuiltDraftVolumes {
 fn build_draft_volumes(
     work: &Work,
     prev_volumes: &[PhysicalBook],
-    specs: Vec<PhysicalSplitSpec>,
+    mut specs: Vec<PhysicalSplitSpec>,
     subtitle_pattern: Option<&str>,
     node_map: &HashMap<NodeId, &LiteraryNode>,
     reading_pos: &HashMap<NodeId, usize>,
@@ -893,15 +960,6 @@ fn build_draft_volumes(
         return Err("at least one physical volume split is required".into());
     }
 
-    let prev_leaves: Vec<HashSet<NodeId>> = prev_volumes
-        .iter()
-        .map(|v| {
-            Work::expand_node_ids_with_map(&v.node_ids, node_map)
-                .unwrap_or_else(|_| v.node_ids.clone())
-                .into_iter()
-                .collect()
-        })
-        .collect();
     let fallback_layout = prev_volumes
         .first()
         .map(|v| v.layout.clone())
@@ -918,22 +976,15 @@ fn build_draft_volumes(
     let total_books = specs.len();
     let mut seen_across_books: HashSet<NodeId> = HashSet::new();
     let mut prev_book_last_pos: Option<usize> = None;
-    let mut volumes = Vec::with_capacity(total_books);
 
-    for (idx, spec) in specs.into_iter().enumerate() {
-        let title = if spec.title.trim().is_empty() {
-            if subtitle_pattern.is_some() && !work.metadata.title.trim().is_empty() {
-                work.metadata.title.clone()
-            } else {
+    for (idx, spec) in specs.iter_mut().enumerate() {
+        if spec.title.trim().is_empty() {
+            if subtitle_pattern.is_none() || work.metadata.title.trim().is_empty() {
                 return Err(format!("physical book {} title must not be empty", idx + 1));
             }
-        } else {
-            spec.title
-        };
-        validate_text_field(&title, "split.title", MAX_TITLE_CHARS)?;
-        if let Some(ref sub) = spec.subtitle {
-            validate_text_field(sub, "split.subtitle", MAX_PAGE_SUBTITLE_CHARS)?;
+            spec.title.clone_from(&work.metadata.title);
         }
+        validate_text_field(&spec.title, "split.title", MAX_TITLE_CHARS)?;
         if let Some(ref auth) = spec.author_line {
             validate_text_field(auth, "split.author_line", MAX_PAGE_TITLE_CHARS)?;
         }
@@ -991,51 +1042,48 @@ fn build_draft_volumes(
             prev_book_last_pos = Some(last_p);
         }
 
-        let resolved_subtitle = match spec.subtitle {
-            Some(s) => Some(s),
-            None => subtitle_pattern.map(|pat| {
-                let vol_label = expanded_ids
+        spec.node_ids = expanded_ids;
+        if spec.subtitle.is_none() {
+            spec.subtitle = subtitle_pattern.map(|pat| {
+                let vol_label = spec
+                    .node_ids
                     .first()
                     .and_then(|id| first_group_title(*id))
                     .unwrap_or_default();
                 pat.replace("{n}", &(idx + 1).to_string())
                     .replace("{total}", &total_books.to_string())
                     .replace("{volume}", &vol_label)
-            }),
-        };
-        if let Some(ref sub) = resolved_subtitle {
+            });
+        }
+        if let Some(ref sub) = spec.subtitle {
             validate_text_field(sub, "split.subtitle", MAX_PAGE_SUBTITLE_CHARS)?;
         }
+        if let Some(toc) = &spec.toc {
+            toc.validate()?;
+        }
+    }
 
-        let prev = inherited_volume_index(
-            prev_volumes,
-            &prev_leaves,
-            idx,
-            &title,
-            resolved_subtitle.as_deref(),
-            &expanded_ids,
-        )
-        .map(|i| &prev_volumes[i]);
-        let mut toc = match spec.toc {
-            Some(explicit_toc) => {
-                explicit_toc.validate()?;
-                explicit_toc
-            }
-            None => prev.map(|v| v.toc.clone()).unwrap_or_default(),
-        };
+    let donors = inherited_volume_indices(prev_volumes, &specs, node_map);
+    let mut volumes = Vec::with_capacity(total_books);
+    for (idx, (spec, donor)) in specs.into_iter().zip(donors).enumerate() {
+        let prev = donor.map(|i| &prev_volumes[i]);
+        let mut toc = spec
+            .toc
+            .or_else(|| prev.map(|v| v.toc.clone()))
+            .unwrap_or_default();
         if let Some(inc) = spec.include_toc {
             toc.enabled = inc;
         }
 
         volumes.push(PhysicalBook {
             id: (idx + 1) as u32,
-            title,
-            subtitle: resolved_subtitle,
+            title: spec.title,
+            subtitle: spec.subtitle,
             author_line: spec
                 .author_line
                 .or_else(|| prev.and_then(|v| v.author_line.clone()))
                 .or_else(|| work.metadata.authors.first().cloned()),
-            node_ids: expanded_ids,
+            node_ids: spec.node_ids,
             toc,
             layout: prev
                 .map(|v| v.layout.clone())
@@ -1099,8 +1147,8 @@ fn append_skipped_span_warnings(
 /// - expanding any container (`Volume`/`Part`/`Book`) IDs into their constituent content nodes,
 /// - rejecting empty titles, duplicate/overlapping node IDs, and out-of-reading-order splits,
 /// - warning when non-boilerplate chapters are omitted from all physical books,
-/// - carrying layout, imposition, TOC, and caliper settings over from the existing volume each
-///   new book shares the most chapters with (see `inherited_volume_index`).
+/// - keeping each book's settings and inserts when moving boundaries between surviving books,
+///   falling back to shared chapters for additions and deletions (see `inherited_volume_indices`).
 pub fn set_physical_splits(
     project: &mut Project,
     specs: Vec<PhysicalSplitSpec>,
