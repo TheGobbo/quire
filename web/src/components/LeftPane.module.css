@@ -118,6 +118,26 @@ button.volumeCard:disabled {
   color: var(--q-ink-primary);
 }
 
+.signatureSummary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 6px;
+}
+
+.signatureSummary .volumeCardTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.signatureSummary .nodeMeta {
+  flex-shrink: 1;
+  overflow-wrap: anywhere;
+}
+
 .volumeCardSub {
   font-size: var(--q-text-sm);
   color: var(--q-ink-secondary);
