@@ -749,6 +749,7 @@
   "canvas.backToOverview": "Back to Overview",
   "canvas.dropHint": "Drop .epub, .docx, .md, .txt, .html, .pdf, or .quire anywhere",
   "canvas.pdfViewerFailed": "Couldn't display the PDF in this view.",
+  "canvas.pdfImageLimit": "The preview skips images over {max} MP. Check the PDF before printing.",
   "canvas.restoreDraft": "Restore",
   "canvas.discardDraft": "Discard",
   "canvas.shelfEmpty": "Everything stays on this device.",

@@ -1,6 +1,34 @@
-import { buildMonochromePng, buildSampleEpub, buildSamplePng } from './fixtures';
-import { importEpubFromWelcome, openStudio, readDownloadBuffer } from './helpers';
+import { buildMonochromePng, buildSampleEpub, buildSamplePdf, buildSamplePng } from './fixtures';
+import { importEpubFromWelcome, importPdfFromWelcome, openOptionsSection, openStudio, readDownloadBuffer } from './helpers';
 import { expect, test } from './test';
+
+test('PDF previews report scans beyond the current memory profile without blocking print', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('quire.memoryProfile', 'low_memory'));
+  await openStudio(page);
+  const id = (name: string) => page.getByTestId(name);
+  const notice = id('pdf-preview-image-warning');
+  const pdf = buildSamplePdf({ title: 'Scan', scan: { width: 2001, height: 2000 } });
+  await importPdfFromWelcome(page, 'scan.pdf', pdf, 'Scan');
+  await expect(id('imposed-sheet-stage').locator('canvas').first()).toBeVisible();
+  await expect(notice).toContainText('4 MP');
+  const output = page.waitForEvent('download');
+  await id('ribbon-impose-download').click();
+  const imposed = await readDownloadBuffer(await output);
+  expect(imposed.toString('latin1')).toMatch(/\/Width\s+2001\b/);
+
+  await id('view-mode-spread').click();
+  await expect(id('spread-stage').locator('canvas').first()).toBeVisible();
+  await expect(notice).toContainText('4 MP');
+  await id('btn-settings').click();
+  await openOptionsSection(page, 'performance', 'settings-dialog');
+  await id('memory-profile-balanced').click();
+  await id('settings-dialog').getByRole('button', { name: 'Close' }).click();
+  await expect(id('spread-stage').locator('canvas').first()).toBeVisible();
+  await expect(notice).toHaveCount(0);
+  await id('view-mode-imposed').click();
+  await expect(id('imposed-sheet-stage').locator('canvas').first()).toBeVisible();
+  await expect(notice).toHaveCount(0);
+});
 
 test('a small compressed scan over the pixel budget stays recoverable and blocks final printing until hidden', async ({ page }) => {
   const illustration = buildMonochromePng(8001, 8000);

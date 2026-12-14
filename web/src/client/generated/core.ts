@@ -70,7 +70,7 @@ new_volume_title?: string | null, };
 
 export type ProjectCapabilities = { can_edit_structure: boolean, can_edit_text: boolean, can_typeset: boolean, can_impose: boolean, can_configure_images: boolean, can_split_volumes: boolean, can_preview_chapter: boolean, can_nudge_trailing_pages: boolean, };
 
-export type PdfSourceInfo = { page_count: number, page_width_mm: number, page_height_mm: number, max_page_width_mm?: number, max_page_height_mm?: number, mixed_page_sizes: boolean, };
+export type PdfSourceInfo = { page_count: number, page_width_mm: number, page_height_mm: number, max_page_width_mm?: number, max_page_height_mm?: number, max_raster_pixels?: number, mixed_page_sizes: boolean, };
 
 export type NodeKind = "front_matter" | "part" | "volume" | "book" | "chapter" | "back_matter";
 
@@ -1769,7 +1769,7 @@ warnings: Array<string>,
 /**
  * Machine-readable counterpart to `warnings` with stable `WarningCode` tags.
  */
-structured_warnings?: Array<StructuredWarning>, };
+structured_warnings?: Array<StructuredWarning>, max_raster_pixels?: number, };
 
 export type MemoryProfile = "low_memory" | "balanced" | "fast";
 

@@ -123,6 +123,27 @@ pub(crate) fn dominant_page_size_pt(
         .map(|(_, _, w_pt, h_pt)| (w_pt, h_pt))
 }
 
+/// Scan image streams once, including those inside forms, without expanding page content.
+/// Unused resources can be present, so this is a document-level hint, not a page diagnosis.
+fn largest_raster(doc: &Document) -> Option<u32> {
+    doc.objects
+        .values()
+        .filter_map(|obj| {
+            let Object::Stream(stream) = obj else {
+                return None;
+            };
+            let dict = &stream.dict;
+            if dict.get_deref(b"Subtype", doc).ok()?.as_name().ok()? != b"Image" {
+                return None;
+            }
+            let width = dict.get_deref(b"Width", doc).ok()?.as_i64().ok()?;
+            let height = dict.get_deref(b"Height", doc).ok()?.as_i64().ok()?;
+            (width > 0 && height > 0)
+                .then(|| u32::try_from(width.saturating_mul(height)).unwrap_or(u32::MAX))
+        })
+        .max()
+}
+
 /// Inspects an arbitrary PDF for direct imposition import: validates PDF size, structure, and
 /// encryption, resolves every page's visible `/TrimBox` / `/CropBox` / `/MediaBox`, `/UserUnit`,
 /// and inherited `/Rotate`, reads `/Info` metadata and `/ViewerPreferences /Direction`, and
@@ -245,6 +266,7 @@ pub fn inspect_pdf(bytes: &[u8], filename: Option<&str>) -> Result<InspectedPdf,
             page_height_mm,
             max_page_width_mm: Some(max_page_width_mm),
             max_page_height_mm: Some(max_page_height_mm),
+            max_raster_pixels: largest_raster(&doc),
             mixed_page_sizes,
         },
         warnings,

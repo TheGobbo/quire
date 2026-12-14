@@ -54,6 +54,7 @@ import {
   ZoomControls,
 } from './CanvasPill';
 import { PdfPageCanvas, usePdfDocument, usePdfPageSize } from './PdfPageCanvas';
+import { PdfPreviewNotice } from './PdfPreviewNotice';
 import {
   nextSinglePage,
   nextSpreadStart,
@@ -652,6 +653,7 @@ function CompiledSpread({ doc, numPages }: { doc: PDFDocumentProxy; numPages: nu
 
   return (
     <div className={studioStyles.stageMeasure}>
+      <PdfPreviewNotice />
       <SpreadBook
         testId="spread-stage"
         measureRef={measureRef}

@@ -32,14 +32,14 @@ import type {
 } from './types';
 import type { SmartRule } from '@/client/types';
 
-/** Preview window and canvas sharpness per memory profile; UI choices, not core limits. */
+/** Cap both PDF.js image decoding and the painted canvas at 16 or 64 MB of RGBA per buffer. */
 export const MEMORY_PROFILE_VIEW: Record<
   MemoryProfile,
-  { previewPages: number; maxCanvasDpr: number }
+  { previewPages: number; maxCanvasDpr: number; maxPdfPixels: number }
 > = {
-  low_memory: { previewPages: 2, maxCanvasDpr: 1 },
-  balanced: { previewPages: 6, maxCanvasDpr: 2 },
-  fast: { previewPages: 6, maxCanvasDpr: 2 },
+  low_memory: { previewPages: 2, maxCanvasDpr: 1, maxPdfPixels: 4_000_000 },
+  balanced: { previewPages: 6, maxCanvasDpr: 2, maxPdfPixels: 16_000_000 },
+  fast: { previewPages: 6, maxCanvasDpr: 2, maxPdfPixels: 16_000_000 },
 };
 
 export const ALL_SMART_RULES: readonly SmartRule[] = [

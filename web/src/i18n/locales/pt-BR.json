@@ -749,6 +749,7 @@
   "canvas.backToOverview": "Voltar à visão geral",
   "canvas.dropHint": "Solte .epub, .docx, .md, .txt, .html, .pdf ou .quire em qualquer lugar",
   "canvas.pdfViewerFailed": "Não foi possível exibir o PDF compilado nesta visualização.",
+  "canvas.pdfImageLimit": "A prévia omite imagens com mais de {max} MP. Confira o PDF antes de imprimir.",
   "canvas.restoreDraft": "Restaurar",
   "canvas.discardDraft": "Descartar",
   "canvas.shelfEmpty": "Tudo fica neste dispositivo.",
