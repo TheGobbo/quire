@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::diagnostics::{BookDiagnostics, SpecialPageKind, StructuredWarning};
 use crate::impose::{SignaturePlan, plan_signatures_for_document};
 use crate::model::{
-    AddedPage, AddedPageKind, AddedPagePosition, AddedPageStart, Block, ChapterStart,
+    AddedPage, AddedPageKind, AddedPagePosition, AddedPageStart, AssetId, Block, ChapterStart,
     ContractBounds, DEFAULT_PAPER_CALIPER_MM, Inline, LayoutSpec, LiteraryNode, MM_TO_PT, NodeId,
     NodeKind, PhysicalBook, Project, TocConfig, TocStyle, Work,
     bounds::{
@@ -943,6 +943,79 @@ fn inherited_volume_indices(
 struct BuiltDraftVolumes {
     volumes: Vec<PhysicalBook>,
     seen_across_books: HashSet<NodeId>,
+    added_pages_warning: Option<StructuredWarning>,
+}
+
+// IDs are local to a book. A split can copy one ID into several books whose
+// inserts are then edited independently. Count what prints, not the stored IDs.
+#[derive(PartialEq, Eq, Hash)]
+enum PrintedInsert<'a> {
+    BlankLeaf,
+    Artwork(&'a AssetId),
+    HalfTitle(Option<&'a str>),
+    Dedication(Option<&'a str>, Option<&'a str>),
+    Epigraph(Option<&'a str>, Option<&'a str>),
+    Credits(Option<&'a str>, Option<&'a str>),
+}
+
+impl<'a> From<&'a AddedPage> for PrintedInsert<'a> {
+    fn from(page: &'a AddedPage) -> Self {
+        let heading = page.heading.as_deref();
+        let text = page.text.as_deref();
+        match (page.kind, &page.asset_id) {
+            (AddedPageKind::BlankLeaf, _) => Self::BlankLeaf,
+            (_, Some(asset)) => Self::Artwork(asset),
+            (AddedPageKind::HalfTitle, _) => Self::HalfTitle(heading.or(text)),
+            (AddedPageKind::Dedication, _) => Self::Dedication(heading, text),
+            (AddedPageKind::Epigraph, _) => {
+                Self::Epigraph(text.or(heading), page.source.as_deref())
+            }
+            (AddedPageKind::Credits, _) => Self::Credits(heading, text),
+        }
+    }
+}
+
+fn split_added_pages_warning(
+    work: &Work,
+    node_map: &HashMap<NodeId, &LiteraryNode>,
+    before: &[PhysicalBook],
+    after: &[PhysicalBook],
+) -> Option<StructuredWarning> {
+    let mut pages = before
+        .iter()
+        .flat_map(|book| &book.layout.added_pages)
+        .filter(|p| p.enabled)
+        .peekable();
+    pages.peek()?;
+    let ancestors = pages
+        .any(|p| matches!(p.position, AddedPagePosition::AfterDivider { .. }))
+        .then(|| work.ancestor_containers_map());
+    let mut copies = HashMap::<PrintedInsert, [usize; 2]>::new();
+    for (side, books) in [before, after].into_iter().enumerate() {
+        let mut seen = HashSet::new();
+        for book in books {
+            // Only the first book containing a divider prints its inserts.
+            let mut printing = ancestors
+                .as_ref()
+                .map(|trails| volume_dividers(book, node_map, trails))
+                .unwrap_or_default();
+            printing.retain(|id| seen.insert(*id));
+            for page in &book.layout.added_pages {
+                if !page.enabled
+                    || matches!(page.position, AddedPagePosition::AfterDivider { node_id } if !printing.contains(&node_id))
+                {
+                    continue;
+                }
+                copies.entry(page.into()).or_default()[side] += 1;
+            }
+        }
+    }
+    let (mut removed, mut added) = (0, 0);
+    for [old, new] in copies.into_values() {
+        removed += old.saturating_sub(new);
+        added += new.saturating_sub(old);
+    }
+    (removed > 0 || added > 0).then(|| StructuredWarning::split_added_pages_changed(removed, added))
 }
 
 /// Validates and constructs draft physical volumes from explicit split specs.
@@ -1091,9 +1164,27 @@ fn build_draft_volumes(
     }
 
     Ok(BuiltDraftVolumes {
+        added_pages_warning: split_added_pages_warning(work, node_map, prev_volumes, &volumes),
         volumes,
         seen_across_books,
     })
+}
+
+/// Partition-wide warnings belong on the first estimate in both preview and apply.
+fn append_partition_warnings(
+    estimates: &mut [VolumeEstimate],
+    added_pages: Option<StructuredWarning>,
+    omitted: &[u32],
+) {
+    let Some(first) = estimates.first_mut() else {
+        return;
+    };
+    let unassigned = (!omitted.is_empty())
+        .then(|| StructuredWarning::unassigned_chapters(omitted.len(), omitted));
+    for sw in unassigned.into_iter().chain(added_pages) {
+        first.warnings.push(sw.message.clone());
+        first.structured_warnings.push(sw);
+    }
 }
 
 /// Appends span-skip warnings to each volume estimate when non-boilerplate nodes were skipped
@@ -1220,13 +1311,7 @@ pub(crate) fn set_physical_splits_with_pattern_and_exclusions(
     );
 
     let omitted_chapters = unassigned_non_boilerplate_nodes_excluding(project, excluded);
-    if !omitted_chapters.is_empty()
-        && let Some(first) = estimates.first_mut()
-    {
-        let sw = StructuredWarning::unassigned_chapters(omitted_chapters.len(), &omitted_chapters);
-        first.warnings.push(sw.message.clone());
-        first.structured_warnings.push(sw);
-    }
+    append_partition_warnings(&mut estimates, built.added_pages_warning, &omitted_chapters);
 
     Ok(estimates)
 }
@@ -1770,26 +1855,23 @@ pub(crate) fn volume_printing_dividers(
     vol: &PhysicalBook,
     continued_containers: &BTreeSet<NodeId>,
 ) -> HashSet<NodeId> {
-    let node_map = work.node_map();
-    let ancestors_map = work.ancestor_containers_map();
-    let expanded = Work::expand_node_ids_with_map(&vol.node_ids, &node_map)
-        .unwrap_or_else(|_| vol.node_ids.clone());
-    let nodes = volume_nodes_with_index(&expanded, &node_map, &ancestors_map);
-    let max_container_depth = nodes
-        .iter()
-        .map(|(_, trail)| trail.len())
-        .max()
-        .unwrap_or(0)
-        .min(2);
-    let mut printing = HashSet::new();
-    for (_node, trail) in nodes {
-        for &(anc_id, _) in &trail[..trail.len().min(max_container_depth)] {
-            if !continued_containers.contains(&anc_id) {
-                printing.insert(anc_id);
-            }
-        }
-    }
+    let mut printing = volume_dividers(vol, &work.node_map(), &work.ancestor_containers_map());
+    printing.retain(|id| !continued_containers.contains(id));
     printing
+}
+
+fn volume_dividers(
+    vol: &PhysicalBook,
+    node_map: &HashMap<NodeId, &LiteraryNode>,
+    ancestors_map: &HashMap<NodeId, Vec<(NodeId, &str)>>,
+) -> HashSet<NodeId> {
+    let expanded = Work::expand_node_ids_with_map(&vol.node_ids, node_map)
+        .unwrap_or_else(|_| vol.node_ids.clone());
+    expanded
+        .iter()
+        .filter_map(|id| ancestors_map.get(id))
+        .flat_map(|trail| trail.iter().take(2).map(|(id, _)| *id))
+        .collect()
 }
 
 /// Walks a volume's divider pages, listed added pages, and chapters with the ancestor, depth, and
@@ -3174,16 +3256,11 @@ pub(crate) fn preview_explicit_splits_from_table_with_exclusions(
         })
         .collect();
 
-    if !unassigned_non_boilerplate.is_empty()
-        && let Some(first) = estimates.first_mut()
-    {
-        let sw = StructuredWarning::unassigned_chapters(
-            unassigned_non_boilerplate.len(),
-            &unassigned_non_boilerplate,
-        );
-        first.warnings.push(sw.message.clone());
-        first.structured_warnings.push(sw);
-    }
+    append_partition_warnings(
+        &mut estimates,
+        built.added_pages_warning,
+        &unassigned_non_boilerplate,
+    );
 
     Ok(SplitPreviewReport {
         dry_run: true,

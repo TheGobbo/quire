@@ -349,3 +349,122 @@ fn splitting_a_surviving_book_after_removing_another_inherits_only_from_the_surv
         check_settings(book, &original[donor]);
     }
 }
+
+fn insert_changes(volumes: &[quire_core::structure::VolumeEstimate]) -> Option<(usize, usize)> {
+    use quire_core::diagnostics::WarningDetail;
+    let mut result = None;
+    for (index, volume) in volumes.iter().enumerate() {
+        for warning in &volume.structured_warnings {
+            if let Some(WarningDetail::SplitAddedPagesChanged { removed, added }) = warning.detail {
+                assert_eq!(index, 0);
+                assert!(!warning.is_informational());
+                assert!(volume.warnings.contains(&warning.message));
+                assert!(result.replace((removed, added)).is_none());
+            }
+        }
+    }
+    result
+}
+
+fn check_insert_changes(
+    session: &mut QuireSession,
+    ends: &[u32],
+    expected: Option<(usize, usize)>,
+) {
+    let draft = session
+        .preview_physical_splits(partition(ends), None)
+        .unwrap();
+    assert_eq!(insert_changes(&draft.volumes), expected);
+    let applied = session
+        .set_physical_splits_with_options(partition(ends), None, Some(draft.state_version))
+        .unwrap();
+    assert_eq!(insert_changes(&applied), expected);
+}
+
+#[test]
+fn only_changes_in_printed_insert_copies_warn_across_explicit_and_automatic_splits() {
+    let mut session = bindings(&[1, 36]);
+    check_insert_changes(&mut session, &[17, 36], None);
+    check_insert_changes(&mut session, &[17, 36], None);
+    check_insert_changes(&mut session, &[8, 17, 24, 36], Some((0, 2)));
+    check_insert_changes(&mut session, &[36], Some((3, 0)));
+
+    for target in [24, 240] {
+        let before = session.project().unwrap().volumes.len();
+        let preview = session
+            .preview_auto_splits(None, target, None, None, false)
+            .unwrap();
+        let after = preview.volumes.len();
+        assert_ne!(before, after);
+        let expected = Some((before.saturating_sub(after), after.saturating_sub(before)));
+        assert_eq!(insert_changes(&preview.volumes), expected);
+        let applied = session
+            .auto_split_volumes(None, target, None, None, false)
+            .unwrap();
+        assert_eq!(insert_changes(&applied), expected);
+    }
+}
+
+fn set_inserts(session: &mut QuireSession, book: u32, pages: Vec<AddedPage>) {
+    session
+        .set_typography(
+            book,
+            TypographyPatch {
+                added_pages: Some(pages),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+}
+
+#[test]
+fn moving_a_divider_can_drop_or_reactivate_an_insert_without_dropping_its_settings() {
+    for end in [2, 3] {
+        let mut session = bindings(&[1, 6]);
+        let node_id = session
+            .group_literary(NodeKind::Part, "Part".into(), &[NodeId(2), NodeId(3)])
+            .unwrap();
+        let mut page = session.project().unwrap().volumes[1].layout.added_pages[0].clone();
+        page.position = AddedPagePosition::AfterDivider { node_id };
+        let mut disabled = page.clone();
+        disabled.id = "unused".into();
+        disabled.enabled = false;
+        set_inserts(&mut session, 2, vec![page, disabled]);
+        check_insert_changes(&mut session, &[end, 6], Some((1, 0)));
+        check_insert_changes(&mut session, &[end, 6], None);
+        check_insert_changes(&mut session, &[1, 6], Some((0, 1)));
+    }
+}
+
+#[test]
+fn a_reactivated_copy_is_compared_to_the_revision_that_printed_before_the_move() {
+    use quire_core::model::AssetId;
+    for (artwork, revised, expected) in [
+        (false, false, None),
+        (false, true, Some((1, 1))),
+        (true, true, None),
+    ] {
+        let mut session = bindings(&[6]);
+        let node_id = session
+            .group_literary(NodeKind::Part, "Part".into(), &[NodeId(2), NodeId(3)])
+            .unwrap();
+        let mut page = session.project().unwrap().volumes[0].layout.added_pages[0].clone();
+        page.position = AddedPagePosition::AfterDivider { node_id };
+        if artwork {
+            let art = br#"<svg xmlns="http://www.w3.org/2000/svg" width="300" height="50"><rect width="300" height="50"/></svg>"#;
+            assert!(session.ensure_custom_asset("plate", "image/svg+xml", art.to_vec()));
+            page.asset_id = Some(AssetId("plate".into()));
+        }
+        set_inserts(&mut session, 1, vec![page.clone()]);
+        check_insert_changes(&mut session, &[1, 6], None);
+        page.name = "Revised label".into();
+        if revised {
+            page.text = Some("New credits".into());
+        }
+        set_inserts(&mut session, 2, vec![page]);
+        check_insert_changes(&mut session, &[2, 6], expected);
+        session.undo().unwrap();
+        set_inserts(&mut session, 2, vec![]);
+        check_insert_changes(&mut session, &[2, 6], Some((0, 1)));
+    }
+}
