@@ -1,11 +1,13 @@
 use quire_core::archive::export_project_archive;
+use quire_core::error::ErrorCode;
 use quire_core::importer::{Importer, MarkdownImporter};
 use quire_core::model::{
     AddedPage, AddedPageKind, AddedPagePosition, AddedPageStart, NodeId, NodeKind, PhysicalBook,
-    Project,
+    Project, TocConfig, TocStyle,
 };
-use quire_core::session::QuireSession;
+use quire_core::session::{QuireSession, TypographyPatch};
 use quire_core::structure::{PhysicalSplitSpec, set_physical_splits_with_pattern};
+use serde_json::{Value, from_value, json};
 
 fn partition(ends: &[u32]) -> Vec<PhysicalSplitSpec> {
     let mut start = 1;
@@ -168,6 +170,96 @@ fn check_settings(after: &PhysicalBook, original: &PhysicalBook) {
     assert_eq!(after.toc, original.toc);
     assert_eq!(after.imposition, original.imposition);
     assert_eq!(after.paper_caliper_mm, original.paper_caliper_mm);
+}
+
+fn toc_edits(mut fields: Value) -> (TypographyPatch, Vec<PhysicalSplitSpec>) {
+    let typography = from_value(fields.clone()).unwrap();
+    let mut splits = partition(&[1, 4]);
+    fields["title"] = json!("Revised book");
+    fields["node_ids"] = json!(splits[1].node_ids);
+    splits[1] = from_value(fields).unwrap();
+    (typography, splits)
+}
+
+#[test]
+fn partial_toc_edits_preserve_the_books_other_settings_in_both_commands() {
+    let mut session = bindings(&[2, 4]);
+    let original = session
+        .set_typography(
+            2,
+            from_value(json!({"toc": {"enabled": true, "depth": 3}})).unwrap(),
+        )
+        .unwrap();
+    for (mut fields, enabled) in [
+        (json!({}), true),
+        (json!({"include_toc": false}), false),
+        (json!({"include_toc": true}), true),
+        (json!({"toc": {"enabled": false}}), false),
+        (json!({"toc": {"enabled": true}}), true),
+        (
+            json!({"include_toc": false, "toc": {"enabled": false}}),
+            false,
+        ),
+        (json!({"include_toc": true, "toc": {"enabled": true}}), true),
+    ] {
+        fields["toc"]["style"] = json!("compact");
+        let (patch, splits) = toc_edits(fields);
+        let expected = TocConfig {
+            enabled,
+            style: TocStyle::Compact,
+            ..original.toc.clone()
+        };
+        let preview = session
+            .preview_physical_splits(splits.clone(), None)
+            .unwrap();
+        let applied = session.set_physical_splits(splits).unwrap();
+        assert_eq!(
+            preview.volumes[1].estimated_pages,
+            applied[1].estimated_pages
+        );
+        assert_eq!(session.project().unwrap().volumes[1].toc, expected);
+        session.undo().unwrap();
+
+        let preview = session
+            .preview_typography_impact(2, patch.clone(), None)
+            .unwrap();
+        let applied = session.set_typography(2, patch).unwrap();
+        assert_eq!(preview.book_pages, applied.book_pages);
+        assert_eq!(applied.toc, expected);
+        session.undo().unwrap();
+    }
+}
+
+#[test]
+fn conflicting_toc_flags_leave_both_books_and_history_intact() {
+    let mut session = bindings(&[2, 4]);
+    session.set_physical_splits(partition(&[1, 4])).unwrap();
+    session.undo().unwrap();
+    let original = session.project().unwrap().volumes.clone();
+    let version = session.state_version();
+    let depths = (session.undo_depth(), session.redo_depth());
+    for flag in [false, true] {
+        let (patch, splits) = toc_edits(json!({
+            "include_toc": flag, "toc": {"enabled": !flag, "title": "New contents"}
+        }));
+        for error in [
+            session
+                .preview_physical_splits(splits.clone(), None)
+                .unwrap_err(),
+            session.set_physical_splits(splits).unwrap_err(),
+            session
+                .preview_typography_impact(2, patch.clone(), None)
+                .unwrap_err(),
+            session.set_typography(2, patch).unwrap_err(),
+        ] {
+            assert_eq!(error.code(), ErrorCode::InvalidInput);
+            assert!(error.to_string().contains("include_toc"));
+            assert!(error.to_string().contains("toc.enabled"));
+        }
+        assert_eq!(session.project().unwrap().volumes, original);
+        assert_eq!(session.state_version(), version);
+        assert_eq!((session.undo_depth(), session.redo_depth()), depths);
+    }
 }
 
 #[test]

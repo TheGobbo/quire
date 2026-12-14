@@ -317,6 +317,20 @@ pub struct TocConfig {
     pub depth: u8,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(optional_fields))]
+#[serde(deny_unknown_fields)]
+pub struct TocPatch {
+    pub enabled: Option<bool>,
+    /// TOC heading (default: `'Contents'`).
+    #[cfg_attr(feature = "schemars", schemars(description = ""))]
+    pub title: Option<String>,
+    pub style: Option<TocStyle>,
+    #[cfg_attr(feature = "schemars", schemars(range(min = 1, max = 3)))]
+    pub depth: Option<u8>,
+}
+
 fn default_toc_title() -> String {
     DEFAULT_TOC_TITLE.to_string()
 }
@@ -337,6 +351,29 @@ impl Default for TocConfig {
 }
 
 impl TocConfig {
+    pub(crate) fn with_patch(
+        self,
+        include_toc: Option<bool>,
+        patch: Option<TocPatch>,
+    ) -> Result<Self, SpecError> {
+        let patch = patch.unwrap_or_default();
+        if let (Some(flag), Some(enabled)) = (include_toc, patch.enabled)
+            && flag != enabled
+        {
+            return Err(SpecError::Settings(
+                "include_toc and toc.enabled must agree when both are set".into(),
+            ));
+        }
+        let next = Self {
+            enabled: patch.enabled.or(include_toc).unwrap_or(self.enabled),
+            title: patch.title.unwrap_or(self.title),
+            style: patch.style.unwrap_or(self.style),
+            depth: patch.depth.unwrap_or(self.depth),
+        };
+        next.validate()?;
+        Ok(next)
+    }
+
     /// Returns the heading to print for the table of contents: preserves any user-customized
     /// title, and localizes the untouched default `"Contents"` (or blank title) to `lang`.
     pub fn effective_title(&self, lang: Option<&str>) -> &str {
