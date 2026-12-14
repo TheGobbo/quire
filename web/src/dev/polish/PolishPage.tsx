@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react';
-import { ACCENT_PRESETS } from '@/theme/accents';
+import { ACCENT_PRESETS, DEFAULT_ACCENT } from '@/theme/accents';
 import styles from './polish.module.css';
 import { polishStageName } from './polishStage';
 import {
@@ -181,7 +181,11 @@ function TopicBoard({
   const hasSpecimen = Boolean(topic.render) || Boolean(topic.url);
   const hasApp = topic.inApp !== false;
   const oneOnly = topic.layout === 'frames' || Boolean(topic.url);
-  const [candidateId, setCandidateId] = useState(() => readPolishDecision(topic).pick ?? topic.candidates[0].id);
+  const [candidateId, setCandidateId] = useState(() => {
+    const params = new URLSearchParams(window.location.search);
+    const requested = params.get('topic') === topic.id ? params.get('v') : null;
+    return oneOf(requested, topic.candidates.map((c) => c.id)) ?? readPolishDecision(topic).pick ?? topic.candidates[0].id;
+  });
   const [kind, setKind] = useState<StageKind>(() => {
     const asked = oneOf(new URLSearchParams(window.location.search).get('view'), ['specimen', 'app'] as const);
     const wanted = asked ?? topic.judgeIn ?? 'specimen';
@@ -373,7 +377,7 @@ export function PolishPage() {
   const [room, setRoom] = useState<BoardRoom>(() => {
     const params = new URLSearchParams(window.location.search);
     return {
-      accent: oneOf(params.get('accent'), ACCENT_PRESETS.map((preset) => preset.id)) ?? 'garnet',
+      accent: oneOf(params.get('accent'), ACCENT_PRESETS.map((preset) => preset.id)) ?? DEFAULT_ACCENT,
       themeView: oneOf(params.get('theme'), ['both', 'light', 'dark'] as const) ?? 'both',
       screenId: oneOf(params.get('screen'), POLISH_SCREENS.map((screen) => screen.id)),
     };

@@ -18,7 +18,13 @@ import {
 import studioStyles from '@/components/studio.module.css';
 import { useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
-import { ACCENT_PRESETS, type AccentPresetId, customAccentHex, makeCustomAccent } from '@/theme/accents';
+import {
+  ACCENT_PRESETS,
+  type AccentPresetId,
+  customAccentHex,
+  DEFAULT_ACCENT_PRESET,
+  makeCustomAccent,
+} from '@/theme/accents';
 import { useTheme } from '@/theme/ThemeProvider';
 import { QBadge, QButton, QOptionsDialog, QSwatchPicker } from '@/ui';
 import {
@@ -87,9 +93,9 @@ export const STARTER_THEME_CSS = `/* Quire Custom Theme Starter
  * and --q-accent-fill.
  */
 :root {
-  /* Accent ink & filled controls (Bright Garnet default) */
-  --q-accent: #9a1c23;
-  --q-accent-fill: #cc4343;
+  /* Accent ink & filled controls */
+  --q-accent: ${DEFAULT_ACCENT_PRESET.light};
+  --q-accent-fill: ${DEFAULT_ACCENT_PRESET.lightFill};
   /* --q-danger: #9a124a; */
 
   /* Surfaces */
@@ -100,8 +106,8 @@ export const STARTER_THEME_CSS = `/* Quire Custom Theme Starter
 
 :root[data-theme='dark'] {
   /* Dark mode uses a lighter ink accent and a deeper filled-control accent. */
-  --q-accent: #f7a597;
-  --q-accent-fill: #bc3231;
+  --q-accent: ${DEFAULT_ACCENT_PRESET.dark};
+  --q-accent-fill: ${DEFAULT_ACCENT_PRESET.darkFill};
   /* --q-danger: #fc93ae; */
   /* --q-danger-fill: #b31450; */
 
@@ -401,7 +407,7 @@ export function SettingsDialog() {
         onSelect={(id) => setAccent(id as AccentPresetId)}
         custom={{
           value: customHex,
-          seed: resolved === 'dark' ? ACCENT_PRESETS[0].darkFill : ACCENT_PRESETS[0].lightFill,
+          seed: resolved === 'dark' ? DEFAULT_ACCENT_PRESET.darkFill : DEFAULT_ACCENT_PRESET.lightFill,
           label: t('settings.accentCustomTip'),
           testId: 'settings-accent-custom',
           onInput: (hex) => setAccent(makeCustomAccent(hex)),

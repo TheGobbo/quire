@@ -1,9 +1,8 @@
 import type { MessageKey } from '@/i18n';
 
-export type AccentPresetId = 'garnet' | 'forest' | 'indigo' | 'mulberry' | 'ochre' | 'slate';
+export type AccentPresetId = 'forest' | 'garnet' | 'indigo' | 'mulberry' | 'ochre' | 'slate';
 export type AccentPreference = AccentPresetId | `custom:#${string}`;
 
-export const DEFAULT_ACCENT: AccentPresetId = 'garnet';
 export const ACCENT_STORAGE_KEY = 'quire.accent';
 
 export interface AccentPreset {
@@ -24,13 +23,17 @@ export interface AccentPreset {
  * swatch and contrast test shares one source of truth.
  */
 export const ACCENT_PRESETS: readonly AccentPreset[] = [
-  { id: 'garnet', labelKey: 'settings.accentGarnet', light: '#9a1c23', lightFill: '#cc4343', dark: '#f7a597', darkFill: '#bc3231' },
   { id: 'forest', labelKey: 'settings.accentForest', light: '#086243', lightFill: '#368362', dark: '#72cba1', darkFill: '#26664b' },
+  { id: 'garnet', labelKey: 'settings.accentGarnet', light: '#9a1c23', lightFill: '#cc4343', dark: '#f7a597', darkFill: '#bc3231' },
   { id: 'indigo', labelKey: 'settings.accentIndigo', light: '#1e5698', lightFill: '#3f77bb', dark: '#84b6ee', darkFill: '#2f578a' },
   { id: 'mulberry', labelKey: 'settings.accentMulberry', light: '#942b71', lightFill: '#b74c90', dark: '#e799cc', darkFill: '#843667' },
   { id: 'ochre', labelKey: 'settings.accentOchre', light: '#834600', lightFill: '#ad6215', dark: '#eab36a', darkFill: '#844c11' },
   { id: 'slate', labelKey: 'settings.accentSlate', light: '#335a75', lightFill: '#537a96', dark: '#96bcd4', darkFill: '#406075' },
 ];
+
+// The default swatch comes first in Settings and in the style guide.
+export const DEFAULT_ACCENT_PRESET = ACCENT_PRESETS[0];
+export const DEFAULT_ACCENT = DEFAULT_ACCENT_PRESET.id;
 
 const PRESET_IDS = new Set<string>(ACCENT_PRESETS.map((p) => p.id));
 const HEX6_RE = /^#[0-9a-f]{6}$/i;
@@ -39,7 +42,7 @@ export function isAccentPresetId(value: string): value is AccentPresetId {
   return PRESET_IDS.has(value);
 }
 
-/** Parses and validates a persisted `quire.accent` value, falling back safely to Garnet. */
+/** Parses and validates a persisted `quire.accent` value, falling back to the default preset. */
 export function parseAccentPreference(raw: string | null | undefined): AccentPreference {
   if (typeof raw !== 'string') return DEFAULT_ACCENT;
   const trimmed = raw.trim().toLowerCase();

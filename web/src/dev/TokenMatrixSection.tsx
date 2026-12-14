@@ -1,7 +1,13 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { useI18n } from '@/i18n';
 import tokensCss from '@/styles/tokens.css?raw';
-import { ACCENT_PRESETS, type AccentPresetId, customAccentHex, makeCustomAccent } from '@/theme/accents';
+import {
+  ACCENT_PRESETS,
+  type AccentPresetId,
+  customAccentHex,
+  DEFAULT_ACCENT,
+  makeCustomAccent,
+} from '@/theme/accents';
 import { useTheme } from '@/theme/ThemeProvider';
 import { BrandMark, QBadge, QBadgedIcon, QButton, QSectionHeading, useHorizontalScrollEdges } from '@/ui';
 import { Layers, Palette, TriangleAlert } from '@/ui/icons';
@@ -30,6 +36,7 @@ function resolveCssVar(name: string, vars: Record<string, string>, depth = 0): s
 }
 
 interface ResolvedPresetTokens {
+  surfaces: Record<string, string>;
   ink: string;
   fill: string;
   ok: string;
@@ -40,55 +47,29 @@ interface ResolvedPresetTokens {
   shiftNote: string | null;
 }
 
-function resolveAllPresetTokens(css: string, dark: boolean): Record<AccentPresetId, ResolvedPresetTokens> {
-  const baseLight = extractCssVars(css, ':root');
-  const baseDark = extractCssVars(css, ":root[data-theme='dark']");
-  const base = dark ? { ...baseLight, ...baseDark } : baseLight;
-
-  const result = {} as Record<AccentPresetId, ResolvedPresetTokens>;
-  for (const preset of ACCENT_PRESETS) {
-    const sel = dark
-      ? `:root[data-theme='dark']:where([data-accent='${preset.id}'])`
-      : `:root:where([data-accent='${preset.id}'])`;
-    const override = preset.id === 'garnet' ? {} : extractCssVars(css, sel);
-    const merged = { ...base, ...override };
-    const ink = resolveCssVar('--q-accent', merged);
-    const fill = resolveCssVar('--q-accent-fill', merged);
-    const ok = resolveCssVar('--q-ok', merged);
-    const warn = resolveCssVar('--q-warn', merged);
-    const danger = resolveCssVar('--q-danger', merged);
-    const guidePaper = resolveCssVar('--q-guide-nonprint', merged);
-    const guideBench = resolveCssVar('--q-guide-nonprint-bench', merged);
-    const okShifted = Boolean(override['--q-ok']);
-    const warnShifted = Boolean(override['--q-warn']);
-    const shiftNote = okShifted ? 'ok shifted' : warnShifted ? 'warn shifted' : null;
-    result[preset.id] = {
-      ink,
-      fill,
-      ok,
-      warn,
-      danger,
-      guidePaper,
-      guideBench,
-      shiftNote,
+function resolveAllPresetTokens(css: string, dark: boolean) {
+  const selector = dark ? ":root[data-theme='dark']" : ':root';
+  const root = { ...extractCssVars(css, ':root'), ...(dark ? extractCssVars(css, selector) : {}) };
+  const result = {} as Record<AccentPresetId | 'custom', ResolvedPresetTokens>;
+  for (const { id } of [...ACCENT_PRESETS, { id: 'custom' as const }]) {
+    const vars = id === DEFAULT_ACCENT ? root : {
+      ...root,
+      ...extractCssVars(css, `${selector}:where([data-accent='${id}'])`),
+    };
+    const warnShifted = vars['--q-warn'] !== root['--q-warn'];
+    result[id] = {
+      surfaces: vars,
+      ink: resolveCssVar('--q-accent', vars),
+      fill: resolveCssVar('--q-accent-fill', vars),
+      ok: resolveCssVar('--q-ok', vars),
+      warn: resolveCssVar('--q-warn', vars),
+      danger: resolveCssVar('--q-danger', vars),
+      guidePaper: resolveCssVar('--q-guide-nonprint', vars),
+      guideBench: resolveCssVar('--q-guide-nonprint-bench', vars),
+      shiftNote: warnShifted ? 'warn shifted' : null,
     };
   }
   return result;
-}
-
-function resolveSurfaceTokens(
-  css: string,
-  dark: boolean,
-  accentId: AccentPresetId | null,
-): Record<string, string> {
-  const baseLight = extractCssVars(css, ':root');
-  const baseDark = extractCssVars(css, ":root[data-theme='dark']");
-  const base = dark ? { ...baseLight, ...baseDark } : baseLight;
-  if (!accentId || accentId === 'garnet') return base;
-  const sel = dark
-    ? `:root[data-theme='dark']:where([data-accent='${accentId}'])`
-    : `:root:where([data-accent='${accentId}'])`;
-  return { ...base, ...extractCssVars(css, sel) };
 }
 
 const SURFACE_TOKENS = [
@@ -119,12 +100,8 @@ export function TokenMatrixSection() {
   const activePreset = ACCENT_PRESETS.find((p) => p.id === accent);
   const customHex = customAccentHex(accent);
   const isCustomActive = customHex !== null;
-  const resolvedSurfaces = useMemo(
-    () => resolveSurfaceTokens(tokensCss, dark, activePreset?.id ?? null),
-    [dark, activePreset?.id],
-  );
+  const resolvedSurfaces = presetTokens[activePreset?.id ?? 'custom'].surfaces;
   const activeLabel = activePreset ? t(activePreset.labelKey) : t('settings.accentCustom');
-  const baseTokens = presetTokens.garnet;
 
   // Read live browser-clamped OKLCH custom accent colors after ThemeProvider commits data-accent.
   useEffect(() => {
@@ -324,16 +301,16 @@ export function TokenMatrixSection() {
               </td>
               <td>
                 <div className={styles.chipRow}>
-                  <span className={styles.tokPill} style={{ color: baseTokens.ok }}>
-                    <span className={styles.tokDot} style={{ background: baseTokens.ok }} />
+                  <span className={styles.tokPill} style={{ color: presetTokens.custom.ok }}>
+                    <span className={styles.tokDot} style={{ background: presetTokens.custom.ok }} />
                     ok
                   </span>
-                  <span className={styles.tokPill} style={{ color: baseTokens.warn }}>
-                    <span className={styles.tokDot} style={{ background: baseTokens.warn }} />
+                  <span className={styles.tokPill} style={{ color: presetTokens.custom.warn }}>
+                    <span className={styles.tokDot} style={{ background: presetTokens.custom.warn }} />
                     warn
                   </span>
-                  <span className={styles.tokPill} style={{ color: baseTokens.danger }}>
-                    <span className={styles.tokDot} style={{ background: baseTokens.danger }} />
+                  <span className={styles.tokPill} style={{ color: presetTokens.custom.danger }}>
+                    <span className={styles.tokDot} style={{ background: presetTokens.custom.danger }} />
                     danger
                   </span>
                 </div>

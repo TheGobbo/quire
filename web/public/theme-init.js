@@ -4,7 +4,7 @@
   'use strict';
   const STORAGE_KEY = 'quire.theme';
   const ACCENT_KEY = 'quire.accent';
-  const ACCENT_PRESETS = new Set(['forest', 'indigo', 'mulberry', 'ochre', 'slate']);
+  const ACCENT_PRESETS = new Set(['garnet', 'indigo', 'mulberry', 'ochre', 'slate']);
   const media = window.matchMedia('(prefers-color-scheme: dark)');
 
   const systemTheme = () => (media.matches ? 'dark' : 'light');
@@ -30,8 +30,9 @@
     const root = document.documentElement;
     const raw = readSavedAccent();
     const trimmed = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
-    if (ACCENT_PRESETS.has(trimmed)) {
-      root.dataset.accent = trimmed;
+    const preset = trimmed === 'oxblood' ? 'garnet' : trimmed;
+    if (ACCENT_PRESETS.has(preset)) {
+      root.dataset.accent = preset;
       root.style.removeProperty('--q-accent-custom');
       return;
     }
