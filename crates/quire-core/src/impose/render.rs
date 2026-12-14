@@ -10,9 +10,9 @@ use crate::model::{
     PageDirection, SewingMarkStyle, SewingMarksMode, SignaturePlan,
 };
 use crate::pdf::{
-    ImposeError, LoadedPdf, clone_passthrough_stream, load_pdf_for_imposition, parse_pdf_rect,
-    reparent_and_prune_catalog, resolve_inherited_obj, resolve_int_obj, resolve_name_obj,
-    resolve_page_rotate, resolve_page_user_unit, resolve_visible_box,
+    ImposeError, LoadedPdf, VisiblePage, clone_passthrough_stream, load_pdf_for_imposition,
+    parse_pdf_rect, pdf_number, reparent_and_prune_catalog, resolve_inherited_obj, resolve_int_obj,
+    resolve_name_obj,
 };
 
 use super::fold::{SheetSide, order_sides_for_output, planned_sides};
@@ -68,8 +68,7 @@ impl ImposedResult {
 
 struct FormPage {
     xobj_id: ObjectId,
-    width_pt: f64,
-    height_pt: f64,
+    source: VisiblePage,
 }
 
 /// Pure-Rust vector PDF imposer supporting Folio (2-up), Quarto (4-up), Octavo (8-up), and Sextodecimo (16-up).
@@ -626,7 +625,8 @@ fn impose_pdf_impl(
             xobjects.set(xobj_name.as_bytes(), Object::Reference(f.xobj_id));
 
             let turns = spec.source_rotation.quarter_turns_for_page(src_idx + 1);
-            let source_mm = (f.width_pt / MM_TO_PT, f.height_pt / MM_TO_PT);
+            let (width_pt, height_pt) = f.source.size_pt();
+            let source_mm = (width_pt / MM_TO_PT, height_pt / MM_TO_PT);
             let placed = grid.place(cell, side.sheet_in_sig, Some(source_mm), false);
             checks.observe(
                 spec,
@@ -645,36 +645,15 @@ fn impose_pdf_impl(
             let clip_x = placed.clip_x * MM_TO_PT;
             let clip_y = placed.clip_y * MM_TO_PT;
             let [a, b, c, d, tx, ty] =
-                placement_matrix(turns, f.width_pt, f.height_pt, scale, cell.rotate_180, w, h);
-            if b == 0.0 && c == 0.0 {
-                let _ = writeln!(
-                    ops,
-                    "q {:.4} {:.4} {:.4} {:.4} re W n {:.6} 0 0 {:.6} {:.4} {:.4} cm /{xobj_name} Do Q",
-                    clip_x,
-                    clip_y,
-                    cell_w,
-                    cell_h,
-                    a,
-                    d,
-                    px0 + tx,
-                    py0 + ty
-                );
-            } else {
-                let _ = writeln!(
-                    ops,
-                    "q {:.4} {:.4} {:.4} {:.4} re W n {:.6} {:.6} {:.6} {:.6} {:.4} {:.4} cm /{xobj_name} Do Q",
-                    clip_x,
-                    clip_y,
-                    cell_w,
-                    cell_h,
-                    a,
-                    b,
-                    c,
-                    d,
-                    px0 + tx,
-                    py0 + ty
-                );
-            }
+                placement_matrix(turns, scale * f.source.unit, cell.rotate_180, w, h);
+            // Decimal Display preserves nonzero coefficients at every scale.
+            // Fixed precision can round a large source's transform to zero.
+            let _ = writeln!(
+                ops,
+                "q {clip_x:.4} {clip_y:.4} {cell_w:.4} {cell_h:.4} re W n {a} {b} {c} {d} {} {} cm /{xobj_name} Do Q",
+                px0 + tx,
+                py0 + ty
+            );
         }
 
         // Vector print marks (fold ticks, trim corner ticks, spine bounds, stepped collation, sewing stations).
@@ -777,7 +756,7 @@ fn impose_pdf_impl(
         pdf_bytes: out,
         plan,
         output_pdf_pages: new_page_ids.len(),
-        scale_factor: (final_scale * 10_000.0).round() / 10_000.0,
+        scale_factor: final_scale,
         warnings,
         structured_warnings,
     })
@@ -808,25 +787,20 @@ pub(super) fn build_viewer_preferences(
     vp
 }
 
-/// Matrix that places a `form_w × form_h` source Form XObject into a `placed_w × placed_h` box at
-/// the origin: a quarter turn (`turns`: `1` clockwise, `-1` counter-clockwise), then `scale`, then
-/// the cell's optional 180° head-to-head turn. The caller adds the box origin to the translation.
+/// Turn the source into its placed rectangle, then turn the head-to-head
+/// cells by 180°. Translation is in sheet points, scale includes /UserUnit.
 fn placement_matrix(
     turns: i8,
-    form_w: f64,
-    form_h: f64,
     scale: f64,
     rotate_180: bool,
     placed_w: f64,
     placed_h: f64,
 ) -> [f64; 6] {
-    // Quarter turn into a box of the swapped size (form units).
-    let turn: [f64; 6] = match turns {
-        1 => [0.0, -1.0, 1.0, 0.0, 0.0, form_w],
-        -1 => [0.0, 1.0, -1.0, 0.0, form_h, 0.0],
-        _ => [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+    let scaled = match turns {
+        1 => [0.0, -scale, scale, 0.0, 0.0, placed_h],
+        -1 => [0.0, scale, -scale, 0.0, placed_w, 0.0],
+        _ => [scale, 0.0, 0.0, scale, 0.0, 0.0],
     };
-    let scaled = turn.map(|v| v * scale);
     let clean = |v: f64| if v == 0.0 { 0.0 } else { v };
     if rotate_180 {
         [
@@ -1007,14 +981,10 @@ fn parse_pdf_matrix(doc: &Document, obj: Option<&Object>) -> [f64; 6] {
             },
             other => other,
         };
-        out[i] = match resolved {
-            Object::Real(v) => f64::from(*v),
-            Object::Integer(v) => *v as f64,
-            _ => return default,
-        };
-        if !out[i].is_finite() {
+        let Some(value) = pdf_number(resolved) else {
             return default;
-        }
+        };
+        out[i] = value;
     }
     out
 }
@@ -1113,7 +1083,7 @@ fn collect_printable_annots(
             .cloned()
             .and_then(|o| parse_pdf_rect(doc, o, "Annot Rect").ok())
         {
-            Some(r) if (r[2] - r[0]) > 0.1 && (r[3] - r[1]) > 0.1 => r,
+            Some(r) if r[2] > r[0] && r[3] > r[1] => r,
             _ => continue,
         };
 
@@ -1249,7 +1219,7 @@ fn collect_printable_annots(
         }
         let tw = tx1 - tx0;
         let th = ty1 - ty0;
-        if tw < 1e-6 || th < 1e-6 || !tw.is_finite() || !th.is_finite() {
+        if tw <= 0.0 || th <= 0.0 || !tw.is_finite() || !th.is_finite() {
             continue;
         }
         let sx = (rect[2] - rect[0]) / tw;
@@ -1274,6 +1244,23 @@ fn collect_printable_annots(
     out
 }
 
+/// lopdf represents real numbers with f32. Preserve integer corners and
+/// offsets as integers so adjacent coordinates remain distinct above 2^24.
+fn pdf_coordinates<const N: usize>(values: [f64; N]) -> Object {
+    Object::Array(
+        values
+            .into_iter()
+            .map(|v| {
+                if v.fract() == 0.0 && (v as i64) as f64 == v {
+                    Object::Integer(v as i64)
+                } else {
+                    Object::Real(v as f32)
+                }
+            })
+            .collect(),
+    )
+}
+
 fn page_to_form_xobject(
     doc: &mut Document,
     page_id: ObjectId,
@@ -1281,9 +1268,7 @@ fn page_to_form_xobject(
     original_object_ids: &HashSet<ObjectId>,
     warnings: &mut Vec<StructuredWarning>,
 ) -> Result<FormPage, ImposeError> {
-    let vis_box = resolve_visible_box(doc, page_id)?;
-    let rotate = resolve_page_rotate(doc, page_id);
-    let user_unit = resolve_page_user_unit(doc, page_id);
+    let source = VisiblePage::resolve(doc, page_id)?;
     let resources = resolve_inherited_obj(doc, page_id, b"Resources")
         .unwrap_or_else(|| Object::Dictionary(Dictionary::new()));
     let page_group = doc
@@ -1292,31 +1277,15 @@ fn page_to_form_xobject(
         .and_then(|d| d.get(b"Group").ok())
         .cloned();
 
-    let x0 = vis_box[0];
-    let y0 = vis_box[1];
-    let x1 = vis_box[2];
-    let y1 = vis_box[3];
-    let bw = (x1 - x0).abs().max(1.0);
-    let bh = (y1 - y0).abs().max(1.0);
-
-    // Bake non-zero TrimBox/CropBox/MediaBox origin translation, inherited /Rotate (0/90/180/270° CW),
-    // and /UserUnit directly into the Form XObject's /Matrix so it spans [0, 0, width_pt, height_pt].
-    let (raw_w, raw_h, raw_matrix): (f64, f64, [f64; 6]) = match rotate {
-        90 => (bh, bw, [0.0, -1.0, 1.0, 0.0, -y0, x1]),
-        180 => (bw, bh, [-1.0, 0.0, 0.0, -1.0, x1, y1]),
-        270 => (bh, bw, [0.0, 1.0, -1.0, 0.0, y1, -x0]),
-        _ => (bw, bh, [1.0, 0.0, 0.0, 1.0, -x0, -y0]),
+    // Keep the form and its origin in the source coordinate system. Folding
+    // /UserUnit into an f32 translation loses entire pages at large origins.
+    let [x0, y0, x1, y1] = source.bounds;
+    let matrix = match source.rotation {
+        90 => [0.0, -1.0, 1.0, 0.0, -y0, x1],
+        180 => [-1.0, 0.0, 0.0, -1.0, x1, y1],
+        270 => [0.0, 1.0, -1.0, 0.0, y1, -x0],
+        _ => [1.0, 0.0, 0.0, 1.0, -x0, -y0],
     };
-    let width_pt = raw_w * user_unit;
-    let height_pt = raw_h * user_unit;
-    let matrix = [
-        raw_matrix[0] * user_unit,
-        raw_matrix[1] * user_unit,
-        raw_matrix[2] * user_unit,
-        raw_matrix[3] * user_unit,
-        raw_matrix[4] * user_unit,
-        raw_matrix[5] * user_unit,
-    ];
 
     let contents_obj = doc
         .get_dictionary(page_id)
@@ -1390,18 +1359,8 @@ fn page_to_form_xobject(
         _ => Stream::new(Dictionary::new(), Vec::new()),
     };
 
-    let bbox_arr = Object::Array(vec![
-        Object::Real(x0 as f32),
-        Object::Real(y0 as f32),
-        Object::Real(x1 as f32),
-        Object::Real(y1 as f32),
-    ]);
-    let is_identity = (matrix[0] - 1.0).abs() < 1e-6
-        && matrix[1].abs() < 1e-6
-        && matrix[2].abs() < 1e-6
-        && (matrix[3] - 1.0).abs() < 1e-6
-        && matrix[4].abs() < 1e-6
-        && matrix[5].abs() < 1e-6;
+    let bbox_arr = pdf_coordinates(source.bounds);
+    let is_identity = matrix == [1., 0., 0., 1., 0., 0.];
 
     let printable_annots = collect_printable_annots(
         doc,
@@ -1427,10 +1386,7 @@ fn page_to_form_xobject(
 
     let xobj_id = if printable_annots.is_empty() {
         if !is_identity {
-            form_stream.dict.set(
-                "Matrix",
-                Object::Array(matrix.into_iter().map(|v| Object::Real(v as f32)).collect()),
-            );
+            form_stream.dict.set("Matrix", pdf_coordinates(matrix));
         }
         if let Some(group) = page_group {
             form_stream.dict.set("Group", group);
@@ -1447,10 +1403,7 @@ fn page_to_form_xobject(
             let name = format!("QAnn{idx}");
             xobjs.set(name.as_bytes(), Object::Reference(ann.ap_id));
             let [a, b, c, d, e, f] = ann.ctm;
-            let _ = writeln!(
-                ops,
-                "q {a:.6} {b:.6} {c:.6} {d:.6} {e:.4} {f:.4} cm /{name} Do Q"
-            );
+            let _ = writeln!(ops, "q {a} {b} {c} {d} {e} {f} cm /{name} Do Q");
         }
         let mut wrapper_res = Dictionary::new();
         wrapper_res.set("XObject", Object::Dictionary(xobjs));
@@ -1461,10 +1414,7 @@ fn page_to_form_xobject(
         wrapper.dict.set("FormType", Object::Integer(1));
         wrapper.dict.set("BBox", bbox_arr);
         if !is_identity {
-            wrapper.dict.set(
-                "Matrix",
-                Object::Array(matrix.into_iter().map(|v| Object::Real(v as f32)).collect()),
-            );
+            wrapper.dict.set("Matrix", pdf_coordinates(matrix));
         }
         if let Some(group) = page_group {
             wrapper.dict.set("Group", group);
@@ -1478,11 +1428,7 @@ fn page_to_form_xobject(
         doc.add_object(Object::Stream(wrapper))
     };
 
-    Ok(FormPage {
-        xobj_id,
-        width_pt,
-        height_pt,
-    })
+    Ok(FormPage { xobj_id, source })
 }
 
 #[cfg(test)]

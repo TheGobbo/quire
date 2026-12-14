@@ -311,6 +311,11 @@ export function humanizeError(errOrRaw: unknown, t: Translate): HumanError {
 export type WarningI18n = Pick<I18nContextValue, 't' | 'tp'> &
   Partial<Pick<I18nContextValue, 'formatNumber'>>;
 
+/** The same nonzero scale must appear in the canvas badge and the print warning. */
+export function formatPrintScalePercent(percent: number, fmt: I18nContextValue['formatNumber']): string {
+  return percent > 0 && percent < 0.1 ? `<${fmt(0.1, 1, 1)}` : fmt(percent, 1, 1);
+}
+
 function formatImpositionFormatName(format: ImpositionFormat, t: Translate): string {
   switch (format) {
     case 'folio':
@@ -444,7 +449,7 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
           : `${fmtLabel} (${cellDim})`;
       }
       return detail.scale_percent != null
-        ? t('warn.pagesScaledTo', { page, cell, pct: f1(detail.scale_percent) })
+        ? t('warn.pagesScaledTo', { page, cell, pct: formatPrintScalePercent(detail.scale_percent, fmt) })
         : t('warn.pagesWillScale', { page, cell });
     }
     case 'inner_gutter_narrow':

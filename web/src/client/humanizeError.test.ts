@@ -778,6 +778,10 @@ describe('humanizeError', () => {
     expect(formatStructuredWarning(scaledWarn, de)).toContain('148,5×210,0 mm');
     expect(formatStructuredWarning(scaledWarn, fr)).toContain('70,7\u00a0%');
     expect(formatStructuredWarning(scaledWarn, pt)).toContain('70,7%');
+    if (scaledWarn.detail?.kind !== 'pages_scaled_down') throw new Error('Missing scale');
+    const tiny = { ...scaledWarn, detail: { ...scaledWarn.detail, scale_percent: 0.00004 } };
+    expect(formatStructuredWarning(tiny, en)).toContain('<0.1%');
+    expect(formatStructuredWarning(tiny, de)).toContain('<0,1%');
 
     // Page numbers stay ungrouped (never "Page 1,234").
     expect(

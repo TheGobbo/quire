@@ -88,15 +88,41 @@ pub(crate) fn effective_page_size_pt(
     doc: &Document,
     page_id: ObjectId,
 ) -> Result<(f64, f64), ImposeError> {
-    let vis_box = resolve_visible_box(doc, page_id)?;
-    let rot = resolve_page_rotate(doc, page_id);
-    let user_unit = resolve_page_user_unit(doc, page_id);
-    let raw_w_pt = (vis_box[2] - vis_box[0]).abs().max(1.0) * user_unit;
-    let raw_h_pt = (vis_box[3] - vis_box[1]).abs().max(1.0) * user_unit;
-    if rot == 90 || rot == 270 {
-        Ok((raw_h_pt, raw_w_pt))
-    } else {
-        Ok((raw_w_pt, raw_h_pt))
+    Ok(VisiblePage::resolve(doc, page_id)?.size_pt())
+}
+
+/// Rectangles are in PDF user space. A fraction of one unit can represent
+/// a full page, so apply /UserUnit before interpreting physical dimensions.
+pub(crate) struct VisiblePage {
+    pub bounds: [f64; 4],
+    pub unit: f64,
+    pub rotation: i64,
+}
+
+impl VisiblePage {
+    pub fn resolve(doc: &Document, page_id: ObjectId) -> Result<Self, ImposeError> {
+        let bounds = resolve_visible_box(doc, page_id)?;
+        if bounds[2] <= bounds[0] || bounds[3] <= bounds[1] {
+            return Err(ImposeError::InvalidStructure(
+                "empty visible page box".into(),
+            ));
+        }
+        Ok(Self {
+            bounds,
+            unit: resolve_page_user_unit(doc, page_id),
+            rotation: resolve_page_rotate(doc, page_id),
+        })
+    }
+
+    pub fn size_pt(&self) -> (f64, f64) {
+        let [x0, y0, x1, y1] = self.bounds;
+        let w = (x1 - x0) * self.unit;
+        let h = (y1 - y0) * self.unit;
+        if matches!(self.rotation, 90 | 270) {
+            (h, w)
+        } else {
+            (w, h)
+        }
     }
 }
 
@@ -937,6 +963,18 @@ pub(crate) fn resolve_inherited_obj(
     None
 }
 
+/// Use the same decimal coordinates that lopdf writes into the output PDF.
+/// Widening an f32 directly can change a narrow box at a large offset by
+/// several millimetres once the page's UserUnit is applied.
+pub(crate) fn pdf_number(value: &Object) -> Option<f64> {
+    match value {
+        Object::Integer(n) => Some(*n as f64),
+        Object::Real(n) if n.fract() == 0. && n.abs() <= 16_777_216. => Some(f64::from(*n)),
+        Object::Real(n) if n.is_finite() => n.to_string().parse().ok(),
+        _ => None,
+    }
+}
+
 pub(crate) fn parse_pdf_rect(
     doc: &Document,
     obj: Object,
@@ -962,43 +1000,28 @@ pub(crate) fn parse_pdf_rect(
             Object::Reference(r) => doc.get_object(*r)?,
             other => other,
         };
-        out[i] = match resolved {
-            Object::Real(v) => f64::from(*v),
-            Object::Integer(v) => *v as f64,
-            _ => {
-                return Err(ImposeError::InvalidStructure(format!(
-                    "non-numeric {name} value"
-                )));
-            }
-        };
+        out[i] = pdf_number(resolved)
+            .ok_or_else(|| ImposeError::InvalidStructure(format!("invalid {name} coordinate")))?;
     }
     let x0 = out[0].min(out[2]);
     let y0 = out[1].min(out[3]);
     let x1 = out[0].max(out[2]);
     let y1 = out[1].max(out[3]);
-    if !x0.is_finite() || !y0.is_finite() || !x1.is_finite() || !y1.is_finite() {
-        return Err(ImposeError::InvalidStructure(format!(
-            "non-finite {name} coordinates"
-        )));
-    }
     Ok([x0, y0, x1, y1])
 }
 
-pub(crate) fn intersect_rects(a: [f64; 4], b: [f64; 4]) -> Option<[f64; 4]> {
+fn intersect_rects(a: [f64; 4], b: [f64; 4]) -> Option<[f64; 4]> {
     let ix0 = a[0].max(b[0]);
     let iy0 = a[1].max(b[1]);
     let ix1 = a[2].min(b[2]);
     let iy1 = a[3].min(b[3]);
-    (ix1 - ix0 > 0.5 && iy1 - iy0 > 0.5).then_some([ix0, iy0, ix1, iy1])
+    (ix1 > ix0 && iy1 > iy0).then_some([ix0, iy0, ix1, iy1])
 }
 
 /// Resolves the page's visible finished-trim rectangle: prefers page `/TrimBox` (clipped inside
 /// inherited `/CropBox` ∩ `/MediaBox`) so print-ready PDFs with bleed impose at true trim size,
 /// falling back to `/CropBox` ∩ `/MediaBox` and finally `/MediaBox`.
-pub(crate) fn resolve_visible_box(
-    doc: &Document,
-    page_id: ObjectId,
-) -> Result<[f64; 4], ImposeError> {
+fn resolve_visible_box(doc: &Document, page_id: ObjectId) -> Result<[f64; 4], ImposeError> {
     let media_obj = resolve_inherited_obj(doc, page_id, b"MediaBox")
         .ok_or_else(|| ImposeError::InvalidStructure("page missing MediaBox".into()))?;
     let mut visible = parse_pdf_rect(doc, media_obj, "MediaBox")?;
@@ -1019,7 +1042,7 @@ pub(crate) fn resolve_visible_box(
 }
 
 /// Resolves the page's optional `/UserUnit` scale factor (ISO 32000-1 Table 30; default `1.0`).
-pub(crate) fn resolve_page_user_unit(doc: &Document, page_id: ObjectId) -> f64 {
+fn resolve_page_user_unit(doc: &Document, page_id: ObjectId) -> f64 {
     let Ok(dict) = doc.get_dictionary(page_id) else {
         return 1.0;
     };
@@ -1033,20 +1056,13 @@ pub(crate) fn resolve_page_user_unit(doc: &Document, page_id: ObjectId) -> f64 {
         },
         other => other,
     };
-    let val = match resolved {
-        Object::Real(v) => f64::from(*v),
-        Object::Integer(v) => *v as f64,
-        _ => return 1.0,
-    };
-    if val.is_finite() && (0.001..=75_000.0).contains(&val) {
-        val
-    } else {
-        1.0
-    }
+    pdf_number(resolved)
+        .filter(|v| (0.001..=75_000.0).contains(v))
+        .unwrap_or(1.)
 }
 
 /// Resolves inherited `/Rotate` normalized to `0`, `90`, `180`, or `270` degrees clockwise.
-pub(crate) fn resolve_page_rotate(doc: &Document, page_id: ObjectId) -> i64 {
+fn resolve_page_rotate(doc: &Document, page_id: ObjectId) -> i64 {
     let Some(obj) = resolve_inherited_obj(doc, page_id, b"Rotate") else {
         return 0;
     };

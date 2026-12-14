@@ -1,6 +1,6 @@
 import { ChevronLeft, ChevronRight, MoveHorizontal, Play, X } from '@/ui/icons';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { formatStructuredWarning } from '@/client/humanizeError';
+import { formatPrintScalePercent, formatStructuredWarning } from '@/client/humanizeError';
 import { FoldGuides } from '@/components/FoldGuides';
 import { useImposeOptionsSpotlight, useRibbonSpotlight } from '@/features/ribbon/useRibbonSpotlight';
 import { signatureOfSheet } from './signatureRuns';
@@ -486,7 +486,7 @@ export function ImposedSheetView() {
             <>
               {pair && <PillDivider />}
               <QBadge tone="warn">
-                {t('canvas.scaleBadge', { pct: formatNumber(imposedOutput.scaleFactor * 100, 1, 1) })}
+                {t('canvas.scaleBadge', { pct: formatPrintScalePercent(imposedOutput.scaleFactor * 100, formatNumber) })}
               </QBadge>
             </>
           )}
