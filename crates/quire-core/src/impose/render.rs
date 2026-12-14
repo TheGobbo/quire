@@ -737,7 +737,11 @@ fn impose_pdf_impl(
     reparent_and_prune_catalog(
         &mut doc,
         pages_root_id,
-        Some(build_viewer_preferences(spec)),
+        Some(build_viewer_preferences(
+            spec.duplex_mode,
+            spec.flip_edge,
+            spec.page_direction,
+        )),
     )?;
 
     // Prune orphaned source /Page dictionaries and compact sparse object IDs so downstream
@@ -795,11 +799,15 @@ fn impose_pdf_impl(
     })
 }
 
-pub(super) fn build_viewer_preferences(spec: &ImpositionSpec) -> Dictionary {
+pub(super) fn build_viewer_preferences(
+    mode: DuplexMode,
+    flip_edge: FlipEdge,
+    direction: PageDirection,
+) -> Dictionary {
     let mut vp = Dictionary::new();
     vp.set("PrintScaling", Object::Name(b"None".to_vec()));
-    let duplex_name = match spec.duplex_mode {
-        DuplexMode::Duplex => match spec.flip_edge {
+    let duplex_name = match mode {
+        DuplexMode::Duplex => match flip_edge {
             FlipEdge::ShortEdge => b"DuplexFlipShortEdge".to_vec(),
             FlipEdge::LongEdge => b"DuplexFlipLongEdge".to_vec(),
         },
@@ -808,7 +816,7 @@ pub(super) fn build_viewer_preferences(spec: &ImpositionSpec) -> Dictionary {
         }
     };
     vp.set("Duplex", Object::Name(duplex_name));
-    let dir_name = match spec.page_direction {
+    let dir_name = match direction {
         PageDirection::Ltr => b"L2R".to_vec(),
         PageDirection::Rtl => b"R2L".to_vec(),
     };

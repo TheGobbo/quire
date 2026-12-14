@@ -1247,27 +1247,7 @@ fn toc_pdf_text_layer_omits_invisible_joiners_and_bidi_controls_across_styles_an
             // If `pdftotext` (poppler) is installed, verify its extracted text layer too.
             // (In RTL Arabic PDFs, poppler itself wraps Arabic words with synthetic U+202B/U+202C
             // during visual-to-logical reordering, while TOC page numbers and LTR text stay clean.)
-            let run_pdftotext = |args: &[&str]| -> Option<String> {
-                let mut child = std::process::Command::new("pdftotext")
-                    .args(args)
-                    .stdin(std::process::Stdio::piped())
-                    .stdout(std::process::Stdio::piped())
-                    .stderr(std::process::Stdio::piped())
-                    .spawn()
-                    .ok()?;
-                use std::io::Write;
-                if let Some(mut stdin) = child.stdin.take() {
-                    let _ = stdin.write_all(&compiled.pdf_bytes);
-                }
-                let out = child.wait_with_output().expect("wait pdftotext");
-                assert!(
-                    out.status.success(),
-                    "pdftotext {args:?} failed: {}",
-                    String::from_utf8_lossy(&out.stderr)
-                );
-                Some(String::from_utf8_lossy(&out.stdout).into_owned())
-            };
-            if let Some(raw_text) = run_pdftotext(&["-raw", "-", "-"]) {
+            if let Some(raw_text) = common::pdftotext(&compiled.pdf_bytes, &["-raw"]) {
                 assert!(
                     !raw_text.contains('\u{2060}'),
                     "pdftotext -raw contains U+2060 for rtl={rtl} style={style:?}: {raw_text:?}"
@@ -1292,7 +1272,7 @@ fn toc_pdf_text_layer_omits_invisible_joiners_and_bidi_controls_across_styles_an
                     );
                 }
             }
-            if let Some(layout_text) = run_pdftotext(&["-", "-"]) {
+            if let Some(layout_text) = common::pdftotext(&compiled.pdf_bytes, &[]) {
                 assert!(
                     !layout_text.contains('\u{2060}'),
                     "pdftotext contains U+2060 for rtl={rtl} style={style:?}: {layout_text:?}"
