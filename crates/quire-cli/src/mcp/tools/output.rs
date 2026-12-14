@@ -440,11 +440,19 @@ impl McpServer {
         let _font_guard = host
             .assets()
             .begin_compile_guard(&self.session, Some(volume_id), &[]);
-        match self.session.execute(CoreCommand::ImposePdf(ImposePdfArgs {
+        let output = self.session.execute(CoreCommand::ImposePdf(ImposePdfArgs {
             volume_id,
             signature_index: parsed.signature_index,
             all_signatures_zip: parsed.all_signatures_zip,
-        }))? {
+        }))?;
+        let spec = &self
+            .session
+            .project()?
+            .volume(volume_id)
+            .ok_or(quire_core::error::SessionError::VolumeNotFound(volume_id))?
+            .imposition;
+        let pass = spec.duplex_mode.filename_suffix();
+        match output {
             CoreOutput::ImposedSignaturesZip {
                 zip_bytes,
                 signature_count,
@@ -453,7 +461,8 @@ impl McpServer {
                     write_output_file(path, &zip_bytes)?;
                 }
                 let download_url = if let Some(ctx) = http_ctx {
-                    let fname = self.volume_download_slug(volume_id, "signatures.zip");
+                    let fname =
+                        self.volume_download_slug(volume_id, &format!("signatures{pass}.zip"));
                     let (token, _) =
                         ctx.files
                             .put(&ctx.session_id, &fname, "application/zip", &zip_bytes)?;
@@ -478,14 +487,10 @@ impl McpServer {
                     write_output_file(path, &imposed.pdf_bytes)?;
                 }
                 let download_url = if let Some(ctx) = http_ctx {
-                    let sheet_tag = self
-                        .session
-                        .get_volume_settings(volume_id)
-                        .map(|v| quire_core::impose::sheet_size_slug(&v.imposition))
-                        .unwrap_or_else(|_| "a4".into());
+                    let sheet_tag = quire_core::impose::sheet_size_slug(spec);
                     let suffix = match parsed.signature_index {
-                        Some(sig) => format!("imposed-sig-{sig}-{sheet_tag}.pdf"),
-                        None => format!("imposed-{sheet_tag}.pdf"),
+                        Some(sig) => format!("imposed-sig-{sig}{pass}-{sheet_tag}.pdf"),
+                        None => format!("imposed{pass}-{sheet_tag}.pdf"),
                     };
                     let fname = self.volume_download_slug(volume_id, &suffix);
                     let (token, _) = ctx.files.put(

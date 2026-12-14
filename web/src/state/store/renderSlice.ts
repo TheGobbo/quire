@@ -413,6 +413,14 @@ export function createRenderSlice(
     set({ exportPreflight });
   };
 
+  const imposedDownloadName = (volId: number, delivery?: ExportPreflightDelivery) => {
+    const { volumeSettings, structure } = get();
+    return slugFile(
+      volumeSettings?.title ?? structure?.title ?? 'book',
+      imposedFilenameSuffix(volId, volumeSettings?.imposition, delivery),
+    );
+  };
+
   /** Shows the sheets and downloads `imposed`, the last step of an Imposed PDF export. */
   const deliverImposedPdf = (imposed: ImposedOutput, volId: number) => {
     if (get().ribbonTab !== 'impose') {
@@ -420,11 +428,7 @@ export function createRenderSlice(
     } else {
       get().setCanvasView('imposed');
     }
-    const s = get();
-    const fname = slugFile(
-      s.volumeSettings?.title ?? s.structure?.title ?? 'book',
-      imposedFilenameSuffix(volId, s.volumeSettings?.imposition),
-    );
+    const fname = imposedDownloadName(volId);
     deps.triggerDownload(imposed.pdfBytes, fname, 'application/pdf');
     set((cur) => ({ exportedImposedPdfCount: cur.exportedImposedPdfCount + 1 }));
     h.pushToast('ok', deps.i18n.t('toast.downloaded', { filename: fname }));
@@ -468,11 +472,7 @@ export function createRenderSlice(
           if (compiles) set({ compileState: 'ready' });
           const imposed = await client.imposePdf(volId, signatureIndex);
           if (!current()) return;
-          const s = get();
-          const fname = slugFile(
-            s.volumeSettings?.title ?? s.structure?.title ?? 'book',
-            `vol${volId}-sig${signatureIndex}.pdf`,
-          );
+          const fname = imposedDownloadName(volId, delivery);
           deps.triggerDownload(imposed.pdfBytes, fname, 'application/pdf');
           h.pushToast(
             'ok',
@@ -494,11 +494,7 @@ export function createRenderSlice(
         if (compiles) set({ compileState: 'ready' });
         const zipBytes = await client.exportAllSignaturesZip(volId);
         if (!current()) return;
-        const s = get();
-        const fname = slugFile(
-          s.volumeSettings?.title ?? s.structure?.title ?? 'book',
-          `vol${volId}-signatures.zip`,
-        );
+        const fname = imposedDownloadName(volId, delivery);
         deps.triggerDownload(zipBytes, fname, 'application/zip');
         h.pushToast('ok', deps.i18n.t('toast.downloadedAllSigs', { filename: fname }));
       },

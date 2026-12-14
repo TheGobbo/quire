@@ -3,6 +3,7 @@ import type {
   ChapterOverride,
   ChapterView,
   ImpositionPatch,
+  ImpositionSpec,
   MemoryProfile,
   PageArtworkFraming,
   PageArtworkFramingPatch,
@@ -23,6 +24,7 @@ import {
 import type {
   CachedVolumeCompile,
   EditToolState,
+  ExportPreflightDelivery,
   PageDesignTarget,
   SliceSet,
   StorageLike,
@@ -420,30 +422,19 @@ export function isDownloadPathname(pathname: string): boolean {
 
 export function imposedFilenameSuffix(
   volumeId: number,
-  imp?: {
-    sheet_width_mm: number;
-    sheet_height_mm: number;
-    format?: string;
-    duplex_mode?: string;
-  },
+  imp?: Pick<ImpositionSpec, 'sheet_width_mm' | 'sheet_height_mm' | 'format' | 'duplex_mode'>,
+  delivery?: ExportPreflightDelivery,
 ): string {
-  const parts = [`vol${volumeId}`, 'imposed'];
-  if (imp?.format && imp.format !== 'folio') {
-    parts.push(imp.format);
+  const mode = imp?.duplex_mode;
+  const pass = mode && mode !== 'duplex' ? `-${mode.split('_', 1)[0]}` : '';
+  if (delivery?.type === 'signature') {
+    return `vol${volumeId}-sig${delivery.signatureIndex}${pass}.pdf`;
   }
-  if (imp?.duplex_mode && imp.duplex_mode !== 'duplex') {
-    const modeSlug =
-      imp.duplex_mode === 'manual_duplex'
-        ? 'manual'
-        : imp.duplex_mode === 'fronts_only'
-          ? 'fronts'
-          : imp.duplex_mode === 'backs_only'
-            ? 'backs'
-            : imp.duplex_mode;
-    parts.push(modeSlug);
+  if (delivery?.type === 'all_signatures_zip') {
+    return `vol${volumeId}-signatures${pass}.zip`;
   }
-  parts.push(sheetSizeSlug(imp));
-  return `${parts.join('-')}.pdf`;
+  const format = imp?.format && imp.format !== 'folio' ? `-${imp.format}` : '';
+  return `vol${volumeId}-imposed${format}${pass}-${sheetSizeSlug(imp)}.pdf`;
 }
 
 /** A physical-book spec that keeps a volume's own title, subtitle and author line. */

@@ -1,7 +1,7 @@
 use crate::diagnostics::{PageRangeErrorKind, StructuredWarning};
 use crate::model::{
-    BlankPlacement, ImpositionSpec, MAX_FLYLEAVES, MAX_PAGE_RANGE_PAGES, MAX_SHEETS_PER_SIGNATURE,
-    SignaturePlan, parse_page_range_segments,
+    BlankPlacement, DuplexMode, ImpositionSpec, MAX_FLYLEAVES, MAX_PAGE_RANGE_PAGES,
+    MAX_SHEETS_PER_SIGNATURE, SignaturePlan, parse_page_range_segments,
 };
 
 /// Parses a 1-based page range string into ordered 0-based page indices validated against `total_pages`.
@@ -44,6 +44,18 @@ pub(crate) fn parse_page_range_structured(
         }
     }
     Ok(out)
+}
+
+impl DuplexMode {
+    /// Keep separate print passes distinct on disk, including after extracting signature ZIPs.
+    pub const fn filename_suffix(self) -> &'static str {
+        match self {
+            Self::Duplex => "",
+            Self::ManualDuplex => "-manual",
+            Self::FrontsOnly => "-fronts",
+            Self::BacksOnly => "-backs",
+        }
+    }
 }
 
 /// Returns a short lowercase sheet-size tag (e.g. `"a4"`, `"a4-portrait"`, `"a3"`, `"letter"`, or `"250x180mm"`)
