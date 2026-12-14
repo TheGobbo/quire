@@ -190,15 +190,15 @@ fn compute_signature_overflow_pages(plan: &SignaturePlan) -> Option<usize> {
     if plan.sheets_per_sig.len() <= 1 || plan.pages_per_sheet == 0 {
         return None;
     }
-    let preceding_sheets: usize = plan.sheets_per_sig[..plan.sheets_per_sig.len() - 1]
-        .iter()
-        .sum();
-    let preceding_capacity = preceding_sheets.saturating_mul(plan.pages_per_sheet);
-    let placed_pages = plan
-        .front_flyleaf_pages
-        .saturating_add(plan.logical_pages)
-        .saturating_add(plan.back_flyleaf_pages);
-    let trailing = placed_pages.saturating_sub(preceding_capacity);
+    // Flyleaves are on the outside of the block. Padding can be on either
+    // side of the text, so the total number of placed pages is not its end.
+    let last_capacity = plan.sheets_per_sig.last()? * plan.pages_per_sheet;
+    let start = plan.padded_pages.saturating_sub(last_capacity);
+    let text_start = plan.front_flyleaf_pages + plan.leading_blank_pages;
+    let text_end = text_start + plan.logical_pages;
+    let trailing = plan.front_flyleaf_pages.saturating_sub(start)
+        + text_end.saturating_sub(start.max(text_start))
+        + plan.back_flyleaf_pages.min(last_capacity);
     (1..=4).contains(&trailing).then_some(trailing)
 }
 
@@ -1662,6 +1662,42 @@ mod tests {
             compute_signature_overflow_pages(&plan_signatures_for_document(13, &with_flyleaves)),
             Some(1)
         );
+    }
+
+    #[test]
+    fn overflow_counts_only_the_occupied_slots_of_the_final_gathering() {
+        use crate::impose::{BlankPlacement::*, ImpositionFormat::*, build_sheet_sides};
+        for format in [Folio, Quarto, Octavo, Sextodecimo] {
+            let capacity = 4 * format.pages_per_sheet();
+            for blank_placement in [AllAtBack, MoreInBack, Split, MoreInFront, AllAtFront] {
+                for (front, back) in [(0, 0), (1, 0), (0, 1), (2, 2), (5, 8)] {
+                    let spec = ImpositionSpec {
+                        format,
+                        uniform_signatures: true,
+                        sheets_per_signature: 4,
+                        blank_placement,
+                        front_flyleaves: front,
+                        back_flyleaves: back,
+                        ..Default::default()
+                    };
+                    for pages in capacity + 1..=capacity + 5 {
+                        let plan = plan_signatures_for_document(pages, &spec);
+                        let text = build_sheet_sides(&plan, format, spec.page_direction)
+                            .iter()
+                            .filter(|side| side.sig_index + 1 == plan.sheets_per_sig.len())
+                            .flat_map(|side| &side.cells)
+                            .filter(|cell| cell.page.is_some())
+                            .count();
+                        let placed = text + back * 2;
+                        assert_eq!(
+                            compute_signature_overflow_pages(&plan),
+                            (1..=4).contains(&placed).then_some(placed),
+                            "{format:?} {blank_placement:?} {plan:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]
