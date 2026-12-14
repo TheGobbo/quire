@@ -1,7 +1,9 @@
 import { expect, type Locator, type Page, test } from './test';
-import { buildSampleEpub } from './fixtures';
+import { buildSampleEpub, buildSamplePdf } from './fixtures';
 import {
+  dismissVisibleNotices,
   importEpubFromWelcome,
+  importPdfFromWelcome,
   openOptionsSection,
   openStudio,
   revealTreeRow,
@@ -369,6 +371,53 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     await id('status-open-signatures-map').click();
     await expectSourceOrder();
     await expect(id('sig-dialog-estimated-badge')).toHaveCount(0);
+  });
+
+  test('disjoint source ranges keep the whole signature, every page tip and both actions reachable', async ({ page }) => {
+    const id = (key: string) => page.getByTestId(key);
+    const pages = Array.from({ length: 46 }, (_, i) => 159 - 2 * i);
+    const range = pages.join(', ');
+    await openStudio(page);
+    await importPdfFromWelcome(page, 'pages.pdf', buildSamplePdf({ pages: 160, title: 'Pages' }), 'Pages');
+    await expect(id('imposed-sheet-stage')).toBeVisible();
+    await dismissVisibleNotices(page);
+    await id('select-impose-format').click();
+    await page.getByRole('option', { name: /Octavo/ }).click();
+    await id('ribbon-impose-options').click();
+    await openOptionsSection(page, 'signatures', 'impose-options-dialog');
+    await id('input-page-range').fill(range);
+    await id('input-page-range').press('Enter');
+    await id('impose-options-close').click();
+
+    const summary = id('pdf-sig-jump-1');
+    await expect(summary).toContainText(range);
+    await expect(id('pdf-sig-jump-2')).toHaveCount(0);
+    await expectCleanAudit(page, 'PDF sidebar with a long source range');
+    await id('ribbon-signatures-map').click();
+    const row = id('sig-dialog-row-1');
+    await expect(row).toContainText(range);
+    await expect(row.locator('[data-q-tip^="Page "]')).toHaveCount(pages.length);
+    for (const [width, height] of [[1366, 768], [1024, 768], [760, 700], [390, 844]]) {
+      await page.setViewportSize({ width, height });
+      await expect.poll(() => row.evaluate((element) => {
+        const targets = element.querySelectorAll('span[data-q-tip], button');
+        const slots = Array.from(element.querySelectorAll('span[data-q-tip]'));
+        const rowSizes = new Map<number, number>();
+        for (const slot of slots) {
+          const y = Math.round(slot.getBoundingClientRect().top);
+          rowSizes.set(y, (rowSizes.get(y) ?? 0) + 1);
+        }
+        if (new Set(rowSizes.values()).size !== 1 || element.scrollWidth > element.clientWidth) return false;
+        return Array.from(targets).every((target) => {
+          const box = target.getBoundingClientRect();
+          return target.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+        });
+      }), { message: `Page tips and actions at ${width}px` }).toBe(true);
+    }
+    await id('sig-dialog-jump-1').press('Tab');
+    await expect(id('sig-dialog-download-1')).toBeFocused();
+    await id('sig-dialog-jump-1').click();
+    await expect(id('imposed-sheet-stage')).toBeVisible();
   });
 
   test('Signatures Map opens from the ribbon and from the Status Bar on Spread view; Guides hide non-printing guides', async ({

@@ -476,18 +476,8 @@ export function LeftPane({ onRequestClose }: { onRequestClose?: () => void } = {
                       onRequestClose?.();
                     }}
                   >
-                    <div
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: 6,
-                      }}
-                    >
-                      <span
-                        className={styles.volumeCardTitle}
-                        style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
-                      >
+                    <div className={styles.signatureSummary}>
+                      <span className={styles.volumeCardTitle}>
                         <Layers size={12} aria-hidden="true" />
                         {t('pane.pdfSigItem', { sig: item.sig })}
                       </span>

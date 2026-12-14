@@ -1,5 +1,5 @@
 import { Download, Package } from '@/ui/icons';
-import { useCallback, useMemo, useState } from 'react';
+import { type CSSProperties, useCallback, useMemo, useState } from 'react';
 import type {
   BlankPlacement,
   ImpositionFormat,
@@ -440,19 +440,25 @@ export function SignaturesMapDialog() {
               data-testid={`sig-dialog-row-${row.sig}`}
             >
               <div className={styles.sigDialogRowMain}>
-                <QBadge
-                  tone={row.sig === activeSig ? 'accent' : 'neutral'}
-                  className={styles.sigDialogSigBadge}
-                >
-                  {t('sig.badge', { sig: row.sig })}
-                </QBadge>
-                <span className={styles.sigDialogPages}>{row.pageLabel}</span>
-                <span className={styles.sigMapStrip}>
-                  <SlotHalf slots={row.leftSlots} />
-                  <span className={styles.sigMapFold} aria-hidden="true" />
-                  <SlotHalf slots={row.rightSlots} />
+                <span className={styles.sigDialogRange}>
+                  <QBadge
+                    tone={row.sig === activeSig ? 'accent' : 'neutral'}
+                    className={styles.sigDialogSigBadge}
+                  >
+                    {t('sig.badge', { sig: row.sig })}
+                  </QBadge>
+                  <span className={styles.sigDialogPages}>{row.pageLabel}</span>
                 </span>
-                <span className={styles.sigMapSheets}>{tp('sig.sheetCount', row.sheets)}</span>
+                <span className={styles.sigDialogPlan}>
+                  <span
+                    className={styles.sigMapStrip}
+                    style={{ '--half-slots': row.leftSlots.length } as CSSProperties}
+                  >
+                    <SlotHalf slots={row.leftSlots} />
+                    <SlotHalf slots={row.rightSlots} />
+                  </span>
+                  <span className={styles.sigMapSheets}>{tp('sig.sheetCount', row.sheets)}</span>
+                </span>
               </div>
 
               <div className={styles.sigDialogRowActions}>
