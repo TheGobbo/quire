@@ -36,7 +36,7 @@ import {
 } from './helpers';
 import type { CachedVolumeCompile, StorageLike, StudioStore } from './types';
 import { BASE_SIGNATURE_PLAN, makeTestVolumeSettings } from './testFixtures';
-import { createMockClient, makeChapter, makeEpubReport, makeFile } from './testHarness';
+import { createMockClient, createShelfClient, makeChapter, makeEpubReport, makeFile } from './testHarness';
 
 const draftStores: BrowserDraftStore[] = [];
 
@@ -521,6 +521,44 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
     }
   });
 
+  it('an unconfirmed archive download keeps native edits guarded and recoverable', async () => {
+    vi.useFakeTimers();
+    const { browserDraftStore } = browserStorage();
+    const client = createShelfClient();
+    client.info.capabilities.draftRecovery = true;
+    const triggerDownload = vi.fn();
+    const handle = createStudioStore({
+      createClient: async () => client,
+      browserDraftStore,
+      triggerDownload,
+      localStorage: null,
+      sessionStorage: null,
+    });
+    const state = handle.store.getState;
+    try {
+      await state().connectClient();
+      await state().importManuscript(makeFile('project.epub', [0x50, 0x4b, 0x03, 0x04]));
+      await state().updateTypography({ font_size_pt: 13 }, false);
+      await vi.advanceTimersByTimeAsync(6000);
+      await settle();
+      const draft = state().activeShelfDocId!;
+      expect((await browserDraftStore.read(draft)).kind).toBe('ok');
+      expect(await state().exportArchive()).toBe(true);
+      expect(triggerDownload).toHaveBeenCalledTimes(1);
+      state().requestCloseProject();
+      await settle();
+      expect(state().pendingReplace?.kind).toBe('close');
+      expect(state().hasUnsavedChanges).toBe(true);
+      expect((await browserDraftStore.read(draft)).kind).toBe('ok');
+      state().cancelPendingReplace();
+      expect(await state().saveToBookshelf()).toBe(true);
+      expect(state().hasUnsavedChanges).toBe(false);
+    } finally {
+      handle.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it('marks the open book unsaved when its only shelf copy is deleted, and only then', async () => {
     vi.useFakeTimers();
     const entry = (project_id: string, title: string) => ({
@@ -592,18 +630,20 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
       await state().undo();
       expect(state().hasUnsavedChanges).toBe(true);
 
-      // A .quire export holds the book, so deleting an older shelf copy changes nothing.
+      // Requesting an archive leaves the last confirmed shelf save as the anchor.
       expect(await state().saveToBookshelf()).toBe(true);
       await state().exportArchive();
       expect(triggerDownload).toHaveBeenCalledTimes(1);
       expect(state().hasUnsavedChanges).toBe(false);
       expect(await state().deleteFromBookshelf('open-book')).toBe(true);
-      expect(state().hasUnsavedChanges).toBe(false);
+      expect(state().hasUnsavedChanges).toBe(true);
 
       // A book opened from the shelf depends on that entry too.
       shelf = [...shelf, entry('open-book', 'Open Book')];
       await state().refreshBookshelf();
-      await state().openFromBookshelf('open-book');
+      expect(await state().openFromBookshelf('open-book')).toBe(false);
+      expect(state().pendingReplace?.kind).toBe('replace');
+      await state().confirmPendingReplace();
       expect(state().hasUnsavedChanges).toBe(false);
       expect(await state().deleteFromBookshelf('open-book')).toBe(true);
       expect(state().hasUnsavedChanges).toBe(true);
@@ -751,7 +791,7 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
   it('guards close and book replacement while a typography or imposition patch is still in flight', async () => {
     let releaseTypo!: () => void;
     let releaseImp!: () => void;
-    const mockClient = createMockClient({
+    const mockClient = createShelfClient({
       setTypography: vi.fn(async (_volId, patch) => {
         await new Promise<void>((resolve) => {
           releaseTypo = resolve;
@@ -810,7 +850,7 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
     expect(store.getState().hasUnsavedChanges).toBe(true);
 
     // Save to clear hasUnsavedChanges, then verify in-flight imposition write also triggers the guard.
-    await store.getState().exportArchive();
+    expect(await store.getState().saveToBookshelf()).toBe(true);
     expect(store.getState().hasUnsavedChanges).toBe(false);
     const impP = store.getState().updateImposition({ sheet_margin_mm: 5 });
     expect(store.getState().hasUnsavedChanges).toBe(false);
