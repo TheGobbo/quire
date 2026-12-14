@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { SplitPreviewReport, StructureReport, VolumeEstimate } from '@/client/types';
 import { useI18n } from '@/i18n';
 import { collectLeafNodes } from '@/state/structureTree';
 import { useStudioShallow } from '@/state/studioStore';
-import { type QWindowedListHandle, useSingleFlightDryRun } from '@/ui';
+import { type QWindowedListHandle, scrollElementIntoContainer, useSingleFlightDryRun } from '@/ui';
 import {
   applySuggestedSplits,
   bookHoldingChapter,
@@ -121,7 +121,6 @@ export function useSplitsEditor({ structure, initialTargetPages, onApplied }: Us
   const [linkedBookIdx, setLinkedBookIdx] = useState<number | null>(null);
   const [linkedLeafIdx, setLinkedLeafIdx] = useState<number | null>(null);
   const [focusedRowIdx, setFocusedRowIdx] = useState(0);
-  const [activeOverviewBookIdx, setActiveOverviewBookIdx] = useState(1);
   const [flashRowKey, setFlashRowKey] = useState<string | null>(null);
   const [overview, setOverview] = useState(false);
   const [notToScale, setNotToScale] = useState(false);
@@ -319,7 +318,7 @@ export function useSplitsEditor({ structure, initialTargetPages, onApplied }: Us
     onApplied,
   ]);
 
-  // Book headers plus the chapters of every expanded book.
+  // All book headers, plus the chapters of the open book.
   const flatRows = useMemo<SplitsFlatRow[]>(() => {
     const out: SplitsFlatRow[] = [];
     for (let b = 0; b < draft.books.length; b += 1) {
@@ -339,9 +338,15 @@ export function useSplitsEditor({ structure, initialTargetPages, onApplied }: Us
     const firstRow = flatRows[Math.max(0, Math.min(flatRows.length - 1, visibleRowRange.first))];
     const lastRow = flatRows[Math.max(0, Math.min(flatRows.length - 1, visibleRowRange.last - 1))];
     const start = firstRow.kind === 'chapter' ? firstRow.leafIdx : firstRow.firstLeafIdx;
-    const end = lastRow.kind === 'chapter' ? lastRow.leafIdx : lastRow.firstLeafIdx;
+    // A folded header stands for the whole book, an expanded one for its start.
+    const end =
+      lastRow.kind === 'chapter'
+        ? lastRow.leafIdx
+        : lastRow.bookIdx === shownBook
+          ? lastRow.firstLeafIdx
+          : (draft.splitIndices[lastRow.bookIdx] ?? leaves.length) - 1;
     return { start, end: Math.max(start, end) };
-  }, [flatRows, visibleRowRange]);
+  }, [flatRows, visibleRowRange, shownBook, draft.splitIndices, leaves.length]);
 
   const flashRow = (key: string) => {
     setFlashRowKey(key);
@@ -376,7 +381,7 @@ export function useSplitsEditor({ structure, initialTargetPages, onApplied }: Us
   };
 
   // Finish a scroll (and a focus move) once the rows have caught up with the open book and the draft.
-  useEffect(() => {
+  useLayoutEffect(() => {
     const pending = pendingRowRef.current;
     if (pending === null) return;
     let idx: number;
@@ -389,8 +394,13 @@ export function useSplitsEditor({ structure, initialTargetPages, onApplied }: Us
     }
     if (idx < 0) return;
     pendingRowRef.current = null;
+    // On a phone the list itself can be below the settings in the outer scroll area.
+    const list = listRef.current?.element;
+    if (list) scrollElementIntoContainer(list);
     if (pending.kind === 'book') {
-      listRef.current?.scrollToIndex(idx, 'nearest');
+      // The header alone at the bottom of the list gives no view of the selected chapters.
+      listRef.current?.scrollToIndex(idx, 'start');
+      setFocusedRowIdx(idx);
       flashRow(`book-${pending.bookIdx}`);
     } else if (pending.kind === 'header') {
       revealRow(idx, '', true);
@@ -408,8 +418,10 @@ export function useSplitsEditor({ structure, initialTargetPages, onApplied }: Us
   };
 
   /** Opens `bookIdx` and folds the book that was open; on the open book, folds it. */
-  const toggleCollapsed = (bookIdx: number) =>
-    setOpenChapterId(shownBook === bookIdx ? null : firstChapterId(bookIdx));
+  const toggleCollapsed = (bookIdx: number) => {
+    if (shownBook === bookIdx) setOpenChapterId(null);
+    else scrollToBook(bookIdx);
+  };
 
   /**
    * An edit made from a chapter row: the book holding the chapter afterwards is the open one, and
@@ -511,7 +523,7 @@ export function useSplitsEditor({ structure, initialTargetPages, onApplied }: Us
         structure.authors[0] ?? '',
       ),
     );
-    setLiveAnnouncement(summaryLine);
+    setLiveAnnouncement(tp('structure.booksCount', suggestion.volumes.length));
   };
 
   const includeUnassigned = () =>
@@ -573,12 +585,12 @@ export function useSplitsEditor({ structure, initialTargetPages, onApplied }: Us
     liveAnnouncement,
     flatRows,
     collapsedBooks,
+    shownBook,
     editing,
     focusedRowIdx,
     flashRowKey,
     linkedBookIdx,
     linkedLeafIdx,
-    activeOverviewBookIdx,
     visibleLeafRange,
     listRef,
     firstHandleRef,
@@ -602,7 +614,6 @@ export function useSplitsEditor({ structure, initialTargetPages, onApplied }: Us
     toggleCollapsed,
     setLinked,
     setFocusedRowIdx,
-    setActiveOverviewBookIdx,
     setVisibleRowRange,
     setOverview,
     setNotToScale,

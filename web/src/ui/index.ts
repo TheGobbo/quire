@@ -80,6 +80,7 @@ export {
   type QPreviewStageProps,
   type QPreviewStageViewSwitch,
 } from './QPreviewStage';
+export { BUSY_CARD_DELAY_MS, QBusyCard } from './QBusyCard';
 export { useDelayedPending } from './useDelayedPending';
 export {
   QBadge,

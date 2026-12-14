@@ -1,6 +1,23 @@
-import { expect, test } from './test';
+import { expect, type Locator, test } from './test';
 import { buildSampleEpub } from './fixtures';
 import { importEpubFromWelcome, openAssetsFromPalette, openOptionsSection, openStudio } from './helpers';
+
+/** Both corners of the header follow the inner curve of the surrounding frame. */
+async function expectHeaderCurve(shell: Locator) {
+  const corners = await shell.evaluate((el) => {
+    const frame = getComputedStyle(el);
+    const header = getComputedStyle(el.querySelector('[data-q-dialog-dismiss]')!.parentElement!);
+    return (['Left', 'Right'] as const).map((side) => {
+      const corner = `borderTop${side}Radius` as const;
+      const outer = parseFloat(frame[corner]);
+      const [x, y = x] = header[corner].split(' ').map(parseFloat);
+      const horizontal = parseFloat(frame[`border${side}Width`]);
+      const vertical = parseFloat(frame.borderTopWidth);
+      return { actual: [x, y], expected: [outer - horizontal, outer - vertical] };
+    });
+  });
+  for (const { actual, expected } of corners) expect(actual).toEqual(expected);
+}
 
 test('asset headings span the library and every upload action matches its fields', async ({ page }) => {
   await openStudio(page, { width: 1366, height: 768 });
@@ -33,6 +50,7 @@ test('selecting a section keeps its neighbours in place and its heading level wi
   const rail = dialog.locator('[data-q-slot="options-section-rail"]');
   const tabs = rail.getByRole('tab');
   await expect(tabs.first()).toBeVisible();
+  await expectHeaderCurve(dialog);
   const top = (await tabs.first().boundingBox())!;
   const title = (await dialog.locator('[data-q-slot="section-heading"]').boundingBox())!;
   expect(title.y + title.height / 2).toBeCloseTo(top.y + top.height / 2, 0);
@@ -110,9 +128,11 @@ test.describe('narrow touch dialogs', () => {
     const book = buildSampleEpub({ title: 'Prueba', chapters: 2, paragraphsPerChapter: 3 });
     await importEpubFromWelcome(page, 'prueba.epub', book, 'Prueba');
     await page.getByTestId('ribbon-tab-impose').click();
+    await expectHeaderCurve(page.getByTestId('phone-ribbon-sheet'));
     await page.getByTestId('ribbon-impose-options').click();
     const sheet = page.getByTestId('impose-options-dialog').locator('[data-q-slot="options-sheet"]');
     await expect(sheet).toBeVisible();
+    await expectHeaderCurve(page.getByTestId('impose-options-dialog'));
     for (const id of ['input-custom-signatures', 'input-page-range', 'impose-options-open-signatures-map']) {
       const control = (await sheet.getByTestId(id).boundingBox())!;
       const area = (await sheet.boundingBox())!;

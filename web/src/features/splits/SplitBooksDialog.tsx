@@ -1,11 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { StructureReport } from '@/client/types';
 import { humanizeError } from '@/client/humanizeError';
-import studioStyles from '@/components/studio.module.css';
 import { useDirtyGuard, useDirtyState, useReportDirty } from '@/features/useDirtyGuard';
 import { useI18n } from '@/i18n';
 import { activeModalOf, useStudioShallow } from '@/state/studioStore';
-import { QBadge, QButton, QDialog, QOptionsDialog, usePhoneLayout } from '@/ui';
+import {
+  BUSY_CARD_DELAY_MS,
+  QBadge,
+  QBusyCard,
+  QButton,
+  QDialog,
+  QOptionsDialog,
+  useDelayedPending,
+  usePhoneLayout,
+} from '@/ui';
 import { TriangleAlert } from '@/ui/icons';
 import {
   buildSplitsSections,
@@ -24,8 +32,10 @@ const DIALOG_SIZE = 'xl';
 /** Shown while the dialog reads the complete literary tree, or why it could not. */
 function SplitBooksLoading({ error, onClose }: { error: unknown; onClose: () => void }) {
   const { t } = useI18n();
+  const visible = useDelayedPending(!error, BUSY_CARD_DELAY_MS);
   return (
     <QDialog
+      bodyLayout="fill"
       open
       onOpenChange={(open) => {
         if (!open) onClose();
@@ -40,8 +50,8 @@ function SplitBooksLoading({ error, onClose }: { error: unknown; onClose: () => 
           <span>{humanizeError(error, t).message}</span>
         </div>
       ) : (
-        <div className={studioStyles.optHint} role="status" data-testid="split-books-loading">
-          {t('pane.loadingChapters')}
+        <div className={styles.loadingStage} data-testid="split-books-loading">
+          {visible && <QBusyCard label={t('pane.loadingChapters')} timed />}
         </div>
       )}
     </QDialog>
@@ -183,9 +193,9 @@ function SplitBooksEditor({ structure, initialTargetPages, onClose }: SplitBooks
                 pending={editor.anyPending}
                 disabled={applying}
                 linkedControl={activePart}
+                shownBook={editor.shownBook}
                 linkedBookIdx={editor.linkedBookIdx}
                 linkedLeafIdx={editor.linkedLeafIdx}
-                activeOverviewBookIdx={editor.activeOverviewBookIdx}
                 visibleLeafRange={editor.visibleLeafRange}
                 onMoveHandle={editor.moveHandle}
                 onRemoveHandle={editor.removeHandle}

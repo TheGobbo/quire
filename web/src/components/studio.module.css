@@ -1127,43 +1127,6 @@
   }
 }
 
-.busyCard {
-  display: flex;
-  align-items: center;
-  gap: 18px;
-  width: min(440px, 100%);
-  padding: 22px 24px;
-  border-radius: var(--q-radius-lg);
-  background: var(--q-bg-surface);
-  border: 1px solid var(--q-border-subtle);
-  box-shadow: var(--q-shadow-lg);
-}
-
-.busyMark {
-  position: relative;
-  width: 48px;
-  height: 48px;
-  flex-shrink: 0;
-  color: var(--q-accent);
-}
-
-.busyMark::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  border-radius: 50%;
-  border: 3px solid var(--q-accent-subtle);
-  border-block-start-color: var(--q-accent);
-  border-inline-end-color: color-mix(in oklch, var(--q-accent) 42%, transparent);
-  animation: q-spin 1s linear infinite;
-}
-
-@keyframes q-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
 .bootLoadingStage {
   flex: 1;
   min-height: 0;
@@ -1172,14 +1135,6 @@
   justify-content: center;
   padding: 24px;
   background: var(--q-bg-workbench);
-}
-
-.bootCardBody {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  min-width: 0;
-  flex: 1;
 }
 
 .bootProgressWrap {
@@ -1222,59 +1177,6 @@
   margin: 0;
   font-size: var(--q-text-xs);
   color: var(--q-ink-secondary);
-  font-variant-numeric: tabular-nums;
-}
-
-.loadingDots {
-  display: inline-flex;
-  margin-inline-start: 1px;
-}
-
-.loadingDot {
-  display: inline-block;
-  animation: q-dot-jump 1.2s ease-in-out infinite;
-}
-
-.loadingDot:nth-child(2) {
-  animation-delay: 160ms;
-}
-
-.loadingDot:nth-child(3) {
-  animation-delay: 320ms;
-}
-
-@keyframes q-dot-jump {
-  0%,
-  60%,
-  100% {
-    transform: translateY(0);
-    opacity: 0.45;
-  }
-  30% {
-    transform: translateY(-4px);
-    opacity: 1;
-  }
-}
-
-.busyMark svg {
-  position: absolute;
-  inset: 12px;
-  width: 24px;
-  height: 24px;
-}
-
-.busyTitle {
-  margin: 0;
-  font-size: var(--q-text-lg);
-  font-weight: 650;
-  color: var(--q-ink-primary);
-}
-
-.busyElapsed {
-  margin-inline-start: 8px;
-  font-weight: 500;
-  font-size: var(--q-text-md);
-  color: var(--q-ink-muted);
   font-variant-numeric: tabular-nums;
 }
 

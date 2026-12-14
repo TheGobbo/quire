@@ -10,7 +10,7 @@ import {
   nodeDisplayTitle,
 } from '@/state/structureTree';
 import { type LeftPaneTab, useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
-import { LazySlot, QBadge, QButton, QSegmentedControl, QTree, QTreeItem } from '@/ui';
+import { LazySlot, QBadge, QButton, QPendingSpinner, QSegmentedControl, QTree, QTreeItem } from '@/ui';
 import styles from './LeftPane.module.css';
 
 const EditRulesPane = lazy(() =>
@@ -932,7 +932,7 @@ function ChaptersView({
                 />
               )}
               {open && missing > 0 && (
-                <div className={styles.bookFolderNote} role="status">
+                <div className={styles.bookFolderNote} role={fullTreeFailed ? 'status' : undefined}>
                   {fullTreeFailed ? (
                     <>
                       {t('pane.loadChaptersFailed')}{' '}
@@ -949,7 +949,7 @@ function ChaptersView({
                       </QButton>
                     </>
                   ) : (
-                    t('pane.loadingChapters')
+                    <QPendingSpinner pending variant="inline" label={t('pane.loadingChapters')} />
                   )}
                 </div>
               )}

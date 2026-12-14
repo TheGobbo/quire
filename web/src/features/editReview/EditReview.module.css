@@ -501,6 +501,10 @@
   white-space: nowrap;
 }
 
+.reviewTotalsRow:empty {
+  display: none;
+}
+
 .reviewTotalsRow {
   display: flex;
   align-items: center;

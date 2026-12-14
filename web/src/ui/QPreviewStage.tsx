@@ -10,8 +10,10 @@ export interface QPendingSpinnerProps {
   pending: boolean;
   /** Accessible label for the spinner status region. */
   label?: string;
-  /** Visual density: `chip` (framed 24px chip for stages) or `compact` (inline 11px spinner). */
-  variant?: 'chip' | 'compact';
+  /** Framed stage chip, icon only, or an inline spinner with visible text. */
+  variant?: 'chip' | 'compact' | 'inline';
+  /** Keep the original action visible until the delayed spinner takes its place. */
+  fallback?: React.ReactNode;
   testId?: string;
   className?: string;
 }
@@ -24,21 +26,24 @@ export function QPendingSpinner({
   pending,
   label,
   variant = 'chip',
+  fallback,
   testId,
   className,
 }: QPendingSpinnerProps) {
   const showSpinner = useDelayedPending(pending);
-  if (!showSpinner) return null;
+  if (!showSpinner) return fallback ?? null;
 
-  if (variant === 'compact') {
+  if (variant !== 'chip') {
     return (
       <span
+        data-q-slot="pending-spinner"
         className={`${styles.previewSpinnerCompactWrap} ${className ?? ''}`}
         role={label ? 'status' : undefined}
         aria-label={label}
         data-testid={testId}
       >
         <span className={styles.previewSpinnerCompact} aria-hidden="true" />
+        {variant === 'inline' && label}
       </span>
     );
   }

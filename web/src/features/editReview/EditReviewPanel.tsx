@@ -183,11 +183,12 @@ export function EditReviewPanel() {
               size="xs"
               disabled={rightToolPanel === 'find' && !editTool.findQuery}
               icon={
-                scanPending ? (
-                  <QPendingSpinner pending={scanPending} variant="compact" label={t('common.loading')} />
-                ) : (
-                  <RefreshCw size={14} />
-                )
+                <QPendingSpinner
+                  pending={scanPending}
+                  variant="compact"
+                  label={t('common.loading')}
+                  fallback={<RefreshCw size={14} />}
+                />
               }
               ariaLabel={t('edit.dryRun')}
               title={t('edit.dryRun')}

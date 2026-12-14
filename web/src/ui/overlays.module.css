@@ -9,6 +9,7 @@
 }
 
 .dialogContent {
+  --x-header-corner: calc(var(--q-radius-md) - var(--q-border-w));
   position: fixed;
   /* --q-guide-lane: width of the tutorial rail beside the dialog, set only while it shows there. */
   /* --q-guide-dock-bottom: height of the tutorial strip at the dialog foot, set only while shown. */
@@ -56,6 +57,7 @@
 @media (max-width: 1120px), (max-height: 700px) {
   .dialogWide,
   .dialogXl {
+    --x-header-corner: 0;
     top: 0;
     left: 0;
     transform: none;
@@ -68,6 +70,14 @@
   }
 }
 
+/* Curve the accent along the inside of the frame instead of clipping a square stripe. */
+.dialogHeader,
+.sheetHeader {
+  border-start-start-radius: var(--x-header-corner, 0);
+  border-start-end-radius: var(--x-header-corner, 0);
+  box-shadow: var(--q-overlay-edge);
+}
+
 .dialogHeader {
   display: flex;
   align-items: center;
@@ -78,7 +88,6 @@
   border-block-end: var(--q-border-w) solid var(--q-border-subtle);
   background-color: var(--q-bg-chrome);
   background-image: var(--q-grad-bar);
-  box-shadow: var(--q-overlay-edge);
 }
 
 .dialogHeaderText {
@@ -517,6 +526,107 @@
   justify-content: center;
 }
 
+.busyCard {
+  margin: auto;
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  width: min(440px, 100%);
+  padding: 22px 24px;
+  border-radius: var(--q-radius-lg);
+  background: var(--q-bg-surface);
+  border: 1px solid var(--q-border-subtle);
+  box-shadow: var(--q-shadow-lg);
+}
+
+.busyCard[data-timed] {
+  width: fit-content;
+  max-width: 100%;
+  box-shadow: var(--q-shadow-md);
+}
+
+.busyMark {
+  position: relative;
+  width: 48px;
+  height: 48px;
+  flex-shrink: 0;
+  color: var(--q-accent);
+}
+
+.busyMark::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 3px solid var(--q-accent-subtle);
+  border-block-start-color: var(--q-accent);
+  border-inline-end-color: color-mix(in oklch, var(--q-accent) 42%, transparent);
+  animation: q-spin 1s linear infinite;
+}
+
+.busyBody {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.loadingDots {
+  display: inline-flex;
+  margin-inline-start: 1px;
+}
+
+.loadingDot {
+  display: inline-block;
+  animation: q-dot-jump 1.2s ease-in-out infinite;
+}
+
+.loadingDot:nth-child(2) {
+  animation-delay: 160ms;
+}
+
+.loadingDot:nth-child(3) {
+  animation-delay: 320ms;
+}
+
+@keyframes q-dot-jump {
+  0%,
+  60%,
+  100% {
+    transform: translateY(0);
+    opacity: 0.45;
+  }
+  30% {
+    transform: translateY(-4px);
+    opacity: 1;
+  }
+}
+
+.busyMark svg {
+  position: absolute;
+  inset: 12px;
+  width: 24px;
+  height: 24px;
+}
+
+.busyTitle {
+  overflow-wrap: anywhere;
+  margin: 0;
+  font-size: var(--q-text-lg);
+  font-weight: 650;
+  color: var(--q-ink-primary);
+}
+
+.busyElapsed {
+  white-space: nowrap;
+  margin-inline-start: 8px;
+  font-weight: 500;
+  font-size: var(--q-text-md);
+  color: var(--q-ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
 @keyframes q-spin {
   to {
     transform: rotate(360deg);
@@ -533,6 +643,7 @@
 }
 
 .previewSpinnerCompactWrap {
+  gap: var(--q-space-1);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -637,6 +748,8 @@
 }
 
 .sheetAuto {
+  /* Bottom sheets have a top border only, so their horizontal radius stays full. */
+  --x-header-corner: var(--q-radius-md) calc(var(--q-radius-md) - var(--q-border-w));
   z-index: 70;
   border-radius: var(--q-radius-md) var(--q-radius-md) 0 0;
   max-height: min(432px, calc(100dvh - 83px - 120px));
@@ -658,7 +771,6 @@
   background-color: var(--q-bg-chrome);
   background-image: var(--q-grad-bar);
   border-block-end: var(--q-border-w) solid var(--q-border-subtle);
-  box-shadow: var(--q-overlay-edge);
 }
 
 .sheetHeaderIcon {

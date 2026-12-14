@@ -447,12 +447,16 @@ describe('WCAG 2.1 AA contrast across all bookcloth presets and clamped custom e
       path.resolve(process.cwd(), 'src/components/studio.module.css'),
       'utf8',
     );
-    const busyRing = extractBlock(studioCss, '.busyMark::before');
+    const overlayCss = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/ui/overlays.module.css'),
+      'utf8',
+    );
+    const busyRing = extractBlock(overlayCss, '.busyMark::before');
     const progressThread = extractBlock(studioCss, '.progressThread');
     // extractBlock captures `--q-*` vars; also inspect raw rule text for both selectors.
     expect(Object.keys(busyRing)).toEqual([]);
     expect(Object.keys(progressThread)).toEqual([]);
-    const busyRaw = /\.busyMark::before\s*\{([\s\S]*?)\n\}/.exec(studioCss)?.[1] ?? '';
+    const busyRaw = /\.busyMark::before\s*\{([\s\S]*?)\n\}/.exec(overlayCss)?.[1] ?? '';
     const progressRaw = /\.progressThread\s*\{([\s\S]*?)\n\}/.exec(studioCss)?.[1] ?? '';
     expect(busyRaw).toContain('--q-accent');
     expect(progressRaw).toContain('--q-accent');
