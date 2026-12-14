@@ -176,8 +176,8 @@ test.describe('Book Options code font', () => {
       mimeType: 'application/pdf',
       buffer: buildSamplePdf({ pages: 8 }),
     });
-    const confirm = page.getByTestId('confirm-replace-book');
-    if (await confirm.isVisible().catch(() => false)) await confirm.click();
+    // Changing the code font dirtied the book. File processing opens the guard asynchronously.
+    await page.getByTestId('confirm-replace-book').click();
     await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-source-kind', 'pdf');
     await expect(page.getByTestId('ribbon-tab-typeset')).toBeDisabled();
     await expect(page.getByTestId('select-code-font')).toHaveCount(0);

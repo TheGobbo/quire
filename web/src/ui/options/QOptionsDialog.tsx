@@ -20,6 +20,7 @@ import { createPressTracker, type PressTracker } from './QOptionsFieldNote';
 import { OptionsDialogActionsContext, OptionsLinkedFieldContext } from './QOptionsField';
 import { QOptionsSheet } from './QOptionsSheet';
 import { useOptionsState } from './useOptionsState';
+import navStyles from '../navigation.module.css';
 import styles from './options.module.css';
 
 const NARROW_RAIL_QUERY = '(max-width: 1024px)';
@@ -177,7 +178,7 @@ export function QOptionsDialog<
   /** Holds from a press on a preview part until its click has run: focus leaving a row then keeps the mark. */
   const partPressRef = useRef<PressTracker | null>(null);
   const handledFocusSeqRef = useRef(0);
-  const primaryCloseRef = useRef<HTMLDivElement | null>(null);
+  const closeButtonRef = useRef<HTMLDivElement | null>(null);
   const resetBtnWrapRef = useRef<HTMLSpanElement | null>(null);
   const resetClickedRef = useRef(false);
 
@@ -255,7 +256,7 @@ export function QOptionsDialog<
         active === document.body ||
         Boolean(resetBtnWrapRef.current?.contains(active));
       if (onResetOrBody) {
-        primaryCloseRef.current
+        closeButtonRef.current
           ?.querySelector<HTMLElement>('button:not(:disabled)')
           ?.focus({ preventScroll: true });
       }
@@ -635,7 +636,9 @@ export function QOptionsDialog<
               className={styles.optRailItem}
               onClick={() => state.selectSection(sec.id)}
             >
-              <span className={styles.optRailText}>{sec.label}</span>
+              <span className={narrowRail ? navStyles.tabsTabLabel : styles.optRailText} data-label={sec.label}>
+                {sec.label}
+              </span>
             </button>
           );
         })}
@@ -801,7 +804,9 @@ export function QOptionsDialog<
                 className={styles.optSideTab}
                 onClick={() => state.selectSection(sec.id)}
               >
-                {sec.label}
+                <span className={navStyles.tabsTabLabel} data-label={sec.label}>
+                  {sec.label}
+                </span>
               </button>
             );
           })}
@@ -878,12 +883,12 @@ export function QOptionsDialog<
                     </span>
                   )}
                 </span>
-                <span ref={primaryCloseRef} className={styles.optFooterEnd}>
+                <span ref={closeButtonRef} className={styles.optFooterEnd}>
                   {footer.end ? (
                     footer.end(actions)
                   ) : (
                     <QButton
-                      variant="primary"
+                      variant="secondary"
                       size="sm"
                       dialogDismiss
                       ariaLabel={footer.closeAriaLabel}

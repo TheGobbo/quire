@@ -2,7 +2,7 @@ import { type ReactNode, useCallback, useEffect, useRef } from 'react';
 import { useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
 import { modalDialogOpen, QButton, QSheet, useBackDismiss, usePhoneLayout } from '@/ui';
-import { Ruler, X } from '@/ui/icons';
+import { Checklist, X } from '@/ui/icons';
 import { InspectorBody } from './InspectorBody';
 import styles from './Inspector.module.css';
 
@@ -104,7 +104,7 @@ export function CraftInspectorDock({ topSlot }: { topSlot?: ReactNode }) {
           if (!open) closeDock();
         }}
         title={t('status.inspectorToggle')}
-        icon={<Ruler size={16} aria-hidden="true" />}
+        icon={<Checklist size={16} aria-hidden="true" />}
         closeAriaLabel={t('inspector.closeAria')}
         closeTestId="craft-inspector-close"
         testId="craft-inspector"
@@ -125,7 +125,7 @@ export function CraftInspectorDock({ topSlot }: { topSlot?: ReactNode }) {
       {topSlot}
       <div className={styles.dockHeader} data-q-slot="pane-header">
         <div className={styles.dockHeaderTitle}>
-          <Ruler size={16} aria-hidden="true" />
+          <Checklist size={16} aria-hidden="true" />
           <h2 className={styles.dockTitle}>{t('status.inspectorToggle')}</h2>
         </div>
         <QButton

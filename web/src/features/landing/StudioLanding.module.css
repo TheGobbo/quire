@@ -8,7 +8,9 @@
   --x-art-h: 106px;
   --x-art-w-sm: 92px;
   --x-art-h-sm: 70px;
-  --x-start-cover-h-phone: 216px;
+  --x-start-min: 208px;
+  --x-restart-h: max(var(--q-action-h-compact), var(--q-hit-min));
+  --x-compact-cover-h: 192px;
   --x-chips-w: 320px;
   --x-cover-ratio: 4 / 5;
   --x-leaf-ratio: 450 / 574;
@@ -43,32 +45,31 @@
   gap: var(--q-space-6);
 }
 
-/* First visit spans three shelf cells (Import two, Start one), centred on the bench. */
+/* Centre the pair while it fits, then scroll from the heading on short screens. */
+.root[data-landing-state='first-visit'] .scroll {
+  display: flex;
+  padding-block: var(--q-space-4);
+}
+
 .root[data-landing-state='first-visit'] .stage {
+  width: 100%;
+  margin-block: auto;
   max-width: calc(
-    (min(100%, var(--x-stage-w)) - (var(--x-shelf-cols) - 1) * var(--q-space-6)) /
+    (var(--x-stage-w) - (var(--x-shelf-cols) - 1) * var(--q-space-6)) /
       var(--x-shelf-cols) * var(--x-intro-cols) + (var(--x-intro-cols) - 1) * var(--q-space-6)
   );
 }
 
 /* ---------- Head ---------- */
 .head {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: var(--q-space-3) var(--q-space-6);
-}
-
-.headText {
-  display: flex;
-  flex-direction: column;
-  gap: var(--q-space-2);
-  min-width: 0;
-  flex: 1 1 auto;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--q-space-2) var(--q-space-3);
 }
 
 .heading {
+  grid-column: 1 / -1;
   margin: 0;
   font-family: var(--q-font-display);
   font-size: var(--q-text-display);
@@ -85,7 +86,7 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  min-height: var(--q-control-h-lg);
+  min-height: var(--q-action-h);
   font-size: var(--q-text-md);
   line-height: var(--q-leading-md);
   color: var(--q-ink-muted);
@@ -111,17 +112,6 @@
   gap: var(--q-space-1);
 }
 
-.actions .quiet,
-.actions .guideButton {
-  min-height: var(--q-control-h-lg);
-  height: var(--q-control-h-lg);
-  padding-inline: var(--q-space-4);
-  gap: var(--q-space-1);
-  font-size: var(--q-text-md);
-  line-height: var(--q-leading-md);
-  font-weight: var(--q-weight-medium);
-}
-
 .actions .quiet {
   color: var(--q-ink-secondary);
 }
@@ -132,7 +122,7 @@
 
 /* A ghost button that ends the row gives back its padding so its label aligns with the grid edge. */
 .actions > .quiet:last-child {
-  margin-inline-end: calc(-1 * var(--q-space-4) - var(--q-border-w));
+  margin-inline-end: calc(-1 * var(--q-space-3) - var(--q-border-w));
 }
 
 /* ---------- Cards: one geometry for every shelf cell ---------- */
@@ -202,13 +192,24 @@
   color: var(--q-paper-ink);
 }
 
+/* Keep long titles and bylines on the paper. The button below carries the full title. */
+.leafTitle,
+.leafBy {
+  max-width: 100%;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
 .leafTitle {
+  -webkit-line-clamp: 5;
   font-family: var(--q-font-display);
   font-size: var(--q-text-lg);
   line-height: var(--q-leading-md);
   font-weight: var(--q-weight-display);
   text-wrap: balance;
-  overflow-wrap: anywhere;
 }
 
 .leafRule {
@@ -237,6 +238,7 @@
 }
 
 .leafThumb .leafTitle {
+  -webkit-line-clamp: 3;
   font-size: var(--q-text-xs);
   line-height: var(--q-leading-xs);
   hyphens: auto;
@@ -270,11 +272,15 @@
   box-shadow: var(--q-focus-shadow);
 }
 
-/* Two-line foot, one height on every card; on coarse pointers row 1 holds Restart's 44px target. */
+/* Reserve space for Restart on each book only when the tutorial is present. */
+.grid:has(.restart) {
+  --x-title-h: var(--x-restart-h);
+}
+
 .foot {
   flex: none;
   display: grid;
-  grid-template-rows: max(var(--q-leading-lg), var(--q-hit-min)) var(--q-leading-md);
+  grid-template-rows: var(--x-title-h, var(--q-leading-lg)) var(--q-leading-md);
   row-gap: var(--q-space-05);
   padding: var(--q-space-3) var(--q-space-05) 0;
   min-width: 0;
@@ -352,15 +358,15 @@
   color: var(--q-accent-hover);
 }
 
-/* 24px icon button on desktop, 44px touch target on coarse pointers inside row 1 of .foot. */
+/* Keep Restart clear of the stretched Continue target on touch screens. */
 .card .line .restart {
   position: relative;
   z-index: 1;
   flex: none;
-  width: max(var(--q-leading-lg), var(--q-hit-min));
-  min-width: max(var(--q-leading-lg), var(--q-hit-min));
-  height: max(var(--q-leading-lg), var(--q-hit-min));
-  min-height: max(var(--q-leading-lg), var(--q-hit-min));
+  width: var(--x-restart-h);
+  min-width: var(--x-restart-h);
+  height: var(--x-restart-h);
+  min-height: var(--x-restart-h);
   margin-inline-end: calc(-1 * var(--q-space-1));
   padding: 0;
   color: var(--q-ink-muted);
@@ -473,6 +479,8 @@
 }
 
 .heroArtSmall {
+  /* Balance the trailing hint's line box against the art. */
+  margin-block-start: var(--q-space-05);
   width: var(--x-art-w-sm);
   height: var(--x-art-h-sm);
   margin-block-end: var(--q-space-2);
@@ -657,7 +665,8 @@
 /* ---------- First visit: three shelf cells (Import two, Start one) ---------- */
 .intro {
   display: grid;
-  grid-template-columns: repeat(var(--x-intro-cols), minmax(0, 1fr));
+  /* At tablet widths the file card can give up space before Start loses its label. */
+  grid-template-columns: repeat(2, minmax(0, 1fr)) minmax(var(--x-start-min), 1fr);
   gap: var(--q-space-6);
 }
 
@@ -676,9 +685,10 @@
 .startFoot {
   grid-template-rows: auto;
   padding-block-end: var(--q-space-3);
+  margin-block-start: auto;
 }
 
-/* The Start card is not a shelf cell: its meta line wraps rather than clips (German, 1024). */
+/* Keep the tutorial length visible when its translation needs a second line. */
 .startFoot > .meta {
   white-space: normal;
   overflow: visible;
@@ -687,9 +697,6 @@
 
 .startCard .startButton {
   width: 100%;
-  min-height: var(--q-control-h-xl);
-  height: var(--q-control-h-xl);
-  font-weight: var(--q-weight-strong);
 }
 
 /* ---------- Recovery bar ---------- */
@@ -721,6 +728,7 @@
 }
 
 .recoveryTitle {
+  overflow-wrap: anywhere;
   font-family: var(--q-font-display);
   font-size: var(--q-text-lg);
   line-height: var(--q-leading-lg);
@@ -810,11 +818,6 @@
   align-items: center;
 }
 
-.recoveryActions > * {
-  min-height: var(--q-control-h-lg);
-  padding-inline: var(--q-space-4);
-}
-
 /* ---------- Format guide dialog ---------- */
 .guideList {
   margin: 0;
@@ -848,15 +851,66 @@
   }
 }
 
-@media (max-width: 560px) {
-  .scroll {
-    padding: var(--q-space-6) var(--q-space-4) var(--q-space-8);
+@media (max-width: 1000px) {
+  .grid {
+    gap: var(--q-space-3);
   }
 
-  .stage,
-  .root[data-landing-state='first-visit'] .stage {
-    max-width: var(--x-stage-w);
-    gap: var(--q-space-6);
+  .bookCard {
+    padding: var(--q-space-2);
+  }
+
+  .bookCard .foot {
+    padding: var(--q-space-2) 0 0;
+  }
+
+  .bookCard .bookTitle,
+  .leafTitle {
+    font-size: var(--q-text-md);
+    line-height: var(--q-leading-sm);
+  }
+
+  .leaf:not(.leafThumb) {
+    padding: var(--q-space-2);
+    gap: var(--q-space-1);
+  }
+
+  .leafTitle {
+    -webkit-line-clamp: 4;
+  }
+
+  /* Narrow cards may need a second line for the title or Continue. */
+  .line,
+  .continue {
+    gap: var(--q-space-05);
+  }
+
+  .line > span.bookTitle,
+  .line2 .meta {
+    white-space: normal;
+  }
+
+  .foot:has(.continue) {
+    grid-template-rows: auto;
+  }
+
+  .line2 {
+    flex-wrap: wrap;
+    row-gap: var(--q-space-05);
+  }
+
+  .line2 .meta {
+    flex: 1 0 auto;
+  }
+}
+
+@media (max-width: 720px) {
+  .scroll {
+    padding: var(--q-space-6) var(--q-space-4);
+  }
+
+  .stage {
+    gap: var(--q-space-4);
   }
 
   .grid {
@@ -864,60 +918,39 @@
     gap: var(--q-space-2);
   }
 
-  .card {
-    padding: var(--q-space-2);
+  .grid .cover {
+    max-height: var(--x-compact-cover-h);
   }
 
-  .foot {
-    padding: var(--q-space-2) 0 0;
-  }
-
-  .bookTitle {
-    font-size: var(--q-text-md);
-  }
-
-  .startCard .bookTitle {
-    font-size: var(--q-text-lg);
-  }
-
-  /* Narrow phone card: allow Continue to wrap onto its own line rather than clip. */
-  .line,
-  .line2,
-  .continue {
-    gap: var(--q-space-05);
-  }
-
-  .foot:has(.continue) {
-    grid-template-rows: auto;
-  }
-
-  .line2:has(.continue) {
-    flex-wrap: wrap;
-  }
-
-  .root[data-landing-state='first-visit'] .usage {
-    min-height: 0;
-  }
-
-  .leafTitle {
-    font-size: var(--q-text-md);
-  }
-
-  /* In shelf mode the quiet head actions become icon-only beside the title; their names stay. */
-  .root[data-landing-state='shelf'] .head {
-    flex-wrap: nowrap;
-    align-items: flex-start;
-  }
-
-  .actions .quiet {
-    width: var(--q-control-h-lg);
-    min-width: var(--q-control-h-lg);
-    padding-inline: 0;
-    justify-content: center;
-  }
-
+  /* The full hanging indent on the last action would push its focus ring off screen. */
   .actions > .quiet:last-child {
     margin-inline-end: 0;
+  }
+}
+
+@media (max-width: 720px), (max-height: 560px) {
+  .hero {
+    padding: var(--q-space-4);
+  }
+
+  .hero[data-drop-active] {
+    padding: calc(var(--q-space-4) - var(--q-border-w));
+  }
+}
+
+@media (max-height: 560px) {
+  .startCover {
+    max-height: var(--x-compact-cover-h);
+  }
+}
+
+@media (max-width: 560px) {
+  /* In shelf mode the quiet head actions become icon-only beside the usage line. */
+  .actions .quiet {
+    width: var(--q-action-h);
+    min-width: var(--q-action-h);
+    padding-inline: 0;
+    justify-content: center;
   }
 
   .actionLabel {
@@ -936,17 +969,30 @@
 
   .intro > .hero {
     grid-column: auto;
-    padding: var(--q-space-6) var(--q-space-4);
   }
 
-  .intro > .hero[data-drop-active] {
-    padding: calc(var(--q-space-6) - var(--q-border-w)) calc(var(--q-space-4) - var(--q-border-w));
+  /* Keep Start on screen with the cover beside the action on short phones. */
+  .startCard {
+    display: grid;
+    grid-template-columns: min(34%, var(--x-art-w)) minmax(0, 1fr);
+    align-content: center;
+    align-items: center;
+    column-gap: var(--q-space-3);
+    padding: var(--q-space-2);
   }
 
   .startCover {
-    aspect-ratio: auto;
-    flex: none;
-    height: var(--x-start-cover-h-phone);
+    grid-row: 1 / 3;
+    width: 100%;
+  }
+
+  .startFoot {
+    padding: 0 0 var(--q-space-2);
+  }
+
+  .startCard .startButton {
+    align-self: start;
+    padding-inline: var(--q-space-2);
   }
 
   .heroArt {
@@ -970,9 +1016,5 @@
   .recoveryActions {
     flex-direction: column;
     align-items: stretch;
-  }
-
-  .recoveryActions > * {
-    min-height: var(--q-control-h-xl);
   }
 }

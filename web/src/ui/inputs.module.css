@@ -31,7 +31,7 @@
   font-size: var(--q-text-md);
   padding-block: 4px;
   padding-inline: 9px;
-  min-height: 30px;
+  min-height: var(--q-action-h);
   width: 100%;
   transition-property: border-color;
   transition-duration: var(--q-dur-out);
@@ -93,7 +93,7 @@
   border: var(--q-border-w) solid var(--q-border-strong);
   border-radius: var(--q-radius-sm);
   overflow: hidden;
-  height: var(--q-control-h);
+  height: var(--q-action-h);
   max-width: 132px;
   transition-property: border-color;
   transition-duration: var(--q-dur-out);
@@ -239,7 +239,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  min-height: 30px;
+  min-height: var(--q-action-h);
   min-width: 100px;
   max-width: 100%;
   padding-block: 4px;
@@ -303,8 +303,9 @@
   white-space: nowrap;
 }
 
-/* User-named values (fonts, volume titles, asset names): wrap cleanly in full-height selects so
-   custom names never clip, while compact ribbon triggers stay single-line with a full-name tip. */
+/* Let full-height fields explain the current choice. Compact and fitOptions triggers
+   keep one line so a toolbar cannot grow when the selection changes. */
+.selectTrigger:not(.selectTriggerSm) > .selectValue,
 .selectTrigger[data-q-user-text]:not(.selectTriggerSm) .selectValue {
   white-space: normal;
   overflow-wrap: anywhere;
@@ -780,6 +781,20 @@
   align-items: center;
 }
 
+/* A change in emphasis must not move adjacent choices under the pointer. */
+.segItem > [data-q-slot='segmented-label'] {
+  text-align: center;
+}
+
+.segItem > [data-q-slot='segmented-label']::after {
+  content: attr(data-label);
+  display: block;
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  font-weight: var(--q-weight-strong);
+}
+
 /* Labels that fold away on narrower windows (the control keeps its aria-label). */
 @media (max-width: 1365px) {
   .collapsibleLabel {
@@ -846,6 +861,9 @@
 
 /* One field grid inside the ribbon toolbar: every ribbon number field has one width whatever its
    unit (a fixed unit slot that fits the widest unit). */
+[data-q-slot='ribbon-toolbar'] .numGroup {
+  height: var(--q-control-h);
+}
 [data-q-slot='ribbon-toolbar'] .numControl {
   flex: none;
   width: 40px;
@@ -909,12 +927,10 @@
 @media (pointer: coarse) {
   .input,
   .textarea {
-    min-height: 40px;
     font-size: max(16px, var(--q-text-md));
   }
 
   .numGroup {
-    height: 40px;
     max-width: 148px;
   }
 
@@ -927,7 +943,6 @@
   }
 
   .selectTrigger {
-    min-height: 40px;
     font-size: max(16px, var(--q-text-md));
   }
 
@@ -1017,7 +1032,6 @@
 .caseField .segItem {
   flex: 1 1 0;
   justify-content: center;
-  min-height: 26px;
 }
 
 .caseField[data-disabled] .fieldLabel {
@@ -1035,7 +1049,7 @@
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  min-height: 30px;
+  min-height: var(--q-action-h);
   min-width: 0;
   padding-block: 3px;
   padding-inline: 9px;
@@ -1110,10 +1124,4 @@
   min-width: 0;
   overflow-wrap: anywhere;
   line-height: 1.25;
-}
-
-@media (pointer: coarse) {
-  .toggleChip {
-    min-height: 40px;
-  }
 }

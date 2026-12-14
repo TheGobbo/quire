@@ -155,12 +155,10 @@ export function QuickFindBar() {
         if (!st.structure || !st.capabilities.can_edit_text) return;
         e.preventDefault();
         if (st.rightToolPanel === 'find') {
-          const el = document.querySelector<HTMLInputElement>('[data-testid="input-find-text"]');
-          el?.focus();
-          el?.select();
-          return;
+          if (!st.leftPaneOpen) st.setLeftPaneOpen(true);
+        } else {
+          openQuickFind();
         }
-        openQuickFind();
         window.requestAnimationFrame(() => {
           const el = document.querySelector<HTMLInputElement>('[data-testid="input-find-text"]');
           el?.focus();
@@ -417,6 +415,7 @@ export function QuickFindBar() {
     <div
       className={styles.quickFindWrap}
       data-testid="quick-find-bar"
+      data-q-slot="quick-find"
       data-kb-collapse={kbCollapse ?? undefined}
       onFocusCapture={(e) => {
         const target = e.target;
@@ -537,14 +536,15 @@ export function QuickFindBar() {
           </div>
 
           {textDraftCount > 0 && (
-            <button
-              type="button"
+            <QButton
+              variant="ghost"
+              size="xs"
               className={styles.reviewDraftsBtn}
-              data-testid="quick-find-drafts-jump"
+              testId="quick-find-drafts-jump"
               onClick={jumpToTextDraft}
             >
               {tp('edit.unsavedDraftsShort', textDraftCount)}
-            </button>
+            </QButton>
           )}
 
           <div className={styles.quickFindActions}>
@@ -573,9 +573,9 @@ export function QuickFindBar() {
               testId="btn-quick-find-replace-all"
               onClick={replaceAll}
             >
-              {totalMatches > 0
-                ? t('edit.replaceAllCount', { count: formatNumber(totalMatches, 0) })
-                : t('edit.applyReplace')}
+              {t('edit.replaceAllCount', {
+                count: findQuery && !scanCurrent ? '…' : formatNumber(totalMatches, 0),
+              })}
             </QButton>
           </div>
         </div>

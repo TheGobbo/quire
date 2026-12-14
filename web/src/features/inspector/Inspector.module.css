@@ -63,7 +63,8 @@
   margin: 0;
   font-family: var(--q-font-ui);
   font-size: var(--q-text-md);
-  font-weight: 650;
+  font-weight: var(--q-weight-strong);
+  line-height: var(--q-leading-md);
   color: var(--q-ink-primary);
   overflow: hidden;
   text-overflow: ellipsis;

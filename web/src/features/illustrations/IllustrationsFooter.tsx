@@ -99,7 +99,7 @@ export function IllustrationsFooterEnd({
         {isPhone ? undefined : t('images.resetImage')}
       </QButton>
       <QButton
-        variant="primary"
+        variant="secondary"
         size="sm"
         held={busy}
         dialogDismiss

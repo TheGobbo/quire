@@ -137,6 +137,15 @@
   min-height: 28px;
 }
 
+/* The rail shares its header centre with the editor and review panes. */
+.rail .scroll {
+  padding-block-start: var(--q-space-2);
+}
+
+.rail .head {
+  min-height: calc(var(--q-pane-header-h) - 2 * var(--q-space-2) - var(--q-border-w));
+}
+
 .pin .head {
   min-height: 24px;
 }
@@ -383,7 +392,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 10px 16px 12px;
+  padding: var(--q-pane-footer-pad) var(--q-space-4);
   border-block-start: var(--q-border-w) solid var(--q-border-subtle);
 }
 

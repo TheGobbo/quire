@@ -1,4 +1,4 @@
-import { Checklist, ChevronUp, FileEdit } from '@/ui/icons';
+import { Book, Checklist, ChevronUp, FileEdit } from '@/ui/icons';
 import styles from './StatusBar.module.css';
 import { useI18n } from '@/i18n';
 import { useOversizeInfo } from '@/features/canvas/OversizeGuidance';
@@ -300,41 +300,46 @@ export function StatusBar() {
 
       <div className={styles.statusActions} data-q-sheet-inert-target="">
         {showDraftsPill && (
-          <button
-            type="button"
+          <QButton
+            variant="ghost"
+            size="xs"
             className={styles.statusDrafts}
-            data-testid="status-text-drafts"
-            data-q-tip={t('status.textDraftsTip')}
+            testId="status-text-drafts"
+            ariaLabel={tp('status.textDrafts', textDraftCount)}
+            title={t('status.textDraftsTip')}
+            icon={<FileEdit aria-hidden="true" />}
             onClick={() => void jumpToTextDraft()}
           >
-            <FileEdit size={13} aria-hidden="true" />
-            {tp('status.textDrafts', textDraftCount)}
-          </button>
+            {isPhone ? formatNumber(textDraftCount, 0) : tp('status.textDrafts', textDraftCount)}
+          </QButton>
         )}
         {oversize && dismissedOversize === oversize.key && (
-          <button
-            type="button"
-            className={styles.statusWarnings}
-            data-testid="status-oversize"
+          <QButton
+            variant="ghost"
+            size="xs"
+            className={styles.statusOversize}
+            testId="status-oversize"
+            ariaLabel={t('oversize.reopen')}
+            title={t('oversize.reopen')}
+            icon={<Book aria-hidden="true" />}
             onClick={() => setDismissedOversize(null)}
           >
-            <span className={styles.statusWarnDot} aria-hidden="true" />
-            {t('oversize.reopen')}
-          </button>
+            {!isPhone && t('oversize.reopen')}
+          </QButton>
         )}
         {warningCount > 0 && (
-          <button
-            type="button"
-            className={styles.statusWarnings}
-            data-testid="status-warnings"
-            data-q-tip={warningTally.tip}
+          <QButton
+            variant="ghost"
+            size="xs"
+            testId="status-warnings"
+            title={warningTally.tip}
             onClick={() =>
               openInspector({ sections: warningTally.sections, reveal: warningTally.reveal })
             }
           >
             <span className={styles.statusWarnDot} aria-hidden="true" />
             {tp('status.warnings', warningCount)}
-          </button>
+          </QButton>
         )}
         {structure && (
           <QButton
@@ -346,7 +351,7 @@ export function StatusBar() {
             title={isPhone ? t('status.inspectorToggle') : t('tip.inspector')}
             testId="status-inspector-toggle"
             className={isPhone ? styles.statusInspectorPhoneBtn : undefined}
-            icon={<Checklist size={isPhone ? 15 : 14} />}
+            icon={<Checklist />}
             onClick={() => setInspectorOpen(!inspectorOpen)}
           >
             {isPhone ? (

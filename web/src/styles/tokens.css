@@ -114,6 +114,10 @@
   --q-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
 
   /* Shell Geometry & Control Sizes */
+  /* Compact tools, normal form rows and prominent actions. Ribbon fields have their own grid. */
+  --q-action-h-compact: 26px;
+  --q-action-h: 30px;
+  --q-action-h-lg: 34px;
   --q-control-h-sm: 24px;
   --q-control-h: 28px;
   --q-control-h-lg: 32px;
@@ -124,6 +128,7 @@
   --q-statusbar-h: 28px;
   --q-tree-row-h: 28px;
   --q-pane-header-h: 47px;
+  --q-pane-footer-pad: 10px;
   --q-canvas-bar-h: 32px;
   --q-canvas-pill-h: var(--q-canvas-bar-h);
   --q-bar-gutter: var(--q-space-2);
@@ -308,6 +313,9 @@
 /* Touch devices: comfortably sized controls without altering desktop fine-pointer geometry. */
 @media (pointer: coarse) {
   :root {
+    --q-action-h-compact: 36px;
+    --q-action-h: 40px;
+    --q-action-h-lg: 44px;
     --q-control-h-sm: 36px;
     --q-control-h: 44px;
     --q-control-h-lg: 44px;
@@ -315,7 +323,7 @@
     --q-topbar-h: 44px;
     --q-ribbon-tabs-h: 38px;
     --q-ribbon-panel-h: 96px;
-    --q-statusbar-h: 32px;
+    --q-statusbar-h: 36px;
     --q-tree-row-h: 40px;
     --q-pane-header-h: 59px;
     --q-canvas-bar-h: 42px;

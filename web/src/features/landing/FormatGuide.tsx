@@ -24,7 +24,6 @@ export function FormatGuide() {
         variant="secondary"
         size="sm"
         icon={<FileText size={16} />}
-        className={styles.guideButton}
         ariaExpanded={open}
         testId="welcome-format-guide-toggle"
         onClick={() => setOpen(true)}

@@ -1,5 +1,5 @@
 import { ChevronRight, X } from './icons';
-import React, { useEffect, useLayoutEffect, useRef } from 'react';
+import React, { useEffect, useEffectEvent, useLayoutEffect, useRef } from 'react';
 import { useUiLabels } from './labels';
 import { useTopLayer } from './topLayer';
 import btnStyles from './buttons.module.css';
@@ -340,7 +340,14 @@ function footerLane(footer: HTMLElement): { left: number; right: number } | null
  * notice (the newest error, else the newest); when even that is too tall, every notice shows,
  * lifted clear of the footer. Otherwise the stack is lifted above open bottom sheets.
  */
-function useToastPlacement(ref: React.RefObject<HTMLElement | null>, active: boolean, toasts: unknown): void {
+function useToastPlacement(
+  ref: React.RefObject<HTMLElement | null>,
+  toasts: ToastNotice[],
+  onDismiss: (id: number) => void,
+): void {
+  const active = toasts.length > 0;
+  const currentNotices = useEffectEvent(() => toasts);
+  const dismiss = useEffectEvent(onDismiss);
   const updateRef = useRef<((force: boolean) => void) | null>(null);
   useLayoutEffect(() => {
     const el = ref.current;
@@ -372,6 +379,7 @@ function useToastPlacement(ref: React.RefObject<HTMLElement | null>, active: boo
         });
       }
     };
+    let canvasConfirmations: ToastNotice[] = [];
     let lastDialog: HTMLElement | null = null;
     let lastKey = '';
     let observedBounds: Element[] = [];
@@ -453,6 +461,7 @@ function useToastPlacement(ref: React.RefObject<HTMLElement | null>, active: boo
       lastBarsKey = barsKey;
 
       if (!dialog) {
+        canvasConfirmations = currentNotices().filter((notice) => notice.tone === 'ok' && !notice.action);
         lastDialog = null;
         lastKey = '';
         observeFooter(null);
@@ -560,6 +569,15 @@ function useToastPlacement(ref: React.RefObject<HTMLElement | null>, active: boo
         capStackWidth(rect.width);
       }
 
+      // A workspace confirmation can stay in a free footer lane until it would cover
+      // the next task. Preserve notices the user is reading or that arose in the dialog.
+      if (!el.matches(':hover, :focus-within')) {
+        for (const notice of canvasConfirmations) {
+          if (currentNotices().includes(notice)) dismiss(notice.id);
+        }
+      }
+      canvasConfirmations = [];
+
       // Over the body's lower edge, just above the footer; the dialog itself is never written to.
       const place = toastDockPlacement(rect, edge, { width: window.innerWidth, height: window.innerHeight });
       el.setAttribute('data-q-toast-docked', '');
@@ -624,7 +642,7 @@ export function QToastStack({
   const hoverRef = useRef(false);
   const focusRef = useRef(false);
   useTopLayer(stackRef, toasts.length > 0, 4);
-  useToastPlacement(stackRef, toasts.length > 0, toasts);
+  useToastPlacement(stackRef, toasts, onDismiss);
 
   const syncPause = () => {
     onPauseChange?.(hoverRef.current || focusRef.current);

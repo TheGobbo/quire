@@ -7,9 +7,9 @@ import {
   ChevronDown,
   ChevronUp,
   Fleuron,
+  FolderOpen,
   GraduationCap,
   Search,
-  Upload,
   X,
 } from '@/ui/icons';
 import { STEPS, type TutorialRow, type TutorialStep } from './steps';
@@ -276,12 +276,12 @@ function ProgressLine({ index }: { index: number }) {
   );
 }
 
-function NextButton({ ready, size, actions }: { ready: boolean; size: 'sm' | 'md'; actions: GuideActions }) {
+function NextButton({ ready, actions }: { ready: boolean; actions: GuideActions }) {
   const { t } = useI18n();
   return (
     <QButton
       variant={ready ? 'primary' : 'secondary'}
-      size={size}
+      size="sm"
       className={styles.next}
       testId="tutorial-next"
       onClick={actions.next}
@@ -316,13 +316,13 @@ function FinishButtons({ actions }: { actions: GuideActions }) {
       </QButton>
       <QButton
         variant="primary"
-        size="md"
-        icon={<Upload size={15} />}
+        size="sm"
+        icon={<FolderOpen size={16} />}
         className={styles.next}
         testId="tutorial-finish-import"
         onClick={actions.importFile}
       >
-        {t('tutorial.finish.importFile')}
+        {t('file.openFile')}
       </QButton>
     </>
   );
@@ -408,7 +408,7 @@ export function GuideBody({
         {step ? (
           <>
             <BackButton index={state.index} actions={actions} />
-            <NextButton ready={state.latched >= step.rows.length} size="md" actions={actions} />
+            <NextButton ready={state.latched >= step.rows.length} actions={actions} />
           </>
         ) : (
           <FinishButtons actions={actions} />
@@ -447,7 +447,7 @@ export function PinCard({ state, actions }: { state: GuideState; actions: GuideA
         {step ? (
           <>
             <BackButton index={state.index} actions={actions} />
-            <NextButton ready={state.latched >= step.rows.length} size="sm" actions={actions} />
+            <NextButton ready={state.latched >= step.rows.length} actions={actions} />
           </>
         ) : (
           <FinishButtons actions={actions} />
@@ -492,7 +492,7 @@ export function StripBar({
           {step ? (
             <>
               {!phone && <BackButton index={state.index} actions={actions} />}
-              <NextButton ready={state.latched >= step.rows.length} size="sm" actions={actions} />
+              <NextButton ready={state.latched >= step.rows.length} actions={actions} />
             </>
           ) : (
             <QButton variant="primary" size="sm" testId="tutorial-finish-done" onClick={actions.done}>

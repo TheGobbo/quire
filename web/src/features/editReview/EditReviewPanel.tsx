@@ -18,7 +18,7 @@ import styles from './EditReview.module.css';
  * Mounts beside `TextEditView` on desktop/tablet/short-landscape and as a `QSheet size="full"`
  * (with List/Rules drill-in and Peek/Return) on phone (`(max-width: 640px) and (min-height: 501px)`).
  */
-export function EditReviewPanel({ showInlineRules = false }: { showInlineRules?: boolean } = {}) {
+export function EditReviewPanel({ rulesInDrawer = false }: { rulesInDrawer?: boolean } = {}) {
   const { t } = useI18n();
   const isPhone = usePhoneLayout();
   const { rightToolPanel, structure, projectGen, editTool, closeEditReview, patchEditTool } =
@@ -220,7 +220,7 @@ export function EditReviewPanel({ showInlineRules = false }: { showInlineRules?:
         key={`${projectGen}:${rightToolPanel}`}
         mode={rightToolPanel}
         onClose={handleButtonClose}
-        showInlineRules={showInlineRules}
+        rulesInDrawer={rulesInDrawer}
       />
     </aside>
   );

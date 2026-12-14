@@ -396,11 +396,10 @@ export function LeftPane({ onRequestClose }: { onRequestClose?: () => void } = {
       <aside className={styles.leftPane} aria-label={t('pane.pdfSource')} data-testid="left-pane">
         <div className={styles.leftPaneHeader} data-q-slot="pane-header">
           <div className={styles.leftPaneHeaderRow}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
-              <FileText size={14} aria-hidden="true" />
-              <strong style={{ fontSize: 'var(--q-text-xs)' }}>{t('pane.pdfSource')}</strong>
-              <QBadge tone="accent">PDF</QBadge>
-            </div>
+            <h2 className={styles.pdfTitle}>
+              <FileText size={16} aria-hidden="true" />
+              {t('pane.pdfSource')}
+            </h2>
             {onRequestClose && (
               <QButton
                 variant="ghost"
@@ -417,7 +416,7 @@ export function LeftPane({ onRequestClose }: { onRequestClose?: () => void } = {
 
         <div className={styles.leftPaneScroll}>
           <div className={styles.volumeList} data-testid="pdf-sidebar-info">
-            <div className={styles.volumeCard} style={{ cursor: 'default' }}>
+            <div className={styles.volumeCard}>
               <span className={styles.volumeCardTitle}>{structure.title}</span>
               {structure.authors.length > 0 && (
                 <span className={styles.volumeCardSub}>{structure.authors.join(', ')}</span>
@@ -1105,7 +1104,9 @@ const ChapterRow = memo(function ChapterRow({
                 void onToggleExclude(node.id, !excluded);
               }}
             >
-              <Check size={12} aria-hidden="true" className={styles.treeExcludeMark} />
+              <span className={styles.treeExcludeBox}>
+                <Check size={12} aria-hidden="true" className={styles.treeExcludeMark} />
+              </span>
             </button>
           )}
         </span>

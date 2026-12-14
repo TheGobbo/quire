@@ -126,7 +126,7 @@ export function BookPagesFooterEnd({
       </QButton>
       <QSeparator />
       <QButton
-        variant="primary"
+        variant="secondary"
         size="sm"
         dialogDismiss
         testId="book-pages-close"

@@ -13,7 +13,12 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: var(--q-space-2);
+}
+
+/* The custom colour shares the last row of swatches but remains a separate tab stop. */
+.discs > [role='radiogroup'] {
+  display: contents;
 }
 
 .swatch {

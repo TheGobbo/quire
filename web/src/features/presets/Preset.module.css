@@ -5,6 +5,11 @@
   min-width: 0;
 }
 
+.body > [data-q-slot='segmented-control'] > [data-q-slot='segmented-item'] {
+  flex: 1 1 0;
+  justify-content: center;
+}
+
 .section {
   display: flex;
   flex-direction: column;

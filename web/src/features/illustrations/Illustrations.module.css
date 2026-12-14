@@ -1050,6 +1050,12 @@
 }
 
 .statusWarnLink {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--q-space-1);
+  min-height: var(--q-action-h);
+  min-width: var(--q-action-h);
   border: none;
   background: transparent;
   padding: 4px 6px;
@@ -1329,6 +1335,11 @@
   outline: var(--q-focus-w) solid var(--q-focus-ring);
   outline-offset: var(--q-focus-offset);
   box-shadow: var(--q-focus-shadow);
+}
+
+.phoneReadoutStrip > [data-q-tip] {
+  display: inline-flex;
+  align-items: center;
 }
 
 .phoneReadoutWidth {

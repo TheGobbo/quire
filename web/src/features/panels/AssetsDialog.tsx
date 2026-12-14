@@ -1,4 +1,4 @@
-import { Check, DropCap, ExternalLink, Fleuron, Trash2, Type, Upload } from '@/ui/icons';
+import { Check, ExternalLink, Trash2, Upload } from '@/ui/icons';
 import { useEffect, useRef, useState } from 'react';
 import {
   DEFAULT_FONT_FAMILY,
@@ -17,7 +17,7 @@ import { useI18n } from '@/i18n';
 import { useAssetObjectUrl } from '@/features/useAssetObjectUrl';
 import { useDirtyGuard, useDirtyState } from '@/features/useDirtyGuard';
 import { useStudioShallow } from '@/state/studioStore';
-import { QBadge, QButton, QDialog, QInput, QNumberInput, QSectionHeading, QSelect, QSeparator } from '@/ui';
+import { QBadge, QButton, QDialog, QInput, QNumberInput, QSectionHeading, QSelect } from '@/ui';
 import localStyles from './AssetsDialog.module.css';
 import {
   canRemoveQuarantinedFont,
@@ -994,59 +994,54 @@ export function AssetsDialog() {
           </QButton>
         )}
       >
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+        <div className={localStyles.library}>
           <div className={styles.assetNote}>
             {isNative ? t('assets.nativeNote') : t('assets.browserNote')}
           </div>
 
           {/* 1. Book Fonts */}
           <section className={styles.assetSection}>
-            <div className={styles.blockCardHeader}>
-              <div className={localStyles.fontHeaderText}>
-                <QSectionHeading ruled icon={<Type size={15} aria-hidden="true" />}>
-                  {t('assets.fontsSection')}
-                </QSectionHeading>
-                <div className={styles.optHint}>{t('assets.fontsHint')}</div>
-              </div>
-              <div className={styles.ribbonRow}>
-                <a
-                  href="https://fonts.google.com/"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  data-testid="assets-google-fonts-link"
-                  data-q-tip={t('assets.browseGoogleFonts')}
-                  className={localStyles.externalLink}
-                >
-                  <span>{t('assets.googleFonts')}</span>
-                  <ExternalLink size={13} aria-hidden="true" />
-                </a>
-                <input
-                  ref={fontInputRef}
-                  type="file"
-                  accept=".ttf,.otf,.ttc,.zip"
-                  multiple
-                  data-testid="assets-font-file"
-                  style={{ display: 'none' }}
-                  disabled={!engineReady}
-                  onChange={(e) => {
-                    if (e.target.files && e.target.files.length > 0) {
-                      void handleFontFiles(e.target.files);
-                    }
-                    e.target.value = '';
-                  }}
-                />
-                <QButton
-                  variant="secondary"
-                  size="xs"
-                  icon={<Upload size={13} />}
-                  testId="assets-upload-font"
-                  disabled={!engineReady}
-                  title={engineStartingTip}
-                  onClick={() => fontInputRef.current?.click()}
-                >
-                  {t('assets.uploadFont')}
-                </QButton>
-              </div>
+            <div>
+              <QSectionHeading ruled>{t('assets.fontsSection')}</QSectionHeading>
+              <div className={styles.optHint}>{t('assets.fontsHint')}</div>
+            </div>
+            <div className={localStyles.uploadRow}>
+              <input
+                ref={fontInputRef}
+                type="file"
+                accept=".ttf,.otf,.ttc,.zip"
+                multiple
+                data-testid="assets-font-file"
+                style={{ display: 'none' }}
+                disabled={!engineReady}
+                onChange={(e) => {
+                  if (e.target.files && e.target.files.length > 0) {
+                    void handleFontFiles(e.target.files);
+                  }
+                  e.target.value = '';
+                }}
+              />
+              <QButton
+                variant="secondary"
+                size="sm"
+                icon={<Upload size={13} />}
+                testId="assets-upload-font"
+                disabled={!engineReady}
+                title={engineStartingTip}
+                onClick={() => fontInputRef.current?.click()}
+              >
+                {t('assets.uploadFont')}
+              </QButton>
+              <QButton
+                variant="ghost"
+                href="https://fonts.google.com/"
+                newTab
+                testId="assets-google-fonts-link"
+                title={t('assets.browseGoogleFonts')}
+                icon={<ExternalLink size={13} aria-hidden="true" />}
+              >
+                {t('assets.googleFonts')}
+              </QButton>
             </div>
 
             {quarantinedFonts.length > 0 && (
@@ -1144,20 +1139,13 @@ export function AssetsDialog() {
             )}
           </section>
 
-          <QSeparator />
-
           {/* 2. Scene-Break Ornaments */}
           <section className={styles.assetSection}>
-            <div className={styles.blockCardHeader}>
-              <div>
-                <QSectionHeading ruled icon={<Fleuron size={15} aria-hidden="true" />}>
-                  {t('assets.ornamentsSection')}
-                </QSectionHeading>
-                <div className={styles.optHint}>{t('assets.ornamentsHint')}</div>
-              </div>
+            <div>
+              <QSectionHeading ruled>{t('assets.ornamentsSection')}</QSectionHeading>
+              <div className={styles.optHint}>{t('assets.ornamentsHint')}</div>
             </div>
-
-            <div className={styles.formRow} style={{ alignItems: 'flex-end' }}>
+            <div className={localStyles.uploadRow}>
               <QInput
                 label={t('assets.ornamentNameLabel')}
                 value={ornamentId}
@@ -1260,30 +1248,13 @@ export function AssetsDialog() {
             )}
           </section>
 
-          <QSeparator />
-
           {/* 3. Woodcut Initials (A–Z) */}
           <section className={styles.assetSection}>
-            <div className={styles.blockCardHeader}>
-              <div>
-                <QSectionHeading ruled icon={<DropCap size={15} aria-hidden="true" />}>
-                  {t('assets.initialsSection')}
-                </QSectionHeading>
-                <div className={styles.optHint}>{t('assets.initialsHint')}</div>
-              </div>
-              {canTypeset && initials.length > 0 && (
-                <QButton
-                  variant={woodcutActive ? 'primary' : 'secondary'}
-                  size="xs"
-                  icon={woodcutActive ? <Check size={12} /> : undefined}
-                  onClick={() => void applyWoodcutDropCaps()}
-                >
-                  {woodcutActive ? t('assets.woodcutActive') : t('assets.enableWoodcut')}
-                </QButton>
-              )}
+            <div>
+              <QSectionHeading ruled>{t('assets.initialsSection')}</QSectionHeading>
+              <div className={styles.optHint}>{t('assets.initialsHint')}</div>
             </div>
-
-            <div className={styles.formRow} style={{ alignItems: 'flex-end' }}>
+            <div className={localStyles.uploadRow}>
               <QSelect
                 label={t('assets.initialLetter')}
                 value={initialLetter}
@@ -1342,6 +1313,16 @@ export function AssetsDialog() {
               >
                 {t('assets.bulkUploadInitials')}
               </QButton>
+              {canTypeset && initials.length > 0 && (
+                <QButton
+                  variant={woodcutActive ? 'primary' : 'secondary'}
+                  size="sm"
+                  icon={woodcutActive ? <Check size={12} /> : undefined}
+                  onClick={() => void applyWoodcutDropCaps()}
+                >
+                  {woodcutActive ? t('assets.woodcutActive') : t('assets.enableWoodcut')}
+                </QButton>
+              )}
             </div>
 
             {initials.length === 0 ? (
