@@ -238,6 +238,9 @@ export const STEPS: readonly TutorialStep[] = [
           if (s.canvasView !== 'edit') return ['view-mode-edit'];
           const first = firstChapterId(s);
           if (first === null) return [];
+          if (s.activeChapter && s.activeChapter.node_id !== first) {
+            return [`tree-node-${first}`, 'left-tab-literary', 'toggle-left-pane'];
+          }
           return [`save-block-${first}-0`, `block-card-${first}-0`];
         },
       },
@@ -396,7 +399,7 @@ export const STEPS: readonly TutorialStep[] = [
           s.volumeSettings?.imposition.sewing_marks.mode === manifest.expected.sewingMode,
         ring: (s, env) =>
           s.activeModal?.kind === 'imposeOptions'
-            ? ['select-sewing-mode']
+            ? ['select-sewing-mode', 'options-section-marks']
             : ribbonCommand(s, env, 'impose', 'ribbon-impose-options'),
       },
       {

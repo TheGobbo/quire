@@ -995,6 +995,48 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await expect(dock.getByTestId('tutorial-title')).toBeFocused();
   });
 
+  test('the guide leads back to the marked paragraph and settings after detours, and never rings its own sheet', async ({
+    page,
+  }) => {
+    await openTutorialBook(page, { width: 390, height: 844 });
+    await jumpToStep(page, 2);
+    await page.getByTestId('view-mode-edit').click();
+    const marker = page.locator('[data-testid^="block-card-"]').first();
+    await expect(marker.locator('textarea')).toHaveValue(new RegExp(MARKER_TEXT));
+    const markerId = (await marker.getAttribute('data-testid'))!;
+    await page.getByTestId('toggle-left-pane').click();
+    const chapters = page.getByRole('treeitem');
+    const chapterId = (await chapters.first().getAttribute('data-testid'))!;
+    await chapters.nth(1).click();
+    await expectRingOn(page, 'toggle-left-pane');
+    await page.getByTestId('toggle-left-pane').click();
+    await page.getByTestId('left-tab-physical').click();
+    for (const control of ['left-tab-literary', chapterId]) {
+      await expectRingOn(page, control);
+      await page.getByTestId(control).click();
+    }
+    await expectRingOn(page, markerId);
+
+    await jumpToStep(page, 5);
+    await expectRingOn(page, 'ribbon-tab-impose');
+    await page.getByTestId('ribbon-tab-impose').click();
+    await page.getByTestId('ribbon-impose-options').click();
+    await expectRingOn(page, 'select-sewing-mode');
+    await page.getByTestId('options-section-signatures').click();
+    await expectRingOn(page, 'options-section-marks');
+    await page.getByTestId('options-section-marks').click();
+    const toggle = page.getByTestId('tutorial-strip').getByTestId('tutorial-expand');
+    for (const target of ['select-sewing-mode', 'impose-options-close']) {
+      await expectRingOn(page, target);
+      await toggle.click();
+      await expect(toggle).toHaveAccessibleName('Fold tutorial');
+      await expect(page.getByTestId('tutorial-ring')).toHaveCount(0);
+      await toggle.press('Enter');
+      await expectRingOn(page, target);
+      if (target === 'select-sewing-mode') await pickOption(page, target, 'Signature centerfold');
+    }
+  });
+
   test('on a 390px phone the guide is a bottom dock, and a full-screen sheet keeps its strip at the foot', async ({
     page,
   }) => {
