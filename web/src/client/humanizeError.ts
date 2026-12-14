@@ -563,6 +563,11 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
         creep: f1(detail.creep_mm),
         margin: f1(detail.margin_inner_mm),
       });
+    case 'page_range_selection':
+      return t(detail.reordered ? 'warn.pageRangeReordered' : 'warn.pageRangeSelected', {
+        selected: fi(detail.selected_pages),
+        total: fi(detail.total_pages),
+      });
     case 'page_range_duplicates':
       return detail.sample_pages.length > 0
         ? tp('warn.pageRangeDuplicates', detail.duplicate_count, {

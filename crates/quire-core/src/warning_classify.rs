@@ -237,6 +237,11 @@ pub enum WarningDetail {
         duplicate_count: usize,
         sample_pages: Vec<usize>,
     },
+    PageRangeSelection {
+        selected_pages: usize,
+        total_pages: usize,
+        reordered: bool,
+    },
     PageRangeInvalid {
         reason: PageRangeErrorKind,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -649,6 +654,7 @@ impl WarningDetail {
             | Self::UnreadableLayoutAsset { .. }
             | Self::CreepExcessive { .. }
             | Self::PageRangeDuplicates { .. }
+            | Self::PageRangeSelection { .. }
             | Self::PageRangeInvalid { .. }
             | Self::CustomSignaturesShort { .. }
             | Self::CustomSignaturesExtra { .. }
@@ -2083,6 +2089,29 @@ impl StructuredWarning {
         )
     }
 
+    pub(crate) fn page_range_selection(
+        selected_pages: usize,
+        total_pages: usize,
+        reordered: bool,
+    ) -> Self {
+        let order = if reordered {
+            " in a different order"
+        } else {
+            ""
+        };
+        Self::new(
+            WarningCode::PageRangeApplied,
+            format!(
+                "page range selects {selected_pages} of {total_pages} source pages{order}. Clear the range to print the whole book in order"
+            ),
+            Some(WarningDetail::PageRangeSelection {
+                selected_pages,
+                total_pages,
+                reordered,
+            }),
+        )
+    }
+
     pub(crate) fn page_range_invalid(
         reason: PageRangeErrorKind,
         limit: Option<usize>,
@@ -2835,6 +2864,7 @@ mod tests {
             ("nudge_same_page_skipped", false),
             ("outer_margins_narrow", false),
             ("page_range_duplicates", false),
+            ("page_range_selection", false),
             ("page_range_invalid", false),
             ("pages_scaled_down", false),
             ("plate_caption_long", false),
@@ -2967,9 +2997,17 @@ mod tests {
                 sample_pages: vec![3, 4],
             })
         );
-        assert_eq!(dup_warns[1].code, WarningCode::CustomSignaturesMismatch);
         assert_eq!(
             dup_warns[1].detail,
+            Some(WarningDetail::PageRangeSelection {
+                selected_pages: 6,
+                total_pages: 20,
+                reordered: false,
+            })
+        );
+        assert_eq!(dup_warns[2].code, WarningCode::CustomSignaturesMismatch);
+        assert_eq!(
+            dup_warns[2].detail,
             Some(WarningDetail::CustomSignaturesShort {
                 requested_sheets: 1,
                 needed_sheets: 2,
@@ -3273,6 +3311,7 @@ mod tests {
             "nudge_same_page_skipped",
             "outer_margins_narrow",
             "page_range_duplicates",
+            "page_range_selection",
             "page_range_invalid",
             "pages_scaled_down",
             "plate_caption_long",

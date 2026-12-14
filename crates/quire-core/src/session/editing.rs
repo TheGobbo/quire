@@ -634,6 +634,7 @@ impl QuireSession {
         excluded: bool,
     ) -> Result<bool, SessionError> {
         let anchor = self.exclusions.anchors.get(&node_id).copied();
+        let was_excluded = self.exclusions.ids.contains(&node_id);
         let project = self.project_mut()?;
         let work = project
             .work()
@@ -675,6 +676,13 @@ impl QuireSession {
                 .position(|&id| id == node_id)
                 .map(|at| (book, at))
         });
+        if owner.is_none() && excluded && !was_excluded {
+            // Marking a split gap as intentional clears a project-wide
+            // omission warning even though no book's page list changes.
+            self.exclusions.exclude(node_id, None);
+            self.invalidate_compiled_all();
+            return Ok(true);
+        }
         if owner.is_some() != excluded {
             return Ok(false);
         }
@@ -740,7 +748,13 @@ impl QuireSession {
             vol.node_ids = next_ids;
             let vid = vol.id;
             self.exclusions.remove(&node_id);
-            self.invalidate_compiled_volume(vid);
+            if was_excluded {
+                self.invalidate_compiled_volume(vid);
+            } else {
+                // Assigning a previously unclaimed chapter resolves the
+                // omission in the diagnostics of every book.
+                self.invalidate_compiled_all();
+            }
         }
         // Moving a chapter can change which volume opens a Volume/Part in a neighbour.
         self.evict_changed_continuations(&continued_before);

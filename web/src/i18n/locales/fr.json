@@ -845,6 +845,8 @@
   "warn.sewingTapeIgnored": "La largeur du ruban est sans effet avec deux stations. Utilisez-en au moins trois.",
   "preflight.titleHidden": "Une page manquerait",
   "errors.pageHidden": "Une page manquerait. Vérifiez la chasse et le décalage du verso.",
+  "warn.pageRangeSelected": "La plage sélectionne {selected} pages sur {total}. Effacez-la pour imprimer tout le livre.",
+  "warn.pageRangeReordered": "La plage sélectionne {selected} pages sur {total} dans un autre ordre. Effacez-la pour imprimer tout le livre dans l’ordre.",
   "warn.sewingMarksOmitted": "Repères de couture omis. Ajustez le retrait, le nombre de stations ou la largeur du ruban pour espacer les trous.",
   "warn.pagesScaledTo": "Les pages ({page}) dépassent {cell} et ont été réduites à {pct} %.",
   "warn.pagesWillScale": "Les pages ({page}) dépassent {cell} et seront réduites pour tenir.",

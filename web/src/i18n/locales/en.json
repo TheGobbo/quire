@@ -845,6 +845,8 @@
   "warn.sewingTapeIgnored": "Tape width has no effect with two stations. Use at least three.",
   "preflight.titleHidden": "A page would be missing",
   "errors.pageHidden": "A page would be missing. Check creep and back offsets.",
+  "warn.pageRangeSelected": "The range selects {selected} of {total} pages. Clear it to print the whole book.",
+  "warn.pageRangeReordered": "The range selects {selected} of {total} pages out of order. Clear it to print the whole book in order.",
   "warn.sewingMarksOmitted": "Sewing marks omitted. Adjust the inset, station count or tape width so the holes fit.",
   "warn.pagesScaledTo": "Pages ({page}) exceed {cell} and were scaled down to {pct}%.",
   "warn.pagesWillScale": "Pages ({page}) exceed {cell} and will be scaled down to fit.",

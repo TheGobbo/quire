@@ -845,6 +845,8 @@
   "warn.sewingTapeIgnored": "El ancho de la cinta no se aplica con dos estaciones. Usa al menos tres.",
   "preflight.titleHidden": "Faltaría una página",
   "errors.pageHidden": "Faltaría una página. Comprueba la compensación y los desplazamientos del reverso.",
+  "warn.pageRangeSelected": "El intervalo selecciona {selected} de {total} páginas. Bórralo para imprimir el libro entero.",
+  "warn.pageRangeReordered": "El intervalo selecciona {selected} de {total} páginas en otro orden. Bórralo para imprimir el libro entero en orden.",
   "warn.sewingMarksOmitted": "Se omitieron las marcas de costura. Ajusta el margen, el número de estaciones o el ancho de la cinta para que quepan los orificios.",
   "warn.pagesScaledTo": "Las páginas ({page}) superan {cell} y se redujeron al {pct}%.",
   "warn.pagesWillScale": "Las páginas ({page}) superan {cell} y se reducirán para encajar.",

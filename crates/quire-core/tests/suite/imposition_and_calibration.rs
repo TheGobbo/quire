@@ -2888,4 +2888,5 @@ fn whole_leaf_leading_blanks_and_landscape_quarto_structured_core_diagnostics() 
 
 mod marks;
 mod placement;
+mod selection;
 mod units;
