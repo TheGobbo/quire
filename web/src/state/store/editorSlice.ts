@@ -390,8 +390,7 @@ export function createEditorSlice(
 
       const gen = get().projectGen;
       const prevUndoDepth = get().structure?.undo_depth ?? null;
-      const pdfImpose = { seq: null as number | null, volId: 0 };
-      const done = await h.runAction(async (client) => {
+      await h.runAction(async (client) => {
         let actionName: string;
         let scope: HistoryScope;
         let historyWarnings: readonly StructuredWarning[];
@@ -524,42 +523,7 @@ export function createEditorSlice(
             cur.triggerEditToolRescan(singleNode);
           }
         }
-        const volId = refreshed.volumeId;
-        if (get().isPdfProject) {
-          const impSeq = ++rt.imposeSeq;
-          const current = h.captureOutput();
-          const compiled =
-            get().canvasView === 'imposed'
-              ? await client.compileBook(volId, { fetchPdf: false })
-              : await client.compileBook(volId);
-          if (!current() || get().activeVolumeId !== volId || impSeq !== rt.imposeSeq) return;
-          set({
-            diagnostics: compiled.diagnostics,
-            compiledPdfBytes: compiled.pdfBytes,
-          });
-          const curState = get();
-          if (curState.canvasView === 'imposed' || curState.imposedOutput !== null) {
-            set({ compileState: 'imposing' });
-            pdfImpose.seq = impSeq;
-            pdfImpose.volId = volId;
-            const imposed = await client.imposePdf(volId);
-            if (!current() || impSeq !== rt.imposeSeq) {
-              return;
-            }
-            const dropReading = get().memoryProfile === 'low_memory';
-            set((s) => ({
-              compiledPdfBytes: dropReading ? null : s.compiledPdfBytes,
-              imposedOutput: imposed,
-              reimposeOwed: false,
-              activeSheetIndex: imposed.outputPdfPages
-                ? Math.max(0, Math.min(imposed.outputPdfPages - 1, s.activeSheetIndex))
-                : s.activeSheetIndex,
-              compileState: 'ready',
-            }));
-          } else {
-            set({ imposedOutput: null, reimposeOwed: false });
-          }
-        } else {
+        if (!get().isPdfProject) {
           // Re-read what is selected now, and drop the read once the user picks again: the pick
           // loads its own chapter.
           const snap = selection.snapshot();
@@ -600,18 +564,7 @@ export function createEditorSlice(
             deps.i18n.t(direction === 'undo' ? 'toast.undid' : 'toast.redid', { action: label }),
           );
         }
-        return true;
       });
-      // A failed PDF re-impose must not leave the Sheets card spinning on 'imposing'.
-      if (
-        done === null &&
-        pdfImpose.seq !== null &&
-        gen === get().projectGen &&
-        pdfImpose.seq === rt.imposeSeq &&
-        get().activeVolumeId === pdfImpose.volId
-      ) {
-        set({ compileState: 'error' });
-      }
     };
     const next = h.whileBooksChange(() => rt.historyChain.then(step, step));
     rt.historyChain = next.catch(() => undefined);

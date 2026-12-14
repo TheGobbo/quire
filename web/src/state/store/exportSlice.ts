@@ -13,7 +13,6 @@ import type {
 import { slugFile } from './helpers';
 import type { RuntimeHelpers } from './runtimeHelpers';
 import type {
-  SliceSet,
   StoreGet,
   StoreInternals,
   StudioActions,
@@ -31,7 +30,6 @@ export type ExportSliceActions = Pick<
 
 /** Downloads cut from the open book (archive, manuscript, preset) and applying a preset to it. */
 export function createExportSlice(
-  set: SliceSet,
   get: StoreGet,
   rt: StudioRuntime,
   deps: StudioDeps,
@@ -169,24 +167,7 @@ export function createExportSlice(
                 opts?.volumeId ?? undefined,
               );
               if (!refreshed || get().projectGen !== genAtStart) return;
-              h.scheduleDraftSnapshot(refreshed.report.title, refreshed.report.asset_bytes);
-              if (get().capabilities.can_typeset) {
-                await internals.invalidateCompiled(true);
-              } else {
-                h.invalidateOutput();
-                const current = h.captureOutput();
-                const out = await client.compileBook(refreshed.volumeId);
-                if (!current() || get().activeVolumeId !== refreshed.volumeId) {
-                  return;
-                }
-                set({
-                  diagnostics: out.diagnostics,
-                  compiledPdfBytes: out.pdfBytes,
-                  imposedOutput: null,
-                  reimposeOwed: false,
-                  compileState: 'ready',
-                });
-              }
+              if (get().capabilities.can_typeset) await internals.invalidateCompiled(true);
             }
             applied = res;
             const noteCount = countReportWarnings(res);

@@ -410,6 +410,42 @@ export function createProjectLifecycleSlice(
     return get().projectGen === nextGen;
   };
 
+  // Keep the previous sheets on screen during a PDF refresh. A failed refresh
+  // must retire them, since the history step or preset already changed the book.
+  const refreshPdfAfterWrite = async (client: QuireClient, volId: number, fromHistory: boolean) => {
+    h.invalidateOutput();
+    const seq = ++rt.imposeSeq;
+    const unchanged = h.captureOutput();
+    const current = () => unchanged() && get().activeVolumeId === volId && seq === rt.imposeSeq;
+    try {
+      const compiled = fromHistory && get().canvasView === 'imposed'
+        ? await client.compileBook(volId, { fetchPdf: false })
+        : await client.compileBook(volId);
+      if (!current()) return false;
+      const state = get();
+      const restoreSheets = fromHistory && (state.canvasView === 'imposed' || state.imposedOutput !== null);
+      if (restoreSheets) set({ compileState: 'imposing' });
+      const imposed = restoreSheets ? await client.imposePdf(volId) : null;
+      if (!current()) return false;
+      set((s) => ({
+        diagnostics: compiled.diagnostics,
+        compiledPdfBytes: imposed && s.memoryProfile === 'low_memory' ? null : compiled.pdfBytes,
+        imposedOutput: imposed,
+        reimposeOwed: false,
+        activeSheetIndex: imposed?.outputPdfPages
+          ? Math.max(0, Math.min(imposed.outputPdfPages - 1, s.activeSheetIndex))
+          : s.activeSheetIndex,
+        compileState: 'ready',
+      }));
+      return true;
+    } catch (error) {
+      if (!current()) return false;
+      void internals.invalidateCompiled(false);
+      set({ compileState: 'error' });
+      throw error;
+    }
+  };
+
   const refreshStructureAndSettings = async (
     volId?: number,
     limit = get().treeLimit,
@@ -473,6 +509,9 @@ export function createProjectLifecycleSlice(
       if (get().isPdfProject) await internals.invalidateCompiled(false);
       else selection.showForPick(refreshed.pick, { chapter: null, preview: null });
       throw error;
+    }
+    if (get().isPdfProject && !(await refreshPdfAfterWrite(client, nextVolId, !!opts?.fromHistory))) {
+      return null;
     }
     return { report, volumeId: nextVolId, nodeReplaced: refreshed.nodeReplaced };
   };

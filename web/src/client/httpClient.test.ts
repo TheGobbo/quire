@@ -1847,6 +1847,64 @@ describe('LocalHttpQuireClient', () => {
     }
   });
 
+  it.each([
+    ['typography', 'before'],
+    ['imposition direction', 'after'],
+    ['undo', 'after'],
+  ] as const)('never reuses a compile predating %s that replies %s a Sheets compile', async (edit, order) => {
+    let started!: () => void;
+    let release!: () => void;
+    const firstCompile = new Promise<void>((resolve) => { started = resolve; });
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    let revision = 1;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'DELETE') return new Response(null, { status: 204 });
+      const url = String(input);
+      if (url.includes('/api/files/')) return new Response(new Uint8Array([Number(url.split('/').at(-1))]));
+      const { id, method, params } = JSON.parse(String(init?.body));
+      if (method === 'initialize') {
+        return jsonResponse({ jsonrpc: '2.0', id, result: {} }, 200, { 'Mcp-Session-Id': 'sid' });
+      }
+      let payload = {};
+      if (params.name === 'compile_book') {
+        const skip = new Headers(init?.headers).has('X-Quire-Skip-File-Output');
+        payload = { total_pages: revision, ...(!skip && { download_url: `/api/files/${revision}` }) };
+        if (revision === 1) {
+          started();
+          await held;
+        }
+      } else {
+        revision += 1;
+      }
+      return jsonResponse({
+        jsonrpc: '2.0', id,
+        result: { content: [{ type: 'text', text: JSON.stringify(payload) }] },
+      });
+    });
+    const client = makeClient();
+    try {
+      await client.init();
+      const old = client.compileBook(1);
+      await firstCompile;
+      if (edit === 'typography') await client.setTypography(1, { font_size_pt: 12 });
+      else if (edit === 'imposition direction') await client.setImposition(1, { page_direction: 'rtl' });
+      else await client.undo();
+      if (order === 'before') {
+        release();
+        await old;
+      }
+      const sheets = await client.compileBook(1, { fetchPdf: false });
+      expect(sheets.diagnostics.total_pages).toBe(2);
+      release();
+      await old;
+      expect(await client.getCompiledPdf(1)).toEqual(new Uint8Array([2]));
+    } finally {
+      release();
+      await client.dispose();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('skips fetching revoked download_url and rejects with no_project when closeProject races with exportProjectArchive or compileBook', async () => {
     let releaseArchive!: () => void;
     let releaseCompile!: () => void;
