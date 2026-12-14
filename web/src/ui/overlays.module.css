@@ -145,6 +145,7 @@
 
 .dialogDesc {
   margin: 4px 0 0;
+  text-wrap: balance;
   font-family: var(--q-font-ui);
   font-size: var(--q-text-sm);
   font-weight: var(--q-weight-regular);
@@ -182,7 +183,7 @@
   position: absolute;
   inset-inline: 0;
   inset-block-end: 0;
-  height: 36px;
+  height: var(--q-scroll-cue-h);
   display: flex;
   align-items: flex-end;
   justify-content: center;

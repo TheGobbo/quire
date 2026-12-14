@@ -4,7 +4,7 @@ import { useAssetObjectUrl } from '@/features/useAssetObjectUrl';
 import { useI18n } from '@/i18n';
 import { suspendedModalOf } from '@/state/store/helpers';
 import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
-import { QOptionsDialog, useBlurCommitField } from '@/ui';
+import { QOptionsDialog, scrollElementIntoContainer, useBlurCommitField } from '@/ui';
 import { BookOpen, FileText, RotateCcw, StackedPages } from '@/ui/icons';
 import { buildBookOptionsSections } from './bookOptions.options';
 import {
@@ -143,12 +143,38 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
     studioCommitOpts,
   );
 
+  const [refused, setRefused] = useState<{ selector: string; parent: string } | null>(null);
   const flushAllTextDrafts = useCallback(async (): Promise<boolean> => {
-    const results = await Promise.all(
-      [sceneBreakField, tocTitleField, labelTextField, inkField].map((f) => f.commit()),
-    );
-    return results.every(Boolean);
-  }, [sceneBreakField, tocTitleField, labelTextField, inkField]);
+    const fields = [
+      [sceneBreakField, 'input-scene-break-glyph', 'select-scene-break-ornament'],
+      [tocTitleField, 'input-toc-title', 'switch-toc-enabled'],
+      [labelTextField, 'input-chapter-label-text', 'select-chapter-label-mode'],
+      [inkField, 'accent-custom-picker', 'accent-swatch-none'],
+    ] as const;
+    const results = await Promise.all(fields.map(([field]) => field.commit()));
+    const failed = fields.find((_, i) => !results[i]);
+    if (!failed) return true;
+    if (storeApi.getState().spotlight) storeApi.getState().clearSpotlight();
+    setRefused({ selector: `[data-testid="${failed[1]}"]`, parent: failed[2] });
+    return false;
+  }, [sceneBreakField, tocTitleField, labelTextField, inkField, storeApi]);
+
+  // A reply can arrive after a section switch or after its parent turned the field off.
+  useEffect(() => {
+    if (!bookOptionsOpen || !refused) return;
+    const frame = window.requestAnimationFrame(() => {
+      const dialog = document.querySelector('[data-testid="typeset-craft-dialog"]');
+      const target =
+        dialog?.querySelector<HTMLElement>(`${refused.selector}:not(:disabled)`) ??
+        dialog?.querySelector<HTMLElement>(`[data-testid="${refused.parent}"]`);
+      if (target) {
+        scrollElementIntoContainer(target.closest('[data-field]') ?? target, { block: 'center' });
+        target.focus({ preventScroll: true });
+      }
+      setRefused(null);
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [bookOptionsOpen, refused]);
 
   const cancelPendingTextDrafts = useCallback(() => {
     for (const f of [sceneBreakField, tocTitleField, labelTextField, inkField]) f.cancel();
@@ -259,7 +285,7 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
       values={formValues}
       bounds={bounds}
       onChange={handleChange}
-      revealSelector={spotlight?.selector ?? null}
+      revealSelector={refused?.selector ?? spotlight?.selector ?? null}
       onFlushDrafts={flushAllTextDrafts}
       labels={{
         showPreview: t('bookOpt.showPreview'),

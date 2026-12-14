@@ -36,6 +36,66 @@ async function expectAuditClean(page: Page) {
 }
 
 test.describe('Book Options chapter craft', () => {
+  test('a refused text draft stays visible and focused until corrected, including across section changes', async ({
+    page,
+  }) => {
+    await openStudio(page);
+    await importEpubFromWelcome(page, 'chapter-craft.epub', CRAFT_EPUB, 'Chapter Craft');
+    await page.getByTestId('ribbon-tab-typeset').click();
+    await page.getByTestId('btn-more-typeset-options').click();
+    for (const [section, field, next, valid] of [
+      ['openings', 'input-scene-break-glyph', 'pages', '* * *'],
+      ['pages', 'input-toc-title', 'heads', 'Chapters'],
+    ] as const) {
+      await openOptionsSection(page, section);
+      if (section === 'pages') await page.getByTestId('switch-toc-enabled').click();
+      const input = page.getByTestId(field);
+      const draft = valid.repeat(100);
+      await input.fill(draft);
+      await page.getByTestId(`options-section-${next}`).click();
+      await expect(input).toHaveAttribute('aria-invalid', 'true');
+      await expect(input).toBeFocused();
+      await expect(input).toBeInViewport({ ratio: 1 });
+      await page.getByTestId('book-options-close').click();
+      await expect(input).toBeFocused();
+      await expect(input).toHaveValue(draft);
+      await input.fill(valid);
+      await openOptionsSection(page, next);
+      await openOptionsSection(page, section);
+      await expect(input).toHaveValue(valid);
+      await expect(input).not.toHaveAttribute('aria-invalid', 'true');
+    }
+    await page.getByTestId('book-options-close').click();
+    await expect(page.getByTestId('typeset-craft-dialog')).toBeHidden();
+  });
+
+  test('Book Pages text fields fill their rows across desktop and phone layouts', async ({ page }) => {
+    await openStudio(page);
+    await importEpubFromWelcome(page, 'chapter-craft.epub', CRAFT_EPUB, 'Chapter Craft');
+    await page.getByTestId('ribbon-tab-edit').click();
+    await page.getByTestId('ribbon-book-pages').click();
+    const dialog = page.getByTestId('page-design-dialog');
+    const fields = dialog.getByRole('textbox');
+    for (const kind of ['title', 'epigraph']) {
+      if (kind === 'epigraph') {
+        await page.getByTestId('book-pages-add-btn').click();
+        await page.getByTestId('book-pages-add-kind-epigraph').click();
+        await page.getByTestId('book-pages-add-confirm').click();
+        await expect(page.getByTestId('page-design-added-text')).toBeVisible();
+      }
+      await expect(fields).toHaveCount(3);
+      for (const viewport of [{ width: 1366, height: 768 }, { width: 390, height: 844 }]) {
+        await page.setViewportSize(viewport);
+        await expect.poll(() => fields.evaluateAll((inputs) =>
+          inputs.filter((input) => {
+            const row = input.closest('[data-field]')!;
+            return Math.abs(row.getBoundingClientRect().width - input.getBoundingClientRect().width) > 1;
+          }).map((input) => input.getAttribute('data-testid')),
+        )).toEqual([]);
+      }
+    }
+  });
+
   test('label line, title type, accent ink, running heads, and lead-in drive the schematic preview and reset cleanly', async ({
     page,
   }) => {

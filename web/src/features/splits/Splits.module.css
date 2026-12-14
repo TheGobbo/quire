@@ -412,6 +412,7 @@
 
 /* Chapter list */
 .listWrap {
+  container-type: inline-size;
   position: relative;
   flex: 1;
   min-height: 220px;
@@ -431,7 +432,6 @@
 
 .bookRow,
 .chapterRow {
-  height: 32px;
   box-sizing: border-box;
   display: flex;
   align-items: center;
@@ -599,10 +599,6 @@
     width: 36px;
     margin-inline: -15px;
   }
-  .bookRow,
-  .chapterRow {
-    height: 42px;
-  }
   .splitSlot,
   .edgeSlot {
     width: 36px;
@@ -613,27 +609,57 @@
   .listWrap {
     min-height: 180px;
   }
-  .bookRow {
-    height: auto;
-    min-height: 36px;
-    flex-wrap: wrap;
-    row-gap: 2px;
-    padding-block: 4px;
-  }
-  .bookStats {
-    flex-shrink: 1;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
+}
+
+.bookRow[data-stacked] {
+  flex-wrap: wrap;
+  align-content: center;
+  gap: 2px 4px;
+}
+
+.bookRow[data-stacked] .bookStats {
+  order: 1;
+  flex-basis: 100%;
+  flex-wrap: wrap;
+  gap: 0 4px;
+  line-height: 14px;
+}
+
+.bookRow[data-stacked] .editInlineRow {
+  grid-template-columns: repeat(2, minmax(0, 1fr)) auto;
+  gap: 4px;
+}
+
+.bookRow[data-stacked] .editInlineInput:first-child {
+  grid-column: 1 / 3;
+}
+
+.bookRow[data-stacked] .editInlineRow > button {
+  grid-column: 3;
+  grid-row: 1 / 3;
+}
+
+@container (width < 560px) {
   .chapterRow {
     padding-inline-start: 16px;
+    gap: 4px;
   }
   .chapterGroup {
     display: none;
   }
-  .editInlineRow {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+}
+
+@container (width < 320px) {
+  .bookRow,
+  .chapterRow {
+    padding-inline: 4px;
+  }
+  .chapterPages {
+    width: auto;
+  }
+  .edgeSlot:empty,
+  .splitSlot:empty {
+    display: none;
   }
 }
 
