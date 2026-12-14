@@ -42,8 +42,16 @@ pub(crate) enum WhiteSpace {
     Collapse,
     /// `pre-line`: newlines stay, other whitespace collapses.
     PreserveBreaks,
-    /// `pre`, `pre-wrap`, `break-spaces`: newlines and spaces stay.
+    /// `pre-wrap`, `break-spaces`: newlines and spaces stay in prose.
     Preserve,
+    /// `pre` (or `<pre>`): preformatted block in the flow; newlines and spaces stay.
+    Pre,
+}
+
+impl WhiteSpace {
+    pub(crate) const fn preserves_spaces(self) -> bool {
+        matches!(self, Self::Preserve | Self::Pre)
+    }
 }
 
 /// `(cascade_order, important, value)`, where a `None` value is `inherit`.
@@ -60,6 +68,31 @@ pub(crate) struct WhiteSpaceRules {
 }
 
 impl WhiteSpaceRules {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.tags.is_empty() && self.classes.is_empty() && self.tag_classes.is_empty()
+    }
+}
+
+/// CSS `display`, reduced to whether an element generates a block-level box.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CssDisplay {
+    Block,
+    Inline,
+}
+
+/// `(cascade_order, important, value)`, where a `None` value is `inherit`.
+pub(crate) type DisplayRule = (u32, bool, Option<CssDisplay>);
+
+/// Stylesheet `display` rules for `tag`, `.class`, and `tag.class` selectors.
+#[derive(Debug, Default)]
+pub(crate) struct DisplayRules {
+    pub(crate) tags: BTreeMap<String, DisplayRule>,
+    pub(crate) classes: BTreeMap<String, DisplayRule>,
+    /// `class` -> (`tag` -> rule), as `CssRules::tag_classes`.
+    pub(crate) tag_classes: BTreeMap<String, BTreeMap<String, DisplayRule>>,
+}
+
+impl DisplayRules {
     pub(crate) fn is_empty(&self) -> bool {
         self.tags.is_empty() && self.classes.is_empty() && self.tag_classes.is_empty()
     }
@@ -241,6 +274,7 @@ pub(crate) struct CssRules {
     /// Complex rules whose subject has no class, indexed by `required_ancestor_classes[0]`.
     pub(crate) complex_by_ancestor_class: BTreeMap<u32, Vec<usize>>,
     pub(crate) white_space: WhiteSpaceRules,
+    pub(crate) display: DisplayRules,
 }
 
 impl CssRules {
@@ -355,6 +389,40 @@ impl CssRules {
         self.next_order = self.next_order.saturating_add(1);
         let rule = (self.next_order, important, val);
         let rules = &mut self.white_space;
+        let slot = match (tag, class) {
+            (Some(tag), None) => rules.tags.entry(tag),
+            (None, Some(cls)) => rules.classes.entry(cls),
+            (Some(tag), Some(cls)) => rules.tag_classes.entry(cls).or_default().entry(tag),
+            (None, None) => return,
+        };
+        match slot {
+            std::collections::btree_map::Entry::Occupied(mut existing) => {
+                if important || !existing.get().1 {
+                    existing.insert(rule);
+                }
+            }
+            std::collections::btree_map::Entry::Vacant(vacant) => {
+                if self.simple_rule_count >= MAX_SIMPLE_ALIGN_RULES {
+                    self.rule_cap_reached = true;
+                    return;
+                }
+                self.simple_rule_count += 1;
+                vacant.insert(rule);
+            }
+        }
+    }
+
+    /// Adds a `display` rule for `tag`, `.class`, or `tag.class`.
+    fn insert_display(
+        &mut self,
+        tag: Option<String>,
+        class: Option<String>,
+        val: Option<CssDisplay>,
+        important: bool,
+    ) {
+        self.next_order = self.next_order.saturating_add(1);
+        let rule = (self.next_order, important, val);
+        let rules = &mut self.display;
         let slot = match (tag, class) {
             (Some(tag), None) => rules.tags.entry(tag),
             (None, Some(cls)) => rules.classes.entry(cls),
@@ -606,7 +674,40 @@ pub(crate) fn parse_white_space_decl(declarations: &str) -> Option<(Option<White
         let val = match first_tok.as_str() {
             "normal" | "nowrap" | "initial" => Some(WhiteSpace::Collapse),
             "pre-line" => Some(WhiteSpace::PreserveBreaks),
-            "pre" | "pre-wrap" | "break-spaces" => Some(WhiteSpace::Preserve),
+            "pre-wrap" | "break-spaces" => Some(WhiteSpace::Preserve),
+            "pre" => Some(WhiteSpace::Pre),
+            "inherit" | "unset" => None,
+            _ => return None,
+        };
+        Some((val, important))
+    })
+}
+
+/// The `display` box kind a declaration list sets, with its `!important` flag.
+/// Floated elements (`float: left` / `float: right`, such as EPUB dropcaps styled with
+/// `float: left; display: block`) stay inline so they never split a word.
+pub(crate) fn parse_display_decl(declarations: &str) -> Option<(Option<CssDisplay>, bool)> {
+    let is_floated = find_decl(declarations, "float", |raw| {
+        let (first_tok, important) = decl_value_token(raw);
+        match first_tok.as_str() {
+            "left" | "right" | "inline-start" | "inline-end" => Some((true, important)),
+            "none" | "initial" | "unset" => Some((false, important)),
+            _ => None,
+        }
+    })
+    .is_some_and(|(floated, _)| floated);
+    find_decl(declarations, "display", |raw| {
+        let (first_tok, important) = decl_value_token(raw);
+        let val = match first_tok.as_str() {
+            "block" | "list-item" | "flow-root" | "flex" | "grid" | "table" => {
+                if is_floated {
+                    Some(CssDisplay::Inline)
+                } else {
+                    Some(CssDisplay::Block)
+                }
+            }
+            "inline" | "inline-block" | "inline-flex" | "inline-grid" | "inline-table"
+            | "contents" | "initial" => Some(CssDisplay::Inline),
             "inherit" | "unset" => None,
             _ => return None,
         };
@@ -744,7 +845,8 @@ pub(crate) fn parse_css_rules(
         let body = &stripped[body_start..body_end];
         let align = parse_inline_style_text_align_decl(body);
         let white_space = parse_white_space_decl(body);
-        if align.is_none() && white_space.is_none() {
+        let display = parse_display_decl(body);
+        if align.is_none() && white_space.is_none() && display.is_none() {
             continue;
         }
 
@@ -758,6 +860,13 @@ pub(crate) fn parse_css_rules(
             {
                 let class = subject.classes.first().cloned();
                 out.insert_white_space(subject.tag.clone(), class, ws, important);
+            }
+            if let Some((disp, important)) = display
+                && ancestors.is_empty()
+                && subject.classes.len() <= 1
+            {
+                let class = subject.classes.first().cloned();
+                out.insert_display(subject.tag.clone(), class, disp, important);
             }
             let Some((align_val, important)) = align else {
                 continue;

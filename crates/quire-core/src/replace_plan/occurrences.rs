@@ -182,6 +182,46 @@ fn match_occurrences(
             .map(|(oi, ni)| (oi, ni, ReplaceMatchEvidence::AmbiguousCandidate))
             .collect();
 
+        // Also surface leftover unmatched duplicate-caption figures (for example 1 old + 1 new
+        // remaining after a sibling with the same caption matched via prose anchors, or mismatched
+        // duplicate bucket sizes) when the leftover old figure carries a caption override.
+        let mut covered_old: std::collections::HashSet<usize> =
+            candidates.iter().map(|&(oi, _, _)| oi).collect();
+        let mut covered_new: std::collections::HashSet<usize> =
+            candidates.iter().map(|&(_, ni, _)| ni).collect();
+        let mut old_cap_buckets: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+        let mut new_cap_buckets: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+        for (i, occ) in old_uses.iter().enumerate() {
+            if !bij.is_old_matched(i)
+                && !covered_old.contains(&i)
+                && let Some(cap) = occ.caption.as_deref()
+            {
+                old_cap_buckets.entry(cap).or_default().push(i);
+            }
+        }
+        for (j, occ) in new_uses.iter().enumerate() {
+            if !bij.is_new_matched(j)
+                && !covered_new.contains(&j)
+                && let Some(cap) = occ.caption.as_deref()
+            {
+                new_cap_buckets.entry(cap).or_default().push(j);
+            }
+        }
+        for (cap, ois) in old_cap_buckets {
+            let Some(nis) = new_cap_buckets.get(cap) else {
+                continue;
+            };
+            let overridden: Vec<usize> = ois
+                .into_iter()
+                .filter(|&oi| ctx.overrides.contains_key(&old_uses[oi].key))
+                .collect();
+            for (oi, &ni) in overridden.into_iter().zip(nis.iter()) {
+                if covered_old.insert(oi) && covered_new.insert(ni) {
+                    candidates.push((oi, ni, ReplaceMatchEvidence::AmbiguousCandidate));
+                }
+            }
+        }
+
         let still_old: Vec<usize> = (0..old_uses.len())
             .filter(|&i| !bij.is_old_matched(i) && old_uses[i].caption.is_none())
             .collect();

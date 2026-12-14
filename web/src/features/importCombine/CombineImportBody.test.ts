@@ -30,7 +30,11 @@ describe('CombineImportBody helpers', () => {
   it('validates file count, byte budget, and rejects PDF / .quire files', () => {
     const ok = validateCombineSelection(
       [fakeFile('a.docx', 500), fakeFile('b.md', 500)],
-      { max_combine_files: 200, max_combine_input_bytes: 256 * 1024 * 1024 },
+      {
+        max_combine_files: 200,
+        max_combine_input_bytes: 256 * 1024 * 1024,
+        max_preset_json_bytes: 256 * 1024,
+      },
     );
     expect(ok.canSubmit).toBe(true);
     expect(ok.totalBytes).toBe(1000);
@@ -45,7 +49,11 @@ describe('CombineImportBody helpers', () => {
 
     const tooMany = validateCombineSelection(
       [fakeFile('1.md'), fakeFile('2.md'), fakeFile('3.md')],
-      { max_combine_files: 2, max_combine_input_bytes: 1024 * 1024 },
+      {
+        max_combine_files: 2,
+        max_combine_input_bytes: 1024 * 1024,
+        max_preset_json_bytes: 256 * 1024,
+      },
     );
     expect(tooMany.canSubmit).toBe(false);
     expect(tooMany.tooManyFiles).toBe(true);
@@ -53,6 +61,7 @@ describe('CombineImportBody helpers', () => {
     const tooBig = validateCombineSelection([fakeFile('big.docx', 2048)], {
       max_combine_files: 10,
       max_combine_input_bytes: 1024,
+      max_preset_json_bytes: 256 * 1024,
     });
     expect(tooBig.canSubmit).toBe(false);
     expect(tooBig.tooLargeBytes).toBe(true);

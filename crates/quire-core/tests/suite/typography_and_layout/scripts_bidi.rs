@@ -931,3 +931,162 @@ fn stress_run_regressions_recto_parity_warnings_arabic_dropcap_hebrew_and_delta_
         diag_ltr_in_rtl.structured_warnings
     );
 }
+
+#[test]
+fn body_font_covering_none_of_the_book_emits_structured_warning() {
+    use quire_core::diagnostics::WarningDetail;
+
+    let Some(mut fonts) = common::load_test_font() else {
+        return;
+    };
+    // Load an Arabic fallback font if present so MissingGlyphs stays empty while Liberation Serif
+    // itself covers zero Arabic characters.
+    if let Ok(bytes) = std::fs::read("/usr/share/fonts/truetype/noto/NotoNaskhArabic-Regular.ttf") {
+        fonts.add_font_bytes(bytes);
+    }
+    let library = new_library();
+    let ar_work = Work {
+        metadata: WorkMetadata {
+            title: "قصة عربية".into(),
+            authors: vec!["الكاتب".into()],
+            language: Some("ar".into()),
+            identifier: None,
+        },
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "الفصل الأول".into(),
+            blocks: vec![Block::paragraph(vec![Inline::Text(
+                "كان يا ما كان في قديم الزمان مدينة جميلة تطل على البحر.".into(),
+            )])],
+            children: Vec::new(),
+        }],
+        ..Default::default()
+    };
+    let mut book = Project::from_work(ar_work.clone()).volumes[0].clone();
+    book.layout.font_family = "Liberation Serif".into();
+    book.layout.text_direction = TextDirection::Rtl;
+    book.layout.page_direction = PageDirection::Rtl;
+    let (_, diag, _) = compile_document_with_library(
+        &ar_work,
+        &book,
+        &fonts,
+        &library,
+        &AssetStore::default(),
+        &BTreeMap::new(),
+        &book.imposition,
+    )
+    .expect("compile Arabic book with Latin body font");
+    assert!(
+        diag.structured_warnings.iter().any(|w| matches!(
+            &w.detail,
+            Some(WarningDetail::BodyFontNoCoverage { font_family })
+                if font_family == "Liberation Serif"
+        )),
+        "expected BodyFontNoCoverage warning: {:?}",
+        diag.structured_warnings
+    );
+}
+
+#[test]
+fn japanese_ruby_keeps_uniform_line_spacing_across_paragraphs() {
+    let Some(mut fonts) = common::load_test_font() else {
+        return;
+    };
+    // Ensure a CJK font is loaded when available on the host so Japanese prose wraps naturally.
+    for path in [
+        "/usr/share/fonts/opentype/noto/NotoSerifCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/noto/NotoSerifCJK-Regular.ttc",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+    ] {
+        if let Ok(bytes) = std::fs::read(path) {
+            fonts.add_font_bytes(bytes);
+            break;
+        }
+    }
+    let library = new_library();
+    let ja_work = Work {
+        metadata: WorkMetadata {
+            title: "ルビ行間検証".into(),
+            authors: vec!["著者".into()],
+            language: Some("ja".into()),
+            identifier: None,
+        },
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "一".into(),
+            blocks: vec![Block::paragraph(vec![
+                Inline::Text(
+                    "吾輩は猫である。名前はまだ無い。どこで生れたかとんと見当がつかぬ。何でも薄暗いじめじめした所でニャーニャー泣いていた事だけは記憶している。"
+                        .into(),
+                ),
+                Inline::Ruby {
+                    base: "書生".into(),
+                    annotation: "しょせい".into(),
+                },
+                Inline::Text(
+                    "という人間中で一番獰悪な種族であったそうだ。この書生というのは時々我々を捕えて煮て食うという話である。しかしその当時は何という考もなかったから別段恐しいとも思わなかった。"
+                        .into(),
+                ),
+            ])],
+            children: Vec::new(),
+        }],
+        ..Default::default()
+    };
+    let mut ja_book = Project::from_work(ja_work.clone()).volumes[0].clone();
+    ja_book.layout.include_title_page = false;
+    ja_book.layout.trim_width_mm = 115.0;
+    ja_book.layout.margin_inner_mm = 15.0;
+    ja_book.layout.margin_outer_mm = 15.0;
+    ja_book.layout.font_size_pt = 10.5;
+    ja_book.layout.leading_pt = 16.0;
+    let (doc, _, _) = compile_document_with_library(
+        &ja_work,
+        &ja_book,
+        &fonts,
+        &library,
+        &AssetStore::default(),
+        &BTreeMap::new(),
+        &ja_book.imposition,
+    )
+    .expect("compile multi-line Japanese ruby document");
+    let lines = common::extract_frame_lines(&doc.pages()[0].frame, 60.0, 500.0);
+    let rt = lines
+        .iter()
+        .find(|l| l.text.contains("しょせい"))
+        .expect("ruby annotation present");
+    let base_line = lines
+        .iter()
+        .find(|l| l.text.contains("書生") && !l.text.contains("しょせい"))
+        .expect("ruby base line present");
+    assert!(
+        rt.y_pt < base_line.y_pt,
+        "furigana must sit above its base (rt_y={:.2}, base_y={:.2})",
+        rt.y_pt,
+        base_line.y_pt
+    );
+
+    // Filter out the furigana line itself and the chapter heading to compare body baselines.
+    let mut body_ys: Vec<f64> = lines
+        .iter()
+        .filter(|l| {
+            !l.text.contains("しょせい") && l.text.trim() != "一" && l.text.chars().count() >= 5
+        })
+        .map(|l| l.y_pt)
+        .collect();
+    body_ys.sort_by(|a, b| a.total_cmp(b));
+    body_ys.dedup_by(|a, b| (*a - *b).abs() < 1.0);
+    assert!(
+        body_ys.len() >= 4,
+        "expected at least 4 body lines around ruby, got {lines:#?}"
+    );
+    for pair in body_ys.windows(2) {
+        let pitch = pair[1] - pair[0];
+        assert!(
+            (pitch - ja_book.layout.leading_pt).abs() < 0.35,
+            "ruby inflated line pitch: got {pitch:.2}pt vs expected {:.2}pt across baselines {body_ys:?}",
+            ja_book.layout.leading_pt
+        );
+    }
+}

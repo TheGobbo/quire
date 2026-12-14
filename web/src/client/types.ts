@@ -22,6 +22,7 @@ import type {
   LiteraryMergeReport,
   LiterarySplitReport,
   ManuscriptExportReport,
+  MarkupErrorDetail,
   MemoryProfile,
   NodeId,
   NodeKind,
@@ -154,6 +155,7 @@ export type {
   MarkLineStyle,
   MarkTone,
   ManuscriptExportReport,
+  MarkupErrorDetail,
   MemoryProfile,
   NodeId,
   NodeKind,
@@ -223,6 +225,7 @@ export type {
   SourceWritingMode,
   SpecialPageKind,
   SpecialPageMarker,
+  SplitChapterUnavailableReason,
   SplitPreviewReport,
   SplitSuggestion,
   SplitSuggestionVolume,
@@ -469,8 +472,63 @@ export function parseErrorDetail(value: unknown): QuireErrorDetail {
       max_words: o.max_words,
       max_pages: o.max_pages,
     };
+    if (isNum(o.table_cells)) out.oversize.table_cells = o.table_cells;
+    if (isNum(o.max_table_cells)) out.oversize.max_table_cells = o.max_table_cells;
   }
+  const m = parseMarkupErrorDetail(v.markup);
+  if (m) out.markup = m;
   return out;
+}
+
+function parseMarkupErrorDetail(value: unknown): MarkupErrorDetail | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const m = value as Record<string, unknown>;
+  const kind = m.kind;
+  if (typeof kind !== 'string') return undefined;
+  const str = (k: string) => (typeof m[k] === 'string' ? (m[k] as string) : null);
+  switch (kind) {
+    case 'unsupported_alias': {
+      const tag = str('tag');
+      const canonical = str('canonical');
+      return tag !== null && canonical !== null ? { kind, tag, canonical } : undefined;
+    }
+    case 'unsupported_tag':
+    case 'tag_attributes':
+    case 'unexpected_close':
+    case 'self_closing':
+    case 'empty_tag':
+    case 'nested_in_plain_tag':
+    case 'malformed_close': {
+      const tag = str('tag');
+      return tag !== null ? { kind, tag } : undefined;
+    }
+    case 'mismatched_close': {
+      const found = str('found');
+      const expected = str('expected');
+      return found !== null && expected !== null ? { kind, found, expected } : undefined;
+    }
+    case 'unclosed_tag': {
+      const tag = str('tag');
+      const expected = str('expected');
+      return tag !== null && expected !== null ? { kind, tag, expected } : undefined;
+    }
+    case 'invalid_entity': {
+      const entity = str('entity');
+      return entity !== null ? { kind, entity } : undefined;
+    }
+    case 'nesting_too_deep':
+      return isNum(m.max) ? { kind, max: m.max } : undefined;
+    case 'closing_br':
+    case 'nested_footnote':
+    case 'rt_outside_ruby':
+    case 'ruby_format':
+    case 'unescaped_lt':
+    case 'too_large':
+    case 'nul_byte':
+      return { kind };
+    default:
+      return undefined;
+  }
 }
 
 export interface RuntimeInfo {

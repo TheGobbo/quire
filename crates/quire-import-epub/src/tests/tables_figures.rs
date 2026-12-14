@@ -1081,3 +1081,136 @@ fn block_boundaries_in_cells_captions_and_items_separate_words() {
         }
     }
 }
+
+#[test]
+fn h6_figure_captions_figcaption_breaks_block_spans_and_paragraph_image_order() {
+    let png_bytes: &[u8] = &[
+        0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, b'I', b'H', b'D',
+        b'R', 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90,
+        0x77, 0x53, 0xDE,
+    ];
+    let png = base64::engine::general_purpose::STANDARD.encode(png_bytes);
+    let img = format!(r#"<img src="data:image/png;base64,{png}" alt="diagram"/>"#);
+
+    // 1. O'Reilly-style `<h6>` figure captions (inside `<figure>`, `<div class="informalfigure">`,
+    //    `<h6 class="figure-title">`, and bare `Figure N` `<h6>` right after an image) attach as
+    //    figure captions with zero sticky `Block::Heading { level: 6 }`, while ordinary `<h6>` stays
+    //    a heading.
+    let fig_body = format!(
+        r#"
+        <figure>{img}<h6>Figure 1-1. Services overview</h6></figure>
+        <div class="informalfigure">{img}<h6>Fig. 2. Queue layout</h6></div>
+        <p>{img}</p><h6 class="figure-title">Standalone pipeline</h6>
+        <p>{img}</p><h6>Figure 3-1. Bare caption</h6>
+        <h6>Ordinary subheading</h6>
+        "#
+    );
+    let fig_blocks = import_chapter_blocks(&fig_body);
+    let captions: Vec<Option<&str>> = fig_blocks
+        .iter()
+        .filter_map(|b| match b {
+            Block::Image { caption, .. } => Some(caption.as_deref()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        captions,
+        vec![
+            Some("Figure 1-1. Services overview"),
+            Some("Fig. 2. Queue layout"),
+            Some("Standalone pipeline"),
+            Some("Figure 3-1. Bare caption"),
+        ]
+    );
+    let h6_titles: Vec<String> = fig_blocks
+        .iter()
+        .filter_map(|b| match b {
+            Block::Heading { level: 6, .. } => Some(b.plain_text()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(h6_titles, vec!["Ordinary subheading"]);
+
+    // 2. `<figcaption>` preserves `<br/>` and CSS `white-space: pre-line` line breaks.
+    let cap_body = format!(
+        r#"
+        <figure>{img}<figcaption>Line one<br/>Line two</figcaption></figure>
+        <figure>{img}<figcaption style="white-space: pre-line">Alpha
+Beta</figcaption></figure>
+        "#
+    );
+    let cap_blocks = import_chapter_blocks(&cap_body);
+    let cap_texts: Vec<Option<&str>> = cap_blocks
+        .iter()
+        .filter_map(|b| match b {
+            Block::Image { caption, .. } => Some(caption.as_deref()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        cap_texts,
+        vec![Some("Line one\nLine two"), Some("Alpha\nBeta")]
+    );
+
+    // 3. CSS `display: block` on `<span>` (inline style or stylesheet rule) separates words around
+    //    it cleanly, while floated dropcap spans (`float: left; display: block`) do not split words.
+    let css = ".blk { display: block; } .drop { float: left; display: block; }";
+    let span_html = r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Spans</title><link rel="stylesheet" href="s.css"/></head><body>
+        <p>The <span style="display: block">reefs</span>and shores</p>
+        <p>coral<span class="blk">reefs</span>and</p>
+        <p><span style="float: left; display: block">T</span>he reef</p>
+        <p><span class="drop">A</span>nother dropcap</p>
+    </body></html>"#;
+    let opf = br#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Spans</dc:title></metadata><manifest><item id="s" href="s.css" media-type="text/css"/><item id="c" href="c.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c"/></spine></package>"#;
+    let span_work = EpubImporter
+        .import(&build_epub(&[
+            ("OEBPS/content.opf", opf),
+            ("OEBPS/s.css", css.as_bytes()),
+            ("OEBPS/c.xhtml", span_html.as_bytes()),
+        ]))
+        .expect("import display-block spans");
+    assert_eq!(
+        block_texts(&span_work.tree[0].blocks),
+        vec![
+            "The reefs and shores",
+            "coral reefs and",
+            "The reef",
+            "Another dropcap",
+        ]
+    );
+
+    // 4. Paragraphs holding images before text, after `<br/>`, or with `display: block` preserve
+    //    document order instead of deferring the image after the text that follows it.
+    let order_body = format!(
+        r#"
+        <p>{img}After leading image</p>
+        <p>{img}<br/>After break image</p>
+        <p>Before break<br/>{img}<br/>After middle image</p>
+        <p>Before block<span style="display: block">{img}</span>After block image</p>
+        "#
+    );
+    let order_blocks = import_chapter_blocks(&order_body);
+    let kinds: Vec<String> = order_blocks
+        .iter()
+        .map(|b| match b {
+            Block::Image { .. } => "IMG".to_string(),
+            Block::Paragraph { .. } => format!("P:{}", b.plain_text()),
+            other => format!("OTHER:{other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        vec![
+            "IMG",
+            "P:After leading image",
+            "IMG",
+            "P:After break image",
+            "P:Before break",
+            "IMG",
+            "P:After middle image",
+            "P:Before block",
+            "IMG",
+            "P:After block image",
+        ]
+    );
+}

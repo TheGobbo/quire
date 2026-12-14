@@ -3,7 +3,7 @@
 //! which kind the target declares. The built document stays in the cross-file cache, so its
 //! spine turn does not build it again.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
 use quire_core::importer::ImportError;
 use quire_core::importer::budget::ImportContentBudget;
@@ -29,7 +29,7 @@ pub(crate) struct AnchorFacts {
 #[derive(Debug, Default)]
 pub(crate) struct ScannedAnchors {
     /// The requested ids found in the document.
-    pub(crate) anchors: HashMap<String, AnchorFacts>,
+    pub(crate) anchors: BTreeMap<String, AnchorFacts>,
     /// The kind declared by the elements around the document's first content.
     pub(crate) opening_kind: Option<NodeKind>,
     /// Direct body text items in the whole document.

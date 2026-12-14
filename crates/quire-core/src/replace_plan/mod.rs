@@ -566,3 +566,476 @@ pub(crate) fn block_prose_text(block: &Block) -> String {
         _ => block.plain_text(),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{
+        AssetStore, ChapterOverride, Inline, NodeId, NodeKind, SourceFormat, WorkMetadata,
+    };
+
+    fn para(text: &str) -> Block {
+        Block::paragraph(vec![Inline::Text(text.to_string())])
+    }
+
+    fn leaf(id: u32, title: &str, blocks: Vec<Block>) -> LiteraryNode {
+        LiteraryNode {
+            id: NodeId(id),
+            kind: NodeKind::Chapter,
+            title: title.to_string(),
+            blocks,
+            children: Vec::new(),
+        }
+    }
+
+    fn plan(
+        project: &Project,
+        incoming: Work,
+        options: ReplaceManuscriptStageOptions,
+    ) -> (StagedReplacePlan, ReplaceManuscriptStageReport) {
+        let old_work = project.work().expect("literary work");
+        build_replace_plan(
+            project,
+            old_work,
+            incoming,
+            ReplacePlanRequest {
+                stage_id: "stage-test".into(),
+                state_version: 1,
+                source_digest: "deadbeef".into(),
+                options,
+                referenced_font_bytes: 0,
+                max_undo_asset_bytes: 64 * 1024 * 1024,
+            },
+        )
+        .expect("build replace plan")
+    }
+
+    #[test]
+    fn title_only_prose_similarity_handles_unspaced_thai_and_short_chapters_with_shared_footer() {
+        const FOOTER: &str = "Published under serial rights notice copyright twenty twenty six all editions reserved by the press house.";
+
+        // 1. Short chapter rewritten under the same title with a long shared footer must go to TitleOnly review.
+        let old_work = Work {
+            metadata: WorkMetadata {
+                title: "Footer Test".into(),
+                ..Default::default()
+            },
+            tree: vec![
+                leaf(
+                    1,
+                    "Alpha",
+                    vec![para("Short opening scene at the harbor."), para(FOOTER)],
+                ),
+                leaf(
+                    2,
+                    "Beta",
+                    vec![
+                        para("Second chapter walks inland through cedar trees."),
+                        para(FOOTER),
+                    ],
+                ),
+            ],
+            next_node_id: Some(3),
+            ..Default::default()
+        };
+        let mut proj = Project::from_work(old_work);
+        proj.custom_assets.insert(
+            "initials/A.svg",
+            "image/svg+xml",
+            b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><rect width='10' height='10'/></svg>".to_vec(),
+        );
+        proj.volumes[0].layout.chapter_overrides.insert(
+            NodeId(1),
+            ChapterOverride {
+                drop_cap_asset: Some(AssetId("initials/A.svg".into())),
+                ..Default::default()
+            },
+        );
+        let inc_rewritten = Work {
+            metadata: WorkMetadata {
+                title: "Footer Test".into(),
+                ..Default::default()
+            },
+            tree: vec![
+                leaf(
+                    10,
+                    "Alpha",
+                    vec![
+                        para("Completely different winter cabin dialogue."),
+                        para(FOOTER),
+                    ],
+                ),
+                leaf(
+                    11,
+                    "Beta",
+                    vec![
+                        para("Second chapter walks inland through cedar trees."),
+                        para(FOOTER),
+                    ],
+                ),
+            ],
+            ..Default::default()
+        };
+        let (_, report) = plan(
+            &proj,
+            inc_rewritten,
+            ReplaceManuscriptStageOptions::default(),
+        );
+        assert_eq!(report.review_rows.len(), 1, "{:?}", report.review_rows);
+        assert_eq!(
+            report.review_rows[0].evidence,
+            ReplaceMatchEvidence::TitleOnly
+        );
+        assert_eq!(report.chapter_overrides_migrated, 0);
+
+        // 2. Unspaced Thai script: light edit auto-matches; full rewrite goes to TitleOnly review.
+        let thai_orig = "การเดินทางในยามเช้าผ่านป่าสนและลำธารใสเย็นอย่างสงบเงียบในฤดูหนาวของภาคเหนือ";
+        let thai_edit = "การเดินทางในยามเช้าผ่านป่าสนและลำธารใสเย็นอย่างสงบเงียบในฤดูฝนของภาคเหนือ";
+        let thai_rewritten = "เรือสำเภาแล่นออกจากท่าเรือใหญ่กลางพายุฝนฟ้าคะนองมุ่งสู่เกาะห่างไกลโพ้นทะเล";
+        let old_thai = Work {
+            metadata: WorkMetadata {
+                title: "Thai Book".into(),
+                ..Default::default()
+            },
+            tree: vec![
+                leaf(1, "บทที่ ๑", vec![para(thai_orig)]),
+                leaf(2, "บทที่ ๒", vec![para("เนื้อหาบทที่สองไม่เปลี่ยนแปลงเพื่อยึดตำแหน่ง")]),
+            ],
+            next_node_id: Some(3),
+            ..Default::default()
+        };
+        let mut proj_thai = Project::from_work(old_thai);
+        proj_thai.custom_assets.insert(
+            "initials/T.svg",
+            "image/svg+xml",
+            b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><rect width='10' height='10'/></svg>".to_vec(),
+        );
+        proj_thai.volumes[0].layout.chapter_overrides.insert(
+            NodeId(1),
+            ChapterOverride {
+                drop_cap_asset: Some(AssetId("initials/T.svg".into())),
+                ..Default::default()
+            },
+        );
+        let inc_thai_edit = Work {
+            tree: vec![
+                leaf(10, "บทที่ ๑", vec![para(thai_edit)]),
+                leaf(11, "บทที่ ๒", vec![para("เนื้อหาบทที่สองไม่เปลี่ยนแปลงเพื่อยึดตำแหน่ง")]),
+            ],
+            ..Default::default()
+        };
+        let (_, edit_rep) = plan(
+            &proj_thai,
+            inc_thai_edit,
+            ReplaceManuscriptStageOptions::default(),
+        );
+        assert!(
+            edit_rep.review_rows.is_empty(),
+            "lightly edited unspaced Thai chapter must auto-match: {:?}",
+            edit_rep.review_rows
+        );
+        assert_eq!(edit_rep.chapter_overrides_migrated, 1);
+
+        let inc_thai_rewritten = Work {
+            tree: vec![
+                leaf(10, "บทที่ ๑", vec![para(thai_rewritten)]),
+                leaf(11, "บทที่ ๒", vec![para("เนื้อหาบทที่สองไม่เปลี่ยนแปลงเพื่อยึดตำแหน่ง")]),
+            ],
+            ..Default::default()
+        };
+        let (_, rew_rep) = plan(
+            &proj_thai,
+            inc_thai_rewritten,
+            ReplaceManuscriptStageOptions::default(),
+        );
+        assert_eq!(rew_rep.review_rows.len(), 1);
+        assert_eq!(
+            rew_rep.review_rows[0].evidence,
+            ReplaceMatchEvidence::TitleOnly
+        );
+    }
+
+    #[test]
+    fn lost_user_chapter_and_part_renames_are_reported_on_reimport() {
+        let old_work = Work {
+            metadata: WorkMetadata {
+                title: "Renamed Book".into(),
+                ..Default::default()
+            },
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Part,
+                title: "User Renamed Part".into(),
+                blocks: Vec::new(),
+                children: vec![leaf(
+                    2,
+                    "User Renamed Chapter",
+                    vec![para("Stable body prose.")],
+                )],
+            }],
+            next_node_id: Some(3),
+            ..Default::default()
+        };
+        let proj = Project::from_work(old_work);
+        let inc_same = Work {
+            metadata: WorkMetadata {
+                title: "Renamed Book".into(),
+                ..Default::default()
+            },
+            tree: vec![LiteraryNode {
+                id: NodeId(10),
+                kind: NodeKind::Part,
+                title: "Original Part".into(),
+                blocks: Vec::new(),
+                children: vec![leaf(
+                    11,
+                    "Original Chapter",
+                    vec![para("Stable body prose.")],
+                )],
+            }],
+            ..Default::default()
+        };
+        let (_, report) = plan(&proj, inc_same, ReplaceManuscriptStageOptions::default());
+        assert!(
+            report
+                .lost_user_renames_or_exclusions
+                .contains(&"User Renamed Part".to_string()),
+            "expected lost Part rename in {:?}",
+            report.lost_user_renames_or_exclusions
+        );
+        assert!(
+            report
+                .lost_user_renames_or_exclusions
+                .contains(&"User Renamed Chapter".to_string()),
+            "expected lost Chapter rename in {:?}",
+            report.lost_user_renames_or_exclusions
+        );
+    }
+
+    #[test]
+    fn leftover_duplicate_caption_figure_with_override_surfaces_as_review_row() {
+        let img_bytes =
+            b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><circle r='4'/></svg>"
+                .to_vec();
+        let mut old_assets = AssetStore::default();
+        old_assets.insert("fig.svg", "image/svg+xml", img_bytes.clone());
+        let old_work = Work {
+            tree: vec![leaf(
+                1,
+                "Maps",
+                vec![
+                    para("Anchor paragraph one."),
+                    Block::Image {
+                        asset_id: AssetId("fig.svg".into()),
+                        alt: String::new(),
+                        caption: Some("Map".into()),
+                    },
+                    para("Old prose around second map."),
+                    Block::Image {
+                        asset_id: AssetId("fig.svg".into()),
+                        alt: String::new(),
+                        caption: Some("Map".into()),
+                    },
+                ],
+            )],
+            assets: old_assets,
+            next_node_id: Some(2),
+            ..Default::default()
+        };
+        let mut proj = Project::from_work(old_work);
+        let mut spec = ImageSpec::default();
+        spec.occurrence_caption_overrides
+            .insert("1:3".into(), "Edited second map caption".into());
+        proj.image_overrides.insert(AssetId("fig.svg".into()), spec);
+
+        // First "Map" matches by prev_anchor ("Anchor paragraph one."); second "Map" has edited
+        // surrounding prose, leaving 1 old + 1 new duplicate-caption figure.
+        let mut inc_assets = AssetStore::default();
+        inc_assets.insert("fig.svg", "image/svg+xml", img_bytes);
+        let inc_work = Work {
+            tree: vec![leaf(
+                10,
+                "Maps",
+                vec![
+                    para("Anchor paragraph one."),
+                    Block::Image {
+                        asset_id: AssetId("fig.svg".into()),
+                        alt: String::new(),
+                        caption: Some("Map".into()),
+                    },
+                    para("Rewritten prose before second map."),
+                    Block::Image {
+                        asset_id: AssetId("fig.svg".into()),
+                        alt: String::new(),
+                        caption: Some("Map".into()),
+                    },
+                ],
+            )],
+            assets: inc_assets,
+            ..Default::default()
+        };
+        let (_, report) = plan(
+            &proj,
+            inc_work.clone(),
+            ReplaceManuscriptStageOptions::default(),
+        );
+        let fig_rows: Vec<_> = report
+            .review_rows
+            .iter()
+            .filter(|r| r.kind == ReplaceMatchReviewKind::FigureCaptionOverride)
+            .collect();
+        assert_eq!(fig_rows.len(), 1, "{:?}", report.review_rows);
+        assert_eq!(
+            fig_rows[0].evidence,
+            ReplaceMatchEvidence::AmbiguousCandidate
+        );
+        assert_eq!(fig_rows[0].decision, ReplaceMatchDecision::Drop);
+
+        let mut keep_opts = ReplaceManuscriptStageOptions::default();
+        keep_opts
+            .match_overrides
+            .insert(fig_rows[0].row_id.clone(), ReplaceMatchDecision::Keep);
+        let (kept_plan, _) = plan(&proj, inc_work, keep_opts);
+        assert_eq!(
+            kept_plan.planned_image_overrides[&AssetId("fig.svg".into())]
+                .occurrence_caption_overrides
+                .get("1:3")
+                .map(String::as_str),
+            Some("Edited second map caption")
+        );
+    }
+
+    #[test]
+    fn regrouped_part_divider_art_follows_majority_of_matched_chapters() {
+        let old_work = Work {
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Part,
+                title: String::new(),
+                blocks: Vec::new(),
+                children: vec![
+                    leaf(2, "Ch 1", vec![para("Unique chapter one prose.")]),
+                    leaf(3, "Ch 2", vec![para("Unique chapter two prose.")]),
+                    leaf(4, "Ch 3", vec![para("Unique chapter three prose.")]),
+                    leaf(5, "Ch 4", vec![para("Unique chapter four prose.")]),
+                ],
+            }],
+            next_node_id: Some(6),
+            ..Default::default()
+        };
+        let mut proj = Project::from_work(old_work);
+        proj.custom_assets.insert(
+            "dividers/p.svg",
+            "image/svg+xml",
+            b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><rect width='10' height='10'/></svg>".to_vec(),
+        );
+        proj.volumes[0]
+            .layout
+            .divider_page_assets
+            .insert(NodeId(1), AssetId("dividers/p.svg".into()));
+
+        // Ch 1 moves to the first untitled Part; Ch 2, 3, 4 (3 of 4!) move to the second untitled Part.
+        let inc_work = Work {
+            tree: vec![
+                LiteraryNode {
+                    id: NodeId(10),
+                    kind: NodeKind::Part,
+                    title: String::new(),
+                    blocks: Vec::new(),
+                    children: vec![leaf(11, "Ch 1", vec![para("Unique chapter one prose.")])],
+                },
+                LiteraryNode {
+                    id: NodeId(20),
+                    kind: NodeKind::Part,
+                    title: String::new(),
+                    blocks: Vec::new(),
+                    children: vec![
+                        leaf(21, "Ch 2", vec![para("Unique chapter two prose.")]),
+                        leaf(22, "Ch 3", vec![para("Unique chapter three prose.")]),
+                        leaf(23, "Ch 4", vec![para("Unique chapter four prose.")]),
+                    ],
+                },
+            ],
+            ..Default::default()
+        };
+        let (staged, report) = plan(&proj, inc_work, ReplaceManuscriptStageOptions::default());
+        assert_eq!(report.divider_overrides_migrated, 1);
+        assert_eq!(
+            staged.incoming_work.tree[1].id,
+            NodeId(1),
+            "majority part (3 chapters) must inherit original Part NodeId(1) and its divider art"
+        );
+        assert_ne!(staged.incoming_work.tree[0].id, NodeId(1));
+    }
+
+    #[test]
+    fn docx_auto_numbered_media_with_differing_bytes_surfaces_review_row_instead_of_silent_pair() {
+        const IMG_A: &[u8] =
+            b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><circle r='1'/></svg>";
+        const IMG_B: &[u8] =
+            b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><rect width='8' height='8'/></svg>";
+
+        let mut old_assets = AssetStore::default();
+        old_assets.insert("word/media/image1.svg", "image/svg+xml", IMG_A.to_vec());
+        let old_work = Work {
+            tree: vec![leaf(
+                1,
+                "Chapter 1",
+                vec![Block::Image {
+                    asset_id: AssetId("word/media/image1.svg".into()),
+                    alt: String::new(),
+                    caption: None,
+                }],
+            )],
+            assets: old_assets,
+            source_format: Some(SourceFormat::Docx),
+            next_node_id: Some(2),
+            ..Default::default()
+        };
+        let mut proj = Project::from_work(old_work);
+        proj.image_overrides.insert(
+            AssetId("word/media/image1.svg".into()),
+            ImageSpec {
+                grayscale: true,
+                ..Default::default()
+            },
+        );
+
+        let mut inc_assets = AssetStore::default();
+        inc_assets.insert("word/media/image1.svg", "image/svg+xml", IMG_B.to_vec());
+        let inc_work = Work {
+            tree: vec![leaf(
+                10,
+                "Chapter 1",
+                vec![Block::Image {
+                    asset_id: AssetId("word/media/image1.svg".into()),
+                    alt: String::new(),
+                    caption: None,
+                }],
+            )],
+            assets: inc_assets,
+            source_format: Some(SourceFormat::Docx),
+            ..Default::default()
+        };
+        let (drop_plan, drop_rep) = plan(
+            &proj,
+            inc_work.clone(),
+            ReplaceManuscriptStageOptions::default(),
+        );
+        assert_eq!(drop_rep.review_rows.len(), 1, "{:?}", drop_rep.review_rows);
+        assert!(drop_rep.review_rows[0].row_id.starts_with("asset:"));
+        assert_eq!(drop_rep.review_rows[0].decision, ReplaceMatchDecision::Drop);
+        assert!(drop_plan.planned_image_overrides.is_empty());
+
+        let mut keep_opts = ReplaceManuscriptStageOptions::default();
+        keep_opts.match_overrides.insert(
+            drop_rep.review_rows[0].row_id.clone(),
+            ReplaceMatchDecision::Keep,
+        );
+        let (keep_plan, keep_rep) = plan(&proj, inc_work, keep_opts);
+        assert_eq!(keep_rep.images_preserved_overrides, 1);
+        assert!(
+            keep_plan.planned_image_overrides[&AssetId("word/media/image1.svg".into())].grayscale
+        );
+    }
+}

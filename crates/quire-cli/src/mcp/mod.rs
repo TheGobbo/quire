@@ -17,7 +17,8 @@ use serde_json::{Value, json};
 
 use quire_core::command::{CoreCommand, CoreOutput};
 use quire_core::error::{
-    ErrorCode, ErrorReason, OversizeErrorDetails, RangeViolation, SessionError, StructuredError,
+    ErrorCode, ErrorReason, MarkupErrorDetail, OversizeErrorDetails, RangeViolation, SessionError,
+    StructuredError,
 };
 use quire_core::model::QUIRE_VERSION;
 use quire_core::session::QuireSession;
@@ -106,6 +107,8 @@ pub(crate) struct McpStructuredError {
     pub limit: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub volume_id: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub markup: Option<MarkupErrorDetail>,
 }
 
 /// Tool failure reported to the MCP client. The structured error is not optional, so every
@@ -131,6 +134,7 @@ impl McpToolError {
                 range: se.range,
                 limit: se.limit,
                 volume_id: se.volume_id,
+                markup: se.markup,
             }),
         }
     }
@@ -146,6 +150,7 @@ impl McpToolError {
                 range: None,
                 limit: None,
                 volume_id: None,
+                markup: None,
             }),
         }
     }

@@ -801,8 +801,9 @@ fn epub_definition_list_separates_dt_and_dd_blocks_and_tolerates_trailing_bytes(
 fn untitled_sections_get_numbers_sibling_fragments_split_and_consumed_endnotes_drop() {
     use quire_core::model::NodeKind;
 
-    // A Pandoc EPUB with `<title>ch001.xhtml</title>` and an empty `<h1></h1>` gets numbered
-    // `"Chapter N"` titles and an import warning, never titles taken from file names.
+    // A Pandoc EPUB with `<title>ch001.xhtml</title>` and an empty `<h1></h1>` leaves chapter
+    // titles empty (`""`) per DA-12 and emits a typed untitled-headings warning instead of
+    // storing synthesized English `"Chapter N"` titles or internal filenames.
     let untitled_opf = br#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/opf/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Untitled</dc:title><dc:language>en</dc:language></metadata><manifest><item id="c1" href="ch001.xhtml" media-type="application/xhtml+xml"/><item id="c2" href="ch002.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/><itemref idref="c2"/></spine></package>"#;
     let c1 = br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>ch001.xhtml</title></head><body><h1></h1><p>Emma Woodhouse.</p></body></html>"#;
     let c2 = br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>ch002.xhtml</title></head><body><h1></h1><p>Mr Knightley.</p></body></html>"#;
@@ -819,12 +820,20 @@ fn untitled_sections_get_numbers_sibling_fragments_split_and_consumed_endnotes_d
         .iter()
         .map(|n| n.title.as_str())
         .collect();
-    assert_eq!(untitled_titles, vec!["Chapter 1", "Chapter 2"]);
+    assert_eq!(untitled_titles, vec!["", ""]);
+    assert_eq!(
+        untitled_work
+            .structure_decision
+            .as_ref()
+            .unwrap()
+            .untitled_chapters,
+        2
+    );
     assert!(
         untitled_work
             .import_warnings
             .iter()
-            .any(|w| w.contains("empty headings")),
+            .any(|w| w.contains("empty heading")),
         "{:?}",
         untitled_work.import_warnings
     );
@@ -880,7 +889,7 @@ fn untitled_sections_get_numbers_sibling_fragments_split_and_consumed_endnotes_d
     );
 
     // Untitled EPUB frontmatter, backmatter, and Part sections preserve their structural
-    // NodeKind and must NOT bump the `"Chapter N"` counter or get misclassified as chapters.
+    // NodeKind and stay untitled (`""`) without fabricating `"Chapter N"` or raw file stems.
     let kinds_opf = br#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Kinds</dc:title><dc:language>en</dc:language></metadata><manifest><item id="fm" href="s01.xhtml" media-type="application/xhtml+xml"/><item id="pt" href="s02.xhtml" media-type="application/xhtml+xml"/><item id="ch" href="s03.xhtml" media-type="application/xhtml+xml"/><item id="bm" href="s04.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="fm"/><itemref idref="pt"/><itemref idref="ch"/><itemref idref="bm"/></spine></package>"#;
     let kinds_fm = br#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>s01.xhtml</title></head><body epub:type="frontmatter"><p>Dedication text.</p></body></html>"#;
     let kinds_pt = br#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>s02.xhtml</title></head><body epub:type="part"><h1></h1><p>Part intro.</p></body></html>"#;
@@ -904,12 +913,16 @@ fn untitled_sections_get_numbers_sibling_fragments_split_and_consumed_endnotes_d
     assert_eq!(
         kinds_summary,
         vec![
-            (NodeKind::FrontMatter, "s01"),
-            (NodeKind::Part, "s02"),
-            (NodeKind::Chapter, "Chapter 1"),
-            (NodeKind::BackMatter, "s04"),
+            (NodeKind::FrontMatter, ""),
+            (NodeKind::Part, ""),
+            (NodeKind::Chapter, ""),
+            (NodeKind::BackMatter, ""),
         ]
     );
+    let kinds_decision = kinds_work.structure_decision.as_ref().unwrap();
+    assert_eq!(kinds_decision.untitled_chapters, 1);
+    assert_eq!(kinds_decision.untitled_parts, 1);
+    assert_eq!(kinds_decision.chapter_count, 1);
 }
 
 #[test]
@@ -1072,4 +1085,206 @@ fn spine_items_missing_from_the_manifest_are_skipped_with_one_warning_each() {
             Err(quire_core::importer::ImportError::NoContent(_))
         ));
     }
+}
+
+#[test]
+fn untitled_linear_spine_files_after_toc_chapter_merge_while_non_linear_and_plates_stay_separate() {
+    use quire_core::model::NodeKind;
+
+    let opf = br#"<?xml version="1.0"?>
+<package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <metadata><dc:title>Drawing Craft</dc:title><dc:language>en</dc:language></metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="c1a" href="ch1_open.xhtml" media-type="application/xhtml+xml"/>
+    <item id="c1b" href="ch1_body1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="c1c" href="ch1_body2.xhtml" media-type="application/xhtml+xml"/>
+    <item id="pl" href="plate.xhtml" media-type="application/xhtml+xml"/>
+    <item id="nl" href="extra.xhtml" media-type="application/xhtml+xml"/>
+    <item id="c2" href="ch2.xhtml" media-type="application/xhtml+xml"/>
+    <item id="img" href="plate.svg" media-type="image/svg+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="c1a"/>
+    <itemref idref="c1b"/>
+    <itemref idref="c1c"/>
+    <itemref idref="pl"/>
+    <itemref idref="nl" linear="no"/>
+    <itemref idref="c2"/>
+  </spine>
+</package>"#;
+    let nav = br#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Nav</title></head><body><nav epub:type="toc"><ol><li><a href="ch1_open.xhtml">Chapter 1: Drawing</a></li><li><a href="ch2.xhtml">Chapter 2: Edges</a></li></ol></nav></body></html>"#;
+    let c1a = br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Drawing Craft</title></head><body><h1>Chapter 1: Drawing</h1><p>Opener paragraph.</p></body></html>"#;
+    let c1b = br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Drawing Craft</title></head><body><p>Body continuation one.</p></body></html>"#;
+    let c1c = br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>ch1_body2.xhtml</title></head><body><p>Body continuation two.</p></body></html>"#;
+    let pl = br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Plate</title></head><body><img src="plate.svg" alt="Frontispiece Plate"/></body></html>"#;
+    let nl = br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Non-linear</title></head><body><p>Standalone non-linear note.</p></body></html>"#;
+    let c2 = br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Chapter 2</title></head><body><h1>Chapter 2: Edges</h1><p>Second chapter prose.</p></body></html>"#;
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>"#;
+
+    let epub = build_epub(&[
+        ("OEBPS/content.opf", opf),
+        ("OEBPS/nav.xhtml", nav),
+        ("OEBPS/ch1_open.xhtml", c1a),
+        ("OEBPS/ch1_body1.xhtml", c1b),
+        ("OEBPS/ch1_body2.xhtml", c1c),
+        ("OEBPS/plate.xhtml", pl),
+        ("OEBPS/extra.xhtml", nl),
+        ("OEBPS/ch2.xhtml", c2),
+        ("OEBPS/plate.svg", svg),
+    ]);
+    let work = EpubImporter
+        .import(&epub)
+        .expect("import continuation epub");
+    let titles: Vec<&str> = work.tree.iter().map(|n| n.title.as_str()).collect();
+    assert_eq!(
+        titles,
+        vec![
+            "Chapter 1: Drawing",
+            "Frontispiece Plate",
+            "Non-linear",
+            "Chapter 2: Edges",
+        ],
+        "untitled linear spine continuations must merge into Chapter 1 without inventing chapters"
+    );
+    let ch1_text = block_texts(&work.tree[0].blocks);
+    assert_eq!(
+        ch1_text,
+        vec![
+            "Opener paragraph.",
+            "Body continuation one.",
+            "Body continuation two.",
+        ]
+    );
+    assert_eq!(work.tree[1].title, "Frontispiece Plate");
+    assert_eq!(work.tree[3].kind, NodeKind::Chapter);
+}
+
+#[test]
+fn non_english_untitled_chapters_stay_empty_and_internal_stems_or_long_titles_are_rejected() {
+    use quire_core::diagnostics::WarningDetail;
+
+    let long_title = "Um Título Extremamente Longo de Catálogo Bibliográfico ".repeat(10);
+    let opf = r#"<?xml version="1.0"?>
+<package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <metadata><dc:title>Memórias de Impressão</dc:title><dc:language>pt-BR</dc:language></metadata>
+  <manifest>
+    <item id="a" href="Fourth_Wing_epub-6.xhtml" media-type="application/xhtml+xml"/>
+    <item id="b" href="images/Map3.xhtml" media-type="application/xhtml+xml"/>
+    <item id="c" href="pg_2.xhtml" media-type="application/xhtml+xml"/>
+    <item id="d" href="long.xhtml" media-type="application/xhtml+xml"/>
+    <item id="e" href="book_dup.xhtml" media-type="application/xhtml+xml"/>
+    <item id="f" href="plate.xhtml" media-type="application/xhtml+xml"/>
+    <item id="m" href="images/Map3.svg" media-type="image/svg+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="a"/>
+    <itemref idref="b"/>
+    <itemref idref="c"/>
+    <itemref idref="d"/>
+    <itemref idref="e"/>
+    <itemref idref="f"/>
+  </spine>
+</package>"#
+        .as_bytes();
+    let a = br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Fourth_Wing_epub-6</title></head><body><p>Primeiro texto.</p></body></html>"#;
+    let b = br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>images</title></head><body><p>Segundo texto.</p></body></html>"#;
+    let c = br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>pg_2</title></head><body><p>Terceiro texto.</p></body></html>"#;
+    let d = format!(
+        r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>{long_title}</title></head><body><p>Quarto texto.</p></body></html>"#
+    );
+    let e = r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Memórias de Impressão</title></head><body><p>Quinto texto.</p></body></html>"#.as_bytes();
+    let f = br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Map3</title></head><body><img src="images/Map3.svg" alt="Map3"/></body></html>"#;
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>"#;
+
+    let epub = build_epub(&[
+        ("OEBPS/content.opf", opf),
+        ("OEBPS/Fourth_Wing_epub-6.xhtml", a),
+        ("OEBPS/images/Map3.xhtml", b),
+        ("OEBPS/pg_2.xhtml", c),
+        ("OEBPS/long.xhtml", d.as_bytes()),
+        ("OEBPS/book_dup.xhtml", e),
+        ("OEBPS/plate.xhtml", f),
+        ("OEBPS/images/Map3.svg", svg),
+    ]);
+    let work = EpubImporter
+        .import(&epub)
+        .expect("import pt-BR untitled epub");
+    assert_eq!(work.tree.len(), 6);
+    for node in &work.tree {
+        assert_eq!(
+            node.title, "",
+            "internal stems, folder names, book titles, and English Chapter N must not be stored"
+        );
+    }
+    let decision = work.structure_decision.as_ref().unwrap();
+    assert_eq!(decision.untitled_chapters, 6);
+    assert!(work.structured_import_warnings.iter().any(|w| matches!(
+        w.detail,
+        Some(WarningDetail::ImportUntitledHeadings {
+            untitled_chapters: 6,
+            untitled_parts: 0,
+        })
+    )));
+}
+
+#[test]
+fn toc_heading_dedup_strips_chapter_prefix_variants_and_counts_only_chapters() {
+    use quire_core::model::NodeKind;
+
+    let opf = br#"<?xml version="1.0"?>
+<package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <metadata><dc:title>Microservices</dc:title><dc:language>en</dc:language></metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="pre" href="preface.xhtml" media-type="application/xhtml+xml"/>
+    <item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="c2" href="c2.xhtml" media-type="application/xhtml+xml"/>
+    <item id="c3" href="c3.xhtml" media-type="application/xhtml+xml"/>
+    <item id="idx" href="index.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="pre"/>
+    <itemref idref="c1"/>
+    <itemref idref="c2"/>
+    <itemref idref="c3"/>
+    <itemref idref="idx"/>
+  </spine>
+</package>"#;
+    let nav = br#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Nav</title></head><body><nav epub:type="toc"><ol><li><a href="preface.xhtml">Preface</a></li><li><a href="c1.xhtml">1. What Are Microservices?</a></li><li><a href="c2.xhtml">Chapter 2: Scaling</a></li><li><a href="c3.xhtml">3. Deployment</a></li><li><a href="index.xhtml">Index</a></li></ol></nav></body></html>"#;
+    let pre = br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Preface</title></head><body><h1>Preface</h1><p>Welcome.</p></body></html>"#;
+    let c1 = br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Ch 1</title></head><body><h1>Chapter 1. What Are Microservices?</h1><p>Small autonomous services.</p></body></html>"#;
+    let c2 = br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Ch 2</title></head><body><h1>2. Scaling</h1><p>Horizontal growth.</p></body></html>"#;
+    let c3 = br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Ch 3</title></head><body><p>Chapter 3</p><h1>Deployment</h1><p>Ship safely.</p></body></html>"#;
+    let idx = br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Index</title></head><body><h1>Index</h1><p>A, B, C.</p></body></html>"#;
+
+    let epub = build_epub(&[
+        ("OEBPS/content.opf", opf),
+        ("OEBPS/nav.xhtml", nav),
+        ("OEBPS/preface.xhtml", pre),
+        ("OEBPS/c1.xhtml", c1),
+        ("OEBPS/c2.xhtml", c2),
+        ("OEBPS/c3.xhtml", c3),
+        ("OEBPS/index.xhtml", idx),
+    ]);
+    let work = EpubImporter.import(&epub).expect("import dedup epub");
+    assert_eq!(work.tree[0].kind, NodeKind::FrontMatter);
+    assert_eq!(
+        block_texts(&work.tree[1].blocks),
+        vec!["Small autonomous services."]
+    );
+    assert_eq!(
+        block_texts(&work.tree[2].blocks),
+        vec!["Horizontal growth."]
+    );
+    assert_eq!(block_texts(&work.tree[3].blocks), vec!["Ship safely."]);
+    assert_eq!(work.tree[4].kind, NodeKind::BackMatter);
+
+    let decision = work.structure_decision.as_ref().unwrap();
+    assert_eq!(
+        decision.chapter_count,
+        work.chapter_nodes().len(),
+        "StructureDecision.chapter_count must match NodeKind::Chapter leaves"
+    );
+    assert_eq!(decision.chapter_count, 3);
 }

@@ -195,6 +195,7 @@ pub struct VolumeSettingsView {
     pub end_page_lines: Option<EndPageLines>,
     /// The words the chapter label line prints around its numeral when no label text is set,
     /// in the book's language.
+    #[serde(default = "default_chapter_label_word")]
     pub default_chapter_label: ChapterLabelWord,
     /// Ordered sequence of book pages (front blanks, title, contents, dividers, added pages, end,
     /// trailing blanks) in physical book order (`BP-2`). Empty for PDF projects.
@@ -203,6 +204,10 @@ pub struct VolumeSettingsView {
     /// Monotonic session state version at the time this settings view was built.
     #[serde(default)]
     pub state_version: u64,
+}
+
+fn default_chapter_label_word() -> ChapterLabelWord {
+    ChapterLabelWord::for_language(None)
 }
 
 /// Dry-run impact preview returned by `set_typography(..., dry_run = true)` (`BP-6`).

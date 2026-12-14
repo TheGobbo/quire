@@ -4,12 +4,10 @@ use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 
 use quire_core::diagnostics::StructuredWarning;
-use quire_core::images::{
-    MAX_IMAGE_ASSET_BYTES, sanitize_mime_type, validate_image_intrinsic_dims,
-};
-use quire_core::importer::ImportError;
+use quire_core::images::{MAX_IMAGE_ASSET_BYTES, probe_image_intrinsic_dims, sanitize_mime_type};
 use quire_core::importer::budget::{format_bounded_display, short_path};
 use quire_core::importer::zip_io::{guess_mime, read_zip_into};
+use quire_core::importer::{ImportError, ImportStructureReason};
 use quire_core::model::{AssetId, Block};
 use quire_core::policy::MAX_NESTING_DEPTH;
 
@@ -173,14 +171,16 @@ impl<R: Read + std::io::Seek> DocxParseContext<'_, R> {
         }
 
         if is_supported_mime {
-            match validate_image_intrinsic_dims(&clean_mime, &raw) {
+            match probe_image_intrinsic_dims(&clean_mime, &raw) {
                 Ok(dims) => {
-                    let aid = self.assets.insert_with_dims(
-                        target_path.clone(),
-                        clean_mime,
-                        raw,
-                        Ok(dims),
-                    );
+                    let aid = if clean_mime.eq_ignore_ascii_case("image/svg+xml") {
+                        self.assets
+                            .insert_with_dims(target_path.clone(), clean_mime, raw, Ok(dims))
+                    } else {
+                        // Raster pixel decode is deferred to compile/inspection (matching EPUB
+                        // import speed) after header-only format and dimension validation passes.
+                        self.assets.insert(target_path.clone(), clean_mime, raw)
+                    };
                     self.media_cache
                         .insert(target_path, CachedMedia::Loaded(aid.clone()));
                     if is_floating {
@@ -282,10 +282,13 @@ pub(super) fn parse_drawing<R: Read + std::io::Seek>(
             Ok(Event::Start(e)) => {
                 *depth += 1;
                 if *depth > MAX_NESTING_DEPTH {
-                    return Err(ImportError::InvalidStructure(format!(
-                        "{}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}",
-                        ctx.part_path
-                    )));
+                    return Err(ImportError::invalid_structure(
+                        ImportStructureReason::DocxStructure,
+                        format!(
+                            "{}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}",
+                            ctx.part_path
+                        ),
+                    ));
                 }
                 ctx.content_budget.add_xml_element()?;
                 inspect_drawing_tag(
@@ -304,10 +307,13 @@ pub(super) fn parse_drawing<R: Read + std::io::Seek>(
             }
             Ok(Event::Empty(e)) => {
                 if *depth + 1 > MAX_NESTING_DEPTH {
-                    return Err(ImportError::InvalidStructure(format!(
-                        "{}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}",
-                        ctx.part_path
-                    )));
+                    return Err(ImportError::invalid_structure(
+                        ImportStructureReason::DocxStructure,
+                        format!(
+                            "{}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}",
+                            ctx.part_path
+                        ),
+                    ));
                 }
                 ctx.content_budget.add_xml_element()?;
                 inspect_drawing_tag(
@@ -470,10 +476,13 @@ pub(super) fn parse_pict<R: Read + std::io::Seek>(
             Ok(Event::Start(e)) => {
                 *depth += 1;
                 if *depth > MAX_NESTING_DEPTH {
-                    return Err(ImportError::InvalidStructure(format!(
-                        "{}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}",
-                        ctx.part_path
-                    )));
+                    return Err(ImportError::invalid_structure(
+                        ImportStructureReason::DocxStructure,
+                        format!(
+                            "{}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}",
+                            ctx.part_path
+                        ),
+                    ));
                 }
                 ctx.content_budget.add_xml_element()?;
                 inspect_pict_tag(&e, &mut has_textbox, has_vml_hr, &mut img_rel)?;
@@ -486,10 +495,13 @@ pub(super) fn parse_pict<R: Read + std::io::Seek>(
             }
             Ok(Event::Empty(e)) => {
                 if *depth + 1 > MAX_NESTING_DEPTH {
-                    return Err(ImportError::InvalidStructure(format!(
-                        "{}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}",
-                        ctx.part_path
-                    )));
+                    return Err(ImportError::invalid_structure(
+                        ImportStructureReason::DocxStructure,
+                        format!(
+                            "{}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}",
+                            ctx.part_path
+                        ),
+                    ));
                 }
                 ctx.content_budget.add_xml_element()?;
                 inspect_pict_tag(&e, &mut has_textbox, has_vml_hr, &mut img_rel)?;

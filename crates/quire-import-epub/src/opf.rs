@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 
 use quick_xml::Reader;
@@ -88,6 +88,9 @@ pub(crate) struct OpfData {
     pub(crate) nav_path: Option<String>,
     /// Spine `<itemref>`s marked `linear="no"`. They import in reading order like any other.
     pub(crate) non_linear_spine_items: usize,
+    /// Spine indices marked `linear="no"` so they stay standalone instead of merging as
+    /// continuations into a preceding chapter.
+    pub(crate) non_linear_indices: HashSet<usize>,
 }
 
 /// Maximum UTF-8 bytes retained for an EPUB 3 `<nav>` group label or a container title.
@@ -255,6 +258,7 @@ pub(crate) fn parse_opf(
     let mut toc_id = None;
     let mut nav_path = None;
     let mut non_linear_spine_items = 0usize;
+    let mut non_linear_indices = HashSet::new();
 
     let mut in_metadata = false;
     let mut current_meta_tag: Option<String> = None;
@@ -297,7 +301,12 @@ pub(crate) fn parse_opf(
                         &mut manifest_path_bytes,
                         &mut nav_path,
                     )?,
-                    "itemref" => push_spine_itemref(&e, &mut spine, &mut non_linear_spine_items)?,
+                    "itemref" => push_spine_itemref(
+                        &e,
+                        &mut spine,
+                        &mut non_linear_spine_items,
+                        &mut non_linear_indices,
+                    )?,
                     "meta" if in_metadata => {
                         inspect_writing_mode_meta(
                             &e,
@@ -328,7 +337,12 @@ pub(crate) fn parse_opf(
                         &mut manifest_path_bytes,
                         &mut nav_path,
                     )?,
-                    "itemref" => push_spine_itemref(&e, &mut spine, &mut non_linear_spine_items)?,
+                    "itemref" => push_spine_itemref(
+                        &e,
+                        &mut spine,
+                        &mut non_linear_spine_items,
+                        &mut non_linear_indices,
+                    )?,
                     "meta" if in_metadata => {
                         inspect_writing_mode_meta(
                             &e,
@@ -398,6 +412,7 @@ pub(crate) fn parse_opf(
         toc_id,
         nav_path,
         non_linear_spine_items,
+        non_linear_indices,
     })
 }
 
@@ -456,6 +471,7 @@ fn push_spine_itemref(
     e: &BytesStart<'_>,
     spine: &mut Vec<String>,
     non_linear_spine_items: &mut usize,
+    non_linear_indices: &mut HashSet<usize>,
 ) -> Result<(), ImportError> {
     if spine.len() >= MAX_EPUB_SPINE_ITEMS {
         return Err(ImportError::ContentLimit(format!(
@@ -464,6 +480,7 @@ fn push_spine_itemref(
     }
     if attr_value(e, "linear").is_some_and(|v| v.trim() == "no") {
         *non_linear_spine_items += 1;
+        non_linear_indices.insert(spine.len());
     }
     spine.push(attr_value(e, "idref").unwrap_or_default());
     Ok(())

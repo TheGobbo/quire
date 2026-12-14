@@ -26,8 +26,8 @@ use crate::images::MAX_IMAGE_ASSET_BYTES;
 /// Maximum number of loose files or extracted image entries accepted in a single batch (`IL-R2`).
 pub const MAX_BATCH_FILES: usize = 500;
 
-/// Maximum number of central-directory entries inspected in an illustration replacement ZIP (`IL-R4`).
-pub const MAX_BATCH_ZIP_ENTRIES: usize = 4_096;
+/// Maximum number of central-directory entries inspected in an illustration replacement ZIP.
+pub use crate::policy::MAX_BATCH_ZIP_ENTRIES;
 
 /// Maximum compressed input bytes AND maximum total uncompressed bytes read from a batch ZIP (`IL-R4`).
 pub const MAX_BATCH_INPUT_BYTES: usize = MAX_ARCHIVE_TOTAL_BYTES;

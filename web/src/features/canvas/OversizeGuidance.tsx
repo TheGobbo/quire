@@ -50,10 +50,11 @@ export function useOversizeInfo(): OversizeInfo | null {
   const errorForVol = lastOversizeError?.volume_id === activeVolumeId ? lastOversizeError : null;
   const compile = structure.bounds.compile;
   const limits = compile[memoryProfile];
-  // Match `QuireSession::compile_limits` (`n.max(base_pages)`): an override can raise, not lower, the floor.
+  // Match `QuireSession::effective_compile_limits`: an explicit override replaces the profile
+  // page cap and scales the word cap proportionally.
   const overridePages =
     maxCompilePagesOverride !== null && maxCompilePagesOverride > 0
-      ? Math.max(limits.max_pages, maxCompilePagesOverride)
+      ? maxCompilePagesOverride
       : null;
   // Ignore an older oversize error if the user has since raised the limit above its threshold.
   const errorStillApplies =
@@ -63,7 +64,7 @@ export function useOversizeInfo(): OversizeInfo | null {
   const maxWords =
     activeError?.max_words ??
     (overridePages !== null
-      ? Math.max(limits.max_words, overridePages * compile.words_per_override_page)
+      ? Math.ceil((overridePages * limits.max_words) / Math.max(1, limits.max_pages))
       : limits.max_words);
   const words = vol?.word_count ?? activeError?.words ?? 0;
   const pages = vol?.estimated_pages ?? activeError?.estimated_pages ?? 0;

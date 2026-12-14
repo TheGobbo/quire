@@ -1,8 +1,8 @@
-//! Hard safety limits shared by the core, the importers, and the adapters.
+//! Shared safety limits and calibrated thresholds for the core, importers, and adapters.
 //!
-//! Each limit is declared once here. Every limit is a resource bound against hostile or broken
-//! input, not a style rule. Calibration notes give conservative engineering headroom estimates
-//! above typical books; tighten or widen only with measured corpus evidence.
+//! Cross-crate resource bounds and shared bindery warning thresholds are declared once here
+//! with calibration notes (leaving module-local algorithm or layout tuning constants beside
+//! their single consumer). Tighten or widen only with measured corpus evidence.
 
 /// Maximum characters allowed in a work or volume title.
 ///
@@ -91,6 +91,46 @@ pub const MAX_ARCHIVE_ENTRY_BYTES: usize = 64 * 1024 * 1024;
 /// Calibration: heavily illustrated EPUBs reach about 100 MiB decompressed. 256 MiB keeps over
 /// twice that and stays within browser WASM memory.
 pub const MAX_ARCHIVE_TOTAL_BYTES: usize = 256 * 1024 * 1024;
+
+/// Maximum central-directory entries accepted in a manuscript or project ZIP archive
+/// (`.quire`, EPUB, DOCX, Markdown bundles).
+///
+/// Calibration: large 3,000-chapter serial EPUBs with assets hold ~3,500–5,000 ZIP entries;
+/// 20,000 keeps 4x headroom while bounding central-directory scans against ZIP entry bombs.
+pub const MAX_IMPORT_ZIP_ENTRIES: usize = 20_000;
+
+/// Maximum central-directory entries inspected in an illustration batch-replacement ZIP.
+///
+/// Calibration: bulk illustration batches accept at most 500 image files (`MAX_BATCH_FILES`),
+/// plus OS metadata entries (`__MACOSX/`, `._*`); 4,096 keeps >8x headroom while capping
+/// directory iteration on untrusted uploads.
+pub const MAX_BATCH_ZIP_ENTRIES: usize = 4_096;
+
+/// Maximum central-directory entries inspected in a font-pack ZIP (such as Google Fonts bundles).
+///
+/// Calibration: large super-family ZIP downloads contain 20–60 static/variable font files plus
+/// license and metadata files; 512 keeps >8x headroom while bounding archive inspection.
+pub const MAX_FONT_ZIP_ENTRIES: usize = 512;
+
+/// Maximum UTF-8 byte length accepted for a `.quire-preset.json` craft recipe payload.
+///
+/// Calibration: a full preset including 256 woodcut drop-cap asset references serializes under
+/// ~32 KiB; 256 KiB keeps 8x headroom while bounding JSON parser memory.
+pub const MAX_PRESET_JSON_BYTES: usize = 256 * 1024;
+
+/// Maximum undo (and redo) snapshots retained in a live session.
+///
+/// Calibration: combined with byte caps on retained undo assets and cloned chapter text, 30
+/// steps cover typical iterative proofing sessions while bounding Browser WASM heap usage.
+pub const MAX_UNDO_DEPTH: usize = 30;
+
+/// Estimated spine thickness (mm) above which sewn-signature diagnostics recommend splitting
+/// into multiple physical volumes. This is a bindery advisory threshold, not a resource bound.
+///
+/// Calibration: home-sewn signatures become unwieldy to round, back, and open flat past
+/// ~35–40 mm; 40.0 mm flags overly thick single-volume splits consistently across diagnostics
+/// and split previews.
+pub const SPINE_THICKNESS_WARNING_MM: f64 = 40.0;
 
 /// Maximum number of faces permitted inside a single TrueType / OpenType Collection (`.ttc`).
 ///

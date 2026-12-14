@@ -20,9 +20,10 @@ describe('fontSummary', () => {
       ),
       'utf8',
     );
-    const match = /font_family: "([^"]+)"\.to_string\(\),\n\s+font_size_pt: FONT_SIZE_DEFAULT_PT,/.exec(rust);
-    expect(match).not.toBeNull();
-    expect(match![1]).toBe(DEFAULT_FONT_FAMILY);
+    const constMatch = /pub const BUNDLED_DEFAULT_FONT: &str = "([^"]+)";/.exec(rust);
+    expect(constMatch).not.toBeNull();
+    expect(rust).toContain('font_family: BUNDLED_DEFAULT_FONT.to_string()');
+    expect(constMatch![1]).toBe(DEFAULT_FONT_FAMILY);
   });
 
   it('reads the family from a font filename, longest family name first', () => {

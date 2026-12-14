@@ -10,7 +10,7 @@ use zip::ZipArchive;
 
 use quire_core::diagnostics::ImportSplitRule;
 use quire_core::importer::budget::{ImportContentBudget, ImportWarningLog};
-use quire_core::importer::postprocess::{classify_node, names_story_matter};
+use quire_core::importer::postprocess::{classify_node, is_toc_title, names_story_matter};
 use quire_core::importer::zip_io::{
     ZipBudget, ZipIndex, decode_xml_bytes, is_xhtml_media_type, read_zip_into,
 };
@@ -219,12 +219,16 @@ pub(crate) fn plan_toc<'t>(
                 classify_node(&link.file_path, &e.label, false) != NodeKind::Chapter
                     && !names_story_matter(&e.label)
             });
+            let boilerplate = is_boilerplate_toc_label(&e.label);
+            let inferred_front_matter = is_inferred_front_matter_root(e);
             TocNode {
                 parent: e.parent,
                 anchor,
                 nav_kind: e.nav_kind,
                 target_kind,
                 matter,
+                boilerplate,
+                inferred_front_matter,
             }
         })
         .collect();
@@ -322,6 +326,7 @@ impl TocPlan<'_> {
         tree: &[LiteraryNode],
         split_at_headings: bool,
         untitled_chapters: usize,
+        untitled_parts: usize,
         mut toc: TocResolution,
     ) -> StructureDecision {
         let (part_count, chapter_count) = count_nodes(tree);
@@ -368,7 +373,7 @@ impl TocPlan<'_> {
             part_count,
             chapter_count,
             untitled_chapters,
-            untitled_parts: 0,
+            untitled_parts,
             dropped_empty_subheadings: 0,
             dropped_empty_sections: 0,
             preamble: PreambleDecision::None,
@@ -377,19 +382,54 @@ impl TocPlan<'_> {
     }
 }
 
-/// Nodes with children (containers) and leaf nodes.
+/// Part/volume/book containers and `NodeKind::Chapter` leaves (matching `Work::chapter_nodes`
+/// and `StructureReport.chapter_count`).
 fn count_nodes(nodes: &[LiteraryNode]) -> (usize, usize) {
     let mut stack: Vec<&LiteraryNode> = nodes.iter().collect();
-    let (mut containers, mut leaves) = (0, 0);
+    let (mut parts, mut chapters) = (0, 0);
     while let Some(n) = stack.pop() {
         if n.children.is_empty() {
-            leaves += 1;
+            if n.kind == NodeKind::Chapter {
+                chapters += 1;
+            }
         } else {
-            containers += 1;
+            if matches!(n.kind, NodeKind::Part | NodeKind::Volume | NodeKind::Book) {
+                parts += 1;
+            }
             stack.extend(&n.children);
         }
     }
-    (containers, leaves)
+    (parts, chapters)
+}
+
+/// Returns whether a TOC entry label names auto-excludable boilerplate (matching core
+/// `auto_exclusion_reason` rules) that should split into its own node even when nested inside a
+/// chapter's file.
+fn is_boilerplate_toc_label(label: &str) -> bool {
+    let low = label.trim().to_ascii_lowercase();
+    low.contains("transcriber") || low.contains("gutenberg") || is_toc_title(label)
+}
+
+/// Returns whether a root TOC entry's label or path clearly identifies front matter rather than a
+/// story Part.
+fn is_inferred_front_matter_root(e: &TocEntry) -> bool {
+    if e.parent.is_some() {
+        return false;
+    }
+    if e.nav_kind == Some(NodeKind::FrontMatter) {
+        return true;
+    }
+    let low = e.label.trim().to_ascii_lowercase();
+    if matches!(
+        low.as_str(),
+        "front" | "front matter" | "frontmatter" | "preliminaries" | "prelims"
+    ) {
+        return true;
+    }
+    e.link.as_ref().is_some_and(|link| {
+        classify_node(&link.file_path, &e.label, false) == NodeKind::FrontMatter
+            && !names_story_matter(&e.label)
+    })
 }
 
 /// Fills `out` with the root-to-leaf ancestor container ids of `container_id`, at most

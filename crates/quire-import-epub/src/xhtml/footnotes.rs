@@ -2,7 +2,7 @@
 //! references in the same file point at them, and the spine-wide cache that resolves references
 //! to notes in other files.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 use quire_core::importer::ImportError;
 use quire_core::importer::budget::{
@@ -31,11 +31,15 @@ pub(super) struct FootnoteDef {
 
 /// The notes one document defines, and the ids that a reference in the same document consumes.
 pub(super) struct FootnoteIndex {
-    pub(super) defs: HashMap<String, FootnoteDef>,
+    /// Uses `BTreeMap` / `BTreeSet` so document-chosen note IDs have guaranteed `O(log N)`
+    /// worst-case lookup on `wasm32` without relying on OS hash entropy.
+    pub(super) defs: BTreeMap<String, FootnoteDef>,
     /// Fragment ids referenced by a same-file note reference (`epub:type="noteref"` /
     /// `role="doc-noteref"`, or a plain same-file `#id` link whose marker text satisfies
     /// `looks_like_plain_footnote_marker`), plus the notes that an unconsumed note cites.
-    pub(super) same_file_referenced: HashSet<String>,
+    pub(super) same_file_referenced: BTreeSet<String>,
+    /// Number of note definitions still open at EOF that were left in place instead of indexed.
+    pub(super) unclosed_eof_defs: usize,
 }
 
 /// A spine document built ahead of its turn to resolve a cross-file note reference.
@@ -79,17 +83,17 @@ impl ScannedDoc {
 #[derive(Default)]
 pub(crate) struct CrossFileFootnotes {
     /// Footnote definitions keyed by normalized archive path, then fragment ID.
-    pub(super) defs_by_file: HashMap<String, HashMap<String, FootnoteDef>>,
+    pub(super) defs_by_file: BTreeMap<String, BTreeMap<String, FootnoteDef>>,
     /// Normalized archive paths already scanned (even if empty or missing).
-    pub(super) scanned_paths: HashSet<String>,
+    pub(super) scanned_paths: BTreeSet<String>,
     /// Normalized archive paths whose own spine turn already completed.
-    pub(super) parsed_paths: HashSet<String>,
-    cached_files: HashMap<String, (usize, ScannedDoc)>,
+    pub(super) parsed_paths: BTreeSet<String>,
+    cached_files: BTreeMap<String, (usize, ScannedDoc)>,
     cached_bytes: usize,
     /// Normalized archive paths built and charged before their spine turn, until that turn.
-    charged_early: HashSet<String>,
+    charged_early: BTreeSet<String>,
     /// Fragment IDs already consumed by a cross-file noteref, keyed by normalized archive path.
-    pub(super) consumed: HashMap<String, HashSet<String>>,
+    pub(super) consumed: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl CrossFileFootnotes {
@@ -155,7 +159,7 @@ impl CrossFileFootnotes {
     pub(super) fn record_parsed_file_defs(
         &mut self,
         path: &str,
-        defs: &HashMap<String, FootnoteDef>,
+        defs: &BTreeMap<String, FootnoteDef>,
     ) {
         self.scanned_paths.insert(path.to_string());
         self.parsed_paths.insert(path.to_string());
@@ -305,9 +309,10 @@ struct Indexer<'d, 'b> {
     source_path: &'b str,
     file_dir: &'b str,
     content_budget: &'b mut ImportContentBudget,
-    defs: HashMap<String, FootnoteDef>,
-    referenced: HashSet<String>,
+    defs: BTreeMap<String, FootnoteDef>,
+    referenced: BTreeSet<String>,
     note_refs_order: Vec<(String, Vec<String>)>,
+    unclosed_eof_defs: usize,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -379,22 +384,24 @@ pub(super) fn index_footnotes(
         source_path,
         file_dir,
         content_budget,
-        defs: HashMap::new(),
-        referenced: HashSet::new(),
+        defs: BTreeMap::new(),
+        referenced: BTreeSet::new(),
         note_refs_order: Vec::new(),
+        unclosed_eof_defs: 0,
     };
     ix.walk_body(ROOT, BodyScope::default())?;
     let Indexer {
         defs,
         mut referenced,
         note_refs_order,
+        unclosed_eof_defs,
         ..
     } = ix;
     // A note that no reference consumes renders in place, so the notes it cites are consumed
     // by it. Roots (notes no other unconsumed note cites) go first, so a chain `[C, B->C, A->B]`
     // consumes only `B` (rendered inside `A`) and keeps `C` in place.
     if !note_refs_order.is_empty() {
-        let mut targeted_by_unskipped: HashSet<String> = HashSet::new();
+        let mut targeted_by_unskipped: BTreeSet<String> = BTreeSet::new();
         for (src, targets) in &note_refs_order {
             if !referenced.contains(src) {
                 for target in targets {
@@ -426,6 +433,7 @@ pub(super) fn index_footnotes(
     Ok(FootnoteIndex {
         defs,
         same_file_referenced: referenced,
+        unclosed_eof_defs,
     })
 }
 
@@ -509,6 +517,7 @@ impl Indexer<'_, '_> {
                 .push((id.clone(), std::mem::take(&mut def.refs)));
         }
         if self.dom.open_at_eof(n) {
+            self.unclosed_eof_defs = self.unclosed_eof_defs.saturating_add(1);
             return Ok(());
         }
         let mut cleaned = normalize_inlines(def.buf);

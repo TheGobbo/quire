@@ -97,12 +97,12 @@ pub(super) fn shape_line(
     last: bool,
     charge: &mut impl FnMut(usize) -> Result<(), ImportError>,
 ) -> Result<ShapedLine, ImportError> {
-    let body = if last {
+    let body = if last || (kept == KeptSpace::Literal && mode.preserves_spaces()) {
         piece
     } else {
         piece.trim_end_matches(is_space)
     };
-    if mode != WhiteSpace::Preserve {
+    if !mode.preserves_spaces() {
         let body = if line_start {
             body.trim_start_matches(is_space)
         } else {
@@ -215,7 +215,11 @@ mod tests {
             "x\x0C\ty\t",
         ];
         for piece in pieces {
-            for mode in [WhiteSpace::PreserveBreaks, WhiteSpace::Preserve] {
+            for mode in [
+                WhiteSpace::PreserveBreaks,
+                WhiteSpace::Preserve,
+                WhiteSpace::Pre,
+            ] {
                 for kept in [KeptSpace::NoBreak, KeptSpace::Literal] {
                     for line_start in [false, true] {
                         for last in [false, true] {
@@ -238,7 +242,7 @@ mod tests {
                             let stored = line.text.len() + pending.indent_text(kept).len();
                             let ctx = format!("{piece:?} {mode:?} start={line_start} last={last}");
                             assert!(stored <= piece.len() + charged, "{ctx}");
-                            if mode == WhiteSpace::Preserve && last {
+                            if mode.preserves_spaces() && (last || kept == KeptSpace::Literal) {
                                 assert_eq!(stored, piece.len() + charged, "{ctx}");
                             }
                             if mode == WhiteSpace::PreserveBreaks {
@@ -246,7 +250,7 @@ mod tests {
                                 assert_eq!(charged, 0, "{ctx}");
                                 assert!(!line.text.contains("  "), "{piece:?}");
                             }
-                            if mode == WhiteSpace::Preserve && kept == KeptSpace::Literal {
+                            if mode.preserves_spaces() && kept == KeptSpace::Literal {
                                 let added: String =
                                     line.text.chars().filter(|&c| c == '\u{a0}').collect();
                                 let source: String =

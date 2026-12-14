@@ -1082,10 +1082,18 @@ fn toc_pdf_text_layer_omits_invisible_joiners_and_bidi_controls_across_styles_an
                 &ImpositionSpec::default(),
             )
             .expect("compile document with TOC");
-            let non_glyph_warnings: Vec<&String> = diag
-                .warnings
+            let non_glyph_warnings: Vec<_> = diag
+                .structured_warnings
                 .iter()
-                .filter(|w| !w.contains("have no glyph in loaded fonts"))
+                .filter(|w| {
+                    !matches!(
+                        w.detail,
+                        Some(
+                            quire_core::diagnostics::WarningDetail::MissingGlyphs { .. }
+                                | quire_core::diagnostics::WarningDetail::BodyFontNoCoverage { .. }
+                        )
+                    )
+                })
                 .collect();
             assert!(
                 non_glyph_warnings.is_empty(),

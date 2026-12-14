@@ -14,7 +14,7 @@ use quire_core::importer::zip_io::{
     ZipBudget, ZipIndex, decode_data_image_uri, decode_data_image_uri_unvalidated,
     decode_xml_bytes, guess_mime, is_xhtml_media_type, mime_to_ext, read_zip_into, resolve_href,
 };
-use quire_core::model::{AssetId, AssetStore, Block, Work};
+use quire_core::model::{AssetId, AssetStore, Block, Inline, Work};
 
 use super::BlockAlignOrigin;
 use super::align::sync_origins;
@@ -84,7 +84,53 @@ pub(crate) fn upgrade_lightbox_thumbnails(
     }
 }
 
-/// Moves a closed figure's caption paragraphs into its single uncaptioned image.
+/// Formats figure caption blocks (paragraphs or O'Reilly `<h6>` captions) into caption text,
+/// preserving explicit line breaks (`<br>` and `white-space: pre-line`/`pre-wrap`) as `\n`.
+pub(super) fn format_caption_blocks(caption_blocks: &[Block]) -> String {
+    fn collect_lines(inlines: &[Inline], lines: &mut Vec<String>) {
+        for inline in inlines {
+            match inline {
+                Inline::LineBreak => lines.push(String::new()),
+                Inline::Emphasis(children) | Inline::Strong(children) => {
+                    collect_lines(children, lines);
+                }
+                Inline::Footnote(children) => {
+                    if let Some(cur) = lines.last_mut() {
+                        cur.push_str(" [");
+                        for c in children {
+                            c.plain_text(cur);
+                        }
+                        cur.push(']');
+                    }
+                }
+                other => {
+                    if let Some(cur) = lines.last_mut() {
+                        other.plain_text(cur);
+                    }
+                }
+            }
+        }
+    }
+
+    let mut out_lines: Vec<String> = Vec::new();
+    for block in caption_blocks {
+        let content = match block {
+            Block::Paragraph { content, .. } | Block::Heading { content, .. } => content,
+            _ => continue,
+        };
+        let mut block_lines = vec![String::new()];
+        collect_lines(content, &mut block_lines);
+        for line in block_lines {
+            let cleaned = collapse_ws(&line);
+            if !cleaned.is_empty() {
+                out_lines.push(cleaned);
+            }
+        }
+    }
+    out_lines.join("\n")
+}
+
+/// Moves a closed figure's caption paragraphs or `<h6>` captions into its single uncaptioned image.
 ///
 /// The figure's blocks start at `first_block`; its caption's blocks are `caption`.
 pub(super) fn attach_figure_caption(
@@ -100,17 +146,11 @@ pub(super) fn attach_figure_caption(
     let caption_blocks = &blocks[cap_start..cap_end];
     if !caption_blocks
         .iter()
-        .all(|b| matches!(b, Block::Paragraph { .. }))
+        .all(|b| matches!(b, Block::Paragraph { .. } | Block::Heading { level: 6, .. }))
     {
         return;
     }
-    let text = collapse_ws(
-        &caption_blocks
-            .iter()
-            .map(Block::plain_text)
-            .collect::<Vec<_>>()
-            .join(" "),
-    );
+    let text = format_caption_blocks(caption_blocks);
     if text.is_empty() {
         return;
     }

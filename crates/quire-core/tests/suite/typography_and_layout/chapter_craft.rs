@@ -1111,3 +1111,367 @@ fn preformatted_text_without_monospace_font_raises_one_informational_note() {
         assert!(notes.iter().all(|w| w.is_informational()));
     }
 }
+
+#[test]
+fn half_title_without_heading_prints_book_title_in_compile_and_preview() {
+    use quire_core::model::{AddedPage, AddedPageKind, AddedPagePosition};
+    use quire_core::typeset::{PreviewFormat, preview_added_page};
+
+    let mut work = work_of(vec![chapter(1, "Opening", 2)], AssetStore::default());
+    work.metadata.title = "The Golden Bough".into();
+    let Some(fonts) = common::load_test_font() else {
+        return;
+    };
+    let library = new_library();
+    let mut book = Project::from_work(work.clone()).volumes[0].clone();
+    book.title = "The Golden Bough".into();
+    let half_title = AddedPage {
+        id: "ht-1".into(),
+        name: "Half Title".into(),
+        kind: AddedPageKind::HalfTitle,
+        position: AddedPagePosition::BeforeTitle,
+        heading: None,
+        text: None,
+        source: None,
+        asset_id: None,
+        framing: Default::default(),
+        starts_on: Default::default(),
+        list_in_contents: false,
+        enabled: true,
+    };
+    book.layout.added_pages = vec![half_title.clone()];
+
+    let (doc, _, _) = compile_document_with_library(
+        &work,
+        &book,
+        &fonts,
+        &library,
+        &AssetStore::default(),
+        &BTreeMap::new(),
+        &book.imposition,
+    )
+    .expect("compile with half-title");
+    let p1_text: String = common::extract_frame_lines(&doc.pages()[0].frame, 0.0, 700.0)
+        .into_iter()
+        .map(|l| l.text)
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        p1_text.contains("The Golden Bough") && !p1_text.contains("Half Title"),
+        "half-title without heading must print book title, got: {p1_text:?}"
+    );
+
+    let prev = preview_added_page(
+        &work,
+        &book,
+        &half_title,
+        &fonts,
+        &library,
+        &AssetStore::default(),
+        &BTreeMap::new(),
+        PreviewFormat::Svg,
+        Default::default(),
+    )
+    .expect("preview half-title");
+    let svg = prev.svgs.join("\n");
+    assert!(
+        !svg.contains("Half Title"),
+        "preview_added_page must not print fallback label 'Half Title'"
+    );
+}
+
+#[test]
+fn running_head_truncation_emits_ellipsis_and_structured_warning() {
+    use quire_core::diagnostics::WarningDetail;
+
+    let long_title = "An Uncommonly Long Chapter Title That Could Never Fit Inside One Narrow Running Head Even After Shrinking";
+    let work = work_of(vec![chapter(1, long_title, 30)], AssetStore::default());
+    let Some(fonts) = common::load_test_font() else {
+        return;
+    };
+    let library = new_library();
+    let mut book = Project::from_work(work.clone()).volumes[0].clone();
+    book.layout.include_title_page = false;
+    book.layout.trim_width_mm = 115.0;
+    book.layout.running_headers = true;
+    book.layout.running_head_recto = RunningHeadRecto::Chapter;
+    let (doc, diag, _) = compile_document_with_library(
+        &work,
+        &book,
+        &fonts,
+        &library,
+        &AssetStore::default(),
+        &BTreeMap::new(),
+        &book.imposition,
+    )
+    .expect("compile truncated head");
+
+    let p = printed(&doc);
+    let recto_heads: Vec<&Run> = p
+        .heads(&book.layout)
+        .into_iter()
+        .filter(|r| r.text.contains("Uncommonly"))
+        .collect();
+    assert!(!recto_heads.is_empty());
+    assert!(
+        recto_heads.iter().all(|r| r.text.ends_with('…')),
+        "truncated running head must end with ellipsis: {recto_heads:?}"
+    );
+    assert!(
+        diag.structured_warnings.iter().any(|w| matches!(
+            &w.detail,
+            Some(WarningDetail::RunningHeadTruncated { count, sample })
+                if *count == 1 && sample.contains("Uncommonly")
+        )),
+        "expected RunningHeadTruncated warning: {:?}",
+        diag.structured_warnings
+    );
+}
+
+#[test]
+fn part_and_chapter_running_heads_do_not_print_on_part_intro_pages() {
+    let intro_part = LiteraryNode {
+        id: NodeId(10),
+        kind: NodeKind::Part,
+        title: "Book One".into(),
+        blocks: prose(30),
+        children: vec![chapter(11, "Arrival", 30)],
+    };
+    let work = work_of(vec![intro_part], AssetStore::default());
+    let Some((doc, layout)) = compile(&work, |b| {
+        b.layout.running_headers = true;
+        b.layout.running_head_recto = RunningHeadRecto::PartAndChapter;
+    }) else {
+        return;
+    };
+    let p = printed(&doc);
+    let arrival_page = p.find("Arrival", layout.chapter_title_size_pt).page;
+    // Every page BEFORE Chapter 1 ("Arrival") belongs to front/divider/part-intro and must have
+    // ZERO running heads.
+    let intro_heads: Vec<&Run> = p
+        .heads(&layout)
+        .into_iter()
+        .filter(|r| r.page < arrival_page)
+        .collect();
+    assert!(
+        intro_heads.is_empty(),
+        "part_and_chapter running head must not print on Part intro pages before p{arrival_page}: {intro_heads:?}"
+    );
+    // Pages AFTER Chapter 1 opens must still print `Book One · Arrival`.
+    assert!(
+        p.heads(&layout)
+            .iter()
+            .any(|r| r.page > arrival_page && r.text.contains("Book One · Arrival")),
+        "chapter pages must still print part · chapter head: {:?}",
+        p.heads(&layout)
+    );
+}
+
+#[test]
+fn first_line_lead_in_handles_styled_inlines_footnotes_and_cjk_without_splitting_early() {
+    let styled_para = Block::paragraph(vec![
+        Inline::Text("Opening ".into()),
+        Inline::Emphasis(vec![Inline::Text("italic phrases".into())]),
+        Inline::Text(" and ".into()),
+        Inline::Strong(vec![Inline::Text("bold words".into())]),
+        Inline::Footnote(vec![Inline::Text("lowercase note".into())]),
+        Inline::Text(
+            " continue smoothly across the first line and spill cleanly onto the second and third lines of prose in the chapter."
+                .into(),
+        ),
+    ]);
+    let work = work_of(
+        vec![node(1, NodeKind::Chapter, "Styled", vec![styled_para])],
+        AssetStore::default(),
+    );
+    let Some((doc, layout)) = compile(&work, |b| {
+        b.layout.opening_lead_in = OpeningLeadIn::FirstLine;
+        b.layout.opening_lead_in_style = OpeningLeadInStyle::Uppercase;
+    }) else {
+        return;
+    };
+    let p = printed(&doc);
+    let title = p.find("Styled", layout.chapter_title_size_pt);
+    let body = p.body_lines(title.page, layout.font_size_pt, title.y);
+    assert!(body.len() >= 2, "expected wrapped lines: {body:#?}");
+    let first_line = &body[0].1;
+    assert!(
+        first_line.contains("OPENING")
+            && first_line.contains("ITALIC PHRASES")
+            && first_line.contains("BOLD WORDS"),
+        "FirstLine lead-in must style across italic and bold runs without stopping early: {first_line:?}"
+    );
+    // Footnote body must remain lowercase (not uppercased by `lead`).
+    let all_text: String = p
+        .runs
+        .iter()
+        .map(|r| r.text.as_str())
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        all_text.contains("lowercase note"),
+        "footnote text must not be uppercased by lead-in: {all_text:?}"
+    );
+
+    // Unspaced Japanese prose under FirstLine + BoldUppercase must style ONLY line 1, not the
+    // whole paragraph as a single word.
+    let mut ja_work = work_of(
+        vec![node(
+            1,
+            NodeKind::Chapter,
+            "一",
+            vec![Block::paragraph(vec![Inline::Text(
+                "吾輩は猫である名前はまだ無いどこで生れたかとんと見当がつかぬ何でも薄暗いじめじめした所でニャーニャー泣いていた事だけは記憶している吾輩はここで始めて人間というものを見た。"
+                    .into(),
+            )])],
+        )],
+        AssetStore::default(),
+    );
+    ja_work.metadata.language = Some("ja".into());
+    if let Some((ja_doc, ja_layout)) = compile(&ja_work, |b| {
+        b.layout.opening_lead_in = OpeningLeadIn::FirstLine;
+        b.layout.opening_lead_in_style = OpeningLeadInStyle::BoldUppercase;
+    }) {
+        let jp = printed(&ja_doc);
+        let jtitle = jp.find("一", ja_layout.chapter_title_size_pt);
+        let jbody = jp.body_lines(jtitle.page, ja_layout.font_size_pt, jtitle.y);
+        assert!(jbody.len() >= 2, "expected wrapped CJK lines: {jbody:#?}");
+        assert!(
+            jbody[0].2.iter().all(|r| r.bold),
+            "first CJK line should be bolded: {:?}",
+            jbody[0]
+        );
+        assert!(
+            jbody[1].2.iter().all(|r| !r.bold),
+            "second CJK line must NOT be bolded as one giant word: {:?}",
+            jbody[1]
+        );
+    }
+}
+
+#[test]
+fn drawn_small_caps_and_oversized_wrapped_chapter_title_emit_structured_warnings() {
+    use quire_core::diagnostics::WarningDetail;
+
+    let work = work_of(
+        vec![chapter(
+            1,
+            "An Extraordinarily Long Thirty Six Point Chapter Title Wrapping Past Sink",
+            3,
+        )],
+        AssetStore::default(),
+    );
+    let Some(fonts) = common::load_test_font() else {
+        return;
+    };
+    let library = new_library();
+    let mut book = Project::from_work(work.clone()).volumes[0].clone();
+    book.layout.include_title_page = false;
+    book.layout.chapter_title_size_pt = 36.0;
+    book.layout.chapter_top_space_mm = 14.0;
+    book.layout.chapter_title_case = TextCase::SmallCaps;
+    let (_, diag, _) = compile_document_with_library(
+        &work,
+        &book,
+        &fonts,
+        &library,
+        &AssetStore::default(),
+        &BTreeMap::new(),
+        &book.imposition,
+    )
+    .expect("compile large small-caps title");
+    assert!(
+        diag.structured_warnings.iter().any(|w| {
+            w.is_informational()
+                && matches!(&w.detail, Some(WarningDetail::DrawnSmallCaps { font_family }) if font_family == BODY)
+        }),
+        "expected informational DrawnSmallCaps notice: {:?}",
+        diag.structured_warnings
+    );
+    assert!(
+        diag.structured_warnings.iter().any(|w| matches!(
+            &w.detail,
+            Some(WarningDetail::ChapterTitleExceedsSink { count, .. }) if *count == 1
+        )),
+        "expected ChapterTitleExceedsSink warning: {:?}",
+        diag.structured_warnings
+    );
+}
+
+#[test]
+fn authorless_title_page_does_not_repeat_book_title_and_default_toc_title_localizes() {
+    let mut work = Work {
+        metadata: WorkMetadata {
+            title: "Solitary Chronicle".into(),
+            authors: Vec::new(),
+            language: Some("pt-BR".into()),
+            identifier: None,
+        },
+        tree: vec![chapter(1, "Abertura", 2)],
+        ..Default::default()
+    };
+    let Some(fonts) = common::load_test_font() else {
+        return;
+    };
+    let library = new_library();
+    let mut book = Project::from_work(work.clone()).volumes[0].clone();
+    book.author_line = None;
+    book.layout.include_title_page = true;
+    book.toc.enabled = true;
+
+    let lines = quire_core::typeset::resolve_title_page_lines(&work, &book);
+    assert_eq!(lines.author, None);
+
+    let (doc, _, _) = compile_document_with_library(
+        &work,
+        &book,
+        &fonts,
+        &library,
+        &AssetStore::default(),
+        &BTreeMap::new(),
+        &book.imposition,
+    )
+    .expect("compile authorless pt-BR book");
+    let title_lines = common::extract_frame_lines(&doc.pages()[0].frame, 0.0, 700.0);
+    let title_hits = title_lines
+        .iter()
+        .filter(|l| l.text.contains("Solitary Chronicle"))
+        .count();
+    assert_eq!(
+        title_hits, 1,
+        "authorless title page must print book title once, not twice: {title_lines:#?}"
+    );
+    let all_pages_text: String = doc
+        .pages()
+        .iter()
+        .flat_map(|p| common::extract_frame_lines(&p.frame, 0.0, 700.0))
+        .map(|l| l.text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        all_pages_text.contains("Sumário"),
+        "pt-BR default TOC title must localize to 'Sumário': {all_pages_text}"
+    );
+
+    // Explicitly customized TOC title must take precedence over language default.
+    work.metadata.language = Some("pt-BR".into());
+    book.toc.title = "Índice Especial".into();
+    let (doc_custom, _, _) = compile_document_with_library(
+        &work,
+        &book,
+        &fonts,
+        &library,
+        &AssetStore::default(),
+        &BTreeMap::new(),
+        &book.imposition,
+    )
+    .expect("compile custom TOC title");
+    let custom_text: String = doc_custom
+        .pages()
+        .iter()
+        .flat_map(|p| common::extract_frame_lines(&p.frame, 0.0, 700.0))
+        .map(|l| l.text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(custom_text.contains("Índice Especial"));
+}

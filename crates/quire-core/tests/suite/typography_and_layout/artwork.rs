@@ -1703,7 +1703,10 @@ fn an_unloaded_optional_font_raises_exactly_one_structured_warning() {
                 .structured_warnings
                 .iter()
                 .filter(|w| {
-                    w.message.contains(font)
+                    !matches!(
+                        &w.detail,
+                        Some(WarningDetail::MonospaceFontNotFixedPitch { .. })
+                    ) && (w.message.contains(font)
                         || matches!(
                             &w.detail,
                             Some(
@@ -1711,7 +1714,7 @@ fn an_unloaded_optional_font_raises_exactly_one_structured_warning() {
                                     | WarningDetail::ChapterHeadingFontFallback { .. }
                                     | WarningDetail::DropCapFontFallback { .. }
                             )
-                        )
+                        ))
                 })
                 .collect();
             let expected = |w: &&quire_core::diagnostics::StructuredWarning| match slot {
@@ -1732,6 +1735,17 @@ fn an_unloaded_optional_font_raises_exactly_one_structured_warning() {
             };
             if loaded {
                 assert!(font_warnings.is_empty(), "{slot:?}: {font_warnings:?}");
+                if matches!(slot, Slot::Code) {
+                    assert!(
+                        diag.structured_warnings.iter().any(|w| matches!(
+                            &w.detail,
+                            Some(WarningDetail::MonospaceFontNotFixedPitch { font_family })
+                                if font_family == font
+                        )),
+                        "proportional font selected as monospace_font must warn: {:?}",
+                        diag.structured_warnings
+                    );
+                }
             } else {
                 assert_eq!(font_warnings.len(), 1, "{slot:?}: {font_warnings:?}");
                 assert!(expected(&font_warnings[0]), "{slot:?}: {font_warnings:?}");
@@ -1746,4 +1760,63 @@ fn an_unloaded_optional_font_raises_exactly_one_structured_warning() {
             );
         }
     }
+}
+
+#[test]
+fn behind_heading_ornament_that_cannot_be_faded_emits_structured_warning() {
+    use quire_core::diagnostics::WarningDetail;
+    use quire_core::model::ChapterHeadingOrnamentPosition;
+
+    let Some(mut session) = common::make_session(
+        Work {
+            metadata: WorkMetadata {
+                title: "Fade Warning".into(),
+                ..Default::default()
+            },
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Opening".into(),
+                blocks: vec![Block::paragraph(vec![Inline::Text("Body prose.".into())])],
+                children: Vec::new(),
+            }],
+            ..Default::default()
+        },
+        true,
+    ) else {
+        return;
+    };
+    // Self-closing SVG has no inner children for `fade_svg` to wrap in `<g opacity="...">`, so
+    // `fade_image_for_print` returns `None` while the SVG remains valid for Typst.
+    let self_closing_svg = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 40"/>"#;
+    session
+        .add_custom_asset(
+            "ornaments/unfadeable.svg",
+            "image/svg+xml",
+            self_closing_svg.to_vec(),
+        )
+        .unwrap();
+    session
+        .set_typography(
+            1,
+            TypographyPatch {
+                chapter_heading_ornament_asset: Some(Some(AssetId(
+                    "ornaments/unfadeable.svg".into(),
+                ))),
+                chapter_heading_ornament_position: Some(ChapterHeadingOrnamentPosition::Behind),
+                chapter_heading_ornament_opacity: Some(0.25),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let diag = session.compile_and_inspect(1).unwrap();
+    assert!(
+        diag.structured_warnings.iter().any(|w| matches!(
+            &w.detail,
+            Some(WarningDetail::HeadingOrnamentNotFaded { asset_id })
+                if asset_id == "ornaments/unfadeable.svg"
+        )),
+        "expected HeadingOrnamentNotFaded warning, got: {:?}",
+        diag.structured_warnings
+    );
 }

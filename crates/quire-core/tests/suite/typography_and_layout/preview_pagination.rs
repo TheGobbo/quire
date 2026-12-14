@@ -165,13 +165,14 @@ fn sliding_window_preview_keep_with_next_and_compile_limit_override() {
         2
     );
 
-    // 4. Single-volume compile limit override setter round-trip + M9 floor + unlimited compile.
+    // 4. Single-volume compile limit override setter round-trip + proportional word cap + unlimited compile.
     assert_eq!(session.max_compile_pages_override(), None);
     session.set_max_compile_pages_override(Some(200));
     let (eff_words, eff_pages) = session.effective_compile_limits_info();
-    assert!(
-        eff_pages >= 1_500 && eff_words >= 450_000,
-        "M9: finite override below profile default must never lower Balanced limits (got {eff_pages} pp / {eff_words} words)"
+    assert_eq!(
+        (eff_pages, eff_words),
+        (200, 60_000),
+        "finite override below profile default lowers page cap and scales words proportionally"
     );
     session.set_max_compile_pages_override(Some(0));
     assert_eq!(session.max_compile_pages_override(), Some(0));

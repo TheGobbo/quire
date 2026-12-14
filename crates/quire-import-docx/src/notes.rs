@@ -7,13 +7,13 @@ use zip::ZipArchive;
 
 use quire_core::diagnostics::StructuredWarning;
 use quire_core::edit::normalize_inlines as merge_inlines;
-use quire_core::importer::ImportError;
 use quire_core::importer::budget::{
     ImportContentBudget, ImportWarningLog, count_inline_bytes, count_inline_nodes,
     count_inline_words, format_bounded_display, short_path,
 };
 use quire_core::importer::postprocess::normalize_inlines as trim_inlines;
 use quire_core::importer::zip_io::{ZipBudget, ZipIndex, read_zip_string};
+use quire_core::importer::{ImportError, ImportStructureReason};
 use quire_core::model::Inline;
 use quire_core::policy::{MAX_FOOTNOTE_DEFS, MAX_NESTING_DEPTH};
 
@@ -89,9 +89,12 @@ fn parse_notes_xml(
             Ok(Event::Start(e)) => {
                 depth += 1;
                 if depth > MAX_NESTING_DEPTH {
-                    return Err(ImportError::InvalidStructure(format!(
-                        "{part_path}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}"
-                    )));
+                    return Err(ImportError::invalid_structure(
+                        ImportStructureReason::DocxStructure,
+                        format!(
+                            "{part_path}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}"
+                        ),
+                    ));
                 }
                 content_budget.add_xml_element()?;
                 if local_name(e.name().as_ref()) == note_tag {
@@ -120,9 +123,12 @@ fn parse_notes_xml(
                             Ok(Event::Start(inner)) => {
                                 depth += 1;
                                 if depth > MAX_NESTING_DEPTH {
-                                    return Err(ImportError::InvalidStructure(format!(
-                                        "{part_path}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}"
-                                    )));
+                                    return Err(ImportError::invalid_structure(
+                                        ImportStructureReason::DocxStructure,
+                                        format!(
+                                            "{part_path}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}"
+                                        ),
+                                    ));
                                 }
                                 content_budget.add_xml_element()?;
                                 if !is_separator && local_name(inner.name().as_ref()) == b"p" {
@@ -142,9 +148,12 @@ fn parse_notes_xml(
                             }
                             Ok(Event::Empty(_)) => {
                                 if depth + 1 > MAX_NESTING_DEPTH {
-                                    return Err(ImportError::InvalidStructure(format!(
-                                        "{part_path}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}"
-                                    )));
+                                    return Err(ImportError::invalid_structure(
+                                        ImportStructureReason::DocxStructure,
+                                        format!(
+                                            "{part_path}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}"
+                                        ),
+                                    ));
                                 }
                                 content_budget.add_xml_element()?;
                             }
@@ -193,9 +202,12 @@ fn parse_notes_xml(
             }
             Ok(Event::Empty(_)) => {
                 if depth + 1 > MAX_NESTING_DEPTH {
-                    return Err(ImportError::InvalidStructure(format!(
-                        "{part_path}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}"
-                    )));
+                    return Err(ImportError::invalid_structure(
+                        ImportStructureReason::DocxStructure,
+                        format!(
+                            "{part_path}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}"
+                        ),
+                    ));
                 }
                 content_budget.add_xml_element()?;
             }

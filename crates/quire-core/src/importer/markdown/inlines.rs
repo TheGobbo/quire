@@ -12,6 +12,7 @@ use crate::importer::{ImportContext, ImportError};
 use crate::model::{Block, Inline};
 use crate::warning_classify::StructuredWarning;
 
+use super::blocks::is_pandoc_attr_list;
 use super::{CachedFootnote, MAX_HTML_TAG_NAME_BYTES, MAX_INLINE_DEPTH, MdParseState};
 
 impl<'a> MdParseState<'a> {
@@ -277,8 +278,14 @@ impl<'a> MdParseState<'a> {
                         i += consumed_len;
                         text_start = i;
                     } else {
+                        self.note_unsupported_inline_html(input, i, &mut memo, ctx)?;
                         i += 1;
                     }
+                }
+                // Unstripped Pandoc inline attribute lists (`{.smallcaps}`, `{#id}`, `{key=val}`).
+                b'{' => {
+                    self.note_unsupported_pandoc_attr(input, i);
+                    i += 1;
                 }
                 // Strikethrough `~~...~~` (OD-1 Option A) or subscript `~token~`.
                 b'~' => {
@@ -525,6 +532,100 @@ impl<'a> MdParseState<'a> {
         };
 
         Ok(Some((inlines, total_consumed)))
+    }
+
+    /// Detects an inline HTML opening tag outside the supported book subset (such as `<span>`,
+    /// `<div>`, `<small>`, `<figure>`) in O(1) bounded lookahead using `memo.no_gt_after`,
+    /// recording a deduplicated warning sample without altering linear scan bounds.
+    fn note_unsupported_inline_html(
+        &mut self,
+        input: &str,
+        start: usize,
+        memo: &mut InlineScanMemo,
+        ctx: &mut ImportContext<'_>,
+    ) -> Result<(), ImportError> {
+        let bytes = input.as_bytes();
+        if start + 1 >= memo.no_gt_after || start + 2 >= bytes.len() {
+            return Ok(());
+        }
+        // Only record opening/self-closing tags here so `<span ...>...</span>` counts once.
+        let name_start = start + 1;
+        if !bytes[name_start].is_ascii_alphabetic() {
+            return Ok(());
+        }
+        let mut name_end = name_start + 1;
+        let name_limit = bytes.len().min(name_start + MAX_HTML_TAG_NAME_BYTES + 1);
+        while name_end < name_limit
+            && (bytes[name_end].is_ascii_alphanumeric() || bytes[name_end] == b'-')
+        {
+            name_end += 1;
+        }
+        let name_len = name_end - name_start;
+        if name_len == 0 || name_len > MAX_HTML_TAG_NAME_BYTES {
+            return Ok(());
+        }
+        let Some(&delim) = bytes.get(name_end) else {
+            return Ok(());
+        };
+        if !matches!(delim, b'>' | b'/' | b' ' | b'\t' | b'\r' | b'\n') {
+            return Ok(());
+        }
+        let raw_name = &input[name_start..name_end];
+        if InlineHtmlTag::parse(raw_name).is_some()
+            || raw_name.eq_ignore_ascii_case("rt")
+            || raw_name.eq_ignore_ascii_case("rp")
+        {
+            return Ok(());
+        }
+        let mut j = name_end;
+        let mut scanned = 0usize;
+        let mut found_gt = false;
+        while j < bytes.len() {
+            scanned += 1;
+            if bytes[j] == b'>' {
+                found_gt = true;
+                break;
+            }
+            if bytes[j] == b'<' {
+                memo.charge_steps(scanned, ctx)?;
+                return Ok(());
+            }
+            j += 1;
+        }
+        memo.charge_steps(scanned, ctx)?;
+        if !found_gt {
+            memo.no_gt_after = memo.no_gt_after.min(start + 1);
+            return Ok(());
+        }
+        self.stats
+            .record_unsupported_markup(format!("<{}>", raw_name.to_ascii_lowercase()));
+        Ok(())
+    }
+
+    /// Detects Pandoc inline attribute lists (`{.smallcaps}`, `{#id}`, `{key="val"}`) left as
+    /// literal text in prose using a short bounded scan.
+    fn note_unsupported_pandoc_attr(&mut self, input: &str, start: usize) {
+        let bytes = input.as_bytes();
+        let limit = bytes.len().min(start + 129);
+        let mut j = start + 1;
+        while j < limit {
+            match bytes[j] {
+                b'}' => {
+                    let inner = input[start + 1..j].trim();
+                    if is_pandoc_attr_list(inner) {
+                        let sample = if inner.len() <= 24 {
+                            format!("{{{inner}}}")
+                        } else {
+                            "{...}".to_string()
+                        };
+                        self.stats.record_unsupported_markup(sample);
+                    }
+                    return;
+                }
+                b'{' | b'\n' | b'\r' => return,
+                _ => j += 1,
+            }
+        }
     }
 
     pub(super) fn ingest_md_image(

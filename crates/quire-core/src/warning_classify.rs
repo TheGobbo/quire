@@ -126,6 +126,9 @@ pub enum WarningDetail {
         requested_font: String,
         loaded_fonts: String,
     },
+    BodyFontNoCoverage {
+        font_family: String,
+    },
     ChapterHeadingFontFallback {
         requested_font: String,
     },
@@ -140,7 +143,40 @@ pub enum WarningDetail {
     MonospaceFontFallback {
         requested_font: String,
     },
+    MonospaceFontMissingGlyphs {
+        font_family: String,
+        count: usize,
+        samples: String,
+    },
+    MonospaceFontNotFixedPitch {
+        font_family: String,
+    },
     PreformattedWithoutMonospaceFont,
+    PreformattedLinesExceedMeasure {
+        count: usize,
+        widest_mm: f64,
+        measure_mm: f64,
+    },
+    RunningHeadTruncated {
+        count: usize,
+        sample: String,
+    },
+    DrawnSmallCaps {
+        font_family: String,
+    },
+    ChapterTitleExceedsSink {
+        count: usize,
+        sample_title: String,
+        title_height_mm: f64,
+        sink_mm: f64,
+    },
+    HeadingOrnamentNotFaded {
+        asset_id: String,
+    },
+    PresetUnknownEnumValue {
+        field: String,
+        value: String,
+    },
     DropCapCursiveSkipped,
     VerseParagraphsSet {
         count: usize,
@@ -541,17 +577,26 @@ impl WarningDetail {
             | Self::ExportWebpTranscodedToPng { .. }
             | Self::ImportStructureSummary { .. }
             | Self::VerseParagraphsSet { .. }
-            | Self::PreformattedWithoutMonospaceFont => true,
+            | Self::PreformattedWithoutMonospaceFont
+            | Self::DrawnSmallCaps { .. } => true,
             Self::TrimMarksSuppressed
             | Self::PagesScaledDown { .. }
             | Self::InnerGutterNarrow { .. }
             | Self::OuterMarginsNarrow { .. }
             | Self::MissingGlyphs { .. }
             | Self::FontFallback { .. }
+            | Self::BodyFontNoCoverage { .. }
             | Self::ChapterHeadingFontFallback { .. }
             | Self::ChapterHeadingFontMissingGlyphs { .. }
             | Self::DropCapFontFallback { .. }
             | Self::MonospaceFontFallback { .. }
+            | Self::MonospaceFontMissingGlyphs { .. }
+            | Self::MonospaceFontNotFixedPitch { .. }
+            | Self::PreformattedLinesExceedMeasure { .. }
+            | Self::RunningHeadTruncated { .. }
+            | Self::ChapterTitleExceedsSink { .. }
+            | Self::HeadingOrnamentNotFaded { .. }
+            | Self::PresetUnknownEnumValue { .. }
             | Self::DropCapCursiveSkipped
             | Self::FontMissingStyleFace { .. }
             | Self::UnreadableLayoutAsset { .. }
@@ -1551,6 +1596,16 @@ impl StructuredWarning {
         )
     }
 
+    pub(crate) fn body_font_no_coverage(font_family: String) -> Self {
+        Self::new(
+            WarningCode::General,
+            format!(
+                "body font '{font_family}' covers none of this book's text; Typst fell back to another font"
+            ),
+            Some(WarningDetail::BodyFontNoCoverage { font_family }),
+        )
+    }
+
     pub(crate) fn chapter_heading_font_fallback(requested_font: String) -> Self {
         Self::new(
             WarningCode::General,
@@ -1589,11 +1644,111 @@ impl StructuredWarning {
         )
     }
 
+    pub(crate) fn monospace_font_missing_glyphs(
+        font_family: String,
+        count: usize,
+        samples: String,
+    ) -> Self {
+        Self::new(
+            WarningCode::General,
+            format!(
+                "monospace font '{font_family}' lacks {count} distinct character(s) used in preformatted blocks (e.g. {samples}); those glyphs fall back to the body font"
+            ),
+            Some(WarningDetail::MonospaceFontMissingGlyphs {
+                font_family,
+                count,
+                samples,
+            }),
+        )
+    }
+
+    pub(crate) fn monospace_font_not_fixed_pitch(font_family: String) -> Self {
+        Self::new(
+            WarningCode::General,
+            format!(
+                "selected monospace font '{font_family}' is proportional rather than fixed-pitch; aligned columns in preformatted text will not line up"
+            ),
+            Some(WarningDetail::MonospaceFontNotFixedPitch { font_family }),
+        )
+    }
+
     pub(crate) fn preformatted_without_monospace_font() -> Self {
         Self::new(
             WarningCode::General,
             "preformatted text is set in the body font because no monospace font is chosen; columns align only in a monospace font".into(),
             Some(WarningDetail::PreformattedWithoutMonospaceFont),
+        )
+    }
+
+    pub(crate) fn preformatted_lines_exceed_measure(
+        count: usize,
+        widest_mm: f64,
+        measure_mm: f64,
+    ) -> Self {
+        let widest_mm = round1(widest_mm);
+        let measure_mm = round1(measure_mm);
+        Self::new(
+            WarningCode::General,
+            format!(
+                "{count} preformatted line(s) exceed the text measure (widest {widest_mm:.1} mm vs {measure_mm:.1} mm) and will wrap"
+            ),
+            Some(WarningDetail::PreformattedLinesExceedMeasure {
+                count,
+                widest_mm,
+                measure_mm,
+            }),
+        )
+    }
+
+    pub(crate) fn running_head_truncated(count: usize, sample: String) -> Self {
+        Self::new(
+            WarningCode::General,
+            format!(
+                "{count} running head(s) were truncated with an ellipsis to fit the page width (e.g. '{sample}')"
+            ),
+            Some(WarningDetail::RunningHeadTruncated { count, sample }),
+        )
+    }
+
+    pub(crate) fn drawn_small_caps(font_family: String) -> Self {
+        Self::new(
+            WarningCode::General,
+            format!(
+                "font '{font_family}' lacks native small-caps (smcp) glyphs; small caps are synthesized from scaled capitals"
+            ),
+            Some(WarningDetail::DrawnSmallCaps { font_family }),
+        )
+    }
+
+    pub(crate) fn chapter_title_exceeds_sink(
+        count: usize,
+        sample_title: String,
+        title_height_mm: f64,
+        sink_mm: f64,
+    ) -> Self {
+        let title_height_mm = round1(title_height_mm);
+        let sink_mm = round1(sink_mm);
+        Self::new(
+            WarningCode::General,
+            format!(
+                "{count} chapter title(s) wrap taller than the chapter top sink (e.g. '{sample_title}': {title_height_mm:.1} mm vs {sink_mm:.1} mm)"
+            ),
+            Some(WarningDetail::ChapterTitleExceedsSink {
+                count,
+                sample_title,
+                title_height_mm,
+                sink_mm,
+            }),
+        )
+    }
+
+    pub(crate) fn heading_ornament_not_faded(asset_id: String) -> Self {
+        Self::new(
+            WarningCode::General,
+            format!(
+                "behind-title ornament '{asset_id}' could not be faded for print and prints at full strength"
+            ),
+            Some(WarningDetail::HeadingOrnamentNotFaded { asset_id }),
         )
     }
 
@@ -2216,9 +2371,19 @@ impl StructuredWarning {
         Self::new(
             WarningCode::General,
             format!(
-                "preset font '{font_family}' is not currently loaded; add it in Assets or choose another font"
+                "preset font '{font_family}' is not currently loaded; load it or choose another font"
             ),
             Some(WarningDetail::PresetFontNotLoaded { font_family }),
+        )
+    }
+
+    pub(crate) fn preset_unknown_enum_value(field: String, value: String) -> Self {
+        Self::new(
+            WarningCode::General,
+            format!(
+                "preset field '{field}' has unrecognized value '{value}'; default value was used"
+            ),
+            Some(WarningDetail::PresetUnknownEnumValue { field, value }),
         )
     }
 
@@ -2363,13 +2528,17 @@ mod tests {
     fn informational_flag_is_pinned_for_every_kind_and_recomputed_on_read() {
         const TABLE: &[(&str, bool)] = &[
             ("archive_duplicate_entry", false),
+            ("body_font_no_coverage", false),
             ("body_script_direction_mismatch", false),
             ("book_cjk_default_ltr", false),
             ("book_rtl_direction_mismatch", false),
             ("book_rtl_text_direction_mismatch", false),
             ("chapter_heading_font_fallback", false),
             ("chapter_heading_font_missing_glyphs", false),
+            ("chapter_title_exceeds_sink", false),
             ("monospace_font_fallback", false),
+            ("monospace_font_missing_glyphs", false),
+            ("monospace_font_not_fixed_pitch", false),
             ("collation_marks_dense", false),
             ("combine_direction_mismatch", false),
             ("combine_language_mismatch", false),
@@ -2397,6 +2566,7 @@ mod tests {
             ("docx_text_casing_flattened", false),
             ("docx_track_changes_resolved", false),
             ("docx_unsupported_media", false),
+            ("drawn_small_caps", true),
             ("drop_cap_cursive_skipped", false),
             ("drop_cap_font_fallback", false),
             ("dropped_content", false),
@@ -2432,6 +2602,7 @@ mod tests {
             ("export_webp_transcoded_to_png", true),
             ("font_fallback", false),
             ("font_missing_style_face", false),
+            ("heading_ornament_not_faded", false),
             ("html_structure_policy_ignored", false),
             ("import_missing_image", false),
             ("import_no_headings_single_chapter", false),
@@ -2463,9 +2634,12 @@ mod tests {
             ("preset_asset_shadowed_by_book", false),
             ("preset_font_not_loaded", false),
             ("preset_newer_version", false),
+            ("preformatted_lines_exceed_measure", false),
             ("preformatted_without_monospace_font", true),
             ("preset_pdf_typography_skipped", false),
+            ("preset_unknown_enum_value", false),
             ("preset_warnings_omitted", false),
+            ("running_head_truncated", false),
             ("sheet_orientation_mismatch", false),
             ("source_pdf_damaged", false),
             ("source_pdf_undecodable_streams", false),
@@ -2542,6 +2716,7 @@ mod tests {
         };
         // Notes a compile records on demand are never stored, so no reader meets them.
         const COMPILE_NOTES: &[&str] = &[
+            "drawn_small_caps",
             "preformatted_without_monospace_font",
             "verse_paragraphs_set",
         ];
@@ -2855,17 +3030,22 @@ mod tests {
         // Kinds a compile, imposition, edit, export, or structure report rebuilds on demand and a
         // `Work` never stores. `mixed_page_sizes` is stored but rebuilt from the PDF on load.
         const NOT_STORED: &[&str] = &[
+            "body_font_no_coverage",
             "body_script_direction_mismatch",
             "book_cjk_default_ltr",
             "book_rtl_direction_mismatch",
             "book_rtl_text_direction_mismatch",
             "chapter_heading_font_fallback",
             "chapter_heading_font_missing_glyphs",
+            "chapter_title_exceeds_sink",
             "monospace_font_fallback",
+            "monospace_font_missing_glyphs",
+            "monospace_font_not_fixed_pitch",
             "collation_marks_dense",
             "creep_excessive",
             "custom_signatures_extra",
             "custom_signatures_short",
+            "drawn_small_caps",
             "drop_cap_cursive_skipped",
             "drop_cap_font_fallback",
             "dropped_content",
@@ -2877,6 +3057,7 @@ mod tests {
             "edit_lost_ruby",
             "font_fallback",
             "font_missing_style_face",
+            "heading_ornament_not_faded",
             "inner_gutter_narrow",
             "line_overflow",
             "line_overflow_summary",
@@ -2888,7 +3069,10 @@ mod tests {
             "page_range_invalid",
             "pages_scaled_down",
             "plate_caption_long",
+            "preformatted_lines_exceed_measure",
             "preformatted_without_monospace_font",
+            "preset_unknown_enum_value",
+            "running_head_truncated",
             "sheet_orientation_mismatch",
             "source_pdf_undecodable_streams",
             "source_pdf_unflattened_annotations",
@@ -2958,5 +3142,21 @@ mod tests {
         let expected: Vec<Option<WarningDetail>> =
             all_import_details.into_iter().map(Some).collect();
         assert_eq!(got, expected);
+    }
+
+    #[test]
+    fn preset_font_not_loaded_warning_stays_adapter_neutral() {
+        let warn = StructuredWarning::preset_font_not_loaded("EB Garamond".into());
+        assert!(
+            !warn.message.contains("Assets"),
+            "core warning must not name a Studio screen: {}",
+            warn.message
+        );
+        assert_eq!(
+            warn.detail,
+            Some(WarningDetail::PresetFontNotLoaded {
+                font_family: "EB Garamond".into(),
+            })
+        );
     }
 }

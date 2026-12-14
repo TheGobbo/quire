@@ -1142,6 +1142,41 @@ fn validate_svg_dimensions(bytes: &[u8]) -> Result<(f64, f64), String> {
     Ok(dims)
 }
 
+/// Validates image headers and returns intrinsic dimensions without decoding raster pixels.
+/// Used by manuscript importers (e.g. DOCX) so importing image-heavy books avoids paying a full
+/// raster decode up front while still catching corrupt headers, zero dimensions, and malformed SVGs.
+pub fn probe_image_intrinsic_dims(mime: &str, bytes: &[u8]) -> Result<ImageIntrinsicDims, String> {
+    if bytes.is_empty() {
+        return Err("empty image file (0 bytes)".into());
+    }
+    if mime.eq_ignore_ascii_case("image/svg+xml") {
+        let (width, height) = validate_svg_dimensions(bytes)?;
+        return Ok(ImageIntrinsicDims::Svg { width, height });
+    }
+    let reader = image::ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|e| format!("failed to probe raster image format: {e}"))?;
+    let fmt = reader
+        .format()
+        .ok_or_else(|| "unrecognized raster image format".to_string())?;
+    if !matches!(
+        fmt,
+        ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::Gif | ImageFormat::WebP
+    ) {
+        return Err(format!("unsupported raster image format {fmt:?}"));
+    }
+    let (width_px, height_px) = reader
+        .into_dimensions()
+        .map_err(|e| format!("failed to read raster image dimensions: {e}"))?;
+    if width_px == 0 || height_px == 0 {
+        return Err("raster image has zero width or height".into());
+    }
+    Ok(ImageIntrinsicDims::Raster {
+        width_px,
+        height_px,
+    })
+}
+
 /// Validates image bytes and returns their intrinsic dimensions (exact raster pixel dimensions or
 /// SVG viewport size).
 pub fn validate_image_intrinsic_dims(
@@ -2413,5 +2448,74 @@ mod tests {
             sanitize_mime_type("", b"<html><body>not svg</body></html>"),
             "application/octet-stream"
         );
+    }
+
+    #[test]
+    fn probe_image_intrinsic_dims_reads_headers_without_decoding_pixels() {
+        use super::{ImageIntrinsicDims, probe_image_intrinsic_dims};
+
+        fn png_crc32(data: &[u8]) -> u32 {
+            let mut crc = 0xFFFF_FFFFu32;
+            for &b in data {
+                crc ^= u32::from(b);
+                for _ in 0..8 {
+                    let mask = (crc & 1).wrapping_neg();
+                    crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+                }
+            }
+            !crc
+        }
+
+        fn header_only_png(width: u32, height: u32) -> Vec<u8> {
+            let mut ihdr = Vec::with_capacity(17);
+            ihdr.extend_from_slice(b"IHDR");
+            ihdr.extend_from_slice(&width.to_be_bytes());
+            ihdr.extend_from_slice(&height.to_be_bytes());
+            ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
+            let ihdr_crc = png_crc32(&ihdr);
+            let idat_crc = png_crc32(b"IDAT");
+            let mut out = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+            out.extend_from_slice(&13u32.to_be_bytes());
+            out.extend_from_slice(&ihdr);
+            out.extend_from_slice(&ihdr_crc.to_be_bytes());
+            // Empty IDAT marker terminates pre-IDAT metadata scanning without any pixel payload
+            // (`image::load_from_memory` fails on this, while header-only probing succeeds).
+            out.extend_from_slice(&0u32.to_be_bytes());
+            out.extend_from_slice(b"IDAT");
+            out.extend_from_slice(&idat_crc.to_be_bytes());
+            out
+        }
+
+        // Valid PNG signature + IHDR declaring 12000x9000 with empty IDAT proves probing reads
+        // only headers without allocating or decoding a 400 MiB RGBA frame buffer.
+        let big_header_png = header_only_png(12_000, 9_000);
+        assert!(
+            image::load_from_memory(&big_header_png).is_err(),
+            "header-only fixture has no pixel stream so full decode must fail"
+        );
+        assert_eq!(
+            probe_image_intrinsic_dims("image/png", &big_header_png),
+            Ok(ImageIntrinsicDims::Raster {
+                width_px: 12_000,
+                height_px: 9_000,
+            })
+        );
+
+        // Zero dimensions, bad IHDR CRC, empty bytes, corrupt bytes, and malformed SVG must still fail.
+        assert!(probe_image_intrinsic_dims("image/png", &header_only_png(0, 9_000)).is_err());
+        let mut bad_crc = big_header_png;
+        // Corrupt the IHDR CRC byte (offset 8 sig + 4 len + 17 IHDR + 3 = 32).
+        bad_crc[32] ^= 0xFF;
+        assert!(probe_image_intrinsic_dims("image/png", &bad_crc).is_err());
+        assert!(probe_image_intrinsic_dims("image/png", b"").is_err());
+        assert!(probe_image_intrinsic_dims("image/png", b"not-a-png").is_err());
+        assert!(probe_image_intrinsic_dims("image/svg+xml", b"<svg><broken").is_err());
+        assert!(matches!(
+            probe_image_intrinsic_dims(
+                "image/svg+xml",
+                b"<svg xmlns='http://www.w3.org/2000/svg' width='120' height='80'></svg>"
+            ),
+            Ok(ImageIntrinsicDims::Svg { .. })
+        ));
     }
 }

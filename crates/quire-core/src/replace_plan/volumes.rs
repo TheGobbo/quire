@@ -211,6 +211,7 @@ pub(crate) fn plan_volumes(
         .iter()
         .flat_map(|v| v.node_ids.iter().copied())
         .collect();
+    let mut reported_lost: HashSet<NodeId> = HashSet::new();
     for leaf in old_work.reading_order_nodes() {
         let boiler = is_auto_excluded_boilerplate(leaf);
         let mapped_in = node_map.matched_leaves.contains(&leaf.id) && new_inc.contains(&leaf.id);
@@ -219,7 +220,7 @@ pub(crate) fn plan_volumes(
         } else {
             old_inc.contains(&leaf.id) && boiler && !mapped_in
         };
-        if lost {
+        if lost && reported_lost.insert(leaf.id) {
             push_capped(
                 &mut report.lost_user_renames_or_exclusions,
                 &mut report.lost_user_renames_or_exclusions_omitted,
@@ -230,5 +231,54 @@ pub(crate) fn plan_volumes(
             );
         }
     }
+
+    // Report matched chapters and containers whose titles differ from the incoming source
+    // (for example user renames reverted when re-importing the same or updated manuscript).
+    let new_nodes = incoming.node_map();
+    fn record_lost_renames(
+        nodes: &[LiteraryNode],
+        new_nodes: &HashMap<NodeId, &LiteraryNode>,
+        old_resolved: &HashMap<NodeId, String>,
+        node_map: &NodeMap,
+        reported_lost: &mut HashSet<NodeId>,
+        report: &mut ReplaceManuscriptStageReport,
+    ) {
+        for node in nodes {
+            let matched = (node_map.matched_leaves.contains(&node.id)
+                && !node_map.positional_review_kept.contains(&node.id))
+                || node_map.matched_containers.contains(&node.id);
+            if matched
+                && let Some(new_node) = new_nodes.get(&node.id)
+                && !node.title.trim().is_empty()
+                && node.title.trim() != new_node.title.trim()
+                && reported_lost.insert(node.id)
+            {
+                push_capped(
+                    &mut report.lost_user_renames_or_exclusions,
+                    &mut report.lost_user_renames_or_exclusions_omitted,
+                    old_resolved
+                        .get(&node.id)
+                        .cloned()
+                        .unwrap_or_else(|| node.title.clone()),
+                );
+            }
+            record_lost_renames(
+                &node.children,
+                new_nodes,
+                old_resolved,
+                node_map,
+                reported_lost,
+                report,
+            );
+        }
+    }
+    record_lost_renames(
+        &old_work.tree,
+        &new_nodes,
+        old_resolved,
+        node_map,
+        &mut reported_lost,
+        report,
+    );
     planned
 }

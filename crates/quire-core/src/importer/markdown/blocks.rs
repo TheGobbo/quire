@@ -523,6 +523,11 @@ impl<'a> MdParseState<'a> {
             }
 
             let mut pending_imgs = Vec::new();
+            for &pl in &para_lines {
+                if strip_up_to_3_spaces(pl).is_some_and(|s| s.starts_with(":::")) {
+                    self.stats.record_unsupported_markup(":::");
+                }
+            }
             let inlines = self.parse_paragraph_lines(&para_lines, &mut pending_imgs, ctx)?;
             if !inlines.is_empty() {
                 let mut plain = String::new();
@@ -570,7 +575,7 @@ pub(super) fn strip_pandoc_heading_attrs(s: &str) -> &str {
     trimmed
 }
 
-fn is_pandoc_attr_list(inner: &str) -> bool {
+pub(super) fn is_pandoc_attr_list(inner: &str) -> bool {
     if inner.is_empty() {
         return false;
     }

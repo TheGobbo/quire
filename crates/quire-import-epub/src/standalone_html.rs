@@ -5,16 +5,18 @@ use quick_xml::events::Event;
 
 use quire_core::diagnostics::{ImportSplitRule, StructuredWarning};
 use quire_core::importer::budget::{ImportContentBudget, short_path};
-use quire_core::importer::postprocess::{classify_node, split_single_file_heading_chapters};
+use quire_core::importer::outline::{
+    OutlineItem, OutlineMeta, PreambleDecision, StructureDecision, build_outline_tree,
+    emit_structure_decision_warnings, split_heading_title_and_footnotes,
+};
+use quire_core::importer::postprocess::classify_node;
 use quire_core::importer::zip_io::{
     decode_html_text_bytes, has_zip_magic, is_decodable_text_bytes, sanitized_filename_stem,
 };
-use quire_core::importer::{
-    ImportContext, ImportError, Importer, StructurePolicy, looks_like_html_bytes,
-};
+use quire_core::importer::{ImportContext, ImportError, Importer, looks_like_html_bytes};
 use quire_core::model::{
-    AssetId, NodeKind, PageDirection, SourceFormat, SourceWritingMode, TextDirection, Work,
-    WorkMetadata, is_rtl_language,
+    AssetId, Block, LiteraryNode, NodeId, NodeKind, PageDirection, SourceFormat, SourceWritingMode,
+    TextDirection, Work, WorkMetadata, is_rtl_language,
 };
 use quire_core::pdf::is_pdf_bytes;
 use quire_core::policy::{MAX_NESTING_DEPTH, MAX_TITLE_CHARS, truncate_title};
@@ -102,37 +104,44 @@ impl Importer for HtmlImporter {
             ctx.warnings,
         )?;
 
-        let mut title = doc_meta
-            .title
-            .clone()
-            .filter(|t| !t.trim().is_empty())
-            .unwrap_or_else(|| fallback_title.clone());
-        if let Some((truncated, orig_len)) = truncate_title(&title) {
-            title = truncated;
-            ctx.warnings
-                .push_structured_summary(StructuredWarning::import_title_truncated(
-                    orig_len,
-                    MAX_TITLE_CHARS,
-                ));
-        }
+        let explicit_doc_title = doc_meta.title.clone().filter(|t| !t.trim().is_empty());
 
         let is_rtl = doc_meta.dir == Some(TextDirection::Rtl)
             || doc_meta.lang.as_deref().is_some_and(is_rtl_language);
 
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum HtmlSectionSlot {
+            Prefix,
+            Body,
+            Suffix,
+        }
+
         let mut pending_nodes: Vec<PendingNode> = Vec::new();
+        let mut section_slots: Vec<HtmlSectionSlot> = Vec::new();
         for (sec_idx, sec) in sections.into_iter().enumerate() {
             if sec.blocks.is_empty() && sec.title.is_empty() {
                 continue;
             }
+            let is_pg_header = sec.title == "Project Gutenberg Header";
+            let is_pg_footer = sec.title == "Project Gutenberg Footer";
+            let slot = if sec.is_explicit_frontmatter || is_pg_header {
+                HtmlSectionSlot::Prefix
+            } else if is_pg_footer || sec.is_endnotes_section {
+                HtmlSectionSlot::Suffix
+            } else {
+                HtmlSectionSlot::Body
+            };
             let sec_title = if !sec.title.is_empty() {
                 sec.title
             } else if sec.is_explicit_frontmatter {
                 "Preface".to_string()
             } else {
-                title.clone()
+                String::new()
             };
-            let kind = if sec.is_explicit_frontmatter {
+            let kind = if sec.is_explicit_frontmatter || is_pg_header {
                 NodeKind::FrontMatter
+            } else if is_pg_footer || sec.is_endnotes_section {
+                NodeKind::BackMatter
             } else {
                 classify_node(
                     &source_label,
@@ -140,7 +149,6 @@ impl Importer for HtmlImporter {
                     sec_idx == 0 && pending_nodes.is_empty(),
                 )
             };
-            ctx.content_budget.add_nodes(1)?;
             pending_nodes.push(PendingNode {
                 kind,
                 title: sec_title,
@@ -151,18 +159,223 @@ impl Importer for HtmlImporter {
                 self_container_id: None,
                 toc_entry: false,
             });
+            section_slots.push(slot);
         }
 
-        strip_duplicate_leading_headings(&mut pending_nodes);
+        // Only strip duplicate leading headings on standalone wrapper sections (preface / PG
+        // boilerplate); body sections retain their headings so the shared Outline IR splits them.
+        for (pn, &slot) in pending_nodes.iter_mut().zip(&section_slots) {
+            if slot != HtmlSectionSlot::Body {
+                strip_duplicate_leading_headings(std::slice::from_mut(pn));
+            }
+        }
 
-        let mut work = Work {
+        let mut aligned_nodes: Vec<LiteraryNode> = Vec::new();
+        let heading_lead_images = finalize_pending_nodes_with_alignment(
+            pending_nodes,
+            origin_alloc.len(),
+            is_rtl,
+            &mut aligned_nodes,
+        );
+
+        let mut prefix_nodes: Vec<LiteraryNode> = Vec::new();
+        let mut suffix_nodes: Vec<LiteraryNode> = Vec::new();
+        let mut body_items: Vec<OutlineItem> = Vec::new();
+
+        for ((node, slot), lead_indices) in aligned_nodes
+            .into_iter()
+            .zip(section_slots)
+            .zip(heading_lead_images)
+        {
+            match slot {
+                HtmlSectionSlot::Prefix => {
+                    ctx.content_budget.add_nodes(1)?;
+                    prefix_nodes.push(node);
+                }
+                HtmlSectionSlot::Suffix => {
+                    ctx.content_budget.add_nodes(1)?;
+                    suffix_nodes.push(node);
+                }
+                HtmlSectionSlot::Body => {
+                    let lead_set: HashSet<usize> = lead_indices.into_iter().collect();
+                    let mut deferred_lead_images: Vec<Block> = Vec::new();
+                    for (blk_idx, block) in node.blocks.into_iter().enumerate() {
+                        if lead_set.contains(&blk_idx) {
+                            deferred_lead_images.push(block);
+                            continue;
+                        }
+                        match block {
+                            Block::Heading {
+                                level,
+                                content,
+                                align,
+                            } => {
+                                let (heading_title, footnotes) =
+                                    split_heading_title_and_footnotes(&content);
+                                body_items.push(OutlineItem::Heading {
+                                    level,
+                                    title: heading_title,
+                                    inlines: content,
+                                    align,
+                                    explicit_kind: None,
+                                    footnotes,
+                                });
+                                for img in deferred_lead_images.drain(..) {
+                                    body_items.push(OutlineItem::Block {
+                                        block: img,
+                                        align_explicit: false,
+                                    });
+                                }
+                            }
+                            other => {
+                                for img in deferred_lead_images.drain(..) {
+                                    body_items.push(OutlineItem::Block {
+                                        block: img,
+                                        align_explicit: false,
+                                    });
+                                }
+                                body_items.push(OutlineItem::Block {
+                                    block: other,
+                                    align_explicit: false,
+                                });
+                            }
+                        }
+                    }
+                    for img in deferred_lead_images {
+                        body_items.push(OutlineItem::Block {
+                            block: img,
+                            align_explicit: false,
+                        });
+                    }
+                }
+            }
+        }
+
+        if body_items.is_empty() && prefix_nodes.is_empty() && suffix_nodes.is_empty() {
+            return Err(ImportError::NoContent(
+                "HTML file contains no readable chapters or body content".into(),
+            ));
+        }
+
+        let (body_tree, decision, no_headings, inferred_title) = if !body_items.is_empty() {
+            let built = build_outline_tree(
+                body_items,
+                OutlineMeta {
+                    source_format: SourceFormat::Html,
+                    explicit_title: explicit_doc_title.as_deref(),
+                    fallback_title: &fallback_title,
+                    format_policy_hint: None,
+                },
+                ctx.structure_policy,
+                ctx.content_budget,
+            )?;
+            (
+                built.tree,
+                built.decision,
+                built.no_headings,
+                built.inferred_title,
+            )
+        } else {
+            (
+                Vec::new(),
+                StructureDecision {
+                    policy: ctx.structure_policy,
+                    split_rule: ImportSplitRule::SingleChapter,
+                    part_level: None,
+                    chapter_level: None,
+                    heading_counts: [0; 6],
+                    part_count: 0,
+                    chapter_count: 0,
+                    untitled_chapters: 0,
+                    untitled_parts: 0,
+                    dropped_empty_subheadings: 0,
+                    dropped_empty_sections: 0,
+                    preamble: PreambleDecision::None,
+                    toc: None,
+                },
+                true,
+                None,
+            )
+        };
+
+        let mut title = explicit_doc_title
+            .or(inferred_title)
+            .unwrap_or(fallback_title);
+        if let Some((truncated, orig_len)) = truncate_title(&title) {
+            title = truncated;
+            ctx.warnings
+                .push_structured_summary(StructuredWarning::import_title_truncated(
+                    orig_len,
+                    MAX_TITLE_CHARS,
+                ));
+        }
+
+        let mut tree =
+            Vec::with_capacity(prefix_nodes.len() + body_tree.len() + suffix_nodes.len());
+        tree.extend(prefix_nodes);
+        tree.extend(body_tree);
+        tree.extend(suffix_nodes);
+
+        fn assign_preorder_ids(nodes: &mut [LiteraryNode], next_id: &mut u32) -> usize {
+            let mut count = 0usize;
+            for node in nodes {
+                node.id = NodeId(*next_id);
+                *next_id = next_id.saturating_add(1);
+                count += 1 + assign_preorder_ids(&mut node.children, next_id);
+            }
+            count
+        }
+        let mut next_id = 1u32;
+        let total_nodes = assign_preorder_ids(&mut tree, &mut next_id);
+        ImportContentBudget::check_node_total(total_nodes)?;
+
+        if tree.is_empty() {
+            return Err(ImportError::NoContent(
+                "HTML file contains no readable chapters or body content".into(),
+            ));
+        }
+
+        if doc_meta.has_vertical_style {
+            ctx.warnings.push_structured_summary(
+                StructuredWarning::import_vertical_writing_fallback(false, "HTML file"),
+            );
+        }
+        if doc_meta.reopened_formatting_count > 0 {
+            let msg = if doc_meta.reopened_formatting_count == 1 {
+                "Recovered 1 inline formatting tag reopened across a block boundary.".to_string()
+            } else {
+                format!(
+                    "Recovered {} inline formatting tags reopened across block boundaries.",
+                    doc_meta.reopened_formatting_count
+                )
+            };
+            ctx.warnings
+                .push_structured_summary(StructuredWarning::general(msg));
+        }
+        if doc_meta.unclosed_note_defs_at_eof > 0 {
+            let msg = if doc_meta.unclosed_note_defs_at_eof == 1 {
+                "Skipped indexing 1 unclosed note definition that reached end-of-file; its text remains in place."
+                    .to_string()
+            } else {
+                format!(
+                    "Skipped indexing {} unclosed note definitions that reached end-of-file; their text remains in place.",
+                    doc_meta.unclosed_note_defs_at_eof
+                )
+            };
+            ctx.warnings
+                .push_structured_summary(StructuredWarning::general(msg));
+        }
+
+        emit_structure_decision_warnings(SourceFormat::Html, &decision, no_headings, ctx.warnings);
+
+        let work = Work {
             metadata: WorkMetadata {
                 title,
                 authors: doc_meta.authors,
                 language: doc_meta.lang,
                 identifier: None,
             },
-            tree: Vec::new(),
+            tree,
             assets,
             source_format: Some(SourceFormat::Html),
             source_page_direction: is_rtl.then_some(PageDirection::Rtl),
@@ -175,64 +388,9 @@ impl Importer for HtmlImporter {
             } else {
                 None
             },
+            structure_decision: Some(Box::new(decision)),
             ..Work::default()
         };
-
-        let heading_lead_images = finalize_pending_nodes_with_alignment(
-            pending_nodes,
-            origin_alloc.len(),
-            is_rtl,
-            &mut work.tree,
-        );
-
-        let nodes_before_split = work.tree.len();
-        split_single_file_heading_chapters(&mut work, &heading_lead_images);
-        ImportContentBudget::check_node_total(work.tree.len())?;
-
-        if work.tree.is_empty() {
-            return Err(ImportError::NoContent(
-                "HTML file contains no readable chapters or body content".into(),
-            ));
-        }
-
-        if doc_meta.has_vertical_style {
-            ctx.warnings.push_structured_summary(
-                StructuredWarning::import_vertical_writing_fallback(false, "HTML file"),
-            );
-        }
-
-        // HTML splits by its own heading rule and keeps no structure decision, so a chosen
-        // policy is reported instead of dropped.
-        if ctx.structure_policy != StructurePolicy::Auto {
-            ctx.warnings
-                .push_structured_summary(StructuredWarning::html_structure_policy_ignored());
-        }
-
-        let reading_nodes = work.reading_order_nodes();
-        let chapter_count = work.chapter_nodes().len();
-        let summary_chapters = if chapter_count > 0 {
-            chapter_count
-        } else {
-            reading_nodes.len()
-        };
-        let did_split = work.tree.len() > nodes_before_split || reading_nodes.len() > 1;
-        let split_rule = if did_split {
-            ImportSplitRule::HtmlHeadings
-        } else {
-            ImportSplitRule::SingleChapter
-        };
-        ctx.warnings
-            .push_structured_summary(StructuredWarning::import_structure_summary(
-                SourceFormat::Html,
-                split_rule,
-                0,
-                summary_chapters,
-            ));
-        if !did_split {
-            ctx.warnings.push_structured_summary(
-                StructuredWarning::import_no_headings_single_chapter(SourceFormat::Html),
-            );
-        }
 
         Ok(work)
     }
@@ -427,6 +585,7 @@ mod tests {
     use super::*;
     use base64::Engine as _;
     use quire_core::diagnostics::WarningDetail;
+    use quire_core::importer::StructurePolicy;
     use quire_core::importer::budget::{ImportContentBudget, ImportWarningLog};
     use quire_core::importer::zip_io::ZipBudget;
     use quire_core::model::Block;
@@ -631,5 +790,78 @@ mod tests {
                 ..
             })
         )));
+    }
+
+    #[test]
+    fn standalone_html_routes_through_shared_outline_ir_and_honors_structure_policies() {
+        let import_with = |policy: StructurePolicy, html: &str| -> Work {
+            let mut content_budget = ImportContentBudget::new();
+            let mut zip_budget = ZipBudget::new();
+            let mut warnings = ImportWarningLog::new();
+            let mut ctx = ImportContext {
+                filename: Some("book.html"),
+                structure_policy: policy,
+                content_budget: &mut content_budget,
+                zip_budget: &mut zip_budget,
+                warnings: &mut warnings,
+            };
+            let mut work = HtmlImporter
+                .import_with_context(html.as_bytes(), &mut ctx)
+                .expect("import html");
+            work.attach_import_warnings(warnings);
+            work
+        };
+
+        let two_parts_html = concat!(
+            "<!DOCTYPE html><html lang=\"en\"><head><title>Two Parts</title></head><body>",
+            "<h1>Part I</h1><h2>Chapter 1</h2><p>Alpha prose.</p>",
+            "<h1>Part II</h1><h2>Chapter 2</h2><p>Beta prose.</p>",
+            "</body></html>"
+        );
+        let auto = import_with(StructurePolicy::Auto, two_parts_html);
+        assert_eq!(auto.tree.len(), 2);
+        assert_eq!(auto.tree[0].kind, NodeKind::Part);
+        assert_eq!(auto.tree[0].title, "Part I");
+        assert_eq!(auto.tree[0].children.len(), 1);
+        assert_eq!(auto.tree[0].children[0].kind, NodeKind::Chapter);
+        assert_eq!(auto.tree[0].children[0].title, "Chapter 1");
+        assert_eq!(auto.tree[1].kind, NodeKind::Part);
+        assert_eq!(auto.tree[1].children[0].title, "Chapter 2");
+        let auto_dec = auto
+            .structure_decision
+            .as_ref()
+            .expect("standalone HTML must emit StructureDecision");
+        assert_eq!(auto_dec.part_count, 2);
+        assert_eq!(auto_dec.chapter_count, 2);
+        assert_eq!(auto_dec.split_rule, ImportSplitRule::HtmlHeadings);
+
+        // Explicit policies take effect and never emit HtmlStructurePolicyIgnored.
+        for policy in [
+            StructurePolicy::H1PartsH2Chapters,
+            StructurePolicy::H1Chapters,
+            StructurePolicy::H2Chapters,
+            StructurePolicy::SingleChapter,
+        ] {
+            let work = import_with(policy, two_parts_html);
+            assert!(
+                !work
+                    .structured_import_warnings
+                    .iter()
+                    .any(|w| matches!(w.detail, Some(WarningDetail::HtmlStructurePolicyIgnored))),
+                "HTML importer must honor {policy:?} instead of ignoring it: {:?}",
+                work.structured_import_warnings
+            );
+            assert_eq!(work.structure_decision.as_ref().unwrap().policy, policy);
+        }
+
+        let h1_only = import_with(StructurePolicy::H1Chapters, two_parts_html);
+        assert_eq!(h1_only.tree.len(), 2);
+        assert_eq!(h1_only.tree[0].kind, NodeKind::Chapter);
+        assert_eq!(h1_only.tree[0].title, "Part I");
+        assert!(h1_only.tree[0].children.is_empty());
+
+        let single = import_with(StructurePolicy::SingleChapter, two_parts_html);
+        assert_eq!(single.tree.len(), 1);
+        assert_eq!(single.tree[0].kind, NodeKind::Chapter);
     }
 }

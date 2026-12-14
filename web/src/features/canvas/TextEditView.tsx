@@ -29,7 +29,6 @@ import {
   useSyncExternalStore,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { humanizeMarkupError } from '@/client/humanizeError';
 import type {
   BlockAlignPatch,
   EditBlockOptions,
@@ -593,7 +592,7 @@ const BlockCard = memo(function BlockCard({
       : [];
   const touchedKinds = Array.from(new Set(touchedSpans.map((sp) => t(SPAN_KIND_KEYS[sp.kind]))));
   const errorMessage = blockError
-    ? humanizeMarkupError(blockError, t)
+    ? blockError
     : showPlainEnterError
       ? t('errors.plainNewlineUnsupported')
       : null;

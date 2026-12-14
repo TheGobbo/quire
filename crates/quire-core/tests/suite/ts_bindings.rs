@@ -20,10 +20,12 @@ use quire_core::edit::{
     BlockAlignPatch, BoilerplateCandidate, ChangeOccurrence, ChapterView, DiffMark, DiffSegment,
     EditBlockResult, NodeMatchCount, NodeTypographyCount, ReadableBlock, ReplaceOptions,
     ReplaceReport, RuleSamplePair, SampleLocationKind, SampleWindow, SmartRule,
-    SmartTypographyOptions, TextFormat, TypographyCleanReport, TypographyDiffSample,
+    SmartTypographyOptions, SplitChapterUnavailableReason, TextFormat, TypographyCleanReport,
+    TypographyDiffSample,
 };
 use quire_core::error::{
-    ErrorCode, ErrorReason, OversizeErrorDetails, RangeUnit, RangeViolation, StructuredError,
+    ErrorCode, ErrorReason, MarkupErrorDetail, OversizeErrorDetails, RangeUnit, RangeViolation,
+    StructuredError,
 };
 use quire_core::export::{
     ApplyPresetArgs, CraftPreset, ExportManuscriptArgs, ExportManuscriptFormat, ExportPresetArgs,
@@ -213,6 +215,7 @@ fn render_core_ts() -> String {
     export_decl::<PlainSpanKind>(&cfg, &mut out);
     export_decl::<PlainInlineSpan>(&cfg, &mut out);
     export_decl::<Inline>(&cfg, &mut out);
+    export_decl::<SplitChapterUnavailableReason>(&cfg, &mut out);
     export_decl::<ReadableBlock>(&cfg, &mut out);
     export_decl::<ChapterView>(&cfg, &mut out);
     export_decl::<EditBlockResult>(&cfg, &mut out);
@@ -301,6 +304,7 @@ fn render_core_ts() -> String {
     export_decl::<ReplaceManuscriptStageReport>(&cfg, &mut out);
     export_decl::<ErrorCode>(&cfg, &mut out);
     export_decl::<OversizeErrorDetails>(&cfg, &mut out);
+    export_decl::<MarkupErrorDetail>(&cfg, &mut out);
     export_decl::<ErrorReason>(&cfg, &mut out);
     export_decl::<RangeUnit>(&cfg, &mut out);
     export_decl::<RangeViolation>(&cfg, &mut out);

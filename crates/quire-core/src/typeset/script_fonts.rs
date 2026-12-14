@@ -2,10 +2,11 @@
 //! connection, and fallback font candidates. Body font lists, volume fallback discovery, drop-cap
 //! eligibility, and heading tracking all read it.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::sync::OnceLock;
 
 use crate::export::{CraftPreset, MAX_PRESET_JSON_BYTES, PresetDropCapSpec};
+use crate::model::layout::BUNDLED_DEFAULT_FONT;
 use crate::model::{
     AddedPage, Block, DropCapStyle, Inline, LayoutSpec, LiteraryNode, PhysicalBook, Project,
     ProjectSource, Work, primary_lang_subtag,
@@ -778,7 +779,7 @@ pub(crate) fn collect_volume_fallback_families(
         scan_str(a);
     }
     if book.toc.enabled {
-        scan_str(&book.toc.title);
+        scan_str(book.toc.effective_title(work.effective_language()));
     }
     if book.layout.scene_break_asset.is_none() {
         scan_str(&book.layout.scene_break_glyph);
@@ -831,8 +832,7 @@ pub(crate) fn collect_volume_fallback_families(
 /// The family that ships with every runtime, named once as the default body family of a new
 /// layout. Browser WASM loads no host fonts, so a character this family covers sets in it there.
 fn bundled_default_family() -> &'static str {
-    static FAMILY: OnceLock<String> = OnceLock::new();
-    FAMILY.get_or_init(|| LayoutSpec::default().font_family)
+    BUNDLED_DEFAULT_FONT
 }
 
 pub(crate) fn resolve_font_list_families(
@@ -926,9 +926,48 @@ pub(crate) fn resolve_font_list_families(
     families
 }
 
+/// The layout as printed against `fonts`: an optional font (monospace, chapter heading, drop cap)
+/// that the registry does not hold is dropped, so its text uses the body font and preflight reports
+/// the one cause as one structured warning, without Typst adding "unknown font family" for it.
+pub(crate) fn with_loaded_optional_fonts<'a>(
+    layout: &'a LayoutSpec,
+    fonts: Option<&FontRegistry>,
+) -> Cow<'a, LayoutSpec> {
+    let Some(fonts) = fonts else {
+        return Cow::Borrowed(layout);
+    };
+    let unloaded = |family: &str| !fonts.has_family(family.trim());
+    let monospace = layout.monospace_font().is_some_and(unloaded);
+    let heading = layout
+        .chapter_heading_font
+        .as_deref()
+        .is_some_and(|f| !f.trim().is_empty() && unloaded(f));
+    let drop_cap = matches!(
+        &layout.drop_cap,
+        DropCapStyle::Typographic { font_family: Some(f), .. } if unloaded(f)
+    );
+    if !(monospace || heading || drop_cap) {
+        return Cow::Borrowed(layout);
+    }
+    let mut printed = layout.clone();
+    if monospace {
+        printed.monospace_font = None;
+    }
+    if heading {
+        printed.chapter_heading_font = None;
+    }
+    if drop_cap && let DropCapStyle::Typographic { font_family, .. } = &mut printed.drop_cap {
+        *font_family = None;
+    }
+    Cow::Owned(printed)
+}
+
 /// Complete resolved font stack for one physical volume: shared single source of truth across
 /// Typst markup emission, `.typ` bundle export, and crash-attribution font quarantine.
-pub(crate) struct VolumeFontStack {
+pub(crate) struct VolumeFontStack<'a> {
+    /// Layout with any unloaded optional font (heading, monospace, drop cap) filtered out so
+    /// markup emission and family resolution see the exact same effective font slots.
+    pub(crate) printed_layout: Cow<'a, LayoutSpec>,
     pub(crate) ext_b_chars: Vec<char>,
     pub(crate) extra_script_fallbacks: Vec<String>,
     /// Case-insensitively deduplicated union of every family emitted for the body, heading,
@@ -939,15 +978,16 @@ pub(crate) struct VolumeFontStack {
 /// Resolves the exact font families a volume emits into Typst markup, plus any optional dry-run
 /// candidate `extra_primaries`. Resolves the body font stack alone first so a script-specific
 /// heading or drop-cap font never hides a body script fallback.
-pub(crate) fn resolve_volume_font_stack(
+pub(crate) fn resolve_volume_font_stack<'a>(
     work: &Work,
-    book: &PhysicalBook,
+    book: &'a PhysicalBook,
     nodes: &[&LiteraryNode],
     fonts: Option<&FontRegistry>,
     extra_primaries: &[&str],
-) -> VolumeFontStack {
+) -> VolumeFontStack<'a> {
     let eff_lang = work.effective_language();
-    let body = book.layout.font_family.trim();
+    let printed_layout = with_loaded_optional_fonts(&book.layout, fonts);
+    let body = printed_layout.font_family.trim();
     let ext_b_chars = collect_cjk_ext_b_chars(nodes);
     let body_base_families = resolve_font_list_families(&[body], eff_lang, fonts, &ext_b_chars);
     let extra_script_fallbacks = fonts
@@ -967,14 +1007,14 @@ pub(crate) fn resolve_volume_font_stack(
     for fam in &extra_script_fallbacks {
         record(fam.clone());
     }
-    if let Some(ref hf) = book.layout.chapter_heading_font
+    if let Some(ref hf) = printed_layout.chapter_heading_font
         && !hf.trim().is_empty()
     {
         for fam in resolve_font_list_families(&[hf.trim(), body], eff_lang, fonts, &ext_b_chars) {
             record(fam);
         }
     }
-    if let Some(cf) = book.layout.monospace_font() {
+    if let Some(cf) = printed_layout.monospace_font() {
         for fam in resolve_font_list_families(&[cf, body], eff_lang, fonts, &ext_b_chars) {
             record(fam);
         }
@@ -982,7 +1022,7 @@ pub(crate) fn resolve_volume_font_stack(
     if let crate::model::DropCapStyle::Typographic {
         font_family: Some(ref dc),
         ..
-    } = book.layout.drop_cap
+    } = printed_layout.drop_cap
         && !dc.trim().is_empty()
     {
         for fam in resolve_font_list_families(&[dc.trim(), body], eff_lang, fonts, &ext_b_chars) {
@@ -999,6 +1039,7 @@ pub(crate) fn resolve_volume_font_stack(
     }
 
     VolumeFontStack {
+        printed_layout,
         ext_b_chars,
         extra_script_fallbacks,
         all_families,
@@ -1182,7 +1223,7 @@ pub fn project_needs_cjk_fonts(project: &Project) -> bool {
         if str_contains_cjk(&vol.title)
             || vol.subtitle.as_deref().is_some_and(str_contains_cjk)
             || vol.author_line.as_deref().is_some_and(str_contains_cjk)
-            || str_contains_cjk(&vol.toc.title)
+            || str_contains_cjk(vol.toc.effective_title(work.effective_language()))
             || font_family_hints_cjk(&vol.layout.font_family)
             || vol
                 .layout
@@ -1592,6 +1633,7 @@ mod tests {
                 false,
                 &fonts,
                 &BTreeMap::new(),
+                &HashMap::new(),
                 &HashMap::new(),
             );
             let skipped = warnings

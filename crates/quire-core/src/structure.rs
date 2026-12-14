@@ -469,6 +469,20 @@ pub struct MergeLiteraryDelta {
     pub target_node_id: NodeId,
     /// Index in `target.blocks` where the merged chapter's original blocks now start.
     pub block_shift: usize,
+    /// Original `NodeKind` of the merged node so a later split can restore it.
+    pub merged_kind: NodeKind,
+    /// Index in `target.blocks` of the inserted split-boundary heading, if any.
+    pub heading_block_index: Option<usize>,
+}
+
+/// Why a top-level heading block cannot start a new chapter via [`split_literary_at_heading`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum SplitChapterUnavailableReason {
+    TitleTooLong,
+    LeadingUntitledHeading,
+    EmptyTrailingHeading,
 }
 
 /// Outcome of [`split_literary_at_heading`].
@@ -499,7 +513,9 @@ pub fn preceding_leaf_sibling_id(work: &Work, node_id: NodeId) -> Option<NodeId>
 ///
 /// If the merged node carried a non-empty title, it is preserved as a level-2 `Block::Heading`
 /// ahead of its blocks so heading text and blocks are preserved (Undo is the lossless inverse).
-/// Empty-titled chapters (such as a stray `#`) append their blocks directly.
+/// When an untitled chapter with blocks merges onto a preceding chapter that already has blocks,
+/// an empty level-2 `Block::Heading` marker is emitted so the merged boundary stays splittable
+/// without printing any visible heading ink.
 pub fn merge_literary_with_previous(
     work: &mut Work,
     node_id: NodeId,
@@ -529,18 +545,29 @@ pub fn merge_literary_with_previous(
                 ));
             }
             let merged = siblings.remove(pos);
+            let merged_kind = merged.kind;
             let prev = &mut siblings[pos - 1];
-            if !merged.title.trim().is_empty() {
+            let heading_block_index = if !merged.title.trim().is_empty() {
+                let idx = prev.blocks.len();
                 prev.blocks.push(Block::heading(
                     2,
                     vec![crate::model::Inline::Text(merged.title)],
                 ));
-            }
+                Some(idx)
+            } else if !prev.blocks.is_empty() && !merged.blocks.is_empty() {
+                let idx = prev.blocks.len();
+                prev.blocks.push(Block::heading(2, Vec::new()));
+                Some(idx)
+            } else {
+                None
+            };
             let block_shift = prev.blocks.len();
             prev.blocks.extend(merged.blocks);
             return Ok(Some(MergeLiteraryDelta {
                 target_node_id: prev.id,
                 block_shift,
+                merged_kind,
+                heading_block_index,
             }));
         }
         for node in siblings.iter_mut() {
@@ -563,59 +590,153 @@ pub fn merge_literary_with_previous(
     Ok(delta)
 }
 
+enum SplitValidationError {
+    Container {
+        node_id: NodeId,
+    },
+    OutOfRange {
+        node_id: NodeId,
+        block_index: usize,
+        len: usize,
+    },
+    NotAHeading {
+        node_id: NodeId,
+        block_index: usize,
+    },
+    TitleTooLong {
+        node_id: NodeId,
+        block_index: usize,
+        title_chars: usize,
+    },
+    LeadingUntitledHeading {
+        node_id: NodeId,
+    },
+    EmptyTrailingHeading {
+        node_id: NodeId,
+        block_index: usize,
+    },
+}
+
+impl SplitValidationError {
+    fn unavailable_reason(&self) -> Option<SplitChapterUnavailableReason> {
+        match self {
+            Self::TitleTooLong { .. } => Some(SplitChapterUnavailableReason::TitleTooLong),
+            Self::LeadingUntitledHeading { .. } => {
+                Some(SplitChapterUnavailableReason::LeadingUntitledHeading)
+            }
+            Self::EmptyTrailingHeading { .. } => {
+                Some(SplitChapterUnavailableReason::EmptyTrailingHeading)
+            }
+            Self::Container { .. } | Self::OutOfRange { .. } | Self::NotAHeading { .. } => None,
+        }
+    }
+
+    fn into_message(self) -> String {
+        match self {
+            Self::Container { node_id } => {
+                format!("cannot split container node {} at heading", node_id.0)
+            }
+            Self::OutOfRange {
+                node_id,
+                block_index,
+                len,
+            } => format!(
+                "block_index {block_index} out of range for node {} (len {len})",
+                node_id.0
+            ),
+            Self::NotAHeading {
+                node_id,
+                block_index,
+            } => format!(
+                "block {block_index} in node {} is not a heading; chapters can only be split at an existing heading block",
+                node_id.0
+            ),
+            Self::TitleTooLong {
+                node_id,
+                block_index,
+                title_chars,
+            } => format!(
+                "heading at block {block_index} in node {} exceeds maximum chapter title length ({title_chars} > {})",
+                node_id.0,
+                crate::policy::MAX_TITLE_CHARS
+            ),
+            Self::LeadingUntitledHeading { node_id } => format!(
+                "cannot split untitled node {} at block 0: no preceding content would remain",
+                node_id.0
+            ),
+            Self::EmptyTrailingHeading {
+                node_id,
+                block_index,
+            } => format!(
+                "cannot split node {} at empty trailing heading block {block_index}",
+                node_id.0
+            ),
+        }
+    }
+}
+
 /// Validates whether `node` can split into a new sibling chapter at `block_index`, returning the
 /// extracted chapter title and any heading footnotes on success.
 fn validate_split_at_heading(
     node: &LiteraryNode,
     block_index: usize,
-) -> Result<(String, Vec<crate::model::Inline>), String> {
+) -> Result<(String, Vec<crate::model::Inline>), SplitValidationError> {
     if !node.children.is_empty() {
-        return Err(format!(
-            "cannot split container node {} at heading",
-            node.id.0
-        ));
+        return Err(SplitValidationError::Container { node_id: node.id });
     }
-    let block = node.blocks.get(block_index).ok_or_else(|| {
-        format!(
-            "block_index {block_index} out of range for node {} (len {})",
-            node.id.0,
-            node.blocks.len()
-        )
-    })?;
+    let block = node
+        .blocks
+        .get(block_index)
+        .ok_or(SplitValidationError::OutOfRange {
+            node_id: node.id,
+            block_index,
+            len: node.blocks.len(),
+        })?;
     let Block::Heading { content, .. } = block else {
-        return Err(format!(
-            "block {block_index} in node {} is not a heading; chapters can only be split at an existing heading block",
-            node.id.0
-        ));
+        return Err(SplitValidationError::NotAHeading {
+            node_id: node.id,
+            block_index,
+        });
     };
     let (title, footnotes) = crate::importer::outline::split_heading_title_and_footnotes(content);
     let title_chars = title.chars().count();
     if title_chars > crate::policy::MAX_TITLE_CHARS {
-        return Err(format!(
-            "heading at block {block_index} in node {} exceeds maximum chapter title length ({title_chars} > {})",
-            node.id.0,
-            crate::policy::MAX_TITLE_CHARS
-        ));
+        return Err(SplitValidationError::TitleTooLong {
+            node_id: node.id,
+            block_index,
+            title_chars,
+        });
     }
     if block_index == 0 && node.title.trim().is_empty() {
-        return Err(format!(
-            "cannot split untitled node {} at block 0: no preceding content would remain",
-            node.id.0
-        ));
+        return Err(SplitValidationError::LeadingUntitledHeading { node_id: node.id });
     }
     let has_tail_blocks = block_index + 1 < node.blocks.len() || !footnotes.is_empty();
     if title.is_empty() && !has_tail_blocks {
-        return Err(format!(
-            "cannot split node {} at empty trailing heading block {block_index}",
-            node.id.0
-        ));
+        return Err(SplitValidationError::EmptyTrailingHeading {
+            node_id: node.id,
+            block_index,
+        });
     }
     Ok((title, footnotes))
 }
 
-/// Returns `true` when `split_literary_at_heading` would accept `(node, block_index)`.
-pub(crate) fn can_split_node_at_heading(node: &LiteraryNode, block_index: usize) -> bool {
-    validate_split_at_heading(node, block_index).is_ok()
+/// Returns `(can_split, unavailable_reason)` for `(node, block_index)` from the single source of
+/// truth used by [`split_literary_at_heading`]. Non-heading blocks return `(false, None)`.
+pub(crate) fn split_node_at_heading_availability(
+    node: &LiteraryNode,
+    block_index: usize,
+) -> (bool, Option<SplitChapterUnavailableReason>) {
+    match validate_split_at_heading(node, block_index) {
+        Ok(_) => (true, None),
+        Err(err) => (false, err.unavailable_reason()),
+    }
+}
+
+fn default_split_kind(parent_kind: NodeKind) -> NodeKind {
+    match parent_kind {
+        NodeKind::FrontMatter | NodeKind::Chapter | NodeKind::BackMatter => parent_kind,
+        NodeKind::Part | NodeKind::Volume | NodeKind::Book => NodeKind::Chapter,
+    }
 }
 
 /// Splits leaf chapter `node_id` at an existing `Block::Heading` (`block_index`) into two sibling
@@ -625,6 +746,18 @@ pub fn split_literary_at_heading(
     work: &mut Work,
     node_id: NodeId,
     block_index: usize,
+) -> Result<SplitLiteraryDelta, String> {
+    split_literary_at_heading_with_kind(work, node_id, block_index, None)
+}
+
+/// Splits leaf node `node_id` at `block_index`, assigning `kind_override` when supplied (for
+/// example restoring a merged node's original `NodeKind`), or inheriting the split node's leaf
+/// `NodeKind` otherwise.
+pub(crate) fn split_literary_at_heading_with_kind(
+    work: &mut Work,
+    node_id: NodeId,
+    block_index: usize,
+    kind_override: Option<NodeKind>,
 ) -> Result<SplitLiteraryDelta, String> {
     let new_id = {
         let node_map = work.node_map();
@@ -647,9 +780,12 @@ pub fn split_literary_at_heading(
         target: NodeId,
         block_index: usize,
         new_id: NodeId,
+        kind_override: Option<NodeKind>,
     ) -> Result<Option<SplitLiteraryDelta>, String> {
         if let Some(pos) = siblings.iter().position(|n| n.id == target) {
-            let (title, footnotes) = validate_split_at_heading(&siblings[pos], block_index)?;
+            let (title, footnotes) = validate_split_at_heading(&siblings[pos], block_index)
+                .map_err(SplitValidationError::into_message)?;
+            let new_kind = kind_override.unwrap_or_else(|| default_split_kind(siblings[pos].kind));
             let mut tail = siblings[pos].blocks.split_off(block_index);
             tail.remove(0);
             let footnote_prefix_blocks = if footnotes.is_empty() {
@@ -668,7 +804,7 @@ pub fn split_literary_at_heading(
                 pos + 1,
                 LiteraryNode {
                     id: new_id,
-                    kind: NodeKind::Chapter,
+                    kind: new_kind,
                     title: title.clone(),
                     blocks: tail,
                     children: Vec::new(),
@@ -681,14 +817,20 @@ pub fn split_literary_at_heading(
             }));
         }
         for node in siblings.iter_mut() {
-            if let Some(delta) = try_split(&mut node.children, target, block_index, new_id)? {
+            if let Some(delta) = try_split(
+                &mut node.children,
+                target,
+                block_index,
+                new_id,
+                kind_override,
+            )? {
                 return Ok(Some(delta));
             }
         }
         Ok(None)
     }
 
-    let delta = try_split(&mut work.tree, node_id, block_index, new_id)?
+    let delta = try_split(&mut work.tree, node_id, block_index, new_id, kind_override)?
         .ok_or_else(|| format!("node {} not found", node_id.0))?;
     work.next_node_id = Some(new_id.0.saturating_add(1));
     Ok(delta)
@@ -919,6 +1061,7 @@ fn append_skipped_span_warnings(
     estimates: &mut [VolumeEstimate],
     reading_pos: &HashMap<NodeId, usize>,
     reading_order_flags: &[(NodeId, bool)],
+    excluded: &BTreeSet<NodeId>,
 ) {
     for (v_idx, vol) in volumes.iter().enumerate() {
         let positions: Vec<usize> = vol
@@ -932,7 +1075,7 @@ fn append_skipped_span_warnings(
             let in_vol: HashSet<NodeId> = vol.node_ids.iter().copied().collect();
             let skipped: Vec<u32> = reading_order_flags[min_p + 1..max_p]
                 .iter()
-                .filter(|(id, is_bp)| !in_vol.contains(id) && !*is_bp)
+                .filter(|(id, is_bp)| !in_vol.contains(id) && !*is_bp && !excluded.contains(id))
                 .map(|(id, _)| id.0)
                 .collect();
             if !skipped.is_empty()
@@ -973,6 +1116,20 @@ pub fn set_physical_splits_with_pattern(
     project: &mut Project,
     specs: Vec<PhysicalSplitSpec>,
     subtitle_pattern: Option<&str>,
+) -> Result<Vec<VolumeEstimate>, String> {
+    set_physical_splits_with_pattern_and_exclusions(
+        project,
+        specs,
+        subtitle_pattern,
+        &BTreeSet::new(),
+    )
+}
+
+pub(crate) fn set_physical_splits_with_pattern_and_exclusions(
+    project: &mut Project,
+    specs: Vec<PhysicalSplitSpec>,
+    subtitle_pattern: Option<&str>,
+    excluded: &BTreeSet<NodeId>,
 ) -> Result<Vec<VolumeEstimate>, String> {
     let Some(work) = project.work() else {
         return Err("physical volume splits are only available for literary projects".into());
@@ -1016,9 +1173,10 @@ pub fn set_physical_splits_with_pattern(
         &mut estimates,
         &reading_pos,
         &reading_flags,
+        excluded,
     );
 
-    let omitted_chapters = unassigned_non_boilerplate_nodes(project);
+    let omitted_chapters = unassigned_non_boilerplate_nodes_excluding(project, excluded);
     if !omitted_chapters.is_empty()
         && let Some(first) = estimates.first_mut()
     {
@@ -1032,6 +1190,15 @@ pub fn set_physical_splits_with_pattern(
 
 /// Returns IDs of non-boilerplate default-book nodes that are not assigned to any physical volume.
 pub fn unassigned_non_boilerplate_nodes(project: &Project) -> Vec<u32> {
+    unassigned_non_boilerplate_nodes_excluding(project, &BTreeSet::new())
+}
+
+/// Returns IDs of non-boilerplate default-book nodes that are neither assigned to any physical
+/// volume nor deliberately excluded by the user.
+pub fn unassigned_non_boilerplate_nodes_excluding(
+    project: &Project,
+    excluded: &BTreeSet<NodeId>,
+) -> Vec<u32> {
     let Some(work) = project.work() else {
         return Vec::new();
     };
@@ -1046,7 +1213,7 @@ pub fn unassigned_non_boilerplate_nodes(project: &Project) -> Vec<u32> {
     }
     work.default_book_node_ids()
         .into_iter()
-        .filter(|id| !assigned.contains(id))
+        .filter(|id| !assigned.contains(id) && !excluded.contains(id))
         .map(|id| id.0)
         .collect()
 }
@@ -1123,6 +1290,74 @@ fn is_wide_cjk_char(ch: char) -> bool {
     )
 }
 
+/// Streaming zero-allocation line estimator for an inline sequence that splits wrapped lines
+/// at every explicit `Inline::LineBreak` (`<br>`) so line-broken prose and verse do not
+/// underestimate page counts.
+fn inlines_wrapped_lines(
+    inlines: &[Inline],
+    chars_per_line: f64,
+    first_line_indent_units: f64,
+) -> f64 {
+    fn walk(
+        inlines: &[Inline],
+        cpl: f64,
+        total_lines: &mut f64,
+        cur_units: &mut f64,
+        saw_break: &mut bool,
+    ) {
+        for inline in inlines {
+            match inline {
+                Inline::Text(t) | Inline::Superscript(t) | Inline::Subscript(t) => {
+                    *cur_units += visual_char_units(t);
+                }
+                Inline::Ruby { base, .. } => {
+                    *cur_units += visual_char_units(base);
+                }
+                Inline::Emphasis(ch) | Inline::Strong(ch) => {
+                    walk(ch, cpl, total_lines, cur_units, saw_break);
+                }
+                Inline::Footnote(ch) => {
+                    // Footnotes set at the bottom of the page rather than breaking the host line,
+                    // while their own text (and any internal `<br>`) still takes page height.
+                    let mut fn_lines = 0.0f64;
+                    let mut fn_units = 3.0f64;
+                    let mut fn_saw_break = false;
+                    walk(ch, cpl, &mut fn_lines, &mut fn_units, &mut fn_saw_break);
+                    if fn_saw_break {
+                        *total_lines += fn_lines + (fn_units / cpl).ceil().max(1.0);
+                    } else {
+                        *cur_units += fn_units;
+                    }
+                }
+                Inline::LineBreak => {
+                    *total_lines += (*cur_units / cpl).ceil().max(1.0);
+                    *cur_units = 0.0;
+                    *saw_break = true;
+                }
+            }
+        }
+    }
+
+    let mut total_lines = 0.0f64;
+    let mut cur_units = first_line_indent_units;
+    let mut saw_break = false;
+    walk(
+        inlines,
+        chars_per_line,
+        &mut total_lines,
+        &mut cur_units,
+        &mut saw_break,
+    );
+    if saw_break {
+        if cur_units > 0.0 {
+            total_lines += (cur_units / chars_per_line).ceil().max(1.0);
+        }
+        total_lines.max(1.0)
+    } else {
+        (cur_units / chars_per_line).ceil().max(1.0)
+    }
+}
+
 /// Body text-block geometry that every pre-compile page estimate shares.
 struct BodyMetrics {
     body_h_pt: f64,
@@ -1151,24 +1386,45 @@ impl BodyMetrics {
         }
     }
 
+    fn blockquote_child_lines(&self, block: &Block, cpl: f64) -> f64 {
+        match block {
+            Block::Paragraph {
+                content: inlines, ..
+            }
+            | Block::Heading {
+                content: inlines, ..
+            } => inlines_wrapped_lines(inlines, cpl, 0.0),
+            Block::Preformatted { content, .. } => self.preformatted_lines(content),
+            Block::BlockQuote(nested) => {
+                let inner_cpl = (cpl * 0.85).max(1.0);
+                nested
+                    .iter()
+                    .map(|b| self.blockquote_child_lines(b, inner_cpl))
+                    .sum()
+            }
+            Block::List { items, .. } => {
+                let l_cpl = (cpl * 0.90).max(1.0);
+                items
+                    .iter()
+                    .map(|item| inlines_wrapped_lines(item, l_cpl, 0.0))
+                    .sum()
+            }
+            _ => (block_plain_visual_char_units(block) / cpl).ceil().max(1.0),
+        }
+    }
+
     fn block_lines(&self, block: &Block) -> f64 {
         match block {
             Block::Paragraph {
                 content: inlines, ..
-            } => {
-                let chars = inlines_visual_char_units(inlines) + 3.0;
-                (chars / self.chars_per_line).ceil().max(1.0)
-            }
+            } => inlines_wrapped_lines(inlines, self.chars_per_line, 3.0),
             Block::Heading { .. } => 3.0,
             Block::SceneBreak => 2.0,
             Block::BlockQuote(inner) => {
                 let q_cpl = (self.chars_per_line * 0.85).max(1.0);
                 inner
                     .iter()
-                    .map(|b| match b {
-                        Block::Preformatted { content, .. } => self.preformatted_lines(content),
-                        _ => (block_plain_visual_char_units(b) / q_cpl).ceil().max(1.0),
-                    })
+                    .map(|b| self.blockquote_child_lines(b, q_cpl))
                     .sum()
             }
             Block::Preformatted { content, .. } => self.preformatted_lines(content),
@@ -1176,7 +1432,7 @@ impl BodyMetrics {
                 let l_cpl = (self.chars_per_line * 0.90).max(1.0);
                 items
                     .iter()
-                    .map(|item| (inlines_visual_char_units(item) / l_cpl).ceil().max(1.0))
+                    .map(|item| inlines_wrapped_lines(item, l_cpl, 0.0))
                     .sum()
             }
             Block::Table { headers, rows } => {
@@ -2719,8 +2975,12 @@ fn estimate_volume_from_table(
     let spine_mm = estimate_spine_thickness_mm(est_sig_plan.padded_pages, vol.paper_caliper_mm);
 
     let mut structured_warnings = Vec::new();
-    if spine_mm > 40.0 {
-        structured_warnings.push(StructuredWarning::spine_thick(spine_mm, 40.0, false));
+    if spine_mm > crate::policy::SPINE_THICKNESS_WARNING_MM {
+        structured_warnings.push(StructuredWarning::spine_thick(
+            spine_mm,
+            crate::policy::SPINE_THICKNESS_WARNING_MM,
+            false,
+        ));
     }
     if let Some((max_words, max_pages)) = compile_limits
         && (words > max_words || est_pages > max_pages)
@@ -2765,6 +3025,29 @@ pub fn preview_explicit_splits_from_table(
     scale: f64,
     state_version: u64,
     compile_limits: Option<(usize, usize)>,
+) -> Result<SplitPreviewReport, String> {
+    preview_explicit_splits_from_table_with_exclusions(
+        project,
+        table,
+        specs,
+        subtitle_pattern,
+        scale,
+        state_version,
+        compile_limits,
+        &BTreeSet::new(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn preview_explicit_splits_from_table_with_exclusions(
+    project: &Project,
+    table: &LeafEstimateTable,
+    specs: Vec<PhysicalSplitSpec>,
+    subtitle_pattern: Option<&str>,
+    scale: f64,
+    state_version: u64,
+    compile_limits: Option<(usize, usize)>,
+    excluded: &BTreeSet<NodeId>,
 ) -> Result<SplitPreviewReport, String> {
     let Some(work) = project.work() else {
         return Err("physical volume splits are only available for literary projects".into());
@@ -2818,7 +3101,13 @@ pub fn preview_explicit_splits_from_table(
         seen_containers_before.extend(vol_containers);
     }
 
-    append_skipped_span_warnings(&built.volumes, &mut estimates, &reading_pos, &reading_flags);
+    append_skipped_span_warnings(
+        &built.volumes,
+        &mut estimates,
+        &reading_pos,
+        &reading_flags,
+        excluded,
+    );
 
     let mut unassigned_node_ids = Vec::new();
     let mut unassigned_non_boilerplate: Vec<u32> = Vec::new();
@@ -2829,7 +3118,7 @@ pub fn preview_explicit_splits_from_table(
             let pages = leaf_page_map.get(&row.node_id).copied().unwrap_or(0);
             if !built.seen_across_books.contains(&row.node_id) {
                 unassigned_node_ids.push(row.node_id);
-                if !row.boilerplate {
+                if !row.boilerplate && !excluded.contains(&row.node_id) {
                     unassigned_non_boilerplate.push(row.node_id.0);
                 }
             }
@@ -2879,6 +3168,35 @@ pub fn preview_auto_splits_from_table(
     state_version: u64,
     compile_limits: Option<(usize, usize)>,
 ) -> Result<SplitPreviewReport, String> {
+    preview_auto_splits_from_table_with_exclusions(
+        project,
+        table,
+        node_ids,
+        target_pages,
+        title_prefix,
+        subtitle_pattern,
+        scale,
+        respect_containers,
+        state_version,
+        compile_limits,
+        &BTreeSet::new(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn preview_auto_splits_from_table_with_exclusions(
+    project: &Project,
+    table: &LeafEstimateTable,
+    node_ids: &[NodeId],
+    target_pages: usize,
+    title_prefix: Option<&str>,
+    subtitle_pattern: Option<&str>,
+    scale: f64,
+    respect_containers: bool,
+    state_version: u64,
+    compile_limits: Option<(usize, usize)>,
+    excluded: &BTreeSet<NodeId>,
+) -> Result<SplitPreviewReport, String> {
     let Some(work) = project.work() else {
         return Err("auto-splitting is only available for literary projects".into());
     };
@@ -2903,7 +3221,7 @@ pub fn preview_auto_splits_from_table(
         respect_containers,
     )?;
 
-    let mut report = preview_explicit_splits_from_table(
+    let mut report = preview_explicit_splits_from_table_with_exclusions(
         project,
         table,
         planned.specs,
@@ -2911,6 +3229,7 @@ pub fn preview_auto_splits_from_table(
         scale,
         state_version,
         compile_limits,
+        excluded,
     )?;
 
     let mut suggestion_structured_warnings = planned.container_warnings;
@@ -2983,6 +3302,29 @@ pub fn auto_split_physical_books(
     calibration_scale: Option<f64>,
     respect_containers: bool,
 ) -> Result<Vec<VolumeEstimate>, String> {
+    auto_split_physical_books_with_exclusions(
+        project,
+        node_ids,
+        target_pages,
+        title_prefix,
+        subtitle_pattern,
+        calibration_scale,
+        respect_containers,
+        &BTreeSet::new(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn auto_split_physical_books_with_exclusions(
+    project: &mut Project,
+    node_ids: &[NodeId],
+    target_pages: usize,
+    title_prefix: Option<&str>,
+    subtitle_pattern: Option<&str>,
+    calibration_scale: Option<f64>,
+    respect_containers: bool,
+    excluded: &BTreeSet<NodeId>,
+) -> Result<Vec<VolumeEstimate>, String> {
     if !(SPLIT_TARGET_PAGES_MIN..=SPLIT_TARGET_PAGES_MAX).contains(&target_pages) {
         return Err(format!(
             "target_pages must be between {SPLIT_TARGET_PAGES_MIN} and {SPLIT_TARGET_PAGES_MAX} (got {target_pages})"
@@ -3019,7 +3361,8 @@ pub fn auto_split_physical_books(
         respect_containers,
     )?;
 
-    let mut estimates = set_physical_splits(project, planned.specs)?;
+    let mut estimates =
+        set_physical_splits_with_pattern_and_exclusions(project, planned.specs, None, excluded)?;
     if (scale - 1.0).abs() > 1e-6 {
         let scaled = summarize_volumes_with_scale(project, scale);
         for (est, sc) in estimates.iter_mut().zip(scaled) {
@@ -3065,8 +3408,12 @@ pub fn summarize_volumes_with_scale(project: &Project, scale: f64) -> Vec<Volume
                     estimate_spine_thickness_mm(est_sig_plan.padded_pages, vol.paper_caliper_mm);
                 let mut warnings = Vec::new();
                 let mut structured_warnings = Vec::new();
-                if spine_mm > 40.0 {
-                    let sw = StructuredWarning::spine_thick(spine_mm, 40.0, true);
+                if spine_mm > crate::policy::SPINE_THICKNESS_WARNING_MM {
+                    let sw = StructuredWarning::spine_thick(
+                        spine_mm,
+                        crate::policy::SPINE_THICKNESS_WARNING_MM,
+                        true,
+                    );
                     warnings.push(sw.message.clone());
                     structured_warnings.push(sw);
                 }
@@ -3122,8 +3469,12 @@ pub fn summarize_volumes_with_scale(project: &Project, scale: f64) -> Vec<Volume
                     );
                     let mut warnings = Vec::new();
                     let mut structured_warnings = Vec::new();
-                    if spine_mm > 40.0 {
-                        let sw = StructuredWarning::spine_thick(spine_mm, 40.0, false);
+                    if spine_mm > crate::policy::SPINE_THICKNESS_WARNING_MM {
+                        let sw = StructuredWarning::spine_thick(
+                            spine_mm,
+                            crate::policy::SPINE_THICKNESS_WARNING_MM,
+                            false,
+                        );
                         warnings.push(sw.message.clone());
                         structured_warnings.push(sw);
                     }
@@ -3227,5 +3578,221 @@ mod tests {
                 "mismatch for {b:?}: {actual} vs {expected}"
             );
         }
+    }
+
+    #[test]
+    fn body_metrics_counts_explicit_line_breaks_in_paragraph_blockquote_and_list() {
+        let layout = LayoutSpec::default();
+        let metrics = BodyMetrics::new(&layout);
+
+        // 1. Four short lines separated by `<br>` must take 4 lines (plus paragraph gap),
+        //    strictly more than the same characters joined on a single wrapped line.
+        let flat_para = Block::paragraph(vec![Inline::Text("One Two Three Four".into())]);
+        let broken_para = Block::paragraph(vec![
+            Inline::Text("One".into()),
+            Inline::LineBreak,
+            Inline::Text("Two".into()),
+            Inline::LineBreak,
+            Inline::Text("Three".into()),
+            Inline::LineBreak,
+            Inline::Text("Four".into()),
+        ]);
+        let flat_lines = metrics.block_lines(&flat_para);
+        let broken_lines = metrics.block_lines(&broken_para);
+        assert!(
+            (broken_lines - flat_lines - 3.0).abs() < 1e-9,
+            "3 explicit <br> breaks should add 3 lines: flat={flat_lines}, broken={broken_lines}"
+        );
+
+        // 2. Line breaks inside Emphasis/Strong are counted too.
+        let nested_inline_para = Block::paragraph(vec![Inline::Emphasis(vec![
+            Inline::Text("Line A".into()),
+            Inline::LineBreak,
+            Inline::Strong(vec![
+                Inline::Text("Line B".into()),
+                Inline::LineBreak,
+                Inline::Text("Line C".into()),
+            ]),
+        ])]);
+        assert!(
+            (metrics.block_lines(&nested_inline_para) - flat_lines - 2.0).abs() < 1e-9,
+            "nested inline <br> must add 2 lines"
+        );
+
+        // 3. BlockQuote (including nested BlockQuote) counts `<br>` in child paragraphs and lists.
+        let flat_bq = Block::BlockQuote(vec![flat_para.clone()]);
+        let broken_bq = Block::BlockQuote(vec![broken_para.clone()]);
+        assert!(
+            (metrics.block_lines(&broken_bq) - metrics.block_lines(&flat_bq) - 3.0).abs() < 1e-9,
+            "BlockQuote paragraph <br> must add 3 lines"
+        );
+        let nested_bq_flat = Block::BlockQuote(vec![Block::BlockQuote(vec![flat_para.clone()])]);
+        let nested_bq_broken =
+            Block::BlockQuote(vec![Block::BlockQuote(vec![broken_para.clone()])]);
+        assert!(
+            metrics.block_lines(&nested_bq_broken) > metrics.block_lines(&nested_bq_flat) + 2.5,
+            "nested BlockQuote <br> must increase line estimate"
+        );
+
+        // 4. List items count `<br>` within each item.
+        let flat_list = Block::List {
+            ordered: false,
+            start: None,
+            list_style: None,
+            items: vec![vec![Inline::Text("Alpha Beta".into())]],
+        };
+        let broken_list = Block::List {
+            ordered: false,
+            start: None,
+            list_style: None,
+            items: vec![vec![
+                Inline::Text("Alpha".into()),
+                Inline::LineBreak,
+                Inline::Text("Beta".into()),
+                Inline::LineBreak,
+                Inline::Text("Gamma".into()),
+            ]],
+        };
+        assert!(
+            (metrics.block_lines(&broken_list) - metrics.block_lines(&flat_list) - 2.0).abs()
+                < 1e-9,
+            "List item <br> breaks must add 2 lines"
+        );
+    }
+
+    #[test]
+    fn merge_and_split_untitled_chapters_and_preserve_leaf_node_kind() {
+        // 1. Merging an untitled chapter onto a populated chapter inserts a recoverable empty
+        //    heading boundary so splitting at that heading recovers the untitled chapter.
+        let mut work = Work {
+            tree: vec![
+                LiteraryNode {
+                    id: NodeId(1),
+                    kind: NodeKind::FrontMatter,
+                    title: "Preface".into(),
+                    blocks: vec![Block::paragraph(vec![Inline::Text("Preface text.".into())])],
+                    children: Vec::new(),
+                },
+                LiteraryNode {
+                    id: NodeId(2),
+                    kind: NodeKind::BackMatter,
+                    title: String::new(),
+                    blocks: vec![Block::paragraph(vec![Inline::Text(
+                        "Untitled appendix body.".into(),
+                    )])],
+                    children: Vec::new(),
+                },
+            ],
+            ..Work::default()
+        };
+
+        let delta = merge_literary_with_previous(&mut work, NodeId(2)).expect("merge succeeds");
+        assert_eq!(delta.target_node_id, NodeId(1));
+        assert_eq!(delta.merged_kind, NodeKind::BackMatter);
+        assert_eq!(delta.heading_block_index, Some(1));
+        assert_eq!(work.tree.len(), 1);
+        assert!(matches!(
+            work.tree[0].blocks[1],
+            Block::Heading { ref content, .. } if content.is_empty()
+        ));
+        assert_eq!(
+            split_node_at_heading_availability(&work.tree[0], 1),
+            (true, None)
+        );
+
+        let split =
+            split_literary_at_heading_with_kind(&mut work, NodeId(1), 1, Some(delta.merged_kind))
+                .expect("split back untitled chapter");
+        assert_eq!(split.title, "");
+        assert_eq!(work.tree.len(), 2);
+        assert_eq!(work.tree[1].kind, NodeKind::BackMatter);
+        assert_eq!(work.tree[1].title, "");
+        assert_eq!(
+            work.tree[1].blocks[0].plain_text(),
+            "Untitled appendix body."
+        );
+
+        // 2. Merging an untitled chapter into an empty preceding chapter inserts no extra heading.
+        let mut empty_prev = Work {
+            tree: vec![
+                LiteraryNode {
+                    id: NodeId(1),
+                    kind: NodeKind::Chapter,
+                    title: "Chapter One".into(),
+                    blocks: Vec::new(),
+                    children: Vec::new(),
+                },
+                LiteraryNode {
+                    id: NodeId(2),
+                    kind: NodeKind::Chapter,
+                    title: String::new(),
+                    blocks: vec![Block::paragraph(vec![Inline::Text("Opening.".into())])],
+                    children: Vec::new(),
+                },
+            ],
+            ..Work::default()
+        };
+        let empty_delta =
+            merge_literary_with_previous(&mut empty_prev, NodeId(2)).expect("merge into empty");
+        assert_eq!(empty_delta.heading_block_index, None);
+        assert_eq!(empty_prev.tree[0].blocks.len(), 1);
+
+        // 3. Same-kind split without kind_override inherits parent leaf NodeKind (FrontMatter).
+        let mut fm = Work {
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::FrontMatter,
+                title: "Foreword".into(),
+                blocks: vec![
+                    Block::paragraph(vec![Inline::Text("First.".into())]),
+                    Block::heading(2, vec![Inline::Text("Acknowledgments".into())]),
+                    Block::paragraph(vec![Inline::Text("Thanks.".into())]),
+                ],
+                children: Vec::new(),
+            }],
+            ..Work::default()
+        };
+        let fm_split =
+            split_literary_at_heading(&mut fm, NodeId(1), 1).expect("split front matter");
+        assert_eq!(fm_split.title, "Acknowledgments");
+        assert_eq!(fm.tree[1].kind, NodeKind::FrontMatter);
+    }
+
+    #[test]
+    fn split_node_at_heading_availability_reports_typed_unavailable_reasons() {
+        let long_title = "T".repeat(MAX_TITLE_CHARS + 1);
+        let node = LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: String::new(),
+            blocks: vec![
+                Block::heading(2, vec![]),
+                Block::paragraph(vec![Inline::Text("Body".into())]),
+                Block::heading(2, vec![Inline::Text(long_title)]),
+                Block::heading(2, vec![Inline::Text("Valid Heading".into())]),
+                Block::paragraph(vec![Inline::Text("After".into())]),
+                Block::heading(2, vec![]),
+            ],
+            children: Vec::new(),
+        };
+        assert_eq!(
+            split_node_at_heading_availability(&node, 0),
+            (
+                false,
+                Some(SplitChapterUnavailableReason::LeadingUntitledHeading)
+            )
+        );
+        assert_eq!(
+            split_node_at_heading_availability(&node, 2),
+            (false, Some(SplitChapterUnavailableReason::TitleTooLong))
+        );
+        assert_eq!(split_node_at_heading_availability(&node, 3), (true, None));
+        assert_eq!(
+            split_node_at_heading_availability(&node, 5),
+            (
+                false,
+                Some(SplitChapterUnavailableReason::EmptyTrailingHeading)
+            )
+        );
     }
 }

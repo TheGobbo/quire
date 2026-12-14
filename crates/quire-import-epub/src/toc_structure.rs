@@ -95,6 +95,14 @@ pub(crate) struct TocNode {
     /// The entry's label or file names front or back matter (a cover, contents, notes, ...)
     /// that is not part of the story (a Prologue or an Epilogue is).
     pub(crate) matter: bool,
+    /// The entry's label names auto-excludable boilerplate (Transcriber's Note, Project Gutenberg
+    /// boilerplate, HTML TOC) so a child TOC entry inside a chapter file splits into its own
+    /// auto-excludable node instead of staying an in-text heading.
+    pub(crate) boilerplate: bool,
+    /// The entry is a TOC root whose label or path clearly identifies front matter (e.g. "Front",
+    /// "Front Matter", "Preface"), so under `Auto` it becomes a `FrontMatter` container beside
+    /// Parts rather than being promoted into a `Part`.
+    pub(crate) inferred_front_matter: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -218,7 +226,12 @@ pub(crate) fn resolve(input: &TocInput<'_>, policy: StructurePolicy) -> TocStruc
         if !matches!(role, Role::Alias | Role::Dangling) {
             depth_counts[tree.depth[i].clamp(1, 6) - 1] += 1;
         }
-        if matches!(role, Role::Container { .. }) {
+        if let Role::Container { id } = role
+            && matches!(
+                assign.containers[*id].kind,
+                NodeKind::Part | NodeKind::Volume | NodeKind::Book
+            )
+        {
             part_depth = Some(part_depth.map_or(tree.depth[i], |d| d.min(tree.depth[i])));
         }
     }
@@ -624,7 +637,9 @@ impl Assign<'_, '_> {
                 } => {
                     for &c in self.tree.children[node].iter().rev() {
                         let same_file = file.is_some() && self.tree.file(c) == file;
-                        if same_file || self.tree.continues_earlier_file(c) {
+                        if (same_file || self.tree.continues_earlier_file(c))
+                            && !self.tree.input.nodes[c].boilerplate
+                        {
                             self.roles[c] = Role::InText;
                             stack.push(Task::Descend {
                                 node: c,
@@ -693,6 +708,12 @@ impl Assign<'_, '_> {
                     .or(tree.input.nodes[node].nav_kind)
                 {
                     Some(k @ (NodeKind::Part | NodeKind::Volume | NodeKind::Book)) => k,
+                    _ if self.tiers.honor_declared
+                        && depth == 1
+                        && tree.input.nodes[node].inferred_front_matter =>
+                    {
+                        NodeKind::FrontMatter
+                    }
                     _ => NodeKind::Part,
                 }
             });

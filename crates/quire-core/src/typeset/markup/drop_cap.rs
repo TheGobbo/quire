@@ -66,8 +66,72 @@ use super::inlines::{
 };
 
 enum DropCapToken {
-    Word { plain: String, markup: String },
+    Word {
+        plain: String,
+        markup: String,
+        space_before: bool,
+        footnote: String,
+    },
     LineBreak,
+}
+
+fn is_cjk_or_unspaced_char(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x0E00..=0x0E7F // Thai
+            | 0x0E80..=0x0EFF // Lao
+            | 0x1000..=0x109F // Myanmar
+            | 0x1780..=0x17FF // Khmer
+            | 0x2E80..=0x9FFF // CJK Radicals, Symbols, Hiragana, Katakana, Ideographs
+            | 0xF900..=0xFAFF // CJK Compatibility Ideographs
+            | 0xFE30..=0xFE4F // CJK Compatibility Forms
+            | 0xFF00..=0xFFEF // Fullwidth & Halfwidth Forms
+            | 0x20000..=0x2FA1F // CJK Extensions
+    )
+}
+
+fn is_opening_kinsoku(ch: char) -> bool {
+    matches!(
+        ch,
+        '「' | '『' | '（' | '【' | '〈' | '《' | '〔' | '［' | '｛' | '“' | '‘'
+    )
+}
+
+fn is_closing_kinsoku(ch: char) -> bool {
+    matches!(
+        ch,
+        '。' | '、'
+            | '，'
+            | '．'
+            | '」'
+            | '』'
+            | '）'
+            | '】'
+            | '〉'
+            | '》'
+            | '〕'
+            | '］'
+            | '｝'
+            | '！'
+            | '？'
+            | '：'
+            | '；'
+            | '・'
+            | 'ー'
+            | '々'
+            | 'ゝ'
+            | 'ゞ'
+            | 'ヽ'
+            | 'ヾ'
+            | '”'
+            | '’'
+            | '.'
+            | ','
+            | '!'
+            | '?'
+            | ';'
+            | ':'
+    )
 }
 
 /// Whether an opening that starts with `initial` can be split from the rest of its word: a
@@ -93,8 +157,19 @@ fn write_tokens(out: &mut String, tokens: &[DropCapToken]) {
     out.push('(');
     for token in tokens {
         match token {
-            DropCapToken::Word { plain, markup } => {
-                let _ = write!(out, "(\"{}\", [{}]), ", escape_typst_string(plain), markup);
+            DropCapToken::Word {
+                plain,
+                markup,
+                space_before,
+                footnote,
+            } => {
+                let _ = write!(
+                    out,
+                    "(\"{}\", [{}], {space_before}, [{}]), ",
+                    escape_typst_string(plain),
+                    markup,
+                    footnote,
+                );
             }
             DropCapToken::LineBreak => {
                 out.push_str("none, ");
@@ -239,49 +314,87 @@ pub(super) fn try_emit_drop_cap_paragraph(
     true
 }
 
-/// Splits a paragraph into word tokens, preserving inline emphasis/strong formatting,
-/// non-breaking spaces, and forced line breaks. With `split_initial`, the leading alphabetic
-/// letter is taken out as the drop-cap initial, and a paragraph that opens with anything else
-/// yields `None`.
+/// Splits a paragraph into measurable tokens, preserving inline emphasis/strong formatting,
+/// non-breaking spaces, forced line breaks, trailing footnotes (kept outside `lead(...)` so they
+/// are neither measured nor uppercased), and character/kinsoku boundaries in unspaced scripts
+/// (CJK, Thai, Lao, Khmer, Myanmar). With `split_initial`, the leading alphabetic letter is taken
+/// out as the drop-cap initial, and a paragraph that opens with anything else yields `None`.
 fn extract_tokens(
     inlines: &[Inline],
     split_initial: bool,
 ) -> Option<(Option<char>, Vec<DropCapToken>)> {
-    let mut initial: Option<char> = None;
-    let mut aborted = false;
-    let mut tokens: Vec<DropCapToken> = Vec::new();
-    let mut cur_plain = String::new();
-    let mut cur_markup = String::new();
+    struct TokState {
+        split: bool,
+        initial: Option<char>,
+        aborted: bool,
+        tokens: Vec<DropCapToken>,
+        cur_plain: String,
+        cur_markup: String,
+        cur_footnote: String,
+        next_space_before: bool,
+        last_was_cjk_open: bool,
+        last_was_cjk: bool,
+    }
 
-    fn flush(cur_plain: &mut String, cur_markup: &mut String, tokens: &mut Vec<DropCapToken>) {
-        if !cur_plain.is_empty() || !cur_markup.is_empty() {
-            tokens.push(DropCapToken::Word {
-                plain: std::mem::take(cur_plain),
-                markup: std::mem::take(cur_markup),
-            });
+    impl TokState {
+        fn has_cur(&self) -> bool {
+            !self.cur_plain.is_empty()
+                || !self.cur_markup.is_empty()
+                || !self.cur_footnote.is_empty()
+        }
+
+        fn flush(&mut self, space_after: bool) {
+            if self.has_cur() {
+                self.tokens.push(DropCapToken::Word {
+                    plain: std::mem::take(&mut self.cur_plain),
+                    markup: std::mem::take(&mut self.cur_markup),
+                    space_before: self.next_space_before,
+                    footnote: std::mem::take(&mut self.cur_footnote),
+                });
+                self.next_space_before = space_after;
+                self.last_was_cjk_open = false;
+                self.last_was_cjk = false;
+            } else if space_after && !self.tokens.is_empty() {
+                self.next_space_before = true;
+            }
+        }
+
+        fn push_styled_seg(&mut self, seg: &str, em: bool, strong: bool) {
+            if seg.is_empty() {
+                return;
+            }
+            self.cur_plain.push_str(seg);
+            let esc = escape_typst_markup(seg);
+            match (em, strong) {
+                (true, true) => {
+                    self.cur_markup.push_str("#strong[#emph[");
+                    self.cur_markup.push_str(&esc);
+                    self.cur_markup.push_str("]]");
+                }
+                (true, false) => {
+                    self.cur_markup.push_str("#emph[");
+                    self.cur_markup.push_str(&esc);
+                    self.cur_markup.push(']');
+                }
+                (false, true) => {
+                    self.cur_markup.push_str("#strong[");
+                    self.cur_markup.push_str(&esc);
+                    self.cur_markup.push(']');
+                }
+                (false, false) => self.cur_markup.push_str(&esc),
+            }
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn walk(
-        inlines: &[Inline],
-        em: bool,
-        strong: bool,
-        split: bool,
-        initial: &mut Option<char>,
-        aborted: &mut bool,
-        cur_plain: &mut String,
-        cur_markup: &mut String,
-        tokens: &mut Vec<DropCapToken>,
-    ) {
+    fn walk(inlines: &[Inline], em: bool, strong: bool, st: &mut TokState) {
         for inline in inlines {
-            if *aborted {
+            if st.aborted {
                 return;
             }
             match inline {
                 Inline::Text(s) => {
                     let mut chars = s.chars().peekable();
-                    if split && initial.is_none() {
+                    if st.split && st.initial.is_none() {
                         while chars.peek().is_some_and(|c| c.is_whitespace()) {
                             chars.next();
                         }
@@ -292,148 +405,178 @@ fn extract_tokens(
                                     (Some(single), None) => single,
                                     _ => first,
                                 };
-                                *initial = Some(cased);
+                                st.initial = Some(cased);
                                 while chars.peek().is_some_and(|c| c.is_whitespace()) {
                                     chars.next();
                                 }
                             } else {
-                                *aborted = true;
+                                st.aborted = true;
                                 return;
                             }
                         }
                     }
                     let mut seg = String::new();
-                    let push_seg =
-                        |seg: &mut String, cur_plain: &mut String, cur_markup: &mut String| {
-                            if seg.is_empty() {
-                                return;
-                            }
-                            cur_plain.push_str(seg);
-                            let esc = escape_typst_markup(seg);
-                            match (em, strong) {
-                                (true, true) => {
-                                    cur_markup.push_str("#strong[#emph[");
-                                    cur_markup.push_str(&esc);
-                                    cur_markup.push_str("]]");
-                                }
-                                (true, false) => {
-                                    cur_markup.push_str("#emph[");
-                                    cur_markup.push_str(&esc);
-                                    cur_markup.push(']');
-                                }
-                                (false, true) => {
-                                    cur_markup.push_str("#strong[");
-                                    cur_markup.push_str(&esc);
-                                    cur_markup.push(']');
-                                }
-                                (false, false) => cur_markup.push_str(&esc),
-                            }
-                            seg.clear();
-                        };
-
-                    for ch in chars {
+                    while let Some(ch) = chars.next() {
                         if is_collapsible_ws(ch) {
-                            push_seg(&mut seg, cur_plain, cur_markup);
-                            flush(cur_plain, cur_markup, tokens);
+                            st.push_styled_seg(&seg, em, strong);
+                            seg.clear();
+                            st.flush(true);
+                            continue;
+                        }
+                        let ch_cjk = is_cjk_or_unspaced_char(ch);
+                        if ch_cjk {
+                            if is_closing_kinsoku(ch) {
+                                // Attach closing punctuation to the current token (or last token if
+                                // we just split on a preceding CJK character).
+                                seg.push(ch);
+                                st.last_was_cjk = true;
+                                st.last_was_cjk_open = false;
+                            } else if is_opening_kinsoku(ch) {
+                                // Break BEFORE an opening CJK bracket, keeping it attached to the
+                                // following character.
+                                st.push_styled_seg(&seg, em, strong);
+                                seg.clear();
+                                if st.has_cur() && !st.last_was_cjk_open {
+                                    st.flush(false);
+                                }
+                                seg.push(ch);
+                                st.last_was_cjk = true;
+                                st.last_was_cjk_open = true;
+                            } else {
+                                // Break before this CJK character unless glued to an opening
+                                // bracket, then emit it and break after unless followed by closing
+                                // kinsoku punctuation.
+                                st.push_styled_seg(&seg, em, strong);
+                                seg.clear();
+                                if st.has_cur() && !st.last_was_cjk_open {
+                                    st.flush(false);
+                                }
+                                seg.push(ch);
+                                st.push_styled_seg(&seg, em, strong);
+                                seg.clear();
+                                st.last_was_cjk = true;
+                                st.last_was_cjk_open = false;
+                                if chars.peek().is_some_and(|&n| !is_closing_kinsoku(n)) {
+                                    st.flush(false);
+                                }
+                            }
                         } else {
+                            // Transitioning from unspaced CJK text into a Latin word splits
+                            // cleanly without inserting a space (unless closing punctuation).
+                            if st.last_was_cjk && !st.last_was_cjk_open && !is_closing_kinsoku(ch) {
+                                st.push_styled_seg(&seg, em, strong);
+                                seg.clear();
+                                st.flush(false);
+                            }
                             seg.push(ch);
+                            st.last_was_cjk = false;
+                            st.last_was_cjk_open = false;
                         }
                     }
-                    push_seg(&mut seg, cur_plain, cur_markup);
+                    st.push_styled_seg(&seg, em, strong);
                 }
                 Inline::Superscript(s) => {
-                    if split && initial.is_none() {
-                        *aborted = true;
+                    if st.split && st.initial.is_none() {
+                        st.aborted = true;
                         return;
                     }
-                    cur_plain.push_str(s);
-                    cur_markup.push_str("#super[");
-                    cur_markup.push_str(&escape_typst_markup(s));
-                    cur_markup.push(']');
+                    st.cur_plain.push_str(s);
+                    st.cur_markup.push_str("#super[");
+                    st.cur_markup.push_str(&escape_typst_markup(s));
+                    st.cur_markup.push(']');
+                    st.last_was_cjk = false;
+                    st.last_was_cjk_open = false;
                 }
                 Inline::Subscript(s) => {
-                    if split && initial.is_none() {
-                        *aborted = true;
+                    if st.split && st.initial.is_none() {
+                        st.aborted = true;
                         return;
                     }
-                    cur_plain.push_str(s);
-                    cur_markup.push_str("#sub[");
-                    cur_markup.push_str(&escape_typst_markup(s));
-                    cur_markup.push(']');
+                    st.cur_plain.push_str(s);
+                    st.cur_markup.push_str("#sub[");
+                    st.cur_markup.push_str(&escape_typst_markup(s));
+                    st.cur_markup.push(']');
+                    st.last_was_cjk = false;
+                    st.last_was_cjk_open = false;
                 }
                 Inline::Ruby { base, annotation } => {
-                    if split && initial.is_none() {
-                        *aborted = true;
+                    if st.split && st.initial.is_none() {
+                        st.aborted = true;
                         return;
                     }
-                    cur_plain.push_str(base);
-                    cur_markup.push_str("#quire-ruby[");
-                    cur_markup.push_str(&escape_typst_markup_no_wrap(base));
-                    cur_markup.push_str("][");
-                    cur_markup.push_str(&escape_typst_markup_no_wrap(annotation));
-                    cur_markup.push(']');
+                    if st.has_cur() && !st.last_was_cjk_open {
+                        st.flush(false);
+                    }
+                    st.cur_plain.push_str(base);
+                    st.cur_markup.push_str("#quire-ruby[");
+                    st.cur_markup.push_str(&escape_typst_markup_no_wrap(base));
+                    st.cur_markup.push_str("][");
+                    st.cur_markup
+                        .push_str(&escape_typst_markup_no_wrap(annotation));
+                    st.cur_markup.push(']');
+                    st.last_was_cjk = true;
+                    st.last_was_cjk_open = false;
                 }
                 Inline::Footnote(children) => {
-                    if split && initial.is_none() {
-                        *aborted = true;
+                    if st.split && st.initial.is_none() {
+                        st.aborted = true;
                         return;
                     }
                     let mut fn_buf = String::new();
                     emit_inlines(&mut fn_buf, children);
-                    cur_markup.push_str("#footnote[");
-                    cur_markup.push_str(&fn_buf);
-                    cur_markup.push(']');
+                    st.cur_footnote.push_str("#footnote[");
+                    st.cur_footnote.push_str(&fn_buf);
+                    st.cur_footnote.push(']');
                 }
                 Inline::Emphasis(children) => {
-                    walk(
-                        children, true, strong, split, initial, aborted, cur_plain, cur_markup,
-                        tokens,
-                    );
+                    walk(children, true, strong, st);
                 }
                 Inline::Strong(children) => {
-                    walk(
-                        children, em, true, split, initial, aborted, cur_plain, cur_markup, tokens,
-                    );
+                    walk(children, em, true, st);
                 }
                 Inline::LineBreak => {
-                    if split && initial.is_none() {
-                        *aborted = true;
+                    if st.split && st.initial.is_none() {
+                        st.aborted = true;
                         return;
                     }
-                    flush(cur_plain, cur_markup, tokens);
-                    tokens.push(DropCapToken::LineBreak);
+                    st.flush(false);
+                    st.tokens.push(DropCapToken::LineBreak);
+                    st.next_space_before = false;
                 }
             }
         }
     }
 
-    walk(
-        inlines,
-        false,
-        false,
-        split_initial,
-        &mut initial,
-        &mut aborted,
-        &mut cur_plain,
-        &mut cur_markup,
-        &mut tokens,
-    );
-    if aborted {
+    let mut st = TokState {
+        split: split_initial,
+        initial: None,
+        aborted: false,
+        tokens: Vec::new(),
+        cur_plain: String::new(),
+        cur_markup: String::new(),
+        cur_footnote: String::new(),
+        next_space_before: false,
+        last_was_cjk_open: false,
+        last_was_cjk: false,
+    };
+    walk(inlines, false, false, &mut st);
+    if st.aborted {
         return None;
     }
-    flush(&mut cur_plain, &mut cur_markup, &mut tokens);
-    while matches!(tokens.last(), Some(DropCapToken::LineBreak)) {
-        tokens.pop();
+    st.flush(false);
+    while matches!(st.tokens.last(), Some(DropCapToken::LineBreak)) {
+        st.tokens.pop();
     }
     if split_initial {
-        return initial.map(|ch| (Some(ch), tokens));
+        return st.initial.map(|ch| (Some(ch), st.tokens));
     }
-    let lead = tokens
+    let lead = st
+        .tokens
         .iter()
         .take_while(|t| matches!(t, DropCapToken::LineBreak))
         .count();
-    tokens.drain(..lead);
-    Some((None, tokens))
+    st.tokens.drain(..lead);
+    Some((None, st.tokens))
 }
 
 #[cfg(test)]

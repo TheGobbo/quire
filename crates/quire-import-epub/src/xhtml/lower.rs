@@ -28,7 +28,7 @@
 //! line break. Newlines are held until the next visible text, so newlines at the start or end of
 //! an element add nothing, and a block boundary drops them.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use quire_core::diagnostics::StructuredWarning;
 use quire_core::importer::ImportError;
@@ -45,10 +45,11 @@ use crate::css::{OriginId, WhiteSpace};
 
 use super::align::{
     AlignEntry, AlignSource, AncestorStack, ComplexCssRuleCache,
-    collect_relevant_ancestor_class_ids, resolve_element_align, resolve_element_white_space,
+    collect_relevant_ancestor_class_ids, resolve_element_align, resolve_element_is_display_block,
+    resolve_element_white_space,
 };
 use super::dom::{Dom, NodeId, ROOT};
-use super::figures::{ImageImporter, ImageSource, attach_figure_caption};
+use super::figures::{ImageImporter, ImageSource, attach_figure_caption, format_caption_blocks};
 use super::footnotes::{
     CrossFileFootnotes, FootnoteDef, FootnoteIndex, MAX_NOTEREF_LABEL_BYTES, ScannedDoc,
     is_external_href, looks_like_plain_footnote_marker, strip_leading_note_marker,
@@ -86,8 +87,10 @@ struct Ctx {
     /// Inside a ruby annotation, where its text goes.
     ruby: Option<RubyMode>,
     white_space: WhiteSpace,
-    /// Inside a `<pre>`, whose paragraphs are never read as scene breaks.
+    /// Inside a `<pre>` or CSS `white-space: pre` block, whose paragraphs are never scene breaks.
     in_pre: bool,
+    /// Inside an inline element styled with CSS `display: block`.
+    in_display_block: bool,
 }
 
 /// The kind of the open text block.
@@ -111,6 +114,10 @@ struct TextBlock {
     keeps_indent: bool,
     /// Where preserved text that joins `inlines` starts on its line.
     last_line: LastLineMeasure,
+    /// Open `<h6>` carried an explicit figure-caption class (`caption`, `figure-title`).
+    h6_is_caption: bool,
+    /// Open `<h6>` sits inside an open figure wrapper, so `leave_figure` owns its attachment.
+    in_figure: bool,
 }
 
 impl TextBlock {
@@ -439,16 +446,18 @@ struct CopySource {
     link: Option<Option<usize>>,
     /// The `white-space` the original sets, `None` when it inherits.
     white_space: Option<WhiteSpace>,
+    /// Whether the original inline element sets CSS `display: block`.
+    display_block: bool,
 }
 
 /// Note references across the document and the spine.
 struct Notes<'x> {
-    defs: HashMap<String, FootnoteDef>,
-    same_file_referenced: HashSet<String>,
+    defs: BTreeMap<String, FootnoteDef>,
+    same_file_referenced: BTreeSet<String>,
     /// Definitions here that an earlier spine file already consumed.
-    cross_file_referenced: HashSet<String>,
+    cross_file_referenced: BTreeSet<String>,
     /// Definitions a reference has consumed so far.
-    referenced: HashSet<String>,
+    referenced: BTreeSet<String>,
     /// Definitions left out of the flow in place, in document order.
     skipped: Vec<String>,
     cross: Option<&'x mut CrossFileFootnotes>,
@@ -508,8 +517,8 @@ pub(super) fn lower_document(
         budget,
         warnings,
     } = doc;
-    let mut referenced = HashSet::new();
-    let mut cross_file_referenced = HashSet::new();
+    let mut referenced = BTreeSet::new();
+    let mut cross_file_referenced = BTreeSet::new();
     if let Some(cross) = cross.as_deref_mut() {
         cross.record_parsed_file_defs(input.source_path, &index.defs);
         for id in cross.consumed_ids_for(input.source_path) {
@@ -557,7 +566,7 @@ pub(super) fn lower_document(
     lw.scan_note_files()?;
     lw.children(ROOT, Lowered::All, Ctx::default(), &mut Scope::default())?;
     let missing_split_anchors = input.fragment_splits.map_or(0, |splits| {
-        let ids: HashSet<&str> = dom.elements().filter_map(|n| dom.attr(n, "id")).collect();
+        let ids: BTreeSet<&str> = dom.elements().filter_map(|n| dom.attr(n, "id")).collect();
         splits.keys().filter(|id| !ids.contains(**id)).count()
     });
     let counts = LoweredCounts {
@@ -586,8 +595,16 @@ struct Entered {
     /// The element is the first caption of the open figure.
     caption_role: bool,
     pushed_ancestor: bool,
+    display_block: bool,
     wrappers: Wrappers,
     pre: Option<Pre>,
+}
+
+/// Element-local context flags resolved in `resolve_ctx`.
+struct ResolvedCtx {
+    pushed_ancestor: bool,
+    display_block: bool,
+    is_pre_block: bool,
 }
 
 /// Where an open `<pre>` puts its lines.
@@ -713,14 +730,18 @@ impl Lowerer<'_, '_> {
             self.pending_line = PendingLine::default();
             self.separate_block_in_run(tag, sc)?;
         }
-        let pushed_ancestor = self.resolve_ctx(n, tag, ctx, &mut inner);
+        let resolved = self.resolve_ctx(n, tag, ctx, &mut inner);
+        if resolved.display_block && self.pre_flow.is_none() {
+            self.pending_line = PendingLine::default();
+            self.separate_block_in_run(Tag::Div, sc)?;
+        }
         // A block container ends the open paragraph.
         if tag.is_block_container() && !sc.has_table() && !sc.in_item() && self.text.is_para() {
             self.flush_text_block()?;
         }
         let annotation = self.enter_ruby(n, ctx, &mut inner, &mut owned, sc)?;
         let (lowered, nested_table) = self.open_element(n, tag, ctx, &mut inner, &mut owned, sc)?;
-        let pre = if tag == Tag::Pre {
+        let pre = if resolved.is_pre_block {
             Some(self.enter_pre(n, sc)?)
         } else {
             None
@@ -732,7 +753,8 @@ impl Lowerer<'_, '_> {
             nested_table,
             annotation,
             caption_role,
-            pushed_ancestor,
+            pushed_ancestor: resolved.pushed_ancestor,
+            display_block: resolved.display_block,
             wrappers,
             pre,
         }))
@@ -769,6 +791,10 @@ impl Lowerer<'_, '_> {
                 self.flush_text_block()?;
             }
             self.end_tag(tag, false, &mut sc.with(&mut owned))?;
+        }
+        if open.display_block && self.pre_flow.is_none() {
+            self.pending_line = PendingLine::default();
+            self.separate_block_in_run(Tag::Div, sc)?;
         }
         if open.pushed_ancestor {
             self.ancestors.pop();
@@ -878,6 +904,8 @@ impl Lowerer<'_, '_> {
                 } else {
                     self.text.run = tag.heading_level().map(Run::Heading);
                     self.text.align = inner.align;
+                    self.text.h6_is_caption = tag == Tag::H6 && dom.marked(n, mark::FIGURE_CAPTION);
+                    self.text.in_figure = sc.figure.is_some();
                 }
             }
             Tag::Blockquote if !sc.has_table() => {
@@ -1019,7 +1047,7 @@ impl Lowerer<'_, '_> {
             }
             let line_start = self.at_line_start(sc);
             // Only a preserving mode keeps whitespace columns; tab stops need where it starts.
-            let column = if ctx.white_space == WhiteSpace::Preserve {
+            let column = if ctx.white_space.preserves_spaces() {
                 self.line_column(sc)
             } else {
                 0
@@ -1092,7 +1120,8 @@ impl Lowerer<'_, '_> {
             {
                 if self.pre_flow.is_some() {
                     for _ in 0..pending.newlines {
-                        push_line_break_inline(&mut self.text.inlines, self.budget)?;
+                        self.budget.add_inlines(1)?;
+                        self.text.inlines.push(Inline::LineBreak);
                     }
                 } else if pending.newlines >= 2
                     && let Some(Run::Para { literal }) = self.text.run
@@ -1291,6 +1320,9 @@ impl Lowerer<'_, '_> {
     ) -> Result<Wrappers, ImportError> {
         let dom = self.dom;
         let mut opened = Wrappers::default();
+        if dom.marked(n, mark::NOTES_LIST) {
+            inner.html_notes = true;
+        }
         if !ctx.in_notes
             && !ctx.in_pg_boilerplate
             && self.quote.is_none()
@@ -1305,19 +1337,15 @@ impl Lowerer<'_, '_> {
             });
             self.out.open_notes(split, self.budget)?;
             inner.in_notes = true;
-            inner.html_notes = dom.marked(n, mark::NOTES_LIST);
+            inner.html_notes |= dom.marked(n, mark::NOTES_LIST);
             opened.notes = true;
         }
         if !ctx.in_pg_boilerplate
             && let Some(pg_title) = pg_boilerplate_title(dom, n)
         {
             self.flush_all(sc)?;
-            self.out.open_pg_boilerplate(
-                self.input.source_path,
-                &self.head.title,
-                pg_title,
-                self.budget,
-            )?;
+            self.out
+                .open_pg_boilerplate(self.input, &self.head.title, pg_title, self.budget)?;
             inner.in_pg_boilerplate = true;
             opened.pg = true;
         }
@@ -1362,9 +1390,9 @@ impl Lowerer<'_, '_> {
         Ok(())
     }
 
-    /// Fills in the direction and alignment that `n` gives its children. Returns whether it
-    /// took a frame on the complex-CSS ancestor stack.
-    fn resolve_ctx(&mut self, n: NodeId, tag: Tag, ctx: Ctx, inner: &mut Ctx) -> bool {
+    /// Fills in the direction, alignment, white-space, and display flags that `n` gives its
+    /// children.
+    fn resolve_ctx(&mut self, n: NodeId, tag: Tag, ctx: Ctx, inner: &mut Ctx) -> ResolvedCtx {
         let dom = self.dom;
         let (base_align, base_dir) = if tag.is_inline() {
             (ctx.align, ctx.dir)
@@ -1415,18 +1443,60 @@ impl Lowerer<'_, '_> {
                 self.head.local_css.as_ref(),
             ),
         };
+        let display_block = if tag.is_inline() {
+            match dom.copy_of(n) {
+                Some(original) => self.copy_source(original).display_block,
+                None => resolve_element_is_display_block(
+                    dom,
+                    n,
+                    self.input.manifest_css_rules,
+                    self.head.local_css.as_ref(),
+                ),
+            }
+        } else {
+            false
+        };
+        inner.in_display_block |= display_block;
         inner.white_space = own_white_space.unwrap_or(ctx.white_space);
-        inner.in_pre |= tag == Tag::Pre;
+        let is_pre_block = tag == Tag::Pre
+            || (own_white_space == Some(WhiteSpace::Pre)
+                && !tag.is_inline()
+                && !matches!(
+                    tag,
+                    Tag::Html
+                        | Tag::Body
+                        | Tag::Table
+                        | Tag::Thead
+                        | Tag::Tbody
+                        | Tag::Tfoot
+                        | Tag::Tr
+                        | Tag::Td
+                        | Tag::Th
+                        | Tag::Caption
+                        | Tag::Ol
+                        | Tag::Ul
+                        | Tag::Li
+                )
+                && tag.heading_level().is_none());
+        inner.in_pre |= is_pre_block;
         inner.align = match align_entry {
             None | Some(AlignEntry::Inherit) => base_align,
             Some(AlignEntry::Clear) => None,
             Some(AlignEntry::Set(src)) => Some(src),
         };
-        if !tag.is_inline() && tag != Tag::P && tag.heading_level().is_none() {
-            inner.block_align = inner.align;
-            inner.block_dir = inner.dir;
+        if tag != Tag::P && tag.heading_level().is_none() {
+            if !tag.is_inline() {
+                inner.block_align = inner.align;
+                inner.block_dir = inner.dir;
+            } else if own_dir.is_some() {
+                inner.block_dir = own_dir;
+            }
         }
-        pushed_ancestor
+        ResolvedCtx {
+            pushed_ancestor,
+            display_block,
+            is_pre_block,
+        }
     }
 
     /// Starts a ruby annotation at its root, or applies the role of an element inside one.
@@ -1489,6 +1559,13 @@ impl Lowerer<'_, '_> {
                     input.manifest_css_rules,
                     head.local_css.as_ref(),
                 ),
+                display_block: dom.tag(original).is_inline()
+                    && resolve_element_is_display_block(
+                        dom,
+                        original,
+                        input.manifest_css_rules,
+                        head.local_css.as_ref(),
+                    ),
             })
     }
 
@@ -1615,11 +1692,9 @@ impl Lowerer<'_, '_> {
         Ok(())
     }
 
-    /// Adds a finished paragraph of the open `<pre>` as its next lines.
+    /// Adds a finished paragraph of the open `<pre>` as its next lines. Trailing spaces on code
+    /// lines stay intact to match Markdown, DOCX, and `normalize_preformatted`.
     fn append_preformatted_lines(&mut self, mut run: Vec<Inline>) -> Result<(), ImportError> {
-        if let Some(Inline::Text(last)) = run.last_mut() {
-            last.truncate(last.trim_end_matches(' ').len());
-        }
         run.retain(|i| !matches!(i, Inline::Text(s) if s.is_empty()));
         while matches!(run.last(), Some(Inline::LineBreak)) {
             run.pop();
@@ -1678,6 +1753,9 @@ impl Lowerer<'_, '_> {
         } else if let Some(run) = sc.run() {
             push_line_break_inline(run, self.budget)?;
         } else if self.text.run.is_some() {
+            if !self.text.has_visible && self.pre_flow.is_none() {
+                return Ok(());
+            }
             push_line_break_inline(&mut self.text.inlines, self.budget)?;
         }
         Ok(())
@@ -1722,13 +1800,37 @@ impl Lowerer<'_, '_> {
             }
             return Ok(());
         }
-        // An image never splits the heading or paragraph it sits in. One met after visible
-        // text goes out after its block. One met in a heading before any text goes out ahead
-        // of the heading, and waits for the heading to end so a fragment split moves it with
-        // the heading. In a paragraph with no text yet (`<p><img/>Fig. 1</p>`) it goes out at
-        // once.
+        // A mid-sentence inline image never shatters its sentence or heading, so it goes out
+        // right after its block. An image at the start of a paragraph (`<p><img/>Text</p>`), on
+        // its own line after `<br/>` / preserved newline, or styled `display: block` preserves
+        // document order ahead of the text that follows it.
         if self.text.has_visible && self.text.run.is_some() {
-            self.text.post_images.extend(emitted);
+            let block_or_line_break_in_para = matches!(self.text.run, Some(Run::Para { .. }))
+                && (ctx.in_display_block
+                    || matches!(self.text.inlines.last(), Some(Inline::LineBreak))
+                    || self.pending_line.newlines > 0
+                    || resolve_element_is_display_block(
+                        dom,
+                        n,
+                        self.input.manifest_css_rules,
+                        self.head.local_css.as_ref(),
+                    ));
+            if let Some(Run::Para { literal }) = self.text.run
+                && block_or_line_break_in_para
+            {
+                while matches!(self.text.inlines.last(), Some(Inline::LineBreak)) {
+                    self.text.inlines.pop();
+                }
+                self.pending_line = PendingLine::default();
+                let align = self.text.align;
+                self.flush_text_block()?;
+                for blk in emitted {
+                    self.push_block(blk, None);
+                }
+                self.begin_para(align, literal);
+            } else {
+                self.text.post_images.extend(emitted);
+            }
         } else if self.text.heading().is_some() {
             self.text.pre_images.extend(emitted);
         } else {
@@ -1807,6 +1909,7 @@ impl Lowerer<'_, '_> {
             Some(Run::Heading(level)) => {
                 let cleaned = normalize_inlines(text.inlines);
                 let visible_heading = has_visible_inlines(&cleaned);
+                let had_pre_images = !text.pre_images.is_empty();
                 for img in text.pre_images {
                     if !visible_heading || self.quote.is_some() {
                         self.push_block(img, None);
@@ -1815,13 +1918,30 @@ impl Lowerer<'_, '_> {
                     }
                 }
                 if visible_heading {
-                    self.budget.add_blocks(1)?;
-                    let blk = Block::Heading {
-                        level,
-                        content: cleaned,
-                        align,
-                    };
-                    self.push_block(blk, css_cls);
+                    if level == 6
+                        && !text.in_figure
+                        && self.quote.is_none()
+                        && !had_pre_images
+                        && (text.h6_is_caption || looks_like_figure_caption_heading(&cleaned))
+                        && let Some(cap_slot) = self.out.last_uncaptioned_image_mut()
+                    {
+                        let caption = format_caption_blocks(&[Block::Heading {
+                            level,
+                            content: cleaned,
+                            align,
+                        }]);
+                        if !caption.is_empty() {
+                            *cap_slot = Some(caption);
+                        }
+                    } else {
+                        self.budget.add_blocks(1)?;
+                        let blk = Block::Heading {
+                            level,
+                            content: cleaned,
+                            align,
+                        };
+                        self.push_block(blk, css_cls);
+                    }
                 }
             }
             Some(Run::Para { .. }) if self.pre_flow.is_some() => {
@@ -2180,7 +2300,9 @@ impl Lowerer<'_, '_> {
     ) -> Result<bool, ImportError> {
         let dom = self.dom;
         if let Some(fig) = sc.figure.as_deref() {
-            if fig.caption.is_none() && dom.marked(n, mark::FIGURE_CAPTION) {
+            if fig.caption.is_none()
+                && (dom.marked(n, mark::FIGURE_CAPTION) || dom.tag(n) == Tag::H6)
+            {
                 self.flush_text_block()?;
                 let start = self.out.position().len;
                 if let Some(fig) = sc.figure.as_deref_mut() {
@@ -2492,7 +2614,7 @@ impl Lowerer<'_, '_> {
         // A definition left out of the flow for a reference that never emitted it reads in
         // place after all, in document order.
         let skipped = std::mem::take(&mut self.notes.skipped);
-        let mut seen = HashSet::new();
+        let mut seen = BTreeSet::new();
         for id in skipped {
             if !self.notes.referenced.contains(&id)
                 && seen.insert(id.clone())
@@ -2719,6 +2841,30 @@ fn pre_language(dom: &Dom, pre: NodeId) -> Option<String> {
             .then(|| from(first))
             .flatten()
     })
+}
+
+fn looks_like_figure_caption_heading(inlines: &[Inline]) -> bool {
+    let mut plain = String::new();
+    for inl in inlines {
+        inl.plain_text(&mut plain);
+    }
+    let lower = plain.trim_start().to_ascii_lowercase();
+    const PREFIXES: &[&str] = &[
+        "figure ",
+        "figure\u{00a0}",
+        "fig. ",
+        "fig.",
+        "fig ",
+        "plate ",
+        "illustration ",
+        "diagram ",
+        "map ",
+        "chart ",
+        "figura ",
+        "abb. ",
+        "abbildung ",
+    ];
+    PREFIXES.iter().any(|p| lower.starts_with(p))
 }
 
 fn has_visible_inlines(inlines: &[Inline]) -> bool {

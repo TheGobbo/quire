@@ -6,11 +6,13 @@
 //! TOC fragment anchors, notes containers, boilerplate wrappers, and preface wrappers. It
 //! flushes its own open paragraph, list, and table before each boundary.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 
 use quire_core::importer::ImportError;
 use quire_core::importer::budget::ImportContentBudget;
-use quire_core::importer::postprocess::{collapse_ws, looks_like_section_heading};
+use quire_core::importer::postprocess::{
+    collapse_ws, looks_like_section_heading, normalize_heading_compare,
+};
 use quire_core::importer::zip_io::file_stem;
 use quire_core::model::{Block, NodeKind};
 
@@ -24,6 +26,8 @@ pub(crate) struct SectionInput<'b> {
     pub(crate) source_path: &'b str,
     pub(crate) file_dir: &'b str,
     pub(crate) default_title: &'b str,
+    pub(crate) book_title: &'b str,
+    pub(crate) has_multiple_spine_files: bool,
     pub(crate) fragment_splits: Option<&'b HashMap<&'b str, &'b str>>,
     pub(crate) has_unfragmented_toc: bool,
     pub(crate) allow_leading_continuation: bool,
@@ -41,6 +45,13 @@ struct NotesChunk {
     origins: Vec<BlockAlignOrigin>,
     skipped_footnote_ids: Vec<String>,
     fragment_split: Option<(String, String)>,
+}
+
+/// Buffered chunks of an open endnotes container, deduplicating repeated TOC fragment ids so
+/// malformed documents with duplicate `id` anchors never allocate one chunk per repeat.
+struct NotesBuffer {
+    chunks: Vec<NotesChunk>,
+    seen_fragments: BTreeSet<String>,
 }
 
 impl NotesChunk {
@@ -73,7 +84,7 @@ pub(super) struct Sections {
     skipped_footnote_ids: Vec<String>,
     discarded_notes_container: bool,
     /// Chunks of the open endnotes container, which holds its blocks until it closes.
-    notes: Option<Vec<NotesChunk>>,
+    notes: Option<NotesBuffer>,
     is_explicit_frontmatter: bool,
     is_endnotes_section: bool,
     explicit_node_kind: Option<NodeKind>,
@@ -90,7 +101,7 @@ pub(super) struct DocumentEnd<'a> {
     pub(super) html_title: &'a str,
     pub(super) is_cover_page: bool,
     pub(super) is_lightbox_wrapper: bool,
-    pub(super) cross_file_referenced: &'a HashSet<String>,
+    pub(super) cross_file_referenced: &'a BTreeSet<String>,
 }
 
 impl Sections {
@@ -162,7 +173,7 @@ impl Sections {
 
     /// Where a new block lands: the open notes chunk, or the current section.
     fn active(&mut self) -> (&mut Vec<Block>, &mut Vec<BlockAlignOrigin>) {
-        if let Some(chunk) = self.notes.as_mut().and_then(|n| n.last_mut()) {
+        if let Some(chunk) = self.notes.as_mut().and_then(|n| n.chunks.last_mut()) {
             (&mut chunk.blocks, &mut chunk.origins)
         } else {
             (&mut self.blocks, &mut self.origins)
@@ -176,10 +187,25 @@ impl Sections {
         origins.push(origin);
     }
 
+    /// Returns the caption slot of the immediately preceding block when it is an uncaptioned
+    /// image, so a standalone caption-styled `<h6>` directly after an image can attach to it.
+    pub(super) fn last_uncaptioned_image_mut(&mut self) -> Option<&mut Option<String>> {
+        match self.active().0.last_mut() {
+            Some(Block::Image {
+                caption: caption @ None,
+                ..
+            }) => Some(caption),
+            _ => None,
+        }
+    }
+
     /// Where the blocks of an open figure start, so its caption can attach on close.
     pub(super) fn position(&self) -> BlockPosition {
-        let (chunk, len) = match self.notes.as_ref().and_then(|n| n.last()) {
-            Some(chunk) => (self.notes.as_ref().map_or(0, Vec::len), chunk.blocks.len()),
+        let (chunk, len) = match self.notes.as_ref().and_then(|n| n.chunks.last()) {
+            Some(chunk) => (
+                self.notes.as_ref().map_or(0, |n| n.chunks.len()),
+                chunk.blocks.len(),
+            ),
             None => (0, self.blocks.len()),
         };
         BlockPosition {
@@ -199,7 +225,7 @@ impl Sections {
     }
 
     pub(super) fn push_skipped_footnote(&mut self, id: String) {
-        match self.notes.as_mut().and_then(|n| n.last_mut()) {
+        match self.notes.as_mut().and_then(|n| n.chunks.last_mut()) {
             Some(chunk) => chunk.skipped_footnote_ids.push(id),
             None => self.skipped_footnote_ids.push(id),
         }
@@ -258,9 +284,13 @@ impl Sections {
         budget: &mut ImportContentBudget,
     ) -> Result<(), ImportError> {
         budget.add_text_bytes(new_title.len())?;
-        if let Some(chunks) = self.notes.as_mut() {
+        if let Some(notes) = self.notes.as_mut() {
+            if notes.seen_fragments.contains(id) {
+                return Ok(());
+            }
+            notes.seen_fragments.insert(id.to_string());
             let split = Some((id.to_string(), new_title.to_string()));
-            match chunks.last_mut() {
+            match notes.chunks.last_mut() {
                 Some(last)
                     if last.blocks.is_empty()
                         && last.skipped_footnote_ids.is_empty()
@@ -268,7 +298,7 @@ impl Sections {
                 {
                     last.fragment_split = split;
                 }
-                _ => chunks.push(NotesChunk::new(split)),
+                _ => notes.chunks.push(NotesChunk::new(split)),
             }
             return Ok(());
         }
@@ -306,10 +336,15 @@ impl Sections {
         fragment_split: Option<(String, String)>,
         budget: &mut ImportContentBudget,
     ) -> Result<(), ImportError> {
-        if let Some((_, title)) = &fragment_split {
+        let mut seen_fragments = BTreeSet::new();
+        if let Some((id, title)) = &fragment_split {
             budget.add_text_bytes(title.len())?;
+            seen_fragments.insert(id.clone());
         }
-        self.notes = Some(vec![NotesChunk::new(fragment_split)]);
+        self.notes = Some(NotesBuffer {
+            chunks: vec![NotesChunk::new(fragment_split)],
+            seen_fragments,
+        });
         Ok(())
     }
 
@@ -318,13 +353,14 @@ impl Sections {
     /// TOC-split chunk of it is judged the same way on its own.
     pub(super) fn close_notes(
         &mut self,
-        referenced: &HashSet<String>,
+        referenced: &BTreeSet<String>,
         closed_by_end_tag: bool,
         budget: &mut ImportContentBudget,
     ) -> Result<(), ImportError> {
-        let Some(chunks) = self.notes.take() else {
+        let Some(notes) = self.notes.take() else {
             return Ok(());
         };
+        let chunks = notes.chunks;
         let consumed = |c: &NotesChunk| {
             c.skipped_footnote_ids
                 .iter()
@@ -423,7 +459,7 @@ impl Sections {
     /// Starts the section of a Project Gutenberg `#pg-header` or `#pg-footer` wrapper.
     pub(super) fn open_pg_boilerplate(
         &mut self,
-        source_path: &str,
+        input: &SectionInput<'_>,
         html_title: &str,
         pg_title: &'static str,
         budget: &mut ImportContentBudget,
@@ -431,10 +467,10 @@ impl Sections {
         if !self.blocks.is_empty() {
             let flushed_title = if self.title.is_empty() && !self.is_continuation {
                 let candidate = collapse_ws(html_title);
-                if looks_like_internal_filename(&candidate, source_path) {
-                    String::new()
-                } else {
+                if is_usable_html_title(&candidate, input) {
                     candidate
+                } else {
+                    String::new()
                 }
             } else {
                 std::mem::take(&mut self.title)
@@ -604,14 +640,14 @@ impl Sections {
             if is_image_only_plate {
                 if let Some(Block::Image { alt, asset_id, .. }) = self.blocks.first() {
                     let alt_clean = collapse_ws(alt);
-                    self.title = if alt_clean.is_empty() {
-                        file_stem(&asset_id.0)
-                    } else {
-                        alt_clean
-                    };
+                    if !alt_clean.is_empty()
+                        && !looks_like_internal_filename(&alt_clean, &asset_id.0)
+                        && !looks_like_internal_filename(&alt_clean, input.source_path)
+                    {
+                        self.title = alt_clean;
+                    }
                 }
-            } else if !cleaned_html_title.is_empty()
-                && !looks_like_internal_filename(&cleaned_html_title, input.source_path)
+            } else if is_usable_html_title(&cleaned_html_title, input)
                 && !(self.saw_pg_footer && self.blocks.is_empty())
                 && !(self.after_pg_header && self.blocks.is_empty())
             {
@@ -641,23 +677,148 @@ pub(super) struct BlockPosition {
     pub(super) len: usize,
 }
 
-/// Whether an HTML `<title>` looks like an internal spine filename (such as `"ch001.xhtml"`,
-/// which Pandoc writes for untitled chapters) rather than a chapter title.
-fn looks_like_internal_filename(title: &str, source_path: &str) -> bool {
+/// Maximum character count accepted when falling back to an HTML `<title>` as a chapter title.
+/// Longer `<title>` values are typically full-work catalog headers rather than chapter titles.
+const MAX_FALLBACK_HTML_TITLE_CHARS: usize = 160;
+
+/// Returns whether a cleaned HTML `<title>` is a plausible chapter/section title rather than an
+/// internal filename, folder stem, overly long catalog string, or a multi-file EPUB repeating the
+/// book's own title on every spine document.
+fn is_usable_html_title(title: &str, input: &SectionInput<'_>) -> bool {
+    if title.is_empty() || looks_like_internal_filename(title, input.source_path) {
+        return false;
+    }
+    if title.chars().count() > MAX_FALLBACK_HTML_TITLE_CHARS {
+        return false;
+    }
+    if input.has_multiple_spine_files && !input.book_title.is_empty() {
+        let norm_title = normalize_heading_compare(title);
+        let norm_book = normalize_heading_compare(input.book_title);
+        if !norm_book.is_empty() && norm_title == norm_book {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether an HTML `<title>` or image `alt` looks like an internal spine filename, folder name,
+/// or generated stem (such as `"ch001.xhtml"`, `"images"`, `"pg_2"`, `"Fourth_Wing_epub-6"`, or
+/// `"Map3"`) rather than a human chapter title.
+pub(crate) fn looks_like_internal_filename(title: &str, source_path: &str) -> bool {
     let trimmed = title.trim();
     if trimmed.is_empty() || trimmed.contains(char::is_whitespace) {
         return false;
     }
-    let base = source_path
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or(source_path);
-    if !base.is_empty() && trimmed.eq_ignore_ascii_case(base) {
+    if source_path
+        .split(['/', '\\'])
+        .filter(|s| !s.is_empty())
+        .any(|part| trimmed.eq_ignore_ascii_case(part))
+    {
         return true;
     }
+
     let lower = trimmed.to_ascii_lowercase();
-    lower.ends_with(".xhtml")
-        || lower.ends_with(".html")
-        || lower.ends_with(".htm")
-        || lower.ends_with(".xml")
+    if [
+        ".xhtml", ".html", ".htm", ".xml", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp",
+        ".tif", ".tiff",
+    ]
+    .iter()
+    .any(|ext| lower.ends_with(ext))
+    {
+        return true;
+    }
+    if matches!(
+        lower.as_str(),
+        "images"
+            | "image"
+            | "img"
+            | "imgs"
+            | "media"
+            | "assets"
+            | "graphics"
+            | "text"
+            | "xhtml"
+            | "html"
+            | "oebps"
+            | "ops"
+            | "untitled"
+            | "unknown"
+    ) {
+        return true;
+    }
+    // Underscore-joined single tokens (`pg_2`, `Fourth_Wing_epub-6`, `split_001`) are file stems.
+    if lower.contains('_') {
+        return true;
+    }
+    // Zero-padded pure numbers (`0001`, `01`) are generated spine stems.
+    if lower.len() >= 2 && lower.starts_with('0') && lower.bytes().all(|b| b.is_ascii_digit()) {
+        return true;
+    }
+    // Internal prefix + digits (with optional `-` / `.`), e.g. `Map3`, `ch001`, `s01`, `pg2`,
+    // `split-001`, `fig1-2`. Real words like `Latin1` or `Catch-22` stay untouched.
+    let alpha_len = lower
+        .bytes()
+        .take_while(|b| b.is_ascii_alphabetic())
+        .count();
+    if alpha_len > 0 && alpha_len < lower.len() {
+        let prefix = &lower[..alpha_len];
+        let rest = &lower[alpha_len..];
+        let rest_is_numeric_suffix = rest
+            .bytes()
+            .all(|b| b.is_ascii_digit() || b == b'-' || b == b'.')
+            && rest.bytes().any(|b| b.is_ascii_digit());
+        if rest_is_numeric_suffix
+            && matches!(
+                prefix,
+                "ch" | "chap"
+                    | "chapter"
+                    | "sec"
+                    | "sect"
+                    | "s"
+                    | "p"
+                    | "pg"
+                    | "page"
+                    | "part"
+                    | "pt"
+                    | "split"
+                    | "fig"
+                    | "figure"
+                    | "img"
+                    | "image"
+                    | "illus"
+                    | "map"
+                    | "plate"
+                    | "pl"
+                    | "text"
+                    | "txt"
+                    | "doc"
+                    | "item"
+                    | "file"
+                    | "body"
+                    | "xhtml"
+                    | "html"
+                    | "htm"
+                    | "index"
+                    | "idx"
+                    | "calibre"
+                    | "id"
+                    | "x"
+                    | "c"
+                    | "f"
+                    | "n"
+                    | "nav"
+                    | "epub"
+                    | "opf"
+                    | "ncx"
+                    | "fm"
+                    | "bm"
+                    | "chp"
+                    | "art"
+                    | "div"
+            )
+        {
+            return true;
+        }
+    }
+    false
 }

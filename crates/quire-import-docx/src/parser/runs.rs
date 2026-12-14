@@ -5,9 +5,9 @@ use quick_xml::Reader;
 use quick_xml::events::Event;
 
 use quire_core::edit::normalize_inlines as merge_inlines;
-use quire_core::importer::ImportError;
 use quire_core::importer::budget::{ImportContentBudget, ImportWarningLog, format_bounded_display};
 use quire_core::importer::postprocess::{collapse_ws, normalize_inlines as trim_inlines};
+use quire_core::importer::{ImportError, ImportStructureReason};
 use quire_core::model::{Block, Inline};
 use quire_core::policy::MAX_NESTING_DEPTH;
 
@@ -29,6 +29,7 @@ pub(super) fn parse_run<R: Read + std::io::Seek>(
     depth: &mut usize,
     ctx: &mut DocxParseContext<'_, R>,
     base_r_pr: &RawRunProps,
+    preserve_tabs: bool,
     out_inlines: &mut Vec<Inline>,
     out_images: &mut Vec<Block>,
     has_vml_hr: &mut bool,
@@ -55,10 +56,13 @@ pub(super) fn parse_run<R: Read + std::io::Seek>(
             Ok(Event::Start(e)) => {
                 *depth += 1;
                 if *depth > MAX_NESTING_DEPTH {
-                    return Err(ImportError::InvalidStructure(format!(
-                        "{}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}",
-                        ctx.part_path
-                    )));
+                    return Err(ImportError::invalid_structure(
+                        ImportStructureReason::DocxStructure,
+                        format!(
+                            "{}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}",
+                            ctx.part_path
+                        ),
+                    ));
                 }
                 ctx.content_budget.add_xml_element()?;
                 let loc = local_name(e.name().into_inner());
@@ -81,7 +85,8 @@ pub(super) fn parse_run<R: Read + std::io::Seek>(
                     }
                     b"tab" => {
                         if !field_suppresses_output(&ctx.field_stack) {
-                            raw_pieces.push(RunPiece::Text(" ".to_string()));
+                            let tab_text = if preserve_tabs { "\t" } else { " " };
+                            raw_pieces.push(RunPiece::Text(tab_text.to_string()));
                         }
                     }
                     b"br" => {
@@ -167,10 +172,13 @@ pub(super) fn parse_run<R: Read + std::io::Seek>(
             }
             Ok(Event::Empty(e)) => {
                 if *depth + 1 > MAX_NESTING_DEPTH {
-                    return Err(ImportError::InvalidStructure(format!(
-                        "{}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}",
-                        ctx.part_path
-                    )));
+                    return Err(ImportError::invalid_structure(
+                        ImportStructureReason::DocxStructure,
+                        format!(
+                            "{}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}",
+                            ctx.part_path
+                        ),
+                    ));
                 }
                 ctx.content_budget.add_xml_element()?;
                 let loc = local_name(e.name().into_inner());
@@ -188,7 +196,8 @@ pub(super) fn parse_run<R: Read + std::io::Seek>(
                     }
                     b"tab" => {
                         if !field_suppresses_output(&ctx.field_stack) {
-                            raw_pieces.push(RunPiece::Text(" ".to_string()));
+                            let tab_text = if preserve_tabs { "\t" } else { " " };
+                            raw_pieces.push(RunPiece::Text(tab_text.to_string()));
                         }
                     }
                     b"br" => {
@@ -419,9 +428,12 @@ fn parse_ruby(
             Ok(Event::Start(e)) => {
                 *depth += 1;
                 if *depth > MAX_NESTING_DEPTH {
-                    return Err(ImportError::InvalidStructure(format!(
-                        "{part_path}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}"
-                    )));
+                    return Err(ImportError::invalid_structure(
+                        ImportStructureReason::DocxStructure,
+                        format!(
+                            "{part_path}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}"
+                        ),
+                    ));
                 }
                 content_budget.add_xml_element()?;
                 match local_name(e.name().into_inner()) {
@@ -485,9 +497,12 @@ pub(super) fn extract_omath_text(
             Ok(Event::Start(e)) => {
                 *depth += 1;
                 if *depth > MAX_NESTING_DEPTH {
-                    return Err(ImportError::InvalidStructure(format!(
-                        "{part_path}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}"
-                    )));
+                    return Err(ImportError::invalid_structure(
+                        ImportStructureReason::DocxStructure,
+                        format!(
+                            "{part_path}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}"
+                        ),
+                    ));
                 }
                 content_budget.add_xml_element()?;
                 if local_name(e.name().into_inner()) == b"t" {
@@ -598,9 +613,12 @@ pub(crate) fn parse_paragraph_inlines_in_note(
             Ok(Event::Start(e)) => {
                 *depth += 1;
                 if *depth > MAX_NESTING_DEPTH {
-                    return Err(ImportError::InvalidStructure(format!(
-                        "{part_path}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}"
-                    )));
+                    return Err(ImportError::invalid_structure(
+                        ImportStructureReason::DocxStructure,
+                        format!(
+                            "{part_path}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}"
+                        ),
+                    ));
                 }
                 content_budget.add_xml_element()?;
                 let loc = local_name(e.name().into_inner());

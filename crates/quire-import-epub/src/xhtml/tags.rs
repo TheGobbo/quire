@@ -473,10 +473,13 @@ pub(super) mod mark {
 pub(super) fn element_marks(dom: &Dom, n: NodeId) -> u16 {
     let [mut id, mut class, mut etype, mut role] = [None; 4];
     for (key, value) in dom.attrs(n) {
+        if key == "epub:type" || key.ends_with(":type") {
+            etype.get_or_insert(value);
+            continue;
+        }
         let slot = match crate::opf::local_name(key) {
             "id" => &mut id,
             "class" => &mut class,
-            "type" => &mut etype,
             "role" => &mut role,
             _ => continue,
         };
@@ -500,35 +503,40 @@ pub(super) fn element_marks(dom: &Dom, n: NodeId) -> u16 {
             marks |= bit;
         }
     };
-    if matches!(tag, Tag::Aside | Tag::Div | Tag::Section) {
-        const NOTES_TOKENS: &[&str] = &["endnotes", "footnotes", "doc-endnotes", "doc-footnotes"];
-        set(
-            mark::NOTES_LIST,
-            has(&role_words, &["doc-endnotes", "doc-footnotes"]) || notes_class,
-        );
-        set(
-            mark::NOTES,
-            has(&etype, NOTES_TOKENS) || has(&role_words, NOTES_TOKENS) || notes_class,
-        );
+    let mut is_notes_container = false;
+    if matches!(
+        tag,
+        Tag::Aside | Tag::Div | Tag::Section | Tag::Ol | Tag::Ul
+    ) {
+        const NOTES_TOKENS: &[&str] = &[
+            "endnotes",
+            "footnotes",
+            "rearnotes",
+            "doc-endnotes",
+            "doc-footnotes",
+        ];
+        is_notes_container =
+            has(&etype, NOTES_TOKENS) || has(&role_words, NOTES_TOKENS) || notes_class;
+        set(mark::NOTES_LIST, is_notes_container);
+        set(mark::NOTES, is_notes_container);
     }
-    if matches!(tag, Tag::Aside | Tag::Div | Tag::Section | Tag::Li | Tag::P) {
+    if !is_notes_container && matches!(tag, Tag::Aside | Tag::Div | Tag::Section | Tag::Li | Tag::P)
+    {
         set(
             mark::NOTE_DEF,
             has(&etype, &["footnote", "endnote", "rearnote", "note"])
-                || matches!(
-                    &*ascii_lowercase(role.unwrap_or_default()),
-                    "doc-footnote" | "doc-endnote"
-                ),
+                || has(&role_words, &["doc-footnote", "doc-endnote"]),
         );
     }
     if matches!(tag, Tag::Header | Tag::Section | Tag::Footer | Tag::Div) {
         let id = ascii_lowercase(id);
-        let header = id == "pg-header" || (pg && has(&class, &["pgheader"]));
+        let footer = id == "pg-footer"
+            || id.starts_with("pg-footer-")
+            || id == "pg-end-separator"
+            || (pg && (has(&class, &["pgfooter"]) || tag == Tag::Footer));
+        let header = !footer && (id == "pg-header" || (pg && has(&class, &["pgheader"])));
         set(mark::PG_HEADER, header);
-        set(
-            mark::PG_FOOTER,
-            !header && (id == "pg-footer" || (pg && has(&class, &["pgfooter"]))),
-        );
+        set(mark::PG_FOOTER, footer);
     }
     set(
         mark::FRONTMATTER,
@@ -542,6 +550,7 @@ pub(super) fn element_marks(dom: &Dom, n: NodeId) -> u16 {
     );
     const FIGURE_CLASSES: &[&str] = &[
         "figure",
+        "informalfigure",
         "fig",
         "figcenter",
         "figleft",
@@ -555,7 +564,7 @@ pub(super) fn element_marks(dom: &Dom, n: NodeId) -> u16 {
     );
     set(
         mark::FIGURE_CAPTION,
-        tag == Tag::Figcaption || has(&class, &["caption", "figcaption"]),
+        tag == Tag::Figcaption || has(&class, &["caption", "figcaption", "figure-title"]),
     );
     if tag == Tag::A {
         set(

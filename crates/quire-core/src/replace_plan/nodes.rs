@@ -21,11 +21,20 @@ const REVIEW_SNIPPET_CHARS: usize = 80;
 /// sits between the corpus maximum for unrelated chapters (0.27) and the minimum for edited
 /// ones (0.72), and a rewritten chapter that keeps only a shared footer stays below it.
 const MIN_SHARED_PROSE_FOR_TITLE_MATCH: f64 = 0.5;
+/// Minimum non-boilerplate unique prose tokens required to auto-match a stateful chapter on a
+/// shared title after repeated book footers/headers are removed.
+const MIN_UNIQUE_PROSE_TOKENS_FOR_TITLE_MATCH: usize = 4;
+/// Minimum trailing token run length considered a repeated cross-chapter footer suffix.
+const REPEATED_SUFFIX_MIN_TOKENS: usize = 6;
+/// Length above which a single whitespace-free token falls back to character-level tokens.
+const LONG_UNSPACED_TOKEN_CHARS: usize = 24;
 
 /// Matched old/new `NodeId` sets after monotonic ID rewriting (every matched node keeps `old_id`).
 pub(crate) struct NodeMap {
     pub(crate) matched_leaves: HashSet<NodeId>,
     pub(crate) matched_containers: HashSet<NodeId>,
+    /// Matched leaves paired only via an explicit `PositionalOnly` review `Keep`.
+    pub(crate) positional_review_kept: HashSet<NodeId>,
     /// Unmatched monotonic positional leaf candidates (`old_leaf_id -> final_new_leaf_id`),
     /// used only to keep multi-volume boundaries stable when a boundary chapter is `Drop`ped.
     pub(crate) positional_boundary_anchors: HashMap<NodeId, NodeId>,
@@ -185,40 +194,191 @@ fn closing_content_fingerprint(node: &LiteraryNode) -> Option<[u8; 32]> {
     Some(sha256_bytes(&buf))
 }
 
-/// Lowercased word tokens of a leaf's prose. Letters from U+2E80 on (kana, CJK ideographs,
-/// Hangul) are one token each, since those scripts do not separate words with spaces.
-fn prose_tokens(node: &LiteraryNode) -> Vec<String> {
-    let mut tokens = Vec::new();
-    for block in &node.blocks {
-        let mut word = String::new();
-        for ch in block_prose_text(block).chars() {
-            if ch.is_alphanumeric() && ch < '\u{2E80}' {
-                word.extend(ch.to_lowercase());
-                continue;
-            }
-            if !word.is_empty() {
-                tokens.push(std::mem::take(&mut word));
-            }
-            if ch.is_alphanumeric() {
-                tokens.push(ch.to_string());
-            }
+/// Whether `ch` belongs to a script that writes running prose without spaces between words
+/// (CJK, kana, Hangul, Thai, Lao, Tibetan, Myanmar, Khmer).
+fn is_unspaced_script(ch: char) -> bool {
+    ch >= '\u{2E80}'
+        || ('\u{0E00}'..='\u{0EFF}').contains(&ch)
+        || ('\u{0F00}'..='\u{0FFF}').contains(&ch)
+        || ('\u{1000}'..='\u{109F}').contains(&ch)
+        || ('\u{1780}'..='\u{17FF}').contains(&ch)
+}
+
+fn push_word_tokens(word: String, tokens: &mut Vec<String>) {
+    if word.is_empty() {
+        return;
+    }
+    if word.chars().count() >= LONG_UNSPACED_TOKEN_CHARS {
+        for ch in word.chars() {
+            tokens.push(ch.to_string());
+        }
+    } else {
+        tokens.push(word);
+    }
+}
+
+fn append_text_tokens(text: &str, tokens: &mut Vec<String>) {
+    let mut word = String::new();
+    for ch in text.chars() {
+        if ch.is_alphanumeric() && !is_unspaced_script(ch) {
+            word.extend(ch.to_lowercase());
+            continue;
         }
         if !word.is_empty() {
-            tokens.push(word);
+            push_word_tokens(std::mem::take(&mut word), tokens);
+        }
+        if ch.is_alphanumeric() {
+            tokens.push(ch.to_string());
         }
     }
-    tokens
+    if !word.is_empty() {
+        push_word_tokens(word, tokens);
+    }
+}
+
+fn normalized_block_digest(block: &Block) -> Option<[u8; 32]> {
+    let norm = normalize_heading_compare(&block_prose_text(block));
+    (!norm.is_empty()).then(|| sha256_bytes(norm.as_bytes()))
+}
+
+struct SharedBoilerplate {
+    repeated_blocks: HashSet<[u8; 32]>,
+    repeated_suffixes: HashSet<[u8; 32]>,
+}
+
+fn suffix_digest(tokens: &[String]) -> Option<[u8; 32]> {
+    if tokens.len() < REPEATED_SUFFIX_MIN_TOKENS {
+        return None;
+    }
+    let tail = &tokens[tokens.len() - REPEATED_SUFFIX_MIN_TOKENS..];
+    let mut buf = Vec::new();
+    for t in tail {
+        buf.extend_from_slice(&(t.len() as u32).to_le_bytes());
+        buf.extend_from_slice(t.as_bytes());
+    }
+    Some(sha256_bytes(&buf))
+}
+
+fn build_shared_boilerplate(
+    old_leaves: &[&LiteraryNode],
+    new_leaves: &[&LiteraryNode],
+) -> SharedBoilerplate {
+    let mut repeated_blocks = HashSet::new();
+    let mut repeated_suffixes = HashSet::new();
+    for side in [old_leaves, new_leaves] {
+        if side.len() < 2 {
+            continue;
+        }
+        let mut block_counts: HashMap<[u8; 32], usize> = HashMap::new();
+        let mut suffix_counts: HashMap<[u8; 32], usize> = HashMap::new();
+        for leaf in side {
+            let mut seen_in_leaf = HashSet::new();
+            for block in &leaf.blocks {
+                if let Some(d) = normalized_block_digest(block)
+                    && seen_in_leaf.insert(d)
+                {
+                    *block_counts.entry(d).or_default() += 1;
+                }
+            }
+            let mut last_tokens = Vec::new();
+            if let Some(last_block) = leaf
+                .blocks
+                .iter()
+                .rev()
+                .find(|b| !block_prose_text(b).trim().is_empty())
+            {
+                append_text_tokens(&block_prose_text(last_block), &mut last_tokens);
+                if let Some(sd) = suffix_digest(&last_tokens) {
+                    *suffix_counts.entry(sd).or_default() += 1;
+                }
+            }
+        }
+        for (d, count) in block_counts {
+            if count >= 2 {
+                repeated_blocks.insert(d);
+            }
+        }
+        for (sd, count) in suffix_counts {
+            if count >= 2 {
+                repeated_suffixes.insert(sd);
+            }
+        }
+    }
+    SharedBoilerplate {
+        repeated_blocks,
+        repeated_suffixes,
+    }
+}
+
+/// Lowercased word tokens of a leaf's non-boilerplate prose. Letters in scripts that do not
+/// separate words with spaces (CJK, kana, Hangul, Thai, Lao, Tibetan, Myanmar, Khmer) are one
+/// token each, and very long whitespace-free runs fall back to character tokens.
+fn prose_tokens_filtered(
+    node: &LiteraryNode,
+    repeated_blocks: &HashSet<[u8; 32]>,
+) -> (Vec<String>, bool, bool) {
+    let mut tokens = Vec::new();
+    let mut had_any_prose = false;
+    let mut stripped_boilerplate = false;
+    for block in &node.blocks {
+        let Some(digest) = normalized_block_digest(block) else {
+            continue;
+        };
+        had_any_prose = true;
+        if repeated_blocks.contains(&digest) {
+            stripped_boilerplate = true;
+            continue;
+        }
+        append_text_tokens(&block_prose_text(block), &mut tokens);
+    }
+    (tokens, had_any_prose, stripped_boilerplate)
 }
 
 /// Dice coefficient over two leaves' word-bigram multisets (unigrams when either side has a
-/// single word): 1.0 for identical prose, near 0.0 for unrelated prose. Leaves with no prose on
-/// either side count as unchanged.
-///
-/// Calibration on the EPUB corpus (fiction, non-fiction, web novels, Arabic, Chinese): unrelated
-/// chapters of the same book score at most 0.27; a chapter with 15% of its words changed scores
-/// at least 0.72.
-fn shared_prose_share(old: &LiteraryNode, new: &LiteraryNode) -> f64 {
-    let (old_tokens, new_tokens) = (prose_tokens(old), prose_tokens(new));
+/// single token), after stripping book-wide repeated footer/header blocks and repeated inline
+/// footer suffixes so a long shared footer cannot mask a rewritten short chapter.
+fn shared_prose_share(
+    old: &LiteraryNode,
+    new: &LiteraryNode,
+    boilerplate: &SharedBoilerplate,
+) -> f64 {
+    let (mut old_tokens, old_had_prose, old_stripped) =
+        prose_tokens_filtered(old, &boilerplate.repeated_blocks);
+    let (mut new_tokens, new_had_prose, new_stripped) =
+        prose_tokens_filtered(new, &boilerplate.repeated_blocks);
+    let mut stripped_any = old_stripped || new_stripped;
+
+    // Also strip a shared trailing inline footer when the same trailing run ends multiple chapters.
+    if suffix_digest(&old_tokens).is_some_and(|sd| {
+        boilerplate.repeated_suffixes.contains(&sd) && suffix_digest(&new_tokens) == Some(sd)
+    }) {
+        let common_tail = old_tokens
+            .iter()
+            .rev()
+            .zip(new_tokens.iter().rev())
+            .take_while(|(a, b)| a == b)
+            .count();
+        if common_tail >= REPEATED_SUFFIX_MIN_TOKENS {
+            old_tokens.truncate(old_tokens.len() - common_tail);
+            new_tokens.truncate(new_tokens.len() - common_tail);
+            stripped_any = true;
+        }
+    }
+
+    if !old_had_prose && !new_had_prose {
+        return 1.0;
+    }
+    if old_tokens.is_empty() || new_tokens.is_empty() {
+        return 0.0;
+    }
+    if stripped_any
+        && (old_tokens.len() < MIN_UNIQUE_PROSE_TOKENS_FOR_TITLE_MATCH
+            || new_tokens.len() < MIN_UNIQUE_PROSE_TOKENS_FOR_TITLE_MATCH)
+        && old_tokens != new_tokens
+    {
+        return 0.0;
+    }
+
     let width = if old_tokens.len() < 2 || new_tokens.len() < 2 {
         1
     } else {
@@ -506,7 +666,13 @@ pub(crate) fn plan_nodes(
         res.get(&n.id).cloned().unwrap_or_else(|| n.title.clone())
     };
 
-    let (mut raw_to_final, matched_leaves, matched_containers, raw_pos_cands) = {
+    let (
+        mut raw_to_final,
+        matched_leaves,
+        matched_containers,
+        positional_review_kept,
+        raw_pos_cands,
+    ) = {
         let new_leaves = incoming.reading_order_nodes();
         let new_resolved = incoming.resolved_titles();
         report.before_chapters = old_leaves.len();
@@ -548,6 +714,7 @@ pub(crate) fn plan_nodes(
         // A unique title alone carries user state only onto prose that is mostly the same; a
         // rewritten chapter under an unchanged title goes to review instead (`DA-13`).
         let mut title_only_rewritten: Vec<(usize, usize)> = Vec::new();
+        let mut boilerplate: Option<SharedBoilerplate> = None;
         leaf_bij.pair_by_key(
             &old_k,
             &new_k,
@@ -566,12 +733,17 @@ pub(crate) fn plan_nodes(
                 } else if renumbered_headings {
                     title_contradicted.push((oi, ni));
                     false
-                } else if is_st(oi)
-                    && shared_prose_share(old_leaves[oi], new_leaves[ni])
+                } else if is_st(oi) {
+                    let bp = boilerplate
+                        .get_or_insert_with(|| build_shared_boilerplate(&old_leaves, &new_leaves));
+                    if shared_prose_share(old_leaves[oi], new_leaves[ni], bp)
                         < MIN_SHARED_PROSE_FOR_TITLE_MATCH
-                {
-                    title_only_rewritten.push((oi, ni));
-                    false
+                    {
+                        title_only_rewritten.push((oi, ni));
+                        false
+                    } else {
+                        true
+                    }
                 } else {
                     true
                 }
@@ -600,11 +772,13 @@ pub(crate) fn plan_nodes(
             leaf_bij.pair_equal_cardinality(&old_full, &new_full, |d| *d);
         }
 
+        let mut positional_review_kept = HashSet::new();
         let emit_leaf_review =
             |oi: usize,
              ni: usize,
              evidence: ReplaceMatchEvidence,
              leaf_bij: &mut Bijection,
+             positional_review_kept: &mut HashSet<NodeId>,
              report: &mut ReplaceManuscriptStageReport| {
                 let (old_leaf, new_leaf) = (old_leaves[oi], new_leaves[ni]);
                 let (old_label, new_label) = (
@@ -645,6 +819,7 @@ pub(crate) fn plan_nodes(
                     && leaf_bij.pair(oi, ni)
                     && evidence == ReplaceMatchEvidence::PositionalOnly
                 {
+                    positional_review_kept.insert(old_leaf.id);
                     report.matched_by_position_fallback += 1;
                 }
             };
@@ -661,6 +836,7 @@ pub(crate) fn plan_nodes(
                     ni,
                     ReplaceMatchEvidence::TitleOnly,
                     &mut leaf_bij,
+                    &mut positional_review_kept,
                     report,
                 );
             }
@@ -686,6 +862,7 @@ pub(crate) fn plan_nodes(
                     ni,
                     ReplaceMatchEvidence::AmbiguousCandidate,
                     &mut leaf_bij,
+                    &mut positional_review_kept,
                     report,
                 );
             }
@@ -707,6 +884,7 @@ pub(crate) fn plan_nodes(
                     ni,
                     ReplaceMatchEvidence::PositionalOnly,
                     &mut leaf_bij,
+                    &mut positional_review_kept,
                     report,
                 );
             }
@@ -825,7 +1003,14 @@ pub(crate) fn plan_nodes(
             .collect();
         if !unmatched_old.is_empty() && !new_cidx.containers.is_empty() {
             unmatched_old.sort_by_key(|&i| (Reverse(old_cidx.containers[i].1), i));
-            for exact_kind in [true, false] {
+            // Pick regrouped containers by majority vote of matched descendant chapters
+            // (breaking ties by innermost container depth, then reading order) rather than
+            // following whichever single chapter happened to appear first.
+            for (exact_title, exact_kind, strict_majority) in [
+                (true, true, false),
+                (true, false, false),
+                (false, true, true),
+            ] {
                 for &oi in &unmatched_old {
                     if cont_bij.is_old_matched(oi) {
                         continue;
@@ -833,27 +1018,30 @@ pub(crate) fn plan_nodes(
                     let old_cont = old_cidx.containers[oi].0;
                     let old_norm = normalize_heading_compare(&old_cont.title);
                     let leaves = &old_cont_leaves[oi];
-                    let Some(first) = leaves
-                        .first()
-                        .and_then(|id| new_cidx.leaf_ancestors.get(id))
-                    else {
+                    if leaves.is_empty() {
                         continue;
-                    };
-                    let mut common = first.clone();
-                    for lid in leaves.iter().skip(1) {
+                    }
+                    let mut votes: HashMap<usize, (usize, usize)> = HashMap::new();
+                    for lid in leaves {
                         if let Some(anc) = new_cidx.leaf_ancestors.get(lid) {
-                            common.retain(|&(ci, _, _, _)| anc.iter().any(|&(a, _, _, _)| a == ci));
+                            for (depth_idx, &(ni, _, kind, ref title)) in anc.iter().enumerate() {
+                                if !cont_bij.is_new_matched(ni)
+                                    && (!exact_title || *title == old_norm)
+                                    && (!exact_kind || kind == old_cont.kind)
+                                {
+                                    let entry = votes.entry(ni).or_insert((0, depth_idx));
+                                    entry.0 += 1;
+                                    entry.1 = entry.1.max(depth_idx);
+                                }
+                            }
                         }
                     }
-                    let cands = if common.is_empty() { first } else { &common };
-                    if let Some(&(ni, _, _, _)) =
-                        cands.iter().rev().find(|&&(ni, _, kind, ref title)| {
-                            *title == old_norm
-                                && !cont_bij.is_new_matched(ni)
-                                && (!exact_kind || kind == old_cont.kind)
-                        })
+                    if let Some((&best_ni, &(count, _))) = votes
+                        .iter()
+                        .max_by_key(|&(&ni, &(count, depth_idx))| (count, depth_idx, Reverse(ni)))
+                        && (!strict_majority || count * 2 > leaves.len())
                     {
-                        cont_bij.pair(oi, ni);
+                        cont_bij.pair(oi, best_ni);
                     }
                 }
             }
@@ -886,6 +1074,7 @@ pub(crate) fn plan_nodes(
             raw_to_final,
             matched_leaves,
             matched_containers,
+            positional_review_kept,
             raw_pos_cands,
         )
     };
@@ -918,6 +1107,7 @@ pub(crate) fn plan_nodes(
     Ok(NodeMap {
         matched_leaves,
         matched_containers,
+        positional_review_kept,
         positional_boundary_anchors,
     })
 }

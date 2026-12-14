@@ -4,6 +4,7 @@ import {
   type ImageRole,
   type ImportSplitRule,
   type ImpositionFormat,
+  type MarkupErrorDetail,
   type OversizeErrorDetails,
   type QuireErrorCode,
   type RangeViolation,
@@ -172,6 +173,7 @@ const FIELD_LABELS: Record<string, MessageKey> = {
   'sewing_marks.stations': 'impose.sewingStations',
   'sewing_marks.margin_mm': 'impose.sewingMargin',
   'sewing_marks.tape_width_mm': 'impose.sewingTape',
+  signature_index: 'errors.field.signatureIndex',
 };
 
 const COUNTED_UNITS: Partial<Record<NonNullable<RangeViolation['unit']>, MessageKey>> = {
@@ -220,18 +222,28 @@ function localize(err: QuireError, t: Translate): string | HumanError | null {
   const { reason, limit, volume_id: id } = detail;
   if (detail.oversize) {
     const o = detail.oversize;
+    const message =
+      o.table_cells !== undefined && o.max_table_cells !== undefined
+        ? t('errors.oversizeTables', {
+            id: o.volume_id,
+            cells: o.table_cells.toLocaleString(),
+            maxCells: o.max_table_cells.toLocaleString(),
+          })
+        : t('errors.oversize', {
+            id: o.volume_id,
+            pages: o.estimated_pages.toLocaleString(),
+            maxPages: o.max_pages.toLocaleString(),
+          });
     return {
       kind: 'oversize',
       raw: err.message,
       localized: true,
       oversize: o,
-      message: t('errors.oversize', {
-        id: o.volume_id,
-        pages: o.estimated_pages.toLocaleString(),
-        maxPages: o.max_pages.toLocaleString(),
-      }),
+      message,
     };
   }
+  if (detail.markup) return humanizeMarkupError(detail.markup, t);
+  if (reason === 'invalid_inline_markup') return t('errors.markupInvalid');
   if (detail.range) return formatRange(detail.range, t);
   const archiveCause = reason && ARCHIVE_CAUSES[reason];
   if (code === 'archive_failed') {
@@ -434,6 +446,8 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
         font: detail.requested_font,
         loaded: detail.loaded_fonts,
       });
+    case 'body_font_no_coverage':
+      return t('warn.bodyFontNoCoverage', { font: detail.font_family });
     case 'chapter_heading_font_fallback':
       return t('warn.chapterHeadingFontFallback', { font: detail.requested_font });
     case 'chapter_heading_font_missing_glyphs':
@@ -451,10 +465,47 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
       return t('warn.dropCapFontFallback', { font: detail.requested_font });
     case 'monospace_font_fallback':
       return t('warn.monospaceFontFallback', { font: detail.requested_font });
+    case 'monospace_font_missing_glyphs':
+      return detail.samples
+        ? tp('warn.monospaceFontMissingGlyphs', detail.count, {
+            font: detail.font_family,
+            count: fi(detail.count),
+            samples: detail.samples,
+          })
+        : tp('warn.monospaceFontMissingGlyphsGeneric', detail.count, {
+            font: detail.font_family,
+            count: fi(detail.count),
+          });
+    case 'monospace_font_not_fixed_pitch':
+      return t('warn.monospaceFontNotFixedPitch', { font: detail.font_family });
     case 'drop_cap_cursive_skipped':
       return t('warn.dropCapCursiveSkipped');
     case 'preformatted_without_monospace_font':
       return t('warn.preformattedWithoutMonospaceFont');
+    case 'preformatted_lines_exceed_measure':
+      return tp('warn.preformattedLinesExceedMeasure', detail.count, {
+        count: fi(detail.count),
+        widest: f1(detail.widest_mm),
+        measure: f1(detail.measure_mm),
+      });
+    case 'running_head_truncated':
+      return tp('warn.runningHeadTruncated', detail.count, {
+        count: fi(detail.count),
+        sample: detail.sample,
+      });
+    case 'drawn_small_caps':
+      return t('warn.drawnSmallCaps', { font: detail.font_family });
+    case 'chapter_title_exceeds_sink':
+      return tp('warn.chapterTitleExceedsSink', detail.count, {
+        count: fi(detail.count),
+        sample: detail.sample_title,
+        titleHeight: f1(detail.title_height_mm),
+        sink: f1(detail.sink_mm),
+      });
+    case 'heading_ornament_not_faded':
+      return t('warn.headingOrnamentNotFaded', { asset: detail.asset_id });
+    case 'preset_unknown_enum_value':
+      return t('warn.presetUnknownEnumValue', { field: detail.field, value: detail.value });
     case 'verse_paragraphs_set':
       return tp('warn.verseParagraphsSet', detail.count, { count: fi(detail.count) });
     case 'font_missing_style_face':
@@ -923,83 +974,55 @@ export function countReportWarnings(report: {
 }
 
 /**
- * Localizes canonical inline markup validation errors returned by `quire-core` so inline
- * block alerts follow the active UI language across all shipped locales.
+ * Localizes typed canonical inline markup validation errors returned by `quire-core` so inline
+ * block alerts follow the active UI language across all shipped locales with zero regexes.
  */
-export function humanizeMarkupError(raw: string, t: Translate = defaultTranslator.t): string {
-  let m = /unsupported tag '([^']+)' at byte \d+; use canonical '([^']+)'/i.exec(raw);
-  if (m) return t('errors.markupUnsupportedAlias', { tag: m[1], canonical: m[2] });
-
-  m = /unsupported tag '([^']+)' at byte \d+/i.exec(raw);
-  if (m) return t('errors.markupUnsupportedTag', { tag: m[1] });
-
-  m = /(?:malformed or attributed tag|tag) '([^']+)' at byte \d+.*no attributes/i.exec(raw);
-  if (m) return t('errors.markupTagAttributes', { tag: m[1] });
-
-  m = /mismatched closing tag '([^']+)' inside <ruby> at byte \d+; expected/i.exec(raw);
-  if (m) return t('errors.markupRubyFormat');
-
-  m = /mismatched closing tag '([^']+)' at byte \d+; expected '([^']+)'/i.exec(raw);
-  if (m) return t('errors.markupMismatchedClose', { found: m[1], expected: m[2] });
-
-  if (/'<\/br>' at byte \d+ is invalid/i.test(raw)) {
-    return t('errors.markupBrClose');
+export function humanizeMarkupError(
+  detail: MarkupErrorDetail,
+  t: Translate = defaultTranslator.t,
+): string {
+  switch (detail.kind) {
+    case 'unsupported_alias':
+      return t('errors.markupUnsupportedAlias', { tag: detail.tag, canonical: detail.canonical });
+    case 'unsupported_tag':
+      return t('errors.markupUnsupportedTag', { tag: detail.tag });
+    case 'tag_attributes':
+      return t('errors.markupTagAttributes', { tag: detail.tag });
+    case 'mismatched_close':
+      return t('errors.markupMismatchedClose', {
+        found: detail.found,
+        expected: detail.expected,
+      });
+    case 'closing_br':
+      return t('errors.markupBrClose');
+    case 'unexpected_close':
+      return t('errors.markupUnexpectedClose', { tag: detail.tag });
+    case 'self_closing':
+      return t('errors.markupSelfClosing', { tag: detail.tag });
+    case 'unclosed_tag':
+      return t('errors.markupUnclosed', { tag: detail.tag, expected: detail.expected });
+    case 'nested_footnote':
+      return t('errors.markupNestedFootnote');
+    case 'empty_tag':
+      return t('errors.markupEmptyTag', { tag: detail.tag });
+    case 'nested_in_plain_tag':
+      return t('errors.markupNoNestedInTag', { tag: detail.tag });
+    case 'rt_outside_ruby':
+      return t('errors.markupRtOutsideRuby');
+    case 'ruby_format':
+      return t('errors.markupRubyFormat');
+    case 'unescaped_lt':
+      return t('errors.markupUnescapedLt');
+    case 'malformed_close':
+      return t('errors.markupMalformedClose', { tag: detail.tag });
+    case 'invalid_entity':
+      return t('errors.markupInvalidEntity', { entity: detail.entity });
+    case 'nesting_too_deep':
+      return t('errors.markupTooDeep', { max: String(detail.max) });
+    case 'too_large':
+    case 'nul_byte':
+      return t('errors.markupTooLarge');
   }
-
-  m = /unexpected closing tag '([^']+)' at byte \d+/i.exec(raw);
-  if (m) return t('errors.markupUnexpectedClose', { tag: m[1] });
-
-  m = /tag '([^']+)' at byte \d+ cannot be self-closing/i.exec(raw);
-  if (m) return t('errors.markupSelfClosing', { tag: m[1] });
-
-  m = /unclosed '([^']+)' tag(?: starting at byte \d+)?; expected '([^']+)'/i.exec(raw);
-  if (m) return t('errors.markupUnclosed', { tag: m[1], expected: m[2] });
-
-  if (/nested <fn> tag at byte \d+ is not allowed/i.test(raw)) {
-    return t('errors.markupNestedFootnote');
-  }
-
-  if (/<fn> footnote at byte \d+ must not be empty/i.test(raw)) {
-    return t('errors.markupEmptyTag', { tag: '<fn>' });
-  }
-
-  m = /(<[a-z]+>) at byte \d+ must not be empty/i.exec(raw);
-  if (m) return t('errors.markupEmptyTag', { tag: m[1] });
-
-  m = /(<[a-z]+>) cannot contain nested tags/i.exec(raw);
-  if (m) return t('errors.markupNoNestedInTag', { tag: m[1] });
-
-  if (/<rt> at byte \d+ is only allowed inside <ruby>/i.test(raw)) {
-    return t('errors.markupRtOutsideRuby');
-  }
-
-  if (/<ruby>.*(?:<rt>|inside <ruby>)/i.test(raw)) {
-    return t('errors.markupRubyFormat');
-  }
-
-  if (/unescaped '<'|empty tag '<>'/i.test(raw)) {
-    return t('errors.markupUnescapedLt');
-  }
-
-  m = /malformed closing tag '([^']+)' at byte \d+/i.exec(raw);
-  if (m) return t('errors.markupMalformedClose', { tag: m[1] });
-
-  m =
-    /(?:unsupported entity|invalid numeric character reference|invalid Unicode scalar value in character reference|empty numeric character reference) '([^']+)'/i.exec(
-      raw,
-    );
-  if (m) return t('errors.markupInvalidEntity', { entity: m[1] });
-
-  m = /markup nesting exceeds maximum depth of (\d+)/i.exec(raw);
-  if (m) return t('errors.markupTooDeep', { max: m[1] });
-
-  if (
-    /markup exceeds (?:maximum size|\d+\s*KiB block limit)|block text exceeds maximum size|must not contain NUL bytes/i.test(
-      raw,
-    )
-  ) {
-    return t('errors.markupTooLarge');
-  }
-
-  return t('errors.markupInvalid');
+  const _exhaustive: never = detail;
+  return String(_exhaustive);
 }

@@ -127,11 +127,12 @@ describe('quire-core mirror parity', () => {
     });
   });
 
-  it('matches ENGINE_MAX_UNDO_DEPTH against crates/quire-core/src/session/mod.rs', () => {
-    const rust = readRust('crates/quire-core/src/session/mod.rs');
-    const match = /const MAX_UNDO_DEPTH: usize = ([0-9_]+);/.exec(rust);
+  it('matches ENGINE_MAX_UNDO_DEPTH against crates/quire-core/src/policy.rs', () => {
+    const rust = readRust('crates/quire-core/src/policy.rs');
+    const match = /pub const MAX_UNDO_DEPTH: usize = ([0-9_]+);/.exec(rust);
     expect(match).not.toBeNull();
     expect(ENGINE_MAX_UNDO_DEPTH).toBe(parseRustNumber(match![1]));
+    expect(TEST_CONTRACT_BOUNDS.edit.max_undo_depth).toBe(parseRustNumber(match![1]));
   });
 
   it('matches estimateSpineThicknessMm against crates/quire-core/src/structure.rs', () => {
@@ -253,8 +254,9 @@ describe('quire-core mirror parity', () => {
     const layoutRust = readRust('crates/quire-core/src/model/layout.rs');
     const impositionRust = readRust('crates/quire-core/src/model/imposition.rs');
 
+    expect(layoutRust).toContain(`pub const BUNDLED_DEFAULT_FONT: &str = "${DEFAULT_FONT_FAMILY}";`);
     const layoutDefault = layoutRust.slice(layoutRust.indexOf('impl Default for LayoutSpec'));
-    expect(layoutDefault).toContain(`font_family: "${DEFAULT_FONT_FAMILY}".to_string()`);
+    expect(layoutDefault).toContain('font_family: BUNDLED_DEFAULT_FONT.to_string()');
     expect(layoutDefault).toContain('chapter_start: ChapterStart::Recto');
     expect(layoutDefault).toContain('chapter_heading_style: ChapterHeadingStyle::Centered');
     expect(layoutDefault).toContain('chapter_heading_font: None');
@@ -313,7 +315,10 @@ describe('quire-core mirror parity', () => {
     expect(tocDefault).toContain(`enabled: ${BOOK_OPTIONS_ENUM_DEFAULTS.toc.enabled}`);
     expect(tocDefault).toContain('style: TocStyle::Classic');
     expect(tocDefault).toContain(`depth: ${BOOK_OPTIONS_ENUM_DEFAULTS.toc.depth}`);
-    expect(layoutRust).toContain(`"${BOOK_OPTIONS_ENUM_DEFAULTS.toc.title}".to_string()`);
+    expect(layoutRust).toContain(
+      `pub const DEFAULT_TOC_TITLE: &str = "${BOOK_OPTIONS_ENUM_DEFAULTS.toc.title}";`,
+    );
+    expect(layoutRust).toContain('DEFAULT_TOC_TITLE.to_string()');
 
     const imageDefault = layoutRust.slice(
       layoutRust.indexOf('impl Default for ImageSpec'),
@@ -601,7 +606,7 @@ describe('quire-core mirror parity', () => {
 
     // Behavioral parity for true-mm preview notes mirroring `quire-fit-head` (0.85 scale floor)
     // and `build_heading_rules` chapter stack overflow in `crates/quire-core/src/typeset/markup/mod.rs`.
-    expect(markupRust).toContain('calc.max(0.85, region.width / w)');
+    expect(markupRust).toContain('w * 0.85 <= region.width');
     const sampleTexts = {
       bookTitle: 'The Canterville Ghost',
       authorLine: 'Oscar Wilde',
@@ -1044,16 +1049,26 @@ describe('quire-core mirror parity', () => {
 
   it('keeps DEFAULT_IMPORT_BOUNDS and MANUSCRIPT_ACCEPT aligned with core bounds and DOCX support', () => {
     const boundsRust = readRust('crates/quire-core/src/model/bounds.rs');
+    const policyRust = readRust('crates/quire-core/src/policy.rs');
     const maxFilesMatch = /pub const MAX_COMBINE_FILES:\s*usize\s*=\s*([\d_]+);/.exec(boundsRust);
-    const maxBytesMatch = /pub const MAX_COMBINE_INPUT_BYTES:\s*usize\s*=\s*(\d+)\s*\*\s*1024\s*\*\s*1024;/.exec(
-      boundsRust,
+    const maxBytesMatch =
+      /pub const MAX_ARCHIVE_TOTAL_BYTES:\s*usize\s*=\s*(\d+)\s*\*\s*1024\s*\*\s*1024;/.exec(
+        policyRust,
+      );
+    const maxPresetMatch = /pub const MAX_PRESET_JSON_BYTES:\s*usize\s*=\s*(\d+)\s*\*\s*1024;/.exec(
+      policyRust,
+    );
+    expect(boundsRust).toContain(
+      'pub const MAX_COMBINE_INPUT_BYTES: usize = crate::policy::MAX_ARCHIVE_TOTAL_BYTES;',
     );
     expect(maxFilesMatch).not.toBeNull();
     expect(maxBytesMatch).not.toBeNull();
+    expect(maxPresetMatch).not.toBeNull();
     expect(DEFAULT_IMPORT_BOUNDS.max_combine_files).toBe(parseRustNumber(maxFilesMatch![1]!));
     expect(DEFAULT_IMPORT_BOUNDS.max_combine_input_bytes).toBe(
       Number(maxBytesMatch![1]!) * 1024 * 1024,
     );
+    expect(DEFAULT_IMPORT_BOUNDS.max_preset_json_bytes).toBe(Number(maxPresetMatch![1]!) * 1024);
     expect(MANUSCRIPT_ACCEPT).toContain('.docx');
     expect(MANUSCRIPT_ACCEPT).toContain(
       'application/vnd.openxmlformats-officedocument.wordprocessingml.document',

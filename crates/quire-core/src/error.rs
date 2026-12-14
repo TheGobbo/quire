@@ -70,6 +70,40 @@ pub struct OversizeErrorDetails {
     pub estimated_pages: usize,
     pub max_words: usize,
     pub max_pages: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional))]
+    pub table_cells: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional))]
+    pub max_table_cells: Option<usize>,
+}
+
+/// Structured detail for an inline markup parse error (`ErrorReason::InvalidInlineMarkup`)
+/// so adapters can localize markup feedback without regex-parsing English error text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum MarkupErrorDetail {
+    UnsupportedAlias { tag: String, canonical: String },
+    UnsupportedTag { tag: String },
+    TagAttributes { tag: String },
+    MismatchedClose { found: String, expected: String },
+    ClosingBr,
+    UnexpectedClose { tag: String },
+    SelfClosing { tag: String },
+    UnclosedTag { tag: String, expected: String },
+    NestedFootnote,
+    EmptyTag { tag: String },
+    NestedInPlainTag { tag: String },
+    RtOutsideRuby,
+    RubyFormat,
+    UnescapedLt,
+    MalformedClose { tag: String },
+    InvalidEntity { entity: String },
+    NestingTooDeep { max: usize },
+    TooLarge,
+    NulByte,
 }
 
 /// Specific cause behind an [`ErrorCode`], for adapters that phrase each cause of one code
@@ -123,6 +157,8 @@ pub enum ErrorReason {
     SignatureIndexMin,
     /// A color is not a 6-digit `#RRGGBB` hex value.
     InvalidColor,
+    /// Inline canonical markup syntax failed validation (typed details in `StructuredError.markup`).
+    InvalidInlineMarkup,
 }
 
 impl ErrorReason {
@@ -295,6 +331,9 @@ pub struct StructuredError {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional))]
     pub volume_id: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional))]
+    pub markup: Option<MarkupErrorDetail>,
 }
 
 impl StructuredError {
@@ -309,6 +348,7 @@ impl StructuredError {
             range: None,
             limit: None,
             volume_id: None,
+            markup: None,
         }
     }
 }
@@ -347,6 +387,10 @@ pub enum SessionError {
     )]
     VolumeTablesTooLarge {
         volume_id: u32,
+        words: usize,
+        estimated_pages: usize,
+        max_words: usize,
+        max_pages: usize,
         table_cells: usize,
         max_table_cells: usize,
     },
@@ -366,6 +410,8 @@ pub enum SessionError {
         reason: ErrorReason,
         message: String,
     },
+    #[error("{0}")]
+    InvalidMarkup(#[from] crate::edit::MarkupParseError),
     #[error(
         "plain text edits cannot contain line breaks; use format 'markup' with '<br/>' for an explicit line break"
     )]
@@ -405,9 +451,10 @@ impl SessionError {
             Self::NothingToUndo => ErrorCode::NothingToUndo,
             Self::NothingToRedo => ErrorCode::NothingToRedo,
             Self::UnsupportedForPdf(_) => ErrorCode::UnsupportedForPdf,
-            Self::InvalidInput(_) | Self::OutOfRange(_) | Self::Rejected { .. } => {
-                ErrorCode::InvalidInput
-            }
+            Self::InvalidInput(_)
+            | Self::OutOfRange(_)
+            | Self::Rejected { .. }
+            | Self::InvalidMarkup(_) => ErrorCode::InvalidInput,
             Self::PlainNewlineUnsupported => ErrorCode::PlainNewlineUnsupported,
             Self::ProjectArchiveFull { .. } => ErrorCode::ProjectArchiveFull,
             Self::StalePreview { .. } => ErrorCode::StalePreview,
@@ -425,6 +472,7 @@ impl SessionError {
         match self {
             Self::Rejected { reason, .. } => Some(*reason),
             Self::OutOfRange(_) => Some(ErrorReason::InvalidSettings),
+            Self::InvalidMarkup(_) => Some(ErrorReason::InvalidInlineMarkup),
             Self::Import(err) => err.reason(),
             Self::PdfImport(err) | Self::Impose(err) => err.reason(),
             Self::Typeset(TypesetError::NoFonts) => Some(ErrorReason::NoFonts),
@@ -457,13 +505,36 @@ impl SessionError {
                     estimated_pages,
                     max_words,
                     max_pages,
+                    table_cells: None,
+                    max_table_cells: None,
                 });
             }
-            Self::VolumeTablesTooLarge { volume_id, .. }
-            | Self::VolumeNotFound(volume_id)
-            | Self::EmptyVolume(volume_id) => out.volume_id = Some(volume_id),
+            Self::VolumeTablesTooLarge {
+                volume_id,
+                words,
+                estimated_pages,
+                max_words,
+                max_pages,
+                table_cells,
+                max_table_cells,
+            } => {
+                out.volume_id = Some(volume_id);
+                out.oversize = Some(OversizeErrorDetails {
+                    volume_id,
+                    words,
+                    estimated_pages,
+                    max_words,
+                    max_pages,
+                    table_cells: Some(table_cells),
+                    max_table_cells: Some(max_table_cells),
+                });
+            }
+            Self::VolumeNotFound(volume_id) | Self::EmptyVolume(volume_id) => {
+                out.volume_id = Some(volume_id);
+            }
             Self::ProjectArchiveFull { max_mib } => out.limit = Some(max_mib as u64 * 1024 * 1024),
             Self::OutOfRange(ref range) => out.range = Some(range.clone()),
+            Self::InvalidMarkup(ref err) => out.markup = Some(err.to_detail()),
             _ => {}
         }
         out
@@ -576,6 +647,8 @@ mod tests {
                 estimated_pages: 1_950,
                 max_words: 450_000,
                 max_pages: 1_500,
+                table_cells: None,
+                max_table_cells: None,
             })
         );
 
@@ -583,9 +656,53 @@ mod tests {
         assert_eq!(serialized["code"], "volume_too_large");
         assert_eq!(serialized["oversize"]["volume_id"], 2);
         assert_eq!(serialized["oversize"]["estimated_pages"], 1_950);
+        assert!(serialized["oversize"].get("table_cells").is_none());
+
+        let tables_too_large = SessionError::VolumeTablesTooLarge {
+            volume_id: 1,
+            words: 12_000,
+            estimated_pages: 48,
+            max_words: 450_000,
+            max_pages: 1_500,
+            table_cells: 64_064,
+            max_table_cells: 4_000,
+        }
+        .to_structured();
+        assert_eq!(tables_too_large.code, ErrorCode::VolumeTooLarge);
+        assert_eq!(tables_too_large.volume_id, Some(1));
+        assert_eq!(
+            tables_too_large.oversize,
+            Some(OversizeErrorDetails {
+                volume_id: 1,
+                words: 12_000,
+                estimated_pages: 48,
+                max_words: 450_000,
+                max_pages: 1_500,
+                table_cells: Some(64_064),
+                max_table_cells: Some(4_000),
+            })
+        );
+
+        let markup_err = SessionError::from(
+            crate::edit::parse_inlines_markup("<strong>hi</strong>").unwrap_err(),
+        )
+        .to_structured();
+        assert_eq!(markup_err.code, ErrorCode::InvalidInput);
+        assert_eq!(
+            markup_err.reason,
+            Some(super::ErrorReason::InvalidInlineMarkup)
+        );
+        assert_eq!(
+            markup_err.markup,
+            Some(super::MarkupErrorDetail::UnsupportedAlias {
+                tag: "<strong>".into(),
+                canonical: "<b>...</b>".into(),
+            })
+        );
 
         let no_proj_json = serde_json::to_value(&no_proj).unwrap();
         assert!(no_proj_json.get("oversize").is_none());
+        assert!(no_proj_json.get("markup").is_none());
     }
 
     #[test]

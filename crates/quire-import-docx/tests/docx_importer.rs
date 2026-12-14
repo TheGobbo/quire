@@ -1,8 +1,8 @@
 use std::io::{Cursor, Write};
 
 use quire_core::diagnostics::{ImportSplitRule, WarningDetail};
-use quire_core::importer::{Importer, ImporterRegistry};
-use quire_core::model::{Block, Inline, NodeKind, PageDirection, SourceFormat, TextAlign};
+use quire_core::importer::{Importer, ImporterRegistry, StructurePolicy};
+use quire_core::model::{AssetId, Block, Inline, NodeKind, PageDirection, SourceFormat, TextAlign};
 use quire_import_docx::DocxImporter;
 use zip::write::SimpleFileOptions;
 
@@ -3830,4 +3830,214 @@ fn prologue_and_epilogue_around_parts_stay_top_level_matter() {
             );
         }
     }
+}
+
+#[test]
+fn docx_code_paragraphs_preserve_tabs_and_align_trailing_spaces_with_markdown() {
+    let mut builder = DocxBuilder::new();
+    builder.set_styles(concat!(
+        r#"<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:pPr><w:outlineLvl w:val="0"/></w:pPr></w:style>"#,
+        r#"<w:style w:type="paragraph" w:styleId="SourceCode"><w:name w:val="Source Code"/></w:style>"#,
+    ));
+    let body = concat!(
+        r#"<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Code</w:t></w:r></w:p>"#,
+        r#"<w:p><w:r><w:t>Prose</w:t><w:tab/><w:t>gap.</w:t></w:r></w:p>"#,
+        r#"<w:p><w:pPr><w:pStyle w:val="SourceCode"/></w:pPr><w:r><w:tab/><w:t xml:space="preserve">indented   </w:t></w:r></w:p>"#,
+        r#"<w:p><w:pPr><w:pStyle w:val="SourceCode"/></w:pPr><w:r><w:t>ab</w:t><w:tab/><w:t>cd  </w:t></w:r></w:p>"#,
+    );
+    let docx_work = DocxImporter
+        .import(&builder.build_with_body(body))
+        .expect("import docx with code tabs");
+    assert_eq!(docx_work.tree[0].blocks[0].plain_text(), "Prose gap.");
+    let Block::Preformatted {
+        content: docx_code, ..
+    } = &docx_work.tree[0].blocks[1]
+    else {
+        panic!(
+            "expected preformatted block: {:?}",
+            docx_work.tree[0].blocks
+        );
+    };
+    let md_work = quire_core::importer::MarkdownImporter
+        .import(b"# Code\n\n```\n\tindented   \nab\tcd  \n```\n")
+        .expect("import markdown with code tabs");
+    let Block::Preformatted {
+        content: md_code, ..
+    } = &md_work.tree[0].blocks[0]
+    else {
+        panic!("expected preformatted block in markdown");
+    };
+    assert_eq!(
+        quire_core::model::plain_lines(docx_code),
+        vec!["        indented   ", "ab      cd  "]
+    );
+    assert_eq!(
+        quire_core::model::plain_lines(docx_code),
+        quire_core::model::plain_lines(md_code),
+        "DOCX and Markdown code lines must expand tabs and keep trailing spaces identically"
+    );
+}
+
+#[test]
+fn hand_authored_quire_chapter_without_outline_lvl_aligns_across_auto_and_explicit_policy() {
+    let mut flat = DocxBuilder::new();
+    flat.set_styles(
+        r#"<w:style w:type="paragraph" w:styleId="QuireChapter"><w:name w:val="QuireChapter"/></w:style>"#,
+    );
+    let flat_bytes = flat.build_with_body(concat!(
+        r#"<w:p><w:pPr><w:pStyle w:val="QuireChapter"/></w:pPr><w:r><w:t>One</w:t></w:r></w:p>"#,
+        r#"<w:p><w:r><w:t>First.</w:t></w:r></w:p>"#,
+        r#"<w:p><w:pPr><w:pStyle w:val="QuireChapter"/></w:pPr><w:r><w:t>Two</w:t></w:r></w:p>"#,
+        r#"<w:p><w:r><w:t>Second.</w:t></w:r></w:p>"#,
+    ));
+    let auto_work = DocxImporter
+        .import(&flat_bytes)
+        .expect("auto flat quire docx");
+    assert_eq!(
+        auto_work
+            .structure_decision
+            .as_ref()
+            .unwrap()
+            .heading_counts[0],
+        2,
+        "flat QuireChapter without outlineLvl must count as H1"
+    );
+    let h1_work = DocxImporter
+        .import_with_policy(&flat_bytes, StructurePolicy::H1Chapters)
+        .expect("explicit H1Chapters flat quire docx");
+    assert_eq!(h1_work.tree.len(), 2);
+    assert_eq!(h1_work.tree[0].title, "One");
+    assert_eq!(h1_work.tree[1].title, "Two");
+
+    let mut two_tier = DocxBuilder::new();
+    two_tier.set_styles(concat!(
+        r#"<w:style w:type="paragraph" w:styleId="QuirePart"><w:name w:val="QuirePart"/></w:style>"#,
+        r#"<w:style w:type="paragraph" w:styleId="QuireChapter"><w:name w:val="QuireChapter"/></w:style>"#,
+        r#"<w:style w:type="paragraph" w:styleId="Heading3"><w:name w:val="heading 3"/><w:pPr><w:outlineLvl w:val="2"/></w:pPr></w:style>"#,
+    ));
+    let two_tier_bytes = two_tier.build_with_body(concat!(
+        r#"<w:p><w:pPr><w:pStyle w:val="QuirePart"/></w:pPr><w:r><w:t>Part I</w:t></w:r></w:p>"#,
+        r#"<w:p><w:pPr><w:pStyle w:val="QuireChapter"/></w:pPr><w:r><w:t>Chapter 1</w:t></w:r></w:p>"#,
+        r#"<w:p><w:pPr><w:pStyle w:val="Heading3"/></w:pPr><w:r><w:t>Sub</w:t></w:r></w:p>"#,
+        r#"<w:p><w:r><w:t>Body.</w:t></w:r></w:p>"#,
+    ));
+    let nested = DocxImporter
+        .import(&two_tier_bytes)
+        .expect("two-tier quire docx");
+    assert_eq!(
+        nested.structure_decision.as_ref().unwrap().heading_counts[0],
+        1
+    );
+    assert_eq!(
+        nested.structure_decision.as_ref().unwrap().heading_counts[1],
+        1
+    );
+    assert!(
+        matches!(
+            nested.tree[0].children[0].blocks.first(),
+            Some(Block::Heading { level: 2, .. })
+        ),
+        "Heading 3 inside QuireChapter under QuirePart must map to level 2 subheading: {:?}",
+        nested.tree[0].children[0].blocks
+    );
+}
+
+#[test]
+fn docx_media_import_probes_headers_without_full_pixel_decode_and_reports_typed_structure_reason() {
+    use quire_core::importer::ImportStructureReason;
+
+    fn png_crc32(data: &[u8]) -> u32 {
+        let mut crc = 0xFFFF_FFFFu32;
+        for &b in data {
+            crc ^= u32::from(b);
+            for _ in 0..8 {
+                let mask = (crc & 1).wrapping_neg();
+                crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+            }
+        }
+        !crc
+    }
+
+    // Header-only PNG (valid IHDR 4000x3000 + empty IDAT marker, no compressed pixel stream)
+    // imports cleanly via header-only probing without full pixel decode.
+    let mut ihdr = Vec::with_capacity(17);
+    ihdr.extend_from_slice(b"IHDR");
+    ihdr.extend_from_slice(&4000u32.to_be_bytes());
+    ihdr.extend_from_slice(&3000u32.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
+    let mut header_png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    header_png.extend_from_slice(&13u32.to_be_bytes());
+    header_png.extend_from_slice(&ihdr);
+    header_png.extend_from_slice(&png_crc32(&ihdr).to_be_bytes());
+    header_png.extend_from_slice(&0u32.to_be_bytes());
+    header_png.extend_from_slice(b"IDAT");
+    header_png.extend_from_slice(&png_crc32(b"IDAT").to_be_bytes());
+    let mut builder = DocxBuilder::new();
+    builder.set_styles(standard_styles_xml());
+    builder.add_entry("word/media/plate.png", header_png);
+    builder.add_doc_rel("rPlate", TRANS_IMAGE_REL, "media/plate.png", false);
+    let work = DocxImporter
+        .import(&builder.build_with_body(concat!(
+            r#"<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Art</w:t></w:r></w:p>"#,
+            r#"<w:p><w:r><w:drawing><wp:inline><wp:docPr id="1" name="Plate"/><a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip r:embed="rPlate"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#,
+        )))
+        .expect("header-only png must pass fast header probe during DOCX import");
+    assert!(
+        work.assets
+            .get(&AssetId("word/media/plate.png".into()))
+            .is_some()
+    );
+
+    // Missing required OPC parts report ImportStructureReason::DocxStructure.
+    let mut empty_zip = Vec::new();
+    {
+        let mut zw = zip::ZipWriter::new(std::io::Cursor::new(&mut empty_zip));
+        zw.start_file("dummy.txt", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        std::io::Write::write_all(&mut zw, b"hi").unwrap();
+        zw.finish().unwrap();
+    }
+    let err = DocxImporter
+        .import(&empty_zip)
+        .expect_err("missing [Content_Types].xml must fail");
+    assert_eq!(
+        err.structure_reason(),
+        Some(ImportStructureReason::DocxStructure)
+    );
+    assert_eq!(
+        err.reason(),
+        Some(quire_core::error::ErrorReason::InvalidDocx)
+    );
+}
+
+#[test]
+fn docx_code_paragraph_matches_markdown_fenced_code_trailing_spaces_and_tabs() {
+    use quire_core::importer::MarkdownImporter;
+
+    let mut builder = DocxBuilder::new();
+    builder.set_styles(concat!(
+        r#"<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:pPr><w:outlineLvl w:val="0"/></w:pPr></w:style>"#,
+        r#"<w:style w:type="paragraph" w:styleId="SourceCode"><w:name w:val="Source Code"/></w:style>"#,
+    ));
+    let bytes = builder.build_with_body(concat!(
+        r#"<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Code</w:t></w:r></w:p>"#,
+        r#"<w:p><w:pPr><w:pStyle w:val="SourceCode"/></w:pPr><w:r><w:t xml:space="preserve">  indent  </w:t><w:br/><w:tab/><w:t xml:space="preserve">tabbed   </w:t><w:br/><w:t>plain</w:t></w:r></w:p>"#,
+    ));
+    let docx_work = DocxImporter
+        .import(&bytes)
+        .expect("import docx code parity");
+    let docx_lines = match &docx_work.tree[0].blocks[0] {
+        Block::Preformatted { content, .. } => quire_core::model::plain_lines(content),
+        other => panic!("expected Preformatted from DOCX, got {other:?}"),
+    };
+
+    let md = "# Code\n\n```\n  indent  \n\ttabbed   \nplain\n```\n";
+    let md_work = MarkdownImporter
+        .import(md.as_bytes())
+        .expect("import markdown code parity");
+    let md_lines = match &md_work.tree[0].blocks[0] {
+        Block::Preformatted { content, .. } => quire_core::model::plain_lines(content),
+        other => panic!("expected Preformatted from Markdown, got {other:?}"),
+    };
+    assert_eq!(docx_lines, md_lines);
 }

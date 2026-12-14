@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use crate::model::{
     ChapterLabelMode, ChapterLabelWord, LayoutSpec, LiteraryNode, NodeId, NodeKind, OpeningLeadIn,
-    OpeningLeadInStyle, TextCase, Work,
+    OpeningLeadInStyle, TextCase, Work, primary_lang_subtag,
 };
 use crate::typeset::fonts::FontRegistry;
 
@@ -161,22 +161,441 @@ enum Follow {
     Punctuation,
 }
 
-/// ASCII digit for an Arabic-Indic, Eastern Arabic-Indic, or fullwidth digit, so `الفصل ١` and
-/// `第１章` read as numbered.
-fn ascii_digit(c: char) -> char {
-    let zero = match c {
-        '\u{0660}'..='\u{0669}' => 0x0660,
-        '\u{06F0}'..='\u{06F9}' => 0x06F0,
-        '\u{FF10}'..='\u{FF19}' => 0xFF10,
-        _ => return c,
+/// ASCII digit for an Arabic-Indic, Eastern Arabic-Indic, or fullwidth digit, and normalized
+/// Arabic bare alef for hamza/madda forms so `الفصل ١`, `الفصل الأول`, `الفصل الاول`, and `第１章`
+/// all match cleanly.
+fn normalize_chapter_char(c: char) -> char {
+    match c {
+        '\u{0660}'..='\u{0669}' => char::from(b'0' + (u32::from(c) - 0x0660) as u8),
+        '\u{06F0}'..='\u{06F9}' => char::from(b'0' + (u32::from(c) - 0x06F0) as u8),
+        '\u{FF10}'..='\u{FF19}' => char::from(b'0' + (u32::from(c) - 0xFF10) as u8),
+        'أ' | 'إ' | 'آ' | 'ٱ' => 'ا',
+        _ => c,
+    }
+}
+
+fn normalize_chapter_text(s: &str) -> String {
+    s.trim()
+        .to_lowercase()
+        .chars()
+        .map(normalize_chapter_char)
+        .collect()
+}
+
+fn cjk_numeral(n: usize) -> Option<String> {
+    const DIGITS: [&str; 10] = ["", "一", "二", "三", "四", "五", "六", "七", "八", "九"];
+    match n {
+        1..=9 => Some(DIGITS[n].to_string()),
+        10 => Some("十".to_string()),
+        11..=19 => Some(format!("十{}", DIGITS[n - 10])),
+        20..=99 => {
+            let tens = n / 10;
+            let ones = n % 10;
+            Some(format!("{}十{}", DIGITS[tens], DIGITS[ones]))
+        }
+        _ => None,
+    }
+}
+
+fn english_spelled_forms(n: usize, out: &mut Vec<String>) {
+    const ONES_C: [&str; 20] = [
+        "",
+        "one",
+        "two",
+        "three",
+        "four",
+        "five",
+        "six",
+        "seven",
+        "eight",
+        "nine",
+        "ten",
+        "eleven",
+        "twelve",
+        "thirteen",
+        "fourteen",
+        "fifteen",
+        "sixteen",
+        "seventeen",
+        "eighteen",
+        "nineteen",
+    ];
+    const ONES_O: [&str; 20] = [
+        "",
+        "first",
+        "second",
+        "third",
+        "fourth",
+        "fifth",
+        "sixth",
+        "seventh",
+        "eighth",
+        "ninth",
+        "tenth",
+        "eleventh",
+        "twelfth",
+        "thirteenth",
+        "fourteenth",
+        "fifteenth",
+        "sixteenth",
+        "seventeenth",
+        "eighteenth",
+        "nineteenth",
+    ];
+    const TENS_C: [&str; 10] = [
+        "", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety",
+    ];
+    const TENS_O: [&str; 10] = [
+        "",
+        "",
+        "twentieth",
+        "thirtieth",
+        "fortieth",
+        "fiftieth",
+        "sixtieth",
+        "seventieth",
+        "eightieth",
+        "ninetieth",
+    ];
+    if n == 0 || n > 99 {
+        return;
+    }
+    if n < 20 {
+        out.push(ONES_C[n].to_string());
+        out.push(ONES_O[n].to_string());
+    } else {
+        let t = n / 10;
+        let o = n % 10;
+        if o == 0 {
+            out.push(TENS_C[t].to_string());
+            out.push(TENS_O[t].to_string());
+        } else {
+            out.push(format!("{}-{}", TENS_C[t], ONES_C[o]));
+            out.push(format!("{} {}", TENS_C[t], ONES_C[o]));
+            out.push(format!("{}-{}", TENS_C[t], ONES_O[o]));
+            out.push(format!("{} {}", TENS_C[t], ONES_O[o]));
+        }
+    }
+    let suffix = match (n % 100, n % 10) {
+        (11..=13, _) => "th",
+        (_, 1) => "st",
+        (_, 2) => "nd",
+        (_, 3) => "rd",
+        _ => "th",
     };
-    char::from(b'0' + (u32::from(c) - zero) as u8)
+    out.push(format!("{n}{suffix}"));
+}
+
+fn push_small_table(table: &[&[&str]], n: usize, out: &mut Vec<String>) {
+    if n >= 1
+        && let Some(forms) = table.get(n - 1)
+    {
+        for &f in *forms {
+            out.push(f.to_string());
+        }
+    }
+}
+
+/// Spelled-out cardinal and ordinal forms of `ordinal` (1..=99) for the book's language so titles
+/// such as `Chapter One`, `Capítulo Um`, `Chapitre Premier`, `Kapitel Eins`, `الفصل الأول`, or
+/// `第一章` suppress the duplicate chapter label line.
+fn spelled_chapter_forms(lang: Option<&str>, ordinal: usize) -> Vec<String> {
+    if ordinal == 0 || ordinal > 99 {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let primary = lang.map(primary_lang_subtag).unwrap_or_default();
+    match primary.as_str() {
+        "" | "en" | "eng" => english_spelled_forms(ordinal, &mut out),
+        "pt" | "por" => {
+            const PT: &[&[&str]] = &[
+                &["um", "uma", "primeiro", "primeira", "1º", "1°"],
+                &["dois", "duas", "segundo", "segunda", "2º", "2°"],
+                &["três", "tres", "terceiro", "terceira", "3º", "3°"],
+                &["quatro", "quarto", "quarta", "4º", "4°"],
+                &["cinco", "quinto", "quinta", "5º", "5°"],
+                &["seis", "sexto", "sexta", "6º", "6°"],
+                &["sete", "sétimo", "setimo", "sétima", "setima", "7º", "7°"],
+                &["oito", "oitavo", "oitava", "8º", "8°"],
+                &["nove", "nono", "nona", "9º", "9°"],
+                &["dez", "décimo", "decimo", "décima", "decima", "10º", "10°"],
+                &["onze", "décimo primeiro", "decimo primeiro"],
+                &["doze", "décimo segundo", "decimo segundo"],
+                &["treze", "décimo terceiro", "decimo terceiro"],
+                &["catorze", "quatorze", "décimo quarto", "decimo quarto"],
+                &["quinze", "décimo quinto", "decimo quinto"],
+                &["dezesseis", "dezasseis", "décimo sexto", "decimo sexto"],
+                &["dezessete", "dezassete", "décimo sétimo", "decimo setimo"],
+                &["dezoito", "décimo oitavo", "decimo oitavo"],
+                &["dezenove", "dezanove", "décimo nono", "decimo nono"],
+                &["vinte", "vigésimo", "vigesimo"],
+            ];
+            push_small_table(PT, ordinal, &mut out);
+        }
+        "es" | "spa" => {
+            const ES: &[&[&str]] = &[
+                &["uno", "una", "primero", "primera", "primer", "1º", "1°"],
+                &["dos", "segundo", "segunda", "2º", "2°"],
+                &["tres", "tercero", "tercera", "tercer", "3º", "3°"],
+                &["cuatro", "cuarto", "cuarta", "4º", "4°"],
+                &["cinco", "quinto", "quinta", "5º", "5°"],
+                &["seis", "sexto", "sexta", "6º", "6°"],
+                &["siete", "séptimo", "septimo", "séptima", "septima"],
+                &["ocho", "octavo", "octava"],
+                &["nueve", "noveno", "novena"],
+                &["diez", "décimo", "decimo", "décima", "decima"],
+                &["once", "undécimo", "undecimo", "décimo primero"],
+                &["doce", "duodécimo", "duodecimo", "décimo segundo"],
+                &["trece", "decimotercero", "décimo tercero"],
+                &["catorce", "decimocuarto", "décimo cuarto"],
+                &["quince", "decimoquinto", "décimo quinto"],
+                &["dieciséis", "dieciseis", "decimosexto"],
+                &["diecisiete", "decimoséptimo", "decimoseptimo"],
+                &["dieciocho", "decimoctavo"],
+                &["diecinueve", "decimonoveno"],
+                &["veinte", "vigésimo", "vigesimo"],
+            ];
+            push_small_table(ES, ordinal, &mut out);
+        }
+        "fr" | "fra" | "fre" => {
+            const FR: &[&[&str]] = &[
+                &["un", "une", "premier", "première", "premiere", "1er"],
+                &["deux", "deuxième", "deuxieme", "second", "seconde", "2e"],
+                &["trois", "troisième", "troisieme", "3e"],
+                &["quatre", "quatrième", "quatrieme", "4e"],
+                &["cinq", "cinquième", "cinquieme", "5e"],
+                &["six", "sixième", "sixieme", "6e"],
+                &["sept", "septième", "septieme", "7e"],
+                &["huit", "huitième", "huitieme", "8e"],
+                &["neuf", "neuvième", "neuvieme", "9e"],
+                &["dix", "dixième", "dixieme", "10e"],
+                &["onze", "onzième", "onzieme"],
+                &["douze", "douzième", "douzieme"],
+                &["treize", "treizième", "treizieme"],
+                &["quatorze", "quatorzième", "quatorzieme"],
+                &["quinze", "quinzième", "quinzieme"],
+                &["seize", "seizième", "seizieme"],
+                &["dix-sept", "dix-septième", "dix-septieme"],
+                &["dix-huit", "dix-huitième", "dix-huitieme"],
+                &["dix-neuf", "dix-neuvième", "dix-neuvieme"],
+                &["vingt", "vingtième", "vingtieme"],
+            ];
+            push_small_table(FR, ordinal, &mut out);
+        }
+        "de" | "deu" | "ger" => {
+            const DE: &[&[&str]] = &[
+                &["eins", "ein", "erste", "erstes", "erster"],
+                &["zwei", "zweite", "zweites", "zweiter"],
+                &["drei", "dritte", "drittes", "dritter"],
+                &["vier", "vierte", "viertes", "vierter"],
+                &["fünf", "funf", "fünfte", "fünftes", "fünfter"],
+                &["sechs", "sechste", "sechstes", "sechster"],
+                &["sieben", "siebte", "siebtes", "siebente", "siebentes"],
+                &["acht", "achte", "achtes", "achter"],
+                &["neun", "neunte", "neuntes", "neunter"],
+                &["zehn", "zehnte", "zehntes", "zehnter"],
+                &["elf", "elfte", "elftes"],
+                &["zwölf", "zwolf", "zwölfte", "zwölftes"],
+                &["dreizehn", "dreizehnte", "dreizehntes"],
+                &["vierzehn", "vierzehnte", "vierzehntes"],
+                &["fünfzehn", "fünfzehnte", "fünfzehntes"],
+                &["sechzehn", "sechzehnte", "sechzehntes"],
+                &["siebzehn", "siebzehnte", "siebzehntes"],
+                &["achtzehn", "achtzehnte", "achtzehntes"],
+                &["neunzehn", "neunzehnte", "neunzehntes"],
+                &["zwanzig", "zwanzigste", "zwanzigstes"],
+            ];
+            push_small_table(DE, ordinal, &mut out);
+        }
+        "it" | "ita" => {
+            const IT: &[&[&str]] = &[
+                &["uno", "una", "primo", "prima"],
+                &["due", "secondo", "seconda"],
+                &["tre", "terzo", "terza"],
+                &["quattro", "quarto", "quarta"],
+                &["cinque", "quinto", "quinta"],
+                &["sei", "sesto", "sesta"],
+                &["sette", "settimo", "settima"],
+                &["otto", "ottavo", "ottava"],
+                &["nove", "nono", "nona"],
+                &["dieci", "decimo", "decima"],
+                &["undici", "undicesimo"],
+                &["dodici", "dodicesimo"],
+                &["tredici", "tredicesimo"],
+                &["quattordici", "quattordicesimo"],
+                &["quindici", "quindicesimo"],
+                &["sedici", "sedicesimo"],
+                &["diciassette", "diciassettesimo"],
+                &["diciotto", "diciottesimo"],
+                &["diciannove", "diciannovesimo"],
+                &["venti", "ventesimo"],
+            ];
+            push_small_table(IT, ordinal, &mut out);
+        }
+        "nl" | "nld" | "dut" => {
+            const NL: &[&[&str]] = &[
+                &["een", "één", "eerste"],
+                &["twee", "tweede"],
+                &["drie", "derde"],
+                &["vier", "vierde"],
+                &["vijf", "vijfde"],
+                &["zes", "zesde"],
+                &["zeven", "zevende"],
+                &["acht", "achtste"],
+                &["negen", "negende"],
+                &["tien", "tiende"],
+                &["elf", "elfde"],
+                &["twaalf", "twaalfde"],
+                &["dertien", "dertiende"],
+                &["veertien", "veertiende"],
+                &["vijftien", "vijftiende"],
+                &["zestien", "zestiende"],
+                &["zeventien", "zeventiende"],
+                &["achttien", "achttiende"],
+                &["negentien", "negentiende"],
+                &["twintig", "twintigste"],
+            ];
+            push_small_table(NL, ordinal, &mut out);
+        }
+        "ar" | "ara" => {
+            const AR: &[&[&str]] = &[
+                &["الأول", "الأولى", "أول", "واحد"],
+                &["الثاني", "الثانية", "ثاني", "اثنان"],
+                &["الثالث", "الثالثة", "ثالث", "ثلاثة"],
+                &["الرابع", "الرابعة", "رابع", "أربعة"],
+                &["الخامس", "الخامسة", "خامس", "خمسة"],
+                &["السادس", "السادسة", "سادس", "ستة"],
+                &["السابع", "السابعة", "سابع", "سبعة"],
+                &["الثامن", "الثامنة", "ثامن", "ثمانية"],
+                &["التاسع", "التاسعة", "تاسع", "تسعة"],
+                &["العاشر", "العاشرة", "عاشر", "عشرة"],
+                &["الحادي عشر", "الحادية عشرة"],
+                &["الثاني عشر", "الثانية عشرة"],
+                &["الثالث عشر", "الثالثة عشرة"],
+                &["الرابع عشر", "الرابعة عشرة"],
+                &["الخامس عشر", "الخامسة عشرة"],
+                &["السادس عشر", "السادسة عشرة"],
+                &["السابع عشر", "السابعة عشرة"],
+                &["الثامن عشر", "الثامنة عشرة"],
+                &["التاسع عشر", "التاسعة عشرة"],
+                &["العشرون", "العشرين"],
+            ];
+            push_small_table(AR, ordinal, &mut out);
+        }
+        "ru" | "rus" => {
+            const RU: &[&[&str]] = &[
+                &["первая", "первый", "один", "одна"],
+                &["вторая", "второй", "два", "две"],
+                &["третья", "третий", "три"],
+                &["четвёртая", "четвертая", "четвёртый", "четвертый", "четыре"],
+                &["пятая", "пятый", "пять"],
+                &["шестая", "шестой", "шесть"],
+                &["седьмая", "седьмой", "семь"],
+                &["восьмая", "восьмой", "восемь"],
+                &["девятая", "девятый", "девять"],
+                &["десятая", "десятый", "десять"],
+                &["одиннадцатая", "одиннадцатый"],
+                &["двенадцатая", "двенадцатый"],
+                &["тринадцатая", "тринадцатый"],
+                &["четырнадцатая", "четырнадцатый"],
+                &["пятнадцатая", "пятнадцатый"],
+                &["шестнадцатая", "шестнадцатый"],
+                &["семнадцатая", "семнадцатый"],
+                &["восемнадцатая", "восемнадцатый"],
+                &["девятнадцатая", "девятнадцатый"],
+                &["двадцатая", "двадцатый"],
+            ];
+            push_small_table(RU, ordinal, &mut out);
+        }
+        "pl" | "pol" => {
+            const PL: &[&[&str]] = &[
+                &["pierwszy", "pierwsza", "jeden"],
+                &["drugi", "druga", "dwa"],
+                &["trzeci", "trzecia", "trzy"],
+                &["czwarty", "czwarta", "cztery"],
+                &["piąty", "piaty", "piąta", "pięć"],
+                &["szósty", "szosty", "szósta", "sześć"],
+                &["siódmy", "siodmy", "siódma", "siedem"],
+                &["ósmy", "osmy", "ósma", "osiem"],
+                &["dziewiąty", "dziewiaty", "dziewiąta", "dziewięć"],
+                &["dziesiąty", "dziesiaty", "dziesiąta", "dziesięć"],
+                &["jedenasty", "jedenasta"],
+                &["dwunasty", "dwunasta"],
+                &["trzynasty", "trzynasta"],
+                &["czternasty", "czternasta"],
+                &["piętnasty", "pietnasty"],
+                &["szesnasty", "szesnasta"],
+                &["siedemnasty", "siedemnasta"],
+                &["osiemnasty", "osiemnasta"],
+                &["dziewiętnasty", "dziewietnasty"],
+                &["dwudziesty", "dwudziesta"],
+            ];
+            push_small_table(PL, ordinal, &mut out);
+        }
+        "he" | "heb" | "iw" => {
+            const HE: &[&[&str]] = &[
+                &["ראשון", "הראשון", "א", "א'"],
+                &["שני", "השני", "ב", "ב'"],
+                &["שלישי", "השלישי", "ג", "ג'"],
+                &["רביעי", "הרביעי", "ד", "ד'"],
+                &["חמישי", "החמישי", "ה", "ה'"],
+                &["שישי", "השישי", "ו", "ו'"],
+                &["שביעי", "השביעי", "ז", "ז'"],
+                &["שמיני", "השמיני", "ח", "ח'"],
+                &["תשיעי", "התשיעי", "ט", "ט'"],
+                &["עשירי", "העשירי", "י", "י'"],
+                &["יא", "י\"א"],
+                &["יב", "י\"ב"],
+                &["יג", "י\"ג"],
+                &["יד", "י\"ד"],
+                &["טו", "ט\"ו"],
+                &["טז", "ט\"ז"],
+                &["יז", "י\"ז"],
+                &["יח", "י\"ח"],
+                &["יט", "י\"ט"],
+                &["כ", "כ'"],
+            ];
+            push_small_table(HE, ordinal, &mut out);
+        }
+        "ja" | "jpn" | "zh" | "zho" | "chi" => {
+            if let Some(cjk) = cjk_numeral(ordinal) {
+                out.push(cjk);
+            }
+        }
+        "ko" | "kor" => {
+            const KO: &[&[&str]] = &[
+                &["일", "하나", "첫"],
+                &["이", "둘"],
+                &["삼", "셋"],
+                &["사", "넷"],
+                &["오", "다섯"],
+                &["육", "여섯"],
+                &["칠", "일곱"],
+                &["팔", "여덟"],
+                &["구", "아홉"],
+                &["십", "열"],
+                &["십일"],
+                &["십이"],
+                &["십삼"],
+                &["십사"],
+                &["십오"],
+                &["십육"],
+                &["십칠"],
+                &["십팔"],
+                &["십구"],
+                &["이십"],
+            ];
+            push_small_table(KO, ordinal, &mut out);
+        }
+        _ => english_spelled_forms(ordinal, &mut out),
+    }
+    out
 }
 
 /// Whether a title already opens with this chapter's number: the label itself, the label word
-/// (custom or localized) with the number in either form, or a bare number set off by
-/// punctuation, as in `4. The Storm`. A bare numeral needs that punctuation, so a title such as
-/// `I Was There` keeps its `I` label.
+/// (custom or localized) with the number in arabic, roman, or spelled-out form, or a bare number
+/// set off by punctuation, as in `4. The Storm`. A bare numeral needs that punctuation, so a
+/// title such as `I Was There` keeps its `I` label.
 fn title_numbers_itself(
     label: &str,
     word: &ChapterLabelWord,
@@ -184,14 +603,10 @@ fn title_numbers_itself(
     ordinal: usize,
     title: &str,
 ) -> bool {
-    let title: String = title
-        .trim()
-        .to_lowercase()
-        .chars()
-        .map(ascii_digit)
-        .collect();
+    let title = normalize_chapter_text(title);
     let roman = to_roman(ordinal).to_lowercase();
     let arabic = ordinal.to_string();
+    let spelled = spelled_chapter_forms(lang, ordinal);
     let opens_with = |head: &str, follow: Follow| {
         title.strip_prefix(head).is_some_and(|rest| match follow {
             Follow::Any => true,
@@ -204,7 +619,7 @@ fn title_numbers_itself(
             }
         })
     };
-    let label = label.trim().to_lowercase();
+    let label = normalize_chapter_text(label);
     let label_follow = if label.contains(char::is_whitespace) {
         Follow::NonAlphanumeric
     } else {
@@ -219,10 +634,13 @@ fn title_numbers_itself(
             } else {
                 Follow::Any
             };
-            [&arabic, &roman].into_iter().any(|n| {
-                let head = w.label(n).to_lowercase();
-                opens_with(&head, follow)
-            })
+            [&arabic, &roman]
+                .into_iter()
+                .chain(spelled.iter())
+                .any(|n| {
+                    let head = normalize_chapter_text(&w.label(n));
+                    opens_with(&head, follow)
+                })
         })
         || opens_with(&arabic, Follow::Punctuation)
         || opens_with(&roman, Follow::Punctuation)
@@ -425,5 +843,56 @@ mod tests {
                 "{lang}"
             );
         }
+    }
+
+    #[test]
+    fn title_numbers_itself_recognizes_spelled_out_chapter_numbers() {
+        let labeled = LayoutSpec {
+            chapter_label_mode: ChapterLabelMode::LabeledNumber,
+            ..LayoutSpec::default()
+        };
+        for (lang, ordinal, title) in [
+            (Some("en"), 1, "Chapter One"),
+            (Some("en"), 1, "Chapter First: Dawn"),
+            (Some("en"), 3, "Chapter 3rd"),
+            (Some("en"), 21, "Chapter Twenty-One"),
+            (Some("en"), 21, "Chapter Twenty One - Return"),
+            (Some("pt-BR"), 1, "Capítulo Um"),
+            (Some("pt-BR"), 1, "Capítulo Primeiro: A Partida"),
+            (Some("es"), 2, "Capítulo Segundo"),
+            (Some("fr"), 1, "Chapitre Premier"),
+            (Some("fr"), 2, "Chapitre Deux"),
+            (Some("de"), 1, "Kapitel Eins"),
+            (Some("de"), 1, "Kapitel Erstes"),
+            (Some("ar"), 1, "الفصل الأول"),
+            (Some("ar"), 1, "الفصل الاول: البداية"),
+            (Some("ar"), 2, "الفصل الثاني"),
+            (Some("ja"), 1, "第一章 始まり"),
+            (Some("zh"), 12, "第十二章"),
+        ] {
+            assert_eq!(
+                chapter_label(&labeled, lang, ordinal, title),
+                None,
+                "spelled-out heading {title:?} ({lang:?} #{ordinal}) should suppress duplicate label"
+            );
+        }
+        // Negative cases: mismatched ordinal, bare word without label word, or word prefix.
+        for (lang, ordinal, title) in [
+            (Some("en"), 1, "Chapter Two"),
+            (Some("en"), 1, "One Flew Over"),
+            (Some("en"), 1, "Chapter Onefold"),
+            (Some("ar"), 1, "الفصل الثاني"),
+            (Some("ja"), 1, "第二章"),
+        ] {
+            assert!(
+                chapter_label(&labeled, lang, ordinal, title).is_some(),
+                "title {title:?} ({lang:?} #{ordinal}) must keep its chapter label"
+            );
+        }
+        let custom = LayoutSpec {
+            chapter_label_text: Some("Book".into()),
+            ..labeled
+        };
+        assert_eq!(chapter_label(&custom, Some("en"), 1, "Book One"), None);
     }
 }

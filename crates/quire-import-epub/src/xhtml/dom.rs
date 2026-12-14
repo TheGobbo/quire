@@ -56,7 +56,7 @@
 //! Each element records whether its own end tag closed it, so later passes can tell a closed
 //! `<table>` from one that the document left open.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
@@ -84,33 +84,60 @@ const SELF_CLOSED: u8 = 4;
 const PRUNED: u8 = 8;
 /// A reopened copy of formatting; its `b` is the original element and it has no attributes.
 const COPY: u8 = 16;
+const FLAGS_MASK: u8 = 0x1F;
+const KIND_SHIFT: u8 = 5;
 /// Name keys from here on index `Dom::names`; below it they are known tags.
 const OTHER_NAMES: u32 = Tag::Other as u32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
 enum Kind {
-    Root,
-    Text,
-    Element,
-    StrayEnd,
+    Root = 0,
+    Text = 1,
+    Element = 2,
+    StrayEnd = 3,
 }
 
-/// One arena slot. For text, `a..a+b` is the text in `Dom::strings`. For an element, `a` is
-/// its name key (see `Dom::name_key`) and `b..b+c` its attributes in `Dom::attrs`, except that
-/// a reopened copy (`COPY`) keeps its original in `b`. A stray end marker keeps only its `tag`.
+const fn pack_kind_flags(kind: Kind, flags: u8) -> u8 {
+    ((kind as u8) << KIND_SHIFT) | (flags & FLAGS_MASK)
+}
+
+/// One arena slot (28 bytes, zero padding). For text, `a..a+b` is the text in `Dom::strings`.
+/// For an element, `a` is its name key (see `Builder::name_key`) and `b..b+c` its attributes in
+/// `Dom::attrs`, except that a reopened copy (`COPY`) keeps its original in `b`. A stray end
+/// marker keeps only its `tag`.
 #[derive(Debug, Clone, Copy)]
 struct Node {
     first_child: u32,
     last_child: u32,
     next_sibling: u32,
-    kind: Kind,
-    tag: Tag,
-    flags: u8,
-    /// `tags::mark` bits of an element.
-    marks: u16,
     a: u32,
     b: u32,
     c: u32,
+    /// `tags::mark` bits of an element.
+    marks: u16,
+    tag: Tag,
+    /// Top 3 bits encode `Kind`, low 5 bits encode node flags.
+    kind_flags: u8,
+}
+
+impl Node {
+    const fn kind(self) -> Kind {
+        match self.kind_flags >> KIND_SHIFT {
+            0 => Kind::Root,
+            1 => Kind::Text,
+            2 => Kind::Element,
+            _ => Kind::StrayEnd,
+        }
+    }
+
+    const fn flags(self) -> u8 {
+        self.kind_flags & FLAGS_MASK
+    }
+
+    fn set_flag(&mut self, bit: u8) {
+        self.kind_flags |= bit & FLAGS_MASK;
+    }
 }
 
 /// An attribute as spans of `Dom::strings`: raw qualified key, then unescaped value.
@@ -125,7 +152,6 @@ pub(super) struct Dom {
     strings: String,
     attrs: Vec<Attr>,
     names: Vec<Box<str>>,
-    name_ids: HashMap<Box<str>, u32>,
 }
 
 pub(super) struct Children<'d> {
@@ -142,7 +168,7 @@ impl Iterator for Children<'_> {
             let id = NodeId(self.next);
             let node = self.dom.node(id);
             self.next = node.next_sibling;
-            if self.stray_ends || node.kind != Kind::StrayEnd {
+            if self.stray_ends || node.kind() != Kind::StrayEnd {
                 return Some(id);
             }
         }
@@ -157,18 +183,16 @@ impl Dom {
                 first_child: NONE,
                 last_child: NONE,
                 next_sibling: NONE,
-                kind: Kind::Root,
-                tag: Tag::Other,
-                flags: 0,
-                marks: 0,
                 a: 0,
                 b: 0,
                 c: 0,
+                marks: 0,
+                tag: Tag::Other,
+                kind_flags: pack_kind_flags(Kind::Root, 0),
             }],
             strings: String::new(),
             attrs: Vec::new(),
             names: Vec::new(),
-            name_ids: HashMap::new(),
         }
     }
 
@@ -190,39 +214,18 @@ impl Dom {
         (start, s.len() as u32)
     }
 
-    /// The key that tells element names apart: a known tag's discriminant, or past
-    /// `Tag::Other` the index of any other name in `names`. Known tags skip the name table.
-    fn name_key(&mut self, tag: Tag, name: &str) -> u32 {
-        if let Some(key) = self.find_name_key(tag, name) {
-            return key;
-        }
-        let key = OTHER_NAMES + self.names.len() as u32;
-        self.names.push(name.into());
-        self.name_ids.insert(name.into(), key);
-        key
-    }
-
-    fn find_name_key(&self, tag: Tag, name: &str) -> Option<u32> {
-        if tag == Tag::Other {
-            self.name_ids.get(name).copied()
-        } else {
-            Some(tag as u32)
-        }
-    }
-
     fn push_node(&mut self, kind: Kind, tag: Tag, flags: u8, a: u32, b: u32, c: u32) -> NodeId {
         let id = NodeId(self.nodes.len() as u32);
         self.nodes.push(Node {
             first_child: NONE,
             last_child: NONE,
             next_sibling: NONE,
-            kind,
-            tag,
-            flags,
-            marks: 0,
             a,
             b,
             c,
+            marks: 0,
+            tag,
+            kind_flags: pack_kind_flags(kind, flags),
         });
         id
     }
@@ -256,11 +259,8 @@ impl Dom {
         self.nodes.capacity() * std::mem::size_of::<Node>()
             + self.strings.capacity()
             + self.attrs.capacity() * std::mem::size_of::<Attr>()
-            + self
-                .names
-                .iter()
-                .map(|n| 2 * (n.len() + std::mem::size_of::<Box<str>>()) + 8)
-                .sum::<usize>()
+            + self.names.capacity() * std::mem::size_of::<Box<str>>()
+            + self.names.iter().map(|n| n.len()).sum::<usize>()
     }
 
     /// Every element, in the order the builder made them: document order, except that formatting
@@ -292,15 +292,15 @@ impl Dom {
     /// The tag of a stray end marker, `None` for any other node.
     pub(super) fn stray_end(&self, n: NodeId) -> Option<Tag> {
         let node = self.node(n);
-        (node.kind == Kind::StrayEnd).then_some(node.tag)
+        (node.kind() == Kind::StrayEnd).then_some(node.tag)
     }
 
     pub(super) fn is_element(&self, n: NodeId) -> bool {
-        self.node(n).kind == Kind::Element
+        self.node(n).kind() == Kind::Element
     }
 
     pub(super) fn is_text(&self, n: NodeId) -> bool {
-        self.node(n).kind == Kind::Text
+        self.node(n).kind() == Kind::Text
     }
 
     /// The element's tag. Text and the root report `Tag::Other`; a stray end marker reports the
@@ -312,7 +312,7 @@ impl Dom {
     /// The element's lowercase local name.
     pub(super) fn name(&self, n: NodeId) -> &str {
         let node = self.node(n);
-        if node.kind != Kind::Element {
+        if node.kind() != Kind::Element {
             ""
         } else if node.tag != Tag::Other {
             node.tag.name()
@@ -323,7 +323,7 @@ impl Dom {
 
     pub(super) fn text(&self, n: NodeId) -> &str {
         let node = self.node(n);
-        if node.kind == Kind::Text {
+        if node.kind() == Kind::Text {
             self.span((node.a, node.b))
         } else {
             ""
@@ -333,7 +333,7 @@ impl Dom {
     /// Raw qualified keys and unescaped values, in source order. A reopened copy has none.
     pub(super) fn attrs(&self, n: NodeId) -> impl Iterator<Item = (&str, &str)> {
         let node = self.node(n);
-        let range = if node.kind == Kind::Element && node.flags & COPY == 0 {
+        let range = if node.kind() == Kind::Element && node.flags() & COPY == 0 {
             node.b as usize..(node.b + node.c) as usize
         } else {
             0..0
@@ -354,22 +354,22 @@ impl Dom {
     /// whose attributes apply to the copy too. `None` for any other node.
     pub(super) fn copy_of(&self, n: NodeId) -> Option<NodeId> {
         let node = self.node(n);
-        (node.kind == Kind::Element && node.flags & COPY != 0).then_some(NodeId(node.b))
+        (node.kind() == Kind::Element && node.flags() & COPY != 0).then_some(NodeId(node.b))
     }
 
     /// The element's own end tag closed it.
     pub(super) fn closed_by_end_tag(&self, n: NodeId) -> bool {
-        self.node(n).flags & CLOSED_BY_END_TAG != 0
+        self.node(n).flags() & CLOSED_BY_END_TAG != 0
     }
 
     /// The element was still open when the document ended.
     pub(super) fn open_at_eof(&self, n: NodeId) -> bool {
-        self.node(n).flags & OPEN_AT_EOF != 0
+        self.node(n).flags() & OPEN_AT_EOF != 0
     }
 
     /// The element came from a self-closing tag such as `<p/>`.
     pub(super) fn self_closed(&self, n: NodeId) -> bool {
-        self.node(n).flags & SELF_CLOSED != 0
+        self.node(n).flags() & SELF_CLOSED != 0
     }
 
     /// Whether the element carries `mark`, one of the `tags::mark` bits.
@@ -379,7 +379,7 @@ impl Dom {
 
     /// The element and its content never reach the flow (`tags::is_pruned_element`).
     pub(super) fn pruned(&self, n: NodeId) -> bool {
-        self.node(n).flags & PRUNED != 0
+        self.node(n).flags() & PRUNED != 0
     }
 }
 
@@ -388,6 +388,8 @@ impl Dom {
 pub(super) struct Built {
     pub(super) dom: Dom,
     pub(super) error: Option<String>,
+    /// Number of times formatting closed across a block boundary was reopened as copies.
+    pub(super) reopened_formatting: usize,
 }
 
 /// Open elements at most, so a deeper element's leaf sits at `MAX_NESTING_DEPTH`.
@@ -416,10 +418,15 @@ struct Open {
     reopens: bool,
     /// A note definition (`is_note_definition`). A start tag inside it closes nothing past it.
     note_def: bool,
+    /// A notes list container (`mark::NOTES_LIST`) whose direct `<li id>` children define notes.
+    notes_list: bool,
 }
 
 struct Builder {
     dom: Dom,
+    /// Intern table for unknown element names during tree construction; dropped on `finish()`.
+    /// Uses `BTreeMap` for guaranteed `O(log N)` worst-case time on `wasm32` without hash seeds.
+    name_ids: BTreeMap<Box<str>, u32>,
     stack: Vec<Open>,
     /// Open elements per name key, so an end tag for a name with nothing open never scans the
     /// stack.
@@ -427,6 +434,11 @@ struct Builder {
     /// The known tags with an open element, so an implicit close with nothing to close never
     /// scans the stack.
     open_tags: TagSet,
+    /// Number of open note definitions currently on `stack`, so note-definition start tags skip
+    /// stack scans in O(1) when no note definition is open.
+    note_def_depth: usize,
+    /// Number of open `mark::NOTES_LIST` containers currently on `stack`.
+    notes_list_depth: usize,
     head: Option<usize>,
     /// An unclosed `<head>` that text or an inline element ended before any body content. A
     /// head element that follows (`<style>`, `<meta>`, ...) reopens it.
@@ -444,6 +456,8 @@ struct Builder {
     /// Formatting closed by a boundary that did not name it, outermost first, to reopen at the
     /// next inline content.
     reopen: Vec<NodeId>,
+    /// Count of formatting reopen events during tree construction.
+    reopened_formatting: usize,
 }
 
 /// Builds the tree of one document, charging every start and empty tag, every stray end
@@ -462,9 +476,12 @@ impl Builder {
     fn new() -> Self {
         Self {
             dom: Dom::new(),
+            name_ids: BTreeMap::new(),
             stack: Vec::new(),
             open_names: Vec::new(),
             open_tags: 0,
+            note_def_depth: 0,
+            notes_list_depth: 0,
             head: None,
             paused_head: None,
             body_seen: false,
@@ -472,6 +489,27 @@ impl Builder {
             deep: None,
             pruned_overflow: None,
             reopen: Vec::new(),
+            reopened_formatting: 0,
+        }
+    }
+
+    /// The key that tells element names apart: a known tag's discriminant, or past
+    /// `Tag::Other` the index of any other name in `Dom::names`. Known tags skip the name table.
+    fn name_key(&mut self, tag: Tag, name: &str) -> u32 {
+        if let Some(key) = self.find_name_key(tag, name) {
+            return key;
+        }
+        let key = OTHER_NAMES + self.dom.names.len() as u32;
+        self.dom.names.push(name.into());
+        self.name_ids.insert(name.into(), key);
+        key
+    }
+
+    fn find_name_key(&self, tag: Tag, name: &str) -> Option<u32> {
+        if tag == Tag::Other {
+            self.name_ids.get(name).copied()
+        } else {
+            Some(tag as u32)
         }
     }
 
@@ -516,14 +554,16 @@ impl Builder {
 
     fn finish(mut self, error: Option<String>) -> Built {
         for open in self.stack.iter().map(|o| o.node).chain(self.deep) {
-            self.dom.node_mut(open).flags |= OPEN_AT_EOF;
+            self.dom.node_mut(open).set_flag(OPEN_AT_EOF);
         }
         self.dom.nodes.shrink_to_fit();
         self.dom.strings.shrink_to_fit();
         self.dom.attrs.shrink_to_fit();
+        self.dom.names.shrink_to_fit();
         Built {
             dom: self.dom,
             error,
+            reopened_formatting: self.reopened_formatting,
         }
     }
 
@@ -558,7 +598,14 @@ impl Builder {
             self.open_tags |= tag.bit();
         }
         let reopens = !in_pruned && reopens(&self.dom, node, tag);
-        let note_def = !in_pruned && is_note_definition(&self.dom, node);
+        let note_def = !in_pruned && is_note_definition(&self.dom, node, self.notes_list_depth > 0);
+        let notes_list = !in_pruned && self.dom.marked(node, mark::NOTES_LIST);
+        if note_def {
+            self.note_def_depth += 1;
+        }
+        if notes_list {
+            self.notes_list_depth += 1;
+        }
         self.stack.push(Open {
             node,
             tag,
@@ -567,6 +614,7 @@ impl Builder {
             in_pruned,
             reopens,
             note_def,
+            notes_list,
         });
     }
 
@@ -614,6 +662,7 @@ impl Builder {
         if self.reopen.is_empty() || self.in_pruned() || self.overflow > 0 {
             return Ok(());
         }
+        let mut reopened_any = false;
         for src in std::mem::take(&mut self.reopen) {
             if self.stack.len() >= MAX_OPEN {
                 break;
@@ -624,6 +673,10 @@ impl Builder {
             let in_svg = self.stack.last().is_some_and(|o| o.in_svg);
             let (tag, name) = (self.dom.tag(node), self.dom.node(node).a);
             self.push(node, tag, name, in_svg, false);
+            reopened_any = true;
+        }
+        if reopened_any {
+            self.reopened_formatting = self.reopened_formatting.saturating_add(1);
         }
         Ok(())
     }
@@ -637,6 +690,12 @@ impl Builder {
             *count -= 1;
             if *count == 0 && open.tag != Tag::Other {
                 self.open_tags &= !open.tag.bit();
+            }
+            if open.note_def {
+                self.note_def_depth -= 1;
+            }
+            if open.notes_list {
+                self.notes_list_depth -= 1;
             }
         }
         if self.head.is_some_and(|h| h >= len) {
@@ -689,7 +748,7 @@ impl Builder {
         if tag == Tag::Body && !self_closed {
             self.body_seen = true;
         }
-        let name_id = self.dom.name_key(tag, &name);
+        let name_id = self.name_key(tag, &name);
         let attr_start = self.dom.attrs.len() as u32;
         for attr in e.attributes().with_checks(false).flatten() {
             let key = self.dom.push_str(attr.key.as_ref());
@@ -708,7 +767,7 @@ impl Builder {
         // Only an SVG description depends on `in_svg` here, and it closes nothing.
         let in_svg = tag == Tag::Svg || self.stack.last().is_some_and(|o| o.in_svg);
         if is_pruned_element(&self.dom, node, in_svg) {
-            self.dom.node_mut(node).flags |= PRUNED;
+            self.dom.node_mut(node).set_flag(PRUNED);
         }
         self.dom.node_mut(node).marks = element_marks(&self.dom, node);
         // Content that may never reach the flow leaves the elements around it as they are: a
@@ -716,7 +775,8 @@ impl Builder {
         // it or a `<ruby>` it stands in, so a paragraph that holds either one goes on after it.
         if !self.dom.pruned(node) {
             if !self_closed || matches!(tag, Tag::Td | Tag::Th | Tag::Hr) {
-                self.close_implicitly(tag, is_note_definition(&self.dom, node));
+                let note_def = is_note_definition(&self.dom, node, self.notes_list_depth > 0);
+                self.close_implicitly(tag, note_def);
             }
             if tag.is_phrasing() && !tag.is_head_content() {
                 self.reopen_formatting(budget)?;
@@ -789,11 +849,14 @@ impl Builder {
             return;
         }
         if tag.is_block_level() && self.open_tags & Tag::Ruby.bit() != 0 {
-            let floor = self
-                .stack
-                .iter()
-                .rposition(|o| o.note_def)
-                .map_or(0, |i| i + 1);
+            let floor = if self.note_def_depth == 0 {
+                0
+            } else {
+                self.stack
+                    .iter()
+                    .rposition(|o| o.note_def)
+                    .map_or(0, |i| i + 1)
+            };
             if let Some(i) = self.stack[floor..].iter().position(|o| o.tag == Tag::Ruby) {
                 self.close_from(floor + i, true);
             }
@@ -845,7 +908,8 @@ impl Builder {
     /// Closes the nearest open element matching `target` when `ends` allows it, unless
     /// `barrier` or an open note definition that does not match comes first.
     fn close_nearest(&mut self, target: TagSet, barrier: TagSet, ends: Ends) {
-        if self.open_tags & target == 0 {
+        if self.open_tags & target == 0 || (matches!(ends, Ends::Note) && self.note_def_depth == 0)
+        {
             return;
         }
         for i in (0..self.stack.len()).rev() {
@@ -875,9 +939,9 @@ impl Builder {
         }
         if self.overflow > 0 {
             if let Some(deep) = self.deep.take()
-                && Some(self.dom.node(deep).a) == self.dom.find_name_key(tag, name)
+                && Some(self.dom.node(deep).a) == self.find_name_key(tag, name)
             {
-                self.dom.node_mut(deep).flags |= CLOSED_BY_END_TAG;
+                self.dom.node_mut(deep).set_flag(CLOSED_BY_END_TAG);
             }
             if self.pruned_overflow == Some(self.overflow) {
                 self.pruned_overflow = None;
@@ -889,12 +953,12 @@ impl Builder {
             self.paused_head = None;
             if let Some(h) = self.head {
                 let node = self.stack[h].node;
-                self.dom.node_mut(node).flags |= CLOSED_BY_END_TAG;
+                self.dom.node_mut(node).set_flag(CLOSED_BY_END_TAG);
                 self.truncate(h);
             }
             return false;
         }
-        let name_id = self.dom.find_name_key(tag, name);
+        let name_id = self.find_name_key(tag, name);
         if self.in_pruned() {
             // Pruned content is never lowered. A head child such as `<style>` holds raw text
             // and closes at its own end tag only; in the body end tags pair by position, each
@@ -905,7 +969,7 @@ impl Builder {
             }
             if Some(self.stack[top].name) == name_id {
                 let node = self.stack[top].node;
-                self.dom.node_mut(node).flags |= CLOSED_BY_END_TAG;
+                self.dom.node_mut(node).set_flag(CLOSED_BY_END_TAG);
             }
             self.truncate(top);
             return false;
@@ -913,7 +977,7 @@ impl Builder {
         if let Some(key) = name_id {
             if let Some(i) = self.find_open(key, tag) {
                 let node = self.stack[i].node;
-                self.dom.node_mut(node).flags |= CLOSED_BY_END_TAG;
+                self.dom.node_mut(node).set_flag(CLOSED_BY_END_TAG);
                 self.close_from(i, true);
                 return false;
             }
@@ -967,7 +1031,7 @@ impl Builder {
     }
 
     fn text(&mut self, txt: &str, budget: &mut ImportContentBudget) -> Result<(), ImportError> {
-        if self.pruned_overflow.is_some() {
+        if txt.is_empty() || self.pruned_overflow.is_some() {
             return Ok(());
         }
         let visible = !txt.trim().is_empty();
@@ -982,17 +1046,17 @@ impl Builder {
         }
         let parent = self.current();
         let last = self.dom.node(parent).last_child;
-        if last != NONE && self.dom.nodes[last as usize].kind == Kind::Text {
+        if last != NONE && self.dom.nodes[last as usize].kind() == Kind::Text {
             let prev = self.dom.nodes[last as usize];
             if self.open_tags & STYLES == 0 && prev.a + prev.b == self.dom.strings.len() as u32 {
                 let (_, len) = self.dom.push_str(txt);
                 self.dom.nodes[last as usize].b += len;
                 return Ok(());
             }
-            // Inside a text style each piece stays its own node, as lowering styles each
-            // node apart, so every piece after the first is charged like an element.
-            budget.add_xml_element()?;
         }
+        // Every newly allocated text node (styled or unstyled) grows the DOM arena, so charge it
+        // against the XML node budget just like elements.
+        budget.add_xml_element()?;
         let span = self.dom.push_str(txt);
         let node = self
             .dom
@@ -1003,9 +1067,10 @@ impl Builder {
 }
 
 /// Whether element `n` defines a note that the footnote index may take out of the flow: one
-/// marked as a note definition with a non-empty `id`.
-fn is_note_definition(dom: &Dom, n: NodeId) -> bool {
-    dom.marked(n, mark::NOTE_DEF) && dom.attr(n, "id").is_some_and(|id| !id.is_empty())
+/// marked as a note definition with a non-empty `id`, or a `<li id>` inside an open notes list.
+fn is_note_definition(dom: &Dom, n: NodeId, in_notes_list: bool) -> bool {
+    (dom.marked(n, mark::NOTE_DEF) || (in_notes_list && dom.tag(n) == Tag::Li))
+        && dom.attr(n, "id").is_some_and(|id| !id.is_empty())
 }
 
 /// Whether open element `n` is formatting that reopens after a boundary closes it. A link
@@ -1256,14 +1321,30 @@ mod tests {
     }
 
     #[test]
-    fn every_start_tag_and_stray_block_end_is_charged_once() {
+    fn every_start_tag_stray_block_end_and_text_node_is_charged_once() {
         let mut budget = ImportContentBudget::new();
+        // 4 elements (`<a/>`, `<b>`, `<b>`, `<c>`) + 1 stray block end (`</p>`) + 1 text node (`x`).
         build("<a/><b><b><c>x</c></p></q>", "t.xhtml", &mut budget).unwrap();
         let mut spent = ImportContentBudget::new();
-        for _ in 0..5 {
+        for _ in 0..6 {
             spent.add_xml_element().unwrap();
         }
         assert_eq!(format!("{budget:?}"), format!("{spent:?}"));
+
+        // Adjacent unstyled text chunks split only by comments merge into one DOM text node and
+        // charge only once.
+        let mut merged_budget = ImportContentBudget::new();
+        build(
+            "<p>a<!-- c -->b<!-- d -->c</p>",
+            "t.xhtml",
+            &mut merged_budget,
+        )
+        .unwrap();
+        let mut merged_spent = ImportContentBudget::new();
+        for _ in 0..2 {
+            merged_spent.add_xml_element().unwrap();
+        }
+        assert_eq!(format!("{merged_budget:?}"), format!("{merged_spent:?}"));
     }
 
     #[test]
@@ -1425,5 +1506,27 @@ mod tests {
         // The root, the `<div>`, the spans, the `<p>`, and one text node.
         assert_eq!(built.dom.nodes.len(), n + 4);
         assert_eq!(tree("<p>a &amp; b<![CDATA[ c]]></p>"), "<p>a & b c</>");
+    }
+
+    #[test]
+    fn arena_node_stays_packed_and_reopened_formatting_is_counted() {
+        assert_eq!(std::mem::size_of::<Node>(), 28);
+        let built = build(
+            "<p><em>a</p><p>b</em></p><p>x<!--c-->y<![CDATA[]]>z</p>",
+            "t.xhtml",
+            &mut ImportContentBudget::new(),
+        )
+        .unwrap();
+        assert_eq!(built.error, None);
+        assert_eq!(built.reopened_formatting, 1);
+        // The third paragraph coalesced `x`, `y`, empty CDATA, and `z` into a single text node.
+        let third_p = built.dom.children(ROOT).nth(2).unwrap();
+        let text_children: Vec<&str> = built
+            .dom
+            .children(third_p)
+            .filter(|&c| built.dom.is_text(c))
+            .map(|c| built.dom.text(c))
+            .collect();
+        assert_eq!(text_children, vec!["xyz"]);
     }
 }

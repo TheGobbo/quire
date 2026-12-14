@@ -7,11 +7,10 @@ use std::io::{Cursor, Read};
 use typst::foundations::Bytes;
 use zip::ZipArchive;
 
-use crate::policy::MAX_SAFE_FILENAME_LEN;
+use crate::policy::{MAX_FONT_ZIP_ENTRIES, MAX_SAFE_FILENAME_LEN};
 
 use super::fonts::{has_sfnt_fvar_table, validate_font_for_typst};
 
-const MAX_FONT_ZIP_ENTRIES: usize = 512;
 const MAX_FONT_ZIP_FILES: usize = 64;
 const MAX_FONT_FILE_BYTES: usize = 32 * 1024 * 1024;
 const MAX_FONT_ZIP_TOTAL_BYTES: usize = 96 * 1024 * 1024;
@@ -26,6 +25,8 @@ pub struct ExtractedFontFile {
 pub struct FontZipExtraction {
     pub fonts: Vec<ExtractedFontFile>,
     pub skipped_variable_count: usize,
+    pub skipped_corrupt_count: usize,
+    pub skipped_corrupt_names: Vec<String>,
 }
 
 /// Reports whether `bytes` begins with a ZIP local-file-header signature (`PK\x03\x04`).
@@ -180,6 +181,7 @@ pub fn extract_fonts_from_zip(zip_bytes: &[u8]) -> Result<FontZipExtraction, Str
     let mut remaining_total = MAX_FONT_ZIP_TOTAL_BYTES;
     let mut candidates = Vec::with_capacity(selected.len());
     let mut skipped_corrupt = 0usize;
+    let mut skipped_corrupt_names: Vec<String> = Vec::new();
 
     for sel in selected {
         let entry = archive
@@ -215,6 +217,7 @@ pub fn extract_fonts_from_zip(zip_bytes: &[u8]) -> Result<FontZipExtraction, Str
         let data = Bytes::new(raw_bytes);
         if validate_font_for_typst(data.as_slice()).is_err() {
             skipped_corrupt += 1;
+            skipped_corrupt_names.push(sel.basename);
             continue;
         }
         let is_variable = has_sfnt_fvar_table(data.as_slice())
@@ -292,8 +295,16 @@ pub fn extract_fonts_from_zip(zip_bytes: &[u8]) -> Result<FontZipExtraction, Str
             .then_with(|| a.filename.cmp(&b.filename))
     });
 
+    skipped_corrupt_names.sort_by(|a, b| {
+        a.to_ascii_lowercase()
+            .cmp(&b.to_ascii_lowercase())
+            .then_with(|| a.cmp(b))
+    });
+
     Ok(FontZipExtraction {
         fonts: resolved,
         skipped_variable_count,
+        skipped_corrupt_count: skipped_corrupt,
+        skipped_corrupt_names,
     })
 }

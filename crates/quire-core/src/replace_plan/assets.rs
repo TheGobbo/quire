@@ -4,15 +4,16 @@ use crate::diagnostics::StructuredWarning;
 use crate::error::SessionError;
 use crate::model::{
     Asset, AssetId, Block, DropCapStyle, LiteraryNode, PageArtworkFraming, PhysicalBook, Project,
-    Work,
+    SourceFormat, Work,
 };
-use crate::policy::MAX_ARCHIVE_TOTAL_BYTES;
+use crate::policy::{MAX_ARCHIVE_TOTAL_BYTES, MAX_REPLACE_REVIEW_ROWS};
 use crate::sha256::sha256_hex;
 
 use super::{
     AssetHashCaches, Bijection, ChromeAssetAction, ChromeAssetMigrationItem, ChromeAssetPolicy,
     ReplaceImageConflict, ReplaceImageConflictPolicy, ReplaceManuscriptStageReport,
-    normalized_basename, push_capped,
+    ReplaceMatchDecision, ReplaceMatchEvidence, ReplaceMatchReviewKind, ReplaceMatchReviewRow,
+    display_basename, normalized_basename, push_capped, push_capped_limit, row_digest8,
 };
 
 pub(crate) struct AssetMigration {
@@ -41,6 +42,17 @@ const KEY_LADDER: [fn(&AssetId) -> Option<String>; 3] = [
         (!stem.is_empty()).then(|| stem.to_string())
     },
 ];
+
+/// Whether `id` is an auto-numbered Word media path (`word/media/imageN.ext`), which Word and
+/// LibreOffice renumber freely when images are inserted or removed.
+fn is_docx_auto_media_id(id: &AssetId) -> bool {
+    let low = id.0.to_ascii_lowercase();
+    let Some(rest) = low.strip_prefix("word/media/image") else {
+        return false;
+    };
+    let digits = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
+    digits > 0 && matches!(rest.as_bytes().get(digits), None | Some(b'.'))
+}
 
 fn allocate_collision_safe_id(
     orig: &AssetId,
@@ -318,6 +330,17 @@ pub(crate) fn plan_assets(
         }
     };
 
+    // Precompute layout chrome asset IDs so DOCX ID-only review gating knows which assets hold
+    // user state (image overrides, Quire-replaced artwork, or layout chrome bindings).
+    let chrome_book_ids: BTreeSet<AssetId> = planned_volumes
+        .iter()
+        .flat_map(|v| v.layout.layout_artwork_assets())
+        .filter(|aid| old_assets.contains_key(*aid))
+        .cloned()
+        .collect();
+    let is_docx_source = old_work.source_format == Some(SourceFormat::Docx)
+        || incoming.source_format == Some(SourceFormat::Docx);
+
     // Tier 1b (persisted pre-replacement hashes) + Tiers 2, 3a, 3b (ID, basename, stem).
     if has_replaced {
         let pairs = pair_hash_buckets(
@@ -330,9 +353,85 @@ pub(crate) fn plan_assets(
         );
         note_conflicts(pairs, true);
     }
+    let mut deferred_docx_pairs: Vec<(usize, usize)> = Vec::new();
+    let mut deferred_old: HashSet<usize> = HashSet::new();
+    let mut deferred_new: HashSet<usize> = HashSet::new();
     for key_fn in KEY_LADDER {
-        note_conflicts(bij.pair_unique(&old_ids, &inc_ids, key_fn), false);
+        let pairs = bij.pair_by_key(&old_ids, &inc_ids, None, true, &key_fn, &mut |oi, ni| {
+            if is_docx_source
+                && is_docx_auto_media_id(&old_ids[oi])
+                && is_docx_auto_media_id(&inc_ids[ni])
+            {
+                let old_id = &old_ids[oi];
+                let stateful = project.image_overrides.contains_key(old_id)
+                    || old_work.replaced_asset_ids.contains(old_id)
+                    || chrome_book_ids.contains(old_id);
+                if stateful && deferred_old.insert(oi) && deferred_new.insert(ni) {
+                    deferred_docx_pairs.push((oi, ni));
+                }
+                return false;
+            }
+            true
+        });
+        note_conflicts(pairs, false);
     }
+
+    // For DOCX sources, auto-numbered `word/media/imageN` pairs whose bytes differ never pair
+    // silently: surface stateful candidates as content-bound review rows defaulting to Drop.
+    let mut kept_docx_pairs = Vec::new();
+    for (oi, ni) in deferred_docx_pairs {
+        if bij.is_old_matched(oi) || bij.is_new_matched(ni) {
+            continue;
+        }
+        let (old_id, inc_id) = (&old_ids[oi], &inc_ids[ni]);
+        let old_asset = &old_assets[old_id];
+        let inc_asset = &incoming.assets.items[inc_id];
+        let old_hex = hashes
+            .old
+            .entry(old_id.clone())
+            .or_insert_with(|| sha256_hex(&old_asset.bytes))
+            .clone();
+        let inc_hex = hashes
+            .new
+            .entry(inc_id.clone())
+            .or_insert_with(|| sha256_hex(&inc_asset.bytes))
+            .clone();
+        let tag = row_digest8(&[&old_id.0, &inc_id.0, &old_hex, &inc_hex]);
+        let row_id = format!("asset:{}->{}:{tag}", old_id.0, inc_id.0);
+        let decision = if report.review_rows.len() < MAX_REPLACE_REVIEW_ROWS {
+            report
+                .options
+                .match_overrides
+                .get(&row_id)
+                .copied()
+                .unwrap_or(ReplaceMatchDecision::Drop)
+        } else {
+            ReplaceMatchDecision::Drop
+        };
+        push_capped_limit(
+            &mut report.review_rows,
+            &mut report.review_rows_omitted,
+            MAX_REPLACE_REVIEW_ROWS,
+            ReplaceMatchReviewRow {
+                row_id,
+                kind: ReplaceMatchReviewKind::FigureCaptionOverride,
+                old_label: display_basename(&old_id.0).to_string(),
+                candidate_new_label: display_basename(&inc_id.0).to_string(),
+                old_context: Some(format!("{} ({} bytes)", old_id.0, old_asset.bytes.len())),
+                candidate_new_context: Some(format!(
+                    "{} ({} bytes)",
+                    inc_id.0,
+                    inc_asset.bytes.len()
+                )),
+                evidence: ReplaceMatchEvidence::AmbiguousCandidate,
+                decision,
+            },
+        );
+        if decision == ReplaceMatchDecision::Keep && bij.pair(oi, ni) {
+            kept_docx_pairs.push((oi, ni));
+        }
+    }
+    note_conflicts(kept_docx_pairs, false);
 
     let claimed_existing_ids: BTreeSet<AssetId> = (0..old_ids.len())
         .filter(|&oi| bij.is_old_matched(oi))
@@ -420,12 +519,6 @@ pub(crate) fn plan_assets(
     let mut promo_headroom = MAX_ARCHIVE_TOTAL_BYTES as i64 - base_used as i64;
 
     // Layout chrome book assets (`work.assets` shadows `custom_assets` identically to typesetting).
-    let chrome_book_ids: BTreeSet<AssetId> = planned_volumes
-        .iter()
-        .flat_map(|v| v.layout.layout_artwork_assets())
-        .filter(|aid| old_assets.contains_key(*aid))
-        .cloned()
-        .collect();
     let (mut promoted_chrome_map, mut promoted_chrome_list, mut cleared_chrome_ids) =
         (HashMap::new(), Vec::new(), HashSet::new());
     let mut planned_custom_ids = existing_custom_ids;

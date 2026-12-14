@@ -129,7 +129,13 @@ impl<'a> EpubBuildCtx<'a> {
                         self.include_hidden_images,
                         &mut self.hidden_images_omitted,
                     );
-                    let xhtml = self.render_chapter_xhtml(node.kind, &display_title, &resolved)?;
+                    let heading_title = (!node.title.trim().is_empty()).then_some(node.title);
+                    let xhtml = self.render_chapter_xhtml(
+                        node.kind,
+                        &display_title,
+                        heading_title,
+                        &resolved,
+                    )?;
                     self.chapters.push(ExportedChapter {
                         manifest_id,
                         rel_href: rel_href.clone(),
@@ -164,7 +170,9 @@ impl<'a> EpubBuildCtx<'a> {
                     self.include_hidden_images,
                     &mut self.hidden_images_omitted,
                 );
-                let xhtml = self.render_chapter_xhtml(node.kind, &display_title, &resolved)?;
+                let heading_title = (!node.title.trim().is_empty()).then_some(node.title);
+                let xhtml =
+                    self.render_chapter_xhtml(node.kind, &display_title, heading_title, &resolved)?;
                 self.chapters.push(ExportedChapter {
                     manifest_id,
                     rel_href: rel_href.clone(),
@@ -182,18 +190,19 @@ impl<'a> EpubBuildCtx<'a> {
     fn render_chapter_xhtml(
         &mut self,
         kind: NodeKind,
-        title: &str,
+        head_title: &str,
+        heading_title: Option<&str>,
         blocks: &[ExportBlock<'a>],
     ) -> Result<String, SessionError> {
         let kind_type = leaf_epub_type(kind);
         let esc_lang = escape_xml_attr(self.lang);
-        let raw_title = non_empty_node_title(title);
-        if self.total_bytes_budget.saturating_add(raw_title.len()) > self.max_total_bytes {
+        let raw_head_title = non_empty_node_title(head_title);
+        if self.total_bytes_budget.saturating_add(raw_head_title.len()) > self.max_total_bytes {
             return Err(SessionError::ProjectArchiveFull {
                 max_mib: MAX_ARCHIVE_TOTAL_BYTES / (1024 * 1024),
             });
         }
-        let esc_title = escape_xml_text(raw_title);
+        let esc_head_title = escape_xml_text(raw_head_title);
 
         let mut out = String::with_capacity(4096);
         out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
@@ -205,12 +214,21 @@ impl<'a> EpubBuildCtx<'a> {
         );
         out.push_str("<head>\n");
         out.push_str("  <meta charset=\"utf-8\"/>\n");
-        let _ = writeln!(out, "  <title>{esc_title}</title>");
+        let _ = writeln!(out, "  <title>{esc_head_title}</title>");
         out.push_str("  <link rel=\"stylesheet\" type=\"text/css\" href=\"../style.css\"/>\n");
         out.push_str("</head>\n");
         let _ = writeln!(out, "<body epub:type=\"{kind_type}\">");
         let _ = writeln!(out, "<section epub:type=\"{kind_type}\">");
-        let _ = writeln!(out, "  <h1 class=\"quire-chapter-title\">{esc_title}</h1>");
+        // Only write a visible `<h1>` heading when the canonical node carries a real title;
+        // untitled chapters keep their display fallback strictly in `<title>` / `nav.xhtml` so a
+        // round-trip does not bake synthetic `"Chapter N"` headings into the manuscript.
+        if let Some(real_heading) = heading_title.filter(|t| !t.trim().is_empty()) {
+            let esc_heading = escape_xml_text(real_heading);
+            let _ = writeln!(
+                out,
+                "  <h1 class=\"quire-chapter-title\">{esc_heading}</h1>"
+            );
+        }
         self.charge_bytes(out.len())?;
 
         let mut footnotes: Vec<&'a [Inline]> = Vec::new();
@@ -776,9 +794,16 @@ fn render_nav_items(out: &mut String, items: &[NavItem], indent: usize) {
     let _ = writeln!(out, "{pad}</ol>");
 }
 
-fn build_nav_xhtml(title: &str, lang: &str, dir: &str, items: &[NavItem]) -> String {
+fn build_nav_xhtml(
+    title: &str,
+    nav_heading: &str,
+    lang: &str,
+    dir: &str,
+    items: &[NavItem],
+) -> String {
     let esc_lang = escape_xml_attr(lang);
     let esc_title = escape_xml_text(title);
+    let esc_nav_heading = escape_xml_text(nav_heading);
     let mut out = String::with_capacity(2048);
     out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
     out.push_str("<!DOCTYPE html>\n");
@@ -792,7 +817,7 @@ fn build_nav_xhtml(title: &str, lang: &str, dir: &str, items: &[NavItem]) -> Str
     out.push_str("</head>\n");
     out.push_str("<body>\n");
     out.push_str("  <nav epub:type=\"toc\" id=\"toc\">\n");
-    out.push_str("    <h1>Table of Contents</h1>\n");
+    let _ = writeln!(out, "    <h1>{esc_nav_heading}</h1>");
     render_nav_items(&mut out, items, 4);
     out.push_str("  </nav>\n");
     out.push_str("</body>\n");
@@ -989,7 +1014,13 @@ fn export_epub_with_budget(
     }
 
     let identifier = deterministic_identifier(&title, work, &ctx.chapters);
-    let nav_xhtml = build_nav_xhtml(&title, lang, dir, &nav_items);
+    let nav_heading = args
+        .volume_id
+        .and_then(|id| project.volume(id))
+        .or_else(|| project.volumes.first())
+        .map(|vol| vol.toc.effective_title(lang_opt))
+        .unwrap_or_else(|| crate::model::layout::default_toc_title_for_language(lang_opt));
+    let nav_xhtml = build_nav_xhtml(&title, nav_heading, lang, dir, &nav_items);
     let style_css = build_style_css(is_vertical_rl);
     let opf = build_content_opf(
         &identifier,
@@ -1198,6 +1229,11 @@ mod tests {
         );
 
         let nav = read_zip_text(&exported.bytes, "OEBPS/nav.xhtml");
+        // Nav heading localizes to the book's language (`目次` for `lang="ja"`).
+        assert!(
+            nav.contains("<h1>目次</h1>"),
+            "expected localized nav heading in nav.xhtml: {nav}"
+        );
         // W4E-03: container with own prose gets a linked intro entry before child chapters.
         assert!(
             nav.contains("<a href=\"text/node-0001.xhtml\" epub:type=\"part\">Part I</a>"),
@@ -1213,7 +1249,10 @@ mod tests {
         assert!(part_xhtml.contains("Part epigraph."));
         let ch_xhtml = read_zip_text(&exported.bytes, "OEBPS/text/node-0002.xhtml");
         assert!(ch_xhtml.contains("<title>第1章</title>"));
-        assert!(ch_xhtml.contains("<h1 class=\"quire-chapter-title\">第1章</h1>"));
+        assert!(
+            !ch_xhtml.contains("<h1 class=\"quire-chapter-title\">"),
+            "untitled chapter must not bake display fallback into real <h1>: {ch_xhtml}"
+        );
     }
 
     #[test]
@@ -1333,5 +1372,57 @@ mod tests {
         assert!(
             read_zip_text(&epub_layout.bytes, "OEBPS/text/node-0001.xhtml").contains("dir=\"rtl\"")
         );
+    }
+
+    #[test]
+    fn epub_export_omits_synthetic_h1_for_untitled_chapters_and_localizes_nav_heading() {
+        for (lang, expected_nav_h1) in [
+            ("pt-BR", "Sumário"),
+            ("es", "Índice"),
+            ("fr", "Table des matières"),
+            ("de", "Inhalt"),
+            ("en", "Contents"),
+        ] {
+            let mut work = Work::default();
+            work.metadata.title = "Round Trip Book".into();
+            work.metadata.language = Some(lang.into());
+            work.tree = vec![
+                LiteraryNode {
+                    id: NodeId(1),
+                    kind: NodeKind::Chapter,
+                    title: String::new(),
+                    blocks: vec![Block::paragraph(vec![Inline::Text("Opening body.".into())])],
+                    children: Vec::new(),
+                },
+                LiteraryNode {
+                    id: NodeId(2),
+                    kind: NodeKind::Chapter,
+                    title: "Real Title".into(),
+                    blocks: vec![Block::paragraph(vec![Inline::Text("Second body.".into())])],
+                    children: Vec::new(),
+                },
+            ];
+            let project = Project::from_work(work);
+            let exported = export_epub(
+                &project,
+                &ExportManuscriptArgs::new(ExportManuscriptFormat::Epub),
+            )
+            .expect("export epub");
+            let nav = read_zip_text(&exported.bytes, "OEBPS/nav.xhtml");
+            assert!(
+                nav.contains(&format!("<h1>{expected_nav_h1}</h1>")),
+                "lang={lang} nav:\n{nav}"
+            );
+            let ch1 = read_zip_text(&exported.bytes, "OEBPS/text/node-0001.xhtml");
+            assert!(
+                !ch1.contains("<h1 class=\"quire-chapter-title\">"),
+                "untitled chapter must not write display fallback into real <h1>: {ch1}"
+            );
+            let ch2 = read_zip_text(&exported.bytes, "OEBPS/text/node-0002.xhtml");
+            assert!(
+                ch2.contains("<h1 class=\"quire-chapter-title\">Real Title</h1>"),
+                "titled chapter keeps its real <h1>: {ch2}"
+            );
+        }
     }
 }

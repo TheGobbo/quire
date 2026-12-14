@@ -1,4 +1,4 @@
-import { formatStructuredWarning } from '@/client/humanizeError';
+import { formatStructuredWarning, humanizeMarkupError } from '@/client/humanizeError';
 import {
   QuireError,
   type AssetBatchApplyReport,
@@ -1177,8 +1177,14 @@ export function createEditorSlice(
               raw,
             );
           if (opts.format === 'markup' && !isTransportErr) {
+            const msg =
+              err instanceof QuireError && err.detail.markup
+                ? humanizeMarkupError(err.detail.markup, deps.i18n.t)
+                : err instanceof QuireError && err.detail.reason === 'invalid_inline_markup'
+                  ? deps.i18n.t('errors.markupInvalid')
+                  : raw;
             if (gen === get().projectGen) {
-              set((s) => ({ textBlockErrors: { ...s.textBlockErrors, [draftKey]: raw } }));
+              set((s) => ({ textBlockErrors: { ...s.textBlockErrors, [draftKey]: msg } }));
             }
             return null;
           }

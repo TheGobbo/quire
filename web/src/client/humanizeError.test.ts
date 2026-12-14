@@ -19,6 +19,7 @@ import {
 import {
   QuireError,
   type ErrorReason,
+  type MarkupErrorDetail,
   type RangeViolation,
   type StructuredWarning,
   type WarningDetail,
@@ -82,14 +83,12 @@ const MIB = 1024 * 1024;
 
 describe('humanizeError', () => {
   it('reads no English error prose: humanizeError.ts has no word-bearing regex literals', () => {
-    // Markup parse errors are not typed by quire-core yet, so their messages are still matched.
-    const allowedFunctions = new Set(['humanizeMarkupError']);
     const path = new URL('./humanizeError.ts', import.meta.url);
     const source = ts.createSourceFile('humanizeError.ts', readFileSync(path, 'utf8'), ts.ScriptTarget.Latest);
     const offenders: string[] = [];
     const visit = (node: ts.Node, fn: string | undefined) => {
       const name = ts.isFunctionDeclaration(node) ? node.name?.text : fn;
-      if (ts.isRegularExpressionLiteral(node) && !allowedFunctions.has(name ?? '')) {
+      if (ts.isRegularExpressionLiteral(node)) {
         if (/[a-z]{3,}/i.test(node.text)) offenders.push(`${name ?? '<module>'}: ${node.text}`);
       }
       ts.forEachChild(node, (child) => visit(child, name));
@@ -508,14 +507,27 @@ describe('humanizeError', () => {
       { kind: 'missing_glyphs', distinct_count: 3, samples: 'U+4E2D (中)' },
       { kind: 'missing_glyphs', distinct_count: 2, samples: '' },
       { kind: 'font_fallback', requested_font: 'EB Garamond', loaded_fonts: 'Libertinus Serif' },
+      { kind: 'body_font_no_coverage', font_family: 'Custom Latin' },
       { kind: 'chapter_heading_font_fallback', requested_font: 'Cinzel' },
       { kind: 'chapter_heading_font_missing_glyphs', font_family: 'Cinzel', count: 1, samples: "'★' (U+2605)" },
       { kind: 'chapter_heading_font_missing_glyphs', font_family: 'Cinzel', count: 3, samples: "'★' (U+2605)" },
       { kind: 'chapter_heading_font_missing_glyphs', font_family: 'Cinzel', count: 2, samples: '' },
       { kind: 'drop_cap_font_fallback', requested_font: 'Unifraktur' },
       { kind: 'monospace_font_fallback', requested_font: 'Fira Mono' },
+      { kind: 'monospace_font_missing_glyphs', font_family: 'Fira Mono', count: 1, samples: "'中' (U+4E2D)" },
+      { kind: 'monospace_font_missing_glyphs', font_family: 'Fira Mono', count: 2, samples: '' },
+      { kind: 'monospace_font_not_fixed_pitch', font_family: 'Georgia' },
       { kind: 'drop_cap_cursive_skipped' },
       { kind: 'preformatted_without_monospace_font' },
+      { kind: 'preformatted_lines_exceed_measure', count: 1, widest_mm: 120.5, measure_mm: 112.0 },
+      { kind: 'preformatted_lines_exceed_measure', count: 4, widest_mm: 132.4, measure_mm: 112.0 },
+      { kind: 'running_head_truncated', count: 1, sample: 'A Very Long Chapter Heading' },
+      { kind: 'running_head_truncated', count: 3, sample: 'A Very Long Chapter Heading' },
+      { kind: 'drawn_small_caps', font_family: 'Liberation Serif' },
+      { kind: 'chapter_title_exceeds_sink', count: 1, sample_title: 'Long Chapter Title', title_height_mm: 24.5, sink_mm: 14.0 },
+      { kind: 'chapter_title_exceeds_sink', count: 2, sample_title: 'Long Chapter Title', title_height_mm: 28.0, sink_mm: 14.0 },
+      { kind: 'heading_ornament_not_faded', asset_id: 'fleuron.svg' },
+      { kind: 'preset_unknown_enum_value', field: 'layout.chapter_heading_style', value: 'ornate_v2' },
       { kind: 'verse_paragraphs_set', count: 3 },
       { kind: 'export_markdown_preformatted_flattened', count: 2 },
       { kind: 'font_missing_style_face', font_family: 'Custom Serif', italic: false },
@@ -903,34 +915,77 @@ describe('formatSmartTypographyToast', () => {
     );
   });
 
-  it('localizes canonical inline markup validation errors across all 5 locales', () => {
-    const samples = [
-      "unsupported tag '<strong>' at byte 4; use canonical '<b>...</b>'",
-      "unsupported tag '<WASM>' at byte 0; allowed tags are <b>, <i>, <sup>, <sub>, <br/>, <fn>, and <ruby>BASE<rt>RT</rt></ruby>",
-      "unclosed '<b>' tag; expected '</b>'",
-      "nested <fn> tag at byte 9 is not allowed",
-      "mismatched closing tag '</i>' at byte 12; expected '</b>'",
-      "tag '<b class=\"x\">' at byte 0 contains attributes or invalid characters; canonical markup tags take no attributes",
-      "unescaped '<' at byte 3; escape literal '<' as '&lt;'",
-      "unsupported entity '&bogus;' at byte 2; use literal UTF-8 characters or &amp;, &lt;, &gt;, &quot;, &apos;, or numeric references",
-      '<ruby> base text before <rt> at byte 6 must not be empty',
-      'markup exceeds 512 KiB block limit',
-      'block text exceeds maximum size of 524288 bytes',
+  it('localizes typed canonical inline markup validation errors across all 5 locales', () => {
+    const samples: MarkupErrorDetail[] = [
+      { kind: 'unsupported_alias', tag: '<strong>', canonical: '<b>...</b>' },
+      { kind: 'unsupported_tag', tag: '<WASM>' },
+      { kind: 'tag_attributes', tag: '<b class="x">' },
+      { kind: 'mismatched_close', found: '</i>', expected: '</b>' },
+      { kind: 'closing_br' },
+      { kind: 'unexpected_close', tag: '</b>' },
+      { kind: 'self_closing', tag: '<b/>' },
+      { kind: 'unclosed_tag', tag: '<b>', expected: '</b>' },
+      { kind: 'nested_footnote' },
+      { kind: 'empty_tag', tag: '<fn>' },
+      { kind: 'nested_in_plain_tag', tag: '<rt>' },
+      { kind: 'rt_outside_ruby' },
+      { kind: 'ruby_format' },
+      { kind: 'unescaped_lt' },
+      { kind: 'malformed_close', tag: '</b x>' },
+      { kind: 'invalid_entity', entity: '&bogus;' },
+      { kind: 'nesting_too_deep', max: 16 },
+      { kind: 'too_large' },
+      { kind: 'nul_byte' },
     ];
-    for (const raw of samples) {
-      const enText = humanizeMarkupError(raw, en.t);
+    for (const detail of samples) {
+      const enText = humanizeMarkupError(detail, en.t);
       expect(enText).not.toContain('at byte');
       for (const { code, tr } of NON_ENGLISH) {
-        const localized = humanizeMarkupError(raw, tr.t);
-        expect(localized, `${code} must translate "${raw}"`).not.toBe(enText);
+        const localized = humanizeMarkupError(detail, tr.t);
+        expect(localized, `${code} must translate "${detail.kind}"`).not.toBe(enText);
         expect(localized, `${code} must not leak raw byte offset`).not.toContain('at byte');
       }
+      expectLocalized(
+        new QuireError('invalid markup', 'invalid_input', {
+          reason: 'invalid_inline_markup',
+          markup: detail,
+        }),
+        (t) => humanizeMarkupError(detail, t),
+      );
     }
-    expect(humanizeMarkupError('markup exceeds 512 KiB block limit', en.t)).toBe(
-      en.t('errors.markupTooLarge'),
+    expectLocalized(
+      new QuireError('invalid markup', 'invalid_input', { reason: 'invalid_inline_markup' }),
+      (t) => t('errors.markupInvalid'),
     );
-    expect(humanizeMarkupError('block text exceeds maximum size of 524288 bytes', en.t)).toBe(
-      en.t('errors.markupTooLarge'),
+    expectLocalized(
+      new QuireError('too many table cells', 'volume_too_large', {
+        oversize: {
+          volume_id: 1,
+          words: 1200,
+          estimated_pages: 50,
+          max_words: 450_000,
+          max_pages: 1_500,
+          table_cells: 42_000,
+          max_table_cells: 40_000,
+        },
+      }),
+      (t) =>
+        t('errors.oversizeTables', {
+          id: 1,
+          cells: (42_000).toLocaleString(),
+          maxCells: (40_000).toLocaleString(),
+        }),
+    );
+    expectLocalized(
+      new QuireError('signature_index out of range', 'invalid_input', {
+        range: { field: 'signature_index', min: 1, max: 6, got: 9 },
+      }),
+      (t) =>
+        t('errors.valueBetween', {
+          field: t('errors.field.signatureIndex'),
+          min: '1',
+          max: '6',
+        }),
     );
   });
 
