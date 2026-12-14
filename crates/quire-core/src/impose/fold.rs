@@ -1,44 +1,7 @@
 use crate::model::{DuplexMode, ImpositionFormat, ImpositionSpec, PageDirection, SignaturePlan};
 
-/// Which half of a signature's pages on sheet `s` a fold cell draws from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SheetHalf {
-    /// First half of the signature's pages on sheet `s`: `half_pages * s + offset`.
-    Front,
-    /// Second half of the signature's pages on sheet `s`: `sig_pages - half_pages - half_pages * s + offset`.
-    Back,
-}
-
-/// Declarative template for one cell on a left-bound (`ltr`) printed sheet side.
-/// Right-bound (`rtl`) imposition mirrors `col -> cols - 1 - col` automatically.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FoldCellTemplate {
-    pub col: usize,
-    pub row: usize,
-    pub rotate_180: bool,
-    pub half: SheetHalf,
-    pub offset: usize,
-}
-
-impl FoldCellTemplate {
-    /// Returns the 0-based page index inside a signature of `sig_pages` pages for sheet `s`.
-    pub const fn sig_page(self, sig_pages: usize, pages_per_sheet: usize, s: usize) -> usize {
-        let half = pages_per_sheet / 2;
-        match self.half {
-            SheetHalf::Front => half * s + self.offset,
-            SheetHalf::Back => sig_pages - half - half * s + self.offset,
-        }
-    }
-
-    /// Returns the nested leaf depth within a single folded sheet (`0` = outermost leaf).
-    pub const fn leaf_depth(self, pages_per_sheet: usize) -> usize {
-        let half = pages_per_sheet / 2;
-        match self.half {
-            SheetHalf::Front => self.offset / 2,
-            SheetHalf::Back => (half - 1 - self.offset) / 2,
-        }
-    }
-}
+mod cells;
+pub use cells::{FoldCellTemplate, SheetHalf};
 
 /// Single declarative geometry table for a sewn-signature fold format.
 /// Drives page ordering, fold/trim/collation/sewing marks, diagnostics descriptions, and Studio preview.
@@ -70,458 +33,6 @@ pub struct FoldLayout {
     pub back_cells_ltr: &'static [FoldCellTemplate],
 }
 
-const FOLIO_FRONT_LTR: &[FoldCellTemplate] = &[
-    FoldCellTemplate {
-        col: 0,
-        row: 0,
-        rotate_180: false,
-        half: SheetHalf::Back,
-        offset: 1,
-    },
-    FoldCellTemplate {
-        col: 1,
-        row: 0,
-        rotate_180: false,
-        half: SheetHalf::Front,
-        offset: 0,
-    },
-];
-
-const FOLIO_BACK_LTR: &[FoldCellTemplate] = &[
-    FoldCellTemplate {
-        col: 0,
-        row: 0,
-        rotate_180: false,
-        half: SheetHalf::Front,
-        offset: 1,
-    },
-    FoldCellTemplate {
-        col: 1,
-        row: 0,
-        rotate_180: false,
-        half: SheetHalf::Back,
-        offset: 0,
-    },
-];
-
-const QUARTO_FRONT_LTR: &[FoldCellTemplate] = &[
-    FoldCellTemplate {
-        col: 0,
-        row: 0,
-        rotate_180: false,
-        half: SheetHalf::Back,
-        offset: 3,
-    },
-    FoldCellTemplate {
-        col: 1,
-        row: 0,
-        rotate_180: false,
-        half: SheetHalf::Front,
-        offset: 0,
-    },
-    FoldCellTemplate {
-        col: 0,
-        row: 1,
-        rotate_180: true,
-        half: SheetHalf::Back,
-        offset: 0,
-    },
-    FoldCellTemplate {
-        col: 1,
-        row: 1,
-        rotate_180: true,
-        half: SheetHalf::Front,
-        offset: 3,
-    },
-];
-
-const QUARTO_BACK_LTR: &[FoldCellTemplate] = &[
-    FoldCellTemplate {
-        col: 0,
-        row: 0,
-        rotate_180: false,
-        half: SheetHalf::Front,
-        offset: 1,
-    },
-    FoldCellTemplate {
-        col: 1,
-        row: 0,
-        rotate_180: false,
-        half: SheetHalf::Back,
-        offset: 2,
-    },
-    FoldCellTemplate {
-        col: 0,
-        row: 1,
-        rotate_180: true,
-        half: SheetHalf::Front,
-        offset: 2,
-    },
-    FoldCellTemplate {
-        col: 1,
-        row: 1,
-        rotate_180: true,
-        half: SheetHalf::Back,
-        offset: 1,
-    },
-];
-
-const OCTAVO_FRONT_LTR: &[FoldCellTemplate] = &[
-    FoldCellTemplate {
-        col: 0,
-        row: 0,
-        rotate_180: false,
-        half: SheetHalf::Front,
-        offset: 3,
-    },
-    FoldCellTemplate {
-        col: 1,
-        row: 0,
-        rotate_180: false,
-        half: SheetHalf::Back,
-        offset: 4,
-    },
-    FoldCellTemplate {
-        col: 2,
-        row: 0,
-        rotate_180: false,
-        half: SheetHalf::Back,
-        offset: 7,
-    },
-    FoldCellTemplate {
-        col: 3,
-        row: 0,
-        rotate_180: false,
-        half: SheetHalf::Front,
-        offset: 0,
-    },
-    FoldCellTemplate {
-        col: 0,
-        row: 1,
-        rotate_180: true,
-        half: SheetHalf::Front,
-        offset: 4,
-    },
-    FoldCellTemplate {
-        col: 1,
-        row: 1,
-        rotate_180: true,
-        half: SheetHalf::Back,
-        offset: 3,
-    },
-    FoldCellTemplate {
-        col: 2,
-        row: 1,
-        rotate_180: true,
-        half: SheetHalf::Back,
-        offset: 0,
-    },
-    FoldCellTemplate {
-        col: 3,
-        row: 1,
-        rotate_180: true,
-        half: SheetHalf::Front,
-        offset: 7,
-    },
-];
-
-const OCTAVO_BACK_LTR: &[FoldCellTemplate] = &[
-    FoldCellTemplate {
-        col: 0,
-        row: 0,
-        rotate_180: false,
-        half: SheetHalf::Front,
-        offset: 1,
-    },
-    FoldCellTemplate {
-        col: 1,
-        row: 0,
-        rotate_180: false,
-        half: SheetHalf::Back,
-        offset: 6,
-    },
-    FoldCellTemplate {
-        col: 2,
-        row: 0,
-        rotate_180: false,
-        half: SheetHalf::Back,
-        offset: 5,
-    },
-    FoldCellTemplate {
-        col: 3,
-        row: 0,
-        rotate_180: false,
-        half: SheetHalf::Front,
-        offset: 2,
-    },
-    FoldCellTemplate {
-        col: 0,
-        row: 1,
-        rotate_180: true,
-        half: SheetHalf::Front,
-        offset: 6,
-    },
-    FoldCellTemplate {
-        col: 1,
-        row: 1,
-        rotate_180: true,
-        half: SheetHalf::Back,
-        offset: 1,
-    },
-    FoldCellTemplate {
-        col: 2,
-        row: 1,
-        rotate_180: true,
-        half: SheetHalf::Back,
-        offset: 2,
-    },
-    FoldCellTemplate {
-        col: 3,
-        row: 1,
-        rotate_180: true,
-        half: SheetHalf::Front,
-        offset: 5,
-    },
-];
-
-const SEXTODECIMO_FRONT_LTR: &[FoldCellTemplate] = &[
-    // Row 0 (bottom, upright): (col 0..3) = pages 8, 25, 32, 1
-    FoldCellTemplate {
-        col: 0,
-        row: 0,
-        rotate_180: false,
-        half: SheetHalf::Front,
-        offset: 7,
-    },
-    FoldCellTemplate {
-        col: 1,
-        row: 0,
-        rotate_180: false,
-        half: SheetHalf::Back,
-        offset: 8,
-    },
-    FoldCellTemplate {
-        col: 2,
-        row: 0,
-        rotate_180: false,
-        half: SheetHalf::Back,
-        offset: 15,
-    },
-    FoldCellTemplate {
-        col: 3,
-        row: 0,
-        rotate_180: false,
-        half: SheetHalf::Front,
-        offset: 0,
-    },
-    // Row 1 (head-to-head upside down): (col 0..3) = pages 9, 24, 17, 16 (centerfold 16|17 at x=0.75)
-    FoldCellTemplate {
-        col: 0,
-        row: 1,
-        rotate_180: true,
-        half: SheetHalf::Front,
-        offset: 8,
-    },
-    FoldCellTemplate {
-        col: 1,
-        row: 1,
-        rotate_180: true,
-        half: SheetHalf::Back,
-        offset: 7,
-    },
-    FoldCellTemplate {
-        col: 2,
-        row: 1,
-        rotate_180: true,
-        half: SheetHalf::Back,
-        offset: 0,
-    },
-    FoldCellTemplate {
-        col: 3,
-        row: 1,
-        rotate_180: true,
-        half: SheetHalf::Front,
-        offset: 15,
-    },
-    // Row 2 (upright): (col 0..3) = pages 12, 21, 20, 13
-    FoldCellTemplate {
-        col: 0,
-        row: 2,
-        rotate_180: false,
-        half: SheetHalf::Front,
-        offset: 11,
-    },
-    FoldCellTemplate {
-        col: 1,
-        row: 2,
-        rotate_180: false,
-        half: SheetHalf::Back,
-        offset: 4,
-    },
-    FoldCellTemplate {
-        col: 2,
-        row: 2,
-        rotate_180: false,
-        half: SheetHalf::Back,
-        offset: 3,
-    },
-    FoldCellTemplate {
-        col: 3,
-        row: 2,
-        rotate_180: false,
-        half: SheetHalf::Front,
-        offset: 12,
-    },
-    // Row 3 (head-to-head upside down): (col 0..3) = pages 5, 28, 29, 4
-    FoldCellTemplate {
-        col: 0,
-        row: 3,
-        rotate_180: true,
-        half: SheetHalf::Front,
-        offset: 4,
-    },
-    FoldCellTemplate {
-        col: 1,
-        row: 3,
-        rotate_180: true,
-        half: SheetHalf::Back,
-        offset: 11,
-    },
-    FoldCellTemplate {
-        col: 2,
-        row: 3,
-        rotate_180: true,
-        half: SheetHalf::Back,
-        offset: 12,
-    },
-    FoldCellTemplate {
-        col: 3,
-        row: 3,
-        rotate_180: true,
-        half: SheetHalf::Front,
-        offset: 3,
-    },
-];
-
-const SEXTODECIMO_BACK_LTR: &[FoldCellTemplate] = &[
-    // Row 0 (bottom, upright): (col 0..3) = pages 2, 31, 26, 7
-    FoldCellTemplate {
-        col: 0,
-        row: 0,
-        rotate_180: false,
-        half: SheetHalf::Front,
-        offset: 1,
-    },
-    FoldCellTemplate {
-        col: 1,
-        row: 0,
-        rotate_180: false,
-        half: SheetHalf::Back,
-        offset: 14,
-    },
-    FoldCellTemplate {
-        col: 2,
-        row: 0,
-        rotate_180: false,
-        half: SheetHalf::Back,
-        offset: 9,
-    },
-    FoldCellTemplate {
-        col: 3,
-        row: 0,
-        rotate_180: false,
-        half: SheetHalf::Front,
-        offset: 6,
-    },
-    // Row 1 (head-to-head upside down): (col 0..3) = pages 15, 18, 23, 10
-    FoldCellTemplate {
-        col: 0,
-        row: 1,
-        rotate_180: true,
-        half: SheetHalf::Front,
-        offset: 14,
-    },
-    FoldCellTemplate {
-        col: 1,
-        row: 1,
-        rotate_180: true,
-        half: SheetHalf::Back,
-        offset: 1,
-    },
-    FoldCellTemplate {
-        col: 2,
-        row: 1,
-        rotate_180: true,
-        half: SheetHalf::Back,
-        offset: 6,
-    },
-    FoldCellTemplate {
-        col: 3,
-        row: 1,
-        rotate_180: true,
-        half: SheetHalf::Front,
-        offset: 9,
-    },
-    // Row 2 (upright): (col 0..3) = pages 14, 19, 22, 11
-    FoldCellTemplate {
-        col: 0,
-        row: 2,
-        rotate_180: false,
-        half: SheetHalf::Front,
-        offset: 13,
-    },
-    FoldCellTemplate {
-        col: 1,
-        row: 2,
-        rotate_180: false,
-        half: SheetHalf::Back,
-        offset: 2,
-    },
-    FoldCellTemplate {
-        col: 2,
-        row: 2,
-        rotate_180: false,
-        half: SheetHalf::Back,
-        offset: 5,
-    },
-    FoldCellTemplate {
-        col: 3,
-        row: 2,
-        rotate_180: false,
-        half: SheetHalf::Front,
-        offset: 10,
-    },
-    // Row 3 (head-to-head upside down): (col 0..3) = pages 3, 30, 27, 6
-    FoldCellTemplate {
-        col: 0,
-        row: 3,
-        rotate_180: true,
-        half: SheetHalf::Front,
-        offset: 2,
-    },
-    FoldCellTemplate {
-        col: 1,
-        row: 3,
-        rotate_180: true,
-        half: SheetHalf::Back,
-        offset: 13,
-    },
-    FoldCellTemplate {
-        col: 2,
-        row: 3,
-        rotate_180: true,
-        half: SheetHalf::Back,
-        offset: 10,
-    },
-    FoldCellTemplate {
-        col: 3,
-        row: 3,
-        rotate_180: true,
-        half: SheetHalf::Front,
-        offset: 5,
-    },
-];
-
 static FOLIO_LAYOUT: FoldLayout = FoldLayout {
     format: ImpositionFormat::Folio,
     cols: 2,
@@ -537,8 +48,8 @@ static FOLIO_LAYOUT: FoldLayout = FoldLayout {
     primary_spine_frac_rtl: 0.5,
     centerfold_is_back: true,
     centerfold_row: 0,
-    front_cells_ltr: FOLIO_FRONT_LTR,
-    back_cells_ltr: FOLIO_BACK_LTR,
+    front_cells_ltr: cells::FOLIO_FRONT_LTR,
+    back_cells_ltr: cells::FOLIO_BACK_LTR,
 };
 
 static QUARTO_LAYOUT: FoldLayout = FoldLayout {
@@ -556,8 +67,8 @@ static QUARTO_LAYOUT: FoldLayout = FoldLayout {
     primary_spine_frac_rtl: 0.5,
     centerfold_is_back: false,
     centerfold_row: 1,
-    front_cells_ltr: QUARTO_FRONT_LTR,
-    back_cells_ltr: QUARTO_BACK_LTR,
+    front_cells_ltr: cells::QUARTO_FRONT_LTR,
+    back_cells_ltr: cells::QUARTO_BACK_LTR,
 };
 
 static OCTAVO_LAYOUT: FoldLayout = FoldLayout {
@@ -575,8 +86,8 @@ static OCTAVO_LAYOUT: FoldLayout = FoldLayout {
     primary_spine_frac_rtl: 0.25,
     centerfold_is_back: false,
     centerfold_row: 1,
-    front_cells_ltr: OCTAVO_FRONT_LTR,
-    back_cells_ltr: OCTAVO_BACK_LTR,
+    front_cells_ltr: cells::OCTAVO_FRONT_LTR,
+    back_cells_ltr: cells::OCTAVO_BACK_LTR,
 };
 
 static SEXTODECIMO_LAYOUT: FoldLayout = FoldLayout {
@@ -594,8 +105,8 @@ static SEXTODECIMO_LAYOUT: FoldLayout = FoldLayout {
     primary_spine_frac_rtl: 0.25,
     centerfold_is_back: false,
     centerfold_row: 1,
-    front_cells_ltr: SEXTODECIMO_FRONT_LTR,
-    back_cells_ltr: SEXTODECIMO_BACK_LTR,
+    front_cells_ltr: cells::SEXTODECIMO_FRONT_LTR,
+    back_cells_ltr: cells::SEXTODECIMO_BACK_LTR,
 };
 
 impl FoldLayout {
@@ -666,7 +177,7 @@ pub(super) fn build_side_cells_from_layout(
         .map(|t| {
             let col = match page_direction {
                 PageDirection::Ltr => t.col,
-                PageDirection::Rtl => layout.cols - 1 - t.col,
+                PageDirection::Rtl => t.mirrored_column(layout.cols),
             };
             let local = t.sig_page(sig_pages, layout.pages_per_sheet, sheet_in_sig);
             SheetCell {

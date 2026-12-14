@@ -57,6 +57,7 @@ hayro = { path = "crates/stubs/hayro" }
 hayro-svg = { path = "crates/stubs/hayro-svg" }
 
 [workspace.lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(verus_keep_ghost)'] }
 unsafe_code = "forbid"
 unused_must_use = "warn"
 
