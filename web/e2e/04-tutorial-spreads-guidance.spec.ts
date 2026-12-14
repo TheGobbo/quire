@@ -1035,6 +1035,90 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await expectLayoutClean(page, 'step 3 Book Options sheet at 390');
   });
 
+  test('the preview, compiled spread and imposed sheet zoom at the pointer and drag without turning a page', async ({ page }) => {
+    await openTutorialBook(page, { width: 1366, height: 768 });
+    await closeTutorialGuide(page);
+    const readout = page.getByTestId('zoom-readout');
+    const exercise = async (stageId: string, paperId: string) => {
+      const stage = page.getByTestId(stageId);
+      const paper = page.getByTestId(paperId);
+      await expect(paper).toBeVisible({ timeout: 40_000 });
+      const rect = (await stage.boundingBox())!;
+      const x = Math.round(rect.x + rect.width * 0.39);
+      const y = Math.round(rect.y + rect.height * 0.42);
+      await page.mouse.move(x, y);
+      const zoomIn = async (key: 'Control' | 'Meta') => {
+        const before = await readout.innerText();
+        await page.keyboard.down(key);
+        await page.mouse.wheel(0, -120);
+        await page.keyboard.up(key);
+        await expect(readout).not.toHaveText(before);
+      };
+
+      await zoomIn('Control');
+      await zoomIn('Meta');
+      await zoomIn('Control');
+      await expect(stage).toHaveCSS('cursor', 'grab');
+      const before = (await paper.boundingBox())!;
+      await zoomIn('Control');
+      const after = (await paper.boundingBox())!;
+      expect(after.width).toBeGreaterThan(before.width);
+      // The same point on the paper remains under the cursor, modulo scroll rounding.
+      expect(Math.abs(after.x + ((x - before.x) / before.width) * after.width - x)).toBeLessThan(2);
+      expect(Math.abs(after.y + ((y - before.y) / before.height) * after.height - y)).toBeLessThan(2);
+
+      await page.mouse.down();
+      await page.mouse.move(x - 43, y + 32, { steps: 4 });
+      await expect(stage).toHaveCSS('cursor', 'grabbing');
+      await page.mouse.up();
+      await expect(stage).toHaveCSS('cursor', 'grab');
+      const moved = (await paper.boundingBox())!;
+      expect(moved.x - after.x).toBeCloseTo(-43, 0);
+      expect(moved.y - after.y).toBeCloseTo(32, 0);
+      const zoom = await readout.innerText();
+      await page.mouse.wheel(0, 60);
+      await expect.poll(async () => (await paper.boundingBox())!.y).toBeLessThan(moved.y);
+      await expect(readout).toHaveText(zoom);
+      await page.getByTestId('btn-zoom-fit').click();
+      await expect(stage).not.toHaveCSS('cursor', 'grab');
+    };
+
+    await page.getByTestId('btn-next-spread').click();
+    await exercise('svg-preview-stage', 'preview-svg-page-2');
+    await page.getByTestId('ribbon-tab-typeset').click();
+    await page.getByTestId('ribbon-compile-book').click();
+    await expect(page.getByTestId('spread-page-1')).toBeVisible({ timeout: 40_000 });
+    await page.getByTestId('btn-next-spread').click();
+    await exercise('spread-stage', 'spread-page-2');
+    await page.getByTestId('ribbon-tab-impose').click();
+    await page.getByTestId('ribbon-impose-view').click();
+    await exercise('imposed-sheet-stage', 'imposed-side-1');
+  });
+
+  test('zooming on a paired sheet keeps the chosen side and steps from its actual width fit', async ({ page }) => {
+    await openTutorialBook(page, { width: 1366, height: 768 });
+    await closeTutorialGuide(page);
+    await page.getByTestId('ribbon-tab-impose').click();
+    await page.getByTestId('select-impose-format').click();
+    await page.getByRole('option', { name: /Quarto/ }).click();
+    await page.getByTestId('sheet-orientation-portrait').click();
+    await page.getByTestId('ribbon-impose-view').click();
+    const toolbar = page.getByTestId('imposed-toolbar');
+    await expect(toolbar).toHaveAttribute('data-quire-sheet-sides', 'both', { timeout: 40_000 });
+    await page.getByTestId('imposed-side-2').hover();
+    await page.keyboard.down('Control');
+    await page.mouse.wheel(0, -120);
+    await page.keyboard.up('Control');
+    await expect(toolbar).toHaveAttribute('data-quire-sheet-sides', 'one');
+    await expect(toolbar).toHaveAttribute('data-quire-sheet-side', 'back');
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await page.getByTestId('btn-zoom-width').click();
+    const pct = async () => Number.parseInt(await page.getByTestId('zoom-readout').innerText(), 10);
+    const fitted = await pct();
+    await page.getByTestId('btn-zoom-in').click();
+    await expect.poll(pct).toBeGreaterThan(fitted);
+  });
+
   test('Spread zoom keeps a solo page 1 centred in Quick Preview and Compiled Spread, and a double spread reachable', async ({
     page,
   }) => {

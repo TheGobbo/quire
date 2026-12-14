@@ -1,6 +1,7 @@
 import { ChevronLeft, ChevronRight, MoveHorizontal, Play, X } from '@/ui/icons';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { formatStructuredWarning } from '@/client/humanizeError';
+import { FoldGuides } from '@/components/FoldGuides';
 import { useRibbonSpotlight } from '@/features/ribbon/useRibbonSpotlight';
 import { signatureOfSheet } from './signatureRuns';
 import { useI18n } from '@/i18n';
@@ -12,7 +13,7 @@ import {
   useElementSize,
   useFitZoom,
   usePageTurnKeys,
-  useSwipeTurn,
+  fitScale,
 } from './canvasHooks';
 import {
   CanvasPill,
@@ -23,6 +24,7 @@ import {
   usePillMoreSheet,
   ZoomControls,
 } from './CanvasPill';
+import { useCanvasGestures } from './useCanvasGestures';
 import { useOversizeInfo, useSourceTurnSuggestion } from './OversizeGuidance';
 import { PdfPageCanvas, usePdfDocument, usePdfPageSize } from './PdfPageCanvas';
 import { sheetSidePages, sheetSidesLayout, SHEET_SIDE_GAP, stepSheet } from './sheetSides';
@@ -203,7 +205,13 @@ export function ImposedSheetView() {
     if (nextIdx !== null) setActiveSheetIndex(nextIdx);
   }, [nextIdx, setActiveSheetIndex]);
   usePageTurnKeys(Boolean(doc) && numPages > 0, 'ltr', goPrev, goNext);
-  useSwipeTurn(scrollStageRef, {
+  const base = fitScale(stage, sheetSize, STAGE_PAD, 1);
+  const relative = base > 0 ? scale / base : 1;
+  useCanvasGestures(scrollStageRef, {
+    zoom: zoomState,
+    relative,
+    ready: Boolean(doc) && numPages > 0,
+    onZoomPage: pair ? setActiveSheetIndex : undefined,
     enabled: Boolean(doc) && numPages > 1,
     dir: 'ltr',
     onPrev: goPrev,
@@ -359,6 +367,7 @@ export function ImposedSheetView() {
                     side:
                       shownSide === 'front' ? t('impose.preview.front') : t('impose.preview.back'),
                   })}
+                  data-canvas-page={idx}
                   data-testid={`imposed-side-${idx + 1}`}
                   style={{
                     width: Math.floor(sheetSize.width * scale),
@@ -372,11 +381,10 @@ export function ImposedSheetView() {
                   )}
                   <PdfPageCanvas doc={doc} pageNumber={idx + 1} scale={scale} fill />
                   {showPrintGuides && (
-                    // Keyed on the fold positions so the guides march again when they move.
                     <FoldGuides
-                      key={`${verticalFoldFracs.join()}|${horizontalFoldFracs.join()}`}
+                      testId="sheet-fold-guides"
                       vertical={verticalFoldFracs}
-                      horizontal={horizontalFoldFracs}
+                      horizontal={horizontalFoldFracs.map((f) => 1 - f)}
                     />
                   )}
                 </div>
@@ -495,7 +503,8 @@ export function ImposedSheetView() {
               <ZoomControls
                 zoomState={zoomState}
                 scale={scale}
-                relative={zoomState.zoom}
+                relative={relative}
+                fitWidth
                 fitLabel={t('canvas.zoomFitSheet')}
               />
             </>
@@ -527,7 +536,7 @@ export function ImposedSheetView() {
                 <ZoomControls
                   zoomState={zoomState}
                   scale={scale}
-                  relative={zoomState.zoom}
+                  relative={relative}
                   fitLabel={t('canvas.zoomFitSheet')}
                 />
               </div>
@@ -545,40 +554,5 @@ export function ImposedSheetView() {
         )}
       </div>
     </>
-  );
-}
-
-/**
- * Non-printing fold lines over one side of the sheet. The folds sit symmetrically, so the same
- * lines are true on the back as printed.
- */
-function FoldGuides({ vertical, horizontal }: { vertical: number[]; horizontal: number[] }) {
-  return (
-    <svg
-      className={styles.foldGuides}
-      data-testid="sheet-fold-guides"
-      aria-hidden="true"
-    >
-      {vertical.map((f) => (
-        <line
-          key={`v-${f}`}
-          className={styles.npGuide}
-          x1={`${f * 100}%`}
-          y1="0"
-          x2={`${f * 100}%`}
-          y2="100%"
-        />
-      ))}
-      {horizontal.map((f) => (
-        <line
-          key={`h-${f}`}
-          className={styles.npGuide}
-          x1="0"
-          y1={`${(1 - f) * 100}%`}
-          x2="100%"
-          y2={`${(1 - f) * 100}%`}
-        />
-      ))}
-    </svg>
   );
 }

@@ -127,7 +127,8 @@ export function useFitZoom() {
     zoomOut,
     zoomFit,
     zoomWidth,
-    canZoomIn: state.mode === 'width' || state.zoom < ZOOM_STEPS[ZOOM_STEPS.length - 1],
+    canZoomIn: (relative: number) =>
+      (state.mode === 'width' ? relative : state.zoom) < ZOOM_STEPS[ZOOM_STEPS.length - 1],
     canZoomOut: state.mode === 'width' || state.zoom > ZOOM_STEPS[0],
   };
 }
@@ -146,7 +147,7 @@ const OPEN_OVERLAY_SELECTOR = '[role="dialog"], [role="alertdialog"], [role="lis
  * Select components keep a closed `[role="listbox"]` mounted in the DOM; checking layout visibility
  * ensures arrow / PageUp / PageDown sheet navigation stays active after closing any dropdown.
  */
-function hasVisibleOverlay(): boolean {
+export function hasVisibleOverlay(): boolean {
   const nodes = document.querySelectorAll(OPEN_OVERLAY_SELECTOR);
   for (const el of nodes) {
     if (el.getAttribute('aria-hidden') === 'true' || el.hasAttribute('hidden')) continue;
@@ -236,18 +237,20 @@ export function useSwipeTurn(
   stageRef: RefObject<HTMLElement | null>,
   opts: {
     enabled: boolean;
+    ready?: boolean;
     dir: 'ltr' | 'rtl';
     onPrev: () => void;
     onNext: () => void;
   },
 ): void {
-  const { enabled, dir, onPrev, onNext } = opts;
+  const { enabled, ready = true, dir, onPrev, onNext } = opts;
   useEffect(() => {
     const el = stageRef.current;
-    if (!el) return;
+    if (!el || !ready) return;
 
     const syncSwipeAttr = () => {
       const canPanX = el.scrollWidth > el.clientWidth + 2;
+      el.toggleAttribute('data-can-pan', canPanX || el.scrollHeight > el.clientHeight + 2);
       if (enabled && !canPanX) {
         el.dataset.swipeTurn = 'true';
       } else {
@@ -271,6 +274,7 @@ export function useSwipeTurn(
       return () => {
         mo.disconnect();
         ro.disconnect();
+        delete el.dataset.canPan;
         delete el.dataset.swipeTurn;
       };
     }
@@ -326,12 +330,13 @@ export function useSwipeTurn(
     return () => {
       mo.disconnect();
       ro.disconnect();
+      delete el.dataset.canPan;
       delete el.dataset.swipeTurn;
       el.removeEventListener('pointerdown', onPointerDown);
       el.removeEventListener('pointerup', onPointerUp);
       el.removeEventListener('pointercancel', onPointerCancel);
     };
-  }, [stageRef, enabled, dir, onPrev, onNext]);
+  }, [stageRef, enabled, ready, dir, onPrev, onNext]);
 }
 
 /** Reads `viewBox` (or width/height in pt) from a Typst SVG page; null if unparseable. */

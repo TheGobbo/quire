@@ -227,7 +227,7 @@ export function plainWheelDirection(e: CtrlWheelEventLike): -1 | 0 | 1 {
   return verticalWheelDirection(e);
 }
 
-function verticalWheelDirection(e: CtrlWheelEventLike): -1 | 0 | 1 {
+export function verticalWheelDirection(e: CtrlWheelEventLike): -1 | 0 | 1 {
   if (e.deltaY === 0 || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return 0;
   return e.deltaY < 0 ? -1 : 1;
 }

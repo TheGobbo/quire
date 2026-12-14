@@ -1,0 +1,133 @@
+import { type RefObject, useEffect, useEffectEvent, useLayoutEffect, useRef } from 'react';
+import { createWheelNotchAccumulator, verticalWheelDirection } from '@/ui/scroll';
+import { type FitZoomState, hasVisibleOverlay, useSwipeTurn } from './canvasHooks';
+
+interface CanvasGestures {
+  zoom: FitZoomState;
+  relative: number;
+  onZoomPage?: (index: number) => void;
+  ready?: boolean;
+  enabled: boolean;
+  dir: 'ltr' | 'rtl';
+  onPrev: () => void;
+  onNext: () => void;
+}
+
+const INTERACTIVE = 'button, a, input, textarea, select, [contenteditable], [role="slider"], [data-canvas-card]';
+
+interface Anchor {
+  page: string;
+  x: number;
+  y: number;
+  clientX: number;
+  clientY: number;
+}
+
+/** A page can move or remount as the blank spacer or second sheet side disappears. */
+export function useCanvasGestures(
+  stageRef: RefObject<HTMLElement | null>,
+  options: CanvasGestures,
+) {
+  const { zoom, relative, ready = true, onZoomPage } = options;
+  useSwipeTurn(stageRef, options);
+  const anchor = useRef<Anchor | null>(null);
+
+  const zoomAt = useEffectEvent((event: WheelEvent, direction: -1 | 1) => {
+    if (direction < 0 ? !zoom.canZoomIn(relative) : !zoom.canZoomOut) return;
+    const paper = (event.target as Element).closest<HTMLElement>('[data-canvas-page]');
+    if (paper) {
+      const rect = paper.getBoundingClientRect();
+      const page = paper.dataset.canvasPage!;
+      anchor.current = {
+        page,
+        x: (event.clientX - rect.left) / rect.width,
+        y: (event.clientY - rect.top) / rect.height,
+        clientX: event.clientX,
+        clientY: event.clientY,
+      };
+      onZoomPage?.(Number(page));
+    }
+    if (direction < 0) zoom.zoomIn(relative);
+    else zoom.zoomOut(relative);
+  });
+
+  // Apply only to wheel steps, after the normal button/page-turn framing has run.
+  useLayoutEffect(() => {
+    const stage = stageRef.current;
+    const point = anchor.current;
+    if (!stage || !point) return;
+    anchor.current = null;
+    const paper = stage.querySelector(`[data-canvas-page="${point.page}"]`);
+    if (!paper) return;
+    const rect = paper.getBoundingClientRect();
+    stage.scrollLeft += rect.left + point.x * rect.width - point.clientX;
+    stage.scrollTop += rect.top + point.y * rect.height - point.clientY;
+  }, [stageRef, zoom.mode, zoom.zoom]);
+
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage || !ready) return;
+    const wheel = createWheelNotchAccumulator(undefined, undefined, undefined, verticalWheelDirection);
+    const onWheel = (event: WheelEvent) => {
+      if (event.defaultPrevented || event.ctrlKey === event.metaKey || event.altKey || event.shiftKey) return;
+      if (!verticalWheelDirection(event) || (event.target as Element).closest(INTERACTIVE) || hasVisibleOverlay()) return;
+      event.preventDefault();
+      const step = wheel.push(event);
+      if (step) zoomAt(event, step);
+    };
+    stage.addEventListener('wheel', onWheel, { passive: false });
+    const stopPan = bindMousePan(stage);
+    return () => {
+      stage.removeEventListener('wheel', onWheel);
+      stopPan();
+    };
+  }, [stageRef, ready]);
+}
+
+function bindMousePan(stage: HTMLElement) {
+  let drag: { id: number; x: number; y: number; left: number; top: number } | null = null;
+  const finish = () => {
+    drag = null;
+    delete stage.dataset.panning;
+  };
+  const down = (event: PointerEvent) => {
+    if (event.pointerType !== 'mouse' || event.button !== 0 || event.defaultPrevented || !stage.hasAttribute('data-can-pan')) return;
+    const target = event.target as Element;
+    if (target.closest(INTERACTIVE) || hasVisibleOverlay()) return;
+    const bounds = stage.getBoundingClientRect();
+    if (event.clientX >= bounds.left + stage.clientWidth || event.clientY >= bounds.top + stage.clientHeight) return;
+    drag = { id: event.pointerId, x: event.clientX, y: event.clientY, left: stage.scrollLeft, top: stage.scrollTop };
+    // Keep the original page as click target until the pointer really moves. Double-click
+    // still opens the chapter, while a drag ending on a different page cannot activate it.
+    target.setPointerCapture(event.pointerId);
+  };
+  const move = (event: PointerEvent) => {
+    if (!drag || event.pointerId !== drag.id) return;
+    if (!(event.buttons & 1)) return finish();
+    const dx = drag.x - event.clientX;
+    const dy = drag.y - event.clientY;
+    if (!stage.hasAttribute('data-panning')) {
+      if (Math.hypot(dx, dy) < 3) return;
+      stage.setPointerCapture(event.pointerId);
+      stage.dataset.panning = '';
+    }
+    stage.scrollLeft = drag.left + dx;
+    stage.scrollTop = drag.top + dy;
+  };
+  const up = (event: PointerEvent) => {
+    if (event.pointerId === drag?.id) finish();
+  };
+  stage.addEventListener('pointerdown', down);
+  stage.addEventListener('pointermove', move);
+  stage.addEventListener('pointerup', up);
+  stage.addEventListener('pointercancel', up);
+  window.addEventListener('blur', finish);
+  return () => {
+    finish();
+    stage.removeEventListener('pointerdown', down);
+    stage.removeEventListener('pointermove', move);
+    stage.removeEventListener('pointerup', up);
+    stage.removeEventListener('pointercancel', up);
+    window.removeEventListener('blur', finish);
+  };
+}

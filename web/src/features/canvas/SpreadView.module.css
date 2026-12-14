@@ -120,6 +120,7 @@
 /* End-of-Quick-Preview facing sheet card (sits right in the vacant spread slot). */
 .previewEndCard {
   display: flex;
+  cursor: auto;
   align-items: center;
   justify-content: center;
   padding: clamp(14px, 3%, 28px);
