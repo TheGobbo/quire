@@ -325,6 +325,9 @@
         -webkit-text-size-adjust: 100%;
       }
       body {
+        display: flex;
+        flex-direction: column;
+        min-block-size: 100dvh;
         margin: 0;
         background-color: var(--q-bg-chrome);
         color: var(--q-ink-primary);
@@ -829,6 +832,7 @@
 
       /* Footer */
       .foot {
+        margin-block-start: auto;
         padding-block: calc(24px - 24 * var(--x-squeeze)) calc(48px - 48 * var(--x-squeeze));
         border-block-start: var(--q-border-w) solid var(--q-border-subtle);
         color: var(--q-ink-secondary);

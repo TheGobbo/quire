@@ -124,6 +124,10 @@ test.describe('Studio Shell, Theme & Explicit Updates', () => {
     for (const key of ['linux_x86_64', 'macos_arm64', 'macos_x86_64', 'windows_x86_64']) {
       await expect(page.getByTestId(`download-card-${key}`)).toBeVisible();
     }
+    await expect(page.getByTestId('download-releases-fallback-link')).toHaveCount(0);
+    const nativeDownloads = page.getByTestId('download-native-section').locator('a[href]');
+    await expect(nativeDownloads).toHaveCount(4);
+    await expect(nativeDownloads.first()).toBeInViewport({ ratio: 1 });
     // The view reuses the manifest the update check fetched, and labels the return button Back to Studio.
     await expect(page.getByTestId('download-version-badge')).toContainText(futureVersion);
     await expect(page.getByTestId('download-back-studio')).toHaveText('Back to Studio');
@@ -169,6 +173,8 @@ test.describe('Studio Shell, Theme & Explicit Updates', () => {
     const badge = page.getByTestId('download-version-badge');
     await expect(badge).toBeVisible();
     await expect(badge).toContainText(currentVersion);
+    await expect(page.getByTestId('download-native-section').locator('a[href]')).toHaveCount(1);
+    await expect(page.getByTestId('download-releases-fallback-link')).toBeInViewport({ ratio: 1 });
     if (testInfo.project.name === 'local-native') {
       await expect(badge).toContainText('Installed');
       expect(releaseFetches).toBe(0);
@@ -176,6 +182,56 @@ test.describe('Studio Shell, Theme & Explicit Updates', () => {
 
     await page.getByTestId('download-back-studio').click();
     await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
+  });
+
+  test('download keeps one releases link for missing builds and exposes platform details on demand', async ({
+    page,
+  }, testInfo) => {
+    test.skip(testInfo.project.name !== 'browser-wasm', 'Browser loads the manifest on entry');
+    const url = 'https://example.invalid/quire.zip';
+    const releaseUrl = 'https://example.invalid/releases';
+    const filename = 'quire-windows-x86_64.zip';
+    const sha256 = '1234abcd'.repeat(8);
+    let ready = false;
+    await page.route('**/release.json', (route) => route.fulfill({
+      json: ready ? {
+        version: currentVersion,
+        release_url: releaseUrl,
+        assets: { windows_x86_64: { filename, url, sha256 } },
+      } : {},
+    }));
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/download');
+    const section = page.getByTestId('download-native-section');
+    const fallback = page.getByTestId('download-releases-fallback-link');
+    await expect(page.getByTestId('download-manifest-fallback')).toBeVisible();
+    await expect(section.locator('a[href]')).toHaveCount(1);
+    await expect(fallback).toBeInViewport({ ratio: 1 });
+
+    ready = true;
+    await page.getByTestId('download-check-updates').click();
+    await expect(page.getByTestId('download-update-status')).toBeInViewport({ ratio: 1 });
+    await expect(page.getByTestId('download-manifest-fallback')).toHaveCount(0);
+    await expect(section.locator('a[href]')).toHaveCount(2);
+    await expect(fallback).toHaveAttribute('href', releaseUrl);
+    const build = page.getByTestId('download-card-windows_x86_64');
+    const download = build.locator('a');
+    await expect(download).toHaveAttribute('href', url);
+    await expect(download).toHaveAccessibleName(/Download.*Windows/);
+    await expect(download).toBeInViewport({ ratio: 1 });
+
+    await expect(build.getByText(sha256)).toBeHidden();
+    await build.locator('summary').press('Enter');
+    await expect(build.getByText(sha256)).toBeVisible();
+    await expect(build.getByText(filename)).toBeVisible();
+    const instructions = page.getByTestId('download-first-run');
+    await instructions.locator('summary').press('Space');
+    await expect(instructions.getByText('quire.exe')).toBeVisible();
+    expect(await page.getByTestId('download-view').evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+
+    // With one platform build and a fallback there is no second card to share its row.
+    await page.setViewportSize({ width: 1366, height: 768 });
+    expect((await build.boundingBox())!.width).toBe((await section.boundingBox())!.width);
   });
 
   test('a warmed Studio keeps its language and appearance and starts the tutorial offline', async ({ page, context }, testInfo) => {
