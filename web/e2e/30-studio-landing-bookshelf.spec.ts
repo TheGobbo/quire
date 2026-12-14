@@ -91,8 +91,6 @@ async function exportSampleQuire(page: Page): Promise<Buffer> {
   await page.getByTestId('ribbon-export-archive').click();
   const archive = await readDownloadBuffer(await download);
   await page.getByTestId('ribbon-close-book').click();
-  const confirmClose = page.getByTestId('confirm-close-book');
-  if (await confirmClose.isVisible().catch(() => false)) await confirmClose.click();
   await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
   return archive;
 }
@@ -110,8 +108,6 @@ async function saveBook(page: Page, title: string, count: number, includeCover =
   await expect(page.locator('[data-testid^="bookshelf-entry-"]')).toHaveCount(count);
   await page.getByTestId('bookshelf-dialog').getByRole('button', { name: 'Close' }).click();
   await page.getByTestId('ribbon-close-book').click();
-  const confirmClose = page.getByTestId('confirm-close-book');
-  if (await confirmClose.isVisible().catch(() => false)) await confirmClose.click();
   await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
 }
 
@@ -127,7 +123,8 @@ async function seedShelf(page: Page, projectName: string, count: number): Promis
       await saveBook(page, `Archived Ledger ${i}`, i);
     }
   } else {
-    await seedBrowserShelfEntries(page, count, archive);
+    // Browser Storage already kept the exported sample when we closed it.
+    if (count > 1) await seedBrowserShelfEntries(page, count - 1, archive);
   }
   await page.reload();
   await expect(page.getByTestId('welcome-dropzone')).toHaveAttribute('data-landing-state', 'shelf');
@@ -152,16 +149,12 @@ async function writeTutorialRecord(
   await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
 }
 
-/** Ends the tutorial, closes the book (discarding when asked) and waits for the empty shell. */
+/** Ends the tutorial and returns to the shelf with the saved book. */
 async function closeBookToShelf(page: Page) {
   await closeTutorialGuide(page);
   await page.getByTestId('ribbon-tab-file').click();
   await page.getByTestId('ribbon-close-book').click();
-  const confirmClose = page.getByTestId('confirm-close-book');
-  const shell = page.getByTestId('welcome-dropzone');
-  await expect(shell.or(confirmClose)).toBeVisible();
-  if (await confirmClose.isVisible()) await confirmClose.click();
-  await expect(shell).toHaveAttribute('data-landing-state', 'shelf');
+  await expect(page.getByTestId('welcome-dropzone')).toHaveAttribute('data-landing-state', 'shelf');
 }
 
 /**

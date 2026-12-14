@@ -87,16 +87,13 @@ export function createProjectLifecycleSlice(
     bumpImportSeq: boolean;
     savedUndoDepth: number;
   }) => {
-    if (rt.draftTimer !== null) {
-      globalThis.clearTimeout(rt.draftTimer);
-      rt.draftTimer = null;
+    h.cancelDraftSnapshot();
+    for (const toast of get().toasts) {
+      if (toast.tone === 'ok') h.dismissToast(toast.id);
     }
-    rt.draftPendingReschedule = null;
     rt.draftBlockedByFull = false;
     rt.shelfCapacityFreed = false;
     rt.draftFullWarnedGen = null;
-    rt.draftWriteSeq += 1;
-    rt.pendingDiscard = null;
     if (rt.previewDebounceTimer !== null) {
       globalThis.clearTimeout(rt.previewDebounceTimer);
       rt.previewDebounceTimer = null;
@@ -162,6 +159,7 @@ export function createProjectLifecycleSlice(
     report: StructureReport | null,
   ): SliceStatePatch => ({
     assetVersion: s.assetVersion + 1,
+    browserSave: null,
     ...closeProjectDialogsPatch(),
     selectedImageAssetId: null,
     tutorialStep: null,
@@ -230,15 +228,6 @@ export function createProjectLifecycleSlice(
     forgetTutorialBook(deps.localStorage, set, progress, docId);
   };
 
-  const discardUnsavedWithNotice = async (docId: string) => {
-    const res = await deps.browserDraftStore.discardUnsaved(docId);
-    if (res.kind === 'locked_by_other_tab') {
-      h.pushToast('warn', deps.i18n.t('toast.draftOpenInAnotherTab'));
-    } else if (res.kind === 'error') {
-      h.pushToast('warn', deps.i18n.t('toast.draftStorageUnavailable'));
-    }
-  };
-
   const syncAfterProjectLoad = async (
     report: StructureReport,
     preferredVolId = 1,
@@ -258,8 +247,6 @@ export function createProjectLifecycleSlice(
       rt.shelf?.kind === 'local_bookshelf'
         ? (deps.browserDraftStore.getActiveDocId() ?? get().activeShelfDocId)
         : null;
-    const discardBrowserDocId =
-      rt.shelf?.kind === 'browser_storage' ? (rt.pendingDiscard?.docId ?? null) : null;
     // Do not bump rt.importSeq here: syncAfterProjectLoad runs inside enqueueImport's own turn.
     resetRuntimeForProjectTransition({ bumpImportSeq: false, savedUndoDepth: report.undo_depth });
     rt.savedShelfId = opts?.savedShelfId ?? null;
@@ -288,6 +275,7 @@ export function createProjectLifecycleSlice(
         ...projectResetBasePatch(s, report),
         projectGen: nextGen,
         activeShelfDocId: preservedDocId,
+        browserSave: h.browserAutosaves() ? (opts?.skipInitialDraft ? 'saved' : 'pending') : null,
         compileState: isPdf ? 'imposing' : 'idle',
         ribbonTab: isPdf ? 'impose' : 'typeset',
         canvasView: isPdf ? 'imposed' : 'spread',
@@ -298,14 +286,6 @@ export function createProjectLifecycleSlice(
     }
     if (opts?.markUnsaved) {
       h.markUnsaved();
-    }
-
-    // Revert/remove a confirmed discarded Browser Storage book as soon as the engine switches away,
-    // before post-load sync steps (compileBook/settings) that may fail or be superseded.
-    if (discardBrowserDocId && discardBrowserDocId !== preservedDocId) {
-      await discardUnsavedWithNotice(discardBrowserDocId);
-      void h.refreshShelfState().then(() => forgetTutorialBookIfGone(discardBrowserDocId));
-      if (get().projectGen !== nextGen) return false;
     }
 
     if (prevNativeDraftId && prevNativeDraftId !== preservedDocId) {
@@ -321,6 +301,8 @@ export function createProjectLifecycleSlice(
       if (!candidate) return false;
       set({ activeShelfDocId: candidate });
     }
+    // Preview or imposition failures must not strand a successfully imported book.
+    if (!opts?.skipInitialDraft) h.scheduleDraftSnapshot(report.title, report.asset_bytes);
 
     if (isPdf) {
       try {
@@ -388,9 +370,6 @@ export function createProjectLifecycleSlice(
         return false;
       }
     }
-    if (!opts?.skipInitialDraft) {
-      h.scheduleDraftSnapshot(report.title, report.asset_bytes);
-    }
     return get().projectGen === nextGen;
   };
 
@@ -407,7 +386,19 @@ export function createProjectLifecycleSlice(
     const client = get().client;
     if (!client) return null;
     const gen = get().projectGen;
-    const report = await client.inspectStructure(0, limit);
+    // Every caller has already committed a mutation. A failed read must never
+    // leave the previous archive looking current or its compiled pages on screen.
+    let report: StructureReport;
+    try {
+      report = await client.inspectStructure(0, limit);
+    } catch (error) {
+      if (get().projectGen !== gen) return null;
+      h.markUnsaved();
+      const book = get().structure;
+      if (book) h.scheduleDraftSnapshot(book.title, book.asset_bytes);
+      await internals.invalidateCompiled(false);
+      throw error;
+    }
     if (get().projectGen !== gen) return null;
 
     // Reconcile the active book and selected node only once the report arrives, so picks made
@@ -420,20 +411,26 @@ export function createProjectLifecycleSlice(
       removedNodeId: opts?.removedNodeId,
       extra: structureSlicePatch(report),
     });
-    const nextVolId = refreshed.volumeId;
-
-    const [settings, imgs] = await Promise.all([
-      client.getVolumeSettings(nextVolId),
-      client.inspectImages(nextVolId),
-    ]);
-    if (get().projectGen !== gen) return null;
-    set({ volumeSettings: settings, images: imgs });
     if (opts?.fromHistory) {
       h.syncHistoryDirty(report.undo_depth, opts.historyEvicted);
     } else {
       h.markUnsaved();
     }
     h.scheduleDraftSnapshot(report.title, report.asset_bytes);
+
+    const nextVolId = refreshed.volumeId;
+    try {
+      const [settings, imgs] = await Promise.all([
+        client.getVolumeSettings(nextVolId),
+        client.inspectImages(nextVolId),
+      ]);
+      if (get().projectGen !== gen) return null;
+      set({ volumeSettings: settings, images: imgs });
+    } catch (error) {
+      if (get().projectGen !== gen) return null;
+      await internals.invalidateCompiled(false);
+      throw error;
+    }
     return { report, volumeId: nextVolId, nodeReplaced: refreshed.nodeReplaced };
   };
 
@@ -454,32 +451,69 @@ export function createProjectLifecycleSlice(
     return s.hasUnsavedChanges || Object.keys(s.textDrafts).length > 0 || h.hasPendingPatches();
   };
 
-  const guardReplaceOrRun = (
-    incomingName: string,
-    action: () => Promise<boolean>,
+  let opening: Promise<boolean> | null = null;
+
+  // Home, Close and every way of opening a book cross the same save boundary.
+  // Only unapplied text, an explicit deletion or a failed save can lose browser work.
+  const guardReplaceOrRun = async (
+    incomingName: string | undefined,
+    changeBook: () => Promise<boolean>,
   ): Promise<boolean> => {
-    const s = get();
-    if (s.structure && hasUnsavedWork()) {
+    // Once the engine has accepted a replacement, it must publish the matching
+    // shelf id before another drop can run, even if that next file is invalid.
+    if (opening) {
+      if (incomingName !== undefined) return false;
+      // Home is available as soon as the book appears, before its first preview finishes.
+      await opening;
+    }
+    if (rt.disposed || get().pendingReplace) return false;
+    const action = async () => {
+      if (opening) return false;
+      if (incomingName === undefined || !h.browserAutosaves()) return changeBook();
+      opening = changeBook().finally(() => {
+        opening = null;
+      });
+      return opening;
+    };
+    const { structure, projectGen } = get();
+    if (!structure) return action();
+    const current = () => !rt.disposed && get().projectGen === projectGen;
+    const ask = (
+      browserReason?: NonNullable<StudioStore['pendingReplace']>['browserReason'],
+      proceed = action,
+    ) => {
       rt.pendingReplace = async () => {
-        const previousDocId = deps.browserDraftStore.getActiveDocId() ?? get().activeShelfDocId;
-        const token = previousDocId ? { docId: previousDocId } : null;
-        if (token) rt.pendingDiscard = token;
-        try {
-          await action();
-        } finally {
-          if (token && rt.pendingDiscard === token) rt.pendingDiscard = null;
-        }
+        if (current()) await proceed();
       };
       set({
         pendingReplace: {
-          kind: 'replace',
-          title: s.structure.title || deps.i18n.t('app.untitled'),
+          kind: incomingName === undefined ? 'close' : 'replace',
+          title: structure.title || deps.i18n.t('app.untitled'),
           incomingName,
+          browserReason,
         },
       });
-      return Promise.resolve(false);
-    }
-    return action();
+      return false;
+    };
+    // A just-clicked Save Block can still be applying the draft in the engine.
+    // Let its caller clear the submitted draft before deciding what would be lost.
+    if (!h.browserAutosaves()) return hasUnsavedWork() ? ask() : action();
+    const pending = h.pendingBookWrites();
+    if (pending) await pending;
+    if (!current()) return false;
+
+    if (get().browserSave === 'deleted' && !h.hasPendingPatches()) return ask('deleted');
+
+    const saveAndLeave = async (): Promise<boolean> => {
+      const { browserSave, textDrafts } = get();
+      if (browserSave !== 'saved' || h.hasPendingPatches() || rt.editRevision !== rt.savedRevision) {
+        const saved = await h.withBusy(deps.i18n.t('busy.browserSave'), h.flushBrowserSave, 'structural');
+        if (!current() || textDrafts !== get().textDrafts) return false;
+        if (!saved) return get().browserSave === 'failed' ? ask('storage') : false;
+      }
+      return action();
+    };
+    return Object.keys(get().textDrafts).length ? ask('text', saveAndLeave) : saveAndLeave();
   };
 
   const announceImportedReport = (report: StructureReport) => {
@@ -584,6 +618,68 @@ export function createProjectLifecycleSlice(
     await h.refreshShelfState();
   };
 
+  const launchTutorial = async () => {
+    // One busy span covers download + import so the canvas card does not blink between them.
+    await h.withBusy(
+      deps.i18n.t('busy.tutorial'),
+      async () => {
+        let file: File;
+        try {
+          file = await deps.fetchTutorialFile();
+        } catch (err) {
+          h.reportProblem(
+            err,
+            deps.i18n.t('busy.tutorial'),
+            deps.i18n.t('tour.loadFailed'),
+          );
+          return;
+        }
+        const replacedTutorialId = get().tutorialProgress?.bookId || null;
+        // Only cancel in-flight work and bump projectGen once the tutorial bytes are ready
+        // to import, so a failed download leaves the currently open book intact.
+        rt.imposeSeq += 1;
+        if (rt.imposeTimer !== null) {
+          globalThis.clearTimeout(rt.imposeTimer);
+          rt.imposeTimer = null;
+        }
+        rt.pendingPreviewRefresh = false;
+        rt.pendingReimpose = false;
+        set((s) => ({
+          ...closeProjectDialogsPatch(),
+          settingsOpen: false,
+          projectGen: s.projectGen + 1,
+        }));
+        // switchCanvasView also leaves the Impose tab before import so ImposedSheetView
+        // cannot trigger a competing auto-impose while the tutorial book loads.
+        get().switchCanvasView('spread', { syncPosition: false });
+        if (await importManuscriptDirect(file, 'tutorial')) {
+          set((s) => ({
+            canvasView: 'spread',
+            tutorialRunId: s.tutorialRunId + 1,
+            tutorialStep: 0,
+            tutorialBookOpen: true,
+          }));
+          // A Save to Library during the load already moved the book to its library id.
+          const savedToLibrary = rt.shelf?.kind === 'local_bookshelf' ? rt.savedShelfId : null;
+          const bookId = savedToLibrary ?? get().activeShelfDocId ?? '';
+          commitTutorialProgress(deps.localStorage, set, {
+            v: 1,
+            bookId,
+            step: 1,
+            total: TUTORIAL_STEP_COUNT,
+            status: 'active',
+            updatedAt: Date.now(),
+          });
+          if (replacedTutorialId && replacedTutorialId !== bookId) {
+            await removeReplacedTutorialBook(replacedTutorialId);
+          }
+        }
+      },
+      'structural',
+    );
+    return get().tutorialBookOpen;
+  };
+
   const actions: ProjectLifecycleSliceActions = {
     closeProject: async () => {
       const client = get().client;
@@ -614,8 +710,7 @@ export function createProjectLifecycleSlice(
         await next;
       }
       if (rt.disposed) return;
-      // Close Book deletes a Local Native draft, and Discard & Close deletes a never-saved browser
-      // book; either way a tutorial record left on it would offer Continue on nothing.
+      // A native recovery draft is removed on close. Browser books stay on the shelf.
       if (rt.shelf?.kind === 'browser_storage') {
         await h.refreshShelfState();
         forgetTutorialBookIfGone(closedBrowserDocId, wasTutorialBookOpen);
@@ -629,36 +724,11 @@ export function createProjectLifecycleSlice(
     },
 
     requestCloseProject: () => {
-      const s = get();
-      if (!s.structure) return;
-      if (hasUnsavedWork()) {
-        rt.pendingReplace = async () => {
-          const discardDocId = deps.browserDraftStore.getActiveDocId() ?? get().activeShelfDocId;
-          // Cancel any pending autosave and revert/remove the draft while this tab still holds its lock,
-          // so no peer tab can observe discarded edits before closeProject releases the lock.
-          if (rt.draftTimer !== null) {
-            globalThis.clearTimeout(rt.draftTimer);
-            rt.draftTimer = null;
-          }
-          rt.draftPendingReschedule = null;
-          rt.draftWriteSeq += 1;
-          if (discardDocId && rt.shelf?.kind === 'browser_storage') {
-            await discardUnsavedWithNotice(discardDocId);
-            set((cur) => ({
-              recoveredDraft: cur.recoveredDraft?.id === discardDocId ? null : cur.recoveredDraft,
-            }));
-          }
-          await get().closeProject();
-        };
-        set({
-          pendingReplace: {
-            kind: 'close',
-            title: s.structure.title || deps.i18n.t('app.untitled'),
-          },
-        });
-        return;
-      }
-      void get().closeProject();
+      if (!get().structure) return;
+      void guardReplaceOrRun(undefined, async () => {
+        await get().closeProject();
+        return true;
+      });
     },
 
     confirmPendingReplace: async () => {
@@ -1154,78 +1224,12 @@ export function createProjectLifecycleSlice(
     },
 
     startTutorial: async () => {
-      set({
-        ...closeProjectDialogsPatch(),
-        settingsOpen: false,
-      });
-      // One busy span covers download + import so the canvas card does not blink between them.
-      await h.withBusy(
-        deps.i18n.t('busy.tutorial'),
-        async () => {
-          let file: File;
-          try {
-            file = await deps.fetchTutorialFile();
-          } catch (err) {
-            h.reportProblem(
-              err,
-              deps.i18n.t('busy.tutorial'),
-              deps.i18n.t('tour.loadFailed'),
-            );
-            return;
-          }
-          const replacedTutorialId = get().tutorialProgress?.bookId || null;
-          const previousDocId =
-            get().structure && hasUnsavedWork()
-              ? (deps.browserDraftStore.getActiveDocId() ?? get().activeShelfDocId)
-              : null;
-          const discardToken = previousDocId ? { docId: previousDocId } : null;
-          if (discardToken) rt.pendingDiscard = discardToken;
-          // Only cancel in-flight work and bump projectGen once the tutorial bytes are ready
-          // to import, so a failed download leaves the currently open book intact.
-          rt.imposeSeq += 1;
-          if (rt.imposeTimer !== null) {
-            globalThis.clearTimeout(rt.imposeTimer);
-            rt.imposeTimer = null;
-          }
-          rt.pendingPreviewRefresh = false;
-          rt.pendingReimpose = false;
-          set((s) => ({
-            ...closeProjectDialogsPatch(),
-            settingsOpen: false,
-            projectGen: s.projectGen + 1,
-          }));
-          // switchCanvasView also leaves the Impose tab before import so ImposedSheetView
-          // cannot trigger a competing auto-impose while the tutorial book loads.
-          get().switchCanvasView('spread', { syncPosition: false });
-          try {
-            if (await importManuscriptDirect(file, 'tutorial')) {
-              set((s) => ({
-                canvasView: 'spread',
-                tutorialRunId: s.tutorialRunId + 1,
-                tutorialStep: 0,
-                tutorialBookOpen: true,
-              }));
-              // A Save to Library during the load already moved the book to its library id.
-              const savedToLibrary = rt.shelf?.kind === 'local_bookshelf' ? rt.savedShelfId : null;
-              const bookId = savedToLibrary ?? get().activeShelfDocId ?? '';
-              commitTutorialProgress(deps.localStorage, set, {
-                v: 1,
-                bookId,
-                step: 1,
-                total: TUTORIAL_STEP_COUNT,
-                status: 'active',
-                updatedAt: Date.now(),
-              });
-              if (replacedTutorialId && replacedTutorialId !== bookId) {
-                await removeReplacedTutorialBook(replacedTutorialId);
-              }
-            }
-          } finally {
-            if (discardToken && rt.pendingDiscard === discardToken) rt.pendingDiscard = null;
-          }
-        },
-        'structural',
-      );
+      set({ ...closeProjectDialogsPatch(), settingsOpen: false });
+      if (h.browserAutosaves()) {
+        await guardReplaceOrRun(deps.i18n.t('bookshelf.tutorialTitle'), launchTutorial);
+      } else {
+        await launchTutorial();
+      }
     },
 
     resumeTutorial: async () => {
@@ -1263,8 +1267,8 @@ export function createProjectLifecycleSlice(
     },
 
     requestTutorial: () => {
-      // A fresh tutorial replaces the open book and the earlier tutorial book, so either asks first.
-      if (get().structure || get().tutorialProgress?.bookId) {
+      // Replacing the sample is deliberate. Ordinary browser books stay on the shelf.
+      if ((get().structure && !h.browserAutosaves()) || get().tutorialProgress?.bookId) {
         get().setTutorialConfirmOpen(true);
       } else {
         void get().startTutorial();

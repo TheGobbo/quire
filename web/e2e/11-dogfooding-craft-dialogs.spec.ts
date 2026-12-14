@@ -432,7 +432,7 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
 
   test('natural-DPI cap survives Width % lowering, low-res Title artwork warns everywhere, and pre-compile/TOC estimates match compiled counts', async ({
     page,
-  }) => {
+  }, testInfo) => {
     await openStudio(page, { width: 1280, height: 800 });
     await importEpubFromWelcome(
       page,
@@ -512,7 +512,7 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
     // 3. Bundled sample book: pre-compile counts (~32 pp, no blanks), Signatures Map estimate cue,
     //    and Book Options TOC (~5, ~9, ~13) match compiled output exactly.
     await page.getByTestId('btn-close-book-home').click();
-    await page.getByTestId('confirm-close-book').click();
+    if (testInfo.project.name === 'local-native') await page.getByTestId('confirm-close-book').click();
     await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
     await importEpubFromWelcome(
       page,

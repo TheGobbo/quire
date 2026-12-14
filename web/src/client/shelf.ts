@@ -35,7 +35,7 @@ export type ShelfSaveResult =
   | { kind: 'error'; error?: unknown };
 
 export type ShelfReadResult =
-  | { kind: 'ok'; id: string; title: string; bytes: Uint8Array; hasUnsavedSnapshot?: boolean }
+  | { kind: 'ok'; id: string; title: string; bytes: Uint8Array }
   | { kind: 'missing' }
   | { kind: 'corrupt' }
   | { kind: 'unsupported' }
@@ -47,7 +47,6 @@ export type ShelfOpenResult =
       id: string;
       report: StructureReport;
       copiedFrom?: string;
-      hasUnsavedSnapshot?: boolean;
     }
   | { kind: 'locked_by_other_tab' }
   | { kind: 'unavailable' }

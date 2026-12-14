@@ -1,5 +1,6 @@
 import {
-  BookMarked,
+  ChevronDown,
+  ChevronUp,
   Copy,
   Download,
   FolderOpen,
@@ -8,13 +9,24 @@ import {
   Save,
   Trash2,
 } from '@/ui/icons';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { formatShelfSize, resolveShelfUsage, type ShelfEntry } from '@/client/shelf';
 import styles from '@/components/studio.module.css';
 import { useDirtyGuard, useDirtyState } from '@/features/useDirtyGuard';
+import { type ShelfOrder, useShelfOrder } from '@/features/useShelfOrder';
 import { type Translate, useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
-import { QBadge, QButton, QDialog, QInput, QSectionHeading } from '@/ui';
+import {
+  QBadge,
+  QButton,
+  QDialog,
+  QInput,
+  QSectionHeading,
+  QSegmentedControl,
+  scrollElementIntoContainer,
+  usePhoneLayout,
+} from '@/ui';
+import shelfStyles from './BookshelfDialog.module.css';
 
 /** Locale and time zone for checkpoint times. Both default to the viewer's own. */
 export interface CheckpointTimeOptions {
@@ -90,6 +102,54 @@ export function formatCheckpointLabels(
 
 const wrapRow = { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6 } as const;
 
+function MoveBook({
+  title, index, count, move,
+}: {
+  title: string;
+  index: number;
+  count: number;
+  move: (index: number, by: -1 | 1) => boolean;
+}) {
+  const { t } = useI18n();
+  const controls = useRef<HTMLDivElement>(null);
+  const moving = useRef<-1 | 1 | null>(null);
+  const shift = (by: -1 | 1) => {
+    if (move(index, by)) moving.current = by;
+  };
+  // Follow the same book when a keyed row moves in the DOM, even across a scroll boundary.
+  useLayoutEffect(() => {
+    const by = moving.current;
+    moving.current = null;
+    if (by === null || !controls.current) return;
+    controls.current.querySelectorAll('button')[by === -1 ? 0 : 1]?.focus({ preventScroll: true });
+    scrollElementIntoContainer(controls.current);
+  }, [index]);
+  return (
+    <div ref={controls} className={shelfStyles.moves}>
+      <QButton
+        variant="ghost"
+        size="xs"
+        icon={<ChevronUp size={14} />}
+        ariaLabel={t('combine.moveUpAria', { name: title })}
+        title={t('pageDesign.moveEarlier')}
+        disabled={index === 0}
+        testId={`shelf-move-up-${index}`}
+        onClick={() => shift(-1)}
+      />
+      <QButton
+        variant="ghost"
+        size="xs"
+        icon={<ChevronDown size={14} />}
+        ariaLabel={t('combine.moveDownAria', { name: title })}
+        title={t('pageDesign.moveLater')}
+        disabled={index === count - 1}
+        testId={`shelf-move-down-${index}`}
+        onClick={() => shift(1)}
+      />
+    </div>
+  );
+}
+
 export function BookshelfDialog() {
   const { t, tp, locale, formatDate, formatNumber } = useI18n();
   const {
@@ -130,7 +190,9 @@ export function BookshelfDialog() {
     setLabelText(next);
     setLabelDirty(next.trim().length > 0);
   };
+  const phone = usePhoneLayout();
   const isLocalBookshelf = runtime?.capabilities.bookshelf ?? false;
+  const { ordered, mode, setMode, move } = useShelfOrder(bookshelf, isLocalBookshelf);
   const dirtyGuard = useDirtyGuard(
     isLocalBookshelf && labelDirty,
     () => setLabel(''),
@@ -151,6 +213,8 @@ export function BookshelfDialog() {
     try {
       const ok = await saveToBookshelf(undefined, isLocalBookshelf ? label.trim() || undefined : undefined);
       if (ok && isLocalBookshelf) setLabel('');
+      // Only an explicit save may trigger the browser's storage permission prompt.
+      if (ok && !isLocalBookshelf) void navigator.storage?.persist?.().catch(() => false);
     } finally {
       savingRef.current = false;
       setSaving(false);
@@ -272,8 +336,21 @@ export function BookshelfDialog() {
                 {t(isLocalBookshelf ? 'bookshelf.empty' : 'bookshelf.browserEmpty')}
               </div>
             ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                {bookshelf.map((entry) => {
+              <div className={shelfStyles.list}>
+                {ordered.length > 1 && (
+                  <div className={shelfStyles.order}>
+                    <QSegmentedControl<ShelfOrder>
+                      ariaLabel={t('bookshelf.order')}
+                      value={mode}
+                      onChange={setMode}
+                      options={[
+                        { value: 'recent', label: t('bookshelf.recent'), testId: 'shelf-order-recent' },
+                        { value: 'custom', label: t('bookshelf.custom'), testId: 'shelf-order-custom' },
+                      ]}
+                    />
+                  </div>
+                )}
+                {ordered.map((entry, index) => {
                   const isThisTab = !isLocalBookshelf && entry.lockState === 'this_tab';
                   const lockedOther = !isLocalBookshelf && entry.lockState === 'other_tab';
                   const openLabel = isLocalBookshelf
@@ -281,29 +358,55 @@ export function BookshelfDialog() {
                     : lockedOther
                       ? t('bookshelf.openCopy')
                       : t('common.open');
+                  const compactDownload = phone && (isLocalBookshelf || lockedOther);
                   const deleteAgent = t(
                     isLocalBookshelf ? 'bookshelf.deleteConfirmAgent' : 'bookshelf.browserDeleteConfirmAgent',
                     { title: entry.title },
                   );
                   return (
-                    <div key={entry.id} className={styles.blockCard} data-testid={`bookshelf-entry-${entry.id}`}>
+                    <div key={entry.id} className={`${styles.blockCard} ${shelfStyles.entry}`} data-testid={`bookshelf-entry-${entry.id}`}>
                       <div className={styles.blockCardHeader}>
-                        <div style={{ ...wrapRow, minWidth: 0 }}>
-                          <QSectionHeading icon={<BookMarked size={15} />}>{entry.title}</QSectionHeading>
-                          {entry.sourceKind === 'pdf' && <QBadge tone="accent">PDF</QBadge>}
-                          {isLocalBookshelf && <QBadge tone="neutral">{entry.id}</QBadge>}
-                          {isThisTab && (
-                            <QBadge tone="accent" testId={`bookshelf-this-tab-${entry.id}`}>
-                              {t('bookshelf.thisTab')}
-                            </QBadge>
-                          )}
-                          {lockedOther && (
-                            <QBadge tone="warn" testId={`bookshelf-other-tab-${entry.id}`}>
-                              {t('bookshelf.openInAnotherTab')}
-                            </QBadge>
+                        <div className={shelfStyles.book}>
+                          <div className={shelfStyles.details}>
+                            <div style={{ ...wrapRow, minWidth: 0 }}>
+                              <QSectionHeading>{entry.title}</QSectionHeading>
+                              {entry.sourceKind === 'pdf' && <QBadge tone="accent">PDF</QBadge>}
+                              {isLocalBookshelf && <QBadge tone="neutral">{entry.id}</QBadge>}
+                              {isThisTab && (
+                                <QBadge tone="accent" testId={`bookshelf-this-tab-${entry.id}`}>
+                                  {t('bookshelf.thisTab')}
+                                </QBadge>
+                              )}
+                              {lockedOther && (
+                                <QBadge tone="warn" testId={`bookshelf-other-tab-${entry.id}`}>
+                                  {t('bookshelf.openInAnotherTab')}
+                                </QBadge>
+                              )}
+                            </div>
+                            <div className={shelfStyles.meta}>
+                              {isLocalBookshelf && (
+                                <>
+                                  {entry.authors?.join(', ') || t('bookshelf.unknownAuthor')} ·{' '}
+                                  {entry.sourceKind === 'pdf'
+                                    ? t('bookshelf.pdfPages', { pages: formatNumber(entry.pageCount ?? 0, 0) })
+                                    : t('bookshelf.epubSummary', {
+                                        volumes: entry.volumeCount ?? 0,
+                                        words: formatNumber(entry.totalWords ?? 0, 0),
+                                      })}{' '}
+                                  ·{' '}
+                                </>
+                              )}
+                              <span data-testid={`bookshelf-size-${entry.id}`}>
+                                {formatShelfSize(entry.sizeBytes, t, formatNumber)}
+                              </span>{' '}
+                              · {formatDate(entry.savedAtUnix)}
+                            </div>
+                          </div>
+                          {mode === 'custom' && ordered.length > 1 && (
+                            <MoveBook title={entry.title} index={index} count={ordered.length} move={move} />
                           )}
                         </div>
-                        <div style={wrapRow}>
+                        <div className={shelfStyles.actions}>
                           <QButton
                             variant="secondary"
                             size="xs"
@@ -322,9 +425,11 @@ export function BookshelfDialog() {
                             size="xs"
                             icon={<Download size={13} />}
                             testId={`bookshelf-download-${entry.id}`}
+                            ariaLabel={t('bookshelf.downloadQuire')}
+                            title={compactDownload ? t('bookshelf.downloadQuire') : undefined}
                             onClick={() => void downloadFromBookshelf(entry.id)}
                           >
-                            {t('bookshelf.downloadQuire')}
+                            {!compactDownload && t('bookshelf.downloadQuire')}
                           </QButton>
                           {/* Ghost: Save is this view's one filled button; carmine is the confirmation's. */}
                           <QButton
@@ -333,32 +438,14 @@ export function BookshelfDialog() {
                             icon={<Trash2 size={13} />}
                             testId={`bookshelf-delete-${entry.id}`}
                             disabled={lockedOther}
-                            title={lockedOther ? t('bookshelf.deleteDisabledOtherTab') : undefined}
+                            ariaLabel={t('common.delete')}
+                            title={lockedOther ? t('bookshelf.deleteDisabledOtherTab') : phone ? t('common.delete') : undefined}
                             agentConfirm={deleteAgent}
                             onClick={() => setPendingDelete(entry)}
                           >
-                            {t('common.delete')}
+                            {!phone && t('common.delete')}
                           </QButton>
                         </div>
-                      </div>
-
-                      <div style={{ fontSize: 'var(--q-text-xs)', color: 'var(--q-ink-secondary)' }}>
-                        {isLocalBookshelf && (
-                          <>
-                            {entry.authors?.join(', ') || t('bookshelf.unknownAuthor')} ·{' '}
-                            {entry.sourceKind === 'pdf'
-                              ? t('bookshelf.pdfPages', { pages: formatNumber(entry.pageCount ?? 0, 0) })
-                              : t('bookshelf.epubSummary', {
-                                  volumes: entry.volumeCount ?? 0,
-                                  words: formatNumber(entry.totalWords ?? 0, 0),
-                                })}{' '}
-                            ·{' '}
-                          </>
-                        )}
-                        <span data-testid={`bookshelf-size-${entry.id}`}>
-                          {formatShelfSize(entry.sizeBytes, t, formatNumber)}
-                        </span>{' '}
-                        · {formatDate(entry.savedAtUnix)}
                       </div>
 
                       {entry.checkpoints.length > 0 && (() => {

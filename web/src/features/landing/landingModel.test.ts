@@ -53,7 +53,9 @@ describe('deriveLanding tutorial', () => {
     const m = deriveLanding(input({ entries: entries(3), progress: progress('active', 'b2') }));
     expect(m.tutorial).toBe('active');
     expect(ids(m)).toEqual(['b1', 'b3']);
-    expect(m.head).toEqual({ formatGuide: false, tutorial: false, manage: false });
+    expect(m.head).toEqual({ formatGuide: false, tutorial: false, manage: true });
+    const alone = deriveLanding(input({ entries: entries(1), progress: progress('active', 'b1') }));
+    expect(alone.head.manage).toBe(false);
   });
 
   it('keeps showing the card when the tutorial book is not on the shelf', () => {

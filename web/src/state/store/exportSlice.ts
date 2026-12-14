@@ -40,18 +40,25 @@ export function createExportSlice(
 ): ExportSliceActions {
   return {
     exportArchive: async () => {
+      const gen = get().projectGen;
+      const pending = h.pendingBookWrites();
+      if (pending) await pending;
       // Save what the user sees: queued settings patches reach the engine before the archive is cut.
       await h.waitForPendingPatches();
+      if (get().projectGen !== gen) return false;
       const revAtStart = rt.editRevision;
       const depthAtStart = get().structure?.undo_depth ?? 0;
-      await h.runAction(
+      const downloaded = await h.runAction(
         async (client) => {
           const exported = await client.exportProjectArchiveWithReport();
+          if (get().projectGen !== gen || rt.disposed) return false;
           const fname = slugFile(get().structure?.title ?? 'project', 'project.quire');
           deps.triggerDownload(exported.bytes, fname, 'application/octet-stream');
-          // The downloaded file is at least as new as any shelf copy, so that copy can go.
-          rt.savedShelfId = null;
-          h.markSaved(revAtStart, depthAtStart);
+          // A .quire download does not replace the browser's working copy.
+          if (!h.browserAutosaves()) {
+            rt.savedShelfId = null;
+            h.markSaved(revAtStart, depthAtStart);
+          }
           const notes = exported.structured_warnings
             .filter((w) => !isInformationalWarning(w))
             .map((w) => formatStructuredWarning(w, deps.i18n));
@@ -66,10 +73,12 @@ export function createExportSlice(
           } else {
             h.pushToast('ok', deps.i18n.t('toast.exportedArchive', { filename: fname }));
           }
+          return true;
         },
         deps.i18n.t('busy.exportArchive'),
         'structural',
       );
+      return downloaded === true;
     },
 
     exportManuscript: async (args: ExportManuscriptInput): Promise<ManuscriptExportReport | null> => {

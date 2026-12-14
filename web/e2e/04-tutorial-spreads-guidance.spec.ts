@@ -323,7 +323,7 @@ async function expectSoloPageFramedWhileZooming(page: Page, stageId: string, pag
 test.describe('Tutorial on the real engine, fitted spreads, command palette & UX polish', () => {
   test('the tutorial walks the sample book to a print-ready PDF: the ring hops control to control, rows tick in order, each completed step opens the next, and Escape never ends it', async ({
     page,
-  }) => {
+  }, testInfo) => {
     test.setTimeout(240_000);
     await openTutorialBook(page, { width: 1366, height: 768 });
     const studio = page.locator('[data-quire-studio]');
@@ -627,10 +627,12 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
 
     await page.getByTestId('ribbon-tab-file').click();
     await page.getByTestId('ribbon-close-book').click();
-    const confirmClose = page.getByTestId('confirm-close-book');
     const shell = page.getByTestId('welcome-dropzone');
-    await expect(shell.or(confirmClose)).toBeVisible();
-    if (await confirmClose.isVisible()) await confirmClose.click();
+    if (testInfo.project.name === 'local-native') {
+      const confirmClose = page.getByTestId('confirm-close-book');
+      await expect(shell.or(confirmClose)).toBeVisible();
+      if (await confirmClose.isVisible()) await confirmClose.click();
+    }
     await expect(shell).toHaveAttribute('data-landing-state', 'shelf');
     await expect(page.getByTestId('welcome-tutorial-card')).toHaveCount(0);
     await expect(page.getByTestId('welcome-tutorial-replay')).toBeVisible();
@@ -795,7 +797,9 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     expect(progress).toMatchObject({ status: 'done', step: TUTORIAL_STEP_COUNT, total: TUTORIAL_STEP_COUNT });
   });
 
-  test('Open File on the finish card ends the tutorial and uses the same picker as the ribbon', async ({ page }) => {
+  test('Open File on the finish card ends the tutorial and uses the same picker as the ribbon', async ({
+    page,
+  }, testInfo) => {
     test.setTimeout(180_000);
     await openTutorialBook(page, { width: 1366, height: 768 });
     await jumpToStep(page, TUTORIAL_STEP_COUNT);
@@ -818,10 +822,12 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
       mimeType: 'application/epub+zip',
       buffer: buildSampleEpub({ title: 'After the Tutorial', chapters: 2, paragraphsPerChapter: 3 }),
     });
-    const replace = page.getByTestId('confirm-replace-book');
     const imported = page.getByTestId('project-title').filter({ hasText: 'After the Tutorial' });
-    await expect(imported.or(replace)).toBeVisible({ timeout: 30_000 });
-    if (await replace.isVisible()) await replace.click();
+    if (testInfo.project.name === 'local-native') {
+      const replace = page.getByTestId('confirm-replace-book');
+      await expect(imported.or(replace)).toBeVisible({ timeout: 30_000 });
+      if (await replace.isVisible()) await replace.click();
+    }
     await expect(imported).toBeVisible({ timeout: 30_000 });
     await expect(page.getByTestId('btn-tutorial')).toHaveCount(0);
   });

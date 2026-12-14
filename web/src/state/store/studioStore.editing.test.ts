@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
+import { createBrowserDraftStore } from '@/client/draftStore';
+import { createVirtualBrowser } from '@/client/testBrowserStorage';
 import { QuireError, type HistoryScope } from '@/client/types';
 import { createStudioStore } from './createStudioStore';
+import type { StudioStore } from './types';
 import { BASE_SIGNATURE_PLAN, makeTestVolumeSettings, TEST_CONTRACT_BOUNDS } from './testFixtures';
 import {
   createMockClient,
@@ -675,6 +678,81 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     expect(store.getState().activeChapter?.blocks.length).toBe(5);
 
     handle.dispose();
+  });
+
+  const saveParagraph = async (s: StudioStore) => {
+    expect(await s.editBlock(1, 0, 'Applied')).toMatchObject({ changed: true });
+  };
+  const edits: Array<{
+    action: string;
+    refresh: 'readChapter' | 'inspectStructure' | 'inspectImages' | 'getVolumeSettings';
+    apply: (s: StudioStore) => Promise<unknown>;
+  }> = [
+    { action: 'editing a block', refresh: 'readChapter', apply: saveParagraph },
+    { action: 'editing a block', refresh: 'inspectStructure', apply: saveParagraph },
+    { action: 'editing a block', refresh: 'getVolumeSettings', apply: saveParagraph },
+    { action: 'deleting a block', refresh: 'readChapter', apply: (s) => s.deleteBlock(1, 0) },
+    { action: 'deleting blocks', refresh: 'readChapter', apply: (s) => s.deleteBlocks(1, [0, 1]) },
+    {
+      action: 'changing a caption',
+      refresh: 'readChapter',
+      apply: (s) => s.configureImage('art', { caption_override: 'New caption' }),
+    },
+    {
+      action: 'changing the image width',
+      refresh: 'inspectImages',
+      apply: (s) => s.configureImage('art', { width_percent: 80 }),
+    },
+    {
+      action: 'replacing an image',
+      refresh: 'getVolumeSettings',
+      apply: (s) => s.replaceBookAsset('art', makeFile('art.png', [137, 80, 78, 71])),
+    },
+    {
+      action: 'replacing several images',
+      refresh: 'inspectStructure',
+      apply: (s) => s.applyBookAssetBatch('batch'),
+    },
+  ];
+
+  it.each(edits)('Home keeps the edit when $refresh fails after $action', async ({ apply, refresh }) => {
+    const client = createMockClient();
+    client.info.capabilities.draftRecovery = true;
+    const browserDraftStore = createBrowserDraftStore(createVirtualBrowser().tabEnv('editor'));
+    const handle = createStudioStore({
+      createClient: async () => client,
+      browserDraftStore,
+      localStorage: null,
+      sessionStorage: null,
+    });
+    const state = handle.store.getState;
+    try {
+      await state().connectClient();
+      await state().importManuscript(makeFile('images.epub', [0x50, 0x4b, 0x03, 0x04]));
+      await state().compileActiveVolume();
+      expect(await handle.flushBrowserSave()).toBe(true);
+      const id = state().activeShelfDocId!;
+      const edited = new Uint8Array([4, 5, 6]);
+      vi.mocked(client.exportProjectArchive).mockResolvedValue(edited);
+      vi.mocked(client.applyBookAssetBatch).mockResolvedValue({
+        replaced_count: 2,
+        replaced_asset_ids: ['art', 'art2'],
+        diagnostics: [],
+        state_version: 2,
+      });
+      vi.mocked(client[refresh]).mockRejectedValueOnce(new Error('refresh failed'));
+      await apply(state());
+      expect(state().lastError).toBe('refresh failed');
+      expect(state().hasUnsavedChanges).toBe(true);
+      expect(state().browserSave).toBe('pending');
+      expect(state().compiledPdfBytes).toBeNull();
+      state().requestCloseProject();
+      await vi.waitFor(() => expect(state().structure).toBeNull());
+      expect(await browserDraftStore.read(id)).toMatchObject({ kind: 'ok', bytes: edited });
+    } finally {
+      handle.dispose();
+      browserDraftStore.dispose();
+    }
   });
 
   it('guards jumpToBlock, editBlock, and deleteBlock against stale chapter selection races', async () => {

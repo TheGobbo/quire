@@ -100,6 +100,10 @@ export function createConnectionSlice(
           await client.dispose();
           return;
         }
+        rt.assetFailureUnsub?.();
+        rt.assetFailureUnsub = client.onAssetStorageFailure?.(() => {
+          h.pushToast('warn', deps.i18n.t('toast.assetStorageFailed'));
+        }) ?? null;
         rt.fatalUnsub?.();
         rt.fatalUnsub = client.onFatalReset?.(handleFatalWorkerReset) ?? null;
         rt.sessionLostUnsub?.();

@@ -135,7 +135,7 @@ test.describe('Preformatted text keeps its spaces and line breaks', () => {
 test.describe('Book Options code font', () => {
   test('sets the font for preformatted text and is out of reach for a PDF project', async ({
     page,
-  }) => {
+  }, testInfo) => {
     await openStudio(page, { width: 1366, height: 768 });
     await importMarkdown(page);
 
@@ -176,8 +176,8 @@ test.describe('Book Options code font', () => {
       mimeType: 'application/pdf',
       buffer: buildSamplePdf({ pages: 8 }),
     });
-    // Changing the code font dirtied the book. File processing opens the guard asynchronously.
-    await page.getByTestId('confirm-replace-book').click();
+    // Only Local Native needs confirmation to leave the edited book.
+    if (testInfo.project.name === 'local-native') await page.getByTestId('confirm-replace-book').click();
     await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-source-kind', 'pdf');
     await expect(page.getByTestId('ribbon-tab-typeset')).toBeDisabled();
     await expect(page.getByTestId('select-code-font')).toHaveCount(0);

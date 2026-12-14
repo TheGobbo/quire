@@ -1,7 +1,7 @@
 import { humanizeError } from '@/client/humanizeError';
-import { sumShelfBytes } from '@/client/shelf';
 import type { ChapterView, QuireClient, VolumeSettingsView } from '@/client/types';
 import type { ToastNotice } from '@/ui';
+import { createDraftPersistence } from './draftPersistence';
 import {
   applyOptimisticImposition,
   applyOptimisticTypography,
@@ -49,6 +49,7 @@ export interface RuntimeHelpers {
   withStructuralLock: <T>(fn: () => Promise<T>) => Promise<T>;
   whileBooksChange: <T>(fn: () => Promise<T>) => Promise<T>;
   booksSettled: () => Promise<void> | null;
+  pendingBookWrites: () => Promise<void> | null;
   runAction: <T>(
     fn: (client: QuireClient) => Promise<T>,
     busy?: string,
@@ -72,6 +73,9 @@ export interface RuntimeHelpers {
     deletedIndices: number[],
     nextChapter?: ChapterView,
   ) => void;
+  browserAutosaves: () => boolean;
+  flushBrowserSave: () => Promise<boolean>;
+  cancelDraftSnapshot: () => void;
   scheduleDraftSnapshot: (title: string, assetBytes?: number) => void;
   notifyDraftStorageFull: (maxEntries: number, includeManageAction?: boolean) => void;
   refreshShelfState: (opts?: {
@@ -162,6 +166,11 @@ export function createRuntimeHelpers(
     rt.bookChanges === 0 || rt.disposed
       ? null
       : new Promise<void>((resolve) => rt.bookChangeWaiters.push(resolve));
+
+  const pendingBookWrites = (): Promise<void> | null => {
+    if (rt.disposed || (!rt.editorWrites.size && !rt.bookChanges)) return null;
+    return Promise.allSettled([booksSettled(), ...rt.editorWrites]).then(() => pendingBookWrites() ?? undefined);
+  };
 
   const dismissToast = (id: number) => {
     const timer = rt.toastTimers.get(id);
@@ -507,102 +516,6 @@ export function createRuntimeHelpers(
     );
   };
 
-  const scheduleDraftSnapshot = (title: string, assetBytes?: number) => {
-    const client = get().client;
-    if (!client || !client.info.capabilities.draftRecovery || rt.disposed) return;
-    // On Local Native, skip large image-heavy browser IndexedDB snapshots (>= 4 MB) to avoid
-    // downloading multi-megabyte archives over HTTP on every edit (use Local Bookshelf instead).
-    if (client.info.mode === 'local_native' && (assetBytes ?? 0) >= 4 * 1024 * 1024) {
-      return;
-    }
-    if (rt.draftTimer !== null) {
-      globalThis.clearTimeout(rt.draftTimer);
-    }
-    const scheduledGen = get().projectGen;
-    const scheduledDocId = deps.browserDraftStore.getActiveDocId();
-    const delayMs = get().memoryProfile === 'low_memory' ? 5000 : 1400;
-    rt.draftTimer = globalThis.setTimeout(async () => {
-      rt.draftTimer = null;
-      if (rt.disposed || scheduledGen !== get().projectGen) return;
-      if (rt.draftInFlight) {
-        rt.draftPendingReschedule = { gen: scheduledGen, title, assetBytes };
-        return;
-      }
-      rt.draftInFlight = true;
-      rt.draftPendingReschedule = null;
-      const gen = get().projectGen;
-      const writeSeq = rt.draftWriteSeq;
-      const stillCurrent = () =>
-        gen === get().projectGen && !rt.disposed && writeSeq === rt.draftWriteSeq;
-      try {
-        const bytes = await client.exportProjectArchive();
-        // Drop if project changed, an explicit save/delete occurred meanwhile, or active doc switched.
-        if (!stillCurrent()) return;
-        let docId = deps.browserDraftStore.getActiveDocId();
-        if (scheduledDocId && docId && docId !== scheduledDocId) return;
-        if (!docId) {
-          docId = await deps.browserDraftStore.startNewDoc(stillCurrent);
-          if (!docId) return;
-          set({ activeShelfDocId: docId });
-        }
-        const shelfSeqBeforeSave = rt.shelfRefreshSeq;
-        const res = await deps.browserDraftStore.save(
-          docId,
-          title,
-          bytes,
-          get().structure?.source_kind,
-          { autosave: true },
-        );
-        if (!stillCurrent()) return;
-        if (res.kind === 'saved') {
-          rt.draftBlockedByFull = false;
-          rt.shelfCapacityFreed = false;
-          if (rt.shelf?.kind === 'browser_storage') {
-            if (get().shelfUsage !== null && rt.shelfRefreshSeq === shelfSeqBeforeSave) {
-              rt.shelfRefreshSeq += 1;
-              set((s) => {
-                if (s.shelfUsage === null) return s;
-                const nextEntries = [
-                  ...s.bookshelf.filter((e) => e.id !== res.entry.id),
-                  res.entry,
-                ].sort((a, b) => b.savedAtUnix - a.savedAtUnix || a.id.localeCompare(b.id));
-                return {
-                  bookshelf: nextEntries,
-                  shelfUsage: {
-                    ...s.shelfUsage,
-                    count: nextEntries.length,
-                    totalBytes: sumShelfBytes(nextEntries),
-                  },
-                };
-              });
-            } else {
-              await refreshShelfState({ isCancelled: () => gen !== get().projectGen });
-            }
-          }
-        } else if (res.kind === 'full') {
-          rt.draftBlockedByFull = true;
-          if (get().hasUnsavedChanges && rt.draftFullWarnedGen !== gen) {
-            rt.draftFullWarnedGen = gen;
-            notifyDraftStorageFull(res.maxEntries, rt.shelf?.kind === 'browser_storage');
-          }
-        }
-      } catch {
-        // Best-effort draft save (fatal WASM OOMs still surface via onFatalReset).
-      } finally {
-        rt.draftInFlight = false;
-        const takePending = () => {
-          const p = rt.draftPendingReschedule;
-          rt.draftPendingReschedule = null;
-          return p;
-        };
-        const pending = takePending();
-        if (pending && !rt.disposed && pending.gen === get().projectGen) {
-          scheduleDraftSnapshot(pending.title, pending.assetBytes);
-        }
-      }
-    }, delayMs);
-  };
-
   const hasPendingPatches = () => {
     const gen = get().projectGen;
     if (rt.typoInFlightGen === gen || rt.impInFlightGen === gen) return true;
@@ -664,12 +577,13 @@ export function createRuntimeHelpers(
   const isStillActive = (gen: number, volId: number) =>
     get().projectGen === gen && get().activeVolumeId === volId;
 
+  const persistence = createDraftPersistence(set, get, rt, deps, {
+    markSaved, refreshShelfState, notifyDraftStorageFull, pushToast, waitForPendingPatches,
+    hasPendingPatches, pendingBookWrites,
+  });
+
   const clearTimers = () => {
-    if (rt.draftTimer !== null) {
-      globalThis.clearTimeout(rt.draftTimer);
-      rt.draftTimer = null;
-    }
-    rt.draftPendingReschedule = null;
+    persistence.cancelDraftSnapshot();
     if (rt.imposeTimer !== null) {
       globalThis.clearTimeout(rt.imposeTimer);
       rt.imposeTimer = null;
@@ -694,6 +608,7 @@ export function createRuntimeHelpers(
     withStructuralLock,
     whileBooksChange,
     booksSettled,
+    pendingBookWrites,
     runAction,
     pushToast,
     dismissToast,
@@ -705,7 +620,7 @@ export function createRuntimeHelpers(
     syncHistoryDirty,
     clearTextDrafts,
     remapChapterTextDrafts,
-    scheduleDraftSnapshot,
+    ...persistence,
     notifyDraftStorageFull,
     refreshShelfState,
     refreshNativeRecoveryDraft,

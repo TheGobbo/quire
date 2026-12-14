@@ -119,6 +119,8 @@ function StudioLifecycle({ handle }: { handle: StudioStoreHandle }) {
       const s = store.getState();
       if (
         !s.hasUnsavedChanges &&
+        s.browserSave !== 'pending' &&
+        s.browserSave !== 'failed' &&
         Object.keys(s.textDrafts).length === 0 &&
         !handle.hasPendingPatches()
       ) {
@@ -127,8 +129,20 @@ function StudioLifecycle({ handle }: { handle: StudioStoreHandle }) {
       e.preventDefault();
       e.returnValue = '';
     };
+    // Mobile browsers may suspend a background tab without sending beforeunload.
+    const onVisibility = () => {
+      const state = store.getState();
+      if (document.hidden && !state.structuralBusy &&
+        (state.browserSave === 'pending' || handle.hasPendingPatches())) {
+        void handle.flushBrowserSave();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('beforeunload', onBeforeUnload);
-    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('beforeunload', onBeforeUnload);
+    };
   }, [hasStructure, handle, store]);
 
   // ?tutorial=1 opens the tutorial: an active one resumes at its step, otherwise it starts, asking

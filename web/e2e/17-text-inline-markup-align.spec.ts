@@ -289,10 +289,6 @@ test.describe('Text View Inline Formatting, Canonical Markup & Block Alignment',
 
     // Close and reload the saved .quire archive to verify markup + alignment persistence.
     await page.getByTestId('ribbon-close-book').click();
-    const confirmClose = page.getByTestId('replace-book-confirm');
-    if (await confirmClose.isVisible().catch(() => false)) {
-      await page.getByTestId('confirm-close-book').click();
-    }
     await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
 
     await page.getByTestId('input-import-file').setInputFiles({

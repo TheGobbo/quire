@@ -2,6 +2,7 @@ import { type ReactNode, useRef } from 'react';
 import '@/styles/endpaper.css';
 import { resolveShelfUsage } from '@/client/shelf';
 import { BookFileInput } from '@/features/BookFileInput';
+import { useShelfOrder } from '@/features/useShelfOrder';
 import { useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
 import { QButton } from '@/ui';
@@ -38,8 +39,9 @@ export function StudioLanding({ fileDragActive }: { fileDragActive: boolean }) {
   }));
   const pickerRef = useRef<HTMLInputElement | null>(null);
   const usage = resolveShelfUsage(shelfUsage, bookshelf);
+  const { ordered } = useShelfOrder(bookshelf, native);
   const model = deriveLanding({
-    entries: bookshelf,
+    entries: ordered,
     progress: tutorialProgress,
     recoveredDraft,
     usage,

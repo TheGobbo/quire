@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const browserAssetMocks = vi.hoisted(() => ({
   loadBrowserAssets: vi.fn(async () => []),
-  saveBrowserAsset: vi.fn(async () => undefined),
+  replaceBrowserAssets: vi.fn(async () => true),
   deleteBrowserAsset: vi.fn(async () => undefined),
 }));
 
@@ -21,7 +21,7 @@ interface PostedMessage {
 describe('WasmWorkerQuireClient', () => {
   beforeEach(() => {
     browserAssetMocks.loadBrowserAssets.mockReset().mockResolvedValue([]);
-    browserAssetMocks.saveBrowserAsset.mockReset().mockResolvedValue(undefined);
+    browserAssetMocks.replaceBrowserAssets.mockReset().mockResolvedValue(true);
     browserAssetMocks.deleteBrowserAsset.mockReset().mockResolvedValue(undefined);
   });
 
@@ -921,8 +921,75 @@ describe('WasmWorkerQuireClient font quarantine', () => {
 
   beforeEach(() => {
     browserAssetMocks.loadBrowserAssets.mockReset().mockResolvedValue([]);
-    browserAssetMocks.saveBrowserAsset.mockReset().mockResolvedValue(undefined);
+    browserAssetMocks.replaceBrowserAssets.mockReset().mockResolvedValue(true);
     browserAssetMocks.deleteBrowserAsset.mockReset().mockResolvedValue(undefined);
+  });
+
+  it.each([false, true])('lifts quarantine only when replacement bytes reach storage (stored %s)', async (stored) => {
+    const storage = storageWith({ quarantined: [CRASHY] });
+    vi.stubGlobal('localStorage', storage);
+    installLocks();
+    const fonts = [
+      { filename: 'crashy.ttf', bytes: new Uint8Array([2]) },
+      { filename: 'Bold.otf', bytes: new Uint8Array([3]) },
+    ];
+    browserAssetMocks.replaceBrowserAssets.mockResolvedValue(stored);
+    // A failed replacement leaves the old filename in storage even during a worker rebuild.
+    if (!stored) {
+      browserAssetMocks.loadBrowserAssets.mockResolvedValue([
+        { category: 'fonts', id: CRASHY.name, mime: 'font/ttf', bytes: new Uint8Array([1]) },
+      ] as never);
+    }
+    const sent = installFakeWorker({
+      registerUserFont: () => ({
+        result: {
+          extracted: fonts,
+          filenames: fonts.map((f) => f.filename),
+          families: ['Replacement'],
+          supersededDigests: [D1],
+          replacedNames: [CRASHY.name],
+        },
+      }),
+    });
+    const client = new WasmWorkerQuireClient();
+    const failed = vi.fn();
+    client.onAssetStorageFailure(failed);
+    try {
+      await client.registerUserFont('bundle.zip', new Uint8Array([9]));
+      expect(browserAssetMocks.replaceBrowserAssets).toHaveBeenCalledExactlyOnceWith('fonts', [
+        { id: 'crashy.ttf', mime: 'font/ttf', bytes: fonts[0].bytes },
+        { id: 'Bold.otf', mime: 'font/otf', bytes: fonts[1].bytes },
+      ], [CRASHY.name]);
+      expect(browserAssetMocks.deleteBrowserAsset).not.toHaveBeenCalled();
+      expect(failed).toHaveBeenCalledTimes(stored ? 0 : 1);
+      expect(storedState(storage).quarantined ?? []).toEqual(stored ? [] : [CRASHY]);
+      expect(sent.find((m) => m.method === 'rebuildUserFonts')?.args[0]).toEqual(
+        fonts.map(({ filename, bytes }) => ({ id: filename, bytes })),
+      );
+    } finally {
+      await client.dispose();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('notifies subscribers when craft uploads only reached the worker', async () => {
+    browserAssetMocks.replaceBrowserAssets.mockResolvedValue(false);
+    installFakeWorker({ registerCraftAsset: () => ({ result: { replacedId: 'Rose', mime: 'image/png' } }) });
+    const client = new WasmWorkerQuireClient();
+    const failed = vi.fn();
+    const unsubscribe = client.onAssetStorageFailure(failed);
+    try {
+      const upload = () => client.registerCraftAsset('ornaments', 'rose', 'rose.png', new Uint8Array([5]));
+      await upload();
+      expect(failed).toHaveBeenCalledTimes(1);
+      unsubscribe();
+      await upload();
+      expect(failed).toHaveBeenCalledTimes(1);
+      expect(browserAssetMocks.deleteBrowserAsset).not.toHaveBeenCalled();
+    } finally {
+      await client.dispose();
+      vi.unstubAllGlobals();
+    }
   });
 
   it('promotes the sentinel of a dead tab on init but leaves a live sibling tab in flight', async () => {
@@ -1572,13 +1639,12 @@ describe('WasmWorkerQuireClient font quarantine', () => {
       // Even though the filename says .jpg, IndexedDB persists the core-sniffed image/png MIME.
       const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
       await client.registerCraftAsset('ornaments', 'vine', 'misnamed.jpg', pngBytes, true);
-      expect(browserAssetMocks.saveBrowserAsset).toHaveBeenCalledWith(
+      expect(browserAssetMocks.replaceBrowserAssets).toHaveBeenCalledWith(
         'ornaments',
-        'vine',
-        'image/png',
-        pngBytes,
+        [{ id: 'vine', mime: 'image/png', bytes: pngBytes }],
+        ['OldVine'],
       );
-      expect(browserAssetMocks.deleteBrowserAsset).toHaveBeenCalledWith('ornaments', 'OldVine');
+      expect(browserAssetMocks.deleteBrowserAsset).not.toHaveBeenCalled();
 
       // normalizeFontFilename delegates to the worker without mirroring Rust logic in TS.
       expect(await client.normalizeFontFilename('源ノ明朝.otf', new Uint8Array([0x4f, 0x54, 0x54, 0x4f]))).toBe(

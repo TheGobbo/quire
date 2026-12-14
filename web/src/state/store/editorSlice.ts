@@ -198,6 +198,106 @@ export function createEditorSlice(
     }
   };
 
+  // A read after a committed write can fail independently. Report it and still run
+  // the normal history, snapshot and preview updates for the accepted change.
+  const readAfterWrite = async <T>(gen: number, read: () => Promise<T>): Promise<T | undefined> => {
+    try {
+      return await read();
+    } catch (error) {
+      if (gen === get().projectGen && !rt.disposed) h.reportProblem(error, null);
+      return undefined;
+    }
+  };
+
+  const refreshAfterImageEdit = async (
+    client: QuireClient,
+    gen: number,
+    volId: number,
+    change:
+      | { kind: 'configure'; patch: ImageSpecPatch }
+      | { kind: 'replace' | 'batch'; prevUndoDepth: number },
+  ) => {
+    if (gen !== get().projectGen) return false;
+    const [images, report, settings] = await Promise.all([
+      readAfterWrite(gen, () => client.inspectImages(volId)),
+      readAfterWrite(gen, () => client.inspectStructure(0, get().treeLimit)),
+      change.kind === 'configure'
+        ? undefined
+        : readAfterWrite(gen, () => client.getVolumeSettings(volId)),
+    ]);
+    if (gen !== get().projectGen) return false;
+    if (!report || (change.kind !== 'configure' && report.undo_depth !== change.prevUndoDepth + 1)) {
+      rt.savedUndoDepth = null;
+    }
+    const sameVol = get().activeVolumeId === volId;
+    set((s) => ({
+      ...(report ? structureSlicePatch(report) : {}),
+      ...(sameVol && images ? { images } : {}),
+      ...(sameVol && settings ? { volumeSettings: h.withQueuedOptimistic(volId, settings) } : {}),
+      ...(change.kind === 'configure' ? {} : { assetVersion: s.assetVersion + 1 }),
+      ...(change.kind === 'batch' ? { dryRunSummary: null } : {}),
+    }));
+    h.markUnsaved();
+    const { structure } = get();
+    if (structure) h.scheduleDraftSnapshot(structure.title, structure.asset_bytes);
+
+    if (
+      change.kind === 'configure' &&
+      (change.patch.caption_override !== undefined || change.patch.occurrence_caption_overrides !== undefined)
+    ) {
+      await readAfterWrite(gen, () => refreshLoadedChapter(client));
+    }
+    if (gen !== get().projectGen) return false;
+    const s = get();
+    if (s.activeVolumeId === volId) {
+      const defer = s.activeModal?.kind === 'images';
+      if (defer) rt.pendingPreviewRefresh = true;
+      await internals.invalidateCompiled(!defer, volId, s.selectedNodeId);
+    }
+    return gen === get().projectGen;
+  };
+
+  const refreshAfterDeletion = async (
+    client: QuireClient,
+    gen: number,
+    initialSelectedNodeId: number | null,
+    nodeId: number,
+    indices: number[],
+  ) => {
+    if (gen !== get().projectGen) return;
+    const isStillViewingNode = () =>
+      get().selectedNodeId === nodeId ||
+      (get().activeChapter?.node_id === nodeId && get().selectedNodeId === initialSelectedNodeId);
+    const loaded = get().activeChapter;
+    const count = loaded?.node_id === nodeId ? Math.max(80, loaded.blocks.length) : 80;
+    const chapter = isStillViewingNode()
+      ? await readAfterWrite(gen, () => readChapterBlocks(client, nodeId, count))
+      : undefined;
+    if (gen !== get().projectGen) return;
+    h.remapChapterTextDrafts(nodeId, indices, isStillViewingNode() ? chapter : undefined);
+    await internals.refreshStructureAndSettings();
+    if (gen !== get().projectGen) return;
+    await internals.invalidateCompiled(true, get().activeVolumeId, get().selectedNodeId);
+    if (gen !== get().projectGen) return;
+    const cur = get();
+    if (cur.rightToolPanel !== null || cur.editFindBarOpen) {
+      if (cur.editTool.skippedKeys.length > 0 && indices.length > 0) {
+        const { nextSkipped, prunedCount } = pruneSkippedKeysFromBlockIndex(
+          cur.editTool.skippedKeys,
+          nodeId,
+          Math.min(...indices),
+        );
+        if (prunedCount > 0) {
+          cur.patchEditTool({
+            skippedKeys: nextSkipped,
+            skipsResetChapter: cur.structure ? findNodeDisplayTitle(cur.structure.tree, nodeId) : null,
+          });
+        }
+      }
+      cur.triggerEditToolRescan(nodeId);
+    }
+  };
+
   const hasConflictingTextDrafts = (direction: 'undo' | 'redo'): boolean => {
     const struct = get().structure;
     const scope = direction === 'undo' ? struct?.undo_scope : struct?.redo_scope;
@@ -1182,12 +1282,14 @@ export function createEditorSlice(
         if (isStillViewingNode()) {
           const loadedCount =
             get().activeChapter?.node_id === nodeId ? get().activeChapter!.blocks.length : 80;
-          const ch = await readChapterBlocks(client, nodeId, Math.max(80, loadedCount));
+          const ch = await readAfterWrite(gen, () =>
+            readChapterBlocks(client, nodeId, Math.max(80, loadedCount)),
+          );
           if (gen !== get().projectGen) return res;
-          if (isStillViewingNode()) {
+          if (ch && isStillViewingNode()) {
             selection.refreshInPlace({ expectedGen: gen, chapter: ch });
           }
-          if (opts.newText !== undefined) {
+          if (ch && opts.newText !== undefined) {
             const refreshed = ch.blocks.find((b) => b.index === blockIndex);
             if (refreshed && draftKey in get().textDrafts) {
               rt.textDraftBases.set(draftKey, {
@@ -1200,9 +1302,11 @@ export function createEditorSlice(
           }
         } else if (opts.newText !== undefined) {
           if (draftKey in get().textDrafts) {
-            const single = await client.readChapter(nodeId, blockIndex, 1, STUDIO_READ_CHAPTER_OPTS);
+            const single = await readAfterWrite(gen, () =>
+              client.readChapter(nodeId, blockIndex, 1, STUDIO_READ_CHAPTER_OPTS),
+            );
             if (gen !== get().projectGen) return res;
-            const refreshed = single.blocks.find((b) => b.index === blockIndex);
+            const refreshed = single?.blocks.find((b) => b.index === blockIndex);
             if (refreshed && draftKey in get().textDrafts) {
               rt.textDraftBases.set(draftKey, {
                 text: refreshed.text,
@@ -1215,9 +1319,11 @@ export function createEditorSlice(
             rt.textDraftBases.delete(draftKey);
           }
         }
-        await internals.refreshStructureAndSettings();
+        await readAfterWrite(gen, () => internals.refreshStructureAndSettings());
         if (gen !== get().projectGen) return res;
-        await internals.invalidateCompiled(true, get().activeVolumeId, get().selectedNodeId);
+        // The editor clears the submitted draft on acknowledgement. A slow preview must
+        // not leave the saved paragraph in the discard prompt while the user goes Home.
+        void internals.invalidateCompiled(true, get().activeVolumeId, get().selectedNodeId);
         if (opts.newText !== undefined) {
           const cur = get();
           if (cur.rightToolPanel !== null || cur.editFindBarOpen) {
@@ -1251,104 +1357,18 @@ export function createEditorSlice(
 
     deleteBlock: async (nodeId: number, blockIndex: number) => {
       await h.runAction(async (client) => {
-        const gen = get().projectGen;
-        const initialSelectedNodeId = get().selectedNodeId;
-        const isStillViewingNode = () =>
-          get().selectedNodeId === nodeId ||
-          (get().activeChapter?.node_id === nodeId &&
-            get().selectedNodeId === initialSelectedNodeId);
+        const { projectGen, selectedNodeId } = get();
         await client.deleteBlock(nodeId, blockIndex);
-        if (gen !== get().projectGen) return;
-        if (isStillViewingNode()) {
-          let ch;
-          try {
-            const loadedCount =
-              get().activeChapter?.node_id === nodeId ? get().activeChapter!.blocks.length : 80;
-            ch = await readChapterBlocks(client, nodeId, Math.max(80, loadedCount));
-          } catch (err) {
-            if (gen === get().projectGen) h.remapChapterTextDrafts(nodeId, [blockIndex]);
-            throw err;
-          }
-          if (gen !== get().projectGen) return;
-          h.remapChapterTextDrafts(nodeId, [blockIndex], isStillViewingNode() ? ch : undefined);
-        } else {
-          h.remapChapterTextDrafts(nodeId, [blockIndex]);
-        }
-        await internals.refreshStructureAndSettings();
-        if (gen !== get().projectGen) return;
-        await internals.invalidateCompiled(true, get().activeVolumeId, get().selectedNodeId);
-        const cur = get();
-        if (cur.rightToolPanel !== null || cur.editFindBarOpen) {
-          if (cur.editTool.skippedKeys.length > 0) {
-            const { nextSkipped, prunedCount } = pruneSkippedKeysFromBlockIndex(
-              cur.editTool.skippedKeys,
-              nodeId,
-              blockIndex,
-            );
-            if (prunedCount > 0) {
-              const chapterTitle = cur.structure
-                ? findNodeDisplayTitle(cur.structure.tree, nodeId)
-                : null;
-              cur.patchEditTool({
-                skippedKeys: nextSkipped,
-                skipsResetChapter: chapterTitle,
-              });
-            }
-          }
-          cur.triggerEditToolRescan(nodeId);
-        }
+        await refreshAfterDeletion(client, projectGen, selectedNodeId, nodeId, [blockIndex]);
       });
     },
 
     deleteBlocks: async (nodeId: number, indices: number[]) => {
       await h.runAction(async (client) => {
-        const gen = get().projectGen;
-        const initialSelectedNodeId = get().selectedNodeId;
-        const isStillViewingNode = () =>
-          get().selectedNodeId === nodeId ||
-          (get().activeChapter?.node_id === nodeId &&
-            get().selectedNodeId === initialSelectedNodeId);
+        const { projectGen, selectedNodeId } = get();
         const n = await client.deleteBlocks(nodeId, indices);
-        if (gen !== get().projectGen) return;
-        if (isStillViewingNode()) {
-          let ch;
-          try {
-            const loadedCount =
-              get().activeChapter?.node_id === nodeId ? get().activeChapter!.blocks.length : 80;
-            ch = await readChapterBlocks(client, nodeId, Math.max(80, loadedCount));
-          } catch (err) {
-            if (gen === get().projectGen) h.remapChapterTextDrafts(nodeId, indices);
-            throw err;
-          }
-          if (gen !== get().projectGen) return;
-          h.remapChapterTextDrafts(nodeId, indices, isStillViewingNode() ? ch : undefined);
-        } else {
-          h.remapChapterTextDrafts(nodeId, indices);
-        }
-        await internals.refreshStructureAndSettings();
-        if (gen !== get().projectGen) return;
-        await internals.invalidateCompiled(true, get().activeVolumeId, get().selectedNodeId);
-        const cur = get();
-        if (cur.rightToolPanel !== null || cur.editFindBarOpen) {
-          if (cur.editTool.skippedKeys.length > 0 && indices.length > 0) {
-            const { nextSkipped, prunedCount } = pruneSkippedKeysFromBlockIndex(
-              cur.editTool.skippedKeys,
-              nodeId,
-              Math.min(...indices),
-            );
-            if (prunedCount > 0) {
-              const chapterTitle = cur.structure
-                ? findNodeDisplayTitle(cur.structure.tree, nodeId)
-                : null;
-              cur.patchEditTool({
-                skippedKeys: nextSkipped,
-                skipsResetChapter: chapterTitle,
-              });
-            }
-          }
-          cur.triggerEditToolRescan(nodeId);
-        }
-        h.pushToast('ok', deps.i18n.tp('toast.deletedBlocks', n));
+        await refreshAfterDeletion(client, projectGen, selectedNodeId, nodeId, indices);
+        if (projectGen === get().projectGen) h.pushToast('ok', deps.i18n.tp('toast.deletedBlocks', n));
       });
     },
 
@@ -1463,36 +1483,7 @@ export function createEditorSlice(
         const gen = get().projectGen;
         const volId = get().activeVolumeId;
         await client.configureImage(assetId, patch);
-        if (gen !== get().projectGen) return false;
-        const [imgs, struct] = await Promise.all([
-          client.inspectImages(volId),
-          client.inspectStructure(0, get().treeLimit),
-        ]);
-        if (gen !== get().projectGen) return false;
-        const sameVol = get().activeVolumeId === volId;
-        set({
-          ...(sameVol ? { images: imgs } : {}),
-          ...structureSlicePatch(struct),
-        });
-        if (
-          patch.caption_override !== undefined ||
-          patch.occurrence_caption_overrides !== undefined
-        ) {
-          await refreshLoadedChapter(client);
-        }
-        if (gen !== get().projectGen) return false;
-        h.markUnsaved();
-        const s = get();
-        if (s.activeVolumeId === volId) {
-          if (s.activeModal?.kind === 'images') {
-            rt.pendingPreviewRefresh = true;
-            await internals.invalidateCompiled(false, volId, s.selectedNodeId);
-          } else {
-            await internals.invalidateCompiled(true, volId, s.selectedNodeId);
-          }
-        }
-        h.scheduleDraftSnapshot(struct.title, struct.asset_bytes);
-        return true;
+        return refreshAfterImageEdit(client, gen, volId, { kind: 'configure', patch });
       });
       return ok === true;
     },
@@ -1511,38 +1502,8 @@ export function createEditorSlice(
             file.type || undefined,
             volId,
           );
-          if (gen !== get().projectGen) return updated;
-          const [imgs, struct, settings] = await Promise.all([
-            client.inspectImages(volId),
-            client.inspectStructure(0, get().treeLimit),
-            client.getVolumeSettings(volId),
-          ]);
-          if (gen !== get().projectGen) return updated;
-          if (struct.undo_depth !== prevUndoDepth + 1) {
-            rt.savedUndoDepth = null;
-          }
-          const sameVol = get().activeVolumeId === volId;
-          set((s) => ({
-            ...(sameVol
-              ? {
-                  images: imgs,
-                  volumeSettings: h.withQueuedOptimistic(volId, settings),
-                }
-              : {}),
-            ...structureSlicePatch(struct),
-            assetVersion: s.assetVersion + 1,
-          }));
-          h.markUnsaved();
-          const s = get();
-          if (s.activeVolumeId === volId) {
-            if (s.activeModal?.kind === 'images') {
-              rt.pendingPreviewRefresh = true;
-              await internals.invalidateCompiled(false, volId, s.selectedNodeId);
-            } else {
-              await internals.invalidateCompiled(true, volId, s.selectedNodeId);
-            }
-          }
-          h.scheduleDraftSnapshot(struct.title, struct.asset_bytes);
+          const current = await refreshAfterImageEdit(client, gen, volId, { kind: 'replace', prevUndoDepth });
+          if (!current) return updated;
           h.pushToast('ok', deps.i18n.t('toast.imageReplaced', { name: shortAssetName(assetId) }));
           for (const warn of updated.structured_warnings ?? []) {
             if (warn.detail?.kind === 'undo_budget_exceeded') {
@@ -1610,39 +1571,8 @@ export function createEditorSlice(
             if (err instanceof QuireError) errorCode = err.code;
             throw err;
           }
-          if (gen !== get().projectGen) return applied;
-          const [imgs, struct, settings] = await Promise.all([
-            client.inspectImages(volId),
-            client.inspectStructure(0, get().treeLimit),
-            client.getVolumeSettings(volId),
-          ]);
-          if (gen !== get().projectGen) return applied;
-          if (struct.undo_depth !== prevUndoDepth + 1) {
-            rt.savedUndoDepth = null;
-          }
-          const sameVol = get().activeVolumeId === volId;
-          set((s) => ({
-            ...(sameVol
-              ? {
-                  images: imgs,
-                  volumeSettings: h.withQueuedOptimistic(volId, settings),
-                }
-              : {}),
-            ...structureSlicePatch(struct),
-            assetVersion: s.assetVersion + 1,
-            dryRunSummary: null,
-          }));
-          h.markUnsaved();
-          const s = get();
-          if (s.activeVolumeId === volId) {
-            if (s.activeModal?.kind === 'images') {
-              rt.pendingPreviewRefresh = true;
-              await internals.invalidateCompiled(false, volId, s.selectedNodeId);
-            } else {
-              await internals.invalidateCompiled(true, volId, s.selectedNodeId);
-            }
-          }
-          h.scheduleDraftSnapshot(struct.title, struct.asset_bytes);
+          const current = await refreshAfterImageEdit(client, gen, volId, { kind: 'batch', prevUndoDepth });
+          if (!current) return applied;
           h.pushToast('ok', deps.i18n.tp('toast.imagesReplaced', applied.replaced_count));
           for (const warn of applied.structured_warnings ?? []) {
             if (warn.detail?.kind === 'undo_budget_exceeded') {

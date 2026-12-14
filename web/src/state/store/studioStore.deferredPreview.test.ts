@@ -79,9 +79,32 @@ function gatedPreview(client: QuireClient, gate: Promise<void>): QuireClient['pr
   };
 }
 
-describe('Typeset edits with a visible spread', () => {
+describe('Edits with a visible spread', () => {
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it('acknowledges a saved block while its updated chapter preview is still rendering', async () => {
+    vi.useFakeTimers();
+    const { handle, store, client } = await openBook();
+    const gate = deferred<void>();
+    const preview = vi.mocked(client.previewChapterSvg).mockClear();
+    preview.mockImplementationOnce(gatedPreview(client, gate.promise));
+    const acknowledged = vi.fn();
+    try {
+      void store.getState().editBlock(1, 0, 'Applied text').then(acknowledged);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(preview).toHaveBeenCalledTimes(1);
+      expect(acknowledged).toHaveBeenCalledWith(expect.objectContaining({ changed: true }));
+      expect(store.getState().hasUnsavedChanges).toBe(true);
+      await store.getState().closeProject();
+      gate.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(store.getState().chapterPreview).toBeNull();
+    } finally {
+      gate.resolve();
+      handle.dispose();
+    }
   });
 
   it.each(['changed', 'unchanged', 'refused'])(

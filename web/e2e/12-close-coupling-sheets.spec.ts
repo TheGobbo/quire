@@ -63,7 +63,7 @@ async function expectCleanAudit(page: Page, where: string) {
 test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical Book folders', () => {
   test('the Ribbon exists only with a book; Close Book returns to the empty shell with and without unsaved changes', async ({
     page,
-  }) => {
+  }, testInfo) => {
     await openStudio(page, { width: 1366, height: 860 });
 
     // Before import the empty shell has no Ribbon at all.
@@ -86,29 +86,41 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     await expect(page.getByTestId('btn-close-book-home')).toHaveCount(0);
     await expect(page.getByTestId('ribbon-tab-file')).toHaveCount(0);
 
-    // Unsaved changes: the Quire home button asks first; Cancel keeps the book.
-    await importEpubFromWelcome(page, 'close.epub', SAMPLE_EPUB, 'The Close Book Test');
+    // Browser Storage keeps even a book closed immediately after import.
+    const native = testInfo.project.name === 'local-native';
+    const card = page.locator('[data-testid^="welcome-shelf-open-"]', { hasText: 'The Close Book Test' });
+    if (native) await importEpubFromWelcome(page, 'close.epub', SAMPLE_EPUB, 'The Close Book Test');
+    else await card.click();
     await page.getByTestId('view-mode-edit').click();
     await page.locator('[data-testid^="block-prose-"]').first().click();
     const firstBlock = page.locator('[data-testid^="block-editor-"]').first();
-    await firstBlock.fill((await firstBlock.inputValue()).replace('teh', 'the'));
+    const corrected = (await firstBlock.inputValue()).replace('teh', 'the');
+    await firstBlock.fill(corrected);
     await page.locator('[data-testid^="save-block-"]').first().click();
-    await expect(page.getByTestId('btn-undo')).toBeEnabled();
-
+    // Home in the browser can arrive while Save is still writing the block.
+    if (native) await expect(page.getByTestId('btn-undo')).toBeEnabled();
     await page.getByTestId('btn-close-book-home').click();
-    const confirm = page.getByTestId('replace-book-confirm');
-    await expect(confirm).toBeVisible();
-    await expect(confirm).toContainText('Close current book?');
-    await confirm.getByRole('button', { name: 'Cancel' }).click();
-    await expect(confirm).toBeHidden();
-    await expect(page.getByTestId('project-title')).toHaveText('The Close Book Test');
+    if (native) {
+      const confirm = page.getByTestId('replace-book-confirm');
+      await expect(confirm).toBeVisible();
+      await expect(confirm).toContainText('Close current book?');
+      await confirm.getByRole('button', { name: 'Cancel' }).click();
+      await expect(confirm).toBeHidden();
+      await expect(page.getByTestId('project-title')).toHaveText('The Close Book Test');
 
-    await page.getByTestId('btn-close-book-home').click();
-    await page.getByTestId('confirm-close-book').click();
+      await page.getByTestId('btn-close-book-home').click();
+      await page.getByTestId('confirm-close-book').click();
+    }
     await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
     await expect(page.getByTestId('project-title')).toHaveCount(0);
     await expect(page.getByTestId('btn-close-book-home')).toHaveCount(0);
     await expect(page.getByTestId('ribbon-tab-file')).toHaveCount(0);
+    if (!native) {
+      await card.click();
+      await page.getByTestId('view-mode-edit').click();
+      await page.locator('[data-testid^="block-prose-"]').first().click();
+      await expect(firstBlock).toHaveValue(corrected);
+    }
   });
 
   test('ribbon tabs and the canvas view switcher drive each other, and Sheets waits on the impose card', async ({
