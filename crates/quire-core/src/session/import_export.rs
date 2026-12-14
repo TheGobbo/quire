@@ -36,6 +36,7 @@ use crate::impose::{
     impose_pdf_with_options, inspect_pdf, load_pdf_for_imposition, parse_page_range,
     plan_signatures_for_document, sheet_size_slug,
 };
+use crate::model::layout::BUNDLED_DEFAULT_FONT;
 use crate::model::{AssetId, AssetStore, NodeId, NodeKind, Project, ProjectSource};
 use crate::structure::estimate_volume_pagination;
 use crate::trace::Stopwatch;
@@ -57,7 +58,6 @@ pub struct ArchiveExportResult {
 }
 
 const ARCHIVE_MANIFEST_RESERVE_BYTES: usize = 8 * 1024 * 1024;
-const BUNDLED_DEFAULT_FONT_LOWER: &str = "liberation serif";
 
 /// Returns the supplemental font tier rank encoded in an archive font filename:
 /// - `0`: explicit archive font (including `~sys~*` escaped user files)
@@ -896,7 +896,7 @@ impl QuireSession {
                     .zip(entry.families_display.iter())
                     .filter(|(low, _)| {
                         (!opts.skip_bundled_default_in_system
-                            || low.as_str() != BUNDLED_DEFAULT_FONT_LOWER)
+                            || !low.eq_ignore_ascii_case(BUNDLED_DEFAULT_FONT))
                             && ref_families.contains(*low)
                             && entry.face_variants.iter().any(|(fam, variant, is_var)| {
                                 fam == *low
@@ -999,7 +999,7 @@ impl QuireSession {
                 }
                 if uncovered_matching
                     .iter()
-                    .any(|(low, _)| *low == BUNDLED_DEFAULT_FONT_LOWER)
+                    .any(|(low, _)| low.eq_ignore_ascii_case(BUNDLED_DEFAULT_FONT))
                 {
                     bundled_liberation_serif = true;
                 }
@@ -1097,7 +1097,7 @@ impl QuireSession {
                     );
                     continue;
                 }
-                if fam_lower == BUNDLED_DEFAULT_FONT_LOWER {
+                if fam_lower.eq_ignore_ascii_case(BUNDLED_DEFAULT_FONT) {
                     bundled_liberation_serif = true;
                 }
                 let base_name = bundled_font_filename(font);

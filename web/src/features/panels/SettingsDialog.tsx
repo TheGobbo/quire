@@ -164,6 +164,7 @@ export function SettingsDialog() {
   });
   const [mcpProvider, setMcpProvider] = useState<SettingsMcpProvider>('codex');
   const [themeBusy, setThemeBusy] = useState(false);
+  const [clearingTraces, setClearingTraces] = useState(false);
 
   const [checking, setChecking] = useState(false);
   const [updateState, setUpdateState] = useState<
@@ -301,6 +302,17 @@ export function SettingsDialog() {
     a.click();
     a.remove();
     window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+  };
+
+  const handleClearTraces = async () => {
+    setClearingTraces(true);
+    try {
+      await getTraces(true);
+      cachedTracesRef.current = { ready: true, value: [] };
+      pushToast('ok', t('settings.tracesCleared'));
+    } finally {
+      setClearingTraces(false);
+    }
   };
 
   // Synchronous click handler: always opens within the user gesture so browser popup blockers
@@ -577,7 +589,7 @@ export function SettingsDialog() {
               </details>
             </div>
           ))}
-          <div>
+          <div className={styles.actionsRow}>
             <QButton
               variant="ghost"
               size="xs"
@@ -587,7 +599,33 @@ export function SettingsDialog() {
             >
               {t('settings.clearProblems')}
             </QButton>
+            <QButton
+              variant="ghost"
+              size="xs"
+              icon={<Trash2 size={13} />}
+              disabled={clearingTraces}
+              title={t('settings.clearTracesTip')}
+              testId="settings-clear-traces"
+              onClick={() => void handleClearTraces()}
+            >
+              {t('settings.clearTraces')}
+            </QButton>
           </div>
+        </div>
+      )}
+      {problemLog.length === 0 && (
+        <div className={styles.actionsRow}>
+          <QButton
+            variant="ghost"
+            size="xs"
+            icon={<Trash2 size={13} />}
+            disabled={clearingTraces}
+            title={t('settings.clearTracesTip')}
+            testId="settings-clear-traces"
+            onClick={() => void handleClearTraces()}
+          >
+            {t('settings.clearTraces')}
+          </QButton>
         </div>
       )}
     </>

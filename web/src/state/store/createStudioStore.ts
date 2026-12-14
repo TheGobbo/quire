@@ -24,9 +24,11 @@ import { createLayoutSlice } from './layoutSlice';
 import { createProjectLifecycleSlice } from './projectLifecycleSlice';
 import { createRenderSlice } from './renderSlice';
 import { createRuntimeHelpers } from './runtimeHelpers';
+import { createSelectionController, INITIAL_SELECTION } from './selection';
 import { createStructureSlice } from './structureSlice';
 import type {
   I18nBridge,
+  SliceSet,
   StoreInternals,
   StudioDeps,
   StudioRuntime,
@@ -110,7 +112,6 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
     imposeTimer: null,
     imposeSeq: 0,
     exportRequestSeq: 0,
-    previewReqSeq: 0,
     previewDebounceTimer: null,
     previewInFlight: false,
     previewFollowUp: null,
@@ -125,8 +126,6 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
     impWaiters: [],
     compiledByVol: new Map(),
     historyChain: Promise.resolve(),
-    selectVolumeSeq: 0,
-    selectNodeSeq: 0,
     importSeq: 0,
     spreadNavSeq: 0,
     lastSyncedSpreadSeq: 0,
@@ -151,7 +150,6 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
     structuralBusyStack: [],
     bookChanges: 0,
     bookChangeWaiters: [],
-    waitingBookPickSeq: 0,
     previewBusyStack: [],
     unlabeledStructuralCount: 0,
     fatalUnsub: null,
@@ -165,7 +163,9 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
   let onDocRotatedFn: (newDocId: string) => void = () => {};
 
   const store = createStore<StudioStore>()((set, get) => {
-    const h = createRuntimeHelpers(set, get, rt, deps);
+    const sliceSet: SliceSet = set;
+    const selection = createSelectionController(set, get);
+    const h = createRuntimeHelpers(sliceSet, get, rt, deps, selection);
     clearTimersFn = h.clearTimers;
     clearPendingPatchesFn = h.clearPendingPatches;
     hasPendingPatchesFn = h.hasPendingPatches;
@@ -174,7 +174,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       rt.draftWriteSeq += 1;
       rt.draftBlockedByFull = false;
       rt.draftFullWarnedGen = null;
-      set({ activeShelfDocId: newDocId });
+      sliceSet({ activeShelfDocId: newDocId });
       const st = get().structure;
       if (rt.shelf?.kind === 'browser_storage') {
         rt.savedShelfId = null;
@@ -190,34 +190,34 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
     // Cross-slice internal calls populated synchronously before any action can run.
     const internals = {} as StoreInternals;
 
-    const render = createRenderSlice(set, get, rt, deps, h, internals);
+    const render = createRenderSlice(sliceSet, get, rt, deps, h, internals, selection);
     internals.refreshQuickPreview = render.refreshQuickPreview;
     internals.previewSettled = render.previewSettled;
     internals.scheduleQuickPreview = render.scheduleQuickPreview;
     internals.invalidateCompiled = render.invalidateCompiled;
     internals.scheduleAutoImpose = render.scheduleAutoImpose;
 
-    const project = createProjectLifecycleSlice(set, get, rt, deps, h, internals);
+    const project = createProjectLifecycleSlice(sliceSet, get, rt, deps, h, internals, selection);
     internals.resetWorkspaceState = project.resetWorkspaceState;
     internals.syncAfterProjectLoad = project.syncAfterProjectLoad;
     internals.refreshStructureAndSettings = project.refreshStructureAndSettings;
     internals.enqueueImport = project.enqueueImport;
     internals.guardReplaceOrRun = project.guardReplaceOrRun;
-    const connection = createConnectionSlice(set, get, rt, deps, h, internals);
-    const assets = createAssetsSlice(set, get, rt, deps, h, internals);
-    const bookshelf = createBookshelfSlice(set, get, rt, deps, h, internals);
-    const exports = createExportSlice(set, get, rt, deps, h, internals);
+    const connection = createConnectionSlice(sliceSet, get, rt, deps, h, internals);
+    const assets = createAssetsSlice(sliceSet, get, rt, deps, h, internals);
+    const bookshelf = createBookshelfSlice(sliceSet, get, rt, deps, h, internals);
+    const exports = createExportSlice(sliceSet, get, rt, deps, h, internals);
 
-    const layout = createLayoutSlice(set, get, rt, deps, h, internals);
+    const layout = createLayoutSlice(sliceSet, get, rt, deps, h, internals);
     internals.rollbackVolumeSettings = layout.rollbackVolumeSettings;
 
-    const editor = createEditorSlice(set, get, rt, deps, h, internals);
+    const editor = createEditorSlice(sliceSet, get, rt, deps, h, internals, selection);
     internals.refreshLoadedChapter = editor.refreshLoadedChapter;
     internals.syncReadingPosition = editor.syncReadingPosition;
     internals.openChapterForPage = editor.openChapterForPage;
 
-    const ui = createUiSlice(set, get, rt, deps, h, internals);
-    const structure = createStructureSlice(set, get, rt, deps, h, internals);
+    const ui = createUiSlice(sliceSet, get, rt, deps, h, internals);
+    const structure = createStructureSlice(sliceSet, get, rt, deps, h, internals, selection);
 
     const initialState: StudioState = {
       ready: false,
@@ -266,14 +266,13 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       projectGen: 0,
       assetVersion: 0,
 
+      ...INITIAL_SELECTION,
       structure: null,
       isPdfProject: false,
       capabilities: EMPTY_CAPABILITIES,
       treeLimit: 200,
-      activeVolumeId: 1,
+      pendingVolumeId: null,
       volumeSettings: null,
-      selectedNodeId: null,
-      activeChapter: null,
       images: [],
       localAssets: null,
       bookshelf: [],
@@ -289,7 +288,6 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       compiledPdfBytes: null,
       imposedOutput: null,
       reimposeOwed: false,
-      chapterPreview: null,
       activeSpreadPage: 1,
       activeSheetIndex: 0,
 

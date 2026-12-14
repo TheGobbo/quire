@@ -119,6 +119,7 @@ pub(super) struct ParsedRequestHead {
     pub accept: Option<String>,
     pub session_id: Option<String>,
     pub x_filename: Option<String>,
+    pub skip_file_output: bool,
     pub connection_close: bool,
     pub connection_keep_alive: bool,
 }
@@ -276,6 +277,7 @@ pub(super) fn read_request_head(
         accept: None,
         session_id: None,
         x_filename: None,
+        skip_file_output: false,
         connection_close: false,
         connection_keep_alive: false,
     };
@@ -377,6 +379,8 @@ pub(super) fn read_request_head(
             }
         } else if key.eq_ignore_ascii_case("x-filename") && !val.is_empty() {
             head.x_filename = Some(val.to_string());
+        } else if key.eq_ignore_ascii_case("x-quire-skip-file-output") {
+            head.skip_file_output = val == "1" || val.eq_ignore_ascii_case("true");
         } else if key.eq_ignore_ascii_case("connection") {
             for token in val.split(',') {
                 let tok = token.trim_matches(|c| c == ' ' || c == '\t');

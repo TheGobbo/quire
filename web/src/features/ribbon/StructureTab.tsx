@@ -229,7 +229,7 @@ function GroupNodesDialog({
       dirtyGuard={groupGuard}
       footer={({ requestClose }) => (
         <>
-          <QButton variant="secondary" onClick={requestClose}>
+          <QButton variant="secondary" dialogDismiss onClick={requestClose}>
             {t('common.cancel')}
           </QButton>
           <QButton
@@ -269,6 +269,7 @@ function GroupNodesDialog({
         <QSelect
           label={t('structure.groupParent')}
           value={groupParentId === null ? 'root' : String(groupParentId)}
+          userText
           testId="select-group-parent"
           options={siblingGroups.map((g) => ({
             value: g.parentId === null ? 'root' : String(g.parentId),
@@ -406,7 +407,7 @@ function RenameNodeDialog({ onOpenChange }: { onOpenChange: (open: boolean) => v
       dirtyGuard={renameGuard}
       footer={({ requestClose }) => (
         <>
-          <QButton variant="secondary" onClick={requestClose}>
+          <QButton variant="secondary" dialogDismiss onClick={requestClose}>
             {t('common.cancel')}
           </QButton>
           <QButton

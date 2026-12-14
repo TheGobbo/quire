@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { BookDiagnostics, StructuredWarning } from '@/client/generated/core';
+import { defaultTranslator } from '@/i18n';
 import { createStudioStore } from './createStudioStore';
 import { isCompileCurrent, isImposedViewCurrent } from './helpers';
 import { BASE_SIGNATURE_PLAN } from './testFixtures';
@@ -466,6 +467,220 @@ describe('export preflight lists imposition warnings only for the Imposed PDF', 
       expect(store.getState().exportPreflight?.kind).toBe('imposed');
       expect(triggerDownload).not.toHaveBeenCalled();
     }
+    handle.dispose();
+  });
+});
+
+describe('export retries, signature preflight, and no-op preset application', () => {
+  it('pushes a warning toast when continuous changes exhaust export compile/impose retries', async () => {
+    const base = createMockClient();
+    const triggerDownload = vi.fn();
+    let handleRef: ReturnType<typeof createStudioStore> | null = null;
+    const client = createMockClient({
+      compileBook: vi.fn(async (volId) => {
+        const out = await base.compileBook(volId);
+        // Simulate a change invalidating the compile right before compileBook resolves on every round.
+        handleRef?.store.setState({ diagnostics: null, compileState: 'idle' });
+        return out;
+      }),
+      imposePdf: vi.fn(async (volId) => {
+        const out = await base.imposePdf(volId);
+        // Simulate a change clearing diagnostics during impose on every round.
+        handleRef?.store.setState({ diagnostics: null, imposedOutput: null });
+        return out;
+      }),
+    });
+    const handle = createStudioStore({
+      createClient: async () => client,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload,
+    });
+    handleRef = handle;
+    const { store } = handle;
+    await store.getState().connectClient();
+    await store.getState().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+
+    // Case 1: compile keeps becoming stale during impose on all 3 rounds.
+    vi.mocked(client.compileBook).mockImplementation(async (volId) => base.compileBook(volId));
+    await store.getState().requestExportPdf('imposed');
+    expect(triggerDownload).not.toHaveBeenCalled();
+    expect(store.getState().exportPreflight).toBeNull();
+    expect(store.getState().toasts.at(-1)).toMatchObject({
+      tone: 'warn',
+      message: defaultTranslator.t('toast.exportInterrupted'),
+    });
+
+    // Case 2: a real typography edit keeps landing during every compile round, invalidating it.
+    let compileRound = 0;
+    vi.mocked(client.compileBook).mockImplementation(async (volId) => {
+      compileRound += 1;
+      const out = await base.compileBook(volId);
+      void store.getState().updateTypography({ chapter_after_space_mm: 10 + compileRound }, false);
+      return out;
+    });
+    store.setState({ diagnostics: null, toasts: [] });
+    await store.getState().requestExportPdf('reading');
+    expect(compileRound).toBe(3);
+    expect(triggerDownload).not.toHaveBeenCalled();
+    expect(store.getState().exportPreflight).toBeNull();
+    expect(store.getState().toasts.at(-1)).toMatchObject({
+      tone: 'warn',
+      message: defaultTranslator.t('toast.exportInterrupted'),
+    });
+    handle.dispose();
+  });
+
+  it('gates signature PDF and all-signatures ZIP downloads through export preflight', async () => {
+    const { client } = versionedEngine();
+    const triggerDownload = vi.fn();
+    const handle = createStudioStore({
+      createClient: async () => client,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload,
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    await store.getState().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+
+    // Craft warning present: single signature download pauses on preflight, then downloads on confirm.
+    store.getState().setSignaturesDialogOpen(true);
+    await store.getState().downloadSignaturePdf(1);
+    expect(triggerDownload).not.toHaveBeenCalled();
+    expect(store.getState().exportPreflight).toEqual({
+      kind: 'imposed',
+      delivery: { type: 'signature', signatureIndex: 1 },
+    });
+    await store.getState().confirmExportPreflight();
+    expect(store.getState().exportPreflight).toBeNull();
+    expect(triggerDownload).toHaveBeenCalledTimes(1);
+    expect(client.imposePdf).toHaveBeenCalledWith(1, 1);
+
+    // Craft warning present: all-signatures ZIP pauses on preflight; cancel aborts, confirm downloads.
+    await store.getState().downloadAllSignaturesZip();
+    expect(triggerDownload).toHaveBeenCalledTimes(1);
+    expect(store.getState().exportPreflight).toEqual({
+      kind: 'imposed',
+      delivery: { type: 'all_signatures_zip' },
+    });
+    store.getState().cancelExportPreflight();
+    expect(store.getState().exportPreflight).toBeNull();
+    expect(triggerDownload).toHaveBeenCalledTimes(1);
+
+    await store.getState().downloadAllSignaturesZip();
+    await store.getState().confirmExportPreflight();
+    expect(triggerDownload).toHaveBeenCalledTimes(2);
+    expect(client.exportAllSignaturesZip).toHaveBeenCalledWith(1);
+    handle.dispose();
+  });
+
+  it('gates direct signature exports on open text drafts when Signatures Map is not open', async () => {
+    const client = createMockClient();
+    const triggerDownload = vi.fn();
+    const handle = createStudioStore({
+      createClient: async () => client,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload,
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    await store.getState().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+    store.getState().setTextDraft('1:0', 'Unsaved draft');
+
+    await store.getState().downloadSignaturePdf(1);
+    expect(triggerDownload).not.toHaveBeenCalled();
+    expect(store.getState().exportPreflight).toEqual({
+      kind: 'imposed',
+      delivery: { type: 'signature', signatureIndex: 1 },
+    });
+    await store.getState().confirmExportPreflight();
+    expect(triggerDownload).toHaveBeenCalledTimes(1);
+    handle.dispose();
+  });
+
+  it('skips structure refresh, snapshot, and recompile when applyPreset updates zero volumes', async () => {
+    const base = createMockClient();
+    const client = createMockClient({
+      applyPreset: vi.fn(async () => ({
+        preset_name: 'Already Applied',
+        volumes_updated: [],
+        direction_applied: false,
+        pdf_imposition_only: false,
+        state_version: 1,
+        warnings: [],
+        structured_warnings: [],
+      })),
+      compileBook: vi.fn(async (volId) => base.compileBook(volId)),
+    });
+    const handle = createStudioStore({
+      createClient: async () => client,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    await store.getState().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+    await store.getState().compileActiveVolume();
+    const diagBefore = store.getState().diagnostics;
+
+    vi.mocked(client.inspectStructure).mockClear();
+    vi.mocked(client.getVolumeSettings).mockClear();
+    vi.mocked(client.previewChapterSvg).mockClear();
+    vi.mocked(client.compileBook).mockClear();
+
+    const applied = await store.getState().applyPreset('{"schema_version":1}');
+    expect(applied?.volumes_updated).toEqual([]);
+    expect(client.inspectStructure).not.toHaveBeenCalled();
+    expect(client.getVolumeSettings).not.toHaveBeenCalled();
+    expect(client.previewChapterSvg).not.toHaveBeenCalled();
+    expect(client.compileBook).not.toHaveBeenCalled();
+    expect(store.getState().diagnostics).toBe(diagBefore);
+    expect(store.getState().hasUnsavedChanges).toBe(false);
+    handle.dispose();
+  });
+
+  it('skips writing PDF preset diagnostics when the active book changed mid-compile', async () => {
+    let releaseCompile!: () => void;
+    const base = createMockClient();
+    const pdfReport = await base.importPdf('scan.pdf', new Uint8Array([0x25, 0x50, 0x44, 0x46]));
+    const staleDiag = (await base.compileBook(1)).diagnostics;
+    const freshDiag = { ...staleDiag, total_pages: 42 };
+    let compileCalls = 0;
+    const client = createMockClient({
+      importPdf: vi.fn(async () => pdfReport),
+      inspectStructure: vi.fn(async () => pdfReport),
+      compileBook: vi.fn(async () => {
+        compileCalls += 1;
+        if (compileCalls === 1) {
+          return { diagnostics: staleDiag, pdfBytes: new Uint8Array([1]) };
+        }
+        await new Promise<void>((resolve) => {
+          releaseCompile = resolve;
+        });
+        return { diagnostics: freshDiag, pdfBytes: new Uint8Array([2]) };
+      }),
+    });
+    const handle = createStudioStore({
+      createClient: async () => client,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    await store.getState().importPdf(makeFile('scan.pdf', [0x25, 0x50, 0x44, 0x46]));
+    expect(store.getState().diagnostics?.total_pages).toBe(staleDiag.total_pages);
+
+    const applying = store.getState().applyPreset('{"schema_version":1}');
+    await vi.waitFor(() => expect(compileCalls).toBe(2));
+    // Active volume changes while PDF preset compile is in flight.
+    store.setState({ activeVolumeId: 2 });
+    releaseCompile();
+    await applying;
+    expect(store.getState().diagnostics?.total_pages).toBe(staleDiag.total_pages);
     handle.dispose();
   });
 });

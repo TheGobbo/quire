@@ -46,7 +46,7 @@ impl FileInputArg {
 }
 
 /// Validates a local `output_path` against the active transport: always forbidden over HTTP,
-/// and required over stdio when `required_in_stdio` is true.
+/// never empty or whitespace-only, and required over stdio when `required_in_stdio` is true.
 pub(super) fn resolve_output_path<'a>(
     output_path: Option<&'a str>,
     http_ctx: Option<&HttpContext>,
@@ -58,12 +58,18 @@ pub(super) fn resolve_output_path<'a>(
             "server filesystem 'output_path' is disabled over HTTP; {http_hint}"
         )));
     }
-    if required_in_stdio && output_path.is_none() && http_ctx.is_none() {
+    if let Some(path) = output_path {
+        if path.trim().is_empty() {
+            return Err(McpToolError::invalid_input("output_path must not be empty"));
+        }
+        return Ok(Some(path));
+    }
+    if required_in_stdio && http_ctx.is_none() {
         return Err(McpToolError::invalid_input(
             "output_path is required in stdio mode",
         ));
     }
-    Ok(output_path)
+    Ok(None)
 }
 
 /// Creates parent directories as needed and writes `bytes` to `path`.

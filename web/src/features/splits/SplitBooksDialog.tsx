@@ -236,6 +236,7 @@ function SplitBooksEditor({ structure, initialTargetPages, onClose }: SplitBooks
               variant="secondary"
               size="sm"
               held={applying}
+              dialogDismiss
               onClick={() => {
                 if (!applying) requestClose();
               }}

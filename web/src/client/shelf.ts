@@ -1,4 +1,4 @@
-import type { BookshelfEntry, QuireClient, SourceKind, StructureReport } from './types';
+import { QuireError, type BookshelfEntry, type QuireClient, type SourceKind, type StructureReport } from './types';
 
 export type ShelfKind = 'browser_storage' | 'local_bookshelf';
 export type ShelfLockState = 'idle' | 'this_tab' | 'other_tab';
@@ -123,19 +123,24 @@ const mapNativeEntry = (e: BookshelfEntry): ShelfEntry => ({
 });
 
 export function createNativeShelf(client: QuireClient): Shelf {
+  const titlesById = new Map<string, string>();
+  const rememberEntry = (entry: ShelfEntry) => {
+    titlesById.set(entry.id, entry.title);
+    return entry;
+  };
   const fetchAll = async () => {
-    const entries = (await client.listBookshelf!()).map(mapNativeEntry);
+    const entries = (await client.listBookshelf!()).map((e) => rememberEntry(mapNativeEntry(e)));
     return { entries, usage: { count: entries.length, maxEntries: null, totalBytes: sumShelfBytes(entries) } };
   };
   return {
     kind: 'local_bookshelf',
-    capabilities: { downloadEntry: false },
+    capabilities: { downloadEntry: true },
     list: async () => {
       try { return { kind: 'ok', ...(await fetchAll()) }; }
       catch (error) { return { kind: 'transient_error', error }; }
     },
     save: async (opts) => {
-      try { return { kind: 'saved', entry: mapNativeEntry(await client.saveToBookshelf!(opts.id, opts.label)) }; }
+      try { return { kind: 'saved', entry: rememberEntry(mapNativeEntry(await client.saveToBookshelf!(opts.id, opts.label))) }; }
       catch (error) { return { kind: 'error', error }; }
     },
     load: async (id, opts) => {
@@ -146,9 +151,24 @@ export function createNativeShelf(client: QuireClient): Shelf {
         return { kind: 'error', error };
       }
     },
-    download: async () => ({ kind: 'unsupported' }),
+    download: async (id) => {
+      if (!client.downloadBookshelfArchive) return { kind: 'unsupported' };
+      try {
+        const bytes = await client.downloadBookshelfArchive(id);
+        return { kind: 'ok', id, title: titlesById.get(id) ?? id, bytes };
+      } catch (error) {
+        if (error instanceof QuireError && error.code === 'asset_not_found') {
+          return { kind: 'missing' };
+        }
+        return { kind: 'transient_error', error };
+      }
+    },
     delete: async (id) => {
-      try { return (await client.deleteFromBookshelf!(id)) ? { kind: 'deleted' } : { kind: 'not_found' }; }
+      try {
+        const deleted = await client.deleteFromBookshelf!(id);
+        if (deleted) titlesById.delete(id);
+        return deleted ? { kind: 'deleted' } : { kind: 'not_found' };
+      }
       catch (error) { return { kind: 'error', error }; }
     },
   };

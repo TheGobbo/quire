@@ -2023,4 +2023,159 @@ describe('LocalHttpQuireClient', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('sends X-Quire-Skip-File-Output when fetchPdf is false, maps structured 404/empty-upload errors, downloads bookshelf archives, normalizes font names, and surfaces skipped corrupt ZIP fonts', async () => {
+    const seenSkipHeaders: Array<string | null> = [];
+    let bookshelfCalls = 0;
+    const archiveBytes = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x01]);
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const headers = new Headers(init?.headers);
+      if (url.endsWith('/mcp') && init?.method === 'DELETE') {
+        return new Response(null, { status: 204 });
+      }
+      if (url.includes('/api/upload')) {
+        if (url.includes('empty.epub')) {
+          return jsonResponse(
+            { code: 'invalid_input', reason: 'empty_file', error: 'Uploaded file is empty' },
+            400,
+          );
+        }
+        return jsonResponse({ upload_id: 'up-font' });
+      }
+      if (url.includes('/api/files/missing-dl')) {
+        return jsonResponse({ code: 'asset_not_found', error: 'File not found' }, 404);
+      }
+      if (url.includes('/api/asset?id=missing-asset')) {
+        return jsonResponse({ code: 'asset_not_found', error: 'Asset not found' }, 404);
+      }
+      if (url.includes('/api/bookshelf/download')) {
+        bookshelfCalls += 1;
+        if (url.includes('id=missing-book')) {
+          return jsonResponse({ code: 'asset_not_found', error: 'Bookshelf project not found' }, 404);
+        }
+        if (bookshelfCalls === 1) {
+          return sessionExpiredResponse();
+        }
+        return new Response(archiveBytes, {
+          status: 200,
+          headers: { 'Content-Type': 'application/octet-stream' },
+        });
+      }
+      if (url.endsWith('/api/font-name')) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { filename: string; header_base64?: string };
+        return jsonResponse({
+          stored_name: body.header_base64 ? `${body.filename}.otf` : body.filename,
+        });
+      }
+      const req = JSON.parse(String(init?.body ?? '{}')) as {
+        id: number;
+        method: string;
+        params?: { name?: string };
+      };
+      if (req.method === 'initialize') {
+        return jsonResponse({ jsonrpc: '2.0', id: req.id, result: {} }, 200, {
+          'Mcp-Session-Id': `sid-opt-${bookshelfCalls}`,
+        });
+      }
+      if (req.params?.name === 'compile_book') {
+        const skipHdr = headers.get('X-Quire-Skip-File-Output');
+        seenSkipHeaders.push(skipHdr);
+        const payload =
+          skipHdr === '1'
+            ? { total_pages: 12 }
+            : { total_pages: 12, download_url: '/api/files/missing-dl' };
+        return jsonResponse({
+          jsonrpc: '2.0',
+          id: req.id,
+          result: { content: [{ type: 'text', text: JSON.stringify(payload) }] },
+        });
+      }
+      if (req.params?.name === 'export_book_assets_zip') {
+        return jsonResponse({
+          jsonrpc: '2.0',
+          id: req.id,
+          result: { content: [{ type: 'text', text: JSON.stringify({}) }] },
+        });
+      }
+      if (req.params?.name === 'register_font') {
+        return jsonResponse({
+          jsonrpc: '2.0',
+          id: req.id,
+          result: {
+            content: [
+              {
+                type: 'text',
+                text: JSON.stringify({
+                  filenames: ['good.ttf'],
+                  loaded_font_families: ['Good Serif'],
+                  skipped_variable_count: 1,
+                  skipped_corrupt_count: 2,
+                  skipped_corrupt_names: ['bad1.ttf', 'bad2.otf'],
+                }),
+              },
+            ],
+          },
+        });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const client = makeClient();
+      await client.init();
+
+      // 1. compileBook({ fetchPdf: false }) sends X-Quire-Skip-File-Output: 1 and succeeds with no download_url.
+      const diagOnly = await client.compileBook(1, { fetchPdf: false });
+      expect(diagOnly.pdfBytes).toBeNull();
+      expect(diagOnly.diagnostics.total_pages).toBe(12);
+
+      // 2. Normal compileBook omits the skip header, and 404 on /api/files/* rejects with structured asset_not_found.
+      await expect(client.compileBook(1)).rejects.toMatchObject({
+        name: 'QuireError',
+        code: 'asset_not_found',
+      });
+      expect(seenSkipHeaders).toEqual(['1', null]);
+
+      // 3. 404 on /api/asset and missing download_url reject with structured QuireError codes.
+      await expect(client.getAssetBytes('missing-asset')).rejects.toMatchObject({
+        name: 'QuireError',
+        code: 'asset_not_found',
+      });
+      await expect(client.exportBookAssetsZip()).rejects.toMatchObject({
+        name: 'QuireError',
+        code: 'internal',
+      });
+
+      // 4. Empty upload surfaces reason: 'empty_file' for localized error parity with WASM.
+      let emptyErr: unknown;
+      try {
+        await client.importManuscript('empty.epub', new Uint8Array());
+      } catch (e) {
+        emptyErr = e;
+      }
+      expect(emptyErr).toBeInstanceOf(QuireError);
+      expect((emptyErr as QuireError).code).toBe('invalid_input');
+      expect((emptyErr as QuireError).detail.reason).toBe('empty_file');
+
+      // 5. Bookshelf download retries transparently on expired session and maps 404 to asset_not_found.
+      const dl = await client.downloadBookshelfArchive('book-1');
+      expect(Array.from(dl)).toEqual(Array.from(archiveBytes));
+      await expect(client.downloadBookshelfArchive('missing-book')).rejects.toMatchObject({
+        name: 'QuireError',
+        code: 'asset_not_found',
+      });
+
+      // 6. normalizeFontFilename routes to /api/font-name, and registerUserFont forwards skipped corrupt ZIP entries.
+      expect(await client.normalizeFontFilename('源ノ明朝.otf')).toBe('源ノ明朝.otf');
+      const reg = await client.registerUserFont('bundle.zip', new Uint8Array([0x50, 0x4b, 0x03, 0x04]));
+      expect(reg.skippedVariableCount).toBe(1);
+      expect(reg.skippedCorruptCount).toBe(2);
+      expect(reg.skippedCorruptNames).toEqual(['bad1.ttf', 'bad2.otf']);
+
+      await client.dispose();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

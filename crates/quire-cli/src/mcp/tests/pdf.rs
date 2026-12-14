@@ -140,6 +140,14 @@ fn mcp_import_pdf_guards_epub_tools_imposes_and_persists_to_bookshelf() {
         merge_err.structured.code,
         quire_core::error::ErrorCode::UnsupportedForPdf.as_str()
     );
+    assert!(
+        merge_err
+            .structured
+            .message
+            .contains("'merge_with_previous'"),
+        "expected MCP tool name in UnsupportedForPdf error, got: {}",
+        merge_err.structured.message
+    );
     let split_err = srv
         .dispatch_tool(
             "split_chapter_at_heading",
@@ -150,6 +158,30 @@ fn mcp_import_pdf_guards_epub_tools_imposes_and_persists_to_bookshelf() {
     assert_eq!(
         split_err.structured.code,
         quire_core::error::ErrorCode::UnsupportedForPdf.as_str()
+    );
+    assert!(
+        split_err
+            .structured
+            .message
+            .contains("'split_chapter_at_heading'"),
+        "expected MCP tool name in UnsupportedForPdf error, got: {}",
+        split_err.structured.message
+    );
+    let group_err = srv
+        .dispatch_tool(
+            "group_nodes",
+            &json!({ "kind": "part", "title": "Part I", "member_ids": [1] }),
+            None,
+        )
+        .expect_err("group_nodes must fail on PDF");
+    assert_eq!(
+        group_err.structured.code,
+        quire_core::error::ErrorCode::UnsupportedForPdf.as_str()
+    );
+    assert!(
+        group_err.structured.message.contains("'group_nodes'"),
+        "expected MCP tool name in UnsupportedForPdf error, got: {}",
+        group_err.structured.message
     );
 
     // Imposition + compile + bookshelf save/reopen succeed cleanly.
@@ -240,6 +272,7 @@ fn mcp_import_pdf_guards_epub_tools_imposes_and_persists_to_bookshelf() {
         base_url: "http://127.0.0.1:9999".into(),
         session_id: "quire-test".into(),
         files: store.clone(),
+        skip_file_output: false,
     };
     let c1 = srv3
         .dispatch_tool("compile_book", &json!({ "volume_id": 1 }), Some(&http_ctx))

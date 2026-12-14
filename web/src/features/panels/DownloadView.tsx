@@ -213,7 +213,7 @@ export function DownloadView() {
             )}
           </div>
           <div className={styles.barRow}>
-            <QBadge tone="neutral" className={styles.plainBadge} testId="download-version-badge">
+            <QBadge tone="neutral" variant="plain" testId="download-version-badge">
               {manifest
                 ? t('download.versionBadge', { version: manifest.version })
                 : t(isNative ? 'download.installedVersionBadge' : 'download.versionBadge', {
@@ -249,7 +249,7 @@ export function DownloadView() {
               <h2 className={styles.sectionTitle}>{t('download.pwaTitle')}</h2>
               <QBadge
                 tone={pwa.isStandalone ? 'ok' : 'neutral'}
-                className={`${styles.plainBadge} ${pwa.isStandalone ? styles.plainBadgeOk : ''}`}
+                variant="plain"
               >
                 {pwa.isStandalone && <Check size={16} aria-hidden="true" />}
                 {pwa.isStandalone
@@ -340,7 +340,7 @@ export function DownloadView() {
                 <h2 className={styles.sectionTitle}>
                   {renderWithCode(t('download.nativeTitle'), 'quire')}
                 </h2>
-                <QBadge tone="neutral" className={styles.plainBadge}>
+                <QBadge tone="neutral" variant="plain">
                   {t('download.nativeBadge')}
                 </QBadge>
               </div>
@@ -412,7 +412,7 @@ export function DownloadView() {
                   <div className={styles.cardHeader}>
                     <strong className={styles.platformTitle}>{t(card.labelKey)}</strong>
                     {isRecommended && (
-                      <QBadge tone="ok" className={`${styles.plainBadge} ${styles.plainBadgeOk}`}>
+                      <QBadge tone="ok" variant="plain">
                         <Check size={16} aria-hidden="true" />
                         {t('download.recommended')}
                       </QBadge>

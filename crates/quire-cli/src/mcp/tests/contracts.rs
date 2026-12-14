@@ -43,6 +43,7 @@ fn http_ctx(files: &Arc<FileStore>) -> HttpContext {
         base_url: "http://127.0.0.1:7420".into(),
         session_id: "quire-test".into(),
         files: Arc::clone(files),
+        skip_file_output: false,
     }
 }
 

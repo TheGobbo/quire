@@ -22,13 +22,12 @@ use quire_core::structure::PhysicalSplitSpec;
 use quire_core::typeset::{PreviewFormat, PreviewPageKind};
 
 // Binary file input fields flattened into every file-taking MCP tool. The server instructions
-// explain `path`, `base64_data`, and `filename` once instead of in every tool schema.
+// explain `path`, `upload_id`, `base64_data`, and `filename` once instead of in every tool schema.
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct FileInputArg {
     #[serde(default)]
     pub(super) path: Option<String>,
-    /// Token from `POST /api/upload`.
     #[serde(default)]
     pub(super) upload_id: Option<String>,
     #[serde(default)]
@@ -471,9 +470,42 @@ pub(super) struct ApplyAssetBatchMcpArgs {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct OutputPathMcpArgs {
-    /// Local output path.
     #[serde(default)]
     pub(super) output_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ExportBookAssetMcpArgs {
+    pub(super) asset_id: AssetId,
+    #[serde(default)]
+    pub(super) output_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum ImpositionPreviewView {
+    #[default]
+    Front,
+    Back,
+    LightTable,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PreviewImpositionMcpArgs {
+    #[serde(default = "default_volume_id")]
+    #[schemars(range(min = 1))]
+    pub(super) volume_id: u32,
+    /// Zero-based sheet in signature.
+    #[serde(default)]
+    pub(super) sheet_index: Option<usize>,
+    /// Zero-based signature index.
+    #[serde(default)]
+    pub(super) sig_index: Option<usize>,
+    /// Sheet view (`front`, `back`, or `light_table`).
+    #[serde(default)]
+    pub(super) view: Option<ImpositionPreviewView>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -542,7 +574,6 @@ pub(super) struct CompileBookMcpArgs {
     #[serde(default = "default_volume_id")]
     #[schemars(range(min = 1))]
     pub(super) volume_id: u32,
-    /// Local path for the reading PDF.
     #[serde(default)]
     pub(super) output_path: Option<String>,
 }
@@ -560,7 +591,6 @@ pub(super) struct ImposePdfMcpArgs {
     /// One PDF per signature in a `.zip`.
     #[serde(default)]
     pub(super) all_signatures_zip: bool,
-    /// Local output path.
     #[serde(default)]
     pub(super) output_path: Option<String>,
 }
@@ -581,7 +611,6 @@ pub(super) struct ExportTestPrintMcpArgs {
     /// `true`: 1 imposed sheet; `false`: 1 trim page.
     #[serde(default)]
     pub(super) imposed_sheet: bool,
-    /// Local output path.
     #[serde(default)]
     pub(super) output_path: Option<String>,
 }
@@ -613,7 +642,6 @@ pub(super) struct ExportManuscriptMcpArgs {
     /// RFC 3339 UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`).
     #[serde(default)]
     pub(super) modified_utc: Option<String>,
-    /// Local output path.
     #[serde(default)]
     pub(super) output_path: Option<String>,
 }
@@ -624,7 +652,6 @@ pub(super) struct GenerateCalibrationSheetMcpArgs {
     #[serde(default)]
     #[schemars(range(min = 1))]
     pub(super) volume_id: Option<u32>,
-    /// Local output path.
     #[serde(default)]
     pub(super) output_path: Option<String>,
 }
@@ -642,7 +669,6 @@ pub(super) struct ExportPresetMcpArgs {
     pub(super) description: Option<String>,
     #[serde(default)]
     pub(super) include_direction: bool,
-    /// Local `.quire-preset.json` output path.
     #[serde(default)]
     pub(super) output_path: Option<String>,
 }
@@ -667,7 +693,6 @@ pub(super) struct ApplyPresetMcpArgs {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct SaveProjectArchiveMcpArgs {
-    /// Local `.quire` output path.
     #[serde(default)]
     pub(super) output_path: Option<String>,
     /// Embed license-permitted OS fonts.

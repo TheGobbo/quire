@@ -84,6 +84,12 @@
   background-image: linear-gradient(var(--q-selected-bg), var(--q-selected-bg));
 }
 
+.volumeCardPending {
+  border-style: dashed;
+  border-color: var(--q-selected-edge);
+  opacity: 0.78;
+}
+
 .volumeCardTitle {
   font-size: var(--q-text-md);
   font-weight: 600;
@@ -148,6 +154,19 @@
   position: absolute;
   inset: 0;
   border: var(--q-border-w) solid var(--q-selected-edge);
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+.bookFolderHeadPending {
+  opacity: 0.78;
+}
+
+.bookFolderHeadPending::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border: var(--q-border-w) dashed var(--q-selected-edge);
   border-radius: inherit;
   pointer-events: none;
 }

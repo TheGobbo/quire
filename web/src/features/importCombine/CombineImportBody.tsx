@@ -371,7 +371,9 @@ export function CombineImportBody({
       <p className={styles.hint}>{t(modeHintKey)}</p>
       <div className={styles.fieldsGrid}>
         <div className={styles.field}>
-          <span className={styles.fieldLabel}>{t('import.structurePolicyLabel')}</span>
+          <span className={styles.fieldLabel} title={t('import.structurePolicyTip')}>
+            {t('import.structurePolicyLabel')}
+          </span>
           <QSelect<StructurePolicy>
             value={structurePolicy}
             options={policyOptions}

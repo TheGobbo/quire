@@ -1364,4 +1364,236 @@ describe('WasmWorkerQuireClient font quarantine', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('scopes wasm_panic blame to the exact failing worker call id without blaming queued compiles or unguarded calls', async () => {
+    const storage = memoryStorage();
+    vi.stubGlobal('localStorage', storage);
+    const locks = installLocks();
+    let refCall = 0;
+    let firstCompileId: number | null = null;
+    let spawnedWorkers = 0;
+    let commandCalls = 0;
+
+    class ScopedFakeWorker {
+      onmessage: ((event: MessageEvent) => void) | null = null;
+      onerror: ((event: ErrorEvent) => void) | null = null;
+      constructor() {
+        spawnedWorkers += 1;
+      }
+      postMessage(data: PostedMessage) {
+        if (data.method === 'init') {
+          this.reply(data.id, { version: '2026.12.08' });
+          return;
+        }
+        if (data.method === 'registerUserFont') {
+          this.reply(data.id, { families: ['Crashy', 'Other'], filenames: [data.args[0]], skippedVariableCount: 0 });
+          return;
+        }
+        if (data.method === 'activeUserFontRefs') {
+          refCall += 1;
+          this.reply(data.id, refCall === 1 ? [CRASHY] : [OTHER]);
+          return;
+        }
+        if (CORE_TRANSITIONS.has(data.method)) {
+          this.reply(data.id, fakeCoreTransition(data.method, data.args));
+          return;
+        }
+        if (data.method === 'listLocalAssets') {
+          this.reply(data.id, { fonts: ['Crashy.ttf', 'Other.ttf'], initials: [], ornaments: [], pages: [], loaded_font_families: [] });
+          return;
+        }
+        if (data.method === 'command') {
+          commandCalls += 1;
+          if (commandCalls === 1) {
+            // Keep Call #1 in flight until Call #2 is also armed and queued behind it.
+            firstCompileId = data.id;
+            return;
+          }
+          // Now that Call #2 (using OTHER) is queued, fail ONLY Call #1 (using CRASHY) with wasm_panic.
+          this.onmessage?.({
+            data: { id: firstCompileId!, ok: false, error: 'WASM panic: boom in call 1', errorCode: 'wasm_panic' },
+          } as MessageEvent);
+          return;
+        }
+        this.reply(data.id, null);
+      }
+      reply(id: number, result: unknown) {
+        this.onmessage?.({ data: { id, ok: true, result } } as MessageEvent);
+      }
+      terminate() {}
+    }
+
+    vi.stubGlobal('Worker', ScopedFakeWorker);
+    try {
+      const client = new WasmWorkerQuireClient();
+      await client.registerUserFont('Crashy.ttf', new Uint8Array([7]));
+
+      const first = client.previewChapterSvg(1);
+      await vi.waitFor(() => expect(firstCompileId).not.toBeNull());
+      const second = client.previewChapterSvg(2);
+
+      await expect(first).rejects.toMatchObject({ code: 'wasm_panic' });
+      await expect(second).rejects.toMatchObject({ code: 'wasm_panic' });
+
+      // Next boot must quarantine ONLY Crashy.ttf (Call #1) and never Other.ttf (queued Call #2).
+      const listing = await client.listLocalAssets();
+      expect(listing.quarantined_fonts).toEqual([CRASHY]);
+      expect(storedState(storage)).toEqual({ quarantined: [CRASHY] });
+      expect(locks.size).toBe(0);
+      expect(spawnedWorkers).toBeGreaterThanOrEqual(2);
+
+      await client.dispose();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('retains pending OOM batches and their Web Locks when recordOomFontOwners fails transiently on boot', async () => {
+    const storage = memoryStorage();
+    vi.stubGlobal('localStorage', storage);
+    const locks = installLocks();
+    let failRecordOomOnce = true;
+    let compileShouldOom = true;
+
+    class TransientOomWorker {
+      onmessage: ((event: MessageEvent) => void) | null = null;
+      onerror: ((event: ErrorEvent) => void) | null = null;
+      postMessage(data: PostedMessage) {
+        if (data.method === 'init') {
+          this.reply(data.id, { version: '2026.12.08' });
+          return;
+        }
+        if (data.method === 'registerUserFont') {
+          this.reply(data.id, { families: ['Crashy'], filenames: [data.args[0]], skippedVariableCount: 0 });
+          return;
+        }
+        if (data.method === 'activeUserFontRefs') {
+          this.reply(data.id, [CRASHY]);
+          return;
+        }
+        if (data.method === 'recordOomFontOwners') {
+          if (failRecordOomOnce) {
+            failRecordOomOnce = false;
+            this.onmessage?.({
+              data: { id: data.id, ok: false, error: 'transient storage read failure', errorCode: 'io_error' },
+            } as MessageEvent);
+            return;
+          }
+          this.reply(data.id, fakeCoreTransition(data.method, data.args));
+          return;
+        }
+        if (CORE_TRANSITIONS.has(data.method)) {
+          this.reply(data.id, fakeCoreTransition(data.method, data.args));
+          return;
+        }
+        if (data.method === 'compileBook') {
+          if (compileShouldOom) {
+            compileShouldOom = false;
+            this.onmessage?.({
+              data: { id: data.id, ok: false, error: 'out of memory', errorCode: 'wasm_oom' },
+            } as MessageEvent);
+            return;
+          }
+          this.reply(data.id, { diagnostics: { total_pages: 4 }, pdfBytes: new Uint8Array([1]) });
+          return;
+        }
+        this.reply(data.id, { fonts: ['Crashy.ttf'], initials: [], ornaments: [], pages: [], loaded_font_families: [] });
+      }
+      reply(id: number, result: unknown) {
+        this.onmessage?.({ data: { id, ok: true, result } } as MessageEvent);
+      }
+      terminate() {}
+    }
+
+    vi.stubGlobal('Worker', TransientOomWorker);
+    try {
+      const client = new WasmWorkerQuireClient();
+      await client.registerUserFont('Crashy.ttf', new Uint8Array([7]));
+
+      // Trigger an OOM abort; the batch's Web Lock stays held pending boot settlement.
+      await expect(client.compileBook(1)).rejects.toMatchObject({ code: 'wasm_oom' });
+      expect(locks.size).toBe(1);
+
+      // First boot encounters a transient failure in recordOomFontOwners: the batch and its Web
+      // Lock MUST remain held so the strike is not lost or promoted prematurely by a sibling tab.
+      await client.init();
+      expect(locks.size).toBe(1);
+      expect(storedState(storage).last_oom_key).toBeUndefined();
+
+      // Simulate another fatal reset/respawn where recordOomFontOwners succeeds; the retained
+      // batch now settles and releases its Web Lock cleanly.
+      await (client as unknown as { settleFontSentinelsOnBoot: () => Promise<string[]> }).settleFontSentinelsOnBoot();
+      expect(locks.size).toBe(0);
+      expect(storedState(storage)).toEqual({ last_oom_key: D1 });
+
+      await client.dispose();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('persists core-sniffed MIME for craft assets, normalizes font names, and surfaces skipped corrupt ZIP fonts', async () => {
+    const sent: PostedMessage[] = [];
+    class CraftAndFontWorker {
+      onmessage: ((event: MessageEvent) => void) | null = null;
+      onerror: ((event: ErrorEvent) => void) | null = null;
+      postMessage(data: PostedMessage) {
+        sent.push(data);
+        if (data.method === 'init') {
+          this.reply(data.id, { version: '2026.12.08' });
+        } else if (data.method === 'registerCraftAsset') {
+          this.reply(data.id, { replacedId: 'OldVine', mime: 'image/png' });
+        } else if (data.method === 'normalizeFontFilename') {
+          this.reply(data.id, '源ノ明朝.otf');
+        } else if (data.method === 'registerUserFont') {
+          this.reply(data.id, {
+            families: ['Good Serif'],
+            filenames: ['good.ttf'],
+            skippedVariableCount: 0,
+            skippedCorruptCount: 1,
+            skippedCorruptNames: ['broken.ttf'],
+            extracted: [{ filename: 'good.ttf', bytes: new Uint8Array([1, 2, 3]) }],
+          });
+        } else {
+          this.reply(data.id, null);
+        }
+      }
+      reply(id: number, result: unknown) {
+        this.onmessage?.({ data: { id, ok: true, result } } as MessageEvent);
+      }
+      terminate() {}
+    }
+
+    vi.stubGlobal('Worker', CraftAndFontWorker);
+    try {
+      const client = new WasmWorkerQuireClient();
+      await client.init();
+
+      // Even though the filename says .jpg, IndexedDB persists the core-sniffed image/png MIME.
+      const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+      await client.registerCraftAsset('ornaments', 'vine', 'misnamed.jpg', pngBytes, true);
+      expect(browserAssetMocks.saveBrowserAsset).toHaveBeenCalledWith(
+        'ornaments',
+        'vine',
+        'image/png',
+        pngBytes,
+      );
+      expect(browserAssetMocks.deleteBrowserAsset).toHaveBeenCalledWith('ornaments', 'OldVine');
+
+      // normalizeFontFilename delegates to the worker without mirroring Rust logic in TS.
+      expect(await client.normalizeFontFilename('源ノ明朝.otf', new Uint8Array([0x4f, 0x54, 0x54, 0x4f]))).toBe(
+        '源ノ明朝.otf',
+      );
+      expect(sent.some((m) => m.method === 'normalizeFontFilename')).toBe(true);
+
+      // registerUserFont forwards skippedCorruptCount and skippedCorruptNames from ZIP extraction.
+      const reg = await client.registerUserFont('mixed.zip', new Uint8Array([0x50, 0x4b, 0x03, 0x04]));
+      expect(reg.skippedCorruptCount).toBe(1);
+      expect(reg.skippedCorruptNames).toEqual(['broken.ttf']);
+
+      await client.dispose();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

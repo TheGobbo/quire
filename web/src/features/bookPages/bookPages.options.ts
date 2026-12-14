@@ -36,6 +36,7 @@ import {
   type BookPagesView,
   buildAddedPagePositionOptions,
   canMoveAddedPage,
+  halfTitleFallbackText,
   optionValueToPosition,
   pageArtworkMinZoom,
 } from './bookPagesModel';
@@ -182,6 +183,11 @@ export function buildBookPagesSections(ctx: BookPagesOptionsContext): readonly B
       ? endLines.default_subtitle
       : t('pageDesign.endSubtitlePlaceholder');
 
+  const halfTitlePlaceholder =
+    activeAddedPage?.kind === 'half_title'
+      ? halfTitleFallbackText(volumeSettings.title, textDrafts.addedName)
+      : undefined;
+
   let textReason: string | null = null;
   if (textError) {
     textReason = textError;
@@ -196,7 +202,7 @@ export function buildBookPagesSections(ctx: BookPagesOptionsContext): readonly B
       textReason = t('pageDesign.reasonBlankNoText');
     } else if (hasArtwork) {
       textReason = t('pageDesign.reasonEndReplaced');
-    } else if (!textDrafts.addedText.trim()) {
+    } else if (!textDrafts.addedText.trim() && !halfTitlePlaceholder) {
       textReason = t('pageDesign.reasonEmpty');
     }
   }
@@ -421,6 +427,7 @@ export function buildBookPagesSections(ctx: BookPagesOptionsContext): readonly B
           createElement(QTextarea, {
             ariaLabel: t('pageDesign.tabText'),
             title: t('pageDesign.textTip'),
+            placeholder: halfTitlePlaceholder,
             rows: 5,
             disabled,
             value: textDrafts.addedText,

@@ -179,7 +179,7 @@ export function BookshelfDialog() {
             >
               {t('common.refresh')}
             </QButton>
-            <QButton variant="secondary" size="sm" onClick={requestClose}>
+            <QButton variant="secondary" size="sm" dialogDismiss onClick={requestClose}>
               {t('common.close')}
             </QButton>
           </>
@@ -317,17 +317,15 @@ export function BookshelfDialog() {
                           >
                             {openLabel}
                           </QButton>
-                          {!isLocalBookshelf && (
-                            <QButton
-                              variant="secondary"
-                              size="xs"
-                              icon={<Download size={13} />}
-                              testId={`bookshelf-download-${entry.id}`}
-                              onClick={() => void downloadFromBookshelf(entry.id)}
-                            >
-                              {t('bookshelf.downloadQuire')}
-                            </QButton>
-                          )}
+                          <QButton
+                            variant="secondary"
+                            size="xs"
+                            icon={<Download size={13} />}
+                            testId={`bookshelf-download-${entry.id}`}
+                            onClick={() => void downloadFromBookshelf(entry.id)}
+                          >
+                            {t('bookshelf.downloadQuire')}
+                          </QButton>
                           {/* Ghost: Save is this view's one filled button; carmine is the confirmation's. */}
                           <QButton
                             variant="ghost"
@@ -402,7 +400,7 @@ export function BookshelfDialog() {
         testId="bookshelf-delete-confirm"
         footer={pendingDelete && (
           <>
-            <QButton variant="secondary" size="sm" onClick={() => setPendingDelete(null)}>
+            <QButton variant="secondary" size="sm" dialogDismiss onClick={() => setPendingDelete(null)}>
               {t('common.cancel')}
             </QButton>
             <QButton

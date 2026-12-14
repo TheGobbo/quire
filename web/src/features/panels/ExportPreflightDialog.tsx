@@ -103,6 +103,7 @@ export function ExportPreflightDialog() {
   const firstTab: InspectorTabId = listedSections[0] ?? 'warnings';
   // Open drafts alone also open the preflight; then Craft Inspector has nothing to show.
   const hasCraftNotes = summaryItems.length > 0;
+  const draftsOnly = !hasCraftNotes && textDraftCount > 0;
 
   return (
     <QDialog
@@ -110,7 +111,7 @@ export function ExportPreflightDialog() {
       onOpenChange={(open) => {
         if (!open) cancelExportPreflight();
       }}
-      title={t('preflight.title')}
+      title={t(draftsOnly ? 'preflight.titleDraftsOnly' : 'preflight.title')}
       size="md"
       testId="export-preflight-dialog"
       confirm
@@ -149,12 +150,14 @@ export function ExportPreflightDialog() {
         </span>
         <div style={{ flex: 1, minWidth: 0 }}>
           {hasCraftNotes && <p className={styles.preflightLead}>{t('preflight.body')}</p>}
-          <div className={styles.bookOptChips} style={{ marginBlockStart: 8 }}>
-            {warnCount > 0 && <QBadge tone="warn">{tp('status.layoutWarnings', warnCount)}</QBadge>}
-            {imageCount > 0 && <QBadge tone="warn">{tp('preflight.imageDpiBadge', imageCount)}</QBadge>}
-            {shortCount > 0 && <QBadge tone="warn">{tp('status.shortEnds', shortCount)}</QBadge>}
-            {widowCount > 0 && <QBadge tone="warn">{tp('status.widows', widowCount)}</QBadge>}
-          </div>
+          {hasCraftNotes && (
+            <div className={styles.bookOptChips} style={{ marginBlockStart: 8 }}>
+              {warnCount > 0 && <QBadge tone="warn">{tp('status.layoutWarnings', warnCount)}</QBadge>}
+              {imageCount > 0 && <QBadge tone="warn">{tp('preflight.imageDpiBadge', imageCount)}</QBadge>}
+              {shortCount > 0 && <QBadge tone="warn">{tp('status.shortEnds', shortCount)}</QBadge>}
+              {widowCount > 0 && <QBadge tone="warn">{tp('status.widows', widowCount)}</QBadge>}
+            </div>
+          )}
           {shownItems.length > 0 && (
             <ul className={styles.preflightList}>
               {shownItems.map((line, i) => (

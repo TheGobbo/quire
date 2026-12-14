@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { QuireError, type HistoryScope } from '@/client/types';
 import { createStudioStore } from './createStudioStore';
-import { BASE_SIGNATURE_PLAN, makeTestVolumeSettings } from './testFixtures';
+import { BASE_SIGNATURE_PLAN, makeTestVolumeSettings, TEST_CONTRACT_BOUNDS } from './testFixtures';
 import {
   createMockClient,
   makeChapter,
@@ -1615,6 +1615,77 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     expect(store.getState().textBlockErrors['1:0']).toBeUndefined();
     expect(editBlock).toHaveBeenCalledTimes(2);
 
+    handle.dispose();
+  });
+
+  it('honors structure.bounds.edit.max_undo_depth when capping undo depth and evicting save anchors', async () => {
+    const customMaxUndo = 4;
+    let undoDepth = 0;
+    const reportWithCustomMax = () =>
+      makeEpubReport({
+        undo_depth: undoDepth,
+        bounds: {
+          ...TEST_CONTRACT_BOUNDS,
+          edit: { ...TEST_CONTRACT_BOUNDS.edit, max_undo_depth: customMaxUndo },
+        },
+      });
+    const baseSettings = makeTestVolumeSettings();
+    let currentSettings = baseSettings;
+    const mockClient = createMockClient({
+      importManuscript: vi.fn(async () => reportWithCustomMax()),
+      inspectStructure: vi.fn(async () => reportWithCustomMax()),
+      setTypography: vi.fn(async (_volId, patch) => {
+        undoDepth = Math.min(customMaxUndo, undoDepth + 1);
+        currentSettings = {
+          ...currentSettings,
+          layout: {
+            ...currentSettings.layout,
+            ...(patch.chapter_after_space_mm !== undefined
+              ? { chapter_after_space_mm: patch.chapter_after_space_mm }
+              : {}),
+          },
+        };
+        return currentSettings;
+      }),
+      undo: vi.fn(async () => {
+        undoDepth = Math.max(0, undoDepth - 1);
+        return {
+          reverted_action: 'set_typography',
+          scope: { affects_text: false },
+          remaining_undo_depth: undoDepth,
+          redo_depth: 1,
+        };
+      }),
+    });
+
+    const handle = createStudioStore({
+      createClient: async () => mockClient,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    await store.getState().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+
+    // Make 1 edit and save at depth 1.
+    await store.getState().updateTypography({ chapter_after_space_mm: 10 }, false);
+    await store.getState().exportArchive();
+    expect(store.getState().hasUnsavedChanges).toBe(false);
+    expect(store.getState().structure?.undo_depth).toBe(1);
+
+    // Push non-structure-inspecting edits up to and past customMaxUndo (4): optimistic undo_depth
+    // must cap at 4 (not 30) and hitting 4 must evict the saved anchor so undoing back to 1 stays dirty.
+    for (let i = 0; i < customMaxUndo + 1; i += 1) {
+      await store.getState().updateTypography({ chapter_after_space_mm: 11 + i }, false);
+    }
+    expect(store.getState().structure?.undo_depth).toBe(customMaxUndo);
+
+    for (let i = 0; i < customMaxUndo - 1; i += 1) {
+      await store.getState().undo();
+    }
+    expect(store.getState().structure?.undo_depth).toBe(1);
+    expect(store.getState().hasUnsavedChanges).toBe(true);
     handle.dispose();
   });
 });

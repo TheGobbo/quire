@@ -300,6 +300,7 @@ export function InspectorOverridesSection({
             }
             value={dropCapAsset}
             disabled={fieldsDisabled}
+            userText
             testId="override-dropcap-select"
             options={dropCapOptions}
             onChange={setDropCapAsset}

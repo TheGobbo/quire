@@ -57,6 +57,7 @@ export function ImpositionTab() {
           <SheetControls
             variant="ribbon"
             imp={imp}
+            bounds={volumeSettings?.bounds.imposition}
             disabled={disabled}
             onPatch={(p) => void updateImposition(p)}
           />

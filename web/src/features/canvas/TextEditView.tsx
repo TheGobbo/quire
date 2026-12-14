@@ -697,7 +697,11 @@ const BlockCard = memo(function BlockCard({
             icon={<Scissors size={13} />}
             ariaLabel={t('edit.splitChapterAria', { index: block.index })}
             title={
-              block.can_split_chapter === true ? splitTip : t('edit.splitChapterUnavailableTip')
+              block.can_split_chapter === true
+                ? splitTip
+                : block.split_chapter_unavailable_reason === 'title_too_long'
+                  ? t('edit.splitChapterTitleTooLongTip')
+                  : t('edit.splitChapterUnavailableTip')
             }
             disabled={
               !canTypeset || hasAnyDraft || structuralBusy || block.can_split_chapter !== true

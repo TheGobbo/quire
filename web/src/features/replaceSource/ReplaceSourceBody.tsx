@@ -1,5 +1,9 @@
 import { useMemo, useRef, useState, type DragEvent } from 'react';
-import { formatByteLimit, formatStructuredWarning } from '@/client/humanizeError';
+import {
+  formatByteLimit,
+  formatStructuredWarning,
+  isInformationalWarning,
+} from '@/client/humanizeError';
 import type {
   ApplyReplaceManuscriptArgs,
   ChromeAssetAction,
@@ -22,7 +26,7 @@ import {
   QSelect,
   QSwitch,
 } from '@/ui';
-import { RefreshCw, TriangleAlert, Upload } from '@/ui/icons';
+import { Info, RefreshCw, TriangleAlert, Upload } from '@/ui/icons';
 import styles from './ReplaceSource.module.css';
 
 export const DEFAULT_REPLACE_STAGE_OPTIONS: ReplaceManuscriptStageOptions = {
@@ -47,6 +51,20 @@ export function localizeReplaceImportWarnings(
   i18n: Pick<I18nContextValue, 't' | 'tp' | 'formatNumber'>,
 ): string[] {
   return report.structured_import_warnings.map((w) => formatStructuredWarning(w, i18n));
+}
+
+export function splitReplaceImportWarnings(
+  report: Pick<ReplaceManuscriptStageReport, 'structured_import_warnings'>,
+  i18n: Pick<I18nContextValue, 't' | 'tp' | 'formatNumber'>,
+): { warnings: string[]; notes: string[] } {
+  const warnings: string[] = [];
+  const notes: string[] = [];
+  for (const w of report.structured_import_warnings) {
+    const line = formatStructuredWarning(w, i18n);
+    if (isInformationalWarning(w)) notes.push(line);
+    else warnings.push(line);
+  }
+  return { warnings, notes };
 }
 
 export function hasStructuralLosses(
@@ -124,8 +142,8 @@ export function ReplaceSourceBody({
 
   const policyOptions = useMemo(() => structurePolicyOptions(t), [t]);
 
-  const importWarningLines = useMemo(
-    () => (report ? localizeReplaceImportWarnings(report, i18n) : []),
+  const { warnings: importWarningLines, notes: importNoteLines } = useMemo(
+    () => (report ? splitReplaceImportWarnings(report, i18n) : { warnings: [], notes: [] }),
     [report, i18n],
   );
 
@@ -454,13 +472,13 @@ export function ReplaceSourceBody({
                         />
                       </div>
                       <p className={styles.reviewLabels}>
-                        {`${row.old_label} -> ${row.candidate_new_label}`}
+                        {`${row.old_label} → ${row.candidate_new_label}`}
                       </p>
                       {row.old_context && (
                         <p className={styles.reviewContext}>{row.old_context}</p>
                       )}
                       {row.candidate_new_context && (
-                        <p className={styles.reviewContext}>{`-> ${row.candidate_new_context}`}</p>
+                        <p className={styles.reviewContext}>{`→ ${row.candidate_new_context}`}</p>
                       )}
                     </li>
                   );
@@ -593,7 +611,7 @@ export function ReplaceSourceBody({
                   <div key={item.original_asset_id} className={styles.detailRow}>
                     <span className={styles.monoId}>
                       {item.target_asset_id && item.target_asset_id !== item.original_asset_id
-                        ? `${item.original_asset_id} -> ${item.target_asset_id}`
+                        ? `${item.original_asset_id} → ${item.target_asset_id}`
                         : item.original_asset_id}
                     </span>
                     <QBadge tone={meta.tone}>{meta.label}</QBadge>
@@ -734,6 +752,28 @@ export function ReplaceSourceBody({
               </span>
               <ul className={styles.itemList}>
                 {importWarningLines.map((line, idx) => (
+                  <li key={idx}>{line}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {importNoteLines.length > 0 && (
+            <div
+              className={styles.infoNoteCard}
+              role="note"
+              data-testid="replace-preview-import-notes"
+            >
+              <span className={styles.infoNoteCardTitle}>
+                <Info size={14} />
+                <span>
+                  {tp('replaceSource.importNotesTitle', importNoteLines.length, {
+                    count: formatNumber(importNoteLines.length, 0),
+                  })}
+                </span>
+              </span>
+              <ul className={styles.itemList}>
+                {importNoteLines.map((line, idx) => (
                   <li key={idx}>{line}</li>
                 ))}
               </ul>

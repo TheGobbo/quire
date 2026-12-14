@@ -49,7 +49,6 @@ import {
   Pencil,
   Printer,
   RotateCcw,
-  Ruler,
   SheetFold,
   Type,
 } from '@/ui/icons';
@@ -408,15 +407,13 @@ export function PatternsAndBehaviorSection({ onRaiseToast }: PatternsAndBehavior
                 <QButton
                   variant="ghost"
                   size="xs"
-                  icon={<Ruler />}
-                  ariaLabel={t('canvas.guides')}
                   title={t('canvas.guidesTip')}
                   active={pillGuides}
                   pressed={pillGuides}
                   testId="ks-pill-guides"
                   onClick={() => setPillGuides((v) => !v)}
                 >
-                  <span className={studioStyles.pillBtnLabel}>{t('canvas.guides')}</span>
+                  {t('canvas.guides')}
                 </QButton>
               </CanvasPill>
             </div>

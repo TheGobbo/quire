@@ -10,12 +10,14 @@ import {
   BOOK_OPTIONS_ENUM_DEFAULTS,
   BOOK_PREVIEW_LINKS,
   buildBookOptionsResetPatch,
+  countCustomBookPages,
   customInkInput,
   headingStackHasGap,
   isBookOptionsAtDefaults,
   ornamentPositionPatch,
   viewForBookLink,
 } from './bookOptionsModel';
+import { packMeasuredText } from './previewType';
 
 const bounds = TEST_CONTRACT_BOUNDS.layout;
 const baseLayout = (): LayoutSpec => makeTestVolumeSettings().layout;
@@ -184,6 +186,52 @@ describe('ornamentPositionPatch', () => {
     const { min, max } = bounds.chapter_heading_ornament_opacity;
     expect(BEHIND_START_OPACITY).toBeGreaterThanOrEqual(min);
     expect(BEHIND_START_OPACITY).toBeLessThanOrEqual(max);
+  });
+});
+
+describe('countCustomBookPages and unspaced preview wrapping', () => {
+  it('includes added pages alongside title, end, and divider artwork assignments', () => {
+    expect(
+      countCustomBookPages({
+        title_page_asset: 'title-art',
+        end_page_asset: null,
+        divider_page_assets: { '3': 'div-art' },
+        added_pages: [
+          {
+            id: 'ded-1',
+            kind: 'dedication',
+            position: { slot: 'after_title' },
+            starts_on: 'recto',
+            name: 'Dedication',
+            heading: null,
+            text: 'For all',
+            source: null,
+            asset_id: null,
+            framing: { fit: 'contain', rotation: 'deg0', zoom: 1, offset_x: 0, offset_y: 0 },
+            list_in_contents: false,
+            enabled: true,
+          },
+        ],
+      }),
+    ).toBe(3);
+  });
+
+  it('wraps Thai, Lao, Khmer, Myanmar, and CJK Extension B+ text without false wide overflow', () => {
+    const fixedAdvance = (text: string) => [...text].length * 4;
+    const samples = [
+      'หนังสือเล่มนี้ยาวเกินหนึ่งบรรทัด', // Thai
+      'ປຶ້ມຫົວນີ້ຍາວເກີນໜຶ່ງແຖວ', // Lao
+      'សៀវភៅនេះវែងជាងមួយបន្ទាត់', // Khmer
+      'ဤစာအုပ်သည်တစ်ကြောင်းထက်ရှည်သည်', // Myanmar
+      '𠀀𠀁𠀂𠀃𠀄𠀅𠀆𠀇𠀈𠀉', // CJK Extension B (surrogate pairs)
+    ];
+    for (const sample of samples) {
+      const res = packMeasuredText(sample, 4, 24, undefined, fixedAdvance);
+      expect(res.wide, sample).toBe(false);
+      expect(res.lines, sample).toBeGreaterThan(1);
+    }
+    // A single unspaced Latin word wider than the measure still flags wide overflow.
+    expect(packMeasuredText('Supercalifragilistic', 4, 24, undefined, fixedAdvance).wide).toBe(true);
   });
 });
 

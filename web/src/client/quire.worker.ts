@@ -28,6 +28,19 @@ interface ExtractedFontEntry {
 interface ExtractedFontsZip {
   fonts: ExtractedFontEntry[];
   skipped_variable_count?: number;
+  skipped_corrupt_count?: number;
+  skipped_corrupt_names?: string[];
+}
+
+interface CraftUploadSessionExt {
+  prepare_craft_upload?: (
+    category: string,
+    assetId: string,
+    mime: string,
+    bytes: Uint8Array,
+    overwrite: boolean,
+    storedJson: string,
+  ) => string;
 }
 
 interface WorkerRequest {
@@ -605,6 +618,13 @@ async function handleCall(
           typeof extracted?.skipped_variable_count === 'number'
             ? extracted.skipped_variable_count
             : 0;
+        const skippedCorruptCount =
+          typeof extracted?.skipped_corrupt_count === 'number'
+            ? extracted.skipped_corrupt_count
+            : 0;
+        const skippedCorruptNames = Array.isArray(extracted?.skipped_corrupt_names)
+          ? extracted.skipped_corrupt_names.filter((n): n is string => typeof n === 'string')
+          : [];
         check_font_conflicts(
           rawFonts.flatMap((item) => findRegisteredFontName(item.filename) ?? []),
           overwrite,
@@ -641,6 +661,8 @@ async function handleCall(
             families: JSON.parse(s.font_families()) as string[],
             filenames: added.map((f) => f.filename),
             skippedVariableCount,
+            skippedCorruptCount,
+            skippedCorruptNames,
             extracted: added,
             replacedNames,
             overwroteExisting,
@@ -669,12 +691,18 @@ async function handleCall(
           families: JSON.parse(s.font_families()) as string[],
           filenames: [storedName],
           skippedVariableCount: 0,
+          skippedCorruptCount: 0,
+          skippedCorruptNames: [],
           replacedNames,
           overwroteExisting,
           supersededDigests:
             previousDigest && previousDigest !== nextDigest ? [previousDigest] : [],
         },
       };
+    }
+    case 'normalizeFontFilename': {
+      const [filename, headerBytes] = args as [string, Uint8Array | undefined];
+      return { value: font_upload_name(filename, headerBytes ?? new Uint8Array(0)) };
     }
     case 'rebuildUserFonts': {
       const [remainingFonts] = args as [Array<{ id: string; bytes: Uint8Array }>];
@@ -739,7 +767,7 @@ async function handleCall(
       return { value: JSON.parse(font_quarantine_remove(stateJson, query)) };
     }
     case 'registerCraftAsset': {
-      const [category, assetId, mime, bytes, overwrite = true] = args as [
+      const [category, assetId, mimeHint, bytes, overwrite = true] = args as [
         'initials' | 'ornaments' | 'pages',
         string,
         string,
@@ -749,21 +777,47 @@ async function handleCall(
       const stored = Object.fromEntries(
         CRAFT_CATEGORIES.map((c) => [c, Array.from(registeredCustomAssets[c].keys())]),
       );
-      const replacedId =
-        s.check_craft_upload(category, assetId, mime, bytes, overwrite, JSON.stringify(stored)) ??
-        null;
-      if (replacedId) {
-        registeredCustomAssets[category].delete(replacedId);
-        if (s.has_project() && !s.is_pdf() && libraryCraftIds.delete(replacedId)) {
+      const storedJson = JSON.stringify(stored);
+      const ext = s as unknown as CraftUploadSessionExt;
+      let replacedId: string | null;
+      let sniffedMime = mimeHint;
+      if (typeof ext.prepare_craft_upload === 'function') {
+        const prepared = JSON.parse(
+          ext.prepare_craft_upload(category, assetId, mimeHint, bytes, overwrite, storedJson),
+        ) as { replaced_id?: string | null; mime?: string };
+        replacedId = prepared.replaced_id ?? null;
+        if (typeof prepared.mime === 'string' && prepared.mime.length > 0) {
+          sniffedMime = prepared.mime;
+        }
+      } else {
+        replacedId =
+          s.check_craft_upload(category, assetId, mimeHint, bytes, overwrite, storedJson) ?? null;
+      }
+      const existingEntry =
+        replacedId && replacedId !== assetId && libraryCraftIds.has(replacedId)
+          ? registeredCustomAssets[category].get(replacedId)
+          : undefined;
+      if (s.has_project() && !s.is_pdf()) {
+        if (replacedId && existingEntry) {
           s.remove_custom_asset(replacedId);
+          try {
+            s.add_custom_asset(assetId, sniffedMime, bytes);
+            libraryCraftIds.delete(replacedId);
+            libraryCraftIds.add(assetId);
+          } catch (err) {
+            if (!s.is_pdf()) s.add_custom_asset(replacedId, existingEntry.mime, existingEntry.bytes);
+            throw err;
+          }
+        } else if (!s.is_pdf()) {
+          s.add_custom_asset(assetId, sniffedMime, bytes);
+          libraryCraftIds.add(assetId);
         }
       }
-      if (s.has_project() && !s.is_pdf()) {
-        s.add_custom_asset(assetId, mime, bytes);
-        libraryCraftIds.add(assetId);
+      if (replacedId && replacedId !== assetId) {
+        registeredCustomAssets[category].delete(replacedId);
       }
-      registeredCustomAssets[category].set(assetId, { mime, bytes });
-      return { value: replacedId };
+      registeredCustomAssets[category].set(assetId, { mime: sniffedMime, bytes });
+      return { value: { replacedId, mime: sniffedMime } };
     }
     case 'removeLocalAsset': {
       if (args[0] === 'fonts') {

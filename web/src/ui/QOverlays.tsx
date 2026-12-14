@@ -979,20 +979,22 @@ export function modalDialogOpen(event?: KeyboardEvent): boolean {
 }
 
 /**
- * The control that leaves an open QDialog: the last primary button in its footer (Save, Apply),
- * else the last button in its footer (Close on live-apply dialogs), else the header's dismiss
- * button. Guidance overlays point here while a dialog is open.
+ * The pure close/cancel control that leaves an open QDialog: a visible dismiss/close/cancel button
+ * in its footer (`[data-q-dialog-footer] [data-q-dialog-dismiss]`), else the header's dismiss
+ * button (`[data-q-dialog-dismiss]`). Never selects primary submit or action buttons.
  */
 export function dialogExitButton(dialog: Element): HTMLElement | null {
   for (const selector of [
-    '[data-q-dialog-footer] [data-q-variant="primary"]',
-    '[data-q-dialog-footer] [data-q-slot="button"]',
+    '[data-q-dialog-footer] [data-q-dialog-dismiss]',
+    '[data-q-dialog-dismiss]',
   ]) {
     const buttons = dialog.querySelectorAll<HTMLElement>(selector);
     for (let i = buttons.length - 1; i >= 0; i -= 1) {
-      const r = buttons[i].getBoundingClientRect();
-      if (r.width > 0 && r.height > 0) return buttons[i];
+      const btn = buttons[i];
+      if (btn.matches(':disabled, [aria-disabled="true"]')) continue;
+      const r = btn.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) return btn;
     }
   }
-  return dialog.querySelector<HTMLElement>('[data-q-dialog-dismiss]');
+  return null;
 }

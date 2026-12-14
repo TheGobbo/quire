@@ -288,6 +288,8 @@ export interface OptionsPreviewRenderResult {
   below?: ReactNode;
 }
 
+export type OptionsPreviewViewChangeReason = 'manual' | 'follow';
+
 export interface OptionsPreviewConfig<
   V,
   TPart extends string = string,
@@ -310,8 +312,8 @@ export interface OptionsPreviewConfig<
   low?: boolean;
   /** Controlled active view id (optional; defaults to internal `useOptionsState`). */
   view?: TView;
-  /** Called whenever the active view changes (manual tab click or focus/section follow). */
-  onViewChange?: (view: TView) => void;
+  /** Called whenever the active view changes (`'manual'` on user tab click, `'follow'` on section/field focus or change). */
+  onViewChange?: (view: TView, reason: OptionsPreviewViewChangeReason) => void;
   /** Optional external active link part merged ahead of sheet hover/focus (e.g. pinned footer controls). */
   activePartOverride?: TPart | null;
   render: (
@@ -418,8 +420,11 @@ export interface OptionsDialogConfig<
   onSectionChange?: (id: string) => void;
   /** Optional CSS selector (e.g. from Command Palette spotlight) whose owning section should open. */
   revealSelector?: string | null;
-  /** Called right before switching sections or closing so callers can flush buffered text drafts. */
-  onFlushDrafts?: () => void;
+  /**
+   * Called right before switching sections or closing so callers can flush buffered text drafts.
+   * Returning `false` (or a Promise resolving to `false`) aborts closing so drafts are not dropped.
+   */
+  onFlushDrafts?: () => void | boolean | Promise<void | boolean>;
 }
 
 export function isOptionsGroup<V, TPart extends string = string, TView extends string = string>(

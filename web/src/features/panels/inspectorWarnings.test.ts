@@ -691,6 +691,14 @@ describe('inspectorWarnings', () => {
       { label: t('inspector.structureNavListsSkipped'), value: '1' },
       { label: t('inspector.structureTocOverLimit'), value: '4' },
     ]);
+    const unwrappedRows = structureDecisionRows(
+      { ...epub, toc: { ...epub.toc!, lone_chapter_unwrapped: true } },
+      enI18n,
+    );
+    expect(unwrappedRows).toContainEqual({
+      label: t('inspector.structureLoneChapterUnwrapped'),
+      value: t('inspector.structureLoneChapterUnwrappedValue'),
+    });
 
     const mockStructure = {
       title: 'Field Notes',
@@ -737,6 +745,8 @@ describe('inspectorWarnings', () => {
         expect(label).not.toMatch(/^(import|combine)\./);
         expect(label).not.toContain('—');
       }
+      expect(i18n.t('import.structurePolicyTip')).toContain('.txt');
+      expect(structurePolicyOptions(i18n.t)[0].label).toBe(i18n.t('import.structurePolicyAuto'));
     }
   });
 });

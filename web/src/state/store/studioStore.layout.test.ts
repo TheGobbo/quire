@@ -39,6 +39,98 @@ describe('createStudioStore (layout, compile & dialog handoffs)', () => {
     handle.dispose();
   });
 
+  it('isolates an invalid custom ink patch from queued sibling typography patches in both orders', async () => {
+    const base = makeTestVolumeSettings();
+    let truth: VolumeSettingsView = {
+      ...base,
+      layout: { ...base.layout, accent_color: '#8B2626' },
+    };
+    let releaseFirst!: (val: VolumeSettingsView) => void;
+    const sentPatches: Array<Record<string, unknown>> = [];
+
+    const mockClient = createMockClient({
+      getVolumeSettings: vi.fn(async () => truth),
+      setTypography: vi.fn((_volId, patch) => {
+        sentPatches.push({ ...patch });
+        if (sentPatches.length === 1) {
+          return new Promise<VolumeSettingsView>((resolve) => {
+            releaseFirst = (val) => {
+              truth = val;
+              resolve(val);
+            };
+          });
+        }
+        if (
+          typeof patch.accent_color === 'string' &&
+          patch.accent_color.trim() !== '' &&
+          !/^#[0-9a-fA-F]{6}$/.test(patch.accent_color.trim())
+        ) {
+          return Promise.reject(
+            new QuireError('accent_color must be a 6-digit hex color', 'invalid_input', {
+              reason: 'invalid_color',
+            }),
+          );
+        }
+        truth = applyOptimisticTypography(truth, patch);
+        return Promise.resolve(truth);
+      }),
+    });
+
+    const handle = createStudioStore({
+      createClient: async () => mockClient,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    await store.getState().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+
+    // While RPC 1 is in flight, queue: valid sibling -> invalid ink -> valid sibling.
+    const p1 = store.getState().updateTypography({ font_size_pt: 12 }, false);
+    const p2 = store.getState().updateTypography({ leading_pt: 16 }, false);
+    const p3 = store.getState().updateTypography({ accent_color: '#zzz' }, false);
+    const p4 = store.getState().updateTypography({ indent_em: 2.0 }, false);
+
+    releaseFirst(applyOptimisticTypography(truth, { font_size_pt: 12 }));
+    const results = await Promise.all([p1, p2, p3, p4]);
+    expect(results).toEqual([true, true, false, true]);
+    expect(sentPatches).toEqual([
+      { font_size_pt: 12 },
+      { leading_pt: 16 },
+      { accent_color: '#zzz' },
+      { indent_em: 2.0 },
+    ]);
+    expect(store.getState().volumeSettings?.layout.font_size_pt).toBe(12);
+    expect(store.getState().volumeSettings?.layout.leading_pt).toBe(16);
+    expect(store.getState().volumeSettings?.layout.indent_em).toBe(2.0);
+    expect(store.getState().volumeSettings?.layout.accent_color).toBe('#8B2626');
+
+    // Valid 6-digit hex ink still coalesces with a queued sibling patch.
+    sentPatches.length = 0;
+    let releaseHold!: (val: VolumeSettingsView) => void;
+    vi.mocked(mockClient.setTypography).mockImplementationOnce(
+      (_volId, patch) =>
+        new Promise<VolumeSettingsView>((resolve) => {
+          sentPatches.push({ ...patch });
+          releaseHold = (val) => {
+            truth = val;
+            resolve(val);
+          };
+        }),
+    );
+    const q1 = store.getState().updateTypography({ font_size_pt: 13 }, false);
+    const q2 = store.getState().updateTypography({ accent_color: '#1A3B5C' }, false);
+    const q3 = store.getState().updateTypography({ leading_pt: 17 }, false);
+    releaseHold(applyOptimisticTypography(truth, { font_size_pt: 13 }));
+    expect(await Promise.all([q1, q2, q3])).toEqual([true, true, true]);
+    expect(sentPatches).toEqual([
+      { font_size_pt: 13 },
+      { accent_color: '#1A3B5C', leading_pt: 17 },
+    ]);
+    handle.dispose();
+  });
+
   it('applies optimistic typography immediately, coalesces queued patches, and rolls back on error', async () => {
     let resolveFirst!: (val: VolumeSettingsView) => void;
     let callCount = 0;

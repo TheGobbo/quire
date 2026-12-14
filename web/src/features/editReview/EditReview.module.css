@@ -116,32 +116,31 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 6px 8px;
   min-height: 36px;
-  max-height: 44px;
   padding: 6px 8px;
   border-radius: var(--q-radius-sm);
   background: var(--q-bg-surface);
   border: 1px solid var(--q-border-subtle);
   font-size: var(--q-text-xs);
-  overflow: hidden;
 }
 
 .findPreviewPair {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 5px;
   min-width: 0;
-  overflow: hidden;
+  max-width: 100%;
   font-family: var(--q-font-mono);
   color: var(--q-ink-primary);
 }
 
 .findPreviewChip {
-  max-width: 78px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
   padding: 1px 4px;
   border-radius: var(--q-radius-xs);
 }
@@ -686,10 +685,12 @@
 .changePairCell {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  align-content: center;
+  flex-wrap: wrap;
+  gap: 2px 4px;
   flex: 0 1 auto;
   min-width: 0;
-  overflow: hidden;
+  max-width: 100%;
 }
 
 /* Glyph chips set the marks in the book face at a size where a straight and a curly quote differ
@@ -740,10 +741,10 @@
   background: var(--q-danger-subtle);
   padding: 0 3px;
   border-radius: var(--q-radius-xs);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  max-width: 110px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+  line-height: 1.2;
 }
 
 .wordIns {
@@ -753,10 +754,10 @@
   background: var(--q-ok-subtle);
   padding: 0 3px;
   border-radius: var(--q-radius-xs) var(--q-radius-xs) 0 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  max-width: 110px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+  line-height: 1.2;
 }
 
 .changeRowAction {
@@ -812,6 +813,12 @@
 
 @container edit-review (max-width: 340px) {
   .changeCtxLeft {
+    display: none;
+  }
+}
+
+@container edit-review (max-width: 300px) {
+  .changeCtxRight {
     display: none;
   }
 }

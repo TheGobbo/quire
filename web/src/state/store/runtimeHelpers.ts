@@ -5,14 +5,15 @@ import type { ToastNotice } from '@/ui';
 import {
   applyOptimisticImposition,
   applyOptimisticTypography,
-  ENGINE_MAX_UNDO_DEPTH,
   MAX_PROBLEMS,
+  maxUndoDepthOf,
   writeStoredProblems,
 } from './helpers';
+import type { SelectionController } from './selection';
 import type {
   BusyKind,
+  SliceSet,
   StoreGet,
-  StoreSet,
   StudioDeps,
   StudioRuntime,
 } from './types';
@@ -91,10 +92,11 @@ export interface RuntimeHelpers {
 }
 
 export function createRuntimeHelpers(
-  set: StoreSet,
+  set: SliceSet,
   get: StoreGet,
   rt: StudioRuntime,
   deps: StudioDeps,
+  selection: SelectionController,
 ): RuntimeHelpers {
   const publishBusy = () => {
     const structuralBusyLabel =
@@ -299,6 +301,7 @@ export function createRuntimeHelpers(
     rt.editRevision += 1;
     const prevDepth = rt.lastUndoDepth;
     const depth = get().structure?.undo_depth;
+    const maxUndoDepth = maxUndoDepthOf(get().structure);
     rt.lastUndoDepth = depth ?? null;
     // Invalidate the saved undo anchor whenever the depth is unknown, the new edit branched at
     // or past the saved depth, the engine hit its undo cap, or a forward edit did not advance
@@ -307,7 +310,7 @@ export function createRuntimeHelpers(
       rt.savedUndoDepth !== null &&
       (depth === undefined ||
         depth <= rt.savedUndoDepth ||
-        depth >= ENGINE_MAX_UNDO_DEPTH ||
+        depth >= maxUndoDepth ||
         (prevDepth !== null && depth !== prevDepth + 1))
     ) {
       rt.savedUndoDepth = null;
@@ -394,7 +397,7 @@ export function createRuntimeHelpers(
       if (mapped !== null) nextBases.set(mapped, v);
     }
     rt.textDraftBases = nextBases;
-    set((s) => {
+    const buildDraftPatch = (s: ReturnType<StoreGet>) => {
       const nextDrafts: typeof s.textDrafts = {};
       for (const [k, v] of Object.entries(s.textDrafts)) {
         const mapped = remapDeletedBlockKey(k, nodeId, sortedDeleted, deletedSet);
@@ -412,9 +415,16 @@ export function createRuntimeHelpers(
         textBlockErrors: nextErrors,
         textSelection: nextSel,
         hasUnsavedChanges: dirty,
-        ...(nextChapter !== undefined ? { activeChapter: nextChapter } : {}),
       };
-    });
+    };
+    if (nextChapter !== undefined) {
+      selection.refreshInPlace({
+        chapter: nextChapter,
+        extra: buildDraftPatch,
+      });
+    } else {
+      set(buildDraftPatch);
+    }
   };
 
   const refreshShelfState = async (opts?: {
@@ -594,8 +604,10 @@ export function createRuntimeHelpers(
   const hasPendingPatches = () => {
     const gen = get().projectGen;
     if (rt.typoInFlightGen === gen || rt.impInFlightGen === gen) return true;
-    for (const entry of rt.typoPendingByVol.values()) {
-      if (entry.gen === gen) return true;
+    for (const queue of rt.typoPendingByVol.values()) {
+      for (const entry of queue) {
+        if (entry.gen === gen) return true;
+      }
     }
     for (const entry of rt.impPendingByVol.values()) {
       if (entry.gen === gen) return true;
@@ -621,8 +633,10 @@ export function createRuntimeHelpers(
   };
 
   const clearPendingPatches = () => {
-    for (const entry of rt.typoPendingByVol.values()) {
-      for (const resolve of entry.resolvers) resolve(false);
+    for (const queue of rt.typoPendingByVol.values()) {
+      for (const entry of queue) {
+        for (const resolve of entry.resolvers) resolve(false);
+      }
     }
     rt.typoPendingByVol.clear();
     for (const entry of rt.impPendingByVol.values()) {
@@ -634,8 +648,12 @@ export function createRuntimeHelpers(
   const withQueuedOptimistic = (volId: number, base: VolumeSettingsView): VolumeSettingsView => {
     const gen = get().projectGen;
     let shown = base;
-    const typo = rt.typoPendingByVol.get(volId);
-    if (typo && typo.gen === gen) shown = applyOptimisticTypography(shown, typo.patch);
+    const typoQueue = rt.typoPendingByVol.get(volId);
+    if (typoQueue) {
+      for (const typo of typoQueue) {
+        if (typo.gen === gen) shown = applyOptimisticTypography(shown, typo.patch);
+      }
+    }
     const imp = rt.impPendingByVol.get(volId);
     if (imp && imp.gen === gen) shown = applyOptimisticImposition(shown, imp.patch);
     return shown;

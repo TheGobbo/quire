@@ -150,13 +150,19 @@ export function EditRulesPane({ mode }: { mode: 'smart' | 'find' }) {
         >
           {editTool.findScannedQuery ? (
             <span className={styles.findPreviewPair}>
-              <span className={`${styles.findPreviewChip} ${styles.findPreviewChipDel}`}>
+              <span
+                className={`${styles.findPreviewChip} ${styles.findPreviewChipDel}`}
+                data-q-user-text=""
+              >
                 {visibleWhitespace(editTool.findScannedQuery)}
               </span>
               <span className={styles.changeArrow} aria-hidden="true">
                 →
               </span>
-              <span className={`${styles.findPreviewChip} ${styles.findPreviewChipIns}`}>
+              <span
+                className={`${styles.findPreviewChip} ${styles.findPreviewChipIns}`}
+                data-q-user-text=""
+              >
                 {visibleWhitespace(editTool.findScannedReplacement)}
               </span>
             </span>

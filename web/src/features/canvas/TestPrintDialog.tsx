@@ -50,7 +50,7 @@ export function TestPrintDialog({
       size="sm"
       testId="test-print-dialog"
       footer={
-        <QButton variant="secondary" size="sm" onClick={() => onOpenChange(false)}>
+        <QButton variant="secondary" size="sm" dialogDismiss onClick={() => onOpenChange(false)}>
           {t('common.close')}
         </QButton>
       }

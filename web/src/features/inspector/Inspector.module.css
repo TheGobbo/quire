@@ -481,6 +481,53 @@
   padding-block-end: 6px;
 }
 
+/* Calm informational import notes, visually separated from layout warnings */
+.infoNotesSection {
+  margin-block-start: 10px;
+  padding-block-start: 10px;
+  border-block-start: 1px solid var(--q-border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.infoNotesTitle {
+  margin: 0;
+  font-size: var(--q-text-xs);
+  font-weight: 650;
+  color: var(--q-ink-secondary);
+}
+
+.infoNotesList {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.infoNoteRow {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: var(--q-radius-sm);
+  border: 1px solid var(--q-border-subtle);
+  background: var(--q-bg-surface-subtle);
+  color: var(--q-ink-secondary);
+}
+
+.infoNoteIcon {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--q-ink-muted);
+}
+
+.infoNoteText {
+  font-size: var(--q-text-xs);
+  line-height: 1.45;
+  color: var(--q-ink-secondary);
+  overflow-wrap: anywhere;
+}
+
 /* Show more pagination row */
 .showMoreBtn {
   width: 100%;

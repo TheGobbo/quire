@@ -211,8 +211,12 @@ export function IllustrationsDialog() {
       editSeqRef.current += 1;
       const seq = editSeqRef.current;
       const ok = await configureImage(assetId, merged);
-      if (editSeqRef.current === seq) {
-        setDrafts({});
+      if (ok) {
+        if (editSeqRef.current === seq) {
+          setDrafts({});
+        }
+      } else if (editSeqRef.current === seq) {
+        pendingPatchRef.current = { ...merged, ...pendingPatchRef.current };
       }
       return ok;
     },
@@ -229,8 +233,12 @@ export function IllustrationsDialog() {
         const toSend = pendingPatchRef.current;
         pendingPatchRef.current = {};
         const seq = editSeqRef.current;
-        void configureImage(assetId, toSend).then(() => {
-          if (editSeqRef.current === seq) setDrafts({});
+        void configureImage(assetId, toSend).then((ok) => {
+          if (ok) {
+            if (editSeqRef.current === seq) setDrafts({});
+          } else if (editSeqRef.current === seq) {
+            pendingPatchRef.current = { ...toSend, ...pendingPatchRef.current };
+          }
         });
       }, KEY_DEBOUNCE_MS);
     },
@@ -240,8 +248,12 @@ export function IllustrationsDialog() {
   const flushBeforeClose = useCallback(async (): Promise<boolean> => {
     const captionOk = await commitCaption();
     if (!captionOk) return false;
-    if (commitTimerRef.current !== null && selected) {
-      await commitPatchNow(selected.asset_id, {});
+    if (
+      (commitTimerRef.current !== null || Object.keys(pendingPatchRef.current).length > 0) &&
+      selected
+    ) {
+      const patchOk = await commitPatchNow(selected.asset_id, {});
+      if (!patchOk) return false;
     }
     if (batchReport) closeBatch();
     return true;
@@ -252,8 +264,12 @@ export function IllustrationsDialog() {
       if (nextAssetId === selected?.asset_id) return;
       const ok = await commitCaption();
       if (!ok) return;
-      if (commitTimerRef.current !== null && selected) {
-        await commitPatchNow(selected.asset_id, {});
+      if (
+        (commitTimerRef.current !== null || Object.keys(pendingPatchRef.current).length > 0) &&
+        selected
+      ) {
+        const patchOk = await commitPatchNow(selected.asset_id, {});
+        if (!patchOk) return;
       }
       setSelectedImageAssetId(nextAssetId);
     },
@@ -382,7 +398,13 @@ export function IllustrationsDialog() {
         size="xl"
         testId="images-dialog"
         footer={
-          <QButton variant="primary" size="sm" testId="images-close" onClick={dismiss}>
+          <QButton
+            variant="primary"
+            size="sm"
+            dialogDismiss
+            testId="images-close"
+            onClick={dismiss}
+          >
             {t('common.close')}
           </QButton>
         }
@@ -450,6 +472,7 @@ export function IllustrationsDialog() {
     layout,
     flags,
     cropHitMax,
+    effectiveDpi: metrics.effectiveDpi,
     captions,
     t,
     formatNumber,
@@ -626,9 +649,13 @@ export function IllustrationsDialog() {
           pending: !previewUrl,
           pendingLabel: t('common.loading'),
           view,
-          onViewChange: (next) => {
-            setView(next);
-            setPinnedView(true);
+          onViewChange: (next, reason) => {
+            if (reason === 'manual') {
+              setView(next);
+              setPinnedView(true);
+            } else if (!pinnedView) {
+              setView(next);
+            }
           },
           activePartOverride: linked,
           views: [

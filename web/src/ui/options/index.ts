@@ -33,6 +33,7 @@ export {
   type OptionsPreviewPartAttrs,
   type OptionsPreviewRenderContext,
   type OptionsPreviewRenderResult,
+  type OptionsPreviewViewChangeReason,
   type OptionsPreviewViewDef,
   type OptionsResetConfig,
   type OptionsSectionDef,

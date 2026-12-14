@@ -2,9 +2,9 @@ import { createBrowserShelf } from '@/client/draftStore';
 import { createNativeShelf } from '@/client/shelf';
 import type { RuntimeHelpers } from './runtimeHelpers';
 import type {
+  SliceSet,
   StoreGet,
   StoreInternals,
-  StoreSet,
   StudioActions,
   StudioDeps,
   StudioRuntime,
@@ -20,7 +20,7 @@ export type ConnectionSliceActions = Pick<
 
 /** Engine connection: boot, retry, crash and session-loss recovery, traces, and server shutdown. */
 export function createConnectionSlice(
-  set: StoreSet,
+  set: SliceSet,
   get: StoreGet,
   rt: StudioRuntime,
   deps: StudioDeps,
@@ -164,7 +164,13 @@ export function createConnectionSlice(
         if (!isCancelled?.() && !rt.disposed) set({ ready: true, bootProgress: null });
       } catch (err) {
         if (isCancelled?.() || rt.disposed) return;
-        set({ bootProgress: null, initError: err instanceof Error ? err.message : String(err) });
+        const storedError =
+          err instanceof Error
+            ? err
+            : typeof err === 'string' && err
+              ? err
+              : new Error(String(err ?? ''));
+        set({ bootProgress: null, initError: storedError });
       }
     },
 

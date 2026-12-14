@@ -8,6 +8,7 @@ import type {
 } from '@/client/types';
 import { copyTextToClipboard } from '@/features/exportManuscript/exportManuscriptModel';
 import { useI18n, type I18nContextValue } from '@/i18n';
+import { DEFAULT_IMPORT_BOUNDS } from '@/state/store/helpers';
 import {
   QBadge,
   QButton,
@@ -20,7 +21,7 @@ import {
 import { Check, Copy, TriangleAlert, Upload } from '@/ui/icons';
 import styles from './Preset.module.css';
 
-export const MAX_PRESET_JSON_BYTES = 256 * 1024;
+export const MAX_PRESET_JSON_BYTES = DEFAULT_IMPORT_BOUNDS.max_preset_json_bytes;
 export const PRESET_ACCEPT = '.json,.quire-preset.json,application/json';
 
 export type PresetDialogMode = 'export' | 'apply';
@@ -91,9 +92,12 @@ const KNOWN_IMPOSE_FORMATS: ReadonlySet<string> = new Set([
  * Parses a `.quire-preset.json` string for lightweight UI summary display while keeping
  * `quire-core` authoritative for full validation and forward-compatible deserialization.
  */
-export function parsePresetPreview(rawJson: string): PresetParseResult {
+export function parsePresetPreview(
+  rawJson: string,
+  maxBytes: number = DEFAULT_IMPORT_BOUNDS.max_preset_json_bytes,
+): PresetParseResult {
   const bytes = new TextEncoder().encode(rawJson).byteLength;
-  if (bytes > MAX_PRESET_JSON_BYTES) {
+  if (bytes > maxBytes) {
     return { ok: false, reason: 'too_large' };
   }
   let parsed: unknown;
@@ -362,6 +366,7 @@ export function PresetBody({
                   value={String(exportState.volumeId)}
                   options={volumeOptions}
                   disabled={disabled}
+                  userText
                   testId="preset-export-volume"
                   onChange={(val) => onExportChange({ ...exportState, volumeId: Number(val) })}
                 />
@@ -526,6 +531,7 @@ export function PresetBody({
                       value={String(applyState.volumeId)}
                       options={volumeOptions}
                       disabled={disabled}
+                      userText
                       testId="preset-apply-volume"
                       onChange={(val) => onApplyChange({ ...applyState, volumeId: Number(val) })}
                     />

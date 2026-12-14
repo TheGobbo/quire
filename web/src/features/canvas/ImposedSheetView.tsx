@@ -425,10 +425,10 @@ export function ImposedSheetView() {
             return (
               <span
                 className={styles.pageIndicator}
-                aria-label={isPhone ? fullSheetLabel : undefined}
-                data-q-tip={isPhone ? fullSheetLabel : undefined}
+                aria-label={foldTools ? fullSheetLabel : undefined}
+                data-q-tip={foldTools ? fullSheetLabel : undefined}
               >
-                {isPhone ? shortSheetLabel : fullSheetLabel}
+                {foldTools ? shortSheetLabel : fullSheetLabel}
               </span>
             );
           })()}

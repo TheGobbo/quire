@@ -4,8 +4,12 @@ export interface TextCommitField {
   draft: string | null;
   error: string | null;
   setDraft: (value: string) => void;
-  commit: () => Promise<void>;
+  commit: () => Promise<boolean | void>;
   cancel: () => void;
+}
+
+export interface BlurCommitField extends TextCommitField {
+  commit: () => Promise<boolean>;
 }
 
 export interface BlurCommitOptions<TScope = void> {
@@ -30,12 +34,12 @@ export function useBlurCommitField<TScope = void>(
   save: (value: string, scope: TScope) => Promise<boolean>,
   fallbackError: string,
   options: BlurCommitOptions<TScope> = {},
-): TextCommitField {
+): BlurCommitField {
   const opts = options;
   const [draft, setDraftState] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const draftRef = useRef<string | null>(null);
-  const inFlightValRef = useRef<string | null>(null);
+  const inFlightRef = useRef<{ val: string; promise: Promise<boolean> } | null>(null);
   const committedRef = useRef(committedValue);
   const saveRef = useRef(save);
   const fallbackErrorRef = useRef(fallbackError);
@@ -59,41 +63,45 @@ export function useBlurCommitField<TScope = void>(
     setError(null);
   }, []);
 
-  const commit = useCallback(async () => {
+  const commit = useCallback(async (): Promise<boolean> => {
     const val = draftRef.current;
-    if (val === null) return;
-    if (inFlightValRef.current === val) return;
+    if (val === null) return true;
+    if (inFlightRef.current?.val === val) return inFlightRef.current.promise;
     if (val === committedRef.current) {
       draftRef.current = null;
       setDraftState(null);
       setError(null);
-      return;
+      return true;
     }
     const invalid = optsRef.current.validate?.(val) ?? null;
     if (invalid) {
       setError(invalid);
-      return;
+      return false;
     }
     const scope = optsRef.current.captureScope
       ? optsRef.current.captureScope()
       : (undefined as TScope);
-    inFlightValRef.current = val;
-    let ok: boolean;
-    try {
-      ok = await saveRef.current(val, scope);
-    } finally {
-      if (inFlightValRef.current === val) inFlightValRef.current = null;
-    }
-    if (optsRef.current.isScopeCurrent && !optsRef.current.isScopeCurrent(scope)) return;
-    if (ok) {
-      if (draftRef.current === val) {
-        draftRef.current = null;
-        setDraftState(null);
+    const run = (async (): Promise<boolean> => {
+      let ok: boolean;
+      try {
+        ok = await saveRef.current(val, scope);
+      } finally {
+        if (inFlightRef.current?.val === val) inFlightRef.current = null;
       }
-      setError(null);
-    } else {
+      if (optsRef.current.isScopeCurrent && !optsRef.current.isScopeCurrent(scope)) return true;
+      if (ok) {
+        if (draftRef.current === val) {
+          draftRef.current = null;
+          setDraftState(null);
+        }
+        setError(null);
+        return true;
+      }
       setError(optsRef.current.readError?.() || fallbackErrorRef.current);
-    }
+      return false;
+    })();
+    inFlightRef.current = { val, promise: run };
+    return run;
   }, []);
 
   return { draft, error, setDraft, commit, cancel };

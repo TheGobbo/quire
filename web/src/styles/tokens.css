@@ -229,7 +229,10 @@
   --q-ink-on-accent: #fffdf9;
 
   /* Lines: hairlines (separators, bar rules, card edges) carry the accent; strong lines stay neutral */
-  --q-border-subtle: color-mix(in oklab, #e2d8cf 70%, oklch(from var(--q-accent-fill) 0.82 min(c, 0.12) h));
+  --q-border-subtle: #f0c9c0;
+  @supports (color: color-mix(in oklab, #e2d8cf 70%, oklch(from red 0.82 min(c, 0.12) h))) {
+    --q-border-subtle: color-mix(in oklab, #e2d8cf 70%, oklch(from var(--q-accent-fill) 0.82 min(c, 0.12) h));
+  }
   --q-border-strong: #797570;
   /* The accent top edge of every dialog and sheet header, inside the header (both themes) */
   --q-overlay-edge-w: 3px;
@@ -391,7 +394,10 @@
   --q-ink-on-accent: #fffaf5;
 
   /* Lines */
-  --q-border-subtle: color-mix(in oklab, #4b453f 66%, oklch(from var(--q-accent-fill) 0.5 min(c, 0.1) h));
+  --q-border-subtle: #644841;
+  @supports (color: color-mix(in oklab, #4b453f 66%, oklch(from red 0.5 min(c, 0.1) h))) {
+    --q-border-subtle: color-mix(in oklab, #4b453f 66%, oklch(from var(--q-accent-fill) 0.5 min(c, 0.1) h));
+  }
   --q-border-strong: #938f8a;
 
   /* Accent (Dark): salmon ink, crimson bookcloth fill */

@@ -44,11 +44,11 @@ pub(super) fn parse_args<T: serde::de::DeserializeOwned + JsonSchema + 'static>(
 }
 
 /// Validates a JSON value against `T`'s closed MCP validation schema and deserializes it, for
-/// HTTP routes that accept the same typed payloads. Returns the validator's message on failure.
+/// HTTP routes that accept the same typed payloads. Returns the full structured error on failure.
 pub(crate) fn parse_validated_json<T: serde::de::DeserializeOwned + JsonSchema + 'static>(
     value: &Value,
-) -> Result<T, String> {
-    parse_args(value).map_err(|e| e.structured.message)
+) -> Result<T, Box<super::McpStructuredError>> {
+    parse_args(value).map_err(|e| e.structured)
 }
 
 fn join_arg_path(base: &str, segment: &str) -> String {

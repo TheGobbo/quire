@@ -5,6 +5,7 @@ import {
   normalizeLinkParts,
   type OptionsFieldDef,
   type OptionsPreviewConfig,
+  type OptionsPreviewViewChangeReason,
   type OptionsSectionDef,
   type OptionsViewResolver,
 } from './optionsTypes';
@@ -231,7 +232,7 @@ export interface UseOptionsStateOptions<V, TPart extends string, TView extends s
   onSectionChange?: (id: string) => void;
   revealSelector?: string | null;
   onChange: (patch: Partial<V>) => void;
-  onFlushDrafts?: () => void;
+  onFlushDrafts?: () => void | boolean | Promise<void | boolean>;
 }
 
 export interface OptionsState<V, TPart extends string, TView extends string> {
@@ -343,11 +344,18 @@ export function useOptionsState<V, TPart extends string = string, TView extends 
     : (availableViewIds[0] ?? rawActiveView);
 
   const updateView = useCallback(
-    (nextView: TView) => {
+    (nextView: TView, reason: OptionsPreviewViewChangeReason = 'manual') => {
       if (controlledView === undefined) setViewState(nextView);
-      onPreviewViewChange?.(nextView);
+      onPreviewViewChange?.(nextView, reason);
     },
     [controlledView, onPreviewViewChange],
+  );
+
+  const setActiveView = useCallback(
+    (nextView: TView) => {
+      updateView(nextView, 'manual');
+    },
+    [updateView],
   );
 
   const [hoveredPart, setHoveredPart] = useState<TPart | null>(null);
@@ -387,18 +395,16 @@ export function useOptionsState<V, TPart extends string = string, TView extends 
   const selectSection = useCallback(
     (id: string) => {
       if (id === sectionId) return;
-      onFlushDrafts?.();
+      void onFlushDrafts?.();
       const target = visibleSections.find((s) => s.id === id);
       if (!target) return;
       updateSectionId(target.id);
       setHoveredPart(null);
       setFocusedPart(null);
-      if (controlledView === undefined) {
-        const nextView = resolveTargetView(values, activeView, target, null, availableViewIds);
-        if (nextView && nextView !== activeView) setViewState(nextView);
-      }
+      const nextView = resolveTargetView(values, activeView, target, null, availableViewIds);
+      if (nextView && nextView !== activeView) updateView(nextView, 'follow');
     },
-    [sectionId, onFlushDrafts, visibleSections, updateSectionId, controlledView, values, activeView, availableViewIds],
+    [sectionId, onFlushDrafts, visibleSections, updateSectionId, values, activeView, availableViewIds, updateView],
   );
 
   const followFieldView = useCallback(
@@ -406,11 +412,10 @@ export function useOptionsState<V, TPart extends string = string, TView extends 
       field: OptionsFieldDef<V, TPart, TView>,
       section: OptionsSectionDef<V, TPart, TView>,
     ) => {
-      if (controlledView !== undefined) return;
       const nextView = resolveTargetView(values, activeView, section, field, availableViewIds);
-      if (nextView && nextView !== activeView) setViewState(nextView);
+      if (nextView && nextView !== activeView) updateView(nextView, 'follow');
     },
-    [controlledView, values, activeView, availableViewIds],
+    [values, activeView, availableViewIds, updateView],
   );
 
   const handleFieldFocus = useCallback(
@@ -442,12 +447,11 @@ export function useOptionsState<V, TPart extends string = string, TView extends 
       section: OptionsSectionDef<V, TPart, TView>,
     ) => {
       onChange(patch);
-      if (controlledView !== undefined) return;
       const nextValues = { ...values, ...patch };
       const nextView = resolveTargetView(nextValues, activeView, section, field, availableViewIds);
-      if (nextView && nextView !== activeView) setViewState(nextView);
+      if (nextView && nextView !== activeView) updateView(nextView, 'follow');
     },
-    [onChange, controlledView, values, activeView, availableViewIds],
+    [onChange, values, activeView, availableViewIds, updateView],
   );
 
   const locatePartOwner = useCallback(
@@ -455,7 +459,7 @@ export function useOptionsState<V, TPart extends string = string, TView extends 
       const preferred = findPartOwner(visibleSections, values, part);
       if (!preferred) return null;
       if (preferred.section.id !== sectionId) {
-        onFlushDrafts?.();
+        void onFlushDrafts?.();
         updateSectionId(preferred.section.id);
       }
       setFocusedPart(part);
@@ -479,7 +483,7 @@ export function useOptionsState<V, TPart extends string = string, TView extends 
     selectSection,
     availableViews,
     activeView,
-    setActiveView: updateView,
+    setActiveView,
     activePart,
     hoveredPart,
     focusedPart,

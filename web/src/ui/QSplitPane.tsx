@@ -49,6 +49,7 @@ function splitBoundToPercent(
 export interface QSplitPaneProps {
   orientation?: 'horizontal' | 'vertical';
   autoSaveId?: string;
+  ariaLabel?: string;
   className?: string;
   /** Resizes panels from outside the group (`createResizableController()`). */
   controller?: ResizableController;
@@ -60,6 +61,7 @@ export interface QSplitPaneProps {
 export function QSplitPane({
   orientation = 'horizontal',
   autoSaveId,
+  ariaLabel,
   className,
   controller,
   onLayoutCommit,
@@ -83,6 +85,7 @@ export function QSplitPane({
         ref={rootRef}
         orientation={orientation}
         autoSaveId={autoSaveId}
+        aria-label={ariaLabel}
         controller={activeController}
         onLayoutChange={(layout, details) => {
           if (

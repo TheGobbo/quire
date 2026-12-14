@@ -333,6 +333,7 @@ export function LeftPane({ onRequestClose }: { onRequestClose?: () => void } = {
     canvasView,
     leftPaneTab,
     activeVolumeId,
+    pendingVolumeId,
     projectGen,
     rightToolPanel,
     setLeftPaneTab,
@@ -348,6 +349,7 @@ export function LeftPane({ onRequestClose }: { onRequestClose?: () => void } = {
     canvasView: s.canvasView,
     leftPaneTab: s.leftPaneTab,
     activeVolumeId: s.activeVolumeId,
+    pendingVolumeId: s.pendingVolumeId,
     projectGen: s.projectGen,
     rightToolPanel: s.rightToolPanel,
     setLeftPaneTab: s.setLeftPaneTab,
@@ -573,9 +575,10 @@ export function LeftPane({ onRequestClose }: { onRequestClose?: () => void } = {
                 key={vol.volume_id}
                 type="button"
                 data-testid={`volume-card-${vol.volume_id}`}
+                aria-busy={vol.volume_id === pendingVolumeId || undefined}
                 className={`${styles.volumeCard} ${
                   vol.volume_id === activeVolumeId ? styles.volumeCardActive : ''
-                }`}
+                } ${vol.volume_id === pendingVolumeId ? styles.volumeCardPending : ''}`}
                 onClick={() => {
                   void selectVolume(vol.volume_id);
                   onRequestClose?.();
@@ -633,6 +636,7 @@ function ChaptersView({
   const { t, formatNumber } = useI18n();
   const {
     activeVolumeId,
+    pendingVolumeId,
     selectedNodeId,
     editFindBarOpen,
     rightToolPanel,
@@ -644,6 +648,7 @@ function ChaptersView({
     loadAllTreeNodes,
   } = useStudioShallow((s) => ({
     activeVolumeId: s.activeVolumeId,
+    pendingVolumeId: s.pendingVolumeId,
     selectedNodeId: s.selectedNodeId,
     editFindBarOpen: s.editFindBarOpen,
     rightToolPanel: s.rightToolPanel,
@@ -860,6 +865,7 @@ function ChaptersView({
         const id = vol.volume_id;
         const open = isBookOpen(id);
         const active = id === activeVolumeId;
+        const pending = id === pendingVolumeId;
         const label = t('pane.volBadge', { id });
         const subtitle = folderSubtitle(vol);
         const titleId = `book-folder-title-${id}`;
@@ -867,8 +873,11 @@ function ChaptersView({
         return (
           <div key={id} role="group" aria-labelledby={titleId} className={styles.bookFolder}>
             <div
-              className={`${styles.bookFolderHead} ${active ? styles.bookFolderHeadActive : ''}`}
+              className={`${styles.bookFolderHead} ${active ? styles.bookFolderHeadActive : ''} ${
+                pending ? styles.bookFolderHeadPending : ''
+              }`}
               data-testid={`book-folder-${id}`}
+              aria-busy={pending || undefined}
             >
               <button
                 type="button"

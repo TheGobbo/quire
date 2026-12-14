@@ -125,7 +125,13 @@ export function BookPagesFooterEnd({
         {isPhone ? undefined : t('images.showInSpread')}
       </QButton>
       <QSeparator />
-      <QButton variant="primary" size="sm" testId="book-pages-close" onClick={onRequestClose}>
+      <QButton
+        variant="primary"
+        size="sm"
+        dialogDismiss
+        testId="book-pages-close"
+        onClick={onRequestClose}
+      >
         {t('common.close')}
       </QButton>
     </>

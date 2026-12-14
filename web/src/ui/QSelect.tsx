@@ -79,6 +79,8 @@ export interface QSelectProps<T extends string = string> {
   minWidth?: number;
   /** Reserve the widest option's width, so picking a different option never reflows the row. */
   fitOptions?: boolean;
+  /** Marks values the user or book supplied (font, volume, asset): wraps when room permits and carries a full-value tip. */
+  userText?: boolean;
 }
 
 export function QSelect<T extends string = string>({
@@ -94,6 +96,7 @@ export function QSelect<T extends string = string>({
   testId,
   minWidth,
   fitOptions = false,
+  userText = false,
 }: QSelectProps<T>) {
   const [controller] = useState(() => createSelectController<T>());
   const [triggerEl, setTriggerEl] = useState<HTMLButtonElement | null>(null);
@@ -102,6 +105,13 @@ export function QSelect<T extends string = string>({
   const visibleLabel = label ?? (inSheet ? ariaLabel : undefined);
   const effectiveCompact = inSheet ? false : compact;
   const effectiveMinWidth = inSheet ? undefined : minWidth;
+  const selectedLabel = options.find((opt) => opt.value === value)?.label;
+  const tip =
+    userText && selectedLabel
+      ? title
+        ? `${title} · ${selectedLabel}`
+        : selectedLabel
+      : title;
 
   // Ctrl + wheel steps one enabled option per notch (up = previous, down = next) without wrap-around,
   // only while the pointer is on the trigger and the select is enabled.
@@ -141,7 +151,7 @@ export function QSelect<T extends string = string>({
       className={styles.field}
       data-q-slot="select"
       data-disabled={disabled ? '' : undefined}
-      data-q-tip={title ?? undefined}
+      data-q-tip={tip ?? undefined}
     >
       <Select<T>
         value={value}
@@ -159,6 +169,7 @@ export function QSelect<T extends string = string>({
           ref={setTriggerEl}
           aria-label={ariaLabel ?? label}
           data-testid={testId}
+          data-q-user-text={userText ? '' : undefined}
           className={`${styles.selectTrigger} ${effectiveCompact ? styles.selectTriggerSm : ''}`}
           style={effectiveMinWidth ? { minWidth: effectiveMinWidth } : undefined}
         >

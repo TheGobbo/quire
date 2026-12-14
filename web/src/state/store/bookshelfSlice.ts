@@ -2,9 +2,9 @@ import { createBrowserShelf } from '@/client/draftStore';
 import { commitTutorialProgress, forgetTutorialBook, slugFile } from './helpers';
 import type { RuntimeHelpers } from './runtimeHelpers';
 import type {
+  SliceSet,
   StoreGet,
   StoreInternals,
-  StoreSet,
   StudioActions,
   StudioDeps,
   StudioRuntime,
@@ -23,7 +23,7 @@ export type BookshelfSliceActions = Pick<
 
 /** Bookshelf and draft recovery: save, open, download, and delete shelf entries; restore or discard drafts. */
 export function createBookshelfSlice(
-  set: StoreSet,
+  set: SliceSet,
   get: StoreGet,
   rt: StudioRuntime,
   deps: StudioDeps,
@@ -171,6 +171,14 @@ export function createBookshelfSlice(
           await h.refreshNativeRecoveryDraft();
         } else {
           set({ activeShelfDocId: res.entry.id });
+          const progress = get().tutorialProgress;
+          if (progress && get().tutorialBookOpen && progress.bookId !== res.entry.id) {
+            commitTutorialProgress(deps.localStorage, set, {
+              ...progress,
+              bookId: res.entry.id,
+              updatedAt: Date.now(),
+            });
+          }
         }
         rt.draftBlockedByFull = false;
         rt.shelfCapacityFreed = false;
@@ -270,7 +278,13 @@ export function createBookshelfSlice(
         set((cur) => ({
           recoveredDraft: cur.recoveredDraft?.id === projectId ? null : cur.recoveredDraft,
         }));
-        forgetTutorialBook(deps.localStorage, set, get().tutorialProgress, projectId);
+        forgetTutorialBook(
+          deps.localStorage,
+          set,
+          get().tutorialProgress,
+          projectId,
+          get().tutorialBookOpen,
+        );
         await h.refreshShelfState();
         h.pushToast('neutral', deps.i18n.t('toast.shelfDeleted', { title }));
         return true;

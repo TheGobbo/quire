@@ -53,29 +53,6 @@
   font-weight: var(--q-weight-medium);
 }
 
-/* Quiet plain badges: muted text on the bench or cards, ok ink with tick for current OS / installed.
-   Retire these local overrides once QBadge exposes a plain kit variant. */
-.downloadPage .plainBadge {
-  height: auto;
-  min-height: 0;
-  padding: 0;
-  border-radius: 0;
-  background-color: transparent;
-  box-shadow: none;
-  color: var(--q-ink-muted);
-  font-size: var(--q-text-md);
-  line-height: var(--q-leading-md);
-  font-weight: var(--q-weight-medium);
-}
-
-.downloadPage .plainBadgeOk {
-  color: var(--q-ok);
-}
-
-.downloadPage .plainBadge svg {
-  color: currentColor;
-}
-
 .pageIntro {
   display: flex;
   flex-direction: column;

@@ -4,6 +4,8 @@ import { defaultTranslator } from '@/i18n';
 import {
   buildAddedPagePositionOptions,
   generateAddedPageId,
+  halfTitleFallbackText,
+  halfTitlePrintedText,
   makeNewAddedPage,
   optionValueToPosition,
   pageArtworkMinZoom,
@@ -82,5 +84,19 @@ describe('bookPagesModel', () => {
       'after_divider:9',
       'before_end',
     ]);
+  });
+
+  it('prints the book title for an untitled Half-Title page and falls back to page name only when book title is empty', () => {
+    expect(halfTitleFallbackText('The Canterville Ghost', 'Half-title')).toBe('The Canterville Ghost');
+    expect(halfTitleFallbackText('   ', 'Half-title')).toBe('Half-title');
+    expect(
+      halfTitlePrintedText({ heading: null, text: null, name: 'Half-title' }, 'The Canterville Ghost'),
+    ).toBe('The Canterville Ghost');
+    expect(
+      halfTitlePrintedText({ heading: null, text: 'Custom Half Title', name: 'Half-title' }, 'The Canterville Ghost'),
+    ).toBe('Custom Half Title');
+    expect(
+      halfTitlePrintedText({ heading: null, text: null, name: 'Half-title' }, ''),
+    ).toBe('Half-title');
   });
 });

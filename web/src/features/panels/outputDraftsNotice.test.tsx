@@ -1,6 +1,9 @@
 // @vitest-environment happy-dom
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { act, createRef, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
+import ts from 'typescript';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TestPrintDialog } from '@/features/canvas/TestPrintDialog';
 import { ExportManuscriptDialog } from '@/features/exportManuscript';
@@ -79,6 +82,10 @@ const printExport =
       expect(store.getState().exportPreflight?.kind).toBe(kind);
       expect(triggerDownload).not.toHaveBeenCalled();
       expect(byTestId('export-preflight-drafts-note')?.textContent).toContain(NOTE);
+      // Drafts-only preflight uses its dedicated title and omits empty craft warning chip rows.
+      const dialogEl = byTestId('export-preflight-dialog');
+      expect(dialogEl?.textContent).toContain('Unsaved Text Drafts Before Export');
+      expect(dialogEl?.textContent).not.toContain('Craft Warnings Before Export');
       // The draft alone opened it: Craft Inspector has nothing to show.
       expect(byTestId('preflight-inspect')).toBeNull();
       await act(() => store.getState().confirmExportPreflight());
@@ -146,6 +153,8 @@ const SURFACES: Record<string, Surface> = {
  */
 const OUTPUT_ACTIONS: Record<string, { surfaces: string[] } | { reason: string }> = {
   requestExportPdf: { surfaces: ['Reading PDF', 'Imposed PDF'] },
+  confirmExportPreflight: { reason: 'called only from the export preflight dialog after it shows the drafts note' },
+  imposeActiveVolume: { reason: 'imposes into Sheets view; file download routes through requestExportPdf and the export preflight' },
   downloadReadingPdf: { reason: 'called only by the export preflight once it passes or is confirmed' },
   downloadTestPrint: { surfaces: ['Test Print'] },
   exportManuscript: { surfaces: ['Export Manuscript'] },
@@ -163,6 +172,131 @@ const OUTPUT_ACTIONS: Record<string, { surfaces: string[] } | { reason: string }
 /** Store actions named as file outputs: a new one must join `OUTPUT_ACTIONS` to pass. */
 const OUTPUT_ACTION_NAME = /^(download|export|requestExport|saveTo)[A-Z]/;
 
+const CLIENT_OUTPUT_CALL = /^(export[A-Z]|calibrationSheetPdf|imposePdf|saveToBookshelf|downloadFromBookshelf)/;
+const STORE_SLICE_FILES = [
+  'renderSlice.ts',
+  'exportSlice.ts',
+  'bookshelfSlice.ts',
+  'editorSlice.ts',
+] as const;
+
+/**
+ * Structurally scans store slice factories for every exported action whose body (or local helpers
+ * it calls) reaches a file-export, imposition, bookshelf-save, or browser-download sink.
+ */
+function discoverStructuralOutputActions(): string[] {
+  const found = new Set<string>();
+  const storeDir = resolve(__dirname, '../../state/store');
+
+  for (const filename of STORE_SLICE_FILES) {
+    const sourceText = readFileSync(resolve(storeDir, filename), 'utf8');
+    const sf = ts.createSourceFile(filename, sourceText, ts.ScriptTarget.Latest, true);
+    const localDefs = new Map<string, ts.Node>();
+    const actionDefs = new Map<string, ts.Node>();
+
+    const collectBodyCalls = (node: ts.Node): { directSink: boolean; calls: Set<string> } => {
+      let directSink = false;
+      const calls = new Set<string>();
+      const walk = (n: ts.Node) => {
+        if (ts.isCallExpression(n)) {
+          const expr = n.expression;
+          if (ts.isPropertyAccessExpression(expr)) {
+            const prop = expr.name.text;
+            const obj = expr.expression.getText(sf);
+            if (prop === 'triggerDownload') directSink = true;
+            if (
+              (obj === 'client' || obj.endsWith('.client')) &&
+              CLIENT_OUTPUT_CALL.test(prop) &&
+              !(prop === 'imposePdf' && filename === 'editorSlice.ts')
+            ) {
+              directSink = true;
+            }
+            if (
+              (obj === 'browserShelf' || obj.endsWith('browserDraftStore')) &&
+              (prop === 'save' || prop === 'download')
+            ) {
+              directSink = true;
+            }
+          } else if (ts.isIdentifier(expr)) {
+            calls.add(expr.text);
+          }
+        }
+        ts.forEachChild(n, walk);
+      };
+      walk(node);
+      return { directSink, calls };
+    };
+
+    const visit = (n: ts.Node) => {
+      if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.initializer) {
+        if (
+          n.name.text === 'actions' &&
+          ts.isObjectLiteralExpression(n.initializer)
+        ) {
+          for (const prop of n.initializer.properties) {
+            if (
+              (ts.isPropertyAssignment(prop) || ts.isMethodDeclaration(prop)) &&
+              ts.isIdentifier(prop.name)
+            ) {
+              actionDefs.set(prop.name.text, ts.isPropertyAssignment(prop) ? prop.initializer : prop);
+            }
+          }
+          return;
+        }
+        if (ts.isArrowFunction(n.initializer) || ts.isFunctionExpression(n.initializer)) {
+          localDefs.set(n.name.text, n.initializer);
+        }
+      } else if (ts.isFunctionDeclaration(n) && n.name) {
+        localDefs.set(n.name.text, n);
+      } else if (
+        ts.isReturnStatement(n) &&
+        n.expression &&
+        ts.isObjectLiteralExpression(n.expression) &&
+        actionDefs.size === 0
+      ) {
+        for (const prop of n.expression.properties) {
+          if (
+            (ts.isPropertyAssignment(prop) || ts.isMethodDeclaration(prop)) &&
+            ts.isIdentifier(prop.name)
+          ) {
+            const init = ts.isPropertyAssignment(prop) ? prop.initializer : prop;
+            if (ts.isArrowFunction(init) || ts.isFunctionExpression(init) || ts.isMethodDeclaration(init)) {
+              actionDefs.set(prop.name.text, init);
+            }
+          }
+        }
+      }
+      ts.forEachChild(n, visit);
+    };
+    visit(sf);
+
+    const localMeta = new Map<string, { directSink: boolean; calls: Set<string> }>();
+    for (const [name, node] of localDefs) localMeta.set(name, collectBodyCalls(node));
+
+    const reachesSink = (node: ts.Node): boolean => {
+      const { directSink, calls } = collectBodyCalls(node);
+      if (directSink) return true;
+      const visited = new Set<string>();
+      const queue = [...calls];
+      while (queue.length > 0) {
+        const next = queue.pop()!;
+        if (visited.has(next)) continue;
+        visited.add(next);
+        const meta = localMeta.get(next);
+        if (!meta) continue;
+        if (meta.directSink) return true;
+        for (const c of meta.calls) queue.push(c);
+      }
+      return false;
+    };
+
+    for (const [name, node] of actionDefs) {
+      if (reachesSink(node)) found.add(name);
+    }
+  }
+  return [...found].sort();
+}
+
 describe('every output made from the book says, before it is made, that open text drafts are left out', () => {
   afterEach(() => {
     document.body.innerHTML = '';
@@ -170,11 +304,13 @@ describe('every output made from the book says, before it is made, that open tex
 
   it('lists every store action that makes a file with its note or the reason it needs none', async () => {
     const studio = await openStudio(false);
-    const named = Object.entries(studio.store.getState())
-      .filter(([key, value]) => typeof value === 'function' && OUTPUT_ACTION_NAME.test(key))
-      .map(([key]) => key)
-      .sort();
-    expect(named).toEqual(Object.keys(OUTPUT_ACTIONS).sort());
+    const discovered = new Set<string>(discoverStructuralOutputActions());
+    for (const [key, value] of Object.entries(studio.store.getState())) {
+      if (typeof value === 'function' && OUTPUT_ACTION_NAME.test(key)) {
+        discovered.add(key);
+      }
+    }
+    expect([...discovered].sort()).toEqual(Object.keys(OUTPUT_ACTIONS).sort());
     for (const entry of Object.values(OUTPUT_ACTIONS)) {
       if ('surfaces' in entry) for (const s of entry.surfaces) expect(SURFACES).toHaveProperty([s]);
     }

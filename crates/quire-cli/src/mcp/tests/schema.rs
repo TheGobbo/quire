@@ -83,6 +83,7 @@ fn mcp_live_schemars_tool_definitions_are_flat_wired_and_accept_advertised_nulls
         base_url: "http://127.0.0.1:7420".into(),
         session_id: "quire-test".into(),
         files: files.clone(),
+        skip_file_output: false,
     };
 
     for ctx in [None, Some(&http_ctx)] {
@@ -90,7 +91,7 @@ fn mcp_live_schemars_tool_definitions_are_flat_wired_and_accept_advertised_nulls
             .handle_message(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#, ctx)
             .expect("tools/list response");
         let tools = resp["result"]["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 52, "expected 52 MCP tools");
+        assert_eq!(tools.len(), 55, "expected 55 MCP tools");
 
         for tool in tools {
             let name = tool["name"].as_str().expect("tool name");
@@ -780,6 +781,7 @@ fn mcp_tools_list_is_transport_clean_within_byte_budget_and_free_of_ticket_refs(
         "export_test_print",
         "export_manuscript",
         "export_book_assets_zip",
+        "export_book_asset",
         "generate_calibration_sheet",
     ];
 
@@ -901,6 +903,7 @@ fn mcp_tools_list_is_transport_clean_within_byte_budget_and_free_of_ticket_refs(
         base_url: "http://127.0.0.1:7420".into(),
         session_id: "quire-ratchet".into(),
         files: files.clone(),
+        skip_file_output: false,
     };
 
     for (label, transport, ctx, forbidden) in [
@@ -947,7 +950,7 @@ fn mcp_tools_list_is_transport_clean_within_byte_budget_and_free_of_ticket_refs(
             .expect("tools/list response");
         let tools_val = &list["result"]["tools"];
         let tools = tools_val.as_array().expect("tools array");
-        assert_eq!(tools.len(), 52);
+        assert_eq!(tools.len(), 55);
 
         let mut forbidden_hits = Vec::new();
         check_forbidden_props(tools_val, forbidden, label, &mut forbidden_hits);

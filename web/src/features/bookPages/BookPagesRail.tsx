@@ -291,6 +291,7 @@ export function useBookPagesRail({
         label={t('common.position')}
         value={positionToOptionValue(draftPos)}
         options={positionOptions}
+        userText
         testId="book-pages-add-position"
         onChange={(val) => setDraftPos(optionValueToPosition(val))}
       />

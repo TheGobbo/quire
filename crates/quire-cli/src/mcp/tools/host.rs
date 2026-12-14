@@ -70,6 +70,9 @@ impl McpServer {
             "filenames": report.filenames,
             "faces_added": report.faces_added,
             "skipped_variable_count": report.skipped_variable_count,
+            "skipped_corrupt_count": report.skipped_corrupt_count,
+            "skipped_corrupt_names": report.skipped_corrupt_names,
+            "admission_records": report.admission_records,
             "loaded_font_families": self.session.font_families()
         });
         // Host filesystem locations are reported to the local stdio client only.

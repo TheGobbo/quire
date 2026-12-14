@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ImageDiagnostic, NodeSummary, NudgeReport } from '@/client/types';
-import { formatStructuredWarning } from '@/client/humanizeError';
+import { formatStructuredWarning, isInformationalWarning } from '@/client/humanizeError';
 import {
   computeOversizeSplitTarget,
   useOversizeInfo,
@@ -26,6 +26,7 @@ import {
   Copy,
   Fleuron,
   Image as ImageIcon,
+  Info,
   PageFrame,
   Pencil,
   Play,
@@ -335,8 +336,14 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
       ),
     [structure, volumeSettings, diagnostics, imposedOutput, extraWarnings, i18n],
   );
-  // The section lists every notice; only counted warnings set its badge and the clean state.
-  const warnCount = useMemo(() => countedWarnings(allWarnings).length, [allWarnings]);
+  // Separate actionable warnings (which drive the badge and clean state) from calm informational
+  // import notes so notes are never visually confused with warning rows.
+  const activeWarnings = useMemo(() => countedWarnings(allWarnings), [allWarnings]);
+  const infoNotes = useMemo(
+    () => allWarnings.filter((w) => isInformationalWarning(w)),
+    [allWarnings],
+  );
+  const warnCount = activeWarnings.length;
 
   const chapterOverrides = useMemo(
     () => volumeSettings?.layout.chapter_overrides ?? {},
@@ -1022,9 +1029,9 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
             </div>
           )}
           {warnCount === 0 && <p className={styles.emptyHint}>{t('inspector.noWarnings')}</p>}
-          {allWarnings.length > 0 && (
+          {activeWarnings.length > 0 && (
             <CappedSectionList
-              items={allWarnings}
+              items={activeWarnings}
               resetKey={resetKey}
               showMoreTestId="inspector-warnings-show-more"
               renderRow={(warn, idx) => {
@@ -1109,6 +1116,29 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
                 );
               }}
             />
+          )}
+          {infoNotes.length > 0 && (
+            <section
+              className={styles.infoNotesSection}
+              aria-label={t('inspector.importNotesHeading')}
+              data-testid="inspector-info-notes"
+            >
+              <h4 className={styles.infoNotesTitle}>{t('inspector.importNotesHeading')}</h4>
+              <div className={styles.infoNotesList}>
+                {infoNotes.map((note, idx) => (
+                  <div
+                    key={idx}
+                    className={styles.infoNoteRow}
+                    data-testid={`inspector-info-note-${idx}`}
+                  >
+                    <Info size={14} className={styles.infoNoteIcon} aria-hidden="true" />
+                    <span className={styles.infoNoteText}>
+                      {formatStructuredWarning(note, i18n)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </section>
           )}
         </QCollapsibleSection>
       </div>

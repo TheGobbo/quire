@@ -7,10 +7,15 @@ use quire_core::command::{
     ApplyBookAssetBatchCommand, ConfigureImageArgs, CoreCommand, CoreOutput, InspectImagesArgs,
     ReplaceBookAssetCommand, StageBookAssetBatchCommand,
 };
-use quire_core::images::{AssetBatchPayload, MAX_IMAGE_ASSET_BYTES, StagedBatchFileInput};
+use quire_core::error::SessionError;
+use quire_core::images::{
+    AssetBatchPayload, MAX_IMAGE_ASSET_BYTES, StagedBatchFileInput, image_mime_to_ext,
+};
+use quire_core::library_rules::sanitize_filename;
 
 use crate::mcp::args::{
-    ApplyAssetBatchMcpArgs, OutputPathMcpArgs, ReplaceBookAssetMcpArgs, StageAssetBatchMcpArgs,
+    ApplyAssetBatchMcpArgs, ExportBookAssetMcpArgs, OutputPathMcpArgs, ReplaceBookAssetMcpArgs,
+    StageAssetBatchMcpArgs,
 };
 use crate::mcp::io::{
     guess_image_mime_from_filename, resolve_input_bytes_opt, resolve_output_path, write_output_file,
@@ -204,11 +209,65 @@ impl McpServer {
         } else {
             None
         };
-        Ok(json!({
-            "output_path": output_path,
+        let mut out = json!({
             "download_url": download_url,
             "bytes": zip_bytes.len(),
             "asset_count": asset_count
-        }))
+        });
+        if http_ctx.is_none()
+            && let Some(obj) = out.as_object_mut()
+        {
+            obj.insert("output_path".into(), json!(output_path));
+        }
+        Ok(out)
+    }
+
+    pub(super) fn tool_export_book_asset(
+        &mut self,
+        args: &Value,
+        http_ctx: Option<&HttpContext>,
+    ) -> Result<Value, McpToolError> {
+        let parsed: ExportBookAssetMcpArgs = parse_args(args)?;
+        let output_path = resolve_output_path(
+            parsed.output_path.as_deref(),
+            http_ctx,
+            true,
+            "download via returned download_url",
+        )?;
+        self.session.project()?;
+        let (mime, bytes) = self
+            .session
+            .get_asset(&parsed.asset_id)
+            .map(|(m, b)| (m.to_string(), b.to_vec()))
+            .ok_or_else(|| SessionError::AssetNotFound(parsed.asset_id.0.clone()))?;
+        let safe_mime = quire_core::sanitize_mime_type(&mime, &bytes);
+        if let Some(path) = output_path {
+            write_output_file(path, &bytes)?;
+        }
+        let download_url = if let Some(ctx) = http_ctx {
+            let ext = image_mime_to_ext(&safe_mime);
+            let stem = sanitize_filename(&parsed.asset_id.0);
+            let fname = if stem.ends_with(&format!(".{ext}")) {
+                stem
+            } else {
+                format!("{stem}.{ext}")
+            };
+            let (token, _) = ctx.files.put(&ctx.session_id, &fname, &safe_mime, &bytes)?;
+            Some(format!("{}/api/files/{token}", ctx.base_url))
+        } else {
+            None
+        };
+        let mut out = json!({
+            "asset_id": parsed.asset_id.0,
+            "mime": safe_mime,
+            "bytes": bytes.len(),
+            "download_url": download_url
+        });
+        if http_ctx.is_none()
+            && let Some(obj) = out.as_object_mut()
+        {
+            obj.insert("output_path".into(), json!(output_path));
+        }
+        Ok(out)
     }
 }

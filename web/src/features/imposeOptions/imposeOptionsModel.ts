@@ -304,7 +304,7 @@ export function snapCreepMm(mm: number): number {
  * dialog the user had just closed.
  */
 export async function leaveAfterFlush(
-  flush: () => Promise<void>,
+  flush: () => Promise<boolean | void>,
   stillOpen: () => boolean,
   leave: () => void,
 ): Promise<void> {

@@ -13,9 +13,9 @@ import type {
 import { slugFile } from './helpers';
 import type { RuntimeHelpers } from './runtimeHelpers';
 import type {
+  SliceSet,
   StoreGet,
   StoreInternals,
-  StoreSet,
   StudioActions,
   StudioDeps,
   StudioRuntime,
@@ -31,7 +31,7 @@ export type ExportSliceActions = Pick<
 
 /** Downloads cut from the open book (archive, manuscript, preset) and applying a preset to it. */
 export function createExportSlice(
-  set: StoreSet,
+  set: SliceSet,
   get: StoreGet,
   rt: StudioRuntime,
   deps: StudioDeps,
@@ -153,45 +153,54 @@ export function createExportSlice(
       await h.waitForPendingPatches();
       if (get().projectGen !== genAtStart || !get().structure) return null;
       let applied: PresetApplied | null = null;
-      await h.runAction(
-        async (client) => {
-          const res = await client.applyPreset(presetJson, opts);
-          if (get().projectGen !== genAtStart) return;
-          const refreshed = await internals.refreshStructureAndSettings(
-            opts?.volumeId ?? undefined,
-          );
-          if (!refreshed || get().projectGen !== genAtStart) return;
-          h.scheduleDraftSnapshot(refreshed.report.title, refreshed.report.asset_bytes);
-          if (get().capabilities.can_typeset) {
-            await internals.invalidateCompiled(true);
-          } else {
-            rt.compiledByVol.clear();
-            const out = await client.compileBook(refreshed.volumeId);
+      await h.whileBooksChange(() =>
+        h.runAction(
+          async (client) => {
+            const res = await client.applyPreset(presetJson, opts);
             if (get().projectGen !== genAtStart) return;
-            set({
-              diagnostics: out.diagnostics,
-              compiledPdfBytes: out.pdfBytes,
-              imposedOutput: null,
-              reimposeOwed: false,
-              compileState: 'ready',
-            });
-          }
-          applied = res;
-          const noteCount = countReportWarnings(res);
-          if (noteCount > 0) {
-            h.pushToast(
-              'warn',
-              deps.i18n.tp('toast.appliedPresetWithNotes', noteCount, {
-                name: res.preset_name,
-                count: deps.i18n.formatNumber?.(noteCount, 0) ?? String(noteCount),
-              }),
-            );
-          } else {
-            h.pushToast('ok', deps.i18n.t('toast.appliedPreset', { name: res.preset_name }));
-          }
-        },
-        deps.i18n.t('busy.applyPreset'),
-        'structural',
+            if (res.volumes_updated.length > 0) {
+              const refreshed = await internals.refreshStructureAndSettings(
+                opts?.volumeId ?? undefined,
+              );
+              if (!refreshed || get().projectGen !== genAtStart) return;
+              h.scheduleDraftSnapshot(refreshed.report.title, refreshed.report.asset_bytes);
+              if (get().capabilities.can_typeset) {
+                await internals.invalidateCompiled(true);
+              } else {
+                rt.compiledByVol.clear();
+                const out = await client.compileBook(refreshed.volumeId);
+                if (
+                  get().projectGen !== genAtStart ||
+                  get().activeVolumeId !== refreshed.volumeId
+                ) {
+                  return;
+                }
+                set({
+                  diagnostics: out.diagnostics,
+                  compiledPdfBytes: out.pdfBytes,
+                  imposedOutput: null,
+                  reimposeOwed: false,
+                  compileState: 'ready',
+                });
+              }
+            }
+            applied = res;
+            const noteCount = countReportWarnings(res);
+            if (noteCount > 0) {
+              h.pushToast(
+                'warn',
+                deps.i18n.tp('toast.appliedPresetWithNotes', noteCount, {
+                  name: res.preset_name,
+                  count: deps.i18n.formatNumber?.(noteCount, 0) ?? String(noteCount),
+                }),
+              );
+            } else {
+              h.pushToast('ok', deps.i18n.t('toast.appliedPreset', { name: res.preset_name }));
+            }
+          },
+          deps.i18n.t('busy.applyPreset'),
+          'structural',
+        ),
       );
       return applied;
     },

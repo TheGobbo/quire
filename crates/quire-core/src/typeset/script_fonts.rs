@@ -571,13 +571,19 @@ fn format_font_list_expr(families: &[String], primaries: &[&str]) -> String {
     }
 }
 
-/// Cap on distinct uncovered code points probed during fallback family discovery so pathological
-/// manuscripts with thousands of missing glyphs stay strictly bounded.
+/// Minimum distinct uncovered code-point misses permitted per category (profiled vs unprofiled)
+/// even on large system font registries.
 pub(crate) const MAX_FALLBACK_SCAN_UNCOVERED_CHARS: usize = 256;
 
-/// Cap on unsuccessful fallback probes within any single Unicode script/block bucket so a run of
-/// missing glyphs (e.g. Private Use Area or uncovered CJK extension) never starves later scripts.
-const MAX_FALLBACK_MISSES_PER_SCRIPT_BUCKET: u8 = 4;
+/// Total face-coverage probes permitted across fallback misses in one volume scan.
+/// Keeps 1,000+-face native registries bounded to a few milliseconds while allowing small
+/// user/archive registries to probe thousands of distinct uncovered code points without starving
+/// late chapters or rare script blocks.
+const MAX_FALLBACK_FACE_PROBES: usize = 524_288;
+
+/// Minimum unsuccessful fallback probes permitted per Unicode script/block sub-bucket even on
+/// 1,000+-face registries.
+const MAX_FALLBACK_MISSES_PER_SCRIPT_BUCKET: u16 = 4;
 
 /// Groups a code point for the per-bucket miss cap by `(script_idx, range_idx)` (or else its
 /// 128-code-point block) so misses in rare sub-blocks (e.g. Han Ext-A, CJK punctuation, or BMP
@@ -629,15 +635,48 @@ pub(crate) fn collect_volume_fallback_families(
             add_covered_family(fonts, &lower, &mut covered_faces, &mut covered_face_keys);
         }
     }
+
+    // Count distinct faces whose family is not yet covered. If every loaded family is already
+    // covered, no fallback family can be discovered and we can skip scanning immediately.
+    let mut remaining_families: HashSet<String> = HashSet::new();
+    let mut remaining_face_count: usize = 0;
+    let mut seen_remaining_keys: HashSet<(usize, u32)> = HashSet::new();
+    for font in fonts.fonts() {
+        let key = (font.data().as_ptr() as usize, font.index());
+        if covered_face_keys.contains(&key) || !seen_remaining_keys.insert(key) {
+            continue;
+        }
+        let fam_lower = font.info().family.to_lowercase();
+        if covered_lower.contains(&fam_lower) {
+            continue;
+        }
+        remaining_families.insert(fam_lower);
+        remaining_face_count += 1;
+    }
+    if remaining_families.is_empty() {
+        return Vec::new();
+    }
+
+    let face_divisor = fonts.fonts().len().max(remaining_face_count).max(1);
+    let max_misses_per_kind =
+        (MAX_FALLBACK_FACE_PROBES / face_divisor).max(MAX_FALLBACK_SCAN_UNCOVERED_CHARS);
+    let max_bucket_misses = ((MAX_FALLBACK_FACE_PROBES / face_divisor.saturating_mul(16))
+        .clamp(MAX_FALLBACK_MISSES_PER_SCRIPT_BUCKET as usize, 256))
+        as u16;
+
     let mut extras: Vec<String> = Vec::new();
+    let mut seen_ascii = [0u64; 2];
     let mut seen_chars: HashSet<char> = HashSet::new();
-    let mut uncovered_scanned: usize = 0;
-    let mut bucket_misses: HashMap<u32, u8> = HashMap::new();
+    let mut profiled_misses: usize = 0;
+    let mut unprofiled_misses: usize = 0;
+    let mut bucket_misses: HashMap<u32, u16> = HashMap::new();
     let mut missing_candidates: HashSet<&'static str> = HashSet::new();
     let mut last_hit_face: Option<usize> = None;
 
     let mut scan_str = |s: &str| {
-        if uncovered_scanned >= MAX_FALLBACK_SCAN_UNCOVERED_CHARS {
+        if remaining_families.is_empty()
+            || (profiled_misses >= max_misses_per_kind && unprofiled_misses >= max_misses_per_kind)
+        {
             return;
         }
         for ch in s.chars() {
@@ -654,16 +693,17 @@ pub(crate) fn collect_volume_fallback_families(
             {
                 continue;
             }
-            if !seen_chars.insert(ch) {
-                continue;
-            }
-            let (bucket, candidates) = fallback_script_bucket(ch, variant);
-            if bucket_misses.get(&bucket).copied().unwrap_or(0)
-                >= MAX_FALLBACK_MISSES_PER_SCRIPT_BUCKET
-            {
-                continue;
-            }
             let cp = ch as u32;
+            if cp < 128 {
+                let word = (cp >> 6) as usize;
+                let bit = 1u64 << (cp & 63);
+                if (seen_ascii[word] & bit) != 0 {
+                    continue;
+                }
+                seen_ascii[word] |= bit;
+            } else if !seen_chars.insert(ch) {
+                continue;
+            }
             if let Some(hit_idx) = last_hit_face
                 && fonts.face_has_codepoint(hit_idx, cp)
             {
@@ -676,7 +716,22 @@ pub(crate) fn collect_volume_fallback_families(
                 last_hit_face = Some(hit_idx);
                 continue;
             }
-            uncovered_scanned += 1;
+            let (raw_bucket, candidates) = fallback_script_bucket(ch, variant);
+            let is_profiled = (raw_bucket & 0x8000_0000) == 0;
+            // Separate alphanumeric letters/digits from punctuation/unassigned marks inside each
+            // bucket so a run of missing marks never starves real letters in the same script.
+            let bucket_key = (raw_bucket & 0x7FFF_FFFF).wrapping_shl(1)
+                | u32::from(ch.is_alphanumeric())
+                | (raw_bucket & 0x8000_0000);
+            let kind_exhausted = if is_profiled {
+                profiled_misses >= max_misses_per_kind
+            } else {
+                unprofiled_misses >= max_misses_per_kind
+            };
+            let bucket_exhausted =
+                bucket_misses.get(&bucket_key).copied().unwrap_or(0) >= max_bucket_misses;
+
+            // Curated script candidates are O(1) hash lookups and always run for profiled scripts.
             let mut found: Option<String> = None;
             for &cand in candidates {
                 if missing_candidates.contains(cand) {
@@ -695,6 +750,9 @@ pub(crate) fn collect_volume_fallback_families(
                 }
             }
             if found.is_none() {
+                if kind_exhausted || bucket_exhausted {
+                    continue;
+                }
                 found = fonts.find_family_for_codepoint_excluding_lower(cp, &covered_lower);
             }
             if let Some(fam) = found {
@@ -706,13 +764,24 @@ pub(crate) fn collect_volume_fallback_families(
                         &mut covered_faces,
                         &mut covered_face_keys,
                     );
+                    remaining_families.remove(&fam_lower);
                     extras.push(fam);
+                    if remaining_families.is_empty() {
+                        break;
+                    }
                 }
             } else {
-                *bucket_misses.entry(bucket).or_insert(0) += 1;
-            }
-            if uncovered_scanned >= MAX_FALLBACK_SCAN_UNCOVERED_CHARS {
-                break;
+                if is_profiled {
+                    profiled_misses += 1;
+                } else {
+                    unprofiled_misses += 1;
+                }
+                *bucket_misses.entry(bucket_key).or_insert(0) += 1;
+                if profiled_misses >= max_misses_per_kind
+                    && unprofiled_misses >= max_misses_per_kind
+                {
+                    break;
+                }
             }
         }
     };

@@ -195,14 +195,21 @@ function MissingGlyphBanner() {
 
 function ReplaceBookConfirmDialog() {
   const { t, tp } = useI18n();
-  const { pendingReplace, textDraftCount, confirmPendingReplace, cancelPendingReplace, exportArchive } =
-    useStudioShallow((s) => ({
-      pendingReplace: s.pendingReplace,
-      textDraftCount: Object.keys(s.textDrafts).length,
-      confirmPendingReplace: s.confirmPendingReplace,
-      cancelPendingReplace: s.cancelPendingReplace,
-      exportArchive: s.exportArchive,
-    }));
+  const {
+    isLocalBookshelf,
+    pendingReplace,
+    textDraftCount,
+    confirmPendingReplace,
+    cancelPendingReplace,
+    exportArchive,
+  } = useStudioShallow((s) => ({
+    isLocalBookshelf: s.runtime?.capabilities.bookshelf ?? false,
+    pendingReplace: s.pendingReplace,
+    textDraftCount: Object.keys(s.textDrafts).length,
+    confirmPendingReplace: s.confirmPendingReplace,
+    cancelPendingReplace: s.cancelPendingReplace,
+    exportArchive: s.exportArchive,
+  }));
   const [saving, setSaving] = useState(false);
   const closing = pendingReplace?.kind === 'close';
   return (
@@ -217,7 +224,13 @@ function ReplaceBookConfirmDialog() {
       confirm
       footer={
         <>
-          <QButton variant="secondary" size="sm" disabled={saving} onClick={cancelPendingReplace}>
+          <QButton
+            variant="secondary"
+            size="sm"
+            disabled={saving}
+            dialogDismiss
+            onClick={cancelPendingReplace}
+          >
             {t('common.cancel')}
           </QButton>
           <QButton
@@ -252,8 +265,10 @@ function ReplaceBookConfirmDialog() {
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           <p style={{ margin: 0, fontSize: 'var(--q-text-sm)', color: 'var(--q-ink-secondary)' }}>
             {pendingReplace.kind === 'close'
-              ? t('close.confirmBody', { title: pendingReplace.title })
-              : t('replace.confirmBody', {
+              ? t(isLocalBookshelf ? 'close.confirmBody' : 'close.confirmBodyBrowser', {
+                  title: pendingReplace.title,
+                })
+              : t(isLocalBookshelf ? 'replace.confirmBody' : 'replace.confirmBodyBrowser', {
                   title: pendingReplace.title,
                   incoming: pendingReplace.incomingName ?? '',
                 })}
@@ -341,6 +356,7 @@ function CanvasArea() {
       <QSplitPane
         orientation={isCompactReview ? 'vertical' : 'horizontal'}
         autoSaveId={showSplitEditReview && !isCompactReview ? 'quire-edit-review-split-v1' : undefined}
+        ariaLabel={t('edit.resizeReview')}
         className={styles.mainSplit}
       >
         {showSplitEditReview && (
@@ -646,6 +662,7 @@ function WorkspaceBody({
           <QSplitPane
             orientation="horizontal"
             autoSaveId="quire-main-split-v2"
+            ariaLabel={t('pane.resizeNav')}
             className={styles.mainSplit}
             controller={navSplit.controller}
             onLayoutCommit={navSplit.onLayoutCommit}

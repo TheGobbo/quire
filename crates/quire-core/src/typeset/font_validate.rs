@@ -23,7 +23,8 @@ const MAX_CMAP_OPERATIONS: usize = 524_288;
 const MAX_COLR_GRAPH_DEPTH: usize = 64;
 
 /// Outline table format detected on an admitted font face or file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum FontOutlineKind {
     TrueType,
     Cff,
@@ -31,8 +32,20 @@ pub enum FontOutlineKind {
     None,
 }
 
+impl FontOutlineKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::TrueType => "true_type",
+            Self::Cff => "cff",
+            Self::Cff2 => "cff2",
+            Self::None => "none",
+        }
+    }
+}
+
 /// Color table format detected on an admitted font face or file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum FontColorFormat {
     None,
     ColrV0,
@@ -40,17 +53,43 @@ pub enum FontColorFormat {
     BitmapOrSvg,
 }
 
+impl FontColorFormat {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::ColrV0 => "colr_v0",
+            Self::ColrV1 => "colr_v1",
+            Self::BitmapOrSvg => "bitmap_or_svg",
+        }
+    }
+}
+
+fn serialize_os2_embed_policy<S: serde::Serializer>(
+    policy: &Os2EmbedPolicy,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    let label = match policy {
+        Os2EmbedPolicy::Installable => "installable",
+        Os2EmbedPolicy::Editable => "editable",
+        Os2EmbedPolicy::PreviewAndPrint => "preview_and_print",
+        Os2EmbedPolicy::Restricted => "restricted",
+    };
+    serializer.serialize_str(label)
+}
+
 /// Structured admission record returned when an untrusted font file passes validation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub struct FontAdmissionRecord {
     pub face_count: usize,
     pub outline_kind: FontOutlineKind,
     pub color_format: FontColorFormat,
+    #[serde(serialize_with = "serialize_os2_embed_policy")]
     pub embed_policy: Os2EmbedPolicy,
 }
 
 /// Machine-readable rejection code for font admission failures.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum FontAdmissionErrorCode {
     InvalidContainer,
     TooManyCollectionFaces,

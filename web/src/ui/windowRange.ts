@@ -55,19 +55,15 @@ export function windowRange(
   const count = offsets.length - 1;
   if (count <= 0) return { visibleFirst: 0, visibleLast: 0, first: 0, last: 0 };
   const bottom = top + Math.max(0, height);
-  let visibleFirst: number;
-  let visibleLast: number;
   if (bottom <= 0) {
-    visibleFirst = 0;
-    visibleLast = 0;
-  } else if (top >= offsets[count]) {
-    visibleFirst = count;
-    visibleLast = count;
-  } else {
-    visibleFirst = rowAt(offsets, Math.max(0, top));
-    // The last row that starts before the bottom edge.
-    visibleLast = Math.min(count, rowAt(offsets, bottom - 0.5) + 1);
+    return { visibleFirst: 0, visibleLast: 0, first: 0, last: 0 };
   }
+  if (top >= offsets[count]) {
+    return { visibleFirst: count, visibleLast: count, first: 0, last: 0 };
+  }
+  const visibleFirst = rowAt(offsets, Math.max(0, top));
+  // The last row that starts before the bottom edge.
+  const visibleLast = Math.min(count, rowAt(offsets, bottom - 0.5) + 1);
   return {
     visibleFirst,
     visibleLast,

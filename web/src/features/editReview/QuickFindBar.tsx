@@ -277,6 +277,19 @@ export function QuickFindBar() {
     return out;
   }, [dryRun.data, activeNodeId]);
 
+  const externalKey = editTool.currentOccurrenceKey;
+  const externalSyncToken = `${externalKey ?? ''}:${chapterOccurrences.length}`;
+  const [syncedExternalToken, setSyncedExternalToken] = useState(externalSyncToken);
+  if (externalSyncToken !== syncedExternalToken) {
+    setSyncedExternalToken(externalSyncToken);
+    if (externalKey) {
+      const foundIdx = chapterOccurrences.findIndex((o) => o.key === externalKey);
+      if (foundIdx >= 0 && foundIdx !== matchIdx) {
+        setMatchIdx(foundIdx);
+      }
+    }
+  }
+
   const clampedIdx =
     chapterOccurrences.length > 0
       ? Math.max(0, Math.min(matchIdx, chapterOccurrences.length - 1))

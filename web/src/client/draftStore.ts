@@ -679,6 +679,18 @@ export function createBrowserDraftStore(env?: BrowserShelfEnv): BrowserDraftStor
   return instance;
 }
 
+function disambiguateCopyTitle(baseTitle: string, existingTitles: readonly string[]): string {
+  const trimmed = baseTitle.trim() || 'Untitled';
+  const taken = new Set(existingTitles.map((t) => t.trim().toLowerCase()).filter(Boolean));
+  if (!taken.has(trimmed.toLowerCase())) return trimmed;
+  const root = trimmed.replace(/\s+\(\d+\)$/, '').trim() || trimmed;
+  let n = 2;
+  while (taken.has(`${root} (${n})`.toLowerCase())) {
+    n += 1;
+  }
+  return `${root} (${n})`;
+}
+
 export function createBrowserShelf(client: QuireClient, store: BrowserDraftStore): Shelf {
   return {
     kind: 'browser_storage',
@@ -720,14 +732,28 @@ export function createBrowserShelf(client: QuireClient, store: BrowserDraftStore
           return { kind: 'error', error };
         }
         if (isLatest && !isLatest()) return { kind: 'cancelled' };
+        let finalReport = report;
+        if (asCopy) {
+          const listed = await store.list();
+          if (isLatest && !isLatest()) return { kind: 'cancelled' };
+          const existingTitles =
+            listed.kind === 'ok'
+              ? [...listed.entries.map((e) => e.title), loaded.title]
+              : [loaded.title];
+          const baseTitle = (report.title || loaded.title || '').trim() || loaded.title;
+          const copyTitle = disambiguateCopyTitle(baseTitle, existingTitles);
+          if (copyTitle !== report.title) {
+            finalReport = { ...report, title: copyTitle };
+          }
+        }
         store.activateDoc(targetId, { fromStorage: !asCopy });
         committed = true;
         return asCopy
-          ? { kind: 'ok', id: targetId, report, copiedFrom: id }
+          ? { kind: 'ok', id: targetId, report: finalReport, copiedFrom: id }
           : {
               kind: 'ok',
               id: targetId,
-              report,
+              report: finalReport,
               ...(loaded.hasUnsavedSnapshot ? { hasUnsavedSnapshot: true } : {}),
             };
       } finally {

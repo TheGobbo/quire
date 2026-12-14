@@ -283,13 +283,18 @@ impl McpServer {
         } else {
             None
         };
-        Ok(json!({
-            "output_path": output_path,
+        let mut out = json!({
             "download_url": download_url,
             "bytes": exported.bytes.len(),
             "warnings": exported.warnings,
             "structured_warnings": exported.structured_warnings
-        }))
+        });
+        if http_ctx.is_none()
+            && let Some(obj) = out.as_object_mut()
+        {
+            obj.insert("output_path".into(), json!(output_path));
+        }
+        Ok(out)
     }
 
     pub(super) fn tool_load_project_archive(
@@ -302,6 +307,19 @@ impl McpServer {
         let mut report = self.session.load_project_archive(&bytes)?;
         self.finish_project_open(None, &mut report);
         to_json(report)
+    }
+
+    pub(super) fn tool_close_project(
+        &mut self,
+        args: &Value,
+        http_ctx: Option<&HttpContext>,
+    ) -> Result<Value, McpToolError> {
+        let _: EmptyArgs = parse_args(args)?;
+        self.close_project()?;
+        if let Some(ctx) = http_ctx {
+            ctx.files.revoke_session(&ctx.session_id);
+        }
+        Ok(json!({ "closed": true }))
     }
 
     pub(super) fn tool_list_bookshelf(&mut self, args: &Value) -> Result<Value, McpToolError> {

@@ -76,36 +76,43 @@ export function QTree<N extends QTreeNode>({
   const [rowPx, setRowPx] = useState(FALLBACK_ROW_PX);
   const rowPxRef = useRef(rowPx);
   const [heights, setHeights] = useState<ReadonlyMap<string, number>>(() => new Map());
-  const [rowObserver] = useState(() =>
-    typeof ResizeObserver === 'undefined'
-      ? null
-      : new ResizeObserver((entries) =>
-          setHeights((prev) => {
-            let next: Map<string, number> | null = null;
-            for (const entry of entries) {
-              const el = entry.target as HTMLElement;
-              const key = el.dataset.qTreeRow;
-              const h = entry.borderBoxSize?.[0]?.blockSize ?? el.getBoundingClientRect().height;
-              if (key === undefined || h <= 0) continue;
-              const plain = Math.abs(h - rowPxRef.current) < 0.5;
-              if (plain ? !(next ?? prev).has(key) : (next ?? prev).get(key) === h) continue;
-              next ??= new Map(prev);
-              if (plain) next.delete(key);
-              else next.set(key, h);
-            }
-            return next ?? prev;
-          }),
-        ),
-  );
-  useEffect(() => () => rowObserver?.disconnect(), [rowObserver]);
-  const observeRow = useCallback(
-    (el: HTMLDivElement | null) => {
-      if (!el || !rowObserver) return;
-      rowObserver.observe(el);
-      return () => rowObserver.unobserve(el);
-    },
-    [rowObserver],
-  );
+  const rowElsRef = useRef<Set<HTMLDivElement>>(new Set());
+  const rowObserverRef = useRef<ResizeObserver | null>(null);
+  useEffect(() => {
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver((entries) =>
+      setHeights((prev) => {
+        let next: Map<string, number> | null = null;
+        for (const entry of entries) {
+          const el = entry.target as HTMLElement;
+          const key = el.dataset.qTreeRow;
+          const h = entry.borderBoxSize?.[0]?.blockSize ?? el.getBoundingClientRect().height;
+          if (key === undefined || h <= 0) continue;
+          const plain = Math.abs(h - rowPxRef.current) < 0.5;
+          if (plain ? !(next ?? prev).has(key) : (next ?? prev).get(key) === h) continue;
+          next ??= new Map(prev);
+          if (plain) next.delete(key);
+          else next.set(key, h);
+        }
+        return next ?? prev;
+      }),
+    );
+    rowObserverRef.current = observer;
+    for (const el of rowElsRef.current) observer.observe(el);
+    return () => {
+      observer.disconnect();
+      rowObserverRef.current = null;
+    };
+  }, []);
+  const observeRow = useCallback((el: HTMLDivElement | null) => {
+    if (!el) return;
+    rowElsRef.current.add(el);
+    rowObserverRef.current?.observe(el);
+    return () => {
+      rowElsRef.current.delete(el);
+      rowObserverRef.current?.unobserve(el);
+    };
+  }, []);
 
   // The stylesheet's gap sits between top-level rows only, as it did between nested groups.
   const [gap, setGap] = useState(0);
@@ -119,7 +126,7 @@ export function QTree<N extends QTreeNode>({
     [rows, heights, rowPx, gapBefore],
   );
 
-  const [range, setRange] = useState(() => windowRange(offsets, 0, 0, OVERSCAN * 2));
+  const [range, setRange] = useState(() => windowRange(offsets, 0, FALLBACK_ROW_PX * OVERSCAN * 2, 0));
   const offsetsRef = useRef(offsets);
   const scrollRafRef = useRef<number | null>(null);
   const updateRange = useCallback(() => {
@@ -218,24 +225,45 @@ export function QTree<N extends QTreeNode>({
   };
 
   /**
-   * ArrowRight on an open branch: the tree library focuses the first of the branch's children
-   * that is mounted, which in a long branch scrolled away is not its first child. So that child
-   * is scrolled into view and mounted before the library handles the key, under the conditions
-   * the library steps into a branch (no Alt, Ctrl or Meta). Every other key the library moves by
-   * goes to the row it works out from the tree data, and `onHighlight` mounts that row.
+   * ArrowRight on an open branch and ArrowLeft to a scrolled-off parent: mount the destination row
+   * synchronously before `@ui-sdk` handles the key so focus lands directly on the DOM node rather
+   * than passing through deferred recovery (which can drop focus on React StrictMode double-mount).
    */
   const onKeyDownCapture = (event: React.KeyboardEvent<HTMLElement>) => {
     if (event.altKey || event.ctrlKey || event.metaKey) return;
-    const forward = getComputedStyle(event.currentTarget).direction === 'rtl' ? 'ArrowLeft' : 'ArrowRight';
-    if (event.key !== forward) return;
+    const rtl = getComputedStyle(event.currentTarget).direction === 'rtl';
+    const forward = rtl ? 'ArrowLeft' : 'ArrowRight';
+    const backward = rtl ? 'ArrowRight' : 'ArrowLeft';
+    if (event.key !== forward && event.key !== backward) return;
     const slot = (event.target as HTMLElement).closest<HTMLElement>('[data-q-tree-row]');
     const index = slot ? indexOf.get(slot.dataset.qTreeRow ?? '') : undefined;
     if (index === undefined) return;
     const row = rows[index];
-    const child = index + 1;
-    if (row.item.children === undefined || !open.includes(row.item.value) || child >= rows.length) return;
-    if (child >= first && child < last) return;
-    flushSync(() => revealRow(child));
+    if (event.key === forward) {
+      const child = index + 1;
+      if (row.item.children === undefined || !open.includes(row.item.value) || child >= rows.length) {
+        return;
+      }
+      if (child >= first && child < last) return;
+      flushSync(() => {
+        setFocused(rows[child].item.value);
+        revealRow(child);
+      });
+      return;
+    }
+    const isExpandedBranch = row.item.children !== undefined && open.includes(row.item.value);
+    if (isExpandedBranch || row.level <= 1) return;
+    for (let parentIdx = index - 1; parentIdx >= 0; parentIdx -= 1) {
+      if (rows[parentIdx].level === row.level - 1) {
+        if (parentIdx < first || parentIdx >= last) {
+          flushSync(() => {
+            setFocused(rows[parentIdx].item.value);
+            revealRow(parentIdx);
+          });
+        }
+        break;
+      }
+    }
   };
 
   return (
@@ -247,8 +275,13 @@ export function QTree<N extends QTreeNode>({
       onAction={onActivate ? (key) => onActivate(key) : undefined}
       expanded={open}
       onExpandedChange={onExpandedChange ? (next) => onExpandedChange(next) : undefined}
-      // The keyboard moved focus (type-ahead included): scroll to that row and mount it.
-      onHighlight={(_value: string, { index }: { index: number }) => revealRow(index)}
+      // The keyboard moved focus (type-ahead included): scroll to that row and mount it synchronously.
+      onHighlight={(highlighted: string, { index }: { index: number }) => {
+        flushSync(() => {
+          setFocused(highlighted);
+          revealRow(index);
+        });
+      }}
       onKeyDownCapture={onKeyDownCapture}
       aria-label={ariaLabel}
       data-testid={testId}

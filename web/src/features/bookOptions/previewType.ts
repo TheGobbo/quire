@@ -20,7 +20,11 @@ export interface TypeStyle {
 /** Advance width in mm of `text` set at `sizeMm`, letterspacing included. */
 export type TextMeasure = (text: string, sizeMm: number, style?: TypeStyle) => number;
 
-const WIDE_GLYPH_RE = /[\u2E80-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFF00-\uFFEF]/;
+const WIDE_GLYPH_RE =
+  /[\u2E80-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFF00-\uFFEF\u{20000}-\u{323AF}\u{2F800}-\u{2FA1F}]/u;
+/** Scripts written without inter-word spaces (CJK + Hangul + Extension B+, Thai, Lao, Myanmar, Khmer). */
+const UNSPACED_SCRIPT_RE =
+  /[\u0E00-\u0E7F\u0E80-\u0EFF\u1000-\u109F\u1780-\u17FF\u2E80-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFF00-\uFFEF\u{20000}-\u{323AF}\u{2F800}-\u{2FA1F}]/u;
 
 function fallbackTextWidthMm(text: string, sizeMm: number, style?: TypeStyle): number {
   const trackEm = style?.trackEm ?? 0;
@@ -95,10 +99,10 @@ export function packMeasuredText(
   for (const word of words) {
     const ww = measure(word, sizeMm, style);
     if (ww > roomMm + 0.05) {
-      // CJK/unspaced text wraps between glyphs rather than overflowing a single "word", unless a
-      // single glyph itself exceeds the block.
-      const hasWideCjk = WIDE_GLYPH_RE.test(word);
-      if (hasWideCjk) {
+      // Unspaced scripts (CJK, Thai, Lao, Myanmar, Khmer) wrap between glyphs rather than
+      // overflowing a single "word", unless a single glyph itself exceeds the block.
+      const hasUnspacedScript = UNSPACED_SCRIPT_RE.test(word);
+      if (hasUnspacedScript) {
         for (const ch of word) {
           const cw = measure(ch, sizeMm, style);
           if (cw > roomMm + 0.05) wide = true;

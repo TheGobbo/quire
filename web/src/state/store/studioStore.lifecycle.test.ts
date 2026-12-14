@@ -6,6 +6,7 @@ import {
   MAX_BROWSER_DRAFTS,
   releaseAllBrowserDocLocks,
 } from '@/client/draftStore';
+import { humanizeError } from '@/client/humanizeError';
 import {
   createVirtualBrowser,
   docLockName,
@@ -1180,10 +1181,10 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
     await settle();
     expect(browser.locks.holder(docLockName('doc-legacy'))).toBeUndefined();
 
-    // Restoring an entry another tab holds opens a copy on a fresh document.
+    // Restoring an entry another tab holds opens a copy on a fresh document with a distinct title.
     loadProjectArchive.mockResolvedValueOnce(makeEpubReport({ title: 'Peer Book' }));
     await store.getState().restoreDraft('doc-peer');
-    expect(store.getState().structure?.title).toBe('Peer Book');
+    expect(store.getState().structure?.title).toBe('Peer Book (2)');
     const copyId = store.getState().activeShelfDocId;
     expect(copyId).not.toBeNull();
     expect(copyId).not.toBe('doc-peer');
@@ -1580,7 +1581,7 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
     expect(state().activeShelfDocId).toBe(ownDocId);
 
     await state().confirmPendingReplace();
-    expect(state().structure?.title).toBe('Peer Book');
+    expect(state().structure?.title).toBe('Peer Book (2)');
     const copyId = state().activeShelfDocId;
     expect(copyId).not.toBeNull();
     expect(copyId).not.toBe('doc-peer');
@@ -1828,7 +1829,7 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
 
       expect(await state().openFromBookshelf('doc-peer', { asCopy: true })).toBe(false);
       await state().confirmPendingReplace();
-      expect(state().structure?.title).toBe('Peer Book');
+      expect(state().structure?.title).toBe('Peer Book (2)');
 
       // Now resolve the stale export with Peer Book bytes: Book A must remain untouched at [1, 1].
       releaseExport(new Uint8Array([5, 5]));
@@ -2616,6 +2617,69 @@ describe('createStudioStore (guided tutorial progress)', () => {
     }
   });
 
+  it('keeps the tutorial record coherent when deleting the open tutorial book from the shelf mid-tutorial', async () => {
+    vi.useFakeTimers();
+    const storage = memoryStorage();
+    const { browserDraftStore } = browserStorage();
+    const handle = tutorialStore(storage, browserDraftStore);
+    try {
+      const state = () => handle.store.getState();
+      await state().connectClient();
+      await state().startTutorial();
+      await vi.advanceTimersByTimeAsync(1400);
+      await settle();
+      const bookId = state().tutorialProgress?.bookId ?? '';
+      expect(bookId).not.toBe('');
+      expect(state().tutorialBookOpen).toBe(true);
+
+      // Deleting the open tutorial entry detaches the shelf id without wiping progress.
+      expect(await state().deleteFromBookshelf(bookId)).toBe(true);
+      expect(state().tutorialBookOpen).toBe(true);
+      expect(state().tutorialProgress).toMatchObject({ status: 'active', bookId: '', step: 1 });
+      expect(onTutorialBook(state())).toBe(true);
+
+      // Stepping forward and finishing continue to persist cleanly while the book stays open.
+      state().setTutorialStep(2);
+      expect(state().tutorialProgress).toMatchObject({ status: 'active', bookId: '', step: 3 });
+      expect(readTutorialProgress(storage)).toMatchObject({ status: 'active', bookId: '', step: 3 });
+
+      // Closing the detached open tutorial book without saving clears the unresumable active record.
+      await state().closeProject();
+      expect(state().tutorialBookOpen).toBe(false);
+      expect(state().tutorialProgress).toBeNull();
+      expect(storage.map.has(TUTORIAL_PROGRESS_KEY)).toBe(false);
+    } finally {
+      handle.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it('re-attaches a detached open tutorial record when saved back to the shelf', async () => {
+    const storage = memoryStorage();
+    const { browserDraftStore } = browserStorage();
+    const { handle } = nativeTutorialStore(storage, browserDraftStore);
+    try {
+      const state = () => handle.store.getState();
+      await state().connectClient();
+      await state().startTutorial();
+      expect(await state().saveToBookshelf()).toBe(true);
+      expect(state().tutorialProgress?.bookId).toBe(SLUG);
+
+      // Delete the saved library copy while the tutorial book stays open.
+      expect(await state().deleteFromBookshelf(SLUG)).toBe(true);
+      expect(state().tutorialBookOpen).toBe(true);
+      expect(state().tutorialProgress).toMatchObject({ status: 'active', bookId: '' });
+
+      // Stepping still works, and saving back to the library re-attaches the record.
+      state().setTutorialStep(3);
+      expect(state().tutorialProgress).toMatchObject({ status: 'active', bookId: '', step: 4 });
+      expect(await state().saveToBookshelf()).toBe(true);
+      expect(state().tutorialProgress).toMatchObject({ status: 'active', bookId: SLUG, step: 4 });
+    } finally {
+      handle.dispose();
+    }
+  });
+
   it('keeps the open Local Native tutorial book known as such after Save to Library moves the record', async () => {
     const storage = memoryStorage();
     const { browserDraftStore } = browserStorage();
@@ -2712,6 +2776,69 @@ describe('createStudioStore (guided tutorial progress)', () => {
     } finally {
       handle.dispose();
       vi.useRealTimers();
+    }
+  });
+
+  it('keeps the tutorial record coherent when deleting the open tutorial book from the shelf mid-tutorial', async () => {
+    vi.useFakeTimers();
+    const storage = memoryStorage();
+    const { browserDraftStore } = browserStorage();
+    const handle = tutorialStore(storage, browserDraftStore);
+    try {
+      const state = () => handle.store.getState();
+      await state().connectClient();
+      await state().startTutorial();
+      await vi.advanceTimersByTimeAsync(1400);
+      await settle();
+      const bookId = state().tutorialProgress?.bookId ?? '';
+      expect(bookId).not.toBe('');
+      expect(state().tutorialBookOpen).toBe(true);
+
+      // Deleting the open tutorial entry detaches the shelf id without wiping progress.
+      expect(await state().deleteFromBookshelf(bookId)).toBe(true);
+      expect(state().tutorialBookOpen).toBe(true);
+      expect(state().tutorialProgress).toMatchObject({ status: 'active', bookId: '', step: 1 });
+      expect(onTutorialBook(state())).toBe(true);
+
+      // Stepping forward and finishing continue to persist cleanly while the book stays open.
+      state().setTutorialStep(2);
+      expect(state().tutorialProgress).toMatchObject({ status: 'active', bookId: '', step: 3 });
+      expect(readTutorialProgress(storage)).toMatchObject({ status: 'active', bookId: '', step: 3 });
+
+      // Closing the detached open tutorial book without saving clears the unresumable active record.
+      await state().closeProject();
+      expect(state().tutorialBookOpen).toBe(false);
+      expect(state().tutorialProgress).toBeNull();
+      expect(storage.map.has(TUTORIAL_PROGRESS_KEY)).toBe(false);
+    } finally {
+      handle.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it('re-attaches a detached open tutorial record when saved back to the shelf', async () => {
+    const storage = memoryStorage();
+    const { browserDraftStore } = browserStorage();
+    const { handle } = nativeTutorialStore(storage, browserDraftStore);
+    try {
+      const state = () => handle.store.getState();
+      await state().connectClient();
+      await state().startTutorial();
+      expect(await state().saveToBookshelf()).toBe(true);
+      expect(state().tutorialProgress?.bookId).toBe(SLUG);
+
+      // Delete the saved library copy while the tutorial book stays open.
+      expect(await state().deleteFromBookshelf(SLUG)).toBe(true);
+      expect(state().tutorialBookOpen).toBe(true);
+      expect(state().tutorialProgress).toMatchObject({ status: 'active', bookId: '' });
+
+      // Stepping still works, and saving back to the library re-attaches the record.
+      state().setTutorialStep(3);
+      expect(state().tutorialProgress).toMatchObject({ status: 'active', bookId: '', step: 4 });
+      expect(await state().saveToBookshelf()).toBe(true);
+      expect(state().tutorialProgress).toMatchObject({ status: 'active', bookId: SLUG, step: 4 });
+    } finally {
+      handle.dispose();
     }
   });
 
@@ -3346,6 +3473,29 @@ describe('createStudioStore (boot concurrency & PDF fetch elision)', () => {
       expect(state().activeVolumeId).toBe(1);
       expect(state().diagnostics).toBeNull();
       expect(state().compiledPdfBytes).toBeNull();
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it('preserves structured QuireError codes on initError so session_limit localizes cleanly', async () => {
+    const err = new QuireError('HTTP 503: maximum active MCP sessions', 'session_limit');
+    const handle = createStudioStore({
+      createClient: async () => {
+        throw err;
+      },
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    try {
+      await handle.store.getState().connectClient();
+      const stored = handle.store.getState().initError;
+      expect(stored).toBe(err);
+      expect(stored).toBeInstanceOf(QuireError);
+      const human = humanizeError(stored, defaultTranslator.t);
+      expect(human.localized).toBe(true);
+      expect(human.message).toBe(defaultTranslator.t('errors.serverBusy'));
     } finally {
       handle.dispose();
     }
