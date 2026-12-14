@@ -5,6 +5,7 @@ export type ShelfLockState = 'idle' | 'this_tab' | 'other_tab';
 
 export interface ShelfEntry {
   id: string;
+  bookKey?: string;
   title: string;
   savedAtUnix: number;
   sizeBytes: number;
@@ -81,10 +82,10 @@ export interface Shelf {
   }): Promise<ShelfSaveResult>;
   load(
     id: string,
-    opts?: { checkpoint?: string; asCopy?: boolean; isLatest?: () => boolean },
+    opts?: { checkpoint?: string; asCopy?: boolean; bookKey?: string; isLatest?: () => boolean },
   ): Promise<ShelfOpenResult>;
-  download(id: string): Promise<ShelfReadResult>;
-  delete(id: string): Promise<ShelfDeleteResult>;
+  download(id: string, bookKey?: string): Promise<ShelfReadResult>;
+  delete(id: string, bookKey?: string): Promise<ShelfDeleteResult>;
 }
 
 export const sumShelfBytes = (entries: readonly Pick<ShelfEntry, 'sizeBytes'>[]): number =>
@@ -111,6 +112,7 @@ export function formatShelfSize(
 
 const mapNativeEntry = (e: BookshelfEntry): ShelfEntry => ({
   id: e.project_id,
+  bookKey: e.book_key,
   title: e.title,
   savedAtUnix: e.saved_at_unix,
   sizeBytes: e.archive_bytes,
@@ -146,16 +148,16 @@ export function createNativeShelf(client: QuireClient): Shelf {
     },
     load: async (id, opts) => {
       try {
-        const report = await client.openFromBookshelf!(id, opts?.checkpoint);
+        const report = await client.openFromBookshelf!(id, opts?.checkpoint, opts?.bookKey);
         return opts?.isLatest && !opts.isLatest() ? { kind: 'cancelled' } : { kind: 'ok', id, report };
       } catch (error) {
         return { kind: 'error', error };
       }
     },
-    download: async (id) => {
+    download: async (id, bookKey) => {
       if (!client.downloadBookshelfArchive) return { kind: 'unsupported' };
       try {
-        const bytes = await client.downloadBookshelfArchive(id);
+        const bytes = await client.downloadBookshelfArchive(id, undefined, bookKey);
         return { kind: 'ok', id, title: titlesById.get(id) ?? id, bytes };
       } catch (error) {
         if (error instanceof QuireError && error.code === 'asset_not_found') {
@@ -164,9 +166,9 @@ export function createNativeShelf(client: QuireClient): Shelf {
         return { kind: 'transient_error', error };
       }
     },
-    delete: async (id) => {
+    delete: async (id, bookKey) => {
       try {
-        const deleted = await client.deleteFromBookshelf!(id);
+        const deleted = await client.deleteFromBookshelf!(id, bookKey);
         if (deleted) titlesById.delete(id);
         return deleted ? { kind: 'deleted' } : { kind: 'not_found' };
       }

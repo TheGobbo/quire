@@ -200,6 +200,7 @@ impl From<HostOpError> for McpToolError {
                 tool_err
             }
             HostOpError::Session(se) => Self::from_structured(*se),
+            HostOpError::BookshelfChanged => Self::plain("bookshelf_changed", err.message().into()),
             HostOpError::Conflict(message) => Self::conflict(message),
             HostOpError::Io(message) => Self::io_error(message),
         }
@@ -241,6 +242,11 @@ pub struct HttpContext {
     pub skip_file_output: bool,
 }
 
+struct ActiveBook {
+    project_id: String,
+    book_key: String,
+}
+
 /// Headless MCP Server wrapping a single `QuireSession` command bus.
 /// Shared identically by stdio (`quire mcp`) and Streamable HTTP (`quire serve`, isolated per session).
 pub struct McpServer {
@@ -253,7 +259,7 @@ pub struct McpServer {
     /// archive-embedded custom assets belonging to the open book). Only these IDs may be updated
     /// or removed when syncing sibling sessions' library mutations.
     library_craft_ids: HashSet<String>,
-    active_bookshelf_id: Option<String>,
+    active_bookshelf: Option<ActiveBook>,
     /// Cached HTTP file-store token `(byte_len, token)` for the active PDF project's source
     /// bytes so repeated `compile_book` calls do not duplicate large PDFs on disk. The bytes
     /// never change within a project, so every tool that replaces the project clears this.
@@ -285,7 +291,7 @@ impl McpServer {
             synced_font_rev,
             synced_craft_rev,
             library_craft_ids: HashSet::new(),
-            active_bookshelf_id: None,
+            active_bookshelf: None,
             cached_source_pdf_token: None,
             cjk_fonts_loaded: false,
             cjk_checked_state_version: None,
@@ -297,7 +303,7 @@ impl McpServer {
         match self.session.execute(CoreCommand::CloseProject)? {
             CoreOutput::Closed => {
                 self.library_craft_ids.clear();
-                self.active_bookshelf_id = None;
+                self.active_bookshelf = None;
                 self.cached_source_pdf_token = None;
                 self.cjk_checked_state_version = None;
                 Ok(())

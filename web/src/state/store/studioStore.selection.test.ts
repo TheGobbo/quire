@@ -1048,6 +1048,68 @@ describe('a book picked while the books are being renumbered', () => {
     handle.dispose();
   });
 
+  it.each([
+    ['cached', 'getVolumeSettings'],
+    ['evicted', 'inspectImages'],
+    ['sheets', 'readChapter'],
+    ['sheets', 'compileBook'],
+    ['low_memory', 'inspectImages'],
+    ['low_memory', 'imposePdf'],
+  ] as const)('reselecting a book keeps its pending load (%s, %s)', async (mode, reply) => {
+    const client = fixtureClient();
+    const settings = client.getVolumeSettings;
+    const sheets = mode === 'sheets' || mode === 'low_memory';
+    client.getVolumeSettings = async (id) => ({
+      ...await settings(id),
+      compiled_signature_plan: id === 1 && mode !== 'evicted' ? BASE_SIGNATURE_PLAN : null,
+    });
+    const handle = createStudioStore({
+      createClient: async () => client, localStorage: null, sessionStorage: null,
+      triggerDownload: NOOP_DOWNLOAD,
+    });
+    const s = handle.store.getState;
+    try {
+      await s().connectClient();
+      await s().importManuscript(FIXTURE_EPUB_FILE);
+      if (mode === 'low_memory') s().setMemoryProfile('low_memory');
+      await s().compileActiveVolume();
+      await s().selectVolume(2);
+      if (sheets) {
+        s().setCanvasView('imposed');
+        await s().imposeActiveVolume();
+      }
+      const queue = createReplyQueue(client);
+      const switching = s().selectVolume(1);
+      const incoming = s();
+      while (queue.nextDue()?.name !== reply) {
+        if (!(await queue.step())) throw new Error(`Missing ${reply}`);
+      }
+      queue.hold(queue.nextDue()!.index);
+      const repeated = s().selectVolume(1);
+      await queue.drain();
+      await Promise.all([switching, repeated]);
+
+      expect(queue.calls.filter((call) => call.name === 'inspectImages')).toHaveLength(1);
+      expect(s().volumeSettings?.volume_id).toBe(1);
+      expect(s().images[0]?.asset_id).toBe(imageForBook(1));
+      expect(s().activeChapter?.node_id).toBe(1);
+      if (mode === 'evicted') {
+        expect(s().compiledPdfBytes).toBeNull();
+        expect(s().chapterPreview?.node_id).toBe(1);
+      } else if (sheets) {
+        expect(s().imposedOutput).not.toBeNull();
+      } else {
+        expect(s().compiledPdfBytes).not.toBeNull();
+      }
+      expect(incoming.volumeSettings).toBeNull();
+      expect(incoming.images).toEqual([]);
+      expect(incoming.chapterPreview).toBeNull();
+      expect(incoming.activeChapter).toBeNull();
+    } finally {
+      handle.dispose();
+    }
+  });
+
   it('clears the previous book preview when an evicted cached compile is dropped after a mid-switch chapter pick', async () => {
     let book2Compiled = true;
     const baseClient = fixtureClient();

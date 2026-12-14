@@ -722,6 +722,8 @@ pub(super) struct SaveToBookshelfMcpArgs {
 #[serde(deny_unknown_fields)]
 pub(super) struct OpenFromBookshelfMcpArgs {
     pub(super) project_id: String,
+    /// From `list_bookshelf`.
+    pub(super) book_key: Option<String>,
     /// Checkpoint filename from `list_bookshelf`.
     #[serde(default)]
     pub(super) checkpoint: Option<String>,
@@ -731,6 +733,8 @@ pub(super) struct OpenFromBookshelfMcpArgs {
 #[serde(deny_unknown_fields)]
 pub(super) struct ProjectIdMcpArgs {
     pub(super) project_id: String,
+    /// From `list_bookshelf`.
+    pub(super) book_key: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]

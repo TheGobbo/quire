@@ -349,6 +349,8 @@ export interface StudioState {
   showPrintGuides: boolean;
   /** Monotonic generation counter bumped on every project load, close, or worker reset. */
   projectGen: number;
+  /** The engine may already hold the incoming book while the outgoing controls are visible. */
+  openingProject: boolean;
   /** Monotonic version counter bumped whenever book or craft asset bytes change (replace, undo, redo, load). */
   assetVersion: number;
 
@@ -774,10 +776,10 @@ export interface StudioActions {
   saveToBookshelf: (projectId?: string, label?: string) => Promise<boolean>;
   openFromBookshelf: (
     id: string,
-    opts?: { checkpoint?: string; asCopy?: boolean },
+    opts?: { checkpoint?: string; asCopy?: boolean; bookKey?: string },
   ) => Promise<boolean>;
-  downloadFromBookshelf: (id: string) => Promise<boolean>;
-  deleteFromBookshelf: (id: string) => Promise<boolean>;
+  downloadFromBookshelf: (id: string, bookKey?: string) => Promise<boolean>;
+  deleteFromBookshelf: (id: string, bookKey?: string) => Promise<boolean>;
 
   getTraces: (clear?: boolean) => Promise<unknown>;
   shutdownLocalServer: () => Promise<void>;
@@ -880,8 +882,8 @@ export interface StudioRuntime {
   /** Opening baseline text/markup captured when a text draft starts, for save conflict checks. */
   textDraftBases: Map<string, { text: string; markup: string | null }>;
   importQueue: Promise<unknown>;
-  /** The engine may already hold the next book before the Studio has its identity. */
-  opening: { published: boolean; done: Promise<boolean> } | null;
+  /** Includes loading the first preview after the incoming project is published. */
+  opening: Promise<boolean> | null;
   pendingReplace: (() => Promise<void>) | null;
   lastProblem: { raw: string; at: number } | null;
   togglingExclude: Set<number>;
@@ -896,7 +898,7 @@ export interface StudioRuntime {
    * Shelf entry that holds the open book's latest explicit save, or null when never saved
    * or superseded by a `.quire` export. Deleting this entry makes the open book unsaved again.
    */
-  savedShelfId: string | null;
+  savedShelfEntry: Pick<ShelfEntry, 'id' | 'bookKey'> | null;
   structuralBusyStack: string[];
   previewBusyStack: string[];
   unlabeledStructuralCount: number;
@@ -918,7 +920,7 @@ export interface StoreInternals {
     preferredVolId?: number,
     opts?: {
       preserveDocId?: string;
-      savedShelfId?: string | null;
+      savedShelfEntry?: StudioRuntime['savedShelfEntry'];
       skipInitialDraft?: boolean;
       markUnsaved?: boolean;
     },

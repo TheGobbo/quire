@@ -1121,6 +1121,7 @@ export function TextEditView({
     focusedBlock,
     pendingTextScrollBlock,
     projectGen,
+    openingProject,
     textSelection,
     textDrafts,
     textEditFormat,
@@ -1163,6 +1164,7 @@ export function TextEditView({
     focusedBlock: s.focusedBlock,
     pendingTextScrollBlock: s.pendingTextScrollBlock,
     projectGen: s.projectGen,
+    openingProject: s.openingProject,
     textSelection: s.textSelection,
     textDrafts: s.textDrafts,
     textEditFormat: s.textEditFormat,
@@ -1551,7 +1553,7 @@ export function TextEditView({
   );
 
   const phoneKeyBarKey = useMemo(() => {
-    if (!isPhone || !activeChapter) return null;
+    if (!isPhone || !activeChapter || openingProject) return null;
     if (activeBlockKey) {
       const matched = activeChapter.blocks.find(
         (b) => EDITABLE_KINDS.has(b.kind) && `${activeChapter.node_id}:${b.index}` === activeBlockKey,
@@ -1578,6 +1580,7 @@ export function TextEditView({
   }, [
     isPhone,
     activeChapter,
+    openingProject,
     activeBlockKey,
     editPeeking,
     inspectorPeekActive,
@@ -1656,7 +1659,7 @@ export function TextEditView({
   });
 
   return (
-    <div className={styles.textViewShell} data-testid="text-edit-view">
+    <div className={styles.textViewShell} data-testid="text-edit-view" inert={openingProject}>
       <div className={styles.edTextHead} data-q-slot="pane-header">
         <div className={styles.editorContainer}>
           {selectedContainer && (

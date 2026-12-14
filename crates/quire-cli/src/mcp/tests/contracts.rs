@@ -93,6 +93,116 @@ fn assert_structured_error(result: &Value, context: &str) -> Value {
 }
 
 #[test]
+fn bookshelf_slug_reuse_cannot_redirect_an_open_book_or_a_listed_action() {
+    let (tmp, host) = temp_mcp_host("bookshelf-identity");
+    let mut writer = McpServer::with_host(host.clone(), false);
+    let mut reader = McpServer::with_host(host.clone(), false);
+    let mut other = McpServer::with_host(host.clone(), false);
+    writer
+        .session
+        .load_project_archive(&sample_archive("Book"))
+        .unwrap();
+    let save = |srv: &mut McpServer| {
+        srv.dispatch_tool("save_to_bookshelf", &json!({}), None)
+            .unwrap()
+    };
+    let first = save(&mut writer);
+    let id = &first["project_id"];
+    assert!(
+        first["book_key"]
+            .as_str()
+            .is_some_and(|key| !key.is_empty())
+    );
+    let selected = json!({"project_id": id, "book_key": first["book_key"]});
+    reader
+        .dispatch_tool("open_from_bookshelf", &selected, None)
+        .unwrap();
+    assert_eq!(save(&mut reader)["book_key"], first["book_key"]);
+
+    other
+        .dispatch_tool("delete_from_bookshelf", &selected, None)
+        .unwrap();
+    let missing = call(&mut writer, "save_to_bookshelf", json!({}), None);
+    assert_eq!(
+        assert_structured_error(&missing, "missing book")["code"],
+        "bookshelf_changed"
+    );
+    assert!(host.bookshelf().list().is_empty());
+
+    // Reuse the same slug, title and archive to exclude content- or timestamp-based identity.
+    other
+        .session
+        .load_project_archive(&sample_archive("Book"))
+        .unwrap();
+    let replacement = save(&mut other);
+    assert_eq!(replacement["project_id"], *id);
+    assert_ne!(replacement["book_key"], first["book_key"]);
+    for srv in [&mut writer, &mut reader] {
+        srv.session
+            .edit_block(NodeId(1), 0, "Old book revision".into())
+            .unwrap();
+        for (name, args) in [
+            ("open_from_bookshelf", selected.clone()),
+            ("delete_from_bookshelf", selected.clone()),
+            ("open_from_bookshelf", json!({"project_id": id})),
+            ("delete_from_bookshelf", json!({"project_id": id})),
+            ("save_to_bookshelf", json!({})),
+            ("save_to_bookshelf", json!({"project_id":id})),
+        ] {
+            let failure = call(srv, name, args, None);
+            assert_eq!(
+                assert_structured_error(&failure, name)["code"],
+                "bookshelf_changed"
+            );
+        }
+    }
+    let listed = host.bookshelf().list();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].book_key, replacement["book_key"]);
+    assert!(listed[0].checkpoints.is_empty());
+    writer
+        .dispatch_tool(
+            "load_project_archive",
+            &json!({"base64_data": encode_base64(&sample_archive("Book"))}),
+            None,
+        )
+        .unwrap();
+    assert_ne!(save(&mut writer)["project_id"], *id);
+    let _ = fs::remove_dir_all(tmp);
+}
+
+#[test]
+fn pre_key_bookshelf_entries_keep_their_identity_on_first_save() {
+    let (tmp, host) = temp_mcp_host("bookshelf-legacy");
+    let mut srv = McpServer::with_host(host.clone(), false);
+    srv.session
+        .load_project_archive(&sample_archive("Book"))
+        .unwrap();
+    let mut entry = srv
+        .dispatch_tool("save_to_bookshelf", &json!({"project_id": "book"}), None)
+        .unwrap();
+    entry.as_object_mut().unwrap().remove("book_key");
+    let path = tmp.join("bookshelf/book/meta.json");
+    fs::write(&path, serde_json::to_vec(&entry).unwrap()).unwrap();
+    let key = host.bookshelf().list().remove(0).book_key;
+    assert!(!key.is_empty());
+    let mut reader = McpServer::with_host(host.clone(), false);
+    reader
+        .dispatch_tool("open_from_bookshelf", &json!({"project_id":"book"}), None)
+        .unwrap();
+    reader
+        .session
+        .edit_block(NodeId(1), 0, "New revision".into())
+        .unwrap();
+    let saved = reader
+        .dispatch_tool("save_to_bookshelf", &json!({}), None)
+        .unwrap();
+    assert_eq!(saved["book_key"], key);
+    assert_eq!(host.bookshelf().list()[0].book_key, key);
+    let _ = fs::remove_dir_all(tmp);
+}
+
+#[test]
 fn binary_inputs_follow_one_source_policy_in_every_tool() {
     let (tmp, host) = temp_mcp_host("input-parity");
     fs::create_dir_all(&tmp).unwrap();

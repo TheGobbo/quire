@@ -1784,36 +1784,39 @@ export class LocalHttpQuireClient implements QuireClient {
     return this.callTool<BookshelfEntry>('save_to_bookshelf', args);
   }
 
-  async openFromBookshelf(projectId: string, checkpoint?: string): Promise<StructureReport> {
+  async openFromBookshelf(projectId: string, checkpoint?: string, bookKey?: string): Promise<StructureReport> {
     const args: Record<string, unknown> = { project_id: projectId };
     if (checkpoint) args.checkpoint = checkpoint;
+    if (bookKey) args.book_key = bookKey;
     return this.callTool<StructureReport>('open_from_bookshelf', args);
   }
 
-  async downloadBookshelfArchive(projectId: string, checkpoint?: string): Promise<Uint8Array> {
-    return this.fetchBookshelfFile('download', projectId, checkpoint, true);
+  async downloadBookshelfArchive(projectId: string, checkpoint?: string, bookKey?: string): Promise<Uint8Array> {
+    return this.fetchBookshelfFile('download', projectId, { checkpoint, bookKey });
   }
 
-  async getBookshelfCover(projectId: string, signal?: AbortSignal): Promise<Uint8Array | null> {
-    const png = await this.fetchBookshelfFile('cover', projectId, undefined, true, signal);
+  async getBookshelfCover(projectId: string, signal?: AbortSignal, bookKey?: string): Promise<Uint8Array | null> {
+    const png = await this.fetchBookshelfFile('cover', projectId, { signal, bookKey });
     return png.length ? png : null;
   }
 
   private async fetchBookshelfFile(
     kind: 'download' | 'cover',
     projectId: string,
-    checkpoint: string | undefined,
-    allowRetry: boolean,
-    signal?: AbortSignal,
+    options: { checkpoint?: string; signal?: AbortSignal; bookKey?: string },
+    allowRetry = true,
   ): Promise<Uint8Array> {
+    const { checkpoint, signal, bookKey } = options;
     await this.waitForSessionReady();
     if (!this.sessionId) {
       await this.initializeSession();
     }
     const sentSid = this.sessionId;
-    const cpQuery = checkpoint ? `&checkpoint=${encodeURIComponent(checkpoint)}` : '';
+    const query = new URLSearchParams({ id: projectId });
+    if (checkpoint) query.set('checkpoint', checkpoint);
+    if (bookKey) query.set('book_key', bookKey);
     const resp = await request(
-      `${this.baseUrl}/api/bookshelf/${kind}?id=${encodeURIComponent(projectId)}${cpQuery}`,
+      `${this.baseUrl}/api/bookshelf/${kind}?${query}`,
       {
         signal,
         cache: 'no-store',
@@ -1825,7 +1828,7 @@ export class LocalHttpQuireClient implements QuireClient {
       if (isSessionExpiredError(resp.status, raw)) {
         await this.initializeSession(sentSid);
         if (allowRetry) {
-          return this.fetchBookshelfFile(kind, projectId, checkpoint, false, signal);
+          return this.fetchBookshelfFile(kind, projectId, options, false);
         }
         throw this.sessionLost(sentSid);
       }
@@ -1840,9 +1843,10 @@ export class LocalHttpQuireClient implements QuireClient {
     return new Uint8Array(await resp.arrayBuffer());
   }
 
-  async deleteFromBookshelf(projectId: string): Promise<boolean> {
+  async deleteFromBookshelf(projectId: string, bookKey?: string): Promise<boolean> {
     const res = await this.callTool<{ deleted: boolean }>('delete_from_bookshelf', {
       project_id: projectId,
+      book_key: bookKey,
     });
     return res.deleted;
   }

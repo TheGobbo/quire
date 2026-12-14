@@ -355,6 +355,8 @@ export interface ExportedManuscript extends Omit<ManuscriptExportReport, 'bytes'
 
 export interface BookshelfEntry {
   project_id: string;
+  /** Persists across checkpoints. A new book can reuse the same project_id. */
+  book_key?: string;
   source_kind?: SourceKind;
   page_count?: number | null;
   title: string;
@@ -417,6 +419,7 @@ export interface RuntimeCapabilities {
 }
 
 export type AdapterErrorCode =
+  | 'bookshelf_changed'
   | 'io_error'
   | 'internal'
   | 'payload_too_large'
@@ -752,12 +755,12 @@ export interface QuireClient {
   deleteCustomThemeCss?(): Promise<boolean>;
 
   /** PNG for one visible book, read without opening the saved project. */
-  getBookshelfCover?(projectId: string, signal?: AbortSignal): Promise<Uint8Array | null>;
+  getBookshelfCover?(projectId: string, signal?: AbortSignal, bookKey?: string): Promise<Uint8Array | null>;
   listBookshelf?(): Promise<BookshelfEntry[]>;
   saveToBookshelf?(projectId?: string, label?: string): Promise<BookshelfEntry>;
-  openFromBookshelf?(projectId: string, checkpoint?: string): Promise<StructureReport>;
-  downloadBookshelfArchive?(projectId: string, checkpoint?: string): Promise<Uint8Array>;
-  deleteFromBookshelf?(projectId: string): Promise<boolean>;
+  openFromBookshelf?(projectId: string, checkpoint?: string, bookKey?: string): Promise<StructureReport>;
+  downloadBookshelfArchive?(projectId: string, checkpoint?: string, bookKey?: string): Promise<Uint8Array>;
+  deleteFromBookshelf?(projectId: string, bookKey?: string): Promise<boolean>;
 
   getTraces(clear?: boolean): Promise<unknown>;
   shutdownServer?(): Promise<void>;

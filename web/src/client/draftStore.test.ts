@@ -739,7 +739,7 @@ describe('createNativeShelf', () => {
 
   it('saves, loads, downloads, and deletes through the native client', async () => {
     const archiveBytes = bytes(0x50, 0x4b, 0x03, 0x04);
-    const listBookshelf = vi.fn(async () => [nativeEntry('p1', 10)]);
+    const listBookshelf = vi.fn(async () => [{ ...nativeEntry('p1', 10), book_key: 'original' }]);
     const saveToBookshelf = vi.fn(async () => nativeEntry('p1', 10));
     const openFromBookshelf = vi.fn(async () => makeEpubReport({ title: 'Native Book' }));
     const downloadBookshelfArchive = vi.fn(async (id: string) => {
@@ -756,7 +756,10 @@ describe('createNativeShelf', () => {
       deleteFromBookshelf,
     });
     const shelf = createNativeShelf(client);
-    await shelf.list();
+    const listed = await shelf.list();
+    if (listed.kind !== 'ok') throw new Error('Native list failed');
+    const bookKey = listed.entries[0]!.bookKey;
+    expect(bookKey).toBe('original');
 
     expect(await shelf.save({ id: 'p1', title: 'Native Book', label: 'proof' })).toMatchObject({
       kind: 'saved',
@@ -764,20 +767,22 @@ describe('createNativeShelf', () => {
     });
     expect(saveToBookshelf).toHaveBeenCalledWith('p1', 'proof');
 
-    expect(await shelf.load('p1', { checkpoint: 'cp.quire' })).toMatchObject({ kind: 'ok', id: 'p1' });
-    expect(openFromBookshelf).toHaveBeenCalledWith('p1', 'cp.quire');
+    expect(await shelf.load('p1', { checkpoint: 'cp.quire', bookKey })).toMatchObject({ kind: 'ok', id: 'p1' });
+    expect(openFromBookshelf).toHaveBeenCalledWith('p1', 'cp.quire', 'original');
     expect(await shelf.load('p1', { isLatest: () => false })).toEqual({ kind: 'cancelled' });
 
-    expect(await shelf.download('p1')).toEqual({
+    expect(await shelf.download('p1', bookKey)).toEqual({
       kind: 'ok',
       id: 'p1',
       title: 'Title p1',
       bytes: archiveBytes,
     });
+    expect(downloadBookshelfArchive).toHaveBeenCalledWith('p1', undefined, 'original');
     expect(await shelf.download('p-missing')).toEqual({ kind: 'missing' });
     expect((await shelf.download('p-err')).kind).toBe('transient_error');
 
-    expect(await shelf.delete('p1')).toEqual({ kind: 'deleted' });
+    expect(await shelf.delete('p1', bookKey)).toEqual({ kind: 'deleted' });
+    expect(deleteFromBookshelf).toHaveBeenCalledWith('p1', 'original');
     expect(await shelf.delete('p9')).toEqual({ kind: 'not_found' });
 
     const shelfWithoutDownload = createNativeShelf(createMockClient());

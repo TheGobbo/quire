@@ -1055,11 +1055,12 @@ fn handle_bookshelf_file(
         return Ok(ConnAction::Close);
     };
     let checkpoint = query_param(query, "checkpoint").filter(|s| !s.trim().is_empty());
+    let book_key = query_param(query, "book_key");
     let shelf = state.host.bookshelf();
     let file = if cover {
-        shelf.cover(&project_id)
+        shelf.cover(&project_id, book_key.as_deref())
     } else {
-        shelf.read_archive(&project_id, checkpoint.as_deref())
+        shelf.read_archive(&project_id, checkpoint.as_deref(), book_key.as_deref())
     };
     let bytes = match file {
         Ok(Some(bytes)) => bytes,
@@ -1083,6 +1084,18 @@ fn handle_bookshelf_file(
                 "404 Not Found",
                 ErrorCode::AssetNotFound.as_str(),
                 &format!("bookshelf project '{project_id}' not found"),
+                Some(sid),
+                reply.cors_origin,
+            )?;
+            return Ok(ConnAction::Close);
+        }
+        Err(err @ HostOpError::BookshelfChanged) => {
+            write_json_error_for_method(
+                stream,
+                method,
+                "409 Conflict",
+                "bookshelf_changed",
+                err.message(),
                 Some(sid),
                 reply.cors_origin,
             )?;
@@ -1444,11 +1457,11 @@ fn handle_upload(
             )?;
             Ok(ConnAction::Close)
         }
-        Err(StreamStoreError::Host(HostOpError::Conflict(msg) | HostOpError::Io(msg))) => {
+        Err(StreamStoreError::Host(err)) => {
             write_json(
                 stream,
                 "500 Internal Server Error",
-                &json!({ "error": msg, "code": "io_error" }),
+                &json!({ "error": err.message(), "code": "io_error" }),
                 Some(sid),
                 cors_origin,
             )?;

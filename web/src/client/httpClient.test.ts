@@ -1688,8 +1688,8 @@ describe('LocalHttpQuireClient', () => {
       expect(await client.removeLocalAsset('initials', 'drop-a')).toBe(true);
       expect(await client.listBookshelf()).toEqual([]);
       await client.saveToBookshelf(undefined, 'Draft');
-      await client.openFromBookshelf('p', 'cp-1');
-      expect(await client.deleteFromBookshelf('p')).toBe(true);
+      await client.openFromBookshelf('p', 'cp-1', 'original');
+      expect(await client.deleteFromBookshelf('p', 'original')).toBe(true);
       await client.setMemoryProfile('low_memory');
       await client.setMaxCompilePagesOverride(null);
 
@@ -1714,8 +1714,8 @@ describe('LocalHttpQuireClient', () => {
         { name: 'remove_local_asset', args: { category: 'initials', asset_id: 'drop-a' } },
         { name: 'list_bookshelf', args: {} },
         { name: 'save_to_bookshelf', args: { label: 'Draft' } },
-        { name: 'open_from_bookshelf', args: { project_id: 'p', checkpoint: 'cp-1' } },
-        { name: 'delete_from_bookshelf', args: { project_id: 'p' } },
+        { name: 'open_from_bookshelf', args: { project_id: 'p', checkpoint: 'cp-1', book_key: 'original' } },
+        { name: 'delete_from_bookshelf', args: { project_id: 'p', book_key: 'original' } },
         { name: 'set_session_limits', args: { memory_profile: 'low_memory' } },
         { name: 'set_session_limits', args: { max_compile_pages: null } },
       ]);
@@ -2057,6 +2057,7 @@ describe('LocalHttpQuireClient', () => {
         if (url.includes('id=missing-book')) {
           return jsonResponse({ code: 'asset_not_found', error: 'Bookshelf project not found' }, 404);
         }
+        expect(url).toContain('book_key=original');
         if (bookshelfCalls === 1) {
           return sessionExpiredResponse();
         }
@@ -2169,7 +2170,7 @@ describe('LocalHttpQuireClient', () => {
       expect((emptyErr as QuireError).detail.reason).toBe('empty_file');
 
       // 5. Bookshelf download retries transparently on expired session and maps 404 to asset_not_found.
-      const dl = await client.downloadBookshelfArchive('book-1');
+      const dl = await client.downloadBookshelfArchive('book-1', undefined, 'original');
       expect(Array.from(dl)).toEqual(Array.from(archiveBytes));
       await expect(client.downloadBookshelfArchive('missing-book')).rejects.toMatchObject({
         name: 'QuireError',

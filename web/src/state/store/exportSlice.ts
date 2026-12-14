@@ -53,7 +53,7 @@ export function createExportSlice(
           deps.triggerDownload(exported.bytes, fname, 'application/octet-stream');
           // A .quire download does not replace the browser's working copy.
           if (!h.browserAutosaves()) {
-            rt.savedShelfId = null;
+            rt.savedShelfEntry = null;
             h.markSaved(revAtStart, depthAtStart);
           }
           const notes = exported.structured_warnings

@@ -172,7 +172,7 @@ export function createRuntimeHelpers(
 
   const pendingBookWrites = (): Promise<void> | null => {
     if (rt.disposed || (!rt.opening && !rt.editorWrites.size && !rt.bookChanges)) return null;
-    return Promise.allSettled([rt.opening?.done, booksSettled(), ...rt.editorWrites]).then(
+    return Promise.allSettled([rt.opening, booksSettled(), ...rt.editorWrites]).then(
       () => pendingBookWrites() ?? undefined,
     );
   };
@@ -294,7 +294,7 @@ export function createRuntimeHelpers(
   ): Promise<T | null> => {
     // Until the incoming structure is published, the visible controls belong to
     // the outgoing book but the engine can already be operating on its replacement.
-    if (kind !== 'open' && rt.opening?.published === false) return null;
+    if (kind !== 'open' && get().openingProject) return null;
     const client = get().client;
     if (!client) return null;
     const exec = async (): Promise<T | null> => {
@@ -603,7 +603,7 @@ export function createRuntimeHelpers(
     const pick = selection.snapshot();
     const revision = rt.editRevision;
     const epoch = invalidation;
-    return () => !rt.disposed && rt.opening?.published !== false &&
+    return () => !rt.disposed && !get().openingProject &&
       selection.isVolumePickCurrent(pick) && revision === rt.editRevision && epoch === invalidation;
   };
 

@@ -12,6 +12,7 @@ use quire_core::model::SourceKind;
 use quire_core::session::{QuireSession, StructureReport};
 use quire_core::sha256::{Sha256Hasher, sha256_bytes};
 
+use crate::files::generate_opaque_token;
 use crate::host::{HostOpError, atomic_copy_file, atomic_write};
 
 const MAX_CHECKPOINTS: usize = 8;
@@ -20,6 +21,8 @@ static SLUG_FALLBACK_SEQ: AtomicU64 = AtomicU64::new(1);
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BookshelfEntry {
     pub project_id: String,
+    #[serde(default)]
+    pub book_key: String,
     #[serde(default)]
     pub source_kind: SourceKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -59,6 +62,7 @@ impl BookshelfStore {
         session: &mut QuireSession,
         project_id: Option<&str>,
         label: Option<&str>,
+        book_key: Option<&str>,
     ) -> Result<BookshelfEntry, HostOpError> {
         // Export archive bytes BEFORE taking the store write lock so compression never blocks
         // concurrent bookshelf reads or other sessions' listings.
@@ -83,7 +87,11 @@ impl BookshelfStore {
             .map_err(|e| HostOpError::invalid_input(format_error_chain(&e)))?;
 
         let _guard = self.lock.write().unwrap_or_else(|e| e.into_inner());
-        commit_bookshelf_save(
+        let now_unix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        commit_bookshelf_save_at(
             &self.root,
             source_kind,
             page_count,
@@ -94,6 +102,8 @@ impl BookshelfStore {
             &archive_bytes,
             project_id,
             label,
+            now_unix,
+            book_key,
         )
     }
 
@@ -102,14 +112,18 @@ impl BookshelfStore {
         session: &mut QuireSession,
         project_id: &str,
         checkpoint: Option<&str>,
-    ) -> Result<StructureReport, HostOpError> {
-        let bytes = {
+        book_key: Option<&str>,
+    ) -> Result<(StructureReport, String), HostOpError> {
+        let (bytes, key) = {
             let _guard = self.lock.read().unwrap_or_else(|e| e.into_inner());
-            read_bookshelf_archive_in(&self.root, project_id, checkpoint)?
+            let key = checked_book_key(&self.root, project_id, book_key)?;
+            let bytes = read_bookshelf_archive_in(&self.root, project_id, checkpoint)?;
+            (bytes, key.ok_or(HostOpError::BookshelfChanged)?)
         };
-        session
+        let report = session
             .load_project_archive(&bytes)
-            .map_err(|e| HostOpError::invalid_input(format_error_chain(&e)))
+            .map_err(|e| HostOpError::invalid_input(format_error_chain(&e)))?;
+        Ok((report, key))
     }
 
     /// Reads the raw `.quire` archive bytes for a saved bookshelf project (or checkpoint).
@@ -119,26 +133,71 @@ impl BookshelfStore {
         &self,
         project_id: &str,
         checkpoint: Option<&str>,
+        book_key: Option<&str>,
     ) -> Result<Option<Vec<u8>>, HostOpError> {
         let _guard = self.lock.read().unwrap_or_else(|e| e.into_inner());
+        if book_key.is_some() {
+            checked_book_key(&self.root, project_id, book_key)?;
+        }
         read_bookshelf_archive_opt_in(&self.root, project_id, checkpoint)
     }
 
     /// Seek the cover inside the saved archive without opening a live project or loading
     /// the manuscript and its other images. Failure is a missing thumbnail, never a failed open.
-    pub fn cover(&self, project_id: &str) -> Result<Option<Vec<u8>>, HostOpError> {
+    pub fn cover(
+        &self,
+        project_id: &str,
+        book_key: Option<&str>,
+    ) -> Result<Option<Vec<u8>>, HostOpError> {
         validate_slug_id(project_id, "project_id")?;
         let file = {
             let _guard = self.lock.read().unwrap_or_else(|e| e.into_inner());
+            if book_key.is_some() {
+                checked_book_key(&self.root, project_id, book_key)?;
+            }
             File::open(self.root.join(project_id).join("current.quire")).ok()
         };
         Ok(file.and_then(quire_core::archive::shelf_cover_png))
     }
 
-    pub fn delete(&self, project_id: &str) -> Result<bool, HostOpError> {
+    pub fn delete(&self, project_id: &str, book_key: Option<&str>) -> Result<bool, HostOpError> {
         let _guard = self.lock.write().unwrap_or_else(|e| e.into_inner());
+        if book_key.is_some() {
+            checked_book_key(&self.root, project_id, book_key)?;
+        }
         delete_from_bookshelf_in(&self.root, project_id)
     }
+}
+
+fn read_entry(dir: &Path) -> Result<Option<BookshelfEntry>, HostOpError> {
+    let raw = match fs::read(dir.join("meta.json")) {
+        Ok(raw) => raw,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(HostOpError::io(format!("read bookshelf metadata: {err}"))),
+    };
+    let mut entry: BookshelfEntry = serde_json::from_slice(&raw)
+        .map_err(|err| HostOpError::io(format!("parse bookshelf metadata: {err}")))?;
+    // Give pre-key books a stable identity without rewriting metadata on a read.
+    // Their next save persists the same key, even when the title or contents change.
+    if entry.book_key.is_empty() {
+        entry.book_key = quire_core::sha256::sha256_hex(&raw);
+    }
+    Ok(Some(entry))
+}
+
+// Call under the same lock as the archive read, save or deletion.
+fn checked_book_key(
+    root: &Path,
+    project_id: &str,
+    expected: Option<&str>,
+) -> Result<Option<String>, HostOpError> {
+    validate_slug_id(project_id, "project_id")?;
+    let dir = root.join(project_id);
+    let actual = read_entry(&dir)?.map(|entry| entry.book_key);
+    if expected.is_some() && actual.as_deref() != expected {
+        return Err(HostOpError::BookshelfChanged);
+    }
+    Ok(actual)
 }
 
 fn list_bookshelf_in(root: &Path) -> Vec<BookshelfEntry> {
@@ -151,10 +210,7 @@ fn list_bookshelf_in(root: &Path) -> Vec<BookshelfEntry> {
         if !dir.is_dir() {
             continue;
         }
-        let meta_path = dir.join("meta.json");
-        if let Ok(raw) = fs::read_to_string(&meta_path)
-            && let Ok(mut meta) = serde_json::from_str::<BookshelfEntry>(&raw)
-        {
+        if let Ok(Some(mut meta)) = read_entry(&dir) {
             meta.checkpoints = list_checkpoints(&dir.join("checkpoints"));
             out.push(meta);
         }
@@ -165,38 +221,6 @@ fn list_bookshelf_in(root: &Path) -> Vec<BookshelfEntry> {
             .then_with(|| a.project_id.cmp(&b.project_id))
     });
     out
-}
-
-#[allow(clippy::too_many_arguments)]
-fn commit_bookshelf_save(
-    root: &Path,
-    source_kind: SourceKind,
-    page_count: Option<usize>,
-    title: String,
-    authors: Vec<String>,
-    volume_count: usize,
-    total_words: usize,
-    archive_bytes: &[u8],
-    project_id: Option<&str>,
-    label: Option<&str>,
-) -> Result<BookshelfEntry, HostOpError> {
-    let now_unix = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    commit_bookshelf_save_at(
-        root,
-        source_kind,
-        page_count,
-        title,
-        authors,
-        volume_count,
-        total_words,
-        archive_bytes,
-        project_id,
-        label,
-        now_unix,
-    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -212,12 +236,17 @@ fn commit_bookshelf_save_at(
     project_id: Option<&str>,
     label: Option<&str>,
     now_unix: u64,
+    expected_key: Option<&str>,
 ) -> Result<BookshelfEntry, HostOpError> {
     let pid = match project_id {
         Some(raw) => raw.to_string(),
         None => unique_bookshelf_slug(root, &slugify_id(&title)),
     };
 
+    let book_key = match checked_book_key(root, &pid, expected_key)? {
+        Some(key) => key,
+        None => generate_opaque_token().map_err(HostOpError::io)?,
+    };
     let proj_dir = root.join(&pid);
     let cp_dir = proj_dir.join("checkpoints");
     fs::create_dir_all(&cp_dir)
@@ -301,6 +330,7 @@ fn commit_bookshelf_save_at(
     let checkpoints = list_checkpoints(&cp_dir);
     let entry = BookshelfEntry {
         project_id: pid,
+        book_key,
         source_kind,
         page_count,
         title,
@@ -692,12 +722,12 @@ mod tests {
         let store = BookshelfStore::new(tmp.clone());
 
         let mut s1 = sample_session();
-        let first = store.save(&mut s1, Some("lotm-bind"), None).unwrap();
+        let first = store.save(&mut s1, Some("lotm-bind"), None, None).unwrap();
         assert_eq!(first.project_id, "lotm-bind");
         assert!(first.checkpoints.is_empty());
 
         // Saving identical bytes again must NOT create a duplicate checkpoint.
-        let dup = store.save(&mut s1, Some("lotm-bind"), None).unwrap();
+        let dup = store.save(&mut s1, Some("lotm-bind"), None, None).unwrap();
         assert!(
             dup.checkpoints.is_empty(),
             "identical re-save must not spawn redundant checkpoints"
@@ -708,7 +738,7 @@ mod tests {
         s1.edit_block(NodeId(1), 0, "Revised craft copy.".into())
             .unwrap();
         let second = store
-            .save(&mut s1, Some("lotm-bind"), Some("after-edit"))
+            .save(&mut s1, Some("lotm-bind"), Some("after-edit"), None)
             .unwrap();
         assert_eq!(second.checkpoints.len(), 2);
         assert!(
@@ -725,7 +755,7 @@ mod tests {
         // Explicitly tagging an unchanged project still records a named checkpoint,
         // and repeating the exact same tag on unchanged bytes does not flood history.
         let tagged_same = store
-            .save(&mut s1, Some("lotm-bind"), Some("pre-print"))
+            .save(&mut s1, Some("lotm-bind"), Some("pre-print"), None)
             .unwrap();
         assert_eq!(tagged_same.checkpoints.len(), 3);
         assert!(
@@ -737,7 +767,7 @@ mod tests {
             tagged_same.checkpoints
         );
         let tagged_repeat = store
-            .save(&mut s1, Some("lotm-bind"), Some("pre-print"))
+            .save(&mut s1, Some("lotm-bind"), Some("pre-print"), None)
             .unwrap();
         assert_eq!(
             tagged_repeat.checkpoints.len(),
@@ -751,7 +781,7 @@ mod tests {
 
         // Fresh session restores the latest saved copy.
         let mut s2 = QuireSession::new();
-        store.open(&mut s2, "lotm-bind", None).unwrap();
+        store.open(&mut s2, "lotm-bind", None, None).unwrap();
         assert_eq!(
             s2.read_chapter(NodeId(1), 0, 5).unwrap().blocks[0].text,
             "Revised craft copy."
@@ -761,7 +791,7 @@ mod tests {
         // `auto` rolls back to the original untagged save.
         let mut s3 = QuireSession::new();
         store
-            .open(&mut s3, "lotm-bind", Some(&second.checkpoints[0]))
+            .open(&mut s3, "lotm-bind", Some(&second.checkpoints[0]), None)
             .unwrap();
         assert_eq!(
             s3.read_chapter(NodeId(1), 0, 5).unwrap().blocks[0].text,
@@ -769,14 +799,14 @@ mod tests {
         );
         let mut s4 = QuireSession::new();
         store
-            .open(&mut s4, "lotm-bind", Some(&second.checkpoints[1]))
+            .open(&mut s4, "lotm-bind", Some(&second.checkpoints[1]), None)
             .unwrap();
         assert_eq!(
             s4.read_chapter(NodeId(1), 0, 5).unwrap().blocks[0].text,
             "Original text before edit."
         );
 
-        assert!(store.delete("lotm-bind").unwrap());
+        assert!(store.delete("lotm-bind", None).unwrap());
         assert!(store.list().is_empty());
         let _ = fs::remove_dir_all(&tmp);
     }
@@ -839,6 +869,7 @@ mod tests {
             Some("book"),
             Some("pre-print"),
             sec,
+            None,
         )
         .unwrap();
         assert_eq!(entry.checkpoints, newest_first);
@@ -880,6 +911,7 @@ mod tests {
                     Some("rapid-book"),
                     None,
                     sec,
+                    None,
                 )
                 .unwrap(),
             );
@@ -947,6 +979,7 @@ mod tests {
                     Some("labeled-book"),
                     Some(label),
                     sec,
+                    None,
                 )
                 .unwrap(),
             );
@@ -996,6 +1029,7 @@ mod tests {
             Some("labeled-book"),
             Some("final"),
             sec,
+            None,
         )
         .unwrap();
         assert_eq!(
@@ -1036,7 +1070,9 @@ mod tests {
                 },
             )
             .unwrap();
-        let s1 = store.save(&mut session, Some("qa-book"), None).unwrap();
+        let s1 = store
+            .save(&mut session, Some("qa-book"), None, None)
+            .unwrap();
         assert!(s1.checkpoints.is_empty());
 
         // 2. Set font 12pt and save with tag "before-nudge" -> backs up 10pt as `auto` and
@@ -1051,7 +1087,7 @@ mod tests {
             )
             .unwrap();
         let s2 = store
-            .save(&mut session, Some("qa-book"), Some("before-nudge"))
+            .save(&mut session, Some("qa-book"), Some("before-nudge"), None)
             .unwrap();
         assert_eq!(s2.checkpoints.len(), 2);
         assert!(checkpoint_has_tag(&s2.checkpoints[0], "before-nudge"));
@@ -1069,14 +1105,16 @@ mod tests {
                 },
             )
             .unwrap();
-        let s3 = store.save(&mut session, Some("qa-book"), None).unwrap();
+        let s3 = store
+            .save(&mut session, Some("qa-book"), None, None)
+            .unwrap();
         assert_eq!(s3.checkpoints, s2.checkpoints);
 
         // 4. Restoring `before-nudge` opens 12pt, restoring `auto` opens 10pt, and opening
         //    current opens 14pt.
         let mut restored_tag = QuireSession::new();
         store
-            .open(&mut restored_tag, "qa-book", Some(&s3.checkpoints[0]))
+            .open(&mut restored_tag, "qa-book", Some(&s3.checkpoints[0]), None)
             .unwrap();
         assert!(
             (restored_tag
@@ -1092,7 +1130,12 @@ mod tests {
 
         let mut restored_auto = QuireSession::new();
         store
-            .open(&mut restored_auto, "qa-book", Some(&s3.checkpoints[1]))
+            .open(
+                &mut restored_auto,
+                "qa-book",
+                Some(&s3.checkpoints[1]),
+                None,
+            )
             .unwrap();
         assert!(
             (restored_auto
@@ -1107,7 +1150,9 @@ mod tests {
         );
 
         let mut restored_current = QuireSession::new();
-        store.open(&mut restored_current, "qa-book", None).unwrap();
+        store
+            .open(&mut restored_current, "qa-book", None, None)
+            .unwrap();
         assert!(
             (restored_current
                 .get_volume_settings(1)
@@ -1157,6 +1202,7 @@ mod tests {
             Some("tag-book"),
             Some("   "),
             sec,
+            None,
         )
         .unwrap();
         assert!(e1.checkpoints.is_empty());
@@ -1174,6 +1220,7 @@ mod tests {
             Some("tag-book"),
             Some(" \t "),
             sec,
+            None,
         )
         .unwrap();
         assert_eq!(e2.checkpoints, vec![format!("cp-{sec}-0001-auto.quire")]);
@@ -1191,6 +1238,7 @@ mod tests {
             Some("tag-book"),
             Some("日本語"),
             sec,
+            None,
         )
         .unwrap();
         assert_eq!(
@@ -1310,6 +1358,7 @@ mod tests {
             Some("dedup-book"),
             None,
             1_700_000_001,
+            None,
         )
         .unwrap();
         assert!(e1.checkpoints.is_empty());
@@ -1327,6 +1376,7 @@ mod tests {
             Some("dedup-book"),
             None,
             1_700_000_002,
+            None,
         )
         .unwrap();
         assert!(e1_dup.checkpoints.is_empty());
@@ -1344,6 +1394,7 @@ mod tests {
             Some("dedup-book"),
             None,
             1_700_000_003,
+            None,
         )
         .unwrap();
         assert_eq!(e2.checkpoints.len(), 1);
@@ -1369,6 +1420,7 @@ mod tests {
             Some("dedup-book"),
             None,
             1_700_000_004,
+            None,
         )
         .unwrap();
         assert_eq!(e3.checkpoints.len(), 2);

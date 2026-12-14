@@ -18,7 +18,7 @@ function SavedCover({ entry }: { entry: GridBook['entry'] }) {
     if (entry.sourceKind === 'pdf' || !client?.getBookshelfCover) return;
     const controller = new AbortController();
     let url: string | undefined;
-    void client.getBookshelfCover(entry.id, controller.signal).then((bytes) => {
+    void client.getBookshelfCover(entry.id, controller.signal, entry.bookKey).then((bytes) => {
       if (controller.signal.aborted || !bytes?.byteLength) return;
       url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: 'image/png' }));
       setSrc(url);
@@ -29,7 +29,7 @@ function SavedCover({ entry }: { entry: GridBook['entry'] }) {
       controller.abort();
       if (url) scheduleRevokeObjectUrl(url);
     };
-  }, [client, entry.id, entry.sourceKind]);
+  }, [client, entry.id, entry.sourceKind, entry.bookKey]);
   return src ? (
     <img className={styles.savedCover} src={src} alt="" onError={() => setSrc(null)} />
   ) : (
@@ -52,7 +52,7 @@ export function BookCard({ book }: { book: GridBook }) {
         {book.cover === 'tutorial' ? (
           <img src={TUTORIAL_BOOK_COVER_URL} alt="" width={450} height={574} />
         ) : (
-          <SavedCover key={`${entry.id}:${entry.savedAtUnix}:${entry.sizeBytes}`} entry={entry} />
+          <SavedCover key={`${entry.bookKey ?? entry.id}:${entry.savedAtUnix}:${entry.sizeBytes}`} entry={entry} />
         )}
       </div>
       <div className={styles.foot}>
@@ -63,7 +63,7 @@ export function BookCard({ book }: { book: GridBook }) {
             title={entry.title}
             data-q-user-text=""
             data-testid={`welcome-shelf-open-${entry.id}`}
-            onClick={() => void openFromBookshelf(entry.id, elsewhere ? { asCopy: true } : undefined)}
+            onClick={() => void openFromBookshelf(entry.id, { asCopy: elsewhere, bookKey: entry.bookKey })}
           >
             {entry.title}
           </button>

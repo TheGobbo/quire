@@ -830,6 +830,7 @@ export function createEditorSlice(
 
   const actions: EditorSliceActions = {
     setTextDraft: (key: string, draft: TextDraft | string | null) => {
+      if (get().openingProject) return;
       const normalized: TextDraft | null =
         draft === null
           ? null

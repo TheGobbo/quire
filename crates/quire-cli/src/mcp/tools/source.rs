@@ -20,7 +20,7 @@ use crate::mcp::args::{
 };
 use crate::mcp::io::{resolve_input_bytes_opt, resolve_output_path, write_output_file};
 use crate::mcp::validate::parse_args;
-use crate::mcp::{HttpContext, McpServer, McpToolError, to_json};
+use crate::mcp::{ActiveBook, HttpContext, McpServer, McpToolError, to_json};
 
 /// Canonical full literary importer registry shared identically between `quire-cli` and
 /// `quire-wasm` (`L4` runtime parity): `[epub, docx, html, md, txt]` (+ `pdf`).
@@ -32,11 +32,19 @@ pub(crate) fn full_importer_registry() -> ImporterRegistry {
         .with_builtin_text_importers()
 }
 
+impl ActiveBook {
+    fn key_for(&self, project_id: &str) -> Option<&str> {
+        project_id
+            .eq_ignore_ascii_case(&self.project_id)
+            .then_some(&self.book_key)
+    }
+}
+
 impl McpServer {
     /// Resets per-project adapter state after a tool replaced the open project and refreshes
     /// `report.loaded_font_families` if lazy CJK system fonts were newly attached.
-    fn finish_project_open(&mut self, bookshelf_id: Option<String>, report: &mut StructureReport) {
-        self.active_bookshelf_id = bookshelf_id;
+    fn finish_project_open(&mut self, bookshelf: Option<ActiveBook>, report: &mut StructureReport) {
+        self.active_bookshelf = bookshelf;
         self.cached_source_pdf_token = None;
         self.cjk_checked_state_version = None;
         let (_, craft_rev) = self
@@ -331,26 +339,44 @@ impl McpServer {
         let parsed: SaveToBookshelfMcpArgs = parse_args(args)?;
         // The store reports failures as strings: checking here keeps the `no_project` code.
         self.session.project()?;
-        let effective_id = parsed
+        let active = self.active_bookshelf.as_ref();
+        let project_id = parsed
             .project_id
             .as_deref()
-            .or(self.active_bookshelf_id.as_deref());
-        let entry =
-            self.host
-                .bookshelf()
-                .save(&mut self.session, effective_id, parsed.label.as_deref())?;
-        self.active_bookshelf_id = Some(entry.project_id.clone());
+            .or_else(|| active.map(|book| book.project_id.as_str()));
+        let expected_key = project_id.and_then(|id| active?.key_for(id));
+        let entry = self.host.bookshelf().save(
+            &mut self.session,
+            project_id,
+            parsed.label.as_deref(),
+            expected_key,
+        )?;
+        self.active_bookshelf = Some(ActiveBook {
+            project_id: entry.project_id.clone(),
+            book_key: entry.book_key.clone(),
+        });
         to_json(entry)
     }
 
     pub(super) fn tool_open_from_bookshelf(&mut self, args: &Value) -> Result<Value, McpToolError> {
         let parsed: OpenFromBookshelfMcpArgs = parse_args(args)?;
-        let mut report = self.host.bookshelf().open(
+        let (mut report, book_key) = self.host.bookshelf().open(
             &mut self.session,
             &parsed.project_id,
             parsed.checkpoint.as_deref(),
+            parsed.book_key.as_deref().or_else(|| {
+                self.active_bookshelf
+                    .as_ref()
+                    .and_then(|book| book.key_for(&parsed.project_id))
+            }),
         )?;
-        self.finish_project_open(Some(parsed.project_id), &mut report);
+        self.finish_project_open(
+            Some(ActiveBook {
+                project_id: parsed.project_id,
+                book_key,
+            }),
+            &mut report,
+        );
         to_json(report)
     }
 
@@ -359,9 +385,16 @@ impl McpServer {
         args: &Value,
     ) -> Result<Value, McpToolError> {
         let parsed: ProjectIdMcpArgs = parse_args(args)?;
-        let deleted = self.host.bookshelf().delete(&parsed.project_id)?;
-        if deleted && self.active_bookshelf_id.as_deref() == Some(parsed.project_id.as_str()) {
-            self.active_bookshelf_id = None;
+        let active_key = self
+            .active_bookshelf
+            .as_ref()
+            .and_then(|book| book.key_for(&parsed.project_id));
+        let deleted = self.host.bookshelf().delete(
+            &parsed.project_id,
+            parsed.book_key.as_deref().or(active_key),
+        )?;
+        if deleted && active_key.is_some() {
+            self.active_bookshelf = None;
         }
         Ok(json!({ "project_id": parsed.project_id, "deleted": deleted }))
     }
