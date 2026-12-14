@@ -7,7 +7,7 @@ use crate::diagnostics::StructuredWarning;
 use crate::error::{RangeViolation, SessionError};
 use crate::model::{
     DEFAULT_PAPER_CALIPER_MM, DuplexMode, FlipEdge, ImpositionFormat, ImpositionSpec, MarkTone,
-    PageDirection, ScalingMode, SewingMarksMode, SignaturePlan,
+    PageDirection, ScalingMode, SewingMarkStyle, SewingMarksMode, SignaturePlan,
 };
 use crate::pdf::{
     ImposeError, LoadedPdf, clone_passthrough_stream, load_pdf_for_imposition, parse_pdf_rect,
@@ -956,6 +956,21 @@ fn draw_print_marks(
             ops.push_str("[] 0 d\n");
         }
         for b in &marks.sewing_dots {
+            if spec.sewing_marks.style == SewingMarkStyle::Ring {
+                // Four quarter arcs. Inset the stroke so the outer diameter matches the
+                // geometry box, even when the surrounding fold guides are dashed.
+                let cx = (b.x + b.w * 0.5) * MM_TO_PT;
+                let cy = (b.y + b.h * 0.5) * MM_TO_PT;
+                let stroke = 0.3;
+                let r = (b.w * MM_TO_PT - stroke) * 0.5;
+                let k = r * 4.0 / 3.0 * (std::f64::consts::SQRT_2 - 1.0);
+                let _ = writeln!(ops, "q 1 0 0 1 {cx:.3} {cy:.3} cm {stroke} w {r:.3} 0 m");
+                let _ = writeln!(ops, "{r:.3} {k:.3} {k:.3} {r:.3} 0 {r:.3} c");
+                let _ = writeln!(ops, "-{k:.3} {r:.3} -{r:.3} {k:.3} -{r:.3} 0 c");
+                let _ = writeln!(ops, "-{r:.3} -{k:.3} -{k:.3} -{r:.3} 0 -{r:.3} c");
+                let _ = writeln!(ops, "{k:.3} -{r:.3} {r:.3} -{k:.3} {r:.3} 0 c s Q");
+                continue;
+            }
             let _ = writeln!(
                 ops,
                 "{:.3} {:.3} {:.3} {:.3} re f",

@@ -730,6 +730,7 @@ export function buildImposeOptionsSections(
               sewing_marks: { ...sewingOf(v), style: next as SewingMarkStyle },
             }),
             options: [
+              { value: 'ring', label: t('impose.sewingStyleRing') },
               { value: 'crosshair', label: t('impose.sewingStyleCrosshair') },
               { value: 'tick', label: t('impose.sewingStyleTick') },
               { value: 'micro_dot', label: t('impose.sewingStyleMicroDot') },

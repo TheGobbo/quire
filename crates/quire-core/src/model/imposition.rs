@@ -205,8 +205,10 @@ impl MarkLineStyle {
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum SewingMarkStyle {
-    /// Horizontal hairline tick with center piercing dot (classic awl target).
+    /// A small hollow target centred on the fold.
     #[default]
+    Ring,
+    /// Horizontal hairline tick with center piercing dot (classic awl target).
     Crosshair,
     /// Minimal horizontal hairline tick only (no center square).
     Tick,
@@ -245,7 +247,7 @@ pub struct SewingMarksSpec {
     /// Width of linen sewing tapes (mm). `0.0` prints single holes; `> 0` prints paired holes straddling each inner tape.
     #[cfg_attr(feature = "schemars", schemars(range(min = 0.0, max = 25.0)))]
     pub tape_width_mm: f64,
-    /// Visual glyph style for sewing station marks (`crosshair`, `tick`, or `micro_dot`).
+    /// Visual glyph style for sewing station marks (`ring`, `crosshair`, `tick`, or `micro_dot`).
     #[serde(default)]
     pub style: SewingMarkStyle,
 }
@@ -253,11 +255,11 @@ pub struct SewingMarksSpec {
 impl Default for SewingMarksSpec {
     fn default() -> Self {
         Self {
-            mode: SewingMarksMode::None,
+            mode: crate::model::bounds::BOUNDS.imposition.default_sewing_mode,
             stations: 5,
             margin_mm: 15.0,
             tape_width_mm: 0.0,
-            style: SewingMarkStyle::Crosshair,
+            style: crate::model::bounds::BOUNDS.imposition.default_sewing_style,
         }
     }
 }

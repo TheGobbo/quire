@@ -919,7 +919,7 @@ fn quarto_octavo_pdf_rendering_portrait_duplex_sewing_custom_sigs_and_per_sig_ex
             stations: 5,
             margin_mm: 12.0,
             tape_width_mm: 10.0,
-            ..Default::default()
+            style: quire_core::impose::SewingMarkStyle::Crosshair,
         },
         ..Default::default()
     };
@@ -1195,10 +1195,40 @@ fn mark_appearance_styles_default_fold_off_test_print_and_signatures_zip() {
     assert!(!def.fold_marks, "fold_marks should default to false");
     assert_eq!(def.mark_tone, MarkTone::Black);
     assert_eq!(def.mark_line_style, MarkLineStyle::Solid);
-    assert_eq!(def.sewing_marks.style, SewingMarkStyle::Crosshair);
+    assert_eq!(def.sewing_marks.mode, SewingMarksMode::None);
+    assert_eq!(def.sewing_marks.style, SewingMarkStyle::Ring);
+    assert_eq!(def.sewing_marks.style, SewingMarkStyle::default());
 
     // LightGray + Dashed + MicroDot sewing marks emit exact gray stroke, dash pattern, and micro-dots.
     let a5_48 = synthetic_pdf(48, 148.0, 210.0);
+    // New targets are solid outlines, even with dashed trim marks. The placement mode
+    // decides which sheets get ink. Older projects can still request filled marks.
+    for (style, rings, filled) in [
+        (SewingMarkStyle::Ring, 5, 0),
+        (SewingMarkStyle::Crosshair, 0, 5),
+        (SewingMarkStyle::MicroDot, 0, 5),
+        (SewingMarkStyle::Tick, 0, 0),
+    ] {
+        let spec = ImpositionSpec {
+            mark_line_style: MarkLineStyle::Dashed,
+            collation_marks: false,
+            sewing_marks: SewingMarksSpec {
+                mode: SewingMarksMode::SpineOutside,
+                style,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let out = impose_folio_pdf(&a5_48, &spec).unwrap();
+        let pdf = Document::load_mem(&out.pdf_bytes).unwrap();
+        let front = decode_page_ops(&pdf, 1);
+        assert_eq!(front.matches(" c s Q").count(), rings, "{style:?}: {front}");
+        assert_eq!(front.matches(" re f").count(), filled, "{style:?}");
+        if rings > 0 {
+            assert!(front.contains("[] 0 d"));
+            assert!(!decode_page_ops(&pdf, 2).contains(" c s Q"));
+        }
+    }
     let styled_spec = ImpositionSpec {
         fold_marks: true,
         collation_marks: true,
@@ -1340,7 +1370,8 @@ fn sewing_stations_on_a_fully_blank_sheet_side_line_up_with_filled_signatures() 
     let stations = |page: u32| -> Vec<String> {
         decode_page_ops(&doc, page)
             .lines()
-            .filter(|l| l.contains(" re f"))
+            // Each hollow station uses a local origin at its center.
+            .filter(|line| line.starts_with("q 1 0 0 1 ") && line.contains(" cm 0.3 w "))
             .map(str::to_owned)
             .collect()
     };

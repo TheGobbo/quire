@@ -372,6 +372,8 @@ pub struct ImpositionBounds {
     pub front_flyleaves: IntBound,
     pub back_flyleaves: IntBound,
     pub paper_caliper_mm: NumericBound,
+    pub default_sewing_mode: super::SewingMarksMode,
+    pub default_sewing_style: super::SewingMarkStyle,
     pub sewing_stations: IntBound,
     pub sewing_margin_mm: NumericBound,
     pub sewing_tape_width_mm: NumericBound,
@@ -725,6 +727,8 @@ impl ContractBounds {
                     max: PAPER_CALIPER_MAX_MM,
                     default: DEFAULT_PAPER_CALIPER_MM,
                 },
+                default_sewing_mode: super::SewingMarksMode::None,
+                default_sewing_style: super::SewingMarkStyle::Ring,
                 sewing_stations: IntBound {
                     min: SEWING_STATIONS_MIN,
                     max: MAX_SEWING_STATIONS,
@@ -879,6 +883,8 @@ mod tests {
             b.imposition.paper_caliper_mm.default,
             DEFAULT_PAPER_CALIPER_MM
         );
+        assert_eq!(b.imposition.default_sewing_style, sew.style);
+        assert_eq!(b.imposition.default_sewing_mode, sew.mode);
         assert_eq!(b.imposition.sewing_stations.default, sew.stations);
         assert_eq!(b.imposition.sewing_margin_mm.default, sew.margin_mm);
         assert_eq!(b.imposition.sewing_tape_width_mm.default, sew.tape_width_mm);

@@ -94,7 +94,7 @@ export type EditBounds = { max_find_replace_chars: number, max_block_bytes: numb
 
 export type ImportBounds = { max_combine_files: number, max_combine_input_bytes: number, max_preset_json_bytes: number, };
 
-export type ImpositionBounds = { sheet_width_mm: NumericBound, sheet_height_mm: NumericBound, sheets_per_signature: IntBound, creep_mm: NumericBound, back_offset_x_mm: NumericBound, back_offset_y_mm: NumericBound, sheet_margin_mm: NumericBound, front_flyleaves: IntBound, back_flyleaves: IntBound, paper_caliper_mm: NumericBound, sewing_stations: IntBound, sewing_margin_mm: NumericBound, sewing_tape_width_mm: NumericBound, };
+export type ImpositionBounds = { sheet_width_mm: NumericBound, sheet_height_mm: NumericBound, sheets_per_signature: IntBound, creep_mm: NumericBound, back_offset_x_mm: NumericBound, back_offset_y_mm: NumericBound, sheet_margin_mm: NumericBound, front_flyleaves: IntBound, back_flyleaves: IntBound, paper_caliper_mm: NumericBound, default_sewing_mode: SewingMarksMode, default_sewing_style: SewingMarkStyle, sewing_stations: IntBound, sewing_margin_mm: NumericBound, sewing_tape_width_mm: NumericBound, };
 
 export type CompileLimits = { max_words: number, max_pages: number, };
 
@@ -470,7 +470,7 @@ export type MarkTone = "black" | "dark_gray" | "light_gray";
 
 export type MarkLineStyle = "solid" | "dashed" | "dotted";
 
-export type SewingMarkStyle = "crosshair" | "tick" | "micro_dot";
+export type SewingMarkStyle = "ring" | "crosshair" | "tick" | "micro_dot";
 
 export type SewingMarksMode = "none" | "spine_outside" | "signature_center" | "all_folios";
 
@@ -488,7 +488,7 @@ margin_mm: number,
  */
 tape_width_mm: number, 
 /**
- * Visual glyph style for sewing station marks (`crosshair`, `tick`, or `micro_dot`).
+ * Visual glyph style for sewing station marks (`ring`, `crosshair`, `tick`, or `micro_dot`).
  */
 style: SewingMarkStyle, };
 
