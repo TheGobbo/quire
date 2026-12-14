@@ -457,11 +457,13 @@ pub(crate) fn generate_typst_source_with_options(
 
 #let quire-is-divider-page(target) = quire-first-on-page(<quire-divider-page>, target) != none
 
-// A flowing heading may move to the top of a new page. If a previous chapter
-// continues above it, that chapter's end marker comes first on this page.
-#let quire-is-chapter-open-page(target) = {{
+// Contents pages and chapter openers suppress the running head and move
+// top-outer folios to the footer. A continuation above a flowing heading
+// places the preceding chapter's end marker before that heading.
+#let quire-footer-only-page(target) = {{
+  if quire-is-toc-page(target) {{ return true }}
   let first = quire-first-on-page(<quire-marker>, target)
-  first != none and first.value.kind in ("chapter-start", "contents-page")
+  first != none and first.value.kind == "chapter-start"
 }}
 
 #let quire-is-part-intro-page(target) = {{
@@ -546,7 +548,7 @@ pub(crate) fn generate_typst_source_with_options(
   header: context {{
     let p = counter(page).get().first()
     let pg = here().page()
-    if p < {min_p} or quire-is-blank-page(pg) or quire-is-plate-page(pg) or quire-is-title-page(pg) or quire-is-added-page(pg) or quire-is-divider-page(pg) or quire-is-toc-page(pg) or quire-is-chapter-open-page(pg) {{ return }}
+    if p < {min_p} or quire-is-blank-page(pg) or quire-is-plate-page(pg) or quire-is-title-page(pg) or quire-is-added-page(pg) or quire-is-divider-page(pg) or quire-footer-only-page(pg) {{ return }}
     {header_body}
   }},
   footer: context {{
@@ -1515,7 +1517,7 @@ pub(super) fn build_footer_snippet(l: &LayoutSpec) -> String {
             "set text(size: 8.5pt)\n    if calc.even(p) {{ align({even_outer})[#p] }} else {{ align({odd_outer})[#p] }}"
         ),
         PageNumberPosition::TopOuter => {
-            "if not quire-is-chapter-open-page(pg) { return }\n    set text(size: 8.5pt)\n    align(center)[#p]"
+            "if not quire-footer-only-page(pg) { return }\n    set text(size: 8.5pt)\n    align(center)[#p]"
                 .to_string()
         }
     }
