@@ -353,6 +353,80 @@ async function openTutorialImpose(page: Page, viewport: { width: number; height:
   await expect(page.getByTestId('impose-options-dialog')).toBeVisible();
 }
 
+test('the last signature opens on the right sheet when the printer mode changes the output length', async ({ page }) => {
+  await openStudio(page, { width: 1280, height: 800 });
+  await importPdfFromWelcome(page, 'ten-signatures.pdf', BIG_PDF_160, 'Ten Signature Compendium');
+  await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible();
+  for (const mode of ['Fronts only', 'Auto duplex (interleaved)']) {
+    await page.getByTestId('ribbon-impose-options').click();
+    await openOptionsSection(page, 'duplex', 'impose-options-dialog');
+    await pickOption(page, 'select-duplex-mode', mode);
+    await openOptionsSection(page, 'signatures', 'impose-options-dialog');
+    await page.getByTestId('impose-options-open-signatures-map').click();
+    await page.getByTestId('sig-dialog-jump-10').click();
+    await expect(page.getByTestId('imposed-toolbar')).toContainText('Sig 10');
+  }
+});
+
+test('Creep draws from one live geometry request per step and saves the last setting on close', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== 'browser-wasm', 'Counts browser worker commands');
+  await openTutorialImpose(page, { width: 1366, height: 800 });
+  await openOptionsSection(page, 'creep', 'impose-options-dialog');
+  await page.getByTestId('impose-preview-creep-view-edge').click();
+  const edge = page.getByTestId('impose-preview-creep-edge-block').last();
+  await expect(edge).toBeVisible();
+  await expect(page.getByTestId('impose-preview-stage')).not.toHaveAttribute('aria-busy', 'true');
+  type Traced = Window & { creepCommands?: string[]; failNextPreview?: boolean };
+  await page.evaluate(() => {
+    const events: string[] = [];
+    (window as Traced).creepCommands = events;
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (this: Worker, ...args: unknown[]) {
+      const msg = args[0] as { id: number; method: string; args: Record<string, unknown>[] };
+      if (msg.method === 'command') {
+        const command = Object.keys(msg.args[0])[0];
+        if (['preview_imposition', 'set_imposition', 'inspect_structure'].includes(command)) {
+          events.push(command);
+        }
+        if (command === 'preview_imposition' && (window as Traced).failNextPreview) {
+          (window as Traced).failNextPreview = false;
+          queueMicrotask(() => this.dispatchEvent(new MessageEvent('message', {
+            data: { id: msg.id, ok: false, error: 'Preview unavailable', errorCode: 'internal' },
+          })));
+          return;
+        }
+      }
+      return post.apply(this, args as Parameters<Worker['postMessage']>);
+    };
+  });
+  const commands = () => page.evaluate(() => (window as Traced).creepCommands);
+  const input = page.getByTestId('input-creep-mm');
+  for (let step = 0; step < 3; step++) {
+    const previous = await input.inputValue();
+    await input.press('ArrowUp');
+    await expect(input).not.toHaveValue(previous);
+    await expect(edge).toHaveAttribute('data-creep-mm', await input.inputValue());
+  }
+  const steps = Array<string>(3).fill('preview_imposition');
+  expect(await commands()).toEqual(steps);
+  // A refused request must replace the old diagram and leave a way to refresh the same value.
+  await page.evaluate(() => { (window as Traced).failNextPreview = true; });
+  await input.press('ArrowUp');
+  const finalValue = await input.inputValue();
+  const failure = page.getByTestId('impose-preview-error');
+  await expect(failure.getByRole('alert')).toBeVisible();
+  await expect(edge).toHaveCount(0);
+  await failure.getByRole('button').click();
+  await expect(edge).toHaveAttribute('data-creep-mm', finalValue);
+  await page.getByTestId('impose-options-close').click();
+  await expect.poll(commands).toEqual([
+    ...steps, 'preview_imposition', 'preview_imposition', 'set_imposition', 'inspect_structure',
+  ]);
+  await page.getByTestId('ribbon-impose-options').click();
+  await openOptionsSection(page, 'creep', 'impose-options-dialog');
+  await expect(input).toHaveValue(finalValue);
+});
+
 async function setField(page: Page, testId: string, value: string) {
   const field = page.getByTestId(testId);
   await field.fill(value);

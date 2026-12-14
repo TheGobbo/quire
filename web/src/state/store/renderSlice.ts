@@ -758,9 +758,13 @@ export function createRenderSlice(
     },
 
     downloadCalibrationSheet: async () => {
+      const { projectGen, activeVolumeId } = get();
+      await h.waitForPendingPatches();
+      if (!h.isStillActive(projectGen, activeVolumeId)) return;
       await h.runAction(async (client) => {
         const s = get();
         const bytes = await client.calibrationSheetPdf(s.structure ? s.activeVolumeId : undefined);
+        if (!h.isStillActive(projectGen, activeVolumeId)) return;
         const sheetTag = sheetSizeSlug(s.volumeSettings?.imposition);
         const fname = `quire-calibration-${sheetTag}.pdf`;
         deps.triggerDownload(bytes, fname, 'application/pdf');

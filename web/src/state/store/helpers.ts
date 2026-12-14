@@ -172,12 +172,13 @@ export function isCompileCurrent(
  * show the same sheets. From another view, imposing also navigates to Sheets, so it stays useful.
  */
 export function isImposedViewCurrent(
-  s: Pick<StudioState, 'imposedOutput' | 'canvasView' | 'compileState' | 'reimposeOwed'>,
+  s: Pick<StudioState, 'imposedOutput' | 'canvasView' | 'compileState' | 'impositionPending' | 'reimposeOwed'>,
 ): boolean {
   return (
     s.imposedOutput !== null &&
     s.canvasView === 'imposed' &&
     s.compileState === 'ready' &&
+    !s.impositionPending &&
     !s.reimposeOwed
   );
 }

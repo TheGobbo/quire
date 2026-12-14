@@ -236,6 +236,7 @@ export interface PendingTypography {
 }
 
 export interface PendingImposition {
+  delivery: 'staged' | 'released' | 'immediate';
   gen: number;
   patch: ImpositionPatch;
   snapshot: VolumeSettingsView | null;
@@ -326,6 +327,7 @@ export interface StudioState {
   inspectorOverrideDrafts: Record<number, InspectorOverrideDraft>;
   /** True while the single-flight typography patch queue is flushing. */
   typographyPending: boolean;
+  impositionPending: boolean;
   /** True when a differing imposition patch landed over existing sheets not yet re-imposed. */
   reimposeOwed: boolean;
   /** The open workspace dialog, if any (see `StudioModal`). */
@@ -646,6 +648,7 @@ export interface StudioActions {
     autoPreview?: boolean,
     opts?: { recompileIfCompiled?: boolean; volumeId?: number },
   ) => Promise<boolean>;
+  stageImposition: (patch: ImpositionPatch) => void;
   updateImposition: (patch: ImpositionPatch) => Promise<boolean>;
   compileActiveVolume: (opts?: { preservePage?: boolean }) => Promise<BookDiagnostics | null>;
   imposeActiveVolume: (download?: boolean) => Promise<ImposedOutput | null>;
@@ -857,7 +860,7 @@ export interface StudioRuntime {
   typoInFlight: boolean;
   typoInFlightGen: number | null;
   typoWaiters: Array<() => void>;
-  impPendingByVol: Map<number, PendingImposition>;
+  impPendingByVol: Map<number, PendingImposition[]>;
   impInFlight: boolean;
   impInFlightGen: number | null;
   impWaiters: Array<() => void>;
@@ -902,6 +905,7 @@ export interface StudioRuntime {
 
 /** Internal cross-slice methods wired during store construction (never exported to UI). */
 export interface StoreInternals {
+  flushImposition: () => void;
   resetWorkspaceState: (nextCompileState: CompileState) => void;
   syncAfterProjectLoad: (
     report: StructureReport,

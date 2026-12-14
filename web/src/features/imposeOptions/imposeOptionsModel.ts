@@ -23,6 +23,19 @@ export type ImposeOptionsFormValues = ImpositionSpec & {
   paper_caliper_mm: number;
 };
 
+// These controls are independently bounded and the live geometry reports their effects.
+// Sheet fit, page ranges and signature plans need validation against the rest of the book.
+const PREVIEW_FIELDS = new Set<string>([
+  'creep_mm', 'creep_mode', 'paper_caliper_mm',
+  'back_offset_x_mm', 'back_offset_y_mm', 'flip_edge', 'duplex_mode', 'reverse_manual_backs',
+  'fold_marks', 'trim_marks', 'collation_marks', 'spine_bounds_marks',
+  'mark_tone', 'mark_line_style', 'sewing_marks', 'page_positioning',
+] satisfies (keyof ImpositionPatch)[]);
+
+export function canStageImposition(patch: ImpositionPatch): boolean {
+  return Object.keys(patch).every((field) => PREVIEW_FIELDS.has(field));
+}
+
 /** Non-numeric sewing defaults (numeric defaults come from `ContractBounds['imposition']`). */
 // mirrors crates/quire-core/src/model/imposition.rs (SewingMarksSpec::default)
 export const IMPOSE_SEWING_ENUM_DEFAULTS = {

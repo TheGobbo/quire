@@ -411,6 +411,7 @@ describe('Compile Book and Impose Sheets read as up to date only while running t
       // Toggle fold marks off (in flight), then back on and off again so the queued patch merges
       // to the same final state as the in-flight patch.
       const p1 = store.getState().updateImposition({ fold_marks: false });
+      expect(isImposedViewCurrent(store.getState())).toBe(false);
       const p2 = store.getState().updateImposition({ fold_marks: true });
       const p3 = store.getState().updateImposition({ fold_marks: false });
       resolveFirstPatch();
