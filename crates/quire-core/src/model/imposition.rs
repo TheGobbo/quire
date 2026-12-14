@@ -375,8 +375,7 @@ pub struct ImpositionSpec {
     #[cfg_attr(feature = "schemars", schemars(range(min = 1, max = 64)))]
     pub sheets_per_signature: usize,
     pub balance_signatures: bool,
-    /// Pad the final signature with blank sheets so every signature has the exact same
-    /// `sheets_per_signature` count (e.g. `30 × 4` sheets instead of `29 × 4 + 1 × 3`).
+    /// Use the same sheet count for every signature. Added pages follow `blank_placement`.
     #[serde(default)]
     pub uniform_signatures: bool,
     /// Optional explicit sheets-per-signature schedule (e.g. `[4, 4, 4, 3]`), overriding `sheets_per_signature` + `balance_signatures`.
@@ -445,7 +444,7 @@ pub struct ImpositionSpec {
     #[serde(default)]
     #[cfg_attr(feature = "schemars", schemars(range(min = 0, max = 8)))]
     pub back_flyleaves: usize,
-    /// Optional 1-based source page range filter for test prints or reprints (e.g. `"1-16"` or `"1-8, 25-32"`).
+    /// Rebuild signatures from a 1-based page selection. For an exact reprint, export the original signature.
     #[serde(default)]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub page_range: Option<String>,

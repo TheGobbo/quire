@@ -502,8 +502,7 @@ export type ImpositionSpec = { sheet_width_mm: number, sheet_height_mm: number,
  */
 format: ImpositionFormat, sheets_per_signature: number, balance_signatures: boolean, 
 /**
- * Pad the final signature with blank sheets so every signature has the exact same
- * `sheets_per_signature` count (e.g. `30 × 4` sheets instead of `29 × 4 + 1 × 3`).
+ * Use the same sheet count for every signature. Added pages follow `blank_placement`.
  */
 uniform_signatures: boolean, 
 /**
@@ -576,7 +575,7 @@ front_flyleaves: number,
  */
 back_flyleaves: number, 
 /**
- * Optional 1-based source page range filter for test prints or reprints (e.g. `"1-16"` or `"1-8, 25-32"`).
+ * Rebuild signatures from a 1-based page selection. For an exact reprint, export the original signature.
  */
 page_range?: string | null, 
 /**
@@ -1356,7 +1355,7 @@ format?: ImpositionFormat,
  */
 sheets_per_signature?: number, balance_signatures?: boolean, 
 /**
- * Pad the final signature with blank sheets so all signatures share the exact same sheet count.
+ * Use the same sheet count for every signature. Added pages follow `blank_placement`.
  */
 uniform_signatures?: boolean, 
 /**
@@ -1433,7 +1432,7 @@ front_flyleaves?: number,
  */
 back_flyleaves?: number, 
 /**
- * Optional 1-based source page range filter (e.g. `'1-16'` or `'1-8, 25-32'`); pass `null` for all pages.
+ * Rebuild signatures from a 1-based page selection. Pass `null` for all pages.
  */
 page_range?: string | null, 
 /**

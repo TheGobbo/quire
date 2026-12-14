@@ -1948,7 +1948,7 @@ impl StructuredWarning {
         Self::new(
             WarningCode::CustomSignaturesMismatch,
             format!(
-                "custom_signatures sums to {requested_sheets} sheet(s), adding {extra_sheets} extra blank sheet(s) ({extra_blank_pages} extra blank pages) beyond the {needed_sheets} sheet(s) needed"
+                "custom_signatures requests {requested_sheets} sheet(s), {needed_sheets} needed. The {extra_sheets} extra sheet(s) add {extra_blank_pages} blank pages."
             ),
             Some(WarningDetail::CustomSignaturesExtra {
                 requested_sheets,
