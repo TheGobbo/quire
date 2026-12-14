@@ -1,6 +1,5 @@
 import { Tabs, TabsList, TabsPanel, TabsTab } from '@ui-sdk/react/tabs';
-import React, { useEffect, useRef } from 'react';
-import { scrollElementIntoContainer } from './scroll';
+import React, { useRef } from 'react';
 import { useHorizontalScrollEdges } from './useHorizontalScrollEdges';
 import styles from './navigation.module.css';
 
@@ -57,16 +56,8 @@ export function QTabsList({
   const { canScrollStart, canScrollEnd } = useHorizontalScrollEdges(
     listRef,
     `${activeValue ?? ''}:${scrollKey ?? ''}`,
+    '[aria-selected="true"], [data-selected]',
   );
-
-  useEffect(() => {
-    const list = listRef.current;
-    if (!list) return;
-    const selected = list.querySelector<HTMLElement>('[aria-selected="true"], [data-selected]');
-    if (selected) {
-      scrollElementIntoContainer(selected, { inline: 'nearest', behavior: 'auto', container: list });
-    }
-  }, [activeValue]);
 
   return (
     <TabsList
@@ -76,7 +67,7 @@ export function QTabsList({
       data-scroll-start={canScrollStart ? '' : undefined}
       data-scroll-end={canScrollEnd ? '' : undefined}
       data-q-compact={compact ? '' : undefined}
-      className={`${styles.tabsList} ${compact ? styles.tabsListCompact : ''}`}
+      className={`${styles.tabsList} ${styles.tabsFade} ${compact ? styles.tabsListCompact : ''}`}
     >
       {children}
     </TabsList>

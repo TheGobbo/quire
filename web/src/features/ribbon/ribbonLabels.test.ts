@@ -118,6 +118,6 @@ describe('ribbon two-line label formatting', () => {
 
     const enCompile = ribbonCmdProps(enMessages['typeset.compileBook'], 'en');
     expect(enCompile.ariaLabel).toBeUndefined();
-    expect(enCompile.children).toBe('Compile Book');
+    expect(enCompile.children).toBe('Typeset Full Book');
   });
 });

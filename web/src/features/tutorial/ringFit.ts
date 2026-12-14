@@ -1,4 +1,4 @@
-import { type RefObject, useEffect, useLayoutEffect, useState } from 'react';
+import { type RefObject, useEffect } from 'react';
 import { clipRectToScrollAncestors, type TrackedBox } from '@/ui';
 
 /** The ring's line width: `--q-border-w-strong`. */
@@ -53,45 +53,6 @@ export function fitRing(target: Element): TrackedBox | null {
   const bottom = Math.round(Math.min(window.innerHeight, shown.bottom + dy));
   if (right <= left || bottom <= top) return null;
   return { top, left, width: right - left, height: bottom - top };
-}
-
-function sameBox(a: TrackedBox | null, b: TrackedBox | null): boolean {
-  if (a === null || b === null) return a === b;
-  return a.top === b.top && a.left === b.left && a.width === b.width && a.height === b.height;
-}
-
-/** A fitted ring box and the ring `key` it was measured for. */
-export interface FittedRing {
-  box: TrackedBox;
-  key: string | null;
-}
-
-/**
- * The fitted box for the ring around `targetRef`, measured again whenever the tracked `box`
- * changes (the target moved, resized or changed). It carries the `key` it was measured for. On
- * the commit where `key` changes, before the new target is measured, it is still the previous
- * target's fitted box under the previous key; the measure lands in the same frame, before paint.
- * So a glide to a new target starts only once that target's fitted box is known, and it ends on
- * that box. Null while there is no target, and before the first target is measured.
- */
-export function useRingFit(
-  box: TrackedBox | null,
-  key: string | null,
-  targetRef: RefObject<Element | null>,
-): FittedRing | null {
-  const [fitted, setFitted] = useState<FittedRing | null>(null);
-  useLayoutEffect(() => {
-    const target = targetRef.current;
-    const next = box && target ? fitRing(target) : null;
-    // A row can hand the guide from a section tab to a field or from search to its result.
-    const targetKey = key && target ? `${key}:${target.getAttribute('data-testid')}` : null;
-    setFitted((prev) => {
-      if (!next) return null;
-      if (prev?.key === targetKey && sameBox(prev.box, next)) return prev;
-      return { box: next, key: targetKey };
-    });
-  }, [box, key, targetRef]);
-  return box ? fitted : null;
 }
 
 /** How long the ring waits for the learner, with no input, before it pings again. */

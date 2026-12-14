@@ -17,7 +17,7 @@ export function formatSignedDelta(
 export interface InspectorRowProps {
   title?: string;
   capitalizeTitle?: boolean;
-  /** Fixed 88px outcome slot on the title line (Short Trailing Pages). */
+  /** Reserve a line for the result while an unchecked short page has no outcome yet. */
   outcomeSlot?: React.ReactNode;
   meta?: React.ReactNode;
   quote?: string;
@@ -47,6 +47,7 @@ export function InspectorRow({
         {title && (
           <div className={styles.rowHead}>
             <strong
+              data-q-tip={title}
               className={`${styles.rowTitle} ${capitalizeTitle ? styles.rowTitleCap : ''}`}
             >
               {title}

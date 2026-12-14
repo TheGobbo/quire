@@ -236,7 +236,7 @@ test.describe('Informational import notes are not warnings', () => {
     await expect(warningButton).toHaveAttribute('data-q-tip', /^1 layout/i);
     await warningButton.click();
     const warnings = page.getByTestId('inspector-section-warnings');
-    await expect(warnings).toContainText('Quick Preview');
+    await expect(warnings).toContainText('Chapter preview');
     await expect(warnings).toContainText('U+E000');
     await expect(warnings).toContainText(await page.getByTestId('select-font-family').innerText());
     await warnings.getByRole('button', { name: 'Add Font' }).click();
@@ -257,7 +257,7 @@ test.describe('Informational import notes are not warnings', () => {
     // The compiled book replaces the preview scope without duplicating its count.
     await expect(warningButton).toHaveAttribute('data-q-tip', /^1 layout/i);
     await warningButton.click();
-    await expect(warnings).not.toContainText('Quick Preview');
+    await expect(warnings).not.toContainText('Chapter preview');
     await expect(warnings).toContainText('U+E000');
   });
 });

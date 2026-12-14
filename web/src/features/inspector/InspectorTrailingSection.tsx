@@ -235,11 +235,7 @@ export function InspectorTrailingSection({
                       ? t('inspector.nudgeActionResolved')
                       : t('inspector.nudgeActionUnresolved')}
                   </QBadge>
-                ) : (
-                  <QBadge tone="warn">
-                    <TriangleAlert size={14} />
-                  </QBadge>
-                )
+                ) : null
               }
               meta={
                 <>
@@ -271,6 +267,11 @@ export function InspectorTrailingSection({
               }
               actions={
                 <>
+                  {!isPreviewResult && (
+                    <QBadge tone="warn" variant="plain">
+                      <TriangleAlert size={14} />
+                    </QBadge>
+                  )}
                   <QButton
                     variant="ghost"
                     size="xs"

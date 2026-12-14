@@ -184,7 +184,7 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     const imposeSheets = page.getByTestId('ribbon-impose-view');
     const download = page.getByTestId('ribbon-impose-download');
 
-    // Compile Book and Download PDF are the accent commands, before and after they run.
+    // Typeset Full Book and Print Sheets PDF are the accent commands, before and after they run.
     await page.getByTestId('ribbon-tab-typeset').click();
     await expect(compile).toHaveAttribute('data-q-variant', 'ribbonPrimary');
     await compile.click();
@@ -208,7 +208,7 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     await expect(download).toHaveAttribute('data-q-variant', 'ribbonPrimary');
   });
 
-  test('Compile Book and Impose Sheets disable only while running them would change nothing; Download PDF never does', async ({
+  test('Typeset Full Book and Impose Sheets disable only while running them would change nothing; Print Sheets PDF never does', async ({
     page,
   }) => {
     await openStudio(page, { width: 1366, height: 768 });
@@ -222,7 +222,7 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     await compile.click();
     await expectUpToDate(compile);
 
-    // Each layout change makes the compile stale, so Compile Book is available again.
+    // Each layout change makes the compile stale, so Typeset Full Book is available again.
     const edits = [
       ['input-font-size', '12.5'],
       ['input-margin-inner', '22'],
@@ -238,7 +238,7 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
       await expectUpToDate(compile);
     }
 
-    // Before any sheets exist, Download PDF already exports the imposed book.
+    // Before any sheets exist, Print Sheets PDF already exports the imposed book.
     await page.getByTestId('ribbon-tab-impose').click();
     await expect(page.getByTestId('imposed-empty-stage')).toBeVisible();
     await expect(download).toBeEnabled();

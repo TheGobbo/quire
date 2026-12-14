@@ -153,12 +153,20 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  column-gap: 8px;
-  padding: 6px 10px;
+  column-gap: var(--q-space-2);
+  padding: 6px var(--q-space-2);
   min-height: 48px;
   border-radius: var(--q-radius-sm);
-  border: 1px solid var(--q-border-subtle);
+  border: var(--q-border-w) solid transparent;
   background: var(--q-bg-surface);
+}
+
+/* One divider between findings leaves the full outline for the current page. */
+.row + .row::before {
+  content: '';
+  position: absolute;
+  inset: calc(-1 * var(--q-space-1)) var(--q-space-2) auto;
+  border-block-start: var(--q-border-w) solid var(--q-border-subtle);
 }
 
 .row:hover {
@@ -205,11 +213,12 @@
   text-transform: capitalize;
 }
 
+/* Check can show the result beside a title without shifting page links. */
 .rowOutcomeSlot {
-  width: 88px;
+  min-height: 18px;
   flex-shrink: 0;
   display: inline-flex;
-  justify-content: flex-end;
+  align-items: center;
 }
 
 .rowMeta {
@@ -325,16 +334,23 @@
   background: var(--q-bg-surface-subtle);
 }
 
-.fields2 {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-}
-
+.fields2,
 .nudgeBtns {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
+  gap: var(--q-space-2);
+}
+
+.fields2 {
+  align-items: end;
+}
+
+.fields2 [data-q-slot='number-input'] {
+  width: 100%;
+}
+
+.fields2 [data-q-slot='number-input'] > div {
+  max-width: none;
 }
 
 .nudgeBtns > * {
@@ -579,7 +595,6 @@
   .rowOutcomeSlot {
     /* Reserve the touch target of a checked result before Check runs. */
     min-height: 36px;
-    align-items: center;
   }
   .rowLink {
     min-height: 36px;

@@ -374,9 +374,9 @@ export function CommandPalette() {
       // the palette is the manual way to force a fresh run.
       {
         id: 'compile',
-        label: t('palette.cmd.compile.label'),
+        label: t('typeset.compileBook'),
         group: gTypeset,
-        hint: t('palette.cmd.compile.hint'),
+        hint: t('tip.compileBook'),
         keywords: 'compile build render pdf book',
         requiresBook: true,
         requiresCapability: 'can_typeset',
@@ -602,9 +602,9 @@ export function CommandPalette() {
       },
       {
         id: 'impose',
-        label: t('palette.cmd.impose.label'),
+        label: t('impose.imposeAndView'),
         group: gImpose,
-        hint: t('palette.cmd.impose.hint'),
+        hint: t('tip.imposeView'),
         keywords: 'impose sheets signatures folio duplex a4 letter print',
         requiresBook: true,
         run: () => {
@@ -624,7 +624,7 @@ export function CommandPalette() {
         id: 'download-sheets',
         label: t('palette.cmd.downloadSheets.label'),
         group: gImpose,
-        hint: t('palette.cmd.downloadSheets.hint'),
+        hint: t('tip.imposeDownload'),
         keywords: 'download print imposed sheets pdf export',
         requiresBook: true,
         run: () => void requestExportPdf('imposed'),
@@ -752,7 +752,7 @@ export function CommandPalette() {
         id: 'reading-pdf',
         label: t('palette.cmd.readingPdf.label'),
         group: gFile,
-        hint: t('palette.cmd.readingPdf.hint'),
+        hint: t('tip.readingPdf'),
         keywords: 'reading pdf export download single page',
         requiresBook: true,
         requiresCapability: 'can_typeset',

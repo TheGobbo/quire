@@ -383,7 +383,8 @@
    hairline, radius md, and no drop shadow so it sits quieter than the sheet above it. */
 .canvasPill {
   position: absolute;
-  inset-block-end: 10px;
+  /* Centre both pointer sizes in the 52px reserved below the paper. */
+  inset-block-end: calc((52px - var(--q-canvas-bar-h)) / 2);
   inset-inline: 0;
   margin-inline: auto;
   width: fit-content;
@@ -561,6 +562,14 @@
   flex-direction: row-reverse;
 }
 
+.pillDivider {
+  width: 1px;
+  height: 16px;
+  margin-inline: 4px;
+  background: var(--q-border-subtle);
+  flex-shrink: 0;
+}
+
 @container canvas-stage (max-width: 520px) {
   .pillBtnLabel {
     display: none;
@@ -579,12 +588,29 @@
   }
 }
 
-.pillDivider {
-  width: 1px;
-  height: 16px;
-  margin-inline: 4px;
-  background: var(--q-border-subtle);
-  flex-shrink: 0;
+/* Keep the tap targets intact. The readouts and separators give up space first. */
+@container canvas-stage (max-width: 380px) {
+  .pageIndicator {
+    min-width: 48px;
+    padding-inline: 0;
+  }
+}
+
+@container canvas-stage (max-width: 359px) {
+  .canvasPillTrack,
+  .canvasPillTrailing {
+    gap: 0;
+  }
+
+  .pillDivider {
+    display: none;
+  }
+
+  .pageIndicator,
+  .zoomReadout {
+    min-width: 0;
+    padding-inline: var(--q-space-05);
+  }
 }
 
 .canvasStage {
@@ -822,8 +848,32 @@
 }
 
 /* Shared badge row & dialog typography hierarchy (Section -> Field Label -> Helper Hint) */
-.bookOptChips {
+.printDetails {
   display: flex;
+  flex-wrap: wrap;
+  column-gap: 12px;
+  overflow: clip;
+}
+
+.printDetails > span {
+  position: relative;
+}
+
+/* The first separator on each line falls outside the row, including after a wrap. */
+.printDetails > span + span::before {
+  content: '';
+  position: absolute;
+  inset-inline-start: -7px;
+  inset-block-start: calc(0.7em - 1px);
+  width: 2px;
+  height: 2px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.preflightSummary {
+  display: flex;
+  align-items: center;
   flex-wrap: wrap;
   gap: 6px;
 }
@@ -1390,12 +1440,6 @@
 }
 
 /* Preflight & Assets */
-.preflightBody {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
-}
-
 .preflightLead {
   margin: 0;
   font-size: var(--q-text-sm);
@@ -1470,7 +1514,7 @@
 
 /* Itemized Preflight Warning List */
 .preflightList {
-  margin: 10px 0 0;
+  margin: 0;
   padding-inline-start: 18px;
   display: flex;
   flex-direction: column;
@@ -1485,8 +1529,9 @@
 }
 
 .preflightMore {
-  color: var(--q-ink-muted);
-  font-style: italic;
+  margin: 0;
+  font-size: var(--q-text-xs);
+  color: var(--q-ink-secondary);
 }
 
 /* Visual Node Picker (Explicit Splits & Group Nodes) */

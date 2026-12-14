@@ -152,7 +152,7 @@ export interface QDialogProps {
    */
   suspended?: boolean;
   title: string;
-  description?: string;
+  description?: React.ReactNode;
   wide?: boolean;
   size?: QDialogSize;
   /** `'scroll'` (default) scrolls the body vertically; `'fill'` gives children full clipped height. */

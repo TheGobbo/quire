@@ -82,11 +82,11 @@ export const CONCEPT_LEXICON: Record<ConceptKey, Record<LocaleCode, RegExp>> = {
     fr: word('titres? courants?'),
   },
   compile: {
-    en: word('compil\\p{L}*'),
+    en: word('(?:compil|typeset)\\p{L}*'),
     de: word('Buch setzen|gesetzte[nrms]?|setzen'),
-    'pt-BR': word('compil\\p{L}*'),
-    es: word('compil\\p{L}*'),
-    fr: word('compil\\p{L}*'),
+    'pt-BR': word('(?:compil|diagram)\\p{L}*'),
+    es: word('(?:compil|maquet)\\p{L}*'),
+    fr: word('(?:compil|compos)\\p{L}*'),
   },
   craft_inspector: {
     en: word('craft inspector'),

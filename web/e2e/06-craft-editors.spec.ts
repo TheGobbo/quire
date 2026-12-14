@@ -875,6 +875,17 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
 
     // Raise max leading to 1.0 pt so at least one trailing page resolves cleanly.
     const maxLeading = page.getByTestId('inspector-max-leading');
+    for (const [input, action] of [
+      [maxLeading, page.getByTestId('inspector-nudge-preview')],
+      [page.getByTestId('inspector-max-tracking'), page.getByTestId('inspector-nudge-apply')],
+    ]) {
+      const field = await input.evaluate((el) => {
+        const box = el.parentElement!.getBoundingClientRect();
+        return [box.x, box.width];
+      });
+      const button = (await action.boundingBox())!;
+      expect(field).toEqual([button.x, button.width]);
+    }
     await maxLeading.fill('1');
     await maxLeading.blur();
 

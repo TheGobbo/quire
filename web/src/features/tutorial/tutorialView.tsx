@@ -373,18 +373,26 @@ export function GuideBody({
   state,
   actions,
   onFold,
+  inlineTitle = false,
 }: {
   state: GuideState;
   actions: GuideActions;
   onFold?: () => void;
+  inlineTitle?: boolean;
 }) {
   const { t } = useI18n();
   const step = stepAt(state.index);
+  const title = step && (
+    <h2 className={styles.title} tabIndex={-1} data-testid="tutorial-title">
+      {t(step.title)}
+    </h2>
+  );
   return (
     <>
       <div className={styles.scroll}>
         <div className={styles.head}>
           <StepButton state={state} actions={actions} />
+          {inlineTitle && title}
           <span className={styles.headEnd}>
             {onFold && <FoldButton onFold={onFold} />}
             <CloseButton actions={actions} />
@@ -394,9 +402,7 @@ export function GuideBody({
         <ProgressLine index={state.index} />
         {step ? (
           <>
-            <h2 className={styles.title} tabIndex={-1} data-testid="tutorial-title">
-              {t(step.title)}
-            </h2>
+            {!inlineTitle && title}
             <p className={styles.text}>{stepBody(t, step, state)}</p>
             <RowChecklist step={step} latched={state.latched} skipped={state.skipped} />
           </>

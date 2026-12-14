@@ -113,7 +113,7 @@ export function TutorialPhoneDock() {
       data-testid="tutorial-dock"
       data-q-toast-clear=""
     >
-      <GuideBody state={state} actions={actions} onFold={fold} />
+      <GuideBody state={state} actions={actions} onFold={fold} inlineTitle />
     </section>
   );
 }

@@ -104,7 +104,7 @@ test('Book Pages shows only the requested preview and keeps newer artwork steps 
   await page.waitForFunction(() => Boolean((window as HeldPageWrite).releasePageWrite));
   // Freeze the second step's debounce so its own save cannot conceal a stale reply.
   await page.clock.install();
-  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 100);
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 60_000);
   await frame.press('=');
   const zoom = page.getByTestId('page-design-scale-input');
   await expect(zoom).toHaveValue('102');

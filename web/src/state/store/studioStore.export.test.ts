@@ -298,7 +298,7 @@ describe('export toasts count warnings, never informational notes', () => {
   });
 });
 
-describe('Compile Book and Impose Sheets read as up to date only while running them changes nothing', () => {
+describe('Typeset Full Book and Impose Sheets read as up to date only while running them changes nothing', () => {
   const setup = async () => {
     const { client } = versionedEngine();
     const handle = createStudioStore({
@@ -327,7 +327,7 @@ describe('Compile Book and Impose Sheets read as up to date only while running t
     await pending;
     expect(isCompileCurrent(store.getState())).toBe(false);
 
-    // A failed compile leaves Compile Book available to retry.
+    // A failed compile leaves Typeset Full Book available to retry.
     vi.mocked(client.compileBook).mockRejectedValueOnce(new Error('Typst failed'));
     await store.getState().compileActiveVolume();
     expect(store.getState().compileState).toBe('error');

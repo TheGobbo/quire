@@ -3,7 +3,7 @@ import React from 'react';
 import { useToolbarContext } from './QToolbar';
 import styles from './buttons.module.css';
 
-/** `ribbonPrimary` is reserved for a tab's single output action (Compile Book, Download PDF). */
+/** `ribbonPrimary` is reserved for a tab's single output action (Typeset Full Book, Print Sheets PDF). */
 export type QButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger' | 'ribbon' | 'ribbonPrimary';
 export type QButtonSize = 'xs' | 'sm' | 'md';
 

@@ -8,7 +8,7 @@ import {
   useTrackedRect,
 } from '@/ui';
 import { topModalDialog } from './dialogPresence';
-import { useRingFit, useRingRepeat } from './ringFit';
+import { fitRing, useRingRepeat } from './ringFit';
 import type { TutorialSlice } from './steps';
 import { useTutorial } from './TutorialRuntime';
 import { RingFrame } from './tutorialView';
@@ -105,14 +105,21 @@ const GLIDE_WINDOW_MS = 2000;
  * it instead of losing it, and holds its landing ping until it arrives. Only a change of `key`
  * glides; a target that scrolls or resizes keeps its ring in step. Reduced motion jumps.
  */
-export function useRingGlide(ringRef: RefObject<HTMLElement | null>, box: TrackedBox | null, key: string | null) {
+export function useRingGlide(
+  ringRef: RefObject<HTMLElement | null>,
+  box: TrackedBox | null,
+  rowKey: string | null,
+  targetRef: RefObject<Element | null>,
+) {
   const last = useRef<{ key: string; box: TrackedBox; leftAt: number | null } | null>(null);
   useLayoutEffect(() => {
     const el = ringRef.current;
-    if (!box || key === null || !el) {
+    if (!box || rowKey === null || !el) {
       if (last.current && last.current.leftAt === null) last.current.leftAt = performance.now();
       return;
     }
+    // A row can move the guide from a section tab to a field or from search to its result.
+    const key = `${rowKey}:${targetRef.current?.getAttribute('data-testid')}`;
     const prev = last.current;
     last.current = { key, box, leftAt: null };
     if (!prev || prev.key === key) return;
@@ -129,7 +136,7 @@ export function useRingGlide(ringRef: RefObject<HTMLElement | null>, box: Tracke
       duration: GLIDE_MS,
       easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)',
     });
-  }, [ringRef, box, key]);
+  }, [ringRef, box, rowKey, targetRef]);
 }
 
 /** A box edge as `getBoundingClientRect` reports it. */
@@ -267,7 +274,7 @@ export function TutorialRing() {
       for (const type of events) window.removeEventListener(type, own, { capture: true });
     };
   }, [key]);
-  const box = useTrackedRect(
+  const shown = useTrackedRect(
     key,
     () => {
       const target = resolveRingTarget(testIds);
@@ -276,16 +283,15 @@ export function TutorialRing() {
     },
     {
       ignore: ringRef,
+      measure: fitRing,
       onResolve: (el) => {
         targetRef.current = el;
         if (ownedRef.current !== el) scrollElementIntoContainer(el, { block: 'nearest', inline: 'nearest' });
       },
     },
   );
-  const fitted = useRingFit(box, key, targetRef);
-  const shown = fitted?.box ?? null;
   useTopLayer(ringRef, shown !== null, 1);
-  useRingGlide(ringRef, shown, fitted?.key ?? null);
+  useRingGlide(ringRef, shown, key, targetRef);
   useRingShape(ringRef, targetRef, shown);
   useRingRepeat(ringRef, targetRef, key, shown !== null);
   return shown ? <RingFrame ref={ringRef} box={shown} /> : null;

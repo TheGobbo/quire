@@ -1280,22 +1280,6 @@
     overflow-y: hidden;
   }
 
-  .optRail[data-scroll-end] {
-    mask-image: linear-gradient(
-      to right,
-      var(--q-ink-primary) calc(100% - var(--q-scroll-fade)),
-      transparent
-    );
-  }
-
-  .optRail:dir(rtl)[data-scroll-end] {
-    mask-image: linear-gradient(
-      to left,
-      var(--q-ink-primary) calc(100% - var(--q-scroll-fade)),
-      transparent
-    );
-  }
-
   .optRailItem {
     white-space: nowrap;
     min-height: max(var(--q-control-h), var(--q-hit-min));

@@ -218,7 +218,9 @@ const CLOCK_STEP_MS = 250;
 
 /** Stops the page clock that `page.clock.install()` set going, so only `pingsOver` moves it. */
 async function pauseClock(page: Page) {
-  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + CLOCK_STEP_MS);
+  // Leave the browser a full minute to receive the command under load. pauseAt jumps instantly,
+  // and pingsOver samples the starting cycle after the jump.
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 60_000);
 }
 
 /**
@@ -1028,8 +1030,14 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     const footBox = (await strip.boundingBox())!;
     expect(footBox.y + footBox.height).toBeGreaterThanOrEqual(843);
     expect(sheetBox.y + sheetBox.height).toBeLessThanOrEqual(footBox.y + 1);
-    await expectRingOn(page, 'options-section-heads');
-    await page.getByTestId('options-section-heads').click();
+    // A resize re-reveals the selected opener, but the guide still owns the next tab to press.
+    const heads = page.getByTestId('options-section-heads');
+    for (const width of [390, 340, 390]) {
+      await page.setViewportSize({ width, height: 844 });
+      await expectRingOn(page, 'options-section-heads');
+      await expectInside(heads, bookOptions.getByRole('tablist'));
+    }
+    await heads.click();
     await expectRingOn(page, 'select-page-number-position');
     await expectQuietGuide(page, 'phone Book Options sheet');
     await expectLayoutClean(page, 'step 3 Book Options sheet at 390');

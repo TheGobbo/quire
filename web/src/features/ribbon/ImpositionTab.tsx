@@ -117,7 +117,7 @@ export function ImpositionTab() {
             onClick={() => void imposeActiveVolume(false)}
             {...cmdLabel(t('impose.imposeAndView'))}
           />
-          {/* Download PDF never disables for being current: it is the one-click export. */}
+          {/* Print Sheets PDF never disables for being current: it is the one-click export. */}
           <QButton
             variant="ribbonPrimary"
             sheetFooter

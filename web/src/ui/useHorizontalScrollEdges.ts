@@ -1,4 +1,5 @@
 import { type RefObject, useEffect, useState } from 'react';
+import { scrollElementIntoContainer } from './scroll';
 
 export interface HorizontalScrollEdges {
   canScrollStart: boolean;
@@ -12,6 +13,7 @@ export interface HorizontalScrollEdges {
 export function useHorizontalScrollEdges(
   ref: RefObject<HTMLElement | null>,
   depsKey?: string | number,
+  revealSelector?: string,
 ): HorizontalScrollEdges {
   const [edges, setEdges] = useState<HorizontalScrollEdges>({
     canScrollStart: false,
@@ -34,8 +36,15 @@ export function useHorizontalScrollEdges(
       );
     };
 
-    measure();
-    const observer = new ResizeObserver(measure);
+    // Re-reveal on selection and layout changes (rotation, translated labels), never on
+    // scroll: a finger browsing neighbouring tabs must be free to move the selected one away.
+    const onLayout = () => {
+      const selected = revealSelector && el.querySelector<HTMLElement>(revealSelector);
+      if (selected) scrollElementIntoContainer(selected, { inline: 'nearest', container: el });
+      measure();
+    };
+    onLayout();
+    const observer = new ResizeObserver(onLayout);
     observer.observe(el);
     for (const child of el.children) observer.observe(child);
     el.addEventListener('scroll', measure, { passive: true });
@@ -43,7 +52,7 @@ export function useHorizontalScrollEdges(
       observer.disconnect();
       el.removeEventListener('scroll', measure);
     };
-  }, [ref, depsKey]);
+  }, [ref, depsKey, revealSelector]);
 
   return edges;
 }

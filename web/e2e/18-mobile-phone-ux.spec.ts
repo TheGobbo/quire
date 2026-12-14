@@ -955,7 +955,7 @@ test.describe('Mobile & phone UX invariants', () => {
     expect(audit.horizontalOverflows.filter((o) => o.testId === 'document')).toEqual([]);
   });
 
-  test('390x844 Impose sheet leads with Download PDF, and a portrait Quarto sheet shows one side at a time', async ({
+  test('390x844 Impose sheet leads with Print Sheets PDF, and a portrait Quarto sheet shows one side at a time', async ({
     page,
   }) => {
     await openStudio(page, { width: 390, height: 844 });
@@ -967,7 +967,7 @@ test.describe('Mobile & phone UX invariants', () => {
     const download = footer.getByTestId('ribbon-impose-download');
     const imposeSheets = footer.getByTestId('ribbon-impose-view');
 
-    // The footer keeps the ribbon's accent: Download PDF is the primary command, before any
+    // The footer keeps the ribbon's accent: Print Sheets PDF is the primary command, before any
     // sheets exist.
     await page.getByTestId('ribbon-tab-impose').click();
     await expect(sheet).toBeVisible();
@@ -1325,8 +1325,26 @@ test.describe('Mobile & phone UX invariants', () => {
   });
 });
 
-test.describe('French tutorial on a narrow touch screen', () => {
+test.describe('French on a narrow touch screen', () => {
   test.use({ locale: 'fr', hasTouch: true });
+
+  test('the chapter preview keeps page turns, zoom and fit visible above the tutorial', async ({ page }) => {
+    await openStudio(page, { width: 390, height: 844 });
+    await startTutorialFromWelcome(page);
+    const paper = page.getByTestId('preview-svg-page-1');
+    const toolbar = page.getByTestId('preview-toolbar');
+    await expect(paper).toBeVisible();
+    for (const width of [390, 360, 320]) {
+      await page.setViewportSize({ width, height: width === 320 ? 568 : 844 });
+      await expect.poll(() => toolbar.evaluate((el) => {
+        const track = el.firstElementChild!;
+        const page = document.querySelector('[data-testid="preview-svg-page-1"]')!;
+        return el.getBoundingClientRect().top >= page.getBoundingClientRect().bottom + 3 &&
+          track.scrollWidth <= track.clientWidth;
+      })).toBe(true);
+      await expect(page.getByTestId('btn-zoom-fit')).toBeInViewport({ ratio: 1 });
+    }
+  });
 
   test('every step shows one action above the footer with most of the screen left for the book', async ({
     page,
@@ -1342,10 +1360,74 @@ test.describe('French tutorial on a narrow touch screen', () => {
       await expect(visible).toHaveAttribute('aria-current', 'step');
       await expect(visible).toBeInViewport({ ratio: 1 });
       const rect = (await dock.boundingBox())!;
-      expect(rect.height).toBeLessThan(568 / 2);
+      expect(rect.height).toBeLessThan(568 * 0.4);
+      const heading = (await dock.getByTestId('tutorial-title').boundingBox())!;
+      const picker = (await dock.getByTestId('tutorial-step-button').boundingBox())!;
+      expect(heading.y + heading.height / 2).toBeCloseTo(picker.y + picker.height / 2, 0);
       const action = (await visible.boundingBox())!;
       expect(action.y + action.height).toBeLessThanOrEqual((await next.boundingBox())!.y);
       if (i < TUTORIAL_STEP_COUNT) await next.tap();
+    }
+  });
+
+  test('options keep the selected tab in view on rotation and the centre label clear of the blocks', async ({
+    page,
+  }) => {
+    const portrait = { width: 390, height: 844 };
+    await openImposeOptions(page, portrait);
+    for (const section of ['creep', 'marks']) {
+      await openOptionsSection(page, section, 'impose-options-dialog');
+      const selected = page.locator(`[data-section-tab="${section}"][aria-selected="true"]`);
+      await expect(selected).toBeInViewport({ ratio: 1 });
+      await page.setViewportSize({ width: portrait.height, height: portrait.width });
+      await expect(selected).toBeInViewport({ ratio: 1 });
+      for (const size of [portrait, { width: 320, height: 568 }]) {
+        await page.setViewportSize(size);
+        await expect(selected).toBeInViewport({ ratio: 1 });
+        if (section === 'creep') {
+          const figure = page.getByTestId('impose-preview-creep-stacked');
+          const label = figure.getByText('feuille centrale', { exact: true });
+          await expect(label).toBeVisible();
+          const blocks = figure.getByTestId('impose-preview-creep-block');
+          await expect(blocks).toHaveCount(2);
+          const bottom = await blocks.evaluateAll((nodes) =>
+            Math.max(...nodes.map((node) => node.getBoundingClientRect().bottom)),
+          );
+          expect((await label.boundingBox())!.y).toBeGreaterThan(bottom);
+        }
+      }
+    }
+
+    // Browsing earlier tabs and focusing one must leave the selected section unchanged.
+    const rail = page.locator('[data-q-slot="options-section-rail"]');
+    await rail.evaluate((el) => el.scrollTo({ left: 0 }));
+    await expect(rail).not.toHaveAttribute('data-scroll-start', '');
+    const first = rail.getByRole('tab').first();
+    await first.focus();
+    await expect(first).toBeFocused();
+    await expect(rail.getByRole('tab', { selected: true })).toHaveAttribute('data-section-tab', 'marks');
+    expect(await rail.evaluate((el) => el.scrollLeft)).toBe(0);
+  });
+
+  test('exaggerated creep leaves a gutter between the printed blocks on both previews', async ({
+    page,
+  }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await openImposeOptions(page, { width: 320, height: 568 });
+    await openOptionsSection(page, 'creep', 'impose-options-dialog');
+    const input = page.getByTestId('input-creep-mm');
+    await input.fill('2');
+    await input.press('Enter');
+    for (const view of ['stacked', 'sheet']) {
+      await page.getByTestId(`impose-preview-creep-view-${view}`).click();
+      const figure = page.getByTestId(`impose-preview-creep-${view}`);
+      await expect(figure).not.toHaveAttribute('data-shift-drawn', '1.00');
+      const blocks = figure.getByTestId('impose-preview-creep-block');
+      await expect(blocks).toHaveCount(2);
+      const gap = await blocks.evaluateAll(([left, right]) =>
+        right.getBoundingClientRect().left - left.getBoundingClientRect().right,
+      );
+      expect(gap, view).toBeGreaterThan(0);
     }
   });
 
