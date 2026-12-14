@@ -669,6 +669,65 @@ fn head_texts(p: &Printed, layout: &LayoutSpec) -> Vec<String> {
 }
 
 #[test]
+fn top_outer_folios_move_to_the_centered_footer_on_every_contents_page() {
+    use quire_core::model::{ChapterStart, PageDirection, PageNumberPosition, TocStyle};
+
+    let chapters = (1..=60)
+        .map(|id| chapter(id, &format!("Section {id}"), 1))
+        .collect();
+    let work = work_of(chapters, AssetStore::default());
+    for (direction, style, headers, title) in [
+        (PageDirection::Ltr, TocStyle::Classic, true, true),
+        (PageDirection::Rtl, TocStyle::Clean, false, false),
+        (PageDirection::Rtl, TocStyle::Compact, true, false),
+    ] {
+        let folios = |position| {
+            let (doc, layout) = compile(&work, |b| {
+                b.toc.enabled = true;
+                b.toc.style = style;
+                b.layout.trim_width_mm = 105.0;
+                b.layout.trim_height_mm = 148.0;
+                b.layout.chapter_start = ChapterStart::NextPage;
+                b.layout.include_title_page = title;
+                b.layout.running_headers = headers;
+                b.layout.page_direction = direction;
+                b.layout.page_number_position = position;
+            })?;
+            let p = printed(&doc);
+            let start = (0..p.pages())
+                .find(|&i| p.page_text(i).contains("Contents"))
+                .expect("contents");
+            let end = p.find("Section 1", layout.chapter_title_size_pt).page;
+            assert!(end > start + 1, "exercise continuation pages");
+            let top = layout.margin_top_mm * MM;
+            let bottom = (layout.trim_height_mm - layout.margin_bottom_mm) * MM;
+            let mut points = Vec::new();
+            for page in start..end {
+                let mut margin = p
+                    .runs
+                    .iter()
+                    .filter(|r| r.page == page && (r.y < top || r.y > bottom));
+                let folio = margin
+                    .next()
+                    .unwrap_or_else(|| panic!("missing {position:?} folio on page {}", page + 1));
+                assert_eq!(folio.text, (page + 1).to_string());
+                assert!(folio.y > bottom && margin.next().is_none());
+                points.push((folio.x, folio.y));
+            }
+            Some(points)
+        };
+        let Some(centered) = folios(PageNumberPosition::BottomCenter) else {
+            return;
+        };
+        assert_eq!(
+            folios(PageNumberPosition::TopOuter),
+            Some(centered),
+            "{direction:?} {style:?}"
+        );
+    }
+}
+
+#[test]
 fn same_page_chapter_ranges_and_running_heads_follow_the_printed_breaks() {
     use quire_core::model::{ChapterStart, PageNumberPosition};
 
