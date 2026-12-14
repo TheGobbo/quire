@@ -61,8 +61,8 @@ dev-web: web/node_modules ## Run Vite dev server for Studio frontend
 ts-bindings: ## Regenerate TypeScript contracts in web/src/client/generated/core.ts from quire-core
 	QUIRE_UPDATE_TS_BINDINGS=1 cargo test -p quire-core --features ts-rs --test suite ts_bindings
 
-verify-imposition: ## Prove the Rust fold tables and page mapping with Verus (see crates/quire-core/verification)
-	"$(VERUS)" --edition=2024 --crate-type=lib --no-cheating crates/quire-core/verification/fold.rs
+verify-imposition: ## Prove Rust signature packing, fold tables and page mapping with Verus (see crates/quire-core/verification)
+	"$(VERUS)" --edition=2024 --crate-type=lib --no-cheating crates/quire-core/verification/imposition.rs
 
 check-rust: ## Run Rust fmt check, clippy (-D warnings), tests, TS contract check, and wasm32 typecheck (no release WASM build)
 	cargo fmt --all -- --check

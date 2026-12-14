@@ -1,6 +1,7 @@
 pub mod calibration;
 pub mod fold;
 pub mod geometry;
+mod packing;
 mod placement;
 pub mod plan;
 mod preflight;
