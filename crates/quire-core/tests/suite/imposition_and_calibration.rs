@@ -1149,6 +1149,43 @@ fn quarto_octavo_pdf_rendering_portrait_duplex_sewing_custom_sigs_and_per_sig_ex
 }
 
 #[test]
+fn test_sheet_keeps_both_faces_without_changing_the_book_export_pass() {
+    let mut session = quire_core::session::QuireSession::new();
+    session
+        .import_pdf(Some("sample.pdf"), synthetic_pdf(16, 148.0, 210.0))
+        .unwrap();
+    for mode in [
+        DuplexMode::Duplex,
+        DuplexMode::ManualDuplex,
+        DuplexMode::FrontsOnly,
+        DuplexMode::BacksOnly,
+    ] {
+        session
+            .set_imposition(
+                1,
+                quire_core::session::ImpositionPatch {
+                    duplex_mode: Some(mode),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        for page in [1, 2, 7, 16] {
+            let sheet = session.export_test_print_pdf(1, None, page, true).unwrap();
+            let doc = Document::load_mem(&sheet).unwrap();
+            assert_eq!(doc.get_pages().len(), 2, "{mode:?}, page {page}");
+        }
+        assert_eq!(
+            session
+                .get_volume_settings(1)
+                .unwrap()
+                .imposition
+                .duplex_mode,
+            mode
+        );
+    }
+}
+
+#[test]
 fn mark_appearance_styles_default_fold_off_test_print_and_signatures_zip() {
     use quire_core::impose::{MarkLineStyle, MarkTone, SewingMarkStyle, extract_pdf_pages};
     use std::io::Cursor;

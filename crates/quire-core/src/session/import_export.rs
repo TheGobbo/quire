@@ -31,10 +31,10 @@ use crate::importer::{
     StructurePolicy, append_into, merge_works, merge_works_fallible, open_combine_bundle_zip,
 };
 use crate::impose::{
-    CreepMode, ImposedResult, LoadedPdf, creep_excessive_structured_warning, effective_creep_mm,
-    extract_pdf_pages, generate_calibration_sheet_pdf, impose_loaded_pdf_with_options,
-    impose_pdf_with_options, inspect_pdf, load_pdf_for_imposition, parse_page_range,
-    plan_signatures_for_document, sheet_size_slug,
+    CreepMode, DuplexMode, ImposedResult, LoadedPdf, creep_excessive_structured_warning,
+    effective_creep_mm, extract_pdf_pages, generate_calibration_sheet_pdf,
+    impose_loaded_pdf_with_options, impose_pdf_with_options, inspect_pdf, load_pdf_for_imposition,
+    parse_page_range, plan_signatures_for_document, sheet_size_slug,
 };
 use crate::model::layout::BUNDLED_DEFAULT_FONT;
 use crate::model::{AssetId, AssetStore, NodeId, NodeKind, Project, ProjectSource};
@@ -1591,7 +1591,8 @@ impl QuireSession {
     /// - Imposed-sheet creep scales against the largest signature of the volume's plan: the
     ///   compiled plan for a full-volume print and the estimated plan for a chapter print, so
     ///   neither depends on compile-cache state.
-    /// - When `imposed_sheet` is `true`, pages are aligned to the sheet boundary
+    /// - An imposed test includes both faces, even when the book exports in separate passes.
+    ///   Pages are aligned to the sheet boundary
     ///   `((page - 1) / pages_per_sheet) * pages_per_sheet + 1` so recto/verso margin parity is
     ///   preserved across Folio (4 pp), Quarto (8 pp), Octavo (16 pp), and Sextodecimo (32 pp).
     pub fn export_test_print_pdf(
@@ -1664,6 +1665,8 @@ impl QuireSession {
             let real_bifolia = real_max_sheets * layers;
             let mut test_imp = imp_spec.clone();
             test_imp.sheets_per_signature = 1;
+            // A fronts-only or backs-only export pass can omit the requested page.
+            test_imp.duplex_mode = DuplexMode::Duplex;
             test_imp.creep_mode = CreepMode::Manual;
             test_imp.creep_mm = if layers > 1 && real_bifolia > 1 {
                 effective_creep_mm(&imp_spec, caliper_mm, real_max_sheets) * (layers - 1) as f64
