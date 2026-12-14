@@ -716,8 +716,8 @@ function paintsItself(style: CSSStyleDeclaration): boolean {
  * The boxes a reader sees inside a control, each cut by the overflow that clips it: text (by its
  * glyph run, never a padded wrapper), icons and images, and boxes that paint their own background
  * or border (a spinner, a chip). Empty slots, hidden elements and absolutely placed corner badges
- * count for nothing. A ribbon label counts as its whole two-line slot, which keeps every first
- * line on one baseline across a tab.
+ * count for nothing. A ribbon label counts as its whole two-line slot, which keeps icons aligned
+ * while centring the words independently.
  */
 function visibleContent(control: HTMLElement, frame: Box): Box[] {
   const found: Box[] = [];

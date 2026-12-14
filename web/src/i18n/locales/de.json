@@ -601,7 +601,7 @@
   "impose.collationMarks": "Flattermarken",
   "impose.calibrationSheet": "Kalibrierung",
   "impose.imposeAndView": "Bogen ausschießen",
-  "impose.downloadImposed": "PDF herunterladen",
+  "impose.downloadImposed": "PDF speichern",
   "impose.signaturesMap": "Lagenplan",
   "impose.gatheringBanner": "Lagen: {mode}",
   "impose.gatheringModeUniform": "Einheitlich",

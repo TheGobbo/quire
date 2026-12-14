@@ -25,7 +25,7 @@ const TRIM_PRESETS = [
 
 export function TypesetTab({ fontFamilies }: { fontFamilies: string[] }) {
   const { locale, t } = useI18n();
-  const cmdLabel = (label: string) => ribbonCmdProps(label, locale, styles.ribbonBtnWide);
+  const cmdLabel = (label: string) => ribbonCmdProps(label, locale);
   const {
     layout,
     compileState,

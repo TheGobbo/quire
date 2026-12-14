@@ -16,7 +16,7 @@ import { SheetControls } from './SheetControls';
  */
 export function ImpositionTab() {
   const { locale, t } = useI18n();
-  const cmdLabel = (label: string) => ribbonCmdProps(label, locale, styles.ribbonBtnWide);
+  const cmdLabel = (label: string) => ribbonCmdProps(label, locale);
   const {
     volumeSettings,
     compileState,

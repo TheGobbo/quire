@@ -215,6 +215,12 @@ function QRibbonToolbar({
   const measure = useCallback(() => {
     const track = trackRef.current;
     if (!track) return;
+    // The arrows consume track width. Once the commands fit without them, release both gutters.
+    if (track.parentElement && track.scrollWidth <= track.parentElement.clientWidth + 1) {
+      setCanScrollStart(false);
+      setCanScrollEnd(false);
+      return;
+    }
     // RTL scroll offsets run from 0 toward negative values, so the distance from the start is absolute.
     const offset = Math.abs(track.scrollLeft);
     const max = track.scrollWidth - track.clientWidth;

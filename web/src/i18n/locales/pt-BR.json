@@ -229,7 +229,7 @@
   "structure.groupContiguous": "Os itens agrupados precisam ser contíguos na ordem de leitura.",
   "structure.groupFillRange": "Preencher intervalo",
   "structure.groupItemsCount": "{count} itens",
-  "structure.excludeBoilerplate": "Excluir páginas acessórias",
+  "structure.excludeBoilerplate": "Omitir seções acessórias",
   "edit.group.tools": "Conteúdo",
   "edit.findReplace": "Localizar e substituir",
   "edit.smartTypography": "Tipografia inteligente",

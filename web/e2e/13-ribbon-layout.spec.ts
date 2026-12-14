@@ -5,7 +5,7 @@ import { closeTutorialGuide, openOptionsSection, openStudio, startTutorialFromWe
 /**
  * The ribbon grammar (web/src/ui/QToolbar.tsx), measured on every tab with a book open:
  * uniform-width commands (`--q-ribbon-btn-w` or `--q-ribbon-btn-w-wide`) with up to two-line
- * labels, one icon row and one first-line top + label baseline for every command in every tab,
+ * labels, one icon row and a shared text centre for one- and two-line commands in every tab,
  * one group-label baseline, equal clear space on both sides of each separator (measured both box
  * to box and ink to ink: a plain command's ink is its icon and label, a field's or a segmented
  * control's is its box),
@@ -27,7 +27,8 @@ interface TabMetrics {
     id: string;
     width: number;
     iconTop: number;
-    firstLineTop: number;
+    textCenter: number;
+    textOffset: number;
     labelBottom: number;
     lines: number;
     clipped: boolean;
@@ -69,14 +70,16 @@ function measureTab(page: Page, tab: string): Promise<TabMetrics> {
       range.selectNodeContents(label);
       const clientRects = [...range.getClientRects()].filter((r) => r.width > 0 && r.height > 0);
       const lineTops = new Set(clientRects.map((r) => Math.round(r.top)));
-      const firstLineTop =
-        clientRects.length > 0 ? Math.min(...clientRects.map((r) => r.top)) : rect(label).top;
+      const text = range.getBoundingClientRect();
+      const textCenter = (text.top + text.bottom) / 2;
+      const slot = rect(label);
       return {
         id: btn.dataset.testid ?? label.textContent ?? '',
         width: rect(btn).width,
         iconTop: rect(icon).top,
-        firstLineTop,
-        labelBottom: rect(label).bottom,
+        textCenter,
+        textOffset: textCenter - (slot.top + slot.bottom) / 2,
+        labelBottom: slot.bottom,
         lines: lineTops.size,
         clipped: label.scrollWidth > label.clientWidth + 1 || btn.scrollWidth > btn.clientWidth + 1,
       };
@@ -190,7 +193,7 @@ for (const viewport of [
 
     let reference: {
       iconTop: number;
-      firstLineTop: number;
+      textCenter: number;
       labelBottom: number;
       groupLabelBottom: number;
       body: { top: number; height: number };
@@ -220,6 +223,7 @@ for (const viewport of [
         expect(c.lines, `${tab}/${c.id}: label at least one line`).toBeGreaterThanOrEqual(1);
         expect(c.lines, `${tab}/${c.id}: label within two lines`).toBeLessThanOrEqual(2);
         expect(c.clipped, `${tab}/${c.id}: label not clipped`).toBe(false);
+        expect(Math.abs(c.textOffset), `${tab}/${c.id}: visible words centred in label`).toBeLessThanOrEqual(1);
         const matchesTokenWidth =
           Math.abs(c.width - m.btnW) <= 1 || Math.abs(c.width - m.btnWWide) <= 1;
         expect(
@@ -229,7 +233,7 @@ for (const viewport of [
       }
       reference ??= {
         iconTop: m.commands[0].iconTop,
-        firstLineTop: m.commands[0].firstLineTop,
+        textCenter: m.commands[0].textCenter,
         labelBottom: m.commands[0].labelBottom,
         groupLabelBottom: m.groupLabelBottoms[0],
         body: m.bodies[0],
@@ -240,10 +244,10 @@ for (const viewport of [
       for (const c of m.commands) {
         expect(Math.abs(c.iconTop - reference.iconTop), `${tab}/${c.id}: icon row`).toBeLessThanOrEqual(1);
         expect(
-          Math.abs(c.firstLineTop - reference.firstLineTop),
-          `${tab}/${c.id}: first label line top`,
+          Math.abs(c.textCenter - reference.textCenter),
+          `${tab}/${c.id}: visible text centre`,
         ).toBeLessThanOrEqual(1);
-        expect(Math.abs(c.labelBottom - reference.labelBottom), `${tab}/${c.id}: label baseline`).toBeLessThanOrEqual(1);
+        expect(Math.abs(c.labelBottom - reference.labelBottom), `${tab}/${c.id}: label slot bottom`).toBeLessThanOrEqual(1);
       }
       for (const bottom of m.groupLabelBottoms) {
         expect(Math.abs(bottom - reference.groupLabelBottom), `${tab}: group label baseline`).toBeLessThanOrEqual(1);
@@ -424,6 +428,12 @@ for (const locale of ALL_LOCALES) {
         await page.getByTestId(`ribbon-tab-${tab}`).click();
         const panel = page.getByTestId(`ribbon-panel-${tab}`);
         await expect(panel).toBeVisible();
+        const { commands, btnW } = await measureTab(page, tab);
+        for (const command of commands) {
+          expect(command.width, `${locale} ${command.id}: standard width`).toBe(btnW);
+          expect(command.lines, `${locale} ${command.id}: label height`).toBeLessThanOrEqual(2);
+          expect(Math.abs(command.textOffset), `${locale} ${command.id}: centred text`).toBeLessThanOrEqual(1);
+        }
         const overflow = await panel
           .locator('[data-q-slot="ribbon-track"]')
           .evaluate((track) => track.scrollWidth - track.clientWidth);
@@ -611,4 +621,116 @@ test.describe('sheet orientation pair', () => {
     await expect(height).toHaveValue('300');
     await expect(page.getByTestId('sheet-orientation-portrait')).toHaveAttribute('aria-checked', 'true');
   });
+});
+
+for (const locale of ['de', 'en', 'es', 'fr', 'pt-BR']) {
+  test.describe(`compact header with a long title in ${locale}`, () => {
+    test.use({ locale });
+
+    test('the book title yields space without pushing controls under tabs or off screen', async ({ page }) => {
+      await openStudio(page, { width: 1024, height: 768 });
+      const title = 'The Palatine Press and its illustrations in the nineteenth century';
+      await page.getByTestId('input-import-file').setInputFiles({
+        name: `${title}.md`,
+        mimeType: 'text/markdown',
+        buffer: Buffer.from('# Paper and thread\n\nA gathering of folded sheets.'),
+      });
+      await expect(page.getByTestId('project-title')).toHaveText(title);
+      await page.evaluate(() => document.fonts.ready);
+      for (const width of [1024, 961, 1201, 1366]) {
+        await page.setViewportSize({ width, height: 768 });
+        await expect.poll(() => page.getByTestId('top-bar').evaluate((bar) => {
+          const box = (id: string) => bar.querySelector(`[data-testid="${id}"]`)!.getBoundingClientRect();
+          return {
+            titleLegible: box('project-title').width >= 80,
+            tabsClear: box('btn-redo').right <= box('ribbon-tab-file').left,
+            controlsFit: bar.scrollWidth <= bar.clientWidth,
+          };
+        }), { message: `${locale} header at ${width}px` }).toEqual({
+          titleLegible: true, tabsClear: true, controlsFit: true,
+        });
+        const positions: number[] = [];
+        for (const tab of ['typeset', 'edit', 'impose']) {
+          await page.getByTestId(`ribbon-tab-${tab}`).click();
+          await expect(page.getByTestId(`ribbon-panel-${tab}`)).toBeVisible();
+          positions.push((await page.getByTestId('ribbon-tab-file').boundingBox())!.x);
+        }
+        expect(Math.max(...positions) - Math.min(...positions), `${locale} tab movement at ${width}px`).toBeLessThanOrEqual(0.5);
+      }
+    });
+  });
+}
+
+for (const locale of ['de', 'fr']) {
+  test.describe(`narrow phone header in ${locale}`, () => {
+    test.use({ locale, hasTouch: true });
+
+    test('every active workflow label fits beside the view switch without shrinking touch targets', async ({ page }) => {
+      await openTutorial(page, { width: 320, height: 680 });
+      const bar = page.getByTestId('top-bar');
+      const sheet = page.getByTestId('phone-ribbon-sheet');
+      for (const tab of TABS) {
+        const button = page.getByTestId(`ribbon-tab-${tab}`);
+        await button.tap();
+        await expect(sheet).toBeVisible();
+        await expect(button).toHaveAttribute('aria-selected', 'true');
+        const fits = await bar.evaluate((header) => {
+          const tabs = header.querySelector('[data-q-slot="tabs-list"]')!;
+          const targets = header.querySelectorAll('[role="tab"], [data-q-slot="segmented-item"]');
+          return tabs.scrollWidth <= tabs.clientWidth && [...targets].every((target) => {
+            const box = target.getBoundingClientRect();
+            return box.width >= (target.getAttribute('role') === 'tab' ? 32 : 30) && box.height >= 32;
+          });
+        });
+        expect(fits, `${locale} header with ${tab} selected`).toBe(true);
+        await page.keyboard.press('Escape');
+        await expect(sheet).toBeHidden();
+      }
+    });
+  });
+}
+
+test('view labels fit without adding a header row when crossing the phone breakpoint', async ({ page }) => {
+  await openTutorial(page, { width: 760, height: 768 });
+  await page.evaluate(() => document.fonts.ready);
+  const errors = await page.evaluateHandle(() => {
+    const messages: string[] = [];
+    window.addEventListener('error', (event) => messages.push(event.message));
+    return messages;
+  });
+  const labels = page.getByTestId('canvas-view-switch').locator('[data-q-slot="segmented-label"]:visible');
+  for (const width of [390, 641, 760, 641, 390]) {
+    await page.setViewportSize({ width, height: 768 });
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    if (width === 390) {
+      await expect(labels).toHaveCount(0);
+    } else {
+      const redo = (await page.getByTestId('btn-redo').boundingBox())!;
+      const settings = (await page.getByTestId('btn-settings').boundingBox())!;
+      expect(Math.abs(settings.y - redo.y), `settings stay on the first row at ${width}px`).toBeLessThan(redo.height);
+      if (width === 760) await expect(labels).toHaveCount(3);
+    }
+  }
+  expect(await errors.jsonValue()).toEqual([]);
+});
+
+test('returning to a fitting width releases the ribbon scroll buttons', async ({ page }) => {
+  await openTutorial(page, { width: 1024, height: 768 });
+  for (const tab of ['file', 'structure']) {
+    await page.getByTestId(`ribbon-tab-${tab}`).click();
+    const panel = page.getByTestId(`ribbon-panel-${tab}`);
+    const arrows = panel.locator('[data-q-slot^="ribbon-scroll-"]');
+    const track = panel.locator('[data-q-slot="ribbon-track"]');
+    await expect(arrows).toHaveCount(0);
+    const slack = await panel.evaluate((el) => {
+      const row = el.querySelector('[data-q-slot="ribbon-track"]')!;
+      return el.clientWidth - row.scrollWidth;
+    });
+    await page.setViewportSize({ width: 680, height: 768 });
+    await expect(panel.locator('[data-q-slot="ribbon-scroll-next"]')).toBeVisible();
+    await page.setViewportSize({ width: tab === 'file' ? 1024 : 1024 - slack + 17, height: 768 });
+    await expect(arrows).toHaveCount(0);
+    expect(await track.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+    await page.setViewportSize({ width: 1024, height: 768 });
+  }
 });

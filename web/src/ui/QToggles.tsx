@@ -335,6 +335,7 @@ export function QSegmentedControl<T extends string = string>({
             )}
             <span
               data-q-slot="segmented-label"
+              data-label={collapse ? opt.label : undefined}
               className={labels === 'collapse' ? styles.collapsibleLabel : undefined}
             >
               {opt.label}
