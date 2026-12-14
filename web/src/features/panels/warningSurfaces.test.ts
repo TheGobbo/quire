@@ -38,6 +38,8 @@ const EVERY_CODE: Record<WarningCode, true> = {
   vertical_writing_fallback: true,
   static_index_pages: true,
   line_overflow: true,
+  text_outside_trim: true,
+  chapter_folio_overlap: true,
   source_pdf_damaged: true,
   mixed_page_sizes: true,
   dropped_content: true,
@@ -152,7 +154,7 @@ describe('warning surfaces', () => {
     const diagnostics = { warnings: [], structured_warnings: CASES };
     const listed = collectEngineWarnings({ diagnostics }, defaultTranslator);
     const active = countedWarnings(listed);
-    const risks = ['missing_glyphs', 'dropped_content'];
+    const risks = ['text_outside_trim', 'missing_glyphs', 'dropped_content'];
     const codes = (warnings: typeof active) => warnings.map((w) => w.code);
     const advice = listed.filter((w) => !isInformationalWarning(w) && !risks.includes(w.code));
     expect(codes(active)).toEqual([...risks, ...codes(advice)]);
@@ -161,6 +163,31 @@ describe('warning surfaces', () => {
       expect(codes(shown.slice(0, risks.length))).toEqual(risks);
     }
   });
+
+  it.each(['text_outside_trim', 'chapter_folio_overlap'] as const)(
+    'keeps separate %s page links and selects only the pages in the requested file',
+    (code) => {
+      const onPage = (page: number, signatures: number[]): StructuredWarning => ({
+        code, message: 'Title', page, informational: false,
+        detail: { kind: code, sample: 'Title', signatures },
+      });
+      const diagnostics = {
+        warnings: [],
+        structured_warnings: [onPage(1, [1, 2]), onPage(4, []), onPage(5, [3])],
+      };
+      const sources = { diagnostics, imposedOutput: diagnostics };
+      const pages = (list: { page?: number | null }[]) => list.map((w) => w.page);
+      const warnings = (kind: 'reading' | 'imposed', signatureIndex?: number) =>
+        exportPreflightEngineWarnings(kind, sources, defaultTranslator,
+          signatureIndex ? { type: 'signature', signatureIndex } : undefined);
+      expect(collectEngineWarnings(sources, defaultTranslator).map((w) => w.page)).toEqual([1, 4, 5]);
+      expect(pages(warnings('reading'))).toEqual([1, 4, 5]);
+      expect(pages(warnings('imposed'))).toEqual([1, 5]);
+      expect(pages(warnings('imposed', 2))).toEqual([1]);
+      expect(pages(warnings('imposed', 3))).toEqual([5]);
+      expect(warnings('imposed', 4)).toEqual([]);
+    },
+  );
 
   it('uses the current Quick Preview until a full compile, but never to gate exports', async () => {
     const note = CASES.find((w) => w.informational)!;

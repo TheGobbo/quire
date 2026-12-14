@@ -63,22 +63,54 @@ pub(crate) struct PrintExport {
     pub structured_warnings: Vec<StructuredWarning>,
 }
 
-fn artwork_warnings(warnings: &[StructuredWarning]) -> impl Iterator<Item = &StructuredWarning> {
+#[derive(Clone, Copy)]
+enum PrintTarget {
+    Reading,
+    Sheets(Option<usize>),
+}
+
+impl PrintTarget {
+    fn includes_page(self, signatures: &[usize]) -> bool {
+        match self {
+            Self::Reading => true,
+            Self::Sheets(None) => !signatures.is_empty(),
+            Self::Sheets(Some(signature)) => signatures.contains(&signature),
+        }
+    }
+}
+
+fn page_content_warnings(
+    warnings: &[StructuredWarning],
+) -> impl Iterator<Item = &StructuredWarning> {
     warnings.iter().filter(|w| {
         matches!(
             w.detail,
             Some(
-                WarningDetail::UnreadableImage { .. } | WarningDetail::UnreadableLayoutAsset { .. }
+                WarningDetail::UnreadableImage { .. }
+                    | WarningDetail::UnreadableLayoutAsset { .. }
+                    | WarningDetail::TextOutsideTrim { .. }
+                    | WarningDetail::ChapterFolioOverlap { .. }
             )
         )
     })
 }
 
-fn content_warnings(warnings: &[StructuredWarning]) -> impl Iterator<Item = &StructuredWarning> {
+fn content_warnings(
+    warnings: &[StructuredWarning],
+    signature: Option<usize>,
+) -> impl Iterator<Item = &StructuredWarning> {
     let unassigned = warnings
         .iter()
         .filter(|w| matches!(w.detail, Some(WarningDetail::UnassignedChapters { .. })));
-    unassigned.chain(artwork_warnings(warnings))
+    unassigned
+        .chain(page_content_warnings(warnings))
+        .filter(move |warning| match &warning.detail {
+            Some(
+                WarningDetail::TextOutsideTrim { signatures, .. }
+                | WarningDetail::ChapterFolioOverlap { signatures, .. },
+            ) => PrintTarget::Sheets(signature).includes_page(signatures),
+            _ => true,
+        })
 }
 
 const ARCHIVE_MANIFEST_RESERVE_BYTES: usize = 8 * 1024 * 1024;
@@ -1398,6 +1430,22 @@ impl QuireSession {
     /// A manuscript proof may contain placeholders. Check the exact compiled volume before
     /// delivering a final file. Imported PDFs retain their original image streams.
     pub fn ensure_print_ready(&mut self, volume_id: u32) -> Result<(), SessionError> {
+        self.check_print_target(volume_id, PrintTarget::Reading)
+    }
+
+    pub fn ensure_imposed_print_ready(
+        &mut self,
+        volume_id: u32,
+        signature: Option<usize>,
+    ) -> Result<(), SessionError> {
+        self.check_print_target(volume_id, PrintTarget::Sheets(signature))
+    }
+
+    fn check_print_target(
+        &mut self,
+        volume_id: u32,
+        target: PrintTarget,
+    ) -> Result<(), SessionError> {
         if self.project()?.is_pdf() {
             return Ok(());
         }
@@ -1407,6 +1455,16 @@ impl QuireSession {
         let diagnostics = self
             .compiled_diagnostics(volume_id)
             .ok_or_else(|| SessionError::InvalidInput("missing compiled book in cache".into()))?;
+        for warning in &diagnostics.structured_warnings {
+            if let Some(WarningDetail::TextOutsideTrim { signatures, .. }) = &warning.detail
+                && target.includes_page(signatures)
+            {
+                return Err(SessionError::Rejected {
+                    reason: ErrorReason::TextOutsideTrim,
+                    message: warning.message.clone(),
+                });
+            }
+        }
         for image in &diagnostics.image_warnings {
             if image.placement != ImagePlacement::Hidden
                 && let Some(limit) = image.raster_overflow
@@ -1529,7 +1587,7 @@ impl QuireSession {
             }
 
             if signature_index.is_some() {
-                self.ensure_print_ready(volume_id)?;
+                self.ensure_imposed_print_ready(volume_id, signature_index)?;
             } else if !self.compiled_cache.contains_key(&volume_id) {
                 self.compile_and_inspect(volume_id)?;
             }
@@ -1581,7 +1639,7 @@ impl QuireSession {
                 impose_loaded_pdf_with_options(&loaded, &imp_spec, caliper_mm, signature_index)?
             };
             if let Some(diag) = self.compiled_diagnostics(volume_id) {
-                for warning in content_warnings(&diag.structured_warnings) {
+                for warning in content_warnings(&diag.structured_warnings, signature_index) {
                     imposed.push_structured_warning(warning.clone());
                 }
             }
@@ -1648,7 +1706,7 @@ impl QuireSession {
     ) -> Result<(PrintExport, usize), SessionError> {
         let sw = Stopwatch::start();
         let res = (|| {
-            self.ensure_print_ready(volume_id)?;
+            self.ensure_imposed_print_ready(volume_id, None)?;
             let project = self.project()?;
             let is_pdf = project.is_pdf();
             let vol = project
@@ -1709,7 +1767,7 @@ impl QuireSession {
                 warnings.push_structured_summary(warning);
             }
             if let Some(diag) = self.compiled_diagnostics(volume_id) {
-                for warning in content_warnings(&diag.structured_warnings) {
+                for warning in content_warnings(&diag.structured_warnings, None) {
                     if warning.page.is_none() {
                         warnings.push_structured_summary(warning.clone());
                     } else {
@@ -1873,7 +1931,7 @@ impl QuireSession {
             {
                 let end = start_page.saturating_add(sample_count - 1);
                 warnings.extend(
-                    artwork_warnings(&diag.structured_warnings)
+                    page_content_warnings(&diag.structured_warnings)
                         .filter(|w| w.page.is_none_or(|p| (start_page..=end).contains(&p)))
                         .cloned(),
                 );
@@ -1897,7 +1955,7 @@ impl QuireSession {
                 let sample = preview.pdf_bytes.ok_or_else(|| {
                     SessionError::InvalidInput("preview did not produce PDF bytes".into())
                 })?;
-                warnings.extend(artwork_warnings(&preview.structured_warnings).cloned());
+                warnings.extend(page_content_warnings(&preview.structured_warnings).cloned());
                 if !imposed_sheet {
                     return Ok(PrintExport {
                         bytes: sample,

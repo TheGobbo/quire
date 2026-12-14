@@ -9,7 +9,7 @@ import {
   activeImageWarnings,
   dpiSeverityLabel,
   exportPreflightEngineWarnings,
-  hidesPage,
+  blocksPrint,
   imageRoleLabel,
   imageWarningHint,
   isOversizedImage,
@@ -70,6 +70,7 @@ export function ExportPreflightDialog() {
     exportPreflight.kind,
     { diagnostics, volumeSettings, imposedOutput },
     i18n,
+    exportPreflight.delivery,
   );
 
   const shortCount = shortItems.length;
@@ -80,8 +81,8 @@ export function ExportPreflightDialog() {
   const count = warnCount + imageCount + shortCount + widowCount;
   const limit = 5;
   const oversized = imageItems.filter(isOversizedImage);
-  const hidden = engineWarnings.some((w) => hidesPage(w, exportPreflight.delivery));
-  const blocked = oversized.length > 0 || hidden;
+  const blocker = engineWarnings.find((w) => blocksPrint(w, exportPreflight.delivery));
+  const blocked = oversized.length > 0 || !!blocker;
   const shownItems = oversized.slice(0, limit).map((img) => t('common.colonPair', {
     a: img.export_name || img.asset_id.split('/').pop() || img.asset_id,
     b: imageWarningHint(img, t) ?? t('images.statusTooLarge'),
@@ -120,7 +121,9 @@ export function ExportPreflightDialog() {
   const draftsOnly = !hasCraftNotes && textDraftCount > 0;
   const title = oversized.length
     ? 'preflight.titleOversized'
-    : hidden ? 'preflight.titleHidden' : draftsOnly ? 'preflight.titleDraftsOnly' : 'preflight.title';
+    : blocker?.code === 'text_outside_trim' ? 'preflight.titleClipped'
+    : blocker ? 'preflight.titleHidden'
+    : draftsOnly ? 'preflight.titleDraftsOnly' : 'preflight.title';
 
   return (
     <QDialog

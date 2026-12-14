@@ -244,6 +244,7 @@ function localize(err: QuireError, t: Translate): string | HumanError | null {
     };
   }
   if (detail.markup) return humanizeMarkupError(detail.markup, t);
+  if (reason === 'text_outside_trim') return t('errors.textOutsideTrim');
   if (reason === 'page_hidden') return t('errors.pageHidden');
   if (reason === 'invalid_inline_markup') return t('errors.markupInvalid');
   if (detail.range) return formatRange(detail.range, t);
@@ -628,6 +629,10 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
         : t('warn.verticalWritingFallback');
     case 'static_index_pages':
       return t('warn.staticIndexPages', { title: detail.title });
+    case 'text_outside_trim':
+      return t('warn.textOutsideTrim', { sample: detail.sample });
+    case 'chapter_folio_overlap':
+      return t('warn.chapterFolioOverlap', { sample: detail.sample });
     case 'line_overflow': {
       const margin = detail.side === 'left' ? t('warn.marginLeft') : t('warn.marginRight');
       return detail.clipped

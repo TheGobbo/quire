@@ -309,7 +309,7 @@ export function collectEngineWarnings(
     const key =
       w.detail?.kind === 'static_index_pages'
         ? `${w.code}:${w.detail.node_id}:${formatted}`
-        : formatted;
+        : w.page ? `${w.page}:${formatted}` : formatted;
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
@@ -317,26 +317,34 @@ export function collectEngineWarnings(
 }
 
 /** Book-wide preflight must leave an unaffected reprint available. */
-export function hidesPage(warning: InspectorWarning, delivery?: ExportPreflightDelivery): boolean {
+function includesSignature(signatures: number[], delivery?: ExportPreflightDelivery): boolean {
+  return delivery?.type === 'signature'
+    ? signatures.includes(delivery.signatureIndex)
+    : signatures.length > 0;
+}
+
+/** Call on preflight warnings for the selected file. */
+export function blocksPrint(warning: InspectorWarning, delivery?: ExportPreflightDelivery): boolean {
+  if (warning.code === 'text_outside_trim') return true;
   const detail = warning.detail;
   if (detail?.kind !== 'back_page_clipped' && detail?.kind !== 'creep_clips_page') return false;
-  return delivery?.type === 'signature'
-    ? detail.hidden_signatures.includes(delivery.signatureIndex)
-    : detail.hidden_signatures.length > 0;
+  return includesSignature(detail.hidden_signatures, delivery);
 }
 
 /** The warnings that count toward any warning total: `warnings` without informational notices. */
 export function countedWarnings(warnings: InspectorWarning[]): InspectorWarning[] {
   // The download dialog shows only the first few items. Keep missing content in view
   // there and at the top of the Inspector, preserving the engine order within each group.
+  const blocked: InspectorWarning[] = [];
   const missing: InspectorWarning[] = [];
   const others: InspectorWarning[] = [];
   for (const warning of warnings) {
     if (isInformationalWarning(warning)) continue;
-    if (hidesPage(warning) || warning.code === 'missing_glyphs' || warning.code === 'dropped_content') missing.push(warning);
+    if (blocksPrint(warning)) blocked.push(warning);
+    else if (warning.code === 'missing_glyphs' || warning.code === 'dropped_content') missing.push(warning);
     else others.push(warning);
   }
-  return missing.length ? missing.concat(others) : others;
+  return blocked.concat(missing, others);
 }
 
 /**
@@ -381,6 +389,8 @@ const SHEET_IMPOSITION_ONLY_WARNING_CODES: Record<WarningCode, boolean> = {
   vertical_writing_fallback: false,
   static_index_pages: false,
   line_overflow: false,
+  text_outside_trim: false,
+  chapter_folio_overlap: false,
   source_pdf_damaged: false,
   mixed_page_sizes: false,
   dropped_content: false,
@@ -399,10 +409,16 @@ export function exportPreflightEngineWarnings(
   kind: 'reading' | 'imposed',
   sources: Pick<EngineWarningSources, 'diagnostics' | 'volumeSettings' | 'imposedOutput'>,
   i18n: WarningI18n,
+  delivery?: ExportPreflightDelivery,
 ): InspectorWarning[] {
   if (kind === 'imposed') {
     const { diagnostics, volumeSettings, imposedOutput } = sources;
-    return collectCountedEngineWarnings({ diagnostics, volumeSettings, imposedOutput }, i18n);
+    return collectCountedEngineWarnings({ diagnostics, volumeSettings, imposedOutput }, i18n).filter(({ detail }) => {
+      if (detail?.kind === 'text_outside_trim' || detail?.kind === 'chapter_folio_overlap') {
+        return includesSignature(detail.signatures, delivery);
+      }
+      return true;
+    });
   }
   return collectCountedEngineWarnings({ diagnostics: sources.diagnostics }, i18n).filter(
     (w) => !isSheetImpositionOnlyWarning(w),
