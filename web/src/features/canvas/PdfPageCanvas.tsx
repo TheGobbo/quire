@@ -25,8 +25,7 @@ async function loadPdfJs() {
 }
 
 export function usePdfDocument(pdfBytes: Uint8Array | null) {
-  const memoryProfile = useStudioSelector((s) => s.memoryProfile);
-  const maxImageSize = memoryProfile === 'low_memory' ? 4_000_000 : 16_000_000;
+  const maxImageSize = useStudioSelector((s) => MEMORY_PROFILE_VIEW[s.memoryProfile].maxPdfPixels);
   const [loaded, setLoaded] = useState<{
     source: Uint8Array;
     doc: PDFDocumentProxy | null;
@@ -109,8 +108,7 @@ export const PdfPageCanvas = memo(function PdfPageCanvas({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const memoryProfile = useStudioSelector((s) => s.memoryProfile);
   const lowMemory = memoryProfile === 'low_memory';
-  const maxDpr = MEMORY_PROFILE_VIEW[memoryProfile].maxCanvasDpr;
-  const maxPixels = lowMemory ? 4_000_000 : 16_000_000;
+  const { maxCanvasDpr: maxDpr, maxPdfPixels: maxPixels } = MEMORY_PROFILE_VIEW[memoryProfile];
   const contain = Boolean(maxWidth && maxHeight);
 
   useEffect(() => {

@@ -159,6 +159,10 @@ pub struct PdfSourceInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional))]
     pub max_page_height_mm: Option<f64>,
+    // Largest declared image XObject area, saturated at u32::MAX. No pixels are decoded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional))]
+    pub max_raster_pixels: Option<u32>,
     #[serde(default)]
     pub mixed_page_sizes: bool,
 }
@@ -1107,6 +1111,7 @@ mod tests {
                 mixed_page_sizes: false,
                 max_page_width_mm: None,
                 max_page_height_mm: None,
+                max_raster_pixels: None,
             },
             b"%PDF-1.4\n%%EOF\n".to_vec(),
         );

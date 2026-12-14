@@ -749,6 +749,7 @@
   "canvas.backToOverview": "Retour à la présentation",
   "canvas.dropHint": "Déposez .epub, .docx, .md, .txt, .html, .pdf ou .quire n'importe où",
   "canvas.pdfViewerFailed": "Impossible d'afficher le PDF compilé dans cette vue.",
+  "canvas.pdfImageLimit": "L’aperçu exclut les images de plus de {max} Mpx. Vérifiez le PDF avant impression.",
   "canvas.restoreDraft": "Restaurer",
   "canvas.discardDraft": "Abandonner",
   "canvas.shelfEmpty": "Tout reste sur cet appareil.",

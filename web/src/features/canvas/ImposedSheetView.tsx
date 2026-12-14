@@ -27,6 +27,7 @@ import {
 import { useCanvasGestures } from './useCanvasGestures';
 import { useOversizeInfo, useSourceTurnSuggestion } from './OversizeGuidance';
 import { PdfPageCanvas, usePdfDocument, usePdfPageSize } from './PdfPageCanvas';
+import { PdfPreviewNotice } from './PdfPreviewNotice';
 import { sheetSidePages, sheetSidesLayout, SHEET_SIDE_GAP, stepSheet } from './sheetSides';
 import { decodeOutputSide, encodeOutputSide } from './spreadMath';
 
@@ -290,6 +291,7 @@ export function ImposedSheetView() {
 
   return (
     <>
+      <PdfPreviewNotice />
       {showScaleBanner && (
         <div
           className={`${styles.banner} ${styles.bannerWarn} ${styles.inlineBanner}`}

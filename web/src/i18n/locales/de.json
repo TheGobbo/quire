@@ -749,6 +749,7 @@
   "canvas.backToOverview": "Zur Übersicht",
   "canvas.dropHint": ".epub, .docx, .md, .txt, .html, .pdf oder .quire hier ablegen",
   "canvas.pdfViewerFailed": "Das gesetzte PDF konnte in dieser Ansicht nicht dargestellt werden.",
+  "canvas.pdfImageLimit": "Die Vorschau lässt Bilder über {max} MP aus. PDF vor dem Druck prüfen.",
   "canvas.restoreDraft": "Wiederherstellen",
   "canvas.discardDraft": "Verwerfen",
   "canvas.shelfEmpty": "Alles bleibt auf diesem Gerät.",
