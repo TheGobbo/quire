@@ -700,10 +700,10 @@ pub struct ImpositionPatch {
     )]
     pub sheets_per_signature: Option<usize>,
     pub balance_signatures: Option<bool>,
-    /// Pad the final signature with blank sheets so all signatures share the exact same sheet count.
+    /// Use the same sheet count for every signature. Added pages follow `blank_placement`.
     #[cfg_attr(
         feature = "schemars",
-        schemars(description = "Pad final signature to equal sheets.")
+        schemars(description = "Equal sheet count per signature.")
     )]
     pub uniform_signatures: Option<bool>,
     /// Explicit non-empty sheets-per-signature list (e.g. `[4, 4, 3]`); pass `null` to return to automatic signatures.
@@ -806,13 +806,13 @@ pub struct ImpositionPatch {
         )
     )]
     pub back_flyleaves: Option<usize>,
-    /// Optional 1-based source page range filter (e.g. `'1-16'` or `'1-8, 25-32'`); pass `null` for all pages.
+    /// Rebuild signatures from a 1-based page selection. Pass `null` for all pages.
     #[serde(default, deserialize_with = "crate::model::deserialize_double_option")]
     #[cfg_attr(
         feature = "schemars",
         schemars(
             with = "Option<String>",
-            description = "1-based page range (e.g. '1-16, 25-32'; null = all)."
+            description = "Reimpose 1-based pages ('1-16, 25-32', null = all)."
         )
     )]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable, type = "string | null"))]

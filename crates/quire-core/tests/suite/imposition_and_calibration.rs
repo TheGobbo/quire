@@ -1171,24 +1171,38 @@ fn quarto_octavo_pdf_rendering_portrait_duplex_sewing_custom_sigs_and_per_sig_ex
         overlap_imp.warnings
     );
 
-    // Oversize `custom_signatures` emits an extra-blank-sheets warning; empty `[]` is strictly rejected.
-    let oversize_custom = impose_folio_pdf(
-        &a5_16,
-        &ImpositionSpec {
-            custom_signatures: Some(vec![4, 4]),
-            trim_marks: false,
+    // Extra capacity can leave every face printed, even with two sheets to spare.
+    for blank_placement in [
+        BlankPlacement::AllAtFront,
+        BlankPlacement::Split,
+        BlankPlacement::AllAtBack,
+    ] {
+        let spec = ImpositionSpec {
+            custom_signatures: Some(vec![4, 4, 4, 4]),
+            blank_placement,
             ..Default::default()
-        },
-    )
-    .expect("oversize custom sigs");
-    assert!(
-        oversize_custom
-            .warnings
-            .iter()
-            .any(|w| w.contains("extra blank sheet")),
-        "expected extra blank sheet warning, got {:?}",
-        oversize_custom.warnings
-    );
+        };
+        let extra = impose_folio_pdf(&synthetic_pdf(56, 148., 210.), &spec).unwrap();
+        assert_eq!(extra.plan.blank_pages, 8);
+        let sides = build_sheet_sides(&extra.plan, spec.format, spec.page_direction);
+        assert!(
+            sides
+                .iter()
+                .all(|side| side.cells.iter().any(|cell| cell.page.is_some()))
+        );
+        assert!(extra.structured_warnings.iter().any(|w| matches!(
+            w.detail,
+            Some(
+                quire_core::diagnostics::WarningDetail::CustomSignaturesExtra {
+                    requested_sheets: 16,
+                    needed_sheets: 14,
+                    extra_sheets: 2,
+                    extra_blank_pages: 8,
+                }
+            )
+        ) && w.message.contains("8 blank pages")
+            && !w.message.contains("blank sheet")));
+    }
     assert!(
         ImpositionSpec {
             custom_signatures: Some(vec![]),

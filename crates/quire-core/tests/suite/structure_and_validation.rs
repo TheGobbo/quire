@@ -905,32 +905,30 @@ fn imposition_plan_warnings_consistent_across_set_compile_impose_and_memory_prof
         "set_imposition should report duplicate page_range warning: {:?}",
         updated.warnings
     );
-    assert!(
-        updated
-            .warnings
-            .iter()
-            .any(|w| w.contains("extra blank sheet")),
-        "set_imposition should report excess custom_signatures warning: {:?}",
-        updated.warnings
-    );
-
     let diag = sess.compile_and_inspect(1).unwrap();
-    assert!(
-        diag.warnings.iter().any(|w| w.contains("duplicate page")),
-        "compile_book should report duplicate page_range warning: {:?}",
-        diag.warnings
-    );
-    assert!(
-        diag.warnings
-            .iter()
-            .any(|w| w.contains("extra blank sheet")),
-        "compile_book should report excess custom_signatures warning: {:?}",
-        diag.warnings
-    );
-
     let imp = sess.impose_volume(1).unwrap();
+    assert!(diag.warnings.iter().any(|w| w.contains("duplicate page")));
     assert!(imp.warnings.iter().any(|w| w.contains("duplicate page")));
-    assert!(imp.warnings.iter().any(|w| w.contains("extra blank sheet")));
+    for warnings in [
+        &updated.structured_warnings,
+        &diag.structured_warnings,
+        &imp.structured_warnings,
+    ] {
+        assert!(
+            warnings.iter().any(|w| matches!(
+                w.detail,
+                Some(
+                    quire_core::diagnostics::WarningDetail::CustomSignaturesExtra {
+                        requested_sheets: 8,
+                        needed_sheets: 2,
+                        extra_sheets: 6,
+                        extra_blank_pages: 24,
+                    }
+                )
+            )),
+            "expected the same extra sheets and blank pages in all stages: {warnings:?}"
+        );
+    }
 
     // 3) LowMemory profile tightens the single-volume compile guardrail to 150k words / 500 est. pages.
     let Some(mut medium) = common::make_session(make_flat_work(10, 18_000), true) else {
