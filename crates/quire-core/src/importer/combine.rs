@@ -779,6 +779,66 @@ pub fn merge_works_fallible(
     Ok(work)
 }
 
+/// The shallowest sibling gap between the target book and its successor. A cut
+/// inside a part stays inside it, but a cut between parts remains at their level.
+fn append_position(
+    work: &Work,
+    volumes: &[PhysicalBook],
+    target: Option<u32>,
+) -> Result<(Vec<usize>, usize), SessionError> {
+    let end = (Vec::new(), work.tree.len());
+    let Some(id) = target else {
+        return Ok(end);
+    };
+    let mut books = volumes.iter();
+    let current = books
+        .find(|book| book.id == id)
+        .ok_or(SessionError::VolumeNotFound(id))?;
+    let Some(next) = books.next() else {
+        return Ok(end);
+    };
+    let Some((&last, &first)) = current.node_ids.last().zip(next.node_ids.first()) else {
+        return Err(SessionError::InvalidInput(
+            "cannot append at an empty physical book boundary".into(),
+        ));
+    };
+
+    fn find_path(nodes: &[LiteraryNode], id: NodeId, path: &mut Vec<usize>) -> bool {
+        for (index, node) in nodes.iter().enumerate() {
+            path.push(index);
+            if node.id == id || find_path(&node.children, id, path) {
+                return true;
+            }
+            path.pop();
+        }
+        false
+    }
+    let path_to = |id: NodeId| {
+        let mut path = Vec::new();
+        find_path(&work.tree, id, &mut path)
+            .then_some(path)
+            .ok_or(SessionError::NodeNotFound(id.0))
+    };
+    let mut left = path_to(last)?;
+    let right = path_to(first)?;
+    if left >= right {
+        return Err(SessionError::InvalidInput(
+            "physical books must follow reading order".into(),
+        ));
+    }
+    let shared = left.iter().zip(&right).take_while(|(a, b)| a == b).count();
+    // A container with its own introduction can end a book before its first child.
+    let offset = left.get(shared).map_or(0, |index| index + 1);
+    left.truncate(shared);
+    Ok((left, offset))
+}
+
+fn siblings_at<'a>(work: &'a mut Work, parent: &[usize]) -> &'a mut Vec<LiteraryNode> {
+    parent
+        .iter()
+        .fold(&mut work.tree, |nodes, &index| &mut nodes[index].children)
+}
+
 /// Appends an imported [`Work`] onto an open literary [`Project`] WITHOUT renumbering or mutating
 /// any pre-existing `NodeId` or `NodeId`-keyed layout/volume binding.
 pub fn append_into(
@@ -787,19 +847,16 @@ pub fn append_into(
     options: AppendOptions,
     source_file: Option<&str>,
 ) -> Result<AppendDelta, SessionError> {
-    if project.is_pdf() {
-        return Err(SessionError::UnsupportedForPdf("append_manuscript"));
-    }
+    let existing_work = project
+        .work()
+        .ok_or(SessionError::UnsupportedForPdf("append_manuscript"))?;
     if options.target_volume_id.is_some() && options.new_volume_title.is_some() {
         return Err(SessionError::InvalidInput(
             "cannot specify both target_volume_id and new_volume_title".into(),
         ));
     }
-    if let Some(vid) = options.target_volume_id
-        && project.volume(vid).is_none()
-    {
-        return Err(SessionError::VolumeNotFound(vid));
-    }
+    let (parent, offset) =
+        append_position(existing_work, &project.volumes, options.target_volume_id)?;
     let validated_new_vol_title = if let Some(ref raw) = options.new_volume_title {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
@@ -826,9 +883,6 @@ pub fn append_into(
     }
 
     let live_max = live_max_node_id(project);
-    let existing_work = project
-        .work()
-        .ok_or(SessionError::UnsupportedForPdf("append_manuscript"))?;
     let mut next_id = existing_work
         .next_node_id
         .unwrap_or(0)
@@ -1031,8 +1085,8 @@ pub fn append_into(
     }
 
     // Record rollback watermarks so `project.validate()` failure never leaves `project` half-mutated.
+    let inserted = offset..offset + incoming_tree.len();
     let (
-        prev_tree_len,
         prev_next_node_id,
         prev_authors_len,
         prev_warn_len,
@@ -1043,7 +1097,6 @@ pub fn append_into(
             .work_mut()
             .ok_or(SessionError::UnsupportedForPdf("append_manuscript"))?;
         let state = (
-            work.tree.len(),
             work.next_node_id,
             work.metadata.authors.len(),
             work.import_warnings.len(),
@@ -1053,7 +1106,7 @@ pub fn append_into(
         for (aid, asset) in staged_store.items {
             work.assets.items.insert(aid, asset);
         }
-        work.tree.extend(incoming_tree);
+        siblings_at(work, &parent).splice(offset..offset, incoming_tree);
         work.next_node_id = Some(next_id);
 
         // Append authors that aren't already listed on the work.
@@ -1156,7 +1209,7 @@ pub fn append_into(
             for aid in &added_asset_ids {
                 work.assets.items.remove(aid);
             }
-            work.tree.truncate(prev_tree_len);
+            siblings_at(work, &parent).drain(inserted);
             work.next_node_id = prev_next_node_id;
             work.metadata.authors.truncate(prev_authors_len);
             work.import_warnings.truncate(prev_warn_len);
@@ -2039,6 +2092,139 @@ mod tests {
             );
         }
         assert_eq!(project.volumes.len(), 1);
+    }
+
+    fn split_append_case() -> (Project, Work) {
+        let chapter = |id| LiteraryNode {
+            id: NodeId(id),
+            kind: NodeKind::Chapter,
+            title: format!("Chapter {id}"),
+            blocks: vec![Block::paragraph(vec![Inline::Text("Prose.".into())])],
+            children: Vec::new(),
+        };
+        let part = LiteraryNode {
+            kind: NodeKind::Part,
+            blocks: Vec::new(),
+            children: vec![chapter(1), chapter(2), chapter(3)],
+            ..chapter(10)
+        };
+        let book = LiteraryNode {
+            kind: NodeKind::Book,
+            children: vec![part, chapter(4)],
+            ..chapter(20)
+        };
+        let mut project = Project::from_work(Work {
+            metadata: WorkMetadata {
+                title: "Series".into(),
+                ..Default::default()
+            },
+            tree: vec![book, chapter(5), chapter(6)],
+            ..Default::default()
+        });
+        // One physical book per leaf, with the last chapter of the part omitted.
+        let template = project.volumes.pop().unwrap();
+        project.volumes = [20, 1, 2, 4, 5, 6]
+            .into_iter()
+            .map(|id| PhysicalBook {
+                id,
+                node_ids: vec![NodeId(id)],
+                ..template.clone()
+            })
+            .collect();
+        let incoming = Work {
+            tree: vec![chapter(1), chapter(2)],
+            ..Default::default()
+        };
+        (project, incoming)
+    }
+
+    #[test]
+    fn append_at_each_book_boundary_preserves_reading_order_across_save_and_resplit() {
+        use crate::archive::export_project_archive;
+        use crate::session::QuireSession;
+        use crate::structure::PhysicalSplitSpec;
+
+        let (base, incoming) = split_append_case();
+        let parents = [Some(20), Some(10), Some(20), None, None, None];
+        for (index, parent) in parents.into_iter().enumerate() {
+            for mode in [CombineMode::Flat, CombineMode::WrapAsParts] {
+                let mut project = base.clone();
+                let options = AppendOptions {
+                    target_volume_id: Some(base.volumes[index].id),
+                    mode,
+                    ..Default::default()
+                };
+                let delta = append_into(&mut project, incoming.clone(), options, None).unwrap();
+                let mut membership: Vec<_> =
+                    base.volumes.iter().map(|b| b.node_ids.clone()).collect();
+                membership[index].extend(delta.added_leaf_ids);
+                let mut session = QuireSession::new();
+                session
+                    .load_project_archive(&export_project_archive(&project).unwrap())
+                    .unwrap();
+                let reopened = session.project().unwrap();
+                assert!(reopened.volumes.iter().map(|b| &b.node_ids).eq(&membership));
+                let expected = membership.concat();
+                assert_eq!(reopened.included_leaf_ids(), expected);
+                let ancestors = reopened
+                    .work()
+                    .unwrap()
+                    .ancestor_containers(delta.added_node_ids[0]);
+                assert_eq!(ancestors.last().map(|(id, _)| id.0), parent);
+                let specs = reopened
+                    .volumes
+                    .iter()
+                    .map(|book| PhysicalSplitSpec {
+                        title: book.title.clone(),
+                        node_ids: book.node_ids.clone(),
+                        subtitle: None,
+                        author_line: None,
+                        include_toc: None,
+                        toc: None,
+                    })
+                    .collect();
+                session.set_physical_splits(specs).unwrap();
+                let automatic = session
+                    .auto_split_volumes(None, 24, None, None, false)
+                    .unwrap();
+                assert_eq!(
+                    automatic
+                        .into_iter()
+                        .flat_map(|v| v.node_ids)
+                        .collect::<Vec<_>>(),
+                    expected
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn append_that_exceeds_depth_inside_a_part_restores_the_original_tree_and_books() {
+        let (mut project, mut incoming) = split_append_case();
+        for id in 3..=crate::model::MAX_TREE_DEPTH as u32 {
+            incoming.tree = vec![LiteraryNode {
+                id: NodeId(id),
+                kind: NodeKind::Part,
+                title: format!("Part {id}"),
+                blocks: Vec::new(),
+                children: incoming.tree,
+            }];
+        }
+        incoming.validate().unwrap();
+        let original = serde_json::to_value(project.work().unwrap()).unwrap();
+        let books = project.volumes.clone();
+        let options = AppendOptions {
+            target_volume_id: Some(1),
+            mode: CombineMode::Flat,
+            ..Default::default()
+        };
+        append_into(&mut project, incoming, options, None).unwrap_err();
+        assert_eq!(
+            serde_json::to_value(project.work().unwrap()).unwrap(),
+            original
+        );
+        assert_eq!(project.volumes, books);
+        project.validate().unwrap();
     }
 
     #[test]
