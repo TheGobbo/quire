@@ -577,14 +577,21 @@ export default defineConfig({
   plugins: [
     react(),
     {
-      name: 'quire-pdf-decoder-licenses',
+      name: 'quire-pdf-resource-licenses',
       apply: 'build',
       buildStart() {
-        const files = ['LICENSE_JBIG2', 'LICENSE_PDFJS_JBIG2', 'LICENSE_OPENJPEG', 'LICENSE_PDFJS_OPENJPEG'];
+        const files = [
+          'cmaps/LICENSE',
+          'standard_fonts/LICENSE_FOXIT',
+          'wasm/LICENSE_JBIG2',
+          'wasm/LICENSE_PDFJS_JBIG2',
+          'wasm/LICENSE_OPENJPEG',
+          'wasm/LICENSE_PDFJS_OPENJPEG',
+        ];
         const notices = files.map((file) =>
-          fs.readFileSync(path.join(__dirname, 'node_modules/pdfjs-dist/wasm', file), 'utf8'),
+          fs.readFileSync(path.join(__dirname, 'node_modules/pdfjs-dist', file), 'utf8'),
         );
-        this.emitFile({ type: 'asset', fileName: 'pdf-decoder-licenses.txt', source: notices.join('\n') });
+        this.emitFile({ type: 'asset', fileName: 'pdf-resource-licenses.txt', source: notices.join('\n') });
       },
     },
     quireSpaRoutesPlugin(),

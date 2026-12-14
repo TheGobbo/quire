@@ -258,6 +258,10 @@ test.describe('Studio Shell, Theme & Explicit Updates', () => {
         const assets = await Promise.all(keys.map(async (key) => (await caches.open(key)).keys()));
         const urls = assets.flat().map((request) => request.url);
         return urls.some((url) => url.includes('/assets/de-')) &&
+          urls.filter((url) => url.includes('/assets/pdfCMaps-')).length === 1 &&
+          ['FoxitSymbol', 'FoxitDingbats'].every((name) =>
+            urls.some((url) => url.includes(`/assets/${name}-`) && url.endsWith('.pfb')),
+          ) &&
           ['quire_wasm_bg', 'jbig2', 'openjpeg'].every((name) =>
             urls.some((url) => url.includes(`/assets/${name}-`) && url.endsWith('.wasm')),
           );
