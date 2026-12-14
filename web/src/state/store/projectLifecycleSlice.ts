@@ -537,7 +537,7 @@ export function createProjectLifecycleSlice(
           }
           const report = await client.importManuscripts(payload, options);
           if (!isLatest()) return false;
-          set({ recoveredDraft: null, treeLimit: 200, tutorialStep: null, pendingCombineFiles: null });
+          set({ recoveredDraft: null, treeLimit: 200, tutorialStep: null });
           if (!(await syncAfterProjectLoad(report, 1)) || !isLatest()) return false;
           announceImportedReport(report);
           return true;
@@ -692,15 +692,9 @@ export function createProjectLifecycleSlice(
       const label =
         options?.title?.trim() ||
         deps.i18n.tp('combine.incomingFiles', files.length, { count: files.length });
-      // Keep `pendingCombineFiles` intact until the combine import actually succeeds so
-      // cancelling the replace prompt or hitting an import failure preserves the user's file order.
-      return guardReplaceOrRun(label, async () => {
-        const ok = await importManuscriptsDirect(files, options);
-        if (ok) {
-          set({ pendingCombineFiles: null });
-        }
-        return ok;
-      });
+      // Publishing the new structure closes this batch through projectResetBasePatch.
+      // While its preview loads, pendingCombineFiles may already belong to the next batch.
+      return guardReplaceOrRun(label, () => importManuscriptsDirect(files, options));
     },
 
     appendManuscript: async (file: File, options?: AppendInput): Promise<boolean> => {

@@ -189,7 +189,7 @@ test.describe('Sliding Preview, Exclusion, Keep-with-Next, Auto-Split & Red Path
     // Red path 1: Uploading corrupt garbage as an EPUB shows an error toast & leaves the active book intact
     // (No unsaved edits on baseline, so replace runs immediately without modal friction.)
     await page.getByTestId('ribbon-tab-file').click();
-    await page.getByTestId('ribbon-input-epub').setInputFiles({
+    await page.getByTestId('input-import-file').setInputFiles({
       name: 'corrupt.epub',
       mimeType: 'application/epub+zip',
       buffer: Buffer.from('NOT-A-VALID-EPUB-OR-ZIP-PAYLOAD', 'utf8'),
@@ -201,7 +201,7 @@ test.describe('Sliding Preview, Exclusion, Keep-with-Next, Auto-Split & Red Path
 
     // Red path 1b: Cannot exclude the last remaining printed chapter in a 1-chapter book
     const singleChEpub = buildSampleEpub({ title: 'Sole Chapter', chapters: 1, paragraphsPerChapter: 3 });
-    await page.getByTestId('ribbon-input-epub').setInputFiles({
+    await page.getByTestId('input-import-file').setInputFiles({
       name: 'sole.epub',
       mimeType: 'application/epub+zip',
       buffer: singleChEpub,
@@ -227,7 +227,7 @@ test.describe('Sliding Preview, Exclusion, Keep-with-Next, Auto-Split & Red Path
       paragraphsPerChapter: 100,
     });
     await page.getByTestId('ribbon-tab-file').click();
-    await page.getByTestId('ribbon-input-epub').setInputFiles({
+    await page.getByTestId('input-import-file').setInputFiles({
       name: 'oversize.epub',
       mimeType: 'application/epub+zip',
       buffer: oversizeEpub,

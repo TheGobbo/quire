@@ -264,8 +264,8 @@ example top bar tabs over the title at narrow widths. Look at the screenshot for
 | `assets-dialog` | File | `ribbon-manage-assets` |
 | `assets-remove-inuse-confirm`, `assets-overwrite-confirm` | File | inside `assets-dialog` |
 | `tutorial-confirm-dialog` | File | `ribbon-tutorial-book` (book open) |
-| `replace-book-confirm` | File, top bar | `ribbon-import-epub`, `ribbon-import-pdf`, `ribbon-open-archive`, `ribbon-close-book`, or `btn-close-book-home` (unsaved book) |
-| `combine-import-dialog` (Combine Manuscripts) | File, landing | two or more files at once into `input-import-file` (landing) or `ribbon-input-epub` (behind `ribbon-import-epub`), or a drop |
+| `replace-book-confirm` | File, top bar | `ribbon-open-file`, `ribbon-close-book`, or `btn-close-book-home` (unsaved book) |
+| `combine-import-dialog` (Combine Manuscripts) | File, landing | two or more files at once into `input-import-file` (landing or `ribbon-open-file`), or a drop |
 | `welcome-format-guide` | landing (first visit) | `welcome-format-guide-toggle` |
 | `replace-source-dialog` | File | `ribbon-replace-source` |
 | `preset-dialog` (Style & Imposition Presets) | File | `ribbon-style-presets` |

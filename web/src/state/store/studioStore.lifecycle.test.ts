@@ -3007,6 +3007,33 @@ describe('createStudioStore (a pick made while a book opens or switches keeps it
     ["the first chapter's preview", 'previewChapterSvg', (args) => args[1] === 1],
   ];
 
+  it.each(LOAD_STEPS)('keeps a new Combine batch opened while %s is pending', async (_, key, matches) => {
+    const client = createMockClient();
+    const handle = createStudioStore({
+      createClient: async () => client,
+      localStorage: null,
+      sessionStorage: null,
+    });
+    const { store } = handle;
+    try {
+      await store.getState().connectClient();
+      const hold = holdFirstReply(client, key, matches);
+      const first = [makeFile('a.epub', EPUB_BYTES), makeFile('b.epub', EPUB_BYTES)];
+      const next = [makeFile('c.epub', EPUB_BYTES), makeFile('d.epub', EPUB_BYTES)];
+      store.getState().openCombineImport(first);
+      const importing = store.getState().importManuscripts(first);
+      await hold.entered;
+      expect(store.getState().pendingCombineFiles).toBeNull();
+      store.getState().openCombineImport(next);
+      const batch = store.getState().pendingCombineFiles;
+      hold.release();
+      expect(await importing).toBe(true);
+      expect(store.getState().pendingCombineFiles).toBe(batch);
+    } finally {
+      handle.dispose();
+    }
+  });
+
   const openCases = OPEN_PATHS.flatMap((path) =>
     [
       ...(path.startsDraft ? [['the new draft', 'startNewDoc', () => true] as const] : []),

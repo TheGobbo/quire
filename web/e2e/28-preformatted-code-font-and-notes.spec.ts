@@ -171,7 +171,7 @@ test.describe('Book Options code font', () => {
 
     // A PDF project cannot typeset, so Book Options and its code font stay out of reach.
     await page.getByTestId('ribbon-tab-file').click();
-    await page.getByTestId('ribbon-input-pdf').setInputFiles({
+    await page.getByTestId('input-import-file').setInputFiles({
       name: 'scan.pdf',
       mimeType: 'application/pdf',
       buffer: buildSamplePdf({ pages: 8 }),

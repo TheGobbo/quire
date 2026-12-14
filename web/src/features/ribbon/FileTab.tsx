@@ -2,117 +2,42 @@ import {
   Assets,
   BookMarked,
   FileDown,
-  FileText,
   FolderOpen,
   GraduationCap,
   Package,
   Replace,
   Save,
   SlidersHorizontal,
-  Upload,
   X,
 } from '@/ui/icons';
-import { type RefObject } from 'react';
 import styles from '@/components/studio.module.css';
 import { useI18n } from '@/i18n';
 import { MANUSCRIPT_ACCEPT } from '@/state/store/helpers';
-import { useStudioShallow } from '@/state/studioStore';
+import { useStudioSelector, useStudioShallow } from '@/state/studioStore';
 import { QButton, QToolbar, QToolbarGroup, QToolbarSeparator } from '@/ui';
 import { ribbonCmdProps } from './ribbonLabels';
 
-export interface FileImportRefs {
-  epub: RefObject<HTMLInputElement | null>;
-  pdf: RefObject<HTMLInputElement | null>;
-  archive: RefObject<HTMLInputElement | null>;
-}
-
-/**
- * Hidden file pickers mounted in the shell (`phone/spec.md` §2.19) so closing a phone tab sheet
- * while the OS file dialog is open never unmounts the input or drops the pick.
- */
-export function FileImportInputs({
-  epubRef,
-  pdfRef,
-  archiveRef,
-}: {
-  epubRef: RefObject<HTMLInputElement | null>;
-  pdfRef: RefObject<HTMLInputElement | null>;
-  archiveRef: RefObject<HTMLInputElement | null>;
-}) {
+export function AppendManuscriptInput() {
   const { t } = useI18n();
-  const { importDroppedFile, importDroppedFiles, appendManuscript, loadArchive } = useStudioShallow(
-    (s) => ({
-      importDroppedFile: s.importDroppedFile,
-      importDroppedFiles: s.importDroppedFiles,
-      appendManuscript: s.appendManuscript,
-      loadArchive: s.loadArchive,
-    }),
-  );
-
+  const appendManuscript = useStudioSelector((s) => s.appendManuscript);
   return (
-    <>
-      <input
-        ref={epubRef}
-        type="file"
-        accept={MANUSCRIPT_ACCEPT}
-        multiple
-        tabIndex={-1}
-        aria-label={t('file.importEpub')}
-        className="q-sr-only"
-        data-testid="ribbon-input-epub"
-        onChange={(e) => {
-          if (e.target.files && e.target.files.length > 0) {
-            void importDroppedFiles(e.target.files);
-          }
-          e.target.value = '';
-        }}
-      />
-      <input
-        type="file"
-        accept={MANUSCRIPT_ACCEPT}
-        tabIndex={-1}
-        aria-label={t('file.appendManuscript')}
-        className="q-sr-only"
-        data-testid="ribbon-input-append"
-        onChange={(e) => {
-          const f = e.target.files?.[0];
-          if (f) void appendManuscript(f);
-          e.target.value = '';
-        }}
-      />
-      <input
-        ref={pdfRef}
-        type="file"
-        accept=".pdf,application/pdf"
-        tabIndex={-1}
-        aria-label={t('file.importPdf')}
-        className="q-sr-only"
-        data-testid="ribbon-input-pdf"
-        onChange={(e) => {
-          const f = e.target.files?.[0];
-          if (f) void importDroppedFile(f);
-          e.target.value = '';
-        }}
-      />
-      <input
-        ref={archiveRef}
-        type="file"
-        accept=".quire,application/octet-stream"
-        tabIndex={-1}
-        aria-label={t('file.openArchive')}
-        className="q-sr-only"
-        data-testid="ribbon-input-archive"
-        onChange={(e) => {
-          const f = e.target.files?.[0];
-          if (f) void loadArchive(f);
-          e.target.value = '';
-        }}
-      />
-    </>
+    <input
+      type="file"
+      accept={MANUSCRIPT_ACCEPT}
+      tabIndex={-1}
+      aria-label={t('file.appendManuscript')}
+      className="q-sr-only"
+      data-testid="ribbon-input-append"
+      onChange={(e) => {
+        const f = e.target.files?.[0];
+        if (f) void appendManuscript(f);
+        e.target.value = '';
+      }}
+    />
   );
 }
 
-export function FileTab({ importRefs }: { importRefs: FileImportRefs }) {
+export function FileTab({ onOpen }: { onOpen: () => void }) {
   const { locale, t, tp } = useI18n();
   const cmdLabel = (label: string) => ribbonCmdProps(label, locale, styles.ribbonBtnWide);
   const {
@@ -154,30 +79,14 @@ export function FileTab({ importRefs }: { importRefs: FileImportRefs }) {
       scrollLeftLabel={t('ribbon.scrollLeft')}
       scrollRightLabel={t('ribbon.scrollRight')}
     >
-      <QToolbarGroup label={t('file.group.open')}>
-        <QButton
-          variant="ribbon"
-          icon={<Upload />}
-          title={t('tip.importEpub')}
-          testId="ribbon-import-epub"
-          onClick={() => importRefs.epub.current?.click()}
-          {...cmdLabel(t('file.importEpub'))}
-        />
-        <QButton
-          variant="ribbon"
-          icon={<FileText />}
-          title={t('tip.importPdf')}
-          testId="ribbon-import-pdf"
-          onClick={() => importRefs.pdf.current?.click()}
-          {...cmdLabel(t('file.importPdf'))}
-        />
+      <QToolbarGroup label={t('file.group.start')}>
         <QButton
           variant="ribbon"
           icon={<FolderOpen />}
-          title={t('tip.openArchive')}
-          testId="ribbon-open-archive"
-          onClick={() => importRefs.archive.current?.click()}
-          {...cmdLabel(t('file.openArchive'))}
+          title={t('tip.openFile')}
+          testId="ribbon-open-file"
+          onClick={onOpen}
+          {...cmdLabel(t('file.openFile'))}
         />
         <QButton
           variant="ribbon"

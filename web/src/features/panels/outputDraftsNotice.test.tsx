@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { act, createRef, type ReactNode } from 'react';
+import { act, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import ts from 'typescript';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -140,7 +140,7 @@ const SURFACES: Record<string, Surface> = {
   'Signatures map: one signature PDF': signaturesMapDownload('sig-dialog-download-1'),
   'Signatures map: all signatures ZIP': signaturesMapDownload('btn-download-all-sigs-zip'),
   '.quire export': async ({ render, byTestId }, withDraft) => {
-    render(<FileTab importRefs={{ epub: createRef(), pdf: createRef(), archive: createRef() }} />);
+    render(<FileTab onOpen={vi.fn()} />);
     const tip = byTestId('ribbon-export-archive')?.getAttribute('data-q-tip') ?? '';
     if (withDraft) expect(tip).toContain(NOTE);
     else expect(tip).not.toContain(NOTE);

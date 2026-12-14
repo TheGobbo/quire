@@ -1,8 +1,8 @@
 import { type ReactNode, useRef } from 'react';
 import '@/styles/endpaper.css';
 import { resolveShelfUsage } from '@/client/shelf';
+import { BookFileInput } from '@/features/BookFileInput';
 import { useI18n } from '@/i18n';
-import { IMPORT_ACCEPT } from '@/state/store/helpers';
 import { useStudioShallow } from '@/state/studioStore';
 import { QButton } from '@/ui';
 import { BookMarked, GraduationCap, TriangleAlert } from '@/ui/icons';
@@ -25,7 +25,6 @@ export function StudioLanding({ fileDragActive }: { fileDragActive: boolean }) {
     shelfUsage,
     recoveredDraft,
     tutorialProgress,
-    importDroppedFiles,
     setBookshelfOpen,
     requestTutorial,
   } = useStudioShallow((s) => ({
@@ -34,7 +33,6 @@ export function StudioLanding({ fileDragActive }: { fileDragActive: boolean }) {
     shelfUsage: s.shelfUsage,
     recoveredDraft: s.recoveredDraft,
     tutorialProgress: s.tutorialProgress,
-    importDroppedFiles: s.importDroppedFiles,
     setBookshelfOpen: s.setBookshelfOpen,
     requestTutorial: s.requestTutorial,
   }));
@@ -135,21 +133,7 @@ export function StudioLanding({ fileDragActive }: { fileDragActive: boolean }) {
           )}
         </div>
       </div>
-      <input
-        ref={pickerRef}
-        type="file"
-        multiple
-        accept={IMPORT_ACCEPT}
-        tabIndex={-1}
-        aria-label={t('canvas.importCardTitle')}
-        className="q-sr-only"
-        data-testid="input-import-file"
-        onChange={(e) => {
-          const files = e.target.files;
-          if (files && files.length > 0) void importDroppedFiles(files);
-          e.target.value = '';
-        }}
-      />
+      <BookFileInput ref={pickerRef} />
     </main>
   );
 }
