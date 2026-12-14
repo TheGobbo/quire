@@ -7,6 +7,8 @@
   const COPY = {
     en: {
       title: 'Page not found | Quire',
+      themeAria: 'Switch light / dark theme',
+      languageAria: 'Language',
       heading: 'This page isn\u2019t in the binding.',
       body: 'The link you followed doesn\u2019t exist on this site.',
       navAria: 'Recovery',
@@ -17,6 +19,8 @@
     },
     'pt-BR': {
       title: 'P\u00e1gina n\u00e3o encontrada | Quire',
+      themeAria: 'Alternar tema claro / escuro',
+      languageAria: 'Idioma',
       heading: 'Esta p\u00e1gina n\u00e3o est\u00e1 na encaderna\u00e7\u00e3o.',
       body: 'O link que voc\u00ea seguiu n\u00e3o existe neste site.',
       navAria: 'Navega\u00e7\u00e3o de recupera\u00e7\u00e3o',
@@ -27,6 +31,8 @@
     },
     es: {
       title: 'P\u00e1gina no encontrada | Quire',
+      themeAria: 'Cambiar tema claro / oscuro',
+      languageAria: 'Idioma',
       heading: 'Esta p\u00e1gina no est\u00e1 en la encuadernaci\u00f3n.',
       body: 'El enlace que seguiste no existe en este sitio.',
       navAria: 'Navegaci\u00f3n de recuperaci\u00f3n',
@@ -37,6 +43,8 @@
     },
     fr: {
       title: 'Page introuvable | Quire',
+      themeAria: 'Basculer th\u00e8me clair / sombre',
+      languageAria: 'Langue',
       heading: 'Cette page ne figure pas dans la reliure.',
       body: 'Le lien que vous avez suivi n\u2019existe pas sur ce site.',
       navAria: 'Navigation de secours',
@@ -47,6 +55,8 @@
     },
     de: {
       title: 'Seite nicht gefunden | Quire',
+      themeAria: 'Helles / dunkles Design wechseln',
+      languageAria: 'Sprache',
       heading: 'Diese Seite fehlt in der Bindung.',
       body: 'Der ge\u00f6ffnete Link existiert auf dieser Website nicht.',
       navAria: 'Wiederherstellungsnavigation',
@@ -103,4 +113,23 @@
     overview.setAttribute('href', copy.overviewHref);
   }
   if (download) download.textContent = copy.download;
+
+  const themeLabel = document.querySelector('.masthead-cta label.theme');
+  const themeInput = document.getElementById('theme');
+  if (themeLabel) themeLabel.setAttribute('title', copy.themeAria);
+  if (themeInput) themeInput.setAttribute('aria-label', copy.themeAria);
+
+  const langSummary = document.querySelector('.lang-menu > summary');
+  if (langSummary) {
+    langSummary.setAttribute('title', copy.languageAria);
+    langSummary.setAttribute('aria-label', copy.languageAria);
+  }
+
+  document.querySelectorAll('.lang-list a[data-locale]').forEach((link) => {
+    if (link.getAttribute('data-locale') === locale) {
+      link.setAttribute('aria-current', 'page');
+    } else {
+      link.removeAttribute('aria-current');
+    }
+  });
 })();

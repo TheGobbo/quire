@@ -200,6 +200,7 @@ export function ExportManuscriptDialog() {
               variant="secondary"
               size="sm"
               disabled={submitting}
+              dialogDismiss
               testId="export-manuscript-close"
               onClick={() => {
                 if (!submitting) requestClose();

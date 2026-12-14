@@ -1501,6 +1501,11 @@
   gap: 4px;
   font-size: var(--q-text-xs);
   color: var(--q-ink-secondary);
+  overflow-wrap: anywhere;
+}
+
+.preflightList li {
+  overflow-wrap: anywhere;
 }
 
 .preflightMore {

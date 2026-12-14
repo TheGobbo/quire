@@ -11,7 +11,7 @@ import {
   makeFile,
   type ReplyQueue,
 } from './testHarness';
-import type { StudioStore } from './types';
+import type { StudioStore, SliceSet } from './types';
 
 /*
  * Once the user has picked a chapter or a book, work started before that pick never changes which
@@ -50,17 +50,25 @@ const FIXTURE_TREE = ALL_FIXTURE_IDS.map((id) => ({
 const FIXTURE_BOILERPLATE = [
   { node_id: 3, title: 'Chapter 3', kind: 'chapter' as const, word_count: 20, reason: 'copyright' },
 ];
+const EMPTY_SET = new Set<number>();
 const DEFAULT_FIXTURE_REPORT = buildFixtureReport(BOOKS);
 const FIXTURE_EPUB_FILE = makeFile('book.epub', EPUB_BYTES);
 const NOOP_DOWNLOAD = () => {};
 
-function buildFixtureReport(books: Record<number, number[]>): StructureReport {
+function buildFixtureReport(
+  books: Record<number, number[]>,
+  deletedNodes: ReadonlySet<number> = EMPTY_SET,
+): StructureReport {
+  const tree =
+    deletedNodes.size === 0
+      ? FIXTURE_TREE
+      : FIXTURE_TREE.filter((n) => !deletedNodes.has(n.id));
   return makeEpubReport({
-    total_nodes: ALL_FIXTURE_IDS.length,
-    chapter_count: ALL_FIXTURE_IDS.length,
+    total_nodes: tree.length,
+    chapter_count: tree.length,
     undo_depth: 3,
     redo_depth: 1,
-    tree: FIXTURE_TREE,
+    tree,
     volumes: Object.entries(books).map(([vol, nodeIds]) => ({
       ...BASE_FIXTURE_REPORT.volumes[0],
       volume_id: Number(vol),
@@ -73,8 +81,13 @@ function buildFixtureReport(books: Record<number, number[]>): StructureReport {
   });
 }
 
-function fixtureReport(books: Record<number, number[]> = BOOKS): StructureReport {
-  return books === BOOKS ? DEFAULT_FIXTURE_REPORT : buildFixtureReport(books);
+function fixtureReport(
+  books: Record<number, number[]> = BOOKS,
+  deletedNodes: ReadonlySet<number> = EMPTY_SET,
+): StructureReport {
+  return books === BOOKS && deletedNodes.size === 0
+    ? DEFAULT_FIXTURE_REPORT
+    : buildFixtureReport(books, deletedNodes);
 }
 
 const CHAPTER_BLOCKS_CACHE = new Map<number, ChapterView['blocks']>();
@@ -107,10 +120,16 @@ function readFixtureChapter(nodeId: number, offset = 0, limit = 80): ChapterView
 
 /**
  * The books as the engine holds them, numbered by their place in the list as the core numbers them:
- * new splits, a book emptied by an exclusion and an undo each renumber them.
+ * new splits, a book emptied by an exclusion or merge, undo, and redo each renumber them.
  */
+interface EngineSnapshot {
+  books: Record<number, number[]>;
+  deleted: Set<number>;
+}
 let engineBooks: Record<number, number[]> = BOOKS;
-let engineUndo: Array<Record<number, number[]>> = [];
+let engineDeleted: Set<number> = new Set();
+let engineUndo: EngineSnapshot[] = [];
+let engineRedo: EngineSnapshot[] = [];
 const renumbered = (lists: number[][]) =>
   Object.fromEntries(lists.filter((ids) => ids.length > 0).map((ids, i) => [i + 1, ids]));
 
@@ -118,21 +137,69 @@ const FIXTURE_IMAGE_DIAGNOSTIC = [makeTestImageDiagnostic()];
 
 function fixtureClient() {
   engineBooks = BOOKS;
+  engineDeleted = new Set();
   engineUndo = [];
+  engineRedo = [];
+  const snapshotEngine = (): EngineSnapshot => ({
+    books: engineBooks,
+    deleted: new Set(engineDeleted),
+  });
   const defaults = createMockClient(undefined, { spy: false });
   return createMockClient(
     {
       undo: async () => {
-        engineBooks = engineUndo.pop() ?? engineBooks;
+        const prev = engineUndo.pop();
+        if (prev) {
+          engineRedo.push(snapshotEngine());
+          engineBooks = prev.books;
+          engineDeleted = prev.deleted;
+        }
         return defaults.undo();
+      },
+      redo: async () => {
+        const next = engineRedo.pop();
+        if (next) {
+          engineUndo.push(snapshotEngine());
+          engineBooks = next.books;
+          engineDeleted = next.deleted;
+        }
+        return defaults.redo();
       },
       importManuscript: async () => fixtureReport(),
       appendManuscript: async () => fixtureReport(),
-      inspectStructure: async () => fixtureReport(engineBooks),
+      applyReplaceManuscript: async () => fixtureReport(engineBooks, engineDeleted),
+      inspectStructure: async () => fixtureReport(engineBooks, engineDeleted),
       setPhysicalSplits: async (specs: Array<{ node_ids: number[] }>) => {
-        engineUndo.push(engineBooks);
+        engineUndo.push(snapshotEngine());
+        engineRedo = [];
         engineBooks = renumbered(specs.map((spec) => spec.node_ids));
-        return fixtureReport(engineBooks).volumes;
+        return fixtureReport(engineBooks, engineDeleted).volumes;
+      },
+      mergeLiteraryWithPrevious: async (nodeId: number) => {
+        engineUndo.push(snapshotEngine());
+        engineRedo = [];
+        const visibleIds = ALL_FIXTURE_IDS.filter((id) => !engineDeleted.has(id));
+        const pos = visibleIds.indexOf(nodeId);
+        const targetId = pos > 0 ? visibleIds[pos - 1]! : nodeId - 1;
+        const prevEntries = Object.entries(engineBooks);
+        const beforeCount = prevEntries.length;
+        let removedVol: number | undefined;
+        const nextLists: number[][] = [];
+        for (const [vol, ids] of prevEntries) {
+          const filtered = ids.filter((id) => id !== nodeId);
+          if (filtered.length === 0) removedVol = Number(vol);
+          else nextLists.push(filtered);
+        }
+        engineDeleted = new Set(engineDeleted);
+        engineDeleted.add(nodeId);
+        engineBooks = renumbered(nextLists);
+        return {
+          merged_node_id: nodeId,
+          target_node_id: targetId,
+          ...(removedVol !== undefined && Object.keys(engineBooks).length < beforeCount
+            ? { removed_volume_id: removedVol }
+            : {}),
+        };
       },
       readChapter: async (nodeId: number, offset?: number, limit?: number) =>
         readFixtureChapter(nodeId, offset, limit),
@@ -159,7 +226,8 @@ function fixtureClient() {
       }),
       setNodeExcluded: async (nodeId: number, exclude: boolean) => {
         if (exclude) {
-          engineUndo.push(engineBooks);
+          engineUndo.push(snapshotEngine());
+          engineRedo = [];
           engineBooks = renumbered(
             Object.values(engineBooks).map((ids) => ids.filter((id) => id !== nodeId)),
           );
@@ -381,15 +449,37 @@ const WORKS: Work[] = [
     run: (s) => s.undo(),
   },
   {
+    name: 'redoing a book split',
+    covers: ['editorSlice.ts:runHistoryStep', ...refreshCovers],
+    before: async (store, queue) => {
+      void store.getState().splitVolumeAtNode(2);
+      await queue.drain();
+      void store.getState().undo();
+      await queue.drain();
+    },
+    run: (s) => s.redo(),
+  },
+  {
     name: 'merging a chapter with the previous one',
     covers: ['structureSlice.ts:changeChapterBoundary', ...refreshCovers],
-    selects: { node: 1, opensText: true },
     run: (s) => s.mergeNodeWithPrevious(2),
+  },
+  {
+    name: 'merging the only chapter of a book with the previous one',
+    covers: ['structureSlice.ts:changeChapterBoundary', ...refreshCovers],
+    before: async (store, queue) => {
+      void store.getState().setPhysicalSplits([
+        { title: 'Book 1', node_ids: [1, 2, 3] },
+        { title: 'Book 2', node_ids: [4] },
+        { title: 'Book 3', node_ids: [5] },
+      ]);
+      await queue.drain();
+    },
+    run: (s) => s.mergeNodeWithPrevious(4),
   },
   {
     name: 'splitting a chapter at a heading',
     covers: ['structureSlice.ts:changeChapterBoundary', ...refreshCovers],
-    selects: { node: CREATED_NODE, opensText: true },
     run: (s) => s.splitChapterAtHeading(2, 1),
   },
   {
@@ -403,10 +493,7 @@ const WORKS: Work[] = [
   },
   {
     name: 'ungrouping',
-    covers: [
-      'structureSlice.ts:ungroupLiterary',
-      'projectLifecycleSlice.ts:refreshStructureAndSettings',
-    ],
+    covers: ['projectLifecycleSlice.ts:refreshStructureAndSettings'],
     run: (s) => s.ungroupLiterary(CREATED_NODE),
   },
   {
@@ -418,6 +505,16 @@ const WORKS: Work[] = [
     name: 'applying a preset',
     covers: refreshCovers,
     run: (s) => s.applyPreset('{"schema_version":1}'),
+  },
+  {
+    name: 'replacing the manuscript source',
+    covers: refreshCovers,
+    run: (s) =>
+      s.applyReplaceManuscript({
+        stage_id: 'replace-1',
+        expected_state_version: 0,
+        source_digest: 'a'.repeat(64),
+      }),
   },
   {
     name: 'paging the preview',
@@ -625,12 +722,8 @@ describe('a pick made while earlier work is pending keeps what the screen shows'
   });
 });
 
-/** Writers that set the selection before any await, so no pick can come between. */
-const SYNCHRONOUS = [
-  'createStudioStore.ts:createStudioStore',
-  'projectLifecycleSlice.ts:projectResetBasePatch',
-  'projectLifecycleSlice.ts:resetWorkspaceState',
-];
+/** Callers that update the selection synchronously before any await, so no pick can come between. */
+const SYNCHRONOUS = ['projectLifecycleSlice.ts:resetWorkspaceState'];
 
 const SELECTION_FIELDS = new Set([
   'selectedNodeId',
@@ -639,52 +732,67 @@ const SELECTION_FIELDS = new Set([
   'activeVolumeId',
 ]);
 
-/**
- * Names each store function that writes a selection field as `file:function`, by the outermost
- * named function inside the module's factory, so a helper closure counts as its action.
- */
-function selectionWriters(): string[] {
+const SELECTION_WRITE_VERBS = new Set(['pick', 'showForPick', 'refreshInPlace']);
+
+function storeSourceFiles(): Array<{ file: string; source: ts.SourceFile }> {
   const dir = new URL('./', import.meta.url);
   const files = readdirSync(dir).filter(
     (f) => f.endsWith('.ts') && !f.endsWith('.test.ts') && !f.startsWith('test'),
   );
-  const writers = new Set<string>();
-  for (const file of files) {
-    const source = ts.createSourceFile(
+  return files.map((file) => ({
+    file,
+    source: ts.createSourceFile(
       file,
       readFileSync(new URL(file, dir), 'utf8'),
       ts.ScriptTarget.Latest,
       true,
-    );
-    const functionName = (fn: ts.Node): string | null => {
-      if ((ts.isFunctionDeclaration(fn) || ts.isMethodDeclaration(fn)) && fn.name) {
-        return fn.name.getText(source);
-      }
-      const parent = fn.parent;
-      if (parent && (ts.isVariableDeclaration(parent) || ts.isPropertyAssignment(parent))) {
-        return parent.name.getText(source);
-      }
-      return null;
-    };
-    const writerOf = (node: ts.Node): string => {
-      const named: string[] = [];
-      for (let up = node.parent; up; up = up.parent) {
-        if (ts.isFunctionLike(up)) {
-          const name = functionName(up);
-          if (name) named.push(name);
-        }
-      }
-      // The outermost name is the module's factory when the write sits inside one.
-      const factory = named.length > 0 && /^create/.test(named[named.length - 1]);
-      const inFactory = factory ? named.slice(0, -1) : named;
-      return inFactory[inFactory.length - 1] ?? named[named.length - 1] ?? '<module>';
-    };
+    ),
+  }));
+}
+
+function enclosingActionName(node: ts.Node, source: ts.SourceFile): string {
+  const functionName = (fn: ts.Node): string | null => {
+    if ((ts.isFunctionDeclaration(fn) || ts.isMethodDeclaration(fn)) && fn.name) {
+      return fn.name.getText(source);
+    }
+    const parent = fn.parent;
+    if (parent && (ts.isVariableDeclaration(parent) || ts.isPropertyAssignment(parent))) {
+      return parent.name.getText(source);
+    }
+    return null;
+  };
+  const named: string[] = [];
+  for (let up = node.parent; up; up = up.parent) {
+    if (ts.isFunctionLike(up)) {
+      const name = functionName(up);
+      if (name) named.push(name);
+    }
+  }
+  const factory = named.length > 0 && /^create/.test(named[named.length - 1]);
+  const inFactory = factory ? named.slice(0, -1) : named;
+  return inFactory[inFactory.length - 1] ?? named[named.length - 1] ?? '<module>';
+}
+
+/**
+ * Every store file that directly writes a selection field (`selectedNodeId`, `activeChapter`,
+ * `chapterPreview`, `activeVolumeId`) via object literal, shorthand property, or property assignment.
+ */
+function directSelectionFieldWriters(): string[] {
+  const writers = new Set<string>();
+  for (const { file, source } of storeSourceFiles()) {
     const visit = (node: ts.Node) => {
       if (
         (ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node)) &&
         SELECTION_FIELDS.has(node.name.getText(source))
       ) {
-        writers.add(`${file}:${writerOf(node)}`);
+        writers.add(`${file}:${enclosingActionName(node, source)}`);
+      } else if (
+        ts.isBinaryExpression(node) &&
+        node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+        ts.isPropertyAccessExpression(node.left) &&
+        SELECTION_FIELDS.has(node.left.name.getText(source))
+      ) {
+        writers.add(`${file}:${enclosingActionName(node, source)}`);
       }
       ts.forEachChild(node, visit);
     };
@@ -693,10 +801,58 @@ function selectionWriters(): string[] {
   return [...writers].sort();
 }
 
-describe('every store writer of the selection is swept', () => {
-  it('lists each writer under a work above or as writing before any await', () => {
+/**
+ * Every store function that calls one of `selection.ts`'s three write verbs (`pick`,
+ * `showForPick`, `refreshInPlace`).
+ */
+function selectionVerbCallers(): string[] {
+  const callers = new Set<string>();
+  for (const { file, source } of storeSourceFiles()) {
+    if (file === 'selection.ts') continue;
+    const visit = (node: ts.Node) => {
+      if (
+        ts.isCallExpression(node) &&
+        ts.isPropertyAccessExpression(node.expression) &&
+        node.expression.expression.getText(source) === 'selection' &&
+        SELECTION_WRITE_VERBS.has(node.expression.name.getText(source))
+      ) {
+        callers.add(`${file}:${enclosingActionName(node, source)}`);
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(source);
+  }
+  return [...callers].sort();
+}
+
+// Compile-time check: SliceSet must reject direct writes to every selection key.
+export function _assertSliceSetRejectsSelectionKeys(set: SliceSet) {
+  // @ts-expect-error selectedNodeId is owned exclusively by selection.ts
+  set({ selectedNodeId: 1 });
+  // @ts-expect-error activeChapter is owned exclusively by selection.ts
+  set({ activeChapter: null });
+  // @ts-expect-error chapterPreview is owned exclusively by selection.ts
+  set({ chapterPreview: null });
+  // @ts-expect-error activeVolumeId is owned exclusively by selection.ts
+  set({ activeVolumeId: 2 });
+}
+
+describe('selection state has one type-enforced writer and every caller is swept', () => {
+  it('allows only selection.ts to write any of the four selection fields directly', () => {
+    const writers = directSelectionFieldWriters();
+    expect(writers.length).toBeGreaterThan(0);
+    expect(writers.every((w) => w.startsWith('selection.ts:'))).toBe(true);
+    expect(writers).toEqual([
+      'selection.ts:<module>',
+      'selection.ts:pick',
+      'selection.ts:refreshInPlace',
+      'selection.ts:showForPick',
+    ]);
+  });
+
+  it('lists each caller of selection write verbs under a work above or as synchronous', () => {
     const covered = new Set([...SYNCHRONOUS, ...WORKS.flatMap((w) => w.covers)]);
-    expect(selectionWriters()).toEqual([...covered].sort());
+    expect(selectionVerbCallers()).toEqual([...covered].sort());
   });
 });
 
@@ -736,6 +892,7 @@ describe('a book picked while the books are being renumbered', () => {
     await queue.settle();
     while (!finished) {
       expect(s().activeVolumeId).toBe(1);
+      expect(s().pendingVolumeId).toBe(2);
       expect(s().selectedNodeId).toBe(LONG_CHAPTER);
       expect(chaptersAsked(queue, callsAtPick)).not.toContain(4);
       if (!(await queue.step())) break;
@@ -743,6 +900,7 @@ describe('a book picked while the books are being renumbered', () => {
     await queue.drain();
     await done;
     await picked;
+    expect(s().pendingVolumeId).toBeNull();
     expect(view(s())).toEqual({ book: 3, holds: [4, 5], tree: 4, text: 4, spread: 4 });
     handle.dispose();
   });
@@ -754,9 +912,12 @@ describe('a book picked while the books are being renumbered', () => {
     await queue.settle();
     const callsAtPick = queue.calls.length;
     const first = s().selectVolume(2);
+    expect(s().pendingVolumeId).toBe(2);
     const second = s().selectVolume(1);
+    expect(s().pendingVolumeId).toBe(1);
     await queue.drain();
     await Promise.all([done, first, second]);
+    expect(s().pendingVolumeId).toBeNull();
     expect(view(s())).toEqual({ book: 1, holds: [1], tree: 1, text: 1, spread: 1 });
     expect(chaptersAsked(queue, callsAtPick)).not.toContain(4);
     handle.dispose();
@@ -768,9 +929,12 @@ describe('a book picked while the books are being renumbered', () => {
     const done = split.run(s());
     await queue.settle();
     const book = s().selectVolume(2);
+    expect(s().pendingVolumeId).toBe(2);
     const chapter = s().selectNode(3);
+    expect(s().pendingVolumeId).toBeNull();
     await queue.drain();
     await Promise.all([done, book, chapter]);
+    expect(s().pendingVolumeId).toBeNull();
     expect(view(s())).toEqual({ book: 1, holds: [1], tree: 3, text: 3, spread: 3 });
     handle.dispose();
   });
@@ -782,8 +946,10 @@ describe('a book picked while the books are being renumbered', () => {
     const done = work.run(s());
     await queue.settle();
     const picked = s().selectVolume(2);
+    expect(s().pendingVolumeId).toBe(2);
     await queue.drain();
     await Promise.all([done, picked]);
+    expect(s().pendingVolumeId).toBeNull();
     expect(view(s())).toEqual({ book: 1, holds: [1, 2, 3], tree: 1, text: 1, spread: 1 });
     handle.dispose();
   });
@@ -794,11 +960,137 @@ describe('a book picked while the books are being renumbered', () => {
     const done = split.run(s());
     await queue.settle();
     const picked = s().selectVolume(2);
+    expect(s().pendingVolumeId).toBe(2);
     const loaded = s().importManuscript(makeFile('other.epub', EPUB_BYTES));
     await queue.drain();
     await Promise.all([done, picked, loaded]);
+    expect(s().pendingVolumeId).toBeNull();
     expect(s().activeVolumeId).toBe(1);
     expect(s().selectedNodeId).toBe(1);
+    handle.dispose();
+  });
+
+  it('holds book picks during applyPreset and applyReplaceManuscript with pendingVolumeId', async () => {
+    for (const workName of ['applying a preset', 'replacing the manuscript source']) {
+      const work = WORKS.find((w) => w.name === workName)!;
+      const { handle, store, queue } = await openFixtureBook(work);
+      const s = () => store.getState();
+      let finished = false;
+      const done = Promise.resolve(work.run(s())).then(() => {
+        finished = true;
+      });
+      await queue.settle();
+      const picked = s().selectVolume(2);
+      expect(s().pendingVolumeId).toBe(2);
+      expect(s().activeVolumeId).toBe(1);
+      while (!finished) {
+        expect(s().activeVolumeId).toBe(1);
+        expect(s().pendingVolumeId).toBe(2);
+        if (!(await queue.step())) break;
+      }
+      await queue.drain();
+      await Promise.all([done, picked]);
+      expect(s().pendingVolumeId).toBeNull();
+      expect(view(s())).toEqual({ book: 2, holds: [4, 5], tree: 4, text: 4, spread: 4 });
+      handle.dispose();
+    }
+  });
+
+  it('follows the open book across renumbering when an earlier book is emptied', async () => {
+    const mergeEmpty = WORKS.find(
+      (w) => w.name === 'merging the only chapter of a book with the previous one',
+    )!;
+    const { handle, store, queue } = await openFixtureBook(mergeEmpty);
+    const s = () => store.getState();
+    // Open Book 3 ([5]) before Book 2 ([4]) is emptied by merging chapter 4 into chapter 3.
+    const open3 = s().selectVolume(3);
+    await queue.drain();
+    await open3;
+    expect(s().activeVolumeId).toBe(3);
+
+    const done = mergeEmpty.run(s());
+    await queue.drain();
+    await done;
+    // Book 3 ([5]) renumbered to Book 2 and stayed open instead of snapping back to Book 1.
+    expect(s().activeVolumeId).toBe(2);
+    expect(engineBooks[s().activeVolumeId]).toEqual([5]);
+    handle.dispose();
+  });
+
+  it('falls back to the merge target when the selected merged chapter disappears', async () => {
+    const mergeWork = WORKS.find((w) => w.name === 'merging a chapter with the previous one')!;
+    const { handle, store, queue } = await openFixtureBook(mergeWork);
+    const s = () => store.getState();
+    // Select Chapter 3, then merge Chapter 3 into Chapter 2: fallback must be Chapter 2, not Book 1's first_node (1).
+    const pick3 = s().selectNode(3, true);
+    await queue.drain();
+    await pick3;
+    expect(s().selectedNodeId).toBe(3);
+
+    const merged = s().mergeNodeWithPrevious(3);
+    await queue.drain();
+    await merged;
+    expect(s().selectedNodeId).toBe(2);
+    expect(s().activeChapter?.node_id).toBe(2);
+    handle.dispose();
+  });
+
+  it('clears the previous book preview when an evicted cached compile is dropped after a mid-switch chapter pick', async () => {
+    let book2Compiled = true;
+    const baseClient = fixtureClient();
+    const baseGetSettings = baseClient.getVolumeSettings;
+    baseClient.getVolumeSettings = async (volId: number) => {
+      const settings = await baseGetSettings(volId);
+      return {
+        ...settings,
+        volume_id: volId,
+        compiled_signature_plan: volId === 2 && book2Compiled ? BASE_SIGNATURE_PLAN : null,
+      };
+    };
+    const handle = createStudioStore({
+      createClient: async () => baseClient,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: NOOP_DOWNLOAD,
+    });
+    const { store } = handle;
+    const s = () => store.getState();
+    await s().connectClient();
+    await s().importManuscript(FIXTURE_EPUB_FILE);
+    // Compile Book 2 so it enters the client-side compiled volume cache, then switch back to Book 1.
+    await s().selectVolume(2);
+    await s().compileActiveVolume();
+    await s().selectVolume(1);
+    expect(s().chapterPreview?.node_id).toBe(1);
+
+    // Simulate the engine evicting Book 2's compiled artifact while it is still in compiledByVol.
+    book2Compiled = false;
+    const queue = createReplyQueue(baseClient);
+    const switching = s().selectVolume(2);
+    await queue.settle();
+    // While getVolumeSettings(2) is still pending, Book 2 looks compiled from cache; user picks Chapter 5.
+    const picking = s().selectNode(5);
+    await queue.settle();
+    // Deliver getVolumeSettings(2) and inspectImages(2): stale Book 1 preview must clear immediately!
+    let sawEvicted = false;
+    while (queue.nextDue()) {
+      const due = queue.nextDue()!;
+      await queue.step();
+      if (due.name === 'inspectImages') {
+        sawEvicted = true;
+        expect(s().diagnostics).toBeNull();
+        expect(s().chapterPreview).toBeNull();
+        break;
+      }
+    }
+    expect(sawEvicted).toBe(true);
+    await queue.drain();
+    await Promise.all([switching, picking]);
+    // Once settled in Spread view, Chapter 5 is shown (never Book 1's Chapter 1).
+    expect(s().activeVolumeId).toBe(2);
+    expect(s().selectedNodeId).toBe(5);
+    expect(s().activeChapter?.node_id).toBe(5);
+    expect(s().chapterPreview?.node_id).toBe(5);
     handle.dispose();
   });
 });

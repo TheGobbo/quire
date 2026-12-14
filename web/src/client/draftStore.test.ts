@@ -467,6 +467,39 @@ describe('createBrowserShelf', () => {
     expect(await store.read('doc-peer')).toMatchObject({ title: 'Peer Book', bytes: bytes(7, 7) });
   });
 
+  it('disambiguates duplicate copy titles across existing browser shelf entries', async () => {
+    const browser = createVirtualBrowser();
+    const ids = ['doc-copy-2', 'doc-copy-3', 'doc-copy-4'];
+    const tab = openTab(browser, 'a', { ids: () => ids.shift()! });
+    let loadedTitle = 'Shelf Book 1';
+    const client = createMockClient({
+      exportProjectArchive: vi.fn(async () => bytes(1, 2, 3)),
+      loadProjectArchive: vi.fn(async () => report(loadedTitle)),
+    });
+    const shelf = createBrowserShelf(client, tab.store);
+
+    await tab.store.save('doc-1', 'Shelf Book 1', bytes(1, 2));
+
+    const copy2 = await shelf.load('doc-1', { asCopy: true });
+    expect(copy2).toMatchObject({
+      kind: 'ok',
+      id: 'doc-copy-2',
+      copiedFrom: 'doc-1',
+      report: { title: 'Shelf Book 1 (2)' },
+    });
+    await shelf.save({ title: copy2.kind === 'ok' ? copy2.report.title : '' });
+
+    // Copying again increments cleanly to (3), even when copying the (2) entry itself.
+    loadedTitle = 'Shelf Book 1 (2)';
+    const copy3 = await shelf.load('doc-copy-2', { asCopy: true });
+    expect(copy3).toMatchObject({
+      kind: 'ok',
+      id: 'doc-copy-3',
+      copiedFrom: 'doc-copy-2',
+      report: { title: 'Shelf Book 1 (3)' },
+    });
+  });
+
   it('cleans up orphaned metadata with missing bytes on normal open, but never deletes corrupt or unparseable stored archives', async () => {
     const { browser, shelf, store, client } = setup();
     await store.list();
@@ -575,7 +608,7 @@ describe('createNativeShelf', () => {
     const client = createMockClient({ listBookshelf: vi.fn(async () => [nativeEntry('p1', 100), nativeEntry('p2', 50)]) });
     const shelf = createNativeShelf(client);
     expect(shelf.kind).toBe('local_bookshelf');
-    expect(shelf.capabilities).toEqual({ downloadEntry: false });
+    expect(shelf.capabilities).toEqual({ downloadEntry: true });
 
     const listed = await shelf.list();
     expect(listed).toEqual({
@@ -606,12 +639,26 @@ describe('createNativeShelf', () => {
     expect((await shelf.list()).kind).toBe('transient_error');
   });
 
-  it('saves, loads, and deletes through the native client, and has no direct download', async () => {
+  it('saves, loads, downloads, and deletes through the native client', async () => {
+    const archiveBytes = bytes(0x50, 0x4b, 0x03, 0x04);
+    const listBookshelf = vi.fn(async () => [nativeEntry('p1', 10)]);
     const saveToBookshelf = vi.fn(async () => nativeEntry('p1', 10));
     const openFromBookshelf = vi.fn(async () => makeEpubReport({ title: 'Native Book' }));
+    const downloadBookshelfArchive = vi.fn(async (id: string) => {
+      if (id === 'p1') return archiveBytes;
+      if (id === 'p-missing') throw new QuireError('Bookshelf project not found', 'asset_not_found');
+      throw new QuireError('Disk read failed', 'io_error');
+    });
     const deleteFromBookshelf = vi.fn(async (id: string) => id === 'p1');
-    const client = createMockClient({ saveToBookshelf, openFromBookshelf, deleteFromBookshelf });
+    const client = createMockClient({
+      listBookshelf,
+      saveToBookshelf,
+      openFromBookshelf,
+      downloadBookshelfArchive,
+      deleteFromBookshelf,
+    });
     const shelf = createNativeShelf(client);
+    await shelf.list();
 
     expect(await shelf.save({ id: 'p1', title: 'Native Book', label: 'proof' })).toMatchObject({
       kind: 'saved',
@@ -623,9 +670,20 @@ describe('createNativeShelf', () => {
     expect(openFromBookshelf).toHaveBeenCalledWith('p1', 'cp.quire');
     expect(await shelf.load('p1', { isLatest: () => false })).toEqual({ kind: 'cancelled' });
 
+    expect(await shelf.download('p1')).toEqual({
+      kind: 'ok',
+      id: 'p1',
+      title: 'Title p1',
+      bytes: archiveBytes,
+    });
+    expect(await shelf.download('p-missing')).toEqual({ kind: 'missing' });
+    expect((await shelf.download('p-err')).kind).toBe('transient_error');
+
     expect(await shelf.delete('p1')).toEqual({ kind: 'deleted' });
     expect(await shelf.delete('p9')).toEqual({ kind: 'not_found' });
-    expect(await shelf.download('p1')).toEqual({ kind: 'unsupported' });
+
+    const shelfWithoutDownload = createNativeShelf(createMockClient());
+    expect(await shelfWithoutDownload.download('p1')).toEqual({ kind: 'unsupported' });
   });
 
   it('returns uniform error outcomes when native save, load, or delete throws', async () => {

@@ -88,6 +88,10 @@ const CONTRAST_ROOT_QUERY =
   '[data-testid="top-bar"], [data-q-slot="ribbon-toolbar"], [data-testid="status-bar"], [data-q-slot="dialog"], ' +
   '[data-testid="left-pane"], aside, [data-testid="craft-inspector"], [data-q-audit-root]';
 const DISABLED_QUERY = ':disabled, [aria-disabled="true"]';
+const INTERACTIVE_CONTROL_QUERY =
+  'button, input, select, textarea, a[href], [role="button"], [role="switch"], [role="checkbox"], ' +
+  '[role="radio"], [role="tab"], [role="menuitem"], [role="option"], [role="slider"], ' +
+  '[role="combobox"], [role="listbox"], [role="spinbutton"], [role="textbox"], [role="treeitem"]';
 const TOAST_QUERY = '[data-testid="toast-stack"] > *';
 const OVERLAY_QUERY = `${PERSISTENT_OVERLAY_QUERY}, [data-testid="hover-tooltip"], ${TOAST_QUERY}`;
 const OCCLUSION_QUERY = 'button, [role="button"], [role="tab"]';
@@ -599,10 +603,20 @@ function innerScrollers(root: HTMLElement): HTMLElement[] {
   });
 }
 
-function containerName(el: HTMLElement): string | null {
+export function containerName(el: HTMLElement): string | null {
   if (el.dataset.testid) return el.dataset.testid;
   if (el.hasAttribute('data-q-dialog-body')) return 'dialog-body';
+  if (el.dataset.qSlot) return el.dataset.qSlot;
   return el.classList[0] ?? null;
+}
+
+/**
+ * True when `el` is an interactive control whose disabled styling (dimmed opacity or `not-allowed`
+ * cursor) must match its `:disabled` / `aria-disabled="true"` state. Non-interactive wrapper
+ * containers (such as `.optSubs` around individually dimmed rows) are excluded.
+ */
+export function isDisabledParityTarget(el: Element): boolean {
+  return el.matches(INTERACTIVE_CONTROL_QUERY);
 }
 
 function belowFoldControls(roots: HTMLElement[]): LayoutMeasurements['belowFoldControls'] {
@@ -855,7 +869,7 @@ export function measureLayout(): LayoutMeasurements {
   const disabledParityIssues: LayoutMeasurements['disabledParityIssues'] = [];
   for (const el of document.querySelectorAll<HTMLElement>(DISABLED_QUERY)) {
     // Busy buttons stay at full opacity with cursor: progress so the active spinner stays legible.
-    if (!shown(el) || el.getAttribute('aria-busy') === 'true') continue;
+    if (!shown(el) || !isDisabledParityTarget(el) || el.getAttribute('aria-busy') === 'true') continue;
     const opacity = effectiveOpacity(el);
     const cursor = getComputedStyle(el).cursor;
     if (opacity >= 0.99 && cursor !== 'not-allowed') {

@@ -1,4 +1,5 @@
 import type { ProblemEntry } from '@/client/diagnosticReport';
+import type { SelectionPick } from './selection';
 import type { TutorialProgress } from '@/features/tutorial/progress';
 import type { BrowserDraftStore } from '@/client/draftStore';
 import type { Shelf, ShelfEntry, ShelfUsage } from '@/client/shelf';
@@ -74,6 +75,11 @@ export interface HeldExportImposed {
   volId: number;
 }
 
+/** Non-default download target gated by the export preflight (e.g. Signatures Map downloads). */
+export type ExportPreflightDelivery =
+  | { type: 'signature'; signatureIndex: number }
+  | { type: 'all_signatures_zip' };
+
 /**
  * An open export preflight. An Imposed PDF preflight holds the sheets it decided from, so every
  * exit that closes it releases them.
@@ -81,6 +87,8 @@ export interface HeldExportImposed {
 export interface ExportPreflightState {
   kind: 'reading' | 'imposed';
   imposed?: HeldExportImposed;
+  /** Present when confirming the preflight delivers a Signatures Map export instead of the full PDF. */
+  delivery?: ExportPreflightDelivery;
 }
 
 /** `returnToBookOptions` reopens Book Options when Book Pages closes. */
@@ -274,7 +282,7 @@ export interface InspectorOverrideDraft {
 export interface StudioState {
   ready: boolean;
   bootProgress: BootProgress | null;
-  initError: string | null;
+  initError: Error | string | null;
   serverStopped: boolean;
   /** Resolved as soon as the `/api/info` probe completes, before WASM finishes booting. */
   detectedRuntimeMode: RuntimeInfo['mode'] | null;
@@ -348,6 +356,8 @@ export interface StudioState {
   capabilities: ProjectCapabilities;
   treeLimit: number;
   activeVolumeId: number;
+  /** Book the user clicked while structural work is renumbering books; cleared once it opens or is superseded. */
+  pendingVolumeId: number | null;
   volumeSettings: VolumeSettingsView | null;
   selectedNodeId: number | null;
   activeChapter: ChapterView | null;
@@ -712,6 +722,7 @@ export interface StudioActions {
   }) => Promise<NudgeReport | null>;
 
   refreshAssets: () => Promise<void>;
+  normalizeFontFilename: (file: File) => Promise<string | null>;
   registerUserFont: (
     file: File,
     overwrite?: boolean,
@@ -834,16 +845,15 @@ export interface StudioRuntime {
   imposeSeq: number;
   /** Monotonic sequence so only the latest Reading or Imposed PDF export request proceeds. */
   exportRequestSeq: number;
-  previewReqSeq: number;
   previewDebounceTimer: ReturnType<typeof setTimeout> | null;
   previewInFlight: boolean;
   /**
-   * The preview asked for while a render was in flight, with the pick sequences it was asked under:
+   * The preview asked for while a render was in flight, with the pick snapshot it was asked under:
    * once the user picks since, the render follows the new selection instead.
    */
-  previewFollowUp: { volId: number; nodeId: number | null; nodeSeq: number; volSeq: number } | null;
+  previewFollowUp: { volId: number; nodeId: number | null; pick: SelectionPick } | null;
   spotlightTimer: ReturnType<typeof setTimeout> | null;
-  typoPendingByVol: Map<number, PendingTypography>;
+  typoPendingByVol: Map<number, PendingTypography[]>;
   typoInFlight: boolean;
   typoInFlightGen: number | null;
   typoWaiters: Array<() => void>;
@@ -853,8 +863,6 @@ export interface StudioRuntime {
   impWaiters: Array<() => void>;
   compiledByVol: Map<number, CachedVolumeCompile>;
   historyChain: Promise<void>;
-  selectVolumeSeq: number;
-  selectNodeSeq: number;
   importSeq: number;
   spreadNavSeq: number;
   lastSyncedSpreadSeq: number;
@@ -887,7 +895,6 @@ export interface StudioRuntime {
   /** Works in flight that renumber the books or take the selection, and the book picks waiting for them. */
   bookChanges: number;
   bookChangeWaiters: Array<() => void>;
-  waitingBookPickSeq: number;
   fatalUnsub: (() => void) | null;
   sessionLostUnsub: (() => void) | null;
   disposed: boolean;
@@ -913,8 +920,13 @@ export interface StoreInternals {
   refreshStructureAndSettings: (
     volId?: number,
     limit?: number,
-    opts?: { fromHistory?: boolean; historyEvicted?: boolean },
-  ) => Promise<{ report: StructureReport; volumeId: number } | null>;
+    opts?: {
+      fromHistory?: boolean;
+      historyEvicted?: boolean;
+      fallbackNodeId?: number | null;
+      removedNodeId?: number | null;
+    },
+  ) => Promise<{ report: StructureReport; volumeId: number; nodeReplaced: boolean } | null>;
   /** Serializes project loads; `isLatest` turns false once a newer load or a close starts. */
   enqueueImport: (fn: (isLatest: () => boolean) => Promise<boolean>) => Promise<boolean>;
   /** Asks before replacing a book with unsaved work (resolving false); otherwise runs `action`. */
@@ -946,6 +958,26 @@ export interface StoreInternals {
     endPage: number,
   ) => Promise<void>;
 }
+
+/** Selection keys owned exclusively by `selection.ts`. */
+export type SelectionKeys =
+  | 'selectedNodeId'
+  | 'activeChapter'
+  | 'chapterPreview'
+  | 'activeVolumeId';
+
+/**
+ * Partial store update allowed outside `selection.ts`. Maps every key in `SelectionKeys` to
+ * `never` so TypeScript rejects any direct slice write to selection state.
+ */
+export type SliceStatePatch = Partial<Omit<StudioStore, SelectionKeys>> & {
+  [K in SelectionKeys]?: never;
+};
+
+export type SliceSet = (
+  partial: SliceStatePatch | ((state: StudioStore) => StudioStore | SliceStatePatch),
+  replace?: false,
+) => void;
 
 export type StoreSet = (
   partial:

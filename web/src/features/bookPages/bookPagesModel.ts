@@ -480,6 +480,29 @@ export function moveAddedPage(
   return without;
 }
 
+/**
+ * Resolves the fallback text printed on an untitled Half-Title added page: the book title when
+ * non-empty, falling back to the added page's name. Matches `emit_added_page` in core.
+ */
+export function halfTitleFallbackText(bookTitle: string, pageName: string): string {
+  return bookTitle.trim() || pageName.trim();
+}
+
+/**
+ * Resolves the exact text printed on a Half-Title added page (`heading` -> `text` -> `bookTitle`
+ * -> `name`), matching `emit_added_page` in `crates/quire-core/src/typeset/markup/mod.rs`.
+ */
+export function halfTitlePrintedText(
+  page: Pick<AddedPage, 'heading' | 'text' | 'name'>,
+  bookTitle: string,
+): string {
+  return (
+    page.heading?.trim() ||
+    page.text?.trim() ||
+    halfTitleFallbackText(bookTitle, page.name)
+  );
+}
+
 export function uploadedArtworkAssetId(filename: string, target: PageDesignTarget): string {
   const stem = filename
     .replace(/\.[^.]+$/, '')

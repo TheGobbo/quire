@@ -8,11 +8,13 @@ use serde_json::{Value, json};
 use quire_core::command::{
     ApplyPresetArgs, CompileBookArgs, CoreCommand, CoreOutput, ExportPresetArgs,
     ExportTestPrintArgs, GenerateCalibrationSheetArgs, ImposePdfArgs, NudgeTrailingPagesArgs,
-    PreviewChapterArgs, SetImpositionArgs, SetTypographyArgs, default_volume_id,
+    PreviewChapterArgs, PreviewImpositionArgs, SetImpositionArgs, SetTypographyArgs,
+    default_volume_id,
 };
 use quire_core::export::{
     ExportManuscriptArgs, ExportManuscriptFormat, ExportScope, MAX_PRESET_JSON_BYTES,
 };
+use quire_core::impose::ImpositionPreviewQuery;
 use quire_core::slugify_ascii;
 use quire_core::typeset::{
     PreviewFormat, preset_json_cjk_requirements, typography_patch_needs_cjk_fonts,
@@ -21,7 +23,8 @@ use quire_core::typeset::{
 use crate::mcp::args::{
     ApplyPresetMcpArgs, CompileBookMcpArgs, ExportManuscriptMcpArgs, ExportPresetMcpArgs,
     ExportTestPrintMcpArgs, GenerateCalibrationSheetMcpArgs, ImposePdfMcpArgs,
-    PreviewChapterMcpArgs, SetImpositionMcpArgs, SetTypographyMcpArgs,
+    ImpositionPreviewView, PreviewChapterMcpArgs, PreviewImpositionMcpArgs, SetImpositionMcpArgs,
+    SetTypographyMcpArgs,
 };
 use crate::mcp::io::{ensure_parent_dir, resolve_output_path, trim_size_slug, write_output_file};
 use crate::mcp::validate::parse_args;
@@ -86,6 +89,68 @@ impl McpServer {
                 patch,
             })))? {
             CoreOutput::VolumeSettings(updated) => to_json(*updated),
+            _ => unreachable!(),
+        }
+    }
+
+    pub(super) fn tool_preview_imposition(&mut self, args: &Value) -> Result<Value, McpToolError> {
+        let parsed: PreviewImpositionMcpArgs = parse_args(args)?;
+        let volume_id = parsed.volume_id;
+        let vol = self.session.get_volume_settings(volume_id)?;
+        let project = self.session.project()?;
+        let is_pdf = project.is_pdf();
+        let (logical_pages, source_page_w_mm, source_page_h_mm, upright_source, margin_inner_mm) =
+            if let Some(pdf_info) = project.pdf_source() {
+                (
+                    Some(pdf_info.page_count),
+                    Some(pdf_info.effective_max_width_mm()),
+                    Some(pdf_info.effective_max_height_mm()),
+                    false,
+                    None,
+                )
+            } else {
+                let pages = self
+                    .session
+                    .inspect_structure(0, 0)
+                    .ok()
+                    .and_then(|report| {
+                        report
+                            .volumes
+                            .into_iter()
+                            .find(|v| v.volume_id == volume_id)
+                            .map(|v| v.estimated_pages)
+                    });
+                (
+                    pages,
+                    Some(vol.layout.trim_width_mm),
+                    Some(vol.layout.trim_height_mm),
+                    true,
+                    Some(vol.layout.margin_inner_mm),
+                )
+            };
+        let view = parsed.view.unwrap_or_default();
+        let query = ImpositionPreviewQuery {
+            is_back: matches!(view, ImpositionPreviewView::Back),
+            sheet_in_sig: parsed.sheet_index.unwrap_or(0),
+            sig_index: parsed.sig_index.unwrap_or(0),
+            logical_pages,
+            source_page_w_mm,
+            source_page_h_mm,
+            upright_source,
+            caliper_mm: Some(vol.paper_caliper_mm),
+            margin_inner_mm,
+            include_light_table: matches!(view, ImpositionPreviewView::LightTable),
+        };
+        let mut spec = vol.imposition;
+        if !is_pdf {
+            spec.source_rotation = quire_core::model::SourceRotation::None;
+        }
+        match self
+            .session
+            .execute(CoreCommand::PreviewImposition(Box::new(
+                PreviewImpositionArgs { spec, query },
+            )))? {
+            CoreOutput::ImpositionPreview(preview) => to_json(*preview),
             _ => unreachable!(),
         }
     }
@@ -170,7 +235,7 @@ impl McpServer {
                 } else {
                     None
                 };
-                Ok(json!({
+                let mut out = json!({
                     "node_id": preview.node_id.0,
                     "title": preview.title,
                     "format": "pdf",
@@ -180,11 +245,16 @@ impl McpServer {
                     "rendered_pages": preview.rendered_pages,
                     "truncated": preview.truncated,
                     "bytes": bytes.len(),
-                    "output_path": output_path,
                     "download_url": download_url,
                     "warnings": preview.warnings,
                     "structured_warnings": preview.structured_warnings
-                }))
+                });
+                if http_ctx.is_none()
+                    && let Some(obj) = out.as_object_mut()
+                {
+                    obj.insert("output_path".into(), json!(output_path));
+                }
+                Ok(out)
             }
             PreviewFormat::Svg => {
                 let mut written_paths = Vec::new();
@@ -248,13 +318,17 @@ impl McpServer {
                     "rendered_pages": preview.rendered_pages,
                     "truncated": preview.truncated,
                     "svg_byte_lengths": svg_byte_lengths,
-                    "written_paths": written_paths,
                     "page_download_urls": page_download_urls,
                     "warnings": preview.warnings,
                     "structured_warnings": preview.structured_warnings
                 });
-                if inline_svg && let Some(obj) = out.as_object_mut() {
-                    obj.insert("svgs".into(), json!(preview.svgs));
+                if let Some(obj) = out.as_object_mut() {
+                    if http_ctx.is_none() {
+                        obj.insert("written_paths".into(), json!(written_paths));
+                    }
+                    if inline_svg {
+                        obj.insert("svgs".into(), json!(preview.svgs));
+                    }
                 }
                 Ok(out)
             }
@@ -296,7 +370,9 @@ impl McpServer {
                     obj.insert("bytes".into(), json!(pdf.len()));
                 }
             }
-            if let Some(ctx) = http_ctx {
+            if let Some(ctx) = http_ctx
+                && !ctx.skip_file_output
+            {
                 let is_pdf = self.session.project().is_ok_and(|p| p.is_pdf());
                 let token = if is_pdf {
                     // The source PDF never changes within a project, so a live cached token
@@ -385,12 +461,17 @@ impl McpServer {
                 } else {
                     None
                 };
-                Ok(json!({
-                    "output_path": output_path,
+                let mut out = json!({
                     "download_url": download_url,
                     "bytes": zip_bytes.len(),
                     "signature_count": signature_count
-                }))
+                });
+                if http_ctx.is_none()
+                    && let Some(obj) = out.as_object_mut()
+                {
+                    obj.insert("output_path".into(), json!(output_path));
+                }
+                Ok(out)
             }
             CoreOutput::ImposedPdf(imposed) => {
                 if let Some(path) = output_path {
@@ -417,8 +498,7 @@ impl McpServer {
                 } else {
                     None
                 };
-                Ok(json!({
-                    "output_path": output_path,
+                let mut out = json!({
                     "download_url": download_url,
                     "bytes": imposed.pdf_bytes.len(),
                     "output_pdf_pages": imposed.output_pdf_pages,
@@ -426,7 +506,13 @@ impl McpServer {
                     "warnings": imposed.warnings,
                     "structured_warnings": imposed.structured_warnings,
                     "plan": imposed.plan
-                }))
+                });
+                if http_ctx.is_none()
+                    && let Some(obj) = out.as_object_mut()
+                {
+                    obj.insert("output_path".into(), json!(output_path));
+                }
+                Ok(out)
             }
             _ => unreachable!(),
         }
@@ -480,12 +566,17 @@ impl McpServer {
         } else {
             None
         };
-        Ok(json!({
-            "output_path": output_path,
+        let mut out = json!({
             "download_url": download_url,
             "bytes": pdf_bytes.len(),
             "imposed_sheet": imposed_sheet
-        }))
+        });
+        if http_ctx.is_none()
+            && let Some(obj) = out.as_object_mut()
+        {
+            obj.insert("output_path".into(), json!(output_path));
+        }
+        Ok(out)
     }
 
     pub(super) fn tool_export_manuscript(
@@ -590,18 +681,23 @@ impl McpServer {
             None
         };
 
-        Ok(json!({
+        let mut out = json!({
             "format": format,
             "filename": filename,
             "filename_ext": filename_ext,
             "mime_type": mime_type,
             "bytes": bytes.len(),
             "hidden_images_omitted": hidden_images_omitted,
-            "output_path": output_path,
             "download_url": download_url,
             "warnings": warnings,
             "structured_warnings": structured_warnings
-        }))
+        });
+        if http_ctx.is_none()
+            && let Some(obj) = out.as_object_mut()
+        {
+            obj.insert("output_path".into(), json!(output_path));
+        }
+        Ok(out)
     }
 
     pub(super) fn tool_export_preset(
@@ -650,7 +746,9 @@ impl McpServer {
         let mut out = to_json(exported)?;
         if let Some(obj) = out.as_object_mut() {
             obj.insert("filename".into(), json!(filename));
-            obj.insert("output_path".into(), json!(output_path));
+            if http_ctx.is_none() {
+                obj.insert("output_path".into(), json!(output_path));
+            }
             obj.insert("download_url".into(), json!(download_url));
         }
         Ok(out)
@@ -736,12 +834,17 @@ impl McpServer {
         } else {
             None
         };
-        Ok(json!({
-            "output_path": output_path,
+        let mut out = json!({
             "download_url": download_url,
             "bytes": pdf.len(),
             "pages": 2
-        }))
+        });
+        if http_ctx.is_none()
+            && let Some(obj) = out.as_object_mut()
+        {
+            obj.insert("output_path".into(), json!(output_path));
+        }
+        Ok(out)
     }
 }
 

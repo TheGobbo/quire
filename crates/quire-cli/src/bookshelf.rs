@@ -112,6 +112,18 @@ impl BookshelfStore {
             .map_err(|e| HostOpError::invalid_input(format_error_chain(&e)))
     }
 
+    /// Reads the raw `.quire` archive bytes for a saved bookshelf project (or checkpoint).
+    /// Returns `Ok(None)` when the requested project or checkpoint does not exist, and
+    /// `Err(HostOpError::InvalidInput(_))` when `project_id` or `checkpoint` fails path validation.
+    pub fn read_archive(
+        &self,
+        project_id: &str,
+        checkpoint: Option<&str>,
+    ) -> Result<Option<Vec<u8>>, HostOpError> {
+        let _guard = self.lock.read().unwrap_or_else(|e| e.into_inner());
+        read_bookshelf_archive_opt_in(&self.root, project_id, checkpoint)
+    }
+
     pub fn delete(&self, project_id: &str) -> Result<bool, HostOpError> {
         let _guard = self.lock.write().unwrap_or_else(|e| e.into_inner());
         delete_from_bookshelf_in(&self.root, project_id)
@@ -295,11 +307,11 @@ fn commit_bookshelf_save_at(
     Ok(entry)
 }
 
-fn read_bookshelf_archive_in(
+fn read_bookshelf_archive_opt_in(
     root: &Path,
     project_id: &str,
     checkpoint: Option<&str>,
-) -> Result<Vec<u8>, HostOpError> {
+) -> Result<Option<Vec<u8>>, HostOpError> {
     validate_slug_id(project_id, "project_id")?;
     let proj_dir = root.join(project_id);
     let archive_path = match checkpoint {
@@ -309,14 +321,24 @@ fn read_bookshelf_archive_in(
         }
         None => proj_dir.join("current.quire"),
     };
-    fs::read(&archive_path).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            HostOpError::invalid_input(format!(
-                "bookshelf project '{project_id}' (or checkpoint) not found"
-            ))
-        } else {
-            HostOpError::io(format!("read bookshelf project '{project_id}': {e}"))
-        }
+    match fs::read(&archive_path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(HostOpError::io(format!(
+            "read bookshelf project '{project_id}': {e}"
+        ))),
+    }
+}
+
+fn read_bookshelf_archive_in(
+    root: &Path,
+    project_id: &str,
+    checkpoint: Option<&str>,
+) -> Result<Vec<u8>, HostOpError> {
+    read_bookshelf_archive_opt_in(root, project_id, checkpoint)?.ok_or_else(|| {
+        HostOpError::invalid_input(format!(
+            "bookshelf project '{project_id}' (or checkpoint) not found"
+        ))
     })
 }
 

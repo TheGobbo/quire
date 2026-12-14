@@ -12,6 +12,10 @@ use super::parser::{BodyMemoryBudget, MAX_INFLIGHT_BODY_BYTES};
 
 pub(super) const MAX_CONNS: usize = 32;
 pub(super) const MAX_SESSIONS: usize = 32;
+/// Maximum concurrent HTTP requests targeting or waiting on one session's mutex. Prevents a burst
+/// against one compiling/busy session from holding all `MAX_CONNS` global slots and starving
+/// `/health` or other clients' `initialize`.
+pub(super) const MAX_INFLIGHT_PER_SESSION: usize = 4;
 
 /// TTL for empty sessions that never loaded a book (generous enough for users browsing the
 /// Welcome/Tutorial screen, while oldest empty sessions are still evicted first under capacity).
@@ -63,7 +67,25 @@ pub(super) type SharedSession = Arc<Mutex<McpServer>>;
 
 pub(super) struct SessionEntry {
     pub server: SharedSession,
+    pub inflight: Arc<AtomicUsize>,
     pub last_active: Instant,
+}
+
+/// RAII permit capping concurrent in-flight requests per session ID.
+pub(super) struct SessionInflightGuard {
+    counter: Arc<AtomicUsize>,
+}
+
+impl Drop for SessionInflightGuard {
+    fn drop(&mut self) {
+        self.counter.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+pub(super) enum SessionAcquire {
+    Ok(SharedSession, SessionInflightGuard),
+    NotFound,
+    Busy,
 }
 
 #[derive(Debug)]
@@ -244,6 +266,7 @@ impl HttpAppState {
                 sid.clone(),
                 SessionEntry {
                     server: Arc::clone(&srv),
+                    inflight: Arc::new(AtomicUsize::new(0)),
                     last_active: now,
                 },
             );
@@ -256,6 +279,57 @@ impl HttpAppState {
 
     pub(super) fn get_session(&self, sid: &str) -> Option<SharedSession> {
         self.get_session_at(sid, Instant::now())
+    }
+
+    /// Looks up a live session and acquires one bounded per-session in-flight slot before the
+    /// caller blocks on the session mutex. Returns `SessionAcquire::Busy` immediately when
+    /// `MAX_INFLIGHT_PER_SESSION` requests are already active or waiting on `sid`.
+    pub(super) fn try_acquire_session(&self, sid: &str) -> SessionAcquire {
+        self.try_acquire_session_at(sid, Instant::now())
+    }
+
+    fn try_acquire_session_at(&self, sid: &str, now: Instant) -> SessionAcquire {
+        let mut expired = false;
+        let outcome = {
+            let Ok(mut table) = self.sessions.lock() else {
+                return SessionAcquire::NotFound;
+            };
+            let Some(entry) = table.map.get_mut(sid) else {
+                return SessionAcquire::NotFound;
+            };
+            let occ = session_occupancy(entry);
+            if is_expired(entry, occ, now) {
+                if self.verbose {
+                    let has_project = occ == SessionOccupancy::Loaded;
+                    eprintln!("[quire session] expired sid={sid} has_project={has_project}");
+                }
+                table.map.remove(sid);
+                expired = true;
+                SessionAcquire::NotFound
+            } else {
+                entry.last_active = now;
+                let acquired = entry
+                    .inflight
+                    .try_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
+                        (cur < MAX_INFLIGHT_PER_SESSION).then_some(cur + 1)
+                    })
+                    .is_ok();
+                if acquired {
+                    SessionAcquire::Ok(
+                        Arc::clone(&entry.server),
+                        SessionInflightGuard {
+                            counter: Arc::clone(&entry.inflight),
+                        },
+                    )
+                } else {
+                    SessionAcquire::Busy
+                }
+            }
+        };
+        if expired {
+            self.files.revoke_session(sid);
+        }
+        outcome
     }
 
     /// Looks up a live session and refreshes its idle clock. A session past its TTL is removed

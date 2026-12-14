@@ -13,6 +13,7 @@ import {
   hasStructuralLosses,
   localizeReplaceImportWarnings,
   ReplaceSourceBody,
+  splitReplaceImportWarnings,
 } from './ReplaceSourceBody';
 
 const CATALOGS: Record<'en' | 'pt-BR' | 'es' | 'fr' | 'de', LocaleMessages | null> = {
@@ -302,7 +303,7 @@ describe('ReplaceSourceBody helpers', () => {
       expect(html).toContain('data-testid="replace-review-keep-0"');
       expect(html).toContain('data-testid="replace-review-drop-1"');
       expect(html).toContain('data-testid="replace-review-drop-2"');
-      expect(html).toContain('Chapter Two -&gt; The Second Act');
+      expect(html).toContain('Chapter Two → The Second Act');
       expect(html).toContain('data-testid="replace-preview-review-omitted"');
       expect(html).toContain('data-testid="replace-preview-positional"');
       expect(html).toContain(i18n.tp('replaceSource.reviewTitle', 6, { count: '6' }));
@@ -347,10 +348,46 @@ describe('ReplaceSourceBody helpers', () => {
     expect(auto).toContain('data-testid="replace-opt-structure-policy"');
     expect(auto).toContain(i18n.t('import.structurePolicyLabel'));
     expect(auto).toContain(`data-q-tip="${i18n.t('import.structurePolicyTip')}"`);
-    expect(auto).toContain(`>${i18n.t('combine.mode.auto')}<`);
+    expect(auto).toContain(`>${i18n.t('import.structurePolicyAuto')}<`);
     expect(render('h2_chapters')).toContain(
       `>${i18n.t('import.structurePolicy.h2_chapters')}<`,
     );
+  });
+
+  it('separates informational import notes into a calm info card distinct from amber warnings', () => {
+    const report: ReplaceManuscriptStageReport = {
+      ...makeEmptyReport(),
+      structured_import_warnings: [
+        {
+          code: 'general',
+          message: 'raw info note',
+          informational: true,
+          detail: { kind: 'markdown_links_stripped', count: 1 },
+        },
+      ],
+    };
+    const i18n = createTranslator('en', null);
+    expect(splitReplaceImportWarnings(report, i18n)).toEqual({
+      warnings: [],
+      notes: [expect.any(String)],
+    });
+    const html = renderToStaticMarkup(
+      createElement(I18nProvider, {
+        initialLocale: 'en',
+        children: createElement(ReplaceSourceBody, {
+          selectedFileName: 'v2.md',
+          selectedFileBytes: 1200,
+          textDraftCount: 0,
+          options: DEFAULT_REPLACE_STAGE_OPTIONS,
+          onOptionsChange: () => {},
+          onSelectFile: () => {},
+          report,
+          staging: false,
+        }),
+      }),
+    );
+    expect(html).toContain('data-testid="replace-preview-import-notes"');
+    expect(html).not.toContain('data-testid="replace-preview-import-warnings"');
   });
 });
 

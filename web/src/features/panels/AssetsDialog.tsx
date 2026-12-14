@@ -29,6 +29,97 @@ import {
 import { dpiSeverityLabel, imageWarningHint, inferInitialLetter } from './inspectorWarnings';
 
 const INITIAL_LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('');
+const MAX_ASSET_ID_BYTES = 80;
+const UTF8_ENCODER = new TextEncoder();
+
+function isWindowsReservedSegment(segment: string): boolean {
+  const base = (segment.split('.')[0] ?? '').replace(/ +$/g, '');
+  if (/^(?:con|prn|aux|nul|conin\$|conout\$)$/i.test(base)) return true;
+  return /^(?:com|lpt)[0-9\u00B9\u00B2\u00B3]$/i.test(base);
+}
+
+function truncateUtf8Bytes(text: string, maxBytes: number): string {
+  if (UTF8_ENCODER.encode(text).byteLength <= maxBytes) return text;
+  let out = '';
+  let used = 0;
+  for (const ch of text) {
+    const len = UTF8_ENCODER.encode(ch).byteLength;
+    if (used + len > maxBytes) break;
+    out += ch;
+    used += len;
+  }
+  return out;
+}
+
+/** Case-folded NFC lookup key matching core `normalized_asset_key`. */
+export function fontAssetLookupKey(name: string): string {
+  return name.normalize('NFC').toLowerCase().normalize('NFC');
+}
+
+/**
+ * Normalizes a font upload filename in NFC while preserving Unicode letters and digits,
+ * matching core `sanitize_font_filename` so pre-upload conflict checks never false-miss or collide.
+ */
+export function normalizeFontUploadFilename(raw: string): string {
+  const base = raw.split(/[/\\]/).pop() || 'file.bin';
+  const nfc = base.normalize('NFC');
+  let cleaned = Array.from(nfc, (ch) => (/[\p{L}\p{N}._-]/u.test(ch) ? ch : '_')).join('');
+  while (cleaned.includes('..')) {
+    cleaned = cleaned.replace(/\.\./g, '.');
+  }
+  const trimmed = cleaned.replace(/^\.+|\.+$/g, '');
+  if (!trimmed) return 'file.bin';
+  const safe = isWindowsReservedSegment(trimmed) ? `file_${trimmed}` : trimmed;
+  if (UTF8_ENCODER.encode(safe).byteLength <= MAX_ASSET_ID_BYTES) return safe;
+  const dot = safe.lastIndexOf('.');
+  if (dot > 0) {
+    const stem = safe.slice(0, dot);
+    const ext = safe.slice(dot + 1);
+    const extBytes = UTF8_ENCODER.encode(ext).byteLength;
+    if (extBytes > 0 && extBytes <= 16) {
+      const maxStem = Math.max(1, MAX_ASSET_ID_BYTES - (extBytes + 1));
+      const shortStem = truncateUtf8Bytes(stem, maxStem).replace(/\.+$/g, '');
+      return `${shortStem || 'file'}.${ext}`;
+    }
+  }
+  return truncateUtf8Bytes(safe, MAX_ASSET_ID_BYTES) || 'file.bin';
+}
+
+/** Validates a craft asset ID (ornament/initial/page) before calling the engine. */
+export function isValidCraftAssetId(assetId: string): boolean {
+  if (!assetId || assetId.trim() !== assetId) return false;
+  if (UTF8_ENCODER.encode(assetId).byteLength > MAX_ASSET_ID_BYTES) return false;
+  if (assetId.startsWith('-') || assetId.includes('.')) return false;
+  if (/[<>"/\\|?*:]/.test(assetId)) return false;
+  if (Array.from(assetId).some((ch) => { const cp = ch.codePointAt(0) ?? 0; return cp <= 0x1f || cp === 0x7f; })) {
+    return false;
+  }
+  return !isWindowsReservedSegment(assetId);
+}
+
+/**
+ * Derives a valid ASCII craft ornament ID from a filename (stripping combining marks on NFD
+ * decomposition) and falling back to a unique `ornament` stem when no ASCII alphanumeric stem
+ * remains.
+ */
+export function deriveOrnamentId(filename: string, existingIds: readonly string[] = []): string {
+  const base = filename.split(/[/\\]/).pop() ?? filename;
+  const stem = base.replace(/\.[^.]+$/, '');
+  const folded = stem.normalize('NFD').replace(/\p{Mn}/gu, '');
+  const clean = folded
+    .replace(/[^a-zA-Z0-9_-]+/g, '-')
+    .replace(/^[-_]+|[-_]+$/g, '')
+    .slice(0, MAX_ASSET_ID_BYTES)
+    .replace(/[-_]+$/g, '');
+  if (clean && /^[a-zA-Z0-9]/.test(clean) && !isWindowsReservedSegment(clean)) {
+    return clean;
+  }
+  const existingKeys = new Set(existingIds.map((id) => fontAssetLookupKey(id)));
+  if (!existingKeys.has('ornament')) return 'ornament';
+  let seq = 2;
+  while (existingKeys.has(`ornament-${seq}`)) seq += 1;
+  return `ornament-${seq}`;
+}
 
 /** The lowest-DPI warning for an asset in one artwork role, or `null` when it prints fine. */
 function artworkWarning(
@@ -295,6 +386,7 @@ export function AssetsDialog() {
     localAssets,
     refreshAssets,
     registerUserFont,
+    normalizeFontFilename,
     registerCraftAsset,
     registerCraftAssetsBatch,
     removeLocalAssets,
@@ -313,6 +405,7 @@ export function AssetsDialog() {
     localAssets: s.localAssets,
     refreshAssets: s.refreshAssets,
     registerUserFont: s.registerUserFont,
+    normalizeFontFilename: s.normalizeFontFilename,
     registerCraftAsset: s.registerCraftAsset,
     registerCraftAssetsBatch: s.registerCraftAssetsBatch,
     removeLocalAssets: s.removeLocalAssets,
@@ -723,35 +816,48 @@ export function AssetsDialog() {
     const files = Array.from(fileList);
     if (files.length === 0) return;
 
+    const existingByKey = new Map<string, string>();
+    for (const stored of fonts) {
+      const key = fontAssetLookupKey(stored);
+      if (!existingByKey.has(key)) existingByKey.set(key, stored);
+    }
+
+    const resolveFontName = async (file: File): Promise<string> =>
+      (await normalizeFontFilename(file)) ?? normalizeFontUploadFilename(file.name);
+
     if (files.length === 1) {
       const file = files[0];
       if (isZipFilename(file.name)) {
         await processZipQueue([file], false);
         return;
       }
-      const existing = fonts.find((f) => f.toLowerCase() === file.name.toLowerCase());
+      const normalizedName = await resolveFontName(file);
+      const existing = existingByKey.get(fontAssetLookupKey(normalizedName));
       if (existing) {
         setPendingOverwrite({ kind: 'font', file, existingName: existing });
         return;
       }
       const outcome = await registerUserFont(file, false);
       if (outcome?.status === 'conflict') {
-        setPendingOverwrite({ kind: 'font', file, existingName: file.name });
+        setPendingOverwrite({ kind: 'font', file, existingName: normalizedName });
       }
       return;
     }
 
     const zipFiles: File[] = [];
     const fontFiles: File[] = [];
+    const normalizedByFile = new Map<File, string>();
     const seenNames = new Set<string>();
     for (const file of files) {
       if (isZipFilename(file.name)) {
         zipFiles.push(file);
         continue;
       }
-      const key = file.name.toLowerCase();
+      const normalized = await resolveFontName(file);
+      const key = fontAssetLookupKey(normalized);
       if (seenNames.has(key)) continue;
       seenNames.add(key);
+      normalizedByFile.set(file, normalized);
       fontFiles.push(file);
     }
 
@@ -760,9 +866,12 @@ export function AssetsDialog() {
       return;
     }
 
-    const existingLower = new Set(fonts.map((f) => f.toLowerCase()));
-    const conflicts = fontFiles.filter((f) => existingLower.has(f.name.toLowerCase()));
-    const fresh = fontFiles.filter((f) => !existingLower.has(f.name.toLowerCase()));
+    const conflicts = fontFiles.filter((f) =>
+      existingByKey.has(fontAssetLookupKey(normalizedByFile.get(f) ?? f.name)),
+    );
+    const fresh = fontFiles.filter(
+      (f) => !existingByKey.has(fontAssetLookupKey(normalizedByFile.get(f) ?? f.name)),
+    );
 
     if (conflicts.length > 0) {
       setPendingOverwrite({
@@ -788,15 +897,21 @@ export function AssetsDialog() {
   };
 
   const handleOrnamentFile = (file: File) => {
-    const cleanId =
-      ornamentId.trim() ||
-      file.name.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9_-]/g, '-');
+    const manualId = ornamentId.trim();
+    if (manualId && !isValidCraftAssetId(manualId)) {
+      pushToast('warn', t('assets.invalidOrnamentId'));
+      return;
+    }
+    const cleanId = manualId || deriveOrnamentId(file.name, ornaments);
     if (!cleanId) {
       pushToast('warn', t('assets.nameRequired'));
       return;
     }
-    if (ornaments.includes(cleanId)) {
-      setPendingOverwrite({ kind: 'ornament', assetId: cleanId, file });
+    const existingOrnament = ornaments.find(
+      (o) => fontAssetLookupKey(o) === fontAssetLookupKey(cleanId),
+    );
+    if (existingOrnament) {
+      setPendingOverwrite({ kind: 'ornament', assetId: existingOrnament, file });
       return;
     }
     void registerOrnament(cleanId, file, false);
@@ -874,7 +989,7 @@ export function AssetsDialog() {
         testId="assets-dialog"
         dirtyGuard={dirtyGuard}
         footer={({ requestClose }) => (
-          <QButton variant="secondary" size="sm" onClick={requestClose}>
+          <QButton variant="secondary" size="sm" dialogDismiss onClick={requestClose}>
             {t('common.close')}
           </QButton>
         )}
@@ -1279,6 +1394,7 @@ export function AssetsDialog() {
               <QButton
                 variant="secondary"
                 size="sm"
+                dialogDismiss
                 disabled={removingInUse}
                 onClick={() => setPendingRemoveInUse(null)}
               >
@@ -1335,7 +1451,12 @@ export function AssetsDialog() {
         footer={
           pendingOverwrite && (
             <>
-              <QButton variant="secondary" size="sm" onClick={() => setPendingOverwrite(null)}>
+              <QButton
+                variant="secondary"
+                size="sm"
+                dialogDismiss
+                onClick={() => setPendingOverwrite(null)}
+              >
                 {t('common.cancel')}
               </QButton>
               {((pendingOverwrite.kind === 'initials' && pendingOverwrite.fresh.length > 0) ||

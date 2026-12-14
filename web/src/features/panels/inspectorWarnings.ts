@@ -368,7 +368,7 @@ export function structurePolicyOptions(
   t: WarningI18n['t'],
 ): { value: StructurePolicy; label: string }[] {
   return [
-    { value: 'auto', label: t('combine.mode.auto') },
+    { value: 'auto', label: t('import.structurePolicyAuto') },
     ...(Object.keys(STRUCTURE_POLICY_KEYS) as Exclude<StructurePolicy, 'auto'>[]).map((value) => ({
       value,
       label: t(STRUCTURE_POLICY_KEYS[value]),
@@ -441,6 +441,12 @@ export function structureDecisionRows(
     ] as const;
     for (const [key, count] of tocRows) {
       if (count > 0) rows.push({ label: t(key), value: fmt(count) });
+    }
+    if (toc.lone_chapter_unwrapped) {
+      rows.push({
+        label: t('inspector.structureLoneChapterUnwrapped'),
+        value: t('inspector.structureLoneChapterUnwrappedValue'),
+      });
     }
   }
   return rows;

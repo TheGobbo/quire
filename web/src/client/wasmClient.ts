@@ -77,6 +77,7 @@ import type { CoreCommand, SetSessionLimitsArgs } from './generated/core';
 interface PendingCall {
   resolve: (value: unknown) => void;
   reject: (err: Error) => void;
+  compileOwnerId?: string;
 }
 
 function guessImageMimeOptional(filename: string): string {
@@ -262,7 +263,7 @@ export class WasmWorkerQuireClient implements QuireClient {
   private async withCompileFontSentinel<T>(
     volumeId: number | null,
     extraFamilies: string[],
-    run: () => Promise<T>,
+    run: (ownerId?: string) => Promise<T>,
   ): Promise<T> {
     await this.ensureInitialized();
     // With no library font and no archive, no non-bundled font can be active.
@@ -293,7 +294,7 @@ export class WasmWorkerQuireClient implements QuireClient {
     }
     let out: T;
     try {
-      out = await run();
+      out = await run(ownerId);
     } catch (err) {
       await this.finishCompileOwner(ownerId, false);
       throw err;
@@ -322,7 +323,10 @@ export class WasmWorkerQuireClient implements QuireClient {
     };
   }
 
-  private resetBrokenWorker(reason: Error) {
+  private resetBrokenWorker(
+    reason: Error,
+    failure?: { knownCall: boolean; failedOwnerId?: string },
+  ) {
     const code = reason instanceof QuireError ? reason.code : undefined;
     // Drop owners whose call already returned cleanly so an unrelated failure never blames them.
     if (this.pendingClearOwners.size > 0) {
@@ -330,9 +334,10 @@ export class WasmWorkerQuireClient implements QuireClient {
       for (const release of this.pendingClearOwners.values()) release();
       this.pendingClearOwners.clear();
     }
-    // The next init settles still-executing owners in the core: a panic quarantines their fonts
-    // at once, while one OOM event is settled as ONE batch across all simultaneously executing
-    // owners so overlapping calls never double-count a single abort.
+    // The next init settles still-executing owners in the core: a panic blames only the exact
+    // failing worker call's owner when known (dropping queued later compiles' sentinels), while
+    // one OOM event is settled as ONE batch across all simultaneously executing owners so
+    // overlapping calls never double-count a single abort.
     const inFlightEntries = Array.from(this.inFlightCompileOwners.entries());
     this.inFlightCompileOwners.clear();
     if (code === 'wasm_oom' && inFlightEntries.length > 0) {
@@ -343,11 +348,29 @@ export class WasmWorkerQuireClient implements QuireClient {
         owners: inFlightEntries.map(([ownerId]) => ownerId),
         releases: inFlightEntries.map(([, release]) => release),
       });
-    } else {
-      for (const [, release] of inFlightEntries) release();
-      if (code === 'wasm_panic') {
-        this.pendingCrashOwners.push(...inFlightEntries.map(([ownerId]) => ownerId));
+    } else if (code === 'wasm_panic') {
+      const blamedOwners: string[] = [];
+      const innocentOwners: string[] = [];
+      for (const [ownerId, release] of inFlightEntries) {
+        release();
+        if (failure?.knownCall) {
+          if (ownerId === failure.failedOwnerId) blamedOwners.push(ownerId);
+          else innocentOwners.push(ownerId);
+        } else {
+          blamedOwners.push(ownerId);
+        }
       }
+      if (innocentOwners.length > 0) {
+        abandonOwnerSentinelsInStorage(innocentOwners);
+      }
+      if (blamedOwners.length > 0) {
+        this.pendingCrashOwners.push(...blamedOwners);
+      }
+    } else {
+      if (inFlightEntries.length > 0) {
+        abandonOwnerSentinelsInStorage(inFlightEntries.map(([ownerId]) => ownerId));
+      }
+      for (const [, release] of inFlightEntries) release();
     }
     this.worker?.terminate();
     this.worker = null;
@@ -416,7 +439,7 @@ export class WasmWorkerQuireClient implements QuireClient {
           }
           // A WASM memory trap leaves linear memory / borrow state poisoned; recycle cleanly.
           entry.reject(err);
-          this.resetBrokenWorker(err);
+          this.resetBrokenWorker(err, { knownCall: true, failedOwnerId: entry.compileOwnerId });
         } else {
           entry.reject(err);
         }
@@ -427,7 +450,7 @@ export class WasmWorkerQuireClient implements QuireClient {
       const inferredCode =
         !/WASM panic:/i.test(msg) && FATAL_WASM_OOM_RE.test(msg) ? 'wasm_oom' : 'wasm_panic';
       const err = new QuireError(msg, inferredCode);
-      this.resetBrokenWorker(err);
+      this.resetBrokenWorker(err, { knownCall: false });
     };
   }
 
@@ -515,9 +538,9 @@ export class WasmWorkerQuireClient implements QuireClient {
     return withQuarantineStateLock(async () => {
       let raw = readRawFontQuarantineJson();
       let quarantined: QuarantinedFontEntry[] | null = null;
-      const oomBatches = this.pendingOomBatches.splice(0);
       try {
-        for (const batch of oomBatches) {
+        while (this.pendingOomBatches.length > 0) {
+          const batch = this.pendingOomBatches[0]!;
           const res = await this.rawCall<QuarantineTransition>('recordOomFontOwners', [
             raw,
             batch.owners,
@@ -525,8 +548,11 @@ export class WasmWorkerQuireClient implements QuireClient {
           raw = res.state_json;
           quarantined = res.quarantined;
           writeRawFontQuarantineJson(raw);
+          // Only drop a pending OOM batch and release its Web Locks once recorded in storage.
+          this.pendingOomBatches.shift();
+          for (const release of batch.releases) release();
         }
-        const excluded = new Set(this.pendingCrashOwners.splice(0));
+        const excluded = new Set(this.pendingCrashOwners);
         if (raw !== '{}' || excluded.size > 0) {
           const liveOwners = await queryLiveFontOwners(excluded);
           const res = await this.rawCall<QuarantineTransition>('promoteDeadFontOwners', [
@@ -536,8 +562,10 @@ export class WasmWorkerQuireClient implements QuireClient {
           if (res.state_json !== raw) writeRawFontQuarantineJson(res.state_json);
           quarantined = res.quarantined;
         }
+        this.pendingCrashOwners.length = 0;
       } catch (err) {
-        // A failed transition must not block boot; the stored quarantine still applies.
+        // A failed transition must not block boot; the stored quarantine still applies and any
+        // unsettled OOM batches retain their Web Locks until a later boot settles them.
         if (
           err instanceof QuireError &&
           err.code !== undefined &&
@@ -546,10 +574,6 @@ export class WasmWorkerQuireClient implements QuireClient {
           throw err;
         }
         quarantined = null;
-      } finally {
-        for (const batch of oomBatches) {
-          for (const release of batch.releases) release();
-        }
       }
       return quarantinedDigests(quarantined ?? readQuarantinedFontsFromStorage());
     });
@@ -583,6 +607,7 @@ export class WasmWorkerQuireClient implements QuireClient {
     method: string,
     args: unknown[] = [],
     transfer: Transferable[] = [],
+    compileOwnerId?: string,
   ): Promise<T> {
     if (!this.worker) {
       return Promise.reject(new Error('WASM worker not started'));
@@ -592,6 +617,7 @@ export class WasmWorkerQuireClient implements QuireClient {
       this.pending.set(id, {
         resolve: resolve as (v: unknown) => void,
         reject,
+        compileOwnerId,
       });
       if (transfer.length > 0) {
         this.worker!.postMessage({ id, method, args }, transfer);
@@ -605,14 +631,15 @@ export class WasmWorkerQuireClient implements QuireClient {
     method: string,
     args: unknown[] = [],
     transfer: Transferable[] = [],
+    compileOwnerId?: string,
   ): Promise<T> {
     await this.ensureInitialized();
-    return this.rawCall<T>(method, args, transfer);
+    return this.rawCall<T>(method, args, transfer, compileOwnerId);
   }
 
   /** Runs one `CoreCommand` through the worker's JSON dispatcher. */
-  private command<T>(cmd: CoreCommand): Promise<T> {
-    return this.call<T>('command', [cmd]);
+  private command<T>(cmd: CoreCommand, compileOwnerId?: string): Promise<T> {
+    return this.call<T>('command', [cmd], [], compileOwnerId);
   }
 
   /** Runs a call that replaces the open project, updating archive font tracking only on success. */
@@ -1035,15 +1062,18 @@ export class WasmWorkerQuireClient implements QuireClient {
     patch: TypographyPatch,
     opts?: { expectedStateVersion?: number },
   ): Promise<TypographyPreviewReport> {
-    return this.withCompileFontSentinel(volumeId, patchFontFamilies(patch), () =>
-      this.command({
-        set_typography: {
-          volume_id: volumeId,
-          patch,
-          dry_run: true,
-          expected_state_version: opts?.expectedStateVersion,
+    return this.withCompileFontSentinel(volumeId, patchFontFamilies(patch), (ownerId) =>
+      this.command(
+        {
+          set_typography: {
+            volume_id: volumeId,
+            patch,
+            dry_run: true,
+            expected_state_version: opts?.expectedStateVersion,
+          },
         },
-      }),
+        ownerId,
+      ),
     );
   }
 
@@ -1065,16 +1095,19 @@ export class WasmWorkerQuireClient implements QuireClient {
     dryRun: boolean;
     expectedStateVersion?: number;
   }): Promise<NudgeReport> {
-    return this.withCompileFontSentinel(opts.volumeId, [], () =>
-      this.command({
-        nudge_trailing_pages: {
-          volume_id: opts.volumeId,
-          max_leading_delta_pt: opts.maxLeadingDeltaPt,
-          max_tracking_em: opts.maxTrackingEm,
-          dry_run: opts.dryRun,
-          expected_state_version: opts.expectedStateVersion,
+    return this.withCompileFontSentinel(opts.volumeId, [], (ownerId) =>
+      this.command(
+        {
+          nudge_trailing_pages: {
+            volume_id: opts.volumeId,
+            max_leading_delta_pt: opts.maxLeadingDeltaPt,
+            max_tracking_em: opts.maxTrackingEm,
+            dry_run: opts.dryRun,
+            expected_state_version: opts.expectedStateVersion,
+          },
         },
-      }),
+        ownerId,
+      ),
     );
   }
 
@@ -1087,19 +1120,22 @@ export class WasmWorkerQuireClient implements QuireClient {
     pageKind?: PreviewPageKind,
     addedPageId?: string,
   ): Promise<ChapterPreview> {
-    return this.withCompileFontSentinel(volumeId, [], () =>
-      this.command({
-        preview_chapter: {
-          volume_id: volumeId,
-          node_id: nodeId,
-          max_pages: maxPages,
-          page_offset: pageOffset,
-          allow_unassigned: allowUnassigned,
-          format: 'svg',
-          page_kind: pageKind,
-          added_page_id: addedPageId,
+    return this.withCompileFontSentinel(volumeId, [], (ownerId) =>
+      this.command(
+        {
+          preview_chapter: {
+            volume_id: volumeId,
+            node_id: nodeId,
+            max_pages: maxPages,
+            page_offset: pageOffset,
+            allow_unassigned: allowUnassigned,
+            format: 'svg',
+            page_kind: pageKind,
+            added_page_id: addedPageId,
+          },
         },
-      }),
+        ownerId,
+      ),
     );
   }
 
@@ -1108,8 +1144,8 @@ export class WasmWorkerQuireClient implements QuireClient {
     opts?: { fetchPdf?: boolean },
   ): Promise<{ diagnostics: BookDiagnostics; pdfBytes: Uint8Array | null }> {
     const fetchPdf = opts?.fetchPdf ?? true;
-    return this.withCompileFontSentinel(volumeId, [], () =>
-      this.call('compileBook', [volumeId, fetchPdf]),
+    return this.withCompileFontSentinel(volumeId, [], (ownerId) =>
+      this.call('compileBook', [volumeId, fetchPdf], [], ownerId),
     );
   }
 
@@ -1130,14 +1166,14 @@ export class WasmWorkerQuireClient implements QuireClient {
     }
     const { pdfBytes } = await this.compileBook(volumeId);
     if (!pdfBytes) {
-      throw new Error('WASM worker did not return compiled PDF bytes');
+      throw new QuireError('WASM worker did not return compiled PDF bytes', 'internal');
     }
     return pdfBytes;
   }
 
   imposePdf(volumeId: number, signatureIndex?: number): Promise<ImposedOutput> {
-    return this.withCompileFontSentinel(volumeId, [], () =>
-      this.call('imposePdf', [volumeId, signatureIndex]),
+    return this.withCompileFontSentinel(volumeId, [], (ownerId) =>
+      this.call('imposePdf', [volumeId, signatureIndex], [], ownerId),
     );
   }
 
@@ -1146,8 +1182,8 @@ export class WasmWorkerQuireClient implements QuireClient {
   }
 
   exportAllSignaturesZip(volumeId: number): Promise<Uint8Array> {
-    return this.withCompileFontSentinel(volumeId, [], () =>
-      this.call('exportAllSignaturesZip', [volumeId]),
+    return this.withCompileFontSentinel(volumeId, [], (ownerId) =>
+      this.call('exportAllSignaturesZip', [volumeId], [], ownerId),
     );
   }
 
@@ -1155,8 +1191,13 @@ export class WasmWorkerQuireClient implements QuireClient {
     volumeId: number,
     opts: { nodeId?: number; page: number; imposedSheet: boolean },
   ): Promise<Uint8Array> {
-    return this.withCompileFontSentinel(volumeId, [], () =>
-      this.call('exportTestPrintPdf', [volumeId, opts.nodeId, opts.page, opts.imposedSheet]),
+    return this.withCompileFontSentinel(volumeId, [], (ownerId) =>
+      this.call(
+        'exportTestPrintPdf',
+        [volumeId, opts.nodeId, opts.page, opts.imposedSheet],
+        [],
+        ownerId,
+      ),
     );
   }
 
@@ -1271,7 +1312,17 @@ export class WasmWorkerQuireClient implements QuireClient {
       families,
       filenames: res.filenames,
       skippedVariableCount: res.skippedVariableCount,
+      skippedCorruptCount: res.skippedCorruptCount ?? 0,
+      skippedCorruptNames: Array.isArray(res.skippedCorruptNames) ? res.skippedCorruptNames : [],
     };
+  }
+
+  normalizeFontFilename(filename: string, headerBytes?: Uint8Array): Promise<string> {
+    if (headerBytes && headerBytes.byteLength > 0) {
+      const copy = new Uint8Array(headerBytes.subarray(0, Math.min(headerBytes.byteLength, 16)));
+      return this.call('normalizeFontFilename', [filename, copy], [copy.buffer]);
+    }
+    return this.call('normalizeFontFilename', [filename]);
   }
 
   /** Every library font from IndexedDB and memory, as fresh buffers safe to transfer. */
@@ -1310,17 +1361,22 @@ export class WasmWorkerQuireClient implements QuireClient {
     bytes: Uint8Array,
     overwrite = true,
   ): Promise<void> {
-    const mime = guessImageMime(filename);
+    const mimeHint = guessImageMime(filename);
     const copy = new Uint8Array(bytes);
-    const replacedId = await this.call<string | null>(
+    const res = await this.call<{ replacedId: string | null; mime: string } | string | null>(
       'registerCraftAsset',
-      [category, assetId, mime, copy, overwrite],
+      [category, assetId, mimeHint, copy, overwrite],
       [copy.buffer],
     );
+    const replacedId = typeof res === 'string' || res === null ? res : res.replacedId;
+    const persistedMime =
+      res && typeof res === 'object' && typeof res.mime === 'string' && res.mime.length > 0
+        ? res.mime
+        : mimeHint;
     // Save the replacement before deleting any superseded case/NFC variant so a failed write
     // never drops the previously stored asset.
-    await saveBrowserAsset(category, assetId, mime, bytes);
-    if (replacedId) {
+    await saveBrowserAsset(category, assetId, persistedMime, bytes);
+    if (replacedId && replacedId !== assetId) {
       try {
         await deleteBrowserAsset(category, replacedId);
       } catch {

@@ -23,8 +23,8 @@ import type {
   CachedVolumeCompile,
   EditToolState,
   PageDesignTarget,
+  SliceSet,
   StorageLike,
-  StoreSet,
   StudioModal,
   StudioModalKind,
   StudioState,
@@ -88,9 +88,14 @@ export const TUTORIAL_BOOK_COVER_URL = '/samples/canterville-ghost-cover.jpg';
 export const TUTORIAL_MINUTES = 4;
 /** Problems kept in the in-memory Diagnostics log. */
 export const MAX_PROBLEMS = 50;
-/** Local undo depth ceiling so locally tracked undo depth never overshoots the engine. */
-// mirrors crates/quire-core/src/session/mod.rs (MAX_UNDO_DEPTH)
+/** Local undo depth ceiling fallback used only before a structure report arrives. */
+// mirrors crates/quire-core/src/policy.rs (MAX_UNDO_DEPTH)
 export const ENGINE_MAX_UNDO_DEPTH = 30;
+
+/** Authoritative engine undo depth ceiling from `structure.bounds.edit`, with fallback. */
+export function maxUndoDepthOf(structure: StructureReport | null | undefined): number {
+  return structure?.bounds?.edit?.max_undo_depth ?? ENGINE_MAX_UNDO_DEPTH;
+}
 
 const RIBBON_COLLAPSED_KEY = 'quire.ribbonCollapsed';
 const MEMORY_PROFILE_KEY = 'quire.memoryProfile';
@@ -293,7 +298,7 @@ export function writeRibbonCollapsed(storage: StorageLike | null, collapsed: boo
 /** Persists the tutorial record and mirrors it into state so the landing re-renders. */
 export function commitTutorialProgress(
   storage: StorageLike | null,
-  set: StoreSet,
+  set: SliceSet,
   progress: TutorialProgress,
 ) {
   writeTutorialProgress(storage, progress);
@@ -301,18 +306,20 @@ export function commitTutorialProgress(
 }
 
 /**
- * Call when the book `bookId` no longer exists. An active tutorial record on it would offer
- * Continue on nothing, so it goes. A done record stays done but lets go of the id, which a later
- * book may reuse (Local Native library ids are title slugs), so a fresh tutorial never deletes it.
+ * Call when the book `bookId` no longer exists on the shelf. An active tutorial record on a closed
+ * book would offer Continue on nothing, so it goes. While the tutorial book itself is still open
+ * (`keepActive: true`), or when the record is already done, keep the record and detach the deleted
+ * id so tutorial stepping still works and a later book reusing the id is never touched.
  */
 export function forgetTutorialBook(
   storage: StorageLike | null,
-  set: StoreSet,
+  set: SliceSet,
   progress: TutorialProgress | null,
   bookId: string | null,
+  keepActive = false,
 ) {
   if (!progress || !bookId || progress.bookId !== bookId) return;
-  if (progress.status === 'active') {
+  if (progress.status === 'active' && !keepActive) {
     clearTutorialProgress(storage);
     set({ tutorialProgress: null });
   } else {

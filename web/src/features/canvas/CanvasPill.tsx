@@ -54,13 +54,13 @@ export function PillDivider() {
   return <span className={styles.pillDivider} aria-hidden="true" />;
 }
 
-/** Manages the phone More sheet open state, auto-closing when another shell overlay blocks it. */
+/** Manages the compact More sheet open state, auto-closing when another shell overlay blocks it. */
 export function usePillMoreSheet(
-  isPhone: boolean,
+  foldTools: boolean,
   ribbonSheetOpen: boolean,
   leftPaneOpen: boolean,
 ): [boolean, Dispatch<SetStateAction<boolean>>] {
-  const blocked = !isPhone || ribbonSheetOpen || leftPaneOpen;
+  const blocked = !foldTools || ribbonSheetOpen || leftPaneOpen;
   const [openState, setOpen] = useState(false);
   const [prevBlocked, setPrevBlocked] = useState(blocked);
   if (prevBlocked !== blocked) {

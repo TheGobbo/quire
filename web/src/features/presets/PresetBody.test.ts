@@ -13,6 +13,7 @@ import {
   MAX_PRESET_JSON_BYTES,
   parsePresetPreview,
 } from './PresetBody';
+import { exportTextDiffers } from './PresetDialog';
 
 const CATALOGS: Record<'en' | 'pt-BR' | 'es' | 'fr' | 'de', LocaleMessages | null> = {
   en: null,
@@ -32,6 +33,10 @@ describe('PresetBody helpers', () => {
     expect(parsePresetPreview('not-json')).toEqual({ ok: false, reason: 'invalid_json' });
     expect(parsePresetPreview('[]')).toEqual({ ok: false, reason: 'invalid_json' });
     expect(parsePresetPreview('a'.repeat(MAX_PRESET_JSON_BYTES + 1))).toEqual({
+      ok: false,
+      reason: 'too_large',
+    });
+    expect(parsePresetPreview('{"schema_version":1,"name":"Custom"}', 10)).toEqual({
       ok: false,
       reason: 'too_large',
     });
@@ -129,6 +134,15 @@ describe('PresetBody helpers', () => {
       volumeId: null,
       applyDirection: true,
     });
+  });
+
+  it('tracks volume selection and reading direction in the export dirty guard', () => {
+    const initial = { name: 'Book', description: '', volumeId: 1, includeDirection: false };
+    expect(exportTextDiffers({ ...initial }, initial)).toBe(false);
+    expect(exportTextDiffers({ ...initial, name: 'Book 2' }, initial)).toBe(true);
+    expect(exportTextDiffers({ ...initial, description: 'Notes' }, initial)).toBe(true);
+    expect(exportTextDiffers({ ...initial, volumeId: 2 }, initial)).toBe(true);
+    expect(exportTextDiffers({ ...initial, includeDirection: true }, initial)).toBe(true);
   });
 
   it('localizes every preset warning variant cleanly across all 5 locales', () => {

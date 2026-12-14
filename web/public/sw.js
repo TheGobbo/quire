@@ -9,6 +9,7 @@ const PRECACHE_URLS = [
   '/favicon.svg',
   '/icon-192.png',
   '/icon-512.png',
+  '/icon-maskable-512.png',
   '/manifest.webmanifest',
   '/fonts/ibm-plex-sans-latin-wght-normal.woff2',
   '/fonts/ibm-plex-sans-latin-ext-wght-normal.woff2',

@@ -19,7 +19,7 @@ pub(crate) static LIBERATION_SERIF_BOLD_ITALIC: &[u8] =
 /// Minimal open-source Latin book serif bundled with Quire so every platform (Windows, macOS,
 /// NixOS, Alpine, minimal containers) always has the default `"Liberation Serif"` family available
 /// out of the box, matching Browser WASM mode (`FOUNDATION.md` §3).
-pub(super) const BUNDLED_LIBERATION_SERIF: &[&[u8]] = &[
+pub(crate) const BUNDLED_LIBERATION_SERIF: &[&[u8]] = &[
     LIBERATION_SERIF_REGULAR,
     LIBERATION_SERIF_ITALIC,
     LIBERATION_SERIF_BOLD,

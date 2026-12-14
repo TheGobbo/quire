@@ -1,8 +1,11 @@
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File, OpenOptions, TryLockError};
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
+use std::time::SystemTime;
 
 use quire_core::library_rules::is_safe_path_segment;
 use quire_core::typeset::{ActiveFontRef, FontQuarantineState, QuarantinedFontEntry};
@@ -14,8 +17,34 @@ const MAX_QUARANTINE_FILE_BYTES: usize = 1024 * 1024;
 
 static OWNER_INSTANCE_SEQ: AtomicU64 = AtomicU64::new(1);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileStamp {
+    len: u64,
+    modified: Option<SystemTime>,
+    #[cfg(unix)]
+    ino: u64,
+}
+
+fn read_file_stamp(path: &Path) -> Option<FileStamp> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if !meta.file_type().is_file() {
+        return None;
+    }
+    Some(FileStamp {
+        len: meta.len(),
+        modified: meta.modified().ok(),
+        #[cfg(unix)]
+        ino: meta.ino(),
+    })
+}
+
 struct QuarantineRuntime {
     state: FontQuarantineState,
+    last_file_stamp: Option<FileStamp>,
+    /// Quarantined digest set last applied into this process's `font_rev`. Compared against the
+    /// live on-disk set so sibling CLI/MCP processes modifying `font-quarantine.json` trigger an
+    /// immediate `font_rev` bump in running `quire serve` sessions.
+    applied_quarantined_digests: HashSet<String>,
     next_token: u64,
     active_compiles: BTreeMap<u64, Vec<ActiveFontRef>>,
     /// Exclusive OS file lock held for the lifetime of this instance once it starts a guarded
@@ -89,6 +118,8 @@ impl FontQuarantineStore {
             FontQuarantineState::default()
         };
 
+        let last_file_stamp = read_file_stamp(&path);
+        let applied_quarantined_digests = state.quarantined_digests();
         Self {
             path,
             lock_path,
@@ -96,6 +127,8 @@ impl FontQuarantineStore {
             owner_lock_path,
             inner: Mutex::new(QuarantineRuntime {
                 state,
+                last_file_stamp,
+                applied_quarantined_digests,
                 next_token: 1,
                 active_compiles: BTreeMap::new(),
                 owner_lock: None,
@@ -113,10 +146,30 @@ impl FontQuarantineStore {
     /// Refreshes cached state from disk when `font-quarantine.json` exists so sibling processes
     /// sharing `<data_root>` observe each other's Re-enable/Remove/quarantine changes.
     fn refresh_locked(&self, rt: &mut QuarantineRuntime) {
-        if self.path.exists() {
+        let stamp = read_file_stamp(&self.path);
+        if stamp.is_some() {
             rt.state = load_state_from_disk(&self.path);
         } else {
             rt.state = FontQuarantineState::default();
+        }
+        rt.last_file_stamp = stamp;
+    }
+
+    /// Checks whether a sibling process changed the on-disk quarantined digest set since this
+    /// process last synchronized its `font_rev`. Fast path is a single `lstat` when unchanged.
+    pub(super) fn sync_if_disk_changed(&self) -> bool {
+        let current_stamp = read_file_stamp(&self.path);
+        let mut rt = self.lock();
+        if current_stamp != rt.last_file_stamp {
+            let _file_lock = acquire_state_lock(&self.lock_path);
+            self.refresh_locked(&mut rt);
+        }
+        let live_digests = rt.state.quarantined_digests();
+        if live_digests != rt.applied_quarantined_digests {
+            rt.applied_quarantined_digests = live_digests;
+            true
+        } else {
+            false
         }
     }
 
@@ -191,6 +244,7 @@ impl FontQuarantineStore {
         self.refresh_locked(&mut rt);
         rt.state.set_owner_in_flight(&self.owner_id, owner_refs);
         let _ = save_state_to_disk(&self.path, &rt.state);
+        rt.last_file_stamp = read_file_stamp(&self.path);
         Some(token)
     }
 
@@ -216,6 +270,10 @@ impl FontQuarantineStore {
             rt.state.set_owner_in_flight(&self.owner_id, remaining_refs);
         }
         let _ = save_state_to_disk(&self.path, &rt.state);
+        rt.last_file_stamp = read_file_stamp(&self.path);
+        if promoted {
+            rt.applied_quarantined_digests = rt.state.quarantined_digests();
+        }
         promoted
     }
 
@@ -229,6 +287,8 @@ impl FontQuarantineStore {
         let removed = rt.state.reenable(digest_or_name);
         if removed.is_some() {
             save_state_to_disk(&self.path, &rt.state)?;
+            rt.last_file_stamp = read_file_stamp(&self.path);
+            rt.applied_quarantined_digests = rt.state.quarantined_digests();
         }
         Ok(removed)
     }
@@ -243,6 +303,8 @@ impl FontQuarantineStore {
         let removed = rt.state.remove_matching(digest_or_name);
         if !removed.is_empty() {
             save_state_to_disk(&self.path, &rt.state)?;
+            rt.last_file_stamp = read_file_stamp(&self.path);
+            rt.applied_quarantined_digests = rt.state.quarantined_digests();
         }
         Ok(removed)
     }

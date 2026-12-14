@@ -1,0 +1,171 @@
+// @vitest-environment happy-dom
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { QToastStack, type ToastNotice } from './QPrimitives';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+function domRect(left: number, top: number, width: number, height: number): DOMRect {
+  return {
+    x: left,
+    y: top,
+    left,
+    top,
+    width,
+    height,
+    right: left + width,
+    bottom: top + height,
+    toJSON: () => ({}),
+  } as DOMRect;
+}
+
+function setBox(el: HTMLElement, left: number, top: number, width: number, height: number) {
+  el.getBoundingClientRect = () => domRect(left, top, width, height);
+  Object.defineProperty(el, 'offsetHeight', { configurable: true, value: height });
+  Object.defineProperty(el, 'offsetWidth', { configurable: true, value: width });
+}
+
+describe('QToastStack DOM placement', () => {
+  let host: HTMLDivElement;
+  let root: ReturnType<typeof createRoot>;
+
+  beforeEach(() => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1280 });
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 800 });
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    document.body.innerHTML = '';
+    vi.restoreAllMocks();
+  });
+
+  const notice = (id: number, message: string): ToastNotice => ({
+    id,
+    tone: 'ok',
+    message,
+  });
+
+  it('places a lone notice in the free stretch of the dialog footer lane when it fits', () => {
+    const dialog = document.createElement('div');
+    dialog.setAttribute('data-q-slot', 'dialog');
+    setBox(dialog, 240, 80, 800, 680);
+
+    const body = document.createElement('div');
+    body.setAttribute('data-q-dialog-body', '');
+    setBox(body, 240, 140, 800, 560);
+    dialog.appendChild(body);
+
+    const footer = document.createElement('div');
+    footer.setAttribute('data-q-dialog-footer', '');
+    setBox(footer, 240, 700, 800, 56);
+
+    const startBtn = document.createElement('button');
+    setBox(startBtn, 256, 712, 90, 32);
+    const endBtn = document.createElement('button');
+    setBox(endBtn, 940, 712, 84, 32);
+    footer.append(startBtn, endBtn);
+    dialog.appendChild(footer);
+    document.body.appendChild(dialog);
+
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this.getAttribute('data-testid') === 'toast-stack') {
+        return domRect(480, 720, 320, 36);
+      }
+      return domRect(0, 0, 0, 0);
+    });
+
+    act(() => {
+      root.render(<QToastStack toasts={[notice(1, 'Saved')]} onDismiss={() => {}} />);
+    });
+
+    const stack = document.querySelector<HTMLElement>('[data-testid="toast-stack"]');
+    expect(stack).not.toBeNull();
+    expect(stack!.hasAttribute('data-q-dialog-open')).toBe(true);
+    expect(stack!.hasAttribute('data-q-toast-docked')).toBe(true);
+    expect(stack!.hasAttribute('data-q-toast-lane')).toBe(true);
+    expect(stack!.style.getPropertyValue('--q-toast-left')).toBeTruthy();
+    expect(stack!.style.getPropertyValue('--q-toast-right')).toBeTruthy();
+    expect(stack!.style.getPropertyValue('--q-toast-lift')).toBeTruthy();
+  });
+
+  it('falls back to docking over the lower body edge for multiple notices or a full footer', () => {
+    const dialog = document.createElement('div');
+    dialog.setAttribute('data-q-slot', 'dialog');
+    setBox(dialog, 240, 80, 800, 680);
+
+    const body = document.createElement('div');
+    body.setAttribute('data-q-dialog-body', '');
+    setBox(body, 240, 140, 800, 560);
+    dialog.appendChild(body);
+
+    const footer = document.createElement('div');
+    footer.setAttribute('data-q-dialog-footer', '');
+    setBox(footer, 240, 700, 800, 56);
+    const fullRowBtn = document.createElement('button');
+    setBox(fullRowBtn, 250, 712, 780, 32);
+    footer.append(fullRowBtn);
+    dialog.appendChild(footer);
+    document.body.appendChild(dialog);
+
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this.getAttribute('data-testid') === 'toast-stack') {
+        return domRect(480, 690, 320, 84);
+      }
+      return domRect(0, 0, 0, 0);
+    });
+
+    act(() => {
+      root.render(
+        <QToastStack
+          toasts={[notice(1, 'First notice'), notice(2, 'Second notice')]}
+          onDismiss={() => {}}
+        />,
+      );
+    });
+
+    const stack = document.querySelector<HTMLElement>('[data-testid="toast-stack"]');
+    expect(stack).not.toBeNull();
+    expect(stack!.hasAttribute('data-q-toast-docked')).toBe(true);
+    expect(stack!.hasAttribute('data-q-toast-lane')).toBe(false);
+    // Seated just above the footer top (700) in an 800px viewport.
+    expect(Number.parseFloat(stack!.style.getPropertyValue('--q-toast-lift'))).toBeGreaterThanOrEqual(
+      100,
+    );
+  });
+
+  it('lifts the toast stack above a floating canvas bar sharing horizontal columns', () => {
+    const pill = document.createElement('div');
+    pill.setAttribute('data-q-toast-float', '');
+    setBox(pill, 500, 748, 280, 36);
+    document.body.appendChild(pill);
+
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this.getAttribute('data-testid') === 'toast-stack') {
+        return domRect(480, 740, 320, 44);
+      }
+      return domRect(0, 0, 0, 0);
+    });
+
+    act(() => {
+      root.render(<QToastStack toasts={[notice(1, 'Compiled')]} onDismiss={() => {}} />);
+    });
+
+    const stack = document.querySelector<HTMLElement>('[data-testid="toast-stack"]');
+    expect(stack).not.toBeNull();
+    expect(stack!.hasAttribute('data-q-dialog-open')).toBe(false);
+    expect(stack!.hasAttribute('data-q-toast-docked')).toBe(false);
+    const liftPx = Number.parseFloat(stack!.style.getPropertyValue('--q-toast-lift'));
+    expect(liftPx).toBeGreaterThan(52);
+  });
+});

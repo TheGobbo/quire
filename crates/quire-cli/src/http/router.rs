@@ -5,10 +5,13 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use serde_json::json;
 
 use quire_core::command::{PreviewImpositionArgs, execute_preview_imposition};
-use quire_core::error::{ErrorCode, SessionError};
+use quire_core::error::{ErrorCode, ErrorReason, SessionError};
+use quire_core::library_rules::font_upload_name;
 use quire_core::model::{AssetId, QUIRE_VERSION};
 
 use crate::assets::ThemeCssError;
@@ -28,14 +31,15 @@ use super::parser::{
 use super::responses::{
     ResponseOptions, format_content_disposition, write_embedded_asset, write_head_response,
     write_json, write_json_opts, write_plain, write_response, write_session_error,
-    write_stream_response, write_structured_error,
+    write_stream_response, write_structured_error, write_structured_error_value,
 };
 use super::security::{
     HostCheck, MAX_MCP_BODY_BYTES, SANDBOXED_ASSET_CSP, body_policy_for_route, is_allowed_origin,
     is_allowed_sec_fetch_site, is_safe_host_header, is_valid_session_id, validate_host_header,
 };
 use super::session_table::{
-    CreateSessionError, HttpAppState, MAX_CONNS, MAX_SESSIONS, SharedSession,
+    CreateSessionError, HttpAppState, MAX_CONNS, MAX_SESSIONS, SessionAcquire,
+    SessionInflightGuard, SharedSession,
 };
 
 /// Maximum number of sequential HTTP requests served on one persistent keep-alive connection.
@@ -105,6 +109,38 @@ fn write_json_error(
         session_id,
         cors_origin,
     )
+}
+
+/// Writes a structured JSON HTTP error on `GET` (or header-only JSON error on `HEAD`).
+fn write_json_error_for_method(
+    stream: &mut TcpStream,
+    method: &str,
+    status: &str,
+    code: &str,
+    message: &str,
+    session_id: Option<&str>,
+    cors_origin: Option<&str>,
+) -> Result<(), String> {
+    let payload = json!({ "error": message, "code": code });
+    if method == "HEAD" {
+        let len = serde_json::to_vec(&payload)
+            .map(|b| b.len() as u64)
+            .unwrap_or(0);
+        write_head_response(
+            stream,
+            status,
+            len,
+            ResponseOptions {
+                content_type: Some("application/json; charset=utf-8"),
+                session_id,
+                cors_origin,
+                keep_alive: false,
+                ..Default::default()
+            },
+        )
+    } else {
+        write_json(stream, status, &payload, session_id, cors_origin)
+    }
 }
 
 pub(super) fn handle_connection(
@@ -452,6 +488,10 @@ fn handle_single_request(
         ("GET" | "HEAD", "/api/asset") => {
             handle_asset(stream, method, query, req_session_id, state, reply)
         }
+        ("GET" | "HEAD", "/api/bookshelf/download") => {
+            handle_bookshelf_download(stream, method, query, req_session_id, state, reply)
+        }
+        ("POST", "/api/font-name") => handle_font_name(stream, &body, reply),
         ("POST", "/api/impose/preview") => handle_impose_preview(stream, &body, reply),
         ("POST", "/api/close") => handle_close(stream, req_session_id, state, reply),
         ("POST", "/api/shutdown") => handle_shutdown(stream, state, cors_origin),
@@ -489,7 +529,15 @@ fn handle_single_request(
             let token = &p["/api/files/".len()..];
             handle_download_file(stream, method, token, req_session_id, state, reply)
         }
-        ("POST", "/mcp") => handle_mcp_post(stream, req_session_id, base_url, state, body, reply),
+        ("POST", "/mcp") => handle_mcp_post(
+            stream,
+            req_session_id,
+            base_url,
+            head.skip_file_output,
+            state,
+            body,
+            reply,
+        ),
         ("DELETE", "/mcp") => handle_mcp_delete(stream, req_session_id, state, reply),
         ("GET", "/mcp") => {
             write_plain(
@@ -584,6 +632,48 @@ fn require_session<'a>(
         return Ok(None);
     };
     Ok(Some((sid, srv)))
+}
+
+fn require_session_slot<'a>(
+    stream: &mut TcpStream,
+    req_session_id: Option<&'a str>,
+    state: &HttpAppState,
+    cors_origin: Option<&str>,
+) -> Result<Option<(&'a str, SharedSession, SessionInflightGuard)>, String> {
+    let Some(sid) = req_session_id else {
+        write_json(
+            stream,
+            "400 Bad Request",
+            &json!({ "error": "missing Mcp-Session-Id header", "code": ErrorCode::InvalidInput.as_str() }),
+            None,
+            cors_origin,
+        )?;
+        return Ok(None);
+    };
+    match state.try_acquire_session(sid) {
+        SessionAcquire::Ok(srv, guard) => Ok(Some((sid, srv, guard))),
+        SessionAcquire::NotFound => {
+            write_json(
+                stream,
+                "404 Not Found",
+                &json!({ "error": "unknown or expired Mcp-Session-Id", "code": "session_expired" }),
+                None,
+                cors_origin,
+            )?;
+            Ok(None)
+        }
+        SessionAcquire::Busy => {
+            write_json_error(
+                stream,
+                "503 Service Unavailable",
+                "server_busy",
+                "session busy: too many concurrent requests for this session; retry shortly",
+                Some(sid),
+                cors_origin,
+            )?;
+            Ok(None)
+        }
+    }
 }
 
 const SESSION_INVALIDATED_MSG: &str = "session state invalidated; re-initialize session";
@@ -860,16 +950,30 @@ fn handle_asset(
         )?;
         return Ok(ConnAction::Close);
     };
-    let Some(srv) = state.get_session(sid) else {
-        write_json_error(
-            stream,
-            "404 Not Found",
-            "session_expired",
-            "unknown or expired Mcp-Session-Id",
-            None,
-            reply.cors_origin,
-        )?;
-        return Ok(ConnAction::Close);
+    let (srv, _slot_guard) = match state.try_acquire_session(sid) {
+        SessionAcquire::Ok(srv, guard) => (srv, guard),
+        SessionAcquire::NotFound => {
+            write_json_error(
+                stream,
+                "404 Not Found",
+                "session_expired",
+                "unknown or expired Mcp-Session-Id",
+                None,
+                reply.cors_origin,
+            )?;
+            return Ok(ConnAction::Close);
+        }
+        SessionAcquire::Busy => {
+            write_json_error(
+                stream,
+                "503 Service Unavailable",
+                "server_busy",
+                "session busy: too many concurrent requests for this session; retry shortly",
+                Some(sid),
+                reply.cors_origin,
+            )?;
+            return Ok(ConnAction::Close);
+        }
     };
     let category = query_param(query, "category");
     let Some(session_asset) =
@@ -890,18 +994,14 @@ fn handle_asset(
             .read_craft_asset(category.as_deref(), &asset_id)
     });
     let Some((mime, bytes)) = asset_data else {
-        write_plain(
+        write_json_error_for_method(
             stream,
+            method,
             "404 Not Found",
-            if method == "HEAD" {
-                &[]
-            } else {
-                b"Asset not found"
-            },
-            ResponseOptions {
-                session_id: Some(sid),
-                ..reply.err_opts()
-            },
+            ErrorCode::AssetNotFound.as_str(),
+            "Asset not found",
+            Some(sid),
+            reply.cors_origin,
         )?;
         return Ok(ConnAction::Close);
     };
@@ -921,23 +1021,191 @@ fn handle_asset(
     Ok(reply.ok_action())
 }
 
+fn handle_bookshelf_download(
+    stream: &mut TcpStream,
+    method: &str,
+    query: &str,
+    req_session_id: Option<&str>,
+    state: &HttpAppState,
+    reply: ReplyContext<'_>,
+) -> Result<ConnAction, String> {
+    let Some((sid, _srv)) = require_session(stream, req_session_id, state, reply.cors_origin)?
+    else {
+        return Ok(ConnAction::Close);
+    };
+    let Some(project_id) = query_param(query, "id").filter(|s| !s.trim().is_empty()) else {
+        write_json_error_for_method(
+            stream,
+            method,
+            "400 Bad Request",
+            ErrorCode::InvalidInput.as_str(),
+            "missing required 'id' query parameter",
+            Some(sid),
+            reply.cors_origin,
+        )?;
+        return Ok(ConnAction::Close);
+    };
+    let checkpoint = query_param(query, "checkpoint").filter(|s| !s.trim().is_empty());
+    let bytes = match state
+        .host
+        .bookshelf()
+        .read_archive(&project_id, checkpoint.as_deref())
+    {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => {
+            write_json_error_for_method(
+                stream,
+                method,
+                "404 Not Found",
+                ErrorCode::AssetNotFound.as_str(),
+                &format!("bookshelf project '{project_id}' not found"),
+                Some(sid),
+                reply.cors_origin,
+            )?;
+            return Ok(ConnAction::Close);
+        }
+        Err(HostOpError::InvalidInput(msg)) => {
+            write_json_error_for_method(
+                stream,
+                method,
+                "400 Bad Request",
+                ErrorCode::InvalidInput.as_str(),
+                &msg,
+                Some(sid),
+                reply.cors_origin,
+            )?;
+            return Ok(ConnAction::Close);
+        }
+        Err(err) => {
+            write_json_error_for_method(
+                stream,
+                method,
+                "500 Internal Server Error",
+                "io_error",
+                err.message(),
+                Some(sid),
+                reply.cors_origin,
+            )?;
+            return Ok(ConnAction::Close);
+        }
+    };
+    let filename = format!("{project_id}.quire");
+    let disp = format_content_disposition("attachment", &filename);
+    let opts = ResponseOptions {
+        content_type: Some("application/octet-stream"),
+        content_disposition: Some(&disp),
+        session_id: Some(sid),
+        cache_control: Some("no-store"),
+        content_security_policy: Some(SANDBOXED_ASSET_CSP),
+        ..reply.ok_opts()
+    };
+    if method == "HEAD" {
+        write_head_response(stream, "200 OK", bytes.len() as u64, opts)?;
+    } else {
+        write_response(stream, "200 OK", &bytes, opts)?;
+    }
+    Ok(reply.ok_action())
+}
+
+fn handle_font_name(
+    stream: &mut TcpStream,
+    body: &[u8],
+    reply: ReplyContext<'_>,
+) -> Result<ConnAction, String> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct FontNameRequest {
+        filename: String,
+        #[serde(default)]
+        header_base64: Option<String>,
+    }
+    let req: FontNameRequest = match serde_json::from_slice(body) {
+        Ok(v) => v,
+        Err(e) => {
+            write_json_error(
+                stream,
+                "400 Bad Request",
+                ErrorCode::InvalidInput.as_str(),
+                &e.to_string(),
+                None,
+                reply.cors_origin,
+            )?;
+            return Ok(ConnAction::Close);
+        }
+    };
+    let header_bytes = match req.header_base64.as_deref() {
+        Some(raw) => match BASE64_STANDARD.decode(raw) {
+            Ok(b) => b,
+            Err(e) => {
+                write_json_error(
+                    stream,
+                    "400 Bad Request",
+                    ErrorCode::InvalidInput.as_str(),
+                    &format!("invalid header_base64: {e}"),
+                    None,
+                    reply.cors_origin,
+                )?;
+                return Ok(ConnAction::Close);
+            }
+        },
+        None => match req
+            .filename
+            .rsplit_once('.')
+            .map(|(_, ext)| ext.to_ascii_lowercase())
+            .as_deref()
+        {
+            Some("otf") => b"OTTO".to_vec(),
+            Some("ttc") => b"ttcf".to_vec(),
+            _ => b"\x00\x01\x00\x00".to_vec(),
+        },
+    };
+    match font_upload_name(&req.filename, &header_bytes) {
+        Ok(stored_name) => {
+            write_json_opts(
+                stream,
+                "200 OK",
+                &json!({ "stored_name": stored_name }),
+                reply.ok_opts(),
+            )?;
+            Ok(reply.ok_action())
+        }
+        Err(err) => {
+            let mut payload = json!({
+                "error": err.message,
+                "code": err.code.as_str(),
+            });
+            if let Some(adm) = err.font_admission_code
+                && let Some(obj) = payload.as_object_mut()
+            {
+                obj.insert("font_admission_code".into(), json!(adm));
+            }
+            write_json(stream, "400 Bad Request", &payload, None, reply.cors_origin)?;
+            Ok(ConnAction::Close)
+        }
+    }
+}
+
 fn handle_impose_preview(
     stream: &mut TcpStream,
     body: &[u8],
     reply: ReplyContext<'_>,
 ) -> Result<ConnAction, String> {
-    let parsed = serde_json::from_slice::<serde_json::Value>(body)
-        .map_err(|e| e.to_string())
-        .and_then(|value| parse_validated_json::<PreviewImpositionArgs>(&value));
-    let req = match parsed {
+    let value = match serde_json::from_slice::<serde_json::Value>(body) {
         Ok(v) => v,
         Err(e) => {
             write_session_error(
                 stream,
-                &SessionError::InvalidInput(format!("invalid imposition preview request: {e}")),
+                &SessionError::InvalidInput(e.to_string()),
                 None,
                 reply.cors_origin,
             )?;
+            return Ok(ConnAction::Close);
+        }
+    };
+    let req = match parse_validated_json::<PreviewImpositionArgs>(&value) {
+        Ok(v) => v,
+        Err(structured) => {
+            write_structured_error_value(stream, json!(structured), None, reply.cors_origin)?;
             return Ok(ConnAction::Close);
         }
     };
@@ -973,7 +1241,8 @@ fn handle_close(
     state: &HttpAppState,
     reply: ReplyContext<'_>,
 ) -> Result<ConnAction, String> {
-    let Some((sid, srv)) = require_session(stream, req_session_id, state, reply.cors_origin)?
+    let Some((sid, srv, _slot_guard)) =
+        require_session_slot(stream, req_session_id, state, reply.cors_origin)?
     else {
         return Ok(ConnAction::Close);
     };
@@ -1045,7 +1314,11 @@ fn handle_upload(
         write_json(
             stream,
             "400 Bad Request",
-            &json!({ "error": "empty upload body", "code": ErrorCode::InvalidInput.as_str() }),
+            &json!({
+                "error": "empty upload body",
+                "code": ErrorCode::InvalidInput.as_str(),
+                "reason": ErrorReason::EmptyFile,
+            }),
             Some(sid),
             cors_origin,
         )?;
@@ -1111,6 +1384,23 @@ fn handle_upload(
             )?;
             Ok(ConnAction::Close)
         }
+        Err(StreamStoreError::Host(HostOpError::FontAdmission {
+            message,
+            admission_code,
+        })) => {
+            write_json(
+                stream,
+                "400 Bad Request",
+                &json!({
+                    "error": message,
+                    "code": ErrorCode::InvalidInput.as_str(),
+                    "font_admission_code": admission_code,
+                }),
+                Some(sid),
+                cors_origin,
+            )?;
+            Ok(ConnAction::Close)
+        }
         Err(StreamStoreError::Host(HostOpError::Session(se))) => {
             write_structured_error(stream, *se, Some(sid), cors_origin)?;
             Ok(ConnAction::Close)
@@ -1151,18 +1441,14 @@ fn handle_download_file(
         return Ok(ConnAction::Close);
     };
     let Some(entry) = state.files.get_for_session(token, sid) else {
-        write_plain(
+        write_json_error_for_method(
             stream,
+            method,
             "404 Not Found",
-            if method == "HEAD" {
-                &[]
-            } else {
-                b"File not found"
-            },
-            ResponseOptions {
-                session_id: Some(sid),
-                ..reply.err_opts()
-            },
+            ErrorCode::AssetNotFound.as_str(),
+            "File not found",
+            Some(sid),
+            reply.cors_origin,
         )?;
         return Ok(ConnAction::Close);
     };
@@ -1187,14 +1473,14 @@ fn handle_download_file(
                 Ok(reply.ok_action())
             }
             Err(_) => {
-                write_plain(
+                write_json_error_for_method(
                     stream,
+                    method,
                     "404 Not Found",
-                    &[],
-                    ResponseOptions {
-                        session_id: Some(sid),
-                        ..reply.err_opts()
-                    },
+                    ErrorCode::AssetNotFound.as_str(),
+                    "File expired or removed",
+                    Some(sid),
+                    reply.cors_origin,
                 )?;
                 Ok(ConnAction::Close)
             }
@@ -1211,14 +1497,14 @@ fn handle_download_file(
                 Ok(reply.ok_action())
             }
             Err(_) => {
-                write_plain(
+                write_json_error_for_method(
                     stream,
+                    method,
                     "404 Not Found",
-                    b"File expired or removed",
-                    ResponseOptions {
-                        session_id: Some(sid),
-                        ..reply.err_opts()
-                    },
+                    ErrorCode::AssetNotFound.as_str(),
+                    "File expired or removed",
+                    Some(sid),
+                    reply.cors_origin,
                 )?;
                 Ok(ConnAction::Close)
             }
@@ -1230,6 +1516,7 @@ fn handle_mcp_post(
     stream: &mut TcpStream,
     req_session_id: Option<&str>,
     base_url: String,
+    skip_file_output: bool,
     state: &HttpAppState,
     body: BoundedBody,
     reply_ctx: ReplyContext<'_>,
@@ -1284,14 +1571,54 @@ fn handle_mcp_post(
         return Ok(reply_ctx.ok_action());
     }
 
-    let (active_sid, srv) = if is_init_request {
-        if let Some(existing_sid) = req_session_id
-            && let Some(existing_srv) = state.get_session(existing_sid)
-        {
-            (existing_sid.to_string(), existing_srv)
+    let (active_sid, srv, _slot_guard) = if is_init_request {
+        if let Some(existing_sid) = req_session_id {
+            match state.try_acquire_session(existing_sid) {
+                SessionAcquire::Ok(existing_srv, guard) => {
+                    (existing_sid.to_string(), existing_srv, Some(guard))
+                }
+                SessionAcquire::Busy => {
+                    write_json_error(
+                        stream,
+                        "503 Service Unavailable",
+                        "server_busy",
+                        "session busy: too many concurrent requests for this session; retry shortly",
+                        Some(existing_sid),
+                        cors_origin,
+                    )?;
+                    return Ok(ConnAction::Close);
+                }
+                SessionAcquire::NotFound => match state.create_session() {
+                    Ok((sid, srv)) => (sid, srv, None),
+                    Err(CreateSessionError::AtCapacity) => {
+                        write_json(
+                            stream,
+                            "503 Service Unavailable",
+                            &json!({
+                                "error": format!("maximum active MCP sessions with loaded projects reached ({MAX_SESSIONS}); close an unused session with DELETE /mcp or retry later"),
+                                "code": "session_limit"
+                            }),
+                            None,
+                            cors_origin,
+                        )?;
+                        return Ok(ConnAction::Close);
+                    }
+                    Err(CreateSessionError::Internal(msg)) => {
+                        write_json_error(
+                            stream,
+                            "500 Internal Server Error",
+                            "internal",
+                            &msg,
+                            None,
+                            cors_origin,
+                        )?;
+                        return Ok(ConnAction::Close);
+                    }
+                },
+            }
         } else {
             match state.create_session() {
-                Ok((sid, srv)) => (sid, srv),
+                Ok((sid, srv)) => (sid, srv, None),
                 Err(CreateSessionError::AtCapacity) => {
                     write_json(
                         stream,
@@ -1330,18 +1657,31 @@ fn handle_mcp_post(
             )?;
             return Ok(ConnAction::Close);
         };
-        let Some(srv) = state.get_session(sid) else {
-            write_json_error(
-                stream,
-                "404 Not Found",
-                "session_expired",
-                "unknown or expired Mcp-Session-Id; call initialize to start a new session",
-                None,
-                cors_origin,
-            )?;
-            return Ok(ConnAction::Close);
-        };
-        (sid.to_string(), srv)
+        match state.try_acquire_session(sid) {
+            SessionAcquire::Ok(srv, guard) => (sid.to_string(), srv, Some(guard)),
+            SessionAcquire::NotFound => {
+                write_json_error(
+                    stream,
+                    "404 Not Found",
+                    "session_expired",
+                    "unknown or expired Mcp-Session-Id; call initialize to start a new session",
+                    None,
+                    cors_origin,
+                )?;
+                return Ok(ConnAction::Close);
+            }
+            SessionAcquire::Busy => {
+                write_json_error(
+                    stream,
+                    "503 Service Unavailable",
+                    "server_busy",
+                    "session busy: too many concurrent requests for this session; retry shortly",
+                    Some(sid),
+                    cors_origin,
+                )?;
+                return Ok(ConnAction::Close);
+            }
+        }
     };
 
     let req_value = match parsed_res {
@@ -1374,6 +1714,7 @@ fn handle_mcp_post(
         base_url,
         session_id: active_sid.clone(),
         files: Arc::clone(&state.files),
+        skip_file_output,
     };
     let reply = match lock_session_isolated(state, &active_sid, &srv, |server| {
         server.handle_parsed_value(req_value, Some(&http_ctx))

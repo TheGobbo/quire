@@ -186,6 +186,7 @@ export function TypesetTab({ fontFamilies }: { fontFamilies: string[] }) {
           <div className={styles.ribbonCol}>
             <QSelect
               compact
+              userText
               ariaLabel={t('typeset.fontFamily')}
               title={t('tip.fontFamily')}
               value={layout?.font_family ?? DEFAULT_FONT_FAMILY}

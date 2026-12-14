@@ -22,7 +22,7 @@ use quire_core::error::{
 };
 use quire_core::model::QUIRE_VERSION;
 use quire_core::session::QuireSession;
-use quire_core::typeset::project_needs_cjk_fonts;
+use quire_core::typeset::{FontAdmissionErrorCode, project_needs_cjk_fonts};
 
 use crate::files::FileStore;
 use crate::host::{HostOpError, HostServices};
@@ -109,6 +109,8 @@ pub(crate) struct McpStructuredError {
     pub volume_id: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub markup: Option<MarkupErrorDetail>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_admission_code: Option<FontAdmissionErrorCode>,
 }
 
 /// Tool failure reported to the MCP client. The structured error is not optional, so every
@@ -135,6 +137,7 @@ impl McpToolError {
                 limit: se.limit,
                 volume_id: se.volume_id,
                 markup: se.markup,
+                font_admission_code: None,
             }),
         }
     }
@@ -151,6 +154,7 @@ impl McpToolError {
                 limit: None,
                 volume_id: None,
                 markup: None,
+                font_admission_code: None,
             }),
         }
     }
@@ -187,9 +191,40 @@ impl From<HostOpError> for McpToolError {
     fn from(err: HostOpError) -> Self {
         match err {
             HostOpError::InvalidInput(message) => Self::invalid_input(message),
+            HostOpError::FontAdmission {
+                message,
+                admission_code,
+            } => {
+                let mut tool_err = Self::invalid_input(message);
+                tool_err.structured.font_admission_code = Some(admission_code);
+                tool_err
+            }
             HostOpError::Session(se) => Self::from_structured(*se),
             HostOpError::Conflict(message) => Self::conflict(message),
             HostOpError::Io(message) => Self::io_error(message),
+        }
+    }
+}
+
+/// Replaces internal core operation names inside `UnsupportedForPdf` errors with the actual MCP
+/// tool name (preserving parameter-qualified names like `structure_policy` and
+/// `export_test_print with node_id`).
+fn rewrite_unsupported_for_pdf_tool_name(err: &mut McpToolError, tool_name: &str) {
+    if err.structured.code != ErrorCode::UnsupportedForPdf.as_str() {
+        return;
+    }
+    const PREFIX: &str = "operation '";
+    const SUFFIX: &str = "' is only available for manuscript projects";
+    if let Some(rest) = err.structured.message.strip_prefix(PREFIX)
+        && let Some(end) = rest.find(SUFFIX)
+    {
+        let core_op = &rest[..end];
+        if core_op != tool_name
+            && core_op != "structure_policy"
+            && !core_op.starts_with(&format!("{tool_name} "))
+        {
+            let tail = &rest[end..];
+            err.structured.message = format!("{PREFIX}{tool_name}{tail}");
         }
     }
 }
@@ -201,6 +236,9 @@ pub struct HttpContext {
     pub base_url: String,
     pub session_id: String,
     pub files: Arc<FileStore>,
+    /// When `true` (`X-Quire-Skip-File-Output: 1`), `compile_book` skips copying compiled/source
+    /// PDF bytes into `FileStore` on disk when the caller only needs diagnostics.
+    pub skip_file_output: bool,
 }
 
 /// Headless MCP Server wrapping a single `QuireSession` command bus.
@@ -337,7 +375,7 @@ impl McpServer {
     /// Fast path is two lock-free atomic loads when nothing changed.
     pub fn sync_library(&mut self) {
         let assets = self.host.assets();
-        let latest_font_rev = assets.font_revision();
+        let latest_font_rev = assets.sync_quarantine_from_disk();
         if self.synced_font_rev != latest_font_rev
             && let Ok(rev) =
                 assets.reload_fonts_into_with_cjk(&mut self.session, self.cjk_fonts_loaded)

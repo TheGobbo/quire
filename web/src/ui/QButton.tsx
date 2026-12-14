@@ -40,6 +40,8 @@ export interface QButtonProps {
   ariaControls?: string;
   testId?: string;
   agentConfirm?: string;
+  /** Marks a pure dialog close or cancel control (eligible for tutorial/guidance exit ringing). */
+  dialogDismiss?: boolean;
   className?: string;
   onClick?: () => unknown;
 }
@@ -65,6 +67,7 @@ export function QButton({
   ariaControls,
   testId,
   agentConfirm,
+  dialogDismiss = false,
   className,
   onClick,
 }: QButtonProps) {
@@ -144,6 +147,7 @@ export function QButton({
       data-testid={testId}
       data-q-slot="button"
       data-q-variant={effectiveVariant}
+      data-q-dialog-dismiss={dialogDismiss ? '' : undefined}
       data-agent-confirm={agentConfirm}
       className={cls}
       onClick={handleClick}

@@ -262,9 +262,25 @@ export function QOptionsDialog<
     }
   }, [footer?.reset?.atDefaults]);
 
+  const flushingCloseRef = useRef(false);
   const handleOpenChange = useCallback(
     (next: boolean) => {
-      if (!next) onFlushDrafts?.();
+      if (!next && onFlushDrafts) {
+        if (flushingCloseRef.current) return;
+        const result = onFlushDrafts();
+        if (result instanceof Promise) {
+          flushingCloseRef.current = true;
+          void result
+            .then((ok) => {
+              if (ok !== false) onOpenChange(false);
+            })
+            .finally(() => {
+              flushingCloseRef.current = false;
+            });
+          return;
+        }
+        if (result === false) return;
+      }
       onOpenChange(next);
     },
     [onFlushDrafts, onOpenChange],
@@ -455,7 +471,7 @@ export function QOptionsDialog<
           continue;
         }
         const optDomId = `${railUid}-opt-${optSeq++}`;
-        if (item.group && !item.afterRow) {
+        if (item.group) {
           const prev = segments[segments.length - 1];
           if (prev && prev.kind === 'group' && prev.label === item.group) {
             prev.options.push({ item, domId: optDomId });
@@ -511,7 +527,7 @@ export function QOptionsDialog<
         );
         if (!item.afterRow) return btn;
         return (
-          <div key={`${domId}-wrap`} className={styles.optRailItemStack}>
+          <div key={`${domId}-wrap`} className={styles.optRailItemStack} role="none">
             {btn}
             {item.afterRow}
           </div>
@@ -862,6 +878,7 @@ export function QOptionsDialog<
                     <QButton
                       variant="primary"
                       size="sm"
+                      dialogDismiss
                       ariaLabel={footer.closeAriaLabel}
                       testId={footer.closeTestId}
                       onClick={actions.requestClose}

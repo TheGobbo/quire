@@ -19,6 +19,7 @@ import { QOptionsDialog, type QDialogActions, useBlurCommitField } from '@/ui';
 import { RotateCcw } from '@/ui/icons';
 import {
   caliperFromStack,
+  DEFAULT_PAPER_CALIPER_MM,
   DEFAULT_STACK_SHEETS,
   stackHeightForCaliper,
 } from './caliperStack';
@@ -109,8 +110,8 @@ export function ImposeOptionsDialog() {
 
   const imp = volumeSettings?.imposition;
   const bounds = volumeSettings?.bounds.imposition;
-  // The dialog renders nothing until volume settings load; 0 only seeds the ruler helpers' state.
-  const caliperMm = volumeSettings?.paper_caliper_mm ?? 0;
+  const defaultCaliperMm = bounds?.paper_caliper_mm.default ?? DEFAULT_PAPER_CALIPER_MM;
+  const caliperMm = volumeSettings?.paper_caliper_mm ?? defaultCaliperMm;
 
   // View-only preview state (never stored in core).
   const [side, setSide] = useState<ImposePreviewSide>('front');
@@ -127,7 +128,7 @@ export function ImposeOptionsDialog() {
   // Ruler calculator state for Paper caliper sub-settings (linked both ways to `caliperMm`).
   const [stackSheets, setStackSheets] = useState(DEFAULT_STACK_SHEETS);
   const [stackMm, setStackMm] = useState(() =>
-    stackHeightForCaliper(caliperMm, DEFAULT_STACK_SHEETS),
+    stackHeightForCaliper(caliperMm, DEFAULT_STACK_SHEETS, defaultCaliperMm),
   );
   const [syncedCaliper, setSyncedCaliper] = useState(caliperMm);
   const [lastResetNonce, setLastResetNonce] = useState(resetNonce);
@@ -152,7 +153,7 @@ export function ImposeOptionsDialog() {
       reset ||
       caliperFromStack(stackMm, sheets, bounds.paper_caliper_mm)?.caliperMm !== caliperMm
     ) {
-      setStackMm(stackHeightForCaliper(caliperMm, sheets));
+      setStackMm(stackHeightForCaliper(caliperMm, sheets, defaultCaliperMm));
     }
   }
 
@@ -263,8 +264,9 @@ export function ImposeOptionsDialog() {
     cancelPendingTextDrafts();
   }, [activeVolumeId, cancelPendingTextDrafts]);
 
-  const flushAllTextDrafts = useCallback(async () => {
-    await Promise.all([commitCustomSigs(), commitPageRange()]);
+  const flushAllTextDrafts = useCallback(async (): Promise<boolean> => {
+    const results = await Promise.all([commitCustomSigs(), commitPageRange()]);
+    return results.every(Boolean);
   }, [commitCustomSigs, commitPageRange]);
 
   const dirtyGuard = useDirtyGuard(
@@ -443,10 +445,10 @@ export function ImposeOptionsDialog() {
 
   const handleCaliperChange = useCallback(
     (nextCaliper: number) => {
-      setStackMm(stackHeightForCaliper(nextCaliper, stackSheets));
+      setStackMm(stackHeightForCaliper(nextCaliper, stackSheets, defaultCaliperMm));
       void updateImposition({ paper_caliper_mm: nextCaliper });
     },
-    [stackSheets, updateImposition],
+    [stackSheets, defaultCaliperMm, updateImposition],
   );
 
   // Valid entries apply on the way out; a refused one asks first (Discard / Keep editing), as Close
@@ -563,7 +565,7 @@ export function ImposeOptionsDialog() {
       dirtyGuard={dirtyGuard}
       initialSectionId={tutorialWantsMarks ? 'marks' : 'signatures'}
       revealSelector={spotlight?.selector ?? null}
-      onFlushDrafts={() => void flushAllTextDrafts()}
+      onFlushDrafts={flushAllTextDrafts}
       sideTop={
         planWarnings.length > 0 ? (
           <div className={styles.warningsBanner} data-testid="impose-options-warnings">

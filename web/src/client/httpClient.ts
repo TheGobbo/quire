@@ -38,6 +38,7 @@ import {
   type PreviewPageKind,
   type QuarantinedFontEntry,
   type QuireClient,
+  type QuireErrorCode,
   type RedoReport,
   type ReplaceManuscriptStageOptions,
   type ReplaceManuscriptStageReport,
@@ -150,8 +151,10 @@ function buildHttpQuireError(
   fallback: string,
   messagePrefix?: string,
   status?: number,
+  fallbackCode?: QuireErrorCode,
 ): Error {
-  const defaultCode = status !== undefined && status >= 500 ? 'internal' : undefined;
+  const defaultCode =
+    fallbackCode ?? (status !== undefined && status >= 500 ? 'internal' : undefined);
   const trimmed = raw.trim();
   if (trimmed) {
     try {
@@ -523,6 +526,7 @@ export class LocalHttpQuireClient implements QuireClient {
     method: string,
     params?: Record<string, unknown>,
     awaitSessionReady = method !== 'initialize',
+    extraHeaders?: Record<string, string>,
   ): Promise<
     | { response: JsonRpcResponse; sessionExpired?: false }
     | { sessionExpired: true; expiredSessionId: string | null }
@@ -534,7 +538,7 @@ export class LocalHttpQuireClient implements QuireClient {
     const id = this.rpcSeq++;
     const resp = await request(`${this.baseUrl}/mcp`, {
       method: 'POST',
-      headers: this.headers({ 'Content-Type': 'application/json' }),
+      headers: this.headers({ 'Content-Type': 'application/json', ...extraHeaders }),
       body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
     });
     const sid = resp.headers.get('Mcp-Session-Id');
@@ -637,14 +641,18 @@ export class LocalHttpQuireClient implements QuireClient {
     return JSON.parse(text) as T;
   }
 
-  private async callTool<T>(name: string, args: Record<string, unknown> = {}): Promise<T> {
-    let outcome = await this.rpc('tools/call', { name, arguments: args });
+  private async callTool<T>(
+    name: string,
+    args: Record<string, unknown> = {},
+    extraHeaders?: Record<string, string>,
+  ): Promise<T> {
+    let outcome = await this.rpc('tools/call', { name, arguments: args }, true, extraHeaders);
     if (outcome.sessionExpired) {
       const expiredSid = outcome.expiredSessionId;
       // Re-establish a clean MCP session immediately so this tab never stays wedged on HTTP 404.
       await this.initializeSession(expiredSid);
       if (isRecoverableTool(name, args)) {
-        outcome = await this.rpc('tools/call', { name, arguments: args });
+        outcome = await this.rpc('tools/call', { name, arguments: args }, true, extraHeaders);
         if (outcome.sessionExpired) {
           throw this.sessionLost(outcome.expiredSessionId);
         }
@@ -657,7 +665,11 @@ export class LocalHttpQuireClient implements QuireClient {
     return result;
   }
 
-  private async uploadFile(filename: string, bytes: Uint8Array, allowRetry = true): Promise<string> {
+  private async uploadFile(
+    filename: string,
+    data: Uint8Array | Blob,
+    allowRetry = true,
+  ): Promise<string> {
     if (allowRetry) await this.waitForSessionReady();
     if (!this.sessionId) {
       await this.initializeSession();
@@ -666,11 +678,13 @@ export class LocalHttpQuireClient implements QuireClient {
     const safeName = filename.replace(/[\r\n]+/g, ' ').trim() || 'upload.bin';
     const q = encodeURIComponent(safeName);
     const body: BodyInit =
-      bytes.buffer instanceof ArrayBuffer &&
-      bytes.byteOffset === 0 &&
-      bytes.byteLength === bytes.buffer.byteLength
-        ? bytes.buffer
-        : new Uint8Array(bytes);
+      data instanceof Blob
+        ? data
+        : data.buffer instanceof ArrayBuffer &&
+            data.byteOffset === 0 &&
+            data.byteLength === data.buffer.byteLength
+          ? data.buffer
+          : new Uint8Array(data);
     const resp = await request(`${this.baseUrl}/api/upload?filename=${q}`, {
       method: 'POST',
       headers: this.headers({
@@ -682,9 +696,14 @@ export class LocalHttpQuireClient implements QuireClient {
       const raw = await resp.text().catch(() => resp.statusText);
       if (isSessionExpiredError(resp.status, raw) && allowRetry) {
         await this.initializeSession(sentSid);
-        return this.uploadFile(filename, bytes, false);
+        return this.uploadFile(filename, data, false);
       }
-      throw buildHttpQuireError(raw, resp.statusText, `Upload failed (${resp.status}): `);
+      throw buildHttpQuireError(
+        raw,
+        resp.statusText,
+        `Upload failed (${resp.status}): `,
+        resp.status,
+      );
     }
     const json = (await resp.json()) as { upload_id: string };
     return json.upload_id;
@@ -710,7 +729,13 @@ export class LocalHttpQuireClient implements QuireClient {
       if (expectedCloseGen !== undefined && this.closeGen !== expectedCloseGen) {
         throw new QuireError('Project closed', 'no_project');
       }
-      throw new Error(`Download failed (${resp.status})`);
+      throw buildHttpQuireError(
+        raw,
+        `Download failed (${resp.status})`,
+        undefined,
+        resp.status,
+        resp.status === 404 ? 'asset_not_found' : resp.status >= 500 ? 'internal' : 'io_error',
+      );
     }
     return new Uint8Array(await resp.arrayBuffer());
   }
@@ -1128,7 +1153,7 @@ export class LocalHttpQuireClient implements QuireClient {
       throw new QuireError('Project closed', 'no_project');
     }
     if (!res.download_url) {
-      throw new Error('Server did not return illustrations ZIP download_url');
+      throw new QuireError('Server did not return illustrations ZIP download_url', 'internal');
     }
     return this.fetchBinary(res.download_url, gen);
   }
@@ -1157,7 +1182,13 @@ export class LocalHttpQuireClient implements QuireClient {
         }
         throw this.sessionLost(sentSid);
       }
-      throw new Error(`Asset '${assetId}' unavailable (${resp.status})`);
+      throw buildHttpQuireError(
+        raw,
+        `Asset '${assetId}' unavailable (${resp.status})`,
+        undefined,
+        resp.status,
+        resp.status === 404 ? 'asset_not_found' : resp.status >= 500 ? 'internal' : 'io_error',
+      );
     }
     const mime = resp.headers.get('Content-Type') ?? 'application/octet-stream';
     return { mime, bytes: new Uint8Array(await resp.arrayBuffer()) };
@@ -1262,18 +1293,23 @@ export class LocalHttpQuireClient implements QuireClient {
     opts?: { fetchPdf?: boolean },
   ): Promise<{ diagnostics: BookDiagnostics; pdfBytes: Uint8Array | null }> {
     const gen = this.closeGen;
-    const diag = await this.callTool<BookDiagnostics>('compile_book', { volume_id: volumeId });
+    const skipFileOutput = opts?.fetchPdf === false;
+    const diag = await this.callTool<BookDiagnostics>(
+      'compile_book',
+      { volume_id: volumeId },
+      skipFileOutput ? { 'X-Quire-Skip-File-Output': '1' } : undefined,
+    );
     if (this.closeGen !== gen) {
       throw new QuireError('Project closed', 'no_project');
     }
     if (diag.download_url) {
       this.compiledPdfUrls.set(volumeId, diag.download_url);
     }
-    if (opts?.fetchPdf === false) {
+    if (skipFileOutput) {
       return { diagnostics: diag, pdfBytes: null };
     }
     if (!diag.download_url) {
-      throw new Error('Server did not return compile_book download_url');
+      throw new QuireError('Server did not return compile_book download_url', 'internal');
     }
     const pdfBytes = await this.fetchBinary(diag.download_url, gen);
     return { diagnostics: diag, pdfBytes };
@@ -1305,7 +1341,7 @@ export class LocalHttpQuireClient implements QuireClient {
     }
     const { pdfBytes } = await this.compileBook(volumeId);
     if (!pdfBytes) {
-      throw new Error('Server did not return compiled PDF bytes');
+      throw new QuireError('Server did not return compiled PDF bytes', 'internal');
     }
     return pdfBytes;
   }
@@ -1328,7 +1364,7 @@ export class LocalHttpQuireClient implements QuireClient {
       throw new QuireError('Project closed', 'no_project');
     }
     if (!res.download_url) {
-      throw new Error('Server did not return imposed PDF download_url');
+      throw new QuireError('Server did not return imposed PDF download_url', 'internal');
     }
     const pdfBytes = await this.fetchBinary(res.download_url, gen);
     return {
@@ -1353,7 +1389,7 @@ export class LocalHttpQuireClient implements QuireClient {
       throw new QuireError('Project closed', 'no_project');
     }
     if (!res.download_url) {
-      throw new Error('Server did not return calibration download_url');
+      throw new QuireError('Server did not return calibration download_url', 'internal');
     }
     return this.fetchBinary(res.download_url, gen);
   }
@@ -1368,7 +1404,7 @@ export class LocalHttpQuireClient implements QuireClient {
       throw new QuireError('Project closed', 'no_project');
     }
     if (!res.download_url) {
-      throw new Error('Server did not return signatures ZIP download_url');
+      throw new QuireError('Server did not return signatures ZIP download_url', 'internal');
     }
     return this.fetchBinary(res.download_url, gen);
   }
@@ -1389,7 +1425,7 @@ export class LocalHttpQuireClient implements QuireClient {
       throw new QuireError('Project closed', 'no_project');
     }
     if (!res.download_url) {
-      throw new Error('Server did not return test print download_url');
+      throw new QuireError('Server did not return test print download_url', 'internal');
     }
     return this.fetchBinary(res.download_url, gen);
   }
@@ -1405,7 +1441,7 @@ export class LocalHttpQuireClient implements QuireClient {
       throw new QuireError('Project closed', 'no_project');
     }
     if (!res.download_url) {
-      throw new Error('Server did not return archive download_url');
+      throw new QuireError('Server did not return archive download_url', 'internal');
     }
     const bytes = await this.fetchBinary(res.download_url, gen);
     return {
@@ -1426,7 +1462,7 @@ export class LocalHttpQuireClient implements QuireClient {
       throw new QuireError('Project closed', 'no_project');
     }
     if (!res.download_url) {
-      throw new Error('Server did not return archive download_url');
+      throw new QuireError('Server did not return archive download_url', 'internal');
     }
     return this.fetchBinary(res.download_url, gen);
   }
@@ -1462,7 +1498,7 @@ export class LocalHttpQuireClient implements QuireClient {
       throw new QuireError('Project closed', 'no_project');
     }
     if (!res.download_url) {
-      throw new Error('Server did not return manuscript export download_url');
+      throw new QuireError('Server did not return manuscript export download_url', 'internal');
     }
     const bytes = await this.fetchBinary(res.download_url, gen);
     return {
@@ -1576,6 +1612,8 @@ export class LocalHttpQuireClient implements QuireClient {
       filenames?: string[];
       faces_added?: number;
       skipped_variable_count?: number;
+      skipped_corrupt_count?: number;
+      skipped_corrupt_names?: string[];
       loaded_font_families: string[];
     }>('register_font', { upload_id: uploadId, overwrite });
     const filenames =
@@ -1584,7 +1622,40 @@ export class LocalHttpQuireClient implements QuireClient {
       families: res.loaded_font_families ?? [],
       filenames,
       skippedVariableCount: res.skipped_variable_count ?? 0,
+      skippedCorruptCount: res.skipped_corrupt_count ?? 0,
+      skippedCorruptNames: Array.isArray(res.skipped_corrupt_names)
+        ? res.skipped_corrupt_names.filter((n): n is string => typeof n === 'string')
+        : [],
     };
+  }
+
+  async normalizeFontFilename(filename: string, headerBytes?: Uint8Array): Promise<string> {
+    const payload: { filename: string; header_base64?: string } = { filename };
+    if (headerBytes && headerBytes.byteLength > 0) {
+      const slice = headerBytes.subarray(0, Math.min(headerBytes.byteLength, 16));
+      let bin = '';
+      for (let i = 0; i < slice.length; i += 1) {
+        bin += String.fromCharCode(slice[i]!);
+      }
+      payload.header_base64 = btoa(bin);
+    }
+    const resp = await request(`${this.baseUrl}/api/font-name`, {
+      method: 'POST',
+      headers: this.headers({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload),
+    });
+    if (!resp.ok) {
+      const raw = await resp.text().catch(() => resp.statusText);
+      throw buildHttpQuireError(
+        raw,
+        `Font filename check failed (${resp.status})`,
+        undefined,
+        resp.status,
+        resp.status >= 500 ? 'internal' : 'invalid_input',
+      );
+    }
+    const data = (await resp.json()) as { stored_name: string };
+    return data.stored_name;
   }
 
   async registerCraftAsset(
@@ -1706,6 +1777,48 @@ export class LocalHttpQuireClient implements QuireClient {
     const args: Record<string, unknown> = { project_id: projectId };
     if (checkpoint) args.checkpoint = checkpoint;
     return this.callTool<StructureReport>('open_from_bookshelf', args);
+  }
+
+  async downloadBookshelfArchive(projectId: string, checkpoint?: string): Promise<Uint8Array> {
+    return this.fetchBookshelfArchive(projectId, checkpoint, true);
+  }
+
+  private async fetchBookshelfArchive(
+    projectId: string,
+    checkpoint: string | undefined,
+    allowRetry: boolean,
+  ): Promise<Uint8Array> {
+    await this.waitForSessionReady();
+    if (!this.sessionId) {
+      await this.initializeSession();
+    }
+    const sentSid = this.sessionId;
+    const cpQuery = checkpoint ? `&checkpoint=${encodeURIComponent(checkpoint)}` : '';
+    const resp = await request(
+      `${this.baseUrl}/api/bookshelf/download?id=${encodeURIComponent(projectId)}${cpQuery}`,
+      {
+        cache: 'no-store',
+        headers: this.headers(),
+      },
+    );
+    if (!resp.ok) {
+      const raw = await resp.text().catch(() => '');
+      if (isSessionExpiredError(resp.status, raw)) {
+        await this.initializeSession(sentSid);
+        if (allowRetry) {
+          return this.fetchBookshelfArchive(projectId, checkpoint, false);
+        }
+        throw this.sessionLost(sentSid);
+      }
+      throw buildHttpQuireError(
+        raw,
+        `Bookshelf download failed (${resp.status})`,
+        undefined,
+        resp.status,
+        resp.status === 404 ? 'asset_not_found' : resp.status >= 500 ? 'internal' : 'io_error',
+      );
+    }
+    return new Uint8Array(await resp.arrayBuffer());
   }
 
   async deleteFromBookshelf(projectId: string): Promise<boolean> {

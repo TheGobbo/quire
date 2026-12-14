@@ -1393,3 +1393,94 @@ fn quarantined_archive_font_survives_save_without_parsing_and_restores_on_reenab
         "mid-session quarantine must not strip an embedded archive font on save"
     );
 }
+
+#[test]
+fn fallback_font_attribution_discovers_late_scripts_past_many_uncovered_blocks_and_stays_bounded() {
+    use quire_core::archive::export_project_archive;
+    use quire_core::model::{
+        AssetStore, Block, Inline, LiteraryNode, NodeId, NodeKind, Project, Work, WorkMetadata,
+    };
+    use quire_core::session::QuireSession;
+    use quire_core::typeset::font_bytes_digest;
+
+    let base = common::load_test_font_bytes().expect("bundled Liberation Serif");
+    let thai_custom =
+        rename_liberation_family_16(&with_thai_sample_cmap(&base), "CustomThaiBook01");
+    let thai_digest = font_bytes_digest(&thai_custom);
+
+    // Build a 3,000-chapter book whose opening chapter carries >320 uncovered code points across
+    // >100 distinct non-profiled Unicode blocks plus >8 uncovered Thai code points before the
+    // final chapter uses Thai 'ก' (U+0E01), which is covered only by the custom fallback font.
+    let mut noise = String::with_capacity(1024);
+    for cp in (0x10000u32..0x18000u32).step_by(96) {
+        if let Some(ch) = char::from_u32(cp) {
+            noise.push(ch);
+        }
+    }
+    for cp in [
+        0x0E02u32, 0x0E03, 0x0E04, 0x0E05, 0x0E06, 0x0E07, 0x0E3B, 0x0E3C, 0x0E3D, 0x0E3E,
+    ] {
+        if let Some(ch) = char::from_u32(cp) {
+            noise.push(ch);
+        }
+    }
+
+    let mut chapters = Vec::with_capacity(3_000);
+    chapters.push(LiteraryNode {
+        id: NodeId(1),
+        kind: NodeKind::Chapter,
+        title: "Ch 1".into(),
+        blocks: vec![Block::paragraph(vec![Inline::Text(noise)])],
+        children: Vec::new(),
+    });
+    for i in 2..3_000u32 {
+        chapters.push(LiteraryNode {
+            id: NodeId(i),
+            kind: NodeKind::Chapter,
+            title: format!("Ch {i}"),
+            blocks: vec![Block::paragraph(vec![Inline::Text(
+                "Standard Latin prose for linear scaling verification.".into(),
+            )])],
+            children: Vec::new(),
+        });
+    }
+    chapters.push(LiteraryNode {
+        id: NodeId(3_000),
+        kind: NodeKind::Chapter,
+        title: "Ch 3000".into(),
+        blocks: vec![Block::paragraph(vec![Inline::Text(
+            "Final Thai glyph ก.".into(),
+        )])],
+        children: Vec::new(),
+    });
+
+    let work = Work {
+        metadata: WorkMetadata {
+            title: "Large Multi-Script Book".into(),
+            ..Default::default()
+        },
+        tree: chapters,
+        assets: AssetStore::default(),
+        ..Default::default()
+    };
+    let project = Project::from_work(work);
+    let archive = export_project_archive(&project).unwrap();
+
+    let mut session = QuireSession::new();
+    session.add_font_bytes(base);
+    assert!(session.add_user_font_bytes("CustomThaiBook01.ttf", thai_custom) > 0);
+    session.load_project_archive(&archive).unwrap();
+
+    let started = Instant::now();
+    let refs = session.referenced_active_font_refs(Some(1), &[]);
+    let elapsed = started.elapsed();
+
+    assert!(
+        refs.iter().any(|r| r.digest == thai_digest),
+        "late Thai fallback font must still be attributed past >300 uncovered blocks and >8 Thai misses: {refs:?}"
+    );
+    assert!(
+        elapsed.as_secs_f64() < 1.0,
+        "3,000-chapter fallback attribution scan took too long: {elapsed:?}"
+    );
+}

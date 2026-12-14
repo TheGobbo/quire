@@ -389,7 +389,7 @@ fn run_calibrate(args: &[String]) -> Result<(), String> {
 fn run_stress(args: &[String]) -> Result<(), String> {
     let mut epub_path: Option<PathBuf> = None;
     let mut font_paths: Vec<PathBuf> = Vec::new();
-    let mut font_family = String::from("Liberation Serif");
+    let mut font_family = String::from(quire_core::model::layout::BUNDLED_DEFAULT_FONT);
     let mut chapter_range: Option<(usize, usize)> = None;
     let mut out_dir: Option<PathBuf> = None;
     let mut creep_mm: f64 = 0.8;
@@ -526,23 +526,16 @@ fn run_stress(args: &[String]) -> Result<(), String> {
         return Ok(());
     }
 
-    if font_paths.is_empty() {
-        for candidate in [
-            "/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf",
-            "/usr/share/fonts/truetype/liberation/LiberationSerif-Italic.ttf",
-            "/usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf",
-            "/usr/share/fonts/truetype/liberation/LiberationSerif-BoldItalic.ttf",
-        ] {
-            if Path::new(candidate).exists() {
-                font_paths.push(PathBuf::from(candidate));
-            }
-        }
-    }
-
     let mut fonts = FontRegistry::new();
-    for p in &font_paths {
-        let bytes = fs::read(p).map_err(|e| format!("read font {}: {e}", p.display()))?;
-        fonts.add_font_bytes(bytes);
+    if font_paths.is_empty() {
+        for bytes in crate::assets::system_fonts::BUNDLED_LIBERATION_SERIF {
+            fonts.add_font_bytes((*bytes).to_vec());
+        }
+    } else {
+        for p in &font_paths {
+            let bytes = fs::read(p).map_err(|e| format!("read font {}: {e}", p.display()))?;
+            fonts.add_font_bytes(bytes);
+        }
     }
 
     let (slice_start, slice_end) = chapter_range.unwrap_or((0, chapters.len().min(20)));

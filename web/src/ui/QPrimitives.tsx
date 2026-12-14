@@ -7,10 +7,12 @@ import styles from './navigation.module.css';
 import overlayStyles from './overlays.module.css';
 
 export type QBadgeTone = 'neutral' | 'accent' | 'ok' | 'warn' | 'danger';
+export type QBadgeVariant = 'pill' | 'plain';
 
 export interface QBadgeProps {
   children: React.ReactNode;
   tone?: QBadgeTone;
+  variant?: QBadgeVariant;
   className?: string;
   testId?: string;
   /** Hover/focus tip, shown by the global tip layer like `QButton`'s. */
@@ -23,6 +25,7 @@ export interface QBadgeProps {
 export function QBadge({
   children,
   tone = 'neutral',
+  variant = 'pill',
   className,
   testId,
   title,
@@ -33,11 +36,12 @@ export function QBadge({
     <span
       data-testid={testId}
       data-q-slot="badge"
+      data-q-variant={variant === 'plain' ? 'plain' : undefined}
       data-q-tip={title || undefined}
       role={focusable ? 'note' : undefined}
       tabIndex={focusable ? 0 : undefined}
       aria-label={ariaLabel}
-      className={`${styles.badge} ${styles[`badge-${tone}`]} ${focusable ? styles.badgeFocusable : ''} ${className ?? ''}`}
+      className={`${styles.badge} ${styles[`badge-${tone}`]} ${variant === 'plain' ? styles.badgePlain : ''} ${focusable ? styles.badgeFocusable : ''} ${className ?? ''}`}
     >
       {children}
     </span>

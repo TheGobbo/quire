@@ -2,6 +2,7 @@ import { useMemo, useRef, useState } from 'react';
 import type { PresetApplied } from '@/client/types';
 import { useI18n } from '@/i18n';
 import { useDirtyForm, useDirtyGuard, useDirtyState } from '@/features/useDirtyGuard';
+import { DEFAULT_IMPORT_BOUNDS } from '@/state/store/helpers';
 import { useStudioShallow } from '@/state/studioStore';
 import { QButton, QDialog, usePhoneLayout } from '@/ui';
 import { Check, Download } from '@/ui/icons';
@@ -9,7 +10,6 @@ import styles from './Preset.module.css';
 import {
   buildApplyPresetOptions,
   buildExportPresetArgs,
-  MAX_PRESET_JSON_BYTES,
   parsePresetPreview,
   PresetBody,
   type PresetApplyFormState,
@@ -18,9 +18,14 @@ import {
   type PresetParseResult,
 } from './PresetBody';
 
-/** The typed name and description are the export form's draft; pickers are cheap to redo. */
-function exportTextDiffers(values: PresetExportFormState, initial: PresetExportFormState) {
-  return values.name !== initial.name || values.description !== initial.description;
+/** Export form fields whose changes should arm the dirty guard before dismissing the dialog. */
+export function exportTextDiffers(values: PresetExportFormState, initial: PresetExportFormState) {
+  return (
+    values.name !== initial.name ||
+    values.description !== initial.description ||
+    values.volumeId !== initial.volumeId ||
+    values.includeDirection !== initial.includeDirection
+  );
 }
 
 export function PresetDialog() {
@@ -93,6 +98,8 @@ export function PresetDialog() {
   if (!open || !structure) return null;
 
   const multiVolume = volumes.length > 1;
+  const maxPresetJsonBytes =
+    structure.bounds.import.max_preset_json_bytes ?? DEFAULT_IMPORT_BOUNDS.max_preset_json_bytes;
   const lastApplied = appliedEntry && appliedEntry.gen === projectGen ? appliedEntry.report : null;
 
   const effectiveExportVolId = volumes.some((v) => v.volume_id === exportState.volumeId)
@@ -120,7 +127,7 @@ export function PresetDialog() {
   const handleLoadFile = (file: File) => {
     const seq = ++fileReadSeqRef.current;
     setAppliedEntry(null);
-    if (file.size > MAX_PRESET_JSON_BYTES) {
+    if (file.size > maxPresetJsonBytes) {
       setApplyState((prev) => ({
         ...prev,
         filename: file.name,
@@ -135,7 +142,7 @@ export function PresetDialog() {
       .text()
       .then((rawJson) => {
         if (seq !== fileReadSeqRef.current) return;
-        const parsed = parsePresetPreview(rawJson);
+        const parsed = parsePresetPreview(rawJson, maxPresetJsonBytes);
         setApplyState((prev) => ({
           ...prev,
           filename: file.name,
@@ -214,6 +221,7 @@ export function PresetDialog() {
             variant="secondary"
             size="sm"
             disabled={submitting}
+            dialogDismiss
             testId="preset-dialog-close"
             onClick={() => {
               if (!submitting) requestClose();

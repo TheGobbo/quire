@@ -36,9 +36,12 @@ export function caliperFromStack(
 }
 
 /** Prefills the stack height input (rounded to 0.1 mm) from the active single-sheet caliper. */
-export function stackHeightForCaliper(caliperMm: number, sheets: number): number {
-  if (!Number.isFinite(caliperMm) || !Number.isFinite(sheets) || caliperMm <= 0 || sheets < 1) {
-    return 50;
-  }
-  return Math.round(caliperMm * sheets * 10) / 10;
+export function stackHeightForCaliper(
+  caliperMm: number,
+  sheets: number,
+  defaultCaliperMm: number = DEFAULT_PAPER_CALIPER_MM,
+): number {
+  const effectiveCaliper = Number.isFinite(caliperMm) && caliperMm > 0 ? caliperMm : defaultCaliperMm;
+  const effectiveSheets = Number.isFinite(sheets) && sheets >= 1 ? sheets : DEFAULT_STACK_SHEETS;
+  return Math.round(effectiveCaliper * effectiveSheets * 10) / 10;
 }

@@ -295,6 +295,13 @@ export const Image = makeIcon(
     <path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21" />
   </>,
 );
+export const Info = makeIcon(
+  <>
+    <circle cx="12" cy="12" r="10" />
+    <path d="M12 16v-4" />
+    <path d="M12 8h.01" />
+  </>,
+);
 /** A drop of ink: the accent (second) ink. */
 export const InkDrop = makeIcon(<path d="M12 3c3 4 6 7.5 6 11a6 6 0 0 1-12 0c0-3.5 3-7 6-11Z" />);
 export const Languages = makeIcon(

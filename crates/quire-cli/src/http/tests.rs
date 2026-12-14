@@ -3255,3 +3255,378 @@ fn streaming_file_download_returns_exact_bytes_and_headers_across_chunks() {
 
     let _ = fs::remove_dir_all(&tmp_root);
 }
+
+#[test]
+fn busy_session_inflight_cap_prevents_starving_health_and_other_clients() {
+    let (tmp_root, host) = temp_host("busy-session-cap");
+    let state = Arc::new(
+        HttpAppState::new(
+            test_endpoints(),
+            false,
+            Arc::new(AtomicBool::new(false)),
+            host,
+        )
+        .unwrap(),
+    );
+
+    let (busy_sid, busy_srv) = state.create_session().unwrap();
+    // Hold the busy session's mutex to simulate a long-running compile.
+    let busy_lock = busy_srv.lock().unwrap();
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let accept_state = Arc::clone(&state);
+    let stop_accept = Arc::new(AtomicBool::new(false));
+    let stop_flag = Arc::clone(&stop_accept);
+    listener.set_nonblocking(true).unwrap();
+    let accept_handle = std::thread::spawn(move || {
+        while !stop_flag.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
+                    dispatch_accepted_connection(stream, &accept_state);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    // Launch MAX_CONNS (32) concurrent requests against the single busy session.
+    let ping_body = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+    let raw_busy_req = format!(
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {busy_sid}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{ping_body}",
+        ping_body.len()
+    );
+
+    let mut handles = Vec::with_capacity(MAX_CONNS);
+    for _ in 0..MAX_CONNS {
+        let req = raw_busy_req.clone();
+        handles.push(std::thread::spawn(move || {
+            let mut client = TcpStream::connect(addr).unwrap();
+            client
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
+            client.write_all(req.as_bytes()).unwrap();
+            client.flush().unwrap();
+            let mut resp = String::new();
+            client.read_to_string(&mut resp).unwrap();
+            resp
+        }));
+    }
+
+    // Wait briefly so the 4 allowed waiters block on busy_srv and excess requests receive 503.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while state.total_active_conns() == 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    std::thread::sleep(Duration::from_millis(80));
+
+    // While the busy session is STILL locked and saturated with 32 concurrent requests,
+    // `/health` and a second client's `initialize` must both succeed immediately.
+    let mut health_client = TcpStream::connect(addr).unwrap();
+    health_client
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    health_client
+        .write_all(b"GET /health HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nConnection: close\r\n\r\n")
+        .unwrap();
+    let mut health_resp = String::new();
+    health_client.read_to_string(&mut health_resp).unwrap();
+    assert!(
+        health_resp.starts_with("HTTP/1.1 200 OK\r\n"),
+        "/health must not starve while one session is busy: {health_resp}"
+    );
+
+    let init_body = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#;
+    let init_req = format!(
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{init_body}",
+        init_body.len()
+    );
+    let mut init_client = TcpStream::connect(addr).unwrap();
+    init_client
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    init_client.write_all(init_req.as_bytes()).unwrap();
+    let mut init_resp = String::new();
+    init_client.read_to_string(&mut init_resp).unwrap();
+    assert!(
+        init_resp.starts_with("HTTP/1.1 200 OK\r\n"),
+        "a second client's initialize must succeed while one session is busy: {init_resp}"
+    );
+
+    // Release the busy session so the queued waiters finish cleanly.
+    drop(busy_lock);
+
+    let mut busy_503 = 0usize;
+    let mut ok_200 = 0usize;
+    for h in handles {
+        let resp = h.join().unwrap();
+        if resp.starts_with("HTTP/1.1 503 Service Unavailable\r\n") {
+            assert!(
+                resp.contains("\"code\":\"server_busy\""),
+                "503 response must carry structured server_busy code: {resp}"
+            );
+            busy_503 += 1;
+        } else if resp.starts_with("HTTP/1.1 200 OK\r\n") {
+            ok_200 += 1;
+        } else {
+            panic!("unexpected response status from busy session burst: {resp}");
+        }
+    }
+    assert!(
+        busy_503 >= MAX_CONNS - 8,
+        "expected excess requests to fail fast with 503 server_busy (got {busy_503} x 503, {ok_200} x 200)"
+    );
+    assert!(ok_200 >= 1, "at least one allowed waiter should succeed");
+
+    stop_accept.store(true, Ordering::Relaxed);
+    accept_handle.join().unwrap();
+    let _ = fs::remove_dir_all(&tmp_root);
+}
+
+#[test]
+fn http_structured_errors_skip_file_output_bookshelf_download_and_font_name() {
+    let (tmp_root, host) = temp_host("structured-http-routes");
+    let state = Arc::new(
+        HttpAppState::new(
+            test_endpoints(),
+            false,
+            Arc::new(AtomicBool::new(false)),
+            host,
+        )
+        .unwrap(),
+    );
+    let (sid, srv) = state.create_session().unwrap();
+
+    // 1. 0-byte upload returns structured invalid_input with reason empty_file.
+    let empty_upload = send_raw_http(
+        &state,
+        &format!(
+            "POST /api/upload?filename=empty.epub HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid}\r\nContent-Length: 0\r\n\r\n"
+        ),
+    );
+    assert!(
+        empty_upload.starts_with("HTTP/1.1 400 Bad Request\r\n"),
+        "{empty_upload}"
+    );
+    let empty_json: serde_json::Value =
+        serde_json::from_str(empty_upload.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    assert_eq!(empty_json["code"], "invalid_input");
+    assert_eq!(empty_json["reason"], "empty_file");
+
+    // 2. 404 on /api/files/* and /api/asset returns structured JSON with code asset_not_found,
+    //    and HEAD returns empty body with 404.
+    for path in ["/api/files/nonexistent", "/api/asset?id=missing"] {
+        let get_404 = send_raw_http(
+            &state,
+            &format!(
+                "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid}\r\n\r\n"
+            ),
+        );
+        assert!(
+            get_404.starts_with("HTTP/1.1 404 Not Found\r\n"),
+            "{path}: {get_404}"
+        );
+        assert!(
+            get_404.contains("Content-Type: application/json"),
+            "{path}: {get_404}"
+        );
+        let body: serde_json::Value =
+            serde_json::from_str(get_404.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+        assert_eq!(body["code"], "asset_not_found", "{path}: {body}");
+
+        let head_404 = send_raw_http(
+            &state,
+            &format!(
+                "HEAD {path} HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid}\r\n\r\n"
+            ),
+        );
+        assert!(
+            head_404.starts_with("HTTP/1.1 404 Not Found\r\n"),
+            "HEAD {path}: {head_404}"
+        );
+        assert_eq!(head_404.split("\r\n\r\n").nth(1), Some(""));
+    }
+
+    // 3. /api/impose/preview returns full structured range error without wrapper prefix.
+    let mut bad_spec = serde_json::to_value(ImpositionSpec::default()).unwrap();
+    bad_spec["creep_mm"] = serde_json::json!(999.0);
+    let bad_impose = serde_json::json!({
+        "spec": bad_spec,
+        "query": { "logical_pages": 32, "source_page_w_mm": 140.0, "source_page_h_mm": 216.0 }
+    })
+    .to_string();
+    let impose_resp = send_raw_http(
+        &state,
+        &format!(
+            "POST /api/impose/preview HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{bad_impose}",
+            bad_impose.len()
+        ),
+    );
+    assert!(
+        impose_resp.starts_with("HTTP/1.1 400 Bad Request\r\n"),
+        "{impose_resp}"
+    );
+    let impose_err: serde_json::Value =
+        serde_json::from_str(impose_resp.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    assert_eq!(impose_err["code"], "invalid_input");
+    assert!(
+        !impose_err["error"]
+            .as_str()
+            .unwrap_or("")
+            .starts_with("invalid imposition preview request:"),
+        "impose preview error should not prepend redundant wrapper prefix: {impose_err}"
+    );
+    assert!(
+        impose_err["range"].is_object(),
+        "impose preview range error must carry structured range: {impose_err}"
+    );
+
+    // 4. X-Quire-Skip-File-Output: 1 skips writing compiled PDF to FileStore, while default compile writes it.
+    {
+        let mut guard = srv.lock().unwrap();
+        for bytes in crate::assets::system_fonts::BUNDLED_LIBERATION_SERIF {
+            guard.session.add_font_bytes(bytes.to_vec());
+        }
+        guard
+            .session
+            .load_project_archive(&one_chapter_archive())
+            .unwrap();
+    }
+    let compile_body = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 10,
+        "method": "tools/call",
+        "params": { "name": "compile_book", "arguments": { "volume_id": 1 } }
+    })
+    .to_string();
+    let skipped_resp = send_raw_http(
+        &state,
+        &format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid}\r\nX-Quire-Skip-File-Output: 1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{compile_body}",
+            compile_body.len()
+        ),
+    );
+    assert!(
+        skipped_resp.starts_with("HTTP/1.1 200 OK\r\n"),
+        "{skipped_resp}"
+    );
+    let skipped_rpc: serde_json::Value =
+        serde_json::from_str(skipped_resp.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    let skipped_payload: serde_json::Value = serde_json::from_str(
+        skipped_rpc["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        skipped_payload.get("download_url").is_none(),
+        "skip-file-output compile must omit download_url: {skipped_payload}"
+    );
+    assert!(
+        skipped_payload["total_pages"].as_u64().unwrap_or(0) > 0,
+        "skip-file-output compile must still return diagnostics: {skipped_payload}"
+    );
+
+    let full_resp = send_raw_http(
+        &state,
+        &format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{compile_body}",
+            compile_body.len()
+        ),
+    );
+    let full_rpc: serde_json::Value =
+        serde_json::from_str(full_resp.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    let full_payload: serde_json::Value =
+        serde_json::from_str(full_rpc["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let dl_url = full_payload["download_url"]
+        .as_str()
+        .expect("standard compile_book must include download_url");
+    let dl_tok = dl_url.rsplit('/').next().unwrap();
+    assert!(
+        state.files.get_for_session(dl_tok, &sid).is_some(),
+        "standard compile_book must store PDF in FileStore"
+    );
+
+    // 5. GET /api/bookshelf/download serves saved .quire bytes and rejects missing/bad IDs.
+    let save_body = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 11,
+        "method": "tools/call",
+        "params": { "name": "save_to_bookshelf", "arguments": { "project_id": "shelf-dl-book" } }
+    })
+    .to_string();
+    let save_resp = send_raw_http(
+        &state,
+        &format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{save_body}",
+            save_body.len()
+        ),
+    );
+    assert!(save_resp.starts_with("HTTP/1.1 200 OK\r\n"), "{save_resp}");
+
+    let dl_bytes_resp = send_raw_http_bytes(
+        &state,
+        format!(
+            "GET /api/bookshelf/download?id=shelf-dl-book HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid}\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    let hdr_end = dl_bytes_resp
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .unwrap();
+    let dl_hdrs = std::str::from_utf8(&dl_bytes_resp[..hdr_end]).unwrap();
+    let dl_body = &dl_bytes_resp[hdr_end + 4..];
+    assert!(dl_hdrs.starts_with("HTTP/1.1 200 OK\r\n"), "{dl_hdrs}");
+    assert!(
+        dl_body.starts_with(b"PK\x03\x04"),
+        "bookshelf download must return valid .quire zip archive"
+    );
+
+    let missing_dl = send_raw_http(
+        &state,
+        &format!(
+            "GET /api/bookshelf/download?id=no-such-book HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid}\r\n\r\n"
+        ),
+    );
+    assert!(
+        missing_dl.starts_with("HTTP/1.1 404 Not Found\r\n"),
+        "{missing_dl}"
+    );
+    assert!(missing_dl.contains("\"code\":\"asset_not_found\""));
+
+    let bad_dl = send_raw_http(
+        &state,
+        &format!(
+            "GET /api/bookshelf/download?id=../escape HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid}\r\n\r\n"
+        ),
+    );
+    assert!(
+        bad_dl.starts_with("HTTP/1.1 400 Bad Request\r\n"),
+        "{bad_dl}"
+    );
+    assert!(bad_dl.contains("\"code\":\"invalid_input\""));
+
+    // 6. POST /api/font-name preserves Unicode font filenames via core library_rules.
+    let font_name_body = serde_json::json!({ "filename": "源ノ明朝.otf" }).to_string();
+    let font_name_resp = send_raw_http(
+        &state,
+        &format!(
+            "POST /api/font-name HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{font_name_body}",
+            font_name_body.len()
+        ),
+    );
+    assert!(
+        font_name_resp.starts_with("HTTP/1.1 200 OK\r\n"),
+        "{font_name_resp}"
+    );
+    let font_name_json: serde_json::Value =
+        serde_json::from_str(font_name_resp.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    assert_eq!(font_name_json["stored_name"], "源ノ明朝.otf");
+
+    let _ = fs::remove_dir_all(&tmp_root);
+}

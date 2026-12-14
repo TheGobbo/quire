@@ -1299,11 +1299,15 @@ export function EditReviewBody({
                             </>
                           ) : (
                             <>
-                              <del className={styles.wordDel}>{visibleWhitespace(item.before)}</del>
+                              <del className={styles.wordDel} data-q-user-text="">
+                                {visibleWhitespace(item.before)}
+                              </del>
                               <span className={styles.changeArrow} aria-hidden="true">
                                 →
                               </span>
-                              <ins className={styles.wordIns}>{visibleWhitespace(item.after)}</ins>
+                              <ins className={styles.wordIns} data-q-user-text="">
+                                {visibleWhitespace(item.after)}
+                              </ins>
                             </>
                           )}
                         </span>
@@ -1336,7 +1340,7 @@ export function EditReviewBody({
         data-q-dialog-footer={phoneMode ? '' : undefined}
         data-q-toast-float={phoneMode ? undefined : ''}
       >
-        <QButton variant="secondary" size="sm" onClick={onClose}>
+        <QButton variant="secondary" size="sm" dialogDismiss onClick={onClose}>
           {t('common.close')}
         </QButton>
         <QButton

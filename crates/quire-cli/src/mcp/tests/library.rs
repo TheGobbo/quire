@@ -607,6 +607,7 @@ fn mcp_local_assets_register_font_accepts_zip_in_stdio_and_http_modes() {
         base_url: "http://127.0.0.1:7420".into(),
         session_id: "quire-test".into(),
         files: Arc::clone(&files),
+        skip_file_output: false,
     };
 
     let regular = std::fs::read(
@@ -730,6 +731,7 @@ fn mcp_local_assets_list_reports_parsed_font_families_in_stdio_and_http_without_
         base_url: "http://127.0.0.1:7420".into(),
         session_id: "quire-test-font-families".into(),
         files: Arc::clone(&files),
+        skip_file_output: false,
     };
 
     let regular = std::fs::read(
@@ -819,6 +821,7 @@ fn mcp_local_assets_exposes_quarantined_fonts_and_supports_reenable_and_remove()
         base_url: "http://127.0.0.1:7420".into(),
         session_id: "quarantine-test".into(),
         files: files.clone(),
+        skip_file_output: false,
     };
 
     // Both stdio and HTTP list report the quarantined font and keep it unloaded from the session.

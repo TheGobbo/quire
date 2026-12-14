@@ -331,6 +331,21 @@ export function highestTocLevel(entries: readonly TocPreviewEntry[]): number {
   return max;
 }
 
+/** Counts custom book-page assignments: title, end, divider artworks, plus added pages. */
+export function countCustomBookPages(
+  layout: Pick<
+    LayoutSpec,
+    'title_page_asset' | 'end_page_asset' | 'divider_page_assets' | 'added_pages'
+  >,
+): number {
+  const artworkCount = [
+    layout.title_page_asset,
+    layout.end_page_asset,
+    ...Object.values(layout.divider_page_assets ?? {}),
+  ].filter(Boolean).length;
+  return artworkCount + (layout.added_pages?.length ?? 0);
+}
+
 /** Truncates a string to at most `maxChars` characters, appending an ellipsis when trimmed. */
 export function cutText(text: string, maxChars: number): string {
   const clean = text.trim();

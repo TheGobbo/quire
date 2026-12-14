@@ -390,6 +390,8 @@ export interface FontRegisterResult {
   families: string[];
   filenames: string[];
   skippedVariableCount: number;
+  skippedCorruptCount?: number;
+  skippedCorruptNames?: string[];
 }
 
 export type RuntimeMode = 'browser_wasm' | 'local_native';
@@ -722,6 +724,7 @@ export interface QuireClient {
     bytes: Uint8Array,
     overwrite?: boolean,
   ): Promise<FontRegisterResult>;
+  normalizeFontFilename?(filename: string, headerBytes?: Uint8Array): Promise<string>;
   registerCraftAsset(
     category: 'initials' | 'ornaments' | 'pages',
     assetId: string,
@@ -745,6 +748,7 @@ export interface QuireClient {
   listBookshelf?(): Promise<BookshelfEntry[]>;
   saveToBookshelf?(projectId?: string, label?: string): Promise<BookshelfEntry>;
   openFromBookshelf?(projectId: string, checkpoint?: string): Promise<StructureReport>;
+  downloadBookshelfArchive?(projectId: string, checkpoint?: string): Promise<Uint8Array>;
   deleteFromBookshelf?(projectId: string): Promise<boolean>;
 
   getTraces(clear?: boolean): Promise<unknown>;

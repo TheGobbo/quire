@@ -127,6 +127,7 @@ fn mcp_update_node_sets_exclusion_idempotently_and_export_test_print() {
         base_url: "http://127.0.0.1:7420".into(),
         session_id: "quire-test".into(),
         files: files.clone(),
+        skip_file_output: false,
     };
     let tp = srv
         .dispatch_tool(
@@ -263,6 +264,7 @@ fn mcp_replace_book_asset_and_export_book_assets_zip_roundtrip() {
         base_url: "http://127.0.0.1:7420".into(),
         session_id: "quire-test".into(),
         files: files.clone(),
+        skip_file_output: false,
     };
     let (upload_id, _) = files
         .put(
@@ -1140,6 +1142,7 @@ fn mcp_wave4d_docx_combine_http_stored_bundle_and_append_manuscript() {
         files: files_store.clone(),
         base_url: "http://127.0.0.1:4123".into(),
         session_id: "sess-wave4d".into(),
+        skip_file_output: false,
     };
 
     let path_err = srv
@@ -1270,6 +1273,7 @@ fn mcp_wave4e_export_manuscript_http_stdio_and_pdf_gating() {
         base_url: "http://127.0.0.1:7420".into(),
         session_id: "quire-w4e".into(),
         files: files.clone(),
+        skip_file_output: false,
     };
 
     // Load a clean Markdown manuscript.
@@ -1471,6 +1475,7 @@ fn mcp_presets_http_stdio_and_pdf_parity() {
         base_url: "http://127.0.0.1:7420".into(),
         session_id: "quire-test".into(),
         files: files.clone(),
+        skip_file_output: false,
     };
 
     // Load a small Markdown book over HTTP via base64.
@@ -1665,6 +1670,7 @@ fn mcp_replace_manuscript_stage_apply_discard_and_guards() {
         base_url: "http://127.0.0.1:7420".into(),
         session_id: "quire-test".into(),
         files: files.clone(),
+        skip_file_output: false,
     };
 
     let v1_md = b"# Chapter One\n\nOriginal prose.\n\n# Chapter Two\n\nSecond prose.\n";
@@ -1984,6 +1990,7 @@ fn mcp_preview_chapter_inline_svg_skips_file_store_writes() {
         base_url: "http://127.0.0.1:7420".into(),
         session_id: "quire-test".into(),
         files: files.clone(),
+        skip_file_output: false,
     };
 
     let md = b"# Chapter One\n\nA short chapter for SVG preview testing.\n";
@@ -2356,5 +2363,226 @@ fn mcp_structure_policy_decision_and_merge_split_round_trip() {
         .expect_err("apply must reject structure_policy");
     assert_eq!(apply_reject.structured.code, "invalid_input");
 
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn mcp_parity_tools_output_path_guards_http_omissions_and_corrupt_zip_surfacing() {
+    use super::encode_base64;
+    use std::io::{Cursor, Write};
+    use zip::write::SimpleFileOptions;
+
+    let (tmp, host) = temp_mcp_host("parity-tools-and-guards");
+    fs::create_dir_all(&tmp).unwrap();
+    let mut srv = McpServer::with_host(host, false);
+    let files = Arc::new(FileStore::new().unwrap());
+    let http_ctx = HttpContext {
+        base_url: "http://127.0.0.1:7420".into(),
+        session_id: "quire-parity".into(),
+        files: files.clone(),
+        skip_file_output: false,
+    };
+
+    const TINY_PNG: &[u8] = &[
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90,
+        0x77, 0x53, 0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08, 0xD7, 0x63, 0xF8,
+        0xCF, 0xC0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D, 0xB0, 0x00, 0x00, 0x00,
+        0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+    let mut work = quire_core::model::Work::default();
+    work.metadata.title = "Parity Book".into();
+    work.assets.insert("plate1", "image/png", TINY_PNG.to_vec());
+    work.tree.push(quire_core::model::LiteraryNode {
+        id: quire_core::model::NodeId(1),
+        kind: quire_core::model::NodeKind::Chapter,
+        title: "Chapter One".into(),
+        blocks: vec![
+            quire_core::model::Block::Paragraph {
+                content: vec![quire_core::model::Inline::Text("Body text.".into())],
+                align: None,
+            },
+            quire_core::model::Block::Image {
+                asset_id: quire_core::model::AssetId("plate1".into()),
+                alt: "Plate 1".into(),
+                caption: None,
+            },
+        ],
+        children: Vec::new(),
+    });
+    work.next_node_id = Some(2);
+    let archive =
+        quire_core::archive::export_project_archive(&quire_core::model::Project::from_work(work))
+            .unwrap();
+    srv.session.load_project_archive(&archive).unwrap();
+
+    // 1. preview_imposition works across front, back, and light_table views on literary projects.
+    for view in ["front", "back", "light_table"] {
+        let preview = srv
+            .dispatch_tool(
+                "preview_imposition",
+                &json!({ "volume_id": 1, "view": view }),
+                Some(&http_ctx),
+            )
+            .unwrap_or_else(|e| {
+                panic!(
+                    "preview_imposition ({view}) failed: {}",
+                    e.structured.message
+                )
+            });
+        assert!(preview["summary"]["pages_per_sheet"].as_u64().unwrap_or(0) >= 2);
+        assert!(preview["plan"]["total_sheets"].as_u64().unwrap_or(0) >= 1);
+        assert!(preview["sheet"].is_object());
+        if view == "light_table" {
+            assert!(preview["light_table"].is_object());
+        }
+    }
+
+    // 2. export_book_asset works over HTTP (omitting output_path) and over stdio (writing file).
+    let http_asset = srv
+        .dispatch_tool(
+            "export_book_asset",
+            &json!({ "asset_id": "plate1" }),
+            Some(&http_ctx),
+        )
+        .expect("HTTP export_book_asset");
+    assert_eq!(http_asset["asset_id"], "plate1");
+    assert_eq!(http_asset["mime"], "image/png");
+    assert_eq!(
+        http_asset["bytes"].as_u64().unwrap() as usize,
+        TINY_PNG.len()
+    );
+    assert!(http_asset.get("output_path").is_none());
+    let dl_tok = http_asset["download_url"]
+        .as_str()
+        .unwrap()
+        .rsplit('/')
+        .next()
+        .unwrap()
+        .to_string();
+    let stored = files.get_for_session(&dl_tok, "quire-parity").unwrap();
+    assert_eq!(fs::read(&stored.path).unwrap(), TINY_PNG);
+
+    let stdio_asset_path = tmp.join("plate1.png");
+    let stdio_asset = srv
+        .dispatch_tool(
+            "export_book_asset",
+            &json!({
+                "asset_id": "plate1",
+                "output_path": stdio_asset_path.to_string_lossy()
+            }),
+            None,
+        )
+        .expect("stdio export_book_asset");
+    assert_eq!(
+        stdio_asset["bytes"].as_u64().unwrap() as usize,
+        TINY_PNG.len()
+    );
+    assert_eq!(fs::read(&stdio_asset_path).unwrap(), TINY_PNG);
+
+    // 3. HTTP tool responses omit output_path and written_paths.
+    let http_preview = srv
+        .dispatch_tool(
+            "preview_chapter",
+            &json!({ "volume_id": 1, "inline_svg": true }),
+            Some(&http_ctx),
+        )
+        .expect("HTTP preview_chapter");
+    assert!(http_preview.get("output_path").is_none());
+    assert!(http_preview.get("written_paths").is_none());
+
+    let http_zip = srv
+        .dispatch_tool("export_book_assets_zip", &json!({}), Some(&http_ctx))
+        .expect("HTTP export_book_assets_zip");
+    assert!(http_zip.get("output_path").is_none());
+
+    // 4. Stdio rejects empty or whitespace-only output_path with invalid_input without writing to CWD.
+    for bad_path in ["", "   "] {
+        let err = srv
+            .dispatch_tool(
+                "preview_chapter",
+                &json!({ "volume_id": 1, "output_path": bad_path }),
+                None,
+            )
+            .expect_err("empty output_path must fail over stdio");
+        assert_eq!(err.structured.code, "invalid_input");
+        assert!(
+            err.structured.message.contains("output_path"),
+            "unexpected error: {}",
+            err.structured.message
+        );
+    }
+
+    // 5. register_font with a ZIP containing a valid font and a corrupt entry surfaces skipped_corrupt_*.
+    let mut zip_buf = Cursor::new(Vec::new());
+    {
+        let mut zw = zip::ZipWriter::new(&mut zip_buf);
+        let opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        zw.start_file("good.ttf", opts).unwrap();
+        zw.write_all(crate::assets::system_fonts::BUNDLED_LIBERATION_SERIF[0])
+            .unwrap();
+        zw.start_file("broken.ttf", opts).unwrap();
+        zw.write_all(b"not a valid font file").unwrap();
+        zw.finish().unwrap();
+    }
+    let reg = srv
+        .dispatch_tool(
+            "register_font",
+            &json!({
+                "base64_data": encode_base64(&zip_buf.into_inner()),
+                "filename": "mixed.zip"
+            }),
+            Some(&http_ctx),
+        )
+        .expect(
+            "register_font on mixed zip should succeed while reporting skipped corrupt entries",
+        );
+    assert_eq!(reg["skipped_corrupt_count"], 1);
+    assert_eq!(reg["skipped_corrupt_names"], json!(["broken.ttf"]));
+
+    // 6. close_project closes the open project, revokes HTTP files, and preserves session fonts.
+    let closed = srv
+        .dispatch_tool("close_project", &json!({}), Some(&http_ctx))
+        .expect("close_project");
+    assert_eq!(closed["closed"], true);
+    assert!(
+        files.get_for_session(&dl_tok, "quire-parity").is_none(),
+        "close_project over HTTP must revoke session files"
+    );
+    let no_proj = srv
+        .dispatch_tool("inspect_structure", &json!({}), Some(&http_ctx))
+        .expect_err("inspect_structure after close_project must fail");
+    assert_eq!(no_proj.structured.code, "no_project");
+
+    // 7. preview_imposition also works on imported PDF projects.
+    let pdf_bytes = quire_core::impose::generate_calibration_sheet_pdf(
+        &quire_core::impose::ImpositionSpec::default(),
+    )
+    .unwrap();
+    srv.dispatch_tool(
+        "import_source",
+        &json!({
+            "base64_data": encode_base64(&pdf_bytes),
+            "filename": "typeset.pdf"
+        }),
+        Some(&http_ctx),
+    )
+    .expect("import pdf");
+    let pdf_preview = srv
+        .dispatch_tool(
+            "preview_imposition",
+            &json!({ "volume_id": 1, "view": "front" }),
+            Some(&http_ctx),
+        )
+        .expect("preview_imposition on PDF project");
+    assert!(pdf_preview["plan"]["total_sheets"].as_u64().unwrap_or(0) >= 1);
+    assert!(
+        pdf_preview["summary"]["pages_per_sheet"]
+            .as_u64()
+            .unwrap_or(0)
+            >= 2
+    );
+
+    files.cleanup();
     let _ = fs::remove_dir_all(&tmp);
 }

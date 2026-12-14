@@ -189,4 +189,51 @@ describe('Illustrations options definition contracts', () => {
     const { sections, values } = makeSections('inline', svg);
     expect(offFieldIds(sections, values)).toEqual(['grayscale', 'contrast', 'brightness']);
   });
+
+  it('interpolates the live effective DPI into the smallest-crop note instead of leaking {dpi}', () => {
+    const zoomedValues: ImageSpecValues = {
+      placement: 'inline',
+      widthPercent: 85,
+      capToNaturalSize: true,
+      grayscale: false,
+      contrast: 1,
+      brightness: 0,
+      rotation: 'deg0',
+      alignment: 'center',
+      plateFit: 'margins',
+      zoom: TEST_CONTRACT_BOUNDS.image.zoom.max,
+      offsetX: 0,
+      offsetY: 0,
+    };
+    const sections = buildIllustrationsSections({
+      item: SAMPLE_IMAGE,
+      values: zoomedValues,
+      imageBounds: TEST_CONTRACT_BOUNDS.image,
+      layout: imagePreviewLayout(null),
+      flags: { isSvg: false, isHidden: false, isUnreadable: false },
+      cropHitMax: true,
+      effectiveDpi: 187.6,
+      captions: NO_CAPTIONS,
+      t,
+      formatNumber,
+      onFollowView: () => {},
+      onCommit: () => {},
+      onStepCommit: () => {},
+      onDraft: () => {},
+      onCropHitMaxChange: () => {},
+      widthTrack: null,
+      resolution: null,
+      dpiBadge: null,
+    });
+    let cropNote: string | null = null;
+    walkSectionFields(sections, ({ field }) => {
+      if (field.id === 'crop') {
+        const res = field.note?.(zoomedValues);
+        const first = Array.isArray(res) ? res[0] : (res as { text: string } | null | undefined);
+        cropNote = first?.text ?? null;
+      }
+    });
+    expect(cropNote).toBe('Smallest sharp crop (187 DPI)');
+    expect(cropNote).not.toContain('{dpi}');
+  });
 });

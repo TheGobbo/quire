@@ -45,7 +45,17 @@ pub(super) fn write_structured_error(
     session_id: Option<&str>,
     cors_origin: Option<&str>,
 ) -> Result<(), String> {
-    let mut payload = json!(se);
+    write_structured_error_value(stream, json!(se), session_id, cors_origin)
+}
+
+/// Writes a 400 from any serialized structured error payload (`StructuredError` or
+/// `McpStructuredError`), placing `message` under `error` for HTTP clients.
+pub(super) fn write_structured_error_value(
+    stream: &mut TcpStream,
+    mut payload: serde_json::Value,
+    session_id: Option<&str>,
+    cors_origin: Option<&str>,
+) -> Result<(), String> {
     if let Some(obj) = payload.as_object_mut()
         && let Some(message) = obj.remove("message")
     {
@@ -290,7 +300,7 @@ pub(super) fn build_response_headers(
             "Access-Control-Allow-Origin: {orig}\r\n\
              Vary: Origin\r\n\
              Access-Control-Allow-Methods: GET, HEAD, POST, DELETE, OPTIONS\r\n\
-             Access-Control-Allow-Headers: Content-Type, Accept, Mcp-Session-Id, X-Filename\r\n\
+             Access-Control-Allow-Headers: Content-Type, Accept, Mcp-Session-Id, X-Filename, X-Quire-Skip-File-Output\r\n\
              Access-Control-Expose-Headers: Mcp-Session-Id\r\n"
         );
     }

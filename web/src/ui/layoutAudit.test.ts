@@ -6,11 +6,13 @@ import {
   centreOffset,
   centringAxes,
   composite,
+  containerName,
   contrastRatio,
   cutsItsContent,
   findNonScrollableClipIndex,
   groupContrastIssues,
   intersection,
+  isDisabledParityTarget,
   isPointScrolledAway,
   isScrollableOverflow,
   parseCssColor,
@@ -730,5 +732,64 @@ describe('a ribbon track, which scrolls by design', () => {
     expect(scrollsByDesign('ribbon-toolbar')).toBe(false);
     expect(scrollsByDesign('tabs-list')).toBe(false);
     expect(scrollsByDesign(undefined)).toBe(false);
+  });
+});
+
+describe('disabled parity target scope and container naming', () => {
+  const fakeEl = (
+    tagName: string,
+    opts: { role?: string; testId?: string; slot?: string; classes?: string[]; id?: string } = {},
+  ): HTMLElement => {
+    const tag = tagName.toLowerCase();
+    const role = opts.role ?? null;
+    const dataset: Record<string, string> = {};
+    if (opts.testId) dataset.testid = opts.testId;
+    if (opts.slot) dataset.qSlot = opts.slot;
+    return {
+      tagName: tag.toUpperCase(),
+      id: opts.id ?? '',
+      classList: opts.classes ?? [],
+      dataset,
+      hasAttribute: (name: string) =>
+        (name === 'role' && role !== null) ||
+        (name === 'data-testid' && Boolean(opts.testId)) ||
+        (name === 'data-q-slot' && Boolean(opts.slot)),
+      getAttribute: (name: string) => {
+        if (name === 'role') return role;
+        if (name === 'data-testid') return opts.testId ?? null;
+        if (name === 'data-q-slot') return opts.slot ?? null;
+        return null;
+      },
+      matches: (selector: string) =>
+        selector
+          .split(',')
+          .map((s) => s.trim())
+          .some((part) => {
+            if (part === tag) return true;
+            const roleMatch = /^\[role="([^"]+)"\]$/.exec(part);
+            return Boolean(roleMatch && roleMatch[1] === role);
+          }),
+    } as unknown as HTMLElement;
+  };
+
+  it('scopes disabled parity checks to interactive controls and skips non-control wrappers', () => {
+    expect(isDisabledParityTarget(fakeEl('button'))).toBe(true);
+    expect(isDisabledParityTarget(fakeEl('input'))).toBe(true);
+    expect(isDisabledParityTarget(fakeEl('select'))).toBe(true);
+    expect(isDisabledParityTarget(fakeEl('div', { role: 'switch' }))).toBe(true);
+    expect(isDisabledParityTarget(fakeEl('div', { role: 'combobox' }))).toBe(true);
+    expect(isDisabledParityTarget(fakeEl('div', { testId: 'book-opt-group-label' }))).toBe(false);
+    expect(isDisabledParityTarget(fakeEl('div', { role: 'group' }))).toBe(false);
+    expect(isDisabledParityTarget(fakeEl('section'))).toBe(false);
+  });
+
+  it('names containers from data-q-slot before falling back to hashed CSS module classes', () => {
+    expect(
+      containerName(fakeEl('div', { slot: 'options-scroll', classes: ['_optScroll_x9a12'] })),
+    ).toBe('options-scroll');
+    expect(
+      containerName(fakeEl('div', { testId: 'book-options-preview', slot: 'options-scroll' })),
+    ).toBe('book-options-preview');
+    expect(containerName(fakeEl('div', { classes: ['_plainBox_123'] }))).toBe('_plainBox_123');
   });
 });

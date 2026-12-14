@@ -55,10 +55,10 @@ describe('windowRange', () => {
     });
   });
 
-  it('shows no rows when the viewport is above or below the list, and only overscan mounts', () => {
+  it('mounts zero rows when the viewport lies completely above or below the list', () => {
     const offsets = rowOffsets(50, () => 28, 28);
-    expect(windowRange(offsets, -500, 300, 3)).toEqual({ visibleFirst: 0, visibleLast: 0, first: 0, last: 3 });
-    expect(windowRange(offsets, 5000, 300, 3)).toEqual({ visibleFirst: 50, visibleLast: 50, first: 47, last: 50 });
+    expect(windowRange(offsets, -500, 300, 3)).toEqual({ visibleFirst: 0, visibleLast: 0, first: 0, last: 0 });
+    expect(windowRange(offsets, 5000, 300, 3)).toEqual({ visibleFirst: 50, visibleLast: 50, first: 0, last: 0 });
     expect(windowRange(rowOffsets(0, () => 28, 28), 0, 300, 3)).toEqual({
       visibleFirst: 0,
       visibleLast: 0,

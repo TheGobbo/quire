@@ -119,6 +119,7 @@ function CombineImportModal({
             variant="secondary"
             size="sm"
             disabled={submitting}
+            dialogDismiss
             testId="combine-cancel"
             onClick={() => {
               if (!submitting) requestClose();

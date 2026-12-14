@@ -12,7 +12,10 @@ use unicode_normalization::UnicodeNormalization;
 use crate::error::ErrorCode;
 use crate::images::validate_and_decode_image_asset;
 use crate::policy::MAX_SAFE_FILENAME_LEN;
-use crate::typeset::{FontZipExtraction, extract_fonts_from_zip, validate_font_for_typst};
+use crate::typeset::{
+    FontAdmissionErrorCode, FontAdmissionRecord, FontZipExtraction, admit_font_bytes,
+    extract_fonts_from_zip,
+};
 
 /// Craft-image categories. One asset-ID namespace spans all three.
 pub const CRAFT_CATEGORIES: [&str; 3] = ["initials", "ornaments", "pages"];
@@ -20,11 +23,13 @@ pub const CRAFT_CATEGORIES: [&str; 3] = ["initials", "ornaments", "pages"];
 /// Asset IDs and stored font filenames, in UTF-8 bytes.
 const MAX_ASSET_ID_BYTES: usize = 80;
 
-/// A broken library rule, with the stable wire code (`invalid_input` or `asset_exists`).
+/// A broken library rule, with the stable wire code (`invalid_input` or `asset_exists`) and
+/// an optional typed font-admission rejection code when font validation failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LibraryRuleError {
     pub code: ErrorCode,
     pub message: String,
+    pub font_admission_code: Option<FontAdmissionErrorCode>,
 }
 
 impl LibraryRuleError {
@@ -32,6 +37,15 @@ impl LibraryRuleError {
         Self {
             code: ErrorCode::InvalidInput,
             message: message.into(),
+            font_admission_code: None,
+        }
+    }
+
+    fn invalid_font(admission_code: FontAdmissionErrorCode, message: impl Into<String>) -> Self {
+        Self {
+            code: ErrorCode::InvalidInput,
+            message: message.into(),
+            font_admission_code: Some(admission_code),
         }
     }
 
@@ -39,6 +53,7 @@ impl LibraryRuleError {
         Self {
             code: ErrorCode::AssetExists,
             message,
+            font_admission_code: None,
         }
     }
 }
@@ -220,6 +235,71 @@ pub fn sanitize_filename(raw: &str) -> String {
     safe.chars().take(MAX_SAFE_FILENAME_LEN).collect()
 }
 
+/// Truncates `s` at the largest UTF-8 character boundary at or below `max_bytes`.
+pub(crate) fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+/// Sanitizes a font file name in NFC while preserving Unicode letters and digits: keeps Unicode
+/// alphanumeric characters plus `.`, `-`, and `_` (mapping every other character to `_`),
+/// collapses `..`, trims outer `.`, prefixes Windows device names, and caps the UTF-8 byte length
+/// at [`MAX_SAFE_FILENAME_LEN`] with any short extension kept.
+pub fn sanitize_font_filename(raw: &str) -> String {
+    let base = raw.rsplit(['/', '\\']).next().unwrap_or("file.bin");
+    let nfc: String = base.nfc().collect();
+    let mut cleaned: String = nfc
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    while cleaned.contains("..") {
+        cleaned = cleaned.replace("..", ".");
+    }
+    let trimmed = cleaned.trim_matches('.');
+    if trimmed.is_empty() {
+        return "file.bin".to_string();
+    }
+    let safe = if is_windows_reserved_name(trimmed) {
+        format!("file_{trimmed}")
+    } else {
+        trimmed.to_string()
+    };
+    if safe.len() <= MAX_SAFE_FILENAME_LEN {
+        return safe;
+    }
+    if let Some((stem, ext)) = safe.rsplit_once('.')
+        && !ext.is_empty()
+        && ext.len() <= 16
+    {
+        let max_stem = MAX_SAFE_FILENAME_LEN.saturating_sub(ext.len() + 1).max(1);
+        let short_stem = truncate_utf8_bytes(stem, max_stem).trim_end_matches('.');
+        let stem_part = if short_stem.is_empty() {
+            "file"
+        } else {
+            short_stem
+        };
+        return format!("{stem_part}.{ext}");
+    }
+    let short = truncate_utf8_bytes(&safe, MAX_SAFE_FILENAME_LEN);
+    if short.is_empty() {
+        "file.bin".to_string()
+    } else {
+        short.to_string()
+    }
+}
+
 /// Validates an asset ID or stored font filename as one safe path segment.
 pub fn validate_asset_id(asset_id: &str) -> Result<(), LibraryRuleError> {
     if is_safe_path_segment(asset_id, MAX_ASSET_ID_BYTES, false) {
@@ -301,9 +381,11 @@ impl CraftUpload<'_> {
     }
 }
 
-/// Validates one uploaded font before any lookup of stored fonts. Returns its face count.
-pub fn validate_font_upload(bytes: &[u8]) -> Result<usize, LibraryRuleError> {
-    validate_font_for_typst(bytes).map_err(|e| LibraryRuleError::invalid(e.to_string()))
+/// Validates one uploaded font before any lookup of stored fonts. Returns its typed
+/// [`FontAdmissionRecord`], or a [`LibraryRuleError`] carrying [`FontAdmissionErrorCode`]
+/// alongside the human-readable reason.
+pub fn validate_font_upload(bytes: &[u8]) -> Result<FontAdmissionRecord, LibraryRuleError> {
+    admit_font_bytes(bytes).map_err(|e| LibraryRuleError::invalid_font(e.code(), e.to_string()))
 }
 
 /// The font extension that the first four bytes announce, if any. Faces are parsed later by
@@ -324,23 +406,26 @@ fn invalid_font_filename() -> LibraryRuleError {
 }
 
 /// The name an uploaded font is stored under, in both runtimes: the upload name made safe by
-/// [`sanitize_download_filename`] (the name Local Native receives over HTTP), in NFC, made ASCII
-/// by [`sanitize_filename`], with a `.ttf`, `.otf`, or `.ttc` extension (the sniffed one when the
-/// name has none of these), and capped at 80 bytes. Fails with `invalid_input` when the bytes
-/// carry no font signature or no name is left before the extension. Apply it at upload only:
-/// fonts stored under an earlier, raw name keep that name.
+/// [`sanitize_download_filename`] (the name Local Native receives over HTTP), NFC-normalized and
+/// sanitized with Unicode letters and digits preserved by [`sanitize_font_filename`], with a
+/// `.ttf`, `.otf`, or `.ttc` extension (the sniffed one when the name has none of these), and
+/// capped at 80 UTF-8 bytes. Fails with `invalid_input` when the bytes carry no font signature or
+/// no name is left before the extension. Apply it at upload only: fonts stored under an earlier,
+/// raw name keep that name.
 pub fn font_upload_name(raw_filename: &str, bytes: &[u8]) -> Result<String, LibraryRuleError> {
     let upload_name = sanitize_download_filename(raw_filename);
     let detected_ext = sniff_font_ext(bytes).ok_or_else(|| {
-        LibraryRuleError::invalid("no valid TTF/OTF/TTC font faces found in file")
+        LibraryRuleError::invalid_font(
+            FontAdmissionErrorCode::InvalidContainer,
+            "no valid TTF/OTF/TTC font faces found in file",
+        )
     })?;
-    let nfc_name: String = upload_name.nfc().collect();
-    let sanitized = sanitize_filename(&nfc_name);
+    let sanitized = sanitize_font_filename(&upload_name);
     let (raw_stem, orig_ext) = match sanitized.rsplit_once('.') {
         Some((stem, ext)) if !stem.is_empty() => (stem, Some(ext.to_ascii_lowercase())),
         _ => (sanitized.as_str(), None),
     };
-    let stem = raw_stem.trim_matches(|c: char| c == '.' || c == '-');
+    let stem = raw_stem.trim_matches(['.', '-']);
     if stem.is_empty() {
         return Err(invalid_font_filename());
     }
@@ -349,7 +434,10 @@ pub fn font_upload_name(raw_filename: &str, bytes: &[u8]) -> Result<String, Libr
         _ => detected_ext,
     };
     let max_stem = MAX_ASSET_ID_BYTES.saturating_sub(final_ext.len() + 1);
-    let stem: String = stem.chars().take(max_stem).collect();
+    let stem = truncate_utf8_bytes(stem, max_stem).trim_end_matches(['.', '-']);
+    if stem.is_empty() {
+        return Err(invalid_font_filename());
+    }
     let safe_name = format!("{stem}.{final_ext}");
     validate_asset_id(&safe_name)?;
     Ok(safe_name)
@@ -375,7 +463,7 @@ fn font_upload_names<'a>(
             let max_stem = MAX_ASSET_ID_BYTES
                 .saturating_sub(ext.len() + 1 + suffix.len())
                 .max(1);
-            let prefix: String = stem.chars().take(max_stem).collect();
+            let prefix = truncate_utf8_bytes(stem, max_stem);
             let trimmed = prefix.trim_end_matches(['.', '-']);
             let stem_part = if trimmed.is_empty() { "font" } else { trimmed };
             let candidate = format!("{stem_part}{suffix}.{ext}");
@@ -522,8 +610,31 @@ mod tests {
         let long = format!("{}.ttf", "L".repeat(100));
         let names = font_upload_names([(long.as_str(), ttf), (long.as_str(), ttf)]).unwrap();
         assert_eq!(names[1], format!("{}-2.ttf", "L".repeat(74)));
+        let long_cjk = format!("{}.otf", "源".repeat(40));
+        let cjk_names = font_upload_names([
+            (long_cjk.as_str(), signature("otf")),
+            (long_cjk.as_str(), signature("otf")),
+        ])
+        .unwrap();
+        assert!(
+            cjk_names
+                .iter()
+                .all(|n| is_safe_path_segment(n, MAX_ASSET_ID_BYTES, false))
+        );
+        assert_eq!(cjk_names[0], format!("{}.otf", "源".repeat(25)));
+        assert_eq!(cjk_names[1], format!("{}-2.otf", "源".repeat(24)));
+        let distinct = font_upload_names([
+            ("源ノ明朝.otf", signature("otf")),
+            ("思源宋体.otf", signature("otf")),
+        ])
+        .unwrap();
+        assert_eq!(distinct, ["源ノ明朝.otf", "思源宋体.otf"]);
         let err = font_upload_names([("ok.ttf", ttf), ("x.ttf", signature("none"))]).unwrap_err();
         assert_eq!(err.code, ErrorCode::InvalidInput);
+        assert_eq!(
+            err.font_admission_code,
+            Some(FontAdmissionErrorCode::InvalidContainer)
+        );
         assert_eq!(err.message, "no valid TTF/OTF/TTC font faces found in file");
     }
 
@@ -691,9 +802,18 @@ mod tests {
 
     #[test]
     fn font_upload_validates_bytes_and_names_every_conflict() {
-        assert!(validate_font_upload(&font_bytes()).unwrap() >= 1);
+        let record = validate_font_upload(&font_bytes()).unwrap();
+        assert!(record.face_count >= 1);
+        assert_eq!(
+            record.outline_kind,
+            crate::typeset::FontOutlineKind::TrueType
+        );
         let err = validate_font_upload(b"not a font").unwrap_err();
         assert_eq!(err.code, ErrorCode::InvalidInput);
+        assert_eq!(
+            err.font_admission_code,
+            Some(FontAdmissionErrorCode::InvalidContainer)
+        );
 
         assert_eq!(check_font_conflicts(&[], false), Ok(()));
         assert_eq!(check_font_conflicts(&["A.ttf".into()], true), Ok(()));

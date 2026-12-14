@@ -285,8 +285,8 @@ export function BookPagesDialog() {
     );
   }, [currentAssetId, volumeSettings, activeTarget]);
 
-  const flushFraming = useCallback(async () => {
-    if (!layout) return;
+  const flushFraming = useCallback(async (): Promise<boolean> => {
+    if (!layout) return true;
     if (framingTimerRef.current !== null) {
       window.clearTimeout(framingTimerRef.current);
       framingTimerRef.current = null;
@@ -294,9 +294,14 @@ export function BookPagesDialog() {
     const pending = pendingFramingRef.current;
     pendingFramingRef.current = {};
     if (Object.keys(pending).length > 0) {
-      await updateTypography(framingPatchForTarget(layout, activeTarget, pending));
+      const ok = await updateTypography(framingPatchForTarget(layout, activeTarget, pending));
+      if (!ok) {
+        pendingFramingRef.current = { ...pending, ...pendingFramingRef.current };
+        return false;
+      }
       setFramingDraft(null);
     }
+    return true;
   }, [layout, activeTarget, updateTypography]);
 
   const commitText = useCallback(async (): Promise<boolean> => {
@@ -475,7 +480,8 @@ export function BookPagesDialog() {
       if (targetToRailId(next) === activeRailId) return;
       const ok = await commitText();
       if (!ok) return;
-      await flushFraming();
+      const framingOk = await flushFraming();
+      if (!framingOk) return;
       retargetPageDesign(next);
     },
     [activeRailId, commitText, flushFraming, retargetPageDesign],
@@ -484,7 +490,8 @@ export function BookPagesDialog() {
   const flushBeforeClose = useCallback(async (): Promise<boolean> => {
     const ok = await commitText();
     if (!ok) return false;
-    await flushFraming();
+    const framingOk = await flushFraming();
+    if (!framingOk) return false;
     setAddPopoverOpen(false);
     setPendingRemove(null);
     return true;
@@ -602,9 +609,15 @@ export function BookPagesDialog() {
       // while the timer ran must not be reverted by the snapshot from when it was scheduled.
       const latestLayout = layoutRef.current ?? layout;
       if (Object.keys(toSend).length > 0) {
-        void updateTypography(framingPatchForTarget(latestLayout, activeTarget, toSend)).then(() => {
-          setFramingDraft(null);
-        });
+        void updateTypography(framingPatchForTarget(latestLayout, activeTarget, toSend)).then(
+          (ok) => {
+            if (ok) {
+              setFramingDraft(null);
+            } else {
+              pendingFramingRef.current = { ...toSend, ...pendingFramingRef.current };
+            }
+          },
+        );
       }
     }, FRAMING_DEBOUNCE_MS);
   };
@@ -616,9 +629,15 @@ export function BookPagesDialog() {
     }
     const merged = { ...pendingFramingRef.current, ...patch };
     pendingFramingRef.current = {};
-    setFramingDraft(null);
     setFrameBoundHit(null);
-    void updateTypography(framingPatchForTarget(layout, activeTarget, merged));
+    void updateTypography(framingPatchForTarget(layout, activeTarget, merged)).then((ok) => {
+      if (ok) {
+        setFramingDraft(null);
+      } else {
+        pendingFramingRef.current = { ...merged, ...pendingFramingRef.current };
+        setFramingDraft((prev) => ({ ...(prev ?? {}), ...merged }));
+      }
+    });
   };
 
   const assignArtwork = async (assetId: string | null, forceReset = false) => {

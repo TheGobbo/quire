@@ -12,12 +12,14 @@ import {
   slugFile,
 } from './helpers';
 import type { RuntimeHelpers } from './runtimeHelpers';
+import type { SelectionController } from './selection';
 import type {
+  ExportPreflightDelivery,
   ExportPreflightState,
   HeldExportImposed,
+  SliceSet,
   StoreGet,
   StoreInternals,
-  StoreSet,
   StudioActions,
   StudioDeps,
   StudioRuntime,
@@ -56,12 +58,13 @@ export type RenderSliceActions = Pick<
 >;
 
 export function createRenderSlice(
-  set: StoreSet,
+  set: SliceSet,
   get: StoreGet,
   rt: StudioRuntime,
   deps: StudioDeps,
   h: RuntimeHelpers,
   internals: StoreInternals,
+  selection: SelectionController,
 ): {
   actions: RenderSliceActions;
   refreshQuickPreview: StoreInternals['refreshQuickPreview'];
@@ -85,12 +88,11 @@ export function createRenderSlice(
   const askPreview = (volId: number, nodeId: number | null): PreviewAsk => ({
     volId,
     nodeId,
-    nodeSeq: rt.selectNodeSeq,
-    volSeq: rt.selectVolumeSeq,
+    pick: selection.snapshot(),
   });
   /** The node asked for, or what is selected now once the user has picked since. */
   const currentTarget = (ask: PreviewAsk): PreviewAsk =>
-    ask.nodeSeq === rt.selectNodeSeq && ask.volSeq === rt.selectVolumeSeq
+    selection.isPickCurrent(ask.pick)
       ? ask
       : askPreview(get().activeVolumeId, get().selectedNodeId);
 
@@ -112,8 +114,10 @@ export function createRenderSlice(
         // An ask waits for a debounce or an earlier render; a pick made meanwhile wins.
         const current = currentTarget(nextReq);
         nextReq = null;
-        const reqSeq = ++rt.previewReqSeq;
-        const gen = get().projectGen;
+        const previewPick = selection.beginPreview({
+          volumeId: current.volId,
+          checkNodeSeq: false,
+        });
         try {
           const previewPages = MEMORY_PROFILE_VIEW[get().memoryProfile].previewPages;
           const prev = await client.previewChapterSvg(
@@ -123,14 +127,14 @@ export function createRenderSlice(
             0,
             true,
           );
-          if (reqSeq === rt.previewReqSeq && gen === get().projectGen) {
-            const start = (prev.page_offset ?? 0) + 1;
-            const end = start + Math.max(1, prev.svgs?.length ?? prev.rendered_pages ?? 1) - 1;
-            set((s) => ({
-              chapterPreview: prev,
+          const start = (prev.page_offset ?? 0) + 1;
+          const end = start + Math.max(1, prev.svgs?.length ?? prev.rendered_pages ?? 1) - 1;
+          selection.showForPick(previewPick, {
+            preview: prev,
+            extra: (s) => ({
               previewSpreadPage: Math.max(start, Math.min(s.previewSpreadPage, end)),
-            }));
-          }
+            }),
+          });
         } catch {
           // Keep settings applied even if selected node cannot preview yet.
         }
@@ -301,40 +305,60 @@ export function createRenderSlice(
     volId: number,
     stillCurrent: () => boolean,
     fetchPdf = true,
-  ) => {
+  ): Promise<'ready' | 'aborted' | 'interrupted'> => {
     for (let round = 0; round < MAX_EXPORT_COMPILE_ROUNDS; round += 1) {
       await h.waitForPendingPatches();
-      if (!stillCurrent()) return false;
-      if (isCompileCurrent(get())) return true;
+      if (!stillCurrent()) return 'aborted';
+      if (isCompileCurrent(get())) return 'ready';
       // Diagnostics present once patches have flushed are already current (for example under a
       // failed impose or an in-flight auto-impose), so settle error status without flashing a
       // redundant "Compiling" busy label.
       if (get().diagnostics !== null && !get().typographyPending) {
         if (get().compileState === 'error') set({ compileState: 'ready' });
-        return true;
+        return 'ready';
       }
+      const revAtStart = rt.editRevision;
       set({ compileState: 'compiling' });
       const compiled = await h.runAction(
-        (client) => compileIfStale(client, volId, stillCurrent, fetchPdf),
+        (client) =>
+          compileIfStale(
+            client,
+            volId,
+            () => stillCurrent() && rt.editRevision === revAtStart,
+            fetchPdf,
+          ),
         deps.i18n.t('busy.compile', { id: volId }),
         'structural',
       );
       if (!compiled) {
+        if (stillCurrent() && rt.editRevision !== revAtStart) {
+          // A concurrent edit landed while compiling; loop to recompile from the newer state.
+          continue;
+        }
         if (stillCurrent()) set({ compileState: 'error' });
-        return false;
+        return 'aborted';
       }
       set({ compileState: 'ready' });
     }
-    return false;
+    await h.waitForPendingPatches();
+    if (!stillCurrent()) return 'aborted';
+    if (isCompileCurrent(get()) || (get().diagnostics !== null && !get().typographyPending)) {
+      if (get().compileState === 'error') set({ compileState: 'ready' });
+      return 'ready';
+    }
+    return 'interrupted';
   };
 
   /**
    * True when the export preflight has something to show for `kind`: warnings it lists, or open
    * text drafts the file will leave out.
    */
-  const exportPreflightDue = (kind: 'reading' | 'imposed') => {
+  const exportPreflightDue = (
+    kind: 'reading' | 'imposed',
+    opts?: { includeDrafts?: boolean },
+  ) => {
     const s = get();
-    if (selectTextDraftCount(s) > 0) return true;
+    if (opts?.includeDrafts !== false && selectTextDraftCount(s) > 0) return true;
     const activeVol = s.structure?.volumes.find((v) => v.volume_id === s.activeVolumeId);
     const volumeNodeIds = activeVol?.node_ids?.length ? new Set(activeVol.node_ids) : null;
     const imgWarns = activeImageWarnings(
@@ -392,8 +416,93 @@ export function createRenderSlice(
     return held.output;
   };
 
+  /** Downloads one signature PDF or all signatures ZIP once preflight has passed or been confirmed. */
+  const deliverSignatureExport = async (delivery: ExportPreflightDelivery) => {
+    await h.waitForPendingPatches();
+    const gen = get().projectGen;
+    const volId = get().activeVolumeId;
+    if (delivery.type === 'signature') {
+      const { signatureIndex } = delivery;
+      await h.runAction(
+        async (client) => {
+          const compiles = get().diagnostics === null;
+          const fetchPdf = get().canvasView !== 'imposed';
+          if (!(await compileIfStale(client, volId, () => h.isStillActive(gen, volId), fetchPdf))) {
+            return;
+          }
+          if (compiles) set({ compileState: 'ready' });
+          const imposed = await client.imposePdf(volId, signatureIndex);
+          if (!h.isStillActive(gen, volId)) return;
+          const s = get();
+          const fname = slugFile(
+            s.volumeSettings?.title ?? s.structure?.title ?? 'book',
+            `vol${volId}-sig${signatureIndex}.pdf`,
+          );
+          deps.triggerDownload(imposed.pdfBytes, fname, 'application/pdf');
+          h.pushToast(
+            'ok',
+            deps.i18n.t('toast.downloadedSig', { sig: signatureIndex, filename: fname }),
+          );
+        },
+        deps.i18n.t('busy.imposeSig', { sig: signatureIndex }),
+        'structural',
+      );
+      return;
+    }
+    await h.runAction(
+      async (client) => {
+        const compiles = get().diagnostics === null;
+        const fetchPdf = get().canvasView !== 'imposed';
+        if (!(await compileIfStale(client, volId, () => h.isStillActive(gen, volId), fetchPdf))) {
+          return;
+        }
+        if (compiles) set({ compileState: 'ready' });
+        const zipBytes = await client.exportAllSignaturesZip(volId);
+        if (!h.isStillActive(gen, volId)) return;
+        const s = get();
+        const fname = slugFile(
+          s.volumeSettings?.title ?? s.structure?.title ?? 'book',
+          `vol${volId}-signatures.zip`,
+        );
+        deps.triggerDownload(zipBytes, fname, 'application/zip');
+        h.pushToast('ok', deps.i18n.t('toast.downloadedAllSigs', { filename: fname }));
+      },
+      deps.i18n.t('busy.imposeZip', { id: volId }),
+      'structural',
+    );
+  };
+
+  /** Compiles if stale and gates Signatures Map downloads through the imposed export preflight. */
+  const requestSignatureExport = async (delivery: ExportPreflightDelivery) => {
+    const reqSeq = ++rt.exportRequestSeq;
+    const gen = get().projectGen;
+    const volId = get().activeVolumeId;
+    const current = () => h.isStillActive(gen, volId) && reqSeq === rt.exportRequestSeq;
+    await h.waitForPendingPatches();
+    if (!current()) return;
+    const fetchPdf = get().canvasView !== 'imposed' && get().memoryProfile !== 'low_memory';
+    const compiled = await ensureExportCompile(volId, current, fetchPdf);
+    if (compiled === 'aborted') return;
+    if (compiled === 'interrupted') {
+      h.pushToast('warn', deps.i18n.t('toast.exportInterrupted'));
+      return;
+    }
+    // Signatures Map already renders the unsaved-drafts note inline above its download buttons;
+    // open preflight there for craft/imposition warnings (and for drafts too from any other caller).
+    const includeDrafts = get().activeModal?.kind !== 'signatures';
+    if (exportPreflightDue('imposed', { includeDrafts })) {
+      set({ exportPreflight: { kind: 'imposed', delivery } });
+    } else {
+      await deliverSignatureExport(delivery);
+    }
+  };
+
   /** Downloads an export whose preflight passed or was confirmed. */
-  const downloadExport = async ({ kind, imposed: held }: ExportPreflightState) => {
+  const downloadExport = async ({ kind, imposed: held, delivery }: ExportPreflightState) => {
+    if (delivery) {
+      await deliverSignatureExport(delivery);
+      return;
+    }
     if (kind === 'reading') {
       if (!get().capabilities.can_typeset) return;
       await get().downloadReadingPdf();
@@ -423,9 +532,8 @@ export function createRenderSlice(
         rt.previewDebounceTimer = null;
       }
       rt.previewFollowUp = null;
-      const reqSeq = ++rt.previewReqSeq;
-      const gen = s.projectGen;
       const volId = s.activeVolumeId;
+      const previewPick = selection.beginPreview({ volumeId: volId, checkNodeSeq: false });
       const nodeId = s.chapterPreview?.node_id ?? s.selectedNodeId ?? undefined;
       const previewPages = opts?.maxPages ?? MEMORY_PROFILE_VIEW[s.memoryProfile].previewPages;
       await h.withBusy(
@@ -439,19 +547,12 @@ export function createRenderSlice(
               Math.max(0, pageOffset),
               true,
             );
-            if (
-              reqSeq !== rt.previewReqSeq ||
-              gen !== get().projectGen ||
-              get().activeVolumeId !== volId
-            ) {
-              return;
-            }
             const start = (prev.page_offset ?? 0) + 1;
             const end = start + Math.max(1, prev.svgs?.length ?? prev.rendered_pages ?? 1) - 1;
             const target = opts?.targetSpreadPage ?? start;
-            set({
-              chapterPreview: prev,
-              previewSpreadPage: Math.max(start, Math.min(target, end)),
+            selection.showForPick(previewPick, {
+              preview: prev,
+              extra: { previewSpreadPage: Math.max(start, Math.min(target, end)) },
             });
           });
         },
@@ -580,62 +681,10 @@ export function createRenderSlice(
       return res;
     },
 
-    downloadSignaturePdf: async (signatureIndex: number) => {
-      await h.waitForPendingPatches();
-      const gen = get().projectGen;
-      const volId = get().activeVolumeId;
-      await h.runAction(
-        async (client) => {
-          const compiles = get().diagnostics === null;
-          const fetchPdf = get().canvasView !== 'imposed';
-          if (!(await compileIfStale(client, volId, () => h.isStillActive(gen, volId), fetchPdf))) {
-            return;
-          }
-          if (compiles) set({ compileState: 'ready' });
-          const imposed = await client.imposePdf(volId, signatureIndex);
-          if (!h.isStillActive(gen, volId)) return;
-          const s = get();
-          const fname = slugFile(
-            s.volumeSettings?.title ?? s.structure?.title ?? 'book',
-            `vol${volId}-sig${signatureIndex}.pdf`,
-          );
-          deps.triggerDownload(imposed.pdfBytes, fname, 'application/pdf');
-          h.pushToast(
-            'ok',
-            deps.i18n.t('toast.downloadedSig', { sig: signatureIndex, filename: fname }),
-          );
-        },
-        deps.i18n.t('busy.imposeSig', { sig: signatureIndex }),
-        'structural',
-      );
-    },
+    downloadSignaturePdf: (signatureIndex: number) =>
+      requestSignatureExport({ type: 'signature', signatureIndex }),
 
-    downloadAllSignaturesZip: async () => {
-      await h.waitForPendingPatches();
-      const gen = get().projectGen;
-      const volId = get().activeVolumeId;
-      await h.runAction(
-        async (client) => {
-          const compiles = get().diagnostics === null;
-          const fetchPdf = get().canvasView !== 'imposed';
-          if (!(await compileIfStale(client, volId, () => h.isStillActive(gen, volId), fetchPdf))) {
-            return;
-          }
-          if (compiles) set({ compileState: 'ready' });
-          const zipBytes = await client.exportAllSignaturesZip(volId);
-          if (!h.isStillActive(gen, volId)) return;
-          const s = get();
-          const fname = slugFile(
-            s.volumeSettings?.title ?? s.structure?.title ?? 'book',
-            `vol${volId}-signatures.zip`,
-          );
-          deps.triggerDownload(zipBytes, fname, 'application/zip');
-          h.pushToast('ok', deps.i18n.t('toast.downloadedAllSigs', { filename: fname }));
-        },
-        deps.i18n.t('busy.imposeZip', { id: volId }),
-        'structural',
-      );
-    },
+    downloadAllSignaturesZip: () => requestSignatureExport({ type: 'all_signatures_zip' }),
 
     downloadTestPrint: async (opts: { page: number; imposedSheet: boolean; nodeId?: number }) => {
       await h.waitForPendingPatches();
@@ -773,7 +822,12 @@ export function createRenderSlice(
         const fetchPdf =
           kind === 'reading' ||
           (get().canvasView !== 'imposed' && get().memoryProfile !== 'low_memory');
-        if (!(await ensureExportCompile(volId, current, fetchPdf))) return;
+        const compiled = await ensureExportCompile(volId, current, fetchPdf);
+        if (compiled === 'aborted') return;
+        if (compiled === 'interrupted') {
+          h.pushToast('warn', deps.i18n.t('toast.exportInterrupted'));
+          return;
+        }
         const preflight: ExportPreflightState = { kind };
         if (kind === 'imposed') {
           // Imposed warnings (scaled pages, page range) come from imposing the current compile.
@@ -789,6 +843,9 @@ export function createRenderSlice(
           await downloadExport(preflight);
         }
         return;
+      }
+      if (current()) {
+        h.pushToast('warn', deps.i18n.t('toast.exportInterrupted'));
       }
     },
 

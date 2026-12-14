@@ -5,9 +5,9 @@ import { structureSlicePatch } from './helpers';
 import type { RuntimeHelpers } from './runtimeHelpers';
 import type {
   RegisterFontOutcome,
+  SliceSet,
   StoreGet,
   StoreInternals,
-  StoreSet,
   StudioActions,
   StudioDeps,
   StudioRuntime,
@@ -16,6 +16,7 @@ import type {
 export type AssetsSliceActions = Pick<
   StudioActions,
   | 'refreshAssets'
+  | 'normalizeFontFilename'
   | 'registerUserFont'
   | 'registerCraftAsset'
   | 'registerCraftAssetsBatch'
@@ -26,7 +27,7 @@ export type AssetsSliceActions = Pick<
 
 /** Local asset library: fonts, craft assets, and quarantined fonts, with the refreshes they cause. */
 export function createAssetsSlice(
-  set: StoreSet,
+  set: SliceSet,
   get: StoreGet,
   rt: StudioRuntime,
   deps: StudioDeps,
@@ -96,6 +97,17 @@ export function createAssetsSlice(
       });
     },
 
+    normalizeFontFilename: async (file: File): Promise<string | null> => {
+      const client = get().client;
+      if (!client?.normalizeFontFilename) return null;
+      try {
+        const header = new Uint8Array(await file.slice(0, 12).arrayBuffer());
+        return await client.normalizeFontFilename(file.name, header);
+      } catch {
+        return null;
+      }
+    },
+
     registerUserFont: async (
       file: File,
       overwrite = true,
@@ -152,6 +164,17 @@ export function createAssetsSlice(
               ),
             );
           }
+        }
+        const skippedCorrupt = result.skippedCorruptCount ?? 0;
+        if (skippedCorrupt > 0) {
+          const names = (result.skippedCorruptNames ?? []).slice(0, 2).join(', ') || file.name;
+          h.pushToast(
+            'warn',
+            deps.i18n.tp('toast.fontZipSkippedCorrupt', skippedCorrupt, {
+              count: skippedCorrupt,
+              names,
+            }),
+          );
         }
         return { status: 'ok', result };
       });

@@ -22,9 +22,9 @@ import type {
   PageDesignTarget,
   RibbonTabId,
   RightToolPanel,
+  SliceSet,
   StoreGet,
   StoreInternals,
-  StoreSet,
   StudioActions,
   StudioDeps,
   StudioModalKind,
@@ -110,7 +110,7 @@ export type UiSliceActions = Pick<
 export const DEFERRED_PREVIEW_BUSY_DELAY_MS = 220;
 
 export function createUiSlice(
-  set: StoreSet,
+  set: SliceSet,
   get: StoreGet,
   rt: StudioRuntime,
   deps: StudioDeps,

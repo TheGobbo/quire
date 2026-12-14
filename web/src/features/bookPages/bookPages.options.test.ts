@@ -126,4 +126,69 @@ describe('Book Pages options definition contracts', () => {
       expect(boundsCheck.boundKeys).toEqual(['zoom', 'offset_x', 'offset_y']);
     }
   });
+
+  it('uses the book title as fallback text for an untitled Half-Title page without showing an empty-page note', () => {
+    const halfTitle: AddedPage = {
+      ...SAMPLE_ADDED_PAGE,
+      id: 'half-title-1',
+      kind: 'half_title',
+      name: 'Half-title',
+      text: null,
+    };
+    const sections = buildBookPagesSections({
+      activeTarget: { kind: 'added_page', id: halfTitle.id },
+      activeAddedPage: halfTitle,
+      volumeSettings: SAMPLE_SETTINGS,
+      bookPages: [],
+      addedPages: [halfTitle],
+      images: [],
+      savedPageAssets: [],
+      bounds: SAMPLE_BOUNDS,
+      textDrafts: {
+        title: 'The Canterville Ghost',
+        subtitle: '',
+        author: 'Oscar Wilde',
+        dividerTitle: 'Part I',
+        endTitle: '',
+        endSubtitle: '',
+        addedName: 'Half-title',
+        addedText: '',
+        addedSource: '',
+      },
+      textError: null,
+      onRegisterInput: () => {},
+      currentAssetId: null,
+      currentFraming: { ...DEFAULT_PAGE_FRAMING },
+      artworkDiagnostic: null,
+      frameBoundHit: null,
+      canPanX: true,
+      canPanY: true,
+      uploading: false,
+      t,
+      onTextChange: () => {},
+      onCommitText: async () => true,
+      onAssignArtwork: () => {},
+      onTriggerUpload: () => {},
+      onChangeFramingImmediate: () => {},
+      onChangeFramingDebounced: () => {},
+      onResetFraming: () => {},
+      onUpdateAddedPage: () => {},
+      onMoveAddedPage: () => {},
+      onRequestRemoveAddedPage: () => {},
+    });
+    const textSec = sections.find((s) => s.id === 'text')!;
+    const afterEl = textSec.after?.({} as BookPagesFormValues) as { props?: { children?: string } } | null;
+    expect(afterEl?.props?.children).toBe('\u00a0');
+    const addedTextField = textSec.items.find((f) => 'id' in f && f.id === 'addedText');
+    expect(addedTextField && 'render' in addedTextField).toBe(true);
+    if (addedTextField && 'render' in addedTextField && addedTextField.render) {
+      const rendered = addedTextField.render({
+        values: {} as BookPagesFormValues,
+        disabled: false,
+        onChange: () => {},
+        linkAttrs: () => ({}),
+      }) as { props?: { placeholder?: string } };
+      expect(rendered.props?.placeholder).toBe('The Canterville Ghost');
+    }
+  });
 });

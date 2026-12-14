@@ -903,8 +903,14 @@ fn install_font_rejects_ttc_bombs_with_invalid_input_and_preserves_session() {
         .install_font_upload(&mut session, "x.ttc", bomb, false)
         .expect_err("12-byte numFonts=0xFFFFFFFF .ttc must fail with InvalidInput");
     assert!(
-        matches!(err, HostOpError::InvalidInput(_)),
-        "expected InvalidInput for TTC bomb, got {err:?}"
+        matches!(
+            err,
+            HostOpError::FontAdmission {
+                admission_code: quire_core::typeset::FontAdmissionErrorCode::TooManyCollectionFaces,
+                ..
+            }
+        ),
+        "expected FontAdmission(TooManyCollectionFaces) for TTC bomb, got {err:?}"
     );
     assert!(session.has_project());
     assert!(lib.list().fonts.is_empty());
@@ -1291,6 +1297,129 @@ fn font_listing_cache_stays_consistent_across_install_overwrite_and_remove() {
         .unwrap();
     assert!(removed);
     assert!(lib.list().fonts.is_empty());
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn cross_process_quarantine_changes_bump_live_font_rev_and_skip_parsing_quarantined_bytes() {
+    use quire_core::typeset::{ActiveFontRef, FontQuarantineState};
+
+    let regular = BUNDLED_LIBERATION_SERIF[0];
+    let tmp = std::env::temp_dir().join(format!(
+        "quire-cross-proc-quarantine-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&tmp);
+    let assets_dir = tmp.join("assets");
+    let qpath = tmp.join("font-quarantine.json");
+
+    let live_server = AssetLibrary::with_quarantine_path(
+        assets_dir.clone(),
+        Arc::new(FontRegistry::new()),
+        qpath.clone(),
+    );
+    let sibling_cli = AssetLibrary::with_quarantine_path(
+        assets_dir.clone(),
+        Arc::new(FontRegistry::new()),
+        qpath.clone(),
+    );
+
+    let mut live_session = session_with_project();
+    let mut sibling_session = session_with_project();
+    let rev0 = live_server.load_fonts_into(&mut live_session).unwrap();
+    sibling_cli.load_fonts_into(&mut sibling_session).unwrap();
+
+    live_server
+        .install_font_bytes(&mut live_session, "SharedFace.ttf", regular.to_vec(), false)
+        .unwrap();
+    let rev_installed = live_server.sync_quarantine_from_disk();
+    assert!(rev_installed > rev0);
+    assert!(
+        !live_session.font_families().is_empty(),
+        "installed font must be active before sibling quarantine"
+    );
+
+    // 1. Sibling process quarantines the font via a panicking compile guard.
+    sibling_cli.reload_fonts_into(&mut sibling_session).unwrap();
+    let panic_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = sibling_cli.begin_compile_guard(&sibling_session, Some(1), &[]);
+        panic!("simulated font render panic in sibling process");
+    }));
+    assert!(panic_res.is_err());
+
+    // Live server detects the on-disk quarantine change immediately and bumps font_rev.
+    let rev_quarantined = live_server.sync_quarantine_from_disk();
+    assert!(
+        rev_quarantined > rev_installed,
+        "live server must bump font_rev after sibling quarantine"
+    );
+    live_server
+        .reload_fonts_into(&mut live_session)
+        .expect("reload after sibling quarantine");
+    assert!(
+        live_session.font_families().is_empty(),
+        "quarantined font must be unloaded in live session"
+    );
+    let listed_quarantined = live_server.list();
+    assert_eq!(
+        listed_quarantined
+            .font_families
+            .get("SharedFace.ttf")
+            .map(Vec::as_slice),
+        Some(&[][..]),
+        "listing a quarantined font must skip parsing and report empty families"
+    );
+
+    // 2. Sibling process re-enables the font -> live server sees the re-enable immediately.
+    let (reenabled, _) = sibling_cli
+        .reenable_quarantined_font(&mut sibling_session, "SharedFace.ttf")
+        .unwrap();
+    assert!(reenabled);
+    let rev_reenabled = live_server.sync_quarantine_from_disk();
+    assert!(
+        rev_reenabled > rev_quarantined,
+        "live server must bump font_rev after sibling re-enable"
+    );
+    live_server
+        .reload_fonts_into(&mut live_session)
+        .expect("reload after sibling re-enable");
+    assert!(
+        !live_session.font_families().is_empty(),
+        "re-enabled font must be active again"
+    );
+    let listed_restored = live_server.list();
+    assert!(
+        !listed_restored.font_families["SharedFace.ttf"].is_empty(),
+        "listing a re-enabled font must parse its family names again"
+    );
+
+    // 3. Uploading unparseable bytes with valid SFNT magic whose digest is already quarantined
+    //    must skip `validate_font_upload` completely (never parse quarantined bytes).
+    let corrupt_sfnt = b"\x00\x01\x00\x00not-a-valid-table-directory".to_vec();
+    let corrupt_digest = font_bytes_digest(&corrupt_sfnt);
+    let mut state = FontQuarantineState::default();
+    state.promote_refs(&[ActiveFontRef {
+        digest: corrupt_digest.clone(),
+        name: "Poisoned.ttf".into(),
+        is_system_font: false,
+    }]);
+    fs::write(&qpath, serde_json::to_vec_pretty(&state).unwrap()).unwrap();
+
+    let report = live_server
+        .install_font_upload(&mut live_session, "Poisoned.ttf", corrupt_sfnt, false)
+        .expect("pre-quarantined font upload must skip validation/parsing");
+    assert_eq!(report.faces_added, 0);
+    assert!(report.admission_records.is_empty());
+    let listed = live_server.list();
+    assert_eq!(
+        listed.font_digests.get("Poisoned.ttf"),
+        Some(&corrupt_digest)
+    );
+    assert_eq!(
+        listed.font_families.get("Poisoned.ttf").map(Vec::as_slice),
+        Some(&[][..])
+    );
 
     let _ = fs::remove_dir_all(&tmp);
 }

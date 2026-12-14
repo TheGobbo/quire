@@ -52,10 +52,20 @@ export function ReplaceSourceDialog() {
     discardReplaceManuscript: s.discardReplaceManuscript,
   }));
 
-  const [options, setOptions] = useState<ReplaceManuscriptStageOptions>(
-    () => ({ ...DEFAULT_REPLACE_STAGE_OPTIONS }),
-  );
+  const bookStructurePolicy = structure?.structure_decision?.policy ?? 'auto';
+  const [options, setOptions] = useState<ReplaceManuscriptStageOptions>(() => ({
+    ...DEFAULT_REPLACE_STAGE_OPTIONS,
+    structure_policy: bookStructurePolicy,
+  }));
   const [heldFile, setHeldFile] = useState<HeldManuscript | null>(null);
+  const [syncedPolicyKey, setSyncedPolicyKey] = useState(
+    () => `${projectGen}:${bookStructurePolicy}`,
+  );
+  const currentPolicyKey = `${projectGen}:${bookStructurePolicy}`;
+  if (!heldFile && currentPolicyKey !== syncedPolicyKey) {
+    setSyncedPolicyKey(currentPolicyKey);
+    setOptions((prev) => ({ ...prev, structure_policy: bookStructurePolicy }));
+  }
   const [readingFile, setReadingFile] = useState(false);
   const [applying, setApplying] = useState(false);
   const [staleNotice, setStaleNotice] = useState(false);
@@ -159,7 +169,10 @@ export function ReplaceSourceDialog() {
     setHeldFile(null);
     setDirty(false);
     setStaleNotice(false);
-    const cleared = withoutMatchOverrides(optionsRef.current);
+    const cleared: ReplaceManuscriptStageOptions = {
+      ...withoutMatchOverrides(optionsRef.current),
+      structure_policy: bookStructurePolicy,
+    };
     optionsRef.current = cleared;
     setOptions(cleared);
     setReplaceSourceOpen(false);
@@ -283,6 +296,7 @@ export function ReplaceSourceDialog() {
             variant="secondary"
             size="sm"
             disabled={applying}
+            dialogDismiss
             testId="replace-source-cancel"
             onClick={() => {
               if (!applying) requestClose();

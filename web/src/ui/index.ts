@@ -90,6 +90,7 @@ export {
   QToastStack,
   type QBadgeProps,
   type QBadgeTone,
+  type QBadgeVariant,
   type QCollapsibleSectionProps,
   type QSectionHeadingProps,
   type QSubGroupProps,

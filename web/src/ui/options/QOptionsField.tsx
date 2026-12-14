@@ -502,7 +502,7 @@ export function QOptionsField<
       data-testid={field.subTestId}
     >
       {rowEl}
-      <div className={styles.optSubs} aria-disabled={subDisabled ? 'true' : undefined}>
+      <div className={styles.optSubs} data-disabled={subDisabled ? '' : undefined}>
         {subFields.map((sub) => (
           <QOptionsField
             key={sub.id}

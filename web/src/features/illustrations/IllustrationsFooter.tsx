@@ -102,6 +102,7 @@ export function IllustrationsFooterEnd({
         variant="primary"
         size="sm"
         held={busy}
+        dialogDismiss
         title={busy && busyLabel ? busyLabel : undefined}
         testId="images-close"
         onClick={onClose}

@@ -44,11 +44,23 @@ export function create_quire_error(code, message, structured_json) {
   err.code = code;
   if (structured_json) {
     err.structured = JSON.parse(structured_json);
+    if (err.structured && typeof err.structured.font_admission_code === 'string') {
+      err.font_admission_code = err.structured.font_admission_code;
+    }
   }
   return err;
 }
-export function create_font_zip_result(skipped_variable_count) {
-  return { fonts: [], skipped_variable_count };
+export function create_font_zip_result(
+  skipped_variable_count,
+  skipped_corrupt_count,
+  skipped_corrupt_names_json,
+) {
+  return {
+    fonts: [],
+    skipped_variable_count,
+    skipped_corrupt_count,
+    skipped_corrupt_names: skipped_corrupt_names_json ? JSON.parse(skipped_corrupt_names_json) : [],
+  };
 }
 export function push_font_zip_entry(result, filename, bytes) {
   result.fonts.push({ filename, bytes: bytes.slice() });
@@ -61,7 +73,11 @@ export function create_manuscript_export_result(report_json, bytes) {
 extern "C" {
     fn record_last_panic(msg: &str);
     fn create_quire_error(code: &str, message: &str, structured_json: &str) -> JsValue;
-    fn create_font_zip_result(skipped_variable_count: f64) -> JsValue;
+    fn create_font_zip_result(
+        skipped_variable_count: f64,
+        skipped_corrupt_count: f64,
+        skipped_corrupt_names_json: &str,
+    ) -> JsValue;
     fn push_font_zip_entry(result: &JsValue, filename: &str, bytes: &[u8]);
     fn create_manuscript_export_result(report_json: &str, bytes: &[u8]) -> JsValue;
 }
@@ -85,7 +101,18 @@ fn session_err(err: SessionError) -> JsValue {
 }
 
 fn rule_err(err: LibraryRuleError) -> JsValue {
-    create_quire_error(err.code.as_str(), &err.message, "")
+    let structured_json = err
+        .font_admission_code
+        .map(|code| {
+            serde_json::json!({
+                "code": err.code.as_str(),
+                "message": err.message,
+                "font_admission_code": code.as_str(),
+            })
+            .to_string()
+        })
+        .unwrap_or_default();
+    create_quire_error(err.code.as_str(), &err.message, &structured_json)
 }
 
 fn deserialize_json_with_path<T: serde::de::DeserializeOwned>(raw: &str) -> Result<T, String> {
@@ -120,12 +147,18 @@ pub fn quire_version() -> String {
 }
 
 /// Extracts validated font files from an uploaded `.zip` archive, each under its stored upload
-/// name, as `{ fonts: [{ filename, bytes }], skipped_variable_count }`.
+/// name, as `{ fonts: [{ filename, bytes }], skipped_variable_count, skipped_corrupt_count, skipped_corrupt_names }`.
 #[wasm_bindgen]
 pub fn extract_fonts_from_zip(zip_bytes: &[u8]) -> Result<JsValue, JsValue> {
     install_panic_hook();
     let extracted = library_rules::extract_font_upload_zip(zip_bytes).map_err(rule_err)?;
-    let result = create_font_zip_result(extracted.skipped_variable_count as f64);
+    let corrupt_names_json =
+        serde_json::to_string(&extracted.skipped_corrupt_names).unwrap_or_else(|_| "[]".into());
+    let result = create_font_zip_result(
+        extracted.skipped_variable_count as f64,
+        extracted.skipped_corrupt_count as f64,
+        &corrupt_names_json,
+    );
     for font in extracted.fonts {
         push_font_zip_entry(&result, &font.filename, &font.bytes);
     }
@@ -165,7 +198,16 @@ pub fn font_upload_name(filename: &str, bytes: &[u8]) -> Result<String, JsValue>
 /// Validates one uploaded font; returns its face count.
 #[wasm_bindgen]
 pub fn validate_font_upload(bytes: &[u8]) -> Result<usize, JsValue> {
-    library_rules::validate_font_upload(bytes).map_err(rule_err)
+    library_rules::validate_font_upload(bytes)
+        .map(|record| record.face_count)
+        .map_err(rule_err)
+}
+
+/// Validates one uploaded font and returns its structured JSON `FontAdmissionRecord`.
+#[wasm_bindgen]
+pub fn admit_font_upload(bytes: &[u8]) -> Result<String, JsValue> {
+    let record = library_rules::validate_font_upload(bytes).map_err(rule_err)?;
+    serde_json::to_string(&record).map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
 /// Throws `asset_exists` naming every stored font that an upload collides with.
@@ -359,9 +401,9 @@ impl WasmQuireSession {
             .map_err(|e| session_err(SessionError::InvalidInput(e.to_string())))
     }
 
-    /// Validates a craft-image upload, then checks it against `stored_json`, the library IDs per
-    /// category (`{ "initials": [..], .. }`), and this session's open book. Returns the stored
-    /// ID the upload supersedes under a different spelling.
+    /// Validates a craft-image upload, checks conflicts against `stored_json` and the open book,
+    /// and verifies project archive headroom before any mutation. Returns the stored ID the
+    /// upload supersedes under a different spelling.
     pub fn check_craft_upload(
         &self,
         category: &str,
@@ -371,17 +413,27 @@ impl WasmQuireSession {
         overwrite: bool,
         stored_json: &str,
     ) -> Result<Option<String>, JsValue> {
-        let upload = library_rules::validate_craft_upload(category, asset_id, mime, bytes)
-            .map_err(rule_err)?;
-        let stored: std::collections::BTreeMap<String, Vec<String>> = parse_json(stored_json)?;
-        let in_open_book =
-            self.inner.has_project() && !self.is_pdf() && self.inner.has_custom_asset(asset_id);
-        upload
-            .check_conflicts(overwrite, in_open_book, |cat| {
-                let names = stored.get(cat)?.iter().map(String::as_str);
-                library_rules::find_colliding_name(names, asset_id).map(String::from)
-            })
-            .map_err(rule_err)
+        self.prepare_craft_upload_checked(category, asset_id, mime, bytes, overwrite, stored_json)
+            .map(|prepared| prepared.replaced_id)
+            .map_err(|e| e.into_js())
+    }
+
+    /// Validates a craft-image upload, verifies conflicts and project archive headroom (accounting
+    /// for any superseded asset ID), and returns JSON `{"replaced_id": ..., "mime": ...}` carrying
+    /// the canonical MIME sniffed from `bytes`.
+    pub fn prepare_craft_upload(
+        &self,
+        category: &str,
+        asset_id: &str,
+        mime: &str,
+        bytes: &[u8],
+        overwrite: bool,
+        stored_json: &str,
+    ) -> Result<String, JsValue> {
+        let prepared = self
+            .prepare_craft_upload_checked(category, asset_id, mime, bytes, overwrite, stored_json)
+            .map_err(|e| e.into_js())?;
+        serde_json::to_string(&prepared).map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
     pub fn validate_image_asset(&self, mime: &str, bytes: &[u8]) -> Result<(), JsValue> {
@@ -713,6 +765,82 @@ impl WasmQuireSession {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+struct PreparedCraftUpload {
+    replaced_id: Option<String>,
+    mime: &'static str,
+}
+
+#[derive(Debug)]
+enum CraftUploadCheckError {
+    Rule(LibraryRuleError),
+    Session(SessionError),
+    Parse(String),
+}
+
+impl CraftUploadCheckError {
+    fn into_js(self) -> JsValue {
+        match self {
+            Self::Rule(e) => rule_err(e),
+            Self::Session(e) => session_err(e),
+            Self::Parse(msg) => create_quire_error("invalid_input", &msg, ""),
+        }
+    }
+}
+
+impl WasmQuireSession {
+    fn prepare_craft_upload_checked(
+        &self,
+        category: &str,
+        asset_id: &str,
+        mime: &str,
+        bytes: &[u8],
+        overwrite: bool,
+        stored_json: &str,
+    ) -> Result<PreparedCraftUpload, CraftUploadCheckError> {
+        let upload = library_rules::validate_craft_upload(category, asset_id, mime, bytes)
+            .map_err(CraftUploadCheckError::Rule)?;
+        let stored: std::collections::BTreeMap<String, Vec<String>> =
+            serde_json::from_slice(stored_json.as_bytes())
+                .map_err(|e| CraftUploadCheckError::Parse(e.to_string()))?;
+        let in_open_book =
+            self.inner.has_project() && !self.is_pdf() && self.inner.has_custom_asset(asset_id);
+        let conflict_replaced = upload
+            .check_conflicts(overwrite, in_open_book, |cat| {
+                let names = stored.get(cat)?.iter().map(String::as_str);
+                library_rules::find_colliding_name(names, asset_id).map(String::from)
+            })
+            .map_err(CraftUploadCheckError::Rule)?;
+        if self.inner.has_project() && !self.is_pdf() {
+            let freed_referenced = conflict_replaced
+                .as_deref()
+                .filter(|&rep| rep != asset_id)
+                .and_then(|rep| {
+                    let project = self.inner.project().ok()?;
+                    let rep_id = AssetId(rep.to_string());
+                    project
+                        .referenced_custom_asset_ids()
+                        .contains(&rep_id)
+                        .then(|| {
+                            project
+                                .custom_assets
+                                .get(&rep_id)
+                                .map_or(0, |a| a.bytes.len())
+                        })
+                })
+                .unwrap_or(0);
+            let effective_new_bytes = bytes.len().saturating_sub(freed_referenced);
+            self.inner
+                .check_custom_asset_headroom(&AssetId(asset_id.to_string()), effective_new_bytes)
+                .map_err(CraftUploadCheckError::Session)?;
+        }
+        Ok(PreparedCraftUpload {
+            replaced_id: conflict_replaced,
+            mime: upload.mime,
+        })
+    }
+}
+
 impl Default for WasmQuireSession {
     fn default() -> Self {
         Self::new()
@@ -753,6 +881,96 @@ mod tests {
         assert_eq!(
             registry.supported_formats(),
             vec!["epub", "docx", "html", "md", "txt", "pdf"]
+        );
+    }
+
+    #[test]
+    fn prepare_craft_upload_returns_sniffed_mime_and_keeps_existing_asset_on_headroom_failure() {
+        use quire_core::archive::export_project_archive;
+        use quire_core::model::{
+            AssetStore, Block, Inline, LiteraryNode, NodeId, NodeKind, Project, Work,
+        };
+
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"/>"#;
+        let mut assets = AssetStore::default();
+        // Fill 244 MiB across 4 book assets (each under the 64 MiB per-entry cap), leaving enough
+        // headroom for a tiny SVG while rejecting a 13 MiB replacement above the 256 MiB ceiling.
+        let chunk = vec![0u8; 61 * 1024 * 1024];
+        for i in 0..4 {
+            assets.insert(format!("filler-{i}"), "image/png", chunk.clone());
+        }
+        drop(chunk);
+        let work = Work {
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Ch 1".into(),
+                blocks: vec![Block::paragraph(vec![Inline::Text("Hello".into())])],
+                children: Vec::new(),
+            }],
+            assets,
+            ..Default::default()
+        };
+        let mut project = Project::from_work(work);
+        project
+            .custom_assets
+            .insert("Vine", "image/svg+xml", svg.to_vec());
+        let archive = export_project_archive(&project).expect("export project archive");
+        drop(project);
+
+        let mut session = WasmQuireSession {
+            inner: QuireSession::new(),
+            last_imposed: None,
+        };
+        session
+            .inner
+            .load_project_archive(&archive)
+            .expect("load archive");
+        drop(archive);
+
+        // 1. Sniffed MIME overrides a wrong extension hint and reports superseded case-variant ID.
+        let prepared = session
+            .prepare_craft_upload_checked(
+                "ornaments",
+                "vine",
+                "image/png",
+                svg,
+                true,
+                r#"{"ornaments":["Vine"]}"#,
+            )
+            .expect("valid overwrite must succeed");
+        assert_eq!(prepared.mime, "image/svg+xml");
+        assert_eq!(prepared.replaced_id.as_deref(), Some("Vine"));
+
+        // 2. When the replacement exceeds remaining archive headroom, prepare_craft_upload_checked
+        //    fails BEFORE any session mutation, leaving the existing `"Vine"` custom asset intact.
+        let mut larger_svg = Vec::with_capacity(13 * 1024 * 1024 + 128);
+        larger_svg.extend_from_slice(
+            br#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><!-- "#,
+        );
+        larger_svg.resize(13 * 1024 * 1024, b'x');
+        larger_svg.extend_from_slice(b" --></svg>");
+        let err = session
+            .prepare_craft_upload_checked(
+                "ornaments",
+                "vine",
+                "image/svg+xml",
+                &larger_svg,
+                true,
+                r#"{"ornaments":["Vine"]}"#,
+            )
+            .expect_err("headroom-exceeding overwrite must be rejected before mutation");
+        assert!(
+            matches!(err, CraftUploadCheckError::Session(_)),
+            "expected session headroom rejection, got {err:?}"
+        );
+        assert!(
+            session.inner.has_custom_asset("Vine"),
+            "previous asset must remain intact after rejected overwrite"
+        );
+        assert!(
+            !session.inner.has_custom_asset("vine"),
+            "rejected overwrite must not insert the new asset"
         );
     }
 }

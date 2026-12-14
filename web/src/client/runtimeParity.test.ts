@@ -30,6 +30,7 @@ function parseQuireClientMethods(): { required: string[]; optional: string[] } {
 describe('L4 Browser WASM and Local Native client parity', () => {
   const SHARED_OPTIONAL = [
     'getCompiledPdf',
+    'normalizeFontFilename',
     'removeLocalAsset',
     'setMaxCompilePagesOverride',
     'setMemoryProfile',
@@ -38,6 +39,7 @@ describe('L4 Browser WASM and Local Native client parity', () => {
   const NATIVE_ONLY = [
     'deleteCustomThemeCss',
     'deleteFromBookshelf',
+    'downloadBookshelfArchive',
     'listBookshelf',
     'onSessionLost',
     'openFromBookshelf',

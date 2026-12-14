@@ -2,8 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { makeTestImageDiagnostic, makeTestVolumeSettings } from '@/state/store/testFixtures';
 import {
   buildUnlinkPatch,
+  deriveOrnamentId,
   describeOrnamentUsage,
+  fontAssetLookupKey,
   groupFontFiles,
+  isValidCraftAssetId,
+  normalizeFontUploadFilename,
   removesFontFamily,
 } from './AssetsDialog';
 
@@ -133,5 +137,51 @@ describe('describeOrnamentUsage', () => {
       showHeadingBadge: false,
       dpiWarning: null,
     });
+  });
+});
+
+describe('ornament ID derivation and validation', () => {
+  it('folds Latin diacritics via NFD, trims separators, and falls back uniquely for non-ASCII stems', () => {
+    expect(deriveOrnamentId('Étoile.png')).toBe('Etoile');
+    expect(deriveOrnamentId('Äste.svg')).toBe('Aste');
+    expect(deriveOrnamentId('E\u0301toile de nuit.webp')).toBe('Etoile-de-nuit');
+    expect(deriveOrnamentId('---fleuron_01---.png')).toBe('fleuron_01');
+    expect(deriveOrnamentId('花.png')).toBe('ornament');
+    expect(deriveOrnamentId('花.png', ['ornament'])).toBe('ornament-2');
+    expect(deriveOrnamentId('花.png', ['Ornament', 'ornament-2'])).toBe('ornament-3');
+    expect(deriveOrnamentId('CON.png')).toBe('ornament');
+    // Normal ASCII-foldable filenames keep their derived stem so overwrite prompts still fire.
+    expect(deriveOrnamentId('Étoile.png', ['Etoile'])).toBe('Etoile');
+  });
+
+  it('validates manually typed craft asset IDs before calling the engine', () => {
+    expect(isValidCraftAssetId('Etoile')).toBe(true);
+    expect(isValidCraftAssetId('ornament-2')).toBe(true);
+    expect(isValidCraftAssetId('fleuron_01')).toBe(true);
+    expect(isValidCraftAssetId('')).toBe(false);
+    expect(isValidCraftAssetId('-leading-dash')).toBe(false);
+    expect(isValidCraftAssetId('fleuron.png')).toBe(false);
+    expect(isValidCraftAssetId('dir/fleuron')).toBe(false);
+    expect(isValidCraftAssetId('CON')).toBe(false);
+    expect(isValidCraftAssetId('a'.repeat(81))).toBe(false);
+  });
+});
+
+describe('Unicode-preserving font filename normalization', () => {
+  it('preserves NFC Unicode letters and avoids false collisions or NFD misses', () => {
+    const nfc = normalizeFontUploadFilename('Étoile.ttf');
+    const nfd = normalizeFontUploadFilename('E\u0301toile.ttf');
+    expect(nfc).toBe('Étoile.ttf');
+    expect(nfd).toBe('Étoile.ttf');
+    expect(fontAssetLookupKey(nfc)).toBe(fontAssetLookupKey(nfd));
+
+    const mincho = normalizeFontUploadFilename('明朝.otf');
+    const gothic = normalizeFontUploadFilename('黑体.otf');
+    expect(mincho).toBe('明朝.otf');
+    expect(gothic).toBe('黑体.otf');
+    expect(fontAssetLookupKey(mincho)).not.toBe(fontAssetLookupKey(gothic));
+
+    expect(normalizeFontUploadFilename('dir/..font..name.ttf')).toBe('font.name.ttf');
+    expect(normalizeFontUploadFilename('CON.ttf')).toBe('file_CON.ttf');
   });
 });

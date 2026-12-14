@@ -901,18 +901,21 @@ describe('quire-core mirror parity', () => {
       /\b(?:value|min|max)=\{[^}]*?\b\d+(?:\.\d+)?\}/,
     );
 
-    // SheetControls.tsx vs ImpositionSpec::validate(), while Impose Options & Signatures Map bind
-    // every core numeric field through QOptionsField + ContractBounds['imposition'].
-    assertWithin(
-      readBounds('web/src/features/ribbon/SheetControls.tsx', 'input-sheet-width'),
-      validatedRange(impRust, 'sheet_width_mm', 'SHEET_DIM_MIN_MM', 'SHEET_DIM_MAX_MM'),
-      'sheet_width_mm',
-    );
-    assertWithin(
-      readBounds('web/src/features/ribbon/SheetControls.tsx', 'input-sheet-height'),
-      validatedRange(impRust, 'sheet_height_mm', 'SHEET_DIM_MIN_MM', 'SHEET_DIM_MAX_MM'),
-      'sheet_height_mm',
-    );
+    // SheetControls.tsx reads sheet_width_mm and sheet_height_mm from ContractBounds['imposition'],
+    // while Impose Options & Signatures Map bind every core numeric field through QOptionsField.
+    const sheetControlsSrc = readRust('web/src/features/ribbon/SheetControls.tsx');
+    expect(sheetControlsSrc).toContain('bounds?.sheet_width_mm.min');
+    expect(sheetControlsSrc).toContain('bounds?.sheet_width_mm.max');
+    expect(sheetControlsSrc).toContain('bounds?.sheet_height_mm.min');
+    expect(sheetControlsSrc).toContain('bounds?.sheet_height_mm.max');
+    expect(validatedRange(impRust, 'sheet_width_mm', 'SHEET_DIM_MIN_MM', 'SHEET_DIM_MAX_MM')).toEqual([
+      TEST_CONTRACT_BOUNDS.imposition.sheet_width_mm.min,
+      TEST_CONTRACT_BOUNDS.imposition.sheet_width_mm.max,
+    ]);
+    expect(validatedRange(impRust, 'sheet_height_mm', 'SHEET_DIM_MIN_MM', 'SHEET_DIM_MAX_MM')).toEqual([
+      TEST_CONTRACT_BOUNDS.imposition.sheet_height_mm.min,
+      TEST_CONTRACT_BOUNDS.imposition.sheet_height_mm.max,
+    ]);
     const imposeSections = buildImposeOptionsSections({
       bounds: TEST_CONTRACT_BOUNDS.imposition,
       summary: null,

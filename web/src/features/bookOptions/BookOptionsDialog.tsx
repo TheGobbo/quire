@@ -12,6 +12,7 @@ import {
   type BookPreviewLink,
   type BookPreviewTab,
   buildBookOptionsResetPatch,
+  countCustomBookPages,
   customInkInput,
   hasBookContainers,
   highestTocLevel,
@@ -142,10 +143,11 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
     studioCommitOpts,
   );
 
-  const flushAllTextDrafts = useCallback(async () => {
-    await Promise.all(
+  const flushAllTextDrafts = useCallback(async (): Promise<boolean> => {
+    const results = await Promise.all(
       [sceneBreakField, tocTitleField, labelTextField, inkField].map((f) => f.commit()),
     );
+    return results.every(Boolean);
   }, [sceneBreakField, tocTitleField, labelTextField, inkField]);
 
   const cancelPendingTextDrafts = useCallback(() => {
@@ -162,9 +164,11 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
 
   const leaveFor = useCallback(
     (open: () => void) => () => {
-      void flushAllTextDrafts();
-      setBookOptionsOpen(false);
-      open();
+      void flushAllTextDrafts().then((ok) => {
+        if (!ok) return;
+        setBookOptionsOpen(false);
+        open();
+      });
     },
     [flushAllTextDrafts, setBookOptionsOpen],
   );
@@ -200,11 +204,7 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
 
   const ornaments = localAssets?.ornaments ?? [];
   const initials = localAssets?.initials ?? [];
-  const customPageCount = [
-    layout.title_page_asset,
-    layout.end_page_asset,
-    ...Object.values(layout.divider_page_assets ?? {}),
-  ].filter(Boolean).length;
+  const customPageCount = countCustomBookPages(layout);
 
   const sections = buildBookOptionsSections({
     bounds,
@@ -260,7 +260,7 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
       bounds={bounds}
       onChange={handleChange}
       revealSelector={spotlight?.selector ?? null}
-      onFlushDrafts={() => void flushAllTextDrafts()}
+      onFlushDrafts={flushAllTextDrafts}
       labels={{
         showPreview: t('bookOpt.showPreview'),
         hidePreview: t('bookOpt.hidePreview'),

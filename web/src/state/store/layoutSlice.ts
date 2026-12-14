@@ -7,9 +7,9 @@ import {
   applyOptimisticImposition,
   applyOptimisticTypography,
   cacheCompiledVolume,
-  ENGINE_MAX_UNDO_DEPTH,
   impositionStateDiffers,
   isCaliperOnlyPatch,
+  maxUndoDepthOf,
   mergeImpositionPatch,
   mergeTypographyPatch,
   structureSlicePatch,
@@ -20,13 +20,29 @@ import type { RuntimeHelpers } from './runtimeHelpers';
 import type {
   PendingImposition,
   PendingTypography,
+  SliceSet,
   StoreGet,
   StoreInternals,
-  StoreSet,
   StudioActions,
   StudioDeps,
   StudioRuntime,
 } from './types';
+
+/**
+ * True when `patch` sets a custom `accent_color` that is neither a clear (`null`/blank) nor a
+ * canonical 6-digit hex color. Such patches stay out of coalesced batches so a core rejection
+ * never rolls back a queued sibling typography patch alongside it.
+ */
+function hasUnverifiedAccentColor(patch: TypographyPatch): boolean {
+  if (patch.accent_color === undefined || patch.accent_color === null) return false;
+  const trimmed = patch.accent_color.trim();
+  if (trimmed === '') return false;
+  return !/^#[0-9a-fA-F]{6}$/.test(trimmed);
+}
+
+function canCoalesceTypographyPatch(base: TypographyPatch, incoming: TypographyPatch): boolean {
+  return !hasUnverifiedAccentColor(base) && !hasUnverifiedAccentColor(incoming);
+}
 
 export type LayoutSliceActions = Pick<
   StudioActions,
@@ -34,7 +50,7 @@ export type LayoutSliceActions = Pick<
 >;
 
 export function createLayoutSlice(
-  set: StoreSet,
+  set: SliceSet,
   get: StoreGet,
   rt: StudioRuntime,
   deps: StudioDeps,
@@ -82,23 +98,39 @@ export function createLayoutSlice(
       const resultPromise = new Promise<boolean>((resolve) => {
         resolveResult = resolve;
       });
-      const queued = rt.typoPendingByVol.get(targetVolId);
-      if (queued && queued.gen !== callGen) {
-        for (const resolve of queued.resolvers) resolve(false);
+      const hasQueuedTypoForGen = (volId: number, gen: number): boolean =>
+        Boolean(rt.typoPendingByVol.get(volId)?.some((item) => item.gen === gen));
+
+      const rawQueue = rt.typoPendingByVol.get(targetVolId) ?? [];
+      const queue: PendingTypography[] = [];
+      for (const item of rawQueue) {
+        if (item.gen !== callGen) {
+          for (const resolve of item.resolvers) resolve(false);
+        } else {
+          queue.push(item);
+        }
       }
-      const activeQueued = queued && queued.gen === callGen ? queued : undefined;
-      rt.typoPendingByVol.set(targetVolId, {
-        gen: callGen,
-        patch: activeQueued ? mergeTypographyPatch(activeQueued.patch, patch) : patch,
-        autoPreview: (activeQueued?.autoPreview ?? false) || autoPreview,
-        recompile: (activeQueued?.recompile ?? false) || wantsRecompile,
-        snapshot: activeQueued
-          ? activeQueued.snapshot
-          : shownBefore?.volume_id === targetVolId
-            ? shownBefore
-            : null,
-        resolvers: activeQueued ? [...activeQueued.resolvers, resolveResult] : [resolveResult],
-      });
+      const tail = queue[queue.length - 1];
+      if (tail && canCoalesceTypographyPatch(tail.patch, patch)) {
+        queue[queue.length - 1] = {
+          gen: callGen,
+          patch: mergeTypographyPatch(tail.patch, patch),
+          autoPreview: tail.autoPreview || autoPreview,
+          recompile: (tail.recompile ?? false) || wantsRecompile,
+          snapshot: tail.snapshot,
+          resolvers: [...tail.resolvers, resolveResult],
+        };
+      } else {
+        queue.push({
+          gen: callGen,
+          patch,
+          autoPreview,
+          recompile: wantsRecompile,
+          snapshot: shownBefore?.volume_id === targetVolId ? shownBefore : null,
+          resolvers: [resolveResult],
+        });
+      }
+      rt.typoPendingByVol.set(targetVolId, queue);
 
       // 1. Immediate optimistic UI update so rapid toggles & steppers never lag or snap back.
       if (shownBefore && shownBefore.volume_id === targetVolId) {
@@ -121,11 +153,14 @@ export function createLayoutSlice(
       const confirmed = new Map<number, VolumeSettingsView>();
       try {
         while (rt.typoPendingByVol.size > 0) {
-          const [volId, entry] = rt.typoPendingByVol.entries().next().value as [
+          const [volId, volQueue] = rt.typoPendingByVol.entries().next().value as [
             number,
-            PendingTypography,
+            PendingTypography[],
           ];
-          rt.typoPendingByVol.delete(volId);
+          const entry = volQueue.shift()!;
+          if (volQueue.length === 0) {
+            rt.typoPendingByVol.delete(volId);
+          }
 
           const entryGen = entry.gen;
           if (get().projectGen !== entryGen) {
@@ -156,7 +191,7 @@ export function createLayoutSlice(
                 if (
                   entry.recompile &&
                   get().activeVolumeId === volId &&
-                  rt.typoPendingByVol.get(volId)?.gen !== entryGen
+                  !hasQueuedTypoForGen(volId, entryGen)
                 ) {
                   set({ compileState: get().diagnostics ? 'ready' : 'idle' });
                 }
@@ -178,7 +213,7 @@ export function createLayoutSlice(
                 set({
                   structure: {
                     ...curStruct,
-                    undo_depth: Math.min(ENGINE_MAX_UNDO_DEPTH, curStruct.undo_depth + 1),
+                    undo_depth: Math.min(maxUndoDepthOf(curStruct), curStruct.undo_depth + 1),
                     redo_depth: 0,
                     // A typography step changes no literary text.
                     undo_scope: { affects_text: false },
@@ -194,7 +229,7 @@ export function createLayoutSlice(
               if (get().activeVolumeId !== volId) return true;
               if (entry.recompile) {
                 // More patches queued for this volume will recompile once after they flush.
-                if (rt.typoPendingByVol.get(volId)?.gen === entryGen) {
+                if (hasQueuedTypoForGen(volId, entryGen)) {
                   set({ compileState: 'compiling' });
                   return true;
                 }
@@ -244,13 +279,17 @@ export function createLayoutSlice(
               if (modal === 'bookOptions' || modal === 'pageDesign' || modal === 'assets') {
                 // Keep the background canvas calm while editing inside Book Options, Page Design, or Assets; flush once on close.
                 rt.pendingPreviewRefresh = true;
-              } else if (entry.autoPreview && rt.typoPendingByVol.get(volId)?.gen !== entryGen) {
+              } else if (entry.autoPreview && !hasQueuedTypoForGen(volId, entryGen)) {
                 internals.scheduleQuickPreview(volId, state.selectedNodeId, 140);
               }
               return true;
             });
             if (ok === null) {
-              await rollbackVolumeSettings(volId, entry.snapshot, entryGen);
+              await rollbackVolumeSettings(
+                volId,
+                confirmed.get(volId) ?? entry.snapshot,
+                entryGen,
+              );
               if (
                 entry.recompile &&
                 get().projectGen === entryGen &&

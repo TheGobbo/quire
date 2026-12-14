@@ -303,6 +303,13 @@
   white-space: nowrap;
 }
 
+/* User-named values (fonts, volume titles, asset names): wrap cleanly in full-height selects so
+   custom names never clip, while compact ribbon triggers stay single-line with a full-name tip. */
+.selectTrigger[data-q-user-text]:not(.selectTriggerSm) .selectValue {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 /* fitOptions: every option label shares the value's grid cell, invisible, so the trigger is as
    wide as the widest option whichever one is selected; when space is constrained it truncates
    cleanly before the trailing chevron. */
@@ -890,6 +897,11 @@
   [data-q-slot='ribbon-toolbar'] .switchRoot[data-checked]:dir(rtl) .switchThumb {
     transform: translateX(-10px);
   }
+}
+
+/* Ribbon segmented items match the 28px compact field row height (3px container padding each side). */
+[data-q-slot='ribbon-toolbar'] .segItem {
+  min-height: 22px;
 }
 
 /* Coarse touch pointers: larger tap targets and 16px input font floor to avoid iOS focus zoom.

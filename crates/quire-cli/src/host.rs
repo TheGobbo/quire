@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use quire_core::error::{ErrorCode, StructuredError};
 use quire_core::library_rules::LibraryRuleError;
+use quire_core::typeset::FontAdmissionErrorCode;
 #[cfg(test)]
 use quire_core::typeset::FontRegistry;
 
@@ -121,6 +122,10 @@ impl HostServices {
 #[derive(Debug, Clone, PartialEq)]
 pub enum HostOpError {
     InvalidInput(String),
+    FontAdmission {
+        message: String,
+        admission_code: FontAdmissionErrorCode,
+    },
     /// A core session failure, kept structured so adapters forward its typed details.
     Session(Box<StructuredError>),
     Conflict(String),
@@ -143,6 +148,7 @@ impl HostOpError {
     pub fn message(&self) -> &str {
         match self {
             Self::InvalidInput(m) | Self::Conflict(m) | Self::Io(m) => m,
+            Self::FontAdmission { message, .. } => message,
             Self::Session(se) => &se.message,
         }
     }
@@ -155,8 +161,12 @@ impl HostOpError {
 
 impl From<LibraryRuleError> for HostOpError {
     fn from(err: LibraryRuleError) -> Self {
-        match err.code {
-            ErrorCode::AssetExists => Self::Conflict(err.message),
+        match (err.code, err.font_admission_code) {
+            (ErrorCode::AssetExists, _) => Self::Conflict(err.message),
+            (_, Some(admission_code)) => Self::FontAdmission {
+                message: err.message,
+                admission_code,
+            },
             _ => Self::InvalidInput(err.message),
         }
     }

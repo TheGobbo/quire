@@ -5,8 +5,10 @@ use std::collections::{BTreeMap, HashSet};
 use std::io::{Cursor, Read};
 
 use typst::foundations::Bytes;
+use unicode_normalization::UnicodeNormalization;
 use zip::ZipArchive;
 
+use crate::library_rules::{is_windows_reserved_name, normalized_asset_key, truncate_utf8_bytes};
 use crate::policy::{MAX_FONT_ZIP_ENTRIES, MAX_SAFE_FILENAME_LEN};
 
 use super::fonts::{has_sfnt_fvar_table, validate_font_for_typst};
@@ -62,10 +64,11 @@ fn sanitize_zip_font_basename(raw_base: &str) -> Option<String> {
     if !matches!(ext.as_str(), "ttf" | "otf" | "ttc") {
         return None;
     }
-    let mut clean: String = raw_stem
+    let nfc_stem: String = raw_stem.nfc().collect();
+    let mut clean: String = nfc_stem
         .chars()
         .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+            if c.is_alphanumeric() || matches!(c, '.' | '-' | '_') {
                 c
             } else {
                 '_'
@@ -79,8 +82,13 @@ fn sanitize_zip_font_basename(raw_base: &str) -> Option<String> {
     if trimmed_stem.is_empty() {
         return None;
     }
+    let safe_stem = if is_windows_reserved_name(trimmed_stem) {
+        format!("file_{trimmed_stem}")
+    } else {
+        trimmed_stem.to_string()
+    };
     let max_stem = MAX_SAFE_FILENAME_LEN.saturating_sub(ext.len() + 1).max(1);
-    let capped: String = trimmed_stem.chars().take(max_stem).collect();
+    let capped = truncate_utf8_bytes(&safe_stem, max_stem);
     let final_stem = capped.trim_end_matches(['.', '-']);
     if final_stem.is_empty() {
         return None;
@@ -88,7 +96,7 @@ fn sanitize_zip_font_basename(raw_base: &str) -> Option<String> {
     Some(format!("{final_stem}.{ext}"))
 }
 
-fn disambiguate_font_filename(basename: &str, used_lower: &mut HashSet<String>) -> String {
+fn disambiguate_font_filename(basename: &str, used_keys: &mut HashSet<String>) -> String {
     let (stem, ext) = basename.rsplit_once('.').unwrap_or((basename, "ttf"));
     let mut n = 2usize;
     loop {
@@ -96,11 +104,11 @@ fn disambiguate_font_filename(basename: &str, used_lower: &mut HashSet<String>) 
         let max_stem = MAX_SAFE_FILENAME_LEN
             .saturating_sub(ext.len() + 1 + suffix.len())
             .max(1);
-        let prefix: String = stem.chars().take(max_stem).collect();
+        let prefix = truncate_utf8_bytes(stem, max_stem);
         let trimmed = prefix.trim_end_matches(['.', '-']);
         let stem_part = if trimmed.is_empty() { "font" } else { trimmed };
         let candidate = format!("{stem_part}{suffix}.{ext}");
-        if used_lower.insert(candidate.to_ascii_lowercase()) {
+        if used_keys.insert(normalized_asset_key(&candidate)) {
             return candidate;
         }
         n += 1;
@@ -251,27 +259,27 @@ pub fn extract_fonts_from_zip(zip_bytes: &[u8]) -> Result<FontZipExtraction, Str
         0
     };
 
-    // Group by lowercase basename so collisions can prefer `static/` entries before disambiguating.
+    // Group by case-folded NFC key so collisions can prefer `static/` entries before disambiguating.
     let mut grouped: BTreeMap<String, Vec<CandidateFont>> = BTreeMap::new();
     for cand in candidates {
         grouped
-            .entry(cand.basename.to_ascii_lowercase())
+            .entry(normalized_asset_key(&cand.basename))
             .or_default()
             .push(cand);
     }
 
-    let mut used_lower: HashSet<String> = HashSet::with_capacity(grouped.len());
+    let mut used_keys: HashSet<String> = HashSet::with_capacity(grouped.len());
     let mut resolved: Vec<ExtractedFontFile> = Vec::new();
     let mut extras: Vec<CandidateFont> = Vec::new();
 
-    for (lower_key, mut group) in grouped {
+    for (norm_key, mut group) in grouped {
         group.sort_by(|a, b| a.raw_path.cmp(&b.raw_path));
         if group.len() > 1 && group.iter().any(|c| c.in_static_dir) {
             group.retain(|c| c.in_static_dir);
         }
         let mut iter = group.into_iter();
         if let Some(primary) = iter.next() {
-            used_lower.insert(lower_key);
+            used_keys.insert(norm_key);
             resolved.push(ExtractedFontFile {
                 filename: primary.basename,
                 bytes: primary.bytes.to_vec(),
@@ -281,7 +289,7 @@ pub fn extract_fonts_from_zip(zip_bytes: &[u8]) -> Result<FontZipExtraction, Str
     }
 
     for extra in extras {
-        let filename = disambiguate_font_filename(&extra.basename, &mut used_lower);
+        let filename = disambiguate_font_filename(&extra.basename, &mut used_keys);
         resolved.push(ExtractedFontFile {
             filename,
             bytes: extra.bytes.to_vec(),
@@ -289,15 +297,14 @@ pub fn extract_fonts_from_zip(zip_bytes: &[u8]) -> Result<FontZipExtraction, Str
     }
 
     resolved.sort_by(|a, b| {
-        a.filename
-            .to_ascii_lowercase()
-            .cmp(&b.filename.to_ascii_lowercase())
+        normalized_asset_key(&a.filename)
+            .cmp(&normalized_asset_key(&b.filename))
             .then_with(|| a.filename.cmp(&b.filename))
     });
 
     skipped_corrupt_names.sort_by(|a, b| {
-        a.to_ascii_lowercase()
-            .cmp(&b.to_ascii_lowercase())
+        normalized_asset_key(a)
+            .cmp(&normalized_asset_key(b))
             .then_with(|| a.cmp(b))
     });
 
@@ -307,4 +314,64 @@ pub fn extract_fonts_from_zip(zip_bytes: &[u8]) -> Result<FontZipExtraction, Str
         skipped_corrupt_count: skipped_corrupt,
         skipped_corrupt_names,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+    use zip::{CompressionMethod, ZipWriter};
+
+    use crate::library_rules::is_safe_path_segment;
+
+    fn sample_font_bytes() -> Vec<u8> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../web/public/fonts/LiberationSerif-Regular.ttf");
+        std::fs::read(path).expect("read bundled font")
+    }
+
+    #[test]
+    fn zip_extraction_preserves_distinct_unicode_names_and_byte_bounds() {
+        let font = sample_font_bytes();
+        let long_cjk = format!("{}.otf", "源".repeat(40));
+        let mut buf = Cursor::new(Vec::new());
+        {
+            let mut w = ZipWriter::new(&mut buf);
+            let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+            for (entry, data) in [
+                ("源ノ明朝.otf", font.as_slice()),
+                ("思源宋体.otf", font.as_slice()),
+                ("sub/De\u{0301}ja\u{0300} Vu.ttf", font.as_slice()),
+                ("other/Déjà Vu.ttf", font.as_slice()),
+                (long_cjk.as_str(), font.as_slice()),
+                (&format!("dup/{long_cjk}"), font.as_slice()),
+                ("CON.ttf", font.as_slice()),
+                ("broken.ttf", b"not-a-font".as_slice()),
+            ] {
+                w.start_file(entry, opts).unwrap();
+                w.write_all(data).unwrap();
+            }
+            w.finish().unwrap();
+        }
+        let extracted = extract_fonts_from_zip(&buf.into_inner()).expect("extract font zip");
+        let names: Vec<&str> = extracted
+            .fonts
+            .iter()
+            .map(|f| f.filename.as_str())
+            .collect();
+        assert!(names.contains(&"源ノ明朝.otf"), "got {names:?}");
+        assert!(names.contains(&"思源宋体.otf"), "got {names:?}");
+        assert!(names.contains(&"Déjà_Vu.ttf"), "got {names:?}");
+        assert!(names.contains(&"Déjà_Vu-2.ttf"), "got {names:?}");
+        assert!(names.contains(&"file_CON.ttf"), "got {names:?}");
+        for name in &names {
+            assert!(
+                is_safe_path_segment(name, MAX_SAFE_FILENAME_LEN, false),
+                "unsafe extracted name: {name:?}"
+            );
+        }
+        assert_eq!(extracted.skipped_corrupt_count, 1);
+        assert_eq!(extracted.skipped_corrupt_names, vec!["broken.ttf"]);
+    }
 }

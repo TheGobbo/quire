@@ -1,5 +1,10 @@
 import { useRef, useState } from 'react';
-import type { ImpositionFormat, ImpositionPatch, ImpositionSpec } from '@/client/types';
+import type {
+  ImpositionBounds,
+  ImpositionFormat,
+  ImpositionPatch,
+  ImpositionSpec,
+} from '@/client/types';
 import studioStyles from '@/components/studio.module.css';
 import { useI18n } from '@/i18n';
 import { flushFocusedNumberInput, QNumberInput, QSegmentedControl, QSelect, useToolbarContext } from '@/ui';
@@ -27,6 +32,8 @@ export interface SheetControlsProps {
   variant: 'ribbon' | 'form';
   /** Undefined on the ribbon while no book is open. */
   imp: ImpositionSpec | undefined;
+  /** Core imposition bounds; falls back to core's sheet range before a book loads. */
+  bounds?: ImpositionBounds;
   disabled?: boolean;
   onPatch: (patch: ImpositionPatch) => void;
   /** Called before every patch (the dialog brings its preview forward). */
@@ -40,7 +47,15 @@ export interface SheetControlsProps {
  * Options show the same controls; the dialog's copies carry a `-dialog` test id because the
  * ribbon stays mounted behind the modal.
  */
-export function SheetControls({ variant, imp, disabled = false, onPatch, onEdit, foldFieldProps }: SheetControlsProps) {
+export function SheetControls({
+  variant,
+  imp,
+  bounds,
+  disabled = false,
+  onPatch,
+  onEdit,
+  foldFieldProps,
+}: SheetControlsProps) {
   const { t, formatNumber } = useI18n();
   const { variant: toolbarVariant } = useToolbarContext();
   const inSheet = variant === 'ribbon' && toolbarVariant === 'sheet';
@@ -153,7 +168,10 @@ export function SheetControls({ variant, imp, disabled = false, onPatch, onEdit,
   );
 
   const custom = currentSheet === 'custom';
-  // mirrors crates/quire-core/src/model/imposition.rs (ImpositionSpec::validate)
+  const sheetWidthMin = bounds?.sheet_width_mm.min ?? 100;
+  const sheetWidthMax = bounds?.sheet_width_mm.max ?? 1000;
+  const sheetHeightMin = bounds?.sheet_height_mm.min ?? 100;
+  const sheetHeightMax = bounds?.sheet_height_mm.max ?? 1000;
   const dimensions = custom && (
     <>
       <QNumberInput
@@ -161,8 +179,8 @@ export function SheetControls({ variant, imp, disabled = false, onPatch, onEdit,
         ariaLabel={t('impose.sheetWidth')}
         title={t('tip.sheetWidth')}
         value={imp?.sheet_width_mm ?? 297}
-        min={100}
-        max={1000}
+        min={sheetWidthMin}
+        max={sheetWidthMax}
         step={1}
         unit={form ? t('unit.mm') : t('unit.width')}
         disabled={disabled}
@@ -174,8 +192,8 @@ export function SheetControls({ variant, imp, disabled = false, onPatch, onEdit,
         ariaLabel={t('impose.sheetHeight')}
         title={t('tip.sheetHeight')}
         value={imp?.sheet_height_mm ?? 210}
-        min={100}
-        max={1000}
+        min={sheetHeightMin}
+        max={sheetHeightMax}
         step={1}
         unit={form ? t('unit.mm') : t('unit.height')}
         disabled={disabled}

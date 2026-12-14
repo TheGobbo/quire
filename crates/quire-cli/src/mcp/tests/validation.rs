@@ -72,6 +72,7 @@ fn mcp_strict_arg_validation_batch_rejection_and_http_path_guards() {
         base_url: "http://127.0.0.1:7420".into(),
         session_id: "quire-test".into(),
         files,
+        skip_file_output: false,
     };
     let import_path = srv
         .handle_message(

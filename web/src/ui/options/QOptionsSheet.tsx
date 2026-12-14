@@ -69,7 +69,7 @@ function renderGroup<V extends object, TPart extends string, TView extends strin
       data-testid={group.testId}
     >
       <p className={styles.optGroupLabel}>{group.label}</p>
-      <div className={styles.optSubs} aria-disabled={off.disabled ? 'true' : undefined}>
+      <div className={styles.optSubs} data-disabled={off.disabled ? '' : undefined}>
         {visibleFields.map((field) => (
           <QOptionsField
             key={field.id}

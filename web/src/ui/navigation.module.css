@@ -420,6 +420,26 @@
   color: var(--q-danger);
 }
 
+.badgePlain {
+  height: auto;
+  min-height: 0;
+  padding: 0;
+  border-radius: 0;
+  background-color: transparent;
+  box-shadow: none;
+  font-size: var(--q-text-md);
+  line-height: var(--q-leading-md);
+  font-weight: var(--q-weight-medium);
+}
+
+.badgePlain.badge-neutral {
+  color: var(--q-ink-muted);
+}
+
+.badgePlain svg {
+  color: currentColor;
+}
+
 .separator {
   background: var(--q-border-subtle);
   height: var(--q-border-w);
