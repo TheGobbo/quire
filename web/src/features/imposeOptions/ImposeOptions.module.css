@@ -93,15 +93,11 @@
   pointer-events: none;
 }
 
-.guideLine {
-  stroke: var(--q-guide-nonprint);
+.guideSample {
+  stroke: var(--q-guide-nonprint-bench);
   stroke-width: var(--q-guide-w);
   stroke-dasharray: var(--q-guide-dash-fold);
   fill: none;
-}
-
-.guideBench {
-  stroke: var(--q-guide-nonprint-bench);
 }
 
 /* Imposed sheet page cell: subtle bars + centered serif page number + turned orientation. */
@@ -113,7 +109,6 @@
   height: calc(var(--x-h) * var(--pz));
   display: grid;
   place-items: center;
-  border: var(--q-border-w) solid var(--q-paper-rule);
   pointer-events: none;
 }
 
@@ -257,16 +252,7 @@
   top: calc(var(--x-t) * var(--pz));
   width: calc(var(--x-w) * var(--pz));
   height: calc(var(--x-h) * var(--pz));
-  background-color: var(--q-paper-ink);
-  pointer-events: none;
-}
-
-.dgMarkDark {
-  background-color: var(--q-paper-ink-muted);
-}
-
-.dgMarkLight {
-  background-color: var(--q-paper-shade-deep);
+  background-color: currentColor;
 }
 
 .dgMarkAccent {
@@ -276,79 +262,80 @@
 /* Printed mark stroke (fold, trim, spine bounds) at the core's position; the dash comes from
    `markDash`. */
 .markStroke {
-  stroke: var(--q-paper-ink);
+  stroke: currentColor;
   stroke-width: var(--q-border-w-strong);
   fill: none;
 }
 
-.markStrokeDark {
-  stroke: var(--q-paper-ink-muted);
-}
-
-.markStrokeLight {
-  stroke: var(--q-paper-shade-deep);
-}
-
-.dgCrossDark {
-  color: var(--q-paper-ink-muted);
-}
-
-.dgCrossLight {
-  color: var(--q-paper-shade-deep);
-}
-
-.dgCross {
+/* A printed station always wins a click over the sheet or fold underneath. */
+.sheetTargets {
   position: absolute;
-  left: calc(var(--x-l) * var(--pz) - var(--q-space-2));
-  top: calc(var(--x-t) * var(--pz) - var(--q-space-2));
-  width: var(--q-space-4);
-  height: var(--q-space-4);
-  color: var(--q-paper-ink);
-  pointer-events: none;
+  inset: 0;
+  isolation: isolate;
 }
 
-.dgCross::before,
-.dgCross::after {
+/* Keep the ink tone visible inside the linked station outlines. */
+.figure [data-part='sewing'][data-linked] {
+  background: transparent;
+}
+
+/* The PDF combines a horizontal tick and a square piercing point. Only their
+   size is schematic, so even a narrow tape pair stays distinguishable. */
+.station {
+  position: absolute;
+  left: calc(var(--x-l) * var(--pz));
+  top: calc(var(--x-t) * var(--pz));
+  translate: -50% -50%;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 6px;
+}
+
+.station::before,
+.station > i {
+  grid-area: 1 / 1;
+  background: currentColor;
+}
+
+.station[data-tick]::before {
   content: '';
-  position: absolute;
-  background-color: currentColor;
+  width: 100%;
+  height: var(--q-border-w-strong);
 }
 
-.dgCross::before {
-  inset-block: 0;
-  inset-inline-start: calc(50% - var(--q-border-w) / 2);
-  width: var(--q-border-w);
+.station > i {
+  width: 4px;
+  height: 4px;
 }
 
-.dgCross::after {
-  inset-inline: 0;
-  inset-block-start: calc(50% - var(--q-border-w) / 2);
+.station[data-tick] > i {
+  width: 6px;
+  height: 6px;
+}
+
+.station[data-compact] {
+  width: 12px;
+}
+
+.station[data-compact] > i {
+  width: 3px;
+  height: 3px;
+}
+
+.station[data-compact][data-tick] > i {
+  width: 4px;
+  height: 4px;
+}
+
+.station[data-dense]::before {
   height: var(--q-border-w);
 }
 
-.dgCross > i {
-  position: absolute;
-  inset: calc(50% - var(--q-space-05) - var(--q-border-w));
-  border-radius: var(--q-radius-round);
-  background-color: currentColor;
-}
-
-.dgCrossSmall {
-  left: calc(var(--x-l) * var(--pz) - var(--q-space-1));
-  top: calc(var(--x-t) * var(--pz) - var(--q-space-1));
-  width: var(--q-space-2);
-  height: var(--q-space-2);
-}
-
-.dgCrossSmall > i {
-  inset: calc(50% - var(--q-border-w));
-}
-
-.dgCrossTick::before,
-.dgCrossTick > i,
-.dgCrossDot::before,
-.dgCrossDot::after {
-  display: none;
+.station[data-dense] > i,
+.station[data-dense][data-tick] > i {
+  width: 2px;
+  height: 2px;
 }
 
 /* Pointer-local tip hit band on the Creep Edge fore-edge line. */
@@ -470,31 +457,21 @@
 }
 
 @media (forced-colors: active) {
-  .dgCell {
-    border-color: CanvasText;
-  }
-
   .dgCellOne .dgCellNo > b {
     background-color: Highlight;
     color: HighlightText;
   }
 
   .dgMark,
-  .dgMarkDark,
-  .dgMarkLight,
   .dgMarkAccent {
     background-color: CanvasText;
   }
 
-  .markStroke,
-  .markStrokeDark,
-  .markStrokeLight {
+  .markStroke {
     stroke: CanvasText;
   }
 
-  .dgCross,
-  .dgCrossDark,
-  .dgCrossLight {
+  .station {
     color: CanvasText;
   }
 }

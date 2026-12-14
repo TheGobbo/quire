@@ -566,6 +566,33 @@ for (const locale of ALL_LOCALES) {
   });
 }
 
+test('search frames the whole ribbon field and centers its label clear of other commands', async ({ page }) => {
+  await openTutorial(page, { width: 1366, height: 768 });
+  await page.getByTestId('ribbon-collapse').click();
+  for (const [query, target] of [
+    ['inner margin', 'input-margin-inner'],
+    ['font size', 'input-font-size'],
+    ['indent', 'input-indent'],
+  ]) {
+    await page.keyboard.press('Control+k');
+    const search = page.getByTestId('command-palette-input');
+    await search.fill(query);
+    await search.press('Enter');
+    const control = page.getByTestId(target);
+    await expect(control).toBeFocused();
+    await expect(page.getByTestId('spotlight-beacon')).toBeVisible();
+    await expect.poll(() => control.evaluate((el) => {
+      const field = el.closest('[data-q-slot="number-input"]')!.getBoundingClientRect();
+      const ribbon = el.closest('[data-q-slot="ribbon-toolbar"]')!.getBoundingClientRect();
+      const frame = document.querySelector('[data-testid="spotlight-beacon"] > div')!.getBoundingClientRect();
+      const tag = document.querySelector('[data-testid="spotlight-beacon"] > span')!.getBoundingClientRect();
+      return frame.left <= field.left && frame.right >= field.right && tag.top >= ribbon.bottom &&
+        Math.abs((tag.left + tag.width / 2) - (field.left + field.width / 2)) <= 1;
+    }), query).toBe(true);
+    await page.keyboard.press('Tab');
+  }
+});
+
 test.describe('sheet orientation pair', () => {
   const viewport = { width: 1366, height: 768 };
   const sheetSelect = (page: Page) => page.getByTestId('select-sheet-preset');

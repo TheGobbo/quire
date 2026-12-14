@@ -17,6 +17,7 @@ import {
   type DiagramScale,
   type DiagramScaleSpec,
   type DiagramStageBox,
+  mapSchematic,
 } from '@/ui/diagram';
 
 /** Canonical long-side extent in schematic drawing units for every sheet size. */
@@ -29,7 +30,6 @@ export interface ImposeScaleSpecs {
   readonly sheetMargin: DiagramScaleSpec;
   readonly offset: DiagramScaleSpec;
   readonly creep: DiagramScaleSpec;
-  readonly creepEdge: DiagramScaleSpec;
   readonly caliper: DiagramScaleSpec;
   readonly tape: DiagramScaleSpec;
   readonly sewInset: DiagramScaleSpec;
@@ -56,12 +56,6 @@ export function buildImposeScaleSpecs(bounds: ContractBounds['imposition']): Imp
     creep: {
       lo: DIAGRAM_DIM_PX,
       hi: 16,
-      max: bounds.creep_mm.max,
-      curve: 0.5,
-    },
-    creepEdge: {
-      lo: DIAGRAM_DIM_PX,
-      hi: 60,
       max: bounds.creep_mm.max,
       curve: 0.5,
     },
@@ -320,12 +314,13 @@ export function mapMarkLines(
   });
 }
 
-/** Maps the core's printed boxes, growing each about its centre to at least `minW` x `minH`. */
+/** Enlarge a collation block about its centre, leaving room for a nearby piercing point. */
 export function mapMarkBoxes(
   boxes: readonly MarkBox[],
   g: SheetDiagramGeo,
   minW: number,
   minH: number,
+  stations: readonly { x: number; y: number }[] = [],
 ): SheetRect[] {
   return boxes.map((b) => {
     const l = g.printX(b.x);
@@ -334,18 +329,47 @@ export function mapMarkBoxes(
     const btm = g.printY(b.y);
     const cx = (l + r) / 2;
     const cy = (t + btm) / 2;
-    const w = Math.max(minW, Math.abs(r - l));
-    const h = Math.max(minH, Math.abs(btm - t));
+    let room = minH;
+    for (const station of stations) {
+      if (Math.abs(station.x - cx) > minW) continue;
+      room = Math.min(room, 2 * (Math.abs(station.y - cy) - g.scale.u(3)));
+    }
+    const h = Math.max(room, Math.abs(btm - t));
+    const w = Math.max(Math.min(minW, h * 0.65), Math.abs(r - l));
     return { l: cx - w / 2, t: cy - h / 2, w, h };
   });
 }
 
 /**
- * Hit areas for one kind of printed mark: each mark's box grown by `pad`, with overlapping
+ * Hit areas for one kind of printed mark: each mark's box padded on both axes, with overlapping
  * areas merged, so a cross or a trim corner is one part.
  */
-export function markHitRects(rects: readonly SheetRect[], pad: number): SheetRect[] {
-  const out = rects.map((r) => ({ l: r.l - pad, t: r.t - pad, r: r.l + r.w + pad, b: r.t + r.h + pad }));
+export function markHitRects(
+  rects: readonly SheetRect[],
+  pad: number,
+  neighbours: readonly SheetRect[] = [],
+): SheetRect[] {
+  const out = rects.map((r) => {
+    let top = r.t - pad;
+    let bottom = r.t + r.h + pad;
+    // Divide the gap along a fold midway between neighbouring marks. A focused mark
+    // stacks above the rest, so its padding must never cover the next target.
+    for (const other of neighbours) {
+      if (other.l > r.l + r.w || other.l + other.w < r.l) continue;
+      if ((!r.w && !r.h) || (!other.w && !other.h)) {
+        // A station is a point, sometimes within a pixel of the edge of a
+        // collation block. Split at the midpoint of the two ink centres.
+        const y = r.t + r.h / 2;
+        const otherY = other.t + other.h / 2;
+        if (otherY > y) bottom = Math.min(bottom, (y + otherY) / 2);
+        if (otherY < y) top = Math.max(top, (y + otherY) / 2);
+        continue;
+      }
+      if (other.t >= r.t + r.h) bottom = Math.min(bottom, (r.t + r.h + other.t) / 2);
+      if (other.t + other.h <= r.t) top = Math.max(top, (other.t + other.h + r.t) / 2);
+    }
+    return { l: r.l - pad, t: top, r: r.l + r.w + pad, b: bottom };
+  });
   let merged = true;
   while (merged) {
     merged = false;
@@ -383,10 +407,10 @@ export function lineRect(l: DrawnMarkLine): SheetRect {
 export interface SchematicSewingLayout {
   /** Station centres in drawing units, at the core's positions unless a tape pair was floored. */
   readonly stations: readonly { readonly x: number; readonly y: number }[];
-  /** One rectangle per sewn fold segment run, for its hit area. */
-  readonly spans: readonly SheetRect[];
   /** Stations sit so close that the small station glyph is drawn. */
   readonly small: boolean;
+  /** At the tightest spacings even the small dot would cover the adjacent station. */
+  readonly dense: boolean;
   /** A tape pair was drawn wider than its true width to stay readable. */
   readonly tapeFloored: boolean;
 }
@@ -416,9 +440,7 @@ export function computeSchematicSewingStations(
 
   const n = Math.max(2, Math.round(sewing.stations));
   const perTapeSegment = 2 + 2 * (n - 2);
-  const tapeFloor = g.scale.u(specs.tape.lo);
   const stations: { x: number; y: number }[] = [];
-  const spans: SheetRect[] = [];
   let tapeFloored = false;
   let nearest = Number.POSITIVE_INFINITY;
 
@@ -428,6 +450,9 @@ export function computeSchematicSewingStations(
     const paired = sewing.tape_width_mm > 0 && n > 2 && ys.length % perTapeSegment === 0;
     if (paired) {
       for (let s = 0; s < ys.length; s += perTapeSegment) {
+        // A fixed pixel floor can put adjacent pairs out of order on a dense phone sheet.
+        const pitch = Math.abs(ys[s + perTapeSegment - 1] - ys[s]) / (n - 1);
+        const tapeFloor = Math.min(g.scale.u(specs.tape.lo), pitch * 0.8);
         for (let i = s + 1; i < s + perTapeSegment - 1; i += 2) {
           const gap = Math.abs(ys[i + 1] - ys[i]);
           if (gap < tapeFloor) {
@@ -444,14 +469,12 @@ export function computeSchematicSewingStations(
       stations.push({ x, y: ys[i] });
       if (i > 0) nearest = Math.min(nearest, Math.abs(ys[i] - ys[i - 1]));
     }
-    const top = Math.min(...ys);
-    spans.push({ l: x, t: top, w: 0, h: Math.max(...ys) - top });
   }
 
   return {
     stations,
-    spans,
     small: nearest * g.scale.pz < 28,
+    dense: nearest * g.scale.pz < 5,
     tapeFloored,
   };
 }
@@ -505,6 +528,52 @@ export function sampleBifoliumLadder(values: readonly number[], max: number): nu
   if (n <= 0) return [];
   if (n <= max) return Array.from({ length: n }, (_, i) => i);
   return Array.from({ length: max }, (_, i) => Math.round((i * (n - 1)) / (max - 1)));
+}
+
+/** Maximum number of nested folds at which the paper and ink remain distinct on phones. */
+const MAX_EDGE_BIFOLIA = 8;
+
+/**
+ * A head-on section through equal-length folded leaves. The extra paper spent on each quarter
+ * turn is also the natural push-out of the next leaf. One such step represents one caliper.
+ * Keep real ladder indices when sampling so the engine's Auto shifts still align the ink.
+ */
+export function computeCreepEdge(
+  ladder: readonly number[],
+  caliperMm: number,
+  caliper: DiagramScaleSpec,
+) {
+  const width = 300;
+  const inset = 12;
+  const inkLength = 128;
+  const margin = 44;
+  const indices = ladder.length ? sampleBifoliumLadder(ladder, MAX_EDGE_BIFOLIA) : [0];
+  const depth = Math.max(1, ladder.length - 1);
+  // Leave the innermost fold open for its label and reserve the top and bottom for captions.
+  const spread = Math.min(30, (indices.length - 1) * 15) * (mapSchematic(caliperMm, caliper) / caliper.hi);
+  const outerRadius = 11 + spread;
+  const spineX = inset + outerRadius;
+  const pitch = spread / depth;
+  const push = (Math.PI * pitch) / 2;
+  const guideX = width - inset - margin - push * depth;
+  const room = guideX - inkLength - spineX;
+  const leaves = indices.map((index) => {
+    const protrusion = index * push;
+    const end = guideX + protrusion;
+    const projected = caliperMm > 0 ? ((ladder[index] ?? 0) * push) / caliperMm : 0;
+    // Compress overcompensation smoothly so even excessive shifts stay on the flat leaf.
+    const over = Math.max(0, projected - protrusion);
+    const shift = Math.min(protrusion, projected) + (over * room) / (room + over);
+    return {
+      index,
+      radius: outerRadius - index * pitch,
+      edge: end + margin,
+      inkStart: end - inkLength,
+      inkEnd: end,
+      shift,
+    };
+  });
+  return { width, spineX, outerRadius, guideX, leaves };
 }
 
 /** Formats a scale factor note (`Shift drawn 12×` or `Shift compressed`), or `null` near 1×. */

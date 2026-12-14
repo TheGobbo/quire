@@ -15,6 +15,7 @@ import { createDiagramScale } from '@/ui/diagram';
 import { initSync, WasmQuireSession } from '@/wasm-pkg/quire_wasm.js';
 import {
   buildImposeScaleSpecs,
+  computeCreepEdge,
   computeSchematicDuplexShift,
   computeSchematicSewingStations,
   computeSheetDiagramGeo,
@@ -51,9 +52,9 @@ afterAll(() => {
   session.free();
 });
 
-/** The sheet the core imposes for `spec`, as the Studio's preview receives it. */
-function coreSheet(spec: ImpositionSpec, query: ImpositionPreviewQuery = {}): SheetGeometry {
-  const res = JSON.parse(
+/** The imposition result received by Studio, including the real shift per bifolium. */
+function corePreview(spec: ImpositionSpec, query: ImpositionPreviewQuery = {}): ImpositionPreviewResult {
+  return JSON.parse(
     session.execute_command(
       JSON.stringify({
         preview_imposition: {
@@ -63,7 +64,10 @@ function coreSheet(spec: ImpositionSpec, query: ImpositionPreviewQuery = {}): Sh
       }),
     ),
   ) as ImpositionPreviewResult;
-  return res.sheet;
+}
+
+function coreSheet(spec: ImpositionSpec, query: ImpositionPreviewQuery = {}): SheetGeometry {
+  return corePreview(spec, query).sheet;
 }
 
 const near = (a: number, b: number) => Math.abs(a - b) < 1e-6;
@@ -84,7 +88,6 @@ describe('Impose schematic diagram geometry invariants', () => {
   it('binds every scale spec max directly to ContractBounds and keeps scaling strictly monotonic', () => {
     expect(specs.sheetMargin.max).toBe(bounds.sheet_margin_mm.max);
     expect(specs.creep.max).toBe(bounds.creep_mm.max);
-    expect(specs.creepEdge.max).toBe(bounds.creep_mm.max);
     expect(specs.caliper.max).toBe(bounds.paper_caliper_mm.max);
     expect(specs.tape.max).toBe(bounds.sewing_tape_width_mm.max);
     expect(specs.sewInset.max).toBe(bounds.sewing_margin_mm.max);
@@ -262,6 +265,18 @@ describe('Impose schematic diagram geometry invariants', () => {
     expect(markHitRects([], 2)).toEqual([]);
   });
 
+  it('splits close targets along a fold without shrinking their free sides', () => {
+    for (const gap of [0.25, 1, 3, 10, 24]) {
+      const tick = { l: 10, t: 0, w: 0, h: 6 };
+      const block = { l: 8, t: 6 + gap, w: 4, h: 8 };
+      const [upper] = markHitRects([tick], 8, [block]);
+      const [lower] = markHitRects([block], 8, [tick]);
+      expect(upper.t + upper.h).toBeLessThanOrEqual(lower.t);
+      expect(upper.t).toBe(-8);
+      expect(lower.t + lower.h).toBe(block.t + block.h + 8);
+    }
+  });
+
   it('grows a short stroke about its midpoint and keeps a long one as printed', () => {
     const model = coreSheet(baseImp({ format: 'octavo', fold_marks: true }));
     const g = computeSheetDiagramGeo(baseImp(), model, PHONE_BOX, specs);
@@ -354,6 +369,28 @@ describe('Impose schematic diagram geometry invariants', () => {
     expect(yPos.dy).toBeLessThan(0);
   });
 
+  it('keeps adjacent tape pairs in order even when the preferred spacing exceeds the page row', () => {
+    for (const format of FORMATS) {
+      const sewing = {
+        mode: 'all_folios' as const,
+        style: 'crosshair' as const,
+        stations: bounds.sewing_stations.max,
+        margin_mm: bounds.sewing_margin_mm.max,
+        tape_width_mm: 1,
+      };
+      const imp = baseImp({ format, sewing_marks: sewing });
+      const model = coreSheet(imp);
+      const g = computeSheetDiagramGeo(imp, model, { w: 280, h: 110 }, specs);
+      const drawn = computeSchematicSewingStations(model.marks, sewing, g, specs);
+      expect(drawn.stations.length).toBeGreaterThan(0);
+      for (let i = 1; i < drawn.stations.length; i++) {
+        const a = drawn.stations[i - 1];
+        const b = drawn.stations[i];
+        if (a.x === b.x) expect(a.y, format).toBeGreaterThan(b.y);
+      }
+    }
+  });
+
   it('widens a narrow tape pair to the tape floor without moving its centre or losing a station', () => {
     const sewing = {
       mode: 'spine_outside' as const,
@@ -378,6 +415,44 @@ describe('Impose schematic diagram geometry invariants', () => {
     for (let i = 1; i < ys.length - 1; i += 2) {
       expect(Math.abs(ys[i + 1] - ys[i])).toBeGreaterThanOrEqual(g.scale.u(specs.tape.lo) - 1e-6);
       expect((ys[i] + ys[i + 1]) / 2).toBeCloseTo((trueYs[i] + trueYs[i + 1]) / 2, 6);
+    }
+  });
+
+  it('keeps the folds fixed as compensation draws the ink inward to the outer text edge', () => {
+    for (const format of FORMATS) {
+      for (const caliper of [bounds.paper_caliper_mm.min, 0.105, bounds.paper_caliper_mm.max]) {
+        const edge = (creep: number | 'auto') => {
+          const imp = baseImp({
+            format,
+            sheets_per_signature: 3,
+            creep_mode: creep === 'auto' ? 'auto' : 'manual',
+            creep_mm: creep === 'auto' ? 0 : creep,
+          });
+          const { bifolium_creep_mm } = corePreview(imp, { caliper_mm: caliper });
+          return computeCreepEdge(bifolium_creep_mm, caliper, specs.caliper);
+        };
+        const flat = edge(0);
+        const auto = edge('auto');
+        const max = edge(bounds.creep_mm.max);
+        expect(flat.leaves.length).toBeGreaterThan(1);
+        expect(auto.leaves).toHaveLength(flat.leaves.length);
+        for (const [i, leaf] of flat.leaves.entries()) {
+          const aligned = auto.leaves[i];
+          const excessive = max.leaves[i];
+          expect(leaf.shift).toBe(0);
+          expect(aligned.radius).toBe(leaf.radius);
+          expect(aligned.edge).toBe(leaf.edge);
+          expect(excessive.edge).toBe(leaf.edge);
+          expect(aligned.inkEnd - aligned.shift).toBeCloseTo(flat.guideX, 6);
+          expect(excessive.shift).toBeGreaterThanOrEqual(aligned.shift);
+          expect(excessive.inkStart - excessive.shift).toBeGreaterThanOrEqual(flat.spineX);
+          if (i > 0) {
+            expect(leaf.radius).toBeLessThan(flat.leaves[i - 1].radius);
+            expect(leaf.edge).toBeGreaterThan(flat.leaves[i - 1].edge);
+            expect(leaf.inkEnd).toBeGreaterThan(flat.guideX);
+          }
+        }
+      }
     }
   });
 

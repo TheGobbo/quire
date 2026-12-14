@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useEffectEvent, useMemo, useState } from 'react';
 import {
   formatStructuredWarning,
   isInformationalWarning,
@@ -56,13 +56,23 @@ const INNER_SHEET_IN_SIG = 1024;
 function PreviewViewSync({
   view,
   onView,
+  inspectingMarks,
+  onEnterMarks,
 }: {
   view: ImposePreviewTab;
   onView: (v: ImposePreviewTab) => void;
+  inspectingMarks: boolean;
+  onEnterMarks: () => void;
 }) {
   useEffect(() => {
     onView(view);
   }, [view, onView]);
+  // Restore the sewn sheet on entry, including a direct command-palette jump.
+  // Once inside, a manual flip must stay put.
+  const enterMarks = useEffectEvent(onEnterMarks);
+  useEffect(() => {
+    if (inspectingMarks) enterMarks();
+  }, [inspectingMarks]);
   return null;
 }
 
@@ -117,6 +127,7 @@ export function ImposeOptionsDialog() {
   const [side, setSide] = useState<ImposePreviewSide>('front');
   const [innerSheet, setInnerSheet] = useState(false);
   const [rotateView, setRotateView] = useState(false);
+  const [markGuides, setMarkGuides] = useState(false);
   const [creepPick, setCreepPick] = useState<{ format: ImpositionFormat; view: CreepView } | null>(
     null,
   );
@@ -339,6 +350,8 @@ export function ImposeOptionsDialog() {
       if (Object.keys(patch).length === 0) return;
       if (patch.sewing_marks) {
         focusSewing(patch.sewing_marks.mode);
+      } else if (patch.mark_tone !== undefined && imp?.sewing_marks?.mode === 'signature_center') {
+        focusSewing('signature_center');
       } else if (
         patch.fold_marks !== undefined ||
         patch.trim_marks !== undefined ||
@@ -363,7 +376,7 @@ export function ImposeOptionsDialog() {
       }
       void updateImposition(patch as ImpositionPatch);
     },
-    [focusSewing, updateImposition],
+    [focusSewing, imp?.sewing_marks?.mode, updateImposition],
   );
 
   const handleSelectPreset = useCallback(
@@ -614,6 +627,8 @@ export function ImposeOptionsDialog() {
         ],
         render: (ctx) => {
           const activePreview = ctx.view === 'creep' ? creepPreview : mainPreview;
+          // Isolate printed ink without changing the user's guide preference on the canvas.
+          const inspectingMarks = ctx.sectionId === 'marks' && ctx.view === 'sheet';
           const rendered = renderImposeOptionsPreview({
             ctx,
             imp,
@@ -624,15 +639,14 @@ export function ImposeOptionsDialog() {
             sheetsPerSig,
             caliperMm,
             side,
-            onSideChange: (nextSide) => {
-              setSide(nextSide);
-              setInnerSheet(false);
-            },
+            onSideChange: setSide,
             innerSheet,
             rotated: rotateView,
             onToggleRotated: () => setRotateView((v) => !v),
-            showGuides: showPrintGuides,
-            onToggleGuides: () => setShowPrintGuides(!showPrintGuides),
+            showGuides: inspectingMarks ? markGuides : showPrintGuides,
+            onToggleGuides: inspectingMarks
+              ? () => setMarkGuides((shown) => !shown)
+              : () => setShowPrintGuides(!showPrintGuides),
             creepView,
             onCreepViewChange: (view) => setCreepPick({ format, view }),
             t,
@@ -642,7 +656,16 @@ export function ImposeOptionsDialog() {
             ...rendered,
             figure: (
               <>
-                <PreviewViewSync view={ctx.view} onView={setRenderedView} />
+                <PreviewViewSync
+                  view={ctx.view}
+                  onView={setRenderedView}
+                  inspectingMarks={inspectingMarks}
+                  onEnterMarks={() => {
+                    if (imp.sewing_marks?.mode === 'signature_center' && (!ctx.activePart || ctx.isLinked('sewing'))) {
+                      focusSewing('signature_center');
+                    }
+                  }}
+                />
                 {rendered.figure}
               </>
             ),

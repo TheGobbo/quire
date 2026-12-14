@@ -73,6 +73,11 @@ test.describe('Bindery Marks, Test Print, Signatures Map Dialog & Batch ZIP', ()
     await expect(impDialog).toBeVisible();
 
     await openOptionsSection(page, 'marks', 'impose-options-dialog');
+    const ink = page.getByTestId('schematic-printed-ink');
+    const block = ink.locator(':scope > div').first();
+    await expect(block).toBeVisible();
+    // The collation block must stand apart from the one-pixel non-printing fold guide.
+    expect((await block.boundingBox())!.width).toBeGreaterThanOrEqual(5);
     await page.getByTestId('select-mark-tone').click();
     await page.getByRole('option', { name: /Light gray/i }).click();
     await page.getByTestId('select-mark-line-style').click();
@@ -85,6 +90,9 @@ test.describe('Bindery Marks, Test Print, Signatures Map Dialog & Batch ZIP', ()
     await expect(page.getByTestId('select-sewing-style')).toBeVisible();
     await page.getByTestId('select-sewing-style').click();
     await page.getByRole('option', { name: /Micro-dot/i }).click();
+    const station = ink.locator('i > i').first();
+    await expect(station).toHaveCSS('background-color', 'rgb(158, 158, 158)');
+    await expect(block).toHaveCSS('background-color', 'rgb(158, 158, 158)');
 
     // Live schematic preview renders the figure with updated marks; Reset Defaults drops refused
     // drafts at once, as Book Options does, without colliding keys or duplicating either field.
@@ -389,6 +397,111 @@ test.describe('Impose & Sewing Options figures', () => {
   const figure = (page: Page) => preview(page).locator('[data-tab]');
   const stage = (page: Page) => page.getByTestId('impose-preview-stage');
 
+  test('sewing stations own their clicks and stay on the sewn side through ink changes', async ({ page }) => {
+    await openTutorialImpose(page, { width: 1366, height: 768 });
+    await openOptionsSection(page, 'marks', 'impose-options-dialog');
+    const toggle = page.getByTestId('toggle-print-guides-dialog');
+    const guide = page.getByTestId('schematic-guides');
+    await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+    await expect(guide).toHaveCount(0);
+    await expect(page.getByTestId('impose-preview-caption')).not.toContainText('dashed');
+    await expect(page.getByTestId('impose-preview-legend')).not.toContainText('Fold guide');
+    await toggle.click();
+    await expect(guide).toBeVisible();
+    await toggle.click();
+    await openOptionsSection(page, 'layout', 'impose-options-dialog');
+    await expect(guide).toBeVisible();
+    await openOptionsSection(page, 'marks', 'impose-options-dialog');
+    await expect(guide).toHaveCount(0);
+
+    const mode = page.getByTestId('select-sewing-mode');
+    const stations = page.getByTestId('schematic-printed-ink').locator(':scope > i');
+    await pickOption(page, 'select-sewing-mode', 'Outside spine');
+    await expect(stations).toHaveCount(5);
+    await expect(page.getByTestId('impose-preview-not-to-scale')).toBeVisible();
+    for (const width of [1366, 390]) {
+      await page.setViewportSize({ width, height: 768 });
+      await nextFrames(page);
+      const centres = await stations.evaluateAll((marks) => marks.map((mark) => {
+        const box = mark.getBoundingClientRect();
+        const x = box.left + box.width / 2;
+        const y = box.top + box.height / 2;
+        return { x, y, owner: document.elementFromPoint(x, y)?.closest('[data-part]')?.getAttribute('data-part') };
+      }));
+      expect(centres.every((c) => c.owner === 'sewing'), JSON.stringify(centres)).toBe(true);
+      await page.mouse.click(centres[2].x, centres[2].y);
+      await expect(mode).toBeFocused();
+    }
+    await pickOption(page, 'select-sewing-mode', 'Signature centerfold');
+    const face = page.getByTestId('impose-preview-sheet-face');
+    await expect(face).toHaveAttribute('data-side', 'back');
+    await pickOption(page, 'select-mark-tone', 'Light gray (subtle)');
+    await expect(stations.first()).toHaveCSS('color', 'rgb(158, 158, 158)');
+    await expect(face).toHaveAttribute('data-side', 'back');
+    await page.getByTestId('impose-preview-side').click();
+    await expect(stations).toHaveCount(0);
+    await page.getByTestId('impose-preview-side').click();
+    await expect(stations).toHaveCount(5);
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('impose-options-dialog')).toBeHidden();
+    await page.getByTestId('ribbon-tab-impose').click();
+    await page.getByTestId('ribbon-impose-options').click();
+    await openOptionsSection(page, 'marks', 'impose-options-dialog');
+    await expect(face).toHaveAttribute('data-side', 'back');
+    await expect(stations).toHaveCount(5);
+  });
+
+  test('all sewing stations remain reachable and clear of phone page numbers on every fold', async ({ page }) => {
+    await openTutorialImpose(page, { width: 390, height: 844 });
+    await openOptionsSection(page, 'marks', 'impose-options-dialog');
+    await pickOption(page, 'select-sewing-mode', 'All folio folds');
+    const face = page.getByTestId('impose-preview-sheet-face');
+    for (const [fold, count] of [['Folio', 2], ['Quarto', 4], ['Octavo', 8], ['Sextodecimo', 16]] as const) {
+      await openOptionsSection(page, 'layout', 'impose-options-dialog');
+      await pickOption(page, 'select-impose-format-dialog', `${fold} (${count}-up)`);
+      await openOptionsSection(page, 'marks', 'impose-options-dialog');
+      await expect(pageLabels(face)).toHaveCount(count);
+      const stations = face.getByTestId('schematic-printed-ink').locator(':scope > i');
+      await expect(stations).toHaveCount(5 * count / 2);
+      await nextFrames(page);
+      const conflicts = await stations.evaluateAll((els) => {
+        const numbers = [...document.querySelectorAll('[data-page-label]')].map((e) => e.getBoundingClientRect());
+        return els.map((e) => e.getBoundingClientRect()).filter((r) => {
+          const owner = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)?.closest('[data-part]');
+          return owner?.getAttribute('data-part') !== 'sewing' ||
+            numbers.some((n) => n.left < r.right && n.right > r.left && n.top < r.bottom && n.bottom > r.top);
+        });
+      });
+      expect(conflicts, fold).toEqual([]);
+    }
+  });
+
+  test('adjacent fold ticks and collation blocks each lead to their own switch at every sheet size', async ({ page }) => {
+    await openTutorialImpose(page, { width: 390, height: 844 });
+    await openOptionsSection(page, 'marks', 'impose-options-dialog');
+    const fold = page.getByTestId('switch-fold-marks-dialog');
+    const collation = page.getByTestId('switch-collation-marks-dialog');
+    await fold.click();
+    const ink = page.getByTestId('schematic-printed-ink');
+    await expect(ink.locator('line').first()).toBeAttached();
+    for (const viewport of [{ width: 390, height: 844 }, { width: 320, height: 625 }, { width: 1366, height: 768 }]) {
+      await page.setViewportSize(viewport);
+      await nextFrames(page);
+      const centres = await ink.evaluate((layer) => {
+        const block = layer.querySelector(':scope > div')!.getBoundingClientRect();
+        const tick = [...layer.querySelectorAll('line')].map((l) => l.getBoundingClientRect())
+          .sort((a, b) => a.top - b.top)[0];
+        return { x: block.x + block.width / 2, y: block.y + block.height / 2,
+          tickY: tick.y + tick.height / 2, gap: block.top - tick.bottom };
+      });
+      expect(centres.gap).toBeGreaterThan(0);
+      await page.mouse.click(centres.x, centres.y);
+      await expect(collation).toBeFocused();
+      await page.mouse.click(centres.x, centres.tickY);
+      await expect(fold).toBeFocused();
+    }
+  });
+
   test('figures label pages with numbers only, draw each sheet in its own orientation, and swap without gliding', async ({
     page,
   }) => {
@@ -562,12 +675,15 @@ test.describe('Impose & Sewing Options figures', () => {
     await expect(chip).toHaveCount(0);
     const paperAt = async () => (await page.getByTestId('impose-preview-paper').boundingBox())!;
     const paperBefore = await paperAt();
+    const offset = page.getByTestId('input-offset-x');
+    const fieldBefore = await offset.boundingBox();
 
     await setField(page, 'input-offset-x', '1.5');
     await expect(chip).toBeVisible();
     await expect(chip).toHaveAttribute('data-q-tip', /×/);
     // The chip moves nothing and covers no page number.
     expect(await paperAt(), 'paper box after the chip appears').toEqual(paperBefore);
+    expect(await offset.boundingBox(), 'stepper after the chip appears').toEqual(fieldBefore);
     const c = (await chip.boundingBox())!;
     const hits = await pageLabels(table).evaluateAll(
       (els, box) =>
@@ -625,6 +741,8 @@ test.describe('Impose & Sewing Options figures', () => {
     await stepX.focus();
     for (let i = 0; i < 8; i++) await page.keyboard.press('ArrowUp');
     await expect(stepX).toHaveValue('2');
+    await expect(stepX).toBeFocused();
+    await expect(table.locator('[data-linked]')).toHaveCount(0);
     await expect.poll(async () => (await translateOf(page, 'impose-preview-back-blocks')).x).toBeLessThan(0);
     expect((await translateOf(page, 'impose-preview-back-blocks')).y).toBeCloseTo(drawnY, 3);
     await setField(page, 'input-offset-x', '0');
@@ -647,6 +765,11 @@ test.describe('Impose & Sewing Options figures', () => {
     await expect(page.getByTestId('impose-preview-back-blocks')).toHaveAttribute('data-linked', '');
     await expect(registration).toHaveAttribute('data-linked', '');
     await expect.poll(() => outlineIn(registration, '--q-figure-accent')).toBe(true);
+    await stepX.fill('0.75');
+    await expect(stepX).toBeFocused();
+    await expect(table.locator('[data-linked]')).toHaveCount(0);
+    await stepX.press('Enter');
+    await expect(table.locator('[data-linked]')).toHaveCount(0);
 
     // Printer mode: Fronts only draws no back layer, Backs only no front blocks.
     await pickOption(page, 'select-duplex-mode', 'Fronts only');

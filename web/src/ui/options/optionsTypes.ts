@@ -263,6 +263,8 @@ export interface OptionsPreviewRenderContext<
   TView extends string = string,
 > {
   view: TView;
+  /** The settings section in view, independent of the selected drawing. */
+  sectionId: string;
   values: V;
   /** Measured content box of the preview figure in CSS pixels. */
   box: { w: number; h: number };

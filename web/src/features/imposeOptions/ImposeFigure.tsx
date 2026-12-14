@@ -1,4 +1,5 @@
 import type { CSSProperties, ReactNode } from 'react';
+import { FoldGuides } from '@/components/FoldGuides';
 import { DiagramBook } from '@/ui/diagram';
 import type { SheetDiagramGeo } from './imposeDiagramGeometry';
 import type { ImposePreviewTab } from './imposeOptionsModel';
@@ -6,6 +7,16 @@ import styles from './ImposeOptions.module.css';
 
 type CssVars = CSSProperties & Record<`--${string}`, string | number | undefined>;
 type DataAttrs = Record<`data-${string}`, string | number | undefined>;
+
+export function SheetGuides({ g }: { g: SheetDiagramGeo }) {
+  return (
+    <FoldGuides
+      testId="schematic-guides"
+      vertical={g.vFolds.map((x) => x / g.W)}
+      horizontal={g.hFolds.map((y) => y / g.H)}
+    />
+  );
+}
 
 export interface ImposeFigureProps {
   /** The preview view this figure draws (`data-tab`). */

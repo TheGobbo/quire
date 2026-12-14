@@ -454,6 +454,17 @@ export function QOptionsField<
       onMouseEnter={
         primaryPart && onPartHover ? () => onPartHover(primaryPart) : undefined
       }
+      onMouseMove={
+        primaryPart && onPartHover && field.control !== 'chips'
+          ? (event) => {
+              // A keyboard edit clears the preview while the pointer can stay parked
+              // over another row. Moving there again need not trigger mouseenter.
+              if (!event.buttons && !event.currentTarget.contains(document.activeElement)) {
+                onPartHover(primaryPart);
+              }
+            }
+          : undefined
+      }
       onMouseLeave={
         primaryPart && onPartHover ? () => onPartHover(null) : undefined
       }

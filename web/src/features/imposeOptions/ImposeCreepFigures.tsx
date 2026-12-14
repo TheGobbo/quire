@@ -4,12 +4,12 @@ import type {
   ImpositionSummary,
   SheetGeometry,
 } from '@/client/types';
+import studioStyles from '@/components/studio.module.css';
 import type { I18nContextValue } from '@/i18n';
 import type { OptionsPreviewRenderContext } from '@/ui';
 import {
   createDiagramScale,
   DIAGRAM_DIM_PX,
-  DiagramBar,
   DiagramBook,
   DiagramBox,
   DiagramPaper,
@@ -17,6 +17,7 @@ import {
   DiagramTag,
 } from '@/ui/diagram';
 import {
+  computeCreepEdge,
   computeSheetDiagramGeo,
   formatDimMm,
   formatScaleNote,
@@ -25,7 +26,7 @@ import {
   sampleBifoliumLadder,
   type SheetRect,
 } from './imposeDiagramGeometry';
-import { ImposeFigure, ImposeSheetFigure } from './ImposeFigure';
+import { ImposeFigure, ImposeSheetFigure, SheetGuides } from './ImposeFigure';
 import {
   type ImposeOptionsFormValues,
   type ImposePreviewLink,
@@ -106,8 +107,6 @@ export interface RenderedCreepFigure {
 
 /** Max stacked sheets drawn so a 64-sheet signature stays legible at every viewport. */
 const MAX_STACKED_SHEETS = 6;
-/** Max nested bifolia drawn in the Edge cross-section view. */
-const MAX_EDGE_BIFOLIA = 8;
 
 /**
  * Renders the Creep preview (`sheet`, `stacked`, or `edge`) on `web/src/ui/diagram/` using the
@@ -163,18 +162,16 @@ export function renderCreepDiagram({
   });
 
   if (creepView === 'edge') {
-    const W = 300;
+    const { width: W, spineX, outerRadius, guideX, leaves } = computeCreepEdge(values, caliperMm, specs.caliper);
     const H = 130;
     const scale = createDiagramScale(ctx.box, W, H);
-    const sampled = sampleBifoliumLadder(values, MAX_EDGE_BIFOLIA);
-    const n = Math.max(1, sampled.length);
-    const x0 = 24;
-    const len = 190;
     const yc = H / 2;
-    const th = Math.min(scale.scaled(specs.caliper, caliperMm), (H - scale.u(60)) / (n * 3));
-    const maxLadder = values[values.length - 1] ?? effectiveCreepMm;
-    const drawnMax = hasCreep ? scale.scaled(specs.creepEdge, effectiveCreepMm) : 0;
-    const foreEdgeX = x0 + len;
+    const inner = leaves[leaves.length - 1];
+    const guideTop = yc - outerRadius - scale.u(6);
+    const guideHeight = 2 * (outerRadius + scale.u(6));
+    const dimRise = hasCreep ? Math.min(scale.u(12), guideTop / 2) : 0;
+    const partWidth = Math.max(scale.u(DIAGRAM_DIM_PX), inner.shift);
+    const partL = hasCreep ? inner.inkEnd - inner.shift : guideX - partWidth / 2;
     const lineTip = t('impose.preview.creepEdgeLineTip');
 
     const figure = (
@@ -182,7 +179,7 @@ export function renderCreepDiagram({
         tab="creep"
         view="edge"
         testId="impose-preview-creep"
-        data={{ 'data-bifolia-per-sheet': perSheet, 'data-drawn-bifolia': n }}
+        data={{ 'data-bifolia-per-sheet': perSheet, 'data-drawn-bifolia': leaves.length }}
       >
         <DiagramBook
           scale={scale}
@@ -192,64 +189,51 @@ export function renderCreepDiagram({
             .filter(Boolean)
             .join(' · ')}
         >
-          {sampled.map((idx, s) => {
-            const val = values[idx] ?? 0;
-            const ratio =
-              hasCreep && maxLadder > 0
-                ? val / maxLadder
-                : n > 1
-                  ? s / (n - 1)
-                  : 0;
-            const d = drawnMax * ratio;
-            const leafL = x0 + s * th;
-            const leafW = Math.max(4, len - s * th + d);
-            const topY = yc - (n - s) * th * 1.5;
-            const botY = yc + (n - s - 1) * th * 1.5 + th * 0.5;
-            const spineH = (n - s) * th * 3;
-            const tone = creepLinked ? 'accent' : 'shade';
-            return (
-              <div key={idx} style={{ display: 'contents' }} data-testid="impose-preview-creep-edge-block">
-                <DiagramBar l={leafL} t={topY} w={leafW} h={th} tone={tone} />
-                <DiagramBar l={leafL} t={botY} w={leafW} h={th} tone={tone} />
-                <DiagramBar l={leafL} t={topY} w={th} h={spineH} tone={tone} />
-              </div>
-            );
-          })}
-          {showGuides && (
-            <svg className={styles.guideSvg} aria-hidden="true">
-              <line
-                className={`${styles.guideLine} ${styles.guideBench}`}
-                x1={`${(foreEdgeX / W) * 100}%`}
-                y1="8%"
-                x2={`${(foreEdgeX / W) * 100}%`}
-                y2="92%"
-              />
-            </svg>
-          )}
-          <div
-            className={styles.edgeGuideHit}
-            style={{
-              '--x-l': Math.round(foreEdgeX * 100) / 100,
-              '--x-t': Math.round(H * 0.08 * 100) / 100,
-              '--x-h': Math.round(H * 0.84 * 100) / 100,
-            } as CssVars}
-            data-testid="impose-preview-creep-edge-line"
-            data-q-tip={lineTip}
-            data-q-tip-place="pointer"
-          />
+          <svg className={styles.guideSvg} viewBox={`0 0 ${W} ${H}`} aria-hidden="true">
+            {leaves.map(({ index, radius, edge, inkStart, inkEnd, shift }) => {
+              const top = yc - radius;
+              const bottom = yc + radius;
+              const outerOfSheet = index % perSheet === 0;
+              return (
+                <g key={index} data-testid="impose-preview-creep-edge-block" data-creep-mm={values[index]}>
+                  <path
+                    d={`M ${edge} ${top} H ${spineX} A ${radius} ${radius} 0 0 0 ${spineX} ${bottom} H ${edge}`}
+                    fill="none"
+                    stroke={outerOfSheet ? 'var(--q-ink-secondary)' : 'var(--q-ink-muted)'}
+                    strokeWidth={outerOfSheet ? 0.9 : 0.6}
+                  />
+                  <path
+                    className={styles.previewGlide}
+                    style={{ transform: `translateX(${-shift}px)` }}
+                    d={`M ${inkStart} ${top - 1.1} H ${inkEnd} M ${inkStart} ${bottom + 1.1} H ${inkEnd}`}
+                    stroke="var(--q-accent)"
+                    strokeWidth={1.5}
+                  />
+                </g>
+              );
+            })}
+            <line
+              className={`${studioStyles.npGuide} ${studioStyles.npGuideBench}`}
+              x1={guideX}
+              y1={guideTop}
+              x2={guideX}
+              y2={guideTop + guideHeight}
+              vectorEffect="non-scaling-stroke"
+            />
+          </svg>
           <DiagramTag
             text={t('impose.preview.diagram.outerSheet')}
-            l={x0 + 30}
-            t={Math.max(0, yc - n * th * 1.5 - scale.u(20))}
+            l={spineX + 6}
+            t={yc - outerRadius - scale.u(24)}
             w={95}
             h={scale.u(16)}
             align="start"
             bench
           />
-          {n > 1 && (
+          {leaves.length > 1 && (
             <DiagramTag
               text={t('impose.preview.diagram.centreSheet')}
-              l={x0 + n * th + 6}
+              l={spineX + 6}
               t={yc - scale.u(8)}
               w={95}
               h={scale.u(16)}
@@ -259,24 +243,36 @@ export function renderCreepDiagram({
           )}
           <DiagramTag
             text={t('impose.preview.creepExaggerated')}
-            l={x0}
-            t={H - scale.u(20)}
-            w={len}
+            l={0}
+            t={yc + outerRadius + scale.u(8)}
+            w={W}
             h={scale.u(16)}
             bench
           />
           <DiagramPart
             part="creep"
-            l={foreEdgeX}
-            t={yc - n * th * 1.5 - scale.u(6)}
-            w={Math.max(scale.u(DIAGRAM_DIM_PX), drawnMax)}
-            h={n * th * 3 + scale.u(12)}
+            l={partL}
+            t={guideTop - dimRise}
+            w={partWidth}
+            h={guideHeight + dimRise}
             linked={creepLinked}
             alwaysShowDim={hasCreep}
             dim={hasCreep ? 'h' : undefined}
             dimValue={hasCreep ? creepDimValue : undefined}
             onClick={() => ctx.onPartClick('creep')}
-          />
+          >
+            <div
+              className={styles.edgeGuideHit}
+              style={{
+                '--x-l': guideX - partL,
+                '--x-t': dimRise,
+                '--x-h': guideHeight,
+              } as CssVars}
+              data-testid="impose-preview-creep-edge-line"
+              data-q-tip={lineTip}
+              data-q-tip-place="pointer"
+            />
+          </DiagramPart>
         </DiagramBook>
       </ImposeFigure>
     );
@@ -368,7 +364,7 @@ export function renderCreepDiagram({
                 >
                   {showGuides && (
                     <svg className={styles.guideSvg} aria-hidden="true">
-                      <line className={styles.guideLine} x1="50%" y1="0%" x2="50%" y2="100%" />
+                      <line className={studioStyles.npGuide} x1="50%" y1="0%" x2="50%" y2="100%" />
                     </svg>
                   )}
                 </DiagramPaper>
@@ -497,30 +493,7 @@ export function renderCreepDiagram({
   const sheetContent = (
     <>
       <DiagramPaper l={0} t={0} w={g.W} h={g.H} testId="impose-preview-paper">
-        {showGuides && (
-          <svg className={styles.guideSvg} aria-hidden="true" data-testid="schematic-guides">
-            {g.vFolds.map((fx) => (
-              <line
-                key={`v-${fx}`}
-                className={styles.guideLine}
-                x1={`${(fx / g.W) * 100}%`}
-                y1="0%"
-                x2={`${(fx / g.W) * 100}%`}
-                y2="100%"
-              />
-            ))}
-            {g.hFolds.map((fy) => (
-              <line
-                key={`h-${fy}`}
-                className={styles.guideLine}
-                x1="0%"
-                y1={`${(fy / g.H) * 100}%`}
-                x2="100%"
-                y2={`${(fy / g.H) * 100}%`}
-              />
-            ))}
-          </svg>
-        )}
+        {showGuides && <SheetGuides g={g} />}
       </DiagramPaper>
       {g.cells.map((c) => {
         const block = pageTextBlock(c.flatRect);
