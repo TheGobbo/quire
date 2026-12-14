@@ -102,6 +102,29 @@ async function request(input: string, init?: RequestInit): Promise<Response> {
   }
 }
 
+const SESSION_EXPIRED = Symbol('session expired');
+type SessionReply<T> =
+  | { response: T; sessionExpired?: false }
+  | { sessionExpired: true; expiredSessionId: string | null };
+
+class SessionRequests {
+  private readonly waiting: Array<() => void> = [];
+
+  constructor(private available: number) {}
+
+  async run<T>(send: () => Promise<T>): Promise<T> {
+    if (this.available) this.available -= 1;
+    else await new Promise<void>((resolve) => this.waiting.push(resolve));
+    try {
+      return await send();
+    } finally {
+      const next = this.waiting.shift();
+      if (next) next();
+      else this.available += 1;
+    }
+  }
+}
+
 const SESSION_EXPIRED_MESSAGE = 'Local Quire session expired or server restarted';
 
 export function isSessionExpiredError(status: number, bodyText: string): boolean {
@@ -323,6 +346,10 @@ export function buildStoredZip(
 }
 
 export class LocalHttpQuireClient implements QuireClient {
+  // Native counts both MCP and assets until the response body is written. Keep bulk
+  // thumbnails off the interactive queue and leave room for /api/close to run immediately.
+  private readonly commands = new SessionRequests(2);
+  private readonly previews = new SessionRequests(1);
   private sessionId: string | null = null;
   private initSessionPromise: Promise<void> | null = null;
   private memoryProfile: MemoryProfile = 'balanced';
@@ -510,6 +537,8 @@ export class LocalHttpQuireClient implements QuireClient {
     this.closeGen += 1;
     this.invalidateCompiledUrls();
     this.sessionLostListeners.clear();
+    // A replacement session may already be opening. Dispose its ID too.
+    if (!this.sessionId) await this.initSessionPromise?.catch(() => undefined);
     if (!this.sessionId) return;
     const sid = this.sessionId;
     this.sessionId = null;
@@ -524,41 +553,60 @@ export class LocalHttpQuireClient implements QuireClient {
     }
   }
 
-  private async rpc(
+  private async sessionRequest<T>(
+    queue: SessionRequests,
+    send: () => Promise<T | typeof SESSION_EXPIRED>,
+    manageSession = true,
+  ): Promise<SessionReply<T>> {
+    const gen = this.closeGen;
+    if (manageSession && this.initSessionPromise) await this.initSessionPromise;
+    const sid = this.sessionId;
+    let recovery: Promise<void> | undefined;
+    const result = await queue.run<SessionReply<T>>(async () => {
+      if (manageSession && gen !== this.closeGen) throw new QuireError('Project closed', 'no_project');
+      const response = sid === this.sessionId ? await send() : SESSION_EXPIRED;
+      if (response !== SESSION_EXPIRED) return { response };
+      if (gen !== this.closeGen) throw new QuireError('Project closed', 'no_project');
+      // Retire the ID before waking another waiter. Only await recovery outside the
+      // queue: initializing the session and restoring its limits both need slots.
+      if (manageSession) recovery = this.initializeSession(sid);
+      return { sessionExpired: true, expiredSessionId: sid };
+    });
+    if (recovery) {
+      await recovery;
+      if (gen !== this.closeGen) throw new QuireError('Project closed', 'no_project');
+    }
+    return result;
+  }
+
+  private rpc(
     method: string,
     params?: Record<string, unknown>,
-    awaitSessionReady = method !== 'initialize',
+    manageSession = method !== 'initialize',
     extraHeaders?: Record<string, string>,
-  ): Promise<
-    | { response: JsonRpcResponse; sessionExpired?: false }
-    | { sessionExpired: true; expiredSessionId: string | null }
-  > {
-    if (awaitSessionReady) {
-      await this.waitForSessionReady();
-    }
-    const sentSid = this.sessionId;
-    const id = this.rpcSeq++;
-    const resp = await request(`${this.baseUrl}/mcp`, {
-      method: 'POST',
-      headers: this.headers({ 'Content-Type': 'application/json', ...extraHeaders }),
-      body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
-    });
-    const sid = resp.headers.get('Mcp-Session-Id');
-    if (sid && (method === 'initialize' || this.sessionId === null)) {
-      this.sessionId = sid;
-    }
-    if (!resp.ok) {
-      const errText = await resp.text().catch(() => '');
-      if (isSessionExpiredError(resp.status, errText) && method !== 'initialize') {
-        return { sessionExpired: true, expiredSessionId: sentSid };
+  ): Promise<SessionReply<JsonRpcResponse>> {
+    return this.sessionRequest<JsonRpcResponse>(this.commands, async () => {
+      const id = this.rpcSeq++;
+      const resp = await request(`${this.baseUrl}/mcp`, {
+        method: 'POST',
+        headers: this.headers({ 'Content-Type': 'application/json', ...extraHeaders }),
+        body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
+      });
+      if (!resp.ok) {
+        const errText = await resp.text().catch(() => '');
+        if (isSessionExpiredError(resp.status, errText) && method !== 'initialize') {
+          return SESSION_EXPIRED;
+        }
+        throw buildHttpQuireError(errText, resp.statusText, `HTTP ${resp.status}: `, resp.status);
       }
-      throw buildHttpQuireError(errText, resp.statusText, `HTTP ${resp.status}: `, resp.status);
-    }
-    const data = (await resp.json()) as JsonRpcResponse;
-    if (data.error) {
-      throw buildQuireError(data.error.message, data.error.data?.quire_error);
-    }
-    return { response: data };
+      const data = (await resp.json()) as JsonRpcResponse;
+      if (data.error) {
+        throw buildQuireError(data.error.message, data.error.data?.quire_error);
+      }
+      const sid = resp.headers.get('Mcp-Session-Id');
+      if (sid && method === 'initialize') this.sessionId = sid;
+      return data;
+    }, manageSession);
   }
 
   private invalidateCompiledUrls(volumeId?: unknown): void {
@@ -639,8 +687,6 @@ export class LocalHttpQuireClient implements QuireClient {
     let outcome = await this.rpc('tools/call', { name, arguments: args }, true, extraHeaders);
     if (outcome.sessionExpired) {
       const expiredSid = outcome.expiredSessionId;
-      // Re-establish a clean MCP session immediately so this tab never stays wedged on HTTP 404.
-      await this.initializeSession(expiredSid);
       if (isRecoverableTool(name, args)) {
         outcome = await this.rpc('tools/call', { name, arguments: args }, true, extraHeaders);
         if (outcome.sessionExpired) {
@@ -1152,39 +1198,41 @@ export class LocalHttpQuireClient implements QuireClient {
     assetId: string,
     category: 'initials' | 'ornaments' | 'pages' | undefined,
     purpose: 'preview' | 'download',
+    signal?: AbortSignal,
     allowRetry = true,
   ): Promise<AssetBinary | null> {
-    await this.waitForSessionReady();
-    const sentSid = this.sessionId;
-    const catQuery = category ? `&category=${encodeURIComponent(category)}` : '';
-    const previewQuery = purpose === 'preview' ? '&preview=1' : '';
-    const resp = await request(
-      `${this.baseUrl}/api/asset?id=${encodeURIComponent(assetId)}${catQuery}${previewQuery}`,
-      {
-        cache: 'no-store',
-        headers: this.headers(),
-      },
-    );
-    if (!resp.ok) {
-      const raw = await resp.text().catch(() => '');
-      if (isSessionExpiredError(resp.status, raw)) {
-        await this.initializeSession(sentSid);
-        if (category !== undefined && allowRetry) {
-          return this.fetchAssetBytes(assetId, category, purpose, false);
-        }
-        throw this.sessionLost(sentSid);
-      }
-      throw buildHttpQuireError(
-        raw,
-        `Asset '${assetId}' unavailable (${resp.status})`,
-        undefined,
-        resp.status,
-        resp.status === 404 ? 'asset_not_found' : resp.status >= 500 ? 'internal' : 'io_error',
+    const queue = purpose === 'preview' ? this.previews : this.commands;
+    const outcome = await this.sessionRequest<AssetBinary | null>(queue, async () => {
+      // Skip retired thumbnails before dispatch. Aborting fetch after dispatch can free
+      // the client slot while the native handler is still using its session slot.
+      if (signal?.aborted) return null;
+      const catQuery = category ? `&category=${encodeURIComponent(category)}` : '';
+      const previewQuery = purpose === 'preview' ? '&preview=1' : '';
+      const resp = await request(
+        `${this.baseUrl}/api/asset?id=${encodeURIComponent(assetId)}${catQuery}${previewQuery}`,
+        { cache: 'no-store', headers: this.headers() },
       );
+      if (!resp.ok) {
+        const raw = await resp.text().catch(() => '');
+        if (isSessionExpiredError(resp.status, raw)) return SESSION_EXPIRED;
+        throw buildHttpQuireError(
+          raw,
+          `Asset '${assetId}' unavailable (${resp.status})`,
+          undefined,
+          resp.status,
+          resp.status === 404 ? 'asset_not_found' : resp.status >= 500 ? 'internal' : 'io_error',
+        );
+      }
+      if (resp.status === 204) return null;
+      const mime = resp.headers.get('Content-Type') ?? 'application/octet-stream';
+      return { mime, bytes: new Uint8Array(await resp.arrayBuffer()) };
+    });
+    if (signal?.aborted) return null;
+    if (!outcome.sessionExpired) return outcome.response;
+    if (category !== undefined && allowRetry) {
+      return this.fetchAssetBytes(assetId, category, purpose, signal, false);
     }
-    if (resp.status === 204) return null;
-    const mime = resp.headers.get('Content-Type') ?? 'application/octet-stream';
-    return { mime, bytes: new Uint8Array(await resp.arrayBuffer()) };
+    throw this.sessionLost(outcome.expiredSessionId);
   }
 
   async getAssetBytes(
@@ -1199,8 +1247,9 @@ export class LocalHttpQuireClient implements QuireClient {
   getAssetPreview(
     assetId: string,
     category?: 'initials' | 'ornaments' | 'pages',
+    signal?: AbortSignal,
   ): Promise<AssetBinary | null> {
-    return this.fetchAssetBytes(assetId, category, 'preview');
+    return this.fetchAssetBytes(assetId, category, 'preview', signal);
   }
 
   async setTypography(

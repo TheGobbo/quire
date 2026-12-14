@@ -662,7 +662,11 @@ export interface QuireClient {
   exportBookAssetsZip(): Promise<Uint8Array>;
   getAssetBytes(assetId: string, category?: 'initials' | 'ornaments' | 'pages'): Promise<AssetBinary>;
   /** A blocked preview leaves the original available through getAssetBytes. */
-  getAssetPreview(assetId: string, category?: 'initials' | 'ornaments' | 'pages'): Promise<AssetBinary | null>;
+  getAssetPreview(
+    assetId: string,
+    category?: 'initials' | 'ornaments' | 'pages',
+    signal?: AbortSignal,
+  ): Promise<AssetBinary | null>;
   getCompiledPdf?(volumeId: number): Promise<Uint8Array>;
   setMemoryProfile?(profile: MemoryProfile): Promise<void>;
   setMaxCompilePagesOverride?(maxPages: number | null): Promise<void>;

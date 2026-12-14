@@ -157,7 +157,7 @@ describe('useAssetObjectUrl lifecycle', () => {
     await flushMicrotasks();
     ctrl.sync({ getAssetPreview }, 'plate', 'pages', 1);
     await flushMicrotasks();
-    expect(getAssetPreview).toHaveBeenLastCalledWith('plate', 'pages');
+    expect(getAssetPreview).toHaveBeenLastCalledWith('plate', 'pages', expect.any(AbortSignal));
     expect(createdUrls).toEqual(['blob:test-asset-1']);
     expect(ctrl.getUrl('plate', 'pages')).toBeNull();
     expect(onChange).toHaveBeenLastCalledWith(null);
@@ -180,7 +180,7 @@ describe('useAssetObjectUrl lifecycle', () => {
     });
 
     ctrl.sync(client, 'img-a', undefined, 0);
-    expect(getAssetPreview).toHaveBeenCalledWith('img-a', undefined);
+    expect(getAssetPreview).toHaveBeenCalledWith('img-a', undefined, expect.any(AbortSignal));
     fetchA.resolve(makeBinary(1));
     await flushMicrotasks();
     expect(ctrl.getUrl('img-a', undefined)).toBe('blob:test-asset-1');
@@ -222,6 +222,9 @@ describe('useAssetObjectUrl lifecycle', () => {
     ctrl.sync(client, 'orn-1', 'ornaments', 0);
     ctrl.sync(client, 'orn-1', 'ornaments', 1);
 
+    expect(getAssetPreview.mock.calls[0][2]?.aborted).toBe(true);
+    expect(getAssetPreview.mock.calls[1][2]?.aborted).toBe(false);
+
     // Resolving the superseded request must not allocate an object URL.
     staleFetch.resolve(makeBinary(1));
     await flushMicrotasks();
@@ -235,6 +238,7 @@ describe('useAssetObjectUrl lifecycle', () => {
     // Starting another request and unmounting before it resolves must not create any URL.
     ctrl.sync(client, 'orn-2', 'ornaments', 0);
     ctrl.dispose();
+    expect(getAssetPreview.mock.calls[2][2]?.aborted).toBe(true);
     unmountedFetch.resolve(makeBinary(3));
     await flushMicrotasks();
 
