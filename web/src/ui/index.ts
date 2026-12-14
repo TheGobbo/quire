@@ -76,6 +76,7 @@ export {
   PREVIEW_SPINNER_DELAY_MS,
   QPendingSpinner,
   QPreviewStage,
+  QPreviewError,
   type QPendingSpinnerProps,
   type QPreviewStageProps,
   type QPreviewStageViewSwitch,

@@ -13,6 +13,7 @@ import {
   QOptionsSheet,
   QBusyCard,
   QPreviewStage,
+  QPreviewError,
   QSectionHeading,
   QSegmentedControl,
   QSheet,
@@ -53,6 +54,7 @@ const OPTIONS_DEMO_DEFAULTS: OptionsDemoValues = {
 export function SharedKitSection() {
   const [stageTab, setStageTab] = useState<StageTab>('chapter');
   const [stagePending, setStagePending] = useState(false);
+  const [stageError, setStageError] = useState(false);
   const [stageExtra, setStageExtra] = useState(true);
   const [labelSeg, setLabelSeg] = useState<'a' | 'b' | 'c'>('a');
   const [sectionOpen, setSectionOpen] = useState(true);
@@ -312,6 +314,9 @@ export function SharedKitSection() {
             <QBadge tone="neutral" testId="ks-dry-run-state">
               {dryRun.data ? `v${dryRun.stateVersion}` : 'idle'}
             </QBadge>
+            <QButton variant="secondary" size="xs" onClick={() => setStageError(true)}>
+              Simulate failed preview
+            </QButton>
           </div>
 
           <QPreviewStage
@@ -353,9 +358,13 @@ export function SharedKitSection() {
               </span>
             }
           >
-            <div style={{ padding: '24px 20px', textAlign: 'center', color: 'var(--q-paper-ink)' }}>
-              Fixed-height stage body ({stageTab}). Uniform cream paper on lit bench; contrast stays 100% while pending.
-            </div>
+            {stageError ? (
+              <QPreviewError message="Preview unavailable" retryLabel="Refresh" onRetry={() => setStageError(false)} />
+            ) : (
+              <div style={{ padding: '24px 20px', textAlign: 'center', color: 'var(--q-paper-ink)' }}>
+                Fixed-height stage body ({stageTab}). Uniform cream paper on lit bench; contrast stays 100% while pending.
+              </div>
+            )}
           </QPreviewStage>
           <QBusyCard label="Loading chapters…" />
         </div>

@@ -22,6 +22,109 @@ async function raiseImageTooLargeNotice(page: Page): Promise<void> {
   });
 }
 
+// Intercept one real browser-engine request, leaving all other worker traffic untouched.
+type HeldPageWrite = Window & { releasePageWrite?: () => Promise<void> };
+
+async function interceptBookPageRequest(page: Page, kind: 'page' | 'impact' | 'frame') {
+  await page.evaluate((kind) => {
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (this: Worker, ...args: unknown[]) {
+      const msg = args[0] as {
+        id: number;
+        method: string;
+        args: Array<{
+          preview_chapter?: { page_kind?: string };
+          set_typography?: { dry_run?: boolean; patch?: { title_page_framing?: unknown } };
+        }>;
+      };
+      const cmd = msg.method === 'command' ? msg.args[0] : null;
+      const match = kind === 'page' ? cmd?.preview_chapter?.page_kind === 'end_page'
+        : kind === 'impact' ? cmd?.set_typography?.dry_run
+        : cmd?.set_typography?.patch?.title_page_framing;
+      const send = () => post.apply(this, args as Parameters<Worker['postMessage']>);
+      if (!match) return send();
+      Worker.prototype.postMessage = post;
+      if (kind === 'frame') {
+        (window as HeldPageWrite).releasePageWrite = () => new Promise<void>((resolve) => {
+          const onReply = (event: MessageEvent) => {
+            if (event.data.id !== msg.id) return;
+            this.removeEventListener('message', onReply);
+            resolve();
+          };
+          this.addEventListener('message', onReply);
+          send();
+        });
+      } else {
+        queueMicrotask(() => this.dispatchEvent(new MessageEvent('message', {
+          data: { id: msg.id, ok: false, error: 'Preview refused', errorCode: 'internal' },
+        })));
+      }
+    };
+  }, kind);
+}
+
+test('Book Pages shows only the requested preview and keeps newer artwork steps through late replies', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== 'browser-wasm', 'Controls worker delivery in the browser runtime');
+  await openStudio(page);
+  const title = 'Page revisions';
+  await importEpubFromWelcome(page, 'pages.epub', buildSampleEpub({ title }), title);
+  await page.getByTestId('ribbon-tab-typeset').click();
+  await page.getByTestId('btn-more-typeset-options').click();
+  await openOptionsSection(page, 'pages');
+  await page.getByTestId('book-options-customize-pages').click();
+  const image = page.getByTestId('book-pages-stage-paper').locator('img');
+  await expect(image).toBeVisible();
+  const titleImage = await image.getAttribute('src');
+  await interceptBookPageRequest(page, 'page');
+  await page.getByTestId('book-pages-card-end').click();
+  const error = page.getByTestId('book-pages-preview-error');
+  await expect(error.getByRole('alert')).toBeVisible();
+  await expect(image).toHaveCount(0);
+  await error.getByRole('button').click();
+  await expect(image).toBeVisible();
+  await expect(image).not.toHaveAttribute('src', titleImage!);
+
+  await page.getByTestId('book-pages-add-btn').click();
+  const impact = page.getByTestId('book-pages-add-impact');
+  await expect(impact).toContainText(/\d/);
+  await interceptBookPageRequest(page, 'impact');
+  await page.getByTestId('book-pages-add-kind-epigraph').click();
+  await expect(impact.getByRole('alert')).toBeVisible();
+  await expect(impact).not.toContainText(/\d/);
+  await page.getByTestId('book-pages-add-popover').getByRole('button', { name: 'Cancel' }).click();
+
+  await page.getByTestId('book-pages-card-title').click();
+  await page.getByTestId('page-design-file-input').setInputFiles({
+    name: 'page.png', mimeType: 'image/png', buffer: buildSamplePng(800, 400),
+  });
+  const frame = page.getByTestId('book-pages-artwork-frame');
+  await expect(frame).toBeVisible();
+  await interceptBookPageRequest(page, 'frame');
+  await frame.press('=');
+  await page.waitForFunction(() => Boolean((window as HeldPageWrite).releasePageWrite));
+  // Freeze the second step's debounce so its own save cannot conceal a stale reply.
+  await page.clock.install();
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 100);
+  await frame.press('=');
+  const zoom = page.getByTestId('page-design-scale-input');
+  await expect(zoom).toHaveValue('102');
+  const width = (await frame.boundingBox())!.width;
+  await page.evaluate(() => (window as HeldPageWrite).releasePageWrite!());
+  await page.clock.runFor(64);
+  expect(await zoom.inputValue()).toBe('102');
+  expect((await frame.boundingBox())!.width).toBe(width);
+
+  // Opening another page before the debounce expires must save the step on its original artwork.
+  await page.getByTestId('book-pages-add-btn').click();
+  await page.getByTestId('book-pages-add-confirm').click();
+  await expect(page.getByTestId('page-design-added-text')).toBeVisible();
+  await page.clock.runFor(350);
+  await page.clock.resume();
+  await page.getByTestId('book-pages-card-title').click();
+  await page.getByTestId('book-pages-tab-artwork').click();
+  await expect(zoom).toHaveValue('102');
+});
+
 test.describe('Image framing, rotation, alignment, and full-page artwork fit', () => {
   test('Customize Book Pages frames wide artwork with Fit/Fill/Margins, rotation, scale, and live DPI', async ({
     page,

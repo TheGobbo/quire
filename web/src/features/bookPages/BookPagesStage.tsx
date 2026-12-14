@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { humanizeError } from '@/client/humanizeError';
 import type {
   AddedPage,
   BookPageEntry,
@@ -16,7 +17,7 @@ import {
 import { useAssetObjectUrl } from '@/features/useAssetObjectUrl';
 import { type Translate, useI18n } from '@/i18n';
 import { type PageDesignTarget, useStudioShallow } from '@/state/studioStore';
-import { useDragFrame, useMediaQuery, useSingleFlightDryRun } from '@/ui';
+import { QPreviewError, useDragFrame, useMediaQuery, useSingleFlightDryRun } from '@/ui';
 import {
   type BookPagesTab,
   type BookPagesView,
@@ -25,6 +26,12 @@ import {
   targetToRailId,
 } from './bookPagesModel';
 import styles from './BookPages.module.css';
+
+interface PageRender {
+  page: string;
+  signature: string;
+  svg: string | null;
+}
 
 type CornerId = 'nw' | 'ne' | 'se' | 'sw';
 const CORNERS: readonly { id: CornerId; cursor: string }[] = [
@@ -150,17 +157,18 @@ export function BookPagesStage({
 }: BookPagesStageProps) {
   const { t } = useI18n();
   const isCoarse = useMediaQuery('(pointer: coarse)');
-  const { client, activeVolumeId, projectGen } = useStudioShallow((s) => ({
+  const { client, activeVolumeId, projectGen, typographyPending } = useStudioShallow((s) => ({
     client: s.client,
     activeVolumeId: s.activeVolumeId,
     projectGen: s.projectGen,
+    typographyPending: s.typographyPending,
   }));
 
   const [stageRef, stageSize] = useElementSize();
   const [loadedSize, setLoadedSize] = useState<{ url: string; w: number; h: number } | null>(null);
   const [refusedBound, setRefusedBound] = useState(false);
   const paperElRef = useRef<HTMLDivElement | null>(null);
-  const [svgCache, setSvgCache] = useState<Record<string, string>>({});
+  const [svgCache, setSvgCache] = useState<Record<string, PageRender>>({});
 
   const isBlankLeaf = activeAddedPage?.kind === 'blank_leaf' && !assetId;
   const pageOff = activeEntry ? !activeEntry.enabled || Boolean(activeEntry.inactive_reason) : false;
@@ -169,47 +177,50 @@ export function BookPagesStage({
   const assetCategory = assetId && !bookImageIds.has(assetId) ? ('pages' as const) : undefined;
   const artworkUrl = useAssetObjectUrl(assetId, assetCategory, rev);
 
-  // Core Typst single-page SVG preview (when no artwork and not a blank leaf)
-  const pageCacheKey = `${projectGen}:${activeVolumeId}:${targetToRailId(activeTarget)}:${renderSignature}`;
-  const svgRunner = useSingleFlightDryRun<{ key: string; target: PageDesignTarget }, string | null>({
+  // A page can keep its own last image while it refreshes, never a neighbour's.
+  // The engine reads saved settings, so skip the intermediate optimistic revision.
+  const page = `${projectGen}:${activeVolumeId}:${targetToRailId(activeTarget)}`;
+  const wantsSvg = !assetId && !isBlankLeaf;
+  const { data, run, reset, error, pending } = useSingleFlightDryRun<PageDesignTarget, PageRender | null>({
     generation: projectGen,
-    execute: async ({ key, target }) => {
+    execute: async (target) => {
       if (!client) return null;
-      const pageKind = targetToPreviewPageKind(target);
-      const nodeId = target.kind === 'divider_page' ? target.nodeId : undefined;
-      const addedPageId = target.kind === 'added_page' ? target.id : undefined;
       const preview = await client.previewChapterSvg(
         activeVolumeId,
-        nodeId,
+        target.kind === 'divider_page' ? target.nodeId : undefined,
         1,
         0,
         true,
-        pageKind,
-        addedPageId,
+        targetToPreviewPageKind(target),
+        target.kind === 'added_page' ? target.id : undefined,
       );
-      const svg = preview.svgs?.[0] ?? null;
-      if (svg) {
-        setSvgCache((prev) => ({ ...prev, [key]: svg }));
-      }
-      return svg;
+      return { page, signature: renderSignature, svg: preview.svgs?.[0] ?? null };
     },
   });
 
+  // Cache only accepted replies and replace the previous revision of the same page.
+  if (data && svgCache[data.page] !== data) {
+    setSvgCache({ ...svgCache, [data.page]: data });
+  }
+  const cached = svgCache[page];
+  const current = cached?.signature === renderSignature;
+  const waiting = wantsSvg && !current && typographyPending;
   useEffect(() => {
-    onPendingChange?.(svgRunner.pending);
-  }, [onPendingChange, svgRunner.pending]);
-
-  const cachedSvg = svgCache[pageCacheKey] ?? svgRunner.data ?? null;
-
-  useEffect(() => {
-    if (assetId || isBlankLeaf) {
-      svgRunner.cancel();
+    if (!wantsSvg || current || waiting) {
+      reset();
       return;
     }
-    if (pageCacheKey in svgCache) return;
-    svgRunner.run({ key: pageCacheKey, target: activeTarget });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pageCacheKey, assetId, isBlankLeaf]);
+    run(activeTarget);
+  }, [page, renderSignature, activeTarget, wantsSvg, current, waiting, run, reset]);
+
+  useEffect(() => {
+    onPendingChange?.(pending || waiting);
+  }, [onPendingChange, pending, waiting]);
+
+  const previewError = wantsSvg && !current && !pending && !waiting && error != null
+    ? humanizeError(error, t).message
+    : null;
+  const cachedSvg = cached?.svg;
 
   // Fixed paper scale from stage size (adapts cleanly to compact phone figure height).
   const trimW = Math.max(40, layout.trim_width_mm);
@@ -536,7 +547,14 @@ export function BookPagesStage({
       className={styles.stageInner}
       style={{ padding: padPx }}
     >
-      {view === 'page' ? (
+      {previewError ? (
+        <QPreviewError
+          testId="book-pages-preview-error"
+          message={previewError}
+          retryLabel={t('common.refresh')}
+          onRetry={() => run(activeTarget)}
+        />
+      ) : view === 'page' ? (
         <div className={styles.singlePageWrap}>{renderPaperContent()}</div>
       ) : (
         <div className={styles.spreadWrap} data-testid="book-pages-spread-view">

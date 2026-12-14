@@ -428,6 +428,20 @@
 }
 
 /* Shared fixed-height preview stage (QPreviewStage) */
+.previewError {
+  display: grid;
+  justify-items: center;
+  gap: var(--q-space-2);
+  max-height: 100%;
+  max-width: 100%;
+  padding: var(--q-space-2);
+  overflow: auto;
+  font-size: var(--q-text-sm);
+  text-align: center;
+  overflow-wrap: anywhere;
+  color: var(--q-danger);
+}
+
 .previewPane {
   display: flex;
   flex-direction: column;

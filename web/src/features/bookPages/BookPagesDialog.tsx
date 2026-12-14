@@ -65,6 +65,7 @@ export function BookPagesDialog() {
   const isPhone = usePhoneLayout();
   const {
     structure,
+    projectGen,
     activeVolumeId,
     volumeSettings,
     diagnostics,
@@ -83,6 +84,7 @@ export function BookPagesDialog() {
     pushToast,
   } = useStudioShallow((s) => ({
     structure: s.structure,
+    projectGen: s.projectGen,
     activeVolumeId: s.activeVolumeId,
     volumeSettings: s.volumeSettings,
     diagnostics: s.diagnostics,
@@ -124,6 +126,8 @@ export function BookPagesDialog() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const framingTimerRef = useRef<number | null>(null);
   const pendingFramingRef = useRef<Partial<PageArtworkFraming>>({});
+  const framingRevision = useRef(0);
+  const framingSave = useRef<Promise<boolean> | null>(null);
   const textDraftOverrideRef = useRef<Partial<BookPagesTextDrafts> | null>(null);
   const textCommitInFlightRef = useRef<Promise<boolean> | null>(null);
   const titleInputRef = useRef<HTMLInputElement | null>(null);
@@ -212,13 +216,13 @@ export function BookPagesDialog() {
       }
       const pending = pendingFramingRef.current;
       pendingFramingRef.current = {};
+      const state = storeApi.getState();
+      if (state.projectGen !== projectGen || state.activeVolumeId !== activeVolumeId) return;
       if (layoutRef.current && Object.keys(pending).length > 0) {
-        void storeApi
-          .getState()
-          .updateTypography(framingPatchForTarget(layoutRef.current, activeTargetRef.current, pending));
+        void state.updateTypography(framingPatchForTarget(layoutRef.current, activeTargetRef.current, pending));
       }
     };
-  }, [storeApi]);
+  }, [storeApi, projectGen, activeVolumeId]);
 
   const bookPages = useMemo<BookPageEntry[]>(
     () => volumeSettings?.book_pages ?? [],
@@ -285,24 +289,42 @@ export function BookPagesDialog() {
     );
   }, [currentAssetId, volumeSettings, activeTarget]);
 
-  const flushFraming = useCallback(async (): Promise<boolean> => {
-    if (!layout) return true;
+  // Added-page edits replace the whole list. Read it after any prior text or artwork save.
+  const currentLayout = useCallback(() => {
+    const state = storeApi.getState();
+    if (state.projectGen !== projectGen || state.activeVolumeId !== activeVolumeId) return null;
+    const target = selectPageDesignTarget(state);
+    if (!target || targetToRailId(target) !== activeRailId) return null;
+    return state.volumeSettings?.layout ?? null;
+  }, [activeRailId, activeVolumeId, projectGen, storeApi]);
+
+  // The stage can move again while a write is in flight. Only its own revision can
+  // clear a draft or restore a rejected patch, including when the user changes pages.
+  const saveFraming = useCallback((patch: Partial<PageArtworkFraming> = {}): Promise<boolean> => {
     if (framingTimerRef.current !== null) {
       window.clearTimeout(framingTimerRef.current);
       framingTimerRef.current = null;
     }
-    const pending = pendingFramingRef.current;
+    const pending = { ...pendingFramingRef.current, ...patch };
+    if (Object.keys(pending).length === 0) return framingSave.current ?? Promise.resolve(true);
+    const latestLayout = currentLayout();
+    if (!latestLayout) return Promise.resolve(false);
     pendingFramingRef.current = {};
-    if (Object.keys(pending).length > 0) {
-      const ok = await updateTypography(framingPatchForTarget(layout, activeTarget, pending));
-      if (!ok) {
-        pendingFramingRef.current = { ...pending, ...pendingFramingRef.current };
-        return false;
+    const revision = ++framingRevision.current;
+    const save = updateTypography(framingPatchForTarget(latestLayout, activeTarget, pending)).then((ok) => {
+      if (framingSave.current === save) framingSave.current = null;
+      if (revision !== framingRevision.current || !currentLayout()) return false;
+      if (ok) {
+        setFramingDraft(null);
+      } else {
+        pendingFramingRef.current = pending;
+        setFramingDraft((prev) => ({ ...prev, ...pending }));
       }
-      setFramingDraft(null);
-    }
-    return true;
-  }, [layout, activeTarget, updateTypography]);
+      return ok;
+    });
+    framingSave.current = save;
+    return save;
+  }, [activeTarget, currentLayout, updateTypography]);
 
   const commitText = useCallback(async (): Promise<boolean> => {
     if (textCommitInFlightRef.current) {
@@ -480,22 +502,22 @@ export function BookPagesDialog() {
       if (targetToRailId(next) === activeRailId) return;
       const ok = await commitText();
       if (!ok) return;
-      const framingOk = await flushFraming();
+      const framingOk = await saveFraming();
       if (!framingOk) return;
       retargetPageDesign(next);
     },
-    [activeRailId, commitText, flushFraming, retargetPageDesign],
+    [activeRailId, commitText, saveFraming, retargetPageDesign],
   );
 
   const flushBeforeClose = useCallback(async (): Promise<boolean> => {
     const ok = await commitText();
     if (!ok) return false;
-    const framingOk = await flushFraming();
+    const framingOk = await saveFraming();
     if (!framingOk) return false;
     setAddPopoverOpen(false);
     setPendingRemove(null);
     return true;
-  }, [commitText, flushFraming]);
+  }, [commitText, saveFraming]);
 
   const dismiss = useCallback(
     (opts?: { skipReturnToBookOptions?: boolean }) => setPageDesignTarget(null, opts),
@@ -520,8 +542,10 @@ export function BookPagesDialog() {
   }, [canShowInSpread, activeEntry, flushBeforeClose, dismiss, switchCanvasView, setActiveSpreadPage]);
 
   const confirmRemove = useCallback(async () => {
-    if (!pendingRemove) return;
-    const remaining = addedPages.filter((p) => p.id !== pendingRemove.id);
+    if (!pendingRemove || !(await saveFraming())) return;
+    const latest = currentLayout();
+    if (!latest) return;
+    const remaining = (latest.added_pages ?? []).filter((p) => p.id !== pendingRemove.id);
     const ok = await updateTypography({ added_pages: remaining });
     if (ok) {
       setPendingRemove(null);
@@ -532,7 +556,8 @@ export function BookPagesDialog() {
     }
   }, [
     pendingRemove,
-    addedPages,
+    saveFraming,
+    currentLayout,
     updateTypography,
     retargetPageDesign,
     activeTarget.returnToBookOptions,
@@ -564,9 +589,10 @@ export function BookPagesDialog() {
       setBookOptionsOpen(true);
     },
     onAddPage: async (page) => {
-      const ok = await commitText();
-      if (!ok) return;
-      const nextAdded = [...addedPages, page];
+      if (!(await commitText()) || !(await saveFraming())) return false;
+      const latest = currentLayout();
+      if (!latest) return false;
+      const nextAdded = [...(latest.added_pages ?? []), page];
       const saved = await updateTypography({ added_pages: nextAdded });
       if (saved) {
         setActiveTab('text');
@@ -577,6 +603,7 @@ export function BookPagesDialog() {
           returnToBookOptions: activeTarget.returnToBookOptions,
         });
       }
+      return saved;
     },
     isPhone,
   });
@@ -597,55 +624,28 @@ export function BookPagesDialog() {
 
   if (!volumeSettings || !layout || !bounds) return null;
 
+  const draftFraming = (patch: Partial<PageArtworkFraming>) => {
+    framingRevision.current += 1;
+    setFramingDraft((prev) => ({ ...prev, ...patch }));
+  };
+
   const scheduleFramingPatch = (patch: Partial<PageArtworkFraming>) => {
-    setFramingDraft((prev) => ({ ...(prev ?? {}), ...patch }));
+    draftFraming(patch);
     pendingFramingRef.current = { ...pendingFramingRef.current, ...patch };
     if (framingTimerRef.current !== null) window.clearTimeout(framingTimerRef.current);
-    framingTimerRef.current = window.setTimeout(() => {
-      framingTimerRef.current = null;
-      const toSend = pendingFramingRef.current;
-      pendingFramingRef.current = {};
-      // Read the latest layout: an added page's patch rebuilds `added_pages`, and a toggle made
-      // while the timer ran must not be reverted by the snapshot from when it was scheduled.
-      const latestLayout = layoutRef.current ?? layout;
-      if (Object.keys(toSend).length > 0) {
-        void updateTypography(framingPatchForTarget(latestLayout, activeTarget, toSend)).then(
-          (ok) => {
-            if (ok) {
-              setFramingDraft(null);
-            } else {
-              pendingFramingRef.current = { ...toSend, ...pendingFramingRef.current };
-            }
-          },
-        );
-      }
-    }, FRAMING_DEBOUNCE_MS);
+    framingTimerRef.current = window.setTimeout(() => void saveFraming(), FRAMING_DEBOUNCE_MS);
   };
 
   const commitFramingImmediate = (patch: Partial<PageArtworkFraming>) => {
-    if (framingTimerRef.current !== null) {
-      window.clearTimeout(framingTimerRef.current);
-      framingTimerRef.current = null;
-    }
-    const merged = { ...pendingFramingRef.current, ...patch };
-    pendingFramingRef.current = {};
     setFrameBoundHit(null);
-    void updateTypography(framingPatchForTarget(layout, activeTarget, merged)).then((ok) => {
-      if (ok) {
-        setFramingDraft(null);
-      } else {
-        pendingFramingRef.current = { ...merged, ...pendingFramingRef.current };
-        setFramingDraft((prev) => ({ ...(prev ?? {}), ...merged }));
-      }
-    });
+    void saveFraming(patch);
   };
 
   const assignArtwork = async (assetId: string | null, forceReset = false) => {
-    if (framingTimerRef.current !== null) {
-      window.clearTimeout(framingTimerRef.current);
-      framingTimerRef.current = null;
-      pendingFramingRef.current = {};
-    }
+    if (framingTimerRef.current !== null) window.clearTimeout(framingTimerRef.current);
+    framingTimerRef.current = null;
+    framingRevision.current += 1;
+    pendingFramingRef.current = {};
     setFramingDraft(null);
     const resetFraming = assetId !== null && (forceReset || assetId !== currentAssetId);
     await updateTypography(
@@ -972,7 +972,7 @@ export function BookPagesDialog() {
                 renderSignature={renderSignature}
                 onPendingChange={setStagePending}
                 onDraftFraming={(next, boundHit) => {
-                  setFramingDraft((prev) => ({ ...(prev ?? {}), ...next }));
+                  draftFraming(next);
                   if (boundHit !== undefined) setFrameBoundHit(boundHit);
                 }}
                 onCommitFraming={(next) => commitFramingImmediate(next)}
