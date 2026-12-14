@@ -668,6 +668,107 @@ fn head_texts(p: &Printed, layout: &LayoutSpec) -> Vec<String> {
     out
 }
 
+#[test]
+fn same_page_chapter_ranges_and_running_heads_follow_the_printed_breaks() {
+    use quire_core::model::{ChapterStart, PageNumberPosition};
+
+    let Some(fonts) = common::load_test_font() else {
+        return;
+    };
+    let chapters = (1..=24)
+        .map(|id| {
+            let mut ch = chapter(
+                id,
+                &format!("Section {id}"),
+                if id % 6 == 0 { 9 } else { 0 },
+            );
+            ch.blocks
+                .push(Block::paragraph(vec![Inline::Text(format!("End{id}"))]));
+            ch
+        })
+        .collect();
+    let work = work_of(vec![part(100, "Book One", chapters)], AssetStore::default());
+    let mut book = Project::from_work(work.clone()).volumes[0].clone();
+    book.layout.chapter_start = ChapterStart::SamePage;
+    book.layout.running_headers = true;
+    book.layout.running_head_recto = RunningHeadRecto::PartAndChapter;
+    book.layout.page_number_position = PageNumberPosition::TopOuter;
+    book.toc.enabled = true;
+    let library = new_library();
+    for (style, label) in [
+        (ChapterHeadingStyle::Centered, ChapterLabelMode::None),
+        (
+            ChapterHeadingStyle::Ornamental,
+            ChapterLabelMode::LabeledRoman,
+        ),
+    ] {
+        book.layout.chapter_heading_style = style;
+        book.layout.chapter_label_mode = label;
+        let (doc, diag, _) = compile_document_with_library(
+            &work,
+            &book,
+            &fonts,
+            &library,
+            &AssetStore::default(),
+            &BTreeMap::new(),
+            &book.imposition,
+        )
+        .expect("compile");
+        let p = printed(&doc);
+        let heads = p.heads(&book.layout);
+        let mut previous_end = 0;
+        let mut fresh = 0;
+        let mut shared = 0;
+        for ch in &diag.chapters {
+            let start = p.find(&ch.title, book.layout.chapter_title_size_pt).page + 1;
+            let end = p
+                .find(&format!("End{}", ch.node_id.0), book.layout.font_size_pt)
+                .page
+                + 1;
+            assert_eq!(
+                (ch.start_page, ch.end_page),
+                (start, end),
+                "{style:?}: {ch:?}"
+            );
+            assert!(ch.trailing_lines > 0, "{style:?}: {ch:?}");
+            if start > previous_end {
+                fresh += 1;
+                assert!(
+                    !heads.iter().any(|r| r.page + 1 == start),
+                    "running head over {ch:?}"
+                );
+                let bottom = (book.layout.trim_height_mm - book.layout.margin_bottom_mm) * MM;
+                assert!(
+                    p.runs.iter().any(|r| r.page + 1 == start
+                        && r.y > bottom
+                        && r.text == start.to_string()),
+                    "opening folio missing for {ch:?}"
+                );
+            } else {
+                shared += 1;
+            }
+            for page in start + 1..=end {
+                let expected = if page % 2 == 0 {
+                    &book.title
+                } else {
+                    &ch.title
+                };
+                assert!(
+                    heads
+                        .iter()
+                        .any(|r| r.page + 1 == page && r.text.contains(expected)),
+                    "missing continuation head on {page} for {ch:?}"
+                );
+            }
+            previous_end = end;
+        }
+        assert!(
+            fresh > 1 && shared > 0,
+            "exercise both flowing and page-top headings"
+        );
+    }
+}
+
 /// The recto head names the chapter, the part and chapter, or the book; the verso always names
 /// the book; and size, case, slant, and tracking follow the layout.
 #[test]

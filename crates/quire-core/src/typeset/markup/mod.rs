@@ -403,21 +403,13 @@ pub(crate) fn generate_typst_source_with_options(
     let _ = writeln!(
         out,
         r#"#set document(title: "{title}")
-// Binary-search helpers over document-ordered, comemo-cached `query(<label>)` arrays
-// (eliminating per-page `.before(here())` / `.after(here())` cache misses in chapter-dense books).
-#let quire-has-on-page(items, target) = {{
-  let lo = 0
-  let hi = items.len()
-  while lo < hi {{
-    let mid = calc.quo(lo + hi, 2)
-    let mp = items.at(mid).location().page()
-    if mp == target {{ return true }}
-    if mp < target {{ lo = mid + 1 }} else {{ hi = mid }}
-  }}
-  false
-}}
+// Cache the query by selector. Passing an entire chapter array into a
+// page-specific function makes Typst hash every entry for every page.
+#let quire-items(sel) = query(sel)
 
-#let quire-last-before-page(items, target) = {{
+// Last item before this page and first item on or after it, in document order.
+#let quire-page-boundary(sel, target) = {{
+  let items = quire-items(sel)
   let lo = 0
   let hi = items.len()
   while lo < hi {{
@@ -428,18 +420,21 @@ pub(crate) fn generate_typst_source_with_options(
       hi = mid
     }}
   }}
-  lo - 1
+  let previous = if lo > 0 {{ items.at(lo - 1) }}
+  (previous, items.at(lo, default: none))
+}}
+
+#let quire-first-on-page(sel, target) = {{
+  let (_, first) = quire-page-boundary(sel, target)
+  if first != none and first.location().page() == target {{ first }}
 }}
 
 // Helper: returns true strictly on empty verso pages inserted by `#pagebreak(to: "odd")`.
 #let quire-is-blank-page(target) = {{
-  let items = query(<quire-bg>)
-  let idx = quire-last-before-page(items, target)
+  let (previous, next) = quire-page-boundary(<quire-bg>, target)
   (
-    idx >= 0
-    and items.at(idx).value == "start"
-    and idx + 1 < items.len()
-    and items.at(idx + 1).location().page() > target
+    previous != none and previous.value == "start"
+    and next != none and next.location().page() > target
   )
 }}
 
@@ -454,15 +449,20 @@ pub(crate) fn generate_typst_source_with_options(
   )
 }}
 
-#let quire-is-plate-page(target) = quire-has-on-page(query(<quire-plate>), target)
+#let quire-is-plate-page(target) = quire-first-on-page(<quire-plate>, target) != none
 
-#let quire-is-title-page(target) = quire-has-on-page(query(<quire-title-page>), target)
+#let quire-is-title-page(target) = quire-first-on-page(<quire-title-page>, target) != none
 
-#let quire-is-added-page(target) = quire-has-on-page(query(<quire-added-page>), target)
+#let quire-is-added-page(target) = quire-first-on-page(<quire-added-page>, target) != none
 
-#let quire-is-divider-page(target) = quire-has-on-page(query(<quire-divider-page>), target)
+#let quire-is-divider-page(target) = quire-first-on-page(<quire-divider-page>, target) != none
 
-#let quire-is-chapter-open-page(target) = quire-has-on-page(query(<quire-chapter-top>), target)
+// A flowing heading may move to the top of a new page. If a previous chapter
+// continues above it, that chapter's end marker comes first on this page.
+#let quire-is-chapter-open-page(target) = {{
+  let first = quire-first-on-page(<quire-marker>, target)
+  first != none and first.value.kind in ("chapter-start", "contents-page")
+}}
 
 #let quire-is-part-intro-page(target) = {{
   let starts = query(<quire-part-intro-start>)
@@ -813,7 +813,6 @@ pub(crate) fn generate_typst_source_with_options(
             emit_recto_break(&mut out);
         }
         out.push_str("#metadata(true) <quire-toc-start>\n");
-        out.push_str("#metadata(true) <quire-chapter-top>\n");
         let _ = writeln!(
             out,
             "#metadata((kind: \"contents-page\", title: \"{}\")) <quire-marker>",
@@ -1025,7 +1024,6 @@ pub(super) fn emit_divider_page(
         emit_recto_break(out);
     }
     out.push_str("#metadata(true) <quire-divider-page>\n");
-    out.push_str("#metadata(true) <quire-chapter-top>\n");
     out.push_str(page_prelude);
     let _ = writeln!(
         out,
@@ -1082,7 +1080,6 @@ pub(super) fn emit_added_page(
         }
     }
     out.push_str("#metadata(true) <quire-added-page>\n");
-    out.push_str("#metadata(true) <quire-chapter-top>\n");
     let _ = writeln!(
         out,
         "#metadata((kind: \"added-page\", added_id: \"{}\", title: \"{}\")) <quire-marker>",
@@ -1266,7 +1263,6 @@ pub(super) fn emit_end_page(
     let end_title = resolved.title;
     let end_sub = resolved.subtitle;
     out.push_str("#metadata(true) <quire-divider-page>\n");
-    out.push_str("#metadata(true) <quire-chapter-top>\n");
     let _ = writeln!(
         out,
         "#metadata((kind: \"end-page\", title: \"{}\")) <quire-marker>",
@@ -1448,17 +1444,13 @@ fn build_header_snippet(
     let recto_title = match l.running_head_recto {
         RunningHeadRecto::Book => format!("let title = [{right_txt}]"),
         RunningHeadRecto::Chapter => format!(
-            "let ch = query(selector(<quire-chapter-heading>).or(selector(<quire-chapter-heading-flow>)))
-      let ci = quire-last-before-page(ch, pg)
-      let title = if ci >= 0 {{ ch.at(ci).body }} else {{ [{right_txt}] }}"
+            "let (ch, _) = quire-page-boundary(selector(<quire-chapter-heading>).or(selector(<quire-chapter-heading-flow>)), pg)
+      let title = if ch != none {{ ch.body }} else {{ [{right_txt}] }}"
         ),
         RunningHeadRecto::PartAndChapter => format!(
-            "let ch = query(selector(<quire-chapter-heading>).or(selector(<quire-chapter-heading-flow>)))
-      let ci = quire-last-before-page(ch, pg)
-      let parts = query(<{PART_TITLE_LABEL}>)
-      let pi = quire-last-before-page(parts, pg)
-      let part = if pi >= 0 {{ parts.at(pi).value }} else {{ none }}
-      let title = if ci < 0 {{ [{right_txt}] }} else if part == none {{ ch.at(ci).body }} else {{ [#part · #ch.at(ci).body] }}"
+            "let (ch, _) = quire-page-boundary(selector(<quire-chapter-heading>).or(selector(<quire-chapter-heading-flow>)), pg)
+      let (part, _) = quire-page-boundary(<{PART_TITLE_LABEL}>, pg)
+      let title = if ch == none {{ [{right_txt}] }} else if part == none or part.value == none {{ ch.body }} else {{ [#part.value · #ch.body] }}"
         ),
     };
     let suppress_part_intro_guard = if l.running_head_recto == RunningHeadRecto::PartAndChapter {
@@ -1777,34 +1769,31 @@ fn emit_chapter(
             if after_preceding_content {
                 emit_recto_break(out);
             }
-            out.push_str("#metadata(true) <quire-chapter-top>\n");
             true
         }
         ChapterStart::NextPage => {
             if after_preceding_content {
                 out.push_str("#pagebreak(weak: true)\n");
             }
-            out.push_str("#metadata(true) <quire-chapter-top>\n");
             true
         }
         ChapterStart::SamePage => {
             if after_preceding_content && !same_page_continuation {
                 emit_recto_break(out);
-                out.push_str("#metadata(true) <quire-chapter-top>\n");
                 true
             } else if same_page_continuation && prev_ended_with_plate {
                 out.push_str("#pagebreak(weak: true)\n");
-                out.push_str("#metadata(true) <quire-chapter-top>\n");
                 true
             } else if same_page_continuation {
+                // Typst attaches pending metadata to the next frame. Anchor the preceding
+                // chapter and part-intro ends here before a sticky heading can move them.
                 let _ = writeln!(
                     out,
-                    "#v({:.2}mm, weak: true)",
+                    "#place[]\n#v({:.2}mm, weak: true)",
                     effective_chapter_break_space_mm(layout)
                 );
                 false
             } else {
-                out.push_str("#metadata(true) <quire-chapter-top>\n");
                 true
             }
         }
