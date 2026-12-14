@@ -1,6 +1,7 @@
 import { expect, type Page, test } from './test';
 import { buildSampleEpub, buildSamplePdf } from './fixtures';
 import {
+  dismissVisibleNotices,
   expectBackLayerReleased,
   importEpubFromWelcome,
   importPdfFromWelcome,
@@ -629,13 +630,7 @@ test.describe('Style & Imposition Presets and Staged Replace Manuscript Source',
         await page.getByTestId(`toggle-exclude-${nodeId}`).click();
         await expect(page.getByTestId(`excluded-badge-${nodeId}`)).toBeVisible();
       }
-      // Clear transient exclusion toasts before auditing the scrolling modal on phone viewports.
-      const dismissToast = page.locator('[data-testid="toast-stack"] button').last();
-      for (let i = 0; i < 6; i++) {
-        if (!(await dismissToast.isVisible().catch(() => false))) break;
-        await dismissToast.click({ timeout: 2_000 }).catch(() => {});
-      }
-      await expect(page.locator('[data-testid="toast-stack"] > *')).toHaveCount(0);
+      await dismissVisibleNotices(page);
 
       await page.getByTestId('ribbon-tab-file').click();
       await page.getByTestId('ribbon-replace-source').click();

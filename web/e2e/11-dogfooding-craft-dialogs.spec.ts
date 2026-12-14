@@ -5,6 +5,7 @@ import { expect, type Page, test } from './test';
 import { buildSampleEpub, buildSamplePdf, buildSamplePng, loadGrandChronicleEpub } from './fixtures';
 import {
   closeTutorialGuide,
+  dismissVisibleNotices,
   importEpubFromWelcome,
   importPdfFromWelcome,
   openOptionsSection,
@@ -796,11 +797,7 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
 
     // 2. Impose Options: sections fit without a scroll cue, Signatures Map round-trip handoff, and 0 ms
     //    edit-to-Escape dirty guard.
-    // Dismiss any transient compile toast before opening the modal so it doesn't sit over the dialog footer.
-    const toastDismiss = page.locator('[data-testid^="toast-"] button');
-    while ((await toastDismiss.count()) > 0) {
-      await toastDismiss.first().click();
-    }
+    await dismissVisibleNotices(page);
     await page.getByTestId('ribbon-tab-impose').click();
     await page.getByTestId('ribbon-impose-options').click();
     const imposeDialog = page.getByTestId('impose-options-dialog');
