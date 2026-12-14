@@ -1015,6 +1015,8 @@ fn build_extreme_glyf_variants(base: &[u8]) -> Vec<(&'static str, Vec<u8>, Strin
     out
 }
 
+const PROBE_COMPLETE: &str = "font render probe completed";
+
 #[test]
 #[ignore]
 fn subprocess_render_probe() {
@@ -1079,6 +1081,7 @@ fn subprocess_render_probe() {
     for (label, bytes, text) in build_extreme_glyf_variants(&base) {
         render_font_svg_and_pdf_without_panic(label, bytes, &text, false);
     }
+    println!("{PROBE_COMPLETE}");
 }
 
 #[test]
@@ -1088,15 +1091,16 @@ fn subprocess_verifies_admitted_and_extreme_fonts_never_abort() {
         .env("QUIRE_FONT_SUBPROCESS_PROBE", "1")
         .args([
             "--exact",
-            "font_safety::subprocess_render_probe",
+            "typography_and_layout::font_safety::subprocess_render_probe",
             "--ignored",
             "--nocapture",
         ])
         .output()
         .expect("spawn font safety subprocess probe");
+    // The test runner also exits successfully when a stale filter matches zero tests.
     assert!(
-        output.status.success(),
-        "font safety subprocess terminated abnormally (status={:?}):\nstdout:\n{}\nstderr:\n{}",
+        output.status.success() && String::from_utf8_lossy(&output.stdout).contains(PROBE_COMPLETE),
+        "font safety subprocess did not finish the render probe (status={:?}):\nstdout:\n{}\nstderr:\n{}",
         output.status,
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr),
