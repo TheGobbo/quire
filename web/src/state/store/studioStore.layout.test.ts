@@ -110,6 +110,9 @@ describe('Impose Options preview edits', () => {
     await vi.waitFor(() => expect(handle.hasPendingPatches()).toBe(false));
     expect(state().volumeSettings?.imposition.creep_mm).toBe(0.2);
     expect(state().hasUnsavedChanges).toBe(true);
+    expect(state().structure).toMatchObject({
+      undo_depth: 1, undo_scope: { affects_text: false }, redo_depth: 0, redo_scope: null,
+    });
     expect(state().lastError).toBe('report unavailable');
     handle.dispose();
   });

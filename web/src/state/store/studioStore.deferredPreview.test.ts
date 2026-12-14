@@ -79,6 +79,95 @@ function gatedPreview(client: QuireClient, gate: Promise<void>): QuireClient['pr
   };
 }
 
+describe('Typeset edits with a visible spread', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it.each(['changed', 'unchanged', 'refused'])(
+    'renders the last confirmed settings before one scan when the final write is %s',
+    async (outcome) => {
+      vi.useFakeTimers();
+      const { handle, store, client } = await openBook();
+      const preview = vi.mocked(client.previewChapterSvg).mockClear();
+      const inspect = vi.mocked(client.inspectStructure).mockClear();
+      await store.getState().exportArchive();
+      const write = vi.mocked(client.setTypography);
+      write.mockImplementationOnce(write.getMockImplementation()!);
+      if (outcome === 'refused') write.mockRejectedValueOnce(new Error('invalid margins'));
+      if (outcome === 'unchanged') write.mockImplementationOnce(() => client.getVolumeSettings(1));
+      const first = store.getState().updateTypography({ font_size_pt: 12 });
+      const last = store.getState().updateTypography({ margin_inner_mm: 22 });
+      expect(await Promise.all([first, last])).toEqual([true, outcome !== 'refused']);
+      await vi.runAllTimersAsync();
+      expect(preview).toHaveBeenCalledTimes(1);
+      expect(inspect).toHaveBeenCalledTimes(1);
+      expect(preview).toHaveBeenCalledBefore(inspect);
+      expect(store.getState().volumeSettings?.layout.font_size_pt).toBe(12);
+      const steps = outcome === 'changed' ? 2 : 1;
+      expect(store.getState().structure?.undo_depth).toBe(steps);
+      for (let step = 0; step < steps; step++) {
+        expect(store.getState().hasUnsavedChanges).toBe(true);
+        await store.getState().undo();
+      }
+      expect(store.getState().hasUnsavedChanges).toBe(false);
+      handle.dispose();
+    },
+  );
+
+  it('uses one final scan when another edit lands during the render', async () => {
+    vi.useFakeTimers();
+    const { handle, store, client } = await openBook();
+    const gate = deferred<void>();
+    const preview = vi.mocked(client.previewChapterSvg).mockClear();
+    const inspect = vi.mocked(client.inspectStructure).mockClear();
+    preview.mockImplementationOnce(gatedPreview(client, gate.promise));
+    const first = store.getState().updateTypography({ font_size_pt: 12 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(preview).toHaveBeenCalledTimes(1);
+    expect(inspect).not.toHaveBeenCalled();
+    const last = store.getState().updateTypography({ font_size_pt: 14 });
+    gate.resolve();
+    expect(await Promise.all([first, last])).toEqual([true, true]);
+    expect(preview).toHaveBeenCalledTimes(2);
+    expect(inspect).toHaveBeenCalledTimes(1);
+    expect(preview.mock.invocationCallOrder.at(-1)).toBeLessThan(inspect.mock.invocationCallOrder[0]);
+    expect(store.getState().volumeSettings?.layout.font_size_pt).toBe(14);
+    handle.dispose();
+  });
+
+  it('drops a pending scan when the project closes during the chapter render', async () => {
+    vi.useFakeTimers();
+    const { handle, store, client } = await openBook();
+    const gate = deferred<void>();
+    const inspect = vi.mocked(client.inspectStructure).mockClear();
+    vi.mocked(client.previewChapterSvg).mockImplementationOnce(gatedPreview(client, gate.promise));
+    const edit = store.getState().updateTypography({ margin_bottom_mm: 24 });
+    await vi.advanceTimersByTimeAsync(0);
+    await store.getState().closeProject();
+    gate.resolve();
+    expect(await edit).toBe(false);
+    expect(inspect).not.toHaveBeenCalled();
+    expect(store.getState().structure).toBeNull();
+    expect(store.getState().chapterPreview).toBeNull();
+    handle.dispose();
+  });
+
+  it('preserves the edit and invalidates compiled pages even when the report cannot refresh', async () => {
+    vi.useFakeTimers();
+    const { handle, store, client } = await openBook();
+    await store.getState().compileActiveVolume();
+    await store.getState().exportArchive();
+    vi.mocked(client.inspectStructure).mockRejectedValueOnce(new Error('report unavailable'));
+    expect(await store.getState().updateTypography({ font_size_pt: 13 })).toBe(true);
+    expect(store.getState().lastError).toBe('report unavailable');
+    expect(store.getState().hasUnsavedChanges).toBe(true);
+    expect(store.getState().diagnostics).toBeNull();
+    expect(store.getState().compiledPdfBytes).toBeNull();
+    handle.dispose();
+  });
+});
+
 describe('deferred preview refresh after a Typeset dialog closes', () => {
   afterEach(() => {
     vi.useRealTimers();
@@ -109,6 +198,69 @@ describe('deferred preview refresh after a Typeset dialog closes', () => {
     gate.resolve();
     await vi.advanceTimersByTimeAsync(0);
     expect(store.getState().busyLabel).toBeNull();
+    handle.dispose();
+  });
+
+  it('leaves the single preview render to Close for a pagination change still in flight', async () => {
+    vi.useFakeTimers();
+    const { handle, store, client } = await openBook();
+    const preview = vi.mocked(client.previewChapterSvg).mockClear();
+    store.getState().setBookOptionsOpen(true);
+    const edit = store.getState().updateTypography({ chapter_top_space_mm: 18 });
+    store.getState().setBookOptionsOpen(false);
+    expect(await edit).toBe(true);
+    await vi.runAllTimersAsync();
+    expect(preview).toHaveBeenCalledTimes(1);
+    handle.dispose();
+  });
+
+  it.each([false, true])(
+    'renders once when Book Options closes during a ribbon write (dialog edit: %s)',
+    async (editDialog) => {
+      vi.useFakeTimers();
+      const { handle, store, client } = await openBook();
+      const preview = vi.mocked(client.previewChapterSvg).mockClear();
+      const gate = deferred<void>();
+      const write = vi.mocked(client.setTypography);
+      const apply = write.getMockImplementation()!;
+      write.mockImplementationOnce(async (...args) => {
+        await gate.promise;
+        return apply(...args);
+      });
+      const ribbon = store.getState().updateTypography({ font_size_pt: 12 });
+      store.getState().setBookOptionsOpen(true);
+      const dialog = editDialog
+        ? store.getState().updateTypography({ chapter_top_space_mm: 18 })
+        : Promise.resolve(true);
+      store.getState().setBookOptionsOpen(false);
+      expect(preview).not.toHaveBeenCalled();
+      gate.resolve();
+      expect(await Promise.all([ribbon, dialog])).toEqual([true, true]);
+      await vi.runAllTimersAsync();
+      expect(preview).toHaveBeenCalledTimes(1);
+      expect(store.getState().previewBusyLabel).toBeNull();
+      handle.dispose();
+    },
+  );
+
+  it('enables Undo when the first dialog edit succeeds but the report fails', async () => {
+    vi.useFakeTimers();
+    const { handle, store, client } = await openBook();
+    await store.getState().exportArchive();
+    expect(store.getState().hasUnsavedChanges).toBe(false);
+    expect(store.getState().structure?.undo_depth).toBe(0);
+    store.getState().setBookOptionsOpen(true);
+    vi.mocked(client.inspectStructure).mockRejectedValueOnce(new Error('report unavailable'));
+    expect(await store.getState().updateTypography({ chapter_top_space_mm: 18 })).toBe(true);
+    expect(store.getState().lastError).toBe('report unavailable');
+    expect(store.getState().hasUnsavedChanges).toBe(true);
+    expect(store.getState().structure).toMatchObject({
+      undo_depth: 1, undo_scope: { affects_text: false }, redo_depth: 0, redo_scope: null,
+    });
+    store.getState().setBookOptionsOpen(false);
+    await vi.runAllTimersAsync();
+    await store.getState().undo();
+    expect(store.getState().hasUnsavedChanges).toBe(false);
     handle.dispose();
   });
 

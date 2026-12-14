@@ -1,5 +1,6 @@
 import type {
   ImpositionPatch,
+  QuireClient,
   TypographyPatch,
   VolumeSettingsView,
 } from '@/client/types';
@@ -24,6 +25,7 @@ import type {
   StoreInternals,
   StudioActions,
   StudioDeps,
+  StudioModalKind,
   StudioRuntime,
 } from './types';
 
@@ -41,6 +43,10 @@ function hasUnverifiedAccentColor(patch: TypographyPatch): boolean {
 
 function canCoalesceTypographyPatch(base: TypographyPatch, incoming: TypographyPatch): boolean {
   return !hasUnverifiedAccentColor(base) && !hasUnverifiedAccentColor(incoming);
+}
+
+function defersTypographyPreview(modal: StudioModalKind | undefined): boolean {
+  return modal === 'bookOptions' || modal === 'pageDesign' || modal === 'assets';
 }
 
 export type LayoutSliceActions = Pick<
@@ -78,6 +84,34 @@ export function createLayoutSlice(
     const base = truth ?? snapshot;
     if (!base) return;
     set({ volumeSettings: h.withQueuedOptimistic(volId, base) });
+  };
+
+  // A refused report must not roll back an accepted write or leave a saved book marked clean.
+  const inspectAfterWrite = async (client: QuireClient, gen: number) => {
+    try {
+      const report = await client.inspectStructure(0, get().treeLimit);
+      if (get().projectGen !== gen) return false;
+      set(structureSlicePatch(report));
+      return true;
+    } catch (error) {
+      if (get().projectGen === gen) h.reportProblem(error, null);
+      return false;
+    }
+  };
+
+  // Typography and imposition advance history without rewriting literary text.
+  const advanceLayoutHistory = () => {
+    const current = get().structure;
+    if (!current) return;
+    set({
+      structure: {
+        ...current,
+        undo_depth: Math.min(maxUndoDepthOf(current), current.undo_depth + 1),
+        undo_scope: { affects_text: false },
+        redo_depth: 0,
+        redo_scope: null,
+      },
+    });
   };
 
   // Geometry previews take the complete spec. Keep continuous edits in the ordinary per-volume
@@ -156,16 +190,9 @@ export function createLayoutSlice(
             }
             if (prior && !impositionStateDiffers(prior, updated)) return true;
 
-            // The settings write already succeeded. A failed report refresh must not make
-            // the edit appear refused or leave an unsaved book marked clean.
-            try {
-              const report = await client.inspectStructure(0, get().treeLimit);
-              if (get().projectGen !== entryGen) return false;
-              set(structureSlicePatch(report));
-            } catch (error) {
-              if (get().projectGen !== entryGen) return false;
-              h.reportProblem(error, null);
-            }
+            const inspected = await inspectAfterWrite(client, entryGen);
+            if (get().projectGen !== entryGen) return false;
+            if (!inspected) advanceLayoutHistory();
             h.markUnsaved();
             const structure = get().structure;
             if (structure) h.scheduleDraftSnapshot(structure.title, structure.asset_bytes);
@@ -279,6 +306,10 @@ export function createLayoutSlice(
       const hasQueuedTypoForGen = (volId: number, gen: number): boolean =>
         Boolean(rt.typoPendingByVol.get(volId)?.some((item) => item.gen === gen));
 
+      // Preserve the dialog's refresh request even if it closes before the write lands.
+      const preview = defersTypographyPreview(get().activeModal?.kind)
+        ? 'onClose'
+        : autoPreview ? 'live' : 'off';
       const rawQueue = rt.typoPendingByVol.get(targetVolId) ?? [];
       const queue: PendingTypography[] = [];
       for (const item of rawQueue) {
@@ -293,7 +324,7 @@ export function createLayoutSlice(
         queue[queue.length - 1] = {
           gen: callGen,
           patch: mergeTypographyPatch(tail.patch, patch),
-          autoPreview: tail.autoPreview || autoPreview,
+          preview: preview === 'off' ? tail.preview : preview,
           recompile: (tail.recompile ?? false) || wantsRecompile,
           snapshot: tail.snapshot,
           resolvers: [...tail.resolvers, resolveResult],
@@ -302,7 +333,7 @@ export function createLayoutSlice(
         queue.push({
           gen: callGen,
           patch,
-          autoPreview,
+          preview,
           recompile: wantsRecompile,
           snapshot: shownBefore?.volume_id === targetVolId ? shownBefore : null,
           resolvers: [resolveResult],
@@ -329,6 +360,33 @@ export function createLayoutSlice(
       set({ typographyPending: true });
       let lastConfirmedGen = callGen;
       const confirmed = new Map<number, VolumeSettingsView>();
+      // On a large manuscript the whole-book scan can occupy the worker for seconds.
+      // Render the visible chapter first. A newer edit arriving during the render takes
+      // over the scan, even if the last write turns out to be a no-op or is refused.
+      const spreadRefreshes = new Set<number>();
+      const refreshSpreadAndReport = async (volId: number, gen: number) => {
+        const state = get();
+        const stillLast = () =>
+          !rt.disposed && get().projectGen === gen && !hasQueuedTypoForGen(volId, gen);
+        if (!state.client || !stillLast()) return;
+        if (state.activeVolumeId === volId && !rt.pendingPreviewRefresh) {
+          if (defersTypographyPreview(state.activeModal?.kind)) {
+            rt.pendingPreviewRefresh = true;
+          } else {
+            await internals.refreshQuickPreview(volId, state.selectedNodeId);
+            await internals.previewSettled();
+          }
+        }
+        if (!stillLast()) return;
+        spreadRefreshes.delete(volId);
+        await inspectAfterWrite(state.client, gen);
+        // An eviction can move the saved step while the UI is using optimistic undo depths.
+        if (get().projectGen === gen && get().structure?.undo_depth !== rt.lastUndoDepth) {
+          rt.savedUndoDepth = null;
+          rt.lastUndoDepth = get().structure?.undo_depth ?? null;
+        }
+      };
+
       try {
         while (rt.typoPendingByVol.size > 0) {
           const [volId, volQueue] = rt.typoPendingByVol.entries().next().value as [
@@ -349,6 +407,7 @@ export function createLayoutSlice(
           rt.typoInFlightGen = entryGen;
           if (entryGen !== lastConfirmedGen) {
             confirmed.clear();
+            spreadRefreshes.clear();
             lastConfirmedGen = entryGen;
           }
 
@@ -377,29 +436,26 @@ export function createLayoutSlice(
               }
               typographyCommitted = true;
 
-              const curStruct = get().structure;
+              const state = get();
+              const affectsPagination = typographyNeedsStructureInspect(entry.patch);
+              const curStruct = state.structure;
               const needsInspect =
-                !prior ||
-                typographyNeedsStructureInspect(entry.patch) ||
+                !prior || affectsPagination || spreadRefreshes.has(volId) ||
                 (curStruct?.undo_depth ?? 0) === 0;
-              if (needsInspect) {
-                const report = await client.inspectStructure(0, get().treeLimit);
-                if (get().projectGen !== entryGen) return false;
-                set(structureSlicePatch(report));
-                h.scheduleDraftSnapshot(report.title, report.asset_bytes);
-              } else if (curStruct) {
-                set({
-                  structure: {
-                    ...curStruct,
-                    undo_depth: Math.min(maxUndoDepthOf(curStruct), curStruct.undo_depth + 1),
-                    redo_depth: 0,
-                    // A typography step changes no literary text.
-                    undo_scope: { affects_text: false },
-                    redo_scope: null,
-                  },
-                });
-                h.scheduleDraftSnapshot(curStruct.title, curStruct.asset_bytes);
+              if (entry.recompile || state.activeVolumeId !== volId) {
+                spreadRefreshes.delete(volId);
+              } else if (
+                state.activeModal === null && state.canvasView === 'spread' &&
+                entry.preview === 'live' && affectsPagination
+              ) {
+                spreadRefreshes.add(volId);
               }
+              const inspected =
+                needsInspect && !spreadRefreshes.has(volId) && await inspectAfterWrite(client, entryGen);
+              if (get().projectGen !== entryGen) return false;
+              if (!inspected) advanceLayoutHistory();
+              const structure = get().structure;
+              if (structure) h.scheduleDraftSnapshot(structure.title, structure.asset_bytes);
               h.markUnsaved();
               rt.compiledByVol.delete(volId);
 
@@ -451,14 +507,13 @@ export function createLayoutSlice(
                 imposedOutput: null,
                 reimposeOwed: false,
               });
-
-              const state = get();
-              const modal = state.activeModal?.kind;
-              if (modal === 'bookOptions' || modal === 'pageDesign' || modal === 'assets') {
-                // Keep the background canvas calm while editing inside Book Options, Page Design, or Assets; flush once on close.
+              if (entry.preview === 'onClose' || defersTypographyPreview(get().activeModal?.kind)) {
                 rt.pendingPreviewRefresh = true;
-              } else if (entry.autoPreview && !hasQueuedTypoForGen(volId, entryGen)) {
-                internals.scheduleQuickPreview(volId, state.selectedNodeId, 140);
+              } else if (
+                entry.preview === 'live' && !spreadRefreshes.has(volId) &&
+                !hasQueuedTypoForGen(volId, entryGen)
+              ) {
+                internals.scheduleQuickPreview(volId, get().selectedNodeId, 140);
               }
               return true;
             });
@@ -487,7 +542,8 @@ export function createLayoutSlice(
                 }
               }
             }
-            succeeded = ok === true;
+            if (spreadRefreshes.has(volId)) await refreshSpreadAndReport(volId, entryGen);
+            succeeded = ok === true && get().projectGen === entryGen;
           } finally {
             for (const resolve of entry.resolvers) resolve(succeeded);
           }
