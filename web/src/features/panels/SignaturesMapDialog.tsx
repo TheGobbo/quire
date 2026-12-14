@@ -21,13 +21,9 @@ import {
 } from '@/ui';
 import studioStyles from '@/components/studio.module.css';
 import styles from './SignaturesMapDialog.module.css';
+import { buildSignatureRuns, type SignatureSlot } from '@/features/canvas/signatureRuns';
+import { revealCurrentSignature, useActiveSignature } from '@/features/canvas/useActiveSignature';
 import {
-  buildSignatureRuns,
-  signatureOfSheet,
-  type SignatureSlot,
-} from '@/features/canvas/signatureRuns';
-import {
-  decodeOutputSide,
   encodeOutputSide,
   type PageRefFormatter,
   resolveSelectedPages,
@@ -231,7 +227,6 @@ export function SignaturesMapDialog() {
     diagnostics,
     compileState,
     canvasView,
-    activeSheetIndex,
     setActiveSheetIndex,
     switchCanvasView,
     imposeActiveVolume,
@@ -252,7 +247,6 @@ export function SignaturesMapDialog() {
     diagnostics: s.diagnostics,
     compileState: s.compileState,
     canvasView: s.canvasView,
-    activeSheetIndex: s.activeSheetIndex,
     setActiveSheetIndex: s.setActiveSheetIndex,
     switchCanvasView: s.switchCanvasView,
     imposeActiveVolume: s.imposeActiveVolume,
@@ -275,6 +269,7 @@ export function SignaturesMapDialog() {
     activeVolEst?.estimated_signature_plan ??
     imposedOutput?.plan ??
     null;
+  const activeSig = useActiveSignature(plan);
   // An uncompiled EPUB volume's plan comes from the core page estimate.
   const isEstimated = !isPdfProject && !diagnostics && !imposedOutput;
   const totalSourcePages =
@@ -327,15 +322,6 @@ export function SignaturesMapDialog() {
   const totalSheets = plan.total_sheets;
   const busy = impositionPending || compileState === 'imposing' || compileState === 'compiling';
   const flyleafPages = (plan.front_flyleaf_pages ?? 0) + (plan.back_flyleaf_pages ?? 0);
-
-  // The highlighted row follows the sheet on the canvas once the book has been imposed.
-  const activeSig =
-    imposedOutput && canvasView === 'imposed'
-      ? signatureOfSheet(
-          plan,
-          decodeOutputSide(activeSheetIndex, totalSheets, duplexMode, reverseManualBacks).sheetNum,
-        )
-      : 0;
 
   const jumpToSignature = async (row: SigRow) => {
     setSignaturesDialogOpen(false, { returnToImposeOptions: false });
@@ -446,6 +432,8 @@ export function SignaturesMapDialog() {
             <div
               key={row.sig}
               role="listitem"
+              ref={row.sig === activeSig ? revealCurrentSignature : undefined}
+              aria-current={row.sig === activeSig || undefined}
               className={`${styles.sigDialogRow} ${row.sig === activeSig ? styles.sigDialogRowActive : ''}`}
               data-testid={`sig-dialog-row-${row.sig}`}
             >

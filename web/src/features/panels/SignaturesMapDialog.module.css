@@ -36,6 +36,7 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  scroll-padding-block-end: calc(var(--q-scroll-cue-h) + var(--q-space-2));
   display: flex;
   flex-direction: column;
   gap: 6px;
