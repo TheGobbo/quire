@@ -138,11 +138,13 @@ export function createUiSlice(
   const flushDeferredPreview = () => {
     const owed = rt.pendingPreviewRefresh || rt.typoInFlight || rt.typoPendingByVol.size > 0;
     if (!owed) return;
-    rt.pendingPreviewRefresh = false;
     const gen = get().projectGen;
     const refresh = (async () => {
       await h.waitForPendingPatches();
-      if (rt.disposed || get().projectGen !== gen) return;
+      // A ribbon write can already have refreshed the spread while Close waited.
+      // Consume only a refresh requested by a committed edit, once per queue.
+      if (rt.disposed || get().projectGen !== gen || !rt.pendingPreviewRefresh) return;
+      rt.pendingPreviewRefresh = false;
       const s = get();
       await internals.refreshQuickPreview(s.activeVolumeId, s.selectedNodeId);
       // A render already running took this request as its follow-up: wait for that one too.

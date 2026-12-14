@@ -226,7 +226,7 @@ export type RegisterFontOutcome =
 export interface PendingTypography {
   gen: number;
   patch: TypographyPatch;
-  autoPreview: boolean;
+  preview: 'live' | 'onClose' | 'off';
   /** Keep a compiled book compiled in place instead of dropping back to Quick Preview. */
   recompile?: boolean;
   /** Settings shown before this queue entry's first optimistic apply (rollback fallback). */
