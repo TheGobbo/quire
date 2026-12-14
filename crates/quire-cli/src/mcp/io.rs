@@ -286,7 +286,7 @@ pub(super) fn slug_download_name(title: &str, suffix: &str) -> String {
     // Mirrors `web/src/state/store/helpers.ts` (`slugFile`): preserve Unicode letters/digits
     // after NFKC + lowercase folding while stripping bidi/line-separator format characters,
     // separators, quotes, control chars, and Windows-forbidden characters so Native and
-    // Browser WASM produce identical download names for non-Latin book titles (`R2-21`, `R2A-12`).
+    // Browser WASM produce identical download names for non-Latin book titles.
     let mut slug = String::new();
     let mut last_dash = false;
     let mut chars_written = 0usize;

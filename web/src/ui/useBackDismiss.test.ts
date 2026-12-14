@@ -104,7 +104,7 @@ async function flushMicrotasks(turns = 4) {
   }
 }
 
-describe('useBackDismiss (W3-01 & W3-04)', () => {
+describe('useBackDismiss', () => {
   const originalWindow = globalThis.window;
 
   beforeEach(() => {
@@ -120,7 +120,7 @@ describe('useBackDismiss (W3-01 & W3-04)', () => {
     }
   });
 
-  it('reuses the departing history entry via replaceState on same-tick layer swaps (W3-01)', async () => {
+  it('reuses the departing history entry via replaceState on same-tick layer swaps', async () => {
     const { fakeWindow, history } = createFakeWindow();
     globalThis.window = fakeWindow as unknown as Window & typeof globalThis;
     const { isBackDismissPopState, isBackLayerState, registerBackLayer } = await import(
@@ -159,7 +159,7 @@ describe('useBackDismiss (W3-01 & W3-04)', () => {
     expect(history.state).toBeNull();
   });
 
-  it('coalesces closing multiple layers in one tick into a single history.go(-N) (W3-01)', async () => {
+  it('coalesces closing multiple layers in one tick into a single history.go(-N)', async () => {
     const { fakeWindow, history } = createFakeWindow();
     globalThis.window = fakeWindow as unknown as Window & typeof globalThis;
     const { registerBackLayer } = await import('./useBackDismiss');
@@ -233,7 +233,7 @@ describe('useBackDismiss (W3-01 & W3-04)', () => {
     expect(dismissed).toEqual([]);
   });
 
-  it('re-pushes the history layer when Back is refused by a dirty dialog guard (W3-04)', async () => {
+  it('re-pushes the history layer when Back is refused by a dirty dialog guard', async () => {
     vi.useFakeTimers();
     const { fakeWindow, history } = createFakeWindow();
     globalThis.window = fakeWindow as unknown as Window & typeof globalThis;

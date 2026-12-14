@@ -541,4 +541,161 @@ test.describe('Chapter Boundaries, Untitled Labels & Structure Decision', () => 
     await expect(dialog).toBeHidden();
     expect(await loadedChapters()).toBe(loadedBefore);
   });
+
+  test('Split into Books disables Suggest after a failed dry run and recovers cleanly on the next target', async ({
+    page,
+  }) => {
+    // One-shot failure hook for the Browser WASM worker's `auto_split_books` dry run.
+    await page.addInitScript(() => {
+      const state = window as unknown as {
+        __quireFailNextSplitSuggest?: boolean;
+        __quireFailedSplitSuggestId?: unknown;
+      };
+      const post = Worker.prototype.postMessage;
+      Worker.prototype.postMessage = function (this: Worker, ...args: unknown[]) {
+        const msg = args[0] as {
+          id?: unknown;
+          method?: unknown;
+          args?: Array<{ set_physical_splits?: { auto?: { dry_run?: boolean } } }>;
+        } | null;
+        if (
+          state.__quireFailNextSplitSuggest &&
+          msg?.method === 'command' &&
+          msg.args?.[0]?.set_physical_splits?.auto?.dry_run === true
+        ) {
+          state.__quireFailNextSplitSuggest = false;
+          state.__quireFailedSplitSuggestId = msg.id;
+        }
+        return post.apply(this, args as Parameters<Worker['postMessage']>);
+      };
+      const desc = Object.getOwnPropertyDescriptor(Worker.prototype, 'onmessage')!;
+      Object.defineProperty(Worker.prototype, 'onmessage', {
+        configurable: true,
+        get() {
+          return desc.get!.call(this);
+        },
+        set(handler: ((this: Worker, ev: MessageEvent) => unknown) | null) {
+          const wrapped =
+            typeof handler === 'function'
+              ? function (this: Worker, ev: MessageEvent) {
+                  const data = ev.data as { id?: unknown } | null;
+                  if (
+                    state.__quireFailedSplitSuggestId !== undefined &&
+                    data &&
+                    typeof data === 'object' &&
+                    data.id === state.__quireFailedSplitSuggestId
+                  ) {
+                    state.__quireFailedSplitSuggestId = undefined;
+                    return handler.call(
+                      this,
+                      new MessageEvent('message', {
+                        data: {
+                          id: data.id,
+                          ok: false,
+                          error: 'Simulated split preview failure',
+                          errorCode: 'internal',
+                        },
+                      }),
+                    );
+                  }
+                  return handler.call(this, ev);
+                }
+              : handler;
+          desc.set!.call(this, wrapped);
+        },
+      });
+    });
+
+    // Matching one-shot failure hook for Local Native's HTTP MCP `auto_split_books` dry run.
+    let failNextHttpSuggest = false;
+    await page.route('**/mcp', async (route) => {
+      if (failNextHttpSuggest && route.request().method() === 'POST') {
+        try {
+          const body = JSON.parse(route.request().postData() ?? '{}') as {
+            id?: unknown;
+            method?: string;
+            params?: { name?: string; arguments?: { dry_run?: boolean } };
+          };
+          if (
+            body.method === 'tools/call' &&
+            body.params?.name === 'auto_split_books' &&
+            body.params?.arguments?.dry_run === true
+          ) {
+            failNextHttpSuggest = false;
+            await route.fulfill({
+              status: 200,
+              contentType: 'application/json',
+              body: JSON.stringify({
+                jsonrpc: '2.0',
+                id: body.id ?? null,
+                result: {
+                  isError: true,
+                  content: [{ type: 'text', text: 'Simulated split preview failure' }],
+                },
+              }),
+            });
+            return;
+          }
+        } catch {
+          // Fall through to the real endpoint on non-JSON payloads.
+        }
+      }
+      await route.continue();
+    });
+
+    await openStudio(page, { width: 1366, height: 860 });
+    const title = 'Split Recovery Study';
+    await importEpubFromWelcome(
+      page,
+      'split-recovery.epub',
+      buildSampleEpub({ title, chapters: 160, paragraphsPerChapter: 2 }),
+      title,
+    );
+
+    await page.getByTestId('ribbon-tab-structure').click();
+    await page.getByTestId('ribbon-split-books').click();
+    const dialog = page.getByTestId('split-books-dialog');
+    await expect(dialog).toBeVisible();
+
+    const target = dialog.getByTestId('split-target-pages');
+    const suggest = dialog.getByTestId('split-suggest');
+    const summary = dialog.getByTestId('split-suggestion-summary');
+
+    // First dry run settles with a valid multi-book suggestion.
+    await target.fill('96');
+    await target.blur();
+    await expect(suggest).toBeEnabled({ timeout: 30_000 });
+    await expect(summary).toBeVisible();
+
+    // Fail the next dry run: the stale suggestion must clear, Suggest must disable without
+    // staying busy, and the inline error must surface cleanly.
+    failNextHttpSuggest = true;
+    await page.evaluate(() => {
+      (window as unknown as { __quireFailNextSplitSuggest?: boolean }).__quireFailNextSplitSuggest =
+        true;
+    });
+    await target.fill('48');
+    await target.blur();
+
+    await expect(dialog.getByTestId('splits-preview-error')).toBeVisible({ timeout: 20_000 });
+    await expect(suggest).toBeDisabled();
+    await expect(suggest).not.toHaveAttribute('aria-busy', 'true');
+    await expect(summary).toHaveCount(0);
+
+    // Changing the target again runs a fresh dry run that clears the error and re-enables Suggest.
+    await target.fill('64');
+    await target.blur();
+    await expect(dialog.getByTestId('splits-preview-error')).toHaveCount(0, { timeout: 20_000 });
+    await expect(summary).toBeVisible({ timeout: 20_000 });
+    await expect(suggest).toBeEnabled();
+
+    const suggestedBooks = Number((await summary.textContent())?.match(/^(\d+) books?/)?.[1]);
+    expect(suggestedBooks).toBeGreaterThan(1);
+    await suggest.click();
+    await expect(dialog.getByTestId('splits-summary')).toContainText(`${suggestedBooks} books`);
+
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await dialog.getByTestId('dialog-dirty-discard').click();
+    await expect(dialog).toBeHidden();
+  });
 });

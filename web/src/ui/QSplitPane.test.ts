@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { clampSplitSizes } from './QSplitPane';
 
-describe('clampSplitSizes (W2B-18)', () => {
+describe('clampSplitSizes', () => {
   it('enforces both minA and minB floor invariants', () => {
     expect(clampSplitSizes(80, 20, 90, 30)).toEqual([70, 30]);
     expect(clampSplitSizes(10, 20, 90, 30)).toEqual([20, 80]);

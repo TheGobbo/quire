@@ -980,12 +980,12 @@ export function modalDialogOpen(event?: KeyboardEvent): boolean {
 
 /**
  * The pure close/cancel control that leaves an open QDialog: a visible dismiss/close/cancel button
- * in its footer (`[data-q-dialog-footer] [data-q-dialog-dismiss]`), else the header's dismiss
+ * in its footer (`[data-q-dialog-footer] [data-q-dialog-exit]`), else the header's dismiss
  * button (`[data-q-dialog-dismiss]`). Never selects primary submit or action buttons.
  */
 export function dialogExitButton(dialog: Element): HTMLElement | null {
   for (const selector of [
-    '[data-q-dialog-footer] [data-q-dialog-dismiss]',
+    '[data-q-dialog-footer] [data-q-dialog-exit]',
     '[data-q-dialog-dismiss]',
   ]) {
     const buttons = dialog.querySelectorAll<HTMLElement>(selector);

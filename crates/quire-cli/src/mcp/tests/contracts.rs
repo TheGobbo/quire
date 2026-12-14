@@ -737,7 +737,7 @@ fn mcp_set_imposition_auto_creep_and_embedded_asset_conflict_code() {
 }
 
 #[test]
-fn wave1a_mcp_contracts_stale_preview_splits_nudge_and_special_pages() {
+fn mcp_contracts_stale_preview_splits_nudge_and_special_pages() {
     let (tmp, host) = temp_mcp_host("wave1a-contracts");
     fs::create_dir_all(&tmp).unwrap();
     let mut srv = McpServer::with_host(host, false);
@@ -831,7 +831,7 @@ fn wave1a_mcp_contracts_stale_preview_splits_nudge_and_special_pages() {
         "stale_preview"
     );
 
-    // 4. CI-1: nudge_trailing_pages refuses out-of-range leading delta instead of clamping.
+    // 4. nudge_trailing_pages refuses out-of-range leading delta instead of clamping.
     let bad_nudge = call(
         &mut srv,
         "nudge_trailing_pages",
@@ -868,7 +868,7 @@ fn wave1a_mcp_contracts_stale_preview_splits_nudge_and_special_pages() {
 }
 
 #[test]
-fn wave2a_mcp_batch_replace_added_pages_edit_proofing_and_bp11_contracts() {
+fn mcp_batch_replace_added_pages_edit_proofing_and_asset_sniff_contracts() {
     use quire_core::model::AssetId;
 
     let (tmp, host) = temp_mcp_host("wave2a");
@@ -1046,7 +1046,7 @@ fn wave2a_mcp_batch_replace_added_pages_edit_proofing_and_bp11_contracts() {
         .unwrap();
     assert_eq!(ch["blocks"][0]["text"], "alpha and BETA -- \"quote\"");
 
-    // 4. BP-11: local_assets register_asset sniffs real SVG over spoofed .png filename & rejects corrupt bytes without writing to disk.
+    // 4. local_assets register_asset sniffs real SVG over spoofed .png filename & rejects corrupt bytes without writing to disk.
     let bad_asset = call(
         &mut srv,
         "register_local_asset",

@@ -49,7 +49,7 @@ fn combine_rejected() -> SessionError {
 }
 
 const MAX_BUNDLE_MANIFEST_BYTES: usize = 1024 * 1024;
-/// Maximum byte length of a manifest `filename` inside a combine batch `.zip` (`W4D-22`).
+/// Maximum byte length of a manifest `filename` inside a combine batch `.zip`.
 const MAX_BUNDLE_FILENAME_BYTES: usize = 256;
 /// Extra framing allowance on top of `MAX_COMBINE_INPUT_BYTES` for Stored ZIP headers when packing
 /// up to `MAX_COMBINE_FILES` loose files into one batch archive over HTTP.
@@ -405,11 +405,11 @@ fn wrap_subtree(
                 );
             if single_container || has_top_book_or_vol {
                 // Already carries top-level Book/Volume containers or a single container:
-                // keep directly without inverting hierarchy or wrapping inside an extra Part (`W4D-19`).
+                // keep directly without inverting hierarchy or wrapping inside an extra Part.
                 None
             } else if has_top_part {
                 // Multi-part input file (e.g. `[Part I, Part II]`): promote wrapper to `Book`
-                // instead of nesting `Part` inside `Part` (`W4D-19`).
+                // instead of nesting `Part` inside `Part`.
                 Some(NodeKind::Book)
             } else if leaves > 1 || tree.len() > 1 || !tree[0].children.is_empty() {
                 Some(NodeKind::Part)
@@ -483,7 +483,7 @@ fn allocate_unique_asset_id(
 
 /// Parses, merges, and drops multiple literary manuscript files one at a time under ONE shared
 /// [`ImportContentBudget`] and ONE shared [`ZipBudget`], enforcing `MAX_COMBINE_FILES = 200`,
-/// `MAX_COMBINE_INPUT_BYTES = 256 MiB`, and `MAX_ARCHIVE_TOTAL_BYTES = 256 MiB` (`Wave 4D`).
+/// `MAX_COMBINE_INPUT_BYTES = 256 MiB`, and `MAX_ARCHIVE_TOTAL_BYTES = 256 MiB`.
 pub fn merge_works(
     registry: &ImporterRegistry,
     files: impl IntoIterator<Item = (String, Vec<u8>)>,
@@ -572,7 +572,7 @@ pub fn merge_works_fallible(
                 clean
             }
         };
-        // Merge per-file warnings preserving summary notices via `push_structured_summary` (`W4D-20`).
+        // Merge per-file warnings preserving summary notices via `push_structured_summary`.
         combined_warnings.merge_from(file_warnings, Some(&display_name));
 
         // Deduplicate & namespace incoming assets.
@@ -773,7 +773,7 @@ pub fn merge_works_fallible(
 }
 
 /// Appends an imported [`Work`] onto an open literary [`Project`] WITHOUT renumbering or mutating
-/// any pre-existing `NodeId` or `NodeId`-keyed layout/volume binding (`Wave 4D`).
+/// any pre-existing `NodeId` or `NodeId`-keyed layout/volume binding.
 pub fn append_into(
     project: &mut Project,
     mut incoming: Work,
@@ -872,7 +872,7 @@ pub fn append_into(
         ));
     }
     // Mirror `Work::default_book_node_ids()`: exclude unambiguous source boilerplate (covers,
-    // copyright shells, source HTML TOCs) unless filtering empties the appended leaves (`W4D-06`).
+    // copyright shells, source HTML TOCs) unless filtering empties the appended leaves.
     let added_leaf_ids = if non_boilerplate_leaf_ids.is_empty() {
         all_leaf_ids
     } else {
@@ -955,7 +955,7 @@ pub fn append_into(
             },
         )?;
         let hash_key = (asset.bytes.len(), fnv1a_64(&asset.bytes));
-        // Move asset once into `staged_store` without cloning (`W4D-25`).
+        // Move asset once into `staged_store` without cloning.
         staged_store.items.insert(target_id.clone(), asset);
         dedupe_index
             .entry(hash_key)
@@ -1023,7 +1023,7 @@ pub fn append_into(
         delta_warnings.push(attributed);
     }
 
-    // Record rollback watermarks so `project.validate()` failure never leaves `project` half-mutated (`W4D-05`).
+    // Record rollback watermarks so `project.validate()` failure never leaves `project` half-mutated.
     let (
         prev_tree_len,
         prev_next_node_id,
@@ -1137,7 +1137,7 @@ pub fn append_into(
     };
 
     if let Err(err) = project.validate() {
-        // Roll back every mutation cleanly so `project` is never left half-mutated (`W4D-05`).
+        // Roll back every mutation cleanly so `project` is never left half-mutated.
         if created_new_volume {
             project.volumes.pop();
         } else if let Some((vid, prev_len)) = prev_vol_nodes_len
@@ -1790,7 +1790,7 @@ mod tests {
         let bad_zip = make_stored_batch_zip(&[("0000-manifest.json", bad_manifest)]);
         assert!(open_combine_bundle_zip(bad_zip).is_err());
 
-        // Overlong filename (> 256 bytes) in manifest must be rejected (`W4D-22`).
+        // Overlong filename (> 256 bytes) in manifest must be rejected.
         let long_name = "a".repeat(300);
         let long_manifest =
             format!(r#"{{"files":[{{"entry":"f000.bin","filename":"{long_name}.md"}}]}}"#);
@@ -1799,7 +1799,7 @@ mod tests {
     }
 
     #[test]
-    fn w4d_06_append_into_excludes_boilerplate_by_default_and_keeps_only_boilerplate() {
+    fn append_into_excludes_boilerplate_by_default_and_keeps_only_boilerplate() {
         let base_work = Work {
             metadata: WorkMetadata {
                 title: "Base".into(),
@@ -1899,8 +1899,8 @@ mod tests {
     }
 
     #[test]
-    fn w4d_19_and_20_auto_mode_avoids_part_in_part_and_preserves_summary_warnings() {
-        // W4D-19: Multi-Part input promotes to Book rather than wrapping Part inside Part,
+    fn auto_mode_avoids_part_in_part_and_preserves_summary_warnings() {
+        // Multi-Part input promotes to Book rather than wrapping Part inside Part,
         // while top-level Book/Volume inputs stay unwrapped.
         let two_parts = vec![
             LiteraryNode {
@@ -1973,7 +1973,7 @@ mod tests {
         assert_eq!(wrapped_books.len(), 2);
         assert!(wrapped_books.iter().all(|n| n.kind == NodeKind::Book));
 
-        // W4D-20: Summary warnings from file 2 survive even after 300 per-item warnings in file 1.
+        // Summary warnings from file 2 survive even after 300 per-item warnings in file 1.
         let mut combined = ImportWarningLog::new();
         let mut log1 = ImportWarningLog::new();
         for i in 0..300 {

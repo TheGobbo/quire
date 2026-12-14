@@ -864,7 +864,7 @@ mod tests {
     }
 
     #[test]
-    fn replace_source_od11_replaced_asset_ids_persistence_undo_and_conflict_policies() {
+    fn replace_source_replaced_asset_ids_persistence_undo_and_conflict_policies() {
         let reg = json_registry();
 
         let mut old_assets = AssetStore::default();
@@ -1242,7 +1242,7 @@ mod tests {
             .expect_err("stale expected_state_version must fail");
         assert!(matches!(stale, SessionError::StalePreview { .. }));
 
-        // Stage-scoped discard ignores stale stage IDs and leaves the newer stage intact (P5-01).
+        // Stage-scoped discard ignores stale stage IDs and leaves the newer stage intact.
         assert!(
             !session.discard_replace_manuscript_matching(Some("stale-stage-id")),
             "stale stage_id must not discard an active newer stage"
@@ -1314,7 +1314,7 @@ mod tests {
     }
 
     #[test]
-    fn replace_source_and_append_enforce_od12_combined_undo_redo_budget() {
+    fn replace_source_and_append_enforce_combined_undo_redo_budget() {
         let reg = json_registry();
 
         // 1. Replace exceeding `max_undo_asset_bytes` warns `undo_available: false` in dry-run
@@ -1430,7 +1430,7 @@ mod tests {
     fn replace_source_multi_volume_preserves_auto_and_user_excluded_chapters() {
         let reg = text_registry();
 
-        // W4F-01: 2-volume project where volume 1 spans Preface..=Ch2 containing BOTH an
+        // 2-volume project where volume 1 spans Preface..=Ch2 containing BOTH an
         // auto-excluded `"Contents"` and a user-excluded `"Author Note"`.
         let work = Work {
             metadata: WorkMetadata {
@@ -1507,7 +1507,7 @@ mod tests {
     fn replace_source_preserves_matched_node_ids_and_never_reuses_deleted_ids() {
         let reg = json_registry();
 
-        // W4F-02: Container Part I (id=10) with Ch1 (id=1), Ch2 (id=2), Ch3 (id=3), next_node_id=11.
+        // Container Part I (id=10) with Ch1 (id=1), Ch2 (id=2), Ch3 (id=3), next_node_id=11.
         let old_work = Work {
             metadata: WorkMetadata {
                 title: "Monotonic IDs".into(),
@@ -1612,7 +1612,7 @@ mod tests {
             )
             .expect("initial stage succeeds");
 
-        // W4F-03: Failed re-stage (PDF rejected) must clear prior `staged_replace` immediately.
+        // Failed re-stage (PDF rejected) must clear prior `staged_replace` immediately.
         let pdf_bytes = crate::impose::generate_calibration_sheet_pdf(
             &crate::impose::ImpositionSpec::default(),
         )
@@ -1642,7 +1642,7 @@ mod tests {
     }
 
     #[test]
-    fn replace_source_w4f04_docx_shifted_quire_replaced_image_matches_source_hash() {
+    fn replace_source_docx_shifted_quire_replaced_image_matches_source_hash() {
         let reg = json_registry();
 
         // Original DOCX has `word/media/image1.png` carrying SVG_ALPHA bytes + an override.
@@ -1891,14 +1891,14 @@ mod tests {
     fn replace_source_tier1_order_independent_chrome_precedence_and_display_caps() {
         let reg = json_registry();
 
-        // 1. W4F-11: Order-independent Tier 1 matching (exact ID & unique basename never stolen
+        // 1. Order-independent Tier 1 matching (exact ID & unique basename never stolen
         //    by an alphabetically-earlier unmatched duplicate with identical bytes).
         let mut old_assets = AssetStore::default();
         old_assets.insert("b.svg", "image/svg+xml", SVG_ALPHA.to_vec());
         old_assets.insert("z.svg", "image/svg+xml", SVG_ALPHA.to_vec());
         old_assets.insert("dir1/fig.svg", "image/svg+xml", SVG_BETA.to_vec());
         old_assets.insert("dir1/other.svg", "image/svg+xml", SVG_BETA.to_vec());
-        // W4F-08b: Work asset shadowing a same-ID custom asset used in layout chrome.
+        // Work asset shadowing a same-ID custom asset used in layout chrome.
         old_assets.insert("shared-chrome.svg", "image/svg+xml", SVG_CHROME.to_vec());
 
         let old_work = Work {
@@ -1952,7 +1952,7 @@ mod tests {
                 ReplaceManuscriptStageOptions::default(),
             )
             .expect("stage order-independent & chrome precedence");
-        // W4F-08b: `shared-chrome.svg` resolved from `old_work.assets` (shadowing custom_assets),
+        // `shared-chrome.svg` resolved from `old_work.assets` (shadowing custom_assets),
         // so it MUST be promoted to `promoted/shared-chrome.svg`!
         assert_eq!(stage.chrome_assets.len(), 1);
         assert_eq!(
@@ -1975,7 +1975,7 @@ mod tests {
 
         let proj_after = session.project().unwrap();
         let w_after = proj_after.work().unwrap();
-        // Verify W4F-11 mapping on rewritten blocks:
+        // Verify Tier 1 order-independent mapping on rewritten blocks:
         // a_new.svg -> z.svg, b.svg -> b.svg, a_extra.svg -> dir1/other.svg, dir2/fig.svg -> dir1/fig.svg
         let block_asset_ids: Vec<&str> = w_after.tree[0]
             .blocks
@@ -1989,7 +1989,7 @@ mod tests {
             block_asset_ids,
             vec!["z.svg", "b.svg", "dir1/other.svg", "dir1/fig.svg"]
         );
-        // Verify W4F-08b: promoted asset has SVG_CHROME (book asset bytes), original custom asset untouched!
+        // Verify chrome precedence: promoted asset has SVG_CHROME (book asset bytes), original custom asset untouched.
         assert_eq!(
             proj_after.volumes[0].layout.title_page_asset.as_ref(),
             Some(&promoted_target)
@@ -2011,7 +2011,7 @@ mod tests {
             SVG_ALPHA
         );
 
-        // 2. W4F-10b: Display cap at MAX_DISPLAY_ITEMS (50) for `replaced_image_conflicts` & `chrome_assets`.
+        // 2. Display cap at MAX_DISPLAY_ITEMS (50) for `replaced_image_conflicts` & `chrome_assets`.
         let mut cap_old_assets = AssetStore::default();
         let mut cap_inc_assets = AssetStore::default();
         let mut cap_replaced_ids = BTreeSet::new();
@@ -2170,7 +2170,7 @@ mod tests {
     }
 
     #[test]
-    fn replace_source_m2_preserves_refreshed_source_hash_across_v2_conflict_and_v3_shift() {
+    fn replace_source_preserves_refreshed_source_hash_across_v2_conflict_and_v3_shift() {
         let reg = json_registry();
         const FIG_V1: &[u8] =
             b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><circle r='1'/></svg>";
@@ -2718,7 +2718,7 @@ mod tests {
             }
         }
 
-        // (f) R4-03 Case 1: old `[C("Source East") + Spacer A, U_B + Spacer B]` ->
+        // (f) Case 1: old `[C("Source East") + Spacer A, U_B + Spacer B]` ->
         // new `[U_B + Spacer B, U_C + Spacer C]`.
         // Removing captioned `C("Source East")` and adding uncaptioned `U_C` keeps total count
         // equal (2 -> 2), so Pass 2 MUST NOT match removed `C("Source East")` onto `U_B` or `U_C`.
@@ -2754,7 +2754,7 @@ mod tests {
                 ])),
                 ReplaceManuscriptStageOptions::default(),
             )
-            .expect("stage R4-03 Case 1");
+            .expect("stage caption-drop vs uncaptioned-add Case 1");
         assert_eq!(stage_c1.images_preserved_overrides, 1);
         assert_eq!(stage_c1.images_dropped_overrides, 1);
         sess_r4_c1
@@ -2763,7 +2763,7 @@ mod tests {
                 expected_state_version: stage_c1.state_version,
                 source_digest: stage_c1.source_digest,
             })
-            .expect("apply R4-03 Case 1");
+            .expect("apply caption-drop vs uncaptioned-add Case 1");
         let after_c1 =
             &sess_r4_c1.project().unwrap().image_overrides[&aid].occurrence_caption_overrides;
         assert_eq!(after_c1.len(), 1);
@@ -2773,7 +2773,7 @@ mod tests {
         );
         assert!(!after_c1.contains_key("1:2"));
 
-        // (g) R4-03 Case 2: old `[U_A, C("Source East")]` -> new `[C("Source East"), C("Source North")]`.
+        // (g) Case 2: old `[U_A, C("Source East")]` -> new `[C("Source East"), C("Source North")]`.
         // Removing uncaptioned `U_A` and adding captioned `C("Source North")` must drop `U_A`'s
         // override instead of shifting it onto `C("Source North")`.
         let mut sess_r4_c2 = QuireSession::new();
@@ -2803,7 +2803,7 @@ mod tests {
                 ])),
                 ReplaceManuscriptStageOptions::default(),
             )
-            .expect("stage R4-03 Case 2");
+            .expect("stage uncaptioned-drop vs captioned-add Case 2");
         assert_eq!(stage_c2.images_preserved_overrides, 1);
         assert_eq!(stage_c2.images_dropped_overrides, 1);
         sess_r4_c2
@@ -2812,7 +2812,7 @@ mod tests {
                 expected_state_version: stage_c2.state_version,
                 source_digest: stage_c2.source_digest,
             })
-            .expect("apply R4-03 Case 2");
+            .expect("apply uncaptioned-drop vs captioned-add Case 2");
         let after_c2 =
             &sess_r4_c2.project().unwrap().image_overrides[&aid].occurrence_caption_overrides;
         assert_eq!(after_c2.len(), 1);

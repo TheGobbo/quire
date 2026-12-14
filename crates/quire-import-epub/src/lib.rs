@@ -444,10 +444,11 @@ impl Importer for EpubImporter {
                     any_quire_chapter_title = true;
                 }
                 let is_first_node = sec_idx == 0 && pending_nodes.is_empty();
-                // Preserve explicit/structural non-chapter kinds (`F8`): Quire-exported sections
+                // Preserve explicit/structural non-chapter kinds: Quire-exported sections
                 // honor `explicit_node_kind` directly; third-party titled sections preserve the
-                // L-2 heuristic while untitled non-chapter sections (`FrontMatter`, `BackMatter`,
-                // `Part`, `Book`, `Volume`) keep their structural kind and never bump `"Chapter N"`.
+                // structural heuristic while untitled non-chapter sections (`FrontMatter`,
+                // `BackMatter`, `Part`, `Book`, `Volume`) keep their structural kind and never
+                // bump `"Chapter N"`.
                 let structural_kind = if sec.has_quire_chapter_title
                     && let Some(explicit_kind) = sec.explicit_node_kind
                 {

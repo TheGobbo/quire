@@ -842,7 +842,7 @@ fn oom_compile_guard_rejects_oversized_extreme_layouts_and_bounds_giant_preview(
         "CJK wide chars must estimate >= 2x equal-char Latin ({cjk_est} vs {latin_est} est. pages)"
     );
 
-    // 4) B2c-ko-01: auto_split_volumes(respect_containers: true) warns explicitly when an
+    // 4) auto_split_volumes(respect_containers: true) warns explicitly when an
     //    oversize container exceeds target_pages and must be split across physical volumes.
     let mut big_container_sess = common::make_session(make_flat_work(12, 3_500), false).unwrap();
     let all_ids: Vec<NodeId> = (1..=12).map(NodeId).collect();
@@ -950,7 +950,7 @@ fn imposition_plan_warnings_consistent_across_set_compile_impose_and_memory_prof
         }
     ));
 
-    // 4) P5-04: Pre-compile table-cell guard rejects a 64x1000 table fast (before Typst runs)
+    // 4) Pre-compile table-cell guard rejects a 64x1000 table fast (before Typst runs)
     //    while a normal 100x5 book table compiles cleanly.
     let giant_headers: Vec<Vec<Inline>> = (0..64)
         .map(|c| vec![Inline::Text(format!("C{c}"))])
@@ -1015,7 +1015,7 @@ fn imposition_plan_warnings_consistent_across_set_compile_impose_and_memory_prof
         assert!(oversize.max_words > 0 && oversize.max_pages > 0);
     }
 
-    // R2-11: 200 small 7x10 tables (14,000 total cells, max single table = 70) must pass the
+    // 200 small 7x10 tables (14,000 total cells, max single table = 70) must pass the
     // table-cell guard cleanly without lifting caps.
     let small_headers: Vec<Vec<Inline>> = (0..7)
         .map(|c| vec![Inline::Text(format!("H{c}"))])
@@ -1804,7 +1804,7 @@ fn randomized_structure_sequences_always_preserve_reloadable_validity() {
 }
 
 #[test]
-fn wave1a_contracts_bounds_stale_preview_splits_images_and_special_pages() {
+fn contract_bounds_stale_preview_splits_images_and_special_pages() {
     use quire_core::command::{
         CoreCommand, CoreOutput, EditTextCommand, NudgeTrailingPagesArgs, PhysicalSplitsCommand,
         PreviewChapterArgs,
@@ -1815,9 +1815,9 @@ fn wave1a_contracts_bounds_stale_preview_splits_images_and_special_pages() {
     use quire_core::model::ContractBounds;
     use quire_core::typeset::{PreviewFormat, PreviewPageKind};
 
-    // 1. ContractBounds & BO-C2 metadata on StructureReport and VolumeSettingsView.
+    // 1. ContractBounds and resolved layout metadata on StructureReport and VolumeSettingsView.
     let mut work = make_flat_work(6, 120);
-    // Add an image in Chapter 1 so IL-R1 / IL-R3 / IL-R5 are exercised too.
+    // Add an image in Chapter 1 so image limits, export_name, and intrinsic dims caching are exercised too.
     let png = common::make_png(100, 100);
     let img_id = work
         .assets
@@ -1827,7 +1827,7 @@ fn wave1a_contracts_bounds_stale_preview_splits_images_and_special_pages() {
         alt: "Figure".into(),
         caption: Some("Caption".into()),
     });
-    // Add a short FrontMatter preface before two identical-titled Parts to exercise SP-6 & SP-7.
+    // Add a short FrontMatter preface before two identical-titled Parts to exercise container ID grouping and packing.
     work.tree.insert(
         0,
         LiteraryNode {
@@ -1866,10 +1866,10 @@ fn wave1a_contracts_bounds_stale_preview_splits_images_and_special_pages() {
     assert_eq!(st.bounds.split_target_pages.max, 1200);
     assert_eq!(st.bounds.split_target_pages.default, 300);
     assert_eq!(st.state_version, session.state_version());
-    // CI-6: NodeSummary carries opening_letter from core.
+    // NodeSummary carries opening_letter from core.
     assert_eq!(st.tree[0].opening_letter.as_deref(), Some("A"));
 
-    // BO-C2: VolumeSettingsView exposes effective_chapter_break_space_mm (floored to 2.0) and title_page_lines.
+    // VolumeSettingsView exposes effective_chapter_break_space_mm (floored to 2.0) and title_page_lines.
     session
         .set_typography(
             1,
@@ -1886,11 +1886,11 @@ fn wave1a_contracts_bounds_stale_preview_splits_images_and_special_pages() {
     assert_eq!(tpl.title, "Structured Saga");
     assert_eq!(tpl.author.as_deref(), Some("Binder"));
 
-    // IL-R1, IL-R3, IL-R5: inspect_images populates limits, export_name, and caches intrinsic dims.
+    // inspect_images populates limits, export_name, and caches intrinsic dims.
     let imgs = session.inspect_images(1).unwrap();
     assert_eq!(imgs.len(), 1);
     assert_eq!(imgs[0].export_name.as_deref(), Some("fig1.png"));
-    let lim = imgs[0].limits.as_ref().expect("IL-R1 limits present");
+    let lim = imgs[0].limits.as_ref().expect("image limits present");
     assert_eq!(lim.dpi_marks.len(), 2);
     assert_eq!(lim.dpi_marks[0].dpi, DPI_OK_THRESHOLD);
     assert_eq!(lim.dpi_marks[1].dpi, DPI_LOW_THRESHOLD);
@@ -1906,15 +1906,15 @@ fn wave1a_contracts_bounds_stale_preview_splits_images_and_special_pages() {
             .get(&img_id)
             .unwrap()
             .has_cached_intrinsic_dims(),
-        "IL-R5 intrinsic dims must be cached after first read"
+        "intrinsic dims must be cached after first read"
     );
 
-    // CI-3 & CI-6 on compiled BookDiagnostics.
+    // Compiled BookDiagnostics populates printed image warning pages and chapter opening letters.
     let diag = session.compile_and_inspect(1).unwrap();
     assert!(!diag.image_warnings.is_empty());
     assert!(
         diag.image_warnings[0].page.is_some(),
-        "CI-3 compiled image warning must carry printed page"
+        "compiled image warning must carry printed page"
     );
     assert_eq!(
         diag.chapters
@@ -1924,7 +1924,7 @@ fn wave1a_contracts_bounds_stale_preview_splits_images_and_special_pages() {
         Some("A")
     );
 
-    // CI-1: unified nudge range rejects values > 1.2 pt or > 0.025 em instead of silently clamping.
+    // Unified nudge range rejects values > 1.2 pt or > 0.025 em instead of silently clamping.
     let nudge_lead_err = session
         .execute(CoreCommand::NudgeTrailingPages(NudgeTrailingPagesArgs {
             volume_id: 1,
@@ -1974,7 +1974,7 @@ fn wave1a_contracts_bounds_stale_preview_splits_images_and_special_pages() {
         assert!(prev.svgs[0].contains("<svg"));
     }
 
-    // SP-1..SP-10: Dry-run auto-split packs Preface + both Parts up to target without mutating,
+    // Dry-run auto-split packs Preface + both Parts up to target without mutating,
     // keys groups by NodeId (distinct part_a != part_b despite identical titles), and returns state_version.
     let ver_before = session.state_version();
     let undo_before = session.undo_depth();
@@ -1997,10 +1997,10 @@ fn wave1a_contracts_bounds_stale_preview_splits_images_and_special_pages() {
     assert_eq!(session.state_version(), ver_before);
     assert_eq!(session.undo_depth(), undo_before);
     assert_eq!(preview.state_version, ver_before);
-    // SP-7: short Preface + small Parts pack into ONE book at target 300pp instead of 3 tiny books.
+    // Short Preface + small Parts pack into ONE book at target 300pp instead of 3 tiny books.
     assert_eq!(preview.volumes.len(), 1);
     assert!(preview.suggestion.is_some());
-    // SP-6: distinct group_ids despite identical titles "Interlude".
+    // Distinct group_ids despite identical titles "Interlude".
     let leaf1 = preview
         .leaves
         .iter()
@@ -2090,7 +2090,7 @@ fn wave1a_contracts_bounds_stale_preview_splits_images_and_special_pages() {
         .expect("stale set_physical_splits must fail with StalePreview");
     assert_eq!(stale_split.code(), ErrorCode::StalePreview);
 
-    // Matching current state_version succeeds and renders SP-4 explicit subtitle_pattern.
+    // Matching current state_version succeeds and renders explicit subtitle_pattern.
     let current_ver = session.state_version();
     let CoreOutput::PhysicalSplits(applied) = session
         .execute(CoreCommand::SetPhysicalSplits(
@@ -2114,7 +2114,7 @@ fn wave1a_contracts_bounds_stale_preview_splits_images_and_special_pages() {
     };
     assert_eq!(applied[0].subtitle.as_deref(), Some("Vol 1 of 1"));
 
-    // SP-9 performance ratchet: 200 dry-run split previews on a 3,000-chapter book stay fast via LeafEstimateTable cache.
+    // Performance ratchet: 200 dry-run split previews on a 3,000-chapter book stay fast via LeafEstimateTable cache.
     let mut big_sess = common::make_session(make_flat_work(3_000, 10), false).unwrap();
     let all_ids: Vec<NodeId> = (1..=3_000).map(NodeId).collect();
     let t0 = std::time::Instant::now();
@@ -2153,12 +2153,12 @@ fn wave1a_contracts_bounds_stale_preview_splits_images_and_special_pages() {
 }
 
 #[test]
-fn wave1a_audit_regression_invariants() {
+fn split_preview_parity_stale_guard_divider_and_container_packing_invariants() {
     use quire_core::command::{CoreCommand, PhysicalSplitsCommand, PreviewChapterArgs};
     use quire_core::error::ErrorCode;
     use quire_core::typeset::{PreviewFormat, PreviewPageKind};
 
-    // W1A-03 & W1A-04: preview/apply parity on empty-title validation, per-volume layout
+    // Preview/apply parity on empty-title validation, per-volume layout
     // estimation, and skip warnings.
     let mut sess = common::make_session(make_flat_work(6, 180), true).unwrap();
     // 1. Empty title without subtitle_pattern fails identically on preview and apply.
@@ -2261,7 +2261,7 @@ fn wave1a_audit_regression_invariants() {
         "Volume 2 at 16pt must estimate more pages than Volume 1 at 10pt"
     );
 
-    // W1A-14: Split dry-runs enforce expected_state_version consistently.
+    // Split dry-runs enforce expected_state_version consistently.
     let stale_ver = sess.state_version().wrapping_add(99);
     let stale_exp = sess
         .execute(CoreCommand::SetPhysicalSplits(
@@ -2299,7 +2299,7 @@ fn wave1a_audit_regression_invariants() {
         .expect("auto dry-run with stale state_version must fail");
     assert_eq!(stale_auto.code(), ErrorCode::StalePreview);
 
-    // W1A-07: page_kind: DividerPage rejects continued containers, and page_kind rejects
+    // page_kind: DividerPage rejects continued containers, and page_kind rejects
     // non-zero page_offset / out-of-range max_pages.
     let mut div_sess = common::make_session(make_flat_work(4, 120), true).unwrap();
     let shared_part = div_sess
@@ -2359,7 +2359,7 @@ fn wave1a_audit_regression_invariants() {
         .expect("non-zero page_offset with page_kind must be rejected");
     assert_eq!(offset_err.code(), ErrorCode::InvalidInput);
 
-    // W1A-06: respect_containers=true merges trailing units within 18% tolerance and routes
+    // respect_containers=true merges trailing units within 18% tolerance and routes
     // ungrouped runs through split_segment_balanced.
     // Flat ~300pp book (150 chapters x ~2pp each under Recto) at target 300pp -> 1 book (no runt).
     let mut flat_sess = common::make_session(make_flat_work(150, 260), false).unwrap();
@@ -2433,7 +2433,7 @@ fn build_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
 }
 
 #[test]
-fn wave2a_illustrations_batch_replace_zip_loose_undo_headroom_and_bp11() {
+fn illustrations_batch_replace_zip_loose_undo_headroom_and_asset_intake() {
     use quire_core::error::ErrorCode;
     use quire_core::images::{
         AssetBatchPayload, AssetBatchRowStatus, MAX_IMAGE_ASSET_BYTES, StagedBatchFileInput,
@@ -2653,7 +2653,7 @@ fn wave2a_illustrations_batch_replace_zip_loose_undo_headroom_and_bp11() {
     assert!(session.discard_book_asset_batch(Some(&loose.batch_id)));
     assert!(!session.discard_book_asset_batch(Some(&loose.batch_id)));
 
-    // 5. BP-11: custom asset intake sniffs real MIME over spoofed MIME and rejects corrupt data.
+    // 5. Custom asset intake sniffs real MIME over spoofed MIME and rejects corrupt data.
     let aid = session
         .add_custom_asset("verso-ornament", "image/jpeg", png_a_new.clone())
         .expect("sniffed PNG succeeds despite spoofed jpeg mime");
@@ -2678,7 +2678,7 @@ fn wave2a_illustrations_batch_replace_zip_loose_undo_headroom_and_bp11() {
 }
 
 #[test]
-fn wave2a_book_pages_sequence_end_page_locales_added_pages_and_dry_run() {
+fn book_pages_sequence_end_page_locales_added_pages_and_dry_run() {
     use quire_core::archive::export_project_archive;
     use quire_core::command::{CoreCommand, CoreOutput, PreviewChapterArgs};
     use quire_core::diagnostics::SpecialPageKind;
@@ -2690,7 +2690,7 @@ fn wave2a_book_pages_sequence_end_page_locales_added_pages_and_dry_run() {
     use quire_core::structure::BookPageKey;
     use quire_core::typeset::{PreviewFormat, PreviewPageKind};
 
-    // 1. Localized end-page defaults across supported locales (BP-3, BP-10).
+    // 1. Localized end-page defaults across supported locales.
     for (lang, expected_prefix) in [
         ("en", "End of "),
         ("pt-BR", "Fim de "),
@@ -2812,7 +2812,7 @@ fn wave2a_book_pages_sequence_end_page_locales_added_pages_and_dry_run() {
         ..Default::default()
     };
 
-    // Dry-run impact preview (BP-6) does not mutate state.
+    // Dry-run impact preview does not mutate state.
     let v_before = sess.state_version();
     let dry = sess
         .preview_typography_impact(1, patch.clone(), Some(v_before))
@@ -2839,7 +2839,7 @@ fn wave2a_book_pages_sequence_end_page_locales_added_pages_and_dry_run() {
         .expect_err("stale dry run must fail");
     assert_eq!(stale_dry.code(), ErrorCode::StalePreview);
 
-    // Apply patch and inspect VolumeSettingsView.book_pages (BP-2).
+    // Apply patch and inspect VolumeSettingsView.book_pages.
     let settings = sess
         .set_typography_with_version(1, patch, Some(v_before))
         .expect("apply added pages");
@@ -2938,7 +2938,7 @@ fn wave2a_book_pages_sequence_end_page_locales_added_pages_and_dry_run() {
 }
 
 #[test]
-fn wave2a_edit_proofing_skip_only_diff_marks_spans_caps_and_container_sums() {
+fn edit_proofing_skip_only_diff_marks_spans_caps_and_container_sums() {
     use quire_core::edit::{
         ChangeOccurrence, ReadChapterOptions, ReplaceOptions, SampleLocationKind, SampleWindow,
         SmartRule, SmartTypographyOptions, TextFormat,
@@ -3015,7 +3015,7 @@ fn wave2a_edit_proofing_skip_only_diff_marks_spans_caps_and_container_sums() {
     )
     .unwrap();
 
-    // 1. ED-7: plain_spans with exact UTF-16 offsets (after non-BMP emoji "😀" = 2 UTF-16 code units).
+    // 1. plain_spans carries exact UTF-16 offsets (after non-BMP emoji "😀" = 2 UTF-16 code units).
     let view = sess
         .read_chapter_with(NodeId(1), 0, 10, ReadChapterOptions::default())
         .unwrap();
@@ -3050,7 +3050,7 @@ fn wave2a_edit_proofing_skip_only_diff_marks_spans_caps_and_container_sums() {
         "漢字"
     );
 
-    // 2. W1A-11: Plain newline returns ErrorCode::PlainNewlineUnsupported; markup <br/> works.
+    // 2. Plain newline returns ErrorCode::PlainNewlineUnsupported; markup <br/> works.
     let nl_err = sess
         .edit_block_with(
             NodeId(1),
@@ -3062,7 +3062,7 @@ fn wave2a_edit_proofing_skip_only_diff_marks_spans_caps_and_container_sums() {
         .expect_err("plain newline must fail");
     assert_eq!(nl_err.code(), ErrorCode::PlainNewlineUnsupported);
 
-    // 3. ED-1 + ED-2 + ED-3 + ED-12: dry-run replace with DiffMarks, UTF-16 offsets,
+    // 3. Dry-run replace returns DiffMarks, UTF-16 offsets,
     //    SampleLocationKind, block_start/block_end window, and container sums.
     let dry = sess
         .replace_text_with(
@@ -3193,7 +3193,7 @@ fn wave2a_edit_proofing_skip_only_diff_marks_spans_caps_and_container_sums() {
     );
     sess.undo().unwrap();
 
-    // 4. ED-10 caps: >4096 char replacement rejected on dry-run & apply; >512 KiB block rejected.
+    // 4. Replacement caps: >4096 char replacement rejected on dry-run & apply; >512 KiB block rejected.
     let huge_repl = "x".repeat(4097);
     assert!(
         sess.replace_text_with(
@@ -3239,8 +3239,8 @@ fn wave2a_edit_proofing_skip_only_diff_marks_spans_caps_and_container_sums() {
         .is_err()
     );
 
-    // 5. ED-11 + ED-12 + ED-1 on smart_typography: first_sample_by_rule populated even with limit: 0,
-    //    container sums present, and skip excludes occurrence 0.
+    // 5. smart_typography populates first_sample_by_rule even with limit: 0,
+    //    includes container sums, and honors skip for occurrence 0.
     let smart_dry = sess
         .apply_smart_typography_with(
             None,

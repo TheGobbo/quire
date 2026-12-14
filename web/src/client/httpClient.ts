@@ -1654,7 +1654,17 @@ export class LocalHttpQuireClient implements QuireClient {
         resp.status >= 500 ? 'internal' : 'invalid_input',
       );
     }
-    const data = (await resp.json()) as { stored_name: string };
+    const data = (await resp.json()) as {
+      stored_name?: string | null;
+      error?: string;
+      code?: string;
+    };
+    if (typeof data.stored_name !== 'string') {
+      throw new QuireError(
+        data.error || 'Font filename check failed',
+        data.code || 'invalid_input',
+      );
+    }
     return data.stored_name;
   }
 

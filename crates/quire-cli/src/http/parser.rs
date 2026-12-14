@@ -398,7 +398,7 @@ pub(super) fn read_request_head(
 
 /// Reads a single header line while enforcing an aggregate `MAX_HEADER_BYTES` cap and an overall
 /// wall-clock deadline (`header_deadline`) across every underlying socket read inside the line
-/// so a client trickling 1 byte every 2 seconds cannot defeat the 10 s header timeout (`P5-07`).
+/// so a client trickling 1 byte every 2 seconds cannot defeat the 10 s header timeout.
 /// Returns `Ok(None)` if the byte cap is exceeded.
 fn read_bounded_line(
     reader: &mut BufReader<TcpStream>,

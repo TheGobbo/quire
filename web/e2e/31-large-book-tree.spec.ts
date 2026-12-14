@@ -16,15 +16,13 @@ const CHAPTERS = 3000;
 const TITLE = 'Three Thousand Folios';
 
 /**
- * Upper bounds for this spec's left pane at 1366x768: at most five Book folders and the excluded
- * section, so six trees. Each tree keeps a dozen rows past the edge nearest the view mounted even
- * while it is scrolled away, so the bounds hold for this pane only, not for any number of
- * folders. When written it mounted at most 93 rows and 1,755 elements in five folders, about 107
- * rows with the excluded section. Rendering every chapter mounted 3,000 rows and 51,000 pane
- * elements, twenty times these bounds.
+ * Upper bounds for this spec's left pane at 1366x768: off-screen open Book folders mount zero rows
+ * (retaining at most the single selected or focused row), so mounted DOM nodes stay bounded by the
+ * viewport plus overscan regardless of how many folders exist. Rendering every chapter mounted
+ * 3,000 rows and 51,000 pane elements, over thirty times these bounds.
  */
-const MAX_ROWS = 150;
-const MAX_PANE_ELEMENTS = 3000;
+const MAX_ROWS = 90;
+const MAX_PANE_ELEMENTS = 1800;
 /** Selecting a chapter or toggling a folder touches a few rows, not the book. */
 const MAX_MUTATED_NODES = 600;
 
@@ -146,25 +144,32 @@ test.describe('Large book chapter tree', () => {
     await page.getByTestId('split-suggest').click();
     await page.getByTestId('confirm-split-books').click();
     await expect(dialog).toBeHidden({ timeout: 120_000 });
-    await expect(page.getByTestId('book-tree-2').locator('[role="treeitem"]').first()).toBeVisible({
+    await expect(page.getByTestId('book-tree-1').locator('[role="treeitem"]').first()).toBeVisible({
       timeout: 120_000,
     });
     // No folder still waits for chapters beyond the first tree window.
     await expect(tree.locator('[role="status"]')).toHaveCount(0, {
       timeout: 120_000,
     });
-    await expectWindowed(page, 'Book folders');
     const books = await page.locator('[data-testid^="book-tree-"]').count();
-    // The bounds above are for five folders.
     expect(books, 'Book folders').toBe(5);
-    const setSize = async (book: number) =>
-      Number(
-        await page
-          .getByTestId(`book-tree-${book}`)
-          .locator('[role="treeitem"]')
-          .first()
-          .getAttribute('aria-setsize'),
+    await scrollPane(page, 0);
+    await expectWindowed(page, 'Book folders');
+    // Off-screen open Book folders mount zero rows until scrolled into view.
+    for (let b = 2; b <= books; b += 1) {
+      await expect(
+        page.getByTestId(`book-tree-${b}`).locator('[role="treeitem"]'),
+        `off-screen Book ${b} mounts zero rows`,
+      ).toHaveCount(0);
+    }
+    const setSize = async (book: number) => {
+      const bookTree = page.getByTestId(`book-tree-${book}`);
+      await bookTree.evaluate((el) => el.scrollIntoView({ block: 'start' }));
+      await expectTreesCaughtUp(page);
+      return Number(
+        await bookTree.locator('[role="treeitem"]').first().getAttribute('aria-setsize'),
       );
+    };
     expect(await setSize(1), 'chapters in Book 1').toBeGreaterThan(300);
     expect(await setSize(2), 'chapters in Book 2').toBeGreaterThan(300);
 
@@ -282,6 +287,18 @@ test.describe('Large book chapter tree', () => {
     expect(selectMutations, 'nodes touched by selecting a chapter').toBeLessThanOrEqual(MAX_MUTATED_NODES);
     await scrollPane(page, 0);
     await expect(page.getByTestId(farId)).toHaveAttribute('aria-selected', 'true');
+    // Off-screen folders without the selected or focused row mount zero rows; the last folder keeps
+    // only the selected/focused row mounted while scrolled away.
+    for (let b = 2; b < books; b += 1) {
+      await expect(
+        page.getByTestId(`book-tree-${b}`).locator('[role="treeitem"]'),
+        `off-screen Book ${b} mounts zero rows`,
+      ).toHaveCount(0);
+    }
+    await expect(
+      lastBook.locator('[role="treeitem"]'),
+      'off-screen Book with selection mounts only that row',
+    ).toHaveCount(1);
     await expectWindowed(page, 'selection far away');
 
     // The exclude toggle works on a row that scrolled into view.

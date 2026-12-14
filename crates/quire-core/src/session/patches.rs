@@ -33,7 +33,7 @@ pub struct NodeSummary {
     pub display_title: Option<String>,
     pub word_count: usize,
     pub block_count: usize,
-    /// Uppercased opening drop-cap letter of this node's first eligible paragraph (`CI-6`).
+    /// Uppercased opening drop-cap letter of this node's first eligible paragraph.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub opening_letter: Option<String>,
@@ -182,14 +182,14 @@ pub struct VolumeSettingsView {
     /// Authoritative numeric validation ranges and defaults (`ContractBounds`).
     #[serde(default)]
     pub bounds: ContractBounds,
-    /// Effective vertical gap (mm) emitted between same-page chapters after applying the core floor (`BO-C2`).
+    /// Effective vertical gap (mm) emitted between same-page chapters after applying the core floor.
     #[serde(default)]
     pub effective_chapter_break_space_mm: f64,
-    /// Resolved title, subtitle, and author lines printed on the generated title page (`BO-C2`).
+    /// Resolved title, subtitle, and author lines printed on the generated title page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub title_page_lines: Option<TitlePageLines>,
-    /// Resolved end-page heading/subtitle lines and localized core defaults (`BP-3`, `BP-10`).
+    /// Resolved end-page heading/subtitle lines and localized core defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub end_page_lines: Option<EndPageLines>,
@@ -198,7 +198,7 @@ pub struct VolumeSettingsView {
     #[serde(default = "default_chapter_label_word")]
     pub default_chapter_label: ChapterLabelWord,
     /// Ordered sequence of book pages (front blanks, title, contents, dividers, added pages, end,
-    /// trailing blanks) in physical book order (`BP-2`). Empty for PDF projects.
+    /// trailing blanks) in physical book order. Empty for PDF projects.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub book_pages: Vec<BookPageEntry>,
     /// Monotonic session state version at the time this settings view was built.
@@ -210,7 +210,7 @@ fn default_chapter_label_word() -> ChapterLabelWord {
     ChapterLabelWord::for_language(None)
 }
 
-/// Dry-run impact preview returned by `set_typography(..., dry_run = true)` (`BP-6`).
+/// Dry-run impact preview returned by `set_typography(..., dry_run = true)`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 pub struct TypographyPreviewReport {

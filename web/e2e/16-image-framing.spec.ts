@@ -1,7 +1,8 @@
-import { buildSamplePng, buildZip } from './fixtures';
+import { buildSampleEpub, buildSamplePng, buildZip } from './fixtures';
 import {
   closeTutorialGuide,
   dismissVisibleNotices,
+  importEpubFromWelcome,
   openOptionsSection,
   openStudio,
   startTutorialFromWelcome,
@@ -354,5 +355,80 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
     await expect(stripWarning).toBeVisible();
     await expect(stripWarning).toHaveAttribute('data-q-tip', /200\+ DPI recommended/);
     await expect(dialog.getByTestId('image-dpi-hint')).toHaveCount(1);
+  });
+
+  test('Illustrations rail keeps a very long unbroken image filename inside its column on desktop and phone', async ({
+    page,
+  }) => {
+    const longImageFilename =
+      'frontispieceplateunbrokenextremelylongfilenamewithoutanyseparatorsforsafefitting01.png';
+    const epub = buildSampleEpub({
+      title: 'Long Asset Name Study',
+      chapters: 2,
+      paragraphsPerChapter: 3,
+      imageFilename: longImageFilename,
+    });
+
+    await openStudio(page, { width: 1366, height: 768 });
+    await importEpubFromWelcome(page, 'long-asset-name.epub', epub, 'Long Asset Name Study');
+
+    await page.getByTestId('ribbon-tab-edit').click();
+    await page.getByTestId('ribbon-open-images').click();
+    const dialog = page.getByTestId('images-dialog');
+    await expect(dialog).toBeVisible();
+    await dismissVisibleNotices(page);
+
+    // Desktop rail card fits its container without overflowing or pushing its DPI badge past the edge.
+    const railCard = dialog.locator('[data-testid^="image-rail-card-"]').first();
+    await expect(railCard).toBeVisible();
+    await expect(railCard).toContainText('frontispieceplateunbroken');
+    const desktopMetrics = await railCard.evaluate((card) => {
+      const cardRect = card.getBoundingClientRect();
+      const parentRect = card.parentElement!.getBoundingClientRect();
+      const label = card.firstElementChild as HTMLElement | null;
+      const labelStyle = label ? getComputedStyle(label) : null;
+      const badge = card.querySelector('[data-q-slot="badge"]');
+      const badgeRect = badge?.getBoundingClientRect() ?? null;
+      return {
+        cardOverflowX: card.scrollWidth - card.clientWidth,
+        cardWithinParent: cardRect.right <= parentRect.right + 1,
+        badgeWithinCard: badgeRect !== null && badgeRect.right <= cardRect.right + 1,
+        labelTruncates:
+          labelStyle?.overflowX === 'hidden' && labelStyle?.textOverflow === 'ellipsis',
+      };
+    });
+    expect(desktopMetrics.cardOverflowX).toBeLessThanOrEqual(1);
+    expect(desktopMetrics.cardWithinParent).toBe(true);
+    expect(desktopMetrics.badgeWithinCard).toBe(true);
+    expect(desktopMetrics.labelTruncates).toBe(true);
+
+    const desktopAudit = await page.evaluate(() => window.__quireAgent.auditLayout());
+    expect(desktopAudit.clippedControls).toEqual([]);
+    expect(desktopAudit.horizontalOverflows).toEqual([]);
+    expect(desktopAudit.occludedControls).toEqual([]);
+    expect(desktopAudit.contrastIssues).toEqual([]);
+    expect(desktopAudit.runtimeErrors).toEqual([]);
+
+    // Phone picker trigger and full-height picker sheet keep the same long filename contained.
+    await page.setViewportSize({ width: 390, height: 844 });
+    const trigger = dialog.getByTestId('images-phone-picker-trigger');
+    await expect(trigger).toBeVisible();
+    const triggerOverflow = await trigger.evaluate((el) => el.scrollWidth - el.clientWidth);
+    expect(triggerOverflow).toBeLessThanOrEqual(1);
+
+    await trigger.click();
+    const pickerSheet = page.getByTestId('images-picker-sheet');
+    await expect(pickerSheet).toBeVisible();
+    const sheetCard = pickerSheet.locator('[data-testid^="image-rail-card-"]').first();
+    await expect(sheetCard).toBeVisible();
+    const sheetOverflow = await sheetCard.evaluate((el) => el.scrollWidth - el.clientWidth);
+    expect(sheetOverflow).toBeLessThanOrEqual(1);
+
+    const phoneAudit = await page.evaluate(() => window.__quireAgent.auditLayout());
+    expect(phoneAudit.clippedControls).toEqual([]);
+    expect(phoneAudit.horizontalOverflows).toEqual([]);
+    expect(phoneAudit.occludedControls).toEqual([]);
+    expect(phoneAudit.contrastIssues).toEqual([]);
+    expect(phoneAudit.runtimeErrors).toEqual([]);
   });
 });

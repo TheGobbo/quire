@@ -153,7 +153,7 @@ describe('ReplaceSourceBody helpers', () => {
     }
   });
 
-  it('renders omitted conflict/chrome counts and stale-preview refresh notice across all 5 locales (W4F-10, W4F-14)', () => {
+  it('renders omitted conflict/chrome counts and stale-preview refresh notice across all 5 locales', () => {
     const report: ReplaceManuscriptStageReport = {
       stage_id: 'replace-9',
       state_version: 4,

@@ -177,6 +177,8 @@ test.describe('Craft Bookbinding Workflow (Dual Runtime)', () => {
     await expect(page.getByTestId('sig-dialog-legend')).toContainText('Quarto 4-up · 8 pp/sh');
     const sigDownloadPromise = page.waitForEvent('download');
     await page.getByTestId('sig-dialog-download-1').click();
+    await expect(page.getByTestId('export-preflight-dialog')).toBeVisible();
+    await page.getByTestId('preflight-download-anyway').click();
     const sigDownload = await sigDownloadPromise;
     expect(sigDownload.suggestedFilename()).toMatch(/-sig1\.pdf$/);
     const sigBytes = await readFile((await sigDownload.path())!);

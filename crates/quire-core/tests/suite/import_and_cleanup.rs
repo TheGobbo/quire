@@ -951,7 +951,7 @@ fn caption_override_parity_in_replace_smart_typography_and_masked_edit_warning()
         repair_edit.warnings
     );
 
-    // 4. N4 + N5: is_short_figure_caption accepts classical plate/supplementary labels while
+    // 4. is_short_figure_caption accepts classical plate/supplementary labels while
     //    rejecting prose like "Figure 8 knots are tied by sailors.", and hiding an image skips
     //    its own caption and paired caption symmetrically in replace_text, smarten, and edit_block.
     for caption in [
@@ -1007,12 +1007,12 @@ fn caption_override_parity_in_replace_smart_typography_and_masked_edit_warning()
         "図（2）製本の工程",
         "図一：扉絵",
         "挿絵 3. 装丁",
-        // N6: Italian article `Il` passes under neutral/Italian figure labels.
+        // Italian article `Il` passes under neutral/Italian figure labels.
         "Fig. 2 Il Duomo",
         "Figura 7 Il Duomo di Firenze",
         "Tav. 4 Il torchio",
         "Illustrazione 3 Il frontespizio",
-        // L-1 + L-2: Chapter:figure colons on full labels and name-initial captions without cross-language false positives.
+        // Chapter:figure colons on full labels and name-initial captions without cross-language false positives.
         "Fig. 3:2 The press",
         "Plate 12:4 Sewing frame",
         "Plate 12 Ella Fitzgerald at the Apollo",
@@ -1074,7 +1074,7 @@ fn caption_override_parity_in_replace_smart_typography_and_masked_edit_warning()
         "Figure 2 I have already described in the last chapter.",
         "Plate 3 I engraved myself.",
         "Figure 2 He examined under a lens.",
-        // P15: Ellipsis after a label word is dialogue prose, never a caption delimiter.
+        // Ellipsis after a label word is dialogue prose, never a caption delimiter.
         "Fig... he muttered, reaching for the fruit.",
         "Fig. ... he muttered, reaching for the fruit.",
         "Fig. . . he muttered, reaching for the fruit.",
@@ -1223,9 +1223,9 @@ fn caption_override_parity_in_replace_smart_typography_and_masked_edit_warning()
         "rejected replace_text must leave earlier/later paragraphs untouched"
     );
 
-    // H1 regression guard: an already-imported caption longer than 500 characters must allow
+    // Already-imported captions longer than 500 characters must still allow
     // non-lengthening replacements (including Find-bar dry-runs with empty replacement and
-    // shortening edits), while rejecting any replacement that lengthens it further.
+    // shortening edits), while rejecting any replacement that lengthens them further.
     let mut long_assets = AssetStore::default();
     let long_fig = long_assets.insert("long-cap.png", "image/png", common::make_png(120, 80));
     let long_imported_caption = format!(

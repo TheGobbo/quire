@@ -138,7 +138,7 @@ impl FileStore {
 
         // Check admission and reserve `inflight_bytes` BEFORE streaming, without evicting any
         // live committed files upfront. Eviction runs strictly at commit time (`commit_entry`) so
-        // an aborted or truncated upload never wipes another session's live artifacts (`P5-08`).
+        // an aborted or truncated upload never wipes another session's live artifacts.
         let mut evicted_paths = Vec::new();
         {
             let mut inner = self
@@ -479,7 +479,7 @@ impl Drop for FileStore {
 }
 
 fn select_eviction_victim(inner: &StoreInner, session_id: &str) -> Option<usize> {
-    // Eviction priority (`R4-06`, `F6`):
+    // Eviction priority:
     // 1. Expired entries (pruned by `evict_expired` before selecting a victim).
     // 2. Same-session generated outputs (oldest first), preserving per-session fairness.
     // 3. Same-session already-consumed uploads (oldest first), reclaiming caller's own spent
@@ -902,7 +902,7 @@ mod tests {
             .expect("20-byte upload passes admission (70 + 20 <= 100) without evicting tok_a");
         assert!(
             store.get_for_session(&tok_a, "sid-a").is_some(),
-            "tok_a must NOT be evicted while bg's 70-byte upload is still unproven/in-flight (W5-02)"
+            "tok_a must NOT be evicted while bg's 70-byte upload is still unproven/in-flight"
         );
         assert!(store.get_for_session(&tok_c, "sid-c").is_some());
         release.wait();
@@ -960,7 +960,7 @@ mod tests {
             "TempFileGuard must delete file on declared-vs-written mismatch"
         );
 
-        // 4. P5-08: An aborted/truncated upload from Session A declaring > remaining capacity
+        // 4. An aborted/truncated upload from Session A declaring > remaining capacity
         //    must NEVER evict Session B's live committed artifacts.
         let iso_store = FileStore::with_limits(16, 768).expect("isolated store");
         let (tok_b0, _) = iso_store
@@ -993,7 +993,7 @@ mod tests {
             "Session B's second live file must survive Session A's aborted upload"
         );
 
-        // W5-02: Even while Session A holds a stalled inflight reservation, a concurrent
+        // Even while Session A holds a stalled inflight reservation, a concurrent
         // small commit must NOT evict Session B's live committed files.
         let stalled_commit = iso_store.put_from_writer(
             "sid-a",
@@ -1049,7 +1049,7 @@ mod tests {
 
     #[test]
     fn eviction_protects_unread_uploads_behind_other_session_outputs_and_consumed_uploads() {
-        // R4-06: Session A fills the FileStore with generated preview/export Outputs. When
+        // Session A fills the FileStore with generated preview/export Outputs. When
         // Session B stages two multi-file Combine uploads via `put_from_writer`, the store must
         // evict Session A's Outputs (and already-consumed uploads) before evicting Session B's
         // unread first upload token.
@@ -1087,11 +1087,11 @@ mod tests {
         assert!(store.get_for_session(&out_a4, "sid-a").is_some());
         assert!(
             store.get_for_session(&up_b1, "sid-b").is_some(),
-            "R4-06: first Combine upload must survive staging the second upload"
+            "first Combine upload must survive staging the second upload"
         );
         assert!(store.get_for_session(&up_b2, "sid-b").is_some());
 
-        // F6: Consuming up_b1 makes Session B reclaim its OWN consumed upload BEFORE evicting
+        // Consuming up_b1 makes Session B reclaim its OWN consumed upload BEFORE evicting
         // Session A's remaining generated Outputs (`out_a3`, `out_a4`).
         let _ = store.read_bytes_for_session(&up_b1, "sid-b").unwrap();
         let (up_b3, _) = store
@@ -1102,11 +1102,11 @@ mod tests {
             .expect("upload b3");
         assert!(
             store.get_for_session(&up_b1, "sid-b").is_none(),
-            "F6: caller's own consumed upload must be evicted before other sessions' outputs"
+            "caller's own consumed upload must be evicted before other sessions' outputs"
         );
         assert!(
             store.get_for_session(&out_a3, "sid-a").is_some(),
-            "F6: other session's output must survive when caller has a consumed upload to evict"
+            "other session's output must survive when caller has a consumed upload to evict"
         );
         assert!(store.get_for_session(&out_a4, "sid-a").is_some());
         assert!(store.get_for_session(&up_b2, "sid-b").is_some());

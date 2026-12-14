@@ -132,7 +132,7 @@ impl<'a> MdParseState<'a> {
                         let mut buf = [0u8; 4];
                         let s = decoded.encode_utf8(&mut buf);
                         // Filter decoded entities through the same control-char / BOM / whitespace
-                        // policy as plain text (`W5-04`) so XML-illegal chars never enter the AST.
+                        // policy as plain text so XML-illegal chars never enter the AST.
                         let cleaned = collapse_inline_ws(s);
                         if !cleaned.is_empty() {
                             push_text(&mut out, &cleaned, ctx)?;
@@ -287,7 +287,7 @@ impl<'a> MdParseState<'a> {
                     self.note_unsupported_pandoc_attr(input, i);
                     i += 1;
                 }
-                // Strikethrough `~~...~~` (OD-1 Option A) or subscript `~token~`.
+                // Strikethrough `~~...~~` (flattened to plain text) or subscript `~token~`.
                 b'~' => {
                     if bytes.get(i + 1) == Some(&b'~') {
                         if let Some(close_abs) =

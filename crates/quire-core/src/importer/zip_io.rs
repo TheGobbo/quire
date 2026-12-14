@@ -221,7 +221,7 @@ pub fn sniff_zip_container(bytes: &[u8]) -> Result<ZipContainerKind, ZipSniffErr
 }
 
 /// Bounded fallback check for valid OPC Word packages whose `officeDocument` part lives outside
-/// `word/` (e.g. `custom/dir/main.xml` or root `document.xml`, `P5-26`). Reads at most 256 KiB of
+/// `word/` (e.g. `custom/dir/main.xml` or root `document.xml`). Reads at most 256 KiB of
 /// `[Content_Types].xml` only when `[Content_Types].xml` and `_rels/.rels` are both present.
 fn zip_has_wordprocessingml_content_type(bytes: &[u8]) -> bool {
     const MAX_CT_SNIFF_BYTES: u64 = 256 * 1024;
@@ -1444,7 +1444,7 @@ mod tests {
         }
 
         // A bogus ZIP64 locator before a non-sentinel standard EOCD must NOT override standard
-        // EOCD counts/offsets (W4C-18).
+        // EOCD counts/offsets.
         let mut raw = epub.clone();
         let eocd_pos = raw
             .windows(4)
@@ -1475,7 +1475,7 @@ mod tests {
     }
 
     #[test]
-    fn w4d_26_zip_io_uses_neutral_archive_wording_and_distinguishes_aggregate_budget() {
+    fn zip_io_uses_neutral_archive_wording_and_distinguishes_aggregate_budget() {
         let dup_zip = make_zip(&[
             ("a.xml", b"first", zip::CompressionMethod::Stored),
             ("./a.xml", b"second", zip::CompressionMethod::Stored),

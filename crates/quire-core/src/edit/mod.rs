@@ -173,7 +173,7 @@ pub struct ReadableBlock {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub alt: Option<String>,
-    /// UTF-16 cue spans for footnotes, ruby annotations, and line breaks in `text` (`ED-7`).
+    /// UTF-16 cue spans for footnotes, ruby annotations, and line breaks in `text`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plain_spans: Vec<PlainInlineSpan>,
     /// Whether this top-level heading block can start a new chapter via `split_literary_at_heading`.

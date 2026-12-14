@@ -46,6 +46,7 @@ export function illustrationsRailItems(
     return {
       id: item.asset_id,
       label: shortAssetName(item.export_name || item.asset_id),
+      userText: true,
       meta: <QBadge tone={badge.tone}>{badge.label}</QBadge>,
       testId: `image-rail-card-${item.asset_id}`,
     };

@@ -26,7 +26,7 @@ export interface InspectorOverridesSectionProps {
  * Craft Inspector "Chapter Overrides" section (`Inspector` spec 2.10):
  * - Follows left-pane `selectedNodeId` (no duplicate picker).
  * - Fixed-height editor block + 32px note slot so the list below never jumps.
- * - Reads leading & tracking bounds from core `ContractBounds` and opening letter from core (`CI-6`).
+ * - Reads leading & tracking bounds from core `ContractBounds` and opening letter from core.
  */
 export function InspectorOverridesSection({
   bounds,

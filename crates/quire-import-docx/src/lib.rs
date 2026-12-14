@@ -31,7 +31,7 @@ use styles::{StyleSheet, parse_styles_xml};
 use tree::build_tree_from_items;
 
 /// Book-subset `.docx` importer supporting Transitional and Strict OOXML produced by Microsoft
-/// Word, Google Docs, LibreOffice Writer, Apple Pages, Scrivener, and Pandoc (`Wave 4D`).
+/// Word, Google Docs, LibreOffice Writer, Apple Pages, Scrivener, and Pandoc.
 pub struct DocxImporter;
 
 impl Importer for DocxImporter {

@@ -124,7 +124,7 @@ pub fn short_path(path: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-/// Bounded, deduplicated collector for non-fatal typed import warnings (`OD-9`).
+/// Bounded, deduplicated collector for non-fatal typed import warnings.
 ///
 /// Caps per-item warnings at `MAX_IMPORT_WARNINGS` (skipping message formatting once full) and
 /// truncates individual warnings to `MAX_WARNING_BYTES`, while always allowing book-level summary
@@ -132,7 +132,7 @@ pub fn short_path(path: &str) -> Cow<'_, str> {
 #[derive(Debug, Default)]
 pub struct ImportWarningLog {
     /// `(warning, is_summary)` so multi-file combine can merge per-file summaries without losing
-    /// them to the 256 per-item warning cap (`W4D-20`).
+    /// them to the 256 per-item warning cap.
     entries: Vec<(StructuredWarning, bool)>,
     seen: HashSet<(Option<String>, String)>,
     per_item_count: usize,
@@ -176,7 +176,7 @@ impl ImportWarningLog {
 
     /// Merges another file's warning log into `self`, attributing `source_file` while preserving
     /// summary warnings via `push_structured_summary` so later files' summaries are never crowded
-    /// out by per-item warnings (`W4D-20`).
+    /// out by per-item warnings.
     pub fn merge_from(&mut self, other: Self, source_file: Option<&str>) {
         for (warn, is_summary) in other.entries {
             let attributed = if warn.source_file.is_some() {

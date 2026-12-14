@@ -66,12 +66,12 @@ pub struct VolumeEstimate {
     pub estimated_signature_plan: SignaturePlan,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
-    /// Machine-readable counterpart to `warnings` (`SP-8`).
+    /// Machine-readable counterpart to `warnings`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub structured_warnings: Vec<StructuredWarning>,
 }
 
-/// Cached per-leaf estimate row (`SP-9`) so split previews and added-page estimates do arithmetic
+/// Cached per-leaf estimate row so split previews and added-page estimates do arithmetic
 /// over leaves without re-walking blocks.
 #[derive(Debug, Clone)]
 pub struct LeafEstimateRow {
@@ -117,7 +117,7 @@ impl LeafMetricsLayoutKey {
     }
 }
 
-/// Precomputed per-leaf table built once per `(state_version, base_layout)` (`SP-9`).
+/// Precomputed per-leaf table built once per `(state_version, base_layout)`.
 #[derive(Debug, Clone)]
 pub struct LeafEstimateTable {
     pub rows: Vec<LeafEstimateRow>,
@@ -175,16 +175,16 @@ impl LeafEstimateTable {
     }
 }
 
-/// Per-leaf page and container grouping metadata returned by a split dry run (`SP-2`, `SP-6`).
+/// Per-leaf page and container grouping metadata returned by a split dry run.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 pub struct LeafSplitEstimate {
     pub node_id: NodeId,
-    /// Partition-independent estimated pages for proportional bar widths (`SP-2`).
+    /// Partition-independent estimated pages for proportional bar widths.
     pub weight_pages: f64,
     /// Estimated pages this leaf occupies inside its draft physical book (`0` if unassigned).
     pub pages: usize,
-    /// Outermost literary container ID (`SP-6`), keyed by `NodeId` rather than title.
+    /// Outermost literary container ID, keyed by `NodeId` rather than title.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub group_id: Option<NodeId>,
@@ -193,7 +193,7 @@ pub struct LeafSplitEstimate {
     pub group_title: Option<String>,
 }
 
-/// One suggested physical book boundary returned by dry-run auto-split (`SP-3`).
+/// One suggested physical book boundary returned by dry-run auto-split.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 pub struct SplitSuggestionVolume {
@@ -206,7 +206,7 @@ pub struct SplitSuggestionVolume {
     pub subtitle: Option<String>,
 }
 
-/// Suggested auto-split plan computed without mutating project state (`SP-3`).
+/// Suggested auto-split plan computed without mutating project state.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 pub struct SplitSuggestion {
@@ -219,7 +219,7 @@ pub struct SplitSuggestion {
     pub structured_warnings: Vec<StructuredWarning>,
 }
 
-/// Dry-run response for `set_physical_splits` (`SP-1`..`SP-10`), carrying per-book estimates,
+/// Dry-run response for `set_physical_splits`, carrying per-book estimates,
 /// per-leaf weights/groups, unassigned IDs, bounds, optional auto suggestion, and `state_version`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
@@ -1108,7 +1108,7 @@ pub fn set_physical_splits(
     set_physical_splits_with_pattern(project, specs, None)
 }
 
-/// Explicit split variant that also accepts an optional `subtitle_pattern` (`SP-4`):
+/// Explicit split variant that also accepts an optional `subtitle_pattern`:
 /// any split whose `subtitle` is `None` receives the rendered `{n}`/`{total}`/`{volume}` pattern
 /// when `subtitle_pattern` is provided, and omitted `author_line` inherits from the matched
 /// previous volume before falling back to work metadata.
@@ -1445,7 +1445,7 @@ impl BodyMetrics {
                     .max(headers.len())
                     .max(1);
                 // Narrow columns in wide tables wrap each cell across more lines and incur
-                // disproportionate Typst table layout cost (`P5-04`).
+                // disproportionate Typst table layout cost.
                 let col_factor = if max_cols > 6 {
                     1.0 + (max_cols - 6) as f64 * 0.25
                 } else {
@@ -1482,7 +1482,7 @@ impl BodyMetrics {
 }
 
 /// Counts total table cells (`headers.len() + sum(row.len())`) in `block`, recursing into
-/// `Block::BlockQuote` (`P5-04`).
+/// `Block::BlockQuote`.
 pub(crate) fn count_block_table_cells(block: &Block) -> usize {
     count_block_table_cells_and_max(block).0
 }
@@ -1508,8 +1508,7 @@ fn count_block_table_cells_and_max(block: &Block) -> (usize, usize) {
     }
 }
 
-/// Counts `(total_table_cells, max_single_table_cells)` across all included nodes of `vol`
-/// (`P5-04`, `R2-11`).
+/// Counts `(total_table_cells, max_single_table_cells)` across all included nodes of `vol`.
 pub fn count_volume_table_cells(work: &Work, vol: &PhysicalBook) -> (usize, usize) {
     let node_map = work.node_map();
     let expanded = Work::expand_node_ids_with_map(&vol.node_ids, &node_map)
@@ -1577,7 +1576,7 @@ pub fn estimate_node_pages(node: &LiteraryNode, layout: &LayoutSpec) -> f64 {
     weight_pages_for_raw(estimate_node_raw_pages(node, layout), layout.chapter_start)
 }
 
-/// What sits on the facing side of a book page in a two-page spread (`BP-2`).
+/// What sits on the facing side of a book page in a two-page spread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
@@ -1587,7 +1586,7 @@ pub enum BookPageFacing {
     Text,
 }
 
-/// Stable identifier of one row in `VolumeSettingsView.book_pages` (`BP-2`).
+/// Stable identifier of one row in `VolumeSettingsView.book_pages`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -1612,7 +1611,7 @@ pub enum BookPageInactiveReason {
     DividerNotInVolume,
 }
 
-/// One ordered book-page row exposed on `VolumeSettingsView.book_pages` (`BP-2`).
+/// One ordered book-page row exposed on `VolumeSettingsView.book_pages`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 pub struct BookPageEntry {
@@ -1680,7 +1679,7 @@ pub struct VolumePaginationEstimate {
     pub expanded_ids: Vec<NodeId>,
     /// Entries the volume's TOC lists at `toc.depth`, with estimated pages.
     pub toc_preview: Vec<TocPreviewEntry>,
-    /// Estimated page positions for book-pages sequence (`BP-2`).
+    /// Estimated page positions for the book-pages sequence.
     pub estimated_page_positions: EstimatedBookPagePositions,
 }
 
@@ -2368,7 +2367,7 @@ fn node_kind_str(kind: NodeKind) -> &'static str {
     }
 }
 
-/// Builds the ordered `book_pages` sequence exposed on `VolumeSettingsView` (`BP-2`):
+/// Builds the ordered `book_pages` sequence exposed on `VolumeSettingsView`:
 /// front blanks, `BeforeTitle` added pages, Title page, `AfterTitle` / `BeforeContents` added pages,
 /// read-only Contents row, `AfterContents` added pages, each printing container divider in book
 /// order (plus `AfterDivider` added pages), `BeforeEnd` added pages, End page, and trailing blanks.
@@ -2778,7 +2777,7 @@ fn plan_auto_splits_from_table(
     let mut container_warnings: Vec<StructuredWarning> = Vec::new();
 
     if respect_containers {
-        // SP-6 + SP-7: key groups by outermost container NodeId (not title) and pack whole groups
+        // Key groups by outermost container NodeId (not title) and pack whole groups
         // up to usable_target so short prefaces or small parts do not become tiny standalone books.
         // Contiguous ungrouped leaves coalesce into one run so flat books route through
         // `split_segment_balanced` and honor the 18% tolerance without creating runt tails.
@@ -2907,7 +2906,7 @@ fn plan_auto_splits_from_table(
 }
 
 /// Estimates one draft physical volume using the cached [`LeafEstimateTable`] when `vol.layout`
-/// matches the table's layout metrics (`SP-9`), or re-computing per-leaf raw pages directly from
+/// matches the table's layout metrics, or re-computing per-leaf raw pages directly from
 /// `node_map` when a draft volume carries a distinct layout from Volume 1.
 #[allow(clippy::too_many_arguments)]
 fn estimate_volume_from_table(
@@ -3015,7 +3014,7 @@ fn estimate_volume_from_table(
     (est, walk.leaf_pages)
 }
 
-/// Evaluates an explicit split draft without mutating `project`, using the cached per-leaf table (`SP-1`, `SP-2`, `SP-9`).
+/// Evaluates an explicit split draft without mutating `project`, using the cached per-leaf table.
 #[allow(clippy::too_many_arguments)]
 pub fn preview_explicit_splits_from_table(
     project: &Project,
@@ -3154,7 +3153,7 @@ pub(crate) fn preview_explicit_splits_from_table_with_exclusions(
     })
 }
 
-/// Evaluates an auto-split suggestion without mutating `project`, using the cached per-leaf table (`SP-1`, `SP-3`, `SP-9`).
+/// Evaluates an auto-split suggestion without mutating `project`, using the cached per-leaf table.
 #[allow(clippy::too_many_arguments)]
 pub fn preview_auto_splits_from_table(
     project: &Project,

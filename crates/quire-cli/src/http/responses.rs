@@ -225,7 +225,7 @@ pub(super) fn write_embedded_asset(
 
 /// Formats a strict-ASCII RFC 6266 / RFC 5987 `Content-Disposition` header value.
 /// Always includes an ASCII fallback `filename="..."`, and adds `filename*=UTF-8''...`
-/// when `filename` contains non-ASCII UTF-8 characters (`R2-21`).
+/// when `filename` contains non-ASCII UTF-8 characters.
 pub(super) fn format_content_disposition(kind: &str, filename: &str) -> String {
     let ascii_fallback = crate::files::sanitize_filename(filename);
     if filename.is_ascii() && filename == ascii_fallback {

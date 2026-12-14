@@ -65,7 +65,7 @@ function createFakeDom(initial: { width: number; height: number; vvHeight?: numb
   return { fakeWindow, fakeDocument, visualViewport, root, vvListeners, winListeners, docListeners };
 }
 
-describe('useKeyboardInset (W3-03 & W3-13)', () => {
+describe('useKeyboardInset', () => {
   const originalWindow = globalThis.window;
   const originalDocument = globalThis.document;
 
@@ -86,7 +86,7 @@ describe('useKeyboardInset (W3-03 & W3-13)', () => {
     }
   });
 
-  it('sets data-kb-open="true" and --q-kb-inset when visualViewport shrinks past threshold and cleans up on release (W3-03)', async () => {
+  it('sets data-kb-open="true" and --q-kb-inset when visualViewport shrinks past threshold and cleans up on release', async () => {
     const { fakeWindow, fakeDocument, visualViewport, root, vvListeners } = createFakeDom({
       width: 390,
       height: 844,
@@ -118,7 +118,7 @@ describe('useKeyboardInset (W3-03 & W3-13)', () => {
     expect(vvListeners.get('resize')?.size ?? 0).toBe(0);
   });
 
-  it('suppresses visualViewport inset when shrink is caused by pinch-zoom (scale > 1.01) (W3-13)', async () => {
+  it('suppresses visualViewport inset when shrink is caused by pinch-zoom (scale > 1.01)', async () => {
     const { fakeWindow, fakeDocument, visualViewport, root } = createFakeDom({
       width: 390,
       height: 844,

@@ -786,7 +786,7 @@ fn css_alignment_rule_caps_warn_once_per_book_with_a_typed_detail() {
 
 #[test]
 fn unclosed_caption_and_bodyless_unclosed_head_do_not_leak_or_swallow() {
-    // N4: An unclosed `<caption>` closed implicitly by `<tr>` pops its alignment and direction
+    // An unclosed `<caption>` closed implicitly by `<tr>` pops its alignment and direction
     // frames so following paragraphs outside the table stay unaligned.
     let cap_blocks = import_chapter_blocks(
         r#"<table><caption style="text-align:center">Cap<tr><td>a</td></tr></table><p>after</p><p>after2</p>"#,
@@ -800,7 +800,7 @@ fn unclosed_caption_and_bodyless_unclosed_head_do_not_leak_or_swallow() {
     assert_eq!(cap_blocks[3].plain_text(), "after2");
     assert_eq!(cap_blocks[3].align(), None);
 
-    // P14: An unclosed `<head>` with no `<body>` tag still recovers body blocks and empty
+    // An unclosed `<head>` with no `<body>` tag still recovers body blocks and empty
     // body-content elements (`<hr/>`).
     let no_body = import_document_blocks("<html><head><title>T</title><p>para</p></html>");
     assert_eq!(block_texts(&no_body), vec!["para"]);
@@ -810,7 +810,7 @@ fn unclosed_caption_and_bodyless_unclosed_head_do_not_leak_or_swallow() {
     assert!(matches!(&no_body_hr[0], Block::SceneBreak));
     assert_eq!(no_body_hr[1].plain_text(), "after hr");
 
-    // M-1: `<script>` and `<noscript>` inside `<head>` do not trigger implicit head close when
+    // `<script>` and `<noscript>` inside `<head>` do not trigger implicit head close when
     // they contain body-like markup such as `<p>` or `<img/>`.
     use base64::Engine as _;
     let png = base64::engine::general_purpose::STANDARD.encode(MINIMAL_PNG_BYTES);

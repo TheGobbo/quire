@@ -194,11 +194,11 @@ test.describe('Unified Browser Shelf, Multi-Tab Locks & Full-Storage Recovery', 
       await expect(deleteBtn).toBeDisabled();
       await expect(deleteBtn).toHaveAttribute('data-q-tip', /another tab/i);
 
-      // Opening a copy clones onto an independent docId while Tab 1 remains open and untouched.
+      // Opening a copy clones onto an independent docId with a disambiguated title while Tab 1 stays untouched.
       await openBtn.click();
-      await expect(tab2.getByTestId('project-title')).toHaveText('Bindery Shelf First Book');
+      await expect(tab2.getByTestId('project-title')).toHaveText('Bindery Shelf First Book (2)');
       await expect(tab1.getByTestId('project-title')).toHaveText('Bindery Shelf First Book');
-      await waitForDraftSaved(tab2, 'Bindery Shelf First Book');
+      await waitForDraftSaved(tab2, 'Bindery Shelf First Book (2)');
 
       // Closing Tab 1 releases its lock; refreshing in Tab 2 unlocks Delete on Tab 1's entry.
       await tab1.close();

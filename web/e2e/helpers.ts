@@ -123,13 +123,13 @@ export async function expectRingOn(page: Page, testId: string) {
 function treesCoverPane(pane: HTMLElement): boolean {
   const view = pane.getBoundingClientRect();
   for (const tree of Array.from(pane.querySelectorAll('[role="tree"]'))) {
-    const slots = Array.from(tree.querySelectorAll('[data-q-tree-row]'));
-    const body = slots[0]?.parentElement;
+    const body = tree.firstElementChild as HTMLElement | null;
     if (!body) continue;
     const box = body.getBoundingClientRect();
     const top = Math.max(box.top, view.top);
     const bottom = Math.min(box.bottom, view.bottom);
     if (bottom <= top) continue;
+    const slots = Array.from(tree.querySelectorAll('[data-q-tree-row]'));
     let reached = top;
     const rows = slots.map((slot) => slot.getBoundingClientRect()).sort((a, b) => a.top - b.top);
     for (const row of rows) {
@@ -498,4 +498,21 @@ export async function dismissVisibleNotices(page: Page) {
     await dismiss.click({ timeout: 2_000 }).catch(() => undefined);
   }
   await expect(notices).toHaveCount(0);
+}
+
+/**
+ * Waits until a phone dialog's back-dismiss history entry has left `window.history.state`.
+ * Leaving phone layout with a dialog open releases that entry through an async `history.go(-1)`,
+ * and a reload issued while that traversal is in flight can be dropped after the unsaved-work
+ * prompt; specs that reload after resizing out of phone layout wait here first.
+ */
+export async function expectBackLayerReleased(page: Page) {
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          (window.history.state as { __quireBackLayer?: number } | null)?.__quireBackLayer ?? null,
+      ),
+    )
+    .toBeNull();
 }

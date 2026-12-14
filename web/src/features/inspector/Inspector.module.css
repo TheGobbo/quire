@@ -29,7 +29,7 @@
   }
 }
 
-/* Match studio.module.css short-landscape rule: keep Craft Inspector side-by-side at full row height (R2-17). */
+/* Match studio.module.css short-landscape rule: keep Craft Inspector side-by-side at full row height. */
 @media (max-height: 500px) and (min-width: 560px) {
   .dock {
     width: min(300px, 46%);

@@ -391,7 +391,7 @@ pub(crate) struct StyleSheet {
 
 impl StyleSheet {
     /// Precomputes O(1) resolved paragraph and character styles for every parsed style definition
-    /// while safely handling inheritance cycles and depth cap 16 (`H-1`).
+    /// while safely handling inheritance cycles and depth cap 16.
     pub(crate) fn finalize(&mut self) {
         let mut base_para = ResolvedParagraphStyle {
             p_pr: self.doc_default_p_pr.clone(),
@@ -442,7 +442,7 @@ impl StyleSheet {
     }
 
     /// Resolves paragraph properties and semantic roles in O(1) via the precomputed table,
-    /// borrowing `&ResolvedParagraphStyle` with zero heap clones for every known style (`H-1`).
+    /// borrowing `&ResolvedParagraphStyle` with zero heap clones for every known style.
     pub(crate) fn resolve_paragraph(
         &self,
         style_id: Option<&str>,
@@ -469,7 +469,7 @@ impl StyleSheet {
         Cow::Owned(out)
     }
 
-    /// Resolves a character style's `rPr` in O(1) by borrowing the precomputed entry (`H-1`).
+    /// Resolves a character style's `rPr` in O(1) by borrowing the precomputed entry.
     pub(crate) fn resolve_character_r_pr(&self, style_id: &str) -> &RawRunProps {
         self.resolved_characters
             .get(style_id)

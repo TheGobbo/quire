@@ -103,7 +103,7 @@ fn mcp_import_pdf_guards_epub_tools_imposes_and_persists_to_bookshelf() {
         typo_err.structured.code,
         quire_core::error::ErrorCode::UnsupportedForPdf.as_str()
     );
-    // Wave 2A EPUB-only modes also fail cleanly with UnsupportedForPdf.
+    // EPUB-only dry-run, batch-asset, and added-page modes also fail cleanly with UnsupportedForPdf.
     let typo_dry_err = srv
         .dispatch_tool(
             "set_typography",
@@ -227,7 +227,7 @@ fn mcp_import_pdf_guards_epub_tools_imposes_and_persists_to_bookshelf() {
     assert_eq!(reopened["source_kind"], "pdf");
     assert_eq!(reopened["pdf_source"]["page_count"], 2);
 
-    // P2-8: Importing a second project with the same derived title must NOT overwrite the first.
+    // Importing a second project with the same derived title must NOT overwrite the first.
     let mut srv3 = McpServer::with_host(Arc::clone(&host), false);
     srv3.dispatch_tool(
         "import_source",
@@ -241,7 +241,7 @@ fn mcp_import_pdf_guards_epub_tools_imposes_and_persists_to_bookshelf() {
     assert_ne!(saved2["project_id"], saved["project_id"]);
     assert_eq!(saved2["project_id"], "pamphlet-draft-2");
 
-    // P2-9: Apostrophe filename rejection must never leak fragments into privacy-safe traces.
+    // Apostrophe filename rejection must never leak fragments into privacy-safe traces.
     let bad_apostrophe = srv3.dispatch_tool(
         "import_source",
         &json!({
@@ -260,13 +260,13 @@ fn mcp_import_pdf_guards_epub_tools_imposes_and_persists_to_bookshelf() {
         "trace leaked filename fragment: {traces}"
     );
 
-    // P3-9: Unnamed base64 PDF gets "Untitled PDF" instead of "book.epub".
+    // Unnamed base64 PDF gets "Untitled PDF" instead of "book.epub".
     let unnamed = srv3
         .dispatch_tool("import_source", &json!({ "base64_data": b64 }), None)
         .expect("import unnamed base64 pdf");
     assert_eq!(unnamed["title"], "Untitled PDF");
 
-    // P3-6: Repeated compile_book over HTTP reuses one FileStore token for PDF source bytes.
+    // Repeated compile_book over HTTP reuses one FileStore token for PDF source bytes.
     let store = Arc::new(FileStore::new().unwrap());
     let http_ctx = HttpContext {
         base_url: "http://127.0.0.1:9999".into(),
@@ -286,7 +286,7 @@ fn mcp_import_pdf_guards_epub_tools_imposes_and_persists_to_bookshelf() {
     );
     store.cleanup();
 
-    // P1-3: Non-ASCII base64_data must return a clean error instead of panicking on UTF-8 slice boundary.
+    // Non-ASCII base64_data must return a clean error instead of panicking on UTF-8 slice boundary.
     let non_ascii_b64 = srv3.handle_message(
         r#"{"jsonrpc":"2.0","id":99,"method":"tools/call","params":{"name":"import_source","arguments":{"base64_data":"日本"}}}"#,
         None,

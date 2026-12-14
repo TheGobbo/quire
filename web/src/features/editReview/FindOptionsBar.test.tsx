@@ -9,7 +9,7 @@ import { StudioStoreContext } from '@/state/studioStore';
 import { FindOptionsBar } from './FindOptionsBar';
 import { QuickFindBar } from './QuickFindBar';
 
-describe('FindOptionsBar & QuickFindBar skip invalidation (W2B-01)', () => {
+describe('FindOptionsBar & QuickFindBar skip invalidation', () => {
   afterEach(() => {
     document.body.innerHTML = '';
     vi.useRealTimers();

@@ -102,7 +102,7 @@ function CombineImportModal({
 
   // Single responsive `QDialog` shell (`size="md"` desktop, `size="xl"` full-screen phone sheet)
   // so Cancel, X, Escape, and phone Back all route through `QDialog`'s built-in `dirtyGuard`
-  // (`W4D-08`, `DA-10`). When the replace-project confirmation dialog opens, `open` temporarily
+  // (`DA-10`). When the replace-project confirmation dialog opens, `open` temporarily
   // yields to it without unmounting so cancelling Replace restores the user's edited list/title.
   return (
     <QDialog

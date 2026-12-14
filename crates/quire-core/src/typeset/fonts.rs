@@ -79,7 +79,7 @@ impl FontShadowState {
 
 /// OpenType `OS/2.fsType` embedding permission tier, ordered from most permissive to most
 /// restrictive so `.max()` selects the most restrictive face across `.ttc` collections and
-/// `policy <= max_allowed` checks eligibility cleanly (`OD-8`).
+/// `policy <= max_allowed` checks eligibility cleanly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Os2EmbedPolicy {
     Installable,

@@ -50,7 +50,7 @@ use drop_cap::{try_emit_drop_cap_paragraph, try_emit_lead_in_paragraph};
 /// Label of the metadata that records the innermost container a recto running head names.
 const PART_TITLE_LABEL: &str = "quire-part-title";
 
-/// Resolved lines printed on the auto-generated title page (`BO-C2`).
+/// Resolved lines printed on the auto-generated title page.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 pub struct TitlePageLines {
@@ -63,7 +63,7 @@ pub struct TitlePageLines {
     pub author: Option<String>,
 }
 
-/// Resolved lines printed on the auto-generated end page plus core defaults (`BP-3`, `BP-10`).
+/// Resolved lines printed on the auto-generated end page plus core defaults.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 pub struct EndPageLines {
@@ -96,7 +96,7 @@ fn localized_end_of_heading(lang: Option<&str>, target: &str) -> String {
 }
 
 /// Resolves both the effective printed lines AND default placeholder lines for a physical book's
-/// closing end page, localized by the work's language (`BP-3`, `BP-10`).
+/// closing end page, localized by the work's language.
 pub fn resolve_end_page_lines_for_work(work: &Work, book: &PhysicalBook) -> EndPageLines {
     let lang = work.effective_language();
     let book_sub = book
@@ -141,7 +141,7 @@ pub fn resolve_end_page_lines_for_work(work: &Work, book: &PhysicalBook) -> EndP
     }
 }
 
-/// Returns the effective vertical gap (mm) emitted between chapters when `chapter_start == SamePage` (`BO-C2`).
+/// Returns the effective vertical gap (mm) emitted between chapters when `chapter_start == SamePage`.
 pub fn effective_chapter_break_space_mm(layout: &LayoutSpec) -> f64 {
     layout
         .chapter_break_space_mm
@@ -860,7 +860,7 @@ pub(crate) fn generate_typst_source_with_options(
         // A container carrying its own intro prose (e.g. a Part with intro blocks before child
         // chapters) opens its own divider page ONCE before its intro prose, suppresses the
         // redundant chapter heading, and stays in `active_ancestors` so its first child does not
-        // emit a duplicate second divider (`R2-08`).
+        // emit a duplicate second divider.
         let is_self_container =
             emit_dividers && !node.children.is_empty() && ancestors.len() < max_container_depth;
         let node_display_title = resolved_titles
@@ -1087,7 +1087,7 @@ fn escape_typst_multiline(raw: &str) -> String {
         .join(" \\\n    ")
 }
 
-/// Emits one user-added single-page binder insert (`BP-5`) with clean unnumbered binder styling
+/// Emits one user-added single-page binder insert with clean unnumbered binder styling
 /// (or full-page artwork when `page.asset_id` is configured).
 pub(super) fn emit_added_page(
     out: &mut String,

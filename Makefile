@@ -74,7 +74,7 @@ check-web: web/node_modules web/src/wasm-pkg/quire_wasm.d.ts ## Run TypeScript t
 
 check: check-rust check-web ## Run all Rust and Web checks (bootstraps dev WASM bindings if missing; CI also builds web/dist and gates the release WASM size)
 
-e2e: wasm front ## Rebuild WASM + Studio UI + debug binary, then run the dual-runtime Playwright E2E suite
+e2e: wasm front ## Rebuild WASM + Studio UI + debug binary, then run the dual-runtime + Firefox/WebKit smoke Playwright E2E suite
 	cargo build -p quire-cli
 	cd web && pnpm test:e2e
 

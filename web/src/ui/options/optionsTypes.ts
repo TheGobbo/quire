@@ -329,6 +329,8 @@ export interface OptionsSubjectItem {
   group?: string;
   off?: boolean;
   indented?: boolean;
+  /** Marks `label` as user-supplied text (such as a filename) that truncates cleanly with ellipsis. */
+  userText?: boolean;
   testId?: string;
   /** Non-selectable custom row rendered inline in physical order (outside ARIA listbox ownership). */
   customRow?: ReactNode;

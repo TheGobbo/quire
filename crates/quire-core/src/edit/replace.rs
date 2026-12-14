@@ -36,7 +36,7 @@ pub struct ChangeOccurrence {
     pub ordinal: usize,
 }
 
-/// Exact position of a change inside an inline AST leaf or plain string (`ED-2`).
+/// Exact position of a change inside an inline AST leaf or plain string.
 ///
 /// Offsets are UTF-16 code-unit indices (matching JavaScript `String.slice`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,7 +49,7 @@ pub struct DiffMark {
     pub end: usize,
 }
 
-/// Kind of item a `TypographyDiffSample` describes (`ED-3`).
+/// Kind of item a `TypographyDiffSample` describes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
@@ -91,7 +91,7 @@ pub(super) fn sample_location_kind_for_block(
     }
 }
 
-/// Per-change selection filter built from `skip` or `only` (`ED-1`).
+/// Per-change selection filter built from `skip` or `only`.
 pub(super) struct SelectionFilter {
     mode: SelectionMode,
 }
@@ -187,7 +187,7 @@ pub struct NodeMatchCount {
     /// The title as it reads before this run.
     pub title: String,
     pub count: usize,
-    /// `true` when this entry aggregates a literary container's subtree (`ED-12`).
+    /// `true` when this entry aggregates a literary container's subtree.
     #[serde(default)]
     pub is_container: bool,
 }
@@ -261,10 +261,10 @@ pub struct ReplaceOptions {
     #[serde(default)]
     #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
     pub samples: SampleWindow,
-    /// Specific change occurrences to exclude from this run (`ED-1`).
+    /// Specific change occurrences to exclude from this run.
     #[serde(default)]
     pub skip: Option<Vec<ChangeOccurrence>>,
-    /// Apply ONLY these specific change occurrences (`ED-1`, mutually exclusive with `skip`).
+    /// Apply ONLY these specific change occurrences (mutually exclusive with `skip`).
     #[serde(default)]
     pub only: Option<Vec<ChangeOccurrence>>,
 }
@@ -280,19 +280,19 @@ pub struct DiffSegment {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional))]
     pub rule: Option<SmartRule>,
-    /// 0-based occurrence index among all changes in the item (`ED-1`).
+    /// 0-based occurrence index among all changes in the item.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub ordinal: Option<usize>,
-    /// Inclusive UTF-16 start offset in the item's full plain text (`ED-2`).
+    /// Inclusive UTF-16 start offset in the item's full plain text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub plain_start: Option<usize>,
-    /// Exclusive UTF-16 end offset in the item's full plain text (`ED-2`).
+    /// Exclusive UTF-16 end offset in the item's full plain text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub plain_end: Option<usize>,
-    /// Exact inline AST leaf positions touched by this change (`ED-2`).
+    /// Exact inline AST leaf positions touched by this change.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub marks: Vec<DiffMark>,
 }
@@ -304,7 +304,7 @@ pub struct TypographyDiffSample {
     /// `None` means the node's title; `Some(idx)` means block index `idx`.
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub block_index: Option<usize>,
-    /// Semantic location kind of the changed item (`ED-3`).
+    /// Semantic location kind of the changed item.
     pub location_kind: SampleLocationKind,
     pub before: String,
     pub after: String,
@@ -552,9 +552,9 @@ fn push_same_seg(out: &mut Vec<DiffSegment>, text: &str) {
 }
 
 /// Deterministic find-and-replace across text blocks, titles, active `caption_override` entries,
-/// and source image captions for visible images appearing in scope. Enforces replacement caps
-/// (`ED-10`), per-occurrence selection (`ED-1`), exact inline/plain marks (`ED-2`), semantic
-/// sample locations (`ED-3`), container match sums (`ED-12`), and zero-clone dry-runs (`ED-13`).
+/// and source image captions for visible images appearing in scope. Enforces replacement caps,
+/// per-occurrence selection, exact inline/plain marks, semantic sample locations, container match
+/// sums, and zero-clone dry-runs.
 pub fn replace_text(
     work: &mut Work,
     image_overrides: &mut BTreeMap<AssetId, ImageSpec>,
@@ -750,7 +750,7 @@ pub(crate) fn replace_text_with_archive_overhead(
                     {
                         continue;
                     }
-                    // ED-13: test/count immutably FIRST; zero Block::clone() on dry-runs or no-ops.
+                    // Test/count immutably first so dry-runs and no-ops do zero Block::clone().
                     let mut newly_handled: Vec<AssetId> = Vec::new();
                     let mut count_ord = 0usize;
                     let bc = count_selected_in_block(
@@ -835,7 +835,7 @@ pub(crate) fn replace_text_with_archive_overhead(
                 report.affected_nodes.push(node.id);
             }
 
-            // ED-12: O(N) placeholder for container sums in reading order (before children).
+            // O(N) placeholder for container sums in reading order (before children).
             let slot_idx = report.by_node.len();
             report.by_node.push(NodeMatchCount {
                 node_id: node.id,
@@ -1434,7 +1434,7 @@ fn inlines_may_contain_needle(inlines: &[Inline], find: &str, case_sensitive: bo
 
 /// Flattens `inlines` into `scopes` where `scopes[0]` is outer prose and `scopes[1..]` are all
 /// nested `Inline::Footnote` scopes in pre-order (including footnotes nested inside footnotes),
-/// tracking exact AST leaf paths and UTF-16 offsets matching `Inline::plain_text()` (`ED-2`, `ED-13`).
+/// tracking exact AST leaf paths and UTF-16 offsets matching `Inline::plain_text()`.
 fn flatten_inlines_with_paths(
     inlines: &[Inline],
     plain_utf16_base: usize,
@@ -2034,7 +2034,7 @@ fn mark_image_overrides_seen(
     }
 }
 
-/// Zero-clone read-only counter for `ED-13`.
+/// Zero-clone read-only counter for dry-run and no-op find/replace scans.
 #[allow(clippy::too_many_arguments)]
 fn count_selected_in_block(
     block: &Block,

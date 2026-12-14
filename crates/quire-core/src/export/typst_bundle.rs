@@ -1,4 +1,4 @@
-//! Self-contained Typst source bundle `.zip` exporter (`RFC §2.4`, `OD-8`).
+//! Self-contained Typst source bundle `.zip` exporter.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
@@ -25,7 +25,7 @@ use super::{
 /// Bundled SIL OFL 1.1 license text for Liberation Serif (`web/public/fonts/LICENSE.txt`).
 const LIBERATION_LICENSE_TXT: &str = include_str!("../../../../web/public/fonts/LICENSE.txt");
 
-/// Bitstream Vera / DejaVu Fonts license text bundled whenever DejaVu fonts are packaged (`R2-29`).
+/// Bitstream Vera / DejaVu Fonts license text bundled whenever DejaVu fonts are packaged.
 const DEJAVU_LICENSE_TXT: &str = "\
 DejaVu Fonts License (Bitstream Vera Fonts License + Public Domain additions)
 Source: https://dejavu-fonts.github.io/
@@ -75,7 +75,7 @@ without prior written authorization from the Gnome Foundation or Bitstream
 Inc., respectively. For further information, contact: fonts at gnome dot org.
 ";
 
-/// SIL Open Font License 1.1 text bundled whenever Google Noto fonts are packaged (`R2-29`).
+/// SIL Open Font License 1.1 text bundled whenever Google Noto fonts are packaged.
 const NOTO_LICENSE_TXT: &str = "\
 Google Noto Fonts License
 Copyright (c) 2010-2024 Google LLC. All Rights Reserved.

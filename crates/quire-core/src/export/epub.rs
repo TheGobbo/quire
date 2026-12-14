@@ -1,4 +1,4 @@
-//! Clean EPUB 3.3 / OCF 3.3 exporter (`RFC §2.1`, `OD-5`, `OD-10`).
+//! Clean EPUB 3.3 / OCF 3.3 exporter.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -1165,7 +1165,7 @@ mod tests {
         work.source_writing_mode = Some(SourceWritingMode::VerticalRl);
         work.source_page_direction = None;
 
-        // PNG bytes stored under a mismatched mime to verify magic-byte canonicalization (W4E-14).
+        // PNG bytes stored under a mismatched mime to verify magic-byte canonicalization.
         let mut png = Vec::new();
         image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(1, 1, image::Rgb([9, 8, 7])))
             .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
@@ -1210,19 +1210,19 @@ mod tests {
         )
         .expect("export epub");
 
-        // W4E-15: missing image emits structured ExportImageOmitted warning.
+        // Missing image emits structured ExportImageOmitted warning.
         assert!(exported.structured_warnings.iter().any(|w| matches!(
             &w.detail,
             Some(WarningDetail::ExportImageOmitted { asset_id }) if asset_id == "missing-img"
         )));
 
         let opf = read_zip_text(&exported.bytes, "OEBPS/content.opf");
-        // W4E-16: VerticalRl with page_direction=None emits page-progression-direction="rtl".
+        // VerticalRl with page_direction=None emits page-progression-direction="rtl".
         assert!(
             opf.contains("page-progression-direction=\"rtl\""),
             "expected rtl page progression for vertical-rl: {opf}"
         );
-        // W4E-14: sniffed PNG overrides wrong stored mime.
+        // Sniffed PNG overrides wrong stored mime.
         assert!(
             opf.contains("href=\"images/img-0001.png\" media-type=\"image/png\""),
             "expected sniffed image/png in OPF manifest: {opf}"
@@ -1234,7 +1234,7 @@ mod tests {
             nav.contains("<h1>目次</h1>"),
             "expected localized nav heading in nav.xhtml: {nav}"
         );
-        // W4E-03: container with own prose gets a linked intro entry before child chapters.
+        // Container with own prose gets a linked intro entry before child chapters.
         assert!(
             nav.contains("<a href=\"text/node-0001.xhtml\" epub:type=\"part\">Part I</a>"),
             "expected linked container intro in nav.xhtml: {nav}"

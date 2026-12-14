@@ -383,6 +383,7 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
       const toggle = page.getByTestId(`book-folder-toggle-${volumes}`);
       if ((await toggle.getAttribute('aria-expanded')) !== 'true') await toggle.click();
       const lastTree = page.getByTestId(`book-tree-${volumes}`);
+      await lastTree.evaluate((el) => el.scrollIntoView({ block: 'start' }));
       await expect(lastTree.locator('[data-testid^="tree-node-"]').first()).toBeVisible({
         timeout: 30_000,
       });

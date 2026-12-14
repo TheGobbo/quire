@@ -305,7 +305,7 @@ fn inline_images_and_hr_stay_contained_in_paragraphs_blockquotes_tables_and_list
     assert_eq!(items.len(), 3, "list must stay intact: {items:?}");
     assert!(matches!(&blocks[9], Block::Image { .. }), "{blocks:?}");
 
-    // 6. N2: `<img>` inside `<h2>` keeps ONE intact Heading followed by the image so NCX title
+    // 6. `<img>` inside `<h2>` keeps ONE intact Heading followed by the image so NCX title
     //    deduplication and single-file chapter splitting never break.
     let single_heading = import_chapter_blocks(&format!(
         "<h2>Chapter 1<br/>{img}<br/>The Boy Who Lived</h2>"
@@ -319,12 +319,12 @@ fn inline_images_and_hr_stay_contained_in_paragraphs_blockquotes_tables_and_list
     ));
     assert!(matches!(&single_heading[1], Block::Image { .. }));
 
-    // 7. N3: Unresolvable/missing `<img/>` inside `<p>` must never split the paragraph.
+    // 7. Unresolvable/missing `<img/>` inside `<p>` must never split the paragraph.
     let missing_img = import_chapter_blocks(r#"<p>Alpha <img src="missing.png"/> gamma</p>"#);
     assert_eq!(missing_img.len(), 1, "{missing_img:?}");
     assert_eq!(missing_img[0].plain_text(), "Alpha gamma");
 
-    // 8. M1: Bare text inside `<div>` around an inline `<img>` also stays one intact paragraph.
+    // 8. Bare text inside `<div>` around an inline `<img>` also stays one intact paragraph.
     let div_mixed = import_chapter_blocks(&format!(
         r#"<div class="para">The symbol {img} denotes a rune.</div>"#
     ));
@@ -337,7 +337,7 @@ fn inline_images_and_hr_stay_contained_in_paragraphs_blockquotes_tables_and_list
     assert_eq!(lightbox.len(), 1, "{lightbox:?}");
     assert!(matches!(&lightbox[0], Block::Image { .. }));
 
-    // 9. M3: `<figure><blockquote><img/></blockquote><figcaption>` attaches caption to the nested image.
+    // 9. `<figure><blockquote><img/></blockquote><figcaption>` attaches caption to the nested image.
     let fig_quote = import_chapter_blocks(&format!(
         "<figure><blockquote>{img}</blockquote><figcaption>Quoted figure caption</figcaption></figure>"
     ));
@@ -350,7 +350,7 @@ fn inline_images_and_hr_stay_contained_in_paragraphs_blockquotes_tables_and_list
         "expected figcaption attached to image inside blockquote, got {fq_children:?}"
     );
 
-    // 10. N1: Pretty-printed, `<br/>`-only, and zero-width-space spacer cells keep Image BEFORE Table/List.
+    // 10. Pretty-printed, `<br/>`-only, and zero-width-space spacer cells keep Image BEFORE Table/List.
     let pretty_table = import_chapter_blocks(&format!(
         "<table>\n  <tr>\n    <td><br/>\u{200B}</td>\n    <td>\n      {img}\n    </td>\n  </tr>\n  <tr><td>Fig. 1. Layout table caption.</td></tr>\n</table>"
     ));
@@ -365,7 +365,7 @@ fn inline_images_and_hr_stay_contained_in_paragraphs_blockquotes_tables_and_list
     assert!(matches!(&pretty_list[0], Block::Image { .. }));
     assert!(matches!(&pretty_list[1], Block::List { .. }));
 
-    // 11. M-c: Sibling images inside multi-cell layout tables and multi-item lists stay grouped
+    // 11. Sibling images inside multi-cell layout tables and multi-item lists stay grouped
     //     together before the table/list rather than splitting into [A, Table, B].
     let img_a = format!(r#"<img src="data:image/png;base64,{png}" alt="A"/>"#);
     let img_b = format!(r#"<img src="data:image/png;base64,{png}" alt="B"/>"#);
@@ -763,7 +763,7 @@ fn tables_handle_unclosed_eof_captions_empty_cells_interleaved_images_and_svg_me
 
 #[test]
 fn closed_vs_unclosed_tables_stray_blocks_cell_paragraphs_and_bidi_marks() {
-    // N1: Closed tables keep all rows intact when stray non-cell blocks appear inside them,
+    // Closed tables keep all rows intact when stray non-cell blocks appear inside them,
     // emitting stray text as distinct paragraphs beside the table.
     let empty_p = import_chapter_blocks(
         "<table><tr><td>A</td></tr><p/><tr><td>B</td></tr><tr><td>C</td></tr></table>",
@@ -798,7 +798,7 @@ fn closed_vs_unclosed_tables_stray_blocks_cell_paragraphs_and_bidi_marks() {
     assert_eq!(table_cells(&mid_div[0]), vec![vec!["x"], vec!["y"]]);
     assert_eq!(mid_div[1].plain_text(), "note in div");
 
-    // N3: Stray paragraphs stay separate, `<br/>` inserts a space in stray text, and unclosed
+    // Stray paragraphs stay separate, `<br/>` inserts a space in stray text, and unclosed
     // tables with a trailing empty `<tr>` or unclosed `<td>`/`<caption>` still close on headings.
     let two_stray = import_chapter_blocks("<table><tr><p>one</p><p>two</p><td>B</td></tr></table>");
     assert_eq!(two_stray.len(), 3, "{two_stray:?}");
@@ -854,7 +854,7 @@ fn closed_vs_unclosed_tables_stray_blocks_cell_paragraphs_and_bidi_marks() {
     assert!(matches!(&unclosed_cap[1], Block::Heading { level: 2, .. }));
     assert_eq!(unclosed_cap[2].plain_text(), "rest");
 
-    // P11: Multiple `<p>` inside `<td>` or `<li>` join with a space instead of gluing words.
+    // Multiple `<p>` inside `<td>` or `<li>` join with a space instead of gluing words.
     let cell_paras = import_chapter_blocks(
         "<table><tr><td><p>First para.</p><p>Second para.</p></td></tr></table>",
     );
@@ -867,25 +867,25 @@ fn closed_vs_unclosed_tables_stray_blocks_cell_paragraphs_and_bidi_marks() {
     assert_eq!(list_paras.len(), 1, "{list_paras:?}");
     assert_eq!(list_paras[0].plain_text(), "• First para. Second para.");
 
-    // P13 + M-2: Bidi-only text and break-only spacer paragraphs/headings produce no blocks.
+    // Bidi-only text and break-only spacer paragraphs/headings produce no blocks.
     let bidi_blocks =
         import_chapter_blocks("<p>a</p>&#8207;<p><br/></p><h1><br/></h1><p>b</p><h3>&#8207;</h3>");
     assert_eq!(block_texts(&bidi_blocks), vec!["a", "b"]);
 
-    // L-4: `<caption>` inside `<td>` stays inside the cell instead of tearing the row.
+    // `<caption>` inside `<td>` stays inside the cell instead of tearing the row.
     let inner_cap = import_chapter_blocks(
         "<table><tr><td><caption>inner cap</caption>a</td><td>b</td></tr></table>",
     );
     assert_eq!(inner_cap.len(), 1, "{inner_cap:?}");
     assert_eq!(table_cells(&inner_cap[0]), vec![vec!["inner cap a", "b"]]);
 
-    // L-5: Styled trailing whitespace before a block boundary inside a cell adds no doubled space.
+    // Styled trailing whitespace before a block boundary inside a cell adds no doubled space.
     let styled_cell = import_chapter_blocks("<table><tr><td><em>x </em><p>y</p></td></tr></table>");
     assert_eq!(table_cells(&styled_cell[0]), vec![vec!["x y"]]);
 }
 
 #[test]
-fn wave5_r4_epub_ordered_list_preserves_start_type_css_style_and_li_value() {
+fn epub_ordered_list_preserves_start_type_css_style_and_li_value() {
     use quire_core::model::OrderedListStyle;
 
     let blocks = import_chapter_blocks(concat!(

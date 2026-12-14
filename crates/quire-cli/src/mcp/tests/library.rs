@@ -403,7 +403,7 @@ fn mcp_sibling_sync_preserves_same_id_archive_assets_and_embedded_fonts() {
         "loading archive must keep embedded fleuron over pre-existing library fleuron"
     );
 
-    // B1: Session A overwrites, removes, and re-registers a SAME-ID library asset `fleuron`.
+    // Session A overwrites, removes, and re-registers a SAME-ID library asset `fleuron`.
     // Session B's archive-embedded `fleuron` must remain untouched at every step!
     fs::write(&orn_path, lib_svg_2).unwrap();
     session_a
@@ -483,7 +483,7 @@ fn mcp_sibling_sync_preserves_same_id_archive_assets_and_embedded_fonts() {
         "second sibling remove must not delete same-ID archive asset"
     );
 
-    // M1: Session A removes the shared font from the library. Session B MUST keep
+    // Session A removes the shared font from the library. Session B MUST keep
     // `"Liberation Serif"` from its own archive AND re-export it inside `.quire`!
     session_a
         .dispatch_tool(

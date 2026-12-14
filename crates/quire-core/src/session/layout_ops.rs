@@ -589,7 +589,7 @@ impl QuireSession {
         })
     }
 
-    /// Dry-run preview of a typography / book-pages patch (`BP-6`), computing before/after
+    /// Dry-run preview of a typography / book-pages patch, computing before/after
     /// estimated pages, sheets, blank pages, spine thickness, signature plan, and ordered
     /// `book_pages` without mutating session state.
     pub fn preview_typography_impact(
@@ -1000,7 +1000,7 @@ impl QuireSession {
                 .chapter_start
                 == ChapterStart::SamePage;
 
-            // CI-1: validated range equals used range (zero silent clamp).
+            // Validated range equals used range (zero silent clamp).
             let max_lead = max_leading_delta_pt;
             let max_track = max_tracking_em;
 
@@ -1323,7 +1323,7 @@ impl QuireSession {
         )
     }
 
-    /// Sliding-window single-chapter preview with full special-page and added-page selector (`BP-1`, `BP-5`).
+    /// Sliding-window single-chapter preview with full special-page and added-page selector.
     #[allow(clippy::too_many_arguments)]
     pub fn preview_chapter_with_selector(
         &mut self,
@@ -1648,7 +1648,7 @@ impl QuireSession {
 
             // Pre-compile memory/size guardrail using the exact same volume estimator as `inspect_structure`
             // so compiling an unsplit 2.7M-word webnovel, pathological trim/font, or giant multi-thousand-cell
-            // table returns an actionable error in milliseconds before Typst allocates RAM (`P5-04`).
+            // table returns an actionable error in milliseconds before Typst allocates RAM.
             let continued = project.containers_continued_in(volume_id);
             let estimate = estimate_volume_pagination(work, vol, 1.0, &continued);
             if estimate.words > max_words || estimate.estimated_pages > max_pages {

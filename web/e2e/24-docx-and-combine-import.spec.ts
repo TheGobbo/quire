@@ -1,5 +1,5 @@
 import { expect, type Page, test } from './test';
-import { openStudio } from './helpers';
+import { expectBackLayerReleased, openStudio } from './helpers';
 
 interface AuditReport {
   clippedControls: Array<{ testId: string | null; reason: string; text: string }>;
@@ -161,7 +161,7 @@ const AUDIT_VIEWPORTS = [
 /** One level 1 heading over two level 2 headings: Auto makes a part, Level 1 one chapter. */
 const PART_ONE_MD = '# First\n\n## Opening\n\nOne.\n\n## Closing\n\nTwo.\n';
 
-test.describe('Wave 4D: Word (.docx) importer & Multi-file CombineImportBody', () => {
+test.describe('Word (.docx) importer & Multi-file CombineImportBody', () => {
   test('imports .docx from Welcome Screen, shows .docx in Format Guide, and compiles cleanly', async ({
     page,
   }) => {
@@ -221,7 +221,7 @@ test.describe('Wave 4D: Word (.docx) importer & Multi-file CombineImportBody', (
     await expect(page.getByTestId('combine-file-row-1')).toContainText('part-2.md');
     await expect(page.getByTestId('combine-file-row-2')).toContainText('part-10.docx');
 
-    // W4D-08: Cancel must route through QDialog dirty guard on BOTH desktop and phone!
+    // Cancel routes through QDialog dirty guard on both desktop and phone.
     await page.getByTestId('combine-cancel').click();
     await expect(page.getByTestId('dialog-dirty-guard')).toBeVisible();
     await page.getByTestId('dialog-dirty-keep').click();
@@ -267,13 +267,13 @@ test.describe('Wave 4D: Word (.docx) importer & Multi-file CombineImportBody', (
     await page.emulateMedia({ reducedMotion: 'no-preference' });
 
     // Also audit German (`de`) inside CombineImportBody on desktop and phone for long-string fit.
-    // Reload before resizing out of phone layout so the phone back-dismiss history cleanup
-    // does not race the reload navigation.
+    // Wait for the phone back-dismiss history entry to clear after leaving phone layout before reload.
+    await page.setViewportSize({ width: 1366, height: 768 });
     await page.evaluate(() => {
       window.localStorage.setItem('quire.locale', 'de');
     });
+    await expectBackLayerReleased(page);
     await page.reload();
-    await page.setViewportSize({ width: 1366, height: 768 });
     await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
     await page.getByTestId('input-import-file').setInputFiles([
       { name: 'teil-10.docx', mimeType: DOCX_MIME, buffer: docxPart },
@@ -379,9 +379,9 @@ test.describe('Wave 4D: Word (.docx) importer & Multi-file CombineImportBody', (
 
     await expect(page.getByTestId('left-pane')).toContainText('Episode 10', { timeout: 30_000 });
 
-    // W4D-08: With unsaved edits (from the append above), opening Combine, reordering files,
-    // editing the title, clicking Combine, and then Cancelling the Replace confirmation MUST
-    // preserve the user's carefully reordered file list and custom title!
+    // With unsaved edits (from the append above), opening Combine, reordering files,
+    // editing the title, clicking Combine, and then Cancelling the Replace confirmation
+    // preserves the user's reordered file list and custom title.
     await page.getByTestId('ribbon-input-epub').setInputFiles([
       { name: 'vol-2.md', mimeType: 'text/markdown', buffer: Buffer.from('# Vol 2\n\nTwo.\n') },
       { name: 'vol-1.md', mimeType: 'text/markdown', buffer: Buffer.from('# Vol 1\n\nOne.\n') },

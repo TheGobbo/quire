@@ -31,7 +31,7 @@ export interface InspectorTrailingSectionProps {
 
 /**
  * Craft Inspector "Short Trailing Pages" section (`Inspector` spec 2.7):
- * - Bounds and defaults from core `ContractBounds` (`CI-1`).
+ * - Bounds and defaults from core `ContractBounds`.
  * - Fixed 52px result slot + fixed 88px outcome badge slot per row (zero layout shift).
  */
 export function InspectorTrailingSection({

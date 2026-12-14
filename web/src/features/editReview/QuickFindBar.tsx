@@ -90,7 +90,7 @@ export function QuickFindBar() {
   const [focusedField, setFocusedField] = useState<'find' | 'replace' | null>(null);
   const openerRef = useRef<HTMLElement | null>(null);
 
-  // Capture opener when transitioning closed -> open so closing returns focus cleanly (`R2-18`).
+  // Capture opener when transitioning closed -> open so closing returns focus cleanly.
   useEffect(() => {
     if (isShown) {
       const active = document.activeElement;
@@ -296,7 +296,7 @@ export function QuickFindBar() {
       : 0;
   const currentOcc = chapterOccurrences[clampedIdx] ?? null;
 
-  // Sync counts and active-chapter ED-2 marks into store for LeftPane + TextEditView.
+  // Sync counts and active-chapter inline marks into store for LeftPane + TextEditView.
   useEffect(() => {
     if (!isShown) return;
     const data = dryRun.data;

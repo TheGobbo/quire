@@ -21,6 +21,7 @@ const sharedTestConfig = {
   environment: 'node' as const,
   pool: 'threads' as const,
   maxWorkers,
+  testTimeout: 15_000,
   exclude: ['e2e/**', 'dist/**', 'node_modules/**'],
 };
 

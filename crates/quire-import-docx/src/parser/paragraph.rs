@@ -48,7 +48,7 @@ fn heading_already_has_prefix(plain: &str, prefix: &str) -> bool {
     }
     // Single bare ASCII letter prefixes (e.g. "I", "A") must be followed by a heading-number
     // separator (".", ":", ")", "-", "–", "—") so titles like "I Am Legend" or "A Tale of Two Cities"
-    // are not treated as already prefixed (`W4D-18`).
+    // are not treated as already prefixed.
     if prefix.len() == 1 && prefix.chars().all(|c| c.is_ascii_alphabetic()) {
         let trimmed = rest.trim_start();
         return trimmed
@@ -137,7 +137,7 @@ pub(super) fn parse_body_paragraph<R: Read + std::io::Seek>(
     };
     let (align, align_explicit) = match quire_style {
         Some(QuireStyle::Align(a)) => {
-            // Direct `<w:jc>` overrides `QuireAlign*` style alignment so user edits in Word stick (`W4E-21`).
+            // Direct `<w:jc>` overrides `QuireAlign*` style alignment so user edits in Word stick.
             if let Some(direct_jc) = raw.direct_p_pr.jc {
                 let over = direct_jc.to_text_align(is_bidi);
                 (over, over.is_some())
@@ -152,7 +152,7 @@ pub(super) fn parse_body_paragraph<R: Read + std::io::Seek>(
         _ => {
             let a = eff_p_pr.jc.and_then(|jc| jc.to_text_align(is_bidi));
             // Style-level start-edge resets on headings/quotes (e.g. `Heading1` / `Quote` overriding
-            // justified `Normal`) are default alignment, not explicit author overrides (`W4E-07`).
+            // justified `Normal`) are default alignment, not explicit author overrides.
             let cleaned = if raw.direct_p_pr.jc.is_none()
                 && (is_structural_heading || resolved.is_quote)
                 && a == Some(start_edge)
@@ -179,7 +179,7 @@ pub(super) fn parse_body_paragraph<R: Read + std::io::Seek>(
                 && (eff_p_pr.ind_right.unwrap_or(0) >= 360
                     || eff_p_pr.has_left_border == Some(true))));
 
-    // Tracked deletion of paragraph mark (`<w:pPr><w:rPr><w:del/>`, P5-17): join this plain
+    // Tracked deletion of paragraph mark (`<w:pPr><w:rPr><w:del/>`): join this plain
     // paragraph with the immediately following plain paragraph while preserving inter-paragraph spaces.
     let is_mergeable_plain_para = !is_structural_heading
         && !is_list
@@ -398,7 +398,7 @@ pub(super) fn parse_body_paragraph<R: Read + std::io::Seek>(
     };
 
     ctx.content_budget.add_blocks(1)?;
-    // Footnote references are already billed pre-clone in `parse_run` (`W4D-01`); bill only
+    // Footnote references are already billed pre-clone in `parse_run`; bill only
     // non-footnote inlines and text here so budget counts stay exact without double-charging.
     ctx.content_budget
         .add_inlines(count_non_footnote_inline_nodes(&inlines))?;

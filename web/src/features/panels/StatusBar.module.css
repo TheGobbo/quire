@@ -20,7 +20,7 @@
   box-shadow: var(--q-focus-shadow-inset);
 }
 
-/* Status state readout: plain strong word (W10), not a tinted pill. */
+/* Status state readout: plain strong word, not a tinted pill. */
 .statusState {
   color: var(--q-ink-primary);
   font-weight: var(--q-weight-strong);
@@ -123,7 +123,7 @@
   flex-shrink: 0;
 }
 
-/* Calm ghost actions in primary ink with a small semantic cue (W10), replacing filled pills. */
+/* Calm ghost actions in primary ink with a small semantic cue, replacing filled pills. */
 .statusWarnings,
 .statusDrafts {
   display: inline-flex;

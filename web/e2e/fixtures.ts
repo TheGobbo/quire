@@ -166,6 +166,8 @@ export function buildSampleEpub(opts?: {
   includeSceneBreaks?: boolean;
   /** Extra paragraph at the start of chapter 1, e.g. text with characters no bundled font has. */
   openingParagraph?: string;
+  /** Filename for the chapter 1 illustration inside `OEBPS/` (default `plate.png`). */
+  imageFilename?: string;
 }): Buffer {
   const title = opts?.title ?? (opts?.rtl ? 'The Right-Bound Codex' : 'The Bindery Chronicles');
   const author = opts?.author ?? 'Clara Vellum';
@@ -174,11 +176,12 @@ export function buildSampleEpub(opts?: {
   const paras = opts?.paragraphsPerChapter ?? 18;
   const lang = rtl ? 'ar' : 'en';
   const ppd = rtl ? 'rtl' : 'ltr';
+  const imageFilename = opts?.imageFilename ?? 'plate.png';
 
   const png = buildSamplePng(96, 96);
 
   const manifestItems: string[] = [
-    `<item id="plate" href="plate.png" media-type="image/png"/>`,
+    `<item id="plate" href="${imageFilename}" media-type="image/png"/>`,
   ];
   const spineItems: string[] = [];
   const entries: ZipEntry[] = [
@@ -195,7 +198,7 @@ export function buildSampleEpub(opts?: {
         'utf8',
       ),
     },
-    { name: 'OEBPS/plate.png', data: png },
+    { name: `OEBPS/${imageFilename}`, data: png },
   ];
 
   if (opts?.includeBoilerplate) {
@@ -228,7 +231,7 @@ export function buildSampleEpub(opts?: {
     const intro =
       i === 0
         ? `<p>This opening line contains teh deliberate typo and "straight quotes" -- ready for editing...</p>
-           <figure><img src="plate.png" alt="Bindery emblem"/><figcaption>Fig. 1: Bindery Crest</figcaption></figure>`
+           <figure><img src="${imageFilename}" alt="Bindery emblem"/><figcaption>Fig. 1: Bindery Crest</figcaption></figure>`
         : '';
 
     const sceneBreakHtml = opts?.includeSceneBreaks && i === 0 ? `<hr/>\n` : '';

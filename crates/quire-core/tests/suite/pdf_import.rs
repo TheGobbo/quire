@@ -532,12 +532,12 @@ fn pdf_import_rejects_corrupt_non_pdf_and_password_protected_pdfs() {
 #[test]
 fn pdf_import_qa_regressions_cover_utf8_dangling_refs_trimbox_annots_pdfdoc_deep_tree_and_userunit()
 {
-    // P2-3: ZIP archive containing %PDF- in its first 1 KB must never sniff as PDF.
+    // ZIP archive containing %PDF- in its first 1 KB must never sniff as PDF.
     let mut fake_epub_with_pdf = b"PK\x03\x04\x14\x00\x00\x00".to_vec();
     fake_epub_with_pdf.extend_from_slice(b"OEBPS/attachment.pdf%PDF-1.7\n");
     assert!(!quire_core::impose::is_pdf_bytes(&fake_epub_with_pdf));
 
-    // P0-1 & P3-9: Non-ASCII extensionless filename without /Title must not panic.
+    // Non-ASCII extensionless filename without /Title must not panic.
     let no_title_pdf = build_synthetic_pdf(&SyntheticPdfOpts {
         pages: a5_pages(4),
         title: None,
@@ -558,7 +558,7 @@ fn pdf_import_qa_regressions_cover_utf8_dangling_refs_trimbox_annots_pdfdoc_deep
         assert_eq!(inspected.title, expected);
     }
 
-    // P2-1: Dangling reference to u32::MAX must be nullified before allocation (never panic on object ID overflow).
+    // Dangling reference to u32::MAX must be nullified before allocation (never panic on object ID overflow).
     let mut u32max_doc = Document::load_mem(&no_title_pdf).unwrap();
     let u32_pages: Vec<ObjectId> = u32max_doc.get_pages().into_values().collect();
     if let Ok(p1) = u32max_doc.get_dictionary_mut(u32_pages[0]) {
@@ -580,7 +580,7 @@ fn pdf_import_qa_regressions_cover_utf8_dangling_refs_trimbox_annots_pdfdoc_deep
         parsed_u32.max_id
     );
 
-    // P1-1: Dangling /Contents reference must render blank (never collide with Page 1 form) + warn.
+    // Dangling /Contents reference must render blank (never collide with Page 1 form) + warn.
     let mut dangling_doc = Document::load_mem(&no_title_pdf).unwrap();
     let pages: Vec<ObjectId> = dangling_doc.get_pages().into_values().collect();
     let max_obj_num = dangling_doc
@@ -628,7 +628,7 @@ fn pdf_import_qa_regressions_cover_utf8_dangling_refs_trimbox_annots_pdfdoc_deep
     }
     assert_eq!(empty_forms, 1, "dangling page 3 must produce an empty form");
 
-    // P2-2: /TrimBox inside larger bleed /MediaBox reports TrimBox dimensions and imposes at 1:1.
+    // /TrimBox inside larger bleed /MediaBox reports TrimBox dimensions and imposes at 1:1.
     let bleed_pdf = build_synthetic_pdf(&SyntheticPdfOpts {
         pages: vec![
             SyntheticPage {
@@ -674,7 +674,7 @@ fn pdf_import_qa_regressions_cover_utf8_dangling_refs_trimbox_annots_pdfdoc_deep
         res_trim.scale_factor
     );
 
-    // P2-1 & P3-4: Printable /Annots with /AP /N flattened + /OpenAction & /AcroForm stripped.
+    // Printable /Annots with /AP /N flattened + /OpenAction & /AcroForm stripped.
     let mut annot_doc = Document::load_mem(&no_title_pdf).unwrap();
     let annot_pages: Vec<ObjectId> = annot_doc.get_pages().into_values().collect();
     let ap_stream = Stream::new(
@@ -768,7 +768,7 @@ fn pdf_import_qa_regressions_cover_utf8_dangling_refs_trimbox_annots_pdfdoc_deep
         "flattened stamp /AP /N must be present in imposed PDF"
     );
 
-    // P3-2: PDFDocEncoding decoding in /Info Title & Author.
+    // PDFDocEncoding decoding in /Info Title & Author.
     let mut pdfdoc_doc = Document::load_mem(&no_title_pdf).unwrap();
     let info_id = pdfdoc_doc.add_object(Object::Dictionary(dictionary! {
         "Title" => Object::String(
@@ -787,7 +787,7 @@ fn pdf_import_qa_regressions_cover_utf8_dangling_refs_trimbox_annots_pdfdoc_deep
     assert_eq!(pdfdoc_inspected.title, "Café — “Quoted” €5 Brand™");
     assert_eq!(pdfdoc_inspected.authors, vec!["Ł. Müller"]);
 
-    // P3-1 & P3-7: Deep 20-level page tree + /UserUnit 2.0.
+    // Deep 20-level page tree + /UserUnit 2.0.
     let mut deep_doc = Document::with_version("1.5");
     let root_pages_id = deep_doc.new_object_id();
     let mut parent_id = root_pages_id;
@@ -850,7 +850,7 @@ fn pdf_import_qa_regressions_cover_utf8_dangling_refs_trimbox_annots_pdfdoc_deep
     assert!((deep_info.info.page_width_mm - 148.0).abs() <= 0.2);
     assert!((deep_info.info.page_height_mm - 210.0).abs() <= 0.2);
 
-    // P3-8: Mixed page sizes (A5 on page 1, A4 on page 3) warn in BOTH compile & get_volume_settings.
+    // Mixed page sizes (A5 on page 1, A4 on page 3) warn in BOTH compile & get_volume_settings.
     let mixed_pdf = build_synthetic_pdf(&SyntheticPdfOpts {
         pages: vec![
             SyntheticPage {
@@ -903,7 +903,7 @@ fn pdf_import_qa_regressions_cover_utf8_dangling_refs_trimbox_annots_pdfdoc_deep
             .any(|w| w.contains("PDF page size") && w.contains("exceeds"))
     );
 
-    // P3-3: Tampered .quire archive with corrupt source.pdf is rejected at load time.
+    // Tampered .quire archive with corrupt source.pdf is rejected at load time.
     let mut bad_archive = Vec::new();
     {
         let mut cur = std::io::Cursor::new(&mut bad_archive);

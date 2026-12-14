@@ -93,7 +93,7 @@ fn is_api_or_mcp_path(path: &str) -> bool {
     path == "/mcp" || path.starts_with("/api/")
 }
 
-/// Writes a structured JSON HTTP error response that always carries a stable `"code"` (`P5-10`).
+/// Writes a structured JSON HTTP error response that always carries a stable `"code"`.
 fn write_json_error(
     stream: &mut TcpStream,
     status: &str,
@@ -305,7 +305,7 @@ fn handle_single_request(
     let query = head.query.as_str();
 
     // Reject Fetch Metadata cross-site / same-site loads on `/api/*` and `/mcp` routes even when
-    // browsers omit the `Origin` header (e.g. `<link rel="stylesheet">` no-cors loads, `R2-26`).
+    // browsers omit the `Origin` header (e.g. `<link rel="stylesheet">` no-cors loads).
     if is_api_or_mcp_path(path)
         && let Some(sfs) = head.sec_fetch_site.as_deref()
         && !is_allowed_sec_fetch_site(sfs)
@@ -1171,6 +1171,7 @@ fn handle_font_name(
         }
         Err(err) => {
             let mut payload = json!({
+                "stored_name": null,
                 "error": err.message,
                 "code": err.code.as_str(),
             });
@@ -1179,8 +1180,8 @@ fn handle_font_name(
             {
                 obj.insert("font_admission_code".into(), json!(adm));
             }
-            write_json(stream, "400 Bad Request", &payload, None, reply.cors_origin)?;
-            Ok(ConnAction::Close)
+            write_json_opts(stream, "200 OK", &payload, reply.ok_opts())?;
+            Ok(reply.ok_action())
         }
     }
 }
@@ -1738,7 +1739,7 @@ fn handle_mcp_post(
     };
     // Re-verify the session is still registered after executing the tool; if `DELETE /mcp` (or TTL
     // eviction) closed it mid-call, revoke any files stored during the call so nothing leaks on
-    // disk and return 404 `session_expired` (`P5-19`).
+    // disk and return 404 `session_expired`.
     if state.get_session(&active_sid).is_none() {
         state.files.revoke_session(&active_sid);
         write_json_error(

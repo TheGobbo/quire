@@ -880,7 +880,7 @@ pub(super) fn inlines_plain_text(inlines: &[Inline]) -> String {
     s
 }
 
-/// Extracts plain text while excluding inline footnote bodies (`W4D-01`, `W4D-16`).
+/// Extracts plain text while excluding inline footnote bodies.
 pub(super) fn inlines_plain_text_without_footnotes(inlines: &[Inline]) -> String {
     fn walk(inlines: &[Inline], out: &mut String) {
         for inl in inlines {

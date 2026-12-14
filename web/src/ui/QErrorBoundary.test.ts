@@ -63,7 +63,7 @@ function createBoundaryInstance(props: QErrorBoundaryProps) {
   return boundary;
 }
 
-describe('QErrorBoundary (R3B-03, R3B-05, R3B-16)', () => {
+describe('QErrorBoundary', () => {
   it('renders children directly when no error is active', () => {
     const sentinel = 'healthy-studio-tree';
     const boundary = createBoundaryInstance({
@@ -99,7 +99,7 @@ describe('QErrorBoundary (R3B-03, R3B-05, R3B-16)', () => {
     expect(onResetStorage).not.toHaveBeenCalled();
   });
 
-  it('requires two-step inline confirmation before calling onResetStorage and supports cancel (R3B-05)', async () => {
+  it('requires two-step inline confirmation before calling onResetStorage and supports cancel', async () => {
     const onReload = vi.fn();
     const onResetStorage = vi.fn(async () => undefined);
     const boundary = createBoundaryInstance({
@@ -129,7 +129,7 @@ describe('QErrorBoundary (R3B-03, R3B-05, R3B-16)', () => {
     expect(collectText(confirmPanel)).toContain(LABELS.resetConfirmTitle);
     expect(collectText(confirmPanel)).toContain(LABELS.resetConfirmBody);
 
-    // Cancel closes the confirmation panel without touching storage or reloading, restoring focus (`R3C-06`).
+    // Cancel closes the confirmation panel without touching storage or reloading, restoring focus.
     const cancelBtn = findByTestId(confirmTree, 'error-boundary-reset-cancel');
     expect(cancelBtn).not.toBeNull();
     const cancelRef = (cancelBtn as unknown as { ref?: { current: unknown } })?.ref;
@@ -145,7 +145,7 @@ describe('QErrorBoundary (R3B-03, R3B-05, R3B-16)', () => {
     expect(findByTestId(cancelledTree, 'error-boundary-reset-confirm')).toBeNull();
     expect(findByTestId(cancelledTree, 'error-boundary-reset')).not.toBeNull();
 
-    // Step 2: re-open focuses cancel button (`R3C-06`) and confirm calls onResetStorage once, then reloads.
+    // Step 2: re-open focuses cancel button and confirm calls onResetStorage once, then reloads.
     findByTestId(cancelledTree, 'error-boundary-reset')?.props.onClick?.();
     expect(cancelFocus).toHaveBeenCalledTimes(1);
     const reopenTree = boundary.render();
@@ -169,7 +169,7 @@ describe('QErrorBoundary (R3B-03, R3B-05, R3B-16)', () => {
     expect(findByTestId(tree, 'error-boundary-reset-confirm')).toBeNull();
   });
 
-  it('uses only verified tokens from tokens.css and keeps pure UI kit boundary (R3B-03, R3B-16)', () => {
+  it('uses only verified tokens from tokens.css and keeps pure UI kit boundary', () => {
     const uiDir = path.resolve(process.cwd(), 'src/ui');
     const tokensCss = readFileSync(path.resolve(process.cwd(), 'src/styles/tokens.css'), 'utf8');
     const boundaryCss = readFileSync(path.join(uiDir, 'QErrorBoundary.module.css'), 'utf8');

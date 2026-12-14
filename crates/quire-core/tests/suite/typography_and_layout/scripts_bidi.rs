@@ -246,7 +246,7 @@ fn stress_run_regressions_recto_parity_warnings_arabic_dropcap_hebrew_and_delta_
     }
     let library = new_library();
 
-    // 1. F3b-TH-01: Ornamental heading + tight trim + tall opening image MUST keep Chapter 2
+    // 1. Ornamental heading + tight trim + tall opening image MUST keep Chapter 2
     //    on an ODD recto page (never stranding #v(14mm) on a blank odd page and pushing heading to even verso!).
     let tall_png = common::make_png(600, 900);
     let mut assets = AssetStore::default();
@@ -324,7 +324,7 @@ fn stress_run_regressions_recto_parity_warnings_arabic_dropcap_hebrew_and_delta_
         recto_diag.blank_verso_pages
     );
 
-    // 2. D1a-2-01 / D1a-2-02 / F1b-ILL-04 / D1a-2-03: Missing-glyph scan covers title, author,
+    // 2. Missing-glyph scan covers title, author,
     //    TOC title, and image caption_override, while ignoring unused scene_break_glyph.
     let mut glyph_assets = AssetStore::default();
     glyph_assets.insert("OEBPS/pic.png", "image/png", common::make_png(200, 200));
@@ -421,7 +421,7 @@ fn stress_run_regressions_recto_parity_warnings_arabic_dropcap_hebrew_and_delta_
         sb_diag.warnings
     );
 
-    // 3. E0-01: Arabic drop cap is skipped with warning; F1a-01: RTL on Latin warns; F2a-01: indent_em=0 has 0 false widows.
+    // 3. Arabic drop cap is skipped with warning; RTL on Latin warns; indent_em=0 has 0 false widows.
     let ar_work = Work {
         metadata: WorkMetadata {
             title: "عربي".into(),
@@ -465,7 +465,7 @@ fn stress_run_regressions_recto_parity_warnings_arabic_dropcap_hebrew_and_delta_
         ar_diag.warnings
     );
 
-    // RTL on Latin body text warns explicitly (F1a-01).
+    // RTL on Latin body text warns explicitly.
     let latin_work = Work {
         metadata: WorkMetadata {
             title: "Latin Book".into(),
@@ -506,7 +506,7 @@ fn stress_run_regressions_recto_parity_warnings_arabic_dropcap_hebrew_and_delta_
         rtl_latin_diag.warnings
     );
 
-    // 4. E0-05: Raw Hebrew acronym `צה"ל` does NOT get curled into `”` by Typst smartquotes.
+    // 4. Raw Hebrew acronym `צה"ל` does NOT get curled into `”` by Typst smartquotes.
     let he_work = Work {
         metadata: WorkMetadata {
             title: "עברית".into(),
@@ -547,8 +547,8 @@ fn stress_run_regressions_recto_parity_warnings_arabic_dropcap_hebrew_and_delta_
         "Hebrew acronym/geresh must not become curly quotes in Typst output: {he_text:?}"
     );
 
-    // 5. G1a-ZH-01 (CJK/Thai word counts), F1c-01 (chapter_count vs node_count), E2c-01 (dynamic CJK hint),
-    //    and G3b-01 (delta undo/redo across meta + single-node edits).
+    // 5. CJK/Thai word counts, chapter_count vs node_count, dynamic CJK hint,
+    //    and delta undo/redo across meta + single-node edits.
     let cjk_work = Work {
         metadata: WorkMetadata {
             title: "紅樓夢".into(),
@@ -644,9 +644,9 @@ fn stress_run_regressions_recto_parity_warnings_arabic_dropcap_hebrew_and_delta_
         PageDirection::Ltr
     );
 
-    // 6. F2a-01 / F2c-01 (indent_em = 0.0 -> 0 false widows), F3b-JA2-02 (same_page shared page
-    //    not flagged in short_trailing_pages), F1b-ILL-01/03 (paired caption + height-budget clamping),
-    //    and B3b-01 (legacy LTR archive of RTL book warns in inspect_structure).
+    // 6. indent_em = 0.0 emits 0 false widows, same_page shared page is
+    //    not flagged in short_trailing_pages, paired caption + height-budget clamping apply,
+    //    and legacy LTR archive of RTL book warns in inspect_structure.
     let long_para = Block::paragraph(vec![Inline::Text(
         "The bookbinder folded crisp rag paper carefully along the grain, pressing each signature flat with a bone folder before sewing on linen tapes. "
             .repeat(6),
@@ -708,7 +708,7 @@ fn stress_run_regressions_recto_parity_warnings_arabic_dropcap_hebrew_and_delta_
         flow_diag.short_trailing_pages
     );
 
-    // F1b-ILL-01 / F1b-ILL-03: Tall portrait image paired with a following "Fig. 1." caption
+    // Tall portrait image paired with a following "Fig. 1." caption
     // uses the captioned height budget and reports clamping when width_percent is height-limited.
     let mut tall_cap_assets = AssetStore::default();
     tall_cap_assets.insert(
@@ -764,7 +764,7 @@ fn stress_run_regressions_recto_parity_warnings_arabic_dropcap_hebrew_and_delta_
         img_diags[0]
     );
 
-    // B3b-01: Legacy pre-RTL archive of an Arabic book loaded with ltr/ltr warns in inspect_structure.
+    // Legacy pre-RTL archive of an Arabic book loaded with ltr/ltr warns in inspect_structure.
     let mut legacy_ar_proj = Project::from_work(ar_work);
     legacy_ar_proj.volumes[0].layout.text_direction = TextDirection::Ltr;
     legacy_ar_proj.volumes[0].layout.page_direction = PageDirection::Ltr;
@@ -857,7 +857,7 @@ fn stress_run_regressions_recto_parity_warnings_arabic_dropcap_hebrew_and_delta_
         "RTL book opening with Latin word must skip drop_cap:\n{rtl_latin_src}"
     );
 
-    // L-6: Pin live RTL-body-in-LTR and LTR-body-in-RTL structured warning direction flags so
+    // Pin live RTL-body-in-LTR and LTR-body-in-RTL structured warning direction flags so
     // `WarningDetail::BodyScriptDirectionMismatch { rtl_text, .. }` can never invert silently.
     use quire_core::diagnostics::WarningDetail;
     use quire_core::session::TypographyPatch;

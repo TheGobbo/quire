@@ -70,7 +70,7 @@ pub(super) struct WorkMetadataSnapshot {
     pub(super) structure_decision: Option<Box<crate::importer::StructureDecision>>,
 }
 
-/// Reversible delta for book and custom assets (`OD-12`).
+/// Reversible delta for book and custom assets.
 ///
 /// Applying this snapshot removes `remove_asset_ids` / `custom_assets_added` (moving them into the
 /// inverse snapshot's `restore_*` lists) and restores `restore_assets` / `restore_custom_assets`
@@ -126,7 +126,7 @@ impl ProjectSnapshot {
     /// Returns `true` if restoring this undo/redo snapshot would reference `id` in any volume
     /// layout artwork (`title_page_asset`, `end_page_asset`, `chapter_heading_ornament_asset`,
     /// `scene_break_asset`, woodcut drop caps, `added_pages`, `divider_page_assets`,
-    /// `chapter_overrides`), `image_overrides`, or snapshotted tree blocks (`R2A-04`).
+    /// `chapter_overrides`), `image_overrides`, or snapshotted tree blocks.
     fn references_asset_id(&self, id: &AssetId) -> bool {
         fn blocks_reference(blocks: &[Block], id: &AssetId) -> bool {
             blocks.iter().any(|b| match b {
@@ -174,7 +174,7 @@ pub(super) struct StagedBatchReplacement {
     pub(super) dims: ImageIntrinsicDims,
 }
 
-/// At most one staged bulk illustration replacement batch held in session memory (`IL-R2`, `L8`).
+/// At most one staged bulk illustration replacement batch held in session memory (`L8`).
 /// Replaced by any subsequent stage call and cleared on apply, discard, project close/replace, or drop.
 pub(super) struct StagedAssetBatch {
     pub(super) batch_id: String,
@@ -652,7 +652,7 @@ impl QuireSession {
     /// layout chrome, added page, divider artwork, woodcut drop cap, chapter override, image
     /// override, or inline image) and `work.assets` does not supply `id`, the bytes stay pinned
     /// in `project.custom_assets` so removing an item from the host library never breaks an open
-    /// book, an undo/redo step, or a `.quire` save (`R2-02`, `R2A-04`).
+    /// book, an undo/redo step, or a `.quire` save.
     pub fn remove_custom_asset(&mut self, id: &AssetId) -> bool {
         let Some(project) = self.project.as_ref() else {
             return false;
@@ -1289,7 +1289,7 @@ impl QuireSession {
     }
 
     /// Pushes `snap` onto the undo stack, clearing redo and strictly enforcing
-    /// `max_undo_asset_bytes` (`OD-12` Option A). Returns `true` when the snapshot exceeded the
+    /// `max_undo_asset_bytes`. Returns `true` when the snapshot exceeded the
     /// asset memory budget and history had to be dropped cleanly.
     pub(super) fn push_snapshot(&mut self, snap: ProjectSnapshot) -> bool {
         let prev_excluded = self.excluded_node_ids.clone();
@@ -1590,7 +1590,7 @@ impl QuireSession {
             }),
             _ => None,
         };
-        // 5. Symmetrically swap lightweight `replaced_asset_ids` + original source-hash deltas (`OD-11`, `W4F-04`).
+        // 5. Symmetrically swap lightweight `replaced_asset_ids` + original source-hash deltas.
         let mut inverse_replaced_delta = Vec::with_capacity(snap.replaced_asset_ids_delta.len());
         if let Some(work) = project.work_mut() {
             for delta in snap.replaced_asset_ids_delta {
@@ -1671,7 +1671,7 @@ impl QuireSession {
             let (action, redo_entry) = self.swap_history_entry(entry)?;
             let scope = redo_entry.snap.scope.clone();
             let mut structured_warnings = Vec::new();
-            // OD-12 Option A: strictly bound combined undo + redo asset bytes <= max_undo_asset_bytes.
+            // Strictly bound combined undo + redo asset bytes <= max_undo_asset_bytes.
             if redo_entry.snap.asset_delta.asset_bytes() > self.max_undo_asset_bytes {
                 self.redo_stack.clear();
                 structured_warnings.push(StructuredWarning::undo_budget_exceeded());
@@ -1773,7 +1773,7 @@ impl QuireSession {
 
     /// Computes remaining project archive headroom (bytes) below `MAX_ARCHIVE_TOTAL_BYTES`
     /// after accounting for book assets, referenced custom assets, referenced fonts, and a 4 MiB
-    /// manifest reserve (`BP-11`, `IL-R2`).
+    /// manifest reserve.
     pub fn project_archive_headroom_bytes(&self) -> Result<i64, SessionError> {
         let project = self.project()?;
         let book_bytes = project.work().map_or(0usize, |w| w.assets.total_bytes());
@@ -2571,7 +2571,7 @@ mod tests {
     }
 
     #[test]
-    fn append_manuscript_undo_redo_preserves_node_ids_assets_and_enforces_od12_budget() {
+    fn append_manuscript_undo_redo_preserves_node_ids_assets_and_enforces_asset_budget() {
         assert_eq!(MAX_UNDO_ASSET_BYTES, 128 * 1024 * 1024);
 
         let registry = crate::importer::ImporterRegistry::new().with_builtin_text_importers();
@@ -2691,7 +2691,7 @@ mod tests {
             3
         );
 
-        // Now verify OD-12 Option A: when an appended asset exceeds `max_undo_asset_bytes`,
+        // Verify combined undo/redo asset budget: when an appended asset exceeds `max_undo_asset_bytes`,
         // undo removes the asset cleanly, drops the oversized redo entry, and emits UndoBudgetExceeded.
         let mut session_budget = make_session_with_asset("Base text.", "img-base", make_svg(64));
         session_budget.set_max_undo_asset_bytes(256);
@@ -2767,7 +2767,7 @@ mod tests {
         assert_eq!(session_budget.total_history_asset_bytes(), 0);
 
         // Undoing removes the 600-byte asset from `work.assets`; the inverse redo snapshot would
-        // hold > 256 bytes, so OD-12 Option A drops the redo entry and emits UndoBudgetExceeded.
+        // hold > 256 bytes, so the combined asset budget drops the redo entry and emits UndoBudgetExceeded.
         let undo_big = session_budget.undo().expect("undo big append");
         assert!(
             undo_big.structured_warnings.iter().any(|w| matches!(
@@ -2800,7 +2800,7 @@ mod tests {
     }
 
     #[test]
-    fn w4d_09_replace_book_asset_emits_undo_budget_warning_on_history_wipe() {
+    fn replace_book_asset_emits_undo_budget_warning_on_history_wipe() {
         let mut assets = AssetStore::default();
         let svg_v1 = br#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><rect width="100" height="100"/></svg>"#.to_vec();
         let svg_v2 = br#"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"><circle cx="100" cy="100" r="80"/></svg>"#.to_vec();
@@ -2844,7 +2844,7 @@ mod tests {
     }
 
     #[test]
-    fn w4d_05_append_into_validation_failure_rolls_back_project_cleanly() {
+    fn append_into_validation_failure_rolls_back_project_cleanly() {
         let mut work = Work {
             metadata: WorkMetadata {
                 title: "Base".into(),
@@ -2933,7 +2933,7 @@ mod tests {
 
         let registry = crate::importer::ImporterRegistry::new().with_builtin_text_importers();
 
-        // 1. L-2: Failed append inside `append_into` (missing target volume) must roll back
+        // 1. Failed append inside `append_into` (missing target volume) must roll back
         // without bumping `state_version`, dropping `compiled_cache`, or clearing `staged_asset_batch`.
         let err = session
             .append_manuscript_with_registry(
@@ -2952,7 +2952,7 @@ mod tests {
         assert!(session.compiled_pdf(1).is_some());
         assert_eq!(session.undo_depth(), 0);
 
-        // 2. L-12: Sniff rejection during append must emit exactly ONE privacy-safe trace record.
+        // 2. Sniff rejection during append must emit exactly ONE privacy-safe trace record.
         session.clear_traces();
         let sniff_err = session
             .append_manuscript_with_registry(

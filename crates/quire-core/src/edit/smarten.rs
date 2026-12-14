@@ -55,7 +55,7 @@ impl SmartRule {
     }
 }
 
-/// First before/after example observed for a smart-typography rule during a scan (`ED-11`).
+/// First before/after example observed for a smart-typography rule during a scan.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 pub struct RuleSamplePair {
@@ -73,10 +73,10 @@ pub struct SmartTypographyOptions {
     #[serde(default)]
     #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
     pub samples: SampleWindow,
-    /// Specific change occurrences to exclude from this run (`ED-1`).
+    /// Specific change occurrences to exclude from this run.
     #[serde(default)]
     pub skip: Option<Vec<ChangeOccurrence>>,
-    /// Apply ONLY these specific change occurrences (`ED-1`, mutually exclusive with `skip`).
+    /// Apply ONLY these specific change occurrences (mutually exclusive with `skip`).
     #[serde(default)]
     pub only: Option<Vec<ChangeOccurrence>>,
 }
@@ -93,7 +93,7 @@ pub struct TypographyCleanReport {
     /// Substitutions per rule that ran.
     #[serde(default)]
     pub by_rule: BTreeMap<SmartRule, usize>,
-    /// First before/after substitution observed per active rule across the entire scope (`ED-11`).
+    /// First before/after substitution observed per active rule across the entire scope.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub first_sample_by_rule: BTreeMap<SmartRule, RuleSamplePair>,
     /// Changed nodes (including container subtree sums when `is_container == true`) in reading order.
@@ -117,7 +117,7 @@ pub struct NodeTypographyCount {
     /// Blocks changed (the title is not counted here).
     pub blocks: usize,
     pub substitutions: usize,
-    /// `true` when this entry aggregates a literary container's subtree (`ED-12`).
+    /// `true` when this entry aggregates a literary container's subtree.
     #[serde(default)]
     pub is_container: bool,
 }
@@ -417,7 +417,7 @@ impl SmartPass {
             }
             n
         } else {
-            // ED-13: zero String allocation per unchanged/dry-run leaf!
+            // Avoid allocating a replacement String on unchanged or dry-run leaves.
             self.smarten_with_context(s, None, st, next_after)
         }
     }

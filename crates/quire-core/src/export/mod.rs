@@ -1,4 +1,4 @@
-//! Headless manuscript and Typst source exporters (`Wave 4E`).
+//! Headless manuscript and Typst source exporters.
 //!
 //! All manuscript exporters (Clean EPUB 3.3, Styled `.docx`, Clean Markdown) share one image,
 //! caption, hidden-image, XML sanitization, and `MAX_ARCHIVE_TOTAL_BYTES` (`256 MiB`) policy.
@@ -697,7 +697,7 @@ pub(crate) fn canonical_export_image_mime_ext(
 
 /// Sanitizes a font ZIP filename segment, preserving a validated font extension (`.ttf`, `.otf`,
 /// `.ttc`, `.woff2`) separately from the sanitized and length-bounded stem so non-ASCII filenames
-/// (such as `游明朝.ttf`) and long names never lose their extension (`W4E-11`).
+/// (such as `游明朝.ttf`) and long names never lose their extension.
 pub(crate) fn sanitize_font_zip_member_name(raw: &str, idx: usize, bytes: &[u8]) -> String {
     let base = raw
         .rsplit(['/', '\\'])

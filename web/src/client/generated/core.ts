@@ -756,13 +756,13 @@ estimated_pages: number, estimated_spine_mm: number,
  */
 estimated_signature_plan: SignaturePlan, warnings?: Array<string>, 
 /**
- * Machine-readable counterpart to `warnings` (`SP-8`).
+ * Machine-readable counterpart to `warnings`.
  */
 structured_warnings?: Array<StructuredWarning>, };
 
 export type LeafSplitEstimate = { node_id: NodeId, 
 /**
- * Partition-independent estimated pages for proportional bar widths (`SP-2`).
+ * Partition-independent estimated pages for proportional bar widths.
  */
 weight_pages: number, 
 /**
@@ -770,7 +770,7 @@ weight_pages: number,
  */
 pages: number, 
 /**
- * Outermost literary container ID (`SP-6`), keyed by `NodeId` rather than title.
+ * Outermost literary container ID, keyed by `NodeId` rather than title.
  */
 group_id?: NodeId | null, group_title?: string | null, };
 
@@ -839,7 +839,7 @@ export type NodeSummary = { id: NodeId, kind: NodeKind, title: string,
  */
 display_title?: string | null, word_count: number, block_count: number, 
 /**
- * Uppercased opening drop-cap letter of this node's first eligible paragraph (`CI-6`).
+ * Uppercased opening drop-cap letter of this node's first eligible paragraph.
  */
 opening_letter?: string | null, 
 /**
@@ -893,7 +893,7 @@ export type SplitChapterUnavailableReason = "title_too_long" | "leading_untitled
 
 export type ReadableBlock = { index: number, kind: string, text: string, markup?: string | null, align?: TextAlign | null, heading_level?: number | null, inlines?: Array<Inline> | null, children?: Array<ReadableBlock> | null, list_items?: Array<Array<Inline>> | null, list_items_markup?: Array<string> | null, table_headers?: Array<Array<Inline>> | null, table_headers_markup?: Array<string> | null, table_rows?: Array<Array<Array<Inline>>> | null, table_rows_markup?: Array<Array<string>> | null, asset_id?: AssetId | null, caption?: string | null, alt?: string | null, 
 /**
- * UTF-16 cue spans for footnotes, ruby annotations, and line breaks in `text` (`ED-7`).
+ * UTF-16 cue spans for footnotes, ruby annotations, and line breaks in `text`.
  */
 plain_spans?: Array<PlainInlineSpan>, 
 /**
@@ -948,19 +948,19 @@ leaf?: Array<number>, start: number, end: number, };
 
 export type DiffSegment = { text: string, after?: string, rule?: SmartRule, 
 /**
- * 0-based occurrence index among all changes in the item (`ED-1`).
+ * 0-based occurrence index among all changes in the item.
  */
 ordinal?: number | null, 
 /**
- * Inclusive UTF-16 start offset in the item's full plain text (`ED-2`).
+ * Inclusive UTF-16 start offset in the item's full plain text.
  */
 plain_start?: number | null, 
 /**
- * Exclusive UTF-16 end offset in the item's full plain text (`ED-2`).
+ * Exclusive UTF-16 end offset in the item's full plain text.
  */
 plain_end?: number | null, 
 /**
- * Exact inline AST leaf positions touched by this change (`ED-2`).
+ * Exact inline AST leaf positions touched by this change.
  */
 marks?: Array<DiffMark>, };
 
@@ -972,7 +972,7 @@ export type TypographyDiffSample = { node_id: NodeId,
  */
 block_index?: number | null, 
 /**
- * Semantic location kind of the changed item (`ED-3`).
+ * Semantic location kind of the changed item.
  */
 location_kind: SampleLocationKind, before: string, after: string, 
 /**
@@ -994,7 +994,7 @@ export type NodeMatchCount = { node_id: NodeId,
  */
 title: string, count: number, 
 /**
- * `true` when this entry aggregates a literary container's subtree (`ED-12`).
+ * `true` when this entry aggregates a literary container's subtree.
  */
 is_container: boolean, };
 
@@ -1028,7 +1028,7 @@ title: string,
  */
 blocks: number, substitutions: number, 
 /**
- * `true` when this entry aggregates a literary container's subtree (`ED-12`).
+ * `true` when this entry aggregates a literary container's subtree.
  */
 is_container: boolean, };
 
@@ -1042,7 +1042,7 @@ substitutions: number,
  */
 by_rule: { [key in SmartRule]?: number }, 
 /**
- * First before/after substitution observed per active rule across the entire scope (`ED-11`).
+ * First before/after substitution observed per active rule across the entire scope.
  */
 first_sample_by_rule?: { [key in SmartRule]?: RuleSamplePair }, 
 /**
@@ -1108,7 +1108,7 @@ added_page_id?: string | null,
  */
 used_in_node_ids?: Array<NodeId>, 
 /**
- * Every figure occurrence of this illustration in reading order with its own caption (`R2-04`).
+ * Every figure occurrence of this illustration in reading order with its own caption.
  */
 occurrences?: Array<ImageOccurrenceCaption>, asset_id: AssetId, mime: string, size_bytes: number, width_px?: number | null, height_px?: number | null, placement: ImagePlacement, grayscale: boolean, contrast: number, brightness: number, width_percent: number, cap_to_natural_size: boolean, rotation: ImageRotation, alignment: ImageAlignment, plate_fit: PageArtworkFit, zoom: number, offset_x: number, offset_y: number, caption_override?: string | null, 
 /**
@@ -1123,15 +1123,15 @@ source_caption?: string | null, effective_dpi?: number | null,
 effective_width_percent?: number | null, severity: DpiSeverity, note?: string | null, 
 /**
  * Export filename written by `"Download all"` (`export_book_assets_zip`), populated by
- * `inspect_images` for book illustrations (`IL-R3`).
+ * `inspect_images` for book illustrations.
  */
 export_name?: string | null, 
 /**
- * First 1-based page where this image prints, populated in compiled diagnostics (`CI-3`).
+ * First 1-based page where this image prints, populated in compiled diagnostics.
  */
 page?: number | null, 
 /**
- * DPI limit marks and column/page-height geometry ceilings (`IL-R1`), populated for
+ * DPI limit marks and column/page-height geometry ceilings, populated for
  * book illustrations.
  */
 limits?: ImageLimits | null, 
@@ -1478,15 +1478,15 @@ toc_preview?: Array<TocPreviewEntry>,
  */
 bounds: ContractBounds, 
 /**
- * Effective vertical gap (mm) emitted between same-page chapters after applying the core floor (`BO-C2`).
+ * Effective vertical gap (mm) emitted between same-page chapters after applying the core floor.
  */
 effective_chapter_break_space_mm: number, 
 /**
- * Resolved title, subtitle, and author lines printed on the generated title page (`BO-C2`).
+ * Resolved title, subtitle, and author lines printed on the generated title page.
  */
 title_page_lines?: TitlePageLines | null, 
 /**
- * Resolved end-page heading/subtitle lines and localized core defaults (`BP-3`, `BP-10`).
+ * Resolved end-page heading/subtitle lines and localized core defaults.
  */
 end_page_lines?: EndPageLines | null, 
 /**
@@ -1496,7 +1496,7 @@ end_page_lines?: EndPageLines | null,
 default_chapter_label: ChapterLabelWord, 
 /**
  * Ordered sequence of book pages (front blanks, title, contents, dividers, added pages, end,
- * trailing blanks) in physical book order (`BP-2`). Empty for PDF projects.
+ * trailing blanks) in physical book order. Empty for PDF projects.
  */
 book_pages?: Array<BookPageEntry>, 
 /**
@@ -1524,7 +1524,7 @@ trailing_lines: number,
  */
 trailing_fill_ratio: number, 
 /**
- * Uppercased opening drop-cap letter of this chapter's first eligible paragraph (`CI-6`).
+ * Uppercased opening drop-cap letter of this chapter's first eligible paragraph.
  */
 opening_letter?: string | null, };
 
@@ -1534,11 +1534,11 @@ export type BreakIssueKind = "widow" | "orphan";
 
 export type WidowOrphanIssue = { page: number, kind: BreakIssueKind, snippet: string, 
 /**
- * Chapter node owning this page (`CI-4`).
+ * Chapter node owning this page.
  */
 node_id?: NodeId | null, 
 /**
- * Block index inside `node_id` matching the stranded line (`CI-4`).
+ * Block index inside `node_id` matching the stranded line.
  */
 block_index?: number | null, };
 
@@ -1866,11 +1866,11 @@ export type ReplaceOptions = { case_sensitive: boolean, include_titles: boolean,
  */
 whole_word?: boolean, samples?: SampleWindow, 
 /**
- * Specific change occurrences to exclude from this run (`ED-1`).
+ * Specific change occurrences to exclude from this run.
  */
 skip?: Array<ChangeOccurrence>, 
 /**
- * Apply ONLY these specific change occurrences (`ED-1`, mutually exclusive with `skip`).
+ * Apply ONLY these specific change occurrences (mutually exclusive with `skip`).
  */
 only?: Array<ChangeOccurrence>, };
 
@@ -1880,11 +1880,11 @@ export type SmartTypographyOptions = {
  */
 rules?: Array<SmartRule>, samples?: SampleWindow, 
 /**
- * Specific change occurrences to exclude from this run (`ED-1`).
+ * Specific change occurrences to exclude from this run.
  */
 skip?: Array<ChangeOccurrence>, 
 /**
- * Apply ONLY these specific change occurrences (`ED-1`, mutually exclusive with `skip`).
+ * Apply ONLY these specific change occurrences (mutually exclusive with `skip`).
  */
 only?: Array<ChangeOccurrence>, };
 
