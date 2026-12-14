@@ -607,6 +607,13 @@ pub fn merge_works_fallible(
             asset_dedupe.entry(hash_key).or_default().push(target_id);
         }
         rewrite_tree_asset_ids(&mut file_work.tree, &id_remap);
+        if file_count == 1 {
+            combined_assets.cover = file_work
+                .assets
+                .cover
+                .take()
+                .map(|id| id_remap.remove(&id).unwrap_or(id));
+        }
 
         // Reconcile metadata & direction.
         let file_title_clean = file_work.metadata.title.trim();

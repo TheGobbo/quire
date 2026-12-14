@@ -326,6 +326,67 @@ pub(crate) fn export_project_archive_with_metadata(
     Ok(cursor.into_inner())
 }
 
+/// Read only the shelf artwork, without creating a session, deserializing the chapter tree,
+/// or loading unrelated assets. A missing or unreadable preview always falls back to a title leaf.
+pub fn shelf_cover_png<R: Read + std::io::Seek>(reader: R) -> Option<Vec<u8>> {
+    #[derive(Deserialize)]
+    struct CoverManifest {
+        work: CoverWork,
+    }
+    #[derive(Deserialize)]
+    struct CoverWork {
+        #[serde(deserialize_with = "AssetStore::deserialize_work")]
+        assets: AssetStore,
+    }
+
+    let mut archive = ZipArchive::new(reader).ok()?;
+    validate_archive_entry_paths(&archive).ok()?;
+    if !archive
+        .file_names()
+        .flatten()
+        .any(|name| name.starts_with("assets/"))
+    {
+        return None;
+    }
+
+    let mut remaining = MAX_ARCHIVE_TOTAL_BYTES;
+    let json = read_bounded(
+        archive.by_name("project.json").ok()?,
+        MAX_ARCHIVE_ENTRY_BYTES,
+        &mut remaining,
+    )
+    .ok()?;
+    let assets = serde_json::from_slice::<CoverManifest>(&json)
+        .ok()?
+        .work
+        .assets;
+    drop(json);
+    let id = assets.cover.as_ref()?;
+    assets.get(id)?;
+    let bytes = read_archive_asset(&mut archive, "assets", id, &mut remaining).ok()?;
+    let crate::images::ImageIntrinsicDims::Raster {
+        width_px,
+        height_px,
+    } = crate::images::probe_image_intrinsic_dims("", &bytes).ok()?
+    else {
+        return None;
+    };
+    if u64::from(width_px) * u64::from(height_px) > crate::images::MAX_IMAGE_PIXELS {
+        return None;
+    }
+
+    // Re-encode a static raster at twice the shelf card's display size. Never send the
+    // original asset (including active formats and embedded metadata) to the landing page.
+    let image = image::load_from_memory(&bytes).ok()?;
+    let mut png = Cursor::new(Vec::new());
+    image
+        .thumbnail(360, 460)
+        .to_rgba8()
+        .write_to(&mut png, image::ImageFormat::Png)
+        .ok()?;
+    Some(png.into_inner())
+}
+
 /// Imports a portable `.quire` ZIP archive back into a lossless `Project`.
 /// Rejects path-traversal or unexpected archive entries, enforces bounded decompression
 /// budgets, and rejects archives missing declared asset or font blobs.

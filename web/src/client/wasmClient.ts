@@ -173,6 +173,8 @@ export class WasmWorkerQuireClient implements QuireClient {
   private pendingCrashOwners: string[] = [];
   /** Serializes this tab's read, transition, and write of the stored quarantine state. */
   private quarantineChain: Promise<unknown> = Promise.resolve();
+  /** IndexedDB holds whole archives. Keep at most one visible thumbnail read in flight. */
+  private coverReads: Promise<void> = Promise.resolve();
   private readonly onPageHide = () => this.abandonCompileOwners();
 
   constructor(onBootProgress?: (progress: BootProgress) => void) {
@@ -1199,6 +1201,14 @@ export class WasmWorkerQuireClient implements QuireClient {
         ownerId,
       ),
     );
+  }
+
+  getBookshelfCover(projectId: string, signal?: AbortSignal): Promise<Uint8Array | null> {
+    const read = this.coverReads.then(() =>
+      signal?.aborted ? null : this.call<Uint8Array | null>('getBookshelfCover', [projectId]),
+    );
+    this.coverReads = read.then(() => undefined, () => undefined);
+    return read;
   }
 
   exportProjectArchive(): Promise<Uint8Array> {

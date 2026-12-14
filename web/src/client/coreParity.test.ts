@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -390,20 +390,26 @@ describe('quire-core mirror parity', () => {
     expect(imposeDefault).toContain('mark_line_style: MarkLineStyle::Solid');
   });
 
-  it('keeps release.yml WASM stubs aligned with every quire.worker.ts import and signature', () => {
-    const workerSrc = readRust('web/src/client/quire.worker.ts');
+  it('keeps release WASM stubs aligned with named imports in the worker and typechecked tests', () => {
     const releaseYml = readRust('.github/workflows/release.yml');
     const realDts = readRust('web/src/wasm-pkg/quire_wasm.d.ts');
 
-    const importMatch = /import\s+\w+\s*,\s*\{([\s\S]*?)\}\s+from\s+['"]\.\.\/wasm-pkg\/quire_wasm\.js['"]/.exec(
-      workerSrc,
-    );
-    expect(importMatch).not.toBeNull();
-    const namedImports = importMatch![1]
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
-    expect(namedImports.length).toBeGreaterThanOrEqual(4);
+    // The release build runs tsc over all of src, including tests that initialize WASM synchronously.
+    const src = path.join(REPO_ROOT, 'web/src');
+    const namedImports = new Set<string>();
+    const wasmImports = /import\s+(?:\w+\s*,\s*)?\{([^{}]+)\}\s*from\s*['"][^'"]+\/wasm-pkg\/quire_wasm\.js['"]/g;
+    for (const file of readdirSync(src, { recursive: true, encoding: 'utf8' })) {
+      if (!/\.tsx?$/.test(file)) continue;
+      const source = readFileSync(path.join(src, file), 'utf8');
+      for (const [, names] of source.matchAll(wasmImports)) {
+        for (const name of names.split(',')) {
+          const symbol = name.trim().split(/\s+as\s+/)[0];
+          if (symbol && !symbol.startsWith('type ')) namedImports.add(symbol);
+        }
+      }
+    }
+    expect(namedImports).toContain('initSync');
+    expect(namedImports).toContain('quire_version');
 
     const jsStubMatch = /cat <<'EOF' > src\/wasm-pkg\/quire_wasm\.js\n([\s\S]*?)\n\s*EOF/.exec(
       releaseYml,

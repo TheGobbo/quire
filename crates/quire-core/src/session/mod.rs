@@ -60,6 +60,7 @@ pub(super) enum TreeSnapshot {
 /// without ever decreasing `work.next_node_id` (preserving monotonic IDs).
 pub(super) struct WorkMetadataSnapshot {
     pub(super) metadata: WorkMetadata,
+    pub(super) cover: Option<AssetId>,
     pub(super) source_format: Option<SourceFormat>,
     pub(super) source_page_direction: Option<PageDirection>,
     pub(super) source_writing_mode: Option<SourceWritingMode>,
@@ -1282,6 +1283,7 @@ impl QuireSession {
         let work = self.project.as_ref()?.work()?;
         Some(WorkMetadataSnapshot {
             metadata: work.metadata.clone(),
+            cover: work.assets.cover.clone(),
             source_format: work.source_format,
             source_page_direction: work.source_page_direction,
             source_writing_mode: work.source_writing_mode,
@@ -1560,6 +1562,7 @@ impl QuireSession {
         let inverse_work_meta = match (snap.work_meta, project.work_mut()) {
             (Some(saved_meta), Some(work)) => Some(WorkMetadataSnapshot {
                 metadata: std::mem::replace(&mut work.metadata, saved_meta.metadata),
+                cover: std::mem::replace(&mut work.assets.cover, saved_meta.cover),
                 source_format: std::mem::replace(&mut work.source_format, saved_meta.source_format),
                 source_page_direction: std::mem::replace(
                     &mut work.source_page_direction,

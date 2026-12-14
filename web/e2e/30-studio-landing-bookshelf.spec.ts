@@ -97,6 +97,24 @@ async function exportSampleQuire(page: Page): Promise<Buffer> {
   return archive;
 }
 
+async function saveBook(page: Page, title: string, count: number, includeCover = false) {
+  await page.getByTestId('input-import-file').setInputFiles({
+    name: 'ledger.epub',
+    mimeType: 'application/epub+zip',
+    buffer: buildSampleEpub({ title, includeCover, chapters: 2, paragraphsPerChapter: 3 }),
+  });
+  await expect(page.getByTestId('project-title')).toHaveText(title, { timeout: 30_000 });
+  await page.getByTestId('ribbon-tab-file').click();
+  await page.getByTestId('ribbon-open-bookshelf').click();
+  await page.getByTestId('bookshelf-save-btn').click();
+  await expect(page.locator('[data-testid^="bookshelf-entry-"]')).toHaveCount(count);
+  await page.getByTestId('bookshelf-dialog').getByRole('button', { name: 'Close' }).click();
+  await page.getByTestId('ribbon-close-book').click();
+  const confirmClose = page.getByTestId('confirm-close-book');
+  if (await confirmClose.isVisible().catch(() => false)) await confirmClose.click();
+  await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
+}
+
 /**
  * Puts `count` books on the shelf and reloads the empty shell. The browser shelf is seeded in
  * IndexedDB; the native library is filled through the Bookshelf dialog, which the test fixture
@@ -106,21 +124,7 @@ async function seedShelf(page: Page, projectName: string, count: number): Promis
   const archive = Array.from(await exportSampleQuire(page));
   if (isNative(projectName)) {
     for (let i = 1; i <= count; i += 1) {
-      await page.getByTestId('input-import-file').setInputFiles({
-        name: `ledger-${i}.epub`,
-        mimeType: 'application/epub+zip',
-        buffer: buildSampleEpub({ title: `Archived Ledger ${i}`, chapters: 2, paragraphsPerChapter: 3 }),
-      });
-      await expect(page.getByTestId('project-title')).toHaveText(`Archived Ledger ${i}`, { timeout: 30_000 });
-      await page.getByTestId('ribbon-tab-file').click();
-      await page.getByTestId('ribbon-open-bookshelf').click();
-      await page.getByTestId('bookshelf-save-btn').click();
-      await expect(page.locator('[data-testid^="bookshelf-entry-"]')).toHaveCount(i);
-      await page.getByTestId('bookshelf-dialog').getByRole('button', { name: 'Close' }).click();
-      await page.getByTestId('ribbon-close-book').click();
-      const confirmClose = page.getByTestId('confirm-close-book');
-      if (await confirmClose.isVisible().catch(() => false)) await confirmClose.click();
-      await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
+      await saveBook(page, `Archived Ledger ${i}`, i);
     }
   } else {
     await seedBrowserShelfEntries(page, count, archive);
@@ -300,6 +304,20 @@ test.describe('Studio landing bookshelf', () => {
     } else {
       expect(commands).toEqual(['importManuscript']);
     }
+  });
+
+  test('saved covers survive a reload and inline illustrations stay off the shelf', async ({ page }) => {
+    await openStudio(page, DESKTOP);
+    await saveBook(page, 'Illustrated', 1);
+    await saveBook(page, 'Jacketed', 2, true);
+    await page.reload();
+
+    const cells = page.locator('[data-shelf-cell]');
+    const cover = cells.filter({ hasText: 'Jacketed' }).locator('[data-shelf-cover] img');
+    await expect(cover).toBeVisible();
+    await expect(cover).toHaveJSProperty('naturalHeight', 460);
+    await expect(cover).toHaveJSProperty('naturalWidth', 360);
+    await expect(cells.filter({ hasText: 'Illustrated' }).locator('[data-shelf-cover]')).toContainText('Illustrated');
   });
 
   test('a dropped .quire archive opens its project', async ({ page }) => {

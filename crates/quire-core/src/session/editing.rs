@@ -1777,6 +1777,10 @@ impl QuireSession {
             compute_book_asset_export_names(work).into_iter().collect();
         let mut out = Vec::with_capacity(work.assets.len());
         for (id, asset) in &work.assets.items {
+            // EPUB artwork declared outside the reading order has no printed size or DPI.
+            if work.assets.cover.as_ref() == Some(id) && !image_usages.contains_key(id) {
+                continue;
+            }
             let spec = project
                 .image_overrides
                 .get(id)

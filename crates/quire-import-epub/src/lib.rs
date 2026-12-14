@@ -721,6 +721,22 @@ impl Importer for EpubImporter {
             ));
         }
 
+        // Some EPUBs declare artwork without including a cover page in the reading order.
+        // Reuse an imported illustration where possible and never invent a printed page.
+        if let Some(path) = opf.cover_path {
+            let id = AssetId(path.clone());
+            if work.assets.get(&id).is_none() && !failed_assets.contains(&path) {
+                let mut bytes = Vec::new();
+                if read_zip_into(&mut archive, &zip_index, &path, &mut bytes, budget).is_ok()
+                    && quire_core::images::probe_image_intrinsic_dims("", &bytes).is_ok()
+                {
+                    work.assets.insert(path, "", bytes);
+                }
+            }
+            if work.assets.get(&id).is_some() {
+                work.assets.cover = Some(id);
+            }
+        }
         Ok(work)
     }
 }

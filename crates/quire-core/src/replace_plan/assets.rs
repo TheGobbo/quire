@@ -498,6 +498,11 @@ pub(crate) fn plan_assets(
         )));
     }
     rewrite_tree_asset_ids(&mut incoming.tree, &ref_remap);
+    if let Some(id) = &mut incoming.assets.cover
+        && let Some(target) = ref_remap.get(id)
+    {
+        *id = target.clone();
+    }
 
     let custom_ref = project.referenced_custom_asset_ids();
     let custom_bytes: usize = project

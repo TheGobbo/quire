@@ -29,6 +29,7 @@ function parseQuireClientMethods(): { required: string[]; optional: string[] } {
 
 describe('L4 Browser WASM and Local Native client parity', () => {
   const SHARED_OPTIONAL = [
+    'getBookshelfCover',
     'getCompiledPdf',
     'normalizeFontFilename',
     'removeLocalAsset',
