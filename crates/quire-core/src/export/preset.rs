@@ -1149,17 +1149,12 @@ fn resolve_preset_asset_ref(
 }
 
 fn apply_imposition_from_preset(
-    target: &mut ImpositionSpec,
+    vol: &mut PhysicalBook,
     preset_imp: &PresetImpositionSpec,
     direction: Option<PresetDirectionSpec>,
 ) {
-    // Preserve book-specific `page_range`, `custom_signatures`, `source_rotation`, and
-    // `page_direction` (unless opted in).
-    let preserved_page_range = target.page_range.clone();
-    let preserved_custom_sigs = target.custom_signatures.clone();
-    let preserved_source_rotation = target.source_rotation;
-    let preserved_dir = target.page_direction;
-
+    // Leave the book's page range, custom signatures and source rotation untouched.
+    let target = &mut vol.imposition;
     target.sheet_width_mm = preset_imp.sheet_width_mm;
     target.sheet_height_mm = preset_imp.sheet_height_mm;
     target.format = preset_imp.format;
@@ -1187,10 +1182,11 @@ fn apply_imposition_from_preset(
     target.front_flyleaves = preset_imp.front_flyleaves;
     target.back_flyleaves = preset_imp.back_flyleaves;
 
-    target.page_range = preserved_page_range;
-    target.custom_signatures = preserved_custom_sigs;
-    target.source_rotation = preserved_source_rotation;
-    target.page_direction = direction.map_or(preserved_dir, |d| d.page_direction);
+    if let Some(dir) = direction {
+        // Facing spreads use the layout binding even for pre-typeset PDFs.
+        target.page_direction = dir.page_direction;
+        vol.layout.page_direction = dir.page_direction;
+    }
 }
 
 /// Prepared candidate volume updates validated prior to mutating session state.
@@ -1299,7 +1295,7 @@ pub(crate) fn prepare_preset_application(
             if args.volume_id.is_some_and(|vid| vol.id != vid) {
                 continue;
             }
-            apply_imposition_from_preset(&mut vol.imposition, &preset.imposition, opt_in_direction);
+            apply_imposition_from_preset(vol, &preset.imposition, opt_in_direction);
             vol.paper_caliper_mm = preset.paper_caliper_mm;
             volumes_updated.push(vol.id);
         }
@@ -1526,11 +1522,10 @@ pub(crate) fn prepare_preset_application(
             }
             if let Some(dir) = opt_in_direction {
                 l.text_direction = dir.text_direction;
-                l.page_direction = dir.page_direction;
             }
 
             vol.toc = parsed_toc.clone();
-            apply_imposition_from_preset(&mut vol.imposition, &preset.imposition, opt_in_direction);
+            apply_imposition_from_preset(vol, &preset.imposition, opt_in_direction);
             vol.paper_caliper_mm = preset.paper_caliper_mm;
             volumes_updated.push(vol.id);
         }
@@ -1594,6 +1589,16 @@ mod tests {
         session
             .load_project_archive(&archive)
             .expect("load test project archive");
+        session
+    }
+
+    fn make_pdf_session() -> QuireSession {
+        let pdf_bytes = crate::impose::generate_calibration_sheet_pdf(&ImpositionSpec::default())
+            .expect("calibration pdf");
+        let mut session = QuireSession::new();
+        session
+            .import_pdf(Some("press.pdf"), pdf_bytes)
+            .expect("import pdf");
         session
     }
 
@@ -2212,14 +2217,7 @@ mod tests {
             })
             .expect("export preset");
 
-        let pdf_bytes = crate::impose::generate_calibration_sheet_pdf(
-            &crate::impose::ImpositionSpec::default(),
-        )
-        .expect("calibration pdf");
-        let mut pdf_session = QuireSession::new();
-        pdf_session
-            .import_pdf(Some("press.pdf"), pdf_bytes)
-            .expect("import pdf");
+        let mut pdf_session = make_pdf_session();
         // Set RTL direction, page_range, & source_rotation on PDF project to verify all survive preset apply.
         pdf_session
             .set_imposition(
@@ -2266,22 +2264,66 @@ mod tests {
             crate::model::SourceRotation::Cw90
         );
         assert_eq!(view.imposition.page_direction, PageDirection::Rtl);
+        assert_eq!(view.layout.page_direction, PageDirection::Rtl);
         assert_eq!(view.imposition.page_range.as_deref(), Some("1"));
     }
 
     #[test]
+    fn pdf_preset_binding_keeps_spreads_and_sheets_in_sync_through_history() {
+        for (from, to) in [
+            (PageDirection::Ltr, PageDirection::Rtl),
+            (PageDirection::Rtl, PageDirection::Ltr),
+        ] {
+            let mut session = make_pdf_session();
+            session
+                .set_imposition(
+                    1,
+                    crate::session::ImpositionPatch {
+                        page_direction: Some(from),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let layout = session.get_volume_settings(1).unwrap().layout;
+            let preset = CraftPreset {
+                schema_version: PRESET_SCHEMA_VERSION,
+                direction: Some(PresetDirectionSpec {
+                    page_direction: to,
+                    text_direction: TextDirection::Rtl,
+                }),
+                ..Default::default()
+            };
+            let applied = session
+                .apply_preset(&ApplyPresetArgs {
+                    preset_json: serde_json::to_string(&preset).unwrap(),
+                    volume_id: Some(1),
+                    apply_direction: true,
+                })
+                .unwrap();
+            assert!(applied.direction_applied);
+
+            let check = |session: &QuireSession, page_direction| {
+                let view = session.get_volume_settings(1).unwrap();
+                assert_eq!(view.imposition.page_direction, page_direction);
+                assert_eq!(
+                    view.layout,
+                    LayoutSpec {
+                        page_direction,
+                        ..layout.clone()
+                    }
+                );
+            };
+            check(&session, to);
+            session.undo().unwrap();
+            check(&session, from);
+            session.redo().unwrap();
+            check(&session, to);
+            check(&session_from_project(session.project().unwrap()), to);
+        }
+    }
+
+    #[test]
     fn applying_the_current_settings_as_a_preset_keeps_history_and_state_version() {
-        let pdf_session = || {
-            let pdf_bytes = crate::impose::generate_calibration_sheet_pdf(
-                &crate::impose::ImpositionSpec::default(),
-            )
-            .expect("calibration pdf");
-            let mut session = QuireSession::new();
-            session
-                .import_pdf(Some("press.pdf"), pdf_bytes)
-                .expect("import pdf");
-            session
-        };
         let literary_session = || {
             let mut project = make_two_volume_project();
             for vol in &mut project.volumes {
@@ -2295,7 +2337,7 @@ mod tests {
             session_from_project(&project)
         };
         let sessions: [(&str, &dyn Fn() -> QuireSession); 2] =
-            [("literary", &literary_session), ("pdf", &pdf_session)];
+            [("literary", &literary_session), ("pdf", &make_pdf_session)];
 
         for (label, make_session) in sessions {
             for target in [None, Some(1), Some(2)] {

@@ -490,6 +490,10 @@ pub(crate) fn import_project_archive_with_metadata(
                 }
                 Err(err) => return Err(ArchiveError::Zip(err)),
             };
+            // Older presets could change the PDF sheet binding without updating facing spreads.
+            for vol in &mut manifest.volumes {
+                vol.layout.page_direction = vol.imposition.page_direction;
+            }
             ProjectSource::PreTypesetPdf(PdfProject {
                 title: manifest.work.metadata.title,
                 authors: manifest.work.metadata.authors,
@@ -694,8 +698,8 @@ mod tests {
 
     use super::{encode_asset_key, export_project_archive, import_project_archive};
     use crate::model::{
-        AssetId, AssetStore, Block, Inline, LiteraryNode, NodeId, NodeKind, Project, Work,
-        WorkMetadata,
+        AssetId, AssetStore, Block, Inline, LiteraryNode, NodeId, NodeKind, PageDirection, Project,
+        Work, WorkMetadata,
     };
 
     #[test]
@@ -1086,16 +1090,14 @@ mod tests {
         }
     }
 
-    #[test]
-    fn legacy_text_only_pdf_warnings_receive_typed_identity_at_archive_load_boundary() {
-        use crate::diagnostics::{WarningCode, WarningDetail};
+    fn legacy_pdf_project(source_direction: Option<PageDirection>) -> Project {
         use crate::model::PdfSourceInfo;
 
         let pdf_bytes = b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Count 1/Kids[3 0 R]>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 420 595]>>endobj\nxref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n0000000052 00000 n \n0000000101 00000 n \ntrailer<</Size 4/Root 1 0 R>>\nstartxref\n169\n%%EOF\n".to_vec();
-        let project = Project::from_pdf(
+        Project::from_pdf(
             "Legacy PDF".into(),
             Vec::new(),
-            None,
+            source_direction,
             Vec::new(),
             PdfSourceInfo {
                 page_count: 1,
@@ -1107,7 +1109,31 @@ mod tests {
                 page_sizes_mm: Default::default(),
             },
             pdf_bytes,
-        );
+        )
+    }
+
+    #[test]
+    fn reopened_pdf_spreads_follow_sheet_binding_and_preserve_source_direction() {
+        for (source, binding) in [
+            (PageDirection::Ltr, PageDirection::Rtl),
+            (PageDirection::Rtl, PageDirection::Ltr),
+        ] {
+            let mut project = legacy_pdf_project(Some(source));
+            project.volumes[0].imposition.page_direction = binding;
+            let archive = export_project_archive(&project).unwrap();
+            let loaded = import_project_archive(&archive).unwrap();
+
+            assert_eq!(loaded.source.source_page_direction(), Some(source));
+            assert_eq!(loaded.volumes[0].imposition.page_direction, binding);
+            assert_eq!(loaded.volumes[0].layout.page_direction, binding);
+        }
+    }
+
+    #[test]
+    fn legacy_text_only_pdf_warnings_receive_typed_identity_at_archive_load_boundary() {
+        use crate::diagnostics::{WarningCode, WarningDetail};
+
+        let project = legacy_pdf_project(None);
         let base_zip = export_project_archive(&project).unwrap();
         let legacy_zip = with_manifest(&base_zip, |m| {
             m["work"]["import_warnings"] = serde_json::json!([
