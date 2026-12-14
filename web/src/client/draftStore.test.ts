@@ -45,7 +45,7 @@ describe('createBrowserDraftStore: read and list outcomes', () => {
     browser.idb.seedRaw('drafts', { id: 'doc-empty', title: 'Empty', savedAtUnix: 1, bytes: bytes() });
 
     const ok = await store.read('doc-ok');
-    expect(ok).toEqual({ kind: 'ok', id: 'doc-ok', title: 'Good Book', bytes: bytes(0x50, 0x4b, 0x03, 0x04) });
+    expect(ok).toEqual({ kind: 'ok', revision: 1_700_000_000, id: 'doc-ok', title: 'Good Book', bytes: bytes(0x50, 0x4b, 0x03, 0x04) });
     expect((await store.read('doc-bad-header')).kind).toBe('corrupt');
     expect((await store.read('doc-empty')).kind).toBe('corrupt');
     expect((await store.read('doc-none')).kind).toBe('missing');
@@ -190,7 +190,7 @@ describe('createBrowserDraftStore: read and list outcomes', () => {
 
     browser.idb.failNext('delete', 'error');
     expect((await change()).kind).toBe('error');
-    expect(await store.read('doc-pdf')).toEqual({ kind: 'ok', id: 'doc-pdf', title: 'Edited', bytes: bytes(2, 3) });
+    expect(await store.read('doc-pdf')).toEqual({ kind: 'ok', revision: 2, id: 'doc-pdf', title: 'Edited', bytes: bytes(2, 3) });
     expect(browser.idb.rows('draft_snapshots').get('doc-pdf')?.bytes).toEqual(bytes(1));
     expect(browser.idb.rows('draft_meta').get('doc-pdf')).toMatchObject({ title: 'Edited', sourceKind: 'pdf', sizeBytes: 2 });
 
@@ -359,8 +359,8 @@ describe('createBrowserDraftStore: per-document Web Locks', () => {
     // Simulate the browser breaking Tab A's held lock while frozen, then Tab B claiming doc-1.
     browser.locks.dropOwner('a');
     await settle();
-    expect(await b.store.tryLockDoc('doc-1')).toBe('acquired');
-    b.store.activateDoc('doc-1');
+    const peerShelf = createBrowserShelf(createMockClient(), b.store);
+    expect((await peerShelf.load('doc-1')).kind).toBe('ok');
     expect((await b.store.save('doc-1', 'Tab B Book', bytes(9, 9))).kind).toBe('saved');
 
     // Before pageshow fires, Tab A must not overwrite Tab B and must report doc-1 as other_tab.
@@ -377,6 +377,51 @@ describe('createBrowserDraftStore: per-document Web Locks', () => {
     expect(browser.locks.holder(docLockName('doc-rotated'))).toBe('a');
     expect(browser.locks.holder(docLockName('doc-1'))).toBe('b');
   });
+
+  it.each(['lost', 'absent', 'denied'] as const)(
+    'never changes a newer revision after a peer saves and closes with %s Web Locks',
+    async (mode) => {
+      const browser = createVirtualBrowser();
+      const a = openTab(browser, 'a');
+      const b = openTab(browser, 'b');
+      for (const tab of [a, b]) {
+        // Timestamps, sizes and titles alone cannot distinguish the two edits.
+        tab.env.nowUnix = () => 1234;
+        if (mode === 'absent') tab.env.locks = undefined;
+        if (mode === 'denied') tab.env.locks = { request: async () => { throw new Error('Denied'); } };
+      }
+      const client = createMockClient();
+      const first = createBrowserShelf(client, a.store);
+      const second = createBrowserShelf(client, b.store);
+      browser.idb.seedEntry('shared', 'Book', bytes(1), 1234);
+      expect((await first.load('shared')).kind).toBe('ok');
+      expect((await a.store.save('shared', 'Book', bytes(2))).kind).toBe('saved');
+      if (mode === 'lost') {
+        browser.locks.dropOwner('a');
+        await settle();
+      }
+      expect((await second.load('shared')).kind).toBe('ok');
+      expect((await b.store.save('shared', 'Book', bytes(3))).kind).toBe('saved');
+      b.store.releaseActiveDoc();
+      await settle();
+      if (mode === 'lost') {
+        a.env.window.dispatch('pageshow', { persisted: true });
+        await settle();
+      }
+      // Refreshing the shelf or downloading an archive does not reload the stale editor.
+      await first.list();
+      expect(await first.download('shared')).toMatchObject({ bytes: bytes(3) });
+      expect((await a.store.save('shared', 'Book', bytes(4))).kind).toBe('conflict');
+      expect((await a.store.delete('shared')).kind).toBe('conflict');
+      expect(await second.download('shared')).toMatchObject({ bytes: bytes(3) });
+
+      // Explicitly reopening the current version allows subsequent saves and deletes.
+      expect((await first.load('shared')).kind).toBe('ok');
+      expect((await a.store.save('shared', 'Book', bytes(5))).kind).toBe('saved');
+      expect((await a.store.delete('shared')).kind).toBe('deleted');
+      expect((await a.store.save('shared', 'Book', bytes(6))).kind).toBe('saved');
+    },
+  );
 
   it('activating one document releases every other lock the tab held, and releaseLock never drops the active one', async () => {
     const browser = createVirtualBrowser();

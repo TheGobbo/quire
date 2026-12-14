@@ -135,9 +135,9 @@ export function createBookshelfSlice(
         });
         if (!current()) return false;
         if (shelf.kind === 'browser_storage' && res.kind !== 'saved') set({ browserSave: 'failed' });
-        if (res.kind === 'locked_by_other_tab') {
+        if (res.kind === 'locked_by_other_tab' || res.kind === 'conflict') {
           await h.refreshShelfState();
-          h.pushToast('warn', deps.i18n.t('toast.draftOpenInAnotherTab'));
+          h.pushToast('warn', deps.i18n.t(res.kind === 'conflict' ? 'toast.browserSaveConflict' : 'toast.draftOpenInAnotherTab'));
           return false;
         }
         if (res.kind === 'full') {
@@ -255,13 +255,13 @@ export function createBookshelfSlice(
         const seq = rt.draftWriteSeq;
         const res = await shelf.delete(projectId);
         if (rt.disposed || get().projectGen !== gen) return false;
-        if (activeBrowserBook && (res.kind === 'error' || res.kind === 'locked_by_other_tab') && get().browserSave === 'pending') {
+        if (activeBrowserBook && res.kind !== 'deleted' && res.kind !== 'not_found' && get().browserSave === 'pending') {
           const book = get().structure;
           if (book) h.scheduleDraftSnapshot(book.title, book.asset_bytes);
         }
-        if (res.kind === 'locked_by_other_tab') {
+        if (res.kind === 'locked_by_other_tab' || res.kind === 'conflict') {
           await h.refreshShelfState();
-          h.pushToast('warn', deps.i18n.t('toast.draftOpenInAnotherTab'));
+          h.pushToast('warn', deps.i18n.t(res.kind === 'conflict' ? 'toast.browserSaveConflict' : 'toast.draftOpenInAnotherTab'));
           return false;
         }
         if (res.kind === 'error') {

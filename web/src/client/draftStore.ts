@@ -60,6 +60,20 @@ export interface BrowserShelfEnv {
 
 export type DocLockAttempt = 'acquired' | 'held' | 'unavailable';
 
+// Older rows have only a timestamp. New writes need independent identities even
+// when two tabs save the same title and byte count in the same clock tick.
+type Revision = string | number;
+type DraftReadResult =
+  | (Extract<ShelfReadResult, { kind: 'ok' }> & { revision: Revision })
+  | Exclude<ShelfReadResult, { kind: 'ok' }>;
+type OpenDocument = {
+  id: string;
+  revision: Revision | null;
+  alias?: { sourceTitle: string; title: string };
+};
+const revisionOf = (row: { revision?: unknown; savedAtUnix: number }): Revision =>
+  typeof row.revision === 'string' ? row.revision : row.savedAtUnix;
+
 export interface BrowserDraftStore {
   list(): Promise<ShelfListResult>;
   save(
@@ -69,12 +83,13 @@ export interface BrowserDraftStore {
     sourceKind?: SourceKind,
     isStillActive?: () => boolean,
   ): Promise<ShelfSaveResult>;
-  read(docId: string): Promise<ShelfReadResult>;
+  read(docId: string): Promise<DraftReadResult>;
   delete(docId: string): Promise<ShelfDeleteResult>;
   reserveNewDoc(): Promise<string>;
   startNewDoc(isStillCurrent?: () => boolean): Promise<string | null>;
   tryLockDoc(docId: string): Promise<DocLockAttempt>;
-  activateDoc(docId: string): void;
+  activateDoc(docId: string, opened?: Omit<OpenDocument, 'id'>): void;
+  withShelfTitle(report: StructureReport): StructureReport;
   releaseLock(docId: string): void;
   releaseActiveDoc(): void;
   getActiveDocId(): string | null;
@@ -243,7 +258,7 @@ export function createBrowserDraftStore(env?: BrowserShelfEnv): BrowserDraftStor
   const pendingAcquires = new Map<string, Promise<DocLockAttempt>>();
   const rotationListeners = new Set<(newDocId: string) => void>();
   if (env?.onActiveDocRotated) rotationListeners.add(env.onActiveDocRotated);
-  let activeDocId: string | null = null;
+  let active: OpenDocument | null = null;
   let hooksInstalled = false;
 
   const getIdb = () => (env && 'indexedDB' in env ? env.indexedDB : typeof indexedDB !== 'undefined' ? indexedDB : undefined);
@@ -260,11 +275,11 @@ export function createBrowserDraftStore(env?: BrowserShelfEnv): BrowserDraftStor
 
   const onPageHide = (e: Event) => { if (!(e as PageTransitionEvent).persisted) releaseAllHeldLocks(); };
   const onPageShow = (e: Event) => {
-    if (!(e as PageTransitionEvent).persisted || !activeDocId || heldLocks.has(activeDocId)) return;
-    const expected = activeDocId;
-    void tryLockDoc(expected).then(async (outcome) => {
-      if (outcome === 'held' && activeDocId === expected) {
-        const nextId = await startNewDoc(() => activeDocId === expected);
+    if (!(e as PageTransitionEvent).persisted || !active || heldLocks.has(active.id)) return;
+    const expected = active;
+    void tryLockDoc(expected.id).then(async (outcome) => {
+      if (outcome === 'held' && active === expected) {
+        const nextId = await startNewDoc(() => active === expected);
         if (nextId) {
           for (const listener of rotationListeners) listener(nextId);
         }
@@ -382,21 +397,21 @@ export function createBrowserDraftStore(env?: BrowserShelfEnv): BrowserDraftStor
       ? 'this_tab'
       : otherLocked.has(m.id)
         ? 'other_tab'
-        : m.id === activeDocId
+        : m.id === active?.id
           ? 'this_tab'
           : 'idle',
     checkpoints: [],
   });
 
-  const activateDoc = (docId: string) => {
-    activeDocId = docId;
+  const activateDoc: BrowserDraftStore['activateDoc'] = (docId, opened) => {
+    active = { id: docId, revision: null, ...opened };
     for (const [heldId, rel] of Array.from(heldLocks.entries())) {
       if (heldId !== docId) { heldLocks.delete(heldId); rel(); }
     }
   };
 
   const releaseLock = (docId: string) => {
-    if (docId !== activeDocId) {
+    if (docId !== active?.id) {
       const rel = heldLocks.get(docId);
       heldLocks.delete(docId);
       rel?.();
@@ -467,6 +482,11 @@ export function createBrowserDraftStore(env?: BrowserShelfEnv): BrowserDraftStor
     } catch (error) { return { kind: 'transient_error', error }; }
   };
 
+  // Locks may be unavailable or lost while a tab is frozen. Even after
+  // reacquiring a lock, compare against the archive this editor actually loaded.
+  const stale = (doc: OpenDocument | null, row?: StoredDocMeta) =>
+    doc && (active !== doc || (row ? revisionOf(row) : null) !== doc.revision);
+
   const save = async (
     docId: string,
     title: string,
@@ -475,6 +495,7 @@ export function createBrowserDraftStore(env?: BrowserShelfEnv): BrowserDraftStor
     isStillActive?: () => boolean,
   ): Promise<ShelfSaveResult> => {
     if (!docId || bytes.byteLength === 0) return { kind: 'error', error: new Error('Invalid draft payload') };
+    const doc = active?.id === docId ? active : null;
     try {
       ensureUnloadHooks();
       return await withExclusiveDocLock(docId, () =>
@@ -482,11 +503,16 @@ export function createBrowserDraftStore(env?: BrowserShelfEnv): BrowserDraftStor
           if (isStillActive && !isStillActive()) return { kind: 'error' as const };
           const tx = db.transaction([...ALL_STORES], 'readwrite');
           const metaStore = tx.objectStore(META_STORE_NAME);
-          let outcome: ShelfSaveResult = { kind: 'error' };
+          let outcome: ShelfSaveResult | undefined;
+          const revision = createBrowserDocId();
           const allReq = metaStore.getAll();
           allReq.onsuccess = () => {
             // This transaction may have queued behind a delete or a newer save.
             if (isStillActive && !isStillActive()) return;
+            if (stale(doc, allReq.result.find((row) => row.id === docId))) {
+              outcome = { kind: 'conflict' };
+              return;
+            }
             const validIds = new Set<string>();
             for (const raw of allReq.result) {
               const parsed = parseValidMeta(raw);
@@ -496,7 +522,7 @@ export function createBrowserDraftStore(env?: BrowserShelfEnv): BrowserDraftStor
               outcome = { kind: 'full', maxEntries: MAX_BROWSER_DRAFTS, count: validIds.size };
               return;
             }
-            const header = { id: docId, title, savedAtUnix: nowUnix(), ...(sourceKind ? { sourceKind } : {}) };
+            const header = { id: docId, revision, title, savedAtUnix: nowUnix(), ...(sourceKind ? { sourceKind } : {}) };
             const metaRow = { ...header, sizeBytes: bytes.byteLength };
             tx.objectStore(STORE_NAME).put({ ...header, bytes });
             metaStore.put(metaRow);
@@ -504,13 +530,14 @@ export function createBrowserDraftStore(env?: BrowserShelfEnv): BrowserDraftStor
             outcome = { kind: 'saved', entry: toEntry(metaRow, new Set()) };
           };
           await txDone(tx, 'Draft save');
-          return outcome;
+          if (doc && outcome?.kind === 'saved') doc.revision = revision;
+          return outcome ?? { kind: 'error' as const };
         }),
       );
     } catch (error) { return { kind: 'error', error }; }
   };
 
-  const read = async (docId: string): Promise<ShelfReadResult> => {
+  const read: BrowserDraftStore['read'] = async (docId) => {
     if (!docId) return { kind: 'missing' };
     try {
       return await withDb(getIdb(), async (db) => {
@@ -523,6 +550,7 @@ export function createBrowserDraftStore(env?: BrowserShelfEnv): BrowserDraftStor
         return {
           kind: 'ok' as const,
           id: header.id,
+          revision: revisionOf(raw),
           title: header.title,
           bytes,
         };
@@ -532,19 +560,25 @@ export function createBrowserDraftStore(env?: BrowserShelfEnv): BrowserDraftStor
 
   const del = async (docId: string): Promise<ShelfDeleteResult> => {
     if (!docId) return { kind: 'not_found' };
+    const doc = active?.id === docId ? active : null;
     try {
       return await withExclusiveDocLock(docId, () =>
         withDb(getIdb(), async (db) => {
           const tx = db.transaction([...ALL_STORES], 'readwrite');
           const metaStore = tx.objectStore(META_STORE_NAME);
-          let existed = false;
+          let outcome: ShelfDeleteResult | undefined;
           const getReq = metaStore.get(docId);
           getReq.onsuccess = () => {
-            existed = getReq.result !== undefined;
+            if (stale(doc, getReq.result)) {
+              outcome = { kind: 'conflict' };
+              return;
+            }
+            outcome = getReq.result === undefined ? { kind: 'not_found' } : { kind: 'deleted' };
             deleteEntryStores(tx, docId);
           };
           await txDone(tx, 'Draft delete');
-          return existed ? { kind: 'deleted' as const } : { kind: 'not_found' as const };
+          if (doc && outcome?.kind === 'deleted') doc.revision = null;
+          return outcome ?? { kind: 'error' as const };
         }),
       );
     } catch (error) { return { kind: 'error', error }; }
@@ -561,10 +595,16 @@ export function createBrowserDraftStore(env?: BrowserShelfEnv): BrowserDraftStor
     activateDoc,
     releaseLock,
     releaseActiveDoc: () => {
-      activeDocId = null;
+      active = null;
       releaseAllHeldLocks();
     },
-    getActiveDocId: () => activeDocId,
+    getActiveDocId: () => active?.id ?? null,
+    // A copy's label belongs to its shelf entry. Preserve the source title in
+    // the archive and let an actual change of source title supersede the label.
+    withShelfTitle: (report) => {
+      const alias = active?.alias;
+      return alias && report.title === alias.sourceTitle ? { ...report, title: alias.title } : report;
+    },
     onActiveDocRotated: (listener) => {
       activeStores.add(instance);
       rotationListeners.add(listener);
@@ -573,7 +613,7 @@ export function createBrowserDraftStore(env?: BrowserShelfEnv): BrowserDraftStor
     dispose: () => {
       activeStores.delete(instance);
       rotationListeners.clear();
-      activeDocId = null;
+      active = null;
       releaseAllHeldLocks();
       if (hooksInstalled) {
         const win = getWin();
@@ -640,7 +680,7 @@ export function createBrowserShelf(client: QuireClient, store: BrowserDraftStore
           return { kind: 'error', error };
         }
         if (isLatest && !isLatest()) return { kind: 'cancelled' };
-        let finalReport = report;
+        let title = loaded.title;
         if (asCopy) {
           const listed = await store.list();
           if (isLatest && !isLatest()) return { kind: 'cancelled' };
@@ -649,19 +689,24 @@ export function createBrowserShelf(client: QuireClient, store: BrowserDraftStore
               ? [...listed.entries.map((e) => e.title), loaded.title]
               : [loaded.title];
           const baseTitle = (report.title || loaded.title || '').trim() || loaded.title;
-          const copyTitle = disambiguateCopyTitle(baseTitle, existingTitles);
-          if (copyTitle !== report.title) {
-            finalReport = { ...report, title: copyTitle };
-          }
+          title = disambiguateCopyTitle(baseTitle, existingTitles);
         }
-        store.activateDoc(targetId);
+        store.activateDoc(targetId, {
+          revision: asCopy ? null : loaded.revision,
+          alias: title && title !== report.title ? { sourceTitle: report.title, title } : undefined,
+        });
+        const finalReport = store.withShelfTitle(report);
         committed = true;
         return { kind: 'ok', id: targetId, report: finalReport, ...(asCopy ? { copiedFrom: id } : {}) };
       } finally {
         if (!committed) store.releaseLock(targetId);
       }
     },
-    download: (id) => store.read(id),
+    async download(id) {
+      const row = await store.read(id);
+      if (row.kind !== 'ok') return row;
+      return { kind: 'ok', id: row.id, title: row.title, bytes: row.bytes };
+    },
     delete: (id) => store.delete(id),
   };
 }

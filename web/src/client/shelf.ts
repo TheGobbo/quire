@@ -31,6 +31,7 @@ export type ShelfListResult =
 export type ShelfSaveResult =
   | { kind: 'saved'; entry: ShelfEntry }
   | { kind: 'full'; maxEntries: number; count: number }
+  | { kind: 'conflict' }
   | { kind: 'locked_by_other_tab' }
   | { kind: 'error'; error?: unknown };
 
@@ -56,6 +57,7 @@ export type ShelfOpenResult =
 
 export type ShelfDeleteResult =
   | { kind: 'deleted' }
+  | { kind: 'conflict' }
   | { kind: 'locked_by_other_tab' }
   | { kind: 'not_found' }
   | { kind: 'error'; error?: unknown };

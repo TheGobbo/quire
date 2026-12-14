@@ -231,7 +231,7 @@ export function createEditorSlice(
     }
     const sameVol = get().activeVolumeId === volId;
     set((s) => ({
-      ...(report ? structureSlicePatch(report) : {}),
+      ...(report ? structureSlicePatch(deps.browserDraftStore.withShelfTitle(report)) : {}),
       ...(sameVol && images ? { images } : {}),
       ...(sameVol && settings ? { volumeSettings: h.withQueuedOptimistic(volId, settings) } : {}),
       ...(change.kind === 'configure' ? {} : { assetVersion: s.assetVersion + 1 }),

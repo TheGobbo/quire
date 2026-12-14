@@ -1659,6 +1659,91 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
     handle.dispose();
   });
 
+  it('warns on a stale editor and lets it back up without replacing the newer archive', async () => {
+    const { browser, browserDraftStore } = browserStorage();
+    const peer = peerTab(browser);
+    browser.idb.seedEntry('book', 'Original', new Uint8Array([1]));
+    const local = new Uint8Array([3]);
+    const client = createMockClient({
+      exportProjectArchive: async () => local,
+      exportProjectArchiveWithReport: async () => ({ bytes: local, warnings: [], structured_warnings: [] }),
+    });
+    client.info.capabilities.draftRecovery = true;
+    const download = vi.fn();
+    const handle = createStudioStore({
+      createClient: async () => client, browserDraftStore, triggerDownload: download,
+      localStorage: null, sessionStorage: null,
+    });
+    const state = () => handle.store.getState();
+    try {
+      await state().connectClient();
+      expect(await state().openFromBookshelf('book')).toBe(true);
+      browser.locks.dropOwner('tab');
+      await settle();
+      expect((await peer.save('book', 'Newer', new Uint8Array([2]))).kind).toBe('saved');
+      await state().updateTypography({ font_size_pt: 13 }, false);
+      expect(await handle.flushBrowserSave()).toBe(false);
+      expect(state().browserSave).toBe('failed');
+      expect(state().hasUnsavedChanges).toBe(true);
+      expect(state().lastToast).toBe(defaultTranslator.t('toast.browserSaveConflict'));
+      expect(await state().saveToBookshelf()).toBe(false);
+      expect(state().lastToast).toBe(defaultTranslator.t('toast.browserSaveConflict'));
+      expect(await state().deleteFromBookshelf('book')).toBe(false);
+      expect(state().lastToast).toBe(defaultTranslator.t('toast.browserSaveConflict'));
+
+      state().requestCloseProject();
+      await settle();
+      expect(state().pendingReplace).toMatchObject({ browserReason: 'storage' });
+      expect(await state().exportArchive()).toBe(true);
+      expect(download.mock.calls[0]?.[0]).toEqual(local);
+      await state().confirmPendingReplace();
+      expect(await peer.read('book')).toMatchObject({ title: 'Newer', bytes: new Uint8Array([2]) });
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it('keeps a copy distinct through edits and reopens without renaming its source', async () => {
+    const { browser, browserDraftStore } = browserStorage();
+    const peer = peerTab(browser);
+    await peer.tryLockDoc('original');
+    peer.activateDoc('original');
+    await peer.save('original', 'Book', new Uint8Array([1]));
+    let title = 'Book';
+    const client = createMockClient({
+      loadProjectArchive: async () => makeEpubReport({ title }),
+      inspectStructure: async () => makeEpubReport({ title }),
+    });
+    client.info.capabilities.draftRecovery = true;
+    const handle = createStudioStore({
+      createClient: async () => client, browserDraftStore, localStorage: null, sessionStorage: null,
+    });
+    const state = () => handle.store.getState();
+    try {
+      await state().connectClient();
+      expect(await state().openFromBookshelf('original', { asCopy: true })).toBe(true);
+      const copy = state().activeShelfDocId!;
+      expect(copy).not.toBe('original');
+      for (const size of [13, 14]) {
+        expect(state().structure?.title).toBe('Book (2)');
+        await state().updateTypography({ font_size_pt: size }, false);
+        expect(state().structure?.title).toBe('Book (2)');
+        expect(await handle.flushBrowserSave()).toBe(true);
+        expect(await browserDraftStore.read(copy)).toMatchObject({ title: 'Book (2)' });
+        await state().closeProject();
+        expect(await state().openFromBookshelf(copy)).toBe(true);
+      }
+      title = 'Replacement';
+      await state().updateTypography({ font_size_pt: 15 }, false);
+      expect(state().structure?.title).toBe(title);
+      expect(await state().saveToBookshelf()).toBe(true);
+      expect(await browserDraftStore.read(copy)).toMatchObject({ title });
+      expect(await peer.read('original')).toMatchObject({ title: 'Book', bytes: new Uint8Array([1]) });
+    } finally {
+      handle.dispose();
+    }
+  });
+
   it('automatically retries autosave when closing Browser Storage after freeing a slot while blocked by full storage', async () => {
     vi.useFakeTimers();
     const mockClient = createMockClient();

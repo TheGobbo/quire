@@ -390,7 +390,7 @@ export function createProjectLifecycleSlice(
     // leave the previous archive looking current or its compiled pages on screen.
     let report: StructureReport;
     try {
-      report = await client.inspectStructure(0, limit);
+      report = deps.browserDraftStore.withShelfTitle(await client.inspectStructure(0, limit));
     } catch (error) {
       if (get().projectGen !== gen) return null;
       h.markUnsaved();
@@ -966,7 +966,7 @@ export function createProjectLifecycleSlice(
       const nextLimit = get().treeLimit + 300;
       set({ treeLimit: nextLimit });
       await h.runAction(async (client) => {
-        const report = await client.inspectStructure(0, nextLimit);
+        const report = deps.browserDraftStore.withShelfTitle(await client.inspectStructure(0, nextLimit));
         if (get().projectGen !== gen) return;
         set(structureSlicePatch(report));
       });
@@ -980,7 +980,7 @@ export function createProjectLifecycleSlice(
       // total_nodes counts every literary node, so this limit always covers the whole tree.
       const targetLimit = Math.max(get().treeLimit, cur.total_nodes + 1);
       return h.runAction(async (client) => {
-        const report = await client.inspectStructure(0, targetLimit);
+        const report = deps.browserDraftStore.withShelfTitle(await client.inspectStructure(0, targetLimit));
         if (get().projectGen !== gen) return null;
         set({ treeLimit: targetLimit, ...structureSlicePatch(report) });
         return report;

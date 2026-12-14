@@ -32,9 +32,11 @@ export function createDraftPersistence(
     const seq = rt.draftWriteSeq;
     const rev = rt.editRevision;
     const current = () => !rt.disposed && get().projectGen === projectGen && rt.draftWriteSeq === seq;
-    const failed = () => {
+    const failed = (conflict = false) => {
       if (!current() || !browserAutosaves()) return;
-      if (get().browserSave !== 'failed') h.pushToast('warn', deps.i18n.t('toast.browserSaveFailed'));
+      if (get().browserSave !== 'failed') {
+        h.pushToast('warn', deps.i18n.t(conflict ? 'toast.browserSaveConflict' : 'toast.browserSaveFailed'));
+      }
       set({ browserSave: 'failed' });
     };
     try {
@@ -58,7 +60,7 @@ export function createDraftPersistence(
         }
         return;
       }
-      if (result.kind !== 'saved') return failed();
+      if (result.kind !== 'saved') return failed(result.kind === 'conflict');
       rt.draftBlockedByFull = false;
       rt.shelfCapacityFreed = false;
       rt.draftFullWarnedGen = null;

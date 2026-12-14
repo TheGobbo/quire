@@ -188,6 +188,26 @@ describe('compile owner liveness', () => {
     expect(await queryLiveFontOwners()).toEqual([]);
   });
 
+  it.each(['throws', 'rejects'])('runs the transition once when the lock request %s', async (mode) => {
+    const denied = new DOMException('Storage access denied', 'SecurityError');
+    const request = () => {
+      if (mode === 'throws') throw denied;
+      return Promise.reject(denied);
+    };
+    vi.stubGlobal('navigator', { locks: { request } });
+    const transition = vi.fn(async () => 'done');
+    await expect(withQuarantineStateLock(transition)).resolves.toBe('done');
+    expect(transition).toHaveBeenCalledTimes(1);
+  });
+
+  it('propagates a failed transition without retrying it outside the lock', async () => {
+    vi.stubGlobal('navigator', { locks: fakeLockManager() });
+    const error = new DOMException('Storage access denied', 'SecurityError');
+    const transition = vi.fn(async () => { throw error; });
+    await expect(withQuarantineStateLock(transition)).rejects.toBe(error);
+    expect(transition).toHaveBeenCalledTimes(1);
+  });
+
   it('serializes cross-tab quarantine state read-modify-write through an exclusive Web Lock', async () => {
     const order: string[] = [];
     let chain: Promise<unknown> = Promise.resolve();
