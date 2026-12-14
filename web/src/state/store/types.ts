@@ -219,6 +219,11 @@ export type ApplyReplaceManuscriptResult = { ok: true } | { ok: false; code?: st
 
 export type CompileState = 'idle' | 'compiling' | 'imposing' | 'ready' | 'error';
 
+export interface TestPrintReport {
+  filename: string;
+  warnings: string[];
+}
+
 export type RegisterFontOutcome =
   | { status: 'ok'; result: FontRegisterResult }
   | { status: 'conflict'; message: string };
@@ -663,7 +668,7 @@ export interface StudioActions {
   imposeActiveVolume: (download?: boolean) => Promise<ImposedOutput | null>;
   downloadSignaturePdf: (signatureIndex: number) => Promise<void>;
   downloadAllSignaturesZip: () => Promise<void>;
-  downloadTestPrint: (opts: { page: number; imposedSheet: boolean; nodeId?: number }) => Promise<void>;
+  downloadTestPrint: (opts: { page: number; imposedSheet: boolean; nodeId?: number }) => Promise<TestPrintReport | null>;
   downloadReadingPdf: () => Promise<void>;
   downloadCalibrationSheet: () => Promise<void>;
 

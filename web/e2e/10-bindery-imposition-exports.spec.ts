@@ -117,6 +117,47 @@ test.describe('Bindery Marks, Test Print, Signatures Map Dialog & Batch ZIP', ()
     await impDialog.getByRole('button', { name: 'Close' }).click();
   });
 
+  test('Test Print keeps proofs available and reports only the pages in each download', async ({ page }) => {
+    // An unbroken filename must wrap without pushing warnings past the dialog edge.
+    const title = 'M'.repeat(60);
+    const pdf = buildSamplePdf({ pages: 8, title, missingStampPages: [2, 4, 6] });
+    const id = (name: string) => page.getByTestId(name);
+    await openStudio(page);
+    await importPdfFromWelcome(page, 'stamps.pdf', pdf, title);
+    await expect(id('imposed-sheet-stage')).toBeVisible();
+    await id('view-mode-spread').click();
+    await id('btn-next-spread').click();
+    await id('btn-open-test-print').click();
+    await id('test-print-pick-p2').click();
+    const report = id('test-print-warnings');
+    const download = async (kind: 'single' | 'sheet') => {
+      const [file] = await Promise.all([
+        page.waitForEvent('download'),
+        id(`btn-test-print-${kind}`).click(),
+      ]);
+      expectValidPdfBuffer(await readDownloadBuffer(file));
+      return file.suggestedFilename();
+    };
+
+    // Page 4 shares the first sheet. Page 6 belongs to a different sheet.
+    for (const kind of ['single', 'sheet'] as const) {
+      const name = await download(kind);
+      await expect(id('toast-warn').filter({ hasText: name })).toBeVisible();
+      await expect(report).toContainText(name);
+      await expect(report).toBeInViewport({ ratio: 1 });
+      await expect(report).toContainText('Page 2 is missing 1 printable annotation');
+      await expect(report.getByRole('listitem')).toHaveCount(kind === 'single' ? 1 : 2);
+      if (kind === 'sheet') await expect(report).toContainText('Page 4 is missing 1 printable annotation');
+      await dismissVisibleNotices(page);
+    }
+
+    await id('test-print-pick-p3').click();
+    await expect(report).toBeHidden();
+    const clean = await download('single');
+    await expect(id('test-print-dialog')).toBeHidden();
+    await expect(id('toast-ok').filter({ hasText: clean })).toBeVisible();
+  });
+
   test('the Test Print shortcut and reprint searches preserve the signature plan and its PDFs', async ({ page }) => {
     const id = (name: string) => page.getByTestId(name);
     await openStudio(page);
@@ -711,6 +752,7 @@ test.describe('Impose & Sewing Options figures', () => {
     await id('impose-options-close').click();
     await id('ribbon-impose-download').click();
     await expect(id('export-preflight-dialog')).toContainText('A page would be missing');
+    await expect(id('export-preflight-dialog')).toContainText(/p\. \d+ · Creep hides a whole page/);
     await expect(id('preflight-download-anyway')).toHaveCount(0);
     await id('preflight-inspect').click();
     await expect(id('inspector-warning-page')).toBeVisible();

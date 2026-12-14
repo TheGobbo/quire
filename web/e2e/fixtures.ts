@@ -369,6 +369,8 @@ export function buildSamplePdf(opts?: {
   rtl?: boolean;
   /** A solid, compressed grayscale image on the first page. */
   scan?: PdfScan;
+  /** One printable stamp without an appearance stream on each listed source page. */
+  missingStampPages?: number[];
 }): Buffer {
   const pageCount = Math.max(1, opts?.pages ?? 16);
   const widthPt = ((opts?.widthMm ?? 148) * 72) / 25.4;
@@ -404,8 +406,11 @@ export function buildSamplePdf(opts?: {
 
   for (let i = 0; i < pageCount; i++) {
     const contentId = 5 + pageCount + i;
+    const stamp = opts?.missingStampPages?.includes(i + 1)
+      ? ' /Annots [<< /Type /Annot /Subtype /Stamp /F 4 /Rect [48 72 100 120] >>]'
+      : '';
     objects.push(
-      `<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 3 0 R >>${i === 0 ? scanResource : ''} >> /Contents ${contentId} 0 R >>`,
+      `<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 3 0 R >>${i === 0 ? scanResource : ''} >> /Contents ${contentId} 0 R${stamp} >>`,
     );
   }
   for (let i = 0; i < pageCount; i++) {

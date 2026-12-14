@@ -1,11 +1,12 @@
 import { Download, Layers } from '@/ui/icons';
-import { useMemo, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import studioStyles from '@/components/studio.module.css';
 import { flipInstruction, PrintDetails, printSize } from '@/features/printSummary';
 import { useI18n } from '@/i18n';
 import { selectTextDraftCount } from '@/state/store/helpers';
+import type { TestPrintReport } from '@/state/store/types';
 import { useStudioShallow } from '@/state/studioStore';
-import { QButton, QDialog, QSectionHeading, QSegmentedControl } from '@/ui';
+import { QBadge, QButton, QDialog, QSectionHeading, QSegmentedControl } from '@/ui';
 import styles from './SpreadView.module.css';
 
 /**
@@ -31,12 +32,16 @@ export function TestPrintDialog({
   const { t, tp } = i18n;
   const {
     downloadTestPrint,
+    projectGen,
+    activeVolumeId,
     setSignaturesDialogOpen,
     volumeSettings,
     textDraftCount,
     isPdfProject,
   } = useStudioShallow((s) => ({
     downloadTestPrint: s.downloadTestPrint,
+    projectGen: s.projectGen,
+    activeVolumeId: s.activeVolumeId,
     setSignaturesDialogOpen: s.setSignaturesDialogOpen,
     isPdfProject: s.isPdfProject,
     volumeSettings: s.volumeSettings,
@@ -48,6 +53,24 @@ export function TestPrintDialog({
   const activePage =
     selectedPage !== null && choices.includes(selectedPage) ? selectedPage : choices[0];
   const isBlankActive = blankSet.has(activePage);
+
+  // A dismissed request can finish after the user reopens Test Print for another page.
+  const scope = open ? `${projectGen}:${activeVolumeId}:${nodeId}:${activePage}` : null;
+  const request = useRef(0);
+  const [sample, setSample] = useState<{ scope: string; report: TestPrintReport | null } | null>(null);
+  if (sample && sample.scope !== scope) setSample(null);
+  useLayoutEffect(() => () => { request.current++; }, [scope]);
+  const pending = sample?.report === null;
+  const report = sample?.report;
+  const download = async (imposedSheet: boolean) => {
+    if (!scope || pending) return;
+    const seq = ++request.current;
+    setSample({ scope, report: null });
+    const result = await downloadTestPrint({ page: activePage, imposedSheet, nodeId });
+    if (seq !== request.current) return;
+    setSample(result?.warnings.length ? { scope, report: result } : null);
+    if (result && !result.warnings.length) onOpenChange(false);
+  };
 
   if (!volumeSettings) return null;
   const { imposition, layout } = volumeSettings;
@@ -85,6 +108,17 @@ export function TestPrintDialog({
       }
     >
       <div className={styles.testPrintChoices}>
+        {report && (
+          <div role="status" data-testid="test-print-warnings" className={styles.testPrintOption}>
+            <div className={studioStyles.preflightSummary}>
+              <QBadge tone="warn">{tp('status.warnings', report.warnings.length)}</QBadge>
+              <bdi dir="ltr" className={studioStyles.guidanceSamples}>{report.filename}</bdi>
+            </div>
+            <ul className={studioStyles.preflightList}>
+              {report.warnings.map((warning, index) => <li key={index}>{warning}</li>)}
+            </ul>
+          </div>
+        )}
         {textDraftCount > 0 && (
           <p
             role="note"
@@ -99,6 +133,7 @@ export function TestPrintDialog({
             <span className={studioStyles.optLabel}>{t('canvas.testPrintPickPage')}</span>
             <QSegmentedControl<string>
               value={String(activePage)}
+              disabled={pending}
               ariaLabel={t('canvas.testPrintPickPage')}
               testId="test-print-page-picker"
               options={choices.map((p) => ({
@@ -131,10 +166,8 @@ export function TestPrintDialog({
             size="sm"
             icon={<Download size={13} />}
             testId="btn-test-print-single"
-            onClick={() => {
-              onOpenChange(false);
-              void downloadTestPrint({ page: activePage, imposedSheet: false, nodeId });
-            }}
+            disabled={pending}
+            onClick={() => void download(false)}
           >
             {t('canvas.testPrintSingleAction')}
           </QButton>
@@ -157,10 +190,8 @@ export function TestPrintDialog({
             size="sm"
             icon={<Download size={13} />}
             testId="btn-test-print-sheet"
-            onClick={() => {
-              onOpenChange(false);
-              void downloadTestPrint({ page: activePage, imposedSheet: true, nodeId });
-            }}
+            disabled={pending}
+            onClick={() => void download(true)}
           >
             {t('canvas.testPrintSheetAction')}
           </QButton>

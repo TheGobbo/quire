@@ -23,6 +23,7 @@ import {
   QuireError,
   type ActiveFontRef,
   type CraftRegisterResult,
+  type ExportedTestPrint,
   type QuireErrorDetail,
 } from './types';
 import type { CoreCommand } from './generated/core';
@@ -600,8 +601,8 @@ async function handleCall(
         number,
         boolean,
       ];
-      const pdfBytes = s.export_test_print_pdf(volumeId, nodeId, page, imposedSheet);
-      return { value: pdfBytes, transfer: [pdfBytes.buffer] };
+      const result: ExportedTestPrint = s.export_test_print_pdf(volumeId, nodeId, page, imposedSheet);
+      return { value: result, transfer: [result.bytes.buffer] };
     }
     case 'getBookshelfCover': {
       // Read IndexedDB inside the worker so archive bytes never cross the UI thread.

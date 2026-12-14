@@ -473,7 +473,10 @@ export function createMockClient(
       structured_warnings: [],
     }),
     exportAllSignaturesZip: async () => new Uint8Array([0x50, 0x4b]),
-    exportTestPrintPdf: async () => new Uint8Array([0x25, 0x50, 0x44, 0x46]),
+    exportTestPrintPdf: async () => ({
+      bytes: new Uint8Array([0x25, 0x50, 0x44, 0x46]),
+      structured_warnings: [],
+    }),
     calibrationSheetPdf: async () => new Uint8Array([0x25, 0x50, 0x44, 0x46]),
     nudgeTrailingPages: async () => ({
       dry_run: true,

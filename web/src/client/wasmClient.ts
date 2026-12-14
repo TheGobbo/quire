@@ -32,6 +32,7 @@ import {
   type EditBlockResult,
   type ExportedArchive,
   type ExportedManuscript,
+  type ExportedTestPrint,
   type ExportManuscriptInput,
   type ExportPresetArgs,
   type FontRegisterResult,
@@ -1226,7 +1227,7 @@ export class WasmWorkerQuireClient implements QuireClient {
   exportTestPrintPdf(
     volumeId: number,
     opts: { nodeId?: number; page: number; imposedSheet: boolean },
-  ): Promise<Uint8Array> {
+  ): Promise<ExportedTestPrint> {
     return this.withCompileFontSentinel(volumeId, [], (ownerId) =>
       this.call(
         'exportTestPrintPdf',

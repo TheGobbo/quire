@@ -1889,12 +1889,18 @@ describe('LocalHttpQuireClient', () => {
 
   it('sends each structure, text, host, and session-limit call as its own MCP tool with flat arguments', async () => {
     const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
+    const proofWarnings = [{
+      code: 'general',
+      page: 4,
+      message: 'Unreadable annotation',
+      detail: { kind: 'source_pdf_unflattened_annotations', page: 4, count: 1 },
+    }];
     const replies: Record<string, unknown> = {
       group_nodes: { created_node_id: 9 },
       ungroup_node: { node_id: 9, restored_children: 2 },
       update_node: { node_id: 4, excluded: false },
       delete_blocks: { deleted: 1 },
-      export_test_print: { download_url: '/api/files/tok-test-print' },
+      export_test_print: { download_url: '/api/files/tok-test-print', structured_warnings: proofWarnings },
       export_preset: { name: 'House', preset_json: '{}', bytes: 2 },
       discard_staged: { kind: 'manuscript', discarded: true },
       register_font: { filenames: ['a.ttf'], loaded_font_families: ['A'] },
@@ -1949,7 +1955,10 @@ describe('LocalHttpQuireClient', () => {
       await client.editBlock(4, 0, { align: 'center' });
       await client.deleteBlock(4, 2);
       const pdf = await client.exportTestPrintPdf(1, { page: 3, imposedSheet: true });
-      expect(Array.from(pdf)).toEqual([0x25, 0x50, 0x44, 0x46]);
+      expect(pdf).toEqual({
+        bytes: new Uint8Array([0x25, 0x50, 0x44, 0x46]),
+        structured_warnings: proofWarnings,
+      });
       expect((await client.exportPreset({ name: 'House' })).bytes).toBe(2);
       await client.applyPreset('{}', { volumeId: 2 });
       expect(await client.discardReplaceManuscript('stage-1')).toBe(true);

@@ -1,4 +1,4 @@
-import { formatStructuredWarning } from '@/client/humanizeError';
+import { formatStructuredWarningAtPage } from '@/client/humanizeError';
 import { exportDetails, PrintDetails } from '@/features/printSummary';
 import { useI18n } from '@/i18n';
 import { selectCurrentSheets, selectTextDraftCount } from '@/state/store/helpers';
@@ -87,7 +87,7 @@ export function ExportPreflightDialog() {
     b: imageWarningHint(img, t) ?? t('images.statusTooLarge'),
   }));
   for (const w of engineWarnings.slice(0, limit - shownItems.length)) {
-    shownItems.push(formatStructuredWarning(w, i18n));
+    shownItems.push(formatStructuredWarningAtPage(w, i18n));
   }
   for (const img of imageItems.filter((i) => !isOversizedImage(i)).slice(0, limit - shownItems.length)) {
     const severity = dpiSeverityLabel(img.severity, t);

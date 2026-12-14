@@ -332,6 +332,11 @@ export interface ExportedArchive {
   structured_warnings: StructuredWarning[];
 }
 
+export interface ExportedTestPrint {
+  bytes: Uint8Array;
+  structured_warnings: StructuredWarning[];
+}
+
 /** Request shape of an options DTO whose `structure_policy` the core defaults to `auto`. */
 type WithDefaultStructurePolicy<T extends { structure_policy: StructurePolicy }> = Omit<
   T,
@@ -715,7 +720,7 @@ export interface QuireClient {
   exportTestPrintPdf(
     volumeId: number,
     opts: { nodeId?: number; page: number; imposedSheet: boolean },
-  ): Promise<Uint8Array>;
+  ): Promise<ExportedTestPrint>;
   calibrationSheetPdf(volumeId?: number): Promise<Uint8Array>;
 
   exportProjectArchive(): Promise<Uint8Array>;
