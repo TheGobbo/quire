@@ -188,8 +188,12 @@ pub struct NodeMatchCount {
     pub title: String,
     pub count: usize,
     /// `true` when this entry aggregates a literary container's subtree.
+    /// In that case, `own_count` excludes descendants and counts only this node's title and blocks.
     #[serde(default)]
     pub is_container: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional))]
+    pub own_count: Option<usize>,
 }
 
 /// Which changed items a report carries as samples: optionally one node's only, optional block
@@ -842,6 +846,7 @@ pub(crate) fn replace_text_with_archive_overhead(
                 title: title_before,
                 count: own_count,
                 is_container,
+                own_count: is_container.then_some(own_count),
             });
 
             let children_sum = walk(

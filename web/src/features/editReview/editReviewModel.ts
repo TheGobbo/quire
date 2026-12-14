@@ -11,8 +11,15 @@ import type {
   SmartRule,
   TypographyDiffSample,
 } from '@/client/types';
-import type { EditTextMark } from '@/state/store/types';
-import { nodeDisplayTitle } from '@/state/structureTree';
+import type { EditTextMark, StudioState } from '@/state/store/types';
+import { findNodeSummary, nodeDisplayTitle } from '@/state/structureTree';
+
+/** A part heading has no chapter of its own. Scoping to it would search its children. */
+export function canLimitToChapter({ activeChapter, selectedNodeId, structure }: StudioState): boolean {
+  if (!activeChapter) return selectedNodeId !== null;
+  return activeChapter.total_blocks > 0 ||
+    !findNodeSummary(structure?.tree ?? [], activeChapter.node_id)?.children.length;
+}
 
 /** Every Smart Typography rule, in the order the engine reports them. */
 export const SMART_RULES: readonly SmartRule[] = [
@@ -53,6 +60,7 @@ export interface SampleOccurrenceItem {
 
 export interface ReviewGroupRow {
   nodeId: number;
+  isContainer: boolean;
   title: string;
   count: number;
 }
@@ -161,17 +169,21 @@ export function buildNodeMatchCounts(
   return out;
 }
 
-/** Filters `by_node` to leaf chapter rows only (excluding container aggregates) for review groups. */
+/** Review each edit once. The tree badges include descendants, the groups show direct edits. */
 export function buildReviewGroups(
   entries: ReadonlyArray<NodeMatchCount | NodeTypographyCount>,
 ): ReviewGroupRow[] {
   const rows: ReviewGroupRow[] = [];
   for (const entry of entries) {
-    if (entry.is_container) continue;
-    const count = 'substitutions' in entry ? entry.substitutions : entry.count;
+    const count = entry.is_container
+      ? (entry.own_count ?? 0)
+      : 'substitutions' in entry
+        ? entry.substitutions
+        : entry.count;
     if (count <= 0) continue;
     rows.push({
       nodeId: entry.node_id,
+      isContainer: entry.is_container,
       title: entry.title,
       count,
     });
@@ -327,15 +339,14 @@ export function formatRulePair(
   };
 }
 
-/** Maps each leaf node ID to its parent container breadcrumb (e.g. `Part I › Book 1`). */
+/** Maps each nested node to its parent container breadcrumb (e.g. `Part I › Book 1`). */
 export function buildContainerPathMap(tree: readonly NodeSummary[]): Map<number, string> {
   const out = new Map<number, string>();
   const walk = (nodes: readonly NodeSummary[], trail: string[]) => {
     for (const node of nodes) {
+      if (trail.length > 0) out.set(node.id, trail.join(' › '));
       if (node.children.length > 0) {
         walk(node.children, [...trail, nodeDisplayTitle(node)]);
-      } else if (trail.length > 0) {
-        out.set(node.id, trail.join(' › '));
       }
     }
   };

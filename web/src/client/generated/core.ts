@@ -995,8 +995,9 @@ export type NodeMatchCount = { node_id: NodeId,
 title: string, count: number, 
 /**
  * `true` when this entry aggregates a literary container's subtree.
+ * In that case, `own_count` excludes descendants and counts only this node's title and blocks.
  */
-is_container: boolean, };
+is_container: boolean, own_count?: number, };
 
 export type ReplaceReport = { dry_run: boolean, 
 /**
@@ -1029,8 +1030,9 @@ title: string,
 blocks: number, substitutions: number, 
 /**
  * `true` when this entry aggregates a literary container's subtree.
+ * In that case, `own_count` excludes descendants and counts only this node's title and blocks.
  */
-is_container: boolean, };
+is_container: boolean, own_count?: number, };
 
 export type TypographyCleanReport = { dry_run: boolean, blocks_modified: number, titles_modified: number, 
 /**

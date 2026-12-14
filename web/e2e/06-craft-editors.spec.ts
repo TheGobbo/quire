@@ -287,6 +287,53 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await checkReviewFooter('replace');
   });
 
+  for (const mode of ['smart', 'replace'] as const) {
+    test(`${mode} review keeps a part title separate from changes to its chapters`, async ({ page }) => {
+      await openStudio(page);
+      await page.getByTestId('input-import-file').setInputFiles({
+        name: 'parts.md',
+        mimeType: 'text/markdown',
+        buffer: Buffer.from(
+          '# Part One...\n\n## Alpha...\n\nPaper.\n\n## Beta\n\nThread.\n\n' +
+          '# Part Two...\n\n## Delta\n\nCloth.\n\n## Theta\n\nInk.',
+        ),
+      });
+      const firstPart = page.getByTestId('tree-node-1');
+      const chapter = page.getByTestId('tree-node-2');
+      await expect(firstPart).toContainText('Part One...');
+      await page.getByTestId('ribbon-tab-edit').click();
+      if (mode === 'smart') {
+        await page.getByTestId('ribbon-smart-typography').click();
+      } else {
+        await page.getByTestId('ribbon-find-replace').click();
+        await page.getByTestId('input-find-text').fill('...');
+        await page.getByTestId('input-replace-text').fill('…');
+        await page.getByTestId('find-include-titles').click();
+        await page.getByTestId('btn-quick-find-review').click();
+      }
+
+      const groups = page.locator('[data-testid^="edit-group-"][aria-expanded]');
+      await expect(groups).toHaveCount(3);
+      await expect(page.getByTestId('edit-totals')).toContainText('3 items');
+      await expect(page.getByTestId('text-edit-view').getByText(/· 1 word$/)).toBeVisible();
+      await page.getByTestId('edit-group-apply-1').click();
+      await expect(firstPart).toContainText('Part One…');
+      await expect(chapter).toContainText('Alpha...');
+      await expect(groups).toHaveCount(2);
+      await page.getByTestId('btn-undo').click();
+      await expect(firstPart).toContainText('Part One...');
+      await expect(groups).toHaveCount(3);
+
+      await page.getByTestId('edit-group-1').click();
+      await page.getByTestId('edit-occ-check-1-title-0').click();
+      await expect(page.getByTestId('edit-skipped-badge')).toBeVisible();
+      await page.getByTestId(`btn-${mode}-apply`).click();
+      await expect(chapter).toContainText('Alpha…');
+      await expect(firstPart).toContainText('Part One...');
+      await expect(groups).toHaveCount(1);
+    });
+  }
+
   test('Smart Typography and Find & Replace group a 230-chapter book by chapter with per-rule counts', async ({
     page,
   }) => {
@@ -897,4 +944,78 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
       await expect(assetsDialog).toBeVisible();
     });
   }
+});
+
+test('Quick Find walks the displayed count in both directions and respects chapter scope', async ({
+  page,
+}) => {
+  await openStudio(page);
+  await page.getByTestId('input-import-file').setInputFiles({
+    name: 'thread.md',
+    mimeType: 'text/markdown',
+    buffer: Buffer.from([
+      '# Paper', 'White paper.',
+      '# First', 'Red thread.', 'More thread.',
+      '# Second', 'A thread.',
+      '# Blank', 'A needle.',
+      '# Last', 'One thread and another thread.',
+    ].join('\n\n')),
+  });
+  await page.getByTestId('view-mode-edit').click();
+  await page.getByTestId('text-edit-view').waitFor();
+  await page.keyboard.press('Control+f');
+  const find = page.getByTestId('input-find-text');
+  const count = page.getByTestId('quick-find-count');
+  await find.fill('thread');
+  await expect(count).toHaveText('0 of 5');
+  await page.getByTestId('btn-quick-find-next').click();
+  await expect(count).toHaveText('1 of 5');
+  for (const [key, ordinal, chapter] of [
+    ['Shift+Enter', 5, 'Last'],
+    ['Shift+Enter', 4, 'Last'],
+    ['Shift+Enter', 3, 'Second'],
+    ['Enter', 4, 'Last'],
+    ['Enter', 5, 'Last'],
+    ['Enter', 1, 'First'],
+  ] as const) {
+    await find.press(key);
+    await expect(count).toHaveText(`${ordinal} of 5`);
+    await expect(page.getByTestId('text-edit-view').getByRole('heading', { name: chapter, exact: true })).toBeVisible();
+  }
+  await page.getByTestId('find-scope-current').click();
+  await expect(count).toHaveText('1 of 2');
+  await page.getByTestId('btn-quick-find-prev').click();
+  await expect(count).toHaveText('2 of 2');
+  await page.getByTestId('input-replace-text').fill('cord');
+  await page.getByTestId('btn-quick-find-replace-one').click();
+  await expect(count).toHaveText('1 of 1');
+  await expect(page.getByTestId('text-edit-view')).toContainText('More cord.');
+});
+
+test('a part title cannot silently expand Current chapter to its children', async ({ page }) => {
+  await openStudio(page);
+  await page.getByTestId('input-import-file').setInputFiles({
+    name: 'parts.md',
+    mimeType: 'text/markdown',
+    buffer: Buffer.from([
+      '# Part One...', '## Alpha...', 'Paper...', '## Beta', 'Thread...',
+      '# Part Two...', '## Delta', 'Cloth...', '## Theta', 'Ink...',
+    ].join('\n\n')),
+  });
+  await page.getByTestId('view-mode-edit').click();
+  await page.getByTestId('text-edit-view').waitFor();
+  await page.keyboard.press('Control+f');
+  const find = page.getByTestId('input-find-text');
+  const count = page.getByTestId('quick-find-count');
+  const scope = page.getByTestId('find-scope-current');
+  await find.fill('...');
+  await page.getByTestId('find-include-titles').click();
+  await expect(count).toHaveText('2 of 7');
+  await find.press('Shift+Enter');
+  await expect(count).toHaveText('1 of 7');
+  await expect(scope).toBeDisabled();
+  await find.press('Enter');
+  await expect(count).toHaveText('2 of 7');
+  await scope.click();
+  await expect(count).toHaveText('1 of 2');
 });

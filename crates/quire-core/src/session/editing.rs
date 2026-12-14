@@ -1597,14 +1597,8 @@ impl QuireSession {
                 });
             }
             if !dry_run {
-                let effective_snap_scope: Option<Vec<NodeId>> = match (&opts.only, scope) {
-                    (Some(only), None) if !only.is_empty() => {
-                        Some(only.iter().map(|o| o.node_id).collect())
-                    }
-                    _ => None,
-                };
-                let snap_scope = effective_snap_scope.as_deref().or(scope);
-                snap = self.capture_scoped_text_snapshot("replace_text", snap_scope);
+                snap =
+                    self.capture_scoped_text_snapshot("replace_text", scope, opts.only.as_deref());
             }
             let extra_archive_bytes = if replace.len() > find.len()
                 || !opts.case_sensitive
@@ -1706,14 +1700,11 @@ impl QuireSession {
             self.require_editable_work("apply_smart_typography")?;
             self.check_expected_state_version(expected_state_version)?;
             if !dry_run {
-                let effective_snap_scope: Option<Vec<NodeId>> = match (&opts.only, scope) {
-                    (Some(only), None) if !only.is_empty() => {
-                        Some(only.iter().map(|o| o.node_id).collect())
-                    }
-                    _ => None,
-                };
-                let snap_scope = effective_snap_scope.as_deref().or(scope);
-                snap = self.capture_scoped_text_snapshot("apply_smart_typography", snap_scope);
+                snap = self.capture_scoped_text_snapshot(
+                    "apply_smart_typography",
+                    scope,
+                    opts.only.as_deref(),
+                );
             }
             let project = self.project_mut()?;
             let ProjectSource::Literary(work) = &mut project.source else {

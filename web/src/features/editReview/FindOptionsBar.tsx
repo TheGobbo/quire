@@ -1,7 +1,7 @@
 import { FileText, Type } from '@/ui/icons';
 import { useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
-import { findNoEffectCase, findNoEffectWholeWord } from './editReviewModel';
+import { canLimitToChapter, findNoEffectCase, findNoEffectWholeWord } from './editReviewModel';
 import styles from './EditReview.module.css';
 
 export interface FindOptionsBarProps {
@@ -21,7 +21,7 @@ export function FindOptionsBar({ onOptionChange }: FindOptionsBarProps) {
     wholeWord,
     includeTitles,
     currentChapterOnly,
-    selectedNodeId,
+    noChapterSelected,
     patchEditTool,
   } = useStudioShallow((s) => ({
     findQuery: s.editTool.findQuery,
@@ -29,13 +29,12 @@ export function FindOptionsBar({ onOptionChange }: FindOptionsBarProps) {
     wholeWord: s.editTool.wholeWord,
     includeTitles: s.editTool.includeTitles,
     currentChapterOnly: s.editTool.currentChapterOnly,
-    selectedNodeId: s.selectedNodeId,
+    noChapterSelected: !s.editTool.currentChapterOnly && !canLimitToChapter(s),
     patchEditTool: s.patchEditTool,
   }));
 
   const noCaseEffect = findNoEffectCase(findQuery);
   const noWholeWordEffect = findNoEffectWholeWord(findQuery);
-  const noChapterSelected = selectedNodeId === null;
 
   const toggle = (
     patch: Partial<{

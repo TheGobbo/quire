@@ -118,8 +118,12 @@ pub struct NodeTypographyCount {
     pub blocks: usize,
     pub substitutions: usize,
     /// `true` when this entry aggregates a literary container's subtree.
+    /// In that case, `own_count` excludes descendants and counts only this node's title and blocks.
     #[serde(default)]
     pub is_container: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional))]
+    pub own_count: Option<usize>,
 }
 
 /// Applies (or previews when `dry_run = true`) smart typography across text blocks, titles, and
@@ -252,6 +256,7 @@ pub fn apply_smart_typography(
                 blocks: node_blocks,
                 substitutions: node_subs,
                 is_container,
+                own_count: is_container.then_some(node_subs),
             });
 
             let (child_blocks, child_subs) = walk(
