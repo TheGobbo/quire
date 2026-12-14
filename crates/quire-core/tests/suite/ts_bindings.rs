@@ -46,8 +46,8 @@ use quire_core::impose::{
     BlankPlacement, CreepMode, DuplexMode, FlipEdge, ImpositionFormat, ImpositionPreviewQuery,
     ImpositionPreviewResult, ImpositionSpec, ImpositionSummary, LightTableGeometry, MarkBox,
     MarkLine, MarkLineStyle, MarkTone, PagePositioning, PlacedCellGeometry, ScalingMode,
-    SewingMarkStyle, SewingMarksMode, SewingMarksSpec, SheetGeometry, SheetMarksGeometry,
-    SignaturePlan, SourceRotation, SourceTurnSuggestion, ThroughCellGeometry,
+    SewingLayout, SewingMarkStyle, SewingMarksMode, SewingMarksSpec, SheetGeometry,
+    SheetMarksGeometry, SignaturePlan, SourceRotation, SourceTurnSuggestion, ThroughCellGeometry,
 };
 use quire_core::model::{
     AccentTargets, AccentTargetsPatch, AddedPage, AddedPageKind, AddedPagePosition, AddedPageStart,
@@ -187,6 +187,7 @@ fn render_core_ts() -> String {
     export_decl::<PlacedCellGeometry>(&cfg, &mut out);
     export_decl::<SheetGeometry>(&cfg, &mut out);
     export_decl::<SourceTurnSuggestion>(&cfg, &mut out);
+    export_decl::<SewingLayout>(&cfg, &mut out);
     export_decl::<ImpositionSummary>(&cfg, &mut out);
     export_decl::<ImpositionPreviewQuery>(&cfg, &mut out);
     export_decl::<ThroughCellGeometry>(&cfg, &mut out);

@@ -779,6 +779,9 @@ export function buildImposeOptionsSections(
             part: 'sewing',
             view: stayOnSignaturesOrSheet,
             testId: 'input-sewing-tape',
+            off: (v) => sewingOf(v).stations === bounds.sewing_stations.min
+              ? t('impose.sewingTapeNeedsInner')
+              : false,
             get: (v) => sewingOf(v).tape_width_mm,
             set: (next, v) => ({
               sewing_marks: { ...sewingOf(v), tape_width_mm: Number(next) },

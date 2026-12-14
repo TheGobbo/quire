@@ -1,5 +1,5 @@
 import { isInformationalWarning, toStructuredList } from '@/client/humanizeError';
-import type { RuntimeInfo, SourceFormat, StructureReport } from '@/client/types';
+import type { PdfSourceInfo, RuntimeInfo, SourceFormat, StructureReport } from '@/client/types';
 
 /** One failed operation recorded during this Studio session (kept in memory only). */
 export interface ProblemEntry {
@@ -40,6 +40,11 @@ interface TraceBundleLike {
   loaded_font_count?: unknown;
   dropped_events?: unknown;
   traces?: unknown;
+}
+
+function pdfSummary(info: PdfSourceInfo): string {
+  const size = [info.page_width_mm, info.page_height_mm].map((n) => Number(n.toFixed(1))).join('×');
+  return `${info.page_count} pages · ${size} mm${info.mixed_page_sizes ? ' (mixed sizes)' : ''}`;
 }
 
 function sourceFormatReportTag(format: SourceFormat | null | undefined): string {
@@ -148,10 +153,7 @@ export function buildDiagnosticReport(input: DiagnosticReportInput): string {
 
   if (structure) {
     if (structure.source_kind === 'pdf' && structure.pdf_source) {
-      const info = structure.pdf_source;
-      lines.push(
-        `Book: "${structure.title}" (PDF) · ${info.page_count} pages · ${info.page_width_mm}×${info.page_height_mm} mm${info.mixed_page_sizes ? ' (mixed sizes)' : ''}`,
-      );
+      lines.push(`Book: "${structure.title}" (PDF) · ${pdfSummary(structure.pdf_source)}`);
     } else {
       const fmtTag = structure.source_format ? ` (${sourceFormatReportTag(structure.source_format)})` : '';
       lines.push(
@@ -197,10 +199,7 @@ export function buildGithubIssueDiagnostics(input: DiagnosticReportInput): strin
 
   if (structure) {
     if (structure.source_kind === 'pdf' && structure.pdf_source) {
-      const info = structure.pdf_source;
-      lines.push(
-        `Book: PDF · ${info.page_count} pages · ${info.page_width_mm}×${info.page_height_mm} mm${info.mixed_page_sizes ? ' (mixed sizes)' : ''}`,
-      );
+      lines.push(`Book: PDF · ${pdfSummary(structure.pdf_source)}`);
     } else {
       lines.push(
         `Book: ${sourceFormatReportTag(structure.source_format)} · ${structure.chapter_count} chapters · ${structure.total_words} words · ${structure.volumes.length} volume(s)`,

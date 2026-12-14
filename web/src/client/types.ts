@@ -209,6 +209,7 @@ export type {
   SampleWindow,
   ScalingMode,
   SetSessionLimitsArgs,
+  SewingLayout,
   SewingMarkStyle,
   SewingMarksMode,
   SewingMarksPatch,

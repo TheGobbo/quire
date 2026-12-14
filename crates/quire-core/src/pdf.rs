@@ -199,15 +199,12 @@ pub fn inspect_pdf(bytes: &[u8], filename: Option<&str>) -> Result<InspectedPdf,
         }
     }
 
+    // Preserve the print geometry. Even rounding to a tenth of a millimetre can
+    // change whether a pair of sewing marks fits on the trimmed spine.
     let (page_width_mm, page_height_mm) = dominant_page_size_pt(all_dims_pt)
         .map(|(w_pt, h_pt)| (w_pt / MM_TO_PT, h_pt / MM_TO_PT))
         .or(first_dims_mm)
         .unwrap_or((148.0, 210.0));
-    let round_tenth = |v: f64| (v * 10.0).round() / 10.0;
-    let page_width_mm = round_tenth(page_width_mm);
-    let page_height_mm = round_tenth(page_height_mm);
-    let max_page_width_mm = round_tenth(max_w.max(page_width_mm));
-    let max_page_height_mm = round_tenth(max_h.max(page_height_mm));
 
     let mut warnings = Vec::new();
     let tail_damage = check_pdf_tail_damage(bytes);
@@ -264,8 +261,8 @@ pub fn inspect_pdf(bytes: &[u8], filename: Option<&str>) -> Result<InspectedPdf,
             page_count,
             page_width_mm,
             page_height_mm,
-            max_page_width_mm: Some(max_page_width_mm),
-            max_page_height_mm: Some(max_page_height_mm),
+            max_page_width_mm: Some(max_w),
+            max_page_height_mm: Some(max_h),
             max_raster_pixels: largest_raster(&doc),
             mixed_page_sizes,
         },

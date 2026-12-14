@@ -639,10 +639,12 @@ pub enum CoreOutput {
     ImposedSignaturesZip {
         zip_bytes: Vec<u8>,
         signature_count: usize,
+        structured_warnings: Vec<StructuredWarning>,
     },
     #[serde(skip_serializing)]
     TestPrintPdf {
         pdf_bytes: Vec<u8>,
+        structured_warnings: Vec<StructuredWarning>,
     },
     #[serde(skip_serializing)]
     CalibrationSheetPdf {
@@ -972,10 +974,11 @@ impl QuireSession {
                     ));
                 }
                 if args.all_signatures_zip {
-                    let (zip_bytes, signature_count) = self.export_all_signatures_zip(vid)?;
+                    let (file, signature_count) = self.export_signatures_with_warnings(vid)?;
                     Ok(CoreOutput::ImposedSignaturesZip {
-                        zip_bytes,
+                        zip_bytes: file.bytes,
                         signature_count,
+                        structured_warnings: file.structured_warnings,
                     })
                 } else {
                     Ok(CoreOutput::ImposedPdf(Box::new(
@@ -985,9 +988,16 @@ impl QuireSession {
             }
             CoreCommand::ExportTestPrint(args) => {
                 let vid = require_positive_volume_id(args.volume_id)?;
-                let pdf_bytes =
-                    self.export_test_print_pdf(vid, args.node_id, args.page, args.imposed_sheet)?;
-                Ok(CoreOutput::TestPrintPdf { pdf_bytes })
+                let file = self.export_test_print_with_warnings(
+                    vid,
+                    args.node_id,
+                    args.page,
+                    args.imposed_sheet,
+                )?;
+                Ok(CoreOutput::TestPrintPdf {
+                    pdf_bytes: file.bytes,
+                    structured_warnings: file.structured_warnings,
+                })
             }
             CoreCommand::GenerateCalibrationSheet(args) => {
                 if let Some(vid) = args.volume_id {

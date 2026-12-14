@@ -10,6 +10,7 @@ use crate::model::{ImpositionFormat, SourceFormat};
 #[serde(rename_all = "snake_case")]
 pub enum WarningCode {
     TrimMarksSuppressed,
+    SewingMarksSuppressed,
     PagesScaledDown,
     InnerGutterNarrow,
     OuterMarginsNarrow,
@@ -95,6 +96,7 @@ pub enum ImportSplitRule {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum WarningDetail {
     TrimMarksSuppressed,
+    SewingMarksSuppressed,
     PagesScaledDown {
         page_w_mm: f64,
         page_h_mm: f64,
@@ -586,6 +588,7 @@ impl WarningDetail {
             | Self::PreformattedWithoutMonospaceFont
             | Self::DrawnSmallCaps { .. } => true,
             Self::TrimMarksSuppressed
+            | Self::SewingMarksSuppressed
             | Self::PagesScaledDown { .. }
             | Self::InnerGutterNarrow { .. }
             | Self::OuterMarginsNarrow { .. }
@@ -809,6 +812,14 @@ impl StructuredWarning {
 
     pub fn general(message: String) -> Self {
         Self::new(WarningCode::General, message, None)
+    }
+
+    pub(crate) fn sewing_marks_suppressed() -> Self {
+        Self::new(
+            WarningCode::SewingMarksSuppressed,
+            "Sewing marks omitted because the holes would overlap. Adjust the end inset, station count or tape width.".into(),
+            Some(WarningDetail::SewingMarksSuppressed),
+        )
     }
 
     pub(crate) fn trim_marks_suppressed() -> Self {
@@ -2694,6 +2705,7 @@ mod tests {
             ("system_font_not_embedded", false),
             ("text_page_direction_mismatch", false),
             ("trim_marks_suppressed", false),
+            ("sewing_marks_suppressed", false),
             ("typst_bundle_font_skipped", false),
             ("unassigned_chapters", false),
             ("undo_budget_exceeded", false),
@@ -3129,6 +3141,7 @@ mod tests {
             "system_font_not_embedded",
             "text_page_direction_mismatch",
             "trim_marks_suppressed",
+            "sewing_marks_suppressed",
             "unassigned_chapters",
             "unreadable_image",
             "unreadable_layout_asset",

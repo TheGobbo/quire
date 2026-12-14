@@ -408,7 +408,7 @@ export interface OptionsDialogConfig<
   dirtyGuard?: QDialogDirtyGuard;
   /** Optional floating content anchored inside the dialog body (e.g. Book Pages Add popover). */
   float?: ReactNode;
-  /** Optional content rendered at the top of the settings scroller above the active section. */
+  /** Optional notice above the settings scroller. Keep it visible while the user edits a field. */
   sideTop?: ReactNode;
   /** Optional content rendered immediately after the preview stage (e.g. phone readout strip). */
   stageAfter?: ReactNode;

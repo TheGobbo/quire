@@ -70,6 +70,7 @@ describe('inspectorWarnings', () => {
       openAssets?: boolean;
     }> = [
       { code: 'trim_marks_suppressed', expectedTabs: ['impose', 'typeset'] },
+      { code: 'sewing_marks_suppressed', expectedTabs: ['impose'], openImposeOptions: true },
       { code: 'pages_scaled_down', expectedTabs: ['typeset', 'impose', 'impose'], openImposeOptions: true },
       { code: 'inner_gutter_narrow', expectedTabs: ['typeset'] },
       { code: 'missing_glyphs', expectedTabs: ['file'], openAssets: true },

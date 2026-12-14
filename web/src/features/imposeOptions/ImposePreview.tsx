@@ -51,12 +51,11 @@ import {
 } from './imposeDiagramGeometry';
 import { type CreepView, renderCreepDiagram } from './ImposeCreepFigures';
 import { ImposeSheetFigure, SheetGuides } from './ImposeFigure';
-import {
-  buildDefaultSewing,
-  type ImposeOptionsFormValues,
-  type ImposePreviewLink,
-  type ImposePreviewSide,
-  type ImposePreviewTab,
+import type {
+  ImposeOptionsFormValues,
+  ImposePreviewLink,
+  ImposePreviewSide,
+  ImposePreviewTab,
 } from './imposeOptionsModel';
 import { linkOf } from './imposePreviewStage';
 import { SignatureDiagram3D } from './SignatureDiagram3D';
@@ -367,11 +366,7 @@ export interface ImposePreviewRenderInput {
   formatNumber: I18nContextValue['formatNumber'];
 }
 
-/**
- * Pure renderer passed to `QOptionsDialog`'s `preview.render` for Impose & Sewing Options:
- * keeps `SignatureDiagram3D` completely untouched on `signatures` and draws `sheet`, `duplex`,
- * and `creep` on `web/src/ui/diagram/` with schematic scale and Linked-part true-value dimensions.
- */
+/** The 3D gathering and the sheet schematic share the core's sewing layout. */
 export function renderImposeOptionsPreview({
   ctx,
   imp,
@@ -411,6 +406,7 @@ export function renderImposeOptionsPreview({
 
   const model = preview?.sheet ?? null;
   const effectiveSummary = preview?.summary ?? summary;
+  const sewingLayout = effectiveSummary?.sewing_layout;
   const specs = buildImposeScaleSpecs(bounds);
   const mmUnit = t('unit.mm');
 
@@ -488,13 +484,11 @@ export function renderImposeOptionsPreview({
     />
   );
 
-  /* ---- Signatures: untouched SignatureDiagram3D (owner rule) --------------------------------- */
+  /* ---- Signatures: 3D gathering and bookblock ------------------------------------------------ */
   if (ctx.view === 'signatures') {
     const numSigs = Math.max(1, sheetsPerSig.length);
     const firstSigSheets = Math.max(1, sheetsPerSig[0] ?? imp.sheets_per_signature);
     const totalSheets = sheetsPerSig.reduce((a, b) => a + b, 0) || firstSigSheets;
-    const sewing = imp.sewing_marks;
-    const sewingOn = Boolean(sewing && sewing.mode !== 'none');
     const gatheringMode = imp.custom_signatures?.length
       ? 'custom'
       : imp.uniform_signatures
@@ -515,13 +509,8 @@ export function renderImposeOptionsPreview({
               format={format}
               pagesPerSheet={effectiveSummary?.pages_per_sheet ?? 4}
               spineFoldLayers={effectiveSummary?.spine_fold_layers ?? 1}
-              maxSewingStations={effectiveSummary?.max_sewing_stations ?? bounds.sewing_stations.max}
               gatheringMode={gatheringMode}
-              sewingEnabled={sewingOn}
-              sewingStations={sewing?.stations}
-              sewingMarginMm={sewing?.margin_mm}
-              sewingTapeWidthMm={sewing?.tape_width_mm}
-              spineHeightMm={model?.cells.find((c) => c.h > 0)?.h}
+              sewingLayout={sewingLayout}
               collationMarks={imp.collation_marks}
               collationInk={markInk(imp.mark_tone ?? 'black')}
               creepMm={effectiveSummary?.effective_creep_mm ?? 0}
@@ -867,7 +856,7 @@ export function renderImposeOptionsPreview({
   const { scale } = g;
   const markTone = imp.mark_tone ?? 'black';
   const markLineStyle: MarkLineStyle = imp.mark_line_style ?? 'solid';
-  const sewing = { ...buildDefaultSewing(bounds), ...imp.sewing_marks };
+  const sewingStyle = imp.sewing_marks?.style ?? bounds.default_sewing_style;
   const marks = model?.marks;
   // Short sheets leave little space between the first fold tick and the collation block.
   const minStroke = Math.max(scale.u(6), Math.min(scale.u(10), g.H * 0.05));
@@ -876,12 +865,17 @@ export function renderImposeOptionsPreview({
   const trimLines = marks ? mapMarkLines(marks.trim, g, minStroke) : [];
   const spineLines = marks ? mapMarkLines(marks.spine_bounds, g, minStroke) : [];
   const foldBoxes = foldLines.map(lineRect);
-  const sewingLayout =
-    marks && (marks.sewing_lines.length > 0 || marks.sewing_dots.length > 0)
-      ? computeSchematicSewingStations(marks, sewing, g, specs)
+  const drawnSewing =
+    sewingLayout && marks && (marks.sewing_lines.length > 0 || marks.sewing_dots.length > 0)
+      ? computeSchematicSewingStations(
+          marks,
+          { stations: sewingLayout.station_centres_mm.length, tape_width_mm: sewingLayout.tape_width_mm },
+          g,
+          specs,
+        )
       : null;
 
-  const stations = sewingLayout?.stations ?? [];
+  const stations = drawnSewing?.stations ?? [];
   const collationBoxes = marks
     ? mapMarkBoxes(marks.collation, g, Math.max(scale.u(4), minStroke * 0.6), minStroke * 1.2, stations)
     : [];
@@ -948,14 +942,14 @@ export function renderImposeOptionsPreview({
             aria-hidden="true"
           />
         ))}
-        {sewingLayout?.stations.map((st, i) => (
+        {drawnSewing?.stations.map((st, i) => (
           <i
             key={i}
             className={styles.station}
             style={{ '--x-l': st.x, '--x-t': st.y } as CssVars}
-            data-compact={sewingLayout.small ? '' : undefined}
-            data-dense={sewingLayout.dense ? '' : undefined}
-            data-ring={sewing.style === 'ring' ? '' : undefined}
+            data-compact={drawnSewing.small ? '' : undefined}
+            data-dense={drawnSewing.dense ? '' : undefined}
+            data-ring={sewingStyle === 'ring' ? '' : undefined}
             data-tick={marks?.sewing_lines.length ? '' : undefined}
             aria-hidden="true"
           >
@@ -1047,7 +1041,7 @@ export function renderImposeOptionsPreview({
     </span>
   );
 
-  const notToScaleSheet = g.mg > 0 || sewingLayout !== null;
+  const notToScaleSheet = g.mg > 0 || drawnSewing !== null;
 
   return {
     figure: (

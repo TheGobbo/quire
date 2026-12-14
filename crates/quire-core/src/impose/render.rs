@@ -15,7 +15,6 @@ use crate::pdf::{
     resolve_page_rotate, resolve_page_user_unit, resolve_visible_box,
 };
 
-use super::MM_TO_PT;
 use super::fold::{SheetSide, build_sheet_sides, cell_creep, order_sides_for_output};
 use super::geometry::{
     MarkLine, cell_origin, compute_placement_scale, compute_sheet_marks_mm, effective_creep_mm,
@@ -24,6 +23,7 @@ use super::geometry::{
 use super::plan::{
     imposition_plan_structured_warnings, parse_page_range, plan_signatures_for_spec,
 };
+use super::{MM_TO_PT, SewingLayout};
 
 const MAX_PAGE_CONTENT_DECOMPRESS_BYTES: usize = 16 * 1024 * 1024;
 
@@ -766,6 +766,8 @@ fn impose_pdf_impl(
             .map(|(w_pt, h_pt)| (w_pt / MM_TO_PT, h_pt / MM_TO_PT)),
         false,
     ));
+    let sewing = SewingLayout::for_sheet(spec, ref_placed_h / MM_TO_PT);
+    structured_warnings.extend(SewingLayout::warning(&spec.sewing_marks, sewing.as_ref()));
     structured_warnings.extend(page_warnings);
     if spec.scaling_mode == ScalingMode::Original && final_scale < 0.999 {
         let (sw, sh) = scaled_src_dims.unwrap_or((0.0, 0.0));

@@ -641,6 +641,89 @@ fn every_tool_error_carries_meta_quire_error() {
 }
 
 #[test]
+fn print_warnings_follow_the_exported_pages_and_repeat_once_per_bundle() {
+    use quire_core::impose::{ImpositionSpec, generate_calibration_sheet_pdf, impose_folio_pdf};
+
+    let (tmp, host) = temp_mcp_host("print-warnings");
+    let files = Arc::new(FileStore::new().unwrap());
+    let http = http_ctx(&files);
+    let mut srv = McpServer::with_host(host, false);
+    // Make 56 A5 pages from two reusable vector pages, with no font or typesetting dependency.
+    let source = impose_folio_pdf(
+        &generate_calibration_sheet_pdf(&ImpositionSpec::default()).unwrap(),
+        &ImpositionSpec {
+            sheet_width_mm: 148.0,
+            sheet_height_mm: 210.0,
+            page_range: Some(["1-2"; 56].join(",")),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(source.output_pdf_pages, 56);
+    srv.session
+        .import_pdf(Some("press.pdf"), source.pdf_bytes)
+        .unwrap();
+
+    let check = |output: &Value, expected: &[&str]| {
+        let warnings = output["structured_warnings"].as_array().unwrap();
+        assert_eq!(warnings.len(), expected.len(), "{output}");
+        assert_eq!(output["warnings"].as_array().unwrap().len(), expected.len());
+        for (i, code) in expected.iter().enumerate() {
+            assert_eq!(warnings[i]["code"], *code);
+            assert_eq!(warnings[i]["detail"], json!({ "kind": code }));
+            assert_eq!(warnings[i]["informational"], false);
+            assert_eq!(output["warnings"][i], warnings[i]["message"]);
+        }
+    };
+    for (width, trim, expected) in [
+        (
+            25,
+            true,
+            &["sewing_marks_suppressed", "trim_marks_suppressed"][..],
+        ),
+        (20, false, &[][..]),
+        (20, true, &["trim_marks_suppressed"][..]),
+    ] {
+        srv.dispatch_tool(
+            "set_imposition",
+            &json!({ "patch": {
+                "custom_signatures": [4, 3, 3, 4],
+                "sewing_marks": {
+                    "mode": "signature_center", "stations": 9, "margin_mm": 15,
+                    "tape_width_mm": width
+                },
+                "trim_marks": trim
+            } }),
+            Some(&http),
+        )
+        .unwrap();
+        let bundle = srv
+            .dispatch_tool(
+                "impose_pdf",
+                &json!({ "all_signatures_zip": true }),
+                Some(&http),
+            )
+            .unwrap();
+        assert_eq!(bundle["signature_count"], 4);
+        check(&bundle, expected);
+        for page in [1, 18, 56] {
+            let sample = srv.dispatch_tool(
+                "export_test_print",
+                &json!({ "page": page, "imposed_sheet": true, "output_path": tmp.join("sheet.pdf") }),
+                None,
+            ).unwrap();
+            check(&sample, expected);
+        }
+        let trim_page = srv
+            .dispatch_tool("export_test_print", &json!({ "page": 18 }), Some(&http))
+            .unwrap();
+        check(&trim_page, &[]);
+    }
+    files.cleanup();
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
 fn imposed_downloads_and_extracted_signatures_identify_the_same_print_pass() {
     let (tmp, host) = temp_mcp_host("pass-name");
     let files = Arc::new(FileStore::new().unwrap());
