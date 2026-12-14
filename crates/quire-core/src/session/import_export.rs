@@ -593,7 +593,7 @@ impl QuireSession {
                 .map_err(|e| SessionError::Archive(ArchiveError::InvalidProject(e)))?;
             let embedded_fonts = std::mem::take(&mut project.custom_fonts);
             self.replace_project(project, embedded_fonts);
-            self.excluded_node_ids = imported.excluded_node_ids;
+            self.exclusions = imported.exclusions;
             self.merged_heading_kinds = imported.merged_heading_kinds;
             self.prune_structural_metadata();
             self.inspect_structure(0, 40)
@@ -1240,7 +1240,7 @@ impl QuireSession {
                         project,
                         &filtered_custom_assets,
                         fonts,
-                        &self.excluded_node_ids,
+                        &self.exclusions,
                         &merged_kinds,
                     )
                 })?;

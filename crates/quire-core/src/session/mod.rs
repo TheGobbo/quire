@@ -14,8 +14,8 @@ use crate::error::SessionError;
 use crate::images::{ImageIntrinsicDims, validate_and_decode_image_asset};
 use crate::impose::{ImpositionSpec, LoadedPdf, SourceRotation};
 use crate::model::{
-    Asset, AssetId, AssetStore, Block, ImageSpec, Inline, LiteraryNode, NodeId, NodeKind,
-    PageDirection, PhysicalBook, Project, SourceFormat, SourceWritingMode, WorkMetadata,
+    Asset, AssetId, AssetStore, Block, ChapterExclusions, ImageSpec, Inline, LiteraryNode, NodeId,
+    NodeKind, PageDirection, PhysicalBook, Project, SourceFormat, SourceWritingMode, WorkMetadata,
 };
 use crate::trace::{DiagnosticBundle, Stopwatch, TraceBuffer};
 use crate::typeset::fonts::{FontShadowState, font_mime_for_name};
@@ -164,7 +164,7 @@ impl ProjectSnapshot {
 
 struct HistoryEntry {
     snap: ProjectSnapshot,
-    excluded_node_ids: BTreeSet<NodeId>,
+    exclusions: ChapterExclusions,
     merged_heading_kinds: BTreeMap<(NodeId, usize), NodeKind>,
 }
 
@@ -271,7 +271,7 @@ pub struct QuireSession {
     max_compile_pages_override: Option<usize>,
     /// Leaf nodes explicitly excluded by the user (distinct from chapters left unassigned by a
     /// partial manual split plan so deliberate exclusions never raise `unassigned_chapters`).
-    excluded_node_ids: BTreeSet<NodeId>,
+    exclusions: ChapterExclusions,
     /// Original `NodeKind` recorded at the separator heading index created by
     /// `merge_literary_with_previous`, restored if that heading is later split back out.
     merged_heading_kinds: BTreeMap<(NodeId, usize), NodeKind>,
@@ -331,7 +331,7 @@ impl QuireSession {
             leaf_estimate_cache: None,
             memory_profile: MemoryProfile::Balanced,
             max_compile_pages_override: None,
-            excluded_node_ids: BTreeSet::new(),
+            exclusions: ChapterExclusions::default(),
             merged_heading_kinds: BTreeMap::new(),
             undo_stack: VecDeque::with_capacity(MAX_UNDO_DEPTH),
             redo_stack: VecDeque::with_capacity(MAX_UNDO_DEPTH),
@@ -586,7 +586,7 @@ impl QuireSession {
         self.staged_asset_batch = None;
         self.staged_replace = None;
         self.invalidate_compiled_all();
-        self.excluded_node_ids.clear();
+        self.exclusions = ChapterExclusions::default();
         self.merged_heading_kinds.clear();
         self.undo_stack.clear();
         self.redo_stack.clear();
@@ -1111,7 +1111,7 @@ impl QuireSession {
         self.staged_asset_batch = None;
         self.staged_replace = None;
         self.invalidate_compiled_all();
-        self.excluded_node_ids.clear();
+        self.exclusions = ChapterExclusions::default();
         self.merged_heading_kinds.clear();
         self.undo_stack.clear();
         self.redo_stack.clear();
@@ -1372,7 +1372,7 @@ impl QuireSession {
     /// `max_undo_asset_bytes`. Returns `true` when the snapshot exceeded the
     /// asset memory budget and history had to be dropped cleanly.
     pub(super) fn push_snapshot(&mut self, snap: ProjectSnapshot) -> bool {
-        let prev_excluded = self.excluded_node_ids.clone();
+        let prev_excluded = self.exclusions.clone();
         let prev_merged_kinds = self.merged_heading_kinds.clone();
         if snap.action == "replace_manuscript_source" {
             self.merged_heading_kinds.clear();
@@ -1384,7 +1384,7 @@ impl QuireSession {
     pub(super) fn push_snapshot_with_meta(
         &mut self,
         snap: ProjectSnapshot,
-        excluded_node_ids: BTreeSet<NodeId>,
+        exclusions: ChapterExclusions,
         merged_heading_kinds: BTreeMap<(NodeId, usize), NodeKind>,
     ) -> bool {
         if snap.asset_delta.asset_bytes() > self.max_undo_asset_bytes {
@@ -1397,7 +1397,7 @@ impl QuireSession {
         }
         self.undo_stack.push_back(HistoryEntry {
             snap,
-            excluded_node_ids,
+            exclusions,
             merged_heading_kinds,
         });
         self.redo_stack.clear();
@@ -1407,35 +1407,20 @@ impl QuireSession {
 
     pub(super) fn prune_structural_metadata(&mut self) {
         let Some(project) = self.project.as_ref() else {
-            self.excluded_node_ids.clear();
+            self.exclusions = ChapterExclusions::default();
             self.merged_heading_kinds.clear();
             return;
         };
         let Some(work) = project.work() else {
-            self.excluded_node_ids.clear();
+            self.exclusions = ChapterExclusions::default();
             self.merged_heading_kinds.clear();
             return;
         };
-        if self.excluded_node_ids.is_empty() && self.merged_heading_kinds.is_empty() {
+        if self.exclusions.ids.is_empty() && self.merged_heading_kinds.is_empty() {
             return;
         }
         let node_map = work.node_map();
-        if !self.excluded_node_ids.is_empty() {
-            let assigned: HashSet<NodeId> = project
-                .volumes
-                .iter()
-                .flat_map(|v| {
-                    crate::model::Work::expand_node_ids_with_map(&v.node_ids, &node_map)
-                        .unwrap_or_else(|_| v.node_ids.clone())
-                })
-                .collect();
-            self.excluded_node_ids.retain(|id| {
-                !assigned.contains(id)
-                    && node_map
-                        .get(id)
-                        .is_some_and(|n| n.children.is_empty() || !n.blocks.is_empty())
-            });
-        }
+        self.exclusions.prune(project, &node_map);
         if !self.merged_heading_kinds.is_empty() {
             self.merged_heading_kinds.retain(|(nid, idx), _| {
                 node_map
@@ -1723,8 +1708,7 @@ impl QuireSession {
         entry: HistoryEntry,
     ) -> Result<(String, HistoryEntry), SessionError> {
         let (action, inverse_snap) = self.apply_snapshot_to_project(entry.snap)?;
-        let inverse_excluded =
-            std::mem::replace(&mut self.excluded_node_ids, entry.excluded_node_ids);
+        let inverse_excluded = std::mem::replace(&mut self.exclusions, entry.exclusions);
         let inverse_merged_kinds =
             std::mem::replace(&mut self.merged_heading_kinds, entry.merged_heading_kinds);
         self.invalidate_compiled_all();
@@ -1732,7 +1716,7 @@ impl QuireSession {
             action,
             HistoryEntry {
                 snap: inverse_snap,
-                excluded_node_ids: inverse_excluded,
+                exclusions: inverse_excluded,
                 merged_heading_kinds: inverse_merged_kinds,
             },
         ))

@@ -130,7 +130,7 @@ impl QuireSession {
                 };
 
                 let unassigned =
-                    unassigned_non_boilerplate_nodes_excluding(project, &self.excluded_node_ids);
+                    unassigned_non_boilerplate_nodes_excluding(project, &self.exclusions.ids);
                 if !unassigned.is_empty() {
                     structured_warnings.push(StructuredWarning::unassigned_chapters(
                         unassigned.len(),
@@ -552,7 +552,7 @@ impl QuireSession {
     ) -> Result<(), SessionError> {
         let sw = Stopwatch::start();
         let mut snap = None;
-        let prev_excluded = self.excluded_node_ids.clone();
+        let prev_excluded = self.exclusions.clone();
         let prev_merged_kinds = self.merged_heading_kinds.clone();
         let mut metadata_changed = false;
         let mut exclusion_changed = false;
@@ -612,7 +612,7 @@ impl QuireSession {
             } else if res.is_err() && metadata_changed {
                 // The exclusion step validates before it mutates, so only the node's own
                 // metadata needs restoring, and no cache saw the change.
-                self.excluded_node_ids = prev_excluded;
+                self.exclusions = prev_excluded;
                 self.merged_heading_kinds = prev_merged_kinds;
                 let _ = self.apply_snapshot_to_project(s);
             }
@@ -633,6 +633,7 @@ impl QuireSession {
         node_id: NodeId,
         excluded: bool,
     ) -> Result<bool, SessionError> {
+        let anchor = self.exclusions.anchors.get(&node_id).copied();
         let project = self.project_mut()?;
         let work = project
             .work()
@@ -669,34 +670,40 @@ impl QuireSession {
                 .map_err(SessionError::InvalidInput)?;
             vol_leaves.push(expanded);
         }
-        let owner_idx = vol_leaves.iter().position(|ids| ids.contains(&node_id));
-        if owner_idx.is_some() != excluded {
+        let owner = vol_leaves.iter().enumerate().find_map(|(book, ids)| {
+            ids.iter()
+                .position(|&id| id == node_id)
+                .map(|at| (book, at))
+        });
+        if owner.is_some() != excluded {
             return Ok(false);
         }
         let continued_before = Self::continuation_snapshot(project);
 
-        if let Some(v_idx) = owner_idx {
+        if let Some((v_idx, at)) = owner {
             let total_assigned: usize = vol_leaves.iter().map(Vec::len).sum();
             if total_assigned <= 1 {
                 return Err(SessionError::InvalidInput(
                     "cannot exclude the only printed chapter in the book".into(),
                 ));
             }
-            vol_leaves[v_idx].retain(|&id| id != node_id);
-            if vol_leaves[v_idx].is_empty() {
+            let siblings = &mut vol_leaves[v_idx];
+            siblings.remove(at);
+            if siblings.is_empty() {
                 // Drop the emptied volume cleanly while preserving each surviving volume's
                 // exact settings, then re-number IDs sequentially 1..=N.
                 project.volumes.remove(v_idx);
                 for (idx, vol) in project.volumes.iter_mut().enumerate() {
                     vol.id = (idx + 1) as u32;
                 }
-                self.excluded_node_ids.insert(node_id);
+                self.exclusions.exclude(node_id, None);
                 self.invalidate_compiled_all();
             } else {
+                let anchor = siblings.get(at).or_else(|| siblings.last()).copied();
                 let vol = &mut project.volumes[v_idx];
-                vol.node_ids = vol_leaves[v_idx].clone();
+                vol.node_ids = std::mem::take(siblings);
                 let vid = vol.id;
-                self.excluded_node_ids.insert(node_id);
+                self.exclusions.exclude(node_id, anchor);
                 self.invalidate_compiled_volume(vid);
             }
         } else {
@@ -705,24 +712,34 @@ impl QuireSession {
                     "no physical volumes available to include chapter".into(),
                 ));
             }
-            // Pick the last volume whose first leaf starts at or before `target_pos`
-            // so volumes remain strictly monotonically ordered in reading order.
-            let mut dest_idx = 0usize;
-            for (i, ids) in vol_leaves.iter().enumerate() {
-                if let Some(min_pos) = ids.iter().filter_map(|id| order_pos.get(id)).min()
-                    && *min_pos <= target_pos
-                {
-                    dest_idx = i;
-                }
-            }
-            let mut next_ids = vol_leaves[dest_idx].clone();
+            // A later split may have moved the anchor beyond the two books bordering
+            // this gap. Without a usable anchor keep the original preceding-book rule.
+            let before = vol_leaves
+                .iter()
+                .rposition(|ids| {
+                    ids.iter()
+                        .any(|id| order_pos.get(id).is_some_and(|&pos| pos < target_pos))
+                })
+                .unwrap_or(0);
+            let after = vol_leaves
+                .iter()
+                .position(|ids| {
+                    ids.iter()
+                        .any(|id| order_pos.get(id).is_some_and(|&pos| pos > target_pos))
+                })
+                .unwrap_or(vol_leaves.len() - 1);
+            let dest_idx = anchor
+                .and_then(|id| vol_leaves.iter().position(|ids| ids.contains(&id)))
+                .filter(|idx| (before..=after).contains(idx))
+                .unwrap_or(before);
+            let mut next_ids = std::mem::take(&mut vol_leaves[dest_idx]);
             next_ids.push(node_id);
             next_ids.sort_by_key(|id| order_pos.get(id).copied().unwrap_or(usize::MAX));
             next_ids.dedup();
             let vol = &mut project.volumes[dest_idx];
             vol.node_ids = next_ids;
             let vid = vol.id;
-            self.excluded_node_ids.remove(&node_id);
+            self.exclusions.remove(&node_id);
             self.invalidate_compiled_volume(vid);
         }
         // Moving a chapter can change which volume opens a Volume/Part in a neighbour.
@@ -739,7 +756,7 @@ impl QuireSession {
     ) -> Result<LiteraryMergeReport, SessionError> {
         let sw = Stopwatch::start();
         let mut snap = None;
-        let prev_excluded = self.excluded_node_ids.clone();
+        let prev_excluded = self.exclusions.clone();
         let prev_merged_kinds = self.merged_heading_kinds.clone();
         let res = (|| {
             self.require_editable_work("merge_literary_with_previous")?;
@@ -850,7 +867,8 @@ impl QuireSession {
                 spec.occurrence_caption_overrides = next;
             }
 
-            self.excluded_node_ids.remove(&node_id);
+            self.exclusions.remove(&node_id);
+            self.exclusions.redirect_anchor(node_id, Some(target_id));
             if !self.merged_heading_kinds.is_empty() || delta.heading_block_index.is_some() {
                 let mut next_kinds = BTreeMap::new();
                 for ((nid, idx), kind) in std::mem::take(&mut self.merged_heading_kinds) {
@@ -897,7 +915,7 @@ impl QuireSession {
     ) -> Result<LiterarySplitReport, SessionError> {
         let sw = Stopwatch::start();
         let mut snap = None;
-        let prev_excluded = self.excluded_node_ids.clone();
+        let prev_excluded = self.exclusions.clone();
         let prev_merged_kinds = self.merged_heading_kinds.clone();
         let recorded_kind = self
             .merged_heading_kinds
@@ -1010,8 +1028,9 @@ impl QuireSession {
                 spec.occurrence_caption_overrides = next;
             }
 
-            if self.excluded_node_ids.contains(&node_id) {
-                self.excluded_node_ids.insert(new_id);
+            if self.exclusions.ids.contains(&node_id) {
+                let anchor = self.exclusions.anchors.get(&node_id).copied();
+                self.exclusions.exclude(new_id, anchor);
             }
             if !self.merged_heading_kinds.is_empty() {
                 let mut next_kinds = BTreeMap::new();
@@ -1064,7 +1083,7 @@ impl QuireSession {
     ) -> Result<Vec<VolumeEstimate>, SessionError> {
         let sw = Stopwatch::start();
         let mut snap = None;
-        let prev_excluded = self.excluded_node_ids.clone();
+        let prev_excluded = self.exclusions.clone();
         let prev_merged_kinds = self.merged_heading_kinds.clone();
         let mut changed = false;
         let res = (|| {
@@ -1077,15 +1096,18 @@ impl QuireSession {
                 project,
                 specs,
                 subtitle_pattern,
-                &prev_excluded,
+                &prev_excluded.ids,
             )
             .map_err(SessionError::InvalidInput)?;
-            let assigned_leaves = project.included_leaf_ids();
-            for id in &assigned_leaves {
-                self.excluded_node_ids.remove(id);
+            if !prev_excluded.ids.is_empty() {
+                let assigned = project
+                    .volumes
+                    .iter()
+                    .flat_map(|v| v.node_ids.iter().copied())
+                    .collect();
+                self.exclusions.retain_unassigned(&assigned);
             }
-            changed =
-                self.project()?.volumes != before_vols || self.excluded_node_ids != prev_excluded;
+            changed = self.project()?.volumes != before_vols || self.exclusions != prev_excluded;
             if changed {
                 snap = Some(super::ProjectSnapshot {
                     action: "set_physical_splits".into(),
@@ -1152,7 +1174,7 @@ impl QuireSession {
                 1.0,
                 state_version,
                 compile_limits,
-                &self.excluded_node_ids,
+                &self.exclusions.ids,
             )
             .map_err(SessionError::InvalidInput)
         })();
@@ -1233,7 +1255,7 @@ impl QuireSession {
                 respect_containers,
                 state_version,
                 compile_limits,
-                &self.excluded_node_ids,
+                &self.exclusions.ids,
             )
             .map_err(SessionError::InvalidInput)
         })();
@@ -1278,7 +1300,7 @@ impl QuireSession {
     ) -> Result<Vec<VolumeEstimate>, SessionError> {
         let sw = Stopwatch::start();
         let mut snap = None;
-        let prev_excluded = self.excluded_node_ids.clone();
+        let prev_excluded = self.exclusions.clone();
         let prev_merged_kinds = self.merged_heading_kinds.clone();
         let mut changed = false;
         let res = (|| {
@@ -1316,14 +1338,14 @@ impl QuireSession {
                 subtitle_pattern,
                 None,
                 respect_containers,
-                &prev_excluded,
+                &prev_excluded.ids,
             )
             .map_err(SessionError::InvalidInput)?;
-            for id in &ids {
-                self.excluded_node_ids.remove(id);
+            if !prev_excluded.ids.is_empty() {
+                self.exclusions
+                    .retain_unassigned(&ids.into_iter().collect());
             }
-            changed =
-                self.project()?.volumes != before_vols || self.excluded_node_ids != prev_excluded;
+            changed = self.project()?.volumes != before_vols || self.exclusions != prev_excluded;
             if changed {
                 snap = Some(super::ProjectSnapshot {
                     action: "auto_split_volumes".into(),
@@ -1472,7 +1494,7 @@ impl QuireSession {
     ) -> Result<usize, SessionError> {
         let sw = Stopwatch::start();
         let mut snap = None;
-        let prev_excluded = self.excluded_node_ids.clone();
+        let prev_excluded = self.exclusions.clone();
         let prev_merged_kinds = self.merged_heading_kinds.clone();
         let res = (|| {
             self.require_editable_work("delete_blocks")?;
