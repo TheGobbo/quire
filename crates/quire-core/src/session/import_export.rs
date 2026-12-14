@@ -32,7 +32,7 @@ use crate::importer::{
     StructurePolicy, append_into, merge_works, merge_works_fallible, open_combine_bundle_zip,
 };
 use crate::impose::{
-    CreepMode, DuplexMode, ImposedResult, LoadedPdf, effective_creep_mm, extract_pdf_pages,
+    CreepMode, DuplexMode, ImposedResult, LoadedPdf, effective_creep_mm,
     generate_calibration_sheet_pdf, impose_loaded_pdf_with_options, impose_pdf_with_options,
     inspect_pdf, load_pdf_for_imposition, parse_page_range, plan_signatures_for_document,
     sheet_size_slug,
@@ -1921,7 +1921,11 @@ impl QuireSession {
                     .ok_or_else(|| SessionError::InvalidInput("missing source PDF bytes".into()))?;
                 check_page(inspect_pdf(raw_pdf, None)?.info.page_count)?;
                 return Ok(PrintExport {
-                    bytes: extract_pdf_pages(raw_pdf, &[page_1based])?,
+                    bytes: crate::pdf::extract_pdf_pages_with_warnings(
+                        raw_pdf,
+                        &[page_1based],
+                        &mut warnings,
+                    )?,
                     structured_warnings: warnings,
                 });
             };

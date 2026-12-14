@@ -736,10 +736,15 @@ fn pdf_import_qa_regressions_cover_utf8_dangling_refs_trimbox_annots_pdfdoc_deep
     s_ann.import_pdf(Some("annot.pdf"), annot_bytes).unwrap();
     let res_ann = s_ann.impose_volume(1).unwrap();
     assert!(
-        res_ann
-            .warnings
-            .iter()
-            .any(|w| w.contains("without an appearance stream")),
+        res_ann.structured_warnings.iter().any(|w| matches!(
+            w.detail,
+            Some(
+                quire_core::diagnostics::WarningDetail::SourcePdfUnflattenedAnnotations {
+                    page: 1,
+                    count: 1
+                }
+            )
+        )),
         "missing /AP printable annot should warn"
     );
     let ann_out = Document::load_mem(&res_ann.pdf_bytes).unwrap();
@@ -1413,3 +1418,5 @@ fn text_only_pdf_warnings_from_older_archives_survive_reopen_once() {
         );
     }
 }
+
+mod annotations;

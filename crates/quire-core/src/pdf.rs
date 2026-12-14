@@ -1,3 +1,5 @@
+pub(crate) mod annotations;
+
 use std::collections::{BTreeMap, HashSet};
 
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
@@ -793,6 +795,14 @@ pub fn extract_pdf_pages(
     source_pdf: &[u8],
     pages_1based: &[usize],
 ) -> Result<Vec<u8>, ImposeError> {
+    extract_pdf_pages_with_warnings(source_pdf, pages_1based, &mut Vec::new())
+}
+
+pub(crate) fn extract_pdf_pages_with_warnings(
+    source_pdf: &[u8],
+    pages_1based: &[usize],
+    warnings: &mut Vec<StructuredWarning>,
+) -> Result<Vec<u8>, ImposeError> {
     if pages_1based.is_empty() {
         return Err(ImposeError::InvalidOption(
             "pages_1based must contain at least one page".into(),
@@ -820,13 +830,21 @@ pub fn extract_pdf_pages(
     }
 
     let pages_root_id = doc.new_object_id();
-    for &pid in &kept_ids {
+    for (&pid, &number) in kept_ids.iter().zip(pages_1based) {
         // Materialize inherited /MediaBox, /CropBox, /Resources, /Rotate before reparenting,
         // and drop interactive /Annots links that could pull pruned pages back into the file.
         let inherited_media = resolve_inherited_obj(&doc, pid, b"MediaBox");
         let inherited_crop = resolve_inherited_obj(&doc, pid, b"CropBox");
         let inherited_res = resolve_inherited_obj(&doc, pid, b"Resources");
         let inherited_rot = resolve_inherited_obj(&doc, pid, b"Rotate");
+        annotations::flatten_sample(
+            &mut doc,
+            pid,
+            number,
+            inherited_res.as_ref(),
+            &loaded.sanitized_object_ids,
+            warnings,
+        )?;
         if let Ok(page_dict) = doc.get_dictionary_mut(pid) {
             page_dict.set("Parent", Object::Reference(pages_root_id));
             page_dict.remove(b"Annots");
