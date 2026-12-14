@@ -1201,10 +1201,10 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
       expect(await row.boundingBox(), `${screen.name}: the row stays put`).toEqual(rowBefore);
       const after = await openMap.boundingBox();
       expect(after, screen.name).not.toBeNull();
-      expect(
-        { x: after!.x, width: after!.width, height: after!.height },
-        `${screen.name}: the button stays under the pointer`,
-      ).toEqual({ x: before!.x, width: before!.width, height: before!.height });
+      // Chromium can round a transformed edge a few ten-thousandths of a pixel differently.
+      for (const axis of ['x', 'width', 'height'] as const) {
+        expect(after![axis], `${screen.name}: the button keeps its ${axis}`).toBeCloseTo(before![axis], 2);
+      }
       // Allow only the button's 1px :active press-shift transform while proving no layout shift.
       expect(after!.y, `${screen.name}: the button stays under the pointer`).toBeGreaterThanOrEqual(
         before!.y,
