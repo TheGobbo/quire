@@ -329,6 +329,7 @@ export function QOptionsDialog<
   };
 
   const linkedFieldId = jump && jump.sectionId === state.sectionId ? jump.fieldId : null;
+  const { setFocusedPart } = state;
 
   // A row with every control off never takes focus, so no blur ends its mark: the next press or
   // focus outside the row does. A press on a preview part keeps it (its click moves the mark to the
@@ -336,6 +337,10 @@ export function QOptionsDialog<
   // (its scrollbar) or a touch the browser turns into a scroll, which ends in `pointercancel`.
   useEffect(() => {
     if (!linkedFieldId) return;
+    const endJump = () => {
+      setJump(null);
+      setFocusedPart(null);
+    };
     const outsideRow = (target: EventTarget | null) => {
       const row = scrollRef.current?.querySelector(`[data-field="${CSS.escape(linkedFieldId)}"]`);
       return !(row && target instanceof Node && row.contains(target));
@@ -355,18 +360,18 @@ export function QOptionsDialog<
       if (ev.pointerType === 'touch') {
         touchPress = true;
       } else {
-        setJump(null);
+        endJump();
       }
     };
     const onPointerUp = () => {
-      if (touchPress) setJump(null);
+      if (touchPress) endJump();
       touchPress = false;
     };
     const onPointerCancel = () => {
       touchPress = false;
     };
     const onFocusIn = (ev: FocusEvent) => {
-      if (outsideRow(ev.target) && !partPress.isPressing()) setJump(null);
+      if (outsideRow(ev.target) && !partPress.isPressing()) endJump();
     };
     document.addEventListener('pointerdown', onPointerDown, true);
     document.addEventListener('pointerup', onPointerUp, true);
@@ -380,7 +385,7 @@ export function QOptionsDialog<
       document.removeEventListener('pointercancel', onPointerCancel, true);
       document.removeEventListener('focusin', onFocusIn, true);
     };
-  }, [linkedFieldId]);
+  }, [linkedFieldId, setFocusedPart]);
 
   const hasSectionRail = !subjects && state.visibleSections.length > 1;
   const hasRail = Boolean(subjects) || hasSectionRail;
