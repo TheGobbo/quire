@@ -937,6 +937,75 @@ fn oversize_error_forwards_structured_details_in_meta_quire_error() {
 }
 
 #[test]
+fn imposition_previews_follow_the_current_compile_and_validate_ranges_before_planning() {
+    let (tmp, host) = temp_mcp_host("preview-pages");
+    let mut srv = McpServer::with_host(host, false);
+    let manuscript = format!("# Opening\n\n{}", "A short line.\n\n".repeat(280));
+    srv.dispatch_tool(
+        "import_source",
+        &json!({
+            "filename": "opening.md", "base64_data": encode_base64(manuscript.as_bytes())
+        }),
+        None,
+    )
+    .unwrap();
+    let output = tmp.join("signature.pdf");
+    for size in [11, 16] {
+        srv.dispatch_tool("set_typography", &json!({"patch": {
+            "font_size_pt": size, "leading_pt": size + 8, "trim_width_mm": 105, "trim_height_mm": 155
+        }}), None).unwrap();
+        let before = srv
+            .dispatch_tool("preview_imposition", &json!({}), None)
+            .unwrap();
+        assert_eq!(before["total_pages_estimated"], true);
+        let diag = srv.dispatch_tool("compile_book", &json!({}), None).unwrap();
+        let last = diag["total_pages"].as_u64().unwrap();
+        for range in [None, Some(last.to_string()), Some(format!("{last},1,2-"))] {
+            srv.dispatch_tool(
+                "set_imposition",
+                &json!({"patch": {"page_range": range}}),
+                None,
+            )
+            .unwrap();
+            let imposed = srv
+                .dispatch_tool("impose_pdf", &json!({"output_path":output}), None)
+                .unwrap();
+            for view in ["front", "back", "light_table"] {
+                let preview = srv
+                    .dispatch_tool("preview_imposition", &json!({"view": view}), None)
+                    .unwrap();
+                assert_eq!(preview["total_pages_estimated"], false);
+                assert_eq!(preview["plan"], imposed["plan"]);
+            }
+        }
+        srv.dispatch_tool(
+            "set_imposition",
+            &json!({"patch": {"page_range": null}}),
+            None,
+        )
+        .unwrap();
+    }
+    srv.dispatch_tool(
+        "set_typography",
+        &json!({"patch":{"font_size_pt":12}}),
+        None,
+    )
+    .unwrap();
+    srv.dispatch_tool(
+        "set_imposition",
+        &json!({"patch":{"page_range":"9999"}}),
+        None,
+    )
+    .unwrap();
+    let err = call(&mut srv, "preview_imposition", json!({}), None);
+    assert_eq!(
+        assert_structured_error(&err, "unresolved page range")["code"],
+        "invalid_input"
+    );
+    let _ = fs::remove_dir_all(tmp);
+}
+
+#[test]
 fn print_files_refuse_visible_oversize_art_while_proofs_report_it_and_allow_recovery() {
     use base64::Engine;
     use quire_core::model::AssetId;

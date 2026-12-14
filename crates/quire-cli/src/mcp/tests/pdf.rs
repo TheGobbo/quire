@@ -10,6 +10,59 @@ use crate::mcp::{HttpContext, McpServer};
 use super::encode_base64;
 
 #[test]
+fn mixed_pdf_previews_use_the_same_reference_trim_as_the_print_marks() {
+    use std::fmt::Write;
+    let (tmp, host) = super::temp_mcp_host("mixed-trim");
+    let mut srv = McpServer::with_host(host, false);
+    for cover in ["600 420", "300 840", "600 840"] {
+        let mut pdf = String::from("%PDF-1.4\n");
+        let mut offsets = Vec::new();
+        for (i, body) in [
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>".into(),
+            format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {cover}] >>"),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 420] >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 420] >>".into(),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            offsets.push(pdf.len());
+            writeln!(pdf, "{} 0 obj\n{body}\nendobj", i + 1).unwrap();
+        }
+        let xref = pdf.len();
+        pdf.push_str("xref\n0 6\n0000000000 65535 f \n");
+        for offset in offsets {
+            writeln!(pdf, "{offset:010} 00000 n ").unwrap();
+        }
+        writeln!(
+            pdf,
+            "trailer\n<< /Root 1 0 R /Size 6 >>\nstartxref\n{xref}\n%%EOF"
+        )
+        .unwrap();
+        let imported = srv
+            .dispatch_tool(
+                "import_source",
+                &json!({
+                    "filename":"book.pdf", "base64_data":encode_base64(pdf.as_bytes())
+                }),
+                None,
+            )
+            .unwrap();
+        assert_eq!(imported["pdf_source"]["mixed_page_sizes"], true);
+        let settings = srv
+            .dispatch_tool("get_volume_settings", &json!({}), None)
+            .unwrap();
+        let preview = srv
+            .dispatch_tool("preview_imposition", &json!({}), None)
+            .unwrap();
+        assert_eq!(preview["total_pages_estimated"], false);
+        assert_eq!(preview["summary"], settings["imposition_summary"]);
+    }
+    let _ = fs::remove_dir_all(tmp);
+}
+
+#[test]
 fn mcp_import_pdf_guards_epub_tools_imposes_and_persists_to_bookshelf() {
     let tmp = std::env::temp_dir().join(format!("quire-mcp-pdf-test-{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp);
