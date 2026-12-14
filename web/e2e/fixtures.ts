@@ -328,12 +328,13 @@ function escapePdfLiteral(text: string): string {
   return text.replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
 }
 
-type PdfScan = { width: number; height: number; inline?: boolean } | 'jpeg2000' | 'group4';
+type PdfMask = { kind: 'Mask' | 'SMask'; width: number; height: number };
+type PdfScan = { width: number; height: number; inline?: boolean; mask?: PdfMask } | 'jpeg2000' | 'group4';
 
 function encodePdfScan(scan: PdfScan) {
   if (typeof scan === 'string') {
     // A solid black 16 × 16 square encoded as JPEG 2000 or CCITT Group 4.
-    const square = { width: 16, height: 16, inline: false };
+    const square = { width: 16, height: 16, inline: false, mask: undefined };
     return scan === 'jpeg2000'
       ? {
           ...square,
@@ -415,11 +416,24 @@ export function buildSamplePdf(opts?: {
     objects.push(`<< /Length ${byteLen} >>\nstream\n${stream}endstream`);
   }
   if (scan && !scan.inline && scanData) {
+    const { mask } = scan;
+    const maskRef = mask ? `/${mask.kind} ${6 + 2 * pageCount} 0 R ` : '';
     objects.push(
       `<< /Type /XObject /Subtype /Image /Width ${scan.width} /Height ${scan.height} ` +
-      `/ColorSpace /DeviceGray ${scan.format} /Length ${scanData.length} >>\n` +
+      `/ColorSpace /DeviceGray ${scan.format} ${maskRef}/Length ${scanData.length} >>\n` +
       `stream\n${scanData.toString('latin1')}\nendstream`,
     );
+    if (mask) {
+      const soft = mask.kind === 'SMask';
+      const rowBytes = soft ? mask.width : Math.ceil(mask.width / 8);
+      const data = deflateSync(Buffer.alloc(rowBytes * mask.height, soft ? 255 : 0));
+      const format = soft ? '/ColorSpace /DeviceGray /BitsPerComponent 8' : '/ImageMask true /BitsPerComponent 1';
+      objects.push(
+        `<< /Type /XObject /Subtype /Image /Width ${mask.width} /Height ${mask.height} ` +
+        `${format} /Filter /FlateDecode /Length ${data.length} >>\n` +
+        `stream\n${data.toString('latin1')}\nendstream`,
+      );
+    }
   }
 
   const chunks: Buffer[] = [Buffer.from('%PDF-1.5\n%\xE2\xE3\xCF\xD3\n', 'latin1')];
