@@ -102,6 +102,50 @@ describe('Impose Options preview edits', () => {
     handle.dispose();
   });
 
+  it.each(['scheduled', 'resolved', 'rejected'])(
+    'discards an automatic sheet refresh (%s) when a later edit invalidates the book',
+    async (phase) => {
+      vi.useFakeTimers();
+      const { handle, client, state } = await openImposeOptions();
+      let release!: () => void;
+      const reply = new Promise<void>((resolve) => { release = resolve; });
+      try {
+        await state().imposeActiveVolume(false);
+        const impose = vi.mocked(client.imposePdf).mockClear();
+        const render = impose.getMockImplementation()!;
+        impose.mockImplementationOnce(async (...args) => {
+          const sheets = await render(...args);
+          await reply;
+          if (phase === 'rejected') throw new Error('obsolete sheet error');
+          return sheets;
+        });
+        await state().updateImposition({ creep_mm: 0.7 });
+        state().setImposeOptionsOpen(false);
+        expect(state().reimposeOwed).toBe(true);
+        if (phase !== 'scheduled') {
+          await vi.advanceTimersByTimeAsync(0);
+          expect(state().compileState).toBe('imposing');
+        }
+
+        await state().updateTypography({ font_size_pt: 14 });
+        release();
+        await vi.runAllTimersAsync();
+        expect(impose).toHaveBeenCalledTimes(phase === 'scheduled' ? 0 : 1);
+        expect(state().compileState).toBe('idle');
+        expect(state().imposedOutput).toBeNull();
+        expect(state().lastError).toBeNull();
+
+        await state().imposeActiveVolume(false);
+        expect(state().imposedOutput).not.toBeNull();
+        expect(state().compileState).toBe('ready');
+      } finally {
+        release();
+        handle.dispose();
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it('keeps a successful Map handoff edit dirty if the structure refresh fails', async () => {
     const { handle, client, state } = await openImposeOptions();
     vi.mocked(client.inspectStructure).mockRejectedValueOnce(new Error('report unavailable'));

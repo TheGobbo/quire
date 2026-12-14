@@ -41,10 +41,7 @@ export function createExportSlice(
   return {
     exportArchive: async () => {
       const gen = get().projectGen;
-      const pending = h.pendingBookWrites();
-      if (pending) await pending;
-      // Save what the user sees: queued settings patches reach the engine before the archive is cut.
-      await h.waitForPendingPatches();
+      await h.waitForOutput();
       if (get().projectGen !== gen) return false;
       const revAtStart = rt.editRevision;
       const depthAtStart = get().structure?.undo_depth ?? 0;
@@ -83,7 +80,7 @@ export function createExportSlice(
 
     exportManuscript: async (args: ExportManuscriptInput): Promise<ManuscriptExportReport | null> => {
       const genAtStart = get().projectGen;
-      await h.waitForPendingPatches();
+      await h.waitForOutput();
       if (get().projectGen !== genAtStart) return null;
       let exportedReport: ManuscriptExportReport | null = null;
       await h.runAction(
@@ -132,7 +129,7 @@ export function createExportSlice(
 
     exportPreset: async (args?: Partial<ExportPresetArgs>): Promise<PresetExported | null> => {
       const genAtStart = get().projectGen;
-      await h.waitForPendingPatches();
+      await h.waitForOutput();
       if (get().projectGen !== genAtStart || !get().structure) return null;
       let exported: PresetExported | null = null;
       await h.runAction(

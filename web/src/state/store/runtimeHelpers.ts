@@ -50,6 +50,7 @@ export interface RuntimeHelpers {
   whileBooksChange: <T>(fn: () => Promise<T>) => Promise<T>;
   booksSettled: () => Promise<void> | null;
   pendingBookWrites: () => Promise<void> | null;
+  waitForOutput: () => Promise<void>;
   runAction: <T>(
     fn: (client: QuireClient) => Promise<T>,
     busy?: string,
@@ -544,6 +545,12 @@ export function createRuntimeHelpers(
     }
   };
 
+  // The store keeps the old PDF and diagnostics until the engine acknowledges a submitted edit.
+  const waitForOutput = () => {
+    const pending = pendingBookWrites();
+    return pending ? pending.then(waitForPendingPatches) : waitForPendingPatches();
+  };
+
   const clearPendingPatches = () => {
     for (const queue of rt.typoPendingByVol.values()) {
       for (const entry of queue) {
@@ -609,6 +616,7 @@ export function createRuntimeHelpers(
     whileBooksChange,
     booksSettled,
     pendingBookWrites,
+    waitForOutput,
     runAction,
     pushToast,
     dismissToast,

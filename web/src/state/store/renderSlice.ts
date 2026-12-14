@@ -188,15 +188,18 @@ export function createRenderSlice(
     }
     const seq = ++rt.imposeSeq;
     if (rt.disposed) return;
+    // A text or typography edit can discard the sheets without starting another impose.
+    const current = () =>
+      !rt.disposed && seq === rt.imposeSeq && get().activeVolumeId === volId && get().reimposeOwed;
     rt.imposeTimer = globalThis.setTimeout(() => {
       rt.imposeTimer = null;
       void (async () => {
         const c = get().client;
-        if (!c || seq !== rt.imposeSeq || rt.disposed) return;
+        if (!c || !current()) return;
         set({ compileState: 'imposing' });
         try {
           const imposed = await c.imposePdf(volId);
-          if (seq !== rt.imposeSeq || get().activeVolumeId !== volId) return;
+          if (!current()) return;
           const dropReading = get().memoryProfile === 'low_memory';
           set((s) => ({
             compiledPdfBytes: dropReading ? null : s.compiledPdfBytes,
@@ -221,7 +224,7 @@ export function createRenderSlice(
             compileState: 'ready',
           }));
         } catch (err) {
-          if (seq !== rt.imposeSeq) return;
+          if (!current()) return;
           set({ compileState: 'error' });
           h.reportProblem(err, null);
         }
@@ -307,7 +310,7 @@ export function createRenderSlice(
     fetchPdf = true,
   ): Promise<'ready' | 'aborted' | 'interrupted'> => {
     for (let round = 0; round < MAX_EXPORT_COMPILE_ROUNDS; round += 1) {
-      await h.waitForPendingPatches();
+      await h.waitForOutput();
       if (!stillCurrent()) return 'aborted';
       if (isCompileCurrent(get())) return 'ready';
       // Diagnostics present once patches have flushed are already current (for example under a
@@ -340,7 +343,7 @@ export function createRenderSlice(
       }
       set({ compileState: 'ready' });
     }
-    await h.waitForPendingPatches();
+    await h.waitForOutput();
     if (!stillCurrent()) return 'aborted';
     if (isCompileCurrent(get()) || (get().diagnostics !== null && !get().typographyPending)) {
       if (get().compileState === 'error') set({ compileState: 'ready' });
@@ -418,9 +421,10 @@ export function createRenderSlice(
 
   /** Downloads one signature PDF or all signatures ZIP once preflight has passed or been confirmed. */
   const deliverSignatureExport = async (delivery: ExportPreflightDelivery) => {
-    await h.waitForPendingPatches();
     const gen = get().projectGen;
     const volId = get().activeVolumeId;
+    await h.waitForOutput();
+    if (!h.isStillActive(gen, volId)) return;
     if (delivery.type === 'signature') {
       const { signatureIndex } = delivery;
       await h.runAction(
@@ -478,8 +482,6 @@ export function createRenderSlice(
     const gen = get().projectGen;
     const volId = get().activeVolumeId;
     const current = () => h.isStillActive(gen, volId) && reqSeq === rt.exportRequestSeq;
-    await h.waitForPendingPatches();
-    if (!current()) return;
     const fetchPdf = get().canvasView !== 'imposed' && get().memoryProfile !== 'low_memory';
     const compiled = await ensureExportCompile(volId, current, fetchPdf);
     if (compiled === 'aborted') return;
@@ -561,10 +563,10 @@ export function createRenderSlice(
     },
 
     compileActiveVolume: async (opts?: { preservePage?: boolean }) => {
-      // Compile what the user sees: let queued Typeset / Impose patches reach the engine first.
-      await h.waitForPendingPatches();
       const gen = get().projectGen;
       const volId = get().activeVolumeId;
+      await h.waitForOutput();
+      if (!h.isStillActive(gen, volId)) return null;
       const preservePage = Boolean(opts && typeof opts === 'object' && opts.preservePage === true);
       const previousPage = get().activeSpreadPage;
       set({ compileState: 'compiling' });
@@ -590,6 +592,7 @@ export function createRenderSlice(
             diagnostics: out.diagnostics,
             compiledPdfBytes: out.pdfBytes,
             imposedOutput: null,
+            reimposeOwed: false,
             compileState: 'ready',
             activeSpreadPage: nextPage,
           });
@@ -613,7 +616,10 @@ export function createRenderSlice(
     },
 
     imposeActiveVolume: async (download = false) => {
-      await h.waitForPendingPatches();
+      const gen = get().projectGen;
+      const volId = get().activeVolumeId;
+      await h.waitForOutput();
+      if (!h.isStillActive(gen, volId)) return null;
       // An explicit impose supersedes any debounced auto-impose (including one the flushed
       // patches just scheduled).
       if (rt.imposeTimer !== null) {
@@ -621,8 +627,6 @@ export function createRenderSlice(
         rt.imposeTimer = null;
       }
       const impSeq = ++rt.imposeSeq;
-      const gen = get().projectGen;
-      const volId = get().activeVolumeId;
       const current = () => h.isStillActive(gen, volId) && impSeq === rt.imposeSeq;
       set({ compileState: 'imposing' });
       const res = await h.runAction(
@@ -687,9 +691,10 @@ export function createRenderSlice(
     downloadAllSignaturesZip: () => requestSignatureExport({ type: 'all_signatures_zip' }),
 
     downloadTestPrint: async (opts: { page: number; imposedSheet: boolean; nodeId?: number }) => {
-      await h.waitForPendingPatches();
       const gen = get().projectGen;
       const volId = get().activeVolumeId;
+      await h.waitForOutput();
+      if (!h.isStillActive(gen, volId)) return;
       await h.runAction(
         async (client) => {
           const pdfBytes = await client.exportTestPrintPdf(volId, opts);
@@ -710,9 +715,10 @@ export function createRenderSlice(
 
     downloadReadingPdf: async () => {
       if (!get().capabilities.can_typeset) return;
-      await h.waitForPendingPatches();
       const gen = get().projectGen;
       const volId = get().activeVolumeId;
+      await h.waitForOutput();
+      if (!h.isStillActive(gen, volId)) return;
       // Compiled bytes in state are cleared on every settings change, so non-null bytes are current.
       // In low_memory mode, compiledPdfBytes is dropped while viewing sheets even though the
       // engine still holds the compiled PDF; fetch it directly before falling back to a recompile.
@@ -818,8 +824,6 @@ export function createRenderSlice(
       const gen = get().projectGen;
       const volId = get().activeVolumeId;
       const current = () => h.isStillActive(gen, volId) && reqSeq === rt.exportRequestSeq;
-      await h.waitForPendingPatches();
-      if (!current()) return;
       // The preflight decides from a compile of the state being exported, never from a missing
       // or stale one.
       for (let round = 0; round < MAX_EXPORT_COMPILE_ROUNDS; round += 1) {

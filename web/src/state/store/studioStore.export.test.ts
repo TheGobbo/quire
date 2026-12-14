@@ -81,6 +81,57 @@ for (const kind of ['reading', 'imposed'] as const) {
 }
 
 describe('export preflight decides from a compile of the current state', () => {
+  const exports: Record<string, (s: StudioStore) => Promise<void>> = {
+    reading: (s) => s.requestExportPdf('reading'),
+    imposed: (s) => s.requestExportPdf('imposed'),
+    signature: (s) => s.downloadSignaturePdf(1),
+    zip: (s) => s.downloadAllSignaturesZip(),
+  };
+
+  it.each(Object.keys(exports))('waits for a submitted edit before %s preflight', async (kind) => {
+    const { client, engine } = versionedEngine();
+    const triggerDownload = vi.fn();
+    const handle = createStudioStore({
+      createClient: async () => client,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload,
+    });
+    const state = handle.store.getState;
+    let release!: () => void;
+    const reply = new Promise<void>((resolve) => { release = resolve; });
+    const edit = vi.mocked(client.editBlock).getMockImplementation()!;
+    vi.mocked(client.editBlock).mockImplementationOnce(async (...args) => {
+      const result = await edit(...args);
+      await reply;
+      return result;
+    });
+    vi.useFakeTimers();
+    try {
+      await state().connectClient();
+      await state().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+      await state().compileActiveVolume();
+      // Alignment is submitted immediately, without an open draft to warn about.
+      const editing = state().editBlock(1, 0, { align: 'right' });
+      const exporting = exports[kind](state());
+      await vi.advanceTimersByTimeAsync(0);
+      expect(engine.version).toBe(1);
+      expect(state().exportPreflight).toBeNull();
+      expect(triggerDownload).not.toHaveBeenCalled();
+
+      release();
+      await Promise.all([editing, exporting]);
+      expect(state().diagnostics?.total_pages).toBe(100 + engine.version);
+      expect(state().exportPreflight).not.toBeNull();
+      await state().confirmExportPreflight();
+      expect(triggerDownload).toHaveBeenCalledTimes(1);
+    } finally {
+      release();
+      handle.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it.each(CASES)('$kind export, $label', async ({ kind, state, change }) => {
     const { engine, client } = versionedEngine();
     const triggerDownload = vi.fn();
@@ -169,7 +220,14 @@ describe('export preflight decides from a compile of the current state', () => {
     handle.dispose();
   });
 
-  it('ends when the book or volume changes while queued patches flush', async () => {
+  const outputs: Record<string, (s: StudioStore) => Promise<unknown>> = {
+    ...exports,
+    compile: (s) => s.compileActiveVolume(),
+    sheets: (s) => s.imposeActiveVolume(),
+    proof: (s) => s.downloadTestPrint({ page: 1, imposedSheet: false }),
+    'reading download': (s) => s.downloadReadingPdf(),
+  };
+  it.each(Object.keys(outputs))('drops %s when the volume changes while patches flush', async (kind) => {
     const volume = (id: number) => ({
       ...makeEpubReport().volumes[0],
       volume_id: id,
@@ -204,12 +262,13 @@ describe('export preflight decides from a compile of the current state', () => {
     expect(store.getState().activeVolumeId).toBe(1);
 
     void store.getState().updateTypography({ font_size_pt: 12.5 });
-    const exporting = store.getState().requestExportPdf('reading');
+    const exporting = outputs[kind](store.getState());
     await store.getState().selectVolume(2);
     releasePatch();
     await exporting;
 
     expect(store.getState().exportPreflight).toBeNull();
+    expect(client.compileBook).not.toHaveBeenCalled();
     expect(triggerDownload).not.toHaveBeenCalled();
     handle.dispose();
   });
