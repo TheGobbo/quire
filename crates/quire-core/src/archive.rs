@@ -10,9 +10,9 @@ use crate::diagnostics::{StructuredWarning, WarningCode};
 use crate::error::{ErrorReason, SpecError};
 use crate::images::sanitize_mime_type;
 use crate::model::{
-    AssetId, AssetStore, Block, ImageSpec, MAX_SOURCE_PDF_BYTES, NodeId, NodeKind, PdfProject,
-    PdfSourceInfo, PhysicalBook, Project, ProjectSource, QUIRE_VERSION, SourceKind, Work,
-    WorkMetadata, is_future_archive_version,
+    AssetId, AssetStore, Block, ChapterExclusions, ImageSpec, MAX_SOURCE_PDF_BYTES, NodeId,
+    NodeKind, PdfProject, PdfSourceInfo, PhysicalBook, Project, ProjectSource, QUIRE_VERSION,
+    SourceKind, Work, WorkMetadata, is_future_archive_version,
 };
 use crate::typeset::{validate_font_container_bytes, validate_font_for_typst};
 
@@ -104,6 +104,8 @@ struct ExportManifest<'a> {
     image_overrides: &'a BTreeMap<AssetId, ImageSpec>,
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     excluded_node_ids: &'a BTreeSet<NodeId>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    excluded_chapter_anchors: &'a BTreeMap<NodeId, NodeId>,
     #[serde(skip_serializing_if = "is_empty_merged_kinds")]
     merged_heading_kinds: &'a [(NodeId, usize, NodeKind)],
 }
@@ -126,13 +128,15 @@ struct ImportManifest {
     #[serde(default)]
     excluded_node_ids: BTreeSet<NodeId>,
     #[serde(default)]
+    excluded_chapter_anchors: BTreeMap<NodeId, NodeId>,
+    #[serde(default)]
     merged_heading_kinds: Vec<(NodeId, usize, NodeKind)>,
 }
 
 /// Project payload plus optional session-level structural metadata restored from a `.quire` archive.
 pub(crate) struct ImportedArchive {
     pub(crate) project: Project,
-    pub(crate) excluded_node_ids: BTreeSet<NodeId>,
+    pub(crate) exclusions: ChapterExclusions,
     pub(crate) merged_heading_kinds: BTreeMap<(NodeId, usize), NodeKind>,
 }
 
@@ -175,7 +179,7 @@ pub(crate) fn export_project_archive_with_stores(
     custom_assets: &AssetStore,
     custom_fonts: &AssetStore,
 ) -> Result<Vec<u8>, ArchiveError> {
-    let empty_excluded = BTreeSet::new();
+    let empty_excluded = ChapterExclusions::default();
     export_project_archive_with_metadata(project, custom_assets, custom_fonts, &empty_excluded, &[])
 }
 
@@ -185,7 +189,7 @@ pub(crate) fn export_project_archive_with_metadata(
     project: &Project,
     custom_assets: &AssetStore,
     custom_fonts: &AssetStore,
-    excluded_node_ids: &BTreeSet<NodeId>,
+    exclusions: &ChapterExclusions,
     merged_heading_kinds: &[(NodeId, usize, NodeKind)],
 ) -> Result<Vec<u8>, ArchiveError> {
     // Fast Deflate level 1 keeps archive exports snappy on large manifests while still compressing
@@ -250,7 +254,8 @@ pub(crate) fn export_project_archive_with_metadata(
         custom_assets,
         custom_fonts,
         image_overrides: &project.image_overrides,
-        excluded_node_ids,
+        excluded_node_ids: &exclusions.ids,
+        excluded_chapter_anchors: &exclusions.anchors,
         merged_heading_kinds,
     };
     let manifest = serde_json::to_vec(&manifest_view)?;
@@ -516,26 +521,13 @@ pub(crate) fn import_project_archive_with_metadata(
         }
     }
     project.prune_orphaned_occurrence_caption_overrides();
-    let (excluded_node_ids, merged_heading_kinds) = if let Some(work) = project.work() {
+    let (exclusions, merged_heading_kinds) = if let Some(work) = project.work() {
         let node_map = work.node_map();
-        let assigned: BTreeSet<NodeId> = project
-            .volumes
-            .iter()
-            .flat_map(|v| {
-                Work::expand_node_ids_with_map(&v.node_ids, &node_map)
-                    .unwrap_or_else(|_| v.node_ids.clone())
-            })
-            .collect();
-        let excluded: BTreeSet<NodeId> = manifest
-            .excluded_node_ids
-            .into_iter()
-            .filter(|id| {
-                !assigned.contains(id)
-                    && node_map
-                        .get(id)
-                        .is_some_and(|n| n.children.is_empty() || !n.blocks.is_empty())
-            })
-            .collect();
+        let mut excluded = ChapterExclusions {
+            ids: manifest.excluded_node_ids,
+            anchors: manifest.excluded_chapter_anchors,
+        };
+        excluded.prune(&project, &node_map);
         let merged_kinds: BTreeMap<(NodeId, usize), NodeKind> = manifest
             .merged_heading_kinds
             .into_iter()
@@ -552,11 +544,11 @@ pub(crate) fn import_project_archive_with_metadata(
             .collect();
         (excluded, merged_kinds)
     } else {
-        (BTreeSet::new(), BTreeMap::new())
+        (ChapterExclusions::default(), BTreeMap::new())
     };
     Ok(ImportedArchive {
         project,
-        excluded_node_ids,
+        exclusions,
         merged_heading_kinds,
     })
 }
@@ -1163,6 +1155,7 @@ mod tests {
         use std::io::{Cursor, Read};
 
         use super::{export_project_archive_with_metadata, import_project_archive_with_metadata};
+        use crate::model::ChapterExclusions;
 
         let work = Work {
             metadata: WorkMetadata {
@@ -1194,7 +1187,7 @@ mod tests {
         let mut project = Project::from_work(work);
         project.volumes[0].node_ids = vec![NodeId(1)];
 
-        // Empty metadata must omit both JSON keys for backward compatibility.
+        // Empty metadata must omit the optional JSON keys for backward compatibility.
         let empty_zip = export_project_archive(&project).unwrap();
         {
             let mut reader = zip::ZipArchive::new(Cursor::new(&empty_zip)).unwrap();
@@ -1205,10 +1198,14 @@ mod tests {
                 .read_to_string(&mut manifest)
                 .unwrap();
             assert!(!manifest.contains("excluded_node_ids"));
+            assert!(!manifest.contains("excluded_chapter_anchors"));
             assert!(!manifest.contains("merged_heading_kinds"));
         }
 
-        let excluded = BTreeSet::from([NodeId(2), NodeId(1), NodeId(99)]);
+        let mut excluded = ChapterExclusions {
+            ids: BTreeSet::from([NodeId(2), NodeId(1), NodeId(99)]),
+            anchors: BTreeMap::new(),
+        };
         let merged_kinds = vec![
             (NodeId(1), 1usize, NodeKind::BackMatter),
             (NodeId(1), 0usize, NodeKind::BackMatter), // paragraph, not heading -> pruned
@@ -1223,10 +1220,34 @@ mod tests {
         )
         .unwrap();
         let restored = import_project_archive_with_metadata(&zip_bytes).unwrap();
-        assert_eq!(restored.excluded_node_ids, BTreeSet::from([NodeId(2)]));
+        assert_eq!(restored.exclusions.ids, BTreeSet::from([NodeId(2)]));
+        assert!(restored.exclusions.anchors.is_empty());
         assert_eq!(
             restored.merged_heading_kinds,
             BTreeMap::from([((NodeId(1), 1usize), NodeKind::BackMatter)])
         );
+
+        // Only a deliberately excluded node may reference a surviving printed chapter.
+        for (anchor, valid) in [(1, true), (2, false), (99, false)] {
+            excluded.anchors = BTreeMap::from([
+                (NodeId(2), NodeId(anchor)),
+                (NodeId(1), NodeId(1)),
+                (NodeId(99), NodeId(1)),
+            ]);
+            let bytes = export_project_archive_with_metadata(
+                &project,
+                &project.custom_assets,
+                &project.custom_fonts,
+                &excluded,
+                &[],
+            )
+            .unwrap();
+            let saved = import_project_archive_with_metadata(&bytes).unwrap();
+            assert_eq!(saved.exclusions.anchors.len(), usize::from(valid));
+            assert_eq!(
+                saved.exclusions.anchors.get(&NodeId(2)),
+                valid.then_some(&NodeId(1))
+            );
+        }
     }
 }

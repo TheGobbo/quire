@@ -1108,7 +1108,7 @@ impl QuireSession {
                 )?;
                 append_unassigned_chapter_warning(
                     project,
-                    &self.excluded_node_ids,
+                    &self.exclusions.ids,
                     &mut compiled.diagnostics,
                 );
                 compiled
@@ -1736,7 +1736,7 @@ impl QuireSession {
 
             append_unassigned_chapter_warning(
                 project,
-                &self.excluded_node_ids,
+                &self.exclusions.ids,
                 &mut compiled.diagnostics,
             );
 

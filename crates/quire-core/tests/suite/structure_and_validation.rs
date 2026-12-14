@@ -1264,6 +1264,151 @@ fn node_exclusion_set_is_idempotent_and_combined_update_is_one_undo_step() {
     );
 }
 
+mod exclusion_restoration {
+    use super::{
+        Block, Inline, NodeId, PhysicalSplitSpec, QuireSession, TypographyPatch, common,
+        make_flat_work,
+    };
+    use quire_core::session::ChapterOverridePatch;
+
+    fn books(groups: &[&[u32]]) -> Vec<PhysicalSplitSpec> {
+        groups
+            .iter()
+            .enumerate()
+            .map(|(i, ids)| PhysicalSplitSpec {
+                title: format!("Binding {i}"),
+                subtitle: None,
+                author_line: None,
+                node_ids: ids.iter().copied().map(NodeId).collect(),
+                include_toc: None,
+                toc: None,
+            })
+            .collect()
+    }
+
+    fn set_excluded(session: &mut QuireSession, chapter: u32, excluded: bool) {
+        session
+            .update_node(NodeId(chapter), None, None, Some(excluded))
+            .unwrap();
+    }
+
+    fn reopen(session: &mut QuireSession) {
+        let bytes = session.export_project_archive().unwrap();
+        session.load_project_archive(&bytes).unwrap();
+    }
+
+    #[test]
+    fn adjacent_exclusions_restore_the_original_books_and_overrides_in_any_order() {
+        for boundary in [4, 8] {
+            for reverse in [false, true] {
+                let mut session = common::make_session(make_flat_work(12, 8), false).unwrap();
+                session
+                    .set_physical_splits(books(&[&[1, 2, 3, 4], &[5, 6, 7, 8], &[9, 10, 11, 12]]))
+                    .unwrap();
+                let mut patch = TypographyPatch::default();
+                patch.chapter_overrides.insert(
+                    NodeId(boundary + 1),
+                    Some(ChapterOverridePatch {
+                        tracking_em: Some(0.08),
+                        ..Default::default()
+                    }),
+                );
+                session.set_typography(boundary / 4 + 1, patch).unwrap();
+                let original = session.project().unwrap().volumes.clone();
+
+                // Both sides of a split lose chapters, including consecutive openers.
+                let mut removed = [boundary - 1, boundary, boundary + 1, boundary + 2];
+                for id in removed {
+                    set_excluded(&mut session, id, true);
+                }
+                let partial = session.project().unwrap().volumes.clone();
+                session.undo().unwrap();
+                session.redo().unwrap();
+                if reverse {
+                    reopen(&mut session);
+                    removed.reverse();
+                }
+                for id in removed {
+                    set_excluded(&mut session, id, false);
+                }
+                assert_eq!(session.project().unwrap().volumes, original);
+                for _ in removed {
+                    session.undo().unwrap();
+                }
+                assert_eq!(session.project().unwrap().volumes, partial);
+                for _ in removed {
+                    session.redo().unwrap();
+                }
+                assert_eq!(session.project().unwrap().volumes, original);
+            }
+        }
+    }
+
+    #[test]
+    fn restoration_follows_surviving_books_without_crossing_new_splits() {
+        let mut session = common::make_session(make_flat_work(7, 8), false).unwrap();
+        session
+            .set_physical_splits(books(&[&[1], &[2, 3], &[4, 5, 6, 7]]))
+            .unwrap();
+        set_excluded(&mut session, 4, true);
+        set_excluded(&mut session, 1, true);
+        reopen(&mut session);
+        set_excluded(&mut session, 4, false);
+        assert_eq!(
+            session.project().unwrap().volumes[1].node_ids,
+            [4, 5, 6, 7].map(NodeId)
+        );
+
+        set_excluded(&mut session, 4, true);
+        set_excluded(&mut session, 5, true);
+        session
+            .set_physical_splits(books(&[&[2, 3, 5], &[6, 7]]))
+            .unwrap();
+        reopen(&mut session);
+        set_excluded(&mut session, 4, false);
+        assert_eq!(
+            session.project().unwrap().volumes[0].node_ids,
+            [2, 3, 4, 5].map(NodeId)
+        );
+        assert_eq!(
+            session.project().unwrap().volumes[1].node_ids,
+            [6, 7].map(NodeId)
+        );
+    }
+
+    #[test]
+    fn excluded_heading_splits_and_merges_keep_their_book_after_reload() {
+        let mut work = make_flat_work(5, 8);
+        work.tree[2].blocks.extend([
+            Block::heading(2, vec![Inline::Text("Second scene".into())]),
+            Block::paragraph(vec![Inline::Text("Another paragraph.".into())]),
+        ]);
+        let mut session = common::make_session(work, false).unwrap();
+        session
+            .set_physical_splits(books(&[&[1, 2], &[3, 4, 5]]))
+            .unwrap();
+        set_excluded(&mut session, 3, true);
+        let created = session
+            .split_literary_at_heading(NodeId(3), 1)
+            .unwrap()
+            .created_node_id;
+        reopen(&mut session);
+        set_excluded(&mut session, created.0, false);
+        assert_eq!(
+            session.project().unwrap().volumes[1].node_ids,
+            [created, NodeId(4), NodeId(5)]
+        );
+        session.undo().unwrap();
+        session.merge_literary_with_previous(created).unwrap();
+        reopen(&mut session);
+        set_excluded(&mut session, 3, false);
+        assert_eq!(
+            session.project().unwrap().volumes[1].node_ids,
+            [3, 4, 5].map(NodeId)
+        );
+    }
+}
+
 #[test]
 fn auto_split_without_node_ids_keeps_manual_chapter_exclusions() {
     let mut session = common::make_session(make_flat_work(8, 4000), false).unwrap();

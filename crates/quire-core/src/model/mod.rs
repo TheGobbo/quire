@@ -242,6 +242,60 @@ impl ProjectSource {
     }
 }
 
+/// A deliberate exclusion remains distinct from a gap in a split plan. A surviving
+/// chapter identifies its book even if removing an earlier book renumbers the volumes.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub(crate) struct ChapterExclusions {
+    pub(crate) ids: BTreeSet<NodeId>,
+    pub(crate) anchors: BTreeMap<NodeId, NodeId>,
+}
+
+impl ChapterExclusions {
+    pub(crate) fn exclude(&mut self, id: NodeId, anchor: Option<NodeId>) {
+        self.ids.insert(id);
+        self.redirect_anchor(id, anchor);
+        if let Some(anchor) = anchor {
+            self.anchors.insert(id, anchor);
+        }
+    }
+
+    pub(crate) fn remove(&mut self, id: &NodeId) {
+        self.ids.remove(id);
+        self.anchors.remove(id);
+    }
+
+    pub(crate) fn redirect_anchor(&mut self, old: NodeId, replacement: Option<NodeId>) {
+        self.anchors.retain(|_, anchor| {
+            if *anchor == old {
+                let Some(new) = replacement else {
+                    return false;
+                };
+                *anchor = new;
+            }
+            true
+        });
+    }
+
+    pub(crate) fn prune(&mut self, project: &Project, nodes: &HashMap<NodeId, &LiteraryNode>) {
+        self.ids.retain(|id| {
+            nodes
+                .get(id)
+                .is_some_and(|n| n.children.is_empty() || !n.blocks.is_empty())
+        });
+        if self.ids.is_empty() {
+            self.anchors.clear();
+            return;
+        }
+        self.retain_unassigned(&project.included_leaf_set_with_map(nodes));
+    }
+
+    pub(crate) fn retain_unassigned(&mut self, assigned: &HashSet<NodeId>) {
+        self.ids.retain(|id| !assigned.contains(id));
+        self.anchors
+            .retain(|id, anchor| self.ids.contains(id) && assigned.contains(anchor));
+    }
+}
+
 /// Complete portable Quire project (literary tree or pre-typeset PDF + physical volumes + craft overrides).
 #[derive(Debug, Clone)]
 pub struct Project {
