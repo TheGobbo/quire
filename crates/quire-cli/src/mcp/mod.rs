@@ -24,6 +24,7 @@ use quire_core::model::QUIRE_VERSION;
 use quire_core::session::QuireSession;
 use quire_core::typeset::{FontAdmissionErrorCode, project_needs_cjk_fonts};
 
+use crate::bookshelf::ActiveBook;
 use crate::files::FileStore;
 use crate::host::{HostOpError, HostServices};
 
@@ -240,11 +241,6 @@ pub struct HttpContext {
     /// When `true` (`X-Quire-Skip-File-Output: 1`), `compile_book` skips copying compiled/source
     /// PDF bytes into `FileStore` on disk when the caller only needs diagnostics.
     pub skip_file_output: bool,
-}
-
-struct ActiveBook {
-    project_id: String,
-    book_key: String,
 }
 
 /// Headless MCP Server wrapping a single `QuireSession` command bus.

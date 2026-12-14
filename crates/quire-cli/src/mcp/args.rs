@@ -710,7 +710,7 @@ pub(super) struct FileOnlyMcpArgs {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct SaveToBookshelfMcpArgs {
-    /// Project slug (default: the open project's).
+    /// Open project's slug or a new slug.
     #[serde(default)]
     pub(super) project_id: Option<String>,
     /// Checkpoint label.

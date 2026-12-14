@@ -10,6 +10,7 @@ use quire_core::model::{
 };
 
 use crate::files::FileStore;
+use crate::host::HostServices;
 use crate::mcp::{HttpContext, McpServer};
 
 use super::{encode_base64, temp_mcp_host};
@@ -127,7 +128,7 @@ fn bookshelf_slug_reuse_cannot_redirect_an_open_book_or_a_listed_action() {
         assert_structured_error(&missing, "missing book")["code"],
         "bookshelf_changed"
     );
-    assert!(host.bookshelf().list().is_empty());
+    assert!(host.bookshelf().list().unwrap().is_empty());
 
     // Reuse the same slug, title and archive to exclude content- or timestamp-based identity.
     other
@@ -156,7 +157,7 @@ fn bookshelf_slug_reuse_cannot_redirect_an_open_book_or_a_listed_action() {
             );
         }
     }
-    let listed = host.bookshelf().list();
+    let listed = host.bookshelf().list().unwrap();
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].book_key, replacement["book_key"]);
     assert!(listed[0].checkpoints.is_empty());
@@ -172,6 +173,151 @@ fn bookshelf_slug_reuse_cannot_redirect_an_open_book_or_a_listed_action() {
 }
 
 #[test]
+fn a_named_save_can_only_create_a_book_or_update_the_open_book() {
+    let (tmp, host) = temp_mcp_host("bookshelf-named-save");
+    let mut owner = McpServer::with_host(host.clone(), false);
+    let mut other = McpServer::with_host(host.clone(), false);
+    for srv in [&mut owner, &mut other] {
+        srv.session
+            .load_project_archive(&sample_archive("Book"))
+            .unwrap();
+    }
+    let target = json!({"project_id":"book"});
+    let first = owner
+        .dispatch_tool("save_to_bookshelf", &target, None)
+        .unwrap();
+    let current = host.bookshelf().read_archive("book", None, None).unwrap();
+
+    let assert_occupied = |caller: &mut McpServer, expected_slug: &str| {
+        let failure = call(
+            caller,
+            "save_to_bookshelf",
+            json!({"project_id":"book", "label":"draft"}),
+            None,
+        );
+        assert_eq!(
+            assert_structured_error(&failure, "occupied slug")["code"],
+            "bookshelf_changed"
+        );
+        let copy = caller
+            .dispatch_tool("save_to_bookshelf", &json!({}), None)
+            .unwrap();
+        assert_ne!(copy["book_key"], first["book_key"]);
+        assert_eq!(copy["project_id"], expected_slug);
+    };
+    // Even identical bytes cannot bind a different session to a book by guessing its slug.
+    assert_occupied(&mut other, "book-2");
+    other
+        .session
+        .edit_block(NodeId(1), 0, "Different manuscript".into())
+        .unwrap();
+    other
+        .dispatch_tool(
+            "save_to_bookshelf",
+            &json!({"project_id":"named-copy"}),
+            None,
+        )
+        .unwrap();
+    assert_occupied(&mut other, "named-copy");
+    assert_eq!(
+        host.bookshelf().read_archive("book", None, None).unwrap(),
+        current
+    );
+    assert_eq!(
+        owner
+            .dispatch_tool("save_to_bookshelf", &target, None)
+            .unwrap()["checkpoints"],
+        json!([])
+    );
+
+    // A confirmation made before the attempted overwrite still targets the original book.
+    owner
+        .dispatch_tool(
+            "delete_from_bookshelf",
+            &json!({"project_id":"book", "book_key":first["book_key"]}),
+            None,
+        )
+        .unwrap();
+    let listed = host.bookshelf().list().unwrap();
+    assert_eq!(listed.len(), 2);
+    assert!(listed.iter().all(|book| book.book_key != first["book_key"]));
+    let _ = fs::remove_dir_all(tmp);
+}
+
+#[test]
+fn bookshelf_saves_preserve_other_sessions_edits_until_reopened() {
+    for independent_host in [true, false] {
+        let (tmp, host) = temp_mcp_host("bookshelf-version");
+        let mut writer = McpServer::with_host(host.clone(), false);
+        let other_host = if independent_host {
+            Arc::new(HostServices::with_data_root(tmp.clone()))
+        } else {
+            host.clone()
+        };
+        let mut other = McpServer::with_host(other_host, false);
+        writer
+            .session
+            .load_project_archive(&sample_archive("Book"))
+            .unwrap();
+        let selected = json!({"project_id":"book"});
+        writer
+            .dispatch_tool("save_to_bookshelf", &selected, None)
+            .unwrap();
+        other
+            .dispatch_tool("open_from_bookshelf", &selected, None)
+            .unwrap();
+
+        for (server, text) in [(&mut writer, "Saved edit"), (&mut other, "Local edit")] {
+            server
+                .session
+                .edit_block(NodeId(1), 0, text.into())
+                .unwrap();
+        }
+        let saved = writer
+            .dispatch_tool("save_to_bookshelf", &json!({}), None)
+            .unwrap();
+        let current = host.bookshelf().read_archive("book", None, None).unwrap();
+        for args in [json!({}), json!({"project_id":"book", "label":"draft"})] {
+            let failed = call(&mut other, "save_to_bookshelf", args, None);
+            assert_eq!(
+                host.bookshelf().read_archive("book", None, None).unwrap(),
+                current,
+                "a stale save overwrote the other session's edits"
+            );
+            assert_eq!(
+                assert_structured_error(&failed, "stale save")["code"],
+                "bookshelf_changed"
+            );
+        }
+        assert_eq!(
+            other.session.read_chapter(NodeId(1), 0, 1).unwrap().blocks[0].text,
+            "Local edit"
+        );
+        let listed = other
+            .dispatch_tool("list_bookshelf", &json!({}), None)
+            .unwrap();
+        assert_eq!(listed["projects"][0], saved);
+
+        // Restoring an older checkpoint intentionally replaces the current version.
+        let checkpoint = json!({"project_id":"book", "checkpoint": saved["checkpoints"][0]});
+        other
+            .dispatch_tool("open_from_bookshelf", &checkpoint, None)
+            .unwrap();
+        other
+            .dispatch_tool("save_to_bookshelf", &json!({}), None)
+            .unwrap();
+        writer
+            .dispatch_tool("open_from_bookshelf", &selected, None)
+            .unwrap();
+        assert_ne!(
+            writer.session.read_chapter(NodeId(1), 0, 1).unwrap().blocks[0].text,
+            "Saved edit"
+        );
+        let _ = fs::remove_dir_all(tmp);
+    }
+}
+
+#[test]
 fn pre_key_bookshelf_entries_keep_their_identity_on_first_save() {
     let (tmp, host) = temp_mcp_host("bookshelf-legacy");
     let mut srv = McpServer::with_host(host.clone(), false);
@@ -184,7 +330,7 @@ fn pre_key_bookshelf_entries_keep_their_identity_on_first_save() {
     entry.as_object_mut().unwrap().remove("book_key");
     let path = tmp.join("bookshelf/book/meta.json");
     fs::write(&path, serde_json::to_vec(&entry).unwrap()).unwrap();
-    let key = host.bookshelf().list().remove(0).book_key;
+    let key = host.bookshelf().list().unwrap().remove(0).book_key;
     assert!(!key.is_empty());
     let mut reader = McpServer::with_host(host.clone(), false);
     reader
@@ -198,7 +344,7 @@ fn pre_key_bookshelf_entries_keep_their_identity_on_first_save() {
         .dispatch_tool("save_to_bookshelf", &json!({}), None)
         .unwrap();
     assert_eq!(saved["book_key"], key);
-    assert_eq!(host.bookshelf().list()[0].book_key, key);
+    assert_eq!(host.bookshelf().list().unwrap()[0].book_key, key);
     let _ = fs::remove_dir_all(tmp);
 }
 

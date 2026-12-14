@@ -1136,7 +1136,7 @@
   "errors.pdfInvalid": "Impossible de lire ce PDF. Le fichier n'est pas un document PDF valide.",
   "errors.pdfEmpty": "Ce PDF ne contient aucune page.",
   "errors.noIllustrations": "Ce livre ne contient aucune illustration à exporter.",
-  "errors.bookshelfChanged": "Ce livre a été supprimé ou remplacé. Actualisez la bibliothèque. Pour garder vos modifications, enregistrez un fichier .quire.",
+  "errors.bookshelfChanged": "Ce livre a changé sur le disque. Enregistrez vos modifications dans un fichier .quire avant d’actualiser la bibliothèque.",
   "errors.assetNotFound": "Cette illustration est introuvable dans ce livre.",
   "errors.invalidImage": "Impossible de lire cette image. Choisissez un fichier PNG, JPEG, WebP, GIF ou SVG valide.",
   "errors.imageTooLarge": "Cette image dépasse la taille maximale de {size}.",

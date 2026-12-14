@@ -1,7 +1,6 @@
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::RwLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -36,25 +35,97 @@ pub struct BookshelfEntry {
     pub checkpoints: Vec<String>,
 }
 
+/// A session can replace only the revision of the same book it opened or last saved.
+pub struct ActiveBook {
+    pub project_id: String,
+    pub book_key: String,
+    revision: Option<ArchiveRevision>,
+}
+
+impl ActiveBook {
+    pub fn matches(&self, project_id: &str) -> bool {
+        project_id.eq_ignore_ascii_case(&self.project_id)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ArchiveRevision {
+    len: u64,
+    hash: [u8; 32],
+}
+
+impl ArchiveRevision {
+    fn of(bytes: &[u8]) -> Self {
+        Self {
+            len: bytes.len() as u64,
+            hash: sha256_bytes(bytes),
+        }
+    }
+
+    fn current(path: &Path) -> Result<Option<Self>, HostOpError> {
+        let read_error = |e| HostOpError::io(format!("read current bookshelf project: {e}"));
+        let file = match File::open(path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(read_error(e)),
+        };
+        Ok(Some(Self {
+            len: file.metadata().map_err(read_error)?.len(),
+            hash: stream_sha256_reader(file).map_err(read_error)?,
+        }))
+    }
+}
+
+struct ShelfArchive<'a> {
+    bytes: &'a [u8],
+    revision: ArchiveRevision,
+}
+
+impl<'a> ShelfArchive<'a> {
+    fn new(bytes: &'a [u8]) -> Self {
+        Self {
+            bytes,
+            revision: ArchiveRevision::of(bytes),
+        }
+    }
+}
+
 /// Persistent `.quire`-backed local Bookshelf bound to an injected root directory.
-/// Serializes mutating saves/deletes within a server process so concurrent same-title
-/// saves allocate distinct slugs without racing.
 pub struct BookshelfStore {
     root: PathBuf,
-    lock: RwLock<()>,
 }
 
 impl BookshelfStore {
     pub fn new(root: PathBuf) -> Self {
-        Self {
-            root,
-            lock: RwLock::new(()),
-        }
+        Self { root }
     }
 
-    pub fn list(&self) -> Vec<BookshelfEntry> {
-        let _guard = self.lock.read().unwrap_or_else(|e| e.into_inner());
-        list_bookshelf_in(&self.root)
+    // Use a fresh handle per operation. A stable file outside the project directories
+    // coordinates sessions and sibling serve/stdio processes even across delete and rename.
+    fn lock(&self, acquire: fn(&File) -> std::io::Result<()>) -> Result<File, HostOpError> {
+        let path = self.root.join(".bookshelf.lock");
+        let lock_error = |e| HostOpError::io(format!("lock bookshelf: {e}"));
+        fs::create_dir_all(&self.root).map_err(lock_error)?;
+        if let Ok(meta) = fs::symlink_metadata(&path)
+            && !meta.file_type().is_file()
+        {
+            return Err(HostOpError::io("invalid bookshelf lock file"));
+        }
+        let file = File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .or_else(|_| File::open(&path))
+            .map_err(lock_error)?;
+        acquire(&file).map_err(lock_error)?;
+        Ok(file)
+    }
+
+    pub fn list(&self) -> Result<Vec<BookshelfEntry>, HostOpError> {
+        let _guard = self.lock(File::lock_shared)?;
+        Ok(list_bookshelf_in(&self.root))
     }
 
     pub fn save(
@@ -62,8 +133,8 @@ impl BookshelfStore {
         session: &mut QuireSession,
         project_id: Option<&str>,
         label: Option<&str>,
-        book_key: Option<&str>,
-    ) -> Result<BookshelfEntry, HostOpError> {
+        active: Option<&ActiveBook>,
+    ) -> Result<(BookshelfEntry, ActiveBook), HostOpError> {
         // Export archive bytes BEFORE taking the store write lock so compression never blocks
         // concurrent bookshelf reads or other sessions' listings.
         let (source_kind, page_count, title, authors, volume_count, total_words) = {
@@ -86,12 +157,29 @@ impl BookshelfStore {
             .export_project_archive()
             .map_err(|e| HostOpError::invalid_input(format_error_chain(&e)))?;
 
-        let _guard = self.lock.write().unwrap_or_else(|e| e.into_inner());
+        let archive = ShelfArchive::new(&archive_bytes);
+        let _guard = self.lock(File::lock)?;
+        let expected = active.filter(|book| project_id.is_none_or(|id| book.matches(id)));
+        let pid = match (project_id, expected) {
+            (Some(id), _) => id.to_owned(),
+            (None, Some(book)) => book.project_id.clone(),
+            (None, None) => unique_bookshelf_slug(&self.root, &slugify_id(&title)),
+        };
+        // A named copy must never inherit an unrelated book's identity or pending deletes.
+        if expected.is_none()
+            && self
+                .root
+                .join(&pid)
+                .try_exists()
+                .map_err(|e| HostOpError::io(format!("check bookshelf project: {e}")))?
+        {
+            return Err(HostOpError::BookshelfChanged);
+        }
         let now_unix = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
-        commit_bookshelf_save_at(
+        let entry = commit_bookshelf_save_at(
             &self.root,
             source_kind,
             page_count,
@@ -99,12 +187,18 @@ impl BookshelfStore {
             authors,
             volume_count,
             total_words,
-            &archive_bytes,
-            project_id,
+            &archive,
+            pid,
             label,
             now_unix,
-            book_key,
-        )
+            expected,
+        )?;
+        let active = ActiveBook {
+            project_id: entry.project_id.clone(),
+            book_key: entry.book_key.clone(),
+            revision: Some(archive.revision),
+        };
+        Ok((entry, active))
     }
 
     pub fn open(
@@ -113,17 +207,32 @@ impl BookshelfStore {
         project_id: &str,
         checkpoint: Option<&str>,
         book_key: Option<&str>,
-    ) -> Result<(StructureReport, String), HostOpError> {
-        let (bytes, key) = {
-            let _guard = self.lock.read().unwrap_or_else(|e| e.into_inner());
+    ) -> Result<(StructureReport, ActiveBook), HostOpError> {
+        let (bytes, book_key, current) = {
+            let _guard = self.lock(File::lock_shared)?;
             let key = checked_book_key(&self.root, project_id, book_key)?;
             let bytes = read_bookshelf_archive_in(&self.root, project_id, checkpoint)?;
-            (bytes, key.ok_or(HostOpError::BookshelfChanged)?)
+            // A checkpoint restore may replace only the current copy observed on open.
+            let current = if checkpoint.is_some() {
+                ArchiveRevision::current(&self.root.join(project_id).join("current.quire"))?
+            } else {
+                None
+            };
+            (bytes, key.ok_or(HostOpError::BookshelfChanged)?, current)
+        };
+        let active = ActiveBook {
+            project_id: project_id.to_owned(),
+            book_key,
+            revision: if checkpoint.is_some() {
+                current
+            } else {
+                Some(ArchiveRevision::of(&bytes))
+            },
         };
         let report = session
             .load_project_archive(&bytes)
             .map_err(|e| HostOpError::invalid_input(format_error_chain(&e)))?;
-        Ok((report, key))
+        Ok((report, active))
     }
 
     /// Reads the raw `.quire` archive bytes for a saved bookshelf project (or checkpoint).
@@ -135,7 +244,7 @@ impl BookshelfStore {
         checkpoint: Option<&str>,
         book_key: Option<&str>,
     ) -> Result<Option<Vec<u8>>, HostOpError> {
-        let _guard = self.lock.read().unwrap_or_else(|e| e.into_inner());
+        let _guard = self.lock(File::lock_shared)?;
         if book_key.is_some() {
             checked_book_key(&self.root, project_id, book_key)?;
         }
@@ -151,7 +260,7 @@ impl BookshelfStore {
     ) -> Result<Option<Vec<u8>>, HostOpError> {
         validate_slug_id(project_id, "project_id")?;
         let file = {
-            let _guard = self.lock.read().unwrap_or_else(|e| e.into_inner());
+            let _guard = self.lock(File::lock_shared)?;
             if book_key.is_some() {
                 checked_book_key(&self.root, project_id, book_key)?;
             }
@@ -161,7 +270,7 @@ impl BookshelfStore {
     }
 
     pub fn delete(&self, project_id: &str, book_key: Option<&str>) -> Result<bool, HostOpError> {
-        let _guard = self.lock.write().unwrap_or_else(|e| e.into_inner());
+        let _guard = self.lock(File::lock)?;
         if book_key.is_some() {
             checked_book_key(&self.root, project_id, book_key)?;
         }
@@ -232,77 +341,36 @@ fn commit_bookshelf_save_at(
     authors: Vec<String>,
     volume_count: usize,
     total_words: usize,
-    archive_bytes: &[u8],
-    project_id: Option<&str>,
+    archive: &ShelfArchive<'_>,
+    pid: String,
     label: Option<&str>,
     now_unix: u64,
-    expected_key: Option<&str>,
+    expected: Option<&ActiveBook>,
 ) -> Result<BookshelfEntry, HostOpError> {
-    let pid = match project_id {
-        Some(raw) => raw.to_string(),
-        None => unique_bookshelf_slug(root, &slugify_id(&title)),
-    };
-
-    let book_key = match checked_book_key(root, &pid, expected_key)? {
+    let book_key = match checked_book_key(root, &pid, expected.map(|book| book.book_key.as_str()))?
+    {
         Some(key) => key,
         None => generate_opaque_token().map_err(HostOpError::io)?,
     };
     let proj_dir = root.join(&pid);
+    let current_path = proj_dir.join("current.quire");
+    let existing = ArchiveRevision::current(&current_path)?;
+    let unchanged = existing == Some(archive.revision);
+    if !unchanged && expected.is_some_and(|book| existing != book.revision) {
+        return Err(HostOpError::BookshelfChanged);
+    }
+
     let cp_dir = proj_dir.join("checkpoints");
     fs::create_dir_all(&cp_dir)
         .map_err(|e| HostOpError::io(format!("create bookshelf dir: {e}")))?;
-
-    let current_path = proj_dir.join("current.quire");
-    let existing_file = match File::open(&current_path) {
-        Ok(file) => Some(file),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => {
-            return Err(HostOpError::io(format!(
-                "read existing bookshelf project before checkpointing: {e}"
-            )));
-        }
-    };
-    let existing_len = match existing_file.as_ref() {
-        Some(file) => Some(
-            file.metadata()
-                .map_err(|e| {
-                    HostOpError::io(format!(
-                        "read existing bookshelf project before checkpointing: {e}"
-                    ))
-                })?
-                .len(),
-        ),
-        None => None,
-    };
-    let mut existing_hash: Option<[u8; 32]> = None;
-    let mut archive_hash: Option<[u8; 32]> = None;
-    let unchanged = match (existing_file, existing_len) {
-        (Some(file), Some(len)) if len == archive_bytes.len() as u64 => {
-            let hash = stream_sha256_reader(file).map_err(|e| {
-                HostOpError::io(format!(
-                    "read existing bookshelf project before checkpointing: {e}"
-                ))
-            })?;
-            existing_hash = Some(hash);
-            let new_hash = *archive_hash.get_or_insert_with(|| sha256_bytes(archive_bytes));
-            hash == new_hash
-        }
-        _ => false,
-    };
     let explicit_tag = label.and_then(sanitize_checkpoint_tag);
     let mut wrote_checkpoint = false;
 
     // Before overwriting `current.quire`, preserve any unsnapshotted prior revision in a rolling
     // `auto` checkpoint so untagged saves before a tagged or subsequent save are never lost.
-    if let Some(prev_len) = existing_len
+    if let Some(previous) = existing
         && !unchanged
-        && !latest_checkpoint_matches_file(
-            &cp_dir,
-            &current_path,
-            prev_len,
-            &mut existing_hash,
-            None,
-        )
+        && !latest_checkpoint_matches(&cp_dir, previous, None)
     {
         let cp_name = unique_checkpoint_name(&cp_dir, now_unix, "auto");
         atomic_copy_file(&current_path, &cp_dir.join(&cp_name))?;
@@ -310,16 +378,16 @@ fn commit_bookshelf_save_at(
     }
 
     if !unchanged {
-        atomic_write(&current_path, archive_bytes)?;
+        atomic_write(&current_path, archive.bytes)?;
     }
 
     // A tagged save always snapshots the bytes being saved right now under that tag, avoiding
     // duplicate back-to-back writes when the latest checkpoint already holds the same bytes and tag.
     if let Some(cp_tag) = explicit_tag.as_deref()
-        && !latest_checkpoint_matches_bytes(&cp_dir, archive_bytes, &mut archive_hash, Some(cp_tag))
+        && !latest_checkpoint_matches(&cp_dir, archive.revision, Some(cp_tag))
     {
         let cp_name = unique_checkpoint_name(&cp_dir, now_unix, cp_tag);
-        atomic_write(&cp_dir.join(&cp_name), archive_bytes)?;
+        atomic_write(&cp_dir.join(&cp_name), archive.bytes)?;
         wrote_checkpoint = true;
     }
 
@@ -338,7 +406,7 @@ fn commit_bookshelf_save_at(
         volume_count,
         total_words,
         saved_at_unix: now_unix,
-        archive_bytes: archive_bytes.len(),
+        archive_bytes: archive.bytes.len(),
         checkpoints,
     };
 
@@ -570,70 +638,22 @@ fn stream_sha256_reader(mut reader: impl Read) -> std::io::Result<[u8; 32]> {
     Ok(hasher.finalize())
 }
 
-fn stream_sha256_path(path: &Path) -> std::io::Result<[u8; 32]> {
-    stream_sha256_reader(File::open(path)?)
-}
-
-fn latest_checkpoint_matches_file(
+fn latest_checkpoint_matches(
     cp_dir: &Path,
-    file_path: &Path,
-    expected_len: u64,
-    cached_hash: &mut Option<[u8; 32]>,
+    expected: ArchiveRevision,
     expected_tag: Option<&str>,
 ) -> bool {
     let Some(latest) = list_checkpoints(cp_dir).into_iter().next() else {
         return false;
     };
-    if !expected_tag.is_none_or(|tag| checkpoint_has_tag(&latest, tag)) {
+    if expected_tag.is_some_and(|tag| !checkpoint_has_tag(&latest, tag)) {
         return false;
     }
-    let latest_path = cp_dir.join(latest);
-    let Ok(meta) = fs::metadata(&latest_path) else {
+    let Ok(file) = File::open(cp_dir.join(latest)) else {
         return false;
     };
-    if meta.len() != expected_len {
-        return false;
-    }
-    let Ok(latest_hash) = stream_sha256_path(&latest_path) else {
-        return false;
-    };
-    let expected_hash = match *cached_hash {
-        Some(h) => h,
-        None => {
-            let Ok(h) = stream_sha256_path(file_path) else {
-                return false;
-            };
-            *cached_hash = Some(h);
-            h
-        }
-    };
-    latest_hash == expected_hash
-}
-
-fn latest_checkpoint_matches_bytes(
-    cp_dir: &Path,
-    bytes: &[u8],
-    cached_hash: &mut Option<[u8; 32]>,
-    expected_tag: Option<&str>,
-) -> bool {
-    let Some(latest) = list_checkpoints(cp_dir).into_iter().next() else {
-        return false;
-    };
-    if !expected_tag.is_none_or(|tag| checkpoint_has_tag(&latest, tag)) {
-        return false;
-    }
-    let latest_path = cp_dir.join(latest);
-    let Ok(meta) = fs::metadata(&latest_path) else {
-        return false;
-    };
-    if meta.len() != bytes.len() as u64 {
-        return false;
-    }
-    let Ok(latest_hash) = stream_sha256_path(&latest_path) else {
-        return false;
-    };
-    let expected_hash = *cached_hash.get_or_insert_with(|| sha256_bytes(bytes));
-    latest_hash == expected_hash
+    file.metadata().is_ok_and(|meta| meta.len() == expected.len)
+        && stream_sha256_reader(file).is_ok_and(|hash| hash == expected.hash)
 }
 
 fn validate_slug_id(id: &str, field: &str) -> Result<(), HostOpError> {
@@ -722,12 +742,14 @@ mod tests {
         let store = BookshelfStore::new(tmp.clone());
 
         let mut s1 = sample_session();
-        let first = store.save(&mut s1, Some("lotm-bind"), None, None).unwrap();
+        let (first, active) = store.save(&mut s1, Some("lotm-bind"), None, None).unwrap();
         assert_eq!(first.project_id, "lotm-bind");
         assert!(first.checkpoints.is_empty());
 
         // Saving identical bytes again must NOT create a duplicate checkpoint.
-        let dup = store.save(&mut s1, Some("lotm-bind"), None, None).unwrap();
+        let (dup, active) = store
+            .save(&mut s1, Some("lotm-bind"), None, Some(&active))
+            .unwrap();
         assert!(
             dup.checkpoints.is_empty(),
             "identical re-save must not spawn redundant checkpoints"
@@ -737,8 +759,13 @@ mod tests {
         // as an `auto` checkpoint and the new revised state is snapshotted under `after-edit`.
         s1.edit_block(NodeId(1), 0, "Revised craft copy.".into())
             .unwrap();
-        let second = store
-            .save(&mut s1, Some("lotm-bind"), Some("after-edit"), None)
+        let (second, active) = store
+            .save(
+                &mut s1,
+                Some("lotm-bind"),
+                Some("after-edit"),
+                Some(&active),
+            )
             .unwrap();
         assert_eq!(second.checkpoints.len(), 2);
         assert!(
@@ -754,8 +781,8 @@ mod tests {
 
         // Explicitly tagging an unchanged project still records a named checkpoint,
         // and repeating the exact same tag on unchanged bytes does not flood history.
-        let tagged_same = store
-            .save(&mut s1, Some("lotm-bind"), Some("pre-print"), None)
+        let (tagged_same, active) = store
+            .save(&mut s1, Some("lotm-bind"), Some("pre-print"), Some(&active))
             .unwrap();
         assert_eq!(tagged_same.checkpoints.len(), 3);
         assert!(
@@ -766,8 +793,8 @@ mod tests {
             "explicit tag on unchanged bytes should create a checkpoint: {:?}",
             tagged_same.checkpoints
         );
-        let tagged_repeat = store
-            .save(&mut s1, Some("lotm-bind"), Some("pre-print"), None)
+        let (tagged_repeat, _) = store
+            .save(&mut s1, Some("lotm-bind"), Some("pre-print"), Some(&active))
             .unwrap();
         assert_eq!(
             tagged_repeat.checkpoints.len(),
@@ -775,7 +802,7 @@ mod tests {
             "repeating the exact same tag on unchanged bytes must not push out older checkpoints"
         );
 
-        let listed = store.list();
+        let listed = store.list().unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].project_id, "lotm-bind");
 
@@ -807,8 +834,68 @@ mod tests {
         );
 
         assert!(store.delete("lotm-bind", None).unwrap());
-        assert!(store.list().is_empty());
+        assert!(store.list().unwrap().is_empty());
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn independent_stores_allow_one_writer_per_revision() {
+        let tmp = std::env::temp_dir().join(format!("quire-bookshelf-race-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let store = BookshelfStore::new(tmp.clone());
+        store
+            .save(&mut sample_session(), Some("book"), None, None)
+            .unwrap();
+        let sessions = ["Left", "Right"].map(|text| {
+            let shelf = BookshelfStore::new(tmp.clone());
+            let mut session = QuireSession::new();
+            let (_, active) = shelf.open(&mut session, "book", None, None).unwrap();
+            session.edit_block(NodeId(1), 0, text.into()).unwrap();
+            (shelf, session, active)
+        });
+
+        let ready = &std::sync::Barrier::new(2);
+        let results = std::thread::scope(|scope| {
+            let writes = sessions.map(|(shelf, mut session, active)| {
+                scope.spawn(move || {
+                    ready.wait();
+                    shelf
+                        .save(&mut session, Some("book"), None, Some(&active))
+                        .map(|_| ())
+                })
+            });
+            writes.map(|write| write.join().unwrap())
+        });
+        assert!(results.contains(&Ok(())), "{results:?}");
+        assert!(
+            results.contains(&Err(HostOpError::BookshelfChanged)),
+            "{results:?}"
+        );
+        assert_eq!(store.list().unwrap()[0].checkpoints.len(), 1);
+        let _ = fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn a_checkpoint_can_recover_a_missing_current_file() {
+        let tmp =
+            std::env::temp_dir().join(format!("quire-bookshelf-recover-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let store = BookshelfStore::new(tmp.clone());
+        let (entry, _) = store
+            .save(&mut sample_session(), Some("book"), Some("backup"), None)
+            .unwrap();
+        let path = tmp.join("book/current.quire");
+        let original = fs::read(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        let mut session = QuireSession::new();
+        let (_, active) = store
+            .open(&mut session, "book", Some(&entry.checkpoints[0]), None)
+            .unwrap();
+        store
+            .save(&mut session, Some("book"), None, Some(&active))
+            .unwrap();
+        assert_eq!(fs::read(&path).unwrap(), original);
+        let _ = fs::remove_dir_all(tmp);
     }
 
     #[test]
@@ -865,8 +952,8 @@ mod tests {
             Vec::new(),
             1,
             0,
-            &latest_bytes,
-            Some("book"),
+            &ShelfArchive::new(&latest_bytes),
+            "book".into(),
             Some("pre-print"),
             sec,
             None,
@@ -907,8 +994,8 @@ mod tests {
                     Vec::new(),
                     1,
                     rev,
-                    payload.as_bytes(),
-                    Some("rapid-book"),
+                    &ShelfArchive::new(payload.as_bytes()),
+                    "rapid-book".into(),
                     None,
                     sec,
                     None,
@@ -975,8 +1062,8 @@ mod tests {
                     Vec::new(),
                     1,
                     10,
-                    payload.as_bytes(),
-                    Some("labeled-book"),
+                    &ShelfArchive::new(payload.as_bytes()),
+                    "labeled-book".into(),
                     Some(label),
                     sec,
                     None,
@@ -1025,8 +1112,8 @@ mod tests {
             Vec::new(),
             1,
             10,
-            b"V10",
-            Some("labeled-book"),
+            &ShelfArchive::new(b"V10"),
+            "labeled-book".into(),
             Some("final"),
             sec,
             None,
@@ -1070,7 +1157,7 @@ mod tests {
                 },
             )
             .unwrap();
-        let s1 = store
+        let (s1, active) = store
             .save(&mut session, Some("qa-book"), None, None)
             .unwrap();
         assert!(s1.checkpoints.is_empty());
@@ -1086,8 +1173,13 @@ mod tests {
                 },
             )
             .unwrap();
-        let s2 = store
-            .save(&mut session, Some("qa-book"), Some("before-nudge"), None)
+        let (s2, active) = store
+            .save(
+                &mut session,
+                Some("qa-book"),
+                Some("before-nudge"),
+                Some(&active),
+            )
             .unwrap();
         assert_eq!(s2.checkpoints.len(), 2);
         assert!(checkpoint_has_tag(&s2.checkpoints[0], "before-nudge"));
@@ -1105,9 +1197,7 @@ mod tests {
                 },
             )
             .unwrap();
-        let s3 = store
-            .save(&mut session, Some("qa-book"), None, None)
-            .unwrap();
+        let (s3, _) = store.save(&mut session, None, None, Some(&active)).unwrap();
         assert_eq!(s3.checkpoints, s2.checkpoints);
 
         // 4. Restoring `before-nudge` opens 12pt, restoring `auto` opens 10pt, and opening
@@ -1198,8 +1288,8 @@ mod tests {
             Vec::new(),
             1,
             10,
-            b"V1",
-            Some("tag-book"),
+            &ShelfArchive::new(b"V1"),
+            "tag-book".into(),
             Some("   "),
             sec,
             None,
@@ -1216,8 +1306,8 @@ mod tests {
             Vec::new(),
             1,
             10,
-            b"V2",
-            Some("tag-book"),
+            &ShelfArchive::new(b"V2"),
+            "tag-book".into(),
             Some(" \t "),
             sec,
             None,
@@ -1234,8 +1324,8 @@ mod tests {
             Vec::new(),
             1,
             10,
-            b"V3",
-            Some("tag-book"),
+            &ShelfArchive::new(b"V3"),
+            "tag-book".into(),
             Some("日本語"),
             sec,
             None,
@@ -1344,7 +1434,7 @@ mod tests {
         let v1 = vec![b'A'; 128 * 1024];
         let mut v2 = v1.clone();
         v2[65_537] = b'B'; // Identical length, single byte flipped past first 64 KiB chunk.
-        let v3 = vec![b'C'; 96 * 1024]; // Different length fast-path.
+        let v3 = vec![b'C'; 96 * 1024]; // Different length.
 
         let e1 = commit_bookshelf_save_at(
             &root,
@@ -1354,8 +1444,8 @@ mod tests {
             vec![],
             1,
             100,
-            &v1,
-            Some("dedup-book"),
+            &ShelfArchive::new(&v1),
+            "dedup-book".into(),
             None,
             1_700_000_001,
             None,
@@ -1372,8 +1462,8 @@ mod tests {
             vec![],
             1,
             100,
-            &v1,
-            Some("dedup-book"),
+            &ShelfArchive::new(&v1),
+            "dedup-book".into(),
             None,
             1_700_000_002,
             None,
@@ -1390,8 +1480,8 @@ mod tests {
             vec![],
             1,
             100,
-            &v2,
-            Some("dedup-book"),
+            &ShelfArchive::new(&v2),
+            "dedup-book".into(),
             None,
             1_700_000_003,
             None,
@@ -1407,7 +1497,7 @@ mod tests {
             v1
         );
 
-        // Different length must fast-path detect the diff, checkpoint v2, and write v3.
+        // Different length must detect the diff, checkpoint v2, and write v3.
         let e3 = commit_bookshelf_save_at(
             &root,
             SourceKind::Epub,
@@ -1416,8 +1506,8 @@ mod tests {
             vec![],
             1,
             100,
-            &v3,
-            Some("dedup-book"),
+            &ShelfArchive::new(&v3),
+            "dedup-book".into(),
             None,
             1_700_000_004,
             None,
