@@ -10,12 +10,17 @@ use quire_core::model::{MM_TO_PT, PageDirection};
 
 /// Builds a minimal synthetic multi-page PDF of given trim size (`w_mm x h_mm`).
 fn synthetic_pdf(page_count: usize, w_mm: f64, h_mm: f64) -> Vec<u8> {
+    synthetic_pdf_with_sizes(page_count, |_| (w_mm, h_mm))
+}
+
+fn synthetic_pdf_with_sizes(page_count: usize, size: impl Fn(usize) -> (f64, f64)) -> Vec<u8> {
     let mut doc = Document::with_version("1.5");
     let pages_id = doc.new_object_id();
-    let w = (w_mm * MM_TO_PT) as f32;
-    let h = (h_mm * MM_TO_PT) as f32;
     let mut kids = Vec::with_capacity(page_count);
     for idx in 0..page_count {
+        let (w_mm, h_mm) = size(idx);
+        let w = (w_mm * MM_TO_PT) as f32;
+        let h = (h_mm * MM_TO_PT) as f32;
         let content = format!("q 0 0 0 rg 10 10 20 20 re f Q % page {}", idx + 1);
         let content_id = doc.add_object(Object::Stream(Stream::new(
             Dictionary::new(),
@@ -1249,6 +1254,99 @@ fn quarto_octavo_pdf_rendering_portrait_duplex_sewing_custom_sigs_and_per_sig_ex
         "Fit mode must not emit Original-mode scale warnings: {:?}",
         o_imp.warnings
     );
+}
+
+#[test]
+fn sewing_fit_is_shared_by_settings_preview_diagnostics_and_reprints() {
+    use quire_core::diagnostics::{StructuredWarning, WarningCode};
+    use quire_core::session::{ImpositionPatch, QuireSession, SewingMarksPatch};
+    // Two near-boundary heights change the fit decision if rounded to tenths of
+    // a millimetre. A mixed-size book keeps the same marks on its shorter sample.
+    for (height, first_sheet_height, stations, outcomes) in [
+        (210., 210., 9, &[(20., true), (25., false), (20., true)][..]),
+        (91.66, 91.66, 4, &[(20., false)]),
+        (112.245, 112.245, 5, &[(20., true)]),
+        (25., 210., 5, &[(0., false)]),
+        (210., 25., 5, &[(0., true)]),
+    ] {
+        let mut session = QuireSession::new();
+        let source = synthetic_pdf_with_sizes(56, |i| {
+            (148., if i < 4 { first_sheet_height } else { height })
+        });
+        let info = session
+            .import_pdf(Some("folio.pdf"), source)
+            .unwrap()
+            .pdf_source
+            .unwrap();
+        let query = ImpositionPreviewQuery {
+            logical_pages: Some(info.page_count),
+            source_page_w_mm: Some(info.page_width_mm),
+            source_page_h_mm: Some(info.page_height_mm),
+            ..Default::default()
+        };
+        let warned = |warnings: &[StructuredWarning]| {
+            warnings
+                .iter()
+                .filter(|w| w.code == WarningCode::SewingMarksSuppressed)
+                .count()
+        };
+        for &(width, fits) in outcomes {
+            let settings = session
+                .set_imposition(
+                    1,
+                    ImpositionPatch {
+                        custom_signatures: Some(Some(vec![4, 3, 3, 4])),
+                        sewing_marks: Some(SewingMarksPatch {
+                            mode: Some(SewingMarksMode::SpineOutside),
+                            stations: Some(stations),
+                            margin_mm: Some(15.),
+                            tape_width_mm: Some(width),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let preview = preview_imposition(&settings.imposition, &query).unwrap();
+            let diagnostics = session.compile_and_inspect(1).unwrap();
+            let imposed = session.impose_volume(1).unwrap();
+            let reprint = session.impose_volume_signature(1, Some(2)).unwrap();
+            for warnings in [
+                &settings.structured_warnings,
+                &preview.structured_warnings,
+                &diagnostics.structured_warnings,
+                &imposed.structured_warnings,
+                &reprint.structured_warnings,
+            ] {
+                assert_eq!(warned(warnings), usize::from(!fits), "{warnings:?}");
+            }
+            assert_eq!(settings.imposition_summary.sewing_layout.is_some(), fits);
+            let expected_holes = if !fits {
+                0
+            } else if width > 0. {
+                stations * 2 - 2
+            } else {
+                stations
+            };
+            assert_eq!(preview.sheet.marks.sewing_dots.len(), expected_holes);
+            let sample = session.export_test_print_pdf(1, None, 1, true).unwrap();
+            for bytes in [&imposed.pdf_bytes, &reprint.pdf_bytes, &sample] {
+                let doc = Document::load_mem(bytes).unwrap();
+                let ops = decode_page_ops(&doc, 1);
+                let holes: Vec<f64> = ops
+                    .lines()
+                    .filter(|l| l.contains(" cm 0.3 w "))
+                    .map(|l| {
+                        l.split_whitespace().nth(6).unwrap().parse::<f64>().unwrap() / MM_TO_PT
+                    })
+                    .collect();
+                assert_eq!(holes.len(), expected_holes);
+                for (y, dot) in holes.iter().zip(&preview.sheet.marks.sewing_dots) {
+                    assert!((y - dot.y - dot.h * 0.5).abs() < 0.001);
+                }
+            }
+        }
+    }
 }
 
 #[test]

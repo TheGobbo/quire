@@ -3,6 +3,7 @@ pub mod fold;
 pub mod geometry;
 pub mod plan;
 pub mod render;
+mod sewing;
 
 pub(crate) use crate::model::MM_TO_PT;
 
@@ -39,6 +40,7 @@ pub(crate) use plan::{imposition_plan_structured_warnings, parse_page_range_stru
 pub use render::{
     ImposedResult, impose_folio_pdf, impose_loaded_pdf_with_options, impose_pdf_with_options,
 };
+pub use sewing::SewingLayout;
 
 #[cfg(test)]
 mod tests {

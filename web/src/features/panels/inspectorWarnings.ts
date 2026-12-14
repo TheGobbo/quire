@@ -142,6 +142,19 @@ export function warningActionsFor(
         ],
       };
     }
+    case 'sewing_marks_suppressed':
+      return {
+        text: formatStructuredWarning(warn, i18n),
+        actions: [
+          {
+            label: t('impose.sewingMarks'),
+            tab: 'impose',
+            selector: '[data-testid="input-sewing-stations"]',
+            beaconLabel: t('impose.sewingMarks'),
+            openImposeOptions: true,
+          },
+        ],
+      };
     case 'creep_excessive':
       return {
         text: formatStructuredWarning(warn, i18n),
@@ -333,6 +346,7 @@ export function collectCountedEngineWarnings(
  */
 const SHEET_IMPOSITION_ONLY_WARNING_CODES: Record<WarningCode, boolean> = {
   trim_marks_suppressed: true,
+  sewing_marks_suppressed: true,
   pages_scaled_down: true,
   inner_gutter_narrow: false,
   outer_margins_narrow: false,

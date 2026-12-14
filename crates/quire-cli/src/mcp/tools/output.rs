@@ -11,6 +11,7 @@ use quire_core::command::{
     PreviewChapterArgs, PreviewImpositionArgs, SetImpositionArgs, SetTypographyArgs,
     default_volume_id,
 };
+use quire_core::diagnostics::StructuredWarning;
 use quire_core::export::{
     ExportManuscriptArgs, ExportManuscriptFormat, ExportScope, MAX_PRESET_JSON_BYTES,
 };
@@ -29,6 +30,10 @@ use crate::mcp::args::{
 use crate::mcp::io::{ensure_parent_dir, resolve_output_path, trim_size_slug, write_output_file};
 use crate::mcp::validate::parse_args;
 use crate::mcp::{HttpContext, McpServer, McpToolError, to_json};
+
+fn warning_messages(warnings: &[StructuredWarning]) -> Vec<&str> {
+    warnings.iter().map(|w| w.message.as_str()).collect()
+}
 
 impl McpServer {
     pub(super) fn tool_set_typography(&mut self, args: &Value) -> Result<Value, McpToolError> {
@@ -456,6 +461,7 @@ impl McpServer {
             CoreOutput::ImposedSignaturesZip {
                 zip_bytes,
                 signature_count,
+                structured_warnings,
             } => {
                 if let Some(path) = output_path {
                     write_output_file(path, &zip_bytes)?;
@@ -473,7 +479,9 @@ impl McpServer {
                 let mut out = json!({
                     "download_url": download_url,
                     "bytes": zip_bytes.len(),
-                    "signature_count": signature_count
+                    "signature_count": signature_count,
+                    "warnings": warning_messages(&structured_warnings),
+                    "structured_warnings": structured_warnings
                 });
                 if http_ctx.is_none()
                     && let Some(obj) = out.as_object_mut()
@@ -542,7 +550,7 @@ impl McpServer {
         let _font_guard = host
             .assets()
             .begin_compile_guard(&self.session, Some(volume_id), &[]);
-        let pdf_bytes =
+        let (pdf_bytes, structured_warnings) =
             match self
                 .session
                 .execute(CoreCommand::ExportTestPrint(ExportTestPrintArgs {
@@ -551,7 +559,10 @@ impl McpServer {
                     page: parsed.page,
                     imposed_sheet,
                 }))? {
-                CoreOutput::TestPrintPdf { pdf_bytes } => pdf_bytes,
+                CoreOutput::TestPrintPdf {
+                    pdf_bytes,
+                    structured_warnings,
+                } => (pdf_bytes, structured_warnings),
                 _ => unreachable!(),
             };
         if let Some(path) = output_path {
@@ -574,7 +585,9 @@ impl McpServer {
         let mut out = json!({
             "download_url": download_url,
             "bytes": pdf_bytes.len(),
-            "imposed_sheet": imposed_sheet
+            "imposed_sheet": imposed_sheet,
+            "warnings": warning_messages(&structured_warnings),
+            "structured_warnings": structured_warnings
         });
         if http_ctx.is_none()
             && let Some(obj) = out.as_object_mut()

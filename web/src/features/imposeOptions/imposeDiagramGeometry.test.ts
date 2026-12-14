@@ -201,7 +201,7 @@ describe('Impose schematic diagram geometry invariants', () => {
             trim_marks: true,
             spine_bounds_marks: true,
             collation_marks: true,
-            sewing_marks: { mode, stations: 5, margin_mm: 15, tape_width_mm: 10, style: 'crosshair' },
+            sewing_marks: { mode, stations: 5, margin_mm: 10, tape_width_mm: 10, style: 'crosshair' },
           });
           // Signature-centre sewing prints on whichever side holds the centrefold.
           const front = coreSheet(imp);
@@ -369,20 +369,79 @@ describe('Impose schematic diagram geometry invariants', () => {
     expect(yPos.dy).toBeLessThan(0);
   });
 
+  it.each([
+    { margin_mm: 40, tape_width_mm: 12, centres: [40, 50, 60], holes: [40, 44, 56, 60] },
+    { margin_mm: 20, tape_width_mm: 18, centres: [20, 40, 60, 80], holes: [20, 31, 49, 51, 69, 80] },
+    { margin_mm: 10, tape_width_mm: 0, centres: [10, 50, 90], holes: [10, 50, 90] },
+    { margin_mm: 10, tape_width_mm: 12, centres: [10, 90], holes: [10, 90] },
+  ])('matches the printed holes at $margin_mm mm inset and $tape_width_mm mm tape', ({
+    margin_mm, tape_width_mm, centres, holes,
+  }) => {
+    const sewing = {
+      mode: 'spine_outside' as const,
+      style: 'crosshair' as const,
+      stations: centres.length,
+      margin_mm,
+      tape_width_mm,
+    };
+    const imp = baseImp({ sewing_marks: sewing });
+    const { sheet, summary } = corePreview(imp, { source_page_w_mm: 70, source_page_h_mm: 100 });
+    expect(summary.sewing_layout).toEqual({
+      spine_height_mm: 100,
+      station_centres_mm: centres,
+      tape_width_mm: centres.length === 2 ? 0 : tape_width_mm,
+    });
+    const tail = sheet.cells[0].y;
+    const g = computeSheetDiagramGeo(imp, sheet, DESKTOP_BOX, specs);
+    const drawn = computeSchematicSewingStations(sheet.marks, sewing, g, specs);
+    expect(drawn.stations).toHaveLength(holes.length);
+    for (const [i, offset] of holes.entries()) {
+      const dot = sheet.marks.sewing_dots[i];
+      expect(dot.y + dot.h / 2).toBeCloseTo(tail + offset);
+      expect(sheet.marks.sewing_lines[i].y1).toBeCloseTo(tail + offset);
+      expect(drawn.stations[i].y).toBeCloseTo(g.printY(tail + offset));
+    }
+  });
+
+  it.each([
+    { margin_mm: bounds.sewing_margin_mm.max, tape_width_mm: 0 },
+    { margin_mm: bounds.sewing_margin_mm.min, tape_width_mm: bounds.sewing_tape_width_mm.max },
+  ])('warns and omits impossible marks at $margin_mm mm inset and $tape_width_mm mm tape', (values) => {
+    const sewing = {
+      mode: 'all_folios' as const,
+      style: 'crosshair' as const,
+      stations: bounds.sewing_stations.max,
+      ...values,
+    };
+    const imp = baseImp({ format: 'sextodecimo', sewing_marks: sewing });
+    const { sheet, summary, structured_warnings } = corePreview(imp);
+    expect(summary.sewing_layout ?? null).toBeNull();
+    expect(structured_warnings).toContainEqual(expect.objectContaining({
+      code: 'sewing_marks_suppressed',
+      detail: { kind: 'sewing_marks_suppressed' },
+      informational: false,
+    }));
+    expect(sheet.marks.sewing_lines).toHaveLength(0);
+    expect(sheet.marks.sewing_dots).toHaveLength(0);
+    const g = computeSheetDiagramGeo(imp, sheet, PHONE_BOX, specs);
+    expect(computeSchematicSewingStations(sheet.marks, sewing, g, specs).stations).toHaveLength(0);
+  });
+
   it('keeps adjacent tape pairs in order even when the preferred spacing exceeds the page row', () => {
     for (const format of FORMATS) {
       const sewing = {
         mode: 'all_folios' as const,
         style: 'crosshair' as const,
         stations: bounds.sewing_stations.max,
-        margin_mm: bounds.sewing_margin_mm.max,
+        margin_mm: 12,
         tape_width_mm: 1,
       };
       const imp = baseImp({ format, sewing_marks: sewing });
       const model = coreSheet(imp);
       const g = computeSheetDiagramGeo(imp, model, { w: 280, h: 110 }, specs);
       const drawn = computeSchematicSewingStations(model.marks, sewing, g, specs);
-      expect(drawn.stations.length).toBeGreaterThan(0);
+      expect(drawn.stations.length, format).toBeGreaterThan(0);
+      expect(drawn.tapeFloored, format).toBe(true);
       for (let i = 1; i < drawn.stations.length; i++) {
         const a = drawn.stations[i - 1];
         const b = drawn.stations[i];

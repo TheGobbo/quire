@@ -11,8 +11,9 @@ use crate::images::{
     collect_source_captions, inspect_image_with_occurrences, inspect_layout_artwork,
 };
 use crate::impose::{
-    ImpositionSpec, SignaturePlan, creep_excessive_structured_warning,
-    imposition_plan_structured_warnings, parse_page_range_structured, plan_signatures_for_document,
+    ImpositionSpec, SewingLayout, SewingMarksMode, SignaturePlan, compute_imposition_summary,
+    creep_excessive_structured_warning, imposition_plan_structured_warnings,
+    parse_page_range_structured, plan_signatures_for_document,
     sheet_orientation_mismatch_structured_warning,
 };
 use crate::model::{
@@ -118,6 +119,7 @@ fn is_imposition_dependent_warning(code: WarningCode) -> bool {
             | WarningCode::SpineThick
             | WarningCode::InnerGutterNarrow
             | WarningCode::CreepExcessive
+            | WarningCode::SewingMarksSuppressed
     )
 }
 
@@ -232,6 +234,24 @@ fn collect_imposition_structured_warnings(
         orientation_source.0,
         orientation_source.1,
     ));
+    if imposition.sewing_marks.mode != SewingMarksMode::None {
+        let summary = compute_imposition_summary(
+            imposition,
+            orientation_source.0,
+            orientation_source.1,
+            paper_caliper_mm,
+            signature_plan
+                .sheets_per_sig
+                .iter()
+                .copied()
+                .max()
+                .unwrap_or(1),
+        );
+        out.extend(SewingLayout::warning(
+            &imposition.sewing_marks,
+            summary.sewing_layout.as_ref(),
+        ));
+    }
     if estimated_spine_mm > crate::policy::SPINE_THICKNESS_WARNING_MM {
         out.push(StructuredWarning::spine_thick(
             estimated_spine_mm,

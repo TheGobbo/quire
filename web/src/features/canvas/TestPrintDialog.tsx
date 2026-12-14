@@ -51,6 +51,7 @@ export function TestPrintDialog({
 
   if (!volumeSettings) return null;
   const { imposition, layout } = volumeSettings;
+  const sewingOmitted = volumeSettings.structured_warnings?.some((w) => w.code === 'sewing_marks_suppressed');
   // Imported PDFs keep each source page's own size, including mixed-size documents.
   const pageSize = isPdfProject ? null : printSize(i18n, layout);
   const description = t('canvas.testPrintDesc', { page: activePage });
@@ -113,8 +114,7 @@ export function TestPrintDialog({
         )}
         {isBlankActive && (
           <p
-            className={`${studioStyles.optHint} ${styles.testPrintCardHint}`}
-            style={{ color: 'var(--q-warn)' }}
+            className={`${studioStyles.optHint} ${styles.testPrintCardHint} ${studioStyles.optHintWarn}`}
             data-testid="test-print-blank-note"
           >
             {t('canvas.testPrintBlankNote', { page: activePage })}
@@ -147,6 +147,11 @@ export function TestPrintDialog({
           <p className={`${studioStyles.optHint} ${styles.testPrintCardHint}`}>
             {t('canvas.testPrintSheetHint', { flip: flipInstruction(t, imposition) })}
           </p>
+          {sewingOmitted && (
+            <p className={`${studioStyles.optHint} ${styles.testPrintCardHint} ${studioStyles.optHintWarn}`}>
+              {t('warn.sewingMarksOmitted')}
+            </p>
+          )}
           <QButton
             variant="primary"
             size="sm"

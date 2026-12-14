@@ -34,8 +34,8 @@ const samplePdfStructure = {
   title: 'Private Contract Scan.pdf',
   pdf_source: {
     page_count: 64,
-    page_width_mm: 148,
-    page_height_mm: 210,
+    page_width_mm: 147.99999,
+    page_height_mm: 210.00001,
     mixed_page_sizes: false,
   },
   chapter_count: 0,

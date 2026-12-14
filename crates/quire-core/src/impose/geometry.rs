@@ -4,16 +4,16 @@ use crate::diagnostics::StructuredWarning;
 use crate::model::{
     CreepMode, DEFAULT_PAPER_CALIPER_MM, ImpositionFormat, ImpositionSpec, MAX_CREEP_MM,
     MAX_FLYLEAVES, MAX_PREVIEW_LOGICAL_PAGES, MAX_SEWING_STATIONS, MAX_SHEETS_PER_SIGNATURE,
-    PagePositioning, ScalingMode, SewingMarkStyle, SewingMarksMode, SignaturePlan, SourceRotation,
+    PagePositioning, ScalingMode, SewingMarksMode, SignaturePlan, SourceRotation,
     TRIM_MIN_MARGIN_MM,
 };
 
-use super::MM_TO_PT;
 use super::fold::{
     bifolium_creeps, bifolium_index, build_side_cells_from_layout, cell_creep, creep_step,
     primary_spine_fold_x,
 };
 use super::plan::{parse_page_range, plan_signatures_for_document};
+use super::{MM_TO_PT, SewingLayout};
 
 pub(super) fn compute_placement_scale(
     src_w: f64,
@@ -99,19 +99,17 @@ pub(super) fn cell_origin(
     (px0, py0)
 }
 
-/// Computes the sheet-clamped vertical `[bot_y, top_y]` bounds of a placed page in `row` for print marks.
-/// Works identically in points or millimetres as long as `cell_h`, `avail_h`, `margin`, and `placed_h`
-/// share the same unit.
+/// Vertical extent of the trimmed page in a row, clipped to the physical sheet (mm).
 pub(super) fn placed_row_vertical_span(
     spec: &ImpositionSpec,
     row: usize,
-    rows: usize,
-    cell_h: f64,
-    avail_h: f64,
-    margin: f64,
     placed_h: f64,
 ) -> (f64, f64) {
-    let sheet_h = cell_h * rows as f64;
+    let rows = spec.format.layout().rows;
+    let sheet_h = spec.sheet_height_mm;
+    let cell_h = sheet_h / rows as f64;
+    let margin = spec.sheet_margin_mm.max(0.0);
+    let (_, avail_h) = spec.cell_available_mm();
     let (_, raw_bot) = cell_origin(
         spec, 0, row, rows, 0.0, cell_h, 0.0, avail_h, margin, 0.0, placed_h, 0.0,
     );
@@ -317,6 +315,10 @@ pub struct ImpositionSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub source_turn_suggestion: Option<SourceTurnSuggestion>,
+    // Absent when sewing marks are off or the requested holes cannot be printed distinctly.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub sewing_layout: Option<SewingLayout>,
 }
 
 /// Stateless query describing which sheet side and book context to preview. Nothing stores it,
@@ -507,17 +509,8 @@ pub fn compute_imposition_summary(
     let placed_h = src_h * scale;
     let (_, _, _, _, trim_room, trim_clearance_mm) =
         compute_trim_bounds_mm(spec, placed_w, placed_h);
-    let rows = layout.rows;
     let sheet_h = spec.sheet_height_mm;
-    let (seg_bot, seg_top) = placed_row_vertical_span(
-        spec,
-        0,
-        rows,
-        sheet_h / rows as f64,
-        avail_h,
-        spec.sheet_margin_mm.max(0.0),
-        placed_h,
-    );
+    let (seg_bot, seg_top) = placed_row_vertical_span(spec, 0, placed_h);
 
     // Suggest a 90° source rotation for imported PDFs whose pages lie cross-grain against the cell.
     let source_turn_suggestion = if !upright_source && spec.source_rotation == SourceRotation::None
@@ -550,6 +543,7 @@ pub fn compute_imposition_summary(
         pages_per_sheet: layout.pages_per_sheet,
         spine_fold_layers: layout.spine_fold_layers,
         max_sewing_stations: MAX_SEWING_STATIONS,
+        sewing_layout: SewingLayout::for_sheet(spec, placed_h),
         back_needs_180: spec.back_needs_180_rotation(),
         centerfold_is_back: layout.centerfold_is_back,
         vertical_fold_fracs: layout.vertical_fold_fracs.to_vec(),
@@ -576,11 +570,9 @@ pub(super) fn compute_trim_bounds_mm(
 ) -> (f64, f64, f64, f64, bool, f64) {
     let layout = spec.format.layout();
     let sheet_w = spec.sheet_width_mm;
-    let sheet_h = spec.sheet_height_mm;
     let rows = layout.rows;
-    let cell_h = sheet_h / rows as f64;
     let margin = spec.sheet_margin_mm.max(0.0);
-    let (avail_w, avail_h) = spec.cell_available_mm();
+    let (avail_w, _) = spec.cell_available_mm();
 
     let (left_x, right_x) = match spec.page_positioning {
         PagePositioning::SpineAligned => {
@@ -599,9 +591,8 @@ pub(super) fn compute_trim_bounds_mm(
             )
         }
     };
-    let (bot_y, _) = placed_row_vertical_span(spec, 0, rows, cell_h, avail_h, margin, placed_h_mm);
-    let (_, top_y) =
-        placed_row_vertical_span(spec, rows - 1, rows, cell_h, avail_h, margin, placed_h_mm);
+    let (bot_y, _) = placed_row_vertical_span(spec, 0, placed_h_mm);
+    let (_, top_y) = placed_row_vertical_span(spec, rows - 1, placed_h_mm);
     let clearance = left_x.min(bot_y).max(0.0);
     let trim_room = left_x >= TRIM_MIN_MARGIN_MM && bot_y >= TRIM_MIN_MARGIN_MM;
     (left_x, right_x, bot_y, top_y, trim_room, clearance)
@@ -632,9 +623,6 @@ pub(super) fn compute_sheet_marks_mm(
     let sheet_w = spec.sheet_width_mm;
     let sheet_h = spec.sheet_height_mm;
     let rows = layout.rows;
-    let cell_h = sheet_h / rows as f64;
-    let margin = spec.sheet_margin_mm.max(0.0);
-    let (_avail_w, avail_h) = spec.cell_available_mm();
     let primary_fold_x = primary_spine_fold_x(spec, sheet_w);
 
     let line = |x1: f64, y1: f64, x2: f64, y2: f64, width_pt: f64, styled: bool| MarkLine {
@@ -712,8 +700,7 @@ pub(super) fn compute_sheet_marks_mm(
     }
 
     let outer_front = !is_back && sheet_in_sig == 0;
-    let (seg_bot, seg_top) =
-        placed_row_vertical_span(spec, 0, rows, cell_h, avail_h, margin, placed_h_mm);
+    let (seg_bot, seg_top) = placed_row_vertical_span(spec, 0, placed_h_mm);
 
     if spec.spine_bounds_marks && outer_front {
         let half_tick = 2.2;
@@ -792,102 +779,26 @@ pub(super) fn compute_sheet_marks_mm(
         });
     }
 
-    if spec.sewing_marks.mode != SewingMarksMode::None {
-        let is_innermost = sheet_in_sig + 1 == sheets_in_sig;
-        let mut segments: Vec<(f64, f64, f64)> = Vec::new();
+    if let Some(sewing) = SewingLayout::for_sheet(spec, placed_h_mm) {
+        let mut add_row = |row, x| {
+            let (tail, _) = placed_row_vertical_span(spec, row, placed_h_mm);
+            sewing.add_marks(&mut marks, spec.sewing_marks.style, x, tail);
+        };
         match spec.sewing_marks.mode {
-            SewingMarksMode::None => {}
-            SewingMarksMode::SpineOutside => {
-                if outer_front {
-                    segments.push((primary_fold_x, seg_bot, seg_top));
-                }
+            SewingMarksMode::SpineOutside if outer_front => add_row(0, primary_fold_x),
+            SewingMarksMode::SignatureCenter
+                if is_back == layout.centerfold_is_back && sheet_in_sig + 1 == sheets_in_sig =>
+            {
+                add_row(layout.centerfold_row, primary_fold_x);
             }
-            SewingMarksMode::SignatureCenter => {
-                if is_back == layout.centerfold_is_back && is_innermost {
-                    let (b, t) = placed_row_vertical_span(
-                        spec,
-                        layout.centerfold_row,
-                        rows,
-                        cell_h,
-                        avail_h,
-                        margin,
-                        placed_h_mm,
-                    );
-                    segments.push((primary_fold_x, b, t));
-                }
-            }
-            SewingMarksMode::AllFolios => {
-                if !is_back {
-                    for r in 0..rows {
-                        let (b, t) = placed_row_vertical_span(
-                            spec,
-                            r,
-                            rows,
-                            cell_h,
-                            avail_h,
-                            margin,
-                            placed_h_mm,
-                        );
-                        for &frac in layout.spine_fold_fracs {
-                            segments.push((sheet_w * frac, b, t));
-                        }
+            SewingMarksMode::AllFolios if !is_back => {
+                for row in 0..rows {
+                    for &frac in layout.spine_fold_fracs {
+                        add_row(row, sheet_w * frac);
                     }
                 }
             }
-        }
-
-        let stations = spec.sewing_marks.stations.clamp(2, MAX_SEWING_STATIONS);
-        let pt_in_mm = 1.0 / MM_TO_PT;
-        for (fx, sbot, stop) in segments {
-            let seg_h = stop - sbot;
-            if seg_h < 8.0 {
-                continue;
-            }
-            let end_inset = spec.sewing_marks.margin_mm.min(seg_h * 0.35);
-            let span = (seg_h - 2.0 * end_inset).max(pt_in_mm);
-            let step = span / (stations - 1) as f64;
-            let half_tape = (spec.sewing_marks.tape_width_mm * 0.5).min(step * 0.40);
-
-            let mut ys = Vec::with_capacity(stations * 2);
-            for i in 0..stations {
-                let cy = sbot + end_inset + step * i as f64;
-                let is_kettle = i == 0 || i + 1 == stations;
-                if !is_kettle && half_tape > 0.4 * pt_in_mm {
-                    ys.push(cy - half_tape);
-                    ys.push(cy + half_tape);
-                } else {
-                    ys.push(cy);
-                }
-            }
-
-            for y in ys {
-                match spec.sewing_marks.style {
-                    SewingMarkStyle::Crosshair => {
-                        marks
-                            .sewing_lines
-                            .push(line(fx - 1.4, y, fx + 1.4, y, 0.35, false));
-                        marks.sewing_dots.push(MarkBox {
-                            x: fx - 0.42,
-                            y: y - 0.42,
-                            w: 0.84,
-                            h: 0.84,
-                        });
-                    }
-                    SewingMarkStyle::Tick => {
-                        marks
-                            .sewing_lines
-                            .push(line(fx - 1.15, y, fx + 1.15, y, 0.3, false));
-                    }
-                    SewingMarkStyle::Ring | SewingMarkStyle::MicroDot => {
-                        marks.sewing_dots.push(MarkBox {
-                            x: fx - 0.28,
-                            y: y - 0.28,
-                            w: 0.56,
-                            h: 0.56,
-                        });
-                    }
-                }
-            }
+            _ => {}
         }
     }
 
@@ -1227,6 +1138,11 @@ pub fn preview_imposition(
     {
         structured_warnings.push(w);
     }
+
+    structured_warnings.extend(SewingLayout::warning(
+        &spec.sewing_marks,
+        summary.sewing_layout.as_ref(),
+    ));
 
     Ok(ImpositionPreviewResult {
         sheet,

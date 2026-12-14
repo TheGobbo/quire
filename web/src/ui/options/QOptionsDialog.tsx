@@ -192,6 +192,20 @@ export function QOptionsDialog<
   const sideTabsScroll = useHorizontalScrollEdges(sideTabsRef, tabsKey, '[aria-selected="true"]');
   const sideScroll = useVerticalScrollEdges(scrollEl, open);
 
+  // A new warning or a taller preview can shrink the settings viewport while
+  // the keyboard is still editing the last row. Leave manual scrolling alone.
+  useLayoutEffect(() => {
+    if (!open || !scrollEl || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      const field = document.activeElement;
+      if (field && field !== scrollEl && scrollEl.contains(field)) {
+        scrollElementIntoContainer(field);
+      }
+    });
+    observer.observe(scrollEl);
+    return () => observer.disconnect();
+  }, [open, scrollEl]);
+
   // Measure the preview stage content box so schematic diagrams size floors cleanly in px.
   useLayoutEffect(() => {
     if (!open || !figureEl) return;
@@ -816,6 +830,7 @@ export function QOptionsDialog<
           })}
         </div>
       )}
+      {sideTop}
       <div className={styles.optScrollWrap}>
         <div
           ref={setScrollNode}
@@ -833,7 +848,6 @@ export function QOptionsDialog<
             }
           }}
         >
-          {sideTop}
           <QOptionsSheet<V, TPart, TView>
             section={state.activeSection}
             values={values}

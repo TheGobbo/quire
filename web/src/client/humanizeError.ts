@@ -406,6 +406,8 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
   switch (detail.kind) {
     case 'trim_marks_suppressed':
       return t('warn.trimMarksOmitted');
+    case 'sewing_marks_suppressed':
+      return t('warn.sewingMarksOmitted');
     case 'pages_scaled_down': {
       const page = `${f1(detail.page_w_mm)}×${f1(detail.page_h_mm)} mm`;
       const cellDim = `${f1(detail.cell_w_mm)}×${f1(detail.cell_h_mm)} mm`;

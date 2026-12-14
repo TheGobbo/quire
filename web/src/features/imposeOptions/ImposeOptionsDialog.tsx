@@ -79,7 +79,7 @@ function PreviewViewSync({
 /**
  * Impose & Sewing Options modal dialog built on the shared `QOptionsDialog` shell (`Sections`
  * pattern, `In the row, cut` long values, `Diagram` schematic 2D previews with `Linked part`
- * dimensions, untouched 3D Signatures diagram, and blur/Enter commit text fields).
+ * dimensions, 3D Signatures diagram, and blur/Enter commit text fields).
  */
 export function ImposeOptionsDialog() {
   const i18n = useI18n();
@@ -471,7 +471,11 @@ export function ImposeOptionsDialog() {
     const saved = toStructuredList(volumeSettings?.structured_warnings, volumeSettings?.warnings);
     const warnings = liveWarnings
       ? [
-          ...saved.filter((w) => w.code !== 'creep_excessive' && w.code !== 'sheet_orientation_mismatch'),
+          ...saved.filter((w) =>
+            w.code !== 'creep_excessive' &&
+            w.code !== 'sheet_orientation_mismatch' &&
+            w.code !== 'sewing_marks_suppressed',
+          ),
           ...liveWarnings,
         ]
       : saved;
@@ -570,7 +574,7 @@ export function ImposeOptionsDialog() {
       onFlushDrafts={flushAllTextDrafts}
       sideTop={
         planWarnings.length > 0 ? (
-          <div className={styles.warningsBanner} data-testid="impose-options-warnings">
+          <div role="status" className={styles.warningsBanner} data-testid="impose-options-warnings">
             {planWarnings.map((w, idx) => (
               <span key={idx}>{formatStructuredWarning(w, i18n)}</span>
             ))}

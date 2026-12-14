@@ -619,6 +619,49 @@ test.describe('Impose & Sewing Options figures', () => {
   const figure = (page: Page) => preview(page).locator('[data-tab]');
   const stage = (page: Page) => page.getByTestId('impose-preview-stage');
 
+  test('a sewing fit warning keeps its field in reach and clears from the print job after repair', async ({ page }) => {
+    const id = (key: string) => page.getByTestId(key);
+    await openStudio(page, { width: 390, height: 844 });
+    await importPdfFromWelcome(page, 'sewing.pdf', buildSamplePdf({ pages: 56, title: 'Sewing' }), 'Sewing');
+    await expect(id('imposed-sheet-stage')).toBeVisible();
+    await dismissVisibleNotices(page);
+    await id('ribbon-tab-impose').click();
+    await id('ribbon-impose-options').click();
+    await openOptionsSection(page, 'marks', 'impose-options-dialog');
+    await pickOption(page, 'select-sewing-mode', 'Outside spine');
+    const warning = id('impose-options-warnings');
+    const marks = id('schematic-printed-ink').locator(':scope > i');
+    const tape = id('input-sewing-tape');
+    await setField(page, 'input-sewing-stations', '9');
+    await setField(page, 'input-sewing-tape', '20');
+    await expect(marks).toHaveCount(16);
+    await expect(warning).toHaveCount(0);
+    await setField(page, 'input-sewing-tape', '25');
+    await expect(warning).toContainText('Sewing marks omitted');
+    await expect(warning).toBeInViewport({ ratio: 1 });
+    await expect(tape).toBeFocused();
+    await expect(tape).toBeInViewport({ ratio: 1 });
+    await expect(marks).toHaveCount(0);
+    await id('impose-options-close').click();
+    await expect(id('impose-options-dialog')).toBeHidden();
+    await expectBackLayerReleased(page);
+    await id('ribbon-tab-impose').click();
+    await id('ribbon-impose-download').click();
+    await expect(id('export-preflight-dialog')).toContainText('Sewing marks omitted');
+    await id('preflight-inspect').click();
+    const inspector = id('craft-inspector-body');
+    await inspector.getByRole('button', { name: 'Sewing station marks' }).click();
+    await expect(id('options-section-marks')).toHaveAttribute('aria-selected', 'true');
+    await expect(id('input-sewing-stations')).toBeInViewport({ ratio: 1 });
+    await setField(page, 'input-sewing-tape', '20');
+    await expect(warning).toHaveCount(0);
+    await expect(marks).toHaveCount(16);
+    await id('impose-options-close').click();
+    await expect(inspector).toBeVisible();
+    await expect(inspector).not.toContainText('Sewing marks omitted');
+    await expect(id('status-warnings')).toHaveCount(0);
+  });
+
   test('sewing stations own their clicks and stay on the sewn side through ink changes', async ({ page }) => {
     await openTutorialImpose(page, { width: 1366, height: 768 });
     await openOptionsSection(page, 'marks', 'impose-options-dialog');
