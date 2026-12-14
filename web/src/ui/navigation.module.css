@@ -476,10 +476,6 @@
 }
 
 @media (pointer: coarse) {
-  .panelSectionHead {
-    min-height: 44px;
-  }
-
   .badgeFocusable {
     min-height: 36px;
     padding-inline: 8px;
@@ -509,6 +505,7 @@
 
 /* Shared collapsible panel section (Craft Inspector dock, phone sheet, tool panels) */
 .panelSection {
+  --panel-head-h: max(36px, var(--q-hit-min));
   border-block-end: 1px solid var(--q-border-subtle);
 }
 
@@ -517,7 +514,7 @@
   top: 0;
   z-index: 1;
   width: 100%;
-  min-height: 36px;
+  min-height: var(--panel-head-h);
   padding: 0 12px;
   border: 0;
   background: var(--q-bg-chrome);
@@ -530,8 +527,9 @@
   user-select: none;
 }
 
-.panelSectionHead:hover {
-  background: var(--q-bg-hover);
+.panelSectionHead:hover:not([aria-disabled='true']) {
+  /* Keep the opaque chrome under the hover tint as findings scroll behind the heading. */
+  background-image: linear-gradient(var(--q-bg-hover), var(--q-bg-hover));
 }
 
 .panelSectionHead:focus-visible {
@@ -577,19 +575,19 @@
   background: var(--q-bg-surface);
 }
 
+.panelSectionBody :focus {
+  scroll-margin-block-start: calc(var(--panel-head-h) + var(--q-space-2));
+}
+
 /* Disabled collapsible section head (e.g. uncompiled Inspector categories on phone). */
 .panelSectionHead[aria-disabled='true'] {
   opacity: var(--q-disabled-opacity);
   cursor: not-allowed;
 }
 
-.panelSectionHead[aria-disabled='true']:hover {
-  background: var(--q-bg-chrome);
-}
-
 @media (max-width: 640px) and (min-height: 501px) {
-  .panelSectionHead {
-    min-height: 44px;
+  .panelSection {
+    --panel-head-h: 44px;
   }
 
   .panelSectionCount {
