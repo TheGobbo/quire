@@ -428,6 +428,7 @@ pub(crate) fn prepare_typst_volume(
             &work.resolved_titles(),
             &project.image_overrides,
             true,
+            crate::typeset::SceneArtwork::Prepared(&prepared_assets),
         ),
         book,
         &nodes,

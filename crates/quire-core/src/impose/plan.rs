@@ -14,7 +14,7 @@ pub fn parse_page_range(raw: &str, total_pages: usize) -> Result<Vec<usize>, Str
 pub(crate) fn parse_page_range_structured(
     raw: &str,
     total_pages: usize,
-) -> Result<Vec<usize>, StructuredWarning> {
+) -> Result<Vec<usize>, Box<StructuredWarning>> {
     let segments = parse_page_range_segments(raw).map_err(|msg| {
         StructuredWarning::page_range_invalid(PageRangeErrorKind::Invalid, None, msg)
     })?;
@@ -23,21 +23,21 @@ pub(crate) fn parse_page_range_structured(
         let start = seg.start;
         let end = seg.end.unwrap_or(total_pages);
         if start > total_pages || end > total_pages {
-            return Err(StructuredWarning::page_range_invalid(
+            return Err(Box::new(StructuredWarning::page_range_invalid(
                 PageRangeErrorKind::OutOfBounds,
                 Some(total_pages),
                 format!(
                     "page_range '{raw}' references page(s) past the document's {total_pages} page(s)"
                 ),
-            ));
+            )));
         }
         let span = end.saturating_sub(start).saturating_add(1);
         if out.len().saturating_add(span) > MAX_PAGE_RANGE_PAGES {
-            return Err(StructuredWarning::page_range_invalid(
+            return Err(Box::new(StructuredWarning::page_range_invalid(
                 PageRangeErrorKind::TooManyPages,
                 Some(MAX_PAGE_RANGE_PAGES),
                 format!("page_range selects more than {MAX_PAGE_RANGE_PAGES} pages"),
-            ));
+            )));
         }
         for p in start..=end {
             out.push(p - 1);

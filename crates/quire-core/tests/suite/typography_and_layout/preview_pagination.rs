@@ -1160,6 +1160,13 @@ fn preview_chapter_window_populates_structured_warnings_for_missing_glyphs() {
         missing.structured_warnings
     );
 
+    let compiled = session.compile_and_inspect(1).unwrap();
+    let warning = compiled
+        .structured_warnings
+        .iter()
+        .find(|w| w.code == WarningCode::MissingGlyphs)
+        .unwrap();
+    assert_eq!(warning.page, Some(compiled.chapters[0].start_page));
     let clean = session
         .preview_chapter_window(1, Some(NodeId(2)), 2, 0, false, PreviewFormat::Svg)
         .expect("preview clean chapter");

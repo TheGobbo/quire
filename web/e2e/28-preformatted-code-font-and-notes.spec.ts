@@ -237,6 +237,7 @@ test.describe('Informational import notes are not warnings', () => {
     await warningButton.click();
     const warnings = page.getByTestId('inspector-section-warnings');
     await expect(warnings).toContainText('Chapter preview');
+    await expect(warnings.getByTestId('inspector-warning-page')).toHaveCount(0);
     await expect(warnings).toContainText('U+E000');
     await expect(warnings).toContainText(await page.getByTestId('select-font-family').innerText());
     await warnings.getByRole('button', { name: 'Add Font' }).click();
@@ -264,6 +265,12 @@ test.describe('Informational import notes are not warnings', () => {
     await warningButton.click();
     await expect(warnings).not.toContainText('Chapter preview');
     await expect(warnings).toContainText('U+E000');
+    const jump = warnings.getByTestId('inspector-warning-page').first();
+    await expect(jump).toBeVisible();
+    const target = Number((await jump.innerText()).match(/\d+/)?.[0]);
+    expect(target).toBeGreaterThan(1);
+    await jump.click();
+    await expect(page.getByTestId(`spread-page-${target}`)).toBeVisible();
   });
 });
 

@@ -954,9 +954,7 @@ fn portable_font_fixtures() -> Option<&'static PortableFontFixtures> {
         .as_ref()
 }
 
-#[test]
-fn archives_keep_font_fallbacks_only_when_the_book_uses_them() {
-    let regular = common::load_test_font_bytes().expect("bundled regular");
+fn portable_fallback_font() -> Vec<u8> {
     // Only the bundled italic face covers U+F001. Give it a separate family so the
     // test exercises an automatic fallback without depending on host fonts.
     let italic = std::fs::read(
@@ -964,7 +962,116 @@ fn archives_keep_font_fallbacks_only_when_the_book_uses_them() {
             .join("../../web/public/fonts/LiberationSerif-Italic.ttf"),
     )
     .expect("bundled italic");
-    let fallback = synthesize_test_system_font(&italic, "PortSystem Serif", Some(0));
+    synthesize_test_system_font(&italic, "PortSystem Serif", Some(0))
+}
+
+fn assert_printed_fallback(recipient: &mut QuireSession, printed: bool) {
+    use quire_core::diagnostics::{WarningCode, WarningDetail};
+
+    let diag = recipient.compile_and_inspect(1).unwrap();
+    let mut notes = Vec::new();
+    for warning in &diag.structured_warnings {
+        assert_ne!(warning.code, WarningCode::MissingGlyphs, "{warning:?}");
+        if let Some(WarningDetail::FallbackFontUsed { family, sample }) = &warning.detail {
+            notes.push((
+                family.as_str(),
+                sample.as_str(),
+                warning.page,
+                warning.is_informational(),
+            ));
+        }
+    }
+    let expected = printed.then_some((
+        "PortSystem Serif",
+        "\u{f001}",
+        Some(diag.chapters[0].start_page),
+        true,
+    ));
+    assert_eq!(notes, expected.as_slice());
+}
+
+#[test]
+fn generated_glyphs_use_a_portable_font_only_when_printed() {
+    use quire_core::model::ChapterLabelMode;
+
+    let regular = common::load_test_font_bytes().expect("bundled regular");
+    let mut author = QuireSession::new();
+    author.add_font_bytes(regular.clone());
+    author.add_user_font_bytes("Fallback.ttf", portable_fallback_font());
+    let mut recipient = QuireSession::new();
+    recipient.add_font_bytes(regular);
+    let mut check = |project: Project, printed: bool| {
+        author
+            .load_project_archive(&export_project_archive(&project).unwrap())
+            .unwrap();
+        let refs = author.referenced_active_font_refs(Some(1), &[]);
+        assert_eq!(refs.len(), usize::from(printed));
+        let archive = author.export_project_archive().unwrap();
+        recipient.load_project_archive(&archive).unwrap();
+        assert_eq!(
+            recipient
+                .font_families()
+                .iter()
+                .any(|f| f == "PortSystem Serif"),
+            printed
+        );
+        assert_printed_fallback(&mut recipient, printed);
+    };
+
+    for (mode, title, printed) in [
+        (ChapterLabelMode::LabeledNumber, "The Storm", true),
+        (ChapterLabelMode::LabeledRoman, "The Storm", true),
+        (ChapterLabelMode::None, "The Storm", false),
+        (ChapterLabelMode::Number, "The Storm", false),
+        (ChapterLabelMode::Roman, "The Storm", false),
+        (ChapterLabelMode::LabeledNumber, "1. The Storm", false),
+        (ChapterLabelMode::LabeledRoman, "I. The Storm", false),
+    ] {
+        let mut work = portable_make_work();
+        work.tree[0].title = title.into();
+        let mut project = Project::from_work(work);
+        let layout = &mut project.volumes[0].layout;
+        layout.chapter_label_mode = mode;
+        layout.chapter_label_text = Some("Music \u{f001}".into());
+        check(project, printed);
+    }
+
+    for extra in [
+        None,
+        Some(Block::SceneBreak),
+        Some(Block::BlockQuote(vec![Block::SceneBreak])),
+    ] {
+        let mut work = portable_make_work();
+        let printed = extra.is_some();
+        work.tree[0].blocks.extend(extra);
+        let mut project = Project::from_work(work);
+        project.volumes[0].layout.scene_break_glyph = "\u{f001}".into();
+        check(project, printed);
+    }
+
+    for custom in [false, true] {
+        for (bytes, printed) in [(common::make_png(8, 8), false), (vec![1], true)] {
+            let mut work = portable_make_work();
+            work.tree[0].blocks.push(Block::SceneBreak);
+            let mut project = Project::from_work(work);
+            let store = if custom {
+                &mut project.custom_assets
+            } else {
+                &mut project.work_mut().unwrap().assets
+            };
+            let image = store.insert("ornament.png", "image/png", bytes);
+            let layout = &mut project.volumes[0].layout;
+            layout.scene_break_glyph = "\u{f001}".into();
+            layout.scene_break_asset = Some(image);
+            check(project, printed);
+        }
+    }
+}
+
+#[test]
+fn archives_keep_font_fallbacks_only_when_the_book_uses_them() {
+    let regular = common::load_test_font_bytes().expect("bundled regular");
+    let fallback = portable_fallback_font();
     let mut author = QuireSession::new();
     author.add_font_bytes(regular.clone());
     author.add_user_font_bytes("Fallback.ttf", fallback.clone());
@@ -979,6 +1086,11 @@ fn archives_keep_font_fallbacks_only_when_the_book_uses_them() {
             .items
             .is_empty()
     );
+
+    let mut recipient = QuireSession::new();
+    recipient.add_font_bytes(regular);
+    recipient.load_project_archive(&plain.bytes).unwrap();
+    assert_printed_fallback(&mut recipient, false);
 
     let mut illustrated = work.clone();
     illustrated.assets.insert("figure", "image/png", vec![1]);
@@ -1020,8 +1132,6 @@ fn archives_keep_font_fallbacks_only_when_the_book_uses_them() {
     )]));
     let source = seed(work);
     author.load_project_archive(&source).unwrap();
-    let mut recipient = QuireSession::new();
-    recipient.add_font_bytes(regular);
     recipient.load_project_archive(&source).unwrap();
     assert_eq!(
         recipient.project_archive_headroom_bytes().unwrap()
@@ -1042,14 +1152,7 @@ fn archives_keep_font_fallbacks_only_when_the_book_uses_them() {
                 .iter()
                 .any(|f| f == "PortSystem Serif")
         );
-        assert!(
-            !recipient
-                .compile_and_inspect(1)
-                .unwrap()
-                .warnings
-                .iter()
-                .any(|w| w.contains("U+F001"))
-        );
+        assert_printed_fallback(&mut recipient, true);
         let saved = recipient.export_project_archive().unwrap();
         assert_eq!(
             import_project_archive(&saved)

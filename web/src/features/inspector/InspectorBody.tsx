@@ -449,6 +449,30 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
     }
   };
 
+  // A quick preview is paginated independently. Only a compiled book (or a source
+  // PDF) has stable page numbers that can be opened in the spread.
+  const warningPageLink = (warning: InspectorWarning) => {
+    const page = warning.page;
+    if (warning.uiKind === 'preview' || !page || page < 1 || !diagnostics || page > diagnostics.total_pages) {
+      return null;
+    }
+    return (
+      <button
+        type="button"
+        className={styles.rowLink}
+        data-testid="inspector-warning-page"
+        data-q-tip={t('images.showInSpread')}
+        onClick={() => {
+          setActiveSpreadPage(page);
+          switchCanvasView('spread', { syncPosition: false });
+          enterPhonePeek([{ kind: 'spread', page }], 0);
+        }}
+      >
+        {t('canvas.pageNum', { page })}
+      </button>
+    );
+  };
+
   const openSet = new Set(inspectorOpenSections);
   const spreadPageForCurrent = canvasView === 'spread' ? activeSpreadPage : null;
   const resetKey = `${projectGen}:${activeVolumeId}`;
@@ -913,6 +937,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
               showMoreTestId="inspector-warnings-show-more"
               renderRow={(warn, idx) => {
                 const parsed = warningActionsFor(warn, i18n, { creepAuto });
+                const pageLink = warningPageLink(warn);
                 const isOversizeWarn = warn.uiKind === 'oversize';
                 const isExcludedWarn = warn.uiKind === 'excluded' && selectedNodeId !== null;
                 const visibleActions = canTypeset
@@ -945,8 +970,9 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
                         {t('assets.usageBodyFont')} · {volumeSettings.layout.font_family}
                       </span>
                     )}
-                    {(visibleActions.length > 0 || isOversizeWarn || isExcludedWarn) && (
+                    {(pageLink || visibleActions.length > 0 || isOversizeWarn || isExcludedWarn) && (
                       <div className={styles.rowGuidedActions}>
+                        {pageLink}
                         {isOversizeWarn && (
                           <QButton
                             variant="secondary"
@@ -998,10 +1024,10 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
           {infoNotes.length > 0 && (
             <section
               className={styles.infoNotesSection}
-              aria-label={t('inspector.importNotesHeading')}
+              aria-label={t('inspector.notesHeading')}
               data-testid="inspector-info-notes"
             >
-              <h4 className={styles.infoNotesTitle}>{t('inspector.importNotesHeading')}</h4>
+              <h4 className={styles.infoNotesTitle}>{t('inspector.notesHeading')}</h4>
               <div className={styles.infoNotesList}>
                 {infoNotes.map((note, idx) => (
                   <div
@@ -1012,6 +1038,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
                     <Info size={14} className={styles.infoNoteIcon} aria-hidden="true" />
                     <span className={styles.infoNoteText}>
                       {formatStructuredWarning(note, i18n)}
+                      {note.page && <> {warningPageLink(note)}</>}
                     </span>
                   </div>
                 ))}

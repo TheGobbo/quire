@@ -508,6 +508,7 @@ describe('humanizeError', () => {
       { kind: 'missing_glyphs', distinct_count: 1, samples: 'U+4E2D (中)' },
       { kind: 'missing_glyphs', distinct_count: 3, samples: 'U+4E2D (中)' },
       { kind: 'missing_glyphs', distinct_count: 2, samples: '' },
+      { kind: 'fallback_font_used', family: 'Noto Serif SC', sample: '真' },
       { kind: 'font_fallback', requested_font: 'EB Garamond', loaded_fonts: 'Libertinus Serif' },
       { kind: 'body_font_no_coverage', font_family: 'Custom Latin' },
       { kind: 'chapter_heading_font_fallback', requested_font: 'Cinzel' },

@@ -1090,6 +1090,7 @@ fn toc_pdf_text_layer_omits_invisible_joiners_and_bidi_controls_across_styles_an
                         w.detail,
                         Some(
                             quire_core::diagnostics::WarningDetail::MissingGlyphs { .. }
+                                | quire_core::diagnostics::WarningDetail::FallbackFontUsed { .. }
                                 | quire_core::diagnostics::WarningDetail::BodyFontNoCoverage { .. }
                         )
                     )

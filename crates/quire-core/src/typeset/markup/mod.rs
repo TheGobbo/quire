@@ -21,7 +21,7 @@ use crate::model::{
     AddedPage, AddedPageKind, AddedPagePosition, AddedPageStart, AssetId, Block, Caption,
     ChapterHeadingOrnamentPosition, ChapterHeadingStyle, ChapterLabelMode, ChapterStart,
     DropCapStyle, ImageAlignment, ImagePlacement, ImageRotation, ImageSpec, Inline, LayoutSpec,
-    LiteraryNode, MM_TO_PT, NodeId, NodeKind, OpeningLeadIn, OpeningLeadInStyle, PageArtworkFit,
+    LiteraryNode, MM_TO_PT, NodeId, OpeningLeadIn, OpeningLeadInStyle, PageArtworkFit,
     PageArtworkFraming, PageDirection, PageNumberPosition, PhysicalBook, RunningHeadRecto,
     TextAlign, TextCase, TextDirection, TocStyle, Work, has_visible_text, is_verse_paragraph,
     primary_lang_subtag, split_inline_lines, trim_blank_edge_lines,
@@ -290,7 +290,13 @@ pub(crate) fn generate_typst_source_with_options(
     } else {
         HashMap::new()
     };
-    let text = super::FontScanText::new(work, &resolved_titles, image_overrides, emit_dividers);
+    let text = super::FontScanText::new(
+        work,
+        &resolved_titles,
+        image_overrides,
+        emit_dividers,
+        super::SceneArtwork::Prepared(prepared_assets),
+    );
     let font_stack = resolve_volume_font_stack(&text, book, nodes, fonts, &[]);
     let l: &LayoutSpec = &font_stack.printed_layout;
     let mut out = String::with_capacity(64 * 1024);
@@ -304,18 +310,6 @@ pub(crate) fn generate_typst_source_with_options(
 
     let min_numbered_page: usize = if l.include_title_page { 3 } else { 1 };
     let cost_pct = if l.widow_orphan_control { "100%" } else { "0%" };
-
-    let ancestors_map = text.ancestors;
-    let max_container_depth = if let Some(ref map) = ancestors_map {
-        nodes
-            .iter()
-            .map(|n| map.get(&n.id).map_or(0, Vec::len) + usize::from(!n.children.is_empty()))
-            .max()
-            .unwrap_or(0)
-            .min(2)
-    } else {
-        0
-    };
 
     // Small capitals are the font's own where it has them, drawn from capitals otherwise.
     let body_small_caps = SmallCaps::for_family(fonts, &l.font_family);
@@ -825,7 +819,11 @@ pub(crate) fn generate_typst_source_with_options(
             "#metadata((kind: \"contents-page\", title: \"{}\")) <quire-marker>",
             escape_typst_string(toc_title),
         );
-        emit_toc(&mut out, &book.toc, toc_title, max_container_depth > 0);
+        let has_containers = emit_dividers
+            && nodes
+                .iter()
+                .any(|node| !node.children.is_empty() || !text.dividers(node.id).is_empty());
+        emit_toc(&mut out, &book.toc, toc_title, has_containers);
         out.push_str("#metadata(true) <quire-toc-end>\n");
         emitted_any_body = true;
     }
@@ -839,34 +837,15 @@ pub(crate) fn generate_typst_source_with_options(
     let mut active_ancestors: Vec<(NodeId, &str)> = Vec::new();
     let mut prev_ended_with_plate = false;
     let mut verse_paragraphs = 0usize;
-    let ordinals = if l.chapter_label_mode == ChapterLabelMode::None {
-        HashMap::new()
-    } else {
-        chapter_ordinals(work)
-    };
     // The innermost container a recto running head names, recorded whenever it changes.
     let tracks_parts =
         l.running_headers && l.running_head_recto == RunningHeadRecto::PartAndChapter;
     let mut marked_part: Option<Option<&str>> = None;
 
     for (idx, node) in nodes.iter().enumerate() {
-        let mut ancestors: Vec<(NodeId, &str)> = if let Some(ref map) = ancestors_map {
-            map.get(&node.id)
-                .map(|v| v[..v.len().min(max_container_depth)].to_vec())
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
-        // A container carrying its own intro prose (e.g. a Part with intro blocks before child
-        // chapters) opens its own divider page ONCE before its intro prose, suppresses the
-        // redundant chapter heading, and stays in `active_ancestors` so its first child does not
-        // emit a duplicate second divider.
-        let is_self_container =
-            emit_dividers && !node.children.is_empty() && ancestors.len() < max_container_depth;
-        let node_display_title = resolved_titles
-            .get(&node.id)
-            .map(String::as_str)
-            .unwrap_or(node.title.as_str());
+        let mut ancestors = text.dividers(node.id).to_vec();
+        let is_self_container = text.opens_divider(node);
+        let node_display_title = text.title(node);
         if is_self_container {
             ancestors.push((node.id, node_display_title));
         }
@@ -932,10 +911,7 @@ pub(crate) fn generate_typst_source_with_options(
             prelude.push_str("#metadata(true) <quire-part-intro-start>\n");
         }
         active_ancestors = ancestors;
-        let label = (node.kind == NodeKind::Chapter && !is_self_container)
-            .then(|| ordinals.get(&node.id))
-            .flatten()
-            .and_then(|&n| chapter_label(l, work.effective_language(), n, node_display_title));
+        let label = text.chapter_label(l, node);
 
         prev_ended_with_plate = emit_chapter(
             &mut out,
