@@ -91,7 +91,8 @@ describe('DownloadView surface and test-id invariants', () => {
     expect(tsx).not.toContain('q-ground-endpaper');
     expect(css).toContain('--q-bg-card');
     expect(css).toContain('--q-focus-ring');
-    expect(css).toContain('--q-focus-ring-on-fill');
+    // Download links inherit the kit's primary and secondary focus rings.
+    expect(tsx).not.toMatch(/<a\s/);
     expect(css).not.toMatch(/border-top:\s*3px/);
     expect(css).not.toMatch(/#[0-9a-fA-F]{3,8}\b|\b(?:rgba?|hsla?|oklch|lab|lch)\(/);
   });
