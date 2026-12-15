@@ -1007,6 +1007,7 @@ fn smarten_block(
                 let mut child_path = Vec::with_capacity(path.len() + 1);
                 child_path.extend_from_slice(path);
                 child_path.push(idx);
+                pass.leaf_path.push(idx);
                 n += smarten_block(
                     node_id,
                     &child_path,
@@ -1015,6 +1016,7 @@ fn smarten_block(
                     captions,
                     pass,
                 );
+                pass.leaf_path.pop();
                 emitted_any = true;
             }
             n
@@ -1031,25 +1033,31 @@ fn smarten_block(
                     pass.literal("\n");
                 }
                 pass.literal(&Block::list_item_prefix(*ordered, *start, *list_style, idx));
+                pass.leaf_path.push(idx);
                 n += smarten_inlines(item, pass);
+                pass.leaf_path.pop();
             }
             pass.check_block_size(items.iter(), before);
             n
         }
         Block::Table { headers, rows } => {
-            let row_n = |cells: &mut [Vec<Inline>], pass: &mut SmartPass| {
+            let row_n = |row: usize, cells: &mut [Vec<Inline>], pass: &mut SmartPass| {
+                pass.leaf_path.push(row);
                 let mut n = 0;
                 for (ci, cell) in cells.iter_mut().enumerate() {
                     if ci > 0 {
                         pass.literal(" | ");
                     }
+                    pass.leaf_path.push(ci);
                     n += smarten_inlines(cell, pass);
+                    pass.leaf_path.pop();
                 }
+                pass.leaf_path.pop();
                 n
             };
             let mut n = 0;
             if !headers.is_empty() {
-                n += row_n(headers, pass);
+                n += row_n(0, headers, pass);
                 if !rows.is_empty() {
                     pass.literal("\n");
                 }
@@ -1058,7 +1066,7 @@ fn smarten_block(
                 if ri > 0 {
                     pass.literal("\n");
                 }
-                n += row_n(row, pass);
+                n += row_n(ri + 1, row, pass);
             }
             pass.check_block_size(headers.iter().chain(rows.iter().flatten()), before);
             n

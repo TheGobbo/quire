@@ -3322,3 +3322,102 @@ fn top_level_caption_offsets_follow_trimmed_text_and_keep_untrimmed_leaf_marks()
         }
     }
 }
+
+#[test]
+fn repeated_nested_matches_have_distinct_leaf_paths_even_when_filtered() {
+    let (mut work, id, mut spec) = shared_plate();
+    let image = work.tree[0].blocks[0].clone();
+    spec.caption_override = Some("  🏮...  ".into());
+    let mut overrides = BTreeMap::from([(id, spec)]);
+    let inline = || vec![Inline::Text("🏮...".into())];
+    work.tree.truncate(1);
+    work.tree[0].blocks = vec![Block::BlockQuote(vec![
+        Block::paragraph(inline()),
+        Block::list(true, vec![inline(), vec![Inline::Emphasis(inline())]]),
+        Block::BlockQuote(vec![
+            image,
+            Block::Table {
+                headers: vec![inline(), inline()],
+                rows: vec![vec![inline(), inline()]],
+            },
+        ]),
+        Block::Table {
+            headers: Vec::new(),
+            rows: vec![vec![inline()]],
+        },
+    ])];
+    let paths: &[&[usize]] = &[
+        &[0, 0],
+        &[1, 0, 0],
+        &[1, 1, 0, 0],
+        &[2, 0],
+        &[2, 1, 0, 0, 0],
+        &[2, 1, 0, 1, 0],
+        &[2, 1, 1, 0, 0],
+        &[2, 1, 1, 1, 0],
+        &[3, 1, 0, 0],
+    ];
+    let text = read_chapter(&work, &overrides, NodeId(1), 0, 1)
+        .unwrap()
+        .blocks
+        .remove(0)
+        .text;
+    let positions: Vec<_> = text
+        .match_indices("...")
+        .map(|(i, _)| text[..i].encode_utf16().count())
+        .collect();
+    assert_eq!(positions.len(), paths.len());
+    let at = |ordinal| ChangeOccurrence {
+        node_id: NodeId(1),
+        block_index: Some(0),
+        ordinal,
+    };
+    let chosen = vec![at(2), at(3), at(6), at(8)];
+    for (only, skip) in [
+        (None, None),
+        (Some(chosen.clone()), None),
+        (None, Some(chosen.clone())),
+    ] {
+        let expected: Vec<_> = (0..paths.len())
+            .filter(|&i| {
+                (only.is_none() || chosen.contains(&at(i)))
+                    && (skip.is_none() || !chosen.contains(&at(i)))
+            })
+            .collect();
+        let replace = ReplaceOptions {
+            caption_placements: true,
+            only: only.clone(),
+            skip: skip.clone(),
+            ..exact()
+        };
+        let smart = SmartTypographyOptions {
+            caption_placements: true,
+            rules: Some(vec![SmartRule::Ellipsis]),
+            only,
+            skip,
+            ..Default::default()
+        };
+        for samples in [
+            replace_text(&mut work, &mut overrides, None, "...", "!", &replace, true)
+                .unwrap()
+                .samples,
+            apply_smart_typography(&mut work, &mut overrides, None, true, &smart)
+                .unwrap()
+                .samples,
+        ] {
+            let mut found = Vec::new();
+            for seg in &samples[0].segments {
+                let Some(i) = seg.ordinal else { continue };
+                found.push(i);
+                assert_eq!(seg.plain_start, Some(positions[i]));
+                assert_eq!(seg.plain_end, Some(positions[i] + 3));
+                assert_eq!(seg.marks.len(), 1);
+                let mark = &seg.marks[0];
+                assert_eq!(mark.leaf, paths[i]);
+                let start = if i == 3 { 4 } else { 2 };
+                assert_eq!((mark.start, mark.end), (start, start + 3));
+            }
+            assert_eq!(found, expected);
+        }
+    }
+}
