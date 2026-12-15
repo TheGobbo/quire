@@ -376,6 +376,7 @@ test.describe('Dual-Runtime Parity (Browser WASM vs Local Native)', () => {
     for (const file of files) expect(members.some((e) => e.data.equals(file.data)), file.name).toBe(true);
 
     await peer.reload();
+    await expect(peer.getByTestId('welcome-dropzone')).toBeVisible();
     await openAssetsFromPalette(peer);
     for (const name of [family, replacement]) {
       const row = peer.getByTestId(`assets-font-${name}`);
