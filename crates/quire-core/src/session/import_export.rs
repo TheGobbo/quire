@@ -1328,6 +1328,30 @@ impl QuireSession {
         Some(bytes + crate::archive::json_bytes(&BTreeMap::from([("custom_fonts", possible)])))
     }
 
+    /// Check a validated craft upload before either host persists it. A smaller
+    /// file can still grow project.json when its detected format changes.
+    pub fn check_craft_upload_capacity(
+        &self,
+        id: &AssetId,
+        canonical_mime: &str,
+        new_bytes: usize,
+    ) -> Result<(), SessionError> {
+        let Some(delta) = self.check_custom_asset_delta(id, new_bytes)? else {
+            return Ok(());
+        };
+        let project = self.project()?;
+        let (mut assets, _) = archive_files(archive_artwork(project, &project.volumes), false);
+        let old_size = crate::archive::json_bytes(&assets);
+        assets
+            .items
+            .insert(id.clone(), Asset::new(canonical_mime, Vec::new()));
+        let before = self.edit_archive_capacity()?;
+        before
+            .changed(crate::archive::json_bytes(&assets) - old_size, delta)
+            .check_change(before)
+            .map_err(|limit| crate::edit::EditError::ArchiveFull(limit).into())
+    }
+
     pub(super) fn edit_archive_capacity(&self) -> Result<EditCapacity, SessionError> {
         let project = self.project()?;
         Ok(*self

@@ -899,7 +899,7 @@ impl AssetLibrary {
 
         if session.has_project() && !session.project().is_ok_and(|p| p.is_pdf()) {
             session
-                .check_custom_asset_headroom(&AssetId(asset_id.to_string()), bytes.len())
+                .check_craft_upload_capacity(&AssetId(asset_id.to_string()), mime, bytes.len())
                 .map_err(HostOpError::from_session)?;
         }
 

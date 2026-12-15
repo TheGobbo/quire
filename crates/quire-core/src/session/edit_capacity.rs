@@ -581,3 +581,48 @@ fn asset_overflow_preserves_staged_bytes_for_a_smaller_selection() {
         }
     }
 }
+
+#[test]
+fn craft_upload_checks_canonical_format_and_new_references_before_installation() {
+    let mut project = illustrated_project();
+    let mut png = Vec::new();
+    image::RgbaImage::from_fn(16, 16, |x, y| image::Rgba([x as u8, y as u8, 0, 255]))
+        .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    let id = project
+        .custom_assets
+        .insert("orn", "image/png", png.clone());
+    project.volumes[0].layout.scene_break_asset = Some(id.clone());
+    let svg = image_data(32);
+    assert!(svg.len() < png.len());
+    let mut s = session(&project);
+    let version = s.state_version();
+    let old = manifest_size(&mut s);
+    let growth = "image/svg+xml".len() as i64 - "image/png".len() as i64;
+    s.edit_capacity = EditCapacity::new(MAX_ARCHIVE_ENTRY_BYTES as i64 - growth + 1, 0).into();
+    for err in [
+        s.check_craft_upload_capacity(&id, "image/svg+xml", svg.len())
+            .unwrap_err(),
+        s.add_custom_asset("orn", "image/png", svg.clone())
+            .unwrap_err(),
+    ] {
+        assert_eq!(err.reason(), Some(ErrorReason::ArchiveSizeLimit));
+    }
+    // Adding a custom file under the ID of a book illustration also creates a manifest entry.
+    assert!(!s.ensure_custom_asset("plate.png", "image/svg+xml", svg.clone()));
+    assert_eq!(s.state_version(), version);
+    assert_eq!(
+        s.project().unwrap().custom_assets.get(&id).unwrap().bytes,
+        png
+    );
+    assert_eq!(manifest_size(&mut s), old);
+
+    s.edit_capacity = EditCapacity::new(MAX_ARCHIVE_ENTRY_BYTES as i64 - growth, 0).into();
+    s.check_craft_upload_capacity(&id, "image/svg+xml", svg.len())
+        .unwrap();
+    s.add_custom_asset("orn", "image/png", svg.clone()).unwrap();
+    assert_eq!(manifest_size(&mut s), old + growth);
+    s.edit_capacity = EditCapacity::new(MAX_ARCHIVE_ENTRY_BYTES as i64, 0).into();
+    assert!(s.ensure_custom_asset("unused", "image/svg+xml", svg));
+    assert_eq!(manifest_size(&mut s), old + growth);
+}

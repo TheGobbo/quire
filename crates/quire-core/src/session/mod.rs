@@ -664,7 +664,10 @@ impl QuireSession {
         else {
             return false;
         };
-        if self.check_custom_asset_headroom(&key, bytes.len()).is_err() {
+        if self
+            .check_craft_upload_capacity(&key, canonical_mime, bytes.len())
+            .is_err()
+        {
             return false;
         }
         let Some(project) = self.project.as_mut() else {
@@ -1872,17 +1875,27 @@ impl QuireSession {
         id: &AssetId,
         new_bytes: usize,
     ) -> Result<(), SessionError> {
+        self.check_custom_asset_delta(id, new_bytes).map(drop)
+    }
+
+    /// Library items retain the usual asset allowance. Only items in the archive
+    /// also need to account for their serialized ID and MIME type.
+    fn check_custom_asset_delta(
+        &self,
+        id: &AssetId,
+        new_bytes: usize,
+    ) -> Result<Option<i64>, SessionError> {
         let project = self.project()?;
-        let existing_referenced_len = if project.referenced_custom_asset_ids().contains(id) {
-            project
-                .custom_assets
-                .get(id)
-                .map_or(0usize, |a| a.bytes.len())
-        } else {
-            0usize
-        };
-        let delta = new_bytes as i64 - existing_referenced_len as i64;
-        self.check_project_archive_headroom(delta).map(|_| ())
+        let referenced = project.image_overrides.contains_key(id)
+            || project.referenced_custom_asset_ids().contains(id);
+        let old_bytes = project
+            .custom_assets
+            .get(id)
+            .filter(|_| referenced)
+            .map_or(0, |a| a.bytes.len());
+        let delta = new_bytes as i64 - old_bytes as i64;
+        self.check_project_archive_headroom(delta)?;
+        Ok(referenced.then_some(delta))
     }
 
     pub fn add_custom_asset(
@@ -1899,7 +1912,7 @@ impl QuireSession {
             self.require_editable_work("add_custom_asset")?;
             let (canonical_mime, dims) = validate_and_decode_image_asset(&raw_mime, &bytes)?;
             let check_id = AssetId(key_str.clone());
-            self.check_custom_asset_headroom(&check_id, byte_len)?;
+            self.check_craft_upload_capacity(&check_id, canonical_mime, byte_len)?;
             let project = self.project_mut()?;
             let aid =
                 project
