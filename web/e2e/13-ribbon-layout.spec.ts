@@ -648,6 +648,38 @@ test.describe('sheet orientation pair', () => {
     await expect(height).toHaveValue('300');
     await expect(page.getByTestId('sheet-orientation-portrait')).toHaveAttribute('aria-checked', 'true');
   });
+
+  test('a fractional sheet stays editable in both controls until a preset is selected', async ({ page }) => {
+    await openTutorial(page, viewport);
+    await page.getByTestId('ribbon-tab-impose').click();
+    await sheetSelect(page).click();
+    await page.getByRole('option', { name: 'Custom (mm)' }).click();
+    const width = page.getByTestId('input-sheet-width');
+    await width.fill('297.4');
+    await width.press('Enter');
+    await expect(width).toHaveValue('297.4');
+
+    await page.getByTestId('ribbon-impose-options').click();
+    await openOptionsSection(page, 'layout', 'impose-options-dialog');
+    await expect(page.getByTestId('input-sheet-width-dialog')).toHaveValue('297.4');
+    const height = page.getByTestId('input-sheet-height-dialog');
+    await height.fill('209.8');
+    await height.press('Enter');
+    await expect(height).toHaveValue('209.8');
+    await page.getByTestId('impose-options-close').click();
+    await expect(page.getByTestId('input-sheet-height')).toHaveValue('209.8');
+    const download = page.waitForEvent('download');
+    await page.getByTestId('ribbon-calibration-btn').click();
+    expect((await download).suggestedFilename()).toBe('quire-calibration-297.4x209.8mm.pdf');
+
+    await page.getByTestId('ribbon-impose-options').click();
+    await openOptionsSection(page, 'layout', 'impose-options-dialog');
+    await page.getByTestId('select-sheet-preset-dialog').click();
+    await page.getByRole('option', { name: /^A4 / }).click();
+    await page.getByTestId('impose-options-close').click();
+    await expect(sheetSelect(page)).toContainText('297 × 210 mm');
+    await expect(width).toBeHidden();
+  });
 });
 
 for (const locale of ['de', 'en', 'es', 'fr', 'pt-BR']) {

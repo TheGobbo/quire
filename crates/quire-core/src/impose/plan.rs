@@ -66,35 +66,28 @@ impl DuplexMode {
     }
 }
 
-/// Returns a short lowercase sheet-size tag (e.g. `"a4"`, `"a4-portrait"`, `"a3"`, `"letter"`, or `"250x180mm"`)
-/// for accurate PDF download filenames.
+/// Paper name, long and short edges in millimetres, and whether sold in inches.
+pub const SHEET_PRESETS: &[(&str, f64, f64, bool)] = &[
+    ("A4", 297.0, 210.0, false),
+    ("Letter", 279.4, 215.9, true),
+    ("Legal", 355.6, 215.9, true),
+    ("A3", 420.0, 297.0, false),
+    ("Tabloid", 431.8, 279.4, true),
+];
+
+/// Name only exact presets. Even fractional differences can change trim clearance.
 pub fn sheet_size_slug(spec: &ImpositionSpec) -> String {
     let w = spec.sheet_width_mm;
     let h = spec.sheet_height_mm;
-    let near = |a: f64, b: f64| (a - b).abs() < 0.6;
-    if near(w, 297.0) && near(h, 210.0) {
-        "a4".into()
-    } else if near(w, 210.0) && near(h, 297.0) {
-        "a4-portrait".into()
-    } else if near(w, 279.4) && near(h, 215.9) {
-        "letter".into()
-    } else if near(w, 215.9) && near(h, 279.4) {
-        "letter-portrait".into()
-    } else if near(w, 355.6) && near(h, 215.9) {
-        "legal".into()
-    } else if near(w, 215.9) && near(h, 355.6) {
-        "legal-portrait".into()
-    } else if near(w, 420.0) && near(h, 297.0) {
-        "a3".into()
-    } else if near(w, 297.0) && near(h, 420.0) {
-        "a3-portrait".into()
-    } else if near(w, 431.8) && near(h, 279.4) {
-        "tabloid".into()
-    } else if near(w, 279.4) && near(h, 431.8) {
-        "tabloid-portrait".into()
-    } else {
-        format!("{}x{}mm", w.round() as u32, h.round() as u32)
+    for &(name, long, short, _) in SHEET_PRESETS {
+        if (w, h) == (long, short) {
+            return name.to_ascii_lowercase();
+        }
+        if (w, h) == (short, long) {
+            return format!("{}-portrait", name.to_ascii_lowercase());
+        }
     }
+    format!("{w}x{h}mm")
 }
 
 /// Computes the number of logical pages that will actually be imposed after applying `spec.page_range`

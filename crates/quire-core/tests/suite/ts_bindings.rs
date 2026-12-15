@@ -166,6 +166,11 @@ fn render_core_ts() -> String {
     export_decl::<LayoutSpec>(&cfg, &mut out);
 
     // Imposition specs & preview geometry
+    let sheet_presets = serde_json::to_string(quire_core::impose::plan::SHEET_PRESETS)
+        .expect("serialize standard sheet sizes");
+    out.push_str(&format!(
+        "export const SHEET_PRESETS = {sheet_presets} as const;\n\n"
+    ));
     export_decl::<ImpositionFormat>(&cfg, &mut out);
     export_decl::<FlipEdge>(&cfg, &mut out);
     export_decl::<DuplexMode>(&cfg, &mut out);

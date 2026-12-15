@@ -62,6 +62,27 @@ fn decode_page_ops(doc: &Document, page_num: u32) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
+#[test]
+fn sheet_size_slug_preserves_custom_dimensions_next_to_every_preset() {
+    let slug = |sheet_width_mm, sheet_height_mm| {
+        sheet_size_slug(&ImpositionSpec {
+            sheet_width_mm,
+            sheet_height_mm,
+            ..Default::default()
+        })
+    };
+    for &(name, long, short, _) in quire_core::impose::plan::SHEET_PRESETS {
+        let id = name.to_ascii_lowercase();
+        assert_eq!(slug(long, short), id);
+        assert_eq!(slug(short, long), format!("{id}-portrait"));
+        for (w, h) in [(long, short), (short, long)] {
+            for (x, y) in [(w - 0.4, h), (w, h + 0.5), (w + 0.125, h - 0.125)] {
+                assert_eq!(slug(x, y), format!("{x}x{y}mm"));
+            }
+        }
+    }
+}
+
 /// Physical folding invariant: stack `k` sheets of a signature (sheet 0 outermost, sheet `k-1` innermost),
 /// fold in half so Front is outside and Back is inside, then read pages front-to-back.
 /// The physical sequence MUST equal `0, 1, ..., logical_pages - 1` followed solely by blanks!

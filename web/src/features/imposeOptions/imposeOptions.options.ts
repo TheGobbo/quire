@@ -1,4 +1,5 @@
 import { createElement } from 'react';
+import { matchedSheetPresetId, SHEET_PRESETS } from '@/client/sheetPresets';
 import type {
   ContractBounds,
   CreepMode,
@@ -15,7 +16,6 @@ import type {
   SewingMarksMode,
   SourceRotation,
 } from '@/client/types';
-import { SHEET_PRESETS } from '@/features/ribbon/SheetControls';
 import type { I18nContextValue } from '@/i18n';
 import type {
   OptionsFieldDef,
@@ -87,23 +87,6 @@ export type ImposeOptionsField = OptionsFieldDef<
   ImposePreviewLink,
   ImposePreviewTab
 >;
-
-function nearMm(a: number, b: number): boolean {
-  return Math.abs(a - b) < 0.5;
-}
-
-/** Matches `sheet_width_mm x sheet_height_mm` against `SHEET_PRESETS` regardless of orientation. */
-export function matchedSheetPresetId(
-  v: Pick<ImposeOptionsFormValues, 'sheet_width_mm' | 'sheet_height_mm'>,
-): string {
-  return (
-    SHEET_PRESETS.find(
-      (p) =>
-        (nearMm(p.long, v.sheet_width_mm) && nearMm(p.short, v.sheet_height_mm)) ||
-        (nearMm(p.short, v.sheet_width_mm) && nearMm(p.long, v.sheet_height_mm)),
-    )?.id ?? 'custom'
-  );
-}
 
 /**
  * Pure Impose Options sections definition typed against `ImpositionSpec`,

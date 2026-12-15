@@ -454,6 +454,8 @@ added_pages?: Array<AddedPage>, drop_cap: DropCapStyle, chapter_overrides: Recor
  */
 keep_with_next_blocks?: Record<string, Array<number>>, };
 
+export const SHEET_PRESETS = [["A4",297.0,210.0,false],["Letter",279.4,215.9,true],["Legal",355.6,215.9,true],["A3",420.0,297.0,false],["Tabloid",431.8,279.4,true]] as const;
+
 export type ImpositionFormat = "folio" | "quarto" | "octavo" | "sextodecimo";
 
 export type FlipEdge = "short_edge" | "long_edge";
