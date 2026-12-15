@@ -295,7 +295,7 @@ pub fn read_chapter_with(
         kind: node.kind,
         title: node.title.clone(),
         display_title,
-        word_count: node.word_count(),
+        word_count: node.own_word_count(),
         total_blocks: node.blocks.len(),
         blocks,
     })

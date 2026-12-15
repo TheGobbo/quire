@@ -910,9 +910,24 @@ impl Project {
         work: &Work,
         node_map: &HashMap<NodeId, &LiteraryNode>,
     ) -> HashMap<u32, BTreeSet<NodeId>> {
-        let mut in_books: Vec<HashSet<NodeId>> = Vec::with_capacity(self.volumes.len());
+        Self::containers_continued_for(work, &self.volumes, node_map)
+    }
+
+    /// Resolve divider ownership from the first included leaf in either draft or applied books.
+    pub(crate) fn containers_continued_for(
+        work: &Work,
+        volumes: &[PhysicalBook],
+        node_map: &HashMap<NodeId, &LiteraryNode>,
+    ) -> HashMap<u32, BTreeSet<NodeId>> {
+        if work.tree.iter().all(|node| node.children.is_empty()) {
+            return volumes
+                .iter()
+                .map(|vol| (vol.id, BTreeSet::new()))
+                .collect();
+        }
+        let mut in_books: Vec<HashSet<NodeId>> = Vec::with_capacity(volumes.len());
         let mut leaf_to_volumes: HashMap<NodeId, Vec<usize>> = HashMap::new();
-        for (vol_idx, vol) in self.volumes.iter().enumerate() {
+        for (vol_idx, vol) in volumes.iter().enumerate() {
             let expanded = Work::expand_node_ids_with_map(&vol.node_ids, node_map)
                 .unwrap_or_else(|_| vol.node_ids.clone());
             let mut set = HashSet::with_capacity(expanded.len());
@@ -924,7 +939,7 @@ impl Project {
             in_books.push(set);
         }
 
-        let mut continued_by_idx: Vec<BTreeSet<NodeId>> = vec![BTreeSet::new(); self.volumes.len()];
+        let mut continued_by_idx: Vec<BTreeSet<NodeId>> = vec![BTreeSet::new(); volumes.len()];
         let mut first_leaf: HashMap<NodeId, NodeId> = HashMap::new();
 
         fn walk(
@@ -972,7 +987,7 @@ impl Project {
             &mut continued_by_idx,
         );
 
-        self.volumes
+        volumes
             .iter()
             .zip(continued_by_idx)
             .map(|(vol, set)| (vol.id, set))

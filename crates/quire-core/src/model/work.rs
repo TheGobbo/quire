@@ -823,10 +823,19 @@ pub struct LiteraryNode {
 }
 
 impl LiteraryNode {
+    /// A container's own prose and its children can belong to different physical books.
+    pub(crate) fn own_word_count(&self) -> usize {
+        self.blocks.iter().map(Block::word_count).sum()
+    }
+
+    /// Total for this literary subtree, including all its descendants.
     pub fn word_count(&self) -> usize {
-        let own: usize = self.blocks.iter().map(Block::word_count).sum();
-        let nested: usize = self.children.iter().map(LiteraryNode::word_count).sum();
-        own + nested
+        self.own_word_count()
+            + self
+                .children
+                .iter()
+                .map(LiteraryNode::word_count)
+                .sum::<usize>()
     }
 }
 

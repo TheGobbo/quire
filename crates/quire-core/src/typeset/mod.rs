@@ -693,7 +693,7 @@ pub(crate) fn preview_chapter_window_with_cache(
         .map(crate::structure::count_block_table_cells)
         .fold(0usize, usize::saturating_add);
     let exceeds_single_shot_budget = node.blocks.len() > MAX_PREVIEW_BLOCKS
-        || node.word_count() > MAX_PREVIEW_WORDS
+        || node.own_word_count() > MAX_PREVIEW_WORDS
         || chapter_chars > MAX_PREVIEW_CHARS
         || chapter_table_cells > MAX_PREVIEW_TABLE_CELLS
         || est_full_pages > MAX_PREVIEW_EST_PAGES;
