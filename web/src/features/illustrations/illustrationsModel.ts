@@ -229,7 +229,7 @@ export function computeLiveImageMetrics(
       minWidthMm: limits?.min_width_mm ?? null,
       heldBy: 'none',
       effectiveDpi: item?.effective_dpi ?? null,
-      severity: item?.severity ?? null,
+      severity: item?.limits === null ? null : item?.severity ?? null,
       zCap: null,
     };
   }

@@ -885,7 +885,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
         diagnostics: [],
         state_version: 2,
       });
-      vi.mocked(client[refresh]).mockRejectedValueOnce(new Error('refresh failed'));
+      vi.mocked(client[refresh]).mockRejectedValue(new Error('refresh failed'));
       await apply(state());
       expect(state().lastError).toBe('refresh failed');
       expect(state().hasUnsavedChanges).toBe(true);

@@ -151,8 +151,12 @@ export function InspectorImagesSection({
                 data-inspector-page={page ?? undefined}
                 data-q-tip={`${t('images.showInSpread')} · ${reference}`}
                 aria-label={`${reference} (${assetId})`}
-                onClick={() => page ? showPage(page, row) :
-                  void store.getState().showImageInView(assetId, 'spread', node, image.occurrence_key)}
+                onClick={() => {
+                  if (page) return showPage(page, row);
+                  const state = store.getState();
+                  if (onPeek) state.setInspectorOpen(false);
+                  void state.showImageInView(assetId, 'spread', node, image.occurrence_key);
+                }}
               >
                 <span className={styles.imageLocation}>{reference || t('images.showInSpread')}</span>
               </button>

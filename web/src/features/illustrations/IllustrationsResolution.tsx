@@ -23,7 +23,7 @@ export function imageDpiBadge(
   { isSvg, isHidden, isUnreadable, oversized }: ImageReadoutFlags,
   t: I18nContextValue['t'],
 ): ImageDpiBadge {
-  const tone: QBadgeTone = isHidden
+  const tone: QBadgeTone = isHidden || (!isSvg && !isUnreadable && metrics.effectiveDpi == null)
     ? 'neutral'
     : isSvg
       ? 'ok'
@@ -40,7 +40,7 @@ export function imageDpiBadge(
         ? t(oversized ? 'images.statusTooLarge' : 'images.unreadable')
         : metrics.effectiveDpi != null
           ? t('images.dpiValue', { dpi: Math.floor(metrics.effectiveDpi) })
-          : t('images.dpiLow');
+          : t('images.dpiUnavailable');
   return { tone, text };
 }
 

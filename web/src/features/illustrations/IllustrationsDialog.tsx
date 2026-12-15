@@ -302,9 +302,10 @@ export function IllustrationsDialog() {
       if (!ok) return;
       const state = storeApi.getState();
       if (state.projectGen !== projectGen || state.activeModal?.kind !== 'images') return;
+      if (isPhone && state.inspectorOpen) state.setInspectorOpen(false);
       await showImageInView(selected.asset_id, targetView, undefined, activeOccurrenceKey);
     },
-    [selected, flushBeforeClose, storeApi, projectGen, showImageInView, activeOccurrenceKey],
+    [selected, flushBeforeClose, storeApi, projectGen, isPhone, showImageInView, activeOccurrenceKey],
   );
 
   const title =

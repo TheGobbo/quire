@@ -125,12 +125,40 @@ describe('IllustrationsDialog edit ownership and recovery', () => {
     },
   );
 
+  it.each([false, true])('reasserts a restored caption after a lost save reply (repeated=%s)', async (repeated) => {
+    const first = makeTestImageDiagnostic({
+      source_caption: 'Original',
+      occurrences: repeated ? [0, 1].map((block_index) => ({
+        occurrence_key: `1:${block_index}`, node_id: 1, node_title: 'Chapter', block_index, source_caption: 'Original',
+      })) : undefined,
+    });
+    const { configureImage, input, click, drain, dispose } = await openIllustrations(first);
+    try {
+      configureImage.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+      const caption = input(repeated ? 'image-caption-input-1' : 'image-caption-input');
+      act(() => setInputValue(caption, 'Unwanted'));
+      await click('images-close');
+      await drain();
+      expect(caption.value).toBe('Unwanted');
+      act(() => setInputValue(caption, 'Original'));
+      await click('images-close');
+      await drain();
+      expect(configureImage).toHaveBeenCalledTimes(2);
+      expect(configureImage).toHaveBeenLastCalledWith(first.asset_id, repeated
+        ? { occurrence_caption_overrides: { '1:1': null } }
+        : { caption_override: null, occurrence_caption_overrides: null });
+    } finally {
+      dispose();
+    }
+  });
+
   it.each([0, 1])(
     'preserves the accepted edit to occurrence %i during a sibling reset when inventory reads fail',
     async (edited) => {
       const occurrences = ['1:0', '1:2.1'].map((occurrence_key, i) => ({
         occurrence_key, node_id: 1, block_index: 2 * i, node_title: 'Title',
         source_caption: `Original ${i}`, caption_override: 'Shared',
+        severity: 'low' as const, effective_dpi: 165 + i,
       }));
       const first = makeTestImageDiagnostic({ caption_override: 'Shared', occurrences });
       const { configureImage, inspectImages, click, input, drain, dispose } = await openIllustrations(first);
@@ -150,6 +178,8 @@ describe('IllustrationsDialog edit ownership and recovery', () => {
         await click('image-tab-page');
         const field = input(edited ? 'image-caption-input-1' : 'image-caption-input');
         expect(field.value).toBe('Shared');
+        expect(input('image-dpi-badge').textContent).toBe('DPI unavailable');
+        expect(input('image-caption-occurrences').textContent).not.toMatch(/\d+ DPI/);
         act(() => setInputValue(field, 'Edited'));
         act(() => { field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); });
         await click(edited ? 'image-caption-reset' : 'image-caption-reset-1');

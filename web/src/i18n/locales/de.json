@@ -428,6 +428,8 @@
   "images.contrast": "Kontrast",
   "images.brightness": "Helligkeit",
   "images.widthPercent": "Breite %",
+  "images.dpiUnavailable": "DPI fehlen",
+  "images.recheckDpi": "Öffne die Abbildungen erneut, um die Druckauflösung zu prüfen.",
   "images.dpiLimits": "DPI-Limits",
   "images.dpiAllOn": "Alle an",
   "images.dpiAllOff": "Alle aus",

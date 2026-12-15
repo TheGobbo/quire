@@ -81,6 +81,10 @@ export function useIllustrationCaptions({
   }, [drafts]);
 
   const currentAssetId = selected?.asset_id ?? null;
+  const unconfirmed = useRef(new Set<string>());
+  useEffect(() => {
+    unconfirmed.current.clear();
+  }, [currentAssetId]);
   const [prevAssetId, setPrevAssetId] = useState<string | null>(currentAssetId);
   if (prevAssetId !== currentAssetId) {
     setPrevAssetId(currentAssetId);
@@ -170,7 +174,9 @@ export function useIllustrationCaptions({
             };
           }
 
-          if (!reset && nextTrimmed === savedCaption.trim()) {
+          // A lost reply can leave the engine ahead of the displayed caption. Restoring
+          // the original then needs a real write, even if the inventory read also failed.
+          if (!reset && !unconfirmed.current.has(key) && nextTrimmed === savedCaption.trim()) {
             if (draftsRef.current[key] === draftSnapshot) {
               dropDraft(key);
               dropError(key);
@@ -193,6 +199,7 @@ export function useIllustrationCaptions({
           const ok = await configureImage(targetAssetId, patch);
           if (!current()) return false;
           if (!ok) {
+            unconfirmed.current.add(key);
             if (draftsRef.current[key] !== draftSnapshot) return false;
             const lastErr = storeApi.getState().lastError;
             setErrors((prev) => ({
@@ -202,6 +209,7 @@ export function useIllustrationCaptions({
             inputRefs.current[key]?.focus();
             return false;
           }
+          unconfirmed.current.delete(key);
           if (draftsRef.current[key] === draftSnapshot) {
             dropDraft(key);
             dropError(key);
