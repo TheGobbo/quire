@@ -2,9 +2,12 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { humanizeError } from '@/client/humanizeError';
 import type { AddedPage, BookPageEntry, PageArtworkFraming } from '@/client/types';
 import { DEFAULT_PAGE_FRAMING } from '@/features/panels/artworkFraming';
+import { useOptionDrafts } from '@/features/useOptionDrafts';
 import { useI18n } from '@/i18n';
+import { findNodeSummary } from '@/state/structureTree';
 import {
   type PageDesignTarget,
+  type StudioState,
   selectPageDesignTarget,
   useStudioShallow,
   useStudioStoreApi,
@@ -62,6 +65,7 @@ const ACCEPTED_ARTWORK_TYPES =
 export function BookPagesDialog() {
   const { t, formatNumber } = useI18n();
   const storeApi = useStudioStoreApi();
+  const { begin, invalidate } = useOptionDrafts('pageDesign');
   const isPhone = usePhoneLayout();
   const {
     structure,
@@ -118,25 +122,21 @@ export function BookPagesDialog() {
   const framingRevision = useRef(0);
   const framingSave = useRef<Promise<boolean> | null>(null);
   const textDraftOverrideRef = useRef<Partial<BookPagesTextDrafts> | null>(null);
-  const textCommitInFlightRef = useRef<Promise<boolean> | null>(null);
-  const titleInputRef = useRef<HTMLInputElement | null>(null);
-  const dividerInputRef = useRef<HTMLInputElement | null>(null);
-  const endTitleInputRef = useRef<HTMLInputElement | null>(null);
-  const addedNameInputRef = useRef<HTMLInputElement | null>(null);
-  const pendingTextFocusRef = useRef<React.RefObject<HTMLInputElement | null> | null>(null);
-  // Focuses a refused text field once the Text section has mounted it (see `showTextError`).
+  const textCommitInFlightRef = useRef<{
+    draft: Partial<BookPagesTextDrafts>;
+    promise: Promise<boolean>;
+  } | null>(null);
+  const textInputs = useRef<
+    Partial<Record<BookPagesFocusField, HTMLInputElement | HTMLTextAreaElement | null>>
+  >({});
+  const editedField = useRef<BookPagesFocusField>('title');
+  const pendingTextFocusRef = useRef<BookPagesFocusField | null>(null);
   useLayoutEffect(() => {
-    const el = pendingTextFocusRef.current?.current;
-    if (!el) return;
+    const field = pendingTextFocusRef.current;
+    if (!field) return;
     pendingTextFocusRef.current = null;
-    el.focus();
+    textInputs.current[field]?.focus();
   });
-  const registerInput = useCallback((field: BookPagesFocusField, el: HTMLInputElement | null) => {
-    if (field === 'title') titleInputRef.current = el;
-    else if (field === 'divider') dividerInputRef.current = el;
-    else if (field === 'endTitle') endTitleInputRef.current = el;
-    else addedNameInputRef.current = el;
-  }, []);
 
   useEffect(() => {
     if (open) void refreshAssets();
@@ -228,26 +228,36 @@ export function BookPagesDialog() {
     [activeTarget, addedPages],
   );
 
-  const savedText: BookPagesTextDrafts = useMemo(
-    () => ({
-      title: volumeSettings?.title ?? '',
-      subtitle: volumeSettings?.subtitle ?? '',
-      author: volumeSettings?.author_line ?? '',
-      dividerTitle:
-        activeTarget.kind === 'divider_page'
-          ? activeEntry?.title ?? activeTarget.title
-          : '',
-      endTitle: layout?.end_page_title ?? '',
-      endSubtitle: layout?.end_page_subtitle ?? '',
-      addedName: activeAddedPage?.name ?? '',
-      addedText: activeAddedPage?.text ?? '',
-      addedSource: activeAddedPage?.source ?? '',
-    }),
-    [volumeSettings, activeTarget, activeEntry, layout, activeAddedPage],
-  );
+  // A queued edit compares against the latest saved text, including a preceding divider rename.
+  const readText = useCallback(({
+    volumeSettings: settings, structure: book,
+  }: Pick<StudioState, 'volumeSettings' | 'structure'>): BookPagesTextDrafts => {
+    const dividerTitle = activeTarget.kind === 'divider_page'
+      ? settings?.book_pages?.find((p) => keyToRailId(p.key) === activeRailId)?.title ??
+        findNodeSummary(book?.tree ?? [], activeTarget.nodeId)?.title ?? activeTarget.title
+      : '';
+    const added = activeTarget.kind === 'added_page'
+      ? settings?.layout.added_pages?.find((p) => p.id === activeTarget.id)
+      : null;
+    return {
+      title: settings?.title ?? '',
+      subtitle: settings?.subtitle ?? '',
+      author: settings?.author_line ?? '',
+      dividerTitle,
+      endTitle: settings?.layout.end_page_title ?? '',
+      endSubtitle: settings?.layout.end_page_subtitle ?? '',
+      addedName: added?.name ?? '',
+      addedText: added?.text ?? '',
+      addedSource: added?.source ?? '',
+    };
+  }, [activeTarget, activeRailId]);
 
+  const savedText = useMemo(
+    () => readText({ volumeSettings, structure }),
+    [readText, volumeSettings, structure],
+  );
   const textDrafts: BookPagesTextDrafts = useMemo(
-    () => ({ ...savedText, ...(textDraftOverride ?? {}) }),
+    () => ({ ...savedText, ...textDraftOverride }),
     [savedText, textDraftOverride],
   );
 
@@ -280,11 +290,11 @@ export function BookPagesDialog() {
       state.activeVolumeId !== activeVolumeId || state.volumeSettings?.volume_id !== activeVolumeId
     ) return null;
     const target = selectPageDesignTarget(state);
-    if (!target || targetToRailId(target) !== activeRailId) return null;
+    if (target !== activeTarget) return null;
     const latest = state.volumeSettings.layout;
     if (target.kind === 'added_page' && !latest.added_pages?.some((p) => p.id === target.id)) return null;
     return latest;
-  }, [activeRailId, activeVolumeId, projectGen, storeApi]);
+  }, [activeTarget, activeVolumeId, projectGen, storeApi]);
 
   const patchAddedPage = useCallback((patch: Partial<AddedPage>) => {
     const pages = currentLayout()?.added_pages;
@@ -322,23 +332,20 @@ export function BookPagesDialog() {
   }, [activeTarget, currentLayout, updateTypography]);
 
   const commitText = useCallback(async (): Promise<boolean> => {
-    if (textCommitInFlightRef.current) {
-      const prevOk = await textCommitInFlightRef.current;
-      if (!prevOk || textDraftOverrideRef.current === null) return prevOk;
-    }
     const overrideSnapshot = textDraftOverrideRef.current;
     if (!layout || !overrideSnapshot) return true;
+    // Blur, Enter and navigation can request the same save. Only a different
+    // submitted draft waits for its predecessor, including a refused write.
+    while (textCommitInFlightRef.current) {
+      const previous = textCommitInFlightRef.current;
+      if (previous.draft === overrideSnapshot) return previous.promise;
+      await previous.promise;
+      if (!currentLayout()) return false;
+      // A sibling request can already have cleared the same no-op correction.
+      if (textDraftOverrideRef.current !== overrideSnapshot) return textDraftOverrideRef.current === null;
+    }
+    const savedText = readText(storeApi.getState());
     const d = { ...savedText, ...overrideSnapshot };
-
-    // A refused field may sit in a section that is not mounted (a save the server refuses after
-    // the user moved on, rail select, close): show the Text section, and focus the field now or,
-    // if it is not mounted yet, in the layout effect after the section renders.
-    const showTextError = (focusRef: React.RefObject<HTMLInputElement | null>) => {
-      setDisplay((current) => ({ ...current, tab: 'text' }));
-      const el = focusRef.current;
-      if (el?.isConnected) el.focus();
-      else pendingTextFocusRef.current = focusRef;
-    };
 
     const clearDraftIfUnchanged = () => {
       if (textDraftOverrideRef.current === overrideSnapshot) {
@@ -348,28 +355,24 @@ export function BookPagesDialog() {
       }
     };
 
-    const runCommit = async (
-      save: () => Promise<boolean>,
-      focusRef: React.RefObject<HTMLInputElement | null>,
-      onSuccess?: () => void,
-    ): Promise<boolean> => {
+    const runCommit = async (save: () => Promise<boolean>): Promise<boolean> => {
       const promise = (async (): Promise<boolean> => {
         const ok = await save();
+        if (!currentLayout()) return false;
+        if (textDraftOverrideRef.current !== overrideSnapshot) return ok;
         if (!ok) {
           const raw = storeApi.getState().lastError;
           setTextError(raw ? humanizeError(raw, t).message : t('errors.invalidSettings'));
-          showTextError(focusRef);
           return false;
         }
-        onSuccess?.();
         clearDraftIfUnchanged();
         return true;
       })();
-      textCommitInFlightRef.current = promise;
+      textCommitInFlightRef.current = { draft: overrideSnapshot, promise };
       try {
         return await promise;
       } finally {
-        if (textCommitInFlightRef.current === promise) {
+        if (textCommitInFlightRef.current?.promise === promise) {
           textCommitInFlightRef.current = null;
         }
       }
@@ -379,7 +382,7 @@ export function BookPagesDialog() {
       const nextTitle = d.title.trim();
       if (!nextTitle) {
         setTextError(t('pageDesign.titleEmpty'));
-        showTextError(titleInputRef);
+        editedField.current = 'title';
         return false;
       }
       const nextSub = d.subtitle.trim() || null;
@@ -393,14 +396,12 @@ export function BookPagesDialog() {
         clearDraftIfUnchanged();
         return true;
       }
-      return runCommit(
-        () =>
-          updateTypography({
-            title: nextTitle,
-            ...(subtitleChanged && { subtitle: nextSub }),
-            author_line: nextAuth,
-          }),
-        titleInputRef,
+      return runCommit(() =>
+        updateTypography({
+          title: nextTitle,
+          ...(subtitleChanged && { subtitle: nextSub }),
+          author_line: nextAuth,
+        }),
       );
     }
 
@@ -408,27 +409,14 @@ export function BookPagesDialog() {
       const next = d.dividerTitle.trim();
       if (!next) {
         setTextError(t('pageDesign.dividerEmpty'));
-        showTextError(dividerInputRef);
+        editedField.current = 'dividerTitle';
         return false;
       }
       if (next === savedText.dividerTitle.trim()) {
         clearDraftIfUnchanged();
         return true;
       }
-      const targetNodeId = activeTarget.nodeId;
-      const returnToBookOptions = activeTarget.returnToBookOptions;
-      return runCommit(
-        () => updateNode(targetNodeId, next),
-        dividerInputRef,
-        () => {
-          retargetPageDesign({
-            kind: 'divider_page',
-            nodeId: targetNodeId,
-            title: next,
-            returnToBookOptions,
-          });
-        },
-      );
+      return runCommit(() => updateNode(activeTarget.nodeId, next));
     }
 
     if (activeTarget.kind === 'end_page') {
@@ -441,13 +429,8 @@ export function BookPagesDialog() {
         clearDraftIfUnchanged();
         return true;
       }
-      return runCommit(
-        () =>
-          updateTypography({
-            end_page_title: nextTitle,
-            end_page_subtitle: nextSub,
-          }),
-        endTitleInputRef,
+      return runCommit(() =>
+        updateTypography({ end_page_title: nextTitle, end_page_subtitle: nextSub }),
       );
     }
 
@@ -455,7 +438,7 @@ export function BookPagesDialog() {
       const nextName = d.addedName.trim();
       if (!nextName) {
         setTextError(t('pageDesign.titleEmpty'));
-        showTextError(addedNameInputRef);
+        editedField.current = 'addedName';
         return false;
       }
       const nextText = d.addedText.trim() ? d.addedText : null;
@@ -468,47 +451,56 @@ export function BookPagesDialog() {
         clearDraftIfUnchanged();
         return true;
       }
-      return runCommit(
-        () => patchAddedPage({ name: nextName, text: nextText, source: nextSource }),
-        addedNameInputRef,
-      );
+      return runCommit(() => patchAddedPage({ name: nextName, text: nextText, source: nextSource }));
     }
 
     return true;
   }, [
     layout,
-    savedText,
+    readText,
     activeTarget,
     activeAddedPage,
     patchAddedPage,
     updateTypography,
     updateNode,
-    retargetPageDesign,
+    currentLayout,
     storeApi,
     t,
   ]);
 
+  const flushEdits = useCallback(async () => {
+    const current = begin();
+    const focused = document.activeElement;
+    if (!(await commitText())) {
+      // Blur alone should not take focus back from another field. Only the
+      // current departure request can reveal a refusal, even if it joined a blur.
+      if (current() && currentLayout() && document.activeElement === focused) {
+        pendingTextFocusRef.current = editedField.current;
+        setDisplay((current) => ({ ...current, tab: 'text' }));
+      }
+      return null;
+    }
+    if (!current() || !(await saveFraming()) || !current()) return null;
+    return current;
+  }, [begin, commitText, currentLayout, saveFraming]);
+
   const selectTarget = useCallback(
     async (next: PageDesignTarget) => {
-      if (targetToRailId(next) === activeRailId) return;
-      const ok = await commitText();
-      if (!ok) return;
-      const framingOk = await saveFraming();
-      if (!framingOk) return;
-      retargetPageDesign(next);
+      if (targetToRailId(next) === activeRailId) {
+        invalidate();
+        return;
+      }
+      if (await flushEdits()) retargetPageDesign(next);
     },
-    [activeRailId, commitText, saveFraming, retargetPageDesign],
+    [activeRailId, invalidate, flushEdits, retargetPageDesign],
   );
 
   const flushBeforeClose = useCallback(async (): Promise<boolean> => {
-    const ok = await commitText();
-    if (!ok) return false;
-    const framingOk = await saveFraming();
-    if (!framingOk) return false;
+    if (!(await flushEdits())) return false;
     setAddPopoverOpen(false);
     setPendingRemove(null);
     return true;
-  }, [commitText, saveFraming]);
+  }, [flushEdits]);
 
   const dismiss = useCallback(
     (opts?: { skipReturnToBookOptions?: boolean }) => setPageDesignTarget(null, opts),
@@ -561,7 +553,7 @@ export function BookPagesDialog() {
       : activeTarget.kind === 'end_page'
         ? t('pageDesign.slotEnd')
         : activeTarget.kind === 'divider_page'
-          ? activeEntry?.title ?? activeTarget.title
+          ? savedText.dividerTitle
           : activeAddedPage?.name ?? activeEntry?.title ?? '';
 
   const rail = useBookPagesRail({
@@ -572,7 +564,7 @@ export function BookPagesDialog() {
     activeTarget,
     activeTitle: activePageTitle,
     addPopoverOpen,
-    onAddPopoverOpenChange: setAddPopoverOpen,
+    onAddPopoverOpenChange: (open) => { invalidate(); setAddPopoverOpen(open); },
     onSelectTarget: (next) => void selectTarget(next),
     onOpenBookOptions: async () => {
       const ok = await flushBeforeClose();
@@ -581,13 +573,14 @@ export function BookPagesDialog() {
       setBookOptionsOpen(true);
     },
     onAddPage: async (page) => {
-      if (!(await commitText()) || !(await saveFraming())) return false;
+      const current = await flushEdits();
+      if (!current) return false;
       const latest = currentLayout();
       if (!latest) return false;
-      const modal = storeApi.getState().activeModal;
       const nextAdded = [...(latest.added_pages ?? []), page];
       const saved = await updateTypography({ added_pages: nextAdded });
-      if (saved && storeApi.getState().activeModal === modal) {
+      if (!current()) return false;
+      if (saved) {
         setDisplay({ tab: 'text', view: 'page' });
         retargetPageDesign({
           kind: 'added_page',
@@ -633,6 +626,7 @@ export function BookPagesDialog() {
   if (!volumeSettings || !layout || !bounds) return null;
 
   const draftFraming = (patch: Partial<PageArtworkFraming>) => {
+    invalidate();
     cancelAssignment();
     framingRevision.current += 1;
     setFramingDraft((prev) => ({ ...prev, ...patch }));
@@ -646,6 +640,7 @@ export function BookPagesDialog() {
   };
 
   const commitFramingImmediate = (patch: Partial<PageArtworkFraming>) => {
+    invalidate();
     cancelAssignment();
     setFrameBoundHit(null);
     void saveFraming(patch);
@@ -696,6 +691,7 @@ export function BookPagesDialog() {
         : '';
 
   const handleToggleInclude = (enabled: boolean) => {
+    invalidate();
     if (activeTarget.kind === 'title_page') {
       void updateTypography({ include_title_page: enabled });
     } else if (activeTarget.kind === 'end_page') {
@@ -730,7 +726,7 @@ export function BookPagesDialog() {
     bounds,
     textDrafts,
     textError,
-    onRegisterInput: registerInput,
+    onRegisterInput: (field, el) => { textInputs.current[field] = el; },
     currentAssetId,
     currentFraming,
     artworkDiagnostic: currentArtworkDiagnostic,
@@ -739,31 +735,36 @@ export function BookPagesDialog() {
     canPanY: samplePlacement.canPanY,
     uploading,
     t,
-    onTextChange: (patch) => {
+    onTextChange: (field, value) => {
+      editedField.current = field;
+      invalidate();
       cancelAssignment();
-      const nextOverride = { ...(textDraftOverrideRef.current ?? {}), ...patch };
+      const nextOverride = { ...(textDraftOverrideRef.current ?? {}), [field]: value };
       textDraftOverrideRef.current = nextOverride;
       setTextDraftOverride(nextOverride);
       if (textError) setTextError(null);
     },
     onCommitText: commitText,
-    onAssignArtwork: selectArtwork,
-    onTriggerUpload: pickArtwork,
+    onAssignArtwork: (id) => { invalidate(); selectArtwork(id); },
+    onTriggerUpload: () => { invalidate(); pickArtwork(); },
     onChangeFramingImmediate: commitFramingImmediate,
     onChangeFramingDebounced: scheduleFramingPatch,
     onResetFraming: () => commitFramingImmediate({ ...DEFAULT_PAGE_FRAMING }),
     onUpdateAddedPage: async (patch, bringSpreadForward) => {
-      if (await patchAddedPage(patch) && bringSpreadForward && currentLayout()) {
+      const current = begin();
+      if (await patchAddedPage(patch) && bringSpreadForward && current()) {
         setDisplay((current) => current === display ? { ...current, view: 'spread' } : current);
       }
     },
     onMoveAddedPage: (dir) => {
+      invalidate();
       const pages = currentLayout()?.added_pages;
       if (!activeAddedPage || !pages) return;
       const next = moveAddedPage(pages, bookPages, activeAddedPage.id, dir);
       if (next) void updateTypography({ added_pages: next });
     },
     onRequestRemoveAddedPage: () => {
+      invalidate();
       if (activeAddedPage) {
         setPendingRemove({ id: activeAddedPage.id, name: activeAddedPage.name });
       }
@@ -840,7 +841,10 @@ export function BookPagesDialog() {
         bounds={bounds.page_artwork}
         onChange={() => {}}
         sectionId={activeTab}
-        onSectionChange={(id) => setDisplay((current) => ({ ...current, tab: id as BookPagesTab }))}
+        onSectionChange={(id) => {
+          invalidate();
+          setDisplay((current) => ({ ...current, tab: id as BookPagesTab }));
+        }}
         float={rail.float}
         subjects={{
           label: t('pageDesign.dialogTitle'),
@@ -890,7 +894,10 @@ export function BookPagesDialog() {
           pending: stagePending,
           pendingLabel: t('common.loading'),
           view,
-          onViewChange: (next) => setDisplay((current) => ({ ...current, view: next })),
+          onViewChange: (next, reason) => {
+            if (reason === 'manual') invalidate();
+            setDisplay((current) => ({ ...current, view: next }));
+          },
           views: [
             { id: 'page', label: t('images.viewPage'), icon: <PageFrame size={13} /> },
             { id: 'spread', label: t('topbar.viewSpread'), icon: <BookOpen size={13} /> },
