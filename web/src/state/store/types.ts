@@ -338,6 +338,8 @@ export interface StudioState {
   canvasView: CanvasViewMode;
   leftPaneTab: LeftPaneTab;
   leftPaneOpen: boolean;
+  /** Null in a wide layout. In drawer mode, remembers whether to restore the pinned pane. */
+  leftPaneBeforeNarrowing: boolean | null;
   inspectorOpen: boolean;
   /** Phone inspector peek state: sheet steps aside into bottom-slot return bar. */
   inspectorPeek: InspectorPeekState | null;
@@ -537,11 +539,8 @@ export interface StudioActions {
   switchCanvasView: (view: CanvasViewMode, opts?: { syncPosition?: boolean }) => void;
   setLeftPaneTab: (tab: LeftPaneTab) => void;
   setLeftPaneOpen: (open: boolean) => void;
-  /**
-   * Shows or hides the nav pane for a window width change. Not a manual toggle: a pane Edit Review
-   * opened still closes with the review.
-   */
-  fitLeftPaneToWidth: (open: boolean) => void;
+  /** Changes pane mode and visibility together, preserving Edit Review's automatic close. */
+  fitLeftPaneToWidth: (wide: boolean) => void;
   setInspectorOpen: (open: boolean) => void;
   setInspectorTab: (tab: InspectorTabId) => void;
   openInspector: (opts?: {

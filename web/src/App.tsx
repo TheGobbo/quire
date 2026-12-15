@@ -1,4 +1,4 @@
-import { lazy, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { resetQuireBrowserStorage } from '@/client/browserStorageReset';
 import { humanizeError } from '@/client/humanizeError';
 import { LeftPane } from '@/components/LeftPane';
@@ -18,6 +18,7 @@ import { StatusBar } from '@/features/panels/StatusBar';
 import { Ribbon } from '@/features/ribbon/Ribbon';
 import { TutorialProvider, useTutorial } from '@/features/tutorial/TutorialRuntime';
 import { I18nProvider, type LocaleMessages, useI18n } from '@/i18n';
+import { LEFT_PANE_DRAWER_MAX_WIDTH } from '@/state/store/helpers';
 import { StudioProvider, useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import { ThemeProvider } from '@/theme/ThemeProvider';
 import {
@@ -319,14 +320,14 @@ function CanvasArea() {
   const { t } = useI18n();
   const { store, notifyLoadError, handleTutorialChunkError } = useChunkLoadRecovery();
   const isPhone = usePhoneLayout();
-  const { canvasView, canEditText, rightToolPanel, tutorialActive } = useStudioShallow((s) => ({
+  const { canvasView, canEditText, rightToolPanel, tutorialActive, rulesInDrawer } = useStudioShallow((s) => ({
     canvasView: s.canvasView,
     canEditText: s.capabilities.can_edit_text,
     rightToolPanel: s.rightToolPanel,
     tutorialActive: s.tutorialStep !== null,
+    rulesInDrawer: s.leftPaneBeforeNarrowing !== null,
   }));
   const [dismissedCjkHintKey, setDismissedCjkHintKey] = useState<string | null>(null);
-  const rulesInDrawer = useMediaQuery('(max-width: 720px)');
   // Stacking needs space for both panels below the ribbon. In short landscape they fit side by side.
   const shortWindow = useMediaQuery('(max-height: 599px)');
   const narrowWindow = useMediaQuery('(max-width: 479px)');
@@ -1031,6 +1032,7 @@ function StudioShell({ onStudioOpen }: { onStudioOpen?: () => void }) {
     diagnostics,
     canvasView,
     leftPaneOpen,
+    isMobileDrawer,
     setLeftPaneOpen,
     fitLeftPaneToWidth,
     busyLabel,
@@ -1062,6 +1064,7 @@ function StudioShell({ onStudioOpen }: { onStudioOpen?: () => void }) {
     diagnostics: s.diagnostics,
     canvasView: s.canvasView,
     leftPaneOpen: s.leftPaneOpen,
+    isMobileDrawer: s.leftPaneBeforeNarrowing !== null,
     setLeftPaneOpen: s.setLeftPaneOpen,
     fitLeftPaneToWidth: s.fitLeftPaneToWidth,
     busyLabel: s.busyLabel,
@@ -1081,26 +1084,14 @@ function StudioShell({ onStudioOpen }: { onStudioOpen?: () => void }) {
 
   const isPhone = usePhoneLayout();
   useKeyboardInset(isPhone);
-  const isMobileDrawer = useMediaQuery('(max-width: 720px)');
+  const narrow = useMediaQuery(`(max-width: ${LEFT_PANE_DRAWER_MAX_WIDTH}px)`);
   const [windowDragOver, setWindowDragOver] = useState(false);
 
-  useBackDismiss(hasStructure && leftPaneOpen && isMobileDrawer, () => setLeftPaneOpen(false));
+  useLayoutEffect(() => {
+    fitLeftPaneToWidth(!narrow);
+  }, [narrow, fitLeftPaneToWidth]);
 
-  // A pinned nav pane never becomes a modal drawer over the work when the window narrows past the
-  // drawer breakpoint: it closes on the way down and reopens on the way back up.
-  const wasMobileDrawerRef = useRef(isMobileDrawer);
-  const paneClosedByNarrowingRef = useRef(false);
-  useEffect(() => {
-    if (wasMobileDrawerRef.current === isMobileDrawer) return;
-    wasMobileDrawerRef.current = isMobileDrawer;
-    if (isMobileDrawer && leftPaneOpen) {
-      paneClosedByNarrowingRef.current = true;
-      fitLeftPaneToWidth(false);
-    } else if (!isMobileDrawer && paneClosedByNarrowingRef.current) {
-      paneClosedByNarrowingRef.current = false;
-      if (!leftPaneOpen) fitLeftPaneToWidth(true);
-    }
-  }, [isMobileDrawer, leftPaneOpen, fitLeftPaneToWidth]);
+  useBackDismiss(hasStructure && leftPaneOpen && isMobileDrawer, () => setLeftPaneOpen(false));
 
   useEffect(() => {
     if (!isMobileDrawer || !leftPaneOpen || !hasStructure) return;

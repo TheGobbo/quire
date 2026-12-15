@@ -3,6 +3,7 @@ import { createBrowserDraftStore } from '@/client/draftStore';
 import { createVirtualBrowser } from '@/client/testBrowserStorage';
 import { QuireError, type HistoryScope } from '@/client/types';
 import { createStudioStore } from './createStudioStore';
+import { LEFT_PANE_DRAWER_MAX_WIDTH } from './helpers';
 import type { StudioStore } from './types';
 import { BASE_SIGNATURE_PLAN, makeTestImageDiagnostic, makeTestVolumeSettings, TEST_CONTRACT_BOUNDS } from './testFixtures';
 import {
@@ -687,6 +688,38 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     handle.dispose();
   });
 
+  it.each([false, true])('pane mode and visibility change in one update with pinned = %s', (pinned) => {
+    const handle = createStudioStore({ getViewportWidth: () => LEFT_PANE_DRAWER_MAX_WIDTH + 1 });
+    const { store } = handle;
+    const { setLeftPaneOpen, fitLeftPaneToWidth } = store.getState();
+    expect(store.getState().leftPaneOpen).toBe(true);
+    setLeftPaneOpen(pinned);
+    const changes: [boolean, boolean | null][] = [];
+    const unsubscribe = store.subscribe(({ leftPaneOpen, leftPaneBeforeNarrowing }) => {
+      changes.push([leftPaneOpen, leftPaneBeforeNarrowing]);
+    });
+    fitLeftPaneToWidth(false);
+    fitLeftPaneToWidth(false);
+    expect(changes).toEqual([[false, pinned]]);
+    setLeftPaneOpen(true);
+    fitLeftPaneToWidth(false);
+    expect(store.getState().leftPaneOpen).toBe(true);
+    setLeftPaneOpen(false);
+    fitLeftPaneToWidth(true);
+    expect(changes).toEqual([[false, pinned], [true, pinned], [false, pinned], [pinned, null]]);
+    unsubscribe();
+    handle.dispose();
+  });
+
+  it('a phone start has no pinned pane to reopen when the window widens', () => {
+    const handle = createStudioStore({ getViewportWidth: () => LEFT_PANE_DRAWER_MAX_WIDTH });
+    const { store } = handle;
+    expect(store.getState().leftPaneOpen).toBe(false);
+    store.getState().fitLeftPaneToWidth(true);
+    expect(store.getState().leftPaneOpen).toBe(false);
+    handle.dispose();
+  });
+
   it('a nav pane Edit Review opened still closes with it after the window narrows and widens', async () => {
     const mockClient = createMockClient();
     const handle = createStudioStore({
@@ -708,6 +741,13 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     store.getState().fitLeftPaneToWidth(true);
     expect(store.getState().editTool.leftPaneAutoOpened).toBe(true);
     store.getState().closeEditReview('close');
+    expect(store.getState().leftPaneOpen).toBe(false);
+
+    // Closing review while narrow must also release the automatic pane before widening.
+    store.getState().setRightToolPanel('find');
+    store.getState().fitLeftPaneToWidth(false);
+    store.getState().closeEditReview('close');
+    store.getState().fitLeftPaneToWidth(true);
     expect(store.getState().leftPaneOpen).toBe(false);
 
     // A manual toggle hands the pane to the person: closing review leaves it open.

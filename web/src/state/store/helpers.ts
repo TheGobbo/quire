@@ -31,6 +31,8 @@ import type {
 } from './types';
 import type { SmartRule } from '@/client/types';
 
+export const LEFT_PANE_DRAWER_MAX_WIDTH = 720;
+
 /** Cap both PDF.js image decoding and the painted canvas at 16 or 64 MB of RGBA per buffer. */
 export const MEMORY_PROFILE_VIEW: Record<
   MemoryProfile,
