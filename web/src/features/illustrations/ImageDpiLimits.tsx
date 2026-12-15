@@ -12,6 +12,10 @@ interface ImageDpiLimitsProps {
 
 export function ImageDpiLimits({ images, scope, disabled, onChange }: ImageDpiLimitsProps) {
   const { t, formatNumber } = useI18n();
+  // A placement change can alter eligibility. Wait for the engine's next inventory.
+  if (images.some((item) => item.limits === null)) {
+    return <div className={styles.dpiLimits} role="note">{t('images.recheckDpi')}</div>;
+  }
   const eligible = images.filter((item) => item.dpi_cap_eligible);
   const total = eligible.length;
   if (total < 2) return null;

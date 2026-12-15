@@ -438,7 +438,7 @@ describe('createStudioStore (assets, fonts & images)', () => {
     },
   );
 
-  it.each([true, false])('a late gallery opening cannot undo a bulk DPI edit (refresh succeeds: %s)', async (refresh) => {
+  it.each([0, 1, 2])('a late gallery opening cannot undo a bulk DPI edit after %i failed reads', async (failures) => {
     const original = makeTestImageDiagnostic({ dpi_cap_eligible: true, cap_to_natural_size: true });
     const hidden = makeTestImageDiagnostic({ asset_id: 'hidden', dpi_cap_eligible: false, placement: 'hidden' });
     const client = createMockClient({ setImageDpiCaps: async () => ({ eligible: 1, changed: 1 }) });
@@ -449,8 +449,10 @@ describe('createStudioStore (assets, fonts & images)', () => {
       await state().importManuscript(makeFile('book.epub', [0x50, 0x4b]));
       handle.store.setState({ images: [original, hidden] });
       const inspect = vi.mocked(client.inspectImages).mockResolvedValueOnce([original, hidden]);
-      if (refresh) inspect.mockResolvedValueOnce([{ ...original, cap_to_natural_size: false }, hidden]);
-      else inspect.mockRejectedValueOnce(new Error('Inventory unavailable'));
+      for (let i = 0; i < failures; i++) {
+        inspect.mockRejectedValueOnce(new QuireError('Inventory unavailable', 'network_error'));
+      }
+      inspect.mockResolvedValue([{ ...original, cap_to_natural_size: false, effective_dpi: 97 }, hidden]);
       const queue = createReplyQueue(client);
       state().setImagesModalOpen(true);
       const initial = queue.nextDue()!;
@@ -459,7 +461,83 @@ describe('createStudioStore (assets, fonts & images)', () => {
       const applied = state().setImageDpiCaps(false);
       await queue.drain();
       expect(await applied).toBe(true);
-      expect(state().images).toMatchObject([{ cap_to_natural_size: false }, hidden]);
+      expect(queue.calls.filter((call) => call.name === 'setImageDpiCaps')).toHaveLength(1);
+      expect(state().images).toMatchObject([{
+        cap_to_natural_size: false,
+        effective_dpi: failures === 2 ? null : 97,
+      }, hidden]);
+      expect(state().hasUnsavedChanges).toBe(true);
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it.each([
+    ['configure', 0], ['replace', 0], ['batch', 0], ['caps', 0], ['caps', 1], ['caps', 2],
+  ] as const)(
+    'reconciles an unconfirmed %s write after %i failed reads without retaining stale output',
+    async (action, failures) => {
+      const client = createMockClient();
+      const handle = createStudioStore({ createClient: async () => client });
+      const state = handle.store.getState;
+      try {
+        await state().connectClient();
+        await state().importManuscript(makeFile('book.epub', [0x50, 0x4b]));
+        await state().compileActiveVolume();
+        const image = makeTestImageDiagnostic({ cap_to_natural_size: false, effective_dpi: 85 });
+        const lost = new QuireError('Failed to fetch', 'network_error');
+        vi.mocked(client.configureImage).mockRejectedValueOnce(lost);
+        vi.mocked(client.setImageDpiCaps).mockRejectedValueOnce(lost);
+        vi.mocked(client.replaceBookAsset).mockRejectedValueOnce(lost);
+        vi.mocked(client.applyBookAssetBatch).mockRejectedValueOnce(lost);
+        handle.store.setState({ images: [{ ...image, cap_to_natural_size: true, effective_dpi: 150 }] });
+        const inspect = vi.mocked(client.inspectImages).mockResolvedValue([image]);
+        for (let i = 0; i < failures; i++) inspect.mockRejectedValueOnce(lost);
+        vi.mocked(client.inspectStructure).mockResolvedValue(makeEpubReport({ state_version: 1, undo_depth: 1 }));
+        if (action === 'configure') {
+          expect(await state().configureImage(image.asset_id, { cap_to_natural_size: false })).toBe(false);
+        } else if (action === 'caps') {
+          expect(await state().setImageDpiCaps(false)).toBe(false);
+        } else if (action === 'replace') {
+          expect(await state().replaceBookAsset(image.asset_id, makeFile('art.png', [137]))).toBeNull();
+        } else {
+          expect(await state().applyBookAssetBatch('batch')).toMatchObject({ ok: false });
+        }
+        expect(state().compiledPdfBytes).toBeNull();
+        if (failures === 2) {
+          expect(state().images).toMatchObject([{ effective_dpi: null, limits: null }]);
+        } else {
+          expect(state().images).toEqual([image]);
+        }
+        expect(state().structure?.undo_depth).toBe(1);
+        expect(state().hasUnsavedChanges).toBe(true);
+      } finally {
+        handle.dispose();
+      }
+    },
+  );
+
+  it.each(['replace', 'batch'])('uses the %s diagnostics when inventory stays unavailable', async (action) => {
+    const client = createMockClient();
+    const handle = createStudioStore({ createClient: async () => client });
+    const state = handle.store.getState;
+    try {
+      await state().connectClient();
+      await state().importManuscript(makeFile('book.epub', [0x50, 0x4b]));
+      const before = makeTestImageDiagnostic({ effective_dpi: 150 });
+      const replacement = { ...before, effective_dpi: 300 };
+      handle.store.setState({ images: [before] });
+      vi.mocked(client.inspectImages).mockRejectedValue(new QuireError('Inventory unavailable', 'network_error'));
+      if (action === 'replace') {
+        vi.mocked(client.replaceBookAsset).mockResolvedValue(replacement);
+        await state().replaceBookAsset(before.asset_id, makeFile('art.png', [137]));
+      } else {
+        vi.mocked(client.applyBookAssetBatch).mockResolvedValue({
+          replaced_count: 1, replaced_asset_ids: [before.asset_id], diagnostics: [replacement], state_version: 1,
+        });
+        await state().applyBookAssetBatch('batch');
+      }
+      expect(state().images).toEqual([replacement]);
       expect(state().hasUnsavedChanges).toBe(true);
     } finally {
       handle.dispose();

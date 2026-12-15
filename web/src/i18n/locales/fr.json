@@ -428,6 +428,8 @@
   "images.contrast": "Contraste",
   "images.brightness": "Luminosité",
   "images.widthPercent": "Largeur %",
+  "images.dpiUnavailable": "DPI indisponible",
+  "images.recheckDpi": "Rouvrez les illustrations pour vérifier la résolution d’impression.",
   "images.dpiLimits": "Limites de DPI",
   "images.dpiAllOn": "Activer",
   "images.dpiAllOff": "Désactiver",

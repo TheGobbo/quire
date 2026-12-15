@@ -121,6 +121,20 @@ export function formatHistoryAction(actionName: string, t: Translate): string {
   return key ? t(key) : actionName.replace(/_/g, ' ');
 }
 
+// A settings acknowledgement identifies the saved values, but only a new inventory
+// can measure them. Keep per-book membership so sibling captions stay editable.
+function withoutImageMeasurements(image: ImageDiagnostic): ImageDiagnostic {
+  const unmeasured = { effective_dpi: null, effective_width_percent: null, limits: null };
+  return {
+    ...image,
+    ...unmeasured,
+    page: null,
+    note: null,
+    severity: image.unreadable || image.raster_overflow ? image.severity : 'ok',
+    occurrences: image.occurrences?.map((occ) => ({ ...occ, ...unmeasured })),
+  };
+}
+
 // If the refresh fails, a later per-occurrence edit must still see the accepted overrides.
 // Otherwise migrating an old shared caption again can overwrite the first correction.
 function acceptedImageSettings(image: ImageDiagnostic, spec: ImageSpec): ImageDiagnostic {
@@ -252,7 +266,7 @@ export function createEditorSlice(
           patch: ImageSpecPatch;
           recover: (image: ImageDiagnostic) => ImageDiagnostic;
         }
-      | { kind: 'replace' | 'batch'; prevUndoDepth: number },
+      | { kind: 'replace' | 'batch'; prevUndoDepth: number; volumeId: number; diagnostics: ImageDiagnostic[] },
   ) => {
     const current = () => gen === get().projectGen && !rt.disposed;
     if (!current()) return false;
@@ -263,7 +277,15 @@ export function createEditorSlice(
     const pick = selection.snapshot();
     const volId = pick.volumeId;
     const [images, report, settings] = await Promise.all([
-      readAfterWrite(gen, () => client.inspectImages(volId)),
+      readAfterWrite(gen, async () => {
+        try {
+          return await client.inspectImages(volId);
+        } catch (error) {
+          // Retry the read once, never the accepted write.
+          if (!current() || seq !== imageReadSeq || !selection.isVolumePickCurrent(pick)) throw error;
+          return client.inspectImages(volId);
+        }
+      }),
       readAfterWrite(gen, () => client.inspectStructure(0, get().treeLimit)),
       change.kind === 'configure'
         ? undefined
@@ -276,12 +298,23 @@ export function createEditorSlice(
     // A later edit may have published a newer history while this inventory was loading.
     const latest = seq === imageReadSeq;
     const sameVol = latest && selection.isVolumePickCurrent(pick);
+    const recoverInventory = (previous: ImageDiagnostic[]) => {
+      const replacements = new Map(change.kind === 'configure' ? [] :
+        change.diagnostics.map((image) => [image.asset_id, image] as const));
+      return previous.map((image) => {
+        if (change.kind === 'configure') {
+          const accepted = change.recover(image);
+          if (accepted !== image) return withoutImageMeasurements(accepted);
+        } else {
+          const replacement = replacements.get(image.asset_id);
+          if (replacement) return change.volumeId === volId ? replacement : withoutImageMeasurements(replacement);
+        }
+        return image.page == null ? image : { ...image, page: null };
+      });
+    };
     set((s) => ({
       ...(latest && report ? structureSlicePatch(deps.browserDraftStore.withShelfTitle(report)) : {}),
-      ...(sameVol && images ? { images } : {}),
-      ...(sameVol && !images && change.kind === 'configure'
-        ? { images: s.images.map(change.recover) }
-        : {}),
+      ...(sameVol ? { images: images ?? recoverInventory(s.images) } : {}),
       ...(sameVol && settings ? { volumeSettings: h.withQueuedOptimistic(volId, settings) } : {}),
       ...(change.kind === 'configure' ? {} : { assetVersion: s.assetVersion + 1 }),
       ...(change.kind === 'batch' ? { dryRunSummary: null } : {}),
@@ -366,6 +399,31 @@ export function createEditorSlice(
         ? { fromHistory: true, historyEvicted: true }
         : { changedChapters: [nodeId] },
     ));
+  };
+
+  const writeImage = async <T>(client: QuireClient, gen: number, write: () => Promise<T>) => {
+    const version = get().structure?.state_version;
+    try {
+      return await write();
+    } catch (error) {
+      if (outcomeUnknown(error) && gen === get().projectGen && !rt.disposed) {
+        const seq = ++imageReadSeq;
+        // A late gallery read must not restore measurements from before the write.
+        const pending = get().images.map(withoutImageMeasurements);
+        set({ images: pending });
+        await reconcileUnconfirmedWrite(client, gen, version);
+        const current = () => gen === get().projectGen && seq === imageReadSeq && !rt.disposed;
+        if (current() && get().images === pending) {
+          const pick = selection.snapshot();
+          const images = await readAfterWrite(gen, () => client.inspectImages(pick.volumeId));
+          if (images && current() && get().images === pending && selection.isVolumePickCurrent(pick)) {
+            set({ images });
+          }
+        }
+        if (current() && get().activeModal?.kind === 'images') rt.pendingPreviewRefresh = true;
+      }
+      throw error;
+    }
   };
 
   const refreshAfterDeletion = async (
@@ -1528,7 +1586,7 @@ export function createEditorSlice(
     configureImage: async (assetId: string, patch: ImageSpecPatch): Promise<boolean> => {
       const ok = await h.runAction(async (client) => {
         const gen = get().projectGen;
-        const spec = await client.configureImage(assetId, patch);
+        const spec = await writeImage(client, gen, () => client.configureImage(assetId, patch));
         return refreshAfterImageEdit(client, gen, {
           kind: 'configure',
           patch,
@@ -1541,7 +1599,7 @@ export function createEditorSlice(
     setImageDpiCaps: async (enabled) => {
       const ok = await h.runAction(async (client) => {
         const gen = get().projectGen;
-        const { changed } = await client.setImageDpiCaps(enabled);
+        const { changed } = await writeImage(client, gen, () => client.setImageDpiCaps(enabled));
         if (gen !== get().projectGen || rt.disposed) return false;
         if (!changed) return true;
         return refreshAfterImageEdit(client, gen, {
@@ -1563,14 +1621,16 @@ export function createEditorSlice(
           const prevUndoDepth = get().structure?.undo_depth ?? 0;
           const bytes = new Uint8Array(await file.arrayBuffer());
           if (gen !== get().projectGen || rt.disposed) return null;
-          const updated = await client.replaceBookAsset(
+          const updated = await writeImage(client, gen, () => client.replaceBookAsset(
             assetId,
             file.name,
             bytes,
             file.type || undefined,
             volId,
-          );
-          const current = await refreshAfterImageEdit(client, gen, { kind: 'replace', prevUndoDepth });
+          ));
+          const current = await refreshAfterImageEdit(client, gen, {
+            kind: 'replace', prevUndoDepth, volumeId: volId, diagnostics: [updated],
+          });
           if (!current) return null;
           h.pushToast('ok', deps.i18n.t('toast.imageReplaced', { name: shortAssetName(assetId) }));
           for (const warn of updated.structured_warnings ?? []) {
@@ -1631,14 +1691,17 @@ export function createEditorSlice(
         async (client) => {
           const gen = get().projectGen;
           const prevUndoDepth = get().structure?.undo_depth ?? 0;
+          const volumeId = get().activeVolumeId;
           let applied: AssetBatchApplyReport;
           try {
-            applied = await client.applyBookAssetBatch(batchId, opts);
+            applied = await writeImage(client, gen, () => client.applyBookAssetBatch(batchId, opts));
           } catch (err) {
             if (err instanceof QuireError) errorCode = err.code;
             throw err;
           }
-          const current = await refreshAfterImageEdit(client, gen, { kind: 'batch', prevUndoDepth });
+          const current = await refreshAfterImageEdit(client, gen, {
+            kind: 'batch', prevUndoDepth, volumeId, diagnostics: applied.diagnostics,
+          });
           if (!current) return null;
           h.pushToast('ok', deps.i18n.tp('toast.imagesReplaced', applied.replaced_count));
           for (const warn of applied.structured_warnings ?? []) {

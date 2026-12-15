@@ -19,6 +19,7 @@ export function CraftInspectorDock({ topSlot }: { topSlot?: ReactNode }) {
     structure,
     inspectorOpen,
     inspectorPeek,
+    imagesOpen,
     compileState,
     structuralBusy,
     setInspectorOpen,
@@ -27,6 +28,7 @@ export function CraftInspectorDock({ topSlot }: { topSlot?: ReactNode }) {
     structure: s.structure,
     inspectorOpen: s.inspectorOpen,
     inspectorPeek: s.inspectorPeek,
+    imagesOpen: s.activeModal?.kind === 'images',
     compileState: s.compileState,
     structuralBusy: s.structuralBusy,
     setInspectorOpen: s.setInspectorOpen,
@@ -98,7 +100,7 @@ export function CraftInspectorDock({ topSlot }: { topSlot?: ReactNode }) {
   if (isPhone) {
     return (
       <QSheet
-        open={inspectorPeek === null}
+        open={inspectorPeek === null && !imagesOpen}
         size="full"
         onOpenChange={(open) => {
           if (!open) closeDock();

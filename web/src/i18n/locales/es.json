@@ -428,6 +428,8 @@
   "images.contrast": "Contraste",
   "images.brightness": "Brillo",
   "images.widthPercent": "Ancho %",
+  "images.dpiUnavailable": "DPI sin medir",
+  "images.recheckDpi": "Vuelve a abrir Ilustraciones para comprobar la resolución de impresión.",
   "images.dpiLimits": "Límites de DPI",
   "images.dpiAllOn": "Activar",
   "images.dpiAllOff": "Desactivar",

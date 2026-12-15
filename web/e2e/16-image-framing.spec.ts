@@ -252,6 +252,52 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
     await expect(single).not.toBeChecked();
   });
 
+  test('phone image navigation exposes the selected preview or text and preserves normal dialog exits', async ({ page }) => {
+    const id = (name: string) => page.getByTestId(name);
+    const phone = { width: 390, height: 844 };
+    await openStudio(page, phone);
+    await importEpubFromWelcome(page, 'phone.epub', buildSampleEpub({
+      illustration: buildSamplePng(64, 32),
+    }), 'The Bindery Chronicles');
+    const inspect = async () => {
+      await id('status-inspector-toggle').click();
+      if (await id('inspector-tab-images').getAttribute('aria-expanded') !== 'true') {
+        await id('inspector-tab-images').click();
+      }
+    };
+    await inspect();
+    await id('inspector-image-page').click();
+    await expect(id('craft-inspector')).toBeHidden();
+    await expect(id('preview-toolbar')).toBeVisible();
+
+    await page.setViewportSize({ width: 1366, height: 768 });
+    await inspect();
+    const open = id('inspector-section-images').getByRole('button', { name: /Illustrations/ });
+    await open.click();
+    await expect(id('images-dialog')).toBeVisible();
+    await page.setViewportSize(phone);
+    await id('images-phone-picker-trigger').click();
+    await expect(id('images-picker-sheet')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(id('images-picker-sheet')).toBeHidden();
+    await id('images-close').click();
+    await expect(id('craft-inspector')).toBeVisible();
+
+    for (const target of ['spread', 'text']) {
+      await open.click();
+      await id(`image-show-in-${target}`).click();
+      await expect(id('images-dialog')).toBeHidden();
+      await expect(id('craft-inspector')).toBeHidden();
+      if (target === 'spread') {
+        await expect(id('preview-toolbar')).toBeVisible();
+        await inspect();
+      } else {
+        await expect(id('block-card-1-1')).toBeInViewport();
+        await expect(id('block-card-1-1')).toHaveClass(/Focused/);
+      }
+    }
+  });
+
   test('a shared image reports print measurements only for placements in the open book', async ({ page }) => {
     const id = (name: string) => page.getByTestId(name);
     const book = extractZipEntries(buildSampleEpub({ chapters: 3, illustration: buildSamplePng(400, 1100) }));
