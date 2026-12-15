@@ -82,7 +82,7 @@ describe('WasmWorkerQuireClient', () => {
     }
   });
 
-  it('preserves other loaded user fonts in memory when deleting a font while IndexedDB fails', async () => {
+  it('rebuilds the tab snapshot after font removal even when another tab added a font', async () => {
     const rebuildCalls: Array<Array<{ id: string; bytes: number[] }>> = [];
 
     class FakeWorker {
@@ -97,6 +97,8 @@ describe('WasmWorkerQuireClient', () => {
           this.reply(data.id, {
             families: ['Custom Serif'],
             filenames: [filename],
+            extracted: [{ filename, bytes: data.args[1] }],
+            stored: true,
             skippedVariableCount: 0,
             replacedNames: [],
           });
@@ -105,7 +107,12 @@ describe('WasmWorkerQuireClient', () => {
           rebuildCalls.push(remaining.map((f) => ({ id: f.id, bytes: Array.from(f.bytes) })));
           this.reply(data.id, true);
         } else if (data.method === 'removeLocalAsset') {
-          this.reply(data.id, true);
+          const [category, assetId, , names] = data.args as [string, string, unknown, string[]];
+          this.reply(data.id, category === 'fonts' ? {
+            removedNames: names.filter((name) => name === assetId),
+            removedDigests: [],
+            removedArchive: false,
+          } : assetId);
         }
       }
       reply(id: number, result: unknown) {
@@ -122,9 +129,9 @@ describe('WasmWorkerQuireClient', () => {
       await client.registerUserFont('FontA.ttf', new Uint8Array([1, 2, 3]), true);
       await client.registerUserFont('FontB.ttf', new Uint8Array([4, 5, 6]), true);
 
-      // Simulate IndexedDB eviction / failure during deletion.
-      browserAssetMocks.deleteBrowserAsset.mockRejectedValue(new Error('IDB blocked'));
-      browserAssetMocks.loadBrowserAssets.mockRejectedValue(new Error('IDB evicted'));
+      browserAssetMocks.loadBrowserAssets.mockResolvedValue([
+        { category: 'fonts', id: 'Peer.ttf', mime: 'font/ttf', bytes: new Uint8Array([7]) },
+      ] as never);
 
       expect(await client.removeLocalAsset('fonts', 'FontA.ttf')).toMatchObject({ changed: true });
       expect(rebuildCalls).toEqual([[{ id: 'FontB.ttf', bytes: [4, 5, 6] }]]);
@@ -136,7 +143,11 @@ describe('WasmWorkerQuireClient', () => {
       // A font that is no longer loaded reports that nothing was removed.
       expect(await client.removeLocalAsset('fonts', 'FontA.ttf')).toMatchObject({ changed: false });
 
-      // Craft-asset removal also treats IndexedDB cleanup as best-effort once worker state updates.
+      expect(browserAssetMocks.loadBrowserAssets).toHaveBeenCalledTimes(1);
+      expect(browserAssetMocks.deleteBrowserAsset).not.toHaveBeenCalled();
+
+      // Craft-asset removal treats IndexedDB cleanup as best-effort once worker state updates.
+      browserAssetMocks.deleteBrowserAsset.mockRejectedValue(new Error('IDB blocked'));
       expect(await client.removeLocalAsset('ornaments', 'fleuron')).toMatchObject({ changed: true });
 
       await client.dispose();
@@ -162,6 +173,8 @@ describe('WasmWorkerQuireClient', () => {
           this.reply(data.id, {
             families: regCount === 1 ? ['Family A'] : ['Family A', 'Family B'],
             filenames: [filename],
+            extracted: [{ filename, bytes: data.args[1] }],
+            stored: true,
             skippedVariableCount: 0,
             replacedNames: [],
             overwroteExisting: regCount > 1,
@@ -942,7 +955,10 @@ describe('WasmWorkerQuireClient font quarantine', () => {
   }
 
   const registerHandler: Handler = (m) => ({
-    result: { families: ['Crashy'], filenames: [m.args[0]], skippedVariableCount: 0 },
+    result: {
+      families: ['Crashy'], filenames: [m.args[0]], skippedVariableCount: 0,
+      extracted: [{ filename: m.args[0], bytes: m.args[1] }], stored: true,
+    },
   });
 
   beforeEach(() => {
@@ -959,7 +975,6 @@ describe('WasmWorkerQuireClient font quarantine', () => {
       { filename: 'crashy.ttf', bytes: new Uint8Array([2]) },
       { filename: 'Bold.otf', bytes: new Uint8Array([3]) },
     ];
-    browserAssetMocks.replaceBrowserAssets.mockResolvedValue(stored);
     // A failed replacement leaves the old filename in storage even during a worker rebuild.
     if (!stored) {
       browserAssetMocks.loadBrowserAssets.mockResolvedValue([
@@ -969,6 +984,7 @@ describe('WasmWorkerQuireClient font quarantine', () => {
     const sent = installFakeWorker({
       registerUserFont: () => ({
         result: {
+          stored,
           extracted: fonts,
           filenames: fonts.map((f) => f.filename),
           families: ['Replacement'],
@@ -982,16 +998,69 @@ describe('WasmWorkerQuireClient font quarantine', () => {
     client.onAssetStorageFailure(failed);
     try {
       await client.registerUserFont('bundle.zip', new Uint8Array([9]));
-      expect(browserAssetMocks.replaceBrowserAssets).toHaveBeenCalledExactlyOnceWith('fonts', [
-        { id: 'crashy.ttf', mime: 'font/ttf', bytes: fonts[0].bytes },
-        { id: 'Bold.otf', mime: 'font/otf', bytes: fonts[1].bytes },
-      ], [CRASHY.name]);
+      // The worker has already committed or refused the IDB write before responding.
+      expect(browserAssetMocks.replaceBrowserAssets).not.toHaveBeenCalled();
       expect(browserAssetMocks.deleteBrowserAsset).not.toHaveBeenCalled();
       expect(failed).toHaveBeenCalledTimes(stored ? 0 : 1);
       expect(storedState(storage).quarantined ?? []).toEqual(stored ? [] : [CRASHY]);
       expect(sent.find((m) => m.method === 'rebuildUserFonts')?.args[0]).toEqual(
         fonts.map(({ filename, bytes }) => ({ id: filename, bytes })),
       );
+    } finally {
+      await client.dispose();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('retains the original storage identity of a session-only rename across worker restart', async () => {
+    const prior = { id: 'Book.bin', digest: D1 };
+    const font = { filename: 'Book.ttf', bytes: new Uint8Array([2]), prior };
+    browserAssetMocks.loadBrowserAssets.mockResolvedValue([
+      { category: 'fonts', id: prior.id, mime: 'font/ttf', bytes: new Uint8Array([1]) },
+    ] as never);
+    const sent = installFakeWorker({
+      registerUserFont: () => ({
+        result: {
+          stored: false, extracted: [font], filenames: [font.filename],
+          replacedNames: [prior.id], families: ['Book'],
+        },
+      }),
+      listLocalAssets: () => ({ error: 'WASM panic: test', errorCode: 'wasm_panic' }),
+    });
+    const client = new WasmWorkerQuireClient();
+    try {
+      await client.registerUserFont(font.filename, font.bytes);
+      await expect(client.listLocalAssets()).rejects.toMatchObject({ code: 'wasm_panic' });
+      await client.init();
+      const boot = sent.filter((m) => m.method === 'hydrateBrowserAssets').at(-1);
+      expect(boot?.args[0]).toMatchObject([
+        { id: font.filename, bytes: font.bytes, sessionOnly: true, prior },
+      ]);
+    } finally {
+      await client.dispose();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('serializes a pending font write with the next removal, including after a rejected write', async () => {
+    const sent = installFakeWorker({
+      registerUserFont: (m) => m.args[0] === 'Rejected.ttf'
+        ? { error: 'stale library', errorCode: 'font_library_changed' }
+        : registerHandler(m),
+      removeLocalAsset: (m) => ({
+        result: { removedNames: [m.args[1]], removedDigests: [], removedArchive: false },
+      }),
+    });
+    const client = new WasmWorkerQuireClient();
+    try {
+      const upload = (id: string) => client.registerUserFont(id, new Uint8Array([1]));
+      await Promise.all([
+        expect(upload('Rejected.ttf')).rejects.toMatchObject({ code: 'font_library_changed' }),
+        upload('Stored.ttf'),
+        client.removeLocalAsset('fonts', 'Stored.ttf'),
+      ]);
+      expect(sent.find((m) => m.method === 'removeLocalAsset')?.args[3]).toEqual(['Stored.ttf']);
+      expect(sent.find((m) => m.method === 'rebuildUserFonts')?.args[0]).toEqual([]);
     } finally {
       await client.dispose();
       vi.unstubAllGlobals();
@@ -1279,25 +1348,28 @@ describe('WasmWorkerQuireClient font quarantine', () => {
     }
   });
 
-  it('keeps the stored font and its quarantine when removal would overfill the book', async () => {
-    const storage = storageWith({ quarantined: [CRASHY] });
-    vi.stubGlobal('localStorage', storage);
-    installLocks();
-    const sent = installFakeWorker({
-      removeLocalAsset: () => ({ error: 'archive is full', errorCode: 'invalid_input' }),
-    });
-    try {
-      const client = new WasmWorkerQuireClient();
-      await client.init();
-      await expect(client.removeLocalAsset('fonts', D1)).rejects.toMatchObject({ code: 'invalid_input' });
-      expect(storedState(storage)).toEqual({ quarantined: [CRASHY] });
-      expect(browserAssetMocks.deleteBrowserAsset).not.toHaveBeenCalled();
-      expect(sent.some((m) => m.method === 'rebuildUserFonts')).toBe(false);
-      await client.dispose();
-    } finally {
-      vi.unstubAllGlobals();
-    }
-  });
+  it.each(['invalid_input', 'font_library_changed'])(
+    'keeps the tab snapshot and quarantine intact after a refused removal (%s)',
+    async (code) => {
+      const storage = storageWith({ quarantined: [CRASHY] });
+      vi.stubGlobal('localStorage', storage);
+      installLocks();
+      const sent = installFakeWorker({
+        removeLocalAsset: () => ({ error: 'removal refused', errorCode: code }),
+      });
+      try {
+        const client = new WasmWorkerQuireClient();
+        await client.init();
+        await expect(client.removeLocalAsset('fonts', D1)).rejects.toMatchObject({ code });
+        expect(storedState(storage)).toEqual({ quarantined: [CRASHY] });
+        expect(browserAssetMocks.deleteBrowserAsset).not.toHaveBeenCalled();
+        expect(sent.some((m) => m.method === 'rebuildUserFonts')).toBe(false);
+        await client.dispose();
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    },
+  );
 
   it('re-enables by name with the library resent, and removes a quarantined archive font by digest', async () => {
     const storage = storageWith({ quarantined: [CRASHY, { ...OTHER, name: 'fonts/Embedded.otf' }] });
@@ -1325,7 +1397,7 @@ describe('WasmWorkerQuireClient font quarantine', () => {
       expect(await client.removeLocalAsset('fonts', D2)).toMatchObject({ changed: true });
       expect(sent.some((m) => m.method === 'removeQuarantinedFontRecord' && m.args[1] === D2)).toBe(true);
       const remove = sent.find((m) => m.method === 'removeLocalAsset');
-      expect(remove?.args).toEqual(['fonts', D2, [D2], ['fonts/Embedded.otf'], ['Crashy.ttf']]);
+      expect(remove?.args).toEqual(['fonts', D2, [D2], ['Crashy.ttf']]);
       expect(storage.getItem(FONT_QUARANTINE_STORAGE_KEY)).toBeNull();
       expect((await client.listLocalAssets()).quarantined_fonts).toEqual([]);
 
@@ -1500,7 +1572,10 @@ describe('WasmWorkerQuireClient font quarantine', () => {
           return;
         }
         if (data.method === 'registerUserFont') {
-          this.reply(data.id, { families: ['Crashy', 'Other'], filenames: [data.args[0]], skippedVariableCount: 0 });
+          this.reply(data.id, {
+            families: ['Crashy', 'Other'], filenames: [data.args[0]], skippedVariableCount: 0,
+            extracted: [{ filename: data.args[0], bytes: data.args[1] }], stored: true,
+          });
           return;
         }
         if (data.method === 'activeUserFontRefs') {
@@ -1578,7 +1653,10 @@ describe('WasmWorkerQuireClient font quarantine', () => {
           return;
         }
         if (data.method === 'registerUserFont') {
-          this.reply(data.id, { families: ['Crashy'], filenames: [data.args[0]], skippedVariableCount: 0 });
+          this.reply(data.id, {
+            families: ['Crashy'], filenames: [data.args[0]], skippedVariableCount: 0,
+            extracted: [{ filename: data.args[0], bytes: data.args[1] }], stored: true,
+          });
           return;
         }
         if (data.method === 'activeUserFontRefs') {
@@ -1663,6 +1741,7 @@ describe('WasmWorkerQuireClient font quarantine', () => {
           this.reply(data.id, {
             families: ['Good Serif'],
             filenames: ['good.ttf'],
+            stored: true,
             skippedVariableCount: 0,
             skippedCorruptCount: 1,
             skippedCorruptNames: ['broken.ttf'],

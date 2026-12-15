@@ -58,6 +58,7 @@ const CODE_MESSAGES: Partial<Record<QuireErrorCode, MessageKey>> = {
   node_not_found: 'errors.nodeNotFound',
   asset_not_found: 'errors.assetNotFound',
   bookshelf_changed: 'errors.bookshelfChanged',
+  font_library_changed: 'errors.fontLibraryChanged',
   nothing_to_undo: 'errors.nothingToUndo',
   nothing_to_redo: 'errors.nothingToRedo',
   unsupported_for_pdf: 'errors.epubOnly',

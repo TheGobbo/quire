@@ -210,6 +210,12 @@ pub fn font_upload_name(filename: &str, bytes: &[u8]) -> Result<String, JsValue>
     library_rules::font_upload_name(filename, bytes).map_err(rule_err)
 }
 
+/// The MIME type for the core-assigned filename in browser storage.
+#[wasm_bindgen]
+pub fn font_mime_for_name(name: &str) -> String {
+    quire_core::typeset::fonts::font_mime_for_name(name).to_owned()
+}
+
 /// Validates one uploaded font; returns its face count.
 #[wasm_bindgen]
 pub fn validate_font_upload(bytes: &[u8]) -> Result<usize, JsValue> {

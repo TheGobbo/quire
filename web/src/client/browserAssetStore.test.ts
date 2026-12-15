@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  BrowserAssetConflict,
   closeBrowserAssetDb,
   deleteBrowserAsset,
   loadBrowserAssets,
   replaceBrowserAssets,
 } from './browserAssetStore';
+import { VirtualIndexedDb } from './testBrowserStorage';
 
 interface FakeAssetDb {
   onversionchange: (() => void) | null;
@@ -180,6 +182,35 @@ describe('browserAssetStore persistent IndexedDB connection cache', () => {
       ['Bold.ttf', 3], ['book.ttf', 4],
     ]);
   });
+
+  it.each(['replace', 'remove', 'rename', 'create', 'alias'])(
+    'checks all affected files in one transaction and preserves a newer peer write (%s)',
+    async (operation) => {
+      const fake = new VirtualIndexedDb();
+      vi.stubGlobal('indexedDB', fake.factory);
+      const font = (id: string, value: number) => ({ id, bytes: new Uint8Array([value]), mime: 'font/ttf' });
+      const first = [font('Book.bin', 1), font('Bold.ttf', 2)];
+      const next = [font('Book.ttf', 3), font('Bold.ttf', 4)];
+      await replaceBrowserAssets('fonts', first);
+      const peerKey = {
+        replace: 'Bold.ttf', remove: 'Book.bin', rename: 'Book.bin', create: 'Book.ttf', alias: 'BOOK.TTF',
+      }[operation]!;
+      await replaceBrowserAssets('fonts', [font(peerKey, 5)]);
+      const peer = await loadBrowserAssets();
+      const write = (snapshot: Array<{ id: string; bytes: Uint8Array }>) =>
+        replaceBrowserAssets('fonts', operation === 'remove' ? [] : next, ['Book.bin'], {
+          matches: (id, bytes) => snapshot.find((entry) => entry.id === id)?.bytes[0] === bytes?.[0],
+          conflictsWithName: (id) => id === 'BOOK.TTF',
+        });
+      await expect(write(first)).rejects.toBeInstanceOf(BrowserAssetConflict);
+      expect(await loadBrowserAssets()).toEqual(peer);
+      if (operation === 'alias') return;
+      expect(await write(peer)).toBe(true);
+      expect((await loadBrowserAssets()).map(({ id }) => id).sort()).toEqual(
+        operation === 'remove' ? ['Bold.ttf'] : ['Bold.ttf', 'Book.ttf'],
+      );
+    },
+  );
 
   it('keeps the old ornament when replacing its normalized name fails', async () => {
     const fake = createFakeAssetIndexedDb();

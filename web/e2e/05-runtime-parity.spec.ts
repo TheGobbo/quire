@@ -1,6 +1,6 @@
 import { expect, test } from './test';
 import { buildRenamedTestFontTtf, buildSampleEpub, buildZip } from './fixtures';
-import { openAssetsFromPalette, openOptionsSection, waitForDraftSaved } from './helpers';
+import { openAssetsFromPalette, openOptionsSection, openStudio, waitForDraftSaved } from './helpers';
 
 const SAMPLE_EPUB = buildSampleEpub({
   title: 'Parity Verification Book',
@@ -219,6 +219,44 @@ test.describe('Dual-Runtime Parity (Browser WASM vs Local Native)', () => {
       timeout: 15_000,
     });
     await expect(assetsDialog.getByTestId('assets-font-Legacy Raw Names')).toHaveCount(0);
+  });
+
+  test('preserves a font replaced in another tab until the library is reloaded', async ({
+    page, context,
+  }, testInfo) => {
+    test.skip(testInfo.project.name === 'local-native', 'Browser Storage is shared by tabs');
+    const original = 'Legacy Test Font';
+    const replacement = 'Modern Test Font';
+    const upload = (tab: typeof page, family: string) =>
+      tab.getByTestId('assets-font-file').setInputFiles({
+        name: 'Book.ttf',
+        mimeType: 'font/ttf',
+        buffer: buildRenamedTestFontTtf(family),
+      });
+    await openStudio(page);
+    await openAssetsFromPalette(page);
+    await upload(page, original);
+    await expect(page.getByTestId(`assets-font-${original}`)).toBeVisible();
+
+    const peer = await context.newPage();
+    await openStudio(peer);
+    await openAssetsFromPalette(peer);
+    await expect(peer.getByTestId(`assets-font-${original}`)).toBeVisible();
+    await upload(peer, replacement);
+    await peer.getByTestId('confirm-assets-overwrite').click();
+    await expect(peer.getByTestId(`assets-font-${replacement}`)).toBeVisible();
+    await peer.close();
+
+    await page.getByTestId(`remove-font-${original}`).click();
+    await expect(page.getByTestId('toast-danger')).toContainText(/reload this tab/i);
+    await expect(page.getByTestId(`assets-font-${original}`)).toBeVisible();
+
+    await page.reload();
+    await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
+    await openAssetsFromPalette(page);
+    await expect(page.getByTestId(`assets-font-${original}`)).toHaveCount(0);
+    await page.getByTestId(`remove-font-${replacement}`).click();
+    await expect(page.getByTestId(`assets-font-${replacement}`)).toHaveCount(0);
   });
 
   test('records invalid-EPUB rejection identically, preserves problem log & unsaved draft across reload', async ({

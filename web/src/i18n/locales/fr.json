@@ -1185,6 +1185,7 @@
   "errors.pdfEmpty": "Ce PDF ne contient aucune page.",
   "errors.noIllustrations": "Ce livre ne contient aucune illustration à exporter.",
   "errors.bookshelfChanged": "Ce livre a changé sur le disque. Enregistrez vos modifications dans un fichier .quire avant d’actualiser la bibliothèque.",
+  "errors.fontLibraryChanged": "La bibliothèque de polices a changé dans un autre onglet. Enregistrez votre travail, rechargez cet onglet et réessayez.",
   "errors.assetNotFound": "Cette illustration est introuvable dans ce livre.",
   "errors.invalidImage": "Impossible de lire cette image. Choisissez un fichier PNG, JPEG, WebP, GIF ou SVG valide.",
   "errors.imageTooLarge": "Cette image dépasse la taille maximale de {size}.",

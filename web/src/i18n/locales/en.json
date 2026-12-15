@@ -1185,6 +1185,7 @@
   "errors.pdfEmpty": "This PDF contains no pages.",
   "errors.noIllustrations": "This book has no illustrations to export.",
   "errors.bookshelfChanged": "This book changed on disk. Save your edits as a .quire file before refreshing the bookshelf.",
+  "errors.fontLibraryChanged": "The font library changed in another tab. Save your work, reload this tab and try again.",
   "errors.assetNotFound": "That illustration could not be found in this book.",
   "errors.invalidImage": "Couldn't read this image. Choose a valid PNG, JPEG, WebP, GIF, or SVG file.",
   "errors.imageTooLarge": "This image exceeds the {size} maximum file size.",

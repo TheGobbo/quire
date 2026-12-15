@@ -501,6 +501,7 @@ describe('humanizeError', () => {
       ['node_not_found', 'errors.nodeNotFound'],
       ['asset_not_found', 'errors.assetNotFound'],
       ['bookshelf_changed', 'errors.bookshelfChanged'],
+      ['font_library_changed', 'errors.fontLibraryChanged'],
       ['stale_preview', 'errors.stalePreview'],
       ['plain_newline_unsupported', 'errors.plainNewlineUnsupported'],
       ['forbidden', 'errors.requestBlocked'],

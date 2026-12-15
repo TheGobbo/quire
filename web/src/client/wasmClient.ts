@@ -3,6 +3,7 @@ import {
   deleteBrowserAsset,
   loadBrowserAssets,
   replaceBrowserAssets,
+  type StoredFontIdentity,
 } from './browserAssetStore';
 import {
   abandonOwnerSentinelsInStorage,
@@ -114,20 +115,6 @@ function guessImageMime(filename: string): string {
   return guessImageMimeOptional(filename) || 'image/png';
 }
 
-function mimeForFont(filename: string): string {
-  const dot = filename.lastIndexOf('.');
-  if (dot < 0) return 'font/ttf';
-  switch (filename.slice(dot + 1).toLowerCase()) {
-    case 'otf':
-      return 'font/otf';
-    case 'ttc':
-      return 'font/collection';
-    case 'ttf':
-    default:
-      return 'font/ttf';
-  }
-}
-
 /** Result of a core quarantine transition that may change the `quarantined` list. */
 interface QuarantineTransition {
   state_json: string;
@@ -171,9 +158,11 @@ export class WasmWorkerQuireClient implements QuireClient {
   private fatalListeners = new Set<(rawError: string, code?: string) => void>();
   private assetStorageFailureListeners = new Set<() => void>();
   private loadedUserFonts = new Map<string, Uint8Array>();
-  // A failed replacement leaves the previous bytes on disk. Keep the session's
-  // version when rebuilding the worker or merging other library changes.
-  private unsavedFontNames = new Set<string>();
+  /** Keep preflight, IndexedDB write and registry rebuild together across worker calls. */
+  private fontChanges: Promise<unknown> = Promise.resolve();
+  // A failed replacement leaves the previous bytes on disk. Worker restart must
+  // preserve the session version and check the same prior identity on retry.
+  private unsavedFonts = new Map<string, StoredFontIdentity | undefined>();
   private onBootProgress?: (progress: BootProgress) => void;
   /** True while the open book may carry archive-embedded fonts (set by `loadProjectArchive`). */
   private archiveMayHoldFonts = false;
@@ -281,6 +270,7 @@ export class WasmWorkerQuireClient implements QuireClient {
     extraFamilies: string[],
     run: (ownerId?: string) => Promise<T>,
   ): Promise<T> {
+    await this.fontChanges;
     await this.ensureInitialized();
     // With no library font and no archive, no non-bundled font can be active.
     if (this.loadedUserFonts.size === 0 && !this.archiveMayHoldFonts) return run();
@@ -344,18 +334,14 @@ export class WasmWorkerQuireClient implements QuireClient {
     return () => { this.assetStorageFailureListeners.delete(listener); };
   }
 
-  private async persistAssets(...args: Parameters<typeof replaceBrowserAssets>): Promise<boolean> {
-    const stored = await replaceBrowserAssets(...args);
-    if (!stored) {
-      for (const listener of this.assetStorageFailureListeners) {
-        try {
-          listener();
-        } catch {
-          // The worker has already accepted the upload.
-        }
+  private reportStorageFailure(): void {
+    for (const listener of this.assetStorageFailureListeners) {
+      try {
+        listener();
+      } catch {
+        // The worker has already accepted the upload.
       }
     }
-    return stored;
   }
 
   private resetBrokenWorker(
@@ -518,11 +504,15 @@ export class WasmWorkerQuireClient implements QuireClient {
         id: string;
         mime: string;
         bytes: Uint8Array;
+        sessionOnly?: boolean;
+        prior?: StoredFontIdentity;
       }> = [];
+      const hidden = new Set(this.unsavedFonts.keys());
+      for (const prior of this.unsavedFonts.values()) if (prior) hidden.add(prior.id);
       const hydratedFontIds = new Set<string>();
       for (const a of saved) {
         if (a.category === 'fonts') {
-          if (this.unsavedFontNames.has(a.id)) continue;
+          if (hidden.has(a.id)) continue;
           // Keep an owned in-memory copy before transferring the IndexedDB buffer to the worker.
           this.loadedUserFonts.set(a.id, new Uint8Array(a.bytes));
           hydratedFontIds.add(a.id);
@@ -539,8 +529,10 @@ export class WasmWorkerQuireClient implements QuireClient {
         items.push({
           category: 'fonts',
           id,
-          mime: mimeForFont(id),
+          mime: '',
           bytes: new Uint8Array(fontBytes),
+          sessionOnly: true,
+          prior: this.unsavedFonts.get(id),
         });
       }
       const quarantined = await this.settleFontSentinelsOnBoot();
@@ -616,6 +608,7 @@ export class WasmWorkerQuireClient implements QuireClient {
   }
 
   async closeProject(): Promise<void> {
+    await this.fontChanges;
     if (!this.worker || !this.initialized) return;
     await this.rawCall('closeProject');
     this.archiveMayHoldFonts = false;
@@ -631,7 +624,7 @@ export class WasmWorkerQuireClient implements QuireClient {
     this.initPromise = null;
     this.initialized = false;
     this.loadedUserFonts.clear();
-    this.unsavedFontNames.clear();
+    this.unsavedFonts.clear();
     const err = new Error('WASM worker disposed');
     for (const entry of this.pending.values()) {
       entry.reject(err);
@@ -671,6 +664,7 @@ export class WasmWorkerQuireClient implements QuireClient {
     transfer: Transferable[] = [],
     compileOwnerId?: string,
   ): Promise<T> {
+    await this.fontChanges;
     await this.ensureInitialized();
     return this.rawCall<T>(method, args, transfer, compileOwnerId);
   }
@@ -1341,39 +1335,56 @@ export class WasmWorkerQuireClient implements QuireClient {
     );
   }
 
+  private changeFonts<T>(run: () => Promise<T>): Promise<T> {
+    const next = this.fontChanges.then(async () => {
+      await this.ensureInitialized();
+      return run();
+    });
+    this.fontChanges = next.catch(() => undefined);
+    return next;
+  }
+
   // A replacement may rebuild the registry after updating browser storage. Only
   // the final selection tells us which files the open book would save.
   private async projectFontsChanged(previous?: string): Promise<boolean | undefined> {
     if (previous === undefined) return undefined;
-    return previous !== await this.call<string>('archiveFontKey');
+    return previous !== await this.rawCall<string>('archiveFontKey');
   }
 
-  async registerUserFont(
+  registerUserFont(
     filename: string,
     bytes: Uint8Array,
     overwrite = true,
   ): Promise<FontRegisterResult> {
     const copy = new Uint8Array(bytes);
-    const res = await this.call<
+    return this.changeFonts(() => this.installFonts(filename, copy, overwrite));
+  }
+
+  private async installFonts(
+    filename: string,
+    bytes: Uint8Array,
+    overwrite: boolean,
+  ): Promise<FontRegisterResult> {
+    const res = await this.rawCall<
       FontRegisterResult & {
         previousFontKey?: string;
-        extracted?: Array<{ filename: string; bytes: Uint8Array }>;
+        stored: boolean;
+        extracted: Array<{ filename: string; bytes: Uint8Array; prior?: StoredFontIdentity }>;
         replacedNames?: string[];
         overwroteExisting?: boolean;
         supersededDigests?: string[];
       }
-    >('registerUserFont', [filename, copy, overwrite], [copy.buffer]);
-    const fonts = res.extracted ?? res.filenames.map((name) => ({ filename: name, bytes }));
-    const stored = fonts.length > 0 && await this.persistAssets(
-      'fonts',
-      fonts.map((font) => ({ id: font.filename, mime: mimeForFont(font.filename), bytes: font.bytes })),
-      res.replacedNames,
-    );
-    for (const oldName of res.replacedNames ?? []) this.loadedUserFonts.delete(oldName);
-    for (const font of fonts) this.loadedUserFonts.set(font.filename, new Uint8Array(font.bytes));
-    for (const name of [...(res.replacedNames ?? []), ...res.filenames]) {
-      if (stored) this.unsavedFontNames.delete(name);
-      else this.unsavedFontNames.add(name);
+    >('registerUserFont', [filename, bytes, overwrite], [bytes.buffer]);
+    const { extracted: fonts, stored } = res;
+    if (fonts.length && !stored) this.reportStorageFailure();
+    for (const oldName of res.replacedNames ?? []) {
+      this.loadedUserFonts.delete(oldName);
+      this.unsavedFonts.delete(oldName);
+    }
+    for (const font of fonts) {
+      this.loadedUserFonts.set(font.filename, font.bytes);
+      if (stored) this.unsavedFonts.delete(font.filename);
+      else this.unsavedFonts.set(font.filename, font.prior);
     }
     // Failed storage leaves the old bytes on disk. Never lift their quarantine on reload.
     if (stored) {
@@ -1383,7 +1394,7 @@ export class WasmWorkerQuireClient implements QuireClient {
         if (removal && removal.removed.length > 0) lifted = removal.quarantined;
       }
       if (lifted) {
-        await this.call('setQuarantinedFontDigests', [quarantinedDigests(lifted)]);
+        await this.rawCall('setQuarantinedFontDigests', [quarantinedDigests(lifted)]);
       }
     }
     let families = res.families;
@@ -1409,28 +1420,14 @@ export class WasmWorkerQuireClient implements QuireClient {
     return this.call('normalizeFontFilename', [filename]);
   }
 
-  /** Every library font from IndexedDB and memory, as fresh buffers safe to transfer. */
-  private async collectLibraryFonts(): Promise<Array<{ id: string; bytes: Uint8Array }>> {
-    const merged = new Map<string, Uint8Array>();
-    try {
-      for (const a of await loadBrowserAssets()) {
-        if (a.category === 'fonts' && !this.unsavedFontNames.has(a.id)) merged.set(a.id, a.bytes);
-      }
-    } catch {
-      // IndexedDB unavailable or evicted: preserve surviving in-memory fonts.
-    }
-    for (const [id, fontBytes] of this.loadedUserFonts.entries()) {
-      // Copy buffers before transferring to the worker so in-memory copies stay intact.
-      merged.set(id, new Uint8Array(fontBytes));
-    }
-    return Array.from(merged.entries()).map(([id, bytes]) => ({ id, bytes }));
+  /** Rebuild exactly the preflighted snapshot, without activating other tabs' uploads. */
+  private collectLibraryFonts(): Array<{ id: string; bytes: Uint8Array }> {
+    return Array.from(this.loadedUserFonts, ([id, bytes]) => ({ id, bytes: new Uint8Array(bytes) }));
   }
 
-  private async rebuildWorkerFonts(
-    fonts?: Array<{ id: string; bytes: Uint8Array }>,
-  ): Promise<string[] | null> {
-    const remaining = fonts ?? (await this.collectLibraryFonts());
-    const res = await this.call<unknown>(
+  private async rebuildWorkerFonts(): Promise<string[] | null> {
+    const remaining = this.collectLibraryFonts();
+    const res = await this.rawCall<unknown>(
       'rebuildUserFonts',
       [remaining],
       remaining.map((f) => f.bytes.buffer),
@@ -1458,11 +1455,12 @@ export class WasmWorkerQuireClient implements QuireClient {
       res && typeof res === 'object' && typeof res.mime === 'string' && res.mime.length > 0
         ? res.mime
         : mimeHint;
-    await this.persistAssets(
+    const stored = await replaceBrowserAssets(
       category,
       [{ id: assetId, mime: persistedMime, bytes }],
       replacedId && replacedId !== assetId ? [replacedId] : [],
     );
+    if (!stored) this.reportStorageFailure();
     return { project_changed: typeof res === 'object' ? res?.project_changed : undefined };
   }
 
@@ -1476,12 +1474,15 @@ export class WasmWorkerQuireClient implements QuireClient {
     return { ...listing, quarantined_fonts: readQuarantinedFontsFromStorage() };
   }
 
-  async reenableQuarantinedFont(idOrDigest: string): Promise<LibraryChange> {
-    await this.ensureInitialized();
+  reenableQuarantinedFont(idOrDigest: string): Promise<LibraryChange> {
+    return this.changeFonts(() => this.reenableFont(idOrDigest));
+  }
+
+  private async reenableFont(idOrDigest: string): Promise<LibraryChange> {
     if (readRawFontQuarantineJson() === '{}') return { changed: false };
     // Re-enable and check the recovered files in the same worker call, before
     // publishing the quarantine transition to other tabs.
-    const fonts = await this.collectLibraryFonts();
+    const fonts = this.collectLibraryFonts();
     const res = await this.quarantineTransition<
       QuarantineTransition & { reenabled: QuarantinedFontEntry | null; previousFontKey?: string }
     >('reenableQuarantinedFont', [idOrDigest, fonts], true, fonts.map((f) => f.bytes.buffer));
@@ -1501,65 +1502,38 @@ export class WasmWorkerQuireClient implements QuireClient {
    * quarantine entry. Reports whether any of the three was removed.
    */
   private async removeFont(assetId: string): Promise<LibraryChange> {
-    await this.ensureInitialized();
-    const library = await this.collectLibraryFonts();
-    // Resolve aliases without updating storage until the worker has accepted the removal.
+    // Resolve quarantined digests without changing their records until the worker commits.
     const raw = readRawFontQuarantineJson();
-    const preview = raw === '{}' ? null : await this.call<{ removed: QuarantinedFontEntry[] }>(
+    const preview = raw === '{}' ? null : await this.rawCall<{ removed: QuarantinedFontEntry[] }>(
       'removeQuarantinedFontRecord',
       [raw, assetId],
     );
-    const quarantineRemoved = preview?.removed ?? [];
-    const res = await this.call<unknown>('removeLocalAsset', [
+    const report = await this.rawCall<{
+      previousFontKey: string;
+      removedNames: string[];
+      removedDigests: string[];
+      removedArchive: boolean;
+    }>('removeLocalAsset', [
       'fonts',
       assetId,
-      quarantineRemoved.map((e) => e.digest),
-      quarantineRemoved.flatMap((e) => (e.name ? [e.name] : [])),
-      library.map((f) => f.id),
+      preview?.removed.map((e) => e.digest) ?? [],
+      Array.from(this.loadedUserFonts.keys()),
     ]);
-    const report =
-      res && typeof res === 'object'
-        ? (res as {
-            previousFontKey?: string;
-            removedNames?: unknown;
-            removedDigests?: unknown;
-            removedArchive?: unknown;
-            matchedStored?: unknown;
-          })
-        : {};
-    const strings = (v: unknown) =>
-      Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
-    const workerNames = strings(report.removedNames);
-    const removedDigests = strings(report.removedDigests);
-    const firstRemoval = await this.removeQuarantineRecord(assetId);
-    let quarantinedAfter = firstRemoval?.quarantined ?? null;
-    let removedQuarantine = (firstRemoval?.removed.length ?? 0) > 0;
-    for (const digest of removedDigests) {
+    for (const name of report.removedNames) {
+      this.loadedUserFonts.delete(name);
+      this.unsavedFonts.delete(name);
+    }
+    let quarantinedAfter: QuarantinedFontEntry[] | null = null;
+    for (const digest of report.removedDigests) {
       const removal = await this.removeQuarantineRecord(digest);
-      if (removal && removal.removed.length > 0) {
-        removedQuarantine = true;
-        quarantinedAfter = removal.quarantined;
-      }
+      if (removal && removal.removed.length > 0) quarantinedAfter = removal.quarantined;
     }
-
-    const gone = new Set([assetId, ...workerNames, ...strings(report.matchedStored)]);
-    let removedLocal = false;
-    for (const key of gone) {
-      if (this.loadedUserFonts.delete(key)) removedLocal = true;
+    if (quarantinedAfter) {
+      await this.rawCall('setQuarantinedFontDigests', [quarantinedDigests(quarantinedAfter)]);
     }
-    for (const key of gone) {
-      try {
-        await deleteBrowserAsset('fonts', key);
-      } catch {
-        // Best-effort IndexedDB cleanup; in-memory font tracking stays authoritative.
-      }
-    }
-    if (removedQuarantine) {
-      await this.call('setQuarantinedFontDigests', [quarantinedDigests(quarantinedAfter ?? [])]);
-    }
-    await this.rebuildWorkerFonts(library.filter((f) => !gone.has(f.id)));
+    if (report.removedNames.length) await this.rebuildWorkerFonts();
     return {
-      changed: removedLocal || removedQuarantine || report.removedArchive === true,
+      changed: report.removedNames.length > 0 || !!quarantinedAfter || report.removedArchive,
       project_changed: await this.projectFontsChanged(report.previousFontKey),
     };
   }
@@ -1569,7 +1543,7 @@ export class WasmWorkerQuireClient implements QuireClient {
     assetId: string,
   ): Promise<LibraryChange> {
     if (category === 'fonts') {
-      return this.removeFont(assetId);
+      return this.changeFonts(() => this.removeFont(assetId));
     }
     const removedId = await this.call<string | null>('removeLocalAsset', [category, assetId]);
     try {
