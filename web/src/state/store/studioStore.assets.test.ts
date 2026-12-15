@@ -37,6 +37,10 @@ describe('createStudioStore (assets, fonts & images)', () => {
         // have no active print diagnostics. Only the engine knows what the archive embeds.
         const client = createMockClient({
           importManuscript: async () => report,
+          listLocalAssets: async () => ({
+            library_revision: 'reviewed',
+            fonts: [], initials: [], ornaments: [], pages: [], loaded_font_families: [],
+          }),
           registerUserFont: async (name, bytes) => {
             if (projectChanged) embedded = bytes;
             return { project_changed: projectChanged, families: ['Rose'], filenames: [name], skippedVariableCount: 0 };
@@ -1000,11 +1004,45 @@ describe('createStudioStore (assets, fonts & images)', () => {
     handle.dispose();
   });
 
+  it('never writes to a native library before a successful listing or borrows a later revision', async () => {
+    const client = createMockClient({
+      listLocalAssets: async () => { throw new Error('Unavailable'); },
+      removeLocalAsset: vi.fn(async () => ({ changed: true })),
+    });
+    client.info.mode = 'local_native';
+    const handle = createStudioStore({ createClient: async () => client });
+    const { store } = handle;
+    try {
+      await store.getState().connectClient();
+      const state = store.getState();
+      const file = makeFile('cover.png', [1]);
+      expect(state.localAssets).toBeNull();
+      expect(await state.registerCraftAsset('pages', 'cover', file)).toBe(false);
+      expect(await state.registerUserFont(makeFile('face.ttf', [1]))).toBeNull();
+      expect(await state.removeLocalAssets('ornaments', ['rose'], 'rose')).toBe(false);
+      expect(await state.reenableQuarantinedFont('face.ttf', 'Face')).toBe(false);
+      expect(await state.removeQuarantinedFont('face.ttf', 'Face')).toBe(false);
+      store.setState({ localAssets: {
+        library_revision: 'newer', fonts: [], initials: [], ornaments: [], pages: [], loaded_font_families: [],
+      } });
+      const pending = { libraryRevision: undefined };
+      expect(await state.registerCraftAssetsBatch('initials', [{ assetId: 'a', file }], true, pending)).toEqual([]);
+      expect(client.registerCraftAsset).not.toHaveBeenCalled();
+      expect(client.registerUserFont).not.toHaveBeenCalled();
+      expect(client.removeLocalAsset).not.toHaveBeenCalled();
+      expect(client.reenableQuarantinedFont).not.toHaveBeenCalled();
+      expect(store.getState().toasts.at(-1)?.tone).toBe('danger');
+    } finally {
+      handle.dispose();
+    }
+  });
+
   it('checks the host result of quarantine Re-enable and Remove before toasting, then refreshes fonts and preview', async () => {
     const digest = 'e'.repeat(64);
     let quarantined = [{ digest, name: 'Crashy.ttf', is_system_font: false }];
     const mockClient = createMockClient({
       listLocalAssets: vi.fn(async () => ({
+        library_revision: 'reviewed',
         fonts: ['Crashy.ttf'],
         initials: [],
         ornaments: [],
@@ -1035,7 +1073,7 @@ describe('createStudioStore (assets, fonts & images)', () => {
     let before = counts();
     quarantined = [];
     expect(await store.getState().reenableQuarantinedFont(digest, 'Crashy.ttf')).toBe(true);
-    expect(mockClient.reenableQuarantinedFont).toHaveBeenLastCalledWith(digest);
+    expect(mockClient.reenableQuarantinedFont).toHaveBeenLastCalledWith(digest, 'reviewed');
     expect(counts()).toEqual({
       list: before.list + 1,
       structure: before.structure + 1,
@@ -1058,7 +1096,7 @@ describe('createStudioStore (assets, fonts & images)', () => {
     // Remove goes through the fonts category by digest, with the same refresh and checks.
     before = counts();
     expect(await store.getState().removeQuarantinedFont(digest, 'Crashy.ttf')).toBe(true);
-    expect(mockClient.removeLocalAsset).toHaveBeenLastCalledWith('fonts', digest);
+    expect(mockClient.removeLocalAsset).toHaveBeenLastCalledWith('fonts', digest, 'reviewed');
     expect(counts()).toEqual({
       list: before.list + 1,
       structure: before.structure + 1,

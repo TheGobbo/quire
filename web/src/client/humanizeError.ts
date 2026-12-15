@@ -58,6 +58,7 @@ const CODE_MESSAGES: Partial<Record<QuireErrorCode, MessageKey>> = {
   node_not_found: 'errors.nodeNotFound',
   asset_not_found: 'errors.assetNotFound',
   bookshelf_changed: 'errors.bookshelfChanged',
+  local_asset_library_changed: 'errors.localAssetLibraryChanged',
   asset_library_changed: 'errors.assetLibraryChanged',
   font_library_changed: 'errors.assetLibraryChanged',
   nothing_to_undo: 'errors.nothingToUndo',

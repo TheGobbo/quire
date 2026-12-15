@@ -261,6 +261,7 @@ type PendingOverwrite =
 type GuardedAssetCategory = 'fonts' | 'initials' | 'ornaments';
 
 interface PendingRemoveConfirm {
+  libraryRevision?: string;
   category: GuardedAssetCategory;
   assetIds: string[];
   name: string;
@@ -426,7 +427,13 @@ export function AssetsDialog() {
   const dirtyGuard = useDirtyGuard(ornamentIdDirty, () => setOrnamentId(''), isOrnamentIdDirty);
   const [initialLetter, setInitialLetter] = useState('A');
   const [thumbRev, setThumbRev] = useState(0);
-  const [pendingOverwrite, setPendingOverwrite] = useState<PendingOverwrite | null>(null);
+  const [pendingOverwrite, queueOverwrite] = useState<
+    (PendingOverwrite & { libraryRevision?: string }) | null
+  >(null);
+  // An automatic library refresh must not approve a file that changed under the prompt.
+  const libraryRevision = pendingOverwrite ? pendingOverwrite.libraryRevision : localAssets?.library_revision;
+  const setPendingOverwrite = (target: PendingOverwrite | null) =>
+    queueOverwrite(target && { ...target, libraryRevision });
   const [pendingRemoveInUse, setPendingRemoveInUse] = useState<PendingRemoveConfirm | null>(null);
   const [removingInUse, setRemovingInUse] = useState(false);
   const [quarantineBusy, setQuarantineBusy] = useState(false);
@@ -592,6 +599,7 @@ export function AssetsDialog() {
       }
       if (result.usages.length > 0 || (category === 'fonts' && assetIds.length > 1)) {
         setPendingRemoveInUse({
+          libraryRevision,
           category,
           assetIds,
           name,
@@ -600,7 +608,7 @@ export function AssetsDialog() {
         });
         return;
       }
-      await removeLocalAssets(category, assetIds, name);
+      await removeLocalAssets(category, assetIds, name, libraryRevision);
     } finally {
       removeRequestRef.current = false;
     }
@@ -627,7 +635,7 @@ export function AssetsDialog() {
       }
     }
     if (projectGenRef.current !== gen) return false;
-    return removeLocalAssets(target.category, target.assetIds, target.name);
+    return removeLocalAssets(target.category, target.assetIds, target.name, target.libraryRevision);
   };
 
   const confirmRemoveInUseAsset = async () => {
@@ -681,6 +689,7 @@ export function AssetsDialog() {
     if (items.length === 0) return;
     if (items.length === 1) {
       const ok = await registerCraftAsset('initials', items[0].assetId, items[0].file, overwrite, {
+        libraryRevision,
         onConflict: () =>
           setPendingOverwrite({
             kind: 'initials',
@@ -698,6 +707,7 @@ export function AssetsDialog() {
         items.map((x) => ({ assetId: x.assetId, file: x.file })),
         overwrite,
         {
+          libraryRevision,
           onConflicts: (conflictIds) => {
             const setIds = new Set(conflictIds);
             const conflicted = items.filter((x) => setIds.has(x.assetId));
@@ -725,7 +735,7 @@ export function AssetsDialog() {
     for (let i = 0; i < zips.length; i += 1) {
       const file = zips[i];
       const overwrite = i === 0 ? overwriteFirst : false;
-      const outcome = await registerUserFont(file, overwrite);
+      const outcome = await registerUserFont(file, overwrite, { libraryRevision });
       if (outcome?.status === 'conflict') {
         setPendingOverwrite({
           kind: 'fontZip',
@@ -744,7 +754,7 @@ export function AssetsDialog() {
   ) => {
     if (files.length === 1) {
       const file = files[0];
-      const outcome = await registerUserFont(file, overwrite);
+      const outcome = await registerUserFont(file, overwrite, { libraryRevision });
       if (outcome?.status === 'conflict') {
         setPendingOverwrite(
           isZipFilename(file.name)
@@ -759,7 +769,7 @@ export function AssetsDialog() {
       const conflicted: File[] = [];
       let lastFamilies: string[] = [];
       for (const file of files) {
-        const outcome = await registerUserFont(file, overwrite, { silent: true });
+        const outcome = await registerUserFont(file, overwrite, { silent: true, libraryRevision });
         if (outcome?.status === 'ok') {
           uploadedNames.push(...outcome.result.filenames);
           lastFamilies = outcome.result.families;
@@ -828,7 +838,7 @@ export function AssetsDialog() {
         setPendingOverwrite({ kind: 'font', file, existingName: existing });
         return;
       }
-      const outcome = await registerUserFont(file, false);
+      const outcome = await registerUserFont(file, false, { libraryRevision });
       if (outcome?.status === 'conflict') {
         setPendingOverwrite({ kind: 'font', file, existingName: normalizedName });
       }
@@ -882,6 +892,7 @@ export function AssetsDialog() {
     assetId: string, file: File, overwrite: boolean, revision = ornamentRevision.current,
   ) => {
     const ok = await registerCraftAsset('ornaments', assetId, file, overwrite, {
+      libraryRevision,
       onConflict: () => setPendingOverwrite({ kind: 'ornament', assetId, file, revision, inBook: true }),
     });
     if (!ok) return;
@@ -1101,7 +1112,7 @@ export function AssetsDialog() {
                             ariaLabel={t('assets.removeFontAria', { name: label })}
                             testId={`remove-quarantined-font-${label}`}
                             onClick={() =>
-                              setPendingQuarantinedRemoval({ digest: entry.digest, label })
+                              setPendingQuarantinedRemoval({ digest: entry.digest, label, libraryRevision })
                             }
                           >
                             {t('common.remove')}
@@ -1479,7 +1490,7 @@ export function AssetsDialog() {
                   const target = pendingOverwrite;
                   setPendingOverwrite(null);
                   if (target.kind === 'font') {
-                    void registerUserFont(target.file, true);
+                    void registerUserFont(target.file, true, { libraryRevision });
                   } else if (target.kind === 'fontZip') {
                     void processZipQueue([target.file, ...target.remainingZips], true);
                   } else if (target.kind === 'fontsBulk') {

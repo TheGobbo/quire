@@ -1187,6 +1187,7 @@
   "errors.pdfEmpty": "Dieses PDF enthält keine Seiten.",
   "errors.noIllustrations": "Dieses Buch enthält keine Illustrationen zum Exportieren.",
   "errors.bookshelfChanged": "Dieses Buch hat sich auf dem Datenträger geändert. Speichere deine Änderungen als .quire-Datei, bevor du das Bücherregal aktualisierst.",
+  "errors.localAssetLibraryChanged": "Die Bibliothek wurde geändert. Öffne diesen Dialog erneut und prüfe die Datei, bevor du es noch einmal versuchst.",
   "errors.assetLibraryChanged": "Die Bibliothek wurde geändert. Speichere deine Arbeit, lade diesen Tab neu und versuche es erneut.",
   "errors.assetNotFound": "Diese Illustration wurde in diesem Buch nicht gefunden.",
   "errors.invalidImage": "Dieses Bild konnte nicht gelesen werden. Wählen Sie eine gültige PNG-, JPEG-, WebP-, GIF- oder SVG-Datei.",

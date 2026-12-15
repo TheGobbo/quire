@@ -772,20 +772,20 @@ export interface StudioActions {
   registerUserFont: (
     file: File,
     overwrite?: boolean,
-    opts?: { silent?: boolean },
+    opts?: { silent?: boolean; libraryRevision?: string },
   ) => Promise<RegisterFontOutcome | null>;
   registerCraftAsset: (
     category: 'initials' | 'ornaments' | 'pages',
     assetId: string,
     file: File,
     overwrite?: boolean,
-    opts?: { onConflict?: () => void },
+    opts?: { onConflict?: () => void; libraryRevision?: string },
   ) => Promise<boolean>;
   registerCraftAssetsBatch: (
     category: 'initials' | 'ornaments' | 'pages',
     items: Array<{ assetId: string; file: File }>,
     overwrite?: boolean,
-    opts?: { onConflicts?: (conflictIds: string[]) => void },
+    opts?: { onConflicts?: (conflictIds: string[]) => void; libraryRevision?: string },
   ) => Promise<string[]>;
   /**
    * Removes `assetIds` from the library as one change; `name` labels the toast. True only when
@@ -795,6 +795,7 @@ export interface StudioActions {
     category: 'fonts' | 'initials' | 'ornaments' | 'pages',
     assetIds: readonly string[],
     name: string,
+    libraryRevision?: string,
   ) => Promise<boolean>;
   /**
    * Lifts the crash quarantine of one font (filename or digest); `displayName` labels the toast.
@@ -802,7 +803,7 @@ export interface StudioActions {
    */
   reenableQuarantinedFont: (idOrDigest: string, displayName: string) => Promise<boolean>;
   /** Deletes a quarantined font from the library, the open book, and the quarantine list. */
-  removeQuarantinedFont: (idOrDigest: string, displayName: string) => Promise<boolean>;
+  removeQuarantinedFont: (idOrDigest: string, displayName: string, libraryRevision?: string) => Promise<boolean>;
   saveCustomThemeCss: (cssText: string) => Promise<boolean>;
   deleteCustomThemeCss: () => Promise<boolean>;
 

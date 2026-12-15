@@ -115,6 +115,7 @@ export function BookPagesDialog() {
   const [uploading, setUploading] = useState(false);
   const [thumbRev, setThumbRev] = useState(0);
   const [pendingOverwrite, setPendingOverwrite] = useState<{
+    libraryRevision?: string;
     assetId: string;
     file: File;
     inBook?: boolean;
@@ -148,8 +149,8 @@ export function BookPagesDialog() {
   }, []);
 
   useEffect(() => {
-    if (open && !localAssets) void refreshAssets();
-  }, [open, localAssets, refreshAssets]);
+    if (open) void refreshAssets();
+  }, [open, refreshAssets]);
 
   const layout = volumeSettings?.layout ?? null;
   const bounds = volumeSettings?.bounds ?? structure?.bounds;
@@ -647,11 +648,14 @@ export function BookPagesDialog() {
     );
   };
 
-  const uploadArtwork = async (assetId: string, file: File, overwrite: boolean) => {
+  const uploadArtwork = async (
+    assetId: string, file: File, overwrite: boolean, libraryRevision = localAssets?.library_revision,
+  ) => {
     setUploading(true);
     try {
       const ok = await registerCraftAsset('pages', assetId, file, overwrite, {
-        onConflict: () => setPendingOverwrite({ assetId, file, inBook: true }),
+        libraryRevision,
+        onConflict: () => setPendingOverwrite({ assetId, file, libraryRevision, inBook: true }),
       });
       if (!ok) return;
       setThumbRev((n) => n + 1);
@@ -671,7 +675,7 @@ export function BookPagesDialog() {
     }
     const assetId = uploadedArtworkAssetId(file.name, activeTarget);
     if (localAssets?.pages.includes(assetId)) {
-      setPendingOverwrite({ assetId, file });
+      setPendingOverwrite({ assetId, file, libraryRevision: localAssets.library_revision });
       return;
     }
     await uploadArtwork(assetId, file, false);
@@ -1019,7 +1023,7 @@ export function BookPagesDialog() {
                 onClick={() => {
                   const target = pendingOverwrite;
                   setPendingOverwrite(null);
-                  void uploadArtwork(target.assetId, target.file, true);
+                  void uploadArtwork(target.assetId, target.file, true, target.libraryRevision);
                 }}
               >
                 {t('assets.replaceAll')}

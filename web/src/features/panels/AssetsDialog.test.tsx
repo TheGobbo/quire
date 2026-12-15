@@ -120,4 +120,30 @@ describe('AssetsDialog uploads', () => {
       close();
     }
   });
+
+  const library = (library_revision: string) => ({
+    library_revision, ornaments: ['rose'], initials: [], pages: [], fonts: [], loaded_font_families: [],
+  });
+
+  it('keeps the reviewed library version while an overwrite waits for confirmation', async () => {
+    const registerCraftAsset = vi.fn(async () => ({ project_changed: false }));
+    const client = createMockClient({ registerCraftAsset });
+    const { store, close } = mount(client);
+    try {
+      act(() => store.setState({ client, localAssets: library('reviewed') }));
+      const name = byTestId<HTMLInputElement>('assets-craft-id')!;
+      const input = byTestId<HTMLInputElement>('assets-ornament-file')!;
+      act(() => setInputValue(name, 'rose'));
+      Object.defineProperty(input, 'files', { value: [makeFile('rose.png', [1])] });
+      await act(async () => { input.dispatchEvent(new Event('change', { bubbles: true })); });
+      expect(registerCraftAsset).not.toHaveBeenCalled();
+      act(() => store.setState({ localAssets: library('peer') }));
+      await act(async () => { byTestId('confirm-assets-overwrite')!.click(); });
+      expect(registerCraftAsset).toHaveBeenCalledWith(
+        'ornaments', 'rose', 'rose.png', new Uint8Array([1]), true, 'reviewed',
+      );
+    } finally {
+      close();
+    }
+  });
 });
