@@ -23,6 +23,7 @@ import type {
   WarningDetail,
 } from '@/client/types';
 import type { I18nContextValue } from '@/i18n';
+import { chapterLocation, nodeDisplayTitle } from '@/state/structureTree';
 import type { ExportPreflightDelivery } from '@/state/store/types';
 import type { RibbonTabId } from '@/state/studioStore';
 
@@ -426,19 +427,37 @@ export function isSheetImpositionOnlyWarning(warn: Pick<InspectorWarning, 'code'
   return SHEET_IMPOSITION_ONLY_WARNING_CODES[warn.code];
 }
 
+/** Deliberate exclusions only need a reminder while their text is open. */
+export function selectedExclusionWarning(
+  structure: StructureReport | null,
+  selectedNodeId: number | null,
+  { t }: WarningI18n,
+): InspectorWarning | null {
+  if (!structure || structure.source_kind === 'pdf' || selectedNodeId === null) return null;
+  const { summary, volumeId, container } = chapterLocation(structure, selectedNodeId);
+  if (container || volumeId !== null || !structure.volumes.some((v) => v.node_ids?.length)) return null;
+  const title = (summary && nodeDisplayTitle(summary)) || t('structure.sectionFallback', { id: selectedNodeId });
+  return { code: 'general', uiKind: 'excluded', message: t('inspector.excludedWarn', { title }) };
+}
+
 /**
  * The counted engine warnings an export preflight lists for `kind`. The export gate and the
  * preflight dialog both read this, so a Reading PDF never stops on a warning it does not list.
  */
 export function exportPreflightEngineWarnings(
   kind: 'reading' | 'imposed',
-  sources: Pick<EngineWarningSources, 'diagnostics' | 'volumeSettings' | 'imposedOutput'>,
+  sources: Pick<EngineWarningSources, 'diagnostics' | 'volumeSettings' | 'imposedOutput'> & {
+    selection?: { structure: StructureReport | null; selectedNodeId: number | null };
+  },
   i18n: WarningI18n,
   delivery?: ExportPreflightDelivery,
 ): InspectorWarning[] {
+  const { selection } = sources;
+  const excluded = selection && selectedExclusionWarning(selection.structure, selection.selectedNodeId, i18n);
+  const extra = excluded ? [excluded] : [];
   if (kind === 'imposed') {
     const { diagnostics, volumeSettings, imposedOutput } = sources;
-    return collectCountedEngineWarnings({ diagnostics, volumeSettings, imposedOutput }, i18n).filter(({ detail }) => {
+    return collectCountedEngineWarnings({ diagnostics, volumeSettings, imposedOutput, extra }, i18n).filter(({ detail }) => {
       if (detail?.kind === 'empty_signature_pass' && delivery?.type === 'signature') {
         return detail.signature === delivery.signatureIndex;
       }
@@ -448,7 +467,7 @@ export function exportPreflightEngineWarnings(
       return true;
     });
   }
-  return collectCountedEngineWarnings({ diagnostics: sources.diagnostics }, i18n).filter(
+  return collectCountedEngineWarnings({ diagnostics: sources.diagnostics, extra }, i18n).filter(
     (w) => !isSheetImpositionOnlyWarning(w),
   );
 }

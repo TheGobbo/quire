@@ -4,7 +4,7 @@ import type {
   StructureReport,
   VolumeEstimate,
 } from '@/client/types';
-import { findNodeSummary } from '@/state/structureTree';
+import { chapterLocation, findNodeSummary } from '@/state/structureTree';
 import { findFirstLeafNodeId } from './helpers';
 import type {
   SelectionKeys,
@@ -472,6 +472,11 @@ export function createSelectionController(
         }
       }
 
+      // A split or Undo may move the selected chapter to a different book
+      // while the old book and its number still exist. Print what is open.
+      if (nextNodeId !== null) {
+        nextVolId = chapterLocation(report, nextNodeId).volumeId ?? nextVolId;
+      }
       if (nodeReplaced) {
         // Invalidate stale reads for the vanished node without advancing `userNodeSeq`, so a book
         // pick waiting on `booksSettled()` still runs once the structural work ends.
@@ -481,6 +486,13 @@ export function createSelectionController(
 
       set((s) => ({
         ...resolveExtra(opts.extra, s),
+        ...(nextVolId !== s.activeVolumeId && {
+          volumeSettings: null,
+          images: [],
+          inspectorPeek: null,
+          inspectorOverrideDrafts: {},
+          inspectorScrollTop: 0,
+        }),
         activeVolumeId: nextVolId,
         selectedNodeId: nextNodeId,
       }));

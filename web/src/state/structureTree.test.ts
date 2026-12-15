@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import type { NodeSummary } from '@/client/types';
+import { makeEpubReport } from './store/testHarness';
 import {
   adjacentReadingNodeId,
+  chapterLocation,
   collectLeafIds,
   collectLeafNodes,
   collectSiblingGroups,
@@ -13,6 +15,21 @@ import {
   isBareBookNumber,
   nodeDisplayTitle,
 } from './structureTree';
+
+it('locates a divider by its first printed descendant and a leaf beyond the loaded tree by book membership', () => {
+  const structure = makeEpubReport();
+  structure.tree = [node(10, 'Part', [node(1, 'Excluded'), node(2, 'Opening'), node(3, 'End')])];
+  structure.tree_truncated = true;
+  const [book] = structure.volumes;
+  structure.volumes = [
+    { ...book, volume_id: 1, node_ids: [20] },
+    { ...book, volume_id: 2, node_ids: [2] },
+    { ...book, volume_id: 3, node_ids: [3, 4] },
+  ];
+  expect(chapterLocation(structure, 10)).toMatchObject({ volumeId: 2, leafId: 2, container: true });
+  expect(chapterLocation(structure, 1)).toMatchObject({ volumeId: null, leafId: 1 });
+  expect(chapterLocation(structure, 4)).toMatchObject({ volumeId: 3, leafId: 4, container: false });
+});
 
 function node(id: number, title: string, children: NodeSummary[] = [], blockCount = 5): NodeSummary {
   return {

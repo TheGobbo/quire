@@ -15,6 +15,7 @@ import {
   imageRoleLabel,
   imageWarningHint,
   type InspectorWarning,
+  selectedExclusionWarning,
   structureDecisionRows,
   warningActionsFor,
 } from '@/features/panels/inspectorWarnings';
@@ -310,22 +311,10 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
         }),
       });
     }
-    if (
-      selectedNodeId !== null &&
-      activeVolNodeSet.size > 0 &&
-      !activeVolNodeSet.has(selectedNodeId) &&
-      chapterTitleById.has(selectedNodeId)
-    ) {
-      out.push({
-        code: 'general',
-        uiKind: 'excluded',
-        message: t('inspector.excludedWarn', {
-          title: chapterTitleById.get(selectedNodeId) ?? '',
-        }),
-      });
-    }
+    const excluded = selectedExclusionWarning(structure, selectedNodeId, i18n);
+    if (excluded) out.push(excluded);
     return out;
-  }, [oversizeInfo, activeVolumeId, selectedNodeId, activeVolNodeSet, chapterTitleById, t, formatNumber]);
+  }, [oversizeInfo, activeVolumeId, selectedNodeId, structure, i18n, t, formatNumber]);
 
   const allWarnings = useMemo(
     () =>

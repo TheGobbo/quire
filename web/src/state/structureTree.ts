@@ -1,4 +1,4 @@
-import type { NodeSummary } from '@/client/types';
+import type { NodeSummary, StructureReport } from '@/client/types';
 
 export interface LeafNodeEntry {
   node: NodeSummary;
@@ -59,6 +59,23 @@ export function firstLeafIdOf(nodes: NodeSummary[], id: number): number | null {
   const node = findNodeSummary(nodes, id);
   if (!node) return null;
   return collectLeafIds([node])[0] ?? null;
+}
+
+/** Resolve the text to open and the book that actually prints it together.
+ * Printed membership extends beyond the loaded tree window. A divider
+ * belongs to the first book containing one of its printed descendants. */
+export function chapterLocation(structure: StructureReport | null, nodeId: number) {
+  const summary = structure && findNodeSummary(structure.tree, nodeId);
+  const container = Boolean(summary?.children.length);
+  const leaves = summary && container ? collectLeafIds(summary.children) : [nodeId];
+  const candidates = new Set(leaves);
+  for (const volume of structure?.volumes ?? []) {
+    const printed = volume.node_ids?.find((id) => candidates.has(id));
+    if (printed !== undefined) {
+      return { volumeId: volume.volume_id, leafId: printed, summary, container };
+    }
+  }
+  return { volumeId: null, leafId: leaves[0] ?? nodeId, summary, container };
 }
 
 /**

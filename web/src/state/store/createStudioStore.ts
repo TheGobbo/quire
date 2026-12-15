@@ -202,6 +202,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
     internals.resetWorkspaceState = project.resetWorkspaceState;
     internals.syncAfterProjectLoad = project.syncAfterProjectLoad;
     internals.refreshStructureAndSettings = project.refreshStructureAndSettings;
+    internals.switchBookForNode = project.switchBookForNode;
     internals.enqueueImport = project.enqueueImport;
     internals.guardReplaceOrRun = project.guardReplaceOrRun;
     const connection = createConnectionSlice(sliceSet, get, rt, deps, h, internals);

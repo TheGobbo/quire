@@ -41,10 +41,10 @@ import {
 } from '@/features/panels/assetNames';
 import type { MessageKey, Translate } from '@/i18n';
 import {
+  chapterLocation,
   collectLeafIds,
   findNodeDisplayTitle,
   findNodeSummary,
-  firstLeafIdOf,
   nodeDisplayTitle,
 } from '@/state/structureTree';
 import {
@@ -532,7 +532,7 @@ export function createEditorSlice(
           const snap = selection.snapshot();
           const nodeId = get().selectedNodeId;
           const leafId =
-            nodeId === null ? null : (firstLeafIdOf(refreshed.report.tree, nodeId) ?? nodeId);
+            nodeId === null ? null : chapterLocation(refreshed.report, nodeId).leafId;
           if (leafId !== null) {
             try {
               const prevLoaded = get().activeChapter;
@@ -676,7 +676,7 @@ export function createEditorSlice(
           rt.lastSyncedSpreadSeq = rt.spreadNavSeq;
           return;
         }
-        const leafId = firstLeafIdOf(s.structure.tree, previewNodeId) ?? previewNodeId;
+        const { leafId } = chapterLocation(s.structure, previewNodeId);
         const chapterChanged = s.activeChapter?.node_id !== leafId;
         if (!chapterChanged && !spreadMoved) {
           rt.lastSyncedSpreadSeq = rt.spreadNavSeq;
@@ -885,12 +885,6 @@ export function createEditorSlice(
         excludeNodeId: s.canvasView === 'edit' ? (s.activeChapter?.node_id ?? null) : null,
       });
       if (!target) return;
-      const gen = s.projectGen;
-      const targetVol = s.structure.volumes.find((v) => (v.node_ids ?? []).includes(target.nodeId));
-      if (targetVol && targetVol.volume_id !== s.activeVolumeId) {
-        await get().selectVolume(targetVol.volume_id);
-        if (get().projectGen !== gen) return;
-      }
       await get().jumpToBlock(target.nodeId, target.blockIndex);
     },
 
@@ -907,7 +901,9 @@ export function createEditorSlice(
       switchToEdit = false,
       opts?: { atEnd?: boolean; stayOnCanvas?: boolean },
     ) => {
-      const pick = selection.pick({ nodeId, extra: { pendingTextScrollBlock: null } });
+      const switching = internals.switchBookForNode(nodeId);
+      const pick = switching ? await switching : selection.pick({ nodeId, extra: { pendingTextScrollBlock: null } });
+      if (!pick || !selection.isPickCurrent(pick)) return;
       if (opts?.stayOnCanvas && !switchToEdit) return;
       if (switchToEdit) get().switchCanvasView('edit', { syncPosition: false });
       const s = get();
@@ -918,15 +914,7 @@ export function createEditorSlice(
 
       // Resolve leaf node for container items (used for Text View & volume membership), while
       // letting Spread View preview/jump straight to the container's printed half-title divider!
-      const summary = curStruct ? findNodeSummary(curStruct.tree, nodeId) : null;
-      const isContainer = Boolean(summary && summary.children.length > 0);
-      // A container split across books resolves to its first chapter in the active book, so a
-      // "(cont.)" row opens this book's part of it (node_ids is complete even past the tree window).
-      const containerLeaves = isContainer ? collectLeafIds(summary!.children) : [];
-      const activeIds = new Set(curStruct?.volumes.find((v) => v.volume_id === volId)?.node_ids ?? []);
-      const leafId = isContainer
-        ? (containerLeaves.find((id) => activeIds.has(id)) ?? containerLeaves[0] ?? nodeId)
-        : nodeId;
+      const { leafId, summary, container: isContainer, volumeId } = chapterLocation(curStruct, nodeId);
       rt.textReadingBlockByNode.set(leafId, 0);
       if (targetView === 'edit') {
         rt.textNavSeq += 1;
@@ -1023,11 +1011,7 @@ export function createEditorSlice(
         }
       }
 
-      const assignedIds = new Set<number>();
-      for (const v of curStruct?.volumes ?? []) {
-        for (const nid of v.node_ids ?? []) assignedIds.add(nid);
-      }
-      const isExcludedLeaf = assignedIds.size > 0 && !assignedIds.has(leafId);
+      const isExcludedLeaf = volumeId === null;
 
       const previewTargetId = isContainer ? nodeId : leafId;
       const previewIt =
@@ -1086,10 +1070,12 @@ export function createEditorSlice(
     },
 
     jumpToBlock: async (nodeId: number, blockIndex: number) => {
+      const switching = internals.switchBookForNode(nodeId);
+      const pick = switching ? await switching : selection.pick({ nodeId, extra: { pendingTextScrollBlock: null } });
+      if (!pick || !selection.isPickCurrent(pick)) return;
       rt.textReadingBlockByNode.set(nodeId, Math.max(0, blockIndex));
       rt.textNavSeq += 1;
       rt.lastNavSource = 'text';
-      const pick = selection.pick({ nodeId, extra: { pendingTextScrollBlock: null } });
       get().switchCanvasView('edit', { syncPosition: false });
       await h.runAction(async (client) => {
         const ch = await readChapterBlocks(client, nodeId, Math.max(80, blockIndex + 20));
@@ -1609,13 +1595,10 @@ export function createEditorSlice(
         set({ activeModal: null });
       }
 
-      const targetVol = initial.structure.volumes.find((v) =>
-        (v.node_ids ?? []).includes(resolvedNodeId),
-      );
-
-      if (targetVol && targetVol.volume_id !== get().activeVolumeId) {
-        await get().selectVolume(targetVol.volume_id);
-        if (get().projectGen !== gen) return;
+      const switching = internals.switchBookForNode(resolvedNodeId);
+      if (switching) {
+        const switched = await switching;
+        if (!switched || !selection.isPickCurrent(switched)) return;
       }
 
       if (view === 'spread') {

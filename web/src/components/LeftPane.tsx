@@ -73,7 +73,7 @@ interface Shelves {
   excluded: Array<{ node: NodeSummary; key: string }>;
   locate: Map<number, ShelfLocation>;
   /** Folder rows by tree value, so a click on a continued container knows which book it is in. */
-  byKey: Map<string, { sn: ShelfNode; volId: number }>;
+  byKey: Map<string, ShelfNode>;
 }
 
 /**
@@ -163,7 +163,7 @@ function buildShelves(tree: NodeSummary[], volumes: VolumeEstimate[]): Shelves {
             children: [],
           };
           local.set(id, sn);
-          byKey.set(sn.key, { sn, volId: vol.volume_id });
+          byKey.set(sn.key, sn);
           siblings.push(sn);
           if (isContainer) containerKeys.push(sn.key);
           if (!locate.has(id)) locate.set(id, { volId: vol.volume_id, trail: [...trail], key: sn.key });
@@ -788,21 +788,13 @@ function ChaptersView({
     (val: string) => {
       // A "(cont.)" row ("<id>~<volId>") opens the container's first chapter in the book it sits in.
       const row = shelves?.byKey.get(val);
-      if (row?.sn.cont) {
-        void (async () => {
-          if (row.volId !== activeVolumeId) await selectVolume(row.volId);
-          void selectNode(firstShelfLeaf(row.sn));
-          onSelectItem?.();
-        })();
-        return;
-      }
-      const id = Number.parseInt(val, 10);
+      const id = row?.cont ? firstShelfLeaf(row) : Number.parseInt(val, 10);
       if (Number.isFinite(id)) {
         void selectNode(id);
         onSelectItem?.();
       }
     },
-    [shelves, activeVolumeId, selectVolume, selectNode, onSelectItem],
+    [shelves, selectNode, onSelectItem],
   );
 
   const bookExpandedHandlers = useMemo(
