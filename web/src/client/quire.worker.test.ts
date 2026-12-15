@@ -1,14 +1,14 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, expect, it, vi } from 'vitest';
-import { buildMonochromePng, buildSamplePng } from '../../e2e/fixtures';
-import { WasmQuireSession } from '../wasm-pkg/quire_wasm.js';
+import { buildMonochromePng, buildSampleFontZip, buildSamplePng } from '../../e2e/fixtures';
 
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  vi.resetModules();
 });
 
-it('keeps oversized browser originals recoverable and reserves their names without replaying them', async () => {
+async function startWorker() {
   const worker = { postMessage: vi.fn(), onmessage: async (_event: unknown) => {} };
   vi.stubGlobal('self', worker);
   vi.stubGlobal('fetch', async (url: string | URL) =>
@@ -27,6 +27,12 @@ it('keeps oversized browser originals recoverable and reserves their names witho
   };
 
   await call('init');
+  return call;
+}
+
+it('keeps oversized browser originals recoverable and reserves their names without replaying them', async () => {
+  const call = await startWorker();
+  const { WasmQuireSession } = await import('../wasm-pkg/quire_wasm.js');
   const bytes = new Uint8Array(buildMonochromePng(8001, 8000));
   const small = new Uint8Array(buildSamplePng());
   const mime = 'image/png';
@@ -75,5 +81,29 @@ it('keeps oversized browser originals recoverable and reserves their names witho
   expect(await call('removeLocalAsset', 'ornaments', 'rose')).toBe('Rose');
   await expect(call('getAssetBytes', 'Rose', 'ornaments')).rejects.toMatchObject({
     errorCode: 'asset_not_found',
+  });
+});
+
+it('checks stored aliases before registering a single font or any member of a ZIP', async () => {
+  const call = await startWorker();
+  const bytes = new Uint8Array(readFileSync('public/fonts/LiberationSerif-Regular.ttf'));
+  const original = 'Book-Regular.bin';
+  await call('hydrateBrowserAssets', [{ category: 'fonts', id: original, mime: 'font/ttf', bytes }]);
+  const zip = new Uint8Array(buildSampleFontZip('Book'));
+  for (const [name, contents] of [['Book-Regular.ttf', bytes], ['Book.zip', zip]] as const) {
+    await expect(call('registerUserFont', name, contents, false)).rejects.toMatchObject({
+      errorCode: 'asset_exists',
+    });
+    expect(await call('listLocalAssets')).toMatchObject({ fonts: [original] });
+  }
+  expect(await call('registerUserFont', 'Book-Regular.ttf', bytes, true)).toMatchObject({
+    filenames: ['Book-Regular.ttf'],
+    replacedNames: [original],
+    overwroteExisting: true,
+  });
+  expect(await call('registerUserFont', 'Book.zip', zip, true)).toMatchObject({
+    filenames: ['Book-Italic.ttf', 'Book-Regular.ttf'],
+    replacedNames: [],
+    overwroteExisting: true,
   });
 });

@@ -63,8 +63,8 @@ export function create_font_zip_result(
     skipped_corrupt_names: skipped_corrupt_names_json ? JSON.parse(skipped_corrupt_names_json) : [],
   };
 }
-export function push_font_zip_entry(result, filename, bytes) {
-  result.fonts.push({ filename, bytes: bytes.slice() });
+export function push_font_zip_entry(result, filename, bytes, replaced) {
+  result.fonts.push({ filename, bytes: bytes.slice(), replaced });
 }
 export function create_export_result(report_json, bytes) {
   const report = JSON.parse(report_json);
@@ -79,7 +79,7 @@ extern "C" {
         skipped_corrupt_count: f64,
         skipped_corrupt_names_json: &str,
     ) -> JsValue;
-    fn push_font_zip_entry(result: &JsValue, filename: &str, bytes: &[u8]);
+    fn push_font_zip_entry(result: &JsValue, filename: &str, bytes: &[u8], replaced: Option<&str>);
     fn create_export_result(report_json: &str, bytes: &[u8]) -> JsValue;
 }
 
@@ -174,25 +174,6 @@ pub fn shelf_cover_png(bytes: &[u8]) -> Option<Vec<u8>> {
     quire_core::archive::shelf_cover_png(std::io::Cursor::new(bytes))
 }
 
-/// Extracts validated font files from an uploaded `.zip` archive, each under its stored upload
-/// name, as `{ fonts: [{ filename, bytes }], skipped_variable_count, skipped_corrupt_count, skipped_corrupt_names }`.
-#[wasm_bindgen]
-pub fn extract_fonts_from_zip(zip_bytes: &[u8]) -> Result<JsValue, JsValue> {
-    install_panic_hook();
-    let extracted = library_rules::extract_font_upload_zip(zip_bytes).map_err(rule_err)?;
-    let corrupt_names_json =
-        serde_json::to_string(&extracted.skipped_corrupt_names).unwrap_or_else(|_| "[]".into());
-    let result = create_font_zip_result(
-        extracted.skipped_variable_count as f64,
-        extracted.skipped_corrupt_count as f64,
-        &corrupt_names_json,
-    );
-    for font in extracted.fonts {
-        push_font_zip_entry(&result, &font.filename, &font.bytes);
-    }
-    Ok(result)
-}
-
 /// Extracts unique display family names from raw TTF/OTF/TTC font bytes as a JSON array.
 #[wasm_bindgen]
 pub fn inspect_font_families(bytes: &[u8]) -> String {
@@ -242,12 +223,6 @@ pub fn validate_font_upload(bytes: &[u8]) -> Result<usize, JsValue> {
 pub fn admit_font_upload(bytes: &[u8]) -> Result<String, JsValue> {
     let record = library_rules::validate_font_upload(bytes).map_err(rule_err)?;
     serde_json::to_string(&record).map_err(|e| JsValue::from_str(&e.to_string()))
-}
-
-/// Throws `asset_exists` naming every stored font that an upload collides with.
-#[wasm_bindgen]
-pub fn check_font_conflicts(stored: Vec<String>, overwrite: bool) -> Result<(), JsValue> {
-    library_rules::check_font_conflicts(&stored, overwrite).map_err(rule_err)
 }
 
 fn parse_quarantine_state(state_json: &str) -> FontQuarantineState {
@@ -351,6 +326,51 @@ pub struct WasmQuireSession {
     last_imposed: Option<Vec<u8>>,
 }
 
+impl WasmQuireSession {
+    /// An older browser library may keep the original filename as its key.
+    /// Resolve both spellings, returning the actual stored key to the worker.
+    fn check_font_upload<'a>(
+        &mut self,
+        names: &'a [String],
+        upload_names: &[String],
+        overwrite: bool,
+        files: &[(&str, &[u8])],
+    ) -> Result<Vec<Option<&'a str>>, JsValue> {
+        if names.len() != upload_names.len() {
+            return Err(create_quire_error(
+                "invalid_input",
+                "Missing font upload names",
+                "",
+            ));
+        }
+        let conflicts: Vec<_> = files
+            .iter()
+            .map(|(name, _)| {
+                library_rules::find_colliding_name(names.iter().map(String::as_str), name).or_else(
+                    || {
+                        let canonical = library_rules::find_colliding_name(
+                            upload_names.iter().map(String::as_str),
+                            name,
+                        )?;
+                        let index = upload_names.iter().position(|n| n == canonical)?;
+                        Some(names[index].as_str())
+                    },
+                )
+            })
+            .collect();
+        let replaced: Vec<_> = conflicts
+            .iter()
+            .flatten()
+            .map(|name| name.to_string())
+            .collect();
+        library_rules::check_font_conflicts(&replaced, overwrite).map_err(rule_err)?;
+        self.inner
+            .check_font_upload_capacity(&replaced, files.iter().copied())
+            .map_err(session_err)?;
+        Ok(conflicts)
+    }
+}
+
 #[wasm_bindgen]
 impl WasmQuireSession {
     #[wasm_bindgen(constructor)]
@@ -370,6 +390,72 @@ impl WasmQuireSession {
     /// if referenced by the project's typography.
     pub fn add_user_font_bytes(&mut self, name: &str, font_bytes: &[u8]) -> usize {
         self.inner.add_user_font_bytes(name, font_bytes.to_vec())
+    }
+
+    /// Project the entire ZIP while its validated bytes are still in Rust.
+    /// Sending each entry to the worker and packing it back into WASM would
+    /// require two more full copies of an expanded font archive.
+    pub fn extract_fonts_from_zip(
+        &mut self,
+        zip_bytes: &[u8],
+        names: Vec<String>,
+        upload_names: Vec<String>,
+        overwrite: bool,
+    ) -> Result<JsValue, JsValue> {
+        let extracted = library_rules::extract_font_upload_zip(zip_bytes).map_err(rule_err)?;
+        let files: Vec<_> = extracted
+            .fonts
+            .iter()
+            .map(|font| (font.filename.as_str(), font.bytes.as_slice()))
+            .collect();
+        let conflicts = self.check_font_upload(&names, &upload_names, overwrite, &files)?;
+        let corrupt_names_json =
+            serde_json::to_string(&extracted.skipped_corrupt_names).unwrap_or_else(|_| "[]".into());
+        let result = create_font_zip_result(
+            extracted.skipped_variable_count as f64,
+            extracted.skipped_corrupt_count as f64,
+            &corrupt_names_json,
+        );
+        for (font, old) in extracted.fonts.into_iter().zip(conflicts) {
+            push_font_zip_entry(&result, &font.filename, &font.bytes, old);
+        }
+        Ok(result)
+    }
+
+    pub fn check_font_upload_capacity(
+        &mut self,
+        name: &str,
+        bytes: &[u8],
+        names: Vec<String>,
+        upload_names: Vec<String>,
+        overwrite: bool,
+    ) -> Result<Option<String>, JsValue> {
+        let conflicts =
+            self.check_font_upload(&names, &upload_names, overwrite, &[(name, bytes)])?;
+        Ok(conflicts[0].map(String::from))
+    }
+
+    pub fn check_font_removal_capacity(
+        &mut self,
+        names: Vec<String>,
+        digests: Vec<String>,
+    ) -> Result<(), JsValue> {
+        self.inner
+            .check_font_library_change(&names, [], &digests, &digests)
+            .map_err(session_err)
+    }
+
+    /// Aliases of one quarantined digest share the same file bytes.
+    pub fn check_font_reenable_capacity(
+        &mut self,
+        digest: String,
+        names: Vec<String>,
+        bytes: &[u8],
+    ) -> Result<(), JsValue> {
+        let files = names.iter().map(|name| (name.as_str(), bytes));
+        self.inner
+            .check_font_library_change(&[], files, &[], &[digest])
+            .map_err(session_err)
     }
 
     pub fn archive_font_key(&self) -> Result<String, JsValue> {

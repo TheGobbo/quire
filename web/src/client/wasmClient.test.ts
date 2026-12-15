@@ -1279,6 +1279,26 @@ describe('WasmWorkerQuireClient font quarantine', () => {
     }
   });
 
+  it('keeps the stored font and its quarantine when removal would overfill the book', async () => {
+    const storage = storageWith({ quarantined: [CRASHY] });
+    vi.stubGlobal('localStorage', storage);
+    installLocks();
+    const sent = installFakeWorker({
+      removeLocalAsset: () => ({ error: 'archive is full', errorCode: 'invalid_input' }),
+    });
+    try {
+      const client = new WasmWorkerQuireClient();
+      await client.init();
+      await expect(client.removeLocalAsset('fonts', D1)).rejects.toMatchObject({ code: 'invalid_input' });
+      expect(storedState(storage)).toEqual({ quarantined: [CRASHY] });
+      expect(browserAssetMocks.deleteBrowserAsset).not.toHaveBeenCalled();
+      expect(sent.some((m) => m.method === 'rebuildUserFonts')).toBe(false);
+      await client.dispose();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('re-enables by name with the library resent, and removes a quarantined archive font by digest', async () => {
     const storage = storageWith({ quarantined: [CRASHY, { ...OTHER, name: 'fonts/Embedded.otf' }] });
     vi.stubGlobal('localStorage', storage);
@@ -1299,9 +1319,8 @@ describe('WasmWorkerQuireClient font quarantine', () => {
       expect(await client.reenableQuarantinedFont('crashy.TTF')).toMatchObject({ changed: true });
       const reenable = sent.filter((m) => m.method === 'reenableQuarantinedFont').at(-1);
       expect(reenable?.args[1]).toBe('crashy.TTF');
-      const sync = sent.filter((m) => m.method === 'setQuarantinedFontDigests').at(-1);
-      expect(sync?.args[0]).toEqual([D2]);
-      expect((sync?.args[1] as Array<{ id: string }>).map((f) => f.id)).toEqual(['Crashy.ttf']);
+      expect((reenable?.args[2] as Array<{ id: string }>).map((f) => f.id)).toEqual(['Crashy.ttf']);
+      expect(storedState(storage).quarantined).toEqual([{ ...OTHER, name: 'fonts/Embedded.otf' }]);
 
       expect(await client.removeLocalAsset('fonts', D2)).toMatchObject({ changed: true });
       expect(sent.some((m) => m.method === 'removeQuarantinedFontRecord' && m.args[1] === D2)).toBe(true);
