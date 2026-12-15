@@ -7,10 +7,11 @@ use crate::batch_zip::{
 };
 use crate::diagnostics::{StructuredWarning, WarningDetail, analyze_pdf_document};
 use crate::edit::{
-    BlockAlignPatch, ChapterView, EditBlockResult, EditBudget, EditError, ReadChapterOptions,
-    ReplaceOptions, ReplaceReport, SampleWindow, SmartTypographyOptions, TextFormat,
-    TypographyCleanReport, delete_blocks, detect_boilerplate, edit_block_text_with_detail,
-    read_chapter_with, replace_text_with_budget, smarten::apply_smart_typography_with_budget,
+    BlockAlignPatch, ChangeOccurrence, ChapterView, EditBlockResult, EditBudget, EditError,
+    ReadChapterOptions, ReplaceOptions, ReplaceReport, SampleWindow, SmartTypographyOptions,
+    TextFormat, TypographyCleanReport, delete_blocks, detect_boilerplate,
+    edit_block_text_with_detail, read_chapter_with, replace_text_with_budget,
+    smarten::apply_smart_typography_with_budget,
 };
 use crate::error::{ErrorReason, RangeUnit, SessionError};
 use crate::images::{
@@ -62,6 +63,17 @@ impl From<EditError> for SessionError {
             },
         }
     }
+}
+
+// A single selected occurrence rewrites just its block, even for a shared caption.
+// Ancestor totals in a typography report do not identify other changed nodes.
+fn text_edit_scope(nodes: Vec<NodeId>, only: Option<&[ChangeOccurrence]>) -> HistoryScope {
+    if let Some([target]) = only
+        && let Some(block) = target.block_index
+    {
+        return HistoryScope::nodes(vec![target.node_id]).in_place(vec![block]);
+    }
+    HistoryScope::nodes(nodes)
 }
 
 /// Cache effects are deferred until the full node edit, including its printed lines, validates.
@@ -1698,7 +1710,7 @@ impl QuireSession {
             && r.replacements > 0
             && let Some(mut s) = snap
         {
-            s.scope = HistoryScope::nodes(r.affected_nodes.clone());
+            s.scope = text_edit_scope(r.affected_nodes.clone(), opts.only.as_deref());
             self.push_snapshot(s);
         }
         self.record_result("replace_text", &sw, res, |r| {
@@ -1782,7 +1794,10 @@ impl QuireSession {
             && (r.blocks_modified > 0 || r.titles_modified > 0)
             && let Some(mut s) = snap
         {
-            s.scope = HistoryScope::nodes(r.by_node.iter().map(|n| n.node_id).collect());
+            s.scope = text_edit_scope(
+                r.by_node.iter().map(|n| n.node_id).collect(),
+                opts.only.as_deref(),
+            );
             self.push_snapshot(s);
         }
         self.record_result("apply_smart_typography", &sw, res, |r| {

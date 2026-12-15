@@ -2932,6 +2932,64 @@ fn shared_caption_scopes_preserve_unselected_placements_and_round_trip_history()
 }
 
 #[test]
+fn single_occurrence_history_names_only_the_reviewed_block_for_shared_captions() {
+    use crate::archive::export_project_archive;
+    use crate::model::Project;
+    use crate::session::QuireSession;
+
+    let (work, id, spec) = shared_plate();
+    let mut project = Project::from_work(work);
+    project.image_overrides.insert(id.clone(), spec.clone());
+    let archive = export_project_archive(&project).unwrap();
+
+    for smart in [false, true] {
+        for (caption_placements, node, block, key) in [
+            (false, 1, 0, "1:0"),
+            (true, 1, 1, "1:1"),
+            (true, 2, 0, "2:0.0"),
+        ] {
+            let mut session = QuireSession::new();
+            session.load_project_archive(&archive).unwrap();
+            let only = Some(vec![ChangeOccurrence {
+                node_id: NodeId(node),
+                block_index: Some(block),
+                ordinal: 0,
+            }]);
+            if smart {
+                let options = SmartTypographyOptions {
+                    caption_placements,
+                    only,
+                    ..Default::default()
+                };
+                session
+                    .apply_smart_typography_with(None, false, &options)
+                    .unwrap();
+            } else {
+                let options = ReplaceOptions {
+                    caption_placements,
+                    only,
+                    ..exact()
+                };
+                session
+                    .replace_text_with(None, "...", "…", &options, false)
+                    .unwrap();
+            }
+            let mut after = spec.clone();
+            after
+                .occurrence_caption_overrides
+                .insert(key.into(), "Shared…".into());
+            assert_eq!(session.project().unwrap().image_overrides[&id], after);
+            let undo = session.undo().unwrap();
+            assert_eq!(undo.scope.node_ids, Some(vec![NodeId(node)]));
+            assert_eq!(undo.scope.blocks, Some(vec![block]));
+            assert_eq!(session.project().unwrap().image_overrides[&id], spec);
+            assert_eq!(session.redo().unwrap().scope, undo.scope);
+            assert_eq!(session.project().unwrap().image_overrides[&id], after);
+        }
+    }
+}
+
+#[test]
 fn shared_caption_copies_check_capacity_and_archive_growth_before_any_edits() {
     use super::smarten::apply_smart_typography_with_budget;
     use crate::model::MAX_OCCURRENCE_CAPTION_OVERRIDES;
