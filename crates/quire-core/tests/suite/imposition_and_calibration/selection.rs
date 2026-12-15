@@ -173,6 +173,66 @@ fn exported_forms_follow_the_selected_copies_on_each_print_pass_and_reprint() ->
 }
 
 #[test]
+fn printed_sewing_rings_straddle_the_middle_pages_of_each_signature() -> lopdf::Result<()> {
+    use super::{ALL_FORMATS, MM_TO_PT, PageDirection, SewingMarksMode, SewingMarksSpec};
+
+    let depths = [1, 3];
+    for format in ALL_FORMATS {
+        let (cols, rows) = format.grid_dims();
+        let pps = format.pages_per_sheet();
+        let pdf = synthetic_pdf(depths.iter().sum::<usize>() * pps, 40., 45.);
+        for page_direction in [PageDirection::Ltr, PageDirection::Rtl] {
+            let spec = ImpositionSpec {
+                format,
+                page_direction,
+                custom_signatures: Some(depths.to_vec()),
+                sewing_marks: SewingMarksSpec {
+                    mode: SewingMarksMode::SignatureCenter,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let imposed = super::impose_folio_pdf(&pdf, &spec).unwrap();
+            let doc = lopdf::Document::load_mem(&imposed.pdf_bytes)?;
+            let cell_w = spec.sheet_width_mm * MM_TO_PT / cols as f64;
+            let cell_h = spec.sheet_height_mm * MM_TO_PT / rows as f64;
+            let mut sides = doc.get_pages().into_keys();
+            let mut offset = 0;
+            for sheets in depths {
+                let middle = offset + sheets * pps / 2;
+                let mut stations = 0;
+                for page in sides.by_ref().take(2 * sheets) {
+                    let cells = printed_cells(&doc, page, cols, rows)?;
+                    // Each ring's local origin is its piercing point, in sheet points.
+                    let ops = super::decode_page_ops(&doc, page);
+                    for ring in ops.lines().filter_map(|l| l.strip_prefix("q 1 0 0 1 ")) {
+                        let mut coords = ring.split_whitespace().map(|s| s.parse::<f64>().unwrap());
+                        let x = coords.next().unwrap();
+                        let y = coords.next().unwrap();
+                        let col = (x / cell_w).round() as usize;
+                        let row = (y / cell_h).floor() as usize;
+                        assert!((x - col as f64 * cell_w).abs() < 0.001);
+                        assert!((1..cols).contains(&col) && row < rows);
+                        let right = row * cols + col;
+                        let mut pair = [right - 1, right].map(|i| cells[i].unwrap().0);
+                        pair.sort_unstable();
+                        assert_eq!(
+                            pair,
+                            [middle, middle + 1],
+                            "{format:?} {page_direction:?} side {page}"
+                        );
+                        stations += 1;
+                    }
+                }
+                assert_eq!(stations, spec.sewing_marks.stations);
+                offset += sheets * pps;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn rejected_ranges_keep_the_confirmed_plan_and_undo_depth_and_report_the_correct_bound() {
     use quire_core::error::{ErrorCode, ErrorReason};
     use quire_core::model::MAX_PAGE_RANGE_PAGES;
