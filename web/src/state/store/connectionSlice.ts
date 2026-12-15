@@ -1,5 +1,6 @@
 import { createBrowserShelf } from '@/client/draftStore';
 import { createNativeShelf } from '@/client/shelf';
+import { QuireError } from '@/client/types';
 import type { RuntimeHelpers } from './runtimeHelpers';
 import type {
   SliceSet,
@@ -53,10 +54,11 @@ export function createConnectionSlice(
   const handleFatalWorkerReset = (rawError: string, code?: string) => {
     const crashedDocId = deps.browserDraftStore.getActiveDocId() ?? get().activeShelfDocId;
     internals.resetWorkspaceState('error');
-    h.reportProblem(rawError, 'WASM engine');
+    const fatalCode = code === 'wasm_panic' || code === 'wasm_oom' ? code : undefined;
+    h.reportProblem(new QuireError(rawError, fatalCode), 'WASM engine');
     // Reloading the library respawns the engine, which settles the fonts in flight: a panic
     // quarantines them, and a second out-of-memory abort with the same fonts does too.
-    if (code === 'wasm_panic' || code === 'wasm_oom') refreshAssetsAfterReset();
+    if (fatalCode) refreshAssetsAfterReset();
     const isOom =
       code === 'wasm_oom' ||
       (code === undefined &&
@@ -74,7 +76,7 @@ export function createConnectionSlice(
     if (hadProject) {
       internals.resetWorkspaceState('error');
     }
-    h.reportProblem(rawError, 'Local Native server');
+    h.reportProblem(new QuireError(rawError, 'session_expired'), 'Local Native server');
     refreshAssetsAfterReset();
     if (hadProject && get().client?.info.capabilities.draftRecovery) {
       void h.refreshNativeRecoveryDraft(undefined, crashedDocId);

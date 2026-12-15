@@ -705,6 +705,36 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
     }
   });
 
+  it.each([
+    ['session_expired', 'errors.sessionExpired'],
+    ['wasm_panic', 'errors.engineCrashed'],
+    ['wasm_oom', 'errors.outOfMemory'],
+  ] as const)('reports a %s reset and its rejected command as one localized problem', async (code, message) => {
+    const reason = new QuireError('Interrupted while reading', code);
+    let reset!: (raw: string, code?: string) => void;
+    const listen = (fn: typeof reset) => { reset = fn; return () => {}; };
+    const client = code === 'session_expired'
+      ? createShelfClient({ onSessionLost: listen })
+      : createMockClient({ onFatalReset: listen });
+    const { store, dispose } = createStudioStore({ createClient: async () => client });
+    const state = store.getState;
+    try {
+      await state().connectClient();
+      await state().importManuscript(makeFile('book.md', '# Open'));
+      state().setTextDraft('1:0', 'Change');
+      vi.mocked(client.readChapter).mockImplementationOnce(async () => {
+        reset(reason.message, code);
+        throw reason;
+      });
+      await state().editBlock(1, 0, 'Change');
+      expect(state().toasts.filter((toast) => toast.tone === 'danger').map((toast) => toast.message))
+        .toEqual([defaultTranslator.t(message)]);
+      expect(state().lastError).toBe(reason.message);
+    } finally {
+      dispose();
+    }
+  });
+
   it('resets the open workspace and surfaces draft recovery when the native session is lost', async () => {
     vi.useFakeTimers();
     let sessionLostListener: ((rawError: string) => void) | null = null;
