@@ -113,7 +113,7 @@ describe('Book Options definition contract', () => {
     expect(
       verifyOptionsRevealSelectors(sections, values, ['chapter', 'body', 'pages'], 'pages', [
         ['[data-testid="select-chapter-start"]', 'opener', 'chapter'],
-        ['[data-testid="input-chapter-top-space"]', 'opener', 'chapter'],
+        ['[data-testid="chapter-spacing"] [data-q-slot="number-input"]', 'opener', 'chapter'],
         ['[data-testid="select-page-number-position"]', 'heads', 'body'],
         ['[data-testid="switch-headers"]', 'heads', 'body'],
         ['[data-testid="select-drop-cap"]', 'openings', 'chapter'],

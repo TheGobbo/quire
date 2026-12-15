@@ -112,6 +112,7 @@ export function CommandPalette() {
   const [query, setQuery] = useState('');
   const [activeIdx, setActiveIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
   const listId = useId();
   const optionId = (commandId: string) => `${listId}-${commandId}`;
 
@@ -252,7 +253,10 @@ export function CommandPalette() {
         keywords: 'chapter top space break space sink vertical spacing mm',
         requiresBook: true,
         requiresCapability: 'can_typeset',
-        run: () => goBookOpt('[data-testid="input-chapter-top-space"]', t('palette.cmd.chapterSpacing.beacon')),
+        run: () => goBookOpt(
+          '[data-testid="chapter-spacing"] [data-q-slot="number-input"]',
+          t('palette.cmd.chapterSpacing.beacon'),
+        ),
       },
       {
         id: 'drop-cap',
@@ -923,6 +927,12 @@ export function CommandPalette() {
   const clampedIdx = Math.min(activeIdx, Math.max(0, filtered.length - 1));
   const activeItem = filtered[clampedIdx];
 
+  const changeQuery = (value: string) => {
+    setQuery(value);
+    setActiveIdx(0);
+    listRef.current?.scrollTo(0, 0);
+  };
+
   /** Moves the keyboard highlight and keeps it inside the scrolling list. */
   const moveActive = (step: number) => {
     const next = Math.max(0, Math.min(filtered.length - 1, clampedIdx + step));
@@ -960,10 +970,7 @@ export function CommandPalette() {
           aria-activedescendant={activeItem ? optionId(activeItem.id) : undefined}
           data-testid="command-palette-input"
           className={styles.paletteInput}
-          onChange={(e) => {
-            setQuery(e.target.value);
-            setActiveIdx(0);
-          }}
+          onChange={(e) => changeQuery(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'ArrowDown') {
               e.preventDefault();
@@ -984,8 +991,7 @@ export function CommandPalette() {
             aria-label={t('common.reset')}
             data-testid="command-palette-clear"
             onClick={() => {
-              setQuery('');
-              setActiveIdx(0);
+              changeQuery('');
               inputRef.current?.focus();
             }}
           >
@@ -994,7 +1000,7 @@ export function CommandPalette() {
         )}
       </div>
 
-      <div id={listId} className={styles.paletteList} role="listbox" aria-label={t('palette.title')}>
+      <div ref={listRef} id={listId} className={styles.paletteList} role="listbox" aria-label={t('palette.title')}>
         {filtered.length === 0 ? (
           <div className={styles.paletteEmpty}>{t('palette.empty')}</div>
         ) : (
