@@ -2,6 +2,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { buildSamplePdf } from '../../e2e/fixtures';
 import { DEFAULT_FONT_FAMILY } from '@/client/fontSummary';
 import { matchedSheetPresetId, SHEET_PRESETS } from '@/client/sheetPresets';
 import { buildSignatureRuns, signatureSlot } from '@/features/canvas/signatureRuns';
@@ -78,28 +79,6 @@ function parseFoldTable(rustSource: string, constName: string): RustFoldCell[] {
     });
   }
   return cells;
-}
-
-function rustOrderSides(
-  totalSheets: number,
-  duplexMode: DuplexMode,
-  reverseManualBacks: boolean,
-): Array<{ sheetNum: number; side: 'front' | 'back' }> {
-  const all: Array<{ sheetNum: number; side: 'front' | 'back' }> = [];
-  for (let s = 1; s <= totalSheets; s++) {
-    all.push({ sheetNum: s, side: 'front' }, { sheetNum: s, side: 'back' });
-  }
-  if (duplexMode === 'duplex') return all;
-  if (duplexMode === 'fronts_only') return all.filter((x) => x.side === 'front');
-  if (duplexMode === 'backs_only') {
-    const backs = all.filter((x) => x.side === 'back');
-    if (reverseManualBacks) backs.reverse();
-    return backs;
-  }
-  const fronts = all.filter((x) => x.side === 'front');
-  const backs = all.filter((x) => x.side === 'back');
-  if (reverseManualBacks) backs.reverse();
-  return [...fronts, ...backs];
 }
 
 describe('quire-core mirror parity', () => {
@@ -221,26 +200,46 @@ describe('quire-core mirror parity', () => {
     }
   });
 
-  it('matches decodeOutputSide and encodeOutputSide against fold.rs', () => {
-    const foldRust = readRust('crates/quire-core/src/impose/fold.rs');
-    const orderFn = foldRust.slice(
-      foldRust.indexOf('pub fn order_sides_for_output'),
-      foldRust.indexOf('pub(super) fn primary_spine_fold_x'),
-    );
-    expect(orderFn).toContain('DuplexMode::Duplex => filtered');
-    expect(orderFn).toContain('DuplexMode::FrontsOnly => filtered.into_iter().filter(|s| !s.is_back)');
-    expect(orderFn).toContain('DuplexMode::BacksOnly =>');
-    expect(orderFn).toContain('DuplexMode::ManualDuplex =>');
-
-    const duplexModes: DuplexMode[] = ['duplex', 'fronts_only', 'backs_only', 'manual_duplex'];
-    for (const mode of duplexModes) {
-      for (const reverseBacks of [true, false]) {
-        const ordered = rustOrderSides(5, mode, reverseBacks);
-        ordered.forEach((entry, idx) => {
-          expect(decodeOutputSide(idx, 5, mode, reverseBacks)).toEqual(entry);
-          expect(encodeOutputSide(entry.sheetNum, entry.side, 5, mode, reverseBacks)).toBe(idx);
-        });
+  it('locates both sides of each sheet in the PDF actually emitted by every duplex pass', async () => {
+    const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');
+    initSync({ module: readFileSync(path.join(REPO_ROOT, 'web/src/wasm-pkg/quire_wasm_bg.wasm')) });
+    const s = new WasmQuireSession();
+    try {
+      const run = (cmd: object) => JSON.parse(s.execute_command(JSON.stringify(cmd)));
+      s.import_source_named('sides.pdf', buildSamplePdf({ title: 'Probe', pages: 20 }));
+      const modes: DuplexMode[] = ['duplex', 'fronts_only', 'backs_only', 'manual_duplex'];
+      for (const mode of modes) {
+        for (const reverse of [true, false]) {
+          const patch = {
+            format: 'folio', sheets_per_signature: 3, duplex_mode: mode, reverse_manual_backs: reverse,
+          };
+          run({ set_imposition: { volume_id: 1, patch } });
+          const { plan } = run({ impose_pdf: { volume_id: 1 } }) as { plan: SignaturePlan };
+          const task = getDocument({ data: s.last_imposed_pdf(), useSystemFonts: true });
+          try {
+            const pdf = await task.promise;
+            const sheets = plan.total_sheets;
+            const single = mode === 'fronts_only' || mode === 'backs_only';
+            expect(pdf.numPages).toBe(sheets * (single ? 1 : 2));
+            for (let idx = 0; idx < pdf.numPages; idx++) {
+              const page = await pdf.getPage(idx + 1);
+              const { items } = await page.getTextContent();
+              const text = items.map(item => 'str' in item ? item.str : '').join(' ');
+              const labels = Array.from(text.matchAll(/Page (\d+)/g), m => Number(m[1]));
+              expect(labels, mode).toHaveLength(2);
+              const side = decodeOutputSide(idx, sheets, mode, reverse);
+              for (const number of labels) {
+                expect(sheetLocationForPage(plan, number), mode).toEqual(side);
+              }
+              expect(encodeOutputSide(side.sheetNum, side.side, sheets, mode, reverse)).toBe(idx);
+            }
+          } finally {
+            await task.destroy();
+          }
+        }
       }
+    } finally {
+      s.free();
     }
   });
 
