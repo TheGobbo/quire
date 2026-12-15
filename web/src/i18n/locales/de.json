@@ -1203,7 +1203,7 @@
   "errors.archiveCauseBadManifest": "Das Projekt-Manifest konnte nicht gelesen werden.",
   "errors.archiveCauseUnsupportedVersion": "Die Formatversion dieses .quire-Archivs wird nicht unterstützt.",
   "errors.archiveCauseMissingAsset": "Eine oder mehrere eingebettete Bilder, Schriften oder PDF-Dateien fehlen.",
-  "errors.archiveCauseSizeLimit": "Das Archiv überschreitet die maximal zulässige Größe.",
+  "errors.archiveCauseSizeLimit": "Diese .quire-Datei ist zu groß. Verwende kleinere Bilder oder weniger Schriften.",
   "errors.editArchiveLimit": "Durch diese Änderung wäre die .quire-Datei zu groß zum Speichern. Versuche eine kleinere Änderung.",
   "errors.archiveCauseUnsafePath": "Das Archiv enthält einen ungültigen internen Dateipfad.",
   "errors.archiveCauseCorruptPdf": "Das eingebettete PDF ist beschädigt oder unlesbar.",

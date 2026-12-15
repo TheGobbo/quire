@@ -112,7 +112,6 @@ const ARCHIVE_CAUSES: Partial<Record<ErrorReason, MessageKey>> = {
   bad_manifest: 'errors.archiveCauseBadManifest',
   unsupported_version: 'errors.archiveCauseUnsupportedVersion',
   missing_asset: 'errors.archiveCauseMissingAsset',
-  archive_size_limit: 'errors.archiveCauseSizeLimit',
   unsafe_path: 'errors.archiveCauseUnsafePath',
   pdf_invalid: 'errors.archiveCauseCorruptPdf',
   invalid_structure: 'errors.archiveCauseInvalidStructure',
@@ -259,6 +258,8 @@ function localize(err: QuireError, t: Translate): string | HumanError | null {
   if (detail.range) return formatRange(detail.range, t);
   const archiveCause = reason && ARCHIVE_CAUSES[reason];
   if (code === 'archive_failed') {
+    // Both opening and saving an archive can hit the same bound.
+    if (reason === 'archive_size_limit') return t('errors.archiveCauseSizeLimit');
     return archiveCause
       ? t('errors.archiveFailedWithCause', { cause: t(archiveCause) })
       : t('errors.archiveFailed');

@@ -121,7 +121,6 @@ describe('humanizeError', () => {
       ['bad_manifest', 'errors.archiveCauseBadManifest'],
       ['unsupported_version', 'errors.archiveCauseUnsupportedVersion'],
       ['missing_asset', 'errors.archiveCauseMissingAsset'],
-      ['archive_size_limit', 'errors.archiveCauseSizeLimit'],
       ['unsafe_path', 'errors.archiveCauseUnsafePath'],
       ['pdf_invalid', 'errors.archiveCauseCorruptPdf'],
     ];
@@ -132,6 +131,9 @@ describe('humanizeError', () => {
     }
     expectLocalized(new QuireError('project archive failed: io', 'archive_failed'), (t) =>
       t('errors.archiveFailed'),
+    );
+    expectLocalized(new QuireError('x', 'archive_failed', { reason: 'archive_size_limit' }), (t) =>
+      t('errors.archiveCauseSizeLimit'),
     );
     expectLocalized(new QuireError('x', 'invalid_input', { reason: 'archive_size_limit' }), (t) =>
       t('errors.editArchiveLimit'),

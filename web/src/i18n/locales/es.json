@@ -1203,7 +1203,7 @@
   "errors.archiveCauseBadManifest": "No se pudo leer el manifiesto del proyecto.",
   "errors.archiveCauseUnsupportedVersion": "La versión de formato de este archivo .quire no es compatible.",
   "errors.archiveCauseMissingAsset": "Faltan una o más imágenes, fuentes o archivos PDF incrustados.",
-  "errors.archiveCauseSizeLimit": "El archivo supera el tamaño máximo permitido.",
+  "errors.archiveCauseSizeLimit": "Este archivo .quire es demasiado grande. Prueba con imágenes más pequeñas o menos fuentes.",
   "errors.editArchiveLimit": "Con este cambio el archivo .quire sería demasiado grande para guardarlo. Prueba con un cambio menor.",
   "errors.archiveCauseUnsafePath": "El archivo contiene una ruta interna no válida.",
   "errors.archiveCauseCorruptPdf": "Su PDF incrustado está dañado o es ilegible.",
