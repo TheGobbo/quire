@@ -8,7 +8,8 @@
 //! Its contracts refer to the predicates below only during verification.
 
 #[vstd::prelude::verus_verify]
-mod cells {
+pub(crate) mod cells {
+    use crate::physical::folds_upright;
     use vstd::arithmetic::div_mod::{lemma_fundamental_div_mod, lemma_mod_bound};
     use vstd::arithmetic::mul::lemma_mul_inequality;
     use vstd::prelude::*;
@@ -49,18 +50,22 @@ mod cells {
             assert(grid(FOLIO_FRONT_LTR@, 2, 1));
             assert(grid(FOLIO_BACK_LTR@, 2, 1));
             assert(entries(FOLIO_FRONT_LTR@ + FOLIO_BACK_LTR@, 2));
+            assert(folds_upright(FOLIO_FRONT_LTR@ + FOLIO_BACK_LTR@, 2, 1)) by (compute_only);
 
             assert(grid(QUARTO_FRONT_LTR@, 2, 2));
             assert(grid(QUARTO_BACK_LTR@, 2, 2));
             assert(entries(QUARTO_FRONT_LTR@ + QUARTO_BACK_LTR@, 4));
+            assert(folds_upright(QUARTO_FRONT_LTR@ + QUARTO_BACK_LTR@, 2, 2)) by (compute_only);
 
             assert(grid(OCTAVO_FRONT_LTR@, 4, 2));
             assert(grid(OCTAVO_BACK_LTR@, 4, 2));
             assert(entries(OCTAVO_FRONT_LTR@ + OCTAVO_BACK_LTR@, 8));
+            assert(folds_upright(OCTAVO_FRONT_LTR@ + OCTAVO_BACK_LTR@, 4, 2)) by (compute_only);
 
             assert(grid(SEXTODECIMO_FRONT_LTR@, 4, 4));
             assert(grid(SEXTODECIMO_BACK_LTR@, 4, 4));
             assert(entries(SEXTODECIMO_FRONT_LTR@ + SEXTODECIMO_BACK_LTR@, 16));
+            assert(folds_upright(SEXTODECIMO_FRONT_LTR@ + SEXTODECIMO_BACK_LTR@, 4, 4)) by (compute_only);
         }
 
         // Read from the nearest end of the signature. Opposite halves count
@@ -168,7 +173,7 @@ mod cells {
 
         // Invert the mapping. Quotient gives the nested sheet index,
         // remainder gives the slot on it. Pick an actual entry in the table.
-        proof fn every_page(cs: Seq<FoldCellTemplate>, n: usize, pps: usize, p: usize, sheets: usize)
+        pub(crate) proof fn every_page(cs: Seq<FoldCellTemplate>, n: usize, pps: usize, p: usize, sheets: usize)
             requires
                 entries(cs, pps as int / 2), pps >= 2,
                 n % 2 == 0, n == sheets * (pps as int / 2) * 2, p < n,

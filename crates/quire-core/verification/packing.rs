@@ -5,8 +5,7 @@
 //! Only the executable functions in the included Rust source run in Quire.
 
 #[vstd::prelude::verus_verify]
-mod signatures {
-    use crate::page_range::selection;
+pub(crate) mod signatures {
     use vstd::arithmetic::div_mod::{lemma_fundamental_div_mod, lemma_mod_bound};
     use vstd::arithmetic::mul::lemma_mul_inequality;
     use vstd::prelude::*;
@@ -66,7 +65,7 @@ mod signatures {
         }
 
         // Actual sheet count in the first i entries of the resulting vector.
-        pub(super) open spec fn allocated(sizes: Seq<usize>, i: int) -> int
+        pub(crate) open spec fn allocated(sizes: Seq<usize>, i: int) -> int
             recommends 0 <= i <= sizes.len(),
             decreases i,
         {
@@ -273,7 +272,7 @@ mod signatures {
 
         // Any schedule, including a uniform or custom one, counts positions
         // from the same origin. A signature starts after its predecessors.
-        pub(super) open spec fn offset(sizes: Seq<usize>, pps: usize, i: int) -> int {
+        pub(crate) open spec fn offset(sizes: Seq<usize>, pps: usize, i: int) -> int {
             allocated(sizes, i) * pps
         }
 
@@ -310,7 +309,7 @@ mod signatures {
             }
         }
 
-        spec fn maps_to(
+        pub(crate) open spec fn maps_to(
             sizes: Seq<usize>, pps: usize, start: usize, count: usize,
             i: int, local: usize, page: usize,
         ) -> bool {
@@ -322,7 +321,7 @@ mod signatures {
         }
 
         // Every reading page occurs in a representable slot after the blank prefix.
-        proof fn every_page(
+        pub(crate) proof fn every_page(
             sizes: Seq<usize>, pps: usize, start: usize, count: usize, page: usize,
         )
             requires
@@ -338,29 +337,6 @@ mod signatures {
             offset_step(sizes, pps, i);
             let local = (slot - offset(sizes, pps, i)) as usize;
             assert(maps_to(sizes, pps, start, count, i, local, page));
-        }
-
-        // The planner counts occurrences, including deliberate copies of a page.
-        proof fn selected_occurrence(
-            segments: Seq<selection::PageRangeSegment>, total: usize, limit: usize, pages: Vec<usize>,
-            i: int, p: usize, sizes: Seq<usize>, pps: usize, start: usize,
-        )
-            requires
-                selection::exact(segments, total, limit, Ok(pages)),
-                0 <= i < segments.len(),
-                segments[i].start <= p <= selection::last(segments[i], total),
-                start + pages.len() <= offset(sizes, pps, sizes.len() as int) <= usize::MAX,
-            ensures ({
-                let k = selection::position(segments, total, i, p as int);
-                &&& 0 <= k < pages.len()
-                &&& pages@[k] + 1 == p
-                &&& exists|sig: int, local: usize|
-                    #[trigger] maps_to(sizes, pps, start, pages.len() as usize, sig, local, k as usize)
-            }),
-        {
-            selection::occurrence(segments, total, segments.len() as int, i, p as int);
-            let k = selection::position(segments, total, i, p as int);
-            every_page(sizes, pps, start, pages.len() as usize, k as usize);
         }
 
         // Strict order also rules out collisions across signatures.
@@ -441,7 +417,7 @@ mod signatures {
                 at_back.front <= more_back.front <= split.front <= more_front.front <= at_front.front,
         {}
 
-        proof fn step_fits(sizes: Seq<usize>, pps: usize, index: int)
+        pub(crate) proof fn step_fits(sizes: Seq<usize>, pps: usize, index: int)
             requires
                 offset(sizes, pps, sizes.len() as int) <= usize::MAX,
                 0 <= index < sizes.len(),

@@ -5,8 +5,8 @@ Run `make verify-imposition` at the repository root with
 and the repository's Rust 1.100.1 toolchain. Use the solver bundled with that release.
 If the executable is outside `PATH`, pass `VERUS=/path/to/verus` to Make.
 
-The optional [driver](imposition.rs) uses `--no-cheating`. Each proof includes the
-production Rust source. Verus enables the specifications with `verus_keep_ghost`.
+The optional [driver](imposition.rs) uses `--no-cheating`. It includes the
+production Rust arithmetic and tables. Verus enables the specifications with `verus_keep_ghost`.
 Only the driver enables `proc_macro_hygiene` for the loop invariants. Cargo, Studio
 and WASM builds require no verifier or proof dependencies.
 
@@ -94,6 +94,28 @@ from opposite ends of the signature. Both halves occur on each **printed side**.
 - The Rust methods for mirrored columns and leaf depth must satisfy their
   bounds and exact reflection and distance formulas.
 
+## Physical reading order
+
+[physical.rs](physical.rs) tracks one face from its printed grid position,
+side and rotation. Each fold halves the longer grid dimension. On a square
+grid the top half folds behind the bottom. A vertical fold moves the left
+half behind the right for left binding and vice versa for right binding.
+The moving stack reverses and its faces turn about the fold axis.
+
+`all_formats` evaluates this model on the eight Rust arrays in both directions
+with `compute_only`. Only after folding does it compare each face's rank with
+its assigned half and offset. It also checks that the text reads upright.
+`nested_position` proves the final page position and orientation for arbitrary
+signature depths. Nesting places the first halves of the folded sheets in
+outer-to-inner order, followed by the second halves in inner-to-outer order.
+
+The model assumes [the planner](../src/impose/fold.rs) selects the matching
+arrays and dimensions, mirrors columns only for right binding and preserves
+the cell rotations. It views the back through the front after a turn about
+the vertical axis. This assumes [the renderer](../src/impose/render.rs) and
+printer together produce that turn, including any whole-side correction
+from `back_needs_180_rotation`.
+
 ## Reading pages and reprints
 
 `signature_window` selects every signature or a one-based reprint. An invalid
@@ -108,24 +130,25 @@ a position inside it, the function returns the zero-based reading index or
 total large enough for the leading blanks and content, `every_page` and
 `page_order` prove that each reading index has a unique position in reading order.
 
-`selected_occurrence` connects a successful range expansion to that mapping.
-Given a schedule with room for the leading blanks and the full selection,
-each requested occurrence has a signature and a local slot. Looking up that
-position in the selection yields the requested source page. This describes
-the complete book before a reprint or duplex pass filters its sides.
+[`selected_occurrence`](reading.rs) connects a successful range expansion to
+that mapping and the fold model. Given a checked format and a schedule with
+room for the leading blanks and the full selection, each requested occurrence
+has a signature, sheet and table cell. Its folded position is upright and
+maps back to the requested source page, including repeated selections.
+This describes the complete book before a reprint or duplex pass filters its sides.
 
 The proofs assume consistent sheet counts, offsets and sizes representable by
 `usize`. The Rust suite checks how the planner maps each `BlankPlacement` choice
 to weights. The proofs do not cover that dispatch, the choice of format,
 page-range string parsing, iteration over printed sheet sides, allocation
-failures, paper geometry, rendered ink, PDF serialization or a printer's duplex
-settings.
+failures, physical dimensions, rendered ink, PDF serialization or a printer's
+duplex settings.
 
 ## How to change a format
 
-Change the production tables, update the shape checks in `all_formats`, then
-verify again. Check the physical fold separately. A permutation can contain every
-page exactly once while putting a heading upside down or two pages out of order.
+Change the production tables and update both grid and fold checks in
+`all_formats`. Confirm that the fold sequence matches the intended paper
+folds, then run both the proof and the public planner simulation.
 
 ```sh
 make verify-imposition
