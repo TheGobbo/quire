@@ -2488,8 +2488,6 @@
   "exportManuscript.note.docx": "O LibreOffice também mantém os níveis dos títulos. Imagens WebP passam para PNG sem perdas.",
   "exportManuscript.note.markdown": "Só o ZIP inclui imagens. Títulos de partes aninhadas ficam no mesmo cabeçalho.",
   "exportManuscript.note.typst": "Compila offline com Typst 0.15.1 usando: typst compile --font-path ./fonts main.typ book.pdf",
-  "exportManuscript.reportTitle.one": "Relatório de exportação ({count} aviso)",
-  "exportManuscript.reportTitle.other": "Relatório de exportação ({count} avisos)",
   "exportManuscript.copyReport": "Copiar relatório",
   "exportManuscript.reportCopied": "Copiado",
   "exportManuscript.reportCopyHeader": "Relatório de exportação do Quire: {title} ({format}, .{ext})",

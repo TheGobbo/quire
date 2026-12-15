@@ -2488,8 +2488,6 @@
   "exportManuscript.note.docx": "Die Gliederung bleibt auch in LibreOffice erhalten. WebP wird verlustfrei zu PNG.",
   "exportManuscript.note.markdown": "Bilder nur im ZIP. Titel verschachtelter Teile stehen in einer Überschrift.",
   "exportManuscript.note.typst": "Offline kompilierbar mit Typst 0.15.1 per: typst compile --font-path ./fonts main.typ book.pdf",
-  "exportManuscript.reportTitle.one": "Exportbericht ({count} Hinweis)",
-  "exportManuscript.reportTitle.other": "Exportbericht ({count} Hinweise)",
   "exportManuscript.copyReport": "Bericht kopieren",
   "exportManuscript.reportCopied": "Kopiert",
   "exportManuscript.reportCopyHeader": "Quire-Exportbericht: {title} ({format}, .{ext})",

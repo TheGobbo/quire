@@ -2488,8 +2488,6 @@
   "exportManuscript.note.docx": "Keeps heading levels in LibreOffice too. Converts WebP to PNG without loss.",
   "exportManuscript.note.markdown": "Only the ZIP includes images. Nested part titles share one heading.",
   "exportManuscript.note.typst": "Compiles offline with Typst 0.15.1 via: typst compile --font-path ./fonts main.typ book.pdf",
-  "exportManuscript.reportTitle.one": "Export report ({count} note)",
-  "exportManuscript.reportTitle.other": "Export report ({count} notes)",
   "exportManuscript.copyReport": "Copy report",
   "exportManuscript.reportCopied": "Copied",
   "exportManuscript.reportCopyHeader": "Quire export report: {title} ({format}, .{ext})",

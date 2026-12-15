@@ -440,11 +440,13 @@ describe('warnings determine export severity and an open manuscript report count
       ...Array.from({ length: warnings }, () => warning(false)),
     ];
     const base = createMockClient();
+    const download = vi.fn();
+    let details = true;
     const client = createMockClient({
       exportManuscript: vi.fn(async (args) => ({
         ...(await base.exportManuscript(args)),
         warnings: structured.map((w) => w.message),
-        structured_warnings: structured,
+        structured_warnings: details ? structured : [],
       })),
       exportProjectArchiveWithReport: vi.fn(async () => ({
         bytes: new Uint8Array([1, 2, 3]),
@@ -460,7 +462,7 @@ describe('warnings determine export severity and an open manuscript report count
       createClient: async () => client,
       localStorage: null,
       sessionStorage: null,
-      triggerDownload: vi.fn(),
+      triggerDownload: download,
     });
     const { store } = handle;
     await store.getState().connectClient();
@@ -470,6 +472,25 @@ describe('warnings determine export severity and an open manuscript report count
     const manuscript = store.getState().toasts.at(-1);
     expect(manuscript?.tone).toBe(warnings > 0 ? 'warn' : 'ok');
     if (warnings > 0) expect(manuscript?.message).toContain(`(${structured.length} note`);
+
+    store.getState().setExportManuscriptOpen(true);
+    const before = store.getState().toasts;
+    const receipt = await store.getState().exportManuscript({ format: 'markdown', scope: 'work' });
+    expect(download).toHaveBeenCalledTimes(2);
+    expect(receipt?.filename).toBeTruthy();
+    expect(receipt?.filename).toBe(download.mock.calls.at(-1)?.[1]);
+    if (warnings > 0) {
+      expect(store.getState().toasts).toEqual(before);
+      // A legacy reply without renderable rows still needs a warning.
+      details = false;
+      await store.getState().exportManuscript({ format: 'markdown', scope: 'work' });
+      expect(store.getState().toasts).not.toEqual(before);
+      expect(store.getState().toasts.at(-1)?.tone).toBe('warn');
+    } else {
+      expect(store.getState().toasts).not.toEqual(before);
+      expect(store.getState().toasts.at(-1)?.tone).toBe('ok');
+    }
+    store.getState().setExportManuscriptOpen(false);
 
     await store.getState().exportArchive();
     expect(store.getState().toasts.at(-1)?.tone).toBe(warnings > 0 ? 'warn' : 'ok');

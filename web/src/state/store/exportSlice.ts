@@ -6,13 +6,13 @@ import {
 import type {
   ExportManuscriptInput,
   ExportPresetArgs,
-  ManuscriptExportReport,
   PresetApplied,
   PresetExported,
 } from '@/client/types';
 import { slugFile } from './helpers';
 import type { RuntimeHelpers } from './runtimeHelpers';
 import type {
+  ManuscriptDownload,
   StoreGet,
   StoreInternals,
   StudioActions,
@@ -71,11 +71,11 @@ export function createExportSlice(
       return downloaded === true;
     },
 
-    exportManuscript: async (args: ExportManuscriptInput): Promise<ManuscriptExportReport | null> => {
+    exportManuscript: async (args: ExportManuscriptInput): Promise<ManuscriptDownload | null> => {
       const genAtStart = get().projectGen;
       await h.waitForOutput();
       if (get().projectGen !== genAtStart) return null;
-      let exportedReport: ManuscriptExportReport | null = null;
+      let exportedReport: ManuscriptDownload | null = null;
       await h.runAction(
         async (client) => {
           const exported = await client.exportManuscript(args);
@@ -97,12 +97,13 @@ export function createExportSlice(
                 : `manuscript.${exported.filename_ext}`;
           const fname = exported.filename ?? slugFile(baseTitle, suffix);
           deps.triggerDownload(exported.bytes, fname, exported.mime_type);
-          const { bytes, filename: _filename, ...rest } = exported;
-          void _filename;
-          const report: ManuscriptExportReport = { ...rest, bytes: bytes.byteLength };
+          const report: ManuscriptDownload = {
+            ...exported, bytes: exported.bytes.byteLength, filename: fname,
+          };
           exportedReport = report;
           const warningCount = countReportWarnings(report);
           if (warningCount > 0) {
+            if (report.structured_warnings.length && get().activeModal?.kind === 'exportManuscript') return;
             const noteCount = report.structured_warnings.length || warningCount;
             h.pushToast(
               'warn',

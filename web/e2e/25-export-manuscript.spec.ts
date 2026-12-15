@@ -204,8 +204,8 @@ test.describe('Exit Doors manuscript export (EPUB, DOCX, Markdown, Typst)', () =
   test('each new export report scrolls into the phone sheet without taking keyboard focus', async ({ page }) => {
     await page.addInitScript(() => localStorage.setItem('quire.locale', 'de'));
     await page.emulateMedia({ reducedMotion: 'reduce' });
-    await openStudio(page, { width: 390, height: 740 });
-    const title = 'Folio';
+    await openStudio(page, { width: 320, height: 640 });
+    const title = 'Folio'.repeat(14);
     await importEpubFromWelcome(page, 'folio.epub', buildSampleEpub({ title, chapters: 2 }), title);
     const id = (name: string) => page.getByTestId(name);
     await id('ribbon-tab-file').click();
@@ -223,8 +223,16 @@ test.describe('Exit Doors manuscript export (EPUB, DOCX, Markdown, Typst)', () =
     const submit = id('export-manuscript-submit');
     const report = id('export-manuscript-report');
     const exportAndCheck = async () => {
-      await Promise.all([page.waitForEvent('download'), submit.press('Enter')]);
+      const [download] = await Promise.all([page.waitForEvent('download'), submit.press('Enter')]);
       await expect(report).toBeInViewport({ ratio: 0.99 });
+      const lastNote = report.getByRole('listitem').last();
+      expect(await lastNote.evaluate((el) => {
+        const { left, width, bottom } = el.getBoundingClientRect();
+        return el.contains(document.elementFromPoint(left + width / 2, bottom - 1));
+      }), 'no receipt covers the last note').toBe(true);
+      const filename = download.suggestedFilename();
+      await expect(report).toContainText(filename);
+      expect(await id('toast-stack').innerText()).not.toContain(filename);
       await expect(submit).toBeFocused();
     };
     await exportAndCheck();

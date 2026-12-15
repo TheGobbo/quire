@@ -143,13 +143,24 @@
   gap: 8px;
 }
 
+.reportHeader > [data-q-slot='button'] {
+  margin-inline-start: auto;
+}
+
 .reportTitle {
   display: inline-flex;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
   align-items: center;
   gap: 6px;
   font-size: var(--q-text-sm);
   font-weight: 600;
   color: var(--q-warn);
+}
+
+.reportTitle > svg {
+  flex-shrink: 0;
 }
 
 .reportList {
