@@ -1135,7 +1135,11 @@ occurrences?: Array<ImageOccurrenceCaption>, asset_id: AssetId, mime: string,
 /**
  * A failed decode stays visible in the gallery even when the image is hidden from print.
  */
-unreadable?: boolean, size_bytes: number, width_px?: number | null, height_px?: number | null, placement: ImagePlacement, grayscale: boolean, contrast: number, brightness: number, width_percent: number, cap_to_natural_size: boolean, rotation: ImageRotation, alignment: ImageAlignment, plate_fit: PageArtworkFit, zoom: number, offset_x: number, offset_y: number, caption_override?: string | null, 
+unreadable?: boolean, size_bytes: number, width_px?: number | null, height_px?: number | null, placement: ImagePlacement, grayscale: boolean, contrast: number, brightness: number, width_percent: number, cap_to_natural_size: boolean, 
+/**
+ * In the illustration inventory, this asset is included by set_image_dpi_caps.
+ */
+dpi_cap_eligible?: boolean, rotation: ImageRotation, alignment: ImageAlignment, plate_fit: PageArtworkFit, zoom: number, offset_x: number, offset_y: number, caption_override?: string | null, 
 /**
  * The caption the image carries from its source: its own caption, else a paired
  * figure-caption paragraph. `caption_override` replaces or hides it in print.
@@ -1933,6 +1937,10 @@ export type InspectImagesArgs = { volume_id: number, };
 
 export type ConfigureImageArgs = { asset_id: AssetId, spec: ImageSpecPatch, };
 
+export type SetImageDpiCapsArgs = { enabled: boolean, };
+
+export type ImageDpiCapsReport = { eligible: number, changed: number, };
+
 export type ApplyBookAssetBatchCommand = { batch_id: string, selected_asset_ids?: Array<AssetId>, expected_state_version?: number, };
 
 export type DiscardBookAssetBatchCommand = { batch_id?: string, };
@@ -2008,5 +2016,5 @@ export type GetTracesArgs = {
  */
 clear: boolean, };
 
-export type CoreCommand = { "inspect_structure": InspectStructureArgs } | { "get_volume_settings": GetVolumeSettingsArgs } | { "organize_literary": OrganizeLiteraryCommand } | { "set_physical_splits": PhysicalSplitsCommand } | { "read_chapter": ReadChapterArgs } | { "edit_text": EditTextCommand } | "undo" | "redo" | { "inspect_images": InspectImagesArgs } | { "configure_image": ConfigureImageArgs } | { "apply_book_asset_batch": ApplyBookAssetBatchCommand } | { "discard_book_asset_batch": DiscardBookAssetBatchCommand } | { "export_preset": ExportPresetArgs } | { "inspect_preset": InspectPresetArgs } | { "apply_preset": ApplyPresetArgs } | { "apply_replace_manuscript": ApplyReplaceManuscriptArgs } | { "discard_replace_manuscript": DiscardReplaceManuscriptArgs } | { "set_typography": SetTypographyArgs } | { "set_imposition": SetImpositionArgs } | { "preview_imposition": PreviewImpositionArgs } | { "nudge_trailing_pages": NudgeTrailingPagesArgs } | { "preview_chapter": PreviewChapterArgs } | { "compile_book": CompileBookArgs } | { "impose_pdf": ImposePdfArgs } | { "set_session_limits": SetSessionLimitsArgs } | { "get_traces": GetTracesArgs } | "close_project";
+export type CoreCommand = { "inspect_structure": InspectStructureArgs } | { "get_volume_settings": GetVolumeSettingsArgs } | { "organize_literary": OrganizeLiteraryCommand } | { "set_physical_splits": PhysicalSplitsCommand } | { "read_chapter": ReadChapterArgs } | { "edit_text": EditTextCommand } | "undo" | "redo" | { "inspect_images": InspectImagesArgs } | { "configure_image": ConfigureImageArgs } | { "set_image_dpi_caps": SetImageDpiCapsArgs } | { "apply_book_asset_batch": ApplyBookAssetBatchCommand } | { "discard_book_asset_batch": DiscardBookAssetBatchCommand } | { "export_preset": ExportPresetArgs } | { "inspect_preset": InspectPresetArgs } | { "apply_preset": ApplyPresetArgs } | { "apply_replace_manuscript": ApplyReplaceManuscriptArgs } | { "discard_replace_manuscript": DiscardReplaceManuscriptArgs } | { "set_typography": SetTypographyArgs } | { "set_imposition": SetImpositionArgs } | { "preview_imposition": PreviewImpositionArgs } | { "nudge_trailing_pages": NudgeTrailingPagesArgs } | { "preview_chapter": PreviewChapterArgs } | { "compile_book": CompileBookArgs } | { "impose_pdf": ImposePdfArgs } | { "set_session_limits": SetSessionLimitsArgs } | { "get_traces": GetTracesArgs } | "close_project";
 

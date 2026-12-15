@@ -37,6 +37,7 @@ import {
   type ExportPresetArgs,
   type FontRegisterResult,
   type ImageDiagnostic,
+  type ImageDpiCapsReport,
   type ImageSpecPatch,
   type ImposedOutput,
   type ImpositionPatch,
@@ -955,6 +956,10 @@ export class WasmWorkerQuireClient implements QuireClient {
 
   async configureImage(assetId: string, patch: ImageSpecPatch): Promise<void> {
     await this.command({ configure_image: { asset_id: assetId, spec: patch } });
+  }
+
+  setImageDpiCaps(enabled: boolean): Promise<ImageDpiCapsReport> {
+    return this.command({ set_image_dpi_caps: { enabled } });
   }
 
   replaceBookAsset(

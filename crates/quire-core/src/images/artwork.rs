@@ -316,6 +316,7 @@ fn inspect_artwork(
         asset_id: asset_id.clone(),
         mime: asset.mime.clone(),
         unreadable: false,
+        dpi_cap_eligible: false,
         size_bytes: asset.bytes.len(),
         width_px: None,
         height_px: None,

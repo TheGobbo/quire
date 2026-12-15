@@ -56,7 +56,7 @@ Workflow:
 1. Open: `import_source`, `import_manuscripts`, `load_project_archive`, or `open_from_bookshelf`. Extend with `append_manuscript`.
 2. Inspect: `inspect_structure`, `get_volume_settings`. PDF projects (`source_kind: 'pdf'`) skip to step 5.
 3. Structure: `group_nodes`, `ungroup_node`, `update_node`, `merge_with_previous`, `split_chapter_at_heading`, `set_explicit_splits`, `auto_split_books`.
-4. Text and art: `read_chapter`, `edit_block`, `delete_blocks`, `replace_text`, `smart_typography`, `inspect_images`, `configure_image`, `replace_book_asset`, `undo`, `redo`.
+4. Text and art: `read_chapter`, `edit_block`, `delete_blocks`, `replace_text`, `smart_typography`, `inspect_images`, `configure_image`, `set_image_dpi_caps`, `replace_book_asset`, `undo`, `redo`.
 5. Style and output: `set_typography`, `set_imposition`, `preview_chapter`, `compile_book`, `nudge_trailing_pages`, `impose_pdf`, `export_test_print`, `export_manuscript`, `export_preset`, `apply_preset`.
 6. Keep: `save_project_archive`, `save_to_bookshelf`.
 

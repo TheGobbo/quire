@@ -44,6 +44,7 @@ impl McpServer {
             "redo" => self.tool_redo(args),
             "inspect_images" => self.tool_inspect_images(args),
             "configure_image" => self.tool_configure_image(args),
+            "set_image_dpi_caps" => self.tool_set_image_dpi_caps(args),
             "replace_book_asset" => self.tool_replace_book_asset(args, http_ctx),
             "stage_asset_batch" => self.tool_stage_asset_batch(args, http_ctx),
             "apply_asset_batch" => self.tool_apply_asset_batch(args),

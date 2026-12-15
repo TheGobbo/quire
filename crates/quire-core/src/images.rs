@@ -199,6 +199,10 @@ pub struct ImageDiagnostic {
     pub brightness: f64,
     pub width_percent: f64,
     pub cap_to_natural_size: bool,
+    /// In the illustration inventory, this asset is included by set_image_dpi_caps.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
+    pub dpi_cap_eligible: bool,
     #[serde(default)]
     pub rotation: ImageRotation,
     #[serde(default)]

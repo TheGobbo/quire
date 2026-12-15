@@ -7176,6 +7176,7 @@ fn core_command_wire_name(cmd: &CoreCommand) -> &'static str {
         CoreCommand::Redo => "redo",
         CoreCommand::InspectImages(_) => "inspect_images",
         CoreCommand::ConfigureImage(_) => "configure_image",
+        CoreCommand::SetImageDpiCaps(_) => "set_image_dpi_caps",
         CoreCommand::ApplyBookAssetBatch(_) => "apply_book_asset_batch",
         CoreCommand::DiscardBookAssetBatch(_) => "discard_book_asset_batch",
         CoreCommand::ExportPreset(_) => "export_preset",
@@ -7227,6 +7228,7 @@ fn every_json_core_command_parses_from_its_wire_form_and_byte_commands_do_not() 
         r#""redo""#,
         r#"{"inspect_images":{"volume_id":1}}"#,
         r#"{"configure_image":{"asset_id":"img","spec":{}}}"#,
+        r#"{"set_image_dpi_caps":{"enabled":false}}"#,
         r#"{"apply_book_asset_batch":{"batch_id":"b","selected_asset_ids":["img"],"expected_state_version":1}}"#,
         r#"{"discard_book_asset_batch":{"batch_id":"b"}}"#,
         r#"{"export_preset":{"volume_id":1}}"#,
@@ -7266,7 +7268,7 @@ fn every_json_core_command_parses_from_its_wire_form_and_byte_commands_do_not() 
     );
     assert_eq!(
         seen.len(),
-        27,
+        28,
         "every JSON command variant has a wire sample"
     );
 

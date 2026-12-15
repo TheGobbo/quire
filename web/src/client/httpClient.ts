@@ -21,6 +21,7 @@ import {
   type ExportPresetArgs,
   type FontRegisterResult,
   type ImageDiagnostic,
+  type ImageDpiCapsReport,
   type ImageSpecPatch,
   type ImposedOutput,
   type ImpositionPatch,
@@ -1054,6 +1055,12 @@ export class LocalHttpQuireClient implements QuireClient {
 
   async configureImage(assetId: string, patch: ImageSpecPatch): Promise<void> {
     await this.callTool('configure_image', { asset_id: assetId, spec: patch });
+  }
+
+  async setImageDpiCaps(enabled: boolean): Promise<ImageDpiCapsReport> {
+    const result = await this.callTool<ImageDpiCapsReport>('set_image_dpi_caps', { enabled });
+    if (result.changed > 0) this.invalidateCompiledUrls();
+    return result;
   }
 
   async replaceBookAsset(
