@@ -330,8 +330,6 @@ impl McpServer {
 
     pub(super) fn tool_save_to_bookshelf(&mut self, args: &Value) -> Result<Value, McpToolError> {
         let parsed: SaveToBookshelfMcpArgs = parse_args(args)?;
-        // The store reports failures as strings: checking here keeps the `no_project` code.
-        self.session.project()?;
         let (entry, saved) = self.host.bookshelf().save(
             &mut self.session,
             parsed.project_id.as_deref(),
