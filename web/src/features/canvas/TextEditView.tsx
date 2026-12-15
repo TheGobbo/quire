@@ -40,7 +40,7 @@ import type {
 } from '@/client/types';
 import { QuickFindBar } from '@/features/editReview/QuickFindBar';
 import { SAMPLE_MANIFEST } from '@/features/tutorial/manifest';
-import { type MessageKey, type Translate, useI18n } from '@/i18n';
+import { type MessageKey, numberFormat, type Translate, useI18n } from '@/i18n';
 import { blockEnd, firstBlock } from '@/state/store/chapterWindow';
 import { remapDeletedBlockKey } from '@/state/store/runtimeHelpers';
 import { draftLostTarget } from '@/state/store/textWrites';
@@ -329,6 +329,7 @@ const BlockCard = memo(function BlockCard({
   onSetMobileFormatOpenKey,
 }: BlockCardProps) {
   const draftKey = `${nodeId}:${block.index}`;
+  const blockNumber = numberFormat(locale, 0).format(block.index + 1);
   const isEditable = !detached && EDITABLE_KINDS.has(block.kind);
   // The core keeps no alignment for preformatted text, so its editor has no format
   // or alignment switches.
@@ -650,7 +651,7 @@ const BlockCard = memo(function BlockCard({
     >
       <div className={styles.msGutter}>
         <QCheckbox
-          label={t('edit.selectBlockAria', { index: block.index })}
+          label={t('edit.selectBlockAria', { index: blockNumber })}
           hideLabel
           checked={isSelected}
           onChange={(c) => onToggleSelect(nodeId, block.index, c)}
@@ -662,7 +663,7 @@ const BlockCard = memo(function BlockCard({
             variant="ghost"
             size="xs"
             icon={<Pencil size={13} />}
-            ariaLabel={t('edit.editBlockAria', { index: block.index })}
+            ariaLabel={t('edit.editBlockAria', { index: blockNumber })}
             title={t('edit.editBlockTip')}
             testId={`edit-block-${nodeId}-${block.index}`}
             onClick={() => onOpenEditor(nodeId, block.index)}
@@ -674,7 +675,7 @@ const BlockCard = memo(function BlockCard({
             size="xs"
             pressed={keptWithNext}
             icon={<Link2 size={13} />}
-            ariaLabel={t('edit.keepWithNextAria', { index: block.index })}
+            ariaLabel={t('edit.keepWithNextAria', { index: blockNumber })}
             title={
               keepWithNextBlockedTip ??
               (keptWithNext ? t('edit.keepWithNextOnTip') : t('edit.keepWithNextOffTip'))
@@ -689,7 +690,7 @@ const BlockCard = memo(function BlockCard({
             variant="ghost"
             size="xs"
             icon={<Scissors size={13} />}
-            ariaLabel={t('edit.splitChapterAria', { index: block.index })}
+            ariaLabel={t('edit.splitChapterAria', { index: blockNumber })}
             title={
               block.can_split_chapter === true
                 ? splitTip
@@ -708,7 +709,7 @@ const BlockCard = memo(function BlockCard({
           variant="ghost"
           size="xs"
           icon={<Trash2 size={13} />}
-          ariaLabel={t('edit.deleteBlockAria', { index: block.index })}
+          ariaLabel={t('edit.deleteBlockAria', { index: blockNumber })}
           title={draft ? t('toast.deleteBlockedByDrafts') : t('common.delete')}
           held={deleting || Boolean(draft)}
           testId={`delete-block-${nodeId}-${block.index}`}
@@ -806,7 +807,7 @@ const BlockCard = memo(function BlockCard({
                   }
                   dir={bookDir}
                   ariaLabel={t('edit.blockEditorAria', {
-                    index: block.index,
+                    index: blockNumber,
                     kind: BLOCK_KIND_KEYS[block.kind] ? t(BLOCK_KIND_KEYS[block.kind]) : block.kind,
                   })}
                   testId={`block-editor-${nodeId}-${block.index}`}
@@ -970,7 +971,7 @@ const BlockCard = memo(function BlockCard({
                     icon={<Check size={13} />}
                     disabled={!isDirty}
                     held={submitted}
-                    ariaLabel={t('edit.saveBlockAria', { index: block.index })}
+                    ariaLabel={t('edit.saveBlockAria', { index: blockNumber })}
                     title={isDirty ? t('edit.saveBlockTip') : t('edit.tip.nothingToSave')}
                     testId={`save-block-${nodeId}-${block.index}`}
                     onClick={commitDraft}
@@ -1047,7 +1048,7 @@ const BlockCard = memo(function BlockCard({
                       icon={<Check size={14} />}
                       disabled={!isDirty}
                       held={submitted}
-                      ariaLabel={t('edit.saveBlockAria', { index: block.index })}
+                      ariaLabel={t('edit.saveBlockAria', { index: blockNumber })}
                       title={isDirty ? t('edit.saveBlockTip') : t('edit.tip.nothingToSave')}
                       testId={`save-block-${nodeId}-${block.index}`}
                       onClick={commitDraft}
