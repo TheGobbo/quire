@@ -1260,6 +1260,122 @@ fn nudge_trailing_pages_dry_run_cache_reuses_compile_supports_undo_and_invalidat
 }
 
 #[test]
+fn preview_diagnostics_follow_only_the_rendered_chapter_pages() {
+    use quire_core::diagnostics::WarningDetail;
+
+    let title = "On folding and sewing a thick gathering of rough edged handmade paper ".repeat(2);
+    let chapter = |id, count| LiteraryNode {
+        id: NodeId(id),
+        kind: NodeKind::Chapter,
+        title: title.clone(),
+        blocks: (0..count)
+            .map(|i| {
+                let marks = if id == 2 || i == 0 {
+                    "\u{0378} \u{f001}"
+                } else if i == count - 1 {
+                    "\u{0379}"
+                } else {
+                    ""
+                };
+                Block::paragraph(vec![Inline::Text(format!(
+                    "Sheet {i} has a narrow margin. {marks}"
+                ))])
+            })
+            .collect(),
+        children: Vec::new(),
+    };
+    let work = Work {
+        metadata: WorkMetadata {
+            title: "Book crafts".into(),
+            ..Default::default()
+        },
+        tree: vec![chapter(1, 180), chapter(2, 850)],
+        ..Default::default()
+    };
+    let mut session = common::make_session(work, true).unwrap();
+    session.add_font_bytes(crate::traces_and_archive::portable_fallback_font());
+    session
+        .set_typography(
+            1,
+            TypographyPatch {
+                chapter_title_size_pt: Some(26.0),
+                chapter_top_space_mm: Some(4.0),
+                running_headers: Some(true),
+                include_title_page: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let book = session.compile_and_inspect(1).unwrap();
+    let book_start = book.chapters[0].start_page;
+    assert!(book_start > 1);
+    let missing = book
+        .structured_warnings
+        .iter()
+        .find(|w| matches!(w.detail, Some(WarningDetail::MissingGlyphs { .. })))
+        .unwrap();
+    assert_eq!(missing.page, Some(book_start));
+    assert!(missing.message.contains("U+0378") && missing.message.contains("U+0379"));
+
+    for format in [PreviewFormat::Svg, PreviewFormat::Pdf] {
+        // Only the opening and closing pages of chapter 1 contain missing
+        // characters. Chapter 2 exceeds the preview budget and has both a
+        // fallback and a missing glyph on every page of its sliding slice.
+        for (node, offset, take) in [(1, 0, 1), (1, 1, 1), (1, 2, 1), (1, 100, 1), (2, 15, 2)] {
+            let preview = session
+                .preview_chapter_window(1, Some(NodeId(node)), take, offset, false, format)
+                .unwrap();
+            assert_eq!(preview.total_pages_estimated, node == 2);
+            assert_eq!(preview.rendered_pages, take);
+            let first = preview.page_offset + 1;
+            let end = first + preview.rendered_pages;
+            let mut glyphs = None;
+            let mut fallback = None;
+            let mut sink = None;
+            let mut head = None;
+            for warning in &preview.structured_warnings {
+                if let Some(page) = warning.page {
+                    assert!((first..end).contains(&page), "{first}..{end}: {warning:?}");
+                }
+                match &warning.detail {
+                    Some(WarningDetail::MissingGlyphs {
+                        distinct_count,
+                        samples,
+                    }) => {
+                        assert_eq!(*distinct_count, 1);
+                        assert_eq!(warning.page, Some(first));
+                        glyphs = Some(samples.as_str());
+                    }
+                    Some(WarningDetail::FallbackFontUsed { sample, .. }) => {
+                        assert_eq!(sample, "\u{f001}");
+                        assert!(warning.message.contains(&format!("Page {first} ")));
+                        fallback = warning.page;
+                    }
+                    Some(WarningDetail::ChapterTitleExceedsSink { .. }) => sink = warning.page,
+                    Some(WarningDetail::RunningHeadTruncated { .. }) => head = warning.page,
+                    _ => {}
+                }
+            }
+            assert_eq!(sink, (first == 1).then_some(first));
+            assert_eq!(fallback, (node == 2 || first == 1).then_some(first));
+            if node == 2 || first == 1 {
+                assert!(glyphs.unwrap().contains("U+0378"));
+            } else if first == preview.total_chapter_pages {
+                assert!(glyphs.unwrap().contains("U+0379"));
+            } else {
+                assert_eq!(glyphs, None);
+            }
+            if node == 2 {
+                assert_eq!(first, offset + 1);
+                assert!(head.is_some());
+            } else {
+                assert_eq!(head, (first > 1 && first % 2 == 1).then_some(first));
+            }
+        }
+    }
+}
+
+#[test]
 fn preview_chapter_window_populates_structured_warnings_for_missing_glyphs() {
     use quire_core::diagnostics::WarningCode;
 

@@ -66,7 +66,7 @@ import {
   chapterHasCjk,
   findRichInlineKinds,
   findTouchedPlainSpans,
-  shouldShowBrowserCjkHint,
+  browserCjkHintSignature,
 } from './textViewCues';
 import styles from './TextEditView.module.css';
 
@@ -1612,36 +1612,18 @@ export function TextEditView({
   const footnoteLabel = t('edit.footnoteBadge');
   const tutorialActive = tutorialStep !== null;
 
-  const chapterPreviewWarnings =
-    chapterPreview && chapterPreview.node_id === activeChapter.node_id
-      ? chapterPreview.structured_warnings
-      : null;
-  const compiledWarnings = diagnostics?.structured_warnings ?? null;
-  const volumePreviewWarnings = chapterPreview?.structured_warnings ?? null;
-  const cjkWarningSignature = (
-    chapterPreviewWarnings ??
-    compiledWarnings ??
-    volumePreviewWarnings ??
-    []
-  )
-    .filter((w) => w.code === 'missing_glyphs')
-    .map((w) =>
-      w.detail?.kind === 'missing_glyphs'
-        ? `${w.detail.distinct_count}:${w.detail.samples}`
-        : w.message,
-    )
-    .join('|');
+  const ownPreview = chapterPreview?.node_id === activeChapter.node_id ? chapterPreview : null;
+  const cjkWarningSignature = browserCjkHintSignature({
+    runtimeMode: runtime?.mode,
+    canTypeset,
+    chapterHasCjk: activeChapterHasCjk,
+    chapterPreviewWarnings: ownPreview?.structured_warnings,
+    partialPreview: Boolean(ownPreview && (ownPreview.truncated || ownPreview.page_offset > 0)),
+    compiledWarnings: diagnostics?.structured_warnings,
+    volumePreviewWarnings: chapterPreview?.structured_warnings,
+  });
   const cjkHintKey = `${projectGen}:${cjkWarningSignature}`;
-  const showCjkFallbackHint =
-    dismissedCjkHintKey !== cjkHintKey &&
-    shouldShowBrowserCjkHint({
-      runtimeMode: runtime?.mode,
-      canTypeset,
-      chapterHasCjk: activeChapterHasCjk,
-      chapterPreviewWarnings,
-      compiledWarnings,
-      volumePreviewWarnings,
-    });
+  const showCjkFallbackHint = cjkWarningSignature !== null && dismissedCjkHintKey !== cjkHintKey;
 
   const toggleHeaderMarkupMode = () => {
     const next: TextFormat = textEditFormat === 'markup' ? 'plain' : 'markup';
