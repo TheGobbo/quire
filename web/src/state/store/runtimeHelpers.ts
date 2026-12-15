@@ -65,6 +65,8 @@ export interface RuntimeHelpers extends ReturnType<typeof createWriteRecovery> {
   booksSettled: () => Promise<void> | null;
   pendingBookWrites: () => Promise<void> | null;
   waitForOutput: () => Promise<void>;
+  capturePrintRequest: () => { active: () => boolean; current: () => boolean };
+  invalidatePrintRequests: () => void;
   captureOutput: () => () => boolean;
   invalidateOutput: (volId?: number) => void;
   retireInspectorPages: () => void;
@@ -168,6 +170,7 @@ export function createRuntimeHelpers(
    * The work must not pick a book itself: it would wait for its own end.
    */
   const whileBooksChange = async <T>(fn: () => Promise<T>): Promise<T> => {
+    invalidatePrintRequests();
     rt.bookChanges += 1;
     try {
       return await fn();
@@ -600,6 +603,19 @@ export function createRuntimeHelpers(
     return shown;
   };
 
+  // A download can wait for edits already submitted at the click. A new write
+  // or a failed acknowledgement changes what that click would deliver.
+  let printRevision = 0;
+  const invalidatePrintRequests = () => { printRevision += 1; };
+  const capturePrintRequest = () => {
+    const pick = selection.snapshot();
+    const revision = printRevision;
+    // Until a structural write settles, even the same volume number can name another book.
+    const stable = !rt.bookChanges && !get().openingProject;
+    const active = () => !rt.disposed && !get().openingProject && selection.isVolumePickCurrent(pick);
+    return { active, current: () => stable && active() && revision === printRevision };
+  };
+
   // A selection can leave and return to the same volume. An undo can return to
   // saved content. Neither makes an old response valid again.
   let invalidation = 0;
@@ -691,6 +707,8 @@ export function createRuntimeHelpers(
     clearPendingPatches,
     withQueuedOptimistic,
     isStillActive,
+    capturePrintRequest,
+    invalidatePrintRequests,
     captureOutput,
     invalidateOutput,
     retireInspectorPages,
