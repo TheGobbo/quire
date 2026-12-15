@@ -1,6 +1,7 @@
 import { createBrowserShelf } from '@/client/draftStore';
 import { createNativeShelf } from '@/client/shelf';
 import { QuireError } from '@/client/types';
+import { readMemoryProfile } from './helpers';
 import type { RuntimeHelpers } from './runtimeHelpers';
 import type {
   SliceSet,
@@ -115,9 +116,15 @@ export function createConnectionSlice(
         rt.sessionLostUnsub = client.onSessionLost?.(handleSessionLost) ?? null;
         rt.libraryUnsub?.();
         rt.libraryUnsub = client.onLibraryChange?.(internals.handleLibraryChange) ?? null;
+        // Settings is available during startup. Restore through the same ordered writes as
+        // later choices, starting from what the new session has actually accepted.
+        const { memoryProfile, maxCompilePagesOverride } = get();
+        const defaultProfile = readMemoryProfile(null);
         set({
           initError: null,
           client,
+          memoryProfile: defaultProfile,
+          maxCompilePagesOverride: null,
           detectedRuntimeMode: client.info.mode,
           runtime: client.info,
         });
@@ -126,8 +133,6 @@ export function createConnectionSlice(
           ? createNativeShelf(client)
           : createBrowserShelf(client, deps.browserDraftStore);
 
-        const profile = get().memoryProfile;
-        const override = get().maxCompilePagesOverride;
         const postInitTasks: Array<Promise<unknown>> = [
           client
             .listLocalAssets()
@@ -139,34 +144,11 @@ export function createConnectionSlice(
             }),
           h.refreshShelfState({ isCancelled }),
         ];
-        // Fresh engine sessions start in `balanced`; only send a non-default persisted profile.
-        if (profile !== 'balanced' && client.setMemoryProfile) {
-          postInitTasks.push(
-            client.setMemoryProfile(profile).catch(() => {
-              // Best-effort sync of persisted memory preference.
-            }),
-          );
+        if (memoryProfile !== defaultProfile && client.setMemoryProfile) {
+          postInitTasks.push(get().setMemoryProfile(memoryProfile));
         }
-        if (override !== null) {
-          postInitTasks.push(
-            (async () => {
-              // The effective limit is whatever the engine accepted.
-              let accepted = false;
-              if (client.setMaxCompilePagesOverride) {
-                try {
-                  await client.setMaxCompilePagesOverride(override);
-                  accepted = true;
-                } catch (err) {
-                  console.warn(
-                    `[quire] compile-limit override refused: ${err instanceof Error ? err.message : String(err)}`,
-                  );
-                }
-              }
-              if (!accepted && !isCancelled?.() && !rt.disposed) {
-                set({ maxCompilePagesOverride: null });
-              }
-            })(),
-          );
+        if (maxCompilePagesOverride !== null && client.setMaxCompilePagesOverride) {
+          postInitTasks.push(get().setMaxCompilePagesOverride(maxCompilePagesOverride));
         }
         if (client.info.capabilities.bookshelf && client.info.capabilities.draftRecovery) {
           postInitTasks.push(h.refreshNativeRecoveryDraft(isCancelled));

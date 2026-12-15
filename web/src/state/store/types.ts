@@ -525,8 +525,8 @@ export interface StudioState {
 }
 
 export interface StudioActions {
-  setMemoryProfile: (profile: MemoryProfile) => void;
-  setMaxCompilePagesOverride: (maxPages: number | null) => Promise<void>;
+  setMemoryProfile: (profile: MemoryProfile) => Promise<boolean>;
+  setMaxCompilePagesOverride: (maxPages: number | null) => Promise<boolean>;
   setShowPrintGuides: (show: boolean) => void;
   discardDetachedTextDraft: (id: string) => boolean;
   setTextDraft: (key: string, draft: TextDraft | string | null) => void;

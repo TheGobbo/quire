@@ -41,6 +41,16 @@ import { createMockClient, createShelfClient, makeChapter, makeEpubReport, makeF
 
 const draftStores: BrowserDraftStore[] = [];
 
+function memoryStorage(): StorageLike & { map: Map<string, string> } {
+  const map = new Map<string, string>();
+  return {
+    map,
+    getItem: (k: string) => map.get(k) ?? null,
+    setItem: (k: string, v: string) => void map.set(k, v),
+    removeItem: (k: string) => void map.delete(k),
+  };
+}
+
 /** One tab's real Browser Storage on a fresh in-memory IndexedDB and Web Lock coordinator. */
 function browserStorage(owner = 'tab') {
   const browser = createVirtualBrowser();
@@ -830,6 +840,158 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
       vi.useRealTimers();
     }
   });
+  it.each(['profile', 'override'] as const)(
+    'retires only a failed size check after a confirmed %s change',
+    async (kind) => {
+      const storage = memoryStorage();
+      const limits = vi.fn(async () => {});
+      const oversize = { volume_id: 1, words: 10, estimated_pages: 600, max_words: 150_000, max_pages: 500 };
+      const client = createMockClient({
+        setMemoryProfile: limits,
+        setMaxCompilePagesOverride: limits,
+        compileBook: vi.fn(async () => { throw new QuireError('Book too large', 'volume_too_large', { oversize }); }),
+      });
+      const handle = createStudioStore({ createClient: async () => client, localStorage: storage });
+      const state = handle.store.getState;
+      const change = (raised: boolean) => kind === 'profile'
+        ? state().setMemoryProfile(raised ? 'balanced' : 'low_memory')
+        : state().setMaxCompilePagesOverride(raised ? null : 500);
+      const stored = () => storage.getItem(kind === 'profile' ? 'quire.memoryProfile' : 'quire.maxCompilePagesOverride');
+      try {
+        await change(false);
+        const saved = stored();
+        await state().connectClient();
+        await state().importManuscript(makeFile('book.epub', [1]));
+        await state().compileActiveVolume();
+        state().setTextDraft('1:0', 'Keep this edit');
+        const warning = state().toasts.find((toast) => toast.tone === 'warn')!;
+        expect(warning).toBeDefined();
+        state().pushToast('warn', 'Another warning');
+        state().setDismissedOversize('1:10:500');
+        const failed = {
+          lastError: 'Book too large', lastOversizeError: oversize, dismissedOversize: '1:10:500',
+          compileState: 'error', textDrafts: state().textDrafts,
+        };
+        expect(state()).toMatchObject(failed);
+        await change(false);
+        expect(state()).toMatchObject(failed);
+        limits.mockRejectedValueOnce(new Error('Refused'));
+        await change(true);
+        expect(state()).toMatchObject(failed);
+        expect(stored()).toBe(saved);
+        expect(state().toasts.at(-1)?.tone).toBe('danger');
+
+        let release!: () => void;
+        limits.mockImplementationOnce(() => new Promise<void>((resolve) => { release = resolve; }));
+        const pending = change(true);
+        expect(state()).toMatchObject(failed);
+        expect(stored()).toBe(saved);
+        release();
+        await pending;
+        expect(state()).toMatchObject({
+          memoryProfile: 'balanced', maxCompilePagesOverride: null,
+          lastError: null, lastOversizeError: null, dismissedOversize: null,
+          compileState: 'idle', textDrafts: failed.textDrafts, hasUnsavedChanges: true,
+        });
+        expect(state().toasts).not.toContain(warning);
+        expect(state().toasts.some((toast) => toast.message === 'Another warning')).toBe(true);
+        expect(state().problemLog.some((entry) => entry.raw === 'Book too large')).toBe(true);
+        expect(stored()).toBe(kind === 'profile' ? 'balanced' : null);
+        expect(client.compileBook).toHaveBeenCalledTimes(1);
+      } finally {
+        handle.dispose();
+      }
+    },
+  );
+
+  it.each([
+    { refused: true, choices: [] },
+    { refused: true, choices: ['fast', 'low_memory'] },
+    { refused: false, choices: ['fast'] },
+  ] as const)('orders startup and later limit choices ($refused, $choices)', async ({ refused, choices }) => {
+    let release!: () => void;
+    const startup = new Promise<void>((resolve) => { release = resolve; });
+    const restore = async () => {
+      await startup;
+      if (refused) throw new Error('Refused');
+    };
+    const profile = vi.fn(async () => {}).mockImplementationOnce(restore);
+    const override = vi.fn(async () => {}).mockImplementationOnce(restore);
+    const client = createMockClient({ setMemoryProfile: profile, setMaxCompilePagesOverride: override });
+    const handle = createStudioStore({ createClient: async () => client });
+    const state = handle.store.getState;
+    try {
+      await state().setMemoryProfile('low_memory');
+      await state().setMaxCompilePagesOverride(500);
+      const boot = state().connectClient();
+      await settle();
+      expect(profile).toHaveBeenCalledWith('low_memory');
+      const writes = choices.flatMap((choice) => [
+        state().setMemoryProfile(choice),
+        state().setMaxCompilePagesOverride(choice === 'fast' ? 1200 : 500),
+      ]);
+      expect(profile).toHaveBeenCalledTimes(1);
+      release();
+      await Promise.all([boot, ...writes]);
+      const latest = choices.at(-1);
+      expect(state()).toMatchObject({
+        memoryProfile: latest ?? 'balanced',
+        maxCompilePagesOverride: latest === 'fast' ? 1200 : latest ? 500 : null,
+      });
+      expect(override).toHaveBeenCalledWith(500);
+      if (choices.length) expect(state().toasts.some((toast) => toast.tone === 'danger')).toBe(false);
+    } finally {
+      release();
+      handle.dispose();
+    }
+  });
+
+  it('orders rapid limit choices without retiring a later project failure', async () => {
+    let release!: () => void;
+    const blocked = new Promise<void>((resolve) => { release = resolve; });
+    const setMemoryProfile = vi.fn(async () => {}).mockImplementationOnce(() => blocked);
+    const client = createMockClient({ setMemoryProfile });
+    const handle = createStudioStore({ createClient: async () => client });
+    const state = handle.store.getState;
+    try {
+      await state().connectClient();
+      const first = state().setMemoryProfile('low_memory');
+      const last = state().setMemoryProfile('fast');
+      expect(setMemoryProfile).toHaveBeenCalledTimes(1);
+      await state().importManuscript(makeFile('other.epub', [1]));
+      const failure = { volume_id: 1, words: 500_000, estimated_pages: 50, max_words: 450_000, max_pages: 1500 };
+      handle.store.setState({ lastError: 'Later failure', lastOversizeError: failure, compileState: 'error' });
+      release();
+      await Promise.all([first, last]);
+      expect(setMemoryProfile.mock.calls).toEqual([['low_memory'], ['fast']]);
+      expect(state()).toMatchObject({
+        memoryProfile: 'fast', lastError: 'Later failure', lastOversizeError: failure, compileState: 'error',
+      });
+      handle.store.setState({ lastError: 'Different failure', lastOversizeError: null });
+      await state().setMaxCompilePagesOverride(1200);
+      expect(state()).toMatchObject({ lastError: 'Different failure', compileState: 'error' });
+    } finally {
+      release();
+      handle.dispose();
+    }
+  });
+
+  it('leaves PDF rotation advice dismissed across compile limit changes', async () => {
+    const client = createMockClient();
+    const handle = createStudioStore({ createClient: async () => client });
+    const state = handle.store.getState;
+    try {
+      await state().connectClient();
+      await state().importPdf(makeFile('book.pdf', [0x25, 0x50, 0x44, 0x46]));
+      state().setDismissedOversize('turn:1');
+      await state().setMemoryProfile('fast');
+      await state().setMaxCompilePagesOverride(3000);
+      expect(state()).toMatchObject({ isPdfProject: true, dismissedOversize: 'turn:1', compileState: 'ready' });
+    } finally {
+      handle.dispose();
+    }
+  });
+
   it('invokes client.closeProject on closeProject and stores structured lastOversizeError without regex parsing', async () => {
     const mockClient = createMockClient({
       compileBook: vi.fn(async () => {
@@ -2538,16 +2700,6 @@ describe('createStudioStore (guided tutorial progress)', () => {
   afterEach(() => {
     for (const store of draftStores.splice(0)) store.dispose();
   });
-
-  function memoryStorage(): StorageLike & { map: Map<string, string> } {
-    const map = new Map<string, string>();
-    return {
-      map,
-      getItem: (k: string) => map.get(k) ?? null,
-      setItem: (k: string, v: string) => void map.set(k, v),
-      removeItem: (k: string) => void map.delete(k),
-    };
-  }
 
   function tutorialStore(storage: StorageLike, browserDraftStore: BrowserDraftStore) {
     const mockClient = createMockClient({

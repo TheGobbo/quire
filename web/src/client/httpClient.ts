@@ -485,7 +485,7 @@ export class LocalHttpQuireClient implements QuireClient {
       false,
     );
     if (outcome.sessionExpired) {
-      if (!allowRetry) return;
+      if (!allowRetry) throw this.sessionLost(outcome.expiredSessionId);
       await this.initializeSession(outcome.expiredSessionId);
       return this.applySessionLimits(limits, false);
     }
@@ -501,8 +501,8 @@ export class LocalHttpQuireClient implements QuireClient {
   }
 
   async setMemoryProfile(profile: MemoryProfile): Promise<void> {
-    this.memoryProfile = profile;
     await this.applySessionLimits({ memory_profile: profile });
+    this.memoryProfile = profile;
   }
 
   async init(): Promise<RuntimeInfo> {

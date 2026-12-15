@@ -361,7 +361,7 @@ export function SettingsDialog() {
   const handleChange = (patch: Partial<SettingsDialogValues>) => {
     if (patch.theme !== undefined) setPreference(patch.theme);
     if (patch.locale !== undefined) void setLocale(patch.locale);
-    if (patch.memoryProfile !== undefined) setMemoryProfile(patch.memoryProfile);
+    if (patch.memoryProfile !== undefined) void setMemoryProfile(patch.memoryProfile);
     if (patch.compileLimit !== undefined) {
       void setMaxCompilePagesOverride(settingsCompileLimitOverride(patch.compileLimit));
     }
