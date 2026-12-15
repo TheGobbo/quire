@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::io::Cursor;
+use std::io::{self, Cursor, Read};
 use std::sync::OnceLock;
 
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
@@ -14,6 +14,7 @@ use typst::utils::LazyHash;
 use typst::visualize::SvgImage;
 use typst::{Library, World};
 
+use crate::batch_zip::{MAX_BATCH_FILES, MAX_BATCH_INPUT_BYTES};
 use crate::diagnostics::StructuredWarning;
 use crate::error::{ErrorReason, SessionError};
 use crate::model::bounds::{
@@ -403,6 +404,78 @@ pub enum AssetBatchPayload {
         bytes: Vec<u8>,
     },
     Files(Vec<StagedBatchFileInput>),
+}
+
+/// One ordered slice of a batch of named files. A skipped oversize file occupies no bytes.
+#[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct AssetBatchFileRange {
+    pub filename: String,
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub mime: Option<String>,
+    pub byte_offset: usize,
+    pub byte_len: usize,
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub declared_size_bytes: Option<usize>,
+}
+
+/// A complete partition of one bounded input, validated before allocating any file buffers.
+#[derive(Debug)]
+pub struct AssetBatchManifest(Vec<AssetBatchFileRange>);
+
+impl AssetBatchManifest {
+    pub fn new(files: Vec<AssetBatchFileRange>, source_size: usize) -> Result<Self, String> {
+        if files.len() > MAX_BATCH_FILES {
+            return Err(format!(
+                "batch exceeds the maximum of {MAX_BATCH_FILES} files"
+            ));
+        }
+        if source_size > MAX_BATCH_INPUT_BYTES {
+            return Err(format!(
+                "batch input exceeds the {} MiB limit",
+                MAX_BATCH_INPUT_BYTES / (1024 * 1024)
+            ));
+        }
+        let mut offset = 0;
+        for file in &files {
+            if file.byte_offset != offset || file.byte_len > source_size - offset {
+                return Err("batch file ranges must be contiguous and within the input".into());
+            }
+            if let Some(declared) = file.declared_size_bytes
+                && declared != file.byte_len
+                && !(file.byte_len == 0 && declared > MAX_IMAGE_ASSET_BYTES)
+            {
+                return Err("batch file size does not match its byte length".into());
+            }
+            offset += file.byte_len;
+        }
+        if offset != source_size {
+            return Err("batch file ranges must cover the entire input".into());
+        }
+        Ok(Self(files))
+    }
+
+    pub fn read(self, mut source: impl Read) -> io::Result<AssetBatchPayload> {
+        let mut files = Vec::with_capacity(self.0.len());
+        for file in self.0 {
+            let mut bytes = vec![0; file.byte_len];
+            source.read_exact(&mut bytes)?;
+            files.push(StagedBatchFileInput {
+                filename: file.filename,
+                mime: file.mime,
+                bytes,
+                declared_size_bytes: file.declared_size_bytes,
+            });
+        }
+        if source.read(&mut [0])? != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "unexpected trailing batch bytes",
+            ));
+        }
+        Ok(AssetBatchPayload::Files(files))
+    }
 }
 
 /// Keep the dimensions for diagnostics even when the pixels may never be decoded.
@@ -1898,6 +1971,69 @@ fn is_windows_reserved_stem(stem: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{sanitize_mime_essence, sanitize_mime_type};
+
+    #[test]
+    fn batch_manifest_partitions_exact_bytes_and_preserves_skipped_sizes() {
+        use super::{
+            AssetBatchFileRange, AssetBatchManifest, AssetBatchPayload, MAX_BATCH_FILES,
+            MAX_BATCH_INPUT_BYTES, MAX_IMAGE_ASSET_BYTES,
+        };
+        let range = |byte_offset, byte_len, declared_size_bytes| AssetBatchFileRange {
+            filename: format!("image-{byte_offset}.png"),
+            mime: Some("image/png".into()),
+            byte_offset,
+            byte_len,
+            declared_size_bytes,
+        };
+        let huge = MAX_IMAGE_ASSET_BYTES + 1;
+        let sequence = vec![
+            range(0, 2, Some(2)),
+            range(2, 0, Some(huge)),
+            range(2, 0, Some(0)),
+            range(2, 1, None),
+        ];
+        let manifest = || AssetBatchManifest::new(sequence.clone(), 3).unwrap();
+        let AssetBatchPayload::Files(files) = manifest().read(&b"abc"[..]).unwrap() else {
+            panic!()
+        };
+        assert_eq!(files.len(), sequence.len());
+        for (file, entry) in files.iter().zip(&sequence) {
+            assert_eq!(file.filename, entry.filename);
+            assert_eq!(file.mime, entry.mime);
+            assert_eq!(file.declared_size_bytes, entry.declared_size_bytes);
+            assert_eq!(file.bytes, b"abc"[entry.byte_offset..][..entry.byte_len]);
+        }
+        for size in [0, 1, 2, 4] {
+            assert!(manifest().read(&b"abcd"[..size]).is_err());
+        }
+        for last in [
+            range(1, 1, None),
+            range(3, 0, None),
+            range(2, usize::MAX, None),
+            range(2, 0, None),
+            range(2, 2, None),
+            range(2, 1, Some(0)),
+            range(2, 1, Some(huge)),
+            range(2, 1, Some(2)),
+        ] {
+            assert!(AssetBatchManifest::new(vec![sequence[0].clone(), last], 3).is_err());
+        }
+        assert!(
+            AssetBatchManifest::new(vec![range(0, 0, Some(MAX_IMAGE_ASSET_BYTES))], 0).is_err()
+        );
+        for count in [MAX_BATCH_FILES, MAX_BATCH_FILES + 1] {
+            assert_eq!(
+                AssetBatchManifest::new(vec![range(0, 0, None); count], 0).is_ok(),
+                count == MAX_BATCH_FILES
+            );
+        }
+        for size in [MAX_BATCH_INPUT_BYTES, MAX_BATCH_INPUT_BYTES + 1] {
+            assert_eq!(
+                AssetBatchManifest::new(vec![range(0, size, None)], size).is_ok(),
+                size == MAX_BATCH_INPUT_BYTES
+            );
+        }
+    }
 
     const PNG_MAGIC: &[u8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0];
     const JPEG_MAGIC: &[u8] = &[0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, b'J', b'F', b'I', b'F'];

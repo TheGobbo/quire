@@ -1213,6 +1213,8 @@ filename: string, status: AssetBatchRowStatus, matched_asset_id?: AssetId | null
  */
 size_delta_bytes: number, width_px?: number | null, height_px?: number | null, dpi_before?: number | null, severity_before?: DpiSeverity | null, dpi_after?: number | null, severity_after?: DpiSeverity | null, mime?: string | null, raster_overflow?: RasterOverflow | null, };
 
+export type AssetBatchFileRange = { filename: string, mime?: string | null, byte_offset: number, byte_len: number, declared_size_bytes?: number | null, };
+
 export type AssetBatchStageReport = { batch_id: string, volume_id: number, state_version: number, source_zip_name?: string | null, total_files: number, matched_count: number, unchanged_count: number, too_large_count: number, unreadable_count: number, ambiguous_count: number, unmatched_count: number, unmatched_omitted: number, 
 /**
  * Remaining archive-wide budget in bytes for required uncompressed content.

@@ -1640,6 +1640,111 @@ fn mcp_contracts_stale_preview_splits_nudge_and_special_pages() {
 }
 
 #[test]
+fn image_batch_uploads_require_complete_ranges_and_the_owning_session() {
+    use quire_core::images::MAX_IMAGE_ASSET_BYTES;
+    use std::io::Write;
+
+    let (tmp, host) = temp_mcp_host("image-bundle");
+    let mut server = McpServer::with_host(host, false);
+    server
+        .session
+        .load_project_archive(&sample_archive("Batch"))
+        .unwrap();
+    let store = Arc::new(FileStore::new().unwrap());
+    let http = http_ctx(&store);
+    let mut other = http_ctx(&store);
+    other.session_id = "other".into();
+    let (token, _) = store
+        .put_from_writer(
+            &http.session_id,
+            "pick.bin",
+            "application/octet-stream",
+            3,
+            |file| file.write_all(b"abc").map(|_| 3),
+        )
+        .unwrap();
+    let (output, _) = store
+        .put(&http.session_id, "out", "application/octet-stream", b"abc")
+        .unwrap();
+    let ranges = json!([
+        {"filename":"a.png","byte_offset":0,"byte_len":1},
+        {"filename":"huge.png","byte_offset":1,"byte_len":0,"declared_size_bytes":MAX_IMAGE_ASSET_BYTES+1},
+        {"filename":"b.png","byte_offset":1,"byte_len":2}
+    ]);
+    let bundled = json!({"files":ranges, "bundle_upload_id":token});
+    let mut reject = |args: Value, ctx: Option<&HttpContext>| {
+        let reply = call(&mut server, "stage_asset_batch", args.clone(), ctx);
+        assert_eq!(
+            assert_structured_error(&reply, "invalid batch")["code"],
+            "invalid_input",
+            "{args}"
+        );
+    };
+    reject(bundled.clone(), None);
+    reject(bundled.clone(), Some(&other));
+    reject(json!({"files":ranges}), Some(&http));
+    reject(json!({"bundle_upload_id":token}), Some(&http));
+    reject(
+        json!({"files":ranges, "bundle_upload_id":output}),
+        Some(&http),
+    );
+    for key in ["path", "base64_data", "upload_id", "filename"] {
+        let mut args = bundled.clone();
+        args[key] = json!("unexpected");
+        reject(args, Some(&http));
+    }
+    for key in ["path", "base64_data", "upload_id"] {
+        let mut args = bundled.clone();
+        args["files"][0][key] = json!("unexpected");
+        reject(args, Some(&http));
+    }
+    for (key, values) in [
+        ("byte_offset", vec![json!(0), json!(2), Value::Null]),
+        ("byte_len", vec![json!(1), json!(3), json!(-1), Value::Null]),
+        ("declared_size_bytes", vec![json!(0), json!(3)]),
+    ] {
+        for value in values {
+            let mut args = bundled.clone();
+            args["files"][2][key] = value;
+            reject(args, Some(&http));
+        }
+    }
+    let empty = json!({"files":[{"filename":"empty.png", "byte_offset":0,"byte_len":0}]});
+    reject(empty.clone(), None);
+    let staged = server
+        .dispatch_tool("stage_asset_batch", &empty, Some(&http))
+        .unwrap();
+    assert_eq!(staged["total_files"], 1);
+    assert_eq!(staged["rows"][0]["size_bytes"], 0);
+    let staged = server
+        .dispatch_tool("stage_asset_batch", &bundled, Some(&http))
+        .unwrap();
+    for (row, size) in [1, MAX_IMAGE_ASSET_BYTES + 1, 2].into_iter().enumerate() {
+        assert_eq!(staged["rows"][row]["filename"], ranges[row]["filename"]);
+        assert_eq!(staged["rows"][row]["size_bytes"], size);
+    }
+    let stale = call(
+        &mut server,
+        "apply_asset_batch",
+        json!({
+            "batch_id": staged["batch_id"], "expected_state_version": staged["state_version"].as_u64().unwrap()+1,
+        }),
+        Some(&http),
+    );
+    assert_eq!(
+        assert_structured_error(&stale, "stale batch")["code"],
+        "stale_preview"
+    );
+    store.revoke_session(&http.session_id);
+    let revoked = call(&mut server, "stage_asset_batch", bundled, Some(&http));
+    assert_eq!(
+        assert_structured_error(&revoked, "revoked upload")["code"],
+        "invalid_input"
+    );
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
 fn mcp_batch_replace_added_pages_edit_proofing_and_asset_sniff_contracts() {
     use quire_core::model::AssetId;
 
