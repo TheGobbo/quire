@@ -1153,6 +1153,46 @@ describe('a book picked while the books are being renumbered', () => {
     handle.dispose();
   });
 
+  it.each(['getVolumeSettings', 'inspectImages'] as const)(
+    'checks the print pass before exporting a cached book after %s failed on switch',
+    async (read) => {
+      const client = fixtureClient();
+      const load = client.getVolumeSettings;
+      client.getVolumeSettings = async (id) => {
+        const settings = await load(id);
+        return {
+          ...settings,
+          compiled_signature_plan: BASE_SIGNATURE_PLAN,
+          imposition: { ...settings.imposition, duplex_mode: id === 1 ? 'backs_only' : 'duplex' },
+        };
+      };
+      const triggerDownload = vi.fn();
+      const handle = createStudioStore({
+        createClient: async () => client, localStorage: null, sessionStorage: null, triggerDownload,
+      });
+      const s = handle.store.getState;
+      try {
+        await s().connectClient();
+        await s().importManuscript(FIXTURE_EPUB_FILE);
+        await s().compileActiveVolume();
+        await s().selectVolume(2);
+        vi.spyOn(client, read).mockRejectedValueOnce(new Error('offline'));
+        await s().selectVolume(1);
+        expect(s().volumeSettings).toBeNull();
+        expect(s().diagnostics).not.toBeNull();
+        vi.spyOn(client, 'getVolumeSettings').mockRejectedValueOnce(new Error('offline'));
+        await s().requestExportPdf('imposed');
+        expect(triggerDownload).not.toHaveBeenCalled();
+        await s().requestExportPdf('imposed');
+        expect(s().volumeSettings?.imposition.duplex_mode).toBe('backs_only');
+        expect(triggerDownload).toHaveBeenCalledTimes(1);
+        expect(triggerDownload.mock.calls[0]?.[1]).toContain('-backs-');
+      } finally {
+        handle.dispose();
+      }
+    },
+  );
+
   it.each([
     ['cached', 'getVolumeSettings'],
     ['evicted', 'inspectImages'],

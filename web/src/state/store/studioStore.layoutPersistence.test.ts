@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createBrowserDraftStore } from '@/client/draftStore';
 import { createVirtualBrowser } from '@/client/testBrowserStorage';
-import type { NudgeReport } from '@/client/types';
+import { QuireError, type NudgeReport } from '@/client/types';
+import { applyOptimisticImposition, applyOptimisticTypography } from './helpers';
 import { createStudioStore } from './createStudioStore';
 import { createMockClient, makeEpubReport } from './testHarness';
 
@@ -46,6 +47,102 @@ async function openSavedBook() {
 }
 
 describe('saving accepted edits independently of their readback', () => {
+  it.each([
+    ['typography', false], ['typography', true], ['imposition', false], ['imposition', true],
+  ] as const)('reconciles %s after a lost reply, even if settings readback fails (%s)', async (kind, loseRead) => {
+    const { client, state, triggerDownload, flush, dispose } = await openSavedBook();
+    const lost = new QuireError('lost reply', 'network_error');
+    try {
+      await state().imposeActiveVolume();
+      const before = state().volumeSettings!;
+      const priorSheets = state().imposedOutput;
+      const next = kind === 'typography'
+        ? applyOptimisticTypography(before, { font_size_pt: 17 })
+        : applyOptimisticImposition(before, { duplex_mode: 'backs_only' });
+      next.state_version = before.state_version + 1;
+      vi.mocked(client.inspectStructure).mockResolvedValue(makeEpubReport({
+        undo_depth: 1, state_version: next.state_version,
+      }));
+      const read = vi.mocked(client.getVolumeSettings).mockResolvedValue(next);
+      if (loseRead) read.mockRejectedValue(lost);
+      const setter = kind === 'typography' ? client.setTypography : client.setImposition;
+      vi.mocked(setter).mockRejectedValueOnce(lost);
+      const ok = kind === 'typography'
+        ? await state().updateTypography({ font_size_pt: 17 })
+        : await state().updateImposition({ duplex_mode: 'backs_only' });
+      expect(ok).toBe(false);
+      expect(state().hasUnsavedChanges).toBe(true);
+      expect(state().browserSave).toBe('pending');
+      expect(state().structure?.undo_depth).toBe(1);
+      expect(state().reimposeOwed || state().imposedOutput !== priorSheets).toBe(true);
+      if (kind === 'typography') expect(state().compiledPdfBytes).toBeNull();
+
+      const request = () => state().requestExportPdf(kind === 'typography' ? 'reading' : 'imposed');
+      if (loseRead) {
+        await request();
+        expect(triggerDownload).not.toHaveBeenCalled();
+        read.mockResolvedValue(next);
+      }
+      await request();
+      expect(state().volumeSettings).toEqual(next);
+      expect(triggerDownload).toHaveBeenCalledTimes(1);
+      if (kind === 'typography') expect(client.compileBook).toHaveBeenCalledTimes(2);
+      else expect(triggerDownload.mock.calls[0]?.[1]).toContain('-backs-');
+      expect(setter).toHaveBeenCalledTimes(1);
+      expect(await flush()).toBe(true);
+    } finally {
+      dispose();
+    }
+  });
+
+  it.each([
+    ['preset', false], ['preset', true], ['nudge', false], ['nudge', true],
+  ] as const)('reconciles a lost %s report only when the book may have changed (%s)', async (kind, changed) => {
+    const { client, state, triggerDownload, dispose } = await openSavedBook();
+    try {
+      const old = state().compiledPdfBytes;
+      const settings = state().volumeSettings!;
+      if (changed) {
+        const version = settings.state_version + 1;
+        vi.mocked(client.inspectStructure).mockResolvedValue(makeEpubReport({
+          undo_depth: 1, state_version: version,
+        }));
+        vi.mocked(client.getVolumeSettings).mockResolvedValue({ ...settings, state_version: version });
+      }
+      const write = kind === 'preset' ? client.applyPreset : client.nudgeTrailingPages;
+      vi.mocked(write).mockRejectedValueOnce(new QuireError('lost reply', 'network_error'));
+      const report = kind === 'preset'
+        ? await state().applyPreset('{}')
+        : await state().nudgeTrailingPages(nudge);
+      expect(report).toBeNull();
+      expect(state().lastError).toBe('lost reply');
+      expect(state().hasUnsavedChanges).toBe(changed);
+      expect(state().browserSave).toBe(changed ? 'pending' : 'saved');
+      expect(state().structure?.undo_depth).toBe(changed ? 1 : 0);
+      expect(state().compiledPdfBytes).toBe(changed ? null : old);
+      await state().requestExportPdf('reading');
+      expect(triggerDownload).toHaveBeenCalledTimes(1);
+      expect(client.compileBook).toHaveBeenCalledTimes(changed ? 2 : 1);
+      expect(write).toHaveBeenCalledTimes(1);
+    } finally {
+      dispose();
+    }
+  });
+
+  it('keeps an unchanged saved revision clean after a lost layout reply', async () => {
+    const { client, state, dispose } = await openSavedBook();
+    try {
+      const before = state().compiledPdfBytes;
+      vi.mocked(client.setTypography).mockRejectedValueOnce(new QuireError('offline', 'network_error'));
+      expect(await state().updateTypography({ font_size_pt: 17 })).toBe(false);
+      expect(state().hasUnsavedChanges).toBe(false);
+      expect(state().structure?.undo_depth).toBe(0);
+      expect(state().compiledPdfBytes).toBe(before);
+    } finally {
+      dispose();
+    }
+  });
+
   it.each(['compileBook', 'getVolumeSettings'] as const)(
     'never exports the earlier PDF when a volume is reselected during %s after a nudge',
     async (read) => {

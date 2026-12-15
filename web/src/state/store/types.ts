@@ -992,11 +992,13 @@ export interface StoreInternals {
     nodeId?: number | null,
   ) => Promise<void>;
   scheduleAutoImpose: (volId: number, caliperMm: number, delayMs?: number) => void;
-  rollbackVolumeSettings: (
-    volId: number,
-    snapshot: VolumeSettingsView | null,
-    gen: number,
-  ) => Promise<void>;
+  requireLayoutRead: () => void;
+  ensureLayoutSettings: () => Promise<boolean>;
+  writeLayoutReport: <T extends PresetApplied | NudgeReport>(
+    client: QuireClient,
+    write: () => Promise<T>,
+    preferredVolumeId?: number,
+  ) => Promise<T | null>;
   refreshLoadedChapter: (client: QuireClient) => Promise<void>;
   syncReadingPosition: (fromView: CanvasViewMode, toView: CanvasViewMode) => void;
   openChapterForPage: (

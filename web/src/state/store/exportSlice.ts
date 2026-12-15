@@ -155,15 +155,10 @@ export function createExportSlice(
       await h.whileBooksChange(() =>
         h.runAction(
           async (client) => {
-            const res = await client.applyPreset(presetJson, opts);
-            if (get().projectGen !== genAtStart) return;
-            if (res.volumes_updated.length > 0) {
-              const refreshed = await internals.refreshStructureAndSettings(
-                opts?.volumeId ?? undefined,
-              );
-              if (!refreshed || get().projectGen !== genAtStart) return;
-              if (get().capabilities.can_typeset) await internals.invalidateCompiled(true);
-            }
+            const res = await internals.writeLayoutReport(
+              client, () => client.applyPreset(presetJson, opts), opts?.volumeId ?? undefined,
+            );
+            if (!res || get().projectGen !== genAtStart) return;
             applied = res;
             const noteCount = countReportWarnings(res);
             if (noteCount > 0) {
