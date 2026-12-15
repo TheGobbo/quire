@@ -29,6 +29,11 @@ export interface BlurCommitOptions<TScope = void> {
   onInvalidChange?: (invalid: boolean) => void;
 }
 
+interface FieldWrite<TScope> {
+  value: string;
+  scope: TScope;
+}
+
 /**
  * Commit-on-blur / Enter / close text field:
  * Shows the typed draft live in previews, commits without a typing debounce, and on a refused
@@ -46,8 +51,8 @@ export function useBlurCommitField<TScope = void>(
   const [error, setErrorState] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const draftRef = useRef<string | null>(null);
-  const inFlightRef = useRef<{ seq: number; promise: Promise<boolean> } | null>(null);
-  const saveSeq = useRef(0);
+  const inFlightRef = useRef<{ write: FieldWrite<TScope>; promise: Promise<boolean> } | null>(null);
+  const submittedRef = useRef<FieldWrite<TScope> | null>(null);
   const committedRef = useRef(committedValue);
   const saveRef = useRef(save);
   const fallbackErrorRef = useRef(fallbackError);
@@ -66,7 +71,7 @@ export function useBlurCommitField<TScope = void>(
 
   const setDraft = useCallback((value: string) => {
     optsRef.current.onDraftChange?.();
-    saveSeq.current++;
+    submittedRef.current = null;
     draftRef.current = value;
     setDraftState(value);
     setError(null);
@@ -74,7 +79,7 @@ export function useBlurCommitField<TScope = void>(
 
   const cancel = useCallback(() => {
     optsRef.current.onDraftChange?.();
-    saveSeq.current++;
+    submittedRef.current = null;
     inFlightRef.current = null;
     draftRef.current = null;
     setDraftState(null);
@@ -84,10 +89,16 @@ export function useBlurCommitField<TScope = void>(
   const commit = useCallback(async (): Promise<boolean> => {
     const val = draftRef.current;
     if (val === null) return true;
-    if (inFlightRef.current?.seq === saveSeq.current) return inFlightRef.current.promise;
+    const isScopeCurrent = (scope: TScope) => optsRef.current.isScopeCurrent?.(scope) ?? true;
+    const pending = inFlightRef.current;
+    // Editing detaches a draft from its reply. Only a commit can rejoin the same write.
+    if (pending?.write.value === val && isScopeCurrent(pending.write.scope)) {
+      submittedRef.current = pending.write;
+      return pending.promise;
+    }
     // Returning to the saved text during a different write still needs a write
     // of its own, or the first reply would replace the user's correction.
-    if (val === committedRef.current && !inFlightRef.current) {
+    if (val === committedRef.current && !pending) {
       draftRef.current = null;
       setDraftState(null);
       setError(null);
@@ -101,33 +112,31 @@ export function useBlurCommitField<TScope = void>(
     const scope = optsRef.current.captureScope
       ? optsRef.current.captureScope()
       : (undefined as TScope);
-    const seq = ++saveSeq.current;
+    const write = { value: val, scope };
+    submittedRef.current = write;
     const run = (async (): Promise<boolean> => {
       let reason: string | null = null;
-      let ok: boolean;
       try {
-        ok = await saveRef.current(val, scope, (message) => {
+        const ok = await saveRef.current(val, scope, (message) => {
           reason = message;
-          return seq === saveSeq.current &&
-            (optsRef.current.isScopeCurrent?.(scope) ?? true) && canShowFieldError(inputRef.current);
+          return submittedRef.current === write && isScopeCurrent(scope) && canShowFieldError(inputRef.current);
         });
+        if (!isScopeCurrent(scope)) return true;
+        if (submittedRef.current !== write) return draftRef.current === null;
+        if (ok) {
+          draftRef.current = null;
+          setDraftState(null);
+          setError(null);
+          return true;
+        }
+        setError(reason || optsRef.current.readError?.() || fallbackErrorRef.current);
+        return false;
       } finally {
-        if (inFlightRef.current?.seq === seq) inFlightRef.current = null;
+        if (inFlightRef.current?.write === write) inFlightRef.current = null;
+        if (submittedRef.current === write) submittedRef.current = null;
       }
-      if (optsRef.current.isScopeCurrent && !optsRef.current.isScopeCurrent(scope)) return true;
-      // Unchanged submissions share this reply. A newer save, a reset or a
-      // still-edited draft must never inherit its error or be closed by it.
-      if (seq !== saveSeq.current) return draftRef.current === null;
-      if (ok) {
-        draftRef.current = null;
-        setDraftState(null);
-        setError(null);
-        return true;
-      }
-      setError(reason || optsRef.current.readError?.() || fallbackErrorRef.current);
-      return false;
     })();
-    inFlightRef.current = { seq, promise: run };
+    inFlightRef.current = { write, promise: run };
     return run;
   }, [setError]);
 

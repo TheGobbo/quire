@@ -93,6 +93,39 @@ describe.each(routes)('draft ownership on the way to $child', (route) => {
     expect(writes()).toHaveLength(1);
   });
 
+  it.each([false, true])('shares the reply on explicit resubmission (refused %s)', async (refuse) => {
+    const { modal, writes, release, close } = await open(route, refuse);
+    await click(close);
+    await edit(route.field, route.value.slice(0, -1));
+    await edit(route.field, route.value);
+    await click(route.leave);
+    await release();
+    expect(writes()).toHaveLength(1);
+    expect(modal()?.kind).toBe(refuse ? route.parent : route.child);
+    if (refuse) expect(control(route.field).getAttribute('aria-invalid')).toBe('true');
+  });
+
+  it.each([false, true])('keeps a retyped draft until resubmission (refused %s)', async (refuse) => {
+    const { modal, release, close } = await open(route, refuse);
+    await click(close);
+    await edit(route.field, route.value.slice(0, -1));
+    await edit(route.field, route.value);
+    await release();
+    expect(modal()?.kind).toBe(route.parent);
+    expect(control(route.field).value).toBe(route.value);
+    expect(control(route.field).getAttribute('aria-invalid')).not.toBe('true');
+  });
+
+  it('never shares a pending write across dialog openings', async () => {
+    const { modal, writes, release, show, close } = await open(route, true);
+    await click(close);
+    await act(async () => show());
+    await click(route.leave);
+    await release();
+    expect(writes()).toHaveLength(2);
+    expect(modal()?.kind).toBe(route.child);
+  });
+
   it('does not carry a navigation request into a later opening', async () => {
     const { modal, release, close, show } = await open(route);
     await click(route.leave);
@@ -181,14 +214,4 @@ it('keeps a newer field visible when a previous section reports a refusal', asyn
   await release();
   expect(modal()?.kind).toBe('bookOptions');
   expect(control('input-toc-title').value).toBe('Still typing');
-});
-
-it('keeps a newer draft after editing back to the submitted text', async () => {
-  const route = routes[0];
-  const { modal, release, close } = await open(route);
-  await click(close);
-  await edit(route.field, '2-4');
-  await edit(route.field, route.value);
-  await release();
-  expect(modal()?.kind).toBe(route.parent);
 });
