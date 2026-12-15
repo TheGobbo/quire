@@ -20,6 +20,7 @@ import {
   pruneSkippedKeysForNode,
   pruneSkippedKeysForNodes,
   pruneSkippedKeysFromBlockIndex,
+  affectedReviewTargets,
   readChapterMatches,
   sharedCaptionNodes,
   skippedNodeIds,
@@ -195,6 +196,26 @@ describe('fetchAllSamplePages', () => {
   });
 });
 
+describe('affectedReviewTargets', () => {
+  it('invalidates shifted quote ordinals only in blocks sharing the changed caption', () => {
+    const occurrences = [1, 2, 3].map((node_id) => ({
+      node_id, block_index: 1, occurrence_key: `${node_id}:1.0`, node_title: 'Chapter',
+    }));
+    const images = [{ caption_override: 'Plate...', occurrences }];
+    for (const node_id of [1, 2, 3]) {
+      const scope = { node_ids: [node_id] };
+      for (const block_index of [0, 1]) {
+        const affected = affectedReviewTargets(images, scope, [{ node_id, block_index, ordinal: 0 }]);
+        for (const sibling of [1, 2, 3].filter((n) => n !== node_id)) {
+          expect(affected(`${sibling}:1:0`)).toBe(block_index === 1 ? sibling : null);
+          expect(affected(`${sibling}:0:0`)).toBeNull();
+          expect(affectedReviewTargets(images, scope)(`${sibling}:1:0`)).toBe(sibling);
+        }
+      }
+    }
+  });
+});
+
 describe('readChapterMatches', () => {
   const query = { scopeNodeIds: undefined, find: 'the', replace: 'a', caseSensitive: false, includeTitles: false };
 
@@ -251,6 +272,23 @@ describe('readChapterMatches', () => {
       for (const page of calls) expect(page.scopeNodeIds).toEqual(scopeNodeIds);
     }
   });
+
+  it.each(['missing', 'empty', 'new version', 'changed total'])(
+    'withholds the chapter when a later page is incomplete (%s)',
+    async (failure) => {
+      const { calls, replaceText } = core(401);
+      const report = await readChapterMatches(async (opts) => {
+        const page = { ...await replaceText(opts), state_version: 1 };
+        if (calls.length === 1) return page;
+        if (failure === 'missing') return null;
+        if (failure === 'empty') return { ...page, samples: [] };
+        if (failure === 'new version') return { ...page, state_version: 2 };
+        return { ...page, samples_total: 400 };
+      }, query, 7, 200, () => false);
+      expect(calls).toHaveLength(2);
+      expect(report).toBeNull();
+    },
+  );
 
   it('stops paging once superseded and keeps what the first read gave', async () => {
     const { calls, replaceText } = core(1000);

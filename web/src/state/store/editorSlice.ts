@@ -17,8 +17,8 @@ import {
   type TextFormat,
 } from '@/client/types';
 import {
+  buildReviewGroups,
   pruneSkippedKeysForBlock,
-  pruneSkippedKeysForNodes,
   pruneSkippedKeysFromBlockIndex,
 } from '@/features/editReview/editReviewModel';
 import {
@@ -374,6 +374,13 @@ export function createEditorSlice(
     await readAfterWrite(gen, () => internals.refreshStructureAndSettings());
   };
 
+  // A rescan may be the first indication of an edit from another session.
+  const checkReviewVersion = async (client: QuireClient, gen: number, version: number) => {
+    const known = get().structure?.state_version;
+    if (known === undefined || version <= known) return;
+    await h.reconcileUnconfirmedWrite(client, gen, known);
+  };
+
   const writeImage = async <T>(client: QuireClient, gen: number, write: () => Promise<T>) => {
     const version = get().structure?.state_version;
     try {
@@ -601,6 +608,7 @@ export function createEditorSlice(
         const historyEvicted = prevUndoDepth !== null && depth !== prevUndoDepth + (undo ? -1 : 1);
         const { scope } = result;
         const affectedNodeIds = scope.node_ids ?? null;
+        if (scope.affects_text) h.invalidateReviewTargets(scope);
         const { textSelection } = get();
         if (scope.affects_text && !scope.blocks && textSelection &&
             (!affectedNodeIds || affectedNodeIds.includes(textSelection.nodeId))) {
@@ -624,43 +632,6 @@ export function createEditorSlice(
           if (cur.rightToolPanel !== null || cur.editFindBarOpen) {
             const singleNode =
               affectedNodeIds && affectedNodeIds.length === 1 ? affectedNodeIds[0] : null;
-            if (cur.editTool.skippedKeys.length > 0) {
-              let nextSkipped: string[] = cur.editTool.skippedKeys;
-              let prunedCount = 0;
-              let firstPrunedNodeId: number | null = singleNode;
-              if (affectedNodeIds === null) {
-                const parsed = Number(nextSkipped[0]?.split(':')[0]);
-                firstPrunedNodeId = Number.isFinite(parsed) ? parsed : null;
-                prunedCount = nextSkipped.length;
-                nextSkipped = [];
-              } else if (scope.blocks && singleNode !== null) {
-                for (const blockIndex of scope.blocks) {
-                  const res = pruneSkippedKeysForBlock(nextSkipped, singleNode, blockIndex);
-                  if (res.prunedCount > 0 && firstPrunedNodeId === null) {
-                    firstPrunedNodeId = singleNode;
-                  }
-                  nextSkipped = res.nextSkipped;
-                  prunedCount += res.prunedCount;
-                }
-              } else if (affectedNodeIds.length > 0) {
-                const invalidByNode = new Map<number, ReadonlySet<string> | null>();
-                for (const nid of affectedNodeIds) invalidByNode.set(nid, null);
-                const res = pruneSkippedKeysForNodes(nextSkipped, invalidByNode);
-                nextSkipped = res.nextSkipped;
-                prunedCount = res.prunedCount;
-                if (res.prunedNodeIds.length > 0) firstPrunedNodeId = res.prunedNodeIds[0];
-              }
-              if (prunedCount > 0) {
-                const chapterTitle =
-                  firstPrunedNodeId !== null && cur.structure
-                    ? findNodeDisplayTitle(cur.structure.tree, firstPrunedNodeId)
-                    : null;
-                cur.patchEditTool({
-                  skippedKeys: nextSkipped,
-                  skipsResetChapter: chapterTitle,
-                });
-              }
-            }
             cur.triggerEditToolRescan(singleNode);
           }
         }
@@ -1463,13 +1434,19 @@ export function createEditorSlice(
             return null;
           }
           const apply = () => client.replaceText(opts);
-          const report = opts.dryRun ? await apply() : await h.writeBook(client, apply);
+          const report = opts.dryRun
+            ? await retryRead(apply, () => gen === get().projectGen && !rt.disposed)
+            : await h.writeBook(client, apply);
           if (gen !== get().projectGen) return report;
           if (opts.dryRun) {
+            await checkReviewVersion(client, gen, report.state_version);
+            if (gen !== get().projectGen) return null;
             set({
               dryRunSummary: `replace_text dry-run: ${report.replacements} replacement(s) across ${report.affected_nodes.length} chapter(s)`,
             });
           } else if (report.replacements > 0) {
+            const node_ids = buildReviewGroups(report.by_node).map((group) => group.nodeId);
+            h.invalidateReviewTargets({ node_ids }, opts.only);
             set({ dryRunSummary: null });
             await internals.refreshStructureAndSettings();
             if (gen !== get().projectGen) return report;
@@ -1498,13 +1475,19 @@ export function createEditorSlice(
             return null;
           }
           const apply = () => client.applySmartTypography(opts);
-          const report = opts.dryRun ? await apply() : await h.writeBook(client, apply);
+          const report = opts.dryRun
+            ? await retryRead(apply, () => gen === get().projectGen && !rt.disposed)
+            : await h.writeBook(client, apply);
           if (gen !== get().projectGen) return report;
           if (opts.dryRun) {
+            await checkReviewVersion(client, gen, report.state_version);
+            if (gen !== get().projectGen) return null;
             set({
               dryRunSummary: `smart_typography dry-run: ${report.blocks_modified} block(s), ${report.titles_modified} title(s)`,
             });
           } else if (report.blocks_modified > 0 || report.titles_modified > 0) {
+            const node_ids = buildReviewGroups(report.by_node).map((group) => group.nodeId);
+            h.invalidateReviewTargets({ node_ids }, opts.only);
             set((s) => ({
               dryRunSummary: null,
               // Any real pass counts for the tutorial, whether it covered the book or one chapter.
