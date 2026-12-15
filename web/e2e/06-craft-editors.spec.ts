@@ -1332,16 +1332,24 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
         mimeType: 'font/ttf',
         buffer: Buffer.from('not a font', 'utf8'),
       });
-      await expect(page.getByTestId('toast-danger')).toBeVisible({ timeout: 15_000 });
+      const alert = page.getByTestId('toast-danger');
+      await expect(alert).toBeVisible({ timeout: 15_000 });
+      await alert.hover();
 
-      // The footer row holds only Close, so the notice sits in the row's free stretch, clear of
-      // Close and inside the viewport, and covers nothing in the body.
-      await expect(page.getByTestId('toast-stack')).toHaveAttribute('data-q-toast-lane', '');
-      // Measured once its entrance (a short slide up) has finished.
-      await page.getByTestId('toast-danger').evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
-      const notice = (await page.getByTestId('toast-danger').boundingBox())!;
-      const footer = (await assetsDialog.locator('[data-q-dialog-footer]').boundingBox())!;
-      const close = (await assetsDialog.locator('[data-q-dialog-footer]').getByRole('button').last().boundingBox())!;
+      // A compact footer can show a summary. The full error remains available to assistive technology.
+      await expect(page.getByTestId('toast-stack')).toHaveAttribute('data-q-toast-docked', '');
+      const lastToast = await page.locator('[data-quire-studio]').getAttribute('data-quire-last-toast');
+      expect(lastToast).toContain('Broken.ttf');
+      expect(await alert.ariaSnapshot()).toContain(lastToast);
+
+      // Measure the whole notice in the footer's free stretch once its entrance has finished.
+      await alert.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
+      await expect(alert).toBeInViewport({ ratio: 1 });
+      const row = assetsDialog.locator('[data-q-dialog-footer]');
+      const closeButton = row.getByRole('button', { name: 'Close', exact: true });
+      const notice = (await alert.boundingBox())!;
+      const footer = (await row.boundingBox())!;
+      const close = (await closeButton.boundingBox())!;
       expect(notice.y).toBeGreaterThanOrEqual(footer.y);
       expect(notice.y + notice.height).toBeLessThanOrEqual(footer.y + footer.height);
       expect(notice.x).toBeGreaterThanOrEqual(footer.x);
@@ -1358,9 +1366,11 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
       );
       expect(overlaps.filter((o) => o.target === 'footer')).toEqual([]);
 
-      // The notice was raised after the dialog opened; its close button still takes a pointer click.
-      await page.getByTestId('toast-stack').getByRole('button', { name: 'Dismiss notification' }).click();
-      await expect(page.getByTestId('toast-danger')).toBeHidden();
+      // Both the dialog and the notice must still receive pointer input while sharing the row.
+      await closeButton.click({ trial: true });
+      await alert.getByTestId('toast-action-danger').click({ trial: true });
+      await alert.getByRole('button', { name: 'Dismiss notification' }).click();
+      await expect(alert).toBeHidden();
       await expect(assetsDialog).toBeVisible();
     });
   }
