@@ -960,6 +960,30 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await page.getByTestId('impose-preview-turn-edge').hover();
     await expect(page.getByTestId('hover-tooltip')).toBeVisible({ timeout: 2_000 });
 
+    // A pasted decimal can be in range even when reading the separator as grouping is not.
+    await openOptionsSection(page, 'layout', 'impose-options-dialog');
+    await page.getByTestId('select-sheet-preset-dialog').click();
+    await page.getByRole('option', { name: 'Custom (mm)' }).click();
+    const width = page.getByTestId('input-sheet-width-dialog');
+    await width.fill('297,125');
+    await width.blur();
+    await expect(width).toHaveValue('297.125');
+    await width.fill('298,375');
+    await width.press('Enter');
+    await expect(width).toHaveValue('298.375');
+    await width.fill('303,125');
+    await width.press('ArrowUp');
+    await expect(width).toHaveValue('304');
+    await width.fill('305,875');
+    await width.dispatchEvent('wheel', { deltaY: -120, ctrlKey: true });
+    await expect(width).toHaveValue('306');
+    await width.fill('307,625');
+    await page
+      .locator('[data-q-slot="number-input"]', { has: width })
+      .getByRole('button', { name: /^Increase / })
+      .click();
+    await expect(width).toHaveValue('308');
+
     await impose.getByRole('button', { name: 'Close' }).last().click();
     await expect(impose).toBeHidden();
   });

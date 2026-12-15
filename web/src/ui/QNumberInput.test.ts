@@ -94,6 +94,22 @@ describe('parseTypedNumber', () => {
     expect(parseTypedNumber("1'200.25", { locale: 'de-CH' })).toBe(1200.25);
   });
 
+  it('accepts the only in-range decimal reading while preserving grouped and integer input', () => {
+    for (const locale of ['en', 'de', 'es', 'fr', 'pt-BR']) {
+      const other = locale === 'en' ? ',' : '.';
+      const sheet = { min: 100, max: 1000, locale };
+      for (const separator of ['.', ',']) {
+        expect(parseTypedNumber(`297${separator}125`, sheet)).toBe(297.125);
+        expect(parseTypedNumber(`100${separator}000`, sheet)).toBe(100);
+      }
+      expect(parseTypedNumber(`1${other}000`, sheet)).toBe(1000);
+      const both = { min: 0, max: 1200, locale };
+      expect(parseTypedNumber(`1${other}125`, both)).toBe(1125);
+      expect(parseTypedNumber(`1${other}125`, { ...sheet, integer: true })).toBe(1000);
+      expect(parseTypedNumber(`-12${other}875`, { ...both, min: -20 })).toBe(-12.875);
+    }
+  });
+
   it('rejects empty and malformed strings', () => {
     for (const bad of [
       '',

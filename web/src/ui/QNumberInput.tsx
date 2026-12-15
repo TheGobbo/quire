@@ -57,8 +57,7 @@ const SPACE_CHARS = /[\s\u00A0\u202F]/g;
 const APOSTROPHE_CHARS = /['\u2019]/g;
 const COMMA_GROUPED = /^\d{1,3}(,\d{3})+$/;
 const DOT_GROUPED = /^\d{1,3}(\.\d{3})+$/;
-const SINGLE_COMMA_THOUSANDS = /^[1-9]\d{0,2},\d{3}$/;
-const SINGLE_DOT_THOUSANDS = /^[1-9]\d{0,2}\.\d{3}$/;
+const SINGLE_THOUSANDS = /^[1-9]\d{0,2}[.,]\d{3}$/;
 
 const commaDecimalCache = new Map<string, boolean>();
 
@@ -141,22 +140,24 @@ export function parseTypedNumber(
       if (!DOT_GROUPED.test(intPart) || !/^\d*$/.test(fracPart)) return null;
       normalized = `${intPart.replace(/\./g, '')}.${fracPart}`;
     }
-  } else if (commaCount > 0) {
-    if (commaCount > 1) {
-      if (!COMMA_GROUPED.test(body)) return null;
-      normalized = body.replace(/,/g, '');
-    } else if (!commaDecimal && allowThousands && SINGLE_COMMA_THOUSANDS.test(body)) {
-      normalized = body.replace(',', '');
-    } else {
-      normalized = body.replace(',', '.');
-    }
+  } else if (commaCount > 1) {
+    if (!COMMA_GROUPED.test(body)) return null;
+    normalized = body.replace(/,/g, '');
   } else if (dotCount > 1) {
     if (!DOT_GROUPED.test(body)) return null;
     normalized = body.replace(/\./g, '');
-  } else if (commaDecimal && allowThousands && SINGLE_DOT_THOUSANDS.test(body)) {
-    normalized = body.replace('.', '');
   } else {
-    normalized = body;
+    normalized = body.replace(',', '.');
+    const alternateSeparator = commaDecimal ? dotCount === 1 : commaCount === 1;
+    if (alternateSeparator && allowThousands && SINGLE_THOUSANDS.test(body)) {
+      // Preserve locale grouping unless only the decimal reading fits the field.
+      const grouped = normalized.replace('.', '');
+      const inRange = (digits: string) => {
+        const n = sign * Number(digits);
+        return (opts.min === undefined || n >= opts.min) && (opts.max === undefined || n <= opts.max);
+      };
+      if (opts.integer || inRange(grouped) || !inRange(normalized)) normalized = grouped;
+    }
   }
 
   if (!/^(\d+\.?\d*|\.\d+)$/.test(normalized)) return null;
@@ -239,11 +240,30 @@ export function QNumberInput({
   const [groupEl, setGroupEl] = useState<HTMLDivElement | null>(null);
   const maxFractionDigits = displayMaxFractionDigits(step, integer, precision);
   const numberFormat = formatForFractionDigits(maxFractionDigits);
+  const currentLocale = () =>
+    typeof document !== 'undefined' ? document.documentElement.lang || undefined : undefined;
+  const parseDraft = (raw: string) =>
+    parseTypedNumber(raw, { min, max, integer, maxFractionDigits, locale: currentLocale() });
+
+  // The SDK steps from the uncommitted text. Give it the same decimal reading as blur
+  // without committing an intermediate value or losing the original draft while typing.
+  const prepareStep = () => {
+    const input = inputRef.current;
+    if (!input || !isTypingRef.current || readOnly || disabled || integer) return;
+    const locale = currentLocale();
+    if (!input.value.includes(usesCommaDecimal(locale) ? '.' : ',')) return;
+    const parsed = parseDraft(input.value);
+    if (parsed === null) return;
+    const formatted = new Intl.NumberFormat(locale, numberFormat).format(parsed);
+    input.setRangeText(formatted, 0, input.value.length, 'end');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  };
 
   // The wheel steps one `step` per notch (up = increment, down = decrement), clamped without
   // wrap-around, only while the pointer is on the field and the field is neither disabled nor
   // readOnly: Ctrl + wheel at once, a plain wheel once the pointer has rested on the field.
   const stepByWheel = (dir: -1 | 1, event: WheelEvent) => {
+    prepareStep();
     if (dir < 0) {
       controller.increment({ reason: 'wheel', event });
     } else {
@@ -273,9 +293,6 @@ export function QNumberInput({
     }
   }, [value, onPendingChange]);
 
-  const currentLocale = () =>
-    typeof document !== 'undefined' ? document.documentElement.lang || undefined : undefined;
-
   const commitTyped = (fallbackRaw?: string, fromValueCommit = false) => {
     if (!isTypingRef.current) return;
     // Prefer the live DOM value when it diverges from `rawTextRef` (e.g. a no-op step back to the
@@ -294,13 +311,7 @@ export function QNumberInput({
     }
     onPendingChange?.(false);
     if (raw === null || readOnly) return;
-    const parsed = parseTypedNumber(raw, {
-      min,
-      max,
-      integer,
-      maxFractionDigits,
-      locale: currentLocale(),
-    });
+    const parsed = parseDraft(raw);
     if (parsed !== null && Number.isFinite(parsed) && parsed !== value) {
       onChange(parsed);
     }
@@ -383,19 +394,21 @@ export function QNumberInput({
             isTypingRef.current = true;
             rawTextRef.current = raw;
             handledTypedCommitRef.current = false;
-            const parsed = parseTypedNumber(raw, {
-              min,
-              max,
-              integer,
-              maxFractionDigits,
-              locale: currentLocale(),
-            });
+            const parsed = parseDraft(raw);
             onPendingChange?.(parsed !== null && parsed !== value);
           }}
           onBlur={(e) => {
             commitTyped(e.currentTarget.value);
           }}
           onKeyDownCapture={(e) => {
+            if (
+              !e.ctrlKey &&
+              !e.metaKey &&
+              !e.nativeEvent.isComposing &&
+              ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown'].includes(e.key)
+            ) {
+              prepareStep();
+            }
             if (
               (e.key === 'Home' || e.key === 'End') &&
               !e.ctrlKey &&
@@ -452,7 +465,7 @@ export function QNumberInput({
           }}
         />
         {visibleUnit && <span className={styles.numUnit}>{visibleUnit}</span>}
-        <span className={styles.numSteppers}>
+        <span className={styles.numSteppers} onPointerDownCapture={prepareStep}>
           <NumberInputIncrement
             aria-label={labels.increaseValue(fieldName)}
             className={styles.numStepBtn}
