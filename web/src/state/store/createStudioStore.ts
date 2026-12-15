@@ -275,6 +275,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       impositionPending: false,
       activeModal: null,
       settingsOpen: false,
+      themeWrite: null,
       bookshelfOpen: false,
       rightToolPanel: null,
       editFindBarOpen: false,

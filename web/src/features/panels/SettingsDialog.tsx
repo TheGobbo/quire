@@ -138,8 +138,9 @@ export function SettingsDialog() {
     setMemoryProfile,
     maxCompilePagesOverride,
     setMaxCompilePagesOverride,
-    saveCustomThemeCss,
-    deleteCustomThemeCss,
+    projectGen,
+    themeWrite,
+    setCustomThemeCss,
     setLatestRelease,
   } = useStudioShallow((s) => ({
     runtime: s.runtime,
@@ -158,8 +159,9 @@ export function SettingsDialog() {
     setMemoryProfile: s.setMemoryProfile,
     maxCompilePagesOverride: s.maxCompilePagesOverride,
     setMaxCompilePagesOverride: s.setMaxCompilePagesOverride,
-    saveCustomThemeCss: s.saveCustomThemeCss,
-    deleteCustomThemeCss: s.deleteCustomThemeCss,
+    projectGen: s.projectGen,
+    themeWrite: s.themeWrite,
+    setCustomThemeCss: s.setCustomThemeCss,
     setLatestRelease: s.setLatestRelease,
   }));
 
@@ -169,7 +171,6 @@ export function SettingsDialog() {
     value: undefined,
   });
   const [mcpProvider, setMcpProvider] = useState<SettingsMcpProvider>('codex');
-  const [themeBusy, setThemeBusy] = useState(false);
   const [clearingTraces, setClearingTraces] = useState(false);
 
   const [checking, setChecking] = useState(false);
@@ -212,25 +213,6 @@ export function SettingsDialog() {
     a.click();
     a.remove();
     window.setTimeout(() => URL.revokeObjectURL(url), 4000);
-  };
-
-  const handleUploadThemeCss = async (file: File) => {
-    setThemeBusy(true);
-    try {
-      const text = await file.text();
-      await saveCustomThemeCss(text);
-    } finally {
-      setThemeBusy(false);
-    }
-  };
-
-  const handleResetThemeCss = async () => {
-    setThemeBusy(true);
-    try {
-      await deleteCustomThemeCss();
-    } finally {
-      setThemeBusy(false);
-    }
   };
 
   const copyText = async (key: string, text: string) => {
@@ -426,14 +408,16 @@ export function SettingsDialog() {
           {runtime?.customThemeCssPresent ? t('settings.themeActive') : t('settings.themeDefault')}
         </QBadge>
         <input
+          key={themeWrite ?? projectGen}
           ref={themeFileInputRef}
+          disabled={themeWrite !== null}
           type="file"
           accept=".css,text/css"
           className={styles.hiddenInput}
           data-testid="settings-theme-file-input"
           onChange={(e) => {
             const f = e.target.files?.[0];
-            if (f) void handleUploadThemeCss(f);
+            if (f) void setCustomThemeCss(f);
             e.currentTarget.value = '';
           }}
         />
@@ -441,7 +425,8 @@ export function SettingsDialog() {
           variant="secondary"
           size="sm"
           icon={<Upload size={12} />}
-          busy={themeBusy}
+          busy={themeWrite === 'upload'}
+          disabled={themeWrite === 'reset'}
           title={t('settings.themeUploadTip')}
           testId="settings-upload-theme-css"
           onClick={() => themeFileInputRef.current?.click()}
@@ -463,10 +448,11 @@ export function SettingsDialog() {
             variant="ghost"
             size="sm"
             icon={<Trash2 size={12} />}
-            disabled={themeBusy}
+            busy={themeWrite === 'reset'}
+            disabled={themeWrite === 'upload'}
             title={t('settings.themeResetTip')}
             testId="settings-reset-theme-css"
-            onClick={() => void handleResetThemeCss()}
+            onClick={() => void setCustomThemeCss(null)}
           >
             {t('settings.themeReset')}
           </QButton>

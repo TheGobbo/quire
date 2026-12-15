@@ -636,6 +636,46 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
     await expect(preflight).toBeHidden();
   });
 
+  test('a theme reset keeps the file input locked across Settings visits', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== 'local-native', 'Custom theme.css is a Local Native feature');
+    const id = (name: string) => page.getByTestId(name);
+    const open = async () => {
+      await id('btn-settings').click();
+      await openOptionsSection(page, 'advanced', 'settings-dialog');
+    };
+    await openStudio(page);
+    await open();
+    const picker = id('settings-theme-file-input');
+    const reset = id('settings-reset-theme-css');
+    await picker.setInputFiles({
+      name: 'theme.css', mimeType: 'text/css', buffer: Buffer.from(':root { --q-accent: #1d4e89; }'),
+    });
+    await expect(reset).toBeEnabled();
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    await page.route('**/api/theme.css', async (route) => {
+      if (route.request().method() !== 'DELETE') return route.continue();
+      const response = await route.fetch();
+      await pending;
+      await route.fulfill({ response });
+    });
+    try {
+      await reset.click();
+      await expect(reset).toBeDisabled();
+      await page.keyboard.press('Escape');
+      await expect(id('settings-dialog')).toBeHidden();
+      await open();
+      await expect(picker).toBeDisabled();
+      await expect(reset).toHaveAttribute('aria-busy', 'true');
+      await expect(id('settings-upload-theme-css')).toBeDisabled();
+      await expect(id('settings-upload-theme-css')).not.toHaveAttribute('aria-busy', 'true');
+    } finally {
+      release();
+    }
+    await expect(reset).toBeHidden();
+    await expect(picker).toBeEnabled();
+  });
+
   test('Local Native custom theme.css overrides active accent preset in both Light and Dark modes', async ({
     page,
   }, testInfo) => {
