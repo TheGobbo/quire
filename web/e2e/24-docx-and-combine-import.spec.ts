@@ -169,6 +169,8 @@ test.describe('Word (.docx) importer & Multi-file CombineImportBody', () => {
 
     await page.getByTestId('welcome-format-guide-toggle').click();
     await expect(page.getByTestId('welcome-format-guide')).toContainText('.docx');
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('welcome-format-guide')).toHaveCount(0);
 
     const docx = buildSampleDocx('Pressroom Draft', [
       ['Chapter One', 'Type metal gleams along the composing stick.'],
@@ -348,7 +350,7 @@ test.describe('Word (.docx) importer & Multi-file CombineImportBody', () => {
   test('combines 9 loose files (> 8 Stored-ZIP batch threshold on HTTP) and appends a manuscript via ribbon-input-append', async ({
     page,
   }, testInfo) => {
-    await openStudio(page, { width: 1366, height: 768 });
+    const studio = await openStudio(page, { width: 1366, height: 768 });
 
     const nineFiles = Array.from({ length: 9 }, (_, i) => ({
       name: `episode-${i + 1}.md`,
@@ -367,6 +369,9 @@ test.describe('Word (.docx) importer & Multi-file CombineImportBody', () => {
       timeout: 30_000,
     });
 
+    // The title appears while the initial preview still owns the file inputs.
+    await expect(studio).toHaveAttribute('data-quire-busy', '', { timeout: 30_000 });
+
     // Append a 10th chapter into the open literary book without renumbering existing chapters.
     const extraDocx = buildSampleDocx('Episode Ten', [
       ['Episode 10', 'Appended seamlessly at the end.'],
@@ -378,6 +383,7 @@ test.describe('Word (.docx) importer & Multi-file CombineImportBody', () => {
     });
 
     await expect(page.getByTestId('left-pane')).toContainText('Episode 10', { timeout: 30_000 });
+    await expect(studio).toHaveAttribute('data-quire-busy', '', { timeout: 30_000 });
 
     // The append is unsaved on Local Native. Browser Storage keeps it, so leave an open text draft.
     if (testInfo.project.name === 'browser-wasm') {
