@@ -666,6 +666,15 @@ export function createEditorSlice(
     blockIndex: number;
   } | undefined;
 
+  const linkSpreadSource = (page: number, nodeId?: number, blockIndex?: number) => {
+    linkedSource = nodeId !== undefined && blockIndex !== undefined ? {
+      pick: selection.snapshot(),
+      seq: rt.spreadNavSeq,
+      version: get().structure?.state_version,
+      page, nodeId, blockIndex,
+    } : undefined;
+  };
+
   const openChapterForPage = async (
     nodeId: number,
     page: number,
@@ -1011,20 +1020,11 @@ export function createEditorSlice(
         });
       }
       state.setActiveSpreadPage(page);
-      linkedSource = nodeId !== undefined && blockIndex !== undefined ? {
-        pick: selection.snapshot(),
-        seq: rt.spreadNavSeq,
-        version: state.structure?.state_version,
-        page, nodeId, blockIndex,
-      } : undefined;
+      linkSpreadSource(page, nodeId, blockIndex);
       state.switchCanvasView('spread', { syncPosition: false });
     },
 
-    selectNode: async (
-      nodeId: number,
-      switchToEdit = false,
-      opts?: { atEnd?: boolean; stayOnCanvas?: boolean; occurrenceKey?: string },
-    ) => {
+    selectNode: async (nodeId, switchToEdit = false, opts) => {
       const switching = internals.switchBookForNode(nodeId);
       const pick = switching ? await switching : selection.pick({ nodeId, extra: { pendingTextScrollBlock: null } });
       if (!pick || !selection.isPickCurrent(pick)) return;
@@ -1055,11 +1055,16 @@ export function createEditorSlice(
           )
         : undefined;
       const chapterMetric = s.diagnostics?.chapters.find((c) => c.node_id === leafId);
-      const figurePage = opts?.occurrenceKey && compiled
-        ? s.diagnostics?.image_pages?.[opts.occurrenceKey]
+      const occurrence = opts?.occurrence;
+      const figurePage = occurrence && compiled
+        ? s.diagnostics?.image_pages?.[occurrence.occurrence_key]
         : undefined;
       const targetPage = figurePage ?? dividerMarker?.page ?? chapterMetric?.start_page;
 
+      if (targetView === 'spread' && figurePage !== undefined && occurrence) {
+        s.jumpToSpreadPage(figurePage, occurrence.node_id, occurrence.block_index);
+        return;
+      }
       if (targetView === 'spread' && compiled && targetPage !== undefined) {
         set({ activeSpreadPage: targetPage });
       } else if (targetView === 'imposed') {
@@ -1180,7 +1185,7 @@ export function createEditorSlice(
               true,
             );
             const lastPage = Math.max(1, prev.total_chapter_pages);
-            const previewFigure = () => opts?.occurrenceKey ? prev.image_pages?.[opts.occurrenceKey] : undefined;
+            const previewFigure = () => occurrence ? prev.image_pages?.[occurrence.occurrence_key] : undefined;
             const requestedPage = opts?.atEnd ? lastPage : previewFigure();
             if (requestedPage && requestedPage > windowEnd(prev) && selection.isPickCurrent(previewPick)) {
               // Keep the facing pair together when the target is outside the opening window.
@@ -1206,6 +1211,9 @@ export function createEditorSlice(
             if (applied && (opts?.atEnd || hasFigure)) {
               rt.spreadNavSeq += 1;
               rt.lastNavSource = 'spread';
+              if (hasFigure && occurrence && !opts?.atEnd) {
+                linkSpreadSource(previewPage, occurrence.node_id, occurrence.block_index);
+              }
             }
           } catch {
             // Keep current spread if preview fails (e.g. empty chapter or missing font).
@@ -1730,7 +1738,7 @@ export function createEditorSlice(
       const resolvedNodeId = explicitTargetNodeId ?? requested?.node_id ??
         (item ? pickIllustrationTargetNodeId(item, activeNodeIds) : null);
       if (resolvedNodeId === null) return;
-      const occurrence = requested ??
+      const occurrence = (requested?.node_id === resolvedNodeId ? requested : undefined) ??
         item?.occurrences?.find((occ) => occ.node_id === resolvedNodeId && occ.occurrence_key === item.occurrence_key) ??
         item?.occurrences?.find((occ) => occ.node_id === resolvedNodeId);
 
@@ -1743,7 +1751,7 @@ export function createEditorSlice(
 
       if (view === 'spread') {
         get().switchCanvasView('spread', { syncPosition: false });
-        await get().selectNode(resolvedNodeId, false, { occurrenceKey: occurrence?.occurrence_key });
+        await get().selectNode(resolvedNodeId, false, { occurrence });
         return;
       }
 

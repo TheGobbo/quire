@@ -4,7 +4,7 @@ import { createVirtualBrowser } from '@/client/testBrowserStorage';
 import { QuireError, type HistoryScope } from '@/client/types';
 import { createStudioStore } from './createStudioStore';
 import type { StudioStore } from './types';
-import { BASE_SIGNATURE_PLAN, makeTestVolumeSettings, TEST_CONTRACT_BOUNDS } from './testFixtures';
+import { BASE_SIGNATURE_PLAN, makeTestImageDiagnostic, makeTestVolumeSettings, TEST_CONTRACT_BOUNDS } from './testFixtures';
 import {
   createMockClient,
   createReplyQueue,
@@ -170,6 +170,12 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
 
   it('syncs Spread and Text reading position cleanly without clobbering uncommitted drafts', async () => {
     const twoChapterReport = makeEpubReport();
+    const figure = makeTestImageDiagnostic({
+      used_in_node_ids: [1],
+      occurrences: [6, 9].map((block_index) => ({
+        node_id: 1, node_title: 'Chapter 1', block_index, occurrence_key: `1:${block_index}`,
+      })),
+    });
     const makeBlocks = (nodeId: number) =>
       Array.from({ length: 20 }, (_, i) => ({
         index: i,
@@ -179,6 +185,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     const mockClient = createMockClient({
       importManuscript: vi.fn(async () => twoChapterReport),
       inspectStructure: vi.fn(async () => twoChapterReport),
+      inspectImages: vi.fn(async () => [figure]),
       readChapter: vi.fn(async (nodeId: number, offset = 0, limit = 80) => ({
         node_id: nodeId,
         title: `Chapter ${nodeId}`,
@@ -190,6 +197,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
       compileBook: vi.fn(async () => ({
         diagnostics: {
           total_pages: 10,
+          image_pages: { '1:6': 4, '1:9': 4 },
           blank_verso_pages: [],
           estimated_spine_mm: 0.8,
           chapters: [
@@ -273,6 +281,13 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     state().switchCanvasView('edit');
     expect(state().pendingTextScrollBlock).toMatchObject({ nodeId: 1, blockIndex: 5 });
     expect(state().focusedBlock).toBeNull();
+    // Both placements share a page. Only the selected one owns the return to Text.
+    for (const occurrence of figure.occurrences!) {
+      await state().showImageInView(figure.asset_id, 'spread', null, occurrence.occurrence_key);
+      expect(state().activeSpreadPage).toBe(4);
+      state().switchCanvasView('edit');
+      expect(state().focusedBlock).toMatchObject({ nodeId: 1, blockIndex: occurrence.block_index });
+    }
     state().switchCanvasView('spread');
 
     // Clicking the Status Bar draft pill jumps directly back to Chapter 1 block 10 with the draft intact.

@@ -20,6 +20,7 @@ import type {
   ExportPresetArgs,
   FontRegisterResult,
   ImageDiagnostic,
+  ImageOccurrenceCaption,
   ImageSpecPatch,
   ImposedOutput,
   ImpositionPatch,
@@ -123,7 +124,7 @@ export type StudioModal =
   | { kind: 'replaceSource' }
   /** `returnToBookOptions` reopens Book Options when Assets closes. */
   | { kind: 'assets'; returnToBookOptions: boolean }
-  | { kind: 'images' }
+  | { kind: 'images'; target?: { assetId: string; occurrenceKey?: string } }
   | { kind: 'bookOptions' }
   | { kind: 'imposeOptions' }
   /** `returnToImposeOptions` reopens Impose Options when the Signatures Map closes. */
@@ -556,7 +557,7 @@ export interface StudioActions {
   setReplaceSourceOpen: (open: boolean) => void;
   setAssetsOpen: (open: boolean, options?: { returnToBookOptions?: boolean }) => void;
   /** Opening the Illustrations gallery re-reads the image list first. */
-  setImagesModalOpen: (open: boolean, focusAssetId?: string | null) => void;
+  setImagesModalOpen: (open: boolean, focusAssetId?: string | null, focusOccurrenceKey?: string) => void;
   setBookOptionsOpen: (open: boolean) => void;
   setImposeOptionsOpen: (open: boolean) => void;
   setSignaturesDialogOpen: (open: boolean, options?: { returnToImposeOptions?: boolean }) => void;
@@ -669,7 +670,7 @@ export interface StudioActions {
   selectNode: (
     nodeId: number,
     switchToEdit?: boolean,
-    opts?: { atEnd?: boolean; stayOnCanvas?: boolean; occurrenceKey?: string },
+    opts?: { atEnd?: boolean; stayOnCanvas?: boolean; occurrence?: ImageOccurrenceCaption },
   ) => Promise<void>;
   jumpToBlock: (nodeId: number, blockIndex: number) => Promise<void>;
   excludeBoilerplate: () => Promise<void>;

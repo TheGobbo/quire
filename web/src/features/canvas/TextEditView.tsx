@@ -262,7 +262,7 @@ interface BlockCardProps {
   onToggleKeepWithNext: (nodeId: number, blockIndex: number) => Promise<void>;
   onSplitAtHeading: (nodeId: number, blockIndex: number) => Promise<void>;
   onDeleteBlock: (nodeId: number, blockIndex: number) => void;
-  onOpenImages: (open: boolean, focusAssetId?: string | null) => void;
+  onOpenImages: (open: boolean, focusAssetId?: string | null, focusOccurrenceKey?: string) => void;
   onMarkClick: (key: string) => void;
   onSetTextDraft: (key: string, draft: TextDraft | string | null) => void;
   onClearBlockError: (key: string) => void;
@@ -734,7 +734,7 @@ const BlockCard = memo(function BlockCard({
               variant="secondary"
               size="xs"
               testId={`open-image-block-${nodeId}-${block.index}`}
-              onClick={() => onOpenImages(true, parsedImage.assetId)}
+              onClick={() => onOpenImages(true, parsedImage.assetId, imageOcc?.occurrence_key)}
             >
               {t('images.openGallery')}
             </QButton>

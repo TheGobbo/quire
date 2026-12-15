@@ -17,7 +17,10 @@ describe('IllustrationsDialog edit ownership and recovery', () => {
     vi.restoreAllMocks();
   });
 
-  async function openIllustrations(first = makeTestImageDiagnostic({ asset_id: 'fig-1.png' })) {
+  async function openIllustrations(
+    first = makeTestImageDiagnostic({ asset_id: 'fig-1.png' }),
+    focusOccurrenceKey?: string,
+  ) {
     const second = makeTestImageDiagnostic({ asset_id: 'fig-2.png', dpi_cap_eligible: true });
     const inspectImages = vi.fn(async () => [first, second]);
     const client = createMockClient({ inspectImages });
@@ -31,7 +34,7 @@ describe('IllustrationsDialog edit ownership and recovery', () => {
     const { store } = handle;
     await store.getState().connectClient();
     await store.getState().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
-    store.getState().setImagesModalOpen(true, first.asset_id);
+    store.getState().setImagesModalOpen(true, first.asset_id, focusOccurrenceKey);
 
     const host = document.createElement('div');
     document.body.appendChild(host);
@@ -288,6 +291,54 @@ describe('IllustrationsDialog edit ownership and recovery', () => {
       dispose();
     }
   });
+
+  it('opens an excluded chapter’s image without redirecting edits to a printed sibling', async () => {
+    const first = makeTestImageDiagnostic({
+      asset_id: 'excluded.png',
+      used_in_node_ids: [9],
+      occurrences: [{ occurrence_key: '9:2', node_id: 9, node_title: 'Appendix', block_index: 2, source_caption: 'Excluded' }],
+    });
+    const { input, click, configureImage, drain, dispose } = await openIllustrations(first, '9:2');
+    try {
+      const caption = input('image-caption-input');
+      expect(caption.value).toBe('Excluded');
+      act(() => setInputValue(caption, 'Revised'));
+      await click('images-close');
+      await drain();
+      expect(configureImage.mock.calls).toEqual([
+        ['excluded.png', { caption_override: 'Revised', occurrence_caption_overrides: null }],
+      ]);
+    } finally {
+      dispose();
+    }
+  });
+
+  it.each(['inline', 'full_page_plate'] as const)(
+    'links the %s preview back to the exact caption opened from Text or selected in the form',
+    async (placement) => {
+      const first = makeTestImageDiagnostic({
+        placement,
+        occurrence_key: '1:0',
+        occurrences: [0, 1].map((block_index) => ({
+          occurrence_key: `1:${block_index}`, node_id: 1, node_title: 'Chapter', block_index,
+          source_caption: `Map ${block_index}`, effective_caption: `Map ${block_index}`,
+        })),
+      });
+      const { input, click, dispose } = await openIllustrations(first, '1:1');
+      try {
+        for (const [step, index] of [1, 0, 1].entries()) {
+          const caption = input(index ? 'image-caption-input-1' : 'image-caption-input');
+          if (step > 0) act(() => caption.focus());
+          expect(input('image-preview-caption').textContent).toBe(`Map ${index}`);
+          act(() => caption.blur());
+          await click('image-preview-caption');
+          await vi.waitFor(() => expect(document.activeElement === caption).toBe(true));
+        }
+      } finally {
+        dispose();
+      }
+    },
+  );
 
   it('keeps any newer caption through a reset and pending selection change', async () => {
     const first = makeTestImageDiagnostic({ caption_override: 'Saved' });

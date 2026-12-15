@@ -26,17 +26,17 @@ export type ImagePreviewLink =
   | 'rotation'
   | 'tone';
 
-export const IMAGE_PREVIEW_LINKS: Record<ImagePreviewLink, { selector: string }> = {
+export const IMAGE_PREVIEW_LINKS = {
   placement: { selector: '[data-testid="image-placement-control"]' },
   align: { selector: '[data-testid="image-alignment-control"]' },
   fit: { selector: '[data-testid="image-plate-fit-control"]' },
   width: { selector: '[data-testid="image-slider-width"]' },
-  caption: { selector: '[data-testid="image-caption-input"]' },
+  caption: { selector: null }, // The preview belongs to one of several caption inputs.
   cap: { selector: '[data-testid="image-cap-natural-switch"]' },
   crop: { selector: '[data-testid="image-crop-frame"]' },
   rotation: { selector: '[data-testid="image-rotate-cw"]' },
   tone: { selector: '[data-testid="image-slider-contrast"]' },
-};
+} satisfies Record<ImagePreviewLink, { selector: string | null }>;
 
 /** The section (named after its stage view) that owns the control a stage part stands for. */
 export function sectionForImageLink(link: ImagePreviewLink): ImageStageView {

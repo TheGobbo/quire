@@ -16,6 +16,7 @@ export interface IllustrationCaptions {
   setActiveOccurrenceKey: (key: string | null) => void;
   /** Ref callback target for each caption input, so a refused commit can focus it. */
   registerInput: (key: string, el: HTMLInputElement | null) => void;
+  focusCaption: () => void;
   /** Caption the stage previews: the focused occurrence's draft, falling back to the saved text on error. */
   stageCaption: string;
   editDraft: (key: string, next: string) => void;
@@ -28,6 +29,7 @@ export interface IllustrationCaptions {
 
 interface UseIllustrationCaptionsParams {
   selected: ImageDiagnostic | null;
+  initialOccurrenceKey?: string;
   volumes: StructureReport['volumes'] | undefined;
   maxCaptionChars: number | undefined;
   currentWrite: () => Promise<boolean> | undefined;
@@ -62,6 +64,7 @@ function stageCaptionFor(
  */
 export function useIllustrationCaptions({
   selected,
+  initialOccurrenceKey,
   volumes,
   maxCaptionChars,
   currentWrite,
@@ -71,7 +74,7 @@ export function useIllustrationCaptions({
   const storeApi = useStudioStoreApi();
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
-  const [activeOccurrenceKey, setActiveOccurrenceKey] = useState<string | null>(null);
+  const [activeOccurrenceKey, setActiveOccurrenceKey] = useState<string | null>(initialOccurrenceKey ?? null);
   const inputRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const draftsRef = useRef<Record<string, string>>({});
   const commitInFlightRef = useRef<Promise<boolean> | null>(null);
@@ -90,7 +93,7 @@ export function useIllustrationCaptions({
     setPrevAssetId(currentAssetId);
     setDrafts({});
     setErrors({});
-    setActiveOccurrenceKey(null);
+    setActiveOccurrenceKey(prevAssetId === null ? initialOccurrenceKey ?? null : null);
   }
 
   const hasDrafts = useCallback(() => Object.keys(draftsRef.current).length > 0, []);
@@ -267,7 +270,9 @@ export function useIllustrationCaptions({
     return placements;
   }, [selected?.occurrences, volumes, t]);
 
-  const occurrenceKey = activeOccurrenceKey ?? selected?.occurrence_key ?? null;
+  const occurrences = selected?.occurrences ?? [];
+  const occurrenceKey = occurrences.find((o) => o.occurrence_key === activeOccurrenceKey)?.occurrence_key
+    ?? selected?.occurrence_key ?? occurrences[0]?.occurrence_key ?? null;
   return {
     drafts,
     errors,
@@ -275,6 +280,10 @@ export function useIllustrationCaptions({
     inactivePlacements,
     setActiveOccurrenceKey,
     registerInput,
+    focusCaption: () => {
+      const key = occurrences.length > 1 ? occurrenceKey : SINGLE_CAPTION_KEY;
+      if (key) inputRefs.current[key]?.focus();
+    },
     stageCaption: selected ? stageCaptionFor(selected, drafts, errors, occurrenceKey) : '',
     editDraft,
     hasDrafts,

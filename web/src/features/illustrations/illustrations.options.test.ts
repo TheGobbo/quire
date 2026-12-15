@@ -54,6 +54,7 @@ const NO_CAPTIONS: IllustrationCaptions = {
   inactivePlacements: new Map(),
   setActiveOccurrenceKey: () => {},
   registerInput: () => {},
+  focusCaption: () => {},
   stageCaption: '',
   editDraft: () => {},
   hasDrafts: () => false,

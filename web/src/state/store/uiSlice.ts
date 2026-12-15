@@ -541,7 +541,7 @@ export function createUiSlice(
       flushDeferredPreview();
     },
 
-    setImagesModalOpen: (open: boolean, focusAssetId?: string | null) => {
+    setImagesModalOpen: (open, focusAssetId, focusOccurrenceKey) => {
       if (!open) {
         if (!closeModal('images')) return;
         if (rt.pendingPreviewRefresh) {
@@ -561,7 +561,10 @@ export function createUiSlice(
         return;
       }
       set((s) => ({
-        activeModal: { kind: 'images' },
+        activeModal: {
+          kind: 'images',
+          target: focusAssetId ? { assetId: focusAssetId, occurrenceKey: focusOccurrenceKey } : undefined,
+        },
         selectedImageAssetId: focusAssetId !== undefined ? focusAssetId : s.selectedImageAssetId,
       }));
       const { client, activeVolumeId, projectGen, images, activeModal } = get();
