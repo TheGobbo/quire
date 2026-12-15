@@ -1,3 +1,6 @@
+mod duplex;
+pub use duplex::DuplexMode;
+
 use serde::{Deserialize, Serialize};
 
 use super::bounds::{BOUNDS, SHEET_HEIGHT_DEFAULT_MM, SHEET_WIDTH_DEFAULT_MM};
@@ -98,22 +101,6 @@ pub enum FlipEdge {
     ShortEdge,
     /// Flip along the longer physical sheet edge (portrait book-turn duplex; landscape flips vertically).
     LongEdge,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
-#[serde(rename_all = "snake_case")]
-pub enum DuplexMode {
-    /// Standard automatic duplex: interleaved Front 1, Back 1, Front 2, Back 2, …
-    #[default]
-    Duplex,
-    /// Single-sided / manual duplex: all Fronts first, then all Backs (optionally reversed).
-    ManualDuplex,
-    /// Emit only Front sides (first pass of a two-file manual duplex print).
-    FrontsOnly,
-    /// Emit only Back sides (second pass of a two-file manual duplex print).
-    BacksOnly,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]

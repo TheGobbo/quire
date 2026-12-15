@@ -1,7 +1,8 @@
 use super::packing::{advance_signature, selected_page, signature_window};
-use crate::model::{DuplexMode, ImpositionFormat, ImpositionSpec, PageDirection, SignaturePlan};
+use crate::model::{ImpositionFormat, ImpositionSpec, PageDirection, SignaturePlan};
 
 mod cells;
+pub use super::duplex::{SheetCell, SheetSide, order_sides_for_output};
 pub use cells::{FoldCellTemplate, SheetHalf};
 
 /// Single declarative geometry table for a sewn-signature fold format.
@@ -139,30 +140,6 @@ impl ImpositionFormat {
     }
 }
 
-/// One grid cell on an imposed sheet side (driven by `FoldLayout`).
-///
-/// `col` runs left-to-right (`0..cols`), `row` runs bottom-to-top (`0` = bottom row).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SheetCell {
-    pub col: usize,
-    pub row: usize,
-    pub rotate_180: bool,
-    pub leaf_depth: usize,
-    pub page: Option<usize>,
-}
-
-/// One physical printed sheet side (Front or Back) carrying all placed page cells.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SheetSide {
-    pub sig_index: usize,
-    pub sheet_in_sig: usize,
-    pub sheets_in_sig: usize,
-    pub is_back: bool,
-    pub cols: usize,
-    pub rows: usize,
-    pub cells: Vec<SheetCell>,
-}
-
 /// Builds the ordered `(row, col)` cells for one printed side of sheet `s` in a `k`-sheet signature.
 pub(super) fn build_side_cells_from_layout(
     layout: &FoldLayout,
@@ -246,51 +223,6 @@ pub(super) fn planned_sides(
             }
         })
     })
-}
-
-/// Orders interleaved `[F0, B0, F1, B1, ...]` sheet sides according to `DuplexMode`
-/// and optional 1-based `signature_index` filter.
-pub fn order_sides_for_output(
-    all_sides: Vec<SheetSide>,
-    duplex_mode: DuplexMode,
-    reverse_manual_backs: bool,
-    signature_index: Option<usize>,
-) -> Vec<SheetSide> {
-    let filtered: Vec<SheetSide> = match signature_index {
-        Some(sig_1based) => all_sides
-            .into_iter()
-            .filter(|s| s.sig_index + 1 == sig_1based)
-            .collect(),
-        None => all_sides,
-    };
-
-    match duplex_mode {
-        DuplexMode::Duplex => filtered,
-        DuplexMode::FrontsOnly => filtered.into_iter().filter(|s| !s.is_back).collect(),
-        DuplexMode::BacksOnly => {
-            let mut backs: Vec<SheetSide> = filtered.into_iter().filter(|s| s.is_back).collect();
-            if reverse_manual_backs {
-                backs.reverse();
-            }
-            backs
-        }
-        DuplexMode::ManualDuplex => {
-            let mut fronts = Vec::with_capacity(filtered.len() / 2);
-            let mut backs = Vec::with_capacity(filtered.len() / 2);
-            for s in filtered {
-                if s.is_back {
-                    backs.push(s);
-                } else {
-                    fronts.push(s);
-                }
-            }
-            if reverse_manual_backs {
-                backs.reverse();
-            }
-            fronts.extend(backs);
-            fronts
-        }
-    }
 }
 
 /// Returns the X coordinate of the signature's primary outer spine fold on the bottom row.

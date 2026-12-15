@@ -137,10 +137,20 @@ has a signature, sheet and table cell. Its folded position is upright and
 maps back to the requested source page, including repeated selections.
 This describes the complete book before a reprint or duplex pass filters its sides.
 
+## Duplex output
+
+[duplex.rs](duplex.rs) checks the [print pass ordering](../src/impose/duplex.rs)
+on any vector of sheet sides, including their complete cell contents. A one-based
+signature filter keeps only sides from that signature. Automatic duplex preserves
+their order. Manual duplex places every front first, followed by every back.
+Separate passes keep just their own side. Only the manual and backs-only passes
+can reverse the back stack. The proof preserves repeated inputs and makes no
+assumption that the input already has matched pairs.
+
 The proofs assume consistent sheet counts, offsets and sizes representable by
 `usize`. The Rust suite checks how the planner maps each `BlankPlacement` choice
 to weights. The proofs do not cover that dispatch, the choice of format,
-page-range string parsing, iteration over printed sheet sides, allocation
+page-range string parsing, construction of the input sides, allocation
 failures, physical dimensions, rendered ink, PDF serialization or a printer's
 duplex settings.
 
