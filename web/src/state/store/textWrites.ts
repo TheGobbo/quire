@@ -1,5 +1,6 @@
 import { QuireError, type ChapterView, type EditBlockResult, type QuireClient } from '@/client/types';
-import { readChapterBlocks, STUDIO_READ_CHAPTER_OPTS } from './helpers';
+import { firstBlock, rereadChapter } from './chapterWindow';
+import { STUDIO_READ_CHAPTER_OPTS } from './helpers';
 import type { SliceSet, StoreGet, StudioActions, StudioRuntime, TextDraft } from './types';
 
 type Write = Promise<EditBlockResult | null>;
@@ -32,11 +33,11 @@ export async function displayedVersion(
 ): Promise<number | null> {
   const live = indices.length === 1
     ? await client.readChapter(chapter.node_id, indices[0], 1, STUDIO_READ_CHAPTER_OPTS)
-    : await readChapterBlocks(client, chapter.node_id, chapter.blocks.length);
+    : await rereadChapter(client, chapter.node_id, chapter);
   if (live.total_blocks !== chapter.total_blocks || live.state_version === undefined) return null;
   const targets = new Map(live.blocks.map((block) => [block.index, block]));
   for (const index of indices) {
-    const visible = chapter.blocks[index];
+    const visible = chapter.blocks[index - firstBlock(chapter)];
     if (visible?.index !== index || JSON.stringify(visible) !== JSON.stringify(targets.get(index))) {
       return null;
     }

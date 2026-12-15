@@ -320,7 +320,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       tutorialBookOpen: false,
       focusedBlock: null,
       pendingTextScrollBlock: null,
-      textScrollTops: {},
+      textScrollPositions: {},
       textSelection: null,
       textRewrite: null,
       savingText: {},

@@ -22,12 +22,12 @@ import {
   findFirstLeafNodeId,
   initialEditToolState,
   MEMORY_PROFILE_VIEW,
-  readChapterBlocks,
   sniffDroppedFileKind,
   structureSlicePatch,
 } from './helpers';
 import type { RuntimeHelpers } from './runtimeHelpers';
 import { createBookNavigation } from './bookNavigation';
+import { rereadChapter } from './chapterWindow';
 import type { SelectionController } from './selection';
 import type {
   ApplyReplaceManuscriptResult,
@@ -179,7 +179,7 @@ export function createProjectLifecycleSlice(
     focusedBlock: null,
     pendingTextScrollBlock: null,
     pendingVolumeId: null,
-    textScrollTops: {},
+    textScrollPositions: {},
     textSelection: null,
     textRewrite: null,
     savingText: {},
@@ -463,9 +463,7 @@ export function createProjectLifecycleSlice(
         client.getVolumeSettings(nextVolId),
         client.inspectImages(nextVolId),
         readText
-          ? h.runAction((c) => readChapterBlocks(
-              c, leafId, loaded?.node_id === leafId ? Math.max(80, loaded.blocks.length) : 80,
-            ))
+          ? h.runAction((c) => rereadChapter(c, leafId, loaded))
           : undefined,
       ]);
       if (get().projectGen !== gen) return null;

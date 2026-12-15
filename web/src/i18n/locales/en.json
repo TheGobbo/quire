@@ -276,6 +276,7 @@
   "edit.saveBlockTip": "Save Block (Ctrl+S)",
   "edit.figureBlock": "Illustration · alt text",
   "edit.loadMoreBlocks": "Load more blocks",
+  "edit.loadEarlierBlocks": "Load earlier blocks",
   "edit.selectChapterPrompt": "Pick a chapter on the left to edit its text.",
   "typeset.group.page": "Page (mm)",
   "typeset.group.type": "Type",

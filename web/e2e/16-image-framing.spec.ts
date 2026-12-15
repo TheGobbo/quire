@@ -354,7 +354,7 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
         await expect(id('tree-node-2')).toHaveAttribute('aria-selected', 'true');
       }
       await id('view-mode-edit').click();
-      await expect(id('block-card-2-0')).toBeVisible();
+      await expect(id(width === 390 ? 'block-card-2-0' : 'block-card-2-2')).toHaveClass(/Focused/);
     });
   }
 

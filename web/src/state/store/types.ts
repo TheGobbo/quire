@@ -442,7 +442,7 @@ export interface StudioState {
   focusedBlock: { nodeId: number; blockIndex: number; token: number; scrolled: boolean } | null;
   /** One-shot reading-position scroll target when syncing Spread -> Text (no diff-highlight ring). */
   pendingTextScrollBlock: { nodeId: number; blockIndex: number; token: number } | null;
-  textScrollTops: Record<number, number>;
+  textScrollPositions: Record<number, { top: number; first: number }>;
   textSelection: { nodeId: number; indices: number[] } | null;
   /** The visible blocks in this scope may already differ from the engine. */
   textRewrite: number | 'all' | null;
@@ -489,7 +489,7 @@ export interface StudioActions {
   setTextDraft: (key: string, draft: TextDraft | string | null) => void;
   setTextEditFormat: (format: TextFormat) => void;
   clearTextBlockError: (key: string) => void;
-  setTextScrollTop: (projectGen: number, nodeId: number, scrollTop: number) => void;
+  setTextScrollTop: (projectGen: number, nodeId: number, top: number, first?: number) => void;
   setTextReadingBlock: (
     projectGen: number,
     nodeId: number,
@@ -586,7 +586,7 @@ export interface StudioActions {
   setSelectedImageAssetId: (assetId: string | null) => void;
   setActiveSpreadPage: (page: number) => void;
   /** Jump to a page of the compiled book, leaving any excluded chapter preview. */
-  jumpToSpreadPage: (page: number, nodeId?: number) => void;
+  jumpToSpreadPage: (page: number, nodeId?: number, blockIndex?: number) => void;
   setActiveSheetIndex: (idx: number) => void;
   setPreviewSpreadPage: (page: number) => void;
   openSplitEditor: (targetPages?: number) => void;
@@ -681,7 +681,7 @@ export interface StudioActions {
     pageOffset: number,
     opts?: { maxPages?: number; targetSpreadPage?: number; fromSync?: boolean },
   ) => Promise<void>;
-  loadMoreBlocks: () => Promise<void>;
+  loadMoreBlocks: (edge?: 'before' | 'after') => Promise<void>;
   jumpToPageChapter: (pageNumber: number) => Promise<void>;
 
   updateTypography: (

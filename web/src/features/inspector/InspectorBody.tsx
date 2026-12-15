@@ -355,13 +355,15 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
     const frame = window.requestAnimationFrame(() => {
       const { section, item } = inspectorReveal;
       const head = headRefs.current[section];
-      const { page, nodeId, row, kind } = item ?? {};
+      const { page, nodeId, blockIndex, row, kind } = item ?? {};
       const action = kind === 'text' ? 'edit' : 'page';
       const owner = nodeId === undefined ? '' : `[data-inspector-node="${nodeId}"]`;
+      const block = blockIndex === undefined ? '' : `[data-inspector-block="${blockIndex}"]`;
       const selector = section === 'widows' ? `[data-testid="widow-${action}-${row}"]`
         : section === 'trailing' ? `[data-testid="trailing-${action}-${nodeId}"]`
         : section === 'images' ? `[data-inspector-row="${row}"]`
-        : `[data-inspector-page="${page}"]${owner}`;
+        : kind === 'text' ? `[data-testid="inspector-warning-text-${row}"]`
+        : `[data-inspector-page="${page}"]${owner}${block}`;
       const link = item && head?.parentElement?.querySelector<HTMLElement>(selector);
       const target = link || head;
       clearInspectorReveal();
@@ -415,6 +417,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
     const page = warningPage(warning);
     if (!page) return null;
     const nodeId = warningChapter(warning) ?? undefined;
+    const blockIndex = warning.source_block?.block_index;
     return (
       <button
         type="button"
@@ -422,9 +425,10 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
         data-testid="inspector-warning-page"
         data-inspector-page={page}
         data-inspector-node={nodeId}
+        data-inspector-block={blockIndex}
         data-q-tip={t('images.showInSpread')}
         onClick={() => {
-          jumpToSpreadPage(page, nodeId);
+          jumpToSpreadPage(page, nodeId, blockIndex);
           if (!phoneMode) return;
           // Different chapters on the same printed page are distinct destinations.
           const targets = new Map<string, InspectorPeekItem>();
@@ -432,15 +436,33 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
             const p = warningPage(row);
             if (p === null) continue;
             const owner = warningChapter(row) ?? undefined;
-            targets.set(`${p}:${owner}`, { kind: 'spread', page: p, nodeId: owner });
+            const index = row.source_block?.block_index;
+            targets.set(`${p}:${owner}:${index}`, { kind: 'spread', page: p, nodeId: owner, blockIndex: index });
           }
           const items = [...targets.values()];
-          enterPhonePeek(items, items.findIndex((it) => it.page === page && it.nodeId === nodeId), 'warnings');
+          enterPhonePeek(items, items.findIndex((it) =>
+            it.page === page && it.nodeId === nodeId && it.blockIndex === blockIndex), 'warnings');
         }}
       >
         {t('canvas.pageNum', { page })}
       </button>
     );
+  };
+
+  // Quick previews can link to their source, even though their pages are local to a chapter.
+  const showWarningSource = (row: number) => {
+    const source = activeWarnings[row].source_block;
+    if (!source) return;
+    void jumpToBlock(source.node_id, source.block_index);
+    if (!phoneMode) return;
+    const items: InspectorPeekItem[] = [];
+    for (const [i, warning] of activeWarnings.entries()) {
+      const target = warning.source_block;
+      if (target) {
+        items.push({ kind: 'text', nodeId: target.node_id, blockIndex: target.block_index, row: i });
+      }
+    }
+    enterPhonePeek(items, items.findIndex((item) => item.row === row), 'warnings');
   };
 
   const openSet = new Set(inspectorOpenSections);
@@ -615,9 +637,12 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
                           data-testid={`widow-page-${idx}`}
                           data-q-tip={t('images.showInSpread')}
                           onClick={() => {
-                            jumpToSpreadPage(item.page, item.node_id ?? undefined);
+                            jumpToSpreadPage(item.page, item.node_id ?? undefined, item.block_index ?? undefined);
                             enterPhonePeek(
-                              widows.map((w, row) => ({ kind: 'spread', page: w.page, nodeId: w.node_id ?? undefined, row })),
+                              widows.map((w, row) => ({
+                                kind: 'spread', page: w.page, nodeId: w.node_id ?? undefined,
+                                blockIndex: w.block_index ?? undefined, row,
+                              })),
                               idx,
                               'widows',
                             );
@@ -794,7 +819,8 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
           {activeWarnings.length > 0 && (
             <CappedSectionList
               items={activeWarnings}
-              activeIndex={spreadPageForCurrent === null
+              activeIndex={inspectorReveal?.section === 'warnings' && inspectorReveal.item?.row !== undefined
+                ? inspectorReveal.item.row : spreadPageForCurrent === null
                 ? -1
                 : activeWarnings.reduce((index, warning, i) =>
                   warningPage(warning) === spreadPageForCurrent ? i : index, -1)}
@@ -807,6 +833,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
                   customSignatures: Boolean(volumeSettings?.imposition.custom_signatures?.length),
                 });
                 const pageLink = warningPageLink(warn);
+                const hasSource = Boolean(capabilities.can_edit_text && warn.source_block);
                 const switchToVolume = canTypeset ? parsed.switchToVolume : undefined;
                 const overrideNode = canTypeset ? overrideWarningNode(warn) : null;
                 const canSplit = warn.uiKind === 'oversize' || (canTypeset && warn.code === 'spine_thick');
@@ -846,10 +873,21 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
                         {t('assets.usageBodyFont')} · {volumeSettings.layout.font_family}
                       </span>
                     )}
-                    {(pageLink || overrideNode != null || switchToVolume != null ||
+                    {(pageLink || hasSource || overrideNode != null || switchToVolume != null ||
                       visibleActions.length > 0 || canSplit || isExcludedWarn) && (
                       <div className={styles.rowGuidedActions}>
                         {pageLink}
+                        {hasSource && (
+                          <QButton
+                            variant="ghost"
+                            size="xs"
+                            icon={<Pencil size={13} />}
+                            ariaLabel={t('inspector.editText')}
+                            title={t('inspector.editText')}
+                            testId={`inspector-warning-text-${idx}`}
+                            onClick={() => showWarningSource(idx)}
+                          />
+                        )}
                         {switchToVolume != null && (
                           <QButton
                             variant="secondary"

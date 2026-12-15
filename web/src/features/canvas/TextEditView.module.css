@@ -190,7 +190,8 @@
   background: var(--q-bg-surface);
 }
 
-.msBlockSelected {
+.msBlockSelected,
+.msBlockFocused {
   background: var(--q-accent-subtle);
 }
 
@@ -204,6 +205,11 @@
 
 .msBlockKeepWithNext::before {
   background: color-mix(in oklch, var(--q-accent-fill) 65%, transparent);
+}
+
+/* A linked paragraph is a reading destination, not keyboard focus. */
+.msBlockFocused:not(.msBlockDirty)::before {
+  background: var(--q-accent);
 }
 
 .msBlockKeepWithNext .msTools {
@@ -819,11 +825,6 @@
   padding: 5px 4px;
   color: var(--q-ink-primary);
   white-space: pre-wrap;
-}
-
-.msBlockFocused {
-  border-color: var(--q-accent) !important;
-  box-shadow: 0 0 0 3px var(--q-accent-subtle);
 }
 
 /* Non-editable Image Block Card in Text View */

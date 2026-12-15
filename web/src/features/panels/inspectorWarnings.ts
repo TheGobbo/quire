@@ -18,6 +18,7 @@ import type {
   StructureDecision,
   StructurePolicy,
   StructureReport,
+  StructuredWarning,
   VolumeSettingsView,
   WarningCode,
   WarningDetail,
@@ -46,6 +47,7 @@ export interface InspectorWarning {
   message: string;
   detail?: WarningDetail | null;
   source_file?: string | null;
+  source_block?: StructuredWarning['source_block'];
   page?: number | null;
   /** The core's `StructuredWarning.informational`; absent on warnings the Studio makes. */
   informational?: boolean;
@@ -61,6 +63,7 @@ export function overrideWarningNode({ detail }: InspectorWarning): number | null
 }
 
 export function warningChapter(w: InspectorWarning): number | null {
+  if (w.source_block) return w.source_block.node_id;
   return w.detail?.kind === 'static_index_pages' ? w.detail.node_id : overrideWarningNode(w);
 }
 

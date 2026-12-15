@@ -1,16 +1,13 @@
 import type { ProblemEntry } from '@/client/diagnosticReport';
 import { matchedSheetPresetId } from '@/client/sheetPresets';
-import { QuireError } from '@/client/types';
 import type {
   ChapterOverride,
-  ChapterView,
   ImpositionPatch,
   ImpositionSpec,
   MemoryProfile,
   PageArtworkFraming,
   PageArtworkFramingPatch,
   ProjectCapabilities,
-  QuireClient,
   StructureReport,
   TypographyPatch,
   VolumeSettingsView,
@@ -383,36 +380,6 @@ export const STUDIO_READ_CHAPTER_OPTS = {
   format: 'markup' as const,
   includeInlines: true,
 };
-
-/** Reads a chapter's first `count` blocks in reads of at most 200, the engine's cap per read. */
-export async function readChapterBlocks(
-  client: QuireClient,
-  nodeId: number,
-  count: number,
-  loaded?: ChapterView,
-): Promise<ChapterView> {
-  const first = () => client.readChapter(nodeId, 0, Math.min(200, count), STUDIO_READ_CHAPTER_OPTS);
-  let merged = loaded ?? await first();
-  let restarted = false;
-  while (merged.blocks.length < count && merged.blocks.length < merged.total_blocks) {
-    const chunk = await client.readChapter(
-      nodeId,
-      merged.blocks.length,
-      Math.min(200, count - merged.blocks.length),
-      STUDIO_READ_CHAPTER_OPTS,
-    );
-    if (chunk.state_version !== merged.state_version) {
-      // A deletion before the next window can skip a paragraph. Never join two revisions.
-      if (restarted) throw new QuireError('Chapter changed while reading', 'stale_preview');
-      merged = await first();
-      restarted = true;
-      continue;
-    }
-    if (chunk.blocks.length === 0) break;
-    merged = { ...chunk, blocks: [...merged.blocks, ...chunk.blocks] };
-  }
-  return merged;
-}
 
 export function findFirstLeafNodeId(nodes: StructureReport['tree']): number | null {
   for (const n of nodes) {

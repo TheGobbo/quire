@@ -4,6 +4,7 @@ import styles from './StatusBar.module.css';
 import { useI18n } from '@/i18n';
 import { useOversizeInfo } from '@/features/canvas/OversizeGuidance';
 import { parseDraftKey } from '@/features/canvas/readingSync';
+import { containsBlock } from '@/state/store/chapterWindow';
 import { useStudioShallow } from '@/state/studioStore';
 import { QButton, usePhoneLayout } from '@/ui';
 import {
@@ -111,16 +112,16 @@ export function StatusBar() {
   const warningCount = warningTally.total;
   const draftKeys = Object.keys(textDrafts);
   const textDraftCount = draftKeys.length;
-  const activeChapterNodeId = activeChapter?.node_id ?? null;
-  const hasDraftOutsideActiveChapter =
-    activeChapterNodeId === null
-      ? textDraftCount > 0
-      : draftKeys.some((k) => parseDraftKey(k)?.nodeId !== activeChapterNodeId);
+  const hasUnloadedDraft = draftKeys.some((key) => {
+    const target = parseDraftKey(key);
+    return !target || !activeChapter || target.nodeId !== activeChapter.node_id ||
+      !containsBlock(activeChapter, target.blockIndex);
+  });
   const showDraftsPill =
     Boolean(structure) &&
     !isPdfProject &&
     textDraftCount > 0 &&
-    (canvasView !== 'edit' || hasDraftOutsideActiveChapter);
+    (canvasView !== 'edit' || hasUnloadedDraft);
 
   const stateLabel =
     compileState === 'compiling'
