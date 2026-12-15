@@ -1108,6 +1108,7 @@ export function IllustrationsStage({
               >
                 <div
                   className={styles.pageInsetImgBox}
+                  data-q-image-crop=""
                   style={{
                     width: insetImgW,
                     height: insetImgH,
