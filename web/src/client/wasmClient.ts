@@ -38,6 +38,7 @@ import {
   type FontRegisterResult,
   type ImageDiagnostic,
   type ImageDpiCapsReport,
+  type ImageSpec,
   type ImageSpecPatch,
   type ImposedOutput,
   type ImpositionPatch,
@@ -954,8 +955,9 @@ export class WasmWorkerQuireClient implements QuireClient {
     return this.command({ inspect_images: { volume_id: volumeId } });
   }
 
-  async configureImage(assetId: string, patch: ImageSpecPatch): Promise<void> {
-    await this.command({ configure_image: { asset_id: assetId, spec: patch } });
+  async configureImage(assetId: string, patch: ImageSpecPatch): Promise<ImageSpec> {
+    const { spec } = await this.command<{ spec: ImageSpec }>({ configure_image: { asset_id: assetId, spec: patch } });
+    return spec;
   }
 
   setImageDpiCaps(enabled: boolean): Promise<ImageDpiCapsReport> {

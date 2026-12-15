@@ -22,6 +22,7 @@ import {
   type FontRegisterResult,
   type ImageDiagnostic,
   type ImageDpiCapsReport,
+  type ImageSpec,
   type ImageSpecPatch,
   type ImposedOutput,
   type ImpositionPatch,
@@ -1053,8 +1054,9 @@ export class LocalHttpQuireClient implements QuireClient {
     return this.callTool<ImageDiagnostic[]>('inspect_images', { volume_id: volumeId });
   }
 
-  async configureImage(assetId: string, patch: ImageSpecPatch): Promise<void> {
-    await this.callTool('configure_image', { asset_id: assetId, spec: patch });
+  async configureImage(assetId: string, patch: ImageSpecPatch): Promise<ImageSpec> {
+    const { spec } = await this.callTool<{ spec: ImageSpec }>('configure_image', { asset_id: assetId, spec: patch });
+    return spec;
   }
 
   async setImageDpiCaps(enabled: boolean): Promise<ImageDpiCapsReport> {

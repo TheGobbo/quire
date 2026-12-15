@@ -365,7 +365,8 @@ export function createMockClient(
     }),
     setImposition: async () => currentSettings,
     inspectImages: async () => [],
-    configureImage: async () => undefined,
+    configureImage: async () => ({ ...makeTestImageDiagnostic(), caption_override: null }),
+    setImageDpiCaps: async () => ({ eligible: 0, changed: 0 }),
     replaceBookAsset: async (assetId: string) => makeTestImageDiagnostic({ asset_id: assetId }),
     stageBookAssetBatchZip: async (_filename, _bytes, volId = 1) => ({
       batch_id: 'batch-1',
@@ -527,6 +528,14 @@ export function createMockClient(
   }
 
   return overrides ? { ...defaults, ...overrides } : defaults;
+}
+
+/** Dispatch a browser edit through the native setter so React observes it. */
+export function setInputValue(input: HTMLInputElement, value: string) {
+  const proto = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+  proto?.set?.call(input, value);
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  input.dispatchEvent(new Event('change', { bubbles: true }));
 }
 
 export function makeFile(name: string, bytes: number[] | string): File {

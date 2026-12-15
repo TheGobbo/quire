@@ -362,6 +362,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       replaceText: trackEdit(editor.actions.replaceText),
       applySmartTypography: trackEdit(editor.actions.applySmartTypography),
       configureImage: trackEdit(editor.actions.configureImage),
+      setImageDpiCaps: trackEdit(editor.actions.setImageDpiCaps),
       replaceBookAsset: trackEdit(editor.actions.replaceBookAsset),
       applyBookAssetBatch: trackEdit(editor.actions.applyBookAssetBatch),
       ...layout.actions,

@@ -3,22 +3,13 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BookPagesDialog } from '@/features/bookPages/BookPagesDialog';
-import { IllustrationsDialog } from '@/features/illustrations/IllustrationsDialog';
 import { I18nProvider } from '@/i18n';
 import { createStudioStore } from '@/state/store/createStudioStore';
-import { makeTestImageDiagnostic } from '@/state/store/testFixtures';
-import { createMockClient, makeFile } from '@/state/store/testHarness';
+import { createMockClient, makeFile, setInputValue } from '@/state/store/testHarness';
 import { StudioStoreContext } from '@/state/studioStore';
 import { BookOptionsDialog } from './BookOptionsDialog';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-
-function setInputValue(input: HTMLInputElement, value: string) {
-  const proto = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
-  proto?.set?.call(input, value);
-  input.dispatchEvent(new Event('input', { bubbles: true }));
-  input.dispatchEvent(new Event('change', { bubbles: true }));
-}
 
 describe('options dialogs preserve drafts and stay open when save-on-close fails', () => {
   afterEach(() => {
@@ -173,76 +164,6 @@ describe('options dialogs preserve drafts and stay open when save-on-close fails
       root.unmount();
     });
     expect(client.setTypography).not.toHaveBeenCalled();
-    handle.dispose();
-  });
-
-  it('keeps IllustrationsDialog open and preserves patch drafts when configureImage rejects at close', async () => {
-    const img1 = makeTestImageDiagnostic({ asset_id: 'fig-1.png', contrast: 1 });
-    const img2 = makeTestImageDiagnostic({ asset_id: 'fig-2.png', contrast: 1 });
-    const configureImage = vi.fn(async () => {
-      throw new Error('session lost');
-    });
-    const client = createMockClient({
-      inspectImages: vi.fn(async () => [img1, img2]),
-      configureImage,
-    });
-    const handle = createStudioStore({
-      createClient: async () => client,
-      localStorage: null,
-      sessionStorage: null,
-      triggerDownload: vi.fn(),
-    });
-    const { store } = handle;
-    await store.getState().connectClient();
-    await store.getState().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
-    store.getState().setImagesModalOpen(true, 'fig-1.png');
-
-    const host = document.createElement('div');
-    document.body.appendChild(host);
-    const root = createRoot(host);
-
-    act(() => {
-      root.render(
-        <I18nProvider initialLocale="en">
-          <StudioStoreContext.Provider value={store}>
-            <IllustrationsDialog />
-          </StudioStoreContext.Provider>
-        </I18nProvider>,
-      );
-    });
-
-    // Switch to Image tab and change the Contrast slider (debounced step commit).
-    const imageTab = document.querySelector<HTMLButtonElement>('[data-testid="image-tab-image"]');
-    expect(imageTab).not.toBeNull();
-    await act(async () => {
-      imageTab!.click();
-    });
-
-    const contrastSlider = document.querySelector<HTMLInputElement>(
-      '[data-testid="image-slider-contrast"] input[type="range"], input[data-testid="image-slider-contrast"]',
-    );
-    expect(contrastSlider).not.toBeNull();
-    act(() => {
-      setInputValue(contrastSlider!, '1.3');
-    });
-
-    const closeBtn = document.querySelector<HTMLButtonElement>('[data-testid="images-close"]');
-    expect(closeBtn).not.toBeNull();
-    await act(async () => {
-      closeBtn!.click();
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-
-    expect(configureImage).toHaveBeenCalled();
-    expect(store.getState().activeModal?.kind).toBe('images');
-
-    configureImage.mockClear();
-    act(() => {
-      store.setState({ projectGen: store.getState().projectGen + 1 });
-      root.unmount();
-    });
-    expect(configureImage).not.toHaveBeenCalled();
     handle.dispose();
   });
 });

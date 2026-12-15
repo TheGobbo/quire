@@ -564,12 +564,16 @@ export function createUiSlice(
         activeModal: { kind: 'images' },
         selectedImageAssetId: focusAssetId !== undefined ? focusAssetId : s.selectedImageAssetId,
       }));
-      const { client, activeVolumeId, projectGen } = get();
+      const { client, activeVolumeId, projectGen, images, activeModal } = get();
       if (!client) return;
       client.inspectImages(activeVolumeId).then(
         (imgs) => {
           const cur = get();
-          if (cur.projectGen === projectGen && cur.activeVolumeId === activeVolumeId) {
+          // An edit or a second opening can finish before this initial read.
+          if (
+            !rt.disposed && cur.projectGen === projectGen && cur.activeVolumeId === activeVolumeId &&
+            cur.activeModal === activeModal && cur.images === images
+          ) {
             set({ images: imgs });
           }
         },
