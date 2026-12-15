@@ -1024,6 +1024,7 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await page.getByTestId('assets-craft-id').fill('draft-fleuron');
     await page.keyboard.press('Escape');
     await expectGuardKeeps(page, assets, page.getByTestId('assets-craft-id'), 'draft-fleuron');
+    await expect(page.getByTestId('assets-craft-id')).toBeFocused();
     await page.keyboard.press('Escape');
     await expect(assets.getByTestId('dialog-dirty-guard')).toBeVisible();
 
@@ -1147,8 +1148,15 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await page.getByTestId('ribbon-rename-node').click();
     const renameTitle = page.getByTestId('rename-node-title');
     await renameTitle.fill('Draft Rename');
-    await rename.getByRole('button', { name: 'Cancel' }).click();
+    const cancelRename = rename.getByRole('button', { name: 'Cancel' });
+    await cancelRename.focus();
+    await page.keyboard.down('Enter');
+    await expect(rename.getByTestId('dialog-dirty-keep')).toBeFocused();
+    await page.keyboard.down('Enter');
+    await page.keyboard.up('Enter');
+    await expect(rename.getByTestId('confirm-rename-node')).toHaveCount(0);
     await expectGuardKeeps(page, rename, renameTitle, 'Draft Rename');
+    await expect(cancelRename).toBeFocused();
     await page.keyboard.press('Escape');
     await discardFromGuard(rename);
     await expect(page.getByTestId('left-pane')).not.toContainText('Draft Rename');
@@ -1283,6 +1291,15 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await page.getByTestId('ribbon-style-presets').click();
     await name.fill('House Octavo');
     await description.fill('Draft description');
+    const cancelPreset = preset.getByTestId('preset-dialog-close');
+    await cancelPreset.click();
+    await expect(preset.getByTestId('dialog-dirty-keep')).toBeFocused();
+    await expect(preset.getByTestId('preset-export-submit')).toHaveCount(0);
+    await page.keyboard.down('Escape');
+    await expect(cancelPreset).toBeFocused();
+    await page.keyboard.down('Escape');
+    await page.keyboard.up('Escape');
+    await expect(cancelPreset).toBeFocused();
     await expectEveryExitAsks(preset, async () => {
       await expect(name).toHaveValue('House Octavo');
       await expect(description).toHaveValue('Draft description');

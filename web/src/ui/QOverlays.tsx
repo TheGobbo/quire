@@ -8,7 +8,7 @@ import {
 } from '@ui-sdk/react/dialog';
 import { Button } from '@ui-sdk/react/button';
 import { ArrowLeft, ChevronDown, X } from './icons';
-import { FOCUSABLE_QUERY, isUsableFocusTarget, useDialogOpener } from './dialogFocus';
+import { firstDialogTabStop, FOCUSABLE_QUERY, isUsableFocusTarget, useDialogOpener } from './dialogFocus';
 import { useUiLabels } from './labels';
 import { useBeforeUnloadGuard } from './useBeforeUnloadGuard';
 import { QButton } from './QButton';
@@ -199,6 +199,21 @@ function focusKeyOf(el: Element, root: Element): string | null {
   return null;
 }
 
+/** The discard bar replaces the footer. Find its initiating control again after Keep editing. */
+function guardReturnTarget(dialog: HTMLElement, origin: HTMLElement | null, body: HTMLElement | null) {
+  const usable = (el: HTMLElement | null) =>
+    isUsableFocusTarget(el) && dialog.contains(el) && !el.matches('[aria-disabled="true"]') &&
+    getComputedStyle(el).visibility !== 'hidden';
+  if (usable(origin)) return origin;
+  const key = origin && focusKeyOf(origin, dialog);
+  const replacement = key ? dialog.querySelector<HTMLElement>(key) : null;
+  if (replacement?.matches(FOCUSABLE_QUERY) && usable(replacement)) return replacement;
+  const exit = dialogExitButton(dialog);
+  if (origin?.hasAttribute('data-q-dialog-exit') && exit?.hasAttribute('data-q-dialog-exit')) return exit;
+  const field = body && firstDialogTabStop(body);
+  return field !== body && usable(field) ? field : exit;
+}
+
 /** How long a returning dialog waits for its content to grow tall enough for the saved scroll. */
 const SCROLL_RESTORE_MS = 1000;
 /** Input that means the user took the scroll back, so a pending restore gives up. */
@@ -374,11 +389,21 @@ export function QDialog({
       afterConfirm,
     });
   };
+  const keepFocus = React.useRef<{ owner: HTMLElement; origin: HTMLElement | null } | null>(null);
   const keepEditing = () => {
-    const back = confirmingDiscard?.returnFocus;
+    if (content && confirmingDiscard) {
+      keepFocus.current = { owner: content, origin: confirmingDiscard.returnFocus };
+    }
     setConfirmingDiscard(null);
-    if (back?.isConnected) back.focus();
   };
+  React.useLayoutEffect(() => {
+    const pending = keepFocus.current;
+    keepFocus.current = null;
+    if (!pending || !open || showGuard || dismissDisabled || pending.owner !== content) return;
+    if (!isUsableFocusTarget(content)) return;
+    if (document.activeElement !== document.body && document.activeElement !== content) return;
+    guardReturnTarget(content, pending.origin, bodyEl)?.focus();
+  });
   const closeClean = () => {
     flushFocusedNumberInput(content);
     onOpenChange(false);
@@ -935,7 +960,7 @@ const MODAL_DIALOG_QUERY = '[role="dialog"], [role="alertdialog"]';
 const modalOpenAtKeydown = new WeakSet<KeyboardEvent>();
 
 if (typeof window !== 'undefined') {
-  // A held key belongs to the dialog or workspace that received its first press.
+  // A held key belongs to the confirmation, dialog or workspace that received its first press.
   // Focus can move before the key is released, including when a dialog unmounts.
   const heldKeys = new Map<string, WeakRef<Node>>();
   window.addEventListener('keyup', (event) => heldKeys.delete(event.key), true);
@@ -947,8 +972,9 @@ if (typeof window !== 'undefined') {
     'keydown',
     (event) => {
       if (!event.isComposing && (event.key === 'Enter' || event.key === 'Escape')) {
-        const dialog = event.target instanceof Element ? event.target.closest(MODAL_DIALOG_QUERY) : null;
-        const owner = dialog ?? document;
+        const owner = event.target instanceof Element
+          ? event.target.closest(`[data-q-confirm="true"], ${MODAL_DIALOG_QUERY}`) ?? document
+          : document;
         const first = heldKeys.get(event.key);
         if (!event.repeat || !first) {
           heldKeys.set(event.key, new WeakRef(owner));

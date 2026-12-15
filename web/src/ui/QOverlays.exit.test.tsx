@@ -98,6 +98,62 @@ it('a pending dialog clears an armed discard without removing the unload guard',
   }
 });
 
+it.each(['remounted', 'disabled', 'missing', 'new focus'])(
+  'Keep editing restores the guarded action only when it is usable (%s)',
+  (state) => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const submit = vi.fn();
+    const render = (changed: boolean) => act(() => {
+      root.render(
+        <QDialog
+          open
+          title="Chapters"
+          onOpenChange={vi.fn()}
+          dirtyGuard={{ dirty: true, message: 'Discard?', keepLabel: 'Keep', discardLabel: 'Discard' }}
+          footer={({ requestGuard }) => !(changed && state === 'missing') && (
+            <QButton
+              testId="refresh"
+              dialogDismiss={state === 'disabled'}
+              disabled={changed && state === 'disabled'}
+              onClick={() => requestGuard(submit)}
+            >
+              Refresh
+            </QButton>
+          )}
+        >
+          <input id="draft" />
+          <input id="another" />
+        </QDialog>,
+      );
+    });
+    const find = (id: string) => document.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`);
+    try {
+      render(false);
+      const original = find('refresh')!;
+      act(() => {
+        original.focus();
+        original.click();
+      });
+      expect(original.isConnected).toBe(false);
+      render(true);
+      expect(find('refresh')).toBeNull();
+      act(() => {
+        find('dialog-dirty-keep')!.click();
+        if (state === 'new focus') document.getElementById('another')!.focus();
+      });
+      const expected = state === 'remounted' ? find('refresh')
+        : document.getElementById(state === 'new focus' ? 'another' : 'draft');
+      expect(document.activeElement).toBe(expected);
+      expect(submit).not.toHaveBeenCalled();
+    } finally {
+      act(() => root.unmount());
+      host.remove();
+    }
+  },
+);
+
 describe('dialogExitButton dismiss restriction', () => {
   afterEach(() => {
     document.body.innerHTML = '';
