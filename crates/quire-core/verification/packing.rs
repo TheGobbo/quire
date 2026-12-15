@@ -646,7 +646,7 @@ pub(crate) mod signatures {
             &&& offset(sizes, pps, sizes.len() as int) <= usize::MAX
         }
 
-        pub(super) open spec fn signature_range(
+        pub(crate) open spec fn signature_range(
             sizes: Seq<usize>, pps: usize, chosen: Option<usize>, start: usize, end: usize, base: usize,
         ) -> bool {
             &&& start <= end <= sizes.len()

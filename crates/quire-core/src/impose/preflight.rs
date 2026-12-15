@@ -1,5 +1,5 @@
 use super::SheetSide;
-use super::fold::planned_sides;
+use super::fold::preflight_sides;
 use super::geometry::{
     ImpositionSummary, SourceFit, caliper_creep_mm, compute_imposition_summary, effective_creep_mm,
     orientation_warning,
@@ -44,7 +44,7 @@ pub(crate) fn locate_text_warnings(
     if affected.is_empty() {
         return;
     }
-    for side in planned_sides(plan, spec.format, spec.page_direction, None) {
+    for side in preflight_sides(plan, spec.format, spec.page_direction) {
         if !spec.duplex_mode.prints_side(side.is_back) {
             continue;
         }
@@ -281,7 +281,7 @@ pub(super) fn print_guides<'a>(
             && spec.back_offset_y_mm == 0.0
             && effective_creep_mm(spec, caliper, max_sheets) == 0.0
             && (plan.source_page_indices.is_none() || source.margins.is_none());
-        'sides: for side in planned_sides(plan, spec.format, spec.page_direction, None) {
+        'sides: for side in preflight_sides(plan, spec.format, spec.page_direction) {
             // Fronts and backs can be printed in separate passes. The cut
             // always goes through both, even when the other pass is blank.
             let printed = spec.duplex_mode.prints_side(side.is_back);

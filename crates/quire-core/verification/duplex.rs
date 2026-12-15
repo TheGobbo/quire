@@ -34,6 +34,38 @@ pub(crate) mod sides {
             }
         }
 
+        // Recover the original side, including all its cells, from any pass.
+        pub(crate) proof fn from_input(all: Seq<SheetSide>, mode: DuplexMode, reverse: bool, i: int)
+            requires 0 <= i < ordered(all, mode, reverse, None).len(),
+            ensures ({
+                let side = ordered(all, mode, reverse, None)[i];
+                &&& all.contains(side)
+                &&& prints(mode, side.is_back)
+            }),
+        {
+            let keep = |s: SheetSide| included(s, mode, None);
+            let selected = all.filter(keep);
+            let side = ordered(all, mode, reverse, None)[i];
+            if mode is ManualDuplex {
+                let count = stack(selected, false).len() as int;
+                if i < count {
+                    assert(stack(selected, false)[i] == side);
+                    selected.lemma_filter_contains_rev(|s: SheetSide| s.is_back == false, side);
+                } else {
+                    let backs = stack(selected, true);
+                    let j = if reverse { count + backs.len() - 1 - i } else { i - count };
+                    assert(backs[j] == side);
+                    selected.lemma_filter_contains_rev(|s: SheetSide| s.is_back == true, side);
+                }
+            } else if mode is BacksOnly && reverse {
+                assert(selected[selected.len() - 1 - i] == side);
+            }
+            assert(selected.contains(side));
+            let index = choose|k: int| 0 <= k < selected.len() && selected[k] == side;
+            all.lemma_filter_pred(keep, index);
+            all.lemma_filter_contains_rev(keep, side);
+        }
+
         proof fn all_kept(all: Seq<SheetSide>, mode: DuplexMode)
             requires mode is Duplex || mode is ManualDuplex,
             ensures all.filter(|s: SheetSide| included(s, mode, None)) == all,

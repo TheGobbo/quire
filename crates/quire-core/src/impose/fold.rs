@@ -4,40 +4,24 @@ use crate::model::{ImpositionFormat, ImpositionSpec, PageDirection, SignaturePla
 mod assembly;
 mod cells;
 mod layout;
+mod output;
 mod pairing;
 pub use super::duplex::{SheetCell, SheetSide, order_sides_for_output};
 pub(super) use assembly::CellPages;
 pub use cells::{FoldCellTemplate, SheetHalf};
 pub use layout::FoldLayout;
+pub use output::build_sheet_sides;
+pub(super) use output::sides_for_print;
 
-/// Generates the full interleaved sequence of `SheetSide`s (Front, Back, Front, Back, …)
-/// for any `ImpositionFormat` in either left-bound (`ltr`) or right-bound (`rtl`) order,
-/// driven directly by `ImpositionFormat::layout()`.
-pub fn build_sheet_sides(
+/// Keep preflight lazy so completed checks can skip the remaining cells.
+pub(super) fn preflight_sides(
     plan: &SignaturePlan,
     format: ImpositionFormat,
     page_direction: PageDirection,
-) -> Vec<SheetSide> {
-    let mut sides = Vec::with_capacity(plan.total_sheets * 2);
-    sides.extend(planned_sides(plan, format, page_direction, None));
-    sides
-}
-
-/// Stream sides for preflight. A reprint skips other signatures before
-/// allocating their cells, but their page spans still contribute to the offset.
-pub(super) fn planned_sides(
-    plan: &SignaturePlan,
-    format: ImpositionFormat,
-    page_direction: PageDirection,
-    signature_1based: Option<usize>,
 ) -> impl Iterator<Item = SheetSide> + '_ {
     let layout = format.layout();
-    let (signatures, mut offset) = signature_window(
-        &plan.sheets_per_sig,
-        layout.pages_per_sheet,
-        signature_1based,
-    );
-    signatures.flat_map(move |sig_index| {
+    let mut offset = 0;
+    (0..plan.sheets_per_sig.len()).flat_map(move |sig_index| {
         layout.signature_sides(plan, sig_index, &mut offset, page_direction)
     })
 }

@@ -15,7 +15,7 @@ use crate::pdf::{
     resolve_inherited_obj,
 };
 
-use super::fold::{SheetSide, order_sides_for_output, planned_sides};
+use super::fold::{SheetSide, sides_for_print};
 use super::geometry::{MarkLine, SourceFit, compute_sheet_marks_mm};
 use super::placement::PlacementGrid;
 use super::plan::{checked_signature_plan, imposition_plan_structured_warnings};
@@ -600,17 +600,7 @@ fn render_sheets(
     validate_signature_index_range(num_sigs, signature_index)
         .map_err(|violation| ImposeError::InvalidOption(violation.to_string()))?;
 
-    let sheet_count =
-        signature_index.map_or(plan.total_sheets, |index| plan.sheets_per_sig[index - 1]);
-    let mut raw_sides = Vec::with_capacity(sheet_count * 2);
-    raw_sides.extend(planned_sides(
-        plan,
-        spec.format,
-        spec.page_direction,
-        signature_index,
-    ));
-    let sides =
-        order_sides_for_output(raw_sides, spec.duplex_mode, spec.reverse_manual_backs, None);
+    let sides = sides_for_print(plan, spec, signature_index);
 
     // 1. Convert each unique referenced source /Page into a Form XObject in-place (preserving shared font/image refs).
     // When exporting a single signature, only convert the source pages that actually appear on its sheets.

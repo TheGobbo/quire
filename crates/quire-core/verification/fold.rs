@@ -7,8 +7,9 @@
 //! The included source defines both the executable arithmetic and all eight tables.
 //! Its contracts refer to the predicates below only during verification.
 
-use crate::duplex::sides::{SheetCell, SheetSide};
-use crate::packing::signatures::{advance_signature, selected_page};
+use crate::duplex::sides::{SheetCell, SheetSide, order_sides_for_output};
+use crate::packing::model::ImpositionSpec;
+use crate::packing::signatures::{advance_signature, selected_page, signature_window};
 use crate::signature::SignaturePlan;
 use assembly::CellPages;
 use cells::FoldCellTemplate;
@@ -26,6 +27,10 @@ pub(crate) mod assembly;
 #[vstd::prelude::verus_verify]
 #[path = "pairing.rs"]
 pub(crate) mod pairing;
+
+#[vstd::prelude::verus_verify]
+#[path = "output.rs"]
+pub(crate) mod output;
 
 #[vstd::prelude::verus_verify]
 pub(crate) mod cells {

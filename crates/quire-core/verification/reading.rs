@@ -1,11 +1,11 @@
 //! From a requested occurrence to its signature, sheet and cell.
 //! `p` is the one-based source page in segment `i`. Both `k` in the
 //! expanded selection and `local` in the padded signature are zero-based.
-use crate::duplex::sides::SheetSide;
+use crate::duplex::sides::{SheetSide, prints};
 use crate::fold::assembly::{self, CellPages};
 use crate::fold::cells;
 use crate::fold::layout::{self, FoldLayout, binding::PageDirection};
-use crate::fold::pairing;
+use crate::fold::{output, pairing};
 use crate::packing::{model::ImpositionSpec, signatures as packing};
 use crate::page_range::selection;
 use crate::physical;
@@ -67,6 +67,20 @@ verus! {
         }
     }
 
+    spec fn cell_agreement(
+        plan: SignaturePlan, total: usize, grid: FoldLayout, direction: PageDirection, s: SheetSide, slot: int,
+    ) -> bool {
+        let sig = s.sig_index as int;
+        let ts = layout::templates(grid, s.is_back);
+        let j = assembly::position(ts[slot], grid.cols, direction is Rtl);
+        let n = (plan.sheets_per_sig@[sig] * plan.pages_per_sheet) as usize;
+        let base = packing::offset(plan.sheets_per_sig@, plan.pages_per_sheet, sig) as usize;
+        &&& 0 <= j < ts.len()
+        &&& exists|local: usize| #[trigger] cells::is_page(
+            ts[j], n, plan.pages_per_sheet, s.sheet_in_sig, local,
+        ) && agree(plan, total, base, local, s.cells@[slot].page)
+    }
+
     // Work backwards from any cell the iterator produced. This also covers
     // jobs with no selection and signatures with only flyleaves or padding.
     proof fn printed_cell(
@@ -79,17 +93,7 @@ verus! {
             plan.pages_per_sheet == grid.pages_per_sheet, 0 <= sig < plan.sheets_per_sig.len(),
             pairing::paired(grid, direction, plan, sig, out, produced),
             0 <= side < out.len(), produced[side], 0 <= slot < out[side].cells.len(),
-        ensures ({
-            let s = out[side];
-            let ts = layout::templates(grid, s.is_back);
-            let j = assembly::position(ts[slot], grid.cols, direction is Rtl);
-            let n = (plan.sheets_per_sig@[sig] * plan.pages_per_sheet) as usize;
-            let base = packing::offset(plan.sheets_per_sig@, plan.pages_per_sheet, sig) as usize;
-            &&& 0 <= j < ts.len()
-            &&& exists|local: usize| #[trigger] cells::is_page(
-                ts[j], n, plan.pages_per_sheet, s.sheet_in_sig, local,
-            ) && agree(plan, total, base, local, s.cells@[slot].page)
-        }),
+        ensures cell_agreement(plan, total, grid, direction, out[side], slot),
     {
         let sizes = plan.sheets_per_sig@;
         let pps = plan.pages_per_sheet;
@@ -117,9 +121,32 @@ verus! {
         ensures
             layout::layout_for(grid, grid.format), plan.pages_per_sheet == grid.pages_per_sheet,
             packing::packed(plan, spec.blank_placement), within_document(plan, total),
-            plan.source_page_indices == sources,
+            plan.source_page_indices == sources, output::ready(plan, spec.format),
     {
         layout::format_matches(grid, spec.format);
+        output::plan_ready(total, sources, spec, plan);
+    }
+
+    // A cell in the final, ordered vector still refers to the same source
+    // as its preview. No page is required for a flyleaf or a blank signature.
+    proof fn rendered_cell(
+        segments: Seq<selection::PageRangeSegment>, total: usize, limit: usize, sources: Option<Vec<usize>>,
+        spec: ImpositionSpec, plan: SignaturePlan, chosen: Option<usize>, out: Seq<SheetSide>, side: int, slot: int,
+    )
+        requires
+            sources.is_some() ==> selection::exact(segments, total, limit, Ok(sources.unwrap())),
+            packing::planned(total, sources, spec, plan), output::printed(plan, spec, chosen, out),
+            0 <= side < out.len(), 0 <= slot < out[side].cells.len(),
+        ensures
+            chosen.is_some() ==> out[side].sig_index + 1 == chosen.unwrap(),
+            prints(spec.duplex_mode, out[side].is_back),
+            exists|grid: FoldLayout| #[trigger] layout::layout_for(grid, spec.format)
+                && cell_agreement(plan, total, grid, spec.page_direction, out[side], slot),
+    {
+        let (grid, part, index) = output::emitted(plan, spec, chosen, out, side);
+        document_ready(segments, total, limit, sources, spec, plan, grid);
+        printed_cell(plan, spec.blank_placement, total, out[side].sig_index as int, grid,
+            spec.page_direction, part, Seq::new(part.len(), |_: int| true), index, slot);
     }
 
     // The planner counts occurrences, including deliberate copies of a page.
