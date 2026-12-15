@@ -73,6 +73,93 @@ fn every_document_plan_keeps_the_selected_copies_but_samples_each_repeated_page_
     }
 }
 
+// A correct clipping rectangle and matrix can still paint the wrong page.
+// Follow each Do operator to the synthetic source's one-based page marker.
+fn printed_sources(
+    doc: &lopdf::Document,
+    page: u32,
+    cols: usize,
+    rows: usize,
+) -> lopdf::Result<Vec<Option<usize>>> {
+    let id = doc.get_pages()[&page];
+    let resources = doc.get_dictionary(id)?.get(b"Resources")?.as_dict()?;
+    let mut grid = vec![None; cols * rows];
+    for placement in super::page_placements(doc, page) {
+        let forms = resources.get(b"XObject")?.as_dict()?;
+        let form = forms
+            .get_deref(placement.name.as_bytes(), doc)?
+            .as_stream()?;
+        let text = String::from_utf8(form.get_plain_content()?).unwrap();
+        let (_, marker) = text.rsplit_once("% page ").expect("synthetic page marker");
+        let source = marker.trim().parse::<usize>().unwrap();
+        let [x, y, w, h] = placement.clip;
+        let col = (x / w).round() as usize;
+        let row = (y / h).round() as usize;
+        assert!(col < cols && row < rows);
+        assert!(grid[row * cols + col].replace(source).is_none());
+    }
+    Ok(grid)
+}
+
+#[test]
+fn exported_forms_follow_the_selected_copies_on_each_print_pass_and_reprint() -> lopdf::Result<()> {
+    use ImpositionFormat::{Folio, Octavo, Quarto, Sextodecimo};
+    use quire_core::impose::{
+        DuplexMode::*, PageDirection, build_sheet_sides, impose_loaded_pdf_with_options,
+        load_pdf_for_imposition, order_sides_for_output, parse_page_range,
+    };
+
+    for format in [Folio, Quarto, Octavo, Sextodecimo] {
+        let pps = format.pages_per_sheet();
+        let total = 4 * pps;
+        let pdf = load_pdf_for_imposition(&synthetic_pdf(total, 40., 45.)).unwrap();
+        let range = format!("{}-,1-{pps},1", pps + 1);
+        let sources = parse_page_range(&range, total).unwrap();
+        for page_direction in [PageDirection::Ltr, PageDirection::Rtl] {
+            let mut spec = ImpositionSpec {
+                format,
+                page_direction,
+                front_flyleaves: 1,
+                custom_signatures: Some(vec![2, 3]),
+                page_range: Some(range.clone()),
+                ..Default::default()
+            };
+            let plan = plan_signatures_for_document(total, &spec);
+            let sides = build_sheet_sides(&plan, format, page_direction);
+            for (mode, reverse) in [
+                (Duplex, true),
+                (ManualDuplex, false),
+                (ManualDuplex, true),
+                (FrontsOnly, true),
+                (BacksOnly, false),
+                (BacksOnly, true),
+            ] {
+                spec.duplex_mode = mode;
+                spec.reverse_manual_backs = reverse;
+                for chosen in [None, Some(2)] {
+                    let expected = order_sides_for_output(sides.clone(), mode, reverse, chosen);
+                    let output = impose_loaded_pdf_with_options(&pdf, &spec, 0.1, chosen).unwrap();
+                    let doc = lopdf::Document::load_mem(&output.pdf_bytes)?;
+                    assert_eq!(doc.get_pages().len(), expected.len());
+                    for (page, side) in (1..).zip(expected) {
+                        let pages: Vec<_> = side
+                            .cells
+                            .iter()
+                            .map(|c| c.page.map(|i| sources[i] + 1))
+                            .collect();
+                        assert_eq!(
+                            printed_sources(&doc, page, side.cols, side.rows)?,
+                            pages,
+                            "{format:?} {page_direction:?} {mode:?} reverse={reverse} signature={chosen:?} PDF page={page}",
+                        );
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn rejected_ranges_keep_the_confirmed_plan_and_undo_depth_and_report_the_correct_bound() {
     use quire_core::error::{ErrorCode, ErrorReason};
