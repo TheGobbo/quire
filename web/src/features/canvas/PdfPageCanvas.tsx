@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef, useState } from 'react';
-import type { PDFDocumentProxy, PDFWorker } from 'pdfjs-dist';
+import type { PDFDocumentLoadingTask, PDFDocumentProxy, PDFWorker } from 'pdfjs-dist';
 import dingbatsUrl from 'pdfjs-dist/standard_fonts/FoxitDingbats.pfb?url';
 import symbolUrl from 'pdfjs-dist/standard_fonts/FoxitSymbol.pfb?url';
 import jbig2Url from 'pdfjs-dist/wasm/jbig2.wasm?url';
@@ -18,15 +18,22 @@ const pdfResources = new Map([
   ['standardFontDataUrl/FoxitSymbol.pfb', symbolUrl],
 ]);
 
-class PdfBinaryDataFactory {
-  async fetch({ kind, filename }: { kind: string; filename: string }) {
-    if (kind === 'cMapUrl') return (await import('./pdfCMaps')).getCMap(filename);
-    const url = pdfResources.get(`${kind}/${filename}`);
-    if (!url) throw new Error(`Unbundled PDF.js resource: ${filename}`);
-    const response = await fetch(url);
-    if (!response.ok) throw new Error(response.statusText);
-    return new Uint8Array(await response.arrayBuffer());
-  }
+function pdfBinaryDataFactory(onFailure: () => void) {
+  return class {
+    async fetch({ kind, filename }: { kind: string; filename: string }) {
+      const url = pdfResources.get(`${kind}/${filename}`);
+      if (!url && kind !== 'cMapUrl') throw new Error(`Unbundled PDF.js resource: ${filename}`);
+      try {
+        if (!url) return await (await import('./pdfCMaps')).getCMap(filename);
+        const response = await fetch(url);
+        if (!response.ok) throw new Error(response.statusText);
+        return new Uint8Array(await response.arrayBuffer());
+      } catch (error) {
+        onFailure();
+        throw error;
+      }
+    }
+  };
 }
 
 async function loadPdfJs() {
@@ -56,6 +63,7 @@ export function usePdfDocument(pdfBytes: Uint8Array | null) {
     numPages: number;
     error: string | null;
     skippedImagePages?: ReadonlySet<number>;
+    missingResource?: boolean;
   } | null>(null);
 
   useEffect(() => {
@@ -63,31 +71,41 @@ export function usePdfDocument(pdfBytes: Uint8Array | null) {
       return;
     }
     let cancelled = false;
-    let activeTask: { destroy: () => Promise<void> } | null = null;
-    (async () => {
+    let activeTask: PDFDocumentLoadingTask | null = null;
+    const load = async () => {
+      // Reconnecting replaces the task without unmounting this document.
+      let task = activeTask;
+      const isCurrent = () => !cancelled && activeTask === task;
       try {
         const pdfjs = await loadPdfJs();
+        if (!isCurrent()) return;
         if (!sharedPdfWorker) {
           sharedPdfWorker = new pdfjs.PDFWorker();
         }
         // Pass a copy so PDF.js worker transferring the buffer does not detach caller's bytes.
-        const task = pdfjs.getDocument({
+        task = pdfjs.getDocument({
           data: new Uint8Array(pdfBytes),
           worker: sharedPdfWorker,
           useWorkerFetch: false,
-          BinaryDataFactory: PdfBinaryDataFactory,
+          // PDF.js can cache a blank glyph or image even if the resource later loads.
+          // Reopen only that document on reconnect, keeping the view and its zoom mounted.
+          BinaryDataFactory: pdfBinaryDataFactory(() => {
+            if (!isCurrent()) return;
+            window.addEventListener('online', load, { once: true });
+            setLoaded((current) => current?.source === pdfBytes && !current.missingResource
+              ? { ...current, missingResource: true }
+              : current);
+          }),
           maxImageSize,
         });
+        void activeTask?.destroy();
         activeTask = task;
         const loadedDoc = await task.promise;
-        if (cancelled) {
-          void task.destroy();
-          return;
-        }
+        if (!isCurrent()) return;
         // A render can succeed without an oversized image. The worker reports
         // the actual omission, including inline images and rasterized SVGs.
         task.onImageSizeLimit = (index) => {
-          if (cancelled) return;
+          if (!isCurrent()) return;
           const page = index + 1;
           setLoaded((current) => {
             if (current?.doc !== loadedDoc || current.skippedImagePages?.has(page)) return current;
@@ -96,7 +114,7 @@ export function usePdfDocument(pdfBytes: Uint8Array | null) {
         };
         setLoaded({ source: pdfBytes, doc: loadedDoc, numPages: loadedDoc.numPages, error: null });
       } catch (err) {
-        if (!cancelled) {
+        if (isCurrent()) {
           setLoaded({
             source: pdfBytes,
             doc: null,
@@ -105,10 +123,12 @@ export function usePdfDocument(pdfBytes: Uint8Array | null) {
           });
         }
       }
-    })();
+    };
+    void load();
 
     return () => {
       cancelled = true;
+      window.removeEventListener('online', load);
       if (activeTask) {
         void activeTask.destroy();
       }
@@ -118,7 +138,7 @@ export function usePdfDocument(pdfBytes: Uint8Array | null) {
   }, [pdfBytes, maxImageSize]);
 
   if (!pdfBytes || loaded?.source !== pdfBytes) {
-    return { doc: null, numPages: 0, error: null, skippedImagePages: undefined };
+    return { doc: null, numPages: 0, error: null, skippedImagePages: undefined, missingResource: false };
   }
   return loaded;
 }

@@ -508,7 +508,7 @@ export function SpreadView() {
     selectedNodeId: s.selectedNodeId,
     chapterPreview: s.chapterPreview,
   }));
-  const { doc, numPages, error, skippedImagePages } = usePdfDocument(compiledPdfBytes);
+  const { doc, numPages, error, skippedImagePages, missingResource } = usePdfDocument(compiledPdfBytes);
   const location = useMemo(
     () => isPdfProject || !structure || selectedNodeId === null
       ? null
@@ -532,7 +532,14 @@ export function SpreadView() {
     return <PreviewSpread location={location} isExcluded />;
   }
   if (doc && numPages > 0) {
-    return <CompiledSpread doc={doc} numPages={numPages} skippedImagePages={skippedImagePages} />;
+    return (
+      <CompiledSpread
+        doc={doc}
+        numPages={numPages}
+        skippedImagePages={skippedImagePages}
+        missingResource={missingResource}
+      />
+    );
   }
   return <PreviewSpread location={location} isExcluded={selectedExcluded} />;
 }
@@ -552,11 +559,12 @@ function specialPageDesignTarget(
 }
 
 function CompiledSpread({
-  doc, numPages, skippedImagePages,
+  doc, numPages, skippedImagePages, missingResource,
 }: {
   doc: PDFDocumentProxy;
   numPages: number;
   skippedImagePages?: ReadonlySet<number>;
+  missingResource?: boolean;
 }) {
   const { t } = useI18n();
   const store = useStudioStoreApi();
@@ -653,6 +661,7 @@ function CompiledSpread({
   return (
     <div className={studioStyles.stageMeasure}>
       <PdfPreviewNotice
+        missingResource={missingResource}
         locations={[spread?.leftPage, spread?.rightPage]
           .filter((n): n is number => n != null && !!skippedImagePages?.has(n))
           .map((page) => t('canvas.pageNum', { page }))}

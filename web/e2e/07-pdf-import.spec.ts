@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises';
-import { expect, test } from './test';
+import { expect, test, type Page } from './test';
 import { buildFontProofPdf, buildSampleEpub, buildSamplePdf } from './fixtures';
 import { importPdfFromWelcome, openOptionsSection } from './helpers';
 
@@ -44,32 +44,65 @@ const NO_TITLE_PDF_32 = (() => {
   return Buffer.from(replaced, 'latin1');
 })();
 
+async function expectFontProof(page: Page, stage: string) {
+  const canvas = page.getByTestId(stage).locator('canvas').first();
+  await expect(canvas).toBeVisible();
+  // Exclude the fold. A missing CMap can leave an empty line and system
+  // dingbats can turn monochrome proof marks into color emoji.
+  await expect.poll(() => canvas.evaluate((el: HTMLCanvasElement, imposed) => {
+    const ctx = el.getContext('2d')!;
+    const w = imposed ? el.width / 2 : el.width;
+    return [0.25, 0.5, 0.75].map((baseline) => {
+      const { data } = ctx.getImageData(el.width - w * 0.95, el.height * (baseline - 0.08), w * 0.9, el.height * 0.1);
+      let ink = false;
+      for (let i = 0; i < data.length; i += 4) {
+        if (data[i + 3] === 0) continue;
+        if (data[i] !== data[i + 1] || data[i] !== data[i + 2]) return 'color';
+        if (data[i] < 128) ink = true;
+      }
+      return ink ? 'black' : 'blank';
+    });
+  }, stage === 'imposed-sheet-stage')).toEqual(['black', 'black', 'black']);
+  await expect(page.getByTestId('pdf-preview-resource-warning')).toHaveCount(0);
+}
+
 test.describe('Direct PDF Import & Imposition Workflow (Dual Runtime)', () => {
   test('both PDF proofs paint Japanese text, math and dingbats in black', async ({ page }) => {
     await page.goto('/studio');
     await importPdfFromWelcome(page, 'fonts.pdf', buildFontProofPdf(), 'Font proof');
     for (const stage of ['imposed-sheet-stage', 'spread-stage']) {
       if (stage === 'spread-stage') await page.getByTestId('view-mode-spread').click();
-      const canvas = page.getByTestId(stage).locator('canvas').first();
-      await expect(canvas).toBeVisible();
-      // Exclude the fold. A missing CMap can leave an empty line and system
-      // dingbats can turn monochrome proof marks into color emoji.
-      await expect.poll(() => canvas.evaluate((el: HTMLCanvasElement, imposed) => {
-        const ctx = el.getContext('2d')!;
-        const w = imposed ? el.width / 2 : el.width;
-        return [0.25, 0.5, 0.75].map((baseline) => {
-          const { data } = ctx.getImageData(el.width - w * 0.95, el.height * (baseline - 0.08), w * 0.9, el.height * 0.1);
-          let ink = false;
-          for (let i = 0; i < data.length; i += 4) {
-            if (data[i + 3] === 0) continue;
-            if (data[i] !== data[i + 1] || data[i] !== data[i + 2]) return 'color';
-            if (data[i] < 128) ink = true;
-          }
-          return ink ? 'black' : 'blank';
-        });
-      }, stage === 'imposed-sheet-stage')).toEqual(['black', 'black', 'black']);
+      await expectFontProof(page, stage);
     }
   });
+
+  for (const [stage, resource] of [
+    ['imposed-sheet-stage', /\/assets\/pdf-cmap-[^/]+\.js$/],
+    ['spread-stage', /\/assets\/Foxit[^/]+\.pfb$/],
+  ] as const) {
+    test(`reconnect repaints missing resources in place on ${stage}`, async ({ page, context, runtimeErrors }) => {
+      runtimeErrors.allow(/net::ERR_INTERNET_DISCONNECTED \(\S+\/assets\/(?:pdf-cmap-|Foxit)/);
+      await page.route(resource, (route) => route.abort('internetdisconnected'));
+      await page.goto('/studio');
+      await importPdfFromWelcome(page, 'fonts.pdf', buildFontProofPdf(), 'Font proof');
+      const notice = page.getByTestId('pdf-preview-resource-warning');
+      await expect(notice).toBeVisible();
+      if (stage === 'spread-stage') {
+        await page.getByTestId('view-mode-spread').click();
+        await expect(page.getByTestId(stage)).toBeVisible();
+        await expect(notice).toBeVisible();
+      }
+      const zoom = page.getByTestId('btn-zoom-in');
+      await zoom.click();
+      await zoom.focus();
+      await context.setOffline(true);
+      await page.unroute(resource);
+      await context.setOffline(false);
+      await expectFontProof(page, stage);
+      await expect(page.getByTestId('btn-zoom-fit')).toHaveAttribute('aria-pressed', 'false');
+      await expect(zoom).toBeFocused();
+    });
+  }
 
   test('the same Open File picker handles a manuscript, PDF and saved book across layouts', async ({ page }) => {
     const id = (name: string) => page.getByTestId(name);
