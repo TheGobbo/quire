@@ -88,6 +88,7 @@ fn placed_appearance(
     source: &Object,
     resources: &Object,
     rect: [f64; 4],
+    counter_rotation: i64,
     layer: Option<&Object>,
     ids: &HashSet<ObjectId>,
 ) -> Option<FlattenedAnnot> {
@@ -103,7 +104,7 @@ fn placed_appearance(
     let stream = value.as_stream().ok()?;
     let bbox = parse_pdf_rect(doc, stream.dict.get(b"BBox").ok()?.clone(), "Annot BBox").ok()?;
     let matrix = appearance_transform(doc, &stream.dict)?;
-    let ctm = appearance_matrix(rect, bbox, matrix)?;
+    let ctm = appearance_matrix(rect, bbox, matrix, counter_rotation)?;
     let ap_id = if let Some(id) = id
         && stream.dict.get(b"Subtype").and_then(Object::as_name).ok() == Some(b"Form")
         && stream.dict.has(b"Resources")
@@ -126,7 +127,12 @@ fn placed_appearance(
     })
 }
 
-fn appearance_matrix(rect: [f64; 4], bbox: [f64; 4], ap_matrix: [f64; 6]) -> Option<[f64; 6]> {
+fn appearance_matrix(
+    rect: [f64; 4],
+    bbox: [f64; 4],
+    ap_matrix: [f64; 6],
+    counter_rotation: i64,
+) -> Option<[f64; 6]> {
     // ISO 32000-1 §12.5.5: transform appearance BBox by its /Matrix, then scale/translate into /Rect.
     let [a, b, c, d, e, f] = ap_matrix;
     let corners = [
@@ -154,13 +160,17 @@ fn appearance_matrix(rect: [f64; 4], bbox: [f64; 4], ap_matrix: [f64; 6]) -> Opt
     }
     let sx = (rect[2] - rect[0]) / tw;
     let sy = (rect[3] - rect[1]) / th;
-    let dx = rect[0] - tx0 * sx;
-    let dy = rect[1] - ty0 * sy;
-    if !sx.is_finite() || !sy.is_finite() || !dx.is_finite() || !dy.is_finite() {
-        return None;
-    }
-
-    Some([sx, 0., 0., sy, dx, dy])
+    // ISO 32000-1 §12.5.3. NoRotate fixes the upper-left corner of /Rect.
+    // Undo only the PDF page's clockwise /Rotate. The binder's later turns
+    // still move the whole page, including the flattened ink.
+    let [left, bottom, _, top] = rect;
+    let ctm = match counter_rotation {
+        90 => [0., sx, -sy, 0., left + ty1 * sy, top - tx0 * sx],
+        180 => [-sx, 0., 0., -sy, left + tx0 * sx, top + ty1 * sy],
+        270 => [0., -sx, sy, 0., left - ty1 * sy, top + tx0 * sx],
+        _ => [sx, 0., 0., sy, left - tx0 * sx, bottom - ty0 * sy],
+    };
+    ctm.iter().all(|v| v.is_finite()).then_some(ctm)
 }
 
 enum NormalAppearance {
@@ -225,6 +235,7 @@ pub(crate) fn collect_printable_annots(
     doc: &mut Document,
     page_id: ObjectId,
     page_num_1based: usize,
+    rotation: i64,
     page_resources: &Object,
     objects: &SourceObjects,
     warnings: &mut Vec<StructuredWarning>,
@@ -302,6 +313,7 @@ pub(crate) fn collect_printable_annots(
                     &form,
                     page_resources,
                     rect,
+                    if flags & 16 != 0 { rotation } else { 0 },
                     annot_dict.get(b"OC").ok(),
                     original_object_ids,
                 ) {
@@ -366,7 +378,9 @@ pub(super) fn flatten_sample(
 ) -> Result<(), ImposeError> {
     let empty = Object::Dictionary(Dictionary::new());
     let resources = resources.unwrap_or(&empty);
-    let annots = collect_printable_annots(doc, page, number, resources, objects, warnings);
+    let rotation = super::resolve_page_rotate(doc, page);
+    let annots =
+        collect_printable_annots(doc, page, number, rotation, resources, objects, warnings);
     if annots.is_empty() {
         return Ok(());
     }

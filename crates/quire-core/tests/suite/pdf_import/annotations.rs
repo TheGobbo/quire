@@ -446,3 +446,87 @@ fn only_printed_variable_fields_requesting_a_refresh_warn_about_stale_ink() -> l
     }
     Ok(())
 }
+
+#[test]
+fn fixed_orientation_stamps_pivot_at_their_upper_left_before_the_binders_turn() -> lopdf::Result<()>
+{
+    use quire_core::impose::SourceRotation;
+
+    for rotation in [0, 90, 180, 270] {
+        let mut doc = Document::load_mem(&build_synthetic_pdf(&SyntheticPdfOpts {
+            pages: vec![SyntheticPage {
+                media_box: [-30., 25., 410., 445.],
+                crop_box: Some([36., 61., 364., 389.]),
+                rotate: None,
+                label: "Heading".into(),
+            }],
+            title: None,
+            title_utf16be: false,
+            author: None,
+            rtl_viewer: false,
+            indirect_contents_array: false,
+        }))?;
+        let page = doc.get_pages()[&1];
+        let parent = doc.get_dictionary(page)?.get(b"Parent")?.as_reference()?;
+        doc.get_dictionary_mut(parent)?.set("Rotate", rotation);
+        doc.get_dictionary_mut(page)?.set("UserUnit", 1.25f32);
+        // The form's own matrix turns its bounds into [-80, 3, -20, 23].
+        let ink = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject", "Subtype" => "Form", "Resources" => dictionary! {},
+                "BBox" => vec![(-4).into(), 9.into(), 6.into(), 29.into()],
+                "Matrix" => vec![0.into(), 2.into(), (-3).into(), 0.into(), 7.into(), 11.into()],
+            },
+            b"-4 9 10 20 re f\n".to_vec(),
+        ));
+        let stamps = [4, 20].map(|flags| {
+            Object::Reference(doc.add_object(dictionary! {
+                "Type" => "Annot", "Subtype" => "Stamp", "F" => flags,
+                "Rect" => vec![200.into(), 185.into(), 320.into(), 225.into()],
+                "AP" => dictionary! { "N" => ink },
+            }))
+        });
+        doc.get_dictionary_mut(page)?.set("Annots", stamps.to_vec());
+        let mut bytes = vec![];
+        doc.save_to(&mut bytes)?;
+        let mut session = QuireSession::new();
+        session.import_pdf(Some("stamps.pdf"), bytes).unwrap();
+        session
+            .set_imposition(
+                1,
+                ImpositionPatch {
+                    source_rotation: Some(SourceRotation::Cw90),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+        for imposed in [false, true] {
+            let bytes = session.export_test_print_pdf(1, None, 1, imposed).unwrap();
+            let pdf = Document::load_mem(&bytes)?;
+            let (_, ops) = stamp_overlay(&pdf, imposed)?;
+            let content = lopdf::content::Content::decode(&ops)?;
+            let matrices: Vec<_> = content
+                .operations
+                .iter()
+                .filter(|op| op.operator == "cm")
+                .collect();
+            assert_eq!(matrices.len(), 2);
+            for (stamp, op) in matrices.iter().enumerate() {
+                let [a, b, c, d, e, f]: [f32; 6] =
+                    std::array::from_fn(|i| op.operands[i].as_float().unwrap());
+                let point = |x, y| (a * x + c * y + e, b * x + d * y + f);
+                assert_eq!(point(-80., 23.), (200., 225.));
+                let corners = (point(-20., 23.), point(-80., 3.));
+                let expected = match (stamp, rotation) {
+                    (1, 90) => ((200., 345.), (240., 225.)),
+                    (1, 180) => ((80., 225.), (200., 265.)),
+                    (1, 270) => ((200., 105.), (160., 225.)),
+                    _ => ((320., 225.), (200., 185.)),
+                };
+                assert_eq!(corners, expected);
+            }
+        }
+    }
+    Ok(())
+}
