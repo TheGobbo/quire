@@ -715,6 +715,51 @@ describe('createStudioStore (layout, compile & dialog handoffs)', () => {
     handle.dispose();
   });
 
+  it.each([true, false, undefined])('records each refusal but only a visible field can accept delivery (%s)', async (accepted) => {
+    const { state, handle } = await openTypographyQueue(() => {
+      throw new QuireError('Rejected spelling', 'invalid_input', {
+        range: { field: 'scene_break_glyph', unit: 'characters', min: 0, max: 7, got: 14 },
+      });
+    });
+    try {
+      const onInvalid = vi.fn(() => accepted);
+      const ok = await state().updateTypography({ scene_break_glyph: 'Rejected entry' }, false, { onInvalid });
+      expect(ok).toBe(false);
+      expect(onInvalid).toHaveBeenCalledWith(expect.stringContaining('14'), 'scene_break_glyph');
+      expect(state().problemLog[0]?.raw).toBe('Rejected spelling');
+      expect(state().lastError).toBe('Rejected spelling');
+      const notices = state().toasts.filter((toast) => toast.tone === 'danger');
+      expect(notices).toHaveLength(accepted ? 0 : 1);
+      if (!accepted) expect(notices[0].action?.label).toBe(defaultTranslator.t('diagnostics.toastDetails'));
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it.each(['project', 'client', 'dispose'] as const)(
+    'settles a refusal without publishing it after a %s change during rollback',
+    async (change) => {
+      const { state, handle, client, saved } = await openTypographyQueue(() => true);
+      try {
+        const onInvalid = vi.fn(() => true);
+        const rollback = vi.mocked(client.getVolumeSettings).mockClear().mockImplementationOnce(async () => {
+          if (change === 'dispose') handle.dispose();
+          else if (change === 'client') handle.store.setState({ client: createMockClient() });
+          else handle.store.setState({ projectGen: state().projectGen + 1 });
+          return saved();
+        });
+        const ok = await state().updateTypography({ title: 'Rejected' }, false, { onInvalid });
+        expect(ok).toBe(false);
+        expect(rollback).toHaveBeenCalledOnce();
+        expect(onInvalid).not.toHaveBeenCalled();
+        expect(state().lastError).toBeNull();
+        expect(state().problemLog).toEqual([]);
+      } finally {
+        if (change !== 'dispose') handle.dispose();
+      }
+    },
+  );
+
   it('returns the reason for each refused field even when a later edit clears the global error', async () => {
     const { state, handle } = await openTypographyQueue((patch) => {
       const field = patch.scene_break_glyph ? 'scene_break_glyph' : patch.toc?.title ? 'toc.title' : null;
@@ -728,13 +773,15 @@ describe('createStudioStore (layout, compile & dialog handoffs)', () => {
         { indent_em: 1 }, { scene_break_glyph: 'too long' }, { running_headers: false },
         { toc: { title: 'too long' } }, { indent_em: 2 },
       ];
-      const reasons = patches.map(() => vi.fn());
+      const reasons = patches.map((_, i) => vi.fn(() => i === 3));
       const results = await Promise.all(patches.map((patch, i) =>
         state().updateTypography(patch, false, { onInvalid: reasons[i] })));
       expect(results).toEqual([true, false, true, false, true]);
       expect(reasons.map((reason) => reason.mock.calls.length)).toEqual([0, 1, 0, 1, 0]);
       expect(reasons[1]).toHaveBeenCalledWith(expect.stringContaining('Scene break'), 'scene_break_glyph');
       expect(reasons[3]).toHaveBeenCalledWith(expect.stringContaining('TOC Heading'), 'toc.title');
+      expect(state().toasts.filter((toast) => toast.tone === 'danger').map((toast) => toast.message))
+        .toEqual([expect.stringContaining('Scene break')]);
       expect(state().lastError).toBeNull();
     } finally {
       handle.dispose();
@@ -877,13 +924,16 @@ describe('createStudioStore (layout, compile & dialog handoffs)', () => {
     try {
       const apply = vi.mocked(client.setTypography);
       apply.mockResolvedValueOnce(state().volumeSettings!).mockRejectedValueOnce(error);
+      const onInvalid = vi.fn(() => true);
       const results = await Promise.all([
         state().updateTypography({ justify: false }, false),
-        state().updateTypography({ toc: { title: 'Index' } }, false),
+        state().updateTypography({ toc: { title: 'Index' } }, false, { onInvalid }),
         state().updateTypography({ indent_em: 2 }, false),
       ]);
       expect(results).toEqual([true, false, false]);
       expect(apply).toHaveBeenCalledTimes(2);
+      expect(onInvalid).not.toHaveBeenCalled();
+      expect(state().toasts.some((toast) => toast.tone === 'danger')).toBe(true);
     } finally {
       handle.dispose();
     }

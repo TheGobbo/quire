@@ -435,11 +435,6 @@
   color: var(--q-ink-muted);
 }
 
-.reasonSlotError {
-  color: var(--q-danger);
-  font-weight: 500;
-}
-
 .artworkPickerRow {
   width: 100%;
   display: grid;

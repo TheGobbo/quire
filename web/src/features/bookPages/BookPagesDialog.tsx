@@ -24,6 +24,7 @@ import {
   usePhoneLayout,
 } from '@/ui';
 import { BookOpen, PageFrame } from '@/ui/icons';
+import { canShowFieldError } from '@/ui/options/QOptionsFieldNote';
 import {
   type BookPagesFocusField,
   type BookPagesFormValues,
@@ -163,6 +164,7 @@ export function BookPagesDialog() {
     Partial<Record<BookPagesFocusField, HTMLInputElement | HTMLTextAreaElement | null>>
   >({});
   const editedField = useRef<BookPagesFocusField>('title');
+  const textEdits = useRef<Partial<Record<BookPagesFocusField, number>>>({});
   const pendingTextFocusRef = useRef<BookPagesFocusField | null>(null);
   useLayoutEffect(() => {
     const field = pendingTextFocusRef.current;
@@ -367,6 +369,8 @@ export function BookPagesDialog() {
   }, [activeTarget, currentLayout, updateTypography]);
 
   const commitText = useCallback(async (): Promise<boolean> => {
+    const opening = storeApi.getState().activeModal;
+    const isCurrent = () => storeApi.getState().activeModal === opening && !!currentLayout();
     const overrideSnapshot = textDraftOverrideRef.current;
     if (!layout || !overrideSnapshot) return true;
     // Blur, Enter and navigation can request the same save. Only a different
@@ -375,7 +379,7 @@ export function BookPagesDialog() {
       const previous = textCommitInFlightRef.current;
       if (previous.draft === overrideSnapshot) return previous.promise;
       await previous.promise;
-      if (!currentLayout()) return false;
+      if (!isCurrent()) return false;
       // A sibling request can already have cleared the same no-op correction.
       if (textDraftOverrideRef.current !== overrideSnapshot) return textDraftOverrideRef.current === null;
     }
@@ -404,12 +408,21 @@ export function BookPagesDialog() {
       const promise = (async (): Promise<boolean> => {
         let message: string | undefined;
         let field = editedField.current;
+        // A sibling edit cannot accept or clear this draft, but an unchanged
+        // field can still show its own reason without taking focus.
+        const edits = { ...textEdits.current };
+        const sameField = () => overrideSnapshot[field] !== undefined &&
+          edits[field] === textEdits.current[field];
         const ok = await save((reason, path) => {
           message = reason;
           if (path) field = pageTextFields[rangeFieldPath(path)] ?? field;
+          return isCurrent() && sameField() && canShowFieldError(textInputs.current[field]);
         });
-        if (!currentLayout()) return false;
-        if (textDraftOverrideRef.current !== overrideSnapshot) return ok;
+        if (!isCurrent()) return false;
+        if (textDraftOverrideRef.current !== overrideSnapshot) {
+          if (message && sameField()) setTextError({ field, message });
+          return ok;
+        }
         if (!ok) return refuse(field, message ?? t('errors.invalidSettings'));
         clearDraftIfUnchanged();
         return true;
@@ -753,10 +766,11 @@ export function BookPagesDialog() {
       editedField.current = field;
       invalidate();
       cancelAssignment();
+      textEdits.current[field] = (textEdits.current[field] ?? 0) + 1;
       const nextOverride = { ...(textDraftOverrideRef.current ?? {}), [field]: value };
       textDraftOverrideRef.current = nextOverride;
       setTextDraftOverride(nextOverride);
-      if (textError) setTextError(null);
+      if (textError?.field === field) setTextError(null);
     },
     onCommitText: commitText,
     onAssignArtwork: (id) => { invalidate(); selectArtwork(id); },

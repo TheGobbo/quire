@@ -1237,6 +1237,7 @@
   "errors.invalidStructure": "The book structure contains duplicate or invalid chapter or book references.",
   "errors.invalidSettings": "One or more layout or imposition settings are out of range.",
   "errors.invalidColor": "Use a 6-digit hex color such as #8B2626",
+  "errors.charactersEntered": "{message} You entered {count}.",
   "errors.maxCharacters": "{field} accepts up to {max} characters.",
   "errors.requiredField": "{field} is required.",
   "errors.valueBetween": "{field} must be between {min} and {max}.",

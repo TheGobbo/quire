@@ -1486,6 +1486,27 @@
   }
 }
 
+/* Two field rows, a note and the scroll cue need about 14rem. When the
+   stage, rail and heading leave less, let the whole body scroll. */
+@media (max-width: 640px) and (min-height: 641px) {
+  .optBody:has(> .optStage) {
+    overflow-y: auto;
+    margin-inline: calc(-1 * var(--q-bleed));
+    padding-inline: var(--q-bleed);
+  }
+
+  :global(:root:not([data-kb-open='true'])) .optBody:has(> .optStage) .optScrollWrap {
+    container: option-controls / size;
+  }
+
+  @container option-controls (height < 14rem) {
+    .optScroll {
+      flex: none;
+      overflow: visible;
+    }
+  }
+}
+
 /* Even collapsed, the preview toolbar, rail and footer can leave no room for a
    field on short phones. Let them share one scroller with space for focus rings. */
 @media (max-width: 900px) and (max-height: 500px), (max-width: 640px) and (max-height: 640px) {

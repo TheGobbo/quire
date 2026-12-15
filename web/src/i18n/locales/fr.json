@@ -1237,6 +1237,7 @@
   "errors.invalidStructure": "La structure du livre contient des références de chapitres ou de livres en double ou invalides.",
   "errors.invalidSettings": "Un ou plusieurs réglages de mise en page ou d'imposition sont hors limites.",
   "errors.invalidColor": "Utilisez une couleur hexadécimale à 6 chiffres comme #8B2626",
+  "errors.charactersEntered": "{message} Vous en avez saisi {count}.",
   "errors.maxCharacters": "{field} accepte jusqu’à {max} caractères.",
   "errors.requiredField": "Renseignez le champ « {field} ».",
   "errors.valueBetween": "{field} : valeur attendue entre {min} et {max}.",

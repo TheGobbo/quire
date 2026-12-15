@@ -1,4 +1,5 @@
 import { expect, type Page, test } from './test';
+import { whilePending } from './pendingOperation';
 import { buildSampleEpub } from './fixtures';
 import { dismissVisibleNotices, importEpubFromWelcome, openOptionsSection, openStudio } from './helpers';
 
@@ -10,6 +11,13 @@ interface AuditReport {
   occludedControls: unknown[];
   contrastIssues: unknown[];
   runtimeErrors: string[];
+}
+
+async function openBookPages(page: Page, viewport?: { width: number; height: number }) {
+  await openStudio(page, viewport);
+  await importEpubFromWelcome(page, 'chapter-craft.epub', CRAFT_EPUB, 'Chapter Craft');
+  await page.getByTestId('ribbon-tab-edit').click();
+  await page.getByTestId('ribbon-book-pages').click();
 }
 
 async function pickNth(page: Page, testId: string, index: number) {
@@ -58,10 +66,16 @@ test.describe('Book Options chapter craft', () => {
       await expect(input).toBeInViewport({ ratio: 1 });
       const message = await page.getByTestId(reason).innerText();
       expect(message).toContain(await input.getAttribute('aria-label'));
-      await expect(page.getByTestId('toast-stack')).toContainText(message);
+      expect(message).toContain(String(draft.length));
+      await expect(input).toHaveAccessibleDescription(message);
+      await expect(page.getByTestId(reason)).toBeInViewport({ ratio: 1 });
+      // A section switch unmounts the field before the verdict, so keep the notification.
+      await expect(page.getByTestId('toast-danger')).toContainText((await input.getAttribute('aria-label'))!);
+      await dismissVisibleNotices(page);
       await page.getByTestId('book-options-close').click();
       await expect(input).toBeFocused();
       await expect(input).toHaveValue(draft);
+      await expect(page.getByTestId('toast-danger')).toHaveCount(0);
       await input.fill(valid);
       await openOptionsSection(page, next);
       await openOptionsSection(page, section);
@@ -72,12 +86,33 @@ test.describe('Book Options chapter craft', () => {
     await expect(page.getByTestId('typeset-craft-dialog')).toBeHidden();
   });
 
-  test('Book Pages returns each rejection to the field that caused it and keeps sibling drafts', async ({ page }) => {
-    await openStudio(page);
-    await importEpubFromWelcome(page, 'chapter-craft.epub', CRAFT_EPUB, 'Chapter Craft');
+  test('a corrected heading leaves Customize reachable on a phone', async ({ page }) => {
     const id = (name: string) => page.getByTestId(name);
-    await id('ribbon-tab-edit').click();
-    await id('ribbon-book-pages').click();
+    await openStudio(page, { width: 390, height: 844 });
+    await importEpubFromWelcome(page, 'contents.epub', CRAFT_EPUB, 'Chapter Craft');
+    await id('ribbon-tab-typeset').click();
+    await id('btn-more-typeset-options').click();
+    await openOptionsSection(page, 'pages');
+    await id('switch-toc-enabled').click();
+    const input = id('input-toc-title');
+    await input.fill('Contents'.repeat(100));
+    await id('book-options-close').click();
+    await expect(input).toHaveAttribute('aria-invalid', 'true');
+    await expect(input).toBeFocused();
+    await expect(id('toc-title-error')).toBeInViewport({ ratio: 1 });
+    await expect(id('toast-danger')).toHaveCount(0);
+    const customize = id('book-options-customize-pages');
+    await customize.click({ trial: true });
+    await input.fill('Contents');
+    await input.press('Enter');
+    await expect(id('toc-title-error')).toBeHidden();
+    await customize.click();
+    await expect(id('page-design-dialog')).toBeVisible();
+  });
+
+  test('Book Pages returns each rejection to the field that caused it and keeps sibling drafts', async ({ page }) => {
+    await openBookPages(page);
+    const id = (name: string) => page.getByTestId(name);
     const reason = id('page-design-text-reason');
     const controls = ['title', 'subtitle', 'author'].map((key) => id(`page-design-${key}-input`));
     const draft = 'A'.repeat(512);
@@ -88,7 +123,10 @@ test.describe('Book Options chapter craft', () => {
       await expect(input).toHaveAttribute('aria-invalid', 'true');
       await expect(input).toHaveValue(draft);
       await expect(reason).toContainText((await input.getAttribute('aria-label'))!);
-      await expect(id('toast-stack')).toContainText(await reason.innerText());
+      await expect(reason).toContainText(String(draft.length));
+      await expect(reason).toBeInViewport({ ratio: 1 });
+      await expect(input).toHaveAccessibleDescription(await reason.innerText());
+      await expect(id('toast-danger')).toHaveCount(0);
       await input.fill('Alder');
     }
     await id('book-pages-close').click();
@@ -96,13 +134,67 @@ test.describe('Book Options chapter craft', () => {
     await id('ribbon-book-pages').click();
     for (const input of controls) await expect(input).toHaveValue('Alder');
     await id('book-pages-close').click();
+    await id('btn-settings').click();
+    await openOptionsSection(page, 'help', 'settings-dialog');
+    await expect(id('settings-problem-log')).toContainText(String(draft.length));
+  });
+
+  test('Tab keeps the next control and the reason for the previous draft visible on short phones', async ({ page }) => {
+    const id = (name: string) => page.getByTestId(name);
+    await openBookPages(page, { width: 390, height: 667 });
+    const note = id('page-design-text-reason').and(page.getByRole('alert'));
+    for (const [width, height, name, key, next] of [
+      [390, 667, 'subtitle', 'Tab', 'page-design-author-input'],
+      [390, 701, 'author', 'Shift+Tab', 'page-design-subtitle-input'],
+      [320, 568, 'author', 'Tab', 'book-pages-footer-metrics'],
+    ] as const) {
+      await page.setViewportSize({ width, height });
+      const input = id(`page-design-${name}-input`);
+      await input.fill('A'.repeat(550));
+      await input.press(key);
+      await expect(input).toHaveAttribute('aria-invalid', 'true');
+      await expect(id(next)).toBeFocused();
+      await expect(id(next)).toBeInViewport({ ratio: 1 });
+      await expect(note).toBeInViewport({ ratio: 1 });
+      await expect(id('toast-danger')).toHaveCount(0);
+      // A scroll cue can paint over text even when the text is in the viewport.
+      expect(await note.evaluate((el) => {
+        const cue = el.closest('[data-q-slot="dialog"]')?.querySelector('[data-testid="dialog-scroll-cue"]');
+        return !cue || el.getBoundingClientRect().bottom <= cue.getBoundingClientRect().top;
+      })).toBe(true);
+      await input.fill('Alder');
+      await expect(note).toBeHidden();
+    }
+    await id('book-pages-close').click();
+    await expect(id('page-design-dialog')).toBeHidden();
+  });
+
+  test('a delayed refusal respects manual scrolling and leaves the title correctable', async ({ page }) => {
+    const id = (name: string) => page.getByTestId(name);
+    await openBookPages(page, { width: 320, height: 504 });
+    const title = id('page-design-title-input');
+    await title.fill('A'.repeat(321));
+    await whilePending(page, 'bookTitle', () => title.press('Enter'), async () => {
+      await title.hover();
+      await page.mouse.wheel(0, -700);
+      await expect(title).not.toBeInViewport();
+    });
+    await expect(title).toHaveAttribute('aria-invalid', 'true');
+    await id('toast-action-danger').click({ trial: true });
+    await expect(title).not.toBeInViewport();
+    await dismissVisibleNotices(page);
+    await title.click();
+    await title.fill('Alder');
+    await id('book-pages-close').click();
+    await expect(id('page-design-dialog')).toBeHidden();
+    await id('ribbon-tab-edit').click();
+    await id('ribbon-book-pages').click();
+    await expect(title).toHaveValue('Alder');
+    await expect(title).not.toHaveAttribute('aria-invalid', 'true');
   });
 
   test('Book Pages marks partial title previews until the text fits on one page', async ({ page }) => {
-    await openStudio(page);
-    await importEpubFromWelcome(page, 'chapter-craft.epub', CRAFT_EPUB, 'Chapter Craft');
-    await page.getByTestId('ribbon-tab-edit').click();
-    await page.getByTestId('ribbon-book-pages').click();
+    await openBookPages(page);
     const title = page.getByTestId('page-design-title-input');
     const stage = page.getByTestId('book-pages-stage');
     const range = stage.getByText(/Page 1 of [2-9]/);
@@ -120,10 +212,7 @@ test.describe('Book Options chapter craft', () => {
   });
 
   test('Book Pages text fields fill their rows across desktop and phone layouts', async ({ page }) => {
-    await openStudio(page);
-    await importEpubFromWelcome(page, 'chapter-craft.epub', CRAFT_EPUB, 'Chapter Craft');
-    await page.getByTestId('ribbon-tab-edit').click();
-    await page.getByTestId('ribbon-book-pages').click();
+    await openBookPages(page);
     const dialog = page.getByTestId('page-design-dialog');
     const fields = dialog.getByRole('textbox');
     for (const kind of ['title', 'epigraph']) {

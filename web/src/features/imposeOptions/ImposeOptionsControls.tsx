@@ -38,24 +38,22 @@ export function ImposeBlurCommitInput({
   onDraftChange,
 }: ImposeBlurCommitInputProps) {
   return (
-    <div className={styles.textCommitWrap}>
-      <QInput
-        ariaLabel={ariaLabel}
-        title={title}
-        placeholder={placeholder}
-        value={field.draft ?? committedValue}
-        disabled={disabled}
-        invalid={Boolean(field.error)}
-        testId={testId}
-        onChange={(val) => {
-          field.setDraft(val);
-          onDraftChange?.(val);
-        }}
-        onBlur={() => void field.commit()}
-        onEnter={() => void field.commit()}
-      />
-      <QFieldNote text={field.error} className={styles.fieldError} testId={errorTestId} />
-    </div>
+    <QInput
+      ariaLabel={ariaLabel}
+      title={title}
+      placeholder={placeholder}
+      value={field.draft ?? committedValue}
+      disabled={disabled}
+      inputRef={field.inputRef}
+      error={{ text: field.error, testId: errorTestId }}
+      testId={testId}
+      onChange={(val) => {
+        field.setDraft(val);
+        onDraftChange?.(val);
+      }}
+      onBlur={() => void field.commit()}
+      onEnter={() => void field.commit()}
+    />
   );
 }
 
