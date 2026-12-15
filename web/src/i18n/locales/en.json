@@ -1366,7 +1366,7 @@
   "fontQuarantine.badge": "Turned off",
   "fontQuarantine.dialogHint": "The engine crashed while typesetting with these fonts, so Quire skips them.",
   "fontQuarantine.removeTitle": "Remove turned-off font?",
-  "fontQuarantine.removeBody": "\"{name}\" is deleted from your font library and from the open book.",
+  "fontQuarantine.removeBody": "Remove all copies of this version of \"{name}\" from your font library and the open book?",
   "diagnostics.toastDetails": "Details",
   "status.noProject": "No book loaded",
   "status.preview": "Book estimate",
