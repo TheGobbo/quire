@@ -32,7 +32,7 @@ jobs:
         run: |
           cargo fmt --all -- --check
           cargo clippy --locked --workspace --all-targets --features quire-core/ts-rs,quire-core/schemars -- -D warnings
-          cargo test --locked --workspace --features quire-core/ts-rs
+          cargo test --locked --workspace --features quire-core/ts-rs,quire-core/schemars
           cargo check --locked --target wasm32-unknown-unknown -p quire-wasm
       - name: Detect wasm-bindgen version
         id: wbg
@@ -73,6 +73,11 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Run Rust workspace tests
         run: cargo test --locked --all --workspace
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22
+      - name: Maintenance Script Tests
+        run: node --test scripts/prune-target.test.mjs
 
   web:
     needs: rust
@@ -105,6 +110,8 @@ jobs:
           # `! cmd` never trips `bash -e`, so each guard exits explicitly.
           if grep -qE '^/studio[[:space:]]+/studio\.html' dist/_redirects; then exit 1; fi
           if grep -qE '[[:space:]]404[[:space:]]*$' dist/_redirects; then exit 1; fi
+      - name: Maintenance Script Tests
+        run: node --test scripts/prune-target.test.mjs
 
   changes:
     runs-on: ubuntu-latest
