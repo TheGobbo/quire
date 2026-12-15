@@ -859,6 +859,7 @@
 
 /* Zoned Width Track */
 .widthBlock {
+  --width-thumb-size: 14px;
   display: flex;
   flex-direction: column;
   gap: 3px;
@@ -887,6 +888,12 @@
   color: var(--q-ink-primary);
   min-width: 10ch;
   text-align: end;
+}
+
+/* The track and its numbers span thumb centres. Keep the input over the whole thumb at both ends. */
+.widthControl,
+.widthNumerals {
+  margin-inline: calc(var(--width-thumb-size) / 2);
 }
 
 .widthControl {
@@ -990,8 +997,8 @@
   position: absolute;
   top: 50%;
   transform: translate(-50%, -50%);
-  width: 14px;
-  height: 14px;
+  width: var(--width-thumb-size);
+  height: var(--width-thumb-size);
   border-radius: 50%;
   background: var(--q-bg-surface);
   border: 2px solid var(--q-accent);
@@ -1018,8 +1025,8 @@
 
 .widthRangeInput {
   position: absolute;
-  inset: 0;
-  width: 100%;
+  inset: 0 calc(var(--width-thumb-size) / -2);
+  width: calc(100% + var(--width-thumb-size));
   height: 100%;
   margin: 0;
   opacity: 0;
@@ -1551,7 +1558,7 @@
 .phoneReadoutMeter {
   position: relative;
   flex: 1 1 0;
-  min-width: 36px;
+  min-width: 0;
   height: 6px;
   border-radius: 999px;
   background: var(--q-bg-active);
