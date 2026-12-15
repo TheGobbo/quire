@@ -1955,8 +1955,6 @@
   "edit.skippedCount.other": "{count} skipped",
   "edit.skipsResetIn": "Skips reset in {chapter}",
   "edit.tip.fmtRubyNeedsSelection": "Select the base text first to add a ruby annotation",
-  "edit.tip.noEffectCase": "Query has no letters, so Match case has no effect",
-  "edit.tip.noEffectWholeWord": "Query has no word characters, so Whole word has no effect",
   "edit.tip.nothingToSave": "No unsaved changes in this block",
   "edit.tip.pickChapterFirst": "Select a chapter first to limit the scope",
   "edit.tip.replaceNeedsText": "Enter replacement text to replace all from the bar, or open Review to delete matches",

@@ -1955,8 +1955,6 @@
   "edit.skippedCount.other": "{count} ignorées",
   "edit.skipsResetIn": "Éléments ignorés réinitialisés dans {chapter}",
   "edit.tip.fmtRubyNeedsSelection": "Sélectionnez d'abord le texte de base pour ajouter un ruby",
-  "edit.tip.noEffectCase": "La recherche ne contient aucune lettre ; la casse n'a aucun effet",
-  "edit.tip.noEffectWholeWord": "La recherche ne contient aucun caractère de mot ; Mot entier n'a aucun effet",
   "edit.tip.nothingToSave": "Aucune modification non enregistrée dans ce bloc",
   "edit.tip.pickChapterFirst": "Sélectionnez d'abord un chapitre pour limiter la portée",
   "edit.tip.replaceNeedsText": "Saisissez un texte de remplacement ou ouvrez Réviser pour supprimer les occurrences",

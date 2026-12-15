@@ -120,6 +120,109 @@ fn replace_matches_across_emphasis_and_linebreak_boundaries() {
 }
 
 #[test]
+fn insensitive_search_accepts_exact_and_lowercase_text_in_any_context() {
+    let opts = folded();
+    for letter in ('\0'..=char::MAX).filter(|c| c.is_uppercase()) {
+        let word = format!("A{letter}");
+        let lower = word.to_lowercase();
+        for suffix in ["", "a"] {
+            let source = format!("{word}{suffix}");
+            for needle in [&word, &lower] {
+                assert_eq!(
+                    find_match_char_ranges(&source, needle, false, false),
+                    [(0, 2)],
+                    "{needle:?} in {source:?}"
+                );
+                // Inline runs also go through a prefilter before allocating their leaf map.
+                let mut block = Block::paragraph(vec![Inline::Text(source.clone())]);
+                let matches = replace_in_block(
+                    &mut block,
+                    &mut BTreeMap::new(),
+                    &mut HashSet::new(),
+                    needle,
+                    "X",
+                    &opts,
+                    false,
+                );
+                assert_eq!(matches, 1, "{needle:?} in {source:?}");
+                assert_eq!(block.plain_text(), format!("X{suffix}"));
+            }
+        }
+    }
+}
+
+#[test]
+fn insensitive_search_keeps_original_scalar_boundaries_and_distinctions() {
+    for needle in ["ΟΣ", "οσ", "ος"] {
+        let text = "ΟΣ ος οσ ΚΟΣΜΟΣ";
+        assert_eq!(
+            find_match_char_ranges(text, needle, false, false),
+            [(0, 2), (3, 5), (6, 8), (10, 12), (13, 15)]
+        );
+        assert_eq!(
+            find_match_char_ranges(text, needle, false, true),
+            [(0, 2), (3, 5), (6, 8)]
+        );
+    }
+    for needle in ["İ", "i\u{307}"] {
+        assert_eq!(
+            find_match_char_ranges("İ i\u{307} i", needle, false, false),
+            [(0, 1), (2, 4)]
+        );
+    }
+    for (text, needle) in [
+        ("İ", "i"),
+        ("İ", "\u{307}"),
+        ("ı", "i"),
+        ("Straße", "strasse"),
+        ("á", "a\u{301}"),
+    ] {
+        assert!(find_match_char_ranges(text, needle, false, false).is_empty());
+    }
+}
+
+#[test]
+fn insensitive_review_preserves_utf16_offsets_across_titles_and_marked_leaves() {
+    use crate::importer::markdown::MarkdownImporter;
+    use crate::session::QuireSession;
+
+    let mut session = QuireSession::new();
+    let source = "# 📚 İΣ\n\n📚 İ**Σ**\n\n> 📚 İ**Σ**\n";
+    session
+        .import_source(&MarkdownImporter, source.as_bytes())
+        .unwrap();
+    let mut opts = ReplaceOptions {
+        include_titles: true,
+        whole_word: true,
+        ..exact()
+    };
+    let exact = session
+        .replace_text_with(None, "İΣ", "ink", &opts, true)
+        .unwrap();
+    assert_eq!(exact.replacements, 3);
+    opts.case_sensitive = false;
+    for needle in ["İΣ", "i\u{307}ς", "i\u{307}σ"] {
+        let report = session
+            .replace_text_with(None, needle, "ink", &opts, true)
+            .unwrap();
+        assert_eq!(report.samples.len(), exact.samples.len());
+        for (sample, expected) in report.samples.iter().zip(&exact.samples) {
+            assert_eq!(sample.segments, expected.segments);
+            let hit = sample
+                .segments
+                .iter()
+                .find(|s| s.ordinal == Some(0))
+                .unwrap();
+            assert_eq!((hit.plain_start, hit.plain_end), (Some(3), Some(5)));
+            assert_eq!(
+                hit.marks.len(),
+                if sample.block_index.is_some() { 2 } else { 1 }
+            );
+        }
+    }
+}
+
+#[test]
 fn case_insensitive_replace_never_panics_on_length_changing_unicode() {
     let mut tricky = "İİK hello HELLO".to_string();
     let _ = replace_in_string(&mut tricky, "i", "X", &folded());

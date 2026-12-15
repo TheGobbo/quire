@@ -1955,8 +1955,6 @@
   "edit.skippedCount.other": "{count} ignoradas",
   "edit.skipsResetIn": "Itens ignorados redefinidos em {chapter}",
   "edit.tip.fmtRubyNeedsSelection": "Selecione primeiro o texto base para adicionar uma anotação ruby",
-  "edit.tip.noEffectCase": "A busca não tem letras, portanto Diferenciar maiúsculas não tem efeito",
-  "edit.tip.noEffectWholeWord": "A busca não tem caracteres de palavra, portanto Palavra inteira não tem efeito",
   "edit.tip.nothingToSave": "Sem alterações pendentes neste bloco",
   "edit.tip.pickChapterFirst": "Selecione um capítulo primeiro para limitar o escopo",
   "edit.tip.replaceNeedsText": "Digite um texto substituto ou abra Revisar para apagar ocorrências",

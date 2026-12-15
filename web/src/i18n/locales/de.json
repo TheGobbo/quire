@@ -1955,8 +1955,6 @@
   "edit.skippedCount.other": "{count} übersprungen",
   "edit.skipsResetIn": "Übersprungene Stellen in {chapter} zurückgesetzt",
   "edit.tip.fmtRubyNeedsSelection": "Markieren Sie zuerst den Basistext für eine Ruby-Anmerkung",
-  "edit.tip.noEffectCase": "Suchbegriff enthält keine Buchstaben; Groß-/Kleinschreibung hat keine Wirkung",
-  "edit.tip.noEffectWholeWord": "Suchbegriff enthält keine Wortzeichen; Ganzes Wort hat keine Wirkung",
   "edit.tip.nothingToSave": "Keine ungespeicherten Änderungen in diesem Block",
   "edit.tip.pickChapterFirst": "Wählen Sie zuerst ein Kapitel, um den Bereich einzugrenzen",
   "edit.tip.replaceNeedsText": "Ersatztext eingeben oder Prüfen öffnen, um Treffer zu löschen",

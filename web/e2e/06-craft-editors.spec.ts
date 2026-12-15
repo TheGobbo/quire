@@ -1196,6 +1196,47 @@ test('Quick Find sends keys to the latest field even before the next frame', asy
   await page.clock.resume();
 });
 
+test('Quick Find and Review keep Unicode filters reversible and apply only the marked text', async ({ page }) => {
+  await openStudio(page);
+  const id = (name: string) => page.getByTestId(name);
+  await id('input-import-file').setInputFiles({
+    name: 'words.md',
+    mimeType: 'text/markdown',
+    buffer: Buffer.from('# Words\n\nकिक कि\n\n> 📚 Φ**ΩΣ** και φως.\n'),
+  });
+  await id('tree-node-1').click();
+  await id('view-mode-edit').click();
+  const quote = id('text-edit-view').locator('blockquote');
+  await expect(quote).toHaveText('📚 ΦΩΣ και φως.');
+  await page.keyboard.press('Control+f');
+  const find = id('input-find-text');
+  const count = id('quick-find-count');
+  await find.fill('ΦΩΣ');
+  await id('find-whole-word').click();
+  await expect(count).toHaveText('1 of 1');
+  await find.fill('\u093f');
+  await expect(count).toHaveText('0 of 0');
+  await id('find-whole-word').click();
+  await expect(count).toHaveText('1 of 2');
+
+  await find.fill('ΦΩΣ');
+  await expect(count).toHaveText('1 of 1');
+  await id('find-case-sensitive').click();
+  await expect(count).toHaveText('1 of 2');
+  await id('input-replace-text').fill('ink');
+  await id('btn-quick-find-review').click();
+  await expect(quote).toHaveText('📚 ink και ink.');
+  await id('edit-occ-check-1-1-1').click();
+  await expect(quote).toHaveText('📚 ink και φως.');
+  await id('btn-replace-apply').click();
+  await expect(id('btn-undo')).toBeEnabled();
+  await id('btn-edit-review-close').click();
+  await expect(quote).toHaveText('📚 ink και φως.');
+  await id('btn-undo').click();
+  await expect(quote).toHaveText('📚 ΦΩΣ και φως.');
+  await expect(quote.locator('strong')).toHaveText('ΩΣ');
+});
+
 test('Quick Find walks the displayed count in both directions and respects chapter scope', async ({
   page,
 }) => {

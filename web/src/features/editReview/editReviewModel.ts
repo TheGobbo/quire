@@ -176,18 +176,6 @@ export function isGlyphChange(before: string, after: string): boolean {
   return false;
 }
 
-/** True when Case Sensitive has no effect on `query` (e.g. digits, spaces, punctuation only). */
-export function findNoEffectCase(query: string): boolean {
-  if (query.length === 0) return false;
-  return query.toLowerCase() === query.toUpperCase();
-}
-
-/** True when Whole Word has no effect on `query` (no word characters at all). */
-export function findNoEffectWholeWord(query: string): boolean {
-  if (query.length === 0) return false;
-  return !/[\p{L}\p{N}_]/u.test(query);
-}
-
 /** Maps `by_node` entries (including container subtree sums) to a fast lookup table. */
 export function buildNodeMatchCounts(
   entries: ReadonlyArray<NodeMatchCount | NodeTypographyCount>,
