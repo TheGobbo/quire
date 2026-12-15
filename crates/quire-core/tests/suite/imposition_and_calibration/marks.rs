@@ -92,6 +92,128 @@ fn stepped_bars_stay_on_the_trimmed_spine_and_separate_in_the_printed_pdf() {
 }
 
 #[test]
+fn collation_warnings_follow_the_ink_left_after_sewing_on_each_signature() {
+    use super::{SewingMarksMode, SewingMarksSpec, impose_pdf_with_options};
+    use quire_core::diagnostics::StructuredWarning;
+    use quire_core::impose::SewingMarkStyle;
+
+    fn obscured(warnings: &[StructuredWarning]) -> &[usize] {
+        warnings
+            .iter()
+            .find_map(|warning| match &warning.detail {
+                Some(WarningDetail::CollationMarksObscured { signatures }) => {
+                    Some(signatures.as_slice())
+                }
+                _ => None,
+            })
+            .unwrap_or_default()
+    }
+
+    let pdf = synthetic_pdf(1, 32., 30.);
+    for format in [
+        ImpositionFormat::Folio,
+        ImpositionFormat::Quarto,
+        ImpositionFormat::Octavo,
+        ImpositionFormat::Sextodecimo,
+    ] {
+        for (mode, style, pitch, duplex_mode) in [
+            (
+                SewingMarksMode::SpineOutside,
+                SewingMarkStyle::Tick,
+                0.4,
+                DuplexMode::FrontsOnly,
+            ),
+            (
+                SewingMarksMode::AllFolios,
+                SewingMarkStyle::Tick,
+                0.45,
+                DuplexMode::Duplex,
+            ),
+            (
+                SewingMarksMode::SignatureCenter,
+                SewingMarkStyle::Tick,
+                0.4,
+                DuplexMode::ManualDuplex,
+            ),
+            (
+                SewingMarksMode::AllFolios,
+                SewingMarkStyle::Ring,
+                0.6,
+                DuplexMode::FrontsOnly,
+            ),
+            (
+                SewingMarksMode::SpineOutside,
+                SewingMarkStyle::Tick,
+                0.4,
+                DuplexMode::BacksOnly,
+            ),
+        ] {
+            let spec = ImpositionSpec {
+                format,
+                duplex_mode,
+                custom_signatures: Some(vec![1; 11]),
+                collation_marks: true,
+                sewing_marks: SewingMarksSpec {
+                    mode,
+                    style,
+                    stations: 11,
+                    margin_mm: (30. - 10. * pitch) / 2.,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let output = impose_folio_pdf(&pdf, &spec).unwrap();
+            let doc = Document::load_mem(&output.pdf_bytes).unwrap();
+            // Compare to the printed rectangles, independently of the preview cutout logic.
+            let mut lost = vec![];
+            if duplex_mode != DuplexMode::BacksOnly {
+                for signature in 1..=11 {
+                    let front = if duplex_mode == DuplexMode::Duplex {
+                        signature * 2 - 1
+                    } else {
+                        signature
+                    };
+                    let ink = decode_page_ops(&doc, front as u32);
+                    let survives = ink.lines().filter(|op| op.ends_with(" re f")).any(|op| {
+                        op.split_whitespace()
+                            .skip(2)
+                            .take(2)
+                            .all(|n| n.parse::<f64>().unwrap() >= 0.3)
+                    });
+                    if !survives {
+                        lost.push(signature);
+                    }
+                }
+            }
+            assert_eq!(
+                lost.contains(&6),
+                matches!(duplex_mode, DuplexMode::Duplex | DuplexMode::FrontsOnly)
+                    && style == SewingMarkStyle::Tick
+            );
+            let preview = preview_imposition(
+                &spec,
+                &ImpositionPreviewQuery {
+                    logical_pages: Some(1),
+                    source_page_w_mm: Some(32.),
+                    source_page_h_mm: Some(30.),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(obscured(&output.structured_warnings), lost);
+            assert_eq!(obscured(&preview.structured_warnings), lost);
+            for index in [1, 6, 11] {
+                let reprint = impose_pdf_with_options(&pdf, &spec, 0.1, Some(index)).unwrap();
+                assert_eq!(
+                    obscured(&reprint.structured_warnings),
+                    lost.contains(&index).then_some(index).as_slice()
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn trim_and_spine_notices_follow_the_marks_available_for_the_print_pass() {
     for format in [
         ImpositionFormat::Folio,

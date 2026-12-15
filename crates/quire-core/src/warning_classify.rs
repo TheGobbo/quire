@@ -32,6 +32,7 @@ pub enum WarningCode {
     SheetOrientationMismatch,
     SpineThick,
     CollationMarksDense,
+    CollationMarksObscured,
     VerticalWritingFallback,
     StaticIndexPages,
     LineOverflow,
@@ -329,6 +330,9 @@ pub enum WarningDetail {
     CollationMarksDense {
         signatures: usize,
         threshold: usize,
+    },
+    CollationMarksObscured {
+        signatures: Vec<usize>,
     },
     VerticalWritingFallback {
         right_bound: bool,
@@ -749,6 +753,7 @@ impl WarningDetail {
             | Self::SpineThick { .. }
             | Self::PrintedSpineThick { .. }
             | Self::CollationMarksDense { .. }
+            | Self::CollationMarksObscured { .. }
             | Self::VerticalWritingFallback { .. }
             | Self::StaticIndexPages { .. }
             | Self::LineOverflow { .. }
@@ -2481,6 +2486,20 @@ impl StructuredWarning {
         )
     }
 
+    pub(crate) fn collation_marks_obscured(signatures: Vec<usize>) -> Self {
+        let affected = match signatures.as_slice() {
+            [n] => format!("signature {n}"),
+            many => format!("{} signatures", many.len()),
+        };
+        Self::new(
+            WarningCode::CollationMarksObscured,
+            format!(
+                "Sewing marks obscure the collation bar on {affected}. Move the sewing marks to the centerfold or space the stations farther apart."
+            ),
+            Some(WarningDetail::CollationMarksObscured { signatures }),
+        )
+    }
+
     pub(crate) fn static_index_pages(node_id: u32, title: String) -> Self {
         Self::new(
             WarningCode::StaticIndexPages,
@@ -3098,6 +3117,7 @@ mod tests {
             ("monospace_font_missing_glyphs", false),
             ("monospace_font_not_fixed_pitch", false),
             ("collation_marks_dense", false),
+            ("collation_marks_obscured", false),
             ("combine_direction_mismatch", false),
             ("combine_language_mismatch", false),
             ("creep_excessive", false),
@@ -3622,6 +3642,7 @@ mod tests {
             "monospace_font_missing_glyphs",
             "monospace_font_not_fixed_pitch",
             "collation_marks_dense",
+            "collation_marks_obscured",
             "creep_excessive",
             "custom_signatures_extra",
             "custom_signatures_short",

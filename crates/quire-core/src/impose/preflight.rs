@@ -69,6 +69,7 @@ pub(crate) fn mark_warnings(
     source_page_mm: Option<(f64, f64)>,
     upright_source: bool,
     signatures: usize,
+    reprint: Option<usize>,
 ) -> Vec<StructuredWarning> {
     let (w, h) = SourceFit::new(spec, source_page_mm, upright_source).placed_mm();
     let marks = PrintMarkVisibility::for_placed_page(spec, w, h);
@@ -79,11 +80,16 @@ pub(crate) fn mark_warnings(
     if spec.duplex_mode.prints_side(sewing_on_back) {
         let layout = SewingLayout::for_sheet(spec, h);
         warnings.extend(SewingLayout::warning(&spec.sewing_marks, layout.as_ref()));
-        if layout.is_some()
-            && spec.sewing_marks.stations == 2
-            && spec.sewing_marks.tape_width_mm > 0.0
-        {
-            warnings.push(StructuredWarning::sewing_tape_ignored());
+        if let Some(layout) = layout {
+            if spec.sewing_marks.stations == 2 && spec.sewing_marks.tape_width_mm > 0.0 {
+                warnings.push(StructuredWarning::sewing_tape_ignored());
+            }
+            if front && spec.collation_marks {
+                let hidden = marks.obscured_collation_steps(spec, &layout, signatures, reprint);
+                if !hidden.is_empty() {
+                    warnings.push(StructuredWarning::collation_marks_obscured(hidden));
+                }
+            }
         }
     }
     if spec.trim_marks && marks.trim_suppressed {
@@ -347,6 +353,7 @@ pub(super) fn print_preflight<'a>(
         source.nominal,
         source.upright,
         plan.sheets_per_sig.len(),
+        None,
     ));
     warnings.extend(checks.warnings());
     if !source.upright {

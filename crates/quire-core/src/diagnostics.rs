@@ -130,6 +130,7 @@ fn is_imposition_dependent_warning(code: WarningCode) -> bool {
             | WarningCode::SewingTapeIgnored
             | WarningCode::BackMarksClipped
             | WarningCode::CollationMarksDense
+            | WarningCode::CollationMarksObscured
             | WarningCode::SewingMarksSuppressed
     )
 }

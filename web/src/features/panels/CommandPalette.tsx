@@ -566,7 +566,7 @@ export function CommandPalette() {
         id: 'sheet-margin',
         label: t('palette.cmd.sheetMargin.label'),
         group: gImpose,
-        hint: t('palette.cmd.sheetMargin.hint'),
+        hint: t('impose.sheetMarginHint'),
         keywords: 'outer sheet margin border printer edge non-printable press mm',
         requiresBook: true,
         run: () =>

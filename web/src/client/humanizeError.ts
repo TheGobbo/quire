@@ -667,6 +667,12 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
             spine: f1(detail.spine_mm),
             limit: f1(detail.limit_mm),
           });
+    case 'collation_marks_obscured': {
+      const [first, ...rest] = detail.signatures;
+      return tp('warn.collationMarksObscured', detail.signatures.length, {
+        signatures: signatureNumbers(first, rest),
+      });
+    }
     case 'collation_marks_dense':
       return t('warn.collationMarksDense', {
         count: fi(detail.signatures),
