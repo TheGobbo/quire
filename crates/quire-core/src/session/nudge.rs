@@ -189,7 +189,17 @@ impl QuireSession {
             } else {
                 self.check_nudge(volume_id, max_leading_delta_pt, max_tracking_em)?
             };
+            let mut candidate = self
+                .project()?
+                .volume(volume_id)
+                .ok_or(SessionError::VolumeNotFound(volume_id))?
+                .clone();
+            apply_adjustments(
+                &mut candidate,
+                checked.report.actions.iter().filter(|a| a.resolved),
+            );
             if dry_run {
+                self.book_edit_capacity(&candidate)?;
                 if self.memory_profile == MemoryProfile::LowMemory {
                     checked.compiled = None;
                 }
@@ -219,17 +229,12 @@ impl QuireSession {
                     })?
                 }
             };
-            let snap = self
-                .capture_meta_snapshot("nudge_trailing_pages")
-                .ok_or(SessionError::NoProject)?;
-            let vol = self
-                .project_mut()?
-                .volume_mut(volume_id)
-                .ok_or(SessionError::VolumeNotFound(volume_id))?;
-            apply_adjustments(vol, resolved());
-            self.invalidate_nudge_volume(volume_id);
+            self.commit_book(
+                "nudge_trailing_pages",
+                candidate,
+                Self::invalidate_nudge_volume,
+            )?;
             self.insert_compiled_book(volume_id, compiled);
-            self.push_snapshot(snap);
             report.state_version = self.state_version;
             Ok(report)
         })();

@@ -501,6 +501,13 @@ impl Project {
     /// Returns the set of `AssetId`s actually referenced by this project's volumes, blocks,
     /// or `image_overrides` so `.quire` archive export omits unused local library assets.
     pub fn referenced_custom_asset_ids(&self) -> HashSet<AssetId> {
+        self.referenced_custom_asset_ids_for(&self.volumes)
+    }
+
+    pub(crate) fn referenced_custom_asset_ids_for(
+        &self,
+        volumes: &[PhysicalBook],
+    ) -> HashSet<AssetId> {
         fn collect_block_images(blocks: &[Block], out: &mut HashSet<AssetId>) {
             for b in blocks {
                 match b {
@@ -528,7 +535,7 @@ impl Project {
                 refs.insert(aid.clone());
             }
         }
-        for vol in &self.volumes {
+        for vol in volumes {
             for aid in vol.layout.layout_artwork_assets() {
                 refs.insert(aid.clone());
             }
@@ -539,11 +546,15 @@ impl Project {
     /// Returns the lowercased set of font families referenced by any volume's body typography,
     /// chapter heading font, or typographic drop cap.
     pub fn referenced_font_families(&self) -> HashSet<String> {
+        self.referenced_font_families_for(&self.volumes)
+    }
+
+    pub(crate) fn referenced_font_families_for(&self, volumes: &[PhysicalBook]) -> HashSet<String> {
         let mut fams = HashSet::new();
         if self.is_pdf() {
             return fams;
         }
-        for vol in &self.volumes {
+        for vol in volumes {
             fams.extend(vol.layout.selected_fonts().map(str::to_lowercase));
         }
         fams

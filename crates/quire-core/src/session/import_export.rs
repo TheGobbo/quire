@@ -39,7 +39,8 @@ use crate::impose::{
 };
 use crate::model::layout::BUNDLED_DEFAULT_FONT;
 use crate::model::{
-    Asset, AssetId, AssetStore, ImagePlacement, NodeId, NodeKind, Project, ProjectSource,
+    Asset, AssetId, AssetStore, ChapterExclusions, ImagePlacement, NodeId, NodeKind, PhysicalBook,
+    Project, ProjectSource,
 };
 use crate::structure::estimate_volume_pagination;
 use crate::trace::Stopwatch;
@@ -285,8 +286,15 @@ impl SelectedExportFonts<'_> {
     }
 }
 
-fn archive_artwork(project: &Project) -> impl Iterator<Item = (&AssetId, &str, &[u8])> {
-    let referenced = project.referenced_custom_asset_ids();
+fn archive_artwork<'a>(
+    project: &'a Project,
+    volumes: &[PhysicalBook],
+) -> impl Iterator<Item = (&'a AssetId, &'a str, &'a [u8])> {
+    let referenced = if project.custom_assets.is_empty() {
+        HashSet::new()
+    } else {
+        project.referenced_custom_asset_ids_for(volumes)
+    };
     project
         .custom_assets
         .items
@@ -1320,21 +1328,28 @@ impl QuireSession {
         Some(bytes + crate::archive::json_bytes(&BTreeMap::from([("custom_fonts", possible)])))
     }
 
-    pub(super) fn edit_archive_capacity(&mut self) -> Result<EditCapacity, SessionError> {
-        if let Some(capacity) = self.edit_capacity {
-            return Ok(capacity);
-        }
-        let capacity = self.measure_archive_capacity()?;
-        self.edit_capacity = Some(capacity);
-        Ok(capacity)
+    pub(super) fn edit_archive_capacity(&self) -> Result<EditCapacity, SessionError> {
+        let project = self.project()?;
+        Ok(*self
+            .edit_capacity
+            .get_or_init(|| self.capacity_for_books(project, &project.volumes, &self.exclusions)))
     }
 
     pub(super) fn measure_archive_capacity(&self) -> Result<EditCapacity, SessionError> {
         let project = self.project()?;
-        let configured = project.referenced_font_families();
+        Ok(self.capacity_for_books(project, &project.volumes, &self.exclusions))
+    }
+
+    pub(super) fn capacity_for_books(
+        &self,
+        project: &Project,
+        volumes: &[PhysicalBook],
+        exclusions: &ChapterExclusions,
+    ) -> EditCapacity {
+        let configured = project.referenced_font_families_for(volumes);
         let mut families = configured.clone();
         if !self.archive_fonts.is_empty() {
-            families = self.archive_font_families(project);
+            families = self.archive_font_families_for(project, volumes);
             self.required_archive_families(&configured, &mut families);
         }
         let selected = self.select_export_fonts(
@@ -1343,15 +1358,16 @@ impl QuireSession {
             &ExportFontOptions::archive(false, 0),
         );
         let (fonts, font_bytes) = archive_files(selected.files(), false);
-        let (assets, asset_bytes) = archive_files(archive_artwork(project), false);
-        Ok(EditCapacity::project(
+        let (assets, asset_bytes) = archive_files(archive_artwork(project, volumes), false);
+        EditCapacity::project(
             project,
+            volumes,
             &assets,
             &fonts,
-            &self.exclusions,
+            exclusions,
             &self.merged_kinds_for_archive(),
             asset_bytes.saturating_add(font_bytes),
-        ))
+        )
     }
 
     /// A text edit can activate a large library font even without growing the text.
@@ -1403,7 +1419,7 @@ impl QuireSession {
                 .validate()
                 .map_err(|e| SessionError::Archive(ArchiveError::InvalidProject(e)))?;
             let (filtered_custom_assets, asset_bytes) =
-                archive_files(archive_artwork(project), true);
+                archive_files(archive_artwork(project, &project.volumes), true);
 
             let manifest_reserve = match &project.source {
                 ProjectSource::Literary(work) => {
@@ -2217,6 +2233,7 @@ impl QuireSession {
                 });
             }
 
+            let capacity = self.books_edit_capacity(&prepared.next_volumes, &self.exclusions)?;
             let image_overrides_snap = self.project()?.image_overrides.clone();
             let old_volumes = {
                 let project = self.project_mut()?;
@@ -2240,6 +2257,7 @@ impl QuireSession {
             };
             self.invalidate_compiled_all();
             let _ = self.push_snapshot(snap);
+            self.edit_capacity = capacity.into();
 
             Ok(PresetApplied {
                 preset_name: prepared.preset_name,

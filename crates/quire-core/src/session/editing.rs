@@ -1132,6 +1132,40 @@ impl QuireSession {
         self.set_physical_splits_with_options(specs, None, None)
     }
 
+    fn partition_exclusions(&self, volumes: &[PhysicalBook]) -> super::ChapterExclusions {
+        let mut exclusions = self.exclusions.clone();
+        if !exclusions.ids.is_empty() {
+            let assigned = volumes
+                .iter()
+                .flat_map(|v| v.node_ids.iter().copied())
+                .collect();
+            exclusions.retain_unassigned(&assigned);
+        }
+        exclusions
+    }
+
+    fn change_partition(
+        &mut self,
+        action: &'static str,
+        apply: impl FnOnce(
+            &mut super::Project,
+            &BTreeSet<NodeId>,
+        ) -> Result<Vec<VolumeEstimate>, String>,
+    ) -> Result<Vec<VolumeEstimate>, SessionError> {
+        let edit = self.begin_edit(self.capture_meta_snapshot(action))?;
+        let result = apply(self.project_mut()?, &edit.history.exclusions.ids)
+            .map_err(SessionError::InvalidInput);
+        if result.is_ok() {
+            let volumes = &self.project()?.volumes;
+            let exclusions = self.partition_exclusions(volumes);
+            if volumes == &edit.history.snap.volumes && self.exclusions == exclusions {
+                return result;
+            }
+            self.exclusions = exclusions;
+        }
+        self.finish_structure_edit(Some(edit), result)
+    }
+
     pub fn set_physical_splits_with_options(
         &mut self,
         specs: Vec<PhysicalSplitSpec>,
@@ -1139,53 +1173,19 @@ impl QuireSession {
         expected_state_version: Option<u64>,
     ) -> Result<Vec<VolumeEstimate>, SessionError> {
         let sw = Stopwatch::start();
-        let mut snap = None;
-        let prev_excluded = self.exclusions.clone();
-        let prev_merged_kinds = self.merged_heading_kinds.clone();
-        let mut changed = false;
         let res = (|| {
             self.require_editable_work("set_physical_splits")?;
             self.check_expected_state_version(expected_state_version)?;
-            let project = self.project_mut()?;
-            let before_vols = project.volumes.clone();
-            let before_images = project.image_overrides.clone();
-            let out = set_physical_splits_with_pattern_and_exclusions(
-                project,
-                specs,
-                subtitle_pattern,
-                &prev_excluded.ids,
-            )
-            .map_err(SessionError::InvalidInput)?;
-            if !prev_excluded.ids.is_empty() {
-                let assigned = project
-                    .volumes
-                    .iter()
-                    .flat_map(|v| v.node_ids.iter().copied())
-                    .collect();
-                self.exclusions.retain_unassigned(&assigned);
-            }
-            changed = self.project()?.volumes != before_vols || self.exclusions != prev_excluded;
-            if changed {
-                snap = Some(super::ProjectSnapshot {
-                    action: "set_physical_splits".into(),
-                    scope: HistoryScope::default(),
-                    tree: super::TreeSnapshot::Unchanged,
-                    volumes: before_vols,
-                    image_overrides: before_images,
-                    work_meta: None,
-                    asset_delta: super::AssetDeltaSnapshot::default(),
-                    replaced_asset_ids_delta: Vec::new(),
-                });
-                self.invalidate_compiled_all();
-            }
-            Ok(out)
+
+            self.change_partition("set_physical_splits", |project, excluded| {
+                set_physical_splits_with_pattern_and_exclusions(
+                    project,
+                    specs,
+                    subtitle_pattern,
+                    excluded,
+                )
+            })
         })();
-        if res.is_ok()
-            && changed
-            && let Some(s) = snap
-        {
-            self.push_snapshot_with_meta(s, prev_excluded, prev_merged_kinds);
-        }
         self.record_result("set_physical_splits", &sw, res, |vols| {
             format!("configured {} physical volume(s)", vols.len())
         })
@@ -1223,7 +1223,7 @@ impl QuireSession {
                 .as_ref()
                 .expect("populated leaf_estimate_cache")
                 .1;
-            preview_explicit_splits_from_table_with_exclusions(
+            let (report, volumes) = preview_explicit_splits_from_table_with_exclusions(
                 project,
                 table,
                 specs,
@@ -1233,7 +1233,9 @@ impl QuireSession {
                 compile_limits,
                 &self.exclusions.ids,
             )
-            .map_err(SessionError::InvalidInput)
+            .map_err(SessionError::InvalidInput)?;
+            self.books_edit_capacity(&volumes, &self.partition_exclusions(&volumes))?;
+            Ok(report)
         })();
         self.record_result("preview_physical_splits", &sw, res, |r| {
             format!("dry_run explicit -> {} volume(s)", r.volumes.len())
@@ -1301,7 +1303,7 @@ impl QuireSession {
                 .as_ref()
                 .expect("populated leaf_estimate_cache")
                 .1;
-            preview_auto_splits_from_table_with_exclusions(
+            let (report, volumes) = preview_auto_splits_from_table_with_exclusions(
                 project,
                 table,
                 &raw_ids,
@@ -1314,7 +1316,9 @@ impl QuireSession {
                 compile_limits,
                 &self.exclusions.ids,
             )
-            .map_err(SessionError::InvalidInput)
+            .map_err(SessionError::InvalidInput)?;
+            self.books_edit_capacity(&volumes, &self.partition_exclusions(&volumes))?;
+            Ok(report)
         })();
         self.record_result("preview_auto_splits", &sw, res, |r| {
             format!(
@@ -1356,10 +1360,6 @@ impl QuireSession {
         expected_state_version: Option<u64>,
     ) -> Result<Vec<VolumeEstimate>, SessionError> {
         let sw = Stopwatch::start();
-        let mut snap = None;
-        let prev_excluded = self.exclusions.clone();
-        let prev_merged_kinds = self.merged_heading_kinds.clone();
-        let mut changed = false;
         let res = (|| {
             self.require_editable_work("auto_split_volumes")?;
             self.check_expected_state_version(expected_state_version)?;
@@ -1368,9 +1368,7 @@ impl QuireSession {
                 target_pages,
                 Some(RangeUnit::Pages),
             )?;
-            let project = self.project_mut()?;
-            let before_vols = project.volumes.clone();
-            let before_images = project.image_overrides.clone();
+            let project = self.project()?;
             let raw_ids = node_ids.unwrap_or_else(|| {
                 let included = project.included_leaf_ids();
                 if included.is_empty() {
@@ -1387,43 +1385,19 @@ impl QuireSession {
                 .ok_or(SessionError::UnsupportedForPdf("auto_split_volumes"))?
                 .expand_node_ids(&raw_ids)
                 .map_err(SessionError::InvalidInput)?;
-            let out = auto_split_physical_books_with_exclusions(
-                project,
-                &ids,
-                target_pages,
-                title_prefix,
-                subtitle_pattern,
-                None,
-                respect_containers,
-                &prev_excluded.ids,
-            )
-            .map_err(SessionError::InvalidInput)?;
-            if !prev_excluded.ids.is_empty() {
-                self.exclusions
-                    .retain_unassigned(&ids.into_iter().collect());
-            }
-            changed = self.project()?.volumes != before_vols || self.exclusions != prev_excluded;
-            if changed {
-                snap = Some(super::ProjectSnapshot {
-                    action: "auto_split_volumes".into(),
-                    scope: HistoryScope::default(),
-                    tree: super::TreeSnapshot::Unchanged,
-                    volumes: before_vols,
-                    image_overrides: before_images,
-                    work_meta: None,
-                    asset_delta: super::AssetDeltaSnapshot::default(),
-                    replaced_asset_ids_delta: Vec::new(),
-                });
-                self.invalidate_compiled_all();
-            }
-            Ok(out)
+            self.change_partition("auto_split_volumes", |project, excluded| {
+                auto_split_physical_books_with_exclusions(
+                    project,
+                    &ids,
+                    target_pages,
+                    title_prefix,
+                    subtitle_pattern,
+                    None,
+                    respect_containers,
+                    excluded,
+                )
+            })
         })();
-        if res.is_ok()
-            && changed
-            && let Some(s) = snap
-        {
-            self.push_snapshot_with_meta(s, prev_excluded, prev_merged_kinds);
-        }
         self.record_result("auto_split_volumes", &sw, res, |vols| {
             format!(
                 "target={target_pages}pp respect_containers={respect_containers} -> {} physical volume(s)",
@@ -1548,7 +1522,7 @@ impl QuireSession {
                 self.invalidate_compiled_all();
                 // Only previously embedded fallback families can change the required files.
                 if self.archive_fonts.is_empty() {
-                    self.edit_capacity = Some(capacity);
+                    self.edit_capacity = capacity.into();
                 }
             }
             edit_res.state_version = Some(self.state_version);

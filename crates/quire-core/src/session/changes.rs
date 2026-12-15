@@ -1,6 +1,7 @@
 use super::{HistoryEntry, ProjectSnapshot, QuireSession, SessionError};
-use crate::archive::EditCapacity;
+use crate::archive::{EditCapacity, json_bytes};
 use crate::edit::EditError;
+use crate::model::{ChapterExclusions, PhysicalBook};
 
 pub(super) enum HistoryStep {
     Undo,
@@ -15,7 +16,103 @@ pub(super) struct PendingEdit {
     capacity: EditCapacity,
 }
 
+/// Only the inputs read by the archive fallback scan can change which
+/// embedded families travel with an otherwise unchanged manuscript.
+fn same_fallback_inputs(before: &PhysicalBook, after: &PhysicalBook) -> bool {
+    let a = &before.layout;
+    let b = &after.layout;
+    before.node_ids == after.node_ids
+        && before.title == after.title
+        && before.subtitle == after.subtitle
+        && before.author_line == after.author_line
+        && before.toc == after.toc
+        && a.font_family == b.font_family
+        && a.added_pages == b.added_pages
+        && a.include_end_page == b.include_end_page
+        && a.end_page_title == b.end_page_title
+        && a.end_page_subtitle == b.end_page_subtitle
+        && a.chapter_label_mode == b.chapter_label_mode
+        && a.chapter_label_text == b.chapter_label_text
+        && a.scene_break_asset == b.scene_break_asset
+        && a.scene_break_glyph == b.scene_break_glyph
+}
+
 impl QuireSession {
+    /// Once the baseline is warm, a layout preview or edit normally visits
+    /// just this book's settings. Only a change in file selection needs a rescan.
+    pub(super) fn book_edit_capacity(
+        &self,
+        candidate: &PhysicalBook,
+    ) -> Result<EditCapacity, SessionError> {
+        let project = self.project()?;
+        let old = project
+            .volume(candidate.id)
+            .ok_or(SessionError::VolumeNotFound(candidate.id))?;
+        let same_art = project.custom_assets.is_empty()
+            || old.layout.layout_artwork_assets() == candidate.layout.layout_artwork_assets();
+        let same_fonts = (self.user_fonts.is_empty() && self.archive_fonts.is_empty())
+            || (old
+                .layout
+                .selected_fonts()
+                .eq(candidate.layout.selected_fonts())
+                && (self.archive_fonts.is_empty() || same_fallback_inputs(old, candidate)));
+        if same_art && same_fonts {
+            return self
+                .edit_archive_capacity()?
+                .after(json_bytes(candidate) - json_bytes(old))
+                .map_err(|limit| EditError::ArchiveFull(limit).into());
+        }
+        let mut volumes = project.volumes.clone();
+        let index = volumes
+            .iter()
+            .position(|book| book.id == candidate.id)
+            .expect("volume checked");
+        volumes[index] = candidate.clone();
+        self.books_edit_capacity(&volumes, &self.exclusions)
+    }
+
+    pub(super) fn books_edit_capacity(
+        &self,
+        volumes: &[PhysicalBook],
+        exclusions: &ChapterExclusions,
+    ) -> Result<EditCapacity, SessionError> {
+        let project = self.project()?;
+        let before = self.edit_archive_capacity()?;
+        if self.user_fonts.is_empty()
+            && self.archive_fonts.is_empty()
+            && project.custom_assets.is_empty()
+            && exclusions == &self.exclusions
+        {
+            return before
+                .after(json_bytes(volumes) - json_bytes(&project.volumes))
+                .map_err(|limit| EditError::ArchiveFull(limit).into());
+        }
+        let after = self.capacity_for_books(project, volumes, exclusions);
+        after.check_change(before).map_err(EditError::ArchiveFull)?;
+        Ok(after)
+    }
+
+    pub(super) fn commit_book(
+        &mut self,
+        action: &'static str,
+        candidate: PhysicalBook,
+        invalidate: fn(&mut Self, u32),
+    ) -> Result<(), SessionError> {
+        let after = self.book_edit_capacity(&candidate)?;
+        let before = self
+            .capture_meta_snapshot(action)
+            .ok_or(SessionError::NoProject)?;
+        let id = candidate.id;
+        *self
+            .project_mut()?
+            .volume_mut(id)
+            .ok_or(SessionError::VolumeNotFound(id))? = candidate;
+        self.push_snapshot(before);
+        invalidate(self, id);
+        self.edit_capacity = after.into();
+        Ok(())
+    }
+
     /// Most edits can be validated from their exact text and metadata growth.
     /// Only if changing embedded fallbacks can affect the result do we need to
     /// materialize the edit for a preview and roll it back before returning.

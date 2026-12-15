@@ -218,6 +218,7 @@ impl EditCapacity {
 
     pub(crate) fn project(
         project: &Project,
+        volumes: &[PhysicalBook],
         custom_assets: &AssetStore,
         custom_fonts: &AssetStore,
         exclusions: &ChapterExclusions,
@@ -225,7 +226,7 @@ impl EditCapacity {
         extra_bytes: usize,
     ) -> Self {
         let work = archive_work(project);
-        let manifest = ExportManifest::new(
+        let mut manifest = ExportManifest::new(
             project,
             &work,
             custom_assets,
@@ -233,6 +234,7 @@ impl EditCapacity {
             exclusions,
             merged_heading_kinds,
         );
+        manifest.volumes = volumes;
         Self::new(
             json_bytes(&manifest),
             work.assets
