@@ -22,6 +22,7 @@ import {
 } from '@/ui';
 import { Layers, Palette, TriangleAlert } from '@/ui/icons';
 import styles from './KitchenSink.module.css';
+import { sampleText, toolbarStyle, type KitchenCase } from './kitchenCase';
 
 function extractCssVars(css: string, selector: string): Record<string, string> {
   const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -95,7 +96,7 @@ const SURFACE_TOKENS = [
 
 const DEFAULT_CUSTOM_SAMPLE = '#2d6a6a';
 
-export function TokenMatrixSection() {
+export function TokenMatrixSection({ replay }: { replay?: KitchenCase }) {
   const { t } = useI18n();
   const { resolved, accent, setAccent } = useTheme();
   const dark = resolved === 'dark';
@@ -380,15 +381,20 @@ export function TokenMatrixSection() {
         ))}
       </div>
 
-      <ButtonSpecimens />
+      <ButtonSpecimens replay={replay} />
     </section>
   );
 }
 
-function ButtonSpecimens() {
+function ButtonSpecimens({ replay }: { replay?: KitchenCase }) {
   const { t, tp } = useI18n();
   const [saving, setSaving] = useState(false);
-  const [caption, setCaption] = useState('');
+  const [edited, setCaption] = useState<string>();
+  const label = t('impose.signaturesMap');
+  const initial = replay?.text === 'expanded'
+    ? `⟦${label.replace(/[aeiou]/gi, '$&\u0301$&')}⟧`
+    : replay?.text ? sampleText[replay.text] : '';
+  const caption = edited ?? initial;
   const [active, setActive] = useState<'signatures' | 'warnings' | null>(null);
 
   return (
@@ -424,15 +430,19 @@ function ButtonSpecimens() {
         <QBadge tone="warn">Warn</QBadge>
         <QBadge tone="danger">Danger</QBadge>
       </div>
-      <div className={styles.ribbonSpecimen}>
+      <div id="commands" className={styles.ribbonSpecimen}>
         <QInput
           label={t('edit.captionItem')}
-          placeholder={t('impose.signaturesMap')}
+          placeholder={label}
           value={caption}
           onChange={setCaption}
           testId="ks-command-label"
         />
-        <div className={styles.ribbonWrap}>
+        <div
+          className={styles.ribbonWrap}
+          dir={replay?.dir}
+          style={toolbarStyle(replay?.width)}
+        >
           <QToolbar
             ariaLabel={t('impose.group.marks')}
             testId="ks-commands"
@@ -447,7 +457,7 @@ function ButtonSpecimens() {
                 pressed={active === 'signatures'}
                 onClick={() => setActive(active === 'signatures' ? null : 'signatures')}
               >
-                {caption.trim() || t('impose.signaturesMap')}
+                {caption.trim() || label}
               </QButton>
               <QButton
                 variant="ribbon"

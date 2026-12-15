@@ -54,6 +54,7 @@ import {
   Type,
 } from '@/ui/icons';
 import styles from './KitchenSink.module.css';
+import { sampleText, toolbarStyle, type KitchenCase } from './kitchenCase';
 
 type ContainerPreset = 'desktop' | 'compact' | 'phone';
 type RibbonDemoTab = 'file' | 'structure' | 'edit' | 'typeset' | 'impose';
@@ -118,11 +119,15 @@ const INITIAL_DIALOG_DRAFT = {
 };
 
 export interface PatternsAndBehaviorSectionProps {
+  replay?: KitchenCase;
   onRaiseToast: (tone: ToastNotice['tone'], message: string, withAction?: boolean) => void;
 }
 
-export function PatternsAndBehaviorSection({ onRaiseToast }: PatternsAndBehaviorSectionProps) {
-  const { t } = useI18n();
+export function PatternsAndBehaviorSection({ onRaiseToast, replay }: PatternsAndBehaviorSectionProps) {
+  const { t, tp, formatNumber } = useI18n();
+  const notice = replay?.sample === 'notices' ? replay : undefined;
+  const count = notice?.count;
+  const pages = count === undefined ? '' : formatNumber(count, 0);
 
   // Container-driven specimen state (QToolbar <540px unpin, CanvasPill container query, QSegmentedControl fit)
   const narrowViewport = useMediaQuery('(max-width: 560px)');
@@ -154,7 +159,9 @@ export function PatternsAndBehaviorSection({ onRaiseToast }: PatternsAndBehavior
   const [creepMm, setCreepMm] = useState(0.45);
 
   // Core input controls (keyboard / wheel / disabled parity)
-  const [titleText, setTitleText] = useState('The Canterville Ghost');
+  const [titleText, setTitleText] = useState(
+    notice?.text === 'token' ? sampleText.token : 'The Canterville Ghost',
+  );
   const [sheetPreset, setSheetPreset] = useState('a4');
   const [marginMm, setMarginMm] = useState(12);
   const [sliderScale, setSliderScale] = useState(100);
@@ -334,7 +341,11 @@ export function PatternsAndBehaviorSection({ onRaiseToast }: PatternsAndBehavior
             </div>
 
             {/* Real production QToolbar + SheetControls + MarkSwitches + pinned trailing Output group */}
-            <div className={styles.ribbonWrap} data-testid="ks-ribbon-toolbar-wrap">
+            <div
+              className={styles.ribbonWrap}
+              data-testid="ks-ribbon-toolbar-wrap"
+              style={toolbarStyle(replay?.sample === 'ribbon' ? replay.width : undefined)}
+            >
               <QToolbar
                 ariaLabel={t('ribbon.tab.impose')}
                 testId="ks-ribbon-toolbar"
@@ -346,7 +357,7 @@ export function PatternsAndBehaviorSection({ onRaiseToast }: PatternsAndBehavior
                 </QToolbarGroup>
                 <QToolbarSeparator />
                 <QToolbarGroup label={t('impose.group.marks')}>
-                  <div className={studioStyles.ribbonStack}>
+                  <div id="ribbon" className={studioStyles.ribbonStack}>
                     <MarkSwitches
                       variant="ribbon"
                       imp={imp}
@@ -673,7 +684,7 @@ export function PatternsAndBehaviorSection({ onRaiseToast }: PatternsAndBehavior
         </div>
 
         {/* Pointer Tips, Vertical Scroll Cue, Confirm Dialog & Dirty-Guard / Toast Bench */}
-        <div className={styles.patternBox}>
+        <div id="notices" className={styles.patternBox}>
           <div className={styles.kicker}>
             <span>Tips, Scroll Cue &amp; Dialog / Toast Bench</span>
             <span className={styles.kickerNote}>HoverTipLayer + QToastStack + QDialog</span>
@@ -709,9 +720,15 @@ export function PatternsAndBehaviorSection({ onRaiseToast }: PatternsAndBehavior
               variant="ghost"
               size="xs"
               testId="ks-raise-toast-btn"
-              onClick={() => onRaiseToast('ok', t('common.copied'), true)}
+              onClick={() => onRaiseToast(
+                'ok',
+                count === undefined
+                  ? t('common.copied')
+                  : tp('toast.importedPages', count, { count: pages, title: titleText }),
+                true,
+              )}
             >
-              Raise Toast (4.5s)
+              Raise Toast ({pages ? t('bookshelf.pdfPages', { pages }) : '4.5s'})
             </QButton>
           </div>
 

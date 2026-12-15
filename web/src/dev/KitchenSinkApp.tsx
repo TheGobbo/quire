@@ -22,16 +22,21 @@ import {
 import { FigureSwatchSection } from './FigureSwatchSection';
 import { IconDictionarySection } from './IconDictionarySection';
 import styles from './KitchenSink.module.css';
+import { kitchenPath, type KitchenCase } from './kitchenCase';
 import { PatternsAndBehaviorSection } from './PatternsAndBehaviorSection';
 import { SharedKitSection } from './SharedKitSection';
 import { TokenMatrixSection } from './TokenMatrixSection';
 
-export function KitchenSinkApp() {
+export function KitchenSinkApp({ replay }: { replay?: KitchenCase }) {
   const { t, locale, locales, setLocale } = useI18n();
   const { preference, resolved, setPreference, accent, setAccent } = useTheme();
   const [toasts, setToasts] = useState<ToastNotice[]>([]);
   const toastIdRef = useRef(1);
   const toastTimersRef = useRef(new Map<number, number>());
+
+  useEffect(() => {
+    if (replay) document.getElementById(replay.sample)?.scrollIntoView({ block: 'center', inline: 'center' });
+  }, [replay]);
 
   const clearToastTimer = useCallback((id: number) => {
     const timer = toastTimersRef.current.get(id);
@@ -182,14 +187,17 @@ export function KitchenSinkApp() {
               value={locale}
               testId="ks-locale-select"
               options={locales.map((l) => ({ value: l.code, label: l.label }))}
-              onChange={(code) => void setLocale(code)}
+              onChange={(code) => {
+                if (replay) location.assign(kitchenPath({ ...replay, locale: code }));
+                else void setLocale(code);
+              }}
             />
           </div>
         </header>
 
         <main className={styles.main}>
-          <TokenMatrixSection />
-          <PatternsAndBehaviorSection onRaiseToast={raiseToast} />
+          <TokenMatrixSection replay={replay?.sample === 'commands' ? replay : undefined} />
+          <PatternsAndBehaviorSection onRaiseToast={raiseToast} replay={replay} />
           <SharedKitSection />
           <IconDictionarySection />
           <FigureSwatchSection />
