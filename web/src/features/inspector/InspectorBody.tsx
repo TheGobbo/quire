@@ -938,7 +938,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
                 });
                 const pageLink = warningPageLink(warn);
                 const overrideNode = canTypeset ? overrideWarningNode(warn) : null;
-                const isOversizeWarn = warn.uiKind === 'oversize';
+                const canSplit = warn.uiKind === 'oversize' || (canTypeset && warn.code === 'spine_thick');
                 const isExcludedWarn = warn.uiKind === 'excluded' && selectedNodeId !== null;
                 const visibleActions = canTypeset
                   ? parsed.actions
@@ -970,7 +970,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
                         {t('assets.usageBodyFont')} · {volumeSettings.layout.font_family}
                       </span>
                     )}
-                    {(pageLink || overrideNode != null || visibleActions.length > 0 || isOversizeWarn || isExcludedWarn) && (
+                    {(pageLink || overrideNode != null || visibleActions.length > 0 || canSplit || isExcludedWarn) && (
                       <div className={styles.rowGuidedActions}>
                         {pageLink}
                         {overrideNode != null && (
@@ -982,13 +982,13 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
                             {t('inspector.tab.overrides')}
                           </QButton>
                         )}
-                        {isOversizeWarn && (
+                        {canSplit && (
                           <QButton
                             variant="secondary"
                             size="xs"
                             held={structuralBusy}
                             title={structuralBusy ? t('busy.splits') : undefined}
-                            onClick={() => openSplitEditor(oversizeInfo?.target)}
+                            onClick={() => openSplitEditor(warn.uiKind === 'oversize' ? oversizeInfo?.target : undefined)}
                           >
                             {t('structure.editSplits')}
                           </QButton>

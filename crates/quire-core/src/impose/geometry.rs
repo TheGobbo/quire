@@ -11,7 +11,7 @@ use crate::model::{
 use super::fold::{
     bifolium_creeps, bifolium_index, build_side_cells_from_layout, creep_step, primary_spine_fold_x,
 };
-use super::plan::{imposition_plan_structured_warnings, plan_signatures_for_spec};
+use super::plan::{imposition_plan_structured_warnings, plan_signatures_for_document};
 use super::{MM_TO_PT, PageSource, SewingLayout};
 
 // PDF generators round nominally equal boxes differently. Use the same
@@ -1165,19 +1165,13 @@ fn preview_with_source(
 
     let raw_pages = query.logical_pages;
     let mut structured_warnings = Vec::new();
-    let selected_pages = raw_pages.filter(|&total| total > 0).and_then(|total| {
-        super::preflight::preflight_selection(spec, total, &mut structured_warnings)
-    });
-
     let plan = match raw_pages {
         Some(total) if total > 0 => {
-            let plan =
-                plan_signatures_for_spec(selected_pages.as_ref().map_or(total, Vec::len), spec);
+            let plan = plan_signatures_for_document(total, spec);
             structured_warnings.extend(imposition_plan_structured_warnings(
                 total,
                 spec,
                 &plan,
-                selected_pages.as_deref(),
                 source.blank_pages,
             ));
             plan
@@ -1187,6 +1181,7 @@ fn preview_with_source(
             let pps = spec.format.pages_per_sheet();
             SignaturePlan {
                 logical_pages: 0,
+                source_page_indices: None,
                 padded_pages: fallback_sheets * pps,
                 blank_pages: fallback_sheets * pps,
                 pages_per_sheet: pps,
@@ -1225,11 +1220,7 @@ fn preview_with_source(
             content_start,
             plan.logical_pages,
         )?;
-        if let Some(ref sel) = selected_pages {
-            sel.get(logical_idx).map(|&idx| idx + 1)
-        } else {
-            Some(logical_idx + 1)
-        }
+        Some(plan.source_page_index(logical_idx) + 1)
     };
 
     let source_fn: Option<&dyn Fn(usize) -> Option<usize>> = raw_pages
@@ -1237,7 +1228,7 @@ fn preview_with_source(
         .map(|_| &resolve_source_page as _);
 
     let (summary, placement, mark_spec) =
-        super::preflight::print_preflight(spec, caliper, &plan, source, selected_pages.as_deref());
+        super::preflight::print_preflight(spec, caliper, &plan, source);
     structured_warnings.extend(placement);
     let side = |is_back| {
         sheet_geometry(

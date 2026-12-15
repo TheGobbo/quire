@@ -21,42 +21,13 @@ import {
 } from '@/ui';
 import studioStyles from '@/components/studio.module.css';
 import styles from './SignaturesMapDialog.module.css';
-import { buildSignatureRuns, type SignatureSlot } from '@/features/canvas/signatureRuns';
+import { buildSignatureRuns, signatureSlot, type SignatureRun } from '@/features/canvas/signatureRuns';
 import { revealCurrentSignature, useActiveSignature } from '@/features/canvas/useActiveSignature';
 import { gatheringMode, hasCustomSignatures } from '@/features/imposeOptions/imposeOptionsModel';
 import { printMode } from '@/features/printSummary';
-import {
-  encodeOutputSide,
-  type PageRefFormatter,
-  resolveSelectedPages,
-} from '@/features/canvas/spreadMath';
+import { encodeOutputSide } from '@/features/canvas/spreadMath';
 
 export { signatureOfSheet } from '@/features/canvas/signatureRuns';
-
-type SlotKind = 'flyleaf' | 'blank' | 'text';
-
-interface SigSlot {
-  kind: SlotKind;
-  tip: string;
-}
-
-interface SigRow {
-  sig: number;
-  sheets: number;
-  firstSheet: number;
-  pageLabel: string;
-  leftSlots: SigSlot[];
-  rightSlots: SigSlot[];
-}
-
-interface SlotLabels {
-  frontFlyleaf: string;
-  backFlyleaf: string;
-  blank: string;
-  blanksOnly: string;
-  page: (page: number) => string;
-  pageRef: PageRefFormatter;
-}
 
 const FORMAT_BADGE_KEY = {
   folio: 'impose.preview.formatFolio',
@@ -171,42 +142,31 @@ export function buildSignaturesMapSettingsSections(
   return [gatheringsSection, blanksSection];
 }
 
-function formatSlot(slot: SignatureSlot, labels: SlotLabels): SigSlot {
-  if (slot.kind === 'front_flyleaf') return { kind: 'flyleaf', tip: labels.frontFlyleaf };
-  if (slot.kind === 'back_flyleaf') return { kind: 'flyleaf', tip: labels.backFlyleaf };
-  if (slot.kind === 'text' && slot.sourcePage !== null) {
-    return { kind: 'text', tip: labels.page(slot.sourcePage) };
-  }
-  return { kind: 'blank', tip: labels.blank };
-}
+const SLOT_TIP = {
+  blank: 'sig.slotBlank',
+  front_flyleaf: 'sig.slotFrontFlyleaf',
+  back_flyleaf: 'sig.slotBackFlyleaf',
+} as const;
 
-function buildSigRows(plan: SignaturePlan, labels: SlotLabels, sourcePages?: number[]): SigRow[] {
-  return buildSignatureRuns(plan, {
-    sourcePages,
-    emptyLabel: labels.blanksOnly,
-    pageRef: labels.pageRef,
-  }).map((run) => ({
-    sig: run.sig,
-    sheets: run.sheets,
-    firstSheet: run.firstSheet,
-    pageLabel: run.rangeLabel,
-    leftSlots: run.leftSlots.map((slot) => formatSlot(slot, labels)),
-    rightSlots: run.rightSlots.map((slot) => formatSlot(slot, labels)),
-  }));
-}
-
-function slotClass(kind: SlotKind): string {
-  return `${styles.sigSq} ${
-    kind === 'flyleaf' ? styles.sigSqFlyleaf : kind === 'blank' ? styles.sigSqBlank : styles.sigSqText
-  }`;
-}
-
-function SlotHalf({ slots }: { slots: SigSlot[] }) {
+function SlotHalf({
+  plan,
+  start,
+  count,
+}: {
+  plan: SignaturePlan;
+  start: number;
+  count: number;
+}) {
+  const { t } = useI18n();
   return (
     <span className={styles.sigMapHalf}>
-      {slots.map((slot, i) => (
-        <span key={i} data-q-tip={slot.tip} className={slotClass(slot.kind)} />
-      ))}
+      {Array.from({ length: count }, (_, i) => {
+        const slot = signatureSlot(plan, start + i);
+        const kind = typeof slot === 'number' ? styles.sigSqText
+          : slot === 'blank' ? styles.sigSqBlank : styles.sigSqFlyleaf;
+        const tip = typeof slot === 'number' ? t('sig.slotPage', { page: slot }) : t(SLOT_TIP[slot]);
+        return <span key={i} data-q-tip={tip} className={`${styles.sigSq} ${kind}`} />;
+      })}
     </span>
   );
 }
@@ -273,28 +233,11 @@ export function SignaturesMapDialog() {
   const activeSig = useActiveSignature(plan);
   // An uncompiled EPUB volume's plan comes from the core page estimate.
   const isEstimated = !isPdfProject && !diagnostics && !imposedOutput;
-  // Resolve the range against the full volume. The plan counts only selected pages.
-  const totalSourcePages =
-    diagnostics?.total_pages ?? structure?.pdf_source?.page_count ?? activeVolEst?.estimated_pages ?? 0;
-  const pageRange = volumeSettings?.imposition?.page_range;
-  const sourcePages = useMemo(
-    () => (totalSourcePages > 0 ? resolveSelectedPages(pageRange, totalSourcePages) : undefined),
-    [pageRange, totalSourcePages],
-  );
-  const labels = useMemo<SlotLabels>(
-    () => ({
-      frontFlyleaf: t('sig.slotFrontFlyleaf'),
-      backFlyleaf: t('sig.slotBackFlyleaf'),
-      blank: t('sig.slotBlank'),
-      blanksOnly: t('sig.rowBlanksOnly'),
-      page: (page) => t('sig.slotPage', { page }),
-      pageRef: pageRefFormatter(t),
-    }),
-    [t],
-  );
   const sigRows = useMemo(
-    () => (plan ? buildSigRows(plan, labels, sourcePages) : []),
-    [plan, labels, sourcePages],
+    () => plan && signaturesDialogOpen
+      ? buildSignatureRuns(plan, { emptyLabel: t('sig.rowBlanksOnly'), pageRef: pageRefFormatter(t) })
+      : [],
+    [plan, signaturesDialogOpen, t],
   );
   const settingsSections = useMemo(() => buildSignaturesMapSettingsSections(t), [t]);
   const handleSettingsChange = useCallback(
@@ -326,7 +269,7 @@ export function SignaturesMapDialog() {
   const busy = impositionPending || compileState === 'imposing' || compileState === 'compiling';
   const flyleafPages = (plan.front_flyleaf_pages ?? 0) + (plan.back_flyleaf_pages ?? 0);
 
-  const jumpToSignature = async (row: SigRow) => {
+  const jumpToSignature = async (row: SignatureRun) => {
     setSignaturesDialogOpen(false, { returnToImposeOptions: false });
     if (canvasView !== 'imposed') switchCanvasView('imposed');
     let outputPages = imposedOutput?.outputPdfPages;
@@ -455,15 +398,15 @@ export function SignaturesMapDialog() {
                   >
                     {t('sig.badge', { sig: row.sig })}
                   </QBadge>
-                  <span className={styles.sigDialogPages}>{row.pageLabel}</span>
+                  <span className={styles.sigDialogPages}>{row.rangeLabel}</span>
                 </span>
                 <span className={styles.sigDialogPlan}>
                   <span
                     className={styles.sigMapStrip}
-                    style={{ '--half-slots': row.leftSlots.length } as CSSProperties}
+                    style={{ '--half-slots': row.pageCount / 2 } as CSSProperties}
                   >
-                    <SlotHalf slots={row.leftSlots} />
-                    <SlotHalf slots={row.rightSlots} />
+                    <SlotHalf plan={plan} start={row.pageOffset} count={row.pageCount / 2} />
+                    <SlotHalf plan={plan} start={row.pageOffset + row.pageCount / 2} count={row.pageCount / 2} />
                   </span>
                   <span className={styles.sigMapSheets}>{tp('sig.sheetCount', row.sheets)}</span>
                 </span>

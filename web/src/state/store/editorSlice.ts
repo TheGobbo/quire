@@ -29,7 +29,6 @@ import {
 } from '@/features/canvas/readingSync';
 import {
   encodeOutputSide,
-  resolveSelectedPages,
   sheetIndexForPage,
   sheetLocationForPage,
   spreadStart,
@@ -51,6 +50,7 @@ import {
   MEMORY_PROFILE_VIEW,
   STUDIO_READ_CHAPTER_OPTS,
   readChapterBlocks,
+  selectCurrentSheets,
   slugFile,
   structureSlicePatch,
 } from './helpers';
@@ -910,20 +910,19 @@ export function createEditorSlice(
       if (targetView === 'spread' && compiled && targetPage !== undefined) {
         set({ activeSpreadPage: targetPage });
       } else if (targetView === 'imposed') {
-        if (targetPage !== undefined && s.imposedOutput?.plan) {
+        const plan = selectCurrentSheets(s)?.plan;
+        if (targetPage !== undefined && plan) {
           const duplexMode = s.volumeSettings?.imposition.duplex_mode ?? 'duplex';
           const reverseBacks = s.volumeSettings?.imposition.reverse_manual_backs ?? true;
           const pageRange = s.volumeSettings?.imposition.page_range;
-          const plan = s.imposedOutput.plan;
           const outputSide = (page: number) => sheetIndexForPage(plan, page, duplexMode, reverseBacks);
           let logicalPage = targetPage;
-          if (pageRange?.trim()) {
-            const totalPages = s.diagnostics?.total_pages ?? plan.logical_pages;
-            const selected = resolveSelectedPages(pageRange, totalPages);
+          const selected = plan.source_page_indices;
+          if (selected) {
             // A later copy can print even when the first falls on an omitted side.
-            // Keep the first sheet as the fallback only if this pass omits every copy.
-            const printed = selected.findIndex((page, i) => page === targetPage && outputSide(i + 1) !== null);
-            logicalPage = (printed >= 0 ? printed : selected.indexOf(targetPage)) + 1;
+            const source = targetPage - 1;
+            const printed = selected.findIndex((index, i) => index === source && outputSide(i + 1) !== null);
+            logicalPage = (printed >= 0 ? printed : selected.indexOf(source)) + 1;
           }
           const loc = sheetLocationForPage(plan, logicalPage);
           const sheetIdx = outputSide(logicalPage);

@@ -242,6 +242,8 @@ export interface PendingTypography {
 
 export interface PendingImposition {
   delivery: 'staged' | 'released' | 'immediate';
+  /** The field owns its draft until accepted, including any validation message. */
+  onInvalid?: (message: string) => void;
   gen: number;
   patch: ImpositionPatch;
   snapshot: VolumeSettingsView | null;
@@ -663,7 +665,7 @@ export interface StudioActions {
     opts?: { recompileIfCompiled?: boolean; volumeId?: number },
   ) => Promise<boolean>;
   stageImposition: (patch: ImpositionPatch) => void;
-  updateImposition: (patch: ImpositionPatch) => Promise<boolean>;
+  updateImposition: (patch: ImpositionPatch, onInvalid?: (message: string) => void) => Promise<boolean>;
   compileActiveVolume: (opts?: { preservePage?: boolean }) => Promise<BookDiagnostics | null>;
   imposeActiveVolume: (download?: boolean) => Promise<ImposedOutput | null>;
   downloadSignaturePdf: (signatureIndex: number) => Promise<void>;

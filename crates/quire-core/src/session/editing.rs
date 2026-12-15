@@ -328,14 +328,18 @@ impl QuireSession {
                 )
             }
         };
-        let active_plan = compiled_signature_plan
-            .clone()
-            .unwrap_or_else(|| plan_signatures_for_document(page_basis, &vol.imposition));
+        let estimate;
+        let active_plan = if let Some(plan) = &compiled_signature_plan {
+            plan
+        } else {
+            estimate = plan_signatures_for_document(page_basis, &vol.imposition);
+            &estimate
+        };
         let (imposition_summary, structured_warnings) = book_print_preflight(
             page_basis,
             &vol.imposition,
             vol.paper_caliper_mm,
-            &active_plan,
+            active_plan,
             print_source,
         );
         let warnings = structured_warnings
@@ -356,7 +360,7 @@ impl QuireSession {
                 work,
                 vol,
                 &continued_containers,
-                &active_plan,
+                active_plan,
                 compiled.map(|c| &c.diagnostics),
                 est_positions.as_ref(),
                 page_basis,

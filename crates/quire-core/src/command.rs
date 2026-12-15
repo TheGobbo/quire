@@ -316,7 +316,7 @@ pub struct PreviewImpositionArgs {
     pub spec: ImpositionSpec,
     #[serde(default)]
     pub query: ImpositionPreviewQuery,
-    // Resolve measured page boxes or compiled blank pages inside the current session.
+    // Resolve page boxes and blanks from this book. Its paper thickness is the trial default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional))]
     #[cfg_attr(feature = "schemars", schemars(range(min = 1)))]
@@ -682,6 +682,10 @@ impl QuireSession {
         let id = require_positive_volume_id(volume_id)?;
         let project = self.project()?;
         let volume = project.volume(id).ok_or(SessionError::VolumeNotFound(id))?;
+        let query = ImpositionPreviewQuery {
+            caliper_mm: Some(args.query.caliper_mm.unwrap_or(volume.paper_caliper_mm)),
+            ..args.query.clone()
+        };
         use crate::impose::PageSource;
         let (total, source) = if let Some(pdf) = project.pdf_source() {
             (pdf.page_count, PageSource::for_pdf(pdf))
@@ -692,9 +696,9 @@ impl QuireSession {
             )
         } else {
             // An intervening edit may have invalidated the compile.
-            return preview_imposition(&args.spec, &args.query).map_err(SessionError::InvalidInput);
+            return preview_imposition(&args.spec, &query).map_err(SessionError::InvalidInput);
         };
-        crate::impose::preview_imposition_for_source(&args.spec, &args.query, total, source)
+        crate::impose::preview_imposition_for_source(&args.spec, &query, total, source)
             .map_err(SessionError::InvalidInput)
     }
 

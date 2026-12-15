@@ -18,9 +18,7 @@ use crate::pdf::{
 use super::fold::{SheetSide, order_sides_for_output, planned_sides};
 use super::geometry::{MarkLine, SourceFit, compute_sheet_marks_mm};
 use super::placement::PlacementGrid;
-use super::plan::{
-    imposition_plan_structured_warnings, parse_page_range, plan_signatures_for_spec,
-};
+use super::plan::{checked_signature_plan, imposition_plan_structured_warnings};
 use super::preflight::{
     PageSource, PlacementChecks, PrintGuides, creep_limit_warning, print_guides,
 };
@@ -42,22 +40,26 @@ pub struct ImposedResult {
     pub structured_warnings: Vec<StructuredWarning>,
 }
 
+fn ensure_pages_visible(warnings: &[StructuredWarning]) -> Result<(), SessionError> {
+    for warning in warnings {
+        if !warning.hidden_page_signatures().is_empty() {
+            let location = warning
+                .page
+                .map_or_else(String::new, |p| format!("Page {p}. "));
+            return Err(SessionError::Rejected {
+                reason: crate::error::ErrorReason::PageHidden,
+                message: format!("{location}{}", warning.message),
+            });
+        }
+    }
+    Ok(())
+}
+
 impl ImposedResult {
     /// The sheet preview is still useful for diagnosis. A final file must
     /// contain every selected source rectangle on the requested print pass.
     pub fn ensure_pages_visible(&self) -> Result<(), SessionError> {
-        for warning in &self.structured_warnings {
-            if !warning.hidden_page_signatures().is_empty() {
-                let location = warning
-                    .page
-                    .map_or_else(String::new, |p| format!("Page {p}. "));
-                return Err(SessionError::Rejected {
-                    reason: crate::error::ErrorReason::PageHidden,
-                    message: format!("{location}{}", warning.message),
-                });
-            }
-        }
-        Ok(())
+        ensure_pages_visible(&self.structured_warnings)
     }
 
     pub(crate) fn push_structured_warning(&mut self, warning: StructuredWarning) {
@@ -407,20 +409,8 @@ pub(crate) fn check_impose_signature_index(
     spec: &ImpositionSpec,
     signature_index: Option<usize>,
 ) -> Result<(), SessionError> {
-    let logical_pages = match spec.page_range.as_deref().map(str::trim) {
-        Some(raw) if !raw.is_empty() => {
-            let selected = parse_page_range(raw, total_pages)
-                .map_err(|e| SessionError::Impose(ImposeError::InvalidOption(e)))?;
-            if selected.is_empty() {
-                return Err(SessionError::Impose(ImposeError::InvalidOption(
-                    "page_range selected 0 pages".into(),
-                )));
-            }
-            selected.len()
-        }
-        _ => total_pages,
-    };
-    let plan = plan_signatures_for_spec(logical_pages, spec);
+    let plan = checked_signature_plan(total_pages, spec)
+        .map_err(|warning| ImposeError::InvalidOption(warning.message))?;
     let num_sigs = plan.sheets_per_sig.len().max(1);
     validate_signature_index_range(num_sigs, signature_index).map_err(SessionError::OutOfRange)
 }
@@ -431,7 +421,6 @@ pub(crate) struct ImpositionJob<'a> {
     source: PageSource<'a>,
     spec: &'a ImpositionSpec,
     paper_caliper_mm: f64,
-    selected_indices: Vec<usize>,
     plan: SignaturePlan,
     plan_warnings: Vec<StructuredWarning>,
     guides: PrintGuides<'a>,
@@ -448,29 +437,16 @@ impl<'a> ImpositionJob<'a> {
 
         let all_source_page_ids = &loaded.all_source_page_ids;
         let total_pages = all_source_page_ids.len();
-        let range = spec
-            .page_range
-            .as_deref()
-            .filter(|raw| !raw.trim().is_empty());
-        let selected_indices = match range {
-            Some(raw) => parse_page_range(raw, total_pages).map_err(ImposeError::InvalidOption)?,
-            None => (0..total_pages).collect(),
-        };
-        if selected_indices.is_empty() {
+        let plan = checked_signature_plan(total_pages, spec)
+            .map_err(|warning| ImposeError::InvalidOption(warning.message))?;
+        if plan.logical_pages == 0 {
             return Err(ImposeError::InvalidOption(
                 "page_range selected 0 pages".into(),
             ));
         }
 
-        let logical_pages = selected_indices.len();
-        let plan = plan_signatures_for_spec(logical_pages, spec);
-        let plan_warnings = imposition_plan_structured_warnings(
-            total_pages,
-            spec,
-            &plan,
-            range.map(|_| selected_indices.as_slice()),
-            &loaded.blank_pages,
-        );
+        let plan_warnings =
+            imposition_plan_structured_warnings(total_pages, spec, &plan, &loaded.blank_pages);
         let source = PageSource {
             nominal: loaded
                 .dominant_page_size_pt
@@ -480,20 +456,12 @@ impl<'a> ImpositionJob<'a> {
             sizes: &loaded.page_sizes_mm,
             blank_pages: &loaded.blank_pages,
         };
-        let guides = print_guides(
-            spec,
-            paper_caliper_mm,
-            &plan,
-            source,
-            Some(&selected_indices),
-            None,
-        );
+        let guides = print_guides(spec, paper_caliper_mm, &plan, source, None);
         Ok(Self {
             loaded,
             source,
             spec,
             paper_caliper_mm,
-            selected_indices,
             plan,
             plan_warnings,
             guides,
@@ -504,22 +472,51 @@ impl<'a> ImpositionJob<'a> {
         self.plan.sheets_per_sig.len().max(1)
     }
 
-    pub(crate) fn plan_warnings(&self) -> &[StructuredWarning] {
-        &self.plan_warnings
-    }
-
-    /// The ZIP collects the whole job's plan warnings once, separately
-    /// from each signature's individual placement and scale checks.
-    pub(crate) fn render_zip_member(&self, signature: usize) -> Result<ImposedResult, ImposeError> {
-        impose_pdf_impl(self, None, Some(signature), Vec::new())
+    /// A ZIP has one paper choice, cut and binding. Accumulate placement findings
+    /// while streaming its members so a good fit in one cannot hide a poor fit in another.
+    pub(crate) fn render_signatures(
+        &self,
+        mut write: impl FnMut(usize, Vec<u8>, Vec<StructuredWarning>) -> Result<(), SessionError>,
+    ) -> Result<Vec<StructuredWarning>, SessionError> {
+        let mut checks = PlacementChecks::new(&self.plan, self.paper_caliper_mm, self.source);
+        for signature in 1..=self.signature_count() {
+            let sheets = render_sheets(self, None, Some(signature), &mut checks)?;
+            if checks.has_hidden_pages() {
+                ensure_pages_visible(&checks.warnings())?;
+            }
+            write(signature, sheets.pdf_bytes, sheets.page_warnings)?;
+        }
+        Ok(self.delivery_warnings(None, &checks))
     }
 
     fn render(
-        &self,
+        self,
         owned_doc: Option<Document>,
         signature_index: Option<usize>,
     ) -> Result<ImposedResult, ImposeError> {
-        let warnings = self
+        let mut checks = PlacementChecks::new(&self.plan, self.paper_caliper_mm, self.source);
+        let sheets = render_sheets(&self, owned_doc, signature_index, &mut checks)?;
+        let mut structured_warnings = self.delivery_warnings(signature_index, &checks);
+        structured_warnings.extend(sheets.page_warnings);
+        Ok(ImposedResult {
+            pdf_bytes: sheets.pdf_bytes,
+            plan: self.plan,
+            output_pdf_pages: sheets.output_pdf_pages,
+            scale_factor: checks.scale(),
+            warnings: structured_warnings
+                .iter()
+                .map(|w| w.message.clone())
+                .collect(),
+            structured_warnings,
+        })
+    }
+
+    fn delivery_warnings(
+        &self,
+        signature_index: Option<usize>,
+        checks: &PlacementChecks,
+    ) -> Vec<StructuredWarning> {
+        let mut warnings: Vec<_> = self
             .plan_warnings
             .iter()
             .filter_map(|warning| {
@@ -545,21 +542,58 @@ impl<'a> ImpositionJob<'a> {
                 }
             })
             .collect();
-        impose_pdf_impl(self, owned_doc, signature_index, warnings)
+        if let Some(turn) = checks.orientation_warning(self.spec) {
+            // The sheet setting changes every signature. A reprint must not
+            // recommend a turn that would shrink a different part of the book.
+            let safe = signature_index.is_none() || self.source.sizes.is_empty() || {
+                let mut full = PlacementChecks::new(&self.plan, self.paper_caliper_mm, self.source);
+                print_guides(
+                    self.spec,
+                    self.paper_caliper_mm,
+                    &self.plan,
+                    self.source,
+                    Some(&mut full),
+                );
+                full.orientation_warning(self.spec).is_some()
+            };
+            if safe {
+                warnings.push(turn);
+            }
+        }
+        warnings.extend(self.guides.warning.clone());
+        warnings.extend(mark_warnings(
+            &self.guides.spec,
+            self.source.nominal,
+            false,
+            self.signature_count(),
+        ));
+        warnings.extend(checks.warnings());
+        warnings.extend(creep_limit_warning(
+            self.spec,
+            self.paper_caliper_mm,
+            self.plan.sheets_per_sig.iter().copied().max().unwrap_or(1),
+        ));
+        warnings.extend(checks.scaling_warning(self.spec, true));
+        warnings
     }
 }
 
-fn impose_pdf_impl(
+struct RenderedSheets {
+    pdf_bytes: Vec<u8>,
+    output_pdf_pages: usize,
+    page_warnings: Vec<StructuredWarning>,
+}
+
+fn render_sheets(
     job: &ImpositionJob<'_>,
     owned_doc: Option<Document>,
     signature_index: Option<usize>,
-    mut structured_warnings: Vec<StructuredWarning>,
-) -> Result<ImposedResult, ImposeError> {
+    checks: &mut PlacementChecks,
+) -> Result<RenderedSheets, ImposeError> {
     let loaded = job.loaded;
     let spec = job.spec;
     let paper_caliper_mm = job.paper_caliper_mm;
     let all_source_page_ids = &loaded.all_source_page_ids;
-    let selected_indices = &job.selected_indices;
     let plan = &job.plan;
     let num_sigs = job.signature_count();
     validate_signature_index_range(num_sigs, signature_index)
@@ -579,23 +613,22 @@ fn impose_pdf_impl(
 
     // 1. Convert each unique referenced source /Page into a Form XObject in-place (preserving shared font/image refs).
     // When exporting a single signature, only convert the source pages that actually appear on its sheets.
-    let referenced_src_indices: Vec<usize> = if signature_index.is_some()
+    let referenced_src_indices: Vec<usize> = if plan.source_page_indices.is_some()
+        || signature_index.is_some()
         || !spec.duplex_mode.prints_side(true)
         || !spec.duplex_mode.prints_side(false)
     {
         let mut needed = BTreeSet::new();
         for side in &sides {
             for cell in &side.cells {
-                if let Some(logical_idx) = cell.page
-                    && let Some(&src_idx) = selected_indices.get(logical_idx)
-                {
-                    needed.insert(src_idx);
+                if let Some(logical_idx) = cell.page {
+                    needed.insert(plan.source_page_index(logical_idx));
                 }
             }
         }
         needed.into_iter().collect()
     } else {
-        selected_indices.clone()
+        (0..plan.logical_pages).collect()
     };
 
     let mut doc = if let Some(owned) = owned_doc {
@@ -651,7 +684,6 @@ fn impose_pdf_impl(
     let grid = PlacementGrid::new(spec, paper_caliper_mm, max_sheets_in_sig);
     let cell_w = grid.cell_w * MM_TO_PT;
     let cell_h = grid.cell_h * MM_TO_PT;
-    let mut checks = PlacementChecks::default();
 
     // 2. Create fresh root /Pages tree and attach new output sheet sides.
     let pages_root_id = doc.new_object_id();
@@ -699,7 +731,7 @@ fn impose_pdf_impl(
             let Some(logical_idx) = cell.page else {
                 continue;
             };
-            let src_idx = selected_indices[logical_idx];
+            let src_idx = plan.source_page_index(logical_idx);
             let f = &forms_by_source[&src_idx];
 
             // Keep /PL and /PR names for Folio (preserves clean readability and test compatibility).
@@ -819,35 +851,10 @@ fn impose_pdf_impl(
     });
     doc.save_to(&mut out)?;
 
-    let final_scale = checks.scale();
-    structured_warnings.extend(checks.orientation_warning(spec));
-    structured_warnings.extend(job.guides.warning.clone());
-    structured_warnings.extend(mark_warnings(
-        &job.guides.spec,
-        reference_mm,
-        false,
-        num_sigs,
-    ));
-    structured_warnings.extend(checks.warnings());
-    structured_warnings.extend(creep_limit_warning(
-        spec,
-        paper_caliper_mm,
-        max_sheets_in_sig,
-    ));
-    structured_warnings.extend(checks.scaling_warning(spec, true));
-    structured_warnings.extend(page_warnings);
-    let warnings = structured_warnings
-        .iter()
-        .map(|w| w.message.clone())
-        .collect();
-
-    Ok(ImposedResult {
+    Ok(RenderedSheets {
         pdf_bytes: out,
-        plan: plan.clone(),
         output_pdf_pages: new_page_ids.len(),
-        scale_factor: final_scale,
-        warnings,
-        structured_warnings,
+        page_warnings,
     })
 }
 

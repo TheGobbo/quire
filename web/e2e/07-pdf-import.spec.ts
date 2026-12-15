@@ -343,10 +343,16 @@ test.describe('Direct PDF Import & Imposition Workflow (Dual Runtime)', () => {
       .evaluate((el) => getComputedStyle(el).cursor);
     expect(disabledCursor).toBe('not-allowed');
 
-    // Applying page_range 17-32 updates sidebar signature labels & Spread view jump target.
+    // Reject repeated open ranges that overflow the selection budget. The corrected
+    // signed bounds must use the engine's source order in the sidebar and spread.
     await page.getByTestId('ribbon-impose-options').click();
-    await page.getByTestId('input-page-range').fill('17-32');
-    await page.getByTestId('input-page-range').press('Enter');
+    const range = page.getByTestId('input-page-range');
+    await range.fill('1-,'.repeat(400) + '1-');
+    await range.press('Enter');
+    await expect(page.getByTestId('page-range-error')).toContainText('limit');
+    await range.fill('+17-+32');
+    await range.press('Enter');
+    await expect(page.getByTestId('page-range-error')).toHaveCount(0);
     await page.getByTestId('impose-options-dialog').getByRole('button', { name: 'Close' }).click();
     await expect(page.getByTestId('pdf-sig-jump-1')).toContainText('pp. 17–32');
     await page.getByTestId('view-mode-spread').click();
@@ -380,6 +386,53 @@ test.describe('Direct PDF Import & Imposition Workflow (Dual Runtime)', () => {
     await expect(studio).toHaveAttribute('data-quire-source-kind', 'epub');
     await expect(page.getByTestId('typeset-craft-dialog')).toBeHidden();
     await expect(page.getByTestId('ribbon-tab-typeset')).toBeEnabled();
+  });
+
+  test('a retyped range shares its pending reply while a changed range gets its own', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== 'local-native', 'Holds real MCP replies until after the next edit');
+    const id = (key: string) => page.getByTestId(key);
+    await page.goto('/studio');
+    await importPdfFromWelcome(page, 'book.pdf', SAMPLE_PDF_16, 'The Typeset Monograph');
+    await expect(id('imposed-sheet-stage')).toBeVisible();
+    await id('ribbon-impose-options').click();
+    const input = id('input-page-range');
+    const writes: string[] = [];
+    let hold = Promise.resolve();
+    await page.route('**/mcp', async (route) => {
+      const { params } = route.request().postDataJSON();
+      if (params?.name !== 'set_imposition') return route.continue();
+      const reply = await route.fetch();
+      writes.push(params.arguments.patch.page_range);
+      await hold;
+      await route.fulfill({ response: reply });
+    });
+    const retype = async (range: string, next = range) => {
+      let release!: () => void;
+      hold = new Promise<void>((resolve) => { release = resolve; });
+      const count = writes.length;
+      try {
+        await input.fill(range);
+        await input.press('Enter');
+        await expect.poll(() => writes.length).toBe(count + 1);
+        await input.fill('1-');
+        await input.fill(next);
+        await input.press('Enter');
+        await input.press('Enter');
+      } finally {
+        release();
+      }
+    };
+    await retype('1-21');
+    await expect(id('page-range-error')).toContainText('exceeds');
+    await retype('7-8');
+    await expect(id('impose-options-warnings')).toContainText('2 of 16');
+    await expect(id('impose-options-warnings')).not.toContainText('estimates until the book is typeset');
+    await expect(id('page-range-error')).toHaveCount(0);
+    await retype('1-4', '7-8');
+    await id('impose-options-close').click();
+    await expect(id('impose-options-dialog')).toBeHidden();
+    await expect(id('pdf-sig-jump-1')).toContainText('7–8');
+    expect(writes).toEqual(['1-21', '7-8', '1-4', '7-8']);
   });
 
   test('source rotation is off for an EPUB and says why on hover', async ({

@@ -21,6 +21,8 @@ export interface BlurCommitOptions<TScope = void> {
   isScopeCurrent?: (scope: TScope) => boolean;
   /** Reads a localized error message when `save` returns `false`. */
   readError?: () => string | null;
+  /** Keeps a dialog's synchronous dirty guard in step with field errors. */
+  onInvalidChange?: (invalid: boolean) => void;
 }
 
 /**
@@ -31,15 +33,16 @@ export interface BlurCommitOptions<TScope = void> {
  */
 export function useBlurCommitField<TScope = void>(
   committedValue: string,
-  save: (value: string, scope: TScope) => Promise<boolean>,
+  save: (value: string, scope: TScope, onInvalid: (message: string) => void) => Promise<boolean>,
   fallbackError: string,
   options: BlurCommitOptions<TScope> = {},
 ): BlurCommitField {
   const opts = options;
   const [draft, setDraftState] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setErrorState] = useState<string | null>(null);
   const draftRef = useRef<string | null>(null);
   const inFlightRef = useRef<{ val: string; promise: Promise<boolean> } | null>(null);
+  const saveSeq = useRef(0);
   const committedRef = useRef(committedValue);
   const saveRef = useRef(save);
   const fallbackErrorRef = useRef(fallbackError);
@@ -51,23 +54,32 @@ export function useBlurCommitField<TScope = void>(
     optsRef.current = opts;
   });
 
+  const setError = useCallback((message: string | null) => {
+    setErrorState(message);
+    optsRef.current.onInvalidChange?.(message !== null);
+  }, []);
+
   const setDraft = useCallback((value: string) => {
     draftRef.current = value;
     setDraftState(value);
     setError(null);
-  }, []);
+  }, [setError]);
 
   const cancel = useCallback(() => {
+    saveSeq.current++;
+    inFlightRef.current = null;
     draftRef.current = null;
     setDraftState(null);
     setError(null);
-  }, []);
+  }, [setError]);
 
   const commit = useCallback(async (): Promise<boolean> => {
     const val = draftRef.current;
     if (val === null) return true;
     if (inFlightRef.current?.val === val) return inFlightRef.current.promise;
-    if (val === committedRef.current) {
+    // Returning to the saved text during a different write still needs a write
+    // of its own, or the first reply would replace the user's correction.
+    if (val === committedRef.current && !inFlightRef.current) {
       draftRef.current = null;
       setDraftState(null);
       setError(null);
@@ -81,28 +93,31 @@ export function useBlurCommitField<TScope = void>(
     const scope = optsRef.current.captureScope
       ? optsRef.current.captureScope()
       : (undefined as TScope);
+    const seq = ++saveSeq.current;
     const run = (async (): Promise<boolean> => {
+      let reason: string | null = null;
       let ok: boolean;
       try {
-        ok = await saveRef.current(val, scope);
+        ok = await saveRef.current(val, scope, (message) => { reason = message; });
       } finally {
-        if (inFlightRef.current?.val === val) inFlightRef.current = null;
+        if (saveSeq.current === seq) inFlightRef.current = null;
       }
       if (optsRef.current.isScopeCurrent && !optsRef.current.isScopeCurrent(scope)) return true;
+      // Unchanged submissions share this reply. A newer save, a reset or a
+      // still-edited draft must never inherit its error or be closed by it.
+      if (seq !== saveSeq.current || draftRef.current !== val) return draftRef.current === null;
       if (ok) {
-        if (draftRef.current === val) {
-          draftRef.current = null;
-          setDraftState(null);
-        }
+        draftRef.current = null;
+        setDraftState(null);
         setError(null);
         return true;
       }
-      setError(optsRef.current.readError?.() || fallbackErrorRef.current);
+      setError(reason || optsRef.current.readError?.() || fallbackErrorRef.current);
       return false;
     })();
     inFlightRef.current = { val, promise: run };
     return run;
-  }, []);
+  }, [setError]);
 
   return { draft, error, setDraft, commit, cancel };
 }

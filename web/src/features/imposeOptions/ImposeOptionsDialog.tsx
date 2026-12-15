@@ -38,7 +38,6 @@ import {
   PRESET_STANDARD_SHEETS,
   resolveSigPreset,
   type SigPresetId,
-  validatePageRangeDraft,
   viewForImposeLink,
 } from './imposeOptionsModel';
 import { type CreepView, renderImposeOptionsPreview } from './ImposePreview';
@@ -215,42 +214,24 @@ export function ImposeOptionsDialog() {
   const customSigsField = useBlurCommitField(
     imp?.custom_signatures?.join(', ') ?? '',
     // `validate` has already refused a malformed draft before `save` runs.
-    async (raw, scope) => {
+    async (raw) => {
       if (!bounds) return false;
       const { list } = parseCustomSigDraft(raw, bounds.sheets_per_signature, t);
-      const ok = await updateImposition({ custom_signatures: list });
-      // A reply for another book or volume must not mark this dialog dirty.
-      if (studioCommitOpts.isScopeCurrent(scope)) setCustomSigsInvalid(!ok);
-      return ok;
+      return updateImposition({ custom_signatures: list });
     },
     fallbackFieldError,
     {
       ...studioCommitOpts,
-      validate: (raw) => {
-        const err = customSigsError(raw);
-        setCustomSigsInvalid(Boolean(err));
-        return err;
-      },
+      validate: customSigsError,
+      onInvalidChange: setCustomSigsInvalid,
     },
   );
 
   const pageRangeField = useBlurCommitField(
     imp?.page_range ?? '',
-    async (raw, scope) => {
-      const { normalized } = validatePageRangeDraft(raw, compiledTotalPages, t);
-      const ok = await updateImposition({ page_range: normalized });
-      if (studioCommitOpts.isScopeCurrent(scope)) setPageRangeInvalid(!ok);
-      return ok;
-    },
+    (raw, _scope, onInvalid) => updateImposition({ page_range: raw }, onInvalid),
     fallbackFieldError,
-    {
-      ...studioCommitOpts,
-      validate: (raw) => {
-        const err = validatePageRangeDraft(raw, compiledTotalPages, t).error;
-        setPageRangeInvalid(Boolean(err));
-        return err;
-      },
-    },
+    { ...studioCommitOpts, onInvalidChange: setPageRangeInvalid },
   );
 
   // The field objects are new each render; their callbacks are stable, so the effect below runs
@@ -260,9 +241,7 @@ export function ImposeOptionsDialog() {
   const cancelPendingTextDrafts = useCallback(() => {
     cancelCustomSigs();
     cancelPageRange();
-    setCustomSigsInvalid(false);
-    setPageRangeInvalid(false);
-  }, [cancelCustomSigs, cancelPageRange, setCustomSigsInvalid, setPageRangeInvalid]);
+  }, [cancelCustomSigs, cancelPageRange]);
 
   // Clear pending text drafts whenever the user switches to a different volume.
   useEffect(() => {
@@ -489,6 +468,9 @@ export function ImposeOptionsDialog() {
   };
 
   const cut = planWarnings.find((w) => w.detail?.kind === 'mixed_size_marks_suppressed');
+  const estimatedRange = compiledTotalPages === null && planWarnings.some(
+    (w) => w.code === 'page_range_applied' || w.code === 'page_range_invalid',
+  );
   const sections = buildImposeOptionsSections({
     bounds: effectiveBounds,
     summary,
@@ -513,10 +495,6 @@ export function ImposeOptionsDialog() {
     onCaliperChange: handleCaliperChange,
     onCustomSigsDraftChange: (next) => {
       setCustomSigsInvalid(Boolean(customSigsError(next)));
-    },
-    onPageRangeDraftChange: (next) => {
-      const err = validatePageRangeDraft(next, compiledTotalPages, t).error;
-      setPageRangeInvalid(Boolean(err));
     },
     onOpenSignaturesMap: handleOpenSignaturesMap,
   });
@@ -559,6 +537,7 @@ export function ImposeOptionsDialog() {
       sideNotice={
         planWarnings.length > 0 ? (
           <div role="status" className={styles.warningsBanner} data-testid="impose-options-warnings">
+            {estimatedRange && <span>{t('bookOpt.previewEstimatedTip')}</span>}
             {planWarnings.map((w, idx) => (
               <span key={idx}>{formatStructuredWarningAtPage(w, i18n)}</span>
             ))}

@@ -39,11 +39,10 @@ pub use plan::{
     effective_logical_pages, parse_page_range, plan_signatures, plan_signatures_for_document,
     plan_signatures_for_spec, sheet_size_slug,
 };
-pub(crate) use plan::{
-    imposition_plan_structured_warnings, parse_page_range_structured, reset_book_selection,
-};
+pub(crate) use plan::{imposition_plan_structured_warnings, reset_book_selection};
 pub(crate) use preflight::{
     PageSource, book_print_preflight, book_print_warnings, locate_text_warnings, mark_warnings,
+    recommended_gutter_mm,
 };
 pub use render::{
     ImposedResult, impose_folio_pdf, impose_loaded_pdf_with_options, impose_pdf_with_options,
@@ -109,7 +108,7 @@ mod tests {
             (&format!("1-{}", cap + 1), cap, OutOfBounds, Some(cap)),
             (&format!("1-,{}", cap + 2), cap + 1, TooManyPages, Some(cap)),
         ] {
-            let err = parse_page_range_structured(raw, total).unwrap_err();
+            let err = plan::parse_page_range_structured(raw, total).unwrap_err();
             assert!(
                 matches!(
                     err.detail,

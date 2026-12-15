@@ -5,7 +5,7 @@ use crate::diagnostics::{
 };
 use crate::error::RangeUnit;
 use crate::error::{ErrorReason, SessionError};
-use crate::impose::{ImpositionSpec, parse_page_range, plan_signatures_for_document};
+use crate::impose::{ImpositionSpec, plan::checked_page_range, plan_signatures_for_document};
 use crate::model::bounds::{BOUNDS, IntBound, MAX_PAGE_SUBTITLE_CHARS, MAX_PAGE_TITLE_CHARS};
 use crate::model::{
     AddedPagePosition, AssetId, Block, CreepMode, DropCapStyle, NodeId, PageArtworkFraming,
@@ -821,6 +821,7 @@ impl QuireSession {
                 if let Some(v) = patch.back_flyleaves {
                     next_imp.back_flyleaves = v;
                 }
+                let check_range = patch.page_range.is_some() || compiled_total_pages.is_some();
                 if let Some(v) = patch.page_range {
                     next_imp.page_range = v.and_then(|s| {
                         let t = s.trim().to_string();
@@ -839,11 +840,10 @@ impl QuireSession {
                     next_caliper = v;
                 }
 
-                next_imp.validate().map_err(SessionError::from)?;
-                if let (Some(raw_range), Some(total_pages)) =
-                    (next_imp.page_range.as_deref(), compiled_total_pages)
+                if let Some(segments) = next_imp.validate_and_parse_range()?
+                    && check_range
                 {
-                    parse_page_range(raw_range, total_pages).map_err(SessionError::InvalidInput)?;
+                    checked_page_range(&segments, compiled_total_pages)?;
                 }
 
                 let is_pdf = project.is_pdf();

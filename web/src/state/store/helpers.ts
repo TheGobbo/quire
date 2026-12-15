@@ -1001,7 +1001,7 @@ export function impositionStateDiffers(a: VolumeSettingsView, b: VolumeSettingsV
   return pick(a) !== pick(b);
 }
 
-/** Caliper only changes the spine estimate, never the imposed PDF. */
+/** A paper thickness change also moves the pages when automatic creep is active. */
 export function isCaliperOnlyPatch(patch: ImpositionPatch): boolean {
   const keys = (Object.keys(patch) as Array<keyof ImpositionPatch>).filter(
     (k) => patch[k] !== undefined,

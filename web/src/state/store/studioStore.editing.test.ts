@@ -1013,6 +1013,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
 
     const settings = makeTestVolumeSettings();
     settings.imposition.page_range = '9-16';
+    const plan = { ...BASE_SIGNATURE_PLAN, source_page_indices: [8, 9, 10, 11, 12, 13, 14, 15] };
     store.setState({
       canvasView: 'imposed',
       ribbonTab: 'impose',
@@ -1023,7 +1024,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
         total_pages: 16,
         blank_verso_pages: [],
         estimated_spine_mm: 0.5,
-        signature_plan: BASE_SIGNATURE_PLAN,
+        signature_plan: plan,
         chapters: [
           {
             node_id: 1,
@@ -1054,7 +1055,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
         pdfBytes: new Uint8Array([0x25, 0x50, 0x44, 0x46]),
         warnings: [],
         outputPdfPages: 4,
-        plan: BASE_SIGNATURE_PLAN,
+        plan,
       },
     });
 
@@ -1071,27 +1072,28 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     // Source p. 11 occurs twice. The two-sheet folio places logical pages 1 and 3 on
     // fronts, 2 and 4 on backs. When neither copy prints, show the first sheet's other side.
     const output = store.getState().imposedOutput!;
-    for (const [mode, reverse, range, expected, omitted] of [
-      ['fronts_only', false, '9,11,11,12-16', 1, false],
-      ['backs_only', false, '11,9,10,11,12-15', 1, false],
-      ['backs_only', true, '11,9,10,11,12-15', 0, false],
-      ['manual_duplex', true, '9,11,11,12-16', 3, false],
-      ['duplex', false, '9,11,11,12-16', 1, false],
-      ['fronts_only', false, '9,11,10,11,12-15', 0, true],
-      ['backs_only', true, '11,9,11,10,12-15', 1, true],
+    for (const [mode, reverse, pages, expected, omitted] of [
+      ['fronts_only', false, [9, 11, 11, 12, 13, 14, 15, 16], 1, false],
+      ['backs_only', false, [11, 9, 10, 11, 12, 13, 14, 15], 1, false],
+      ['backs_only', true, [11, 9, 10, 11, 12, 13, 14, 15], 0, false],
+      ['manual_duplex', true, [9, 11, 11, 12, 13, 14, 15, 16], 3, false],
+      ['duplex', false, [9, 11, 11, 12, 13, 14, 15, 16], 1, false],
+      ['fronts_only', false, [9, 11, 10, 11, 12, 13, 14, 15], 0, true],
+      ['backs_only', true, [11, 9, 11, 10, 12, 13, 14, 15], 1, true],
     ] as const) {
       store.setState({
         volumeSettings: {
           ...settings,
           imposition: {
             ...settings.imposition,
-            page_range: range,
+            page_range: pages.map((page) => `+${page}`).join(','),
             duplex_mode: mode,
             reverse_manual_backs: reverse,
           },
         },
         imposedOutput: {
           ...output,
+          plan: { ...BASE_SIGNATURE_PLAN, source_page_indices: pages.map((page) => page - 1) },
           outputPdfPages: mode === 'duplex' || mode === 'manual_duplex' ? 4 : 2,
         },
         activeSheetIndex: expected === 0 ? 1 : 0,

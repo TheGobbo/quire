@@ -3,7 +3,7 @@ import { Book, Check, ChevronRight, EyeOff, FileText, FolderTree, Layers, X } fr
 import { lazy, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { NodeSummary, StructureReport, VolumeEstimate } from '@/client/types';
 import { buildSignatureRuns } from '@/features/canvas/signatureRuns';
-import { encodeOutputSide, resolveSelectedPages } from '@/features/canvas/spreadMath';
+import { encodeOutputSide } from '@/features/canvas/spreadMath';
 import { revealCurrentSignature, useActiveSignature } from '@/features/canvas/useActiveSignature';
 import { pageRefFormatter, useI18n } from '@/i18n';
 import {
@@ -374,17 +374,13 @@ export function LeftPane({ onRequestClose }: { onRequestClose?: () => void } = {
     structure?.volumes[0]?.estimated_signature_plan ??
     null;
   const activeSig = useActiveSignature(isPdfProject ? pdfSigPlan : null);
-  const pageRange = volumeSettings?.imposition.page_range;
-  const pageCount = structure?.pdf_source?.page_count;
   const sigItems = useMemo(() => {
-    if (!pdfSigPlan?.logical_pages || !pageCount) return [];
+    if (!isPdfProject || !pdfSigPlan?.logical_pages) return [];
     return buildSignatureRuns(pdfSigPlan, {
-      sourcePages: resolveSelectedPages(pageRange, pageCount),
       emptyLabel: pdfSigPlan.blank_pages ? t('sig.rowBlanksOnly') : t('pane.pdfSigFlyleaves'),
       pageRef: pageRefFormatter(t),
-      clampToSourcePages: true,
     });
-  }, [pdfSigPlan, pageCount, pageRange, t]);
+  }, [isPdfProject, pdfSigPlan, t]);
 
   if (isPdfProject && structure?.pdf_source) {
     const info = structure.pdf_source;

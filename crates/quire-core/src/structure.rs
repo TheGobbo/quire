@@ -3128,7 +3128,7 @@ fn estimate_volume_from_table(
 
     let mut structured_warnings = Vec::new();
     if spine_mm > crate::policy::SPINE_THICKNESS_WARNING_MM {
-        structured_warnings.push(StructuredWarning::spine_thick(
+        structured_warnings.push(StructuredWarning::printed_spine_thick(
             spine_mm,
             crate::policy::SPINE_THICKNESS_WARNING_MM,
             false,
@@ -3556,7 +3556,7 @@ pub fn summarize_volumes_with_scale(project: &Project, scale: f64) -> Vec<Volume
                 let mut warnings = Vec::new();
                 let mut structured_warnings = Vec::new();
                 if spine_mm > crate::policy::SPINE_THICKNESS_WARNING_MM {
-                    let sw = StructuredWarning::spine_thick(
+                    let sw = StructuredWarning::printed_spine_thick(
                         spine_mm,
                         crate::policy::SPINE_THICKNESS_WARNING_MM,
                         true,
@@ -3617,7 +3617,7 @@ pub fn summarize_volumes_with_scale(project: &Project, scale: f64) -> Vec<Volume
                     let mut warnings = Vec::new();
                     let mut structured_warnings = Vec::new();
                     if spine_mm > crate::policy::SPINE_THICKNESS_WARNING_MM {
-                        let sw = StructuredWarning::spine_thick(
+                        let sw = StructuredWarning::printed_spine_thick(
                             spine_mm,
                             crate::policy::SPINE_THICKNESS_WARNING_MM,
                             false,

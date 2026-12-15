@@ -346,6 +346,7 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     await openOptionsSection(page, 'signatures', 'impose-options-dialog');
     await id('input-page-range').fill('7-8, 3, 5-6');
     await id('input-page-range').press('Enter');
+    await expect(id('impose-options-warnings')).toContainText('estimates until the book is typeset');
     await id('impose-options-dialog').getByRole('button', { name: 'Close' }).click();
 
     await id('ribbon-tab-edit').click();
