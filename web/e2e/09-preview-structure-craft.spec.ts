@@ -260,3 +260,34 @@ test.describe('Sliding Preview, Exclusion, Keep-with-Next, Auto-Split & Red Path
     await page.getByTestId('settings-dialog').getByRole('button', { name: 'Close' }).click();
   });
 });
+
+test('Inspector links leave an excluded preview and open the printed chapter without changing exclusions', async ({ page }) => {
+  const id = (name: string) => page.getByTestId(name);
+  const studio = await openStudio(page);
+  await id('input-import-file').setInputFiles({
+    name: 'indices.md',
+    mimeType: 'text/markdown',
+    buffer: Buffer.from([
+      '# Opening', 'Front text.',
+      '# Appendix', 'Keep this outside the book.',
+      '# Index A', 'Apples, 3', 'Apricots, 5', 'Avocados, 8',
+      '# Index B', 'Birds, 19', 'Boats, 21', 'Buildings, 22',
+    ].join('\n\n')),
+  });
+  await id('toggle-exclude-2').press('Enter');
+  await expect(id('excluded-badge-2')).toBeVisible();
+  await expect(studio).toHaveAttribute('data-quire-busy', '');
+  await id('ribbon-compile-book').click();
+  await expect(id('spread-toolbar')).toBeVisible();
+  await id('status-warnings').click();
+  for (const [index, chapter] of [3, 4].entries()) {
+    await id('tree-node-2').click();
+    await expect(id('excluded-chapter-banner')).toBeVisible();
+    const jump = id('inspector-warning-page').nth(index);
+    const target = Number((await jump.innerText()).match(/\d+/)?.[0]);
+    await jump.press('Enter');
+    await expect(id(`spread-page-${target}`)).toBeVisible();
+    await expect(id(`tree-node-${chapter}`)).toHaveAttribute('aria-selected', 'true');
+    await expect(id('excluded-badge-2')).toBeVisible();
+  }
+});

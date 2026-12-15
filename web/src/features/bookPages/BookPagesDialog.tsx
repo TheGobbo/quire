@@ -75,8 +75,7 @@ export function BookPagesDialog() {
     setPageDesignTarget,
     retargetPageDesign,
     setBookOptionsOpen,
-    setActiveSpreadPage,
-    switchCanvasView,
+    jumpToSpreadPage,
     updateTypography,
     updateNode,
     registerCraftAsset,
@@ -94,8 +93,7 @@ export function BookPagesDialog() {
     setPageDesignTarget: s.setPageDesignTarget,
     retargetPageDesign: s.retargetPageDesign,
     setBookOptionsOpen: s.setBookOptionsOpen,
-    setActiveSpreadPage: s.setActiveSpreadPage,
-    switchCanvasView: s.switchCanvasView,
+    jumpToSpreadPage: s.jumpToSpreadPage,
     updateTypography: s.updateTypography,
     updateNode: s.updateNode,
     registerCraftAsset: s.registerCraftAsset,
@@ -533,9 +531,8 @@ export function BookPagesDialog() {
     const ok = await flushBeforeClose();
     if (!ok) return;
     dismiss({ skipReturnToBookOptions: true });
-    switchCanvasView('spread', { syncPosition: false });
-    setActiveSpreadPage(activeEntry.page);
-  }, [canShowInSpread, activeEntry, flushBeforeClose, dismiss, switchCanvasView, setActiveSpreadPage]);
+    jumpToSpreadPage(activeEntry.page);
+  }, [canShowInSpread, activeEntry, flushBeforeClose, dismiss, jumpToSpreadPage]);
 
   const confirmRemove = useCallback(async () => {
     if (!pendingRemove || !(await saveFraming())) return;

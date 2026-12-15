@@ -818,7 +818,10 @@ describe('a pick made while earlier work is pending keeps what the screen shows'
 });
 
 /** Callers that update the selection synchronously before any await, so no pick can come between. */
-const SYNCHRONOUS = ['projectLifecycleSlice.ts:resetWorkspaceState'];
+const SYNCHRONOUS = [
+  'editorSlice.ts:jumpToSpreadPage',
+  'projectLifecycleSlice.ts:resetWorkspaceState',
+];
 
 const SELECTION_FIELDS = new Set([
   'selectedNodeId',

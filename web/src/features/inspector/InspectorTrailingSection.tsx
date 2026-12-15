@@ -52,9 +52,8 @@ export function InspectorTrailingSection({
 }: InspectorTrailingSectionProps) {
   const i18n = useI18n();
   const { t, tp, formatNumber } = i18n;
-  const { setActiveSpreadPage, switchCanvasView, selectNode } = useStudioShallow((s) => ({
-    setActiveSpreadPage: s.setActiveSpreadPage,
-    switchCanvasView: s.switchCanvasView,
+  const { jumpToSpreadPage, selectNode } = useStudioShallow((s) => ({
+    jumpToSpreadPage: s.jumpToSpreadPage,
     selectNode: s.selectNode,
   }));
 
@@ -245,8 +244,7 @@ export function InspectorTrailingSection({
                     data-testid={`trailing-page-${item.node_id}`}
                     data-q-tip={t('images.showInSpread')}
                     onClick={() => {
-                      setActiveSpreadPage(item.page);
-                      switchCanvasView('spread', { syncPosition: false });
+                      jumpToSpreadPage(item.page);
                       onPeek?.(
                         items.map((s) => ({ kind: 'spread', page: s.page })),
                         idx,
