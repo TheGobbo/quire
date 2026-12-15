@@ -322,6 +322,45 @@ async function expectSoloPageFramedWhileZooming(page: Page, stageId: string, pag
 }
 
 test.describe('Tutorial on the real engine, fitted spreads, command palette & UX polish', () => {
+  test('the main landmark follows the book and engine progress uses its visible label', async ({ page }, testInfo) => {
+    if (testInfo.project.name === 'browser-wasm') {
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      await page.route(/\/quire_wasm_bg[^/]*\.wasm$/, async (route) => {
+        await held;
+        await route.continue();
+      }, { times: 1 });
+      try {
+        await page.goto('/studio');
+        const progress = page.getByTestId('boot-progress');
+        await expect(progress).toBeVisible();
+        const label = await progress.innerText();
+        expect(label).toBeTruthy();
+        await expect(progress.getByRole('progressbar')).toHaveAccessibleName(label);
+      } finally {
+        release();
+      }
+    } else {
+      await page.goto('/studio');
+    }
+
+    const main = page.getByRole('main');
+    await expect(main.getByTestId('welcome-import-file')).toBeVisible();
+    await page.getByTestId('input-import-file').setInputFiles({
+      name: 'workshop.epub',
+      mimeType: 'application/epub+zip',
+      buffer: SAMPLE_EPUB,
+    });
+    await expect(main.getByTestId('preview-svg-page-1')).toBeVisible();
+    await expect(main).toHaveCount(1);
+    const status = page.getByTestId('status-bar');
+    await expect(status).toHaveRole('status');
+    await expect(status).toHaveAttribute('aria-live', 'polite');
+    await page.getByTestId('btn-close-book-home').click();
+    await expect(main.getByTestId('welcome-import-file')).toBeVisible();
+    await expect(main).toHaveCount(1);
+  });
+
   test('the tutorial walks the sample book to a print-ready PDF: the ring hops control to control, rows tick in order, each completed step opens the next, and Escape never ends it', async ({
     page,
   }, testInfo) => {

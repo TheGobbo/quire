@@ -1229,6 +1229,7 @@ function StudioShell({ onStudioOpen }: { onStudioOpen?: () => void }) {
                     <div
                       className={styles.bootProgressTrack}
                       role="progressbar"
+                      aria-label={label}
                       aria-valuemin={0}
                       aria-valuemax={100}
                       aria-valuenow={pct}
@@ -1252,7 +1253,7 @@ function StudioShell({ onStudioOpen }: { onStudioOpen?: () => void }) {
           <>
             <Ribbon />
 
-            <div className={styles.workspaceRow}>
+            <main className={styles.workspaceRow}>
               <WorkspaceBody
                 hasStructure
                 leftPaneOpen={leftPaneOpen}
@@ -1265,7 +1266,7 @@ function StudioShell({ onStudioOpen }: { onStudioOpen?: () => void }) {
                   <TutorialRail />
                 </LazySlot>
               )}
-            </div>
+            </main>
 
             {tutorialStep !== null && (
               <LazySlot resetKey={tutorialStep} onError={handleTutorialChunkError}>
