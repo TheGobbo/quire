@@ -622,13 +622,15 @@ describe('humanizeError', () => {
     const text = formatStructuredWarning(hidden, tr);
     expect(formatStructuredWarningAtPage(hidden, tr)).toBe(`${tr.t('canvas.pageNum', { page: 17 })} · ${text}`);
     expect(formatStructuredWarningAtPage({ ...hidden, page: null }, tr)).toBe(text);
-    for (const kind of [
-      'source_pdf_form_appearance', 'source_pdf_unflattened_annotations',
-      'source_pdf_recovered_streams', 'source_pdf_undecodable_streams',
+    for (const detail of [
+      { kind: 'source_pdf_form_appearance', page: 17, count: 1 },
+      { kind: 'source_pdf_unflattened_annotations', page: 17, count: 1 },
+      { kind: 'source_pdf_recovered_streams', page: 17, count: 1 },
+      { kind: 'source_pdf_undecodable_streams', page: 17, count: 1 },
+      { kind: 'source_pdf_unknown_filter', page: 17 },
     ] as const) {
       const warning: StructuredWarning = {
-        code: 'general', message: 'raw', informational: false, page: 17,
-        detail: { kind, page: 17, count: 1 },
+        code: 'general', message: 'raw', informational: false, page: 17, detail,
       };
       expect(formatStructuredWarningAtPage(warning, tr).match(/17/g)).toHaveLength(1);
     }
@@ -760,6 +762,7 @@ describe('humanizeError', () => {
       { kind: 'source_pdf_form_appearance', page: 3, count: 2 },
       { kind: 'source_pdf_unflattened_annotations', page: 3, count: 1 },
       { kind: 'source_pdf_unflattened_annotations', page: 3, count: 2 },
+      { kind: 'source_pdf_unknown_filter', page: 4 },
       { kind: 'source_pdf_recovered_streams', page: 4, count: 2 },
       { kind: 'source_pdf_undecodable_streams', page: 4, count: 1 },
       { kind: 'source_pdf_undecodable_streams', page: 4, count: 3 },

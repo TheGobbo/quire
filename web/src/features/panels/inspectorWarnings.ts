@@ -448,11 +448,13 @@ export function collectEngineWarnings(
   );
   const { printReport } = sources;
   const reviewed = printReport?.warnings.map((w) => ({ ...w, printTarget: printReport.target })) ?? [];
+  const isSourcePageWarning = (warning: InspectorWarning) =>
+    warning.code === 'source_pdf_damaged' || warning.detail?.kind === 'source_pdf_unknown_filter';
   const keepPrediction = (warning: InspectorWarning) => {
     // Import and compile describe the complete PDF. The rendered file knows
     // which source pages reached this range, signature or duplex pass.
     if (sources.output === 'imposed' && (sources.prepared || sources.imposedOutput)
-      && warning.code === 'source_pdf_damaged') return false;
+      && isSourcePageWarning(warning)) return false;
     return sources.prepared
       ? !isSheetImpositionOnlyWarning(warning)
       : !(imposedScaleWarn && warning.code === 'pages_scaled_down');
@@ -460,7 +462,7 @@ export function collectEngineWarnings(
   const rawWarnings: InspectorWarning[] = [
     ...(sources.extra ?? []),
     // Keep the selected source links above the first page of a long import report.
-    ...reviewed.filter((w) => w.code === 'source_pdf_damaged'),
+    ...reviewed.filter(isSourcePageWarning),
     // Once available, print diagnostics describe the selected PDF pages, even for a uniform subset.
     ...structureImportWarnings.filter((w) => !sources.diagnostics || w.code !== 'mixed_page_sizes'),
     ...structureWarnings,
@@ -469,7 +471,7 @@ export function collectEngineWarnings(
     ...imposedWarnings,
     // A reprint can name a different page than the book's worst case. Retain
     // its source link, but let duplicate findings keep their book-wide label.
-    ...reviewed.filter((w) => w.code !== 'source_pdf_damaged'),
+    ...reviewed.filter((w) => !isSourcePageWarning(w)),
   ];
   const seen = new Set<string>();
   return rawWarnings.filter((w) => {

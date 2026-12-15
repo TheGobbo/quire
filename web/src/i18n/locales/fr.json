@@ -1865,6 +1865,7 @@
   "warn.sourcePdfFormAppearance.other": "À la page {page}, {count} champs risquent de rester vides ou d’afficher d’anciennes valeurs à l’impression. Vérifiez et aplatissez le formulaire dans le PDF d’origine, puis rouvrez-le.",
   "warn.sourcePdfUnflattenedAnnotations.one": "Il manque {count} annotation imprimable à la page {page}. Aplatissez les annotations du PDF source et réessayez.",
   "warn.sourcePdfUnflattenedAnnotations.other": "Il manque {count} annotations imprimables à la page {page}. Aplatissez les annotations du PDF source et réessayez.",
+  "warn.sourcePdfUnknownFilter": "Quire n’a pas pu vérifier la page {page} du PDF source. Contrôlez-la avant d’imprimer.",
   "warn.sourcePdfRecoveredStreams": "Quire a récupéré du contenu à la page {page} du PDF source malgré une erreur de somme de contrôle. Vérifiez la page avant d’imprimer.",
   "warn.sourcePdfUndecodableStreams.one": "Quire n’a pas pu décoder {count} flux de contenu à la page {page} du PDF source. La feuille peut être incomplète. Exportez puis importez à nouveau le PDF.",
   "warn.sourcePdfUndecodableStreams.other": "Quire n’a pas pu décoder {count} flux de contenu à la page {page} du PDF source. La feuille peut être incomplète. Exportez puis importez à nouveau le PDF.",

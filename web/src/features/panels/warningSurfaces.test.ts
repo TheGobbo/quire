@@ -241,15 +241,19 @@ describe('warning surfaces', () => {
       code: 'source_pdf_damaged', page, message: 'Source damage', informational: false,
       detail: { kind: 'source_pdf_damaged', page },
     });
-    const all = [pageWarning(3), pageWarning(7)];
+    const unverified: StructuredWarning = {
+      code: 'general', page: 6, message: 'Unknown filter', informational: false,
+      detail: { kind: 'source_pdf_unknown_filter', page: 6 },
+    };
+    const all = [pageWarning(3), pageWarning(7), unverified];
     const diagnostics = { warnings: [], structured_warnings: all };
-    for (const selected of [[], [all[1]], all]) {
+    for (const selected of [[], [all[1]], [all[2]], all]) {
       const imposedOutput = { warnings: [], structured_warnings: selected };
       const sources = { diagnostics, volumeSettings: diagnostics, imposedOutput };
       expect(collectEngineWarnings(sources, defaultTranslator)).toEqual(all);
       expect(exportPreflightEngineWarnings('reading', sources, defaultTranslator)).toEqual(all);
       expect(exportPreflightEngineWarnings('imposed', sources, defaultTranslator)).toEqual(selected);
-      for (const printed of [[], [all[0]], [all[1]]]) {
+      for (const printed of [[], [all[0]], [all[1]], [all[2]]]) {
         const file = { bytes: new Uint8Array(), structured_warnings: printed };
         for (const delivery of [
           { type: 'signature', signatureIndex: 1, file },
@@ -266,6 +270,10 @@ describe('warning surfaces', () => {
       code: 'source_pdf_damaged', page: i + 1, message: 'Damaged page', informational: false,
       detail: { kind: 'source_pdf_damaged', page: i + 1 },
     }));
+    warnings[284] = {
+      code: 'general', page: 285, message: 'Unknown filter', informational: false,
+      detail: { kind: 'source_pdf_unknown_filter', page: 285 },
+    };
     const diagnostics = { warnings: [], structured_warnings: warnings };
     const pages = [warnings[296], warnings[284]];
     for (const target of [19, 'zip'] as const) {

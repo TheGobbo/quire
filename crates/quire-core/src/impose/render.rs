@@ -636,7 +636,7 @@ fn render_sheets(
     for src_idx in referenced_src_indices {
         if let std::collections::btree_map::Entry::Vacant(e) = forms_by_source.entry(src_idx) {
             let page_id = all_source_page_ids[src_idx];
-            page_warnings.extend(loaded.page_damage.get(&(src_idx + 1)).cloned());
+            page_warnings.extend(loaded.page_warning(&doc, page_id, src_idx + 1));
             e.insert(page_to_form_xobject(
                 &mut doc,
                 page_id,

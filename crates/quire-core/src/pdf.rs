@@ -648,6 +648,7 @@ pub struct LoadedPdf {
     /// Empty pages known from the original typeset frames, before imposition padding.
     pub(crate) blank_pages: Vec<usize>,
     pub(crate) page_damage: BTreeMap<usize, StructuredWarning>,
+    preserved: contents::PreservedStreams,
     pub(crate) document_damage: Vec<StructuredWarning>,
     pub(crate) source_objects: SourceObjects,
     pub(crate) raw_len: usize,
@@ -675,6 +676,18 @@ impl LoadedPdf {
         }
     }
 
+    pub(crate) fn page_warning(
+        &self,
+        doc: &Document,
+        id: ObjectId,
+        number: usize,
+    ) -> Option<StructuredWarning> {
+        self.page_damage
+            .get(&number)
+            .cloned()
+            .or_else(|| self.preserved.warning(doc, id, number))
+    }
+
     pub fn page_count(&self) -> usize {
         self.all_source_page_ids.len()
     }
@@ -683,6 +696,14 @@ impl LoadedPdf {
 /// Loads, decrypts, and sanitizes a PDF once so callers (such as batch signature ZIP export)
 /// can impose multiple signatures without re-parsing the full source PDF `N` times.
 pub fn load_pdf_for_imposition(source_pdf: &[u8]) -> Result<LoadedPdf, ImposeError> {
+    let mut loaded = prepare_pdf_for_imposition(source_pdf)?;
+    loaded.preserved = contents::PreservedStreams::new(&loaded.doc, &loaded.all_source_page_ids);
+    Ok(loaded)
+}
+
+/// Quire's own typeset pages need the same geometry and pruning, without a
+/// second pass over the streams Quire just encoded.
+pub(crate) fn prepare_pdf_for_imposition(source_pdf: &[u8]) -> Result<LoadedPdf, ImposeError> {
     let mut doc = load_and_decrypt_pdf(source_pdf)?;
     let page_map: BTreeMap<u32, ObjectId> = doc.get_pages();
     if page_map.is_empty() {
@@ -721,6 +742,7 @@ pub fn load_pdf_for_imposition(source_pdf: &[u8]) -> Result<LoadedPdf, ImposeErr
         facing_margins_mm: None,
         blank_pages: Vec::new(),
         page_damage: contents.damage,
+        preserved: contents::PreservedStreams::default(),
         document_damage: pdf_tail_warning(source_pdf).into_iter().collect(),
         source_objects,
         raw_len: source_pdf.len(),
@@ -799,10 +821,8 @@ pub(crate) fn extract_pdf_pages_with_warnings(
             "pages_1based must contain at least one page".into(),
         ));
     }
-    warnings.extend(loaded.document_damage);
-    let mut doc = loaded.doc;
-    let all_page_ids = loaded.all_source_page_ids;
-    let total = all_page_ids.len();
+    warnings.extend(loaded.document_damage.iter().cloned());
+    let total = loaded.page_count();
 
     let mut seen = HashSet::with_capacity(pages_1based.len());
     let mut kept_ids = Vec::with_capacity(pages_1based.len());
@@ -817,10 +837,12 @@ pub(crate) fn extract_pdf_pages_with_warnings(
                 "duplicate page {p} in pages_1based"
             )));
         }
-        warnings.extend(loaded.page_damage.get(&p).cloned());
-        kept_ids.push(all_page_ids[p - 1]);
+        let id = loaded.all_source_page_ids[p - 1];
+        warnings.extend(loaded.page_warning(&loaded.doc, id, p));
+        kept_ids.push(id);
     }
 
+    let mut doc = loaded.doc;
     let pages_root_id = doc.new_object_id();
     for (&pid, &number) in kept_ids.iter().zip(pages_1based) {
         let resources = page_resources(&mut doc, pid)?;

@@ -348,3 +348,80 @@ fn a_flate_member_never_leaves_an_open_token_in_the_next_stream() -> lopdf::Resu
     }
     Ok(())
 }
+
+#[test]
+fn single_stream_checks_keep_bytes_and_follow_selected_source_pages() -> lopdf::Result<()> {
+    let mut doc = document()?;
+    let pages = doc.get_pages();
+    let name = doc.add_object(Object::from("FlateDecode"));
+    let alias = doc.add_object(vec![Object::Reference(name)]);
+    let null = doc.add_object(Object::Null);
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
+    encoder.write_all(b"BT /F1 12 Tf 36 72 Td (Check this page) Tj ET")?;
+    let data = encoder.finish()?;
+    let mut bad_checksum = data.clone();
+    *bad_checksum.last_mut().unwrap() ^= 0xff;
+    let truncated = data[..data.len() - 2].to_vec();
+    let repeated = doc.add_object(Stream::new(
+        dictionary! { "Filter" => alias },
+        bad_checksum.clone(),
+    ));
+    for (page, filter, bytes) in [
+        (1, Object::Array(vec![]), vec![]),
+        (2, Object::Reference(null), vec![]),
+        (3, Object::Reference(name), data),
+        (4, Object::from("CCITTFaxDecode"), vec![]),
+        (6, Object::Array(vec![name.into(), 42.into()]), vec![]),
+        (7, Object::from("ExtensionDecode"), vec![]),
+        (8, Object::Reference(name), truncated.clone()),
+    ] {
+        let stream = doc.add_object(Stream::new(dictionary! { "Filter" => filter }, bytes));
+        doc.get_dictionary_mut(pages[&page])?
+            .set("Contents", stream);
+    }
+    let array = doc.add_object(vec![Object::Reference(repeated)]);
+    doc.get_dictionary_mut(pages[&5])?.set("Contents", array);
+    let bytes = save(&mut doc)?;
+    assert!(inspect_pdf(&bytes, None).unwrap().warnings.is_empty());
+    let spec = ImpositionSpec {
+        sheets_per_signature: 1,
+        ..Default::default()
+    };
+    for order in [[Some(1), Some(2), None], [None, Some(2), Some(1)]] {
+        let loaded = load_pdf_for_imposition(&bytes).unwrap();
+        for signature in order {
+            let imposed = impose_loaded_pdf_with_options(&loaded, &spec, 0.1, signature).unwrap();
+            let mut affected = Vec::new();
+            for warning in &imposed.structured_warnings {
+                match warning.detail {
+                    Some(WarningDetail::SourcePdfDamaged {
+                        page: Some(page), ..
+                    }) => {
+                        assert_eq!(warning.page, Some(page));
+                        affected.push((page, true));
+                    }
+                    Some(WarningDetail::SourcePdfUnknownFilter { page }) => {
+                        assert_eq!(warning.page, Some(page));
+                        assert!(!warning.is_informational());
+                        assert!(!warning.message.contains("ExtensionDecode"));
+                        affected.push((page, false));
+                    }
+                    _ => {}
+                }
+            }
+            if signature == Some(1) {
+                assert!(affected.is_empty());
+            } else {
+                assert_eq!(affected, [(5, true), (6, true), (7, false), (8, true)]);
+                let printed = Document::load_mem(&imposed.pdf_bytes)?;
+                for original in [&bad_checksum, &truncated] {
+                    assert_eq!(
+                        forms(&printed).filter(|s| &s.content == original).count(),
+                        1
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
