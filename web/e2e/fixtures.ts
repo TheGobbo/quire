@@ -497,6 +497,30 @@ export function buildPageTreePdf(): Buffer {
   ]);
 }
 
+/** Each compressed stream advances one slot, so replaying it leaves a separate mark. */
+export function buildContentReferencesPdf(): Buffer {
+  const mark = (color: string) => {
+    const data = deflateSync(`${color} rg 24 128 32 32 re f 1 0 0 1 80 0 cm\n`).toString('latin1');
+    return `<< /Length ${data.length} /Filter /FlateDecode >>\nstream\n${data}\nendstream`;
+  };
+  const page = (contents: string) => `<< /Type /Page /Parent 2 0 R /Contents ${contents} >>`;
+  return assemblePdf([
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R 5 0 R 6 0 R 7 0 R] /Count 4 /MediaBox [0 0 240 288] /Resources << >> >>',
+    page('11 0 R'),
+    '<< /Title (Repeated marks) >>',
+    page('[8 0 R 9 0 R 8 0 R]'),
+    page('[11 0 R 9 0 R 11 0 R]'),
+    page('13 0 R'),
+    mark('1 0 0'),
+    mark('0 0 1'),
+    '8 0 R',
+    '10 0 R',
+    '[9 0 R 11 0 R 10 0 R]',
+    '12 0 R',
+  ]);
+}
+
 /** Three lines of black type with no embedded fonts: Japanese, Symbol and Zapf Dingbats. */
 export function buildFontProofPdf(): Buffer {
   const text = Buffer.from('日本語の本と印刷', 'utf16le').swap16().toString('hex');

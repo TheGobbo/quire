@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { expect, test, type Page } from './test';
-import { buildFontProofPdf, buildPageTreePdf, buildSampleEpub, buildSamplePdf, extractZipEntries } from './fixtures';
+import { buildContentReferencesPdf, buildFontProofPdf, buildPageTreePdf, buildSampleEpub, buildSamplePdf, extractZipEntries } from './fixtures';
 import { importPdfFromWelcome, openOptionsSection, readDownloadBuffer } from './helpers';
 
 const SAMPLE_EPUB = buildSampleEpub({
@@ -103,6 +103,24 @@ test.describe('Direct PDF Import & Imposition Workflow (Dual Runtime)', () => {
     await id('ribbon-export-archive').click();
     const entries = extractZipEntries(await readDownloadBuffer(await download));
     expect(entries.find((entry) => entry.name === 'source.pdf')?.data).toEqual(source);
+  });
+
+  test('PDF spreads resolve stream and array references in order, including repeats', async ({ page }) => {
+    await page.goto('/studio');
+    await importPdfFromWelcome(page, 'marks.pdf', buildContentReferencesPdf(), 'Repeated marks');
+    await page.getByTestId('view-mode-spread').click();
+    const red = [255, 0, 0, 255], blue = [0, 0, 255, 255], blank = [255, 255, 255, 255];
+    const check = (number: number, colors: number[][]) =>
+      expect.poll(() => page.getByTestId(`spread-page-${number}`).locator('canvas').first().evaluate((canvas) => {
+        const ctx = canvas.getContext('2d')!;
+        return [1, 3, 5].map((x) => [...ctx.getImageData(canvas.width * x / 6, canvas.height / 2, 1, 1).data]);
+      })).toEqual(colors);
+    await check(1, [red, blank, blank]);
+    await page.getByTestId('btn-next-spread').click();
+    await check(2, [red, blue, red]);
+    await check(3, [red, blue, red]);
+    await page.getByTestId('btn-next-spread').click();
+    await check(4, [blue, red, red]);
   });
 
   test('both PDF proofs paint Japanese text, math and dingbats in black', async ({ page }) => {
