@@ -1094,13 +1094,20 @@ impl StructuredWarning {
     }
 
     pub(crate) fn creep_clips_page(loss_mm: f64, hidden_signatures: Vec<usize>) -> Self {
-        let loss_mm = round2(loss_mm);
+        let rounded = round2(loss_mm);
+        // Four decimals keep losses above the 0.001 pt edge tolerance visible in mm.
+        let (loss_mm, shown) = if rounded == 0.0 {
+            let small = (loss_mm * 10_000.0).round() / 10_000.0;
+            (small, small.to_string())
+        } else {
+            (rounded, format!("{rounded:.2}"))
+        };
         Self::new(
             WarningCode::CreepClipsPage,
             if !hidden_signatures.is_empty() {
                 "Creep hides an entire page. Reduce creep or use a larger sheet.".into()
             } else {
-                format!("Creep cuts {loss_mm:.2} mm from a page at the fold. Check the gutter.")
+                format!("Creep cuts {shown} mm from a page at the fold. Check the gutter.")
             },
             Some(WarningDetail::CreepClipsPage {
                 loss_mm,

@@ -128,6 +128,85 @@ fn the_archive_combines_clipped_axes_and_keeps_the_same_page_when_backs_reverse(
 }
 
 #[test]
+fn small_fold_losses_follow_the_occupied_page_and_printed_signature() {
+    use super::CreepMode::{Auto, Manual};
+    use super::PagePositioning::{Centered, SpineAligned};
+
+    let mut session = QuireSession::new();
+    session
+        .import_pdf(Some("edges.pdf"), synthetic_pdf(12, 140., 185.))
+        .unwrap();
+    // A centred 140 mm page on landscape A4 has 4.25 mm of spare paper at the fold.
+    for (position, mode, creep, dx, expected) in [
+        (SpineAligned, Manual, 0., 9., None),
+        (SpineAligned, Manual, 0.0003, 0., None),
+        (SpineAligned, Manual, 0.0004, 0., Some("0.0004")),
+        (SpineAligned, Manual, 0.004, 0., Some("0.004")),
+        (SpineAligned, Manual, 0.005, 0., Some("0.01")),
+        (SpineAligned, Manual, 0.4999, 0., Some("0.50")),
+        (SpineAligned, Manual, 0.5, -9., Some("0.50")),
+        (SpineAligned, Manual, 2., 0., Some("2.00")),
+        (SpineAligned, Auto, 0., 0., Some("0.11")),
+        (Centered, Manual, 4.25, 0., None),
+        (Centered, Manual, 4.251, 0., Some("0.001")),
+        (Centered, Manual, 4.75, 0., Some("0.50")),
+    ] {
+        let settings = session
+            .set_imposition(
+                1,
+                ImpositionPatch {
+                    custom_signatures: Some(Some(vec![1, 2])),
+                    page_positioning: Some(position),
+                    creep_mode: Some(mode),
+                    creep_mm: Some(creep),
+                    paper_caliper_mm: Some(0.105),
+                    back_offset_x_mm: Some(dx),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let check = |warnings: &[StructuredWarning], loss: Option<&str>| {
+            let mut clipped = warnings
+                .iter()
+                .filter(|w| w.code == WarningCode::CreepClipsPage);
+            let warning = clipped.next();
+            assert_eq!(warning.and_then(|w| w.page), loss.map(|_| 7));
+            assert_eq!(
+                warning.and_then(|w| w.detail.as_ref()),
+                loss.map(|mm| WarningDetail::CreepClipsPage {
+                    loss_mm: mm.parse().unwrap(),
+                    hidden_signatures: Vec::new(),
+                })
+                .as_ref()
+            );
+            if let (Some(w), Some(mm)) = (warning, loss) {
+                assert!(!w.is_informational() && w.message.contains(&format!("{mm} mm")));
+            }
+            assert!(clipped.next().is_none());
+            assert_eq!(
+                warnings
+                    .iter()
+                    .any(|w| w.code == WarningCode::BackPageClipped),
+                dx != 0.
+            );
+        };
+        let preview = super::selected_geometry::preview(
+            &mut session,
+            &settings.imposition,
+            Default::default(),
+        );
+        check(&settings.structured_warnings, expected);
+        check(&preview.structured_warnings, expected);
+        check(&whole_job(&mut session), expected);
+        for (signature, loss) in [(1, None), (2, expected)] {
+            let member = session.impose_volume_signature(1, Some(signature)).unwrap();
+            member.ensure_pages_visible().unwrap();
+            check(&member.structured_warnings, loss);
+        }
+    }
+}
+
+#[test]
 fn the_archive_reports_the_largest_creep_loss_once_with_a_stable_tie_break() {
     let mut session = QuireSession::new();
     session

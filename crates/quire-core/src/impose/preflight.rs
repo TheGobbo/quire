@@ -378,8 +378,8 @@ pub(crate) fn recommended_gutter_mm(spine_mm: f64) -> f64 {
     (spine_mm * 0.35 + 4.0).max(8.0)
 }
 
-// A PDF has no declared gutter. Allow ordinary creep, but flag loss larger
-// than the same 2 mm reserve we keep inside a known typeset gutter.
+// Only typeset pages have a known gutter. With an imported PDF the
+// fold can remove artwork even when the clipped strip is narrow.
 const GUTTER_RESERVE_MM: f64 = 2.0;
 // Endpoints within one thousandth of a PDF point are indistinguishable at
 // the precision used for the content stream and media box.
@@ -529,7 +529,7 @@ impl PlacementChecks {
             }
             let unsafe_gutter = match margin {
                 Some(m) => creep + GUTTER_RESERVE_MM >= m - EDGE_EPSILON,
-                None => lost > GUTTER_RESERVE_MM + EDGE_EPSILON,
+                None => lost > EDGE_EPSILON,
             };
             if (hidden || unsafe_gutter)
                 && self.gutter.as_ref().is_none_or(|old| {
