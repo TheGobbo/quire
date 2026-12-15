@@ -380,7 +380,6 @@ pub(crate) fn analyze_document_with_sources(
     let mut starts: HashMap<NodeId, PagedPosition> = HashMap::new();
     let mut ends: HashMap<NodeId, PagedPosition> = HashMap::new();
     let mut order: Vec<NodeId> = Vec::new();
-    let mut chapter_start_pages = std::collections::HashSet::new();
     let mut special_pages: Vec<SpecialPageMarker> = Vec::new();
     let mut decorations = PrintedDecorations::default();
     let mut image_first_page: HashMap<AssetId, usize> = HashMap::new();
@@ -401,7 +400,6 @@ pub(crate) fn analyze_document_with_sources(
                     if !starts.contains_key(&node_id) {
                         order.push(node_id);
                     }
-                    chapter_start_pages.insert(pos.page.get());
                     starts.insert(node_id, pos);
                 }
             }
@@ -620,13 +618,14 @@ pub(crate) fn analyze_document_with_sources(
         }
         collect_heading_texts(&node.blocks, &mut heading_texts);
     }
-    let mut widows_and_orphans = detect_widows_and_orphans_from_summaries(
+    let widows_and_orphans = detect_widows_and_orphans_from_summaries(
         &page_summaries,
         &book.layout,
-        &chapter_start_pages,
+        &chapters,
+        &nodes_by_id,
         &heading_texts,
+        sources,
     );
-    attach_widow_orphan_locations(&mut widows_and_orphans, &chapters, nodes);
 
     let mut referenced_images = BTreeMap::new();
     let mut image_usages = BTreeMap::new();
@@ -948,15 +947,15 @@ impl PrintedFonts<'_> {
     }
 }
 
-fn summarize_pages(
-    document: &PagedDocument,
+fn summarize_pages<'a>(
+    document: &'a PagedDocument,
     layout: &LayoutSpec,
     window: std::ops::Range<usize>,
     page_base: usize,
     preview_fonts: Option<&FontRegistry>,
     sources: Option<&GlyphSources<'_>>,
     warnings: &mut Vec<StructuredWarning>,
-) -> Vec<PageFrameSummary> {
+) -> Vec<PageFrameSummary<'a>> {
     let clipped_pages: BTreeSet<_> = warnings
         .iter()
         .filter(|w| w.code == WarningCode::TextOutsideTrim)
@@ -1035,7 +1034,7 @@ pub(crate) fn detect_preview_warnings(
 }
 
 fn detect_line_overflows_from_summaries(
-    summaries: &[PageFrameSummary],
+    summaries: &[PageFrameSummary<'_>],
     layout: &LayoutSpec,
     window: std::ops::Range<usize>,
     page_base: usize,
@@ -1084,10 +1083,10 @@ fn detect_line_overflows_from_summaries(
     }
 }
 
-struct PageFrameSummary {
+struct PageFrameSummary<'a> {
     has_any_text: bool,
     has_visual: bool,
-    body_lines: Vec<LineBox>,
+    body_lines: Vec<LineBox<'a>>,
 }
 
 fn collect_heading_texts(blocks: &[Block], out: &mut std::collections::HashSet<String>) {
@@ -1107,7 +1106,8 @@ fn collect_heading_texts(blocks: &[Block], out: &mut std::collections::HashSet<S
 }
 
 #[derive(Debug)]
-struct LineBox {
+struct LineBox<'a> {
+    run: &'a typst::text::TextItem,
     y: f64,
     min_x: f64,
     max_x: f64,
@@ -1116,22 +1116,32 @@ struct LineBox {
     text: String,
 }
 
-/// Scans adjacent body pages for genuine single-line widows and orphans:
-/// - **Widow:** top line of page `p` is unindented (continuing a paragraph from page `p-1`),
-///   ends noticeably short, AND line 2 of page `p` starts a new indented paragraph.
-/// - **Orphan:** bottom line of page `p` is indented (starts a new paragraph) AND the first
-///   line of page `p+1` is unindented (proving the paragraph broke across the page boundary,
-///   avoiding false positives on complete 1-line dialogue paragraphs).
+impl LineBox<'_> {
+    fn source(&self, sources: &GlyphSources<'_>) -> Option<SourceBlock> {
+        // Only candidate breaks need a lookup. A styled line can have several runs,
+        // but a body paragraph cannot share a line with a different paragraph.
+        let run = self.run;
+        let glyph = run.glyphs.iter().find(|g| {
+            run.text
+                .get(g.range())
+                .is_some_and(|text| !text.trim().is_empty())
+        })?;
+        sources.locate(run, glyph)
+    }
+}
+
+/// Only a page boundary inside a chapter can split a paragraph. A title, contents,
+/// divider or empty verso is never evidence for a break on a neighbouring page.
 fn detect_widows_and_orphans_from_summaries(
-    summaries: &[PageFrameSummary],
+    summaries: &[PageFrameSummary<'_>],
     layout: &LayoutSpec,
-    chapter_start_pages: &std::collections::HashSet<usize>,
+    chapters: &[ChapterMetrics],
+    nodes: &HashMap<NodeId, &LiteraryNode>,
     heading_texts: &std::collections::HashSet<String>,
+    sources: Option<&GlyphSources<'_>>,
 ) -> Vec<WidowOrphanIssue> {
     let mut issues = Vec::new();
-    // Without measurable paragraph first-line indentation, layout coordinates alone cannot
-    // distinguish paragraph starts from continuations reliably (avoids false positives on
-    // complete 1-line dialogue paragraphs when `indent_em == 0`).
+    // Complete single-line dialogue otherwise looks like a continuation.
     if layout.indent_em < 0.2 {
         return issues;
     }
@@ -1140,98 +1150,83 @@ fn detect_widows_and_orphans_from_summaries(
         (layout.trim_width_mm - layout.margin_inner_mm - layout.margin_outer_mm) * MM_TO_PT;
     let indent_pt = layout.indent_em * layout.font_size_pt;
     let indent_thresh = (indent_pt * 0.5).max(3.5);
-
     let trim_w_pt = layout.trim_width_mm * MM_TO_PT;
-    let is_rtl_text = layout.text_direction == TextDirection::Rtl;
-    let is_heading_line = |line: &LineBox| -> bool {
-        let trimmed = line.text.trim();
-        heading_texts.contains(trimmed)
-    };
-    let line_is_unindented = |line: &LineBox, page_num: usize| -> bool {
+    let offset = |line: &LineBox<'_>, page_num: usize| -> f64 {
         let (left_m, right_m) = page_horizontal_margins_pt(page_num, layout);
-        if is_rtl_text {
-            let body_right = trim_w_pt - right_m;
-            (body_right - line.max_x).abs() < 3.5
+        if layout.text_direction == TextDirection::Rtl {
+            trim_w_pt - right_m - line.max_x
         } else {
-            (line.min_x - left_m).abs() < 3.5
-        }
-    };
-    let line_is_indented = |line: &LineBox, page_num: usize| -> bool {
-        let (left_m, right_m) = page_horizontal_margins_pt(page_num, layout);
-        if is_rtl_text {
-            let body_right = trim_w_pt - right_m;
-            line.max_x < body_right - indent_thresh
-        } else {
-            line.min_x > left_m + indent_thresh
+            line.min_x - left_m
         }
     };
 
-    for idx in 0..summaries.len() {
-        let page_num = idx + 1;
-        let lines = &summaries[idx].body_lines;
-        if page_num <= 2 || lines.len() < 3 {
+    for ch in chapters {
+        let Some(pages) = summaries.get(ch.start_page.saturating_sub(1)..ch.end_page) else {
             continue;
-        }
-
-        // Widow check: requires continuing text from page_num - 1 and not a chapter open page.
-        if !chapter_start_pages.contains(&page_num)
-            && idx > 0
-            && let Some(prev_last) = summaries[idx - 1].body_lines.last()
-        {
-            let prev_near_bottom = prev_last.y >= max_y - layout.leading_pt * 2.5;
-            let first = &lines[0];
-            let second = &lines[1];
-            let first_w = (first.max_x - first.min_x).max(0.0);
-            let first_unindented = line_is_unindented(first, page_num);
-            let second_indented = line_is_indented(second, page_num);
-            if prev_near_bottom
-                && !is_heading_line(first)
-                && !is_heading_line(prev_last)
-                && first_unindented
-                && second_indented
-                && first_w > 0.0
-                && first_w < body_w * 0.96
+        };
+        let mut paragraphs = None;
+        for (i, pair) in pages.windows(2).enumerate() {
+            let page = ch.start_page + i;
+            let preceding = &pair[0].body_lines;
+            let following = &pair[1].body_lines;
+            let (Some(last), Some(first)) = (preceding.last(), following.first()) else {
+                continue;
+            };
+            if offset(first, page + 1).abs() >= 3.5
+                || heading_texts.contains(first.text.trim())
+                || heading_texts.contains(last.text.trim())
             {
-                issues.push(WidowOrphanIssue {
-                    page: page_num,
-                    kind: BreakIssueKind::Widow,
-                    snippet: truncate_snippet(&first.text, 64),
-                    node_id: None,
-                    block_index: None,
-                });
+                continue;
             }
-        }
+            let orphan = preceding.len() >= 3
+                && last.y >= max_y - layout.leading_pt * 2.2
+                && offset(last, page) > indent_thresh
+                && last.max_x - last.min_x > (body_w - indent_pt) * 0.78;
+            let first_w = first.max_x - first.min_x;
+            let widow = following.len() >= 3
+                && last.y >= max_y - layout.leading_pt * 2.5
+                && offset(&following[1], page + 1) > indent_thresh
+                && first_w > 0.0
+                && first_w < body_w * 0.96;
+            if !orphan && !widow {
+                continue;
+            }
 
-        // Orphan check: bottom line starts a paragraph AND page_num + 1 begins unindented (continuation).
-        let next_page_num = page_num + 1;
-        if !chapter_start_pages.contains(&next_page_num)
-            && idx + 1 < summaries.len()
-            && let Some(next_first) = summaries[idx + 1].body_lines.first()
-        {
-            let last = &lines[lines.len() - 1];
-            let near_bottom = last.y >= max_y - layout.leading_pt * 2.2;
-            let last_indented = line_is_indented(last, page_num);
-            let next_unindented = line_is_unindented(next_first, next_page_num);
-            // Also require the line to actually span most of the line width (not a short 1-line exclamation).
-            let last_full_line = (last.max_x - last.min_x) > (body_w - indent_pt) * 0.78;
-            if near_bottom
-                && !is_heading_line(last)
-                && !is_heading_line(next_first)
-                && last_indented
-                && last_full_line
-                && next_unindented
-            {
-                issues.push(WidowOrphanIssue {
-                    page: page_num,
-                    kind: BreakIssueKind::Orphan,
-                    snippet: truncate_snippet(&last.text, 64),
-                    node_id: None,
-                    block_index: None,
+            // Only a shared source on both sides proves that these lines form one
+            // paragraph. A generated heading or caption must not inherit a neighbour.
+            let block = if let Some(sources) = sources {
+                let (Some(a), Some(b)) = (last.source(sources), first.source(sources)) else {
+                    continue;
+                };
+                if a != b || a.node_id != ch.node_id {
+                    continue;
+                }
+                Some(a.block_index)
+            } else {
+                None
+            };
+            let mut record = |kind, page, line: &LineBox<'_>| {
+                let block_index = block.or_else(|| {
+                    let node = nodes.get(&ch.node_id)?;
+                    let text = paragraphs.get_or_insert_with(|| paragraph_texts(node));
+                    match_paragraph(text, kind, &line.text)
                 });
+                issues.push(WidowOrphanIssue {
+                    page,
+                    kind,
+                    snippet: truncate_snippet(&line.text, 64),
+                    node_id: Some(ch.node_id),
+                    block_index,
+                });
+            };
+            if orphan {
+                record(BreakIssueKind::Orphan, page, last);
+            }
+            if widow {
+                record(BreakIssueKind::Widow, page + 1, first);
             }
         }
     }
-
     issues
 }
 
@@ -1239,89 +1234,43 @@ fn normalize_ws_for_match(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Resolves each widow/orphan issue's owning chapter `node_id` and paragraph `block_index`.
-/// Checks every chapter overlapping the page (supporting `SamePage` chapter starts) and leaves
-/// `block_index` as `None` whenever more than one paragraph matches an ambiguous snippet.
-fn attach_widow_orphan_locations(
-    issues: &mut [WidowOrphanIssue],
-    chapters: &[ChapterMetrics],
-    nodes: &[&LiteraryNode],
-) {
-    if issues.is_empty() || chapters.is_empty() {
-        return;
+fn paragraph_texts(node: &LiteraryNode) -> Vec<(usize, String)> {
+    node.blocks
+        .iter()
+        .enumerate()
+        .filter(|(_, block)| matches!(block, Block::Paragraph { .. }))
+        .map(|(i, block)| (i, normalize_ws_for_match(&block.plain_text())))
+        .collect()
+}
+
+/// Documents without a source map can still link a complete, unambiguous printed
+/// line. Never compare a clipped UI quote or search outside the spanning chapter.
+fn match_paragraph(
+    paragraphs: &[(usize, String)],
+    kind: BreakIssueKind,
+    line: &str,
+) -> Option<usize> {
+    let needle = normalize_ws_for_match(line);
+    if needle.is_empty() {
+        return None;
     }
-    let nodes_by_id: HashMap<NodeId, &LiteraryNode> = nodes.iter().map(|n| (n.id, *n)).collect();
-    let mut normalized_paras_cache: HashMap<NodeId, Vec<(usize, String)>> = HashMap::new();
-    for issue in issues.iter_mut() {
-        let overlapping: Vec<&ChapterMetrics> = chapters
-            .iter()
-            .filter(|c| issue.page >= c.start_page && issue.page <= c.end_page)
-            .collect();
-        let candidates: Vec<&ChapterMetrics> = if !overlapping.is_empty() {
-            overlapping
-        } else if let Some(last) = chapters.iter().rfind(|c| c.start_page <= issue.page) {
-            vec![last]
-        } else {
-            continue;
+    let mut exact = None;
+    let mut partial = None;
+    let mut ambiguous = false;
+    for (index, text) in paragraphs {
+        let at_edge = match kind {
+            BreakIssueKind::Widow => text.ends_with(&needle),
+            BreakIssueKind::Orphan => text.starts_with(&needle),
         };
-
-        let fallback_owner = match issue.kind {
-            BreakIssueKind::Widow => candidates.first().map(|c| c.node_id),
-            BreakIssueKind::Orphan => candidates.last().map(|c| c.node_id),
-        };
-        issue.node_id = fallback_owner;
-
-        let clean_snippet = issue.snippet.trim_end_matches('…').trim();
-        let needle = normalize_ws_for_match(clean_snippet);
-        if needle.is_empty() {
-            continue;
-        }
-
-        let mut exact_matches: Vec<(NodeId, usize)> = Vec::new();
-        let mut fallback_matches: Vec<(NodeId, usize)> = Vec::new();
-        for ch in &candidates {
-            let Some(&node) = nodes_by_id.get(&ch.node_id) else {
-                continue;
-            };
-            let paras = normalized_paras_cache.entry(ch.node_id).or_insert_with(|| {
-                node.blocks
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(bi, block)| {
-                        if !matches!(block, Block::Paragraph { .. }) {
-                            return None;
-                        }
-                        let hay = normalize_ws_for_match(&block.plain_text());
-                        (!hay.is_empty()).then_some((bi, hay))
-                    })
-                    .collect()
-            });
-            for (bi, hay) in paras {
-                let exact_edge = match issue.kind {
-                    BreakIssueKind::Widow => hay.ends_with(&needle),
-                    BreakIssueKind::Orphan => hay.starts_with(&needle),
-                };
-                if exact_edge {
-                    exact_matches.push((ch.node_id, *bi));
-                } else if hay.contains(&needle) {
-                    fallback_matches.push((ch.node_id, *bi));
-                }
+        if at_edge {
+            if exact.replace(*index).is_some() {
+                return None;
             }
-        }
-
-        if exact_matches.len() == 1 {
-            let (nid, bi) = exact_matches[0];
-            issue.node_id = Some(nid);
-            issue.block_index = Some(bi);
-        } else if exact_matches.is_empty() && fallback_matches.len() == 1 {
-            let (nid, bi) = fallback_matches[0];
-            issue.node_id = Some(nid);
-            issue.block_index = Some(bi);
-        } else {
-            // Multiple matches (or zero): never guess an ambiguous paragraph index.
-            issue.block_index = None;
+        } else if text.contains(&needle) && partial.replace(*index).is_some() {
+            ambiguous = true;
         }
     }
+    exact.or(if ambiguous { None } else { partial })
 }
 
 /// Matches an alphanumeric section.item e-book locator such as `bm7.1`, `ch3.12`, or `pt1.2.3`.
@@ -1434,22 +1383,23 @@ struct BodySpan<'a> {
     y: f64,
     x0: f64,
     x1: f64,
-    text: &'a str,
+    run: &'a typst::text::TextItem,
     clipped: bool,
 }
 
-fn group_spans_into_lines(mut spans: Vec<BodySpan<'_>>) -> Vec<LineBox> {
+fn group_spans_into_lines(mut spans: Vec<BodySpan<'_>>) -> Vec<LineBox<'_>> {
     spans.sort_by(|a, b| a.y.total_cmp(&b.y).then_with(|| a.x0.total_cmp(&b.x0)));
 
-    let mut lines: Vec<LineBox> = Vec::new();
+    let mut lines: Vec<LineBox<'_>> = Vec::new();
     for BodySpan {
         y,
         x0,
         x1,
-        text,
+        run,
         clipped,
     } in spans
     {
+        let text = run.text.as_str();
         if let Some(prev) = lines.last_mut()
             && (y - prev.y).abs() <= 2.5
         {
@@ -1467,6 +1417,7 @@ fn group_spans_into_lines(mut spans: Vec<BodySpan<'_>>) -> Vec<LineBox> {
             prev.text.push_str(text);
         } else {
             lines.push(LineBox {
+                run,
                 y,
                 min_x: x0,
                 max_x: x1,
@@ -1479,12 +1430,12 @@ fn group_spans_into_lines(mut spans: Vec<BodySpan<'_>>) -> Vec<LineBox> {
     lines
 }
 
-fn extract_page_summary(
-    frame: &Frame,
+fn extract_page_summary<'a>(
+    frame: &'a Frame,
     min_y_pt: f64,
     max_y_pt: f64,
     observe: &mut impl FnMut(&typst::text::TextItem, Transform) -> bool,
-) -> PageFrameSummary {
+) -> PageFrameSummary<'a> {
     let mut spans = Vec::new();
     let mut has_any_text = false;
     let mut has_visual = false;
@@ -1506,7 +1457,7 @@ fn extract_page_summary(
 }
 
 fn measure_lines_in_range(
-    lines: &[LineBox],
+    lines: &[LineBox<'_>],
     layout: &LayoutSpec,
     min_y_pt: f64,
     max_y_pt: f64,
@@ -1588,7 +1539,7 @@ fn collect_page_summary_items<'a>(
                         y,
                         x0,
                         x1: x0 + width_pt,
-                        text: text.text.as_str(),
+                        run: text,
                         clipped,
                     });
                 }
@@ -1603,160 +1554,34 @@ mod tests {
     use super::*;
 
     #[test]
-    fn attach_widow_orphan_locations_resolves_node_and_block_index() {
-        use crate::model::{Inline, NodeKind};
-
-        let nodes = [
-            LiteraryNode {
-                id: NodeId(10),
-                kind: NodeKind::Chapter,
-                title: "First".into(),
-                blocks: vec![
-                    Block::paragraph(vec![Inline::Text(
-                        "Opening paragraph of chapter one.".into(),
-                    )]),
-                    Block::paragraph(vec![Inline::Text(
-                        "Trailing solitary widow sentence at the top of page three.".into(),
-                    )]),
-                ],
-                children: Vec::new(),
-            },
-            LiteraryNode {
-                id: NodeId(20),
-                kind: NodeKind::Chapter,
-                title: "Second".into(),
-                blocks: vec![Block::paragraph(vec![Inline::Text(
-                    "Orphan line opening chapter two on page six.".into(),
-                )])],
-                children: Vec::new(),
-            },
+    fn unmapped_breaks_match_only_unambiguous_paragraphs_before_clipping() {
+        use BreakIssueKind::{Orphan, Widow};
+        let common = "The bookbinders carefully laid out the folded sheets in the workshop.";
+        let paragraphs = vec![
+            (2, format!("Opening. {common} And then they left.")),
+            (
+                4,
+                format!(
+                    "Another story. {}",
+                    truncate_snippet(common, 64).trim_end_matches('…')
+                ),
+            ),
+            (7, "An opening line for the next chapter.".into()),
         ];
-        let chapters = vec![
-            ChapterMetrics {
-                node_id: NodeId(10),
-                title: "First".into(),
-                start_page: 1,
-                end_page: 4,
-                page_span: 4,
-                trailing_lines: 3,
-                trailing_fill_ratio: 0.2,
-                opening_letter: Some("O".into()),
-            },
-            ChapterMetrics {
-                node_id: NodeId(20),
-                title: "Second".into(),
-                start_page: 5,
-                end_page: 8,
-                page_span: 4,
-                trailing_lines: 8,
-                trailing_fill_ratio: 0.4,
-                opening_letter: Some("O".into()),
-            },
-        ];
-        let mut issues = vec![
-            WidowOrphanIssue {
-                kind: BreakIssueKind::Widow,
-                page: 3,
-                snippet: "solitary widow sentence".into(),
-                node_id: None,
-                block_index: None,
-            },
-            WidowOrphanIssue {
-                kind: BreakIssueKind::Orphan,
-                page: 6,
-                snippet: "Orphan line opening chapter two".into(),
-                node_id: None,
-                block_index: None,
-            },
-        ];
-        let node_refs: Vec<&LiteraryNode> = nodes.iter().collect();
-        attach_widow_orphan_locations(&mut issues, &chapters, &node_refs);
-        assert_eq!(issues[0].node_id, Some(NodeId(10)));
-        assert_eq!(issues[0].block_index, Some(1));
-        assert_eq!(issues[1].node_id, Some(NodeId(20)));
-        assert_eq!(issues[1].block_index, Some(0));
-    }
-
-    #[test]
-    fn attach_widow_orphan_locations_handles_same_page_overlap_and_ambiguous_snippets() {
-        use crate::model::{Inline, NodeKind};
-
-        let nodes = [
-            LiteraryNode {
-                id: NodeId(10),
-                kind: NodeKind::Chapter,
-                title: "First".into(),
-                blocks: vec![
-                    Block::paragraph(vec![Inline::Text("She nodded and said yes.".into())]),
-                    Block::paragraph(vec![Inline::Text("He smiled and said yes.".into())]),
-                ],
-                children: Vec::new(),
-            },
-            LiteraryNode {
-                id: NodeId(20),
-                kind: NodeKind::Chapter,
-                title: "Second".into(),
-                blocks: vec![Block::paragraph(vec![Inline::Text(
-                    "Distinct opening line of the same-page continuation chapter.".into(),
-                )])],
-                children: Vec::new(),
-            },
-        ];
-        // Both chapters overlap page 4 (SamePage chapter start).
-        let chapters = vec![
-            ChapterMetrics {
-                node_id: NodeId(10),
-                title: "First".into(),
-                start_page: 1,
-                end_page: 4,
-                page_span: 4,
-                trailing_lines: 6,
-                trailing_fill_ratio: 0.3,
-                opening_letter: Some("S".into()),
-            },
-            ChapterMetrics {
-                node_id: NodeId(20),
-                title: "Second".into(),
-                start_page: 4,
-                end_page: 7,
-                page_span: 4,
-                trailing_lines: 8,
-                trailing_fill_ratio: 0.4,
-                opening_letter: Some("D".into()),
-            },
-        ];
-        let mut issues = vec![
-            // Ambiguous short widow snippet matching both paragraphs in chapter 10.
-            WidowOrphanIssue {
-                kind: BreakIssueKind::Widow,
-                page: 4,
-                snippet: "said yes.".into(),
-                node_id: None,
-                block_index: None,
-            },
-            // Orphan on page 4 belonging to chapter 20 (second chapter overlapping page 4).
-            WidowOrphanIssue {
-                kind: BreakIssueKind::Orphan,
-                page: 4,
-                snippet: "Distinct opening line of the same-page".into(),
-                node_id: None,
-                block_index: None,
-            },
-        ];
-        let node_refs: Vec<&LiteraryNode> = nodes.iter().collect();
-        attach_widow_orphan_locations(&mut issues, &chapters, &node_refs);
-
-        assert_eq!(issues[0].node_id, Some(NodeId(10)));
+        assert_eq!(match_paragraph(&paragraphs, Widow, common), Some(2));
         assert_eq!(
-            issues[0].block_index, None,
-            "ambiguous short snippet must not guess a block_index"
+            match_paragraph(&paragraphs, Orphan, "An opening   line"),
+            Some(7)
         );
         assert_eq!(
-            issues[1].node_id,
-            Some(NodeId(20)),
-            "same-page continuation chapter overlapping page 4 must be matched"
+            match_paragraph(&paragraphs, Widow, "the next chapter."),
+            Some(7)
         );
-        assert_eq!(issues[1].block_index, Some(0));
+        assert_eq!(match_paragraph(&paragraphs, Widow, "  "), None);
+        let repeated = vec![(2, "He said yes.".into()), (8, "He also said yes.".into())];
+        for (kind, text) in [(Widow, "said yes."), (Orphan, "He"), (Widow, "said")] {
+            assert_eq!(match_paragraph(&repeated, kind, text), None);
+        }
     }
 
     #[test]
