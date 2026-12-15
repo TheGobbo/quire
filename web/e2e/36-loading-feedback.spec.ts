@@ -1,59 +1,95 @@
 import type { Locator, Page } from '@playwright/test';
+import type { CoreCommand } from '../src/client/generated/core';
 import { buildSampleEpub, buildZip, extractZipEntries } from './fixtures';
 import { importEpubFromWelcome, openStudio, readDownloadBuffer, waitForDraftSaved } from './helpers';
 import { expect, test } from './test';
 
-type Gate = Window & { releaseCommands?: () => void };
+const chapterCount = 240;
 
-/** Hold the real worker request so both sides of the loading transition are observable. */
-async function holdCommands(
+/** Pause delivery to the engine. Check UI state only once the intended request is queued. */
+async function whilePending(
   page: Page,
   operation: 'chapters' | 'scan' | 'split' | 'organize' | 'partition' | 'preset' | 'combine' | 'manuscript' | 'archive',
+  start: () => Promise<void>,
+  check: () => Promise<void>,
 ) {
-  await page.evaluate((operation) => {
-    const post = Worker.prototype.postMessage;
+  const gate = await page.evaluateHandle(({ operation, chapterCount }) => {
     const queued: (() => void)[] = [];
-    Worker.prototype.postMessage = function (this: Worker, ...args: unknown[]) {
-      const message = args[0] as {
-        method?: string;
-        args?: {
-          inspect_structure?: { tree_limit?: number };
-          organize_literary?: unknown;
-          export_preset?: unknown;
-          set_physical_splits?: { explicit?: { dry_run?: boolean } };
-          edit_text?: { smart_typography?: { dry_run?: boolean } };
-        }[];
+    const post = Worker.prototype.postMessage;
+    const send = window.fetch;
+    if (document.querySelector('[data-quire-runtime="local_native"]')) {
+      window.fetch = async (...args) => {
+        const [url, init] = args;
+        if (typeof url === 'string' && url.endsWith('/mcp') && typeof init?.body === 'string') {
+          const { params } = JSON.parse(init.body) as {
+            params?: { name: string; arguments: { tree_limit?: number; dry_run?: boolean; include_system_fonts?: boolean } };
+          };
+          const name = params?.name;
+          const fields = params?.arguments;
+          const hold = {
+            chapters: name === 'inspect_structure' && (fields?.tree_limit ?? 0) >= chapterCount,
+            organize: name === 'update_node' || name === 'group_nodes',
+            partition: name === 'set_explicit_splits' && !fields?.dry_run,
+            preset: name === 'export_preset',
+            combine: name === 'import_manuscripts',
+            manuscript: name === 'export_manuscript',
+            archive: name === 'save_project_archive' && fields?.include_system_fonts,
+            split: name === 'set_explicit_splits' && fields?.dry_run,
+            scan: name === 'smart_typography' && fields?.dry_run,
+          }[operation];
+          if (hold) await new Promise<void>((resolve) => queued.push(resolve));
+        }
+        return send(...args);
       };
-      const cmd = message?.method === 'command' ? message.args?.[0] : undefined;
-      const hold = {
-        chapters: (cmd?.inspect_structure?.tree_limit ?? 0) > 200,
-        organize: cmd?.organize_literary,
-        partition: cmd?.set_physical_splits?.explicit?.dry_run === false,
-        preset: cmd?.export_preset,
-        combine: message?.method === 'importManuscripts',
-        manuscript: message?.method === 'exportManuscript',
-        archive: message?.method === 'exportProjectArchive',
-        split: cmd?.set_physical_splits?.explicit?.dry_run,
-        scan: cmd?.edit_text?.smart_typography?.dry_run,
-      }[operation];
-      const send = () => post.apply(this, args as Parameters<Worker['postMessage']>);
-      if (hold) queued.push(send);
-      else send();
+    } else {
+      Worker.prototype.postMessage = function (this: Worker, ...args: unknown[]) {
+        const message = args[0] as { method?: string; args?: CoreCommand[] };
+        const cmd = message?.method === 'command' ? message.args?.[0] : undefined;
+        const action = typeof cmd === 'object' ? cmd : undefined;
+        const splits = action && 'set_physical_splits' in action ? action.set_physical_splits : undefined;
+        const explicit = splits && 'explicit' in splits ? splits.explicit : undefined;
+        const edit = action && 'edit_text' in action ? action.edit_text : undefined;
+        const hold = {
+          chapters: action && 'inspect_structure' in action && action.inspect_structure.tree_limit >= chapterCount,
+          organize: action && 'organize_literary' in action,
+          partition: explicit?.dry_run === false,
+          preset: action && 'export_preset' in action,
+          combine: message?.method === 'importManuscripts',
+          manuscript: message?.method === 'exportManuscript',
+          archive: message?.method === 'exportProjectArchive',
+          split: explicit?.dry_run,
+          scan: edit && 'smart_typography' in edit && edit.smart_typography.dry_run,
+        }[operation];
+        const deliver = () => post.apply(this, args as Parameters<Worker['postMessage']>);
+        if (hold) queued.push(deliver);
+        else deliver();
+      };
+    }
+    return {
+      queued,
+      release() {
+        window.fetch = send;
+        Worker.prototype.postMessage = post;
+        queued.forEach((deliver) => deliver());
+      },
     };
-    (window as Gate).releaseCommands = () => {
-      Worker.prototype.postMessage = post;
-      if (!queued.length) throw new Error('Expected a pending worker request');
-      queued.forEach((send) => send());
-    };
-  }, operation);
-  return () => page.evaluate(() => (window as Gate).releaseCommands!());
+  }, { operation, chapterCount });
+  try {
+    await start();
+    await expect.poll(() => gate.evaluate((g) => g.queued.length), {
+      message: `Expected a pending ${operation} request`,
+    }).toBeGreaterThan(0);
+    await check();
+  } finally {
+    await gate.evaluate((g) => g.release());
+    await gate.dispose();
+  }
 }
 
-test.beforeEach(async ({ page }, testInfo) => {
-  test.skip(testInfo.project.name !== 'browser-wasm', 'Controls worker delivery in the WASM runtime');
+test.beforeEach(async ({ page }) => {
   await openStudio(page);
   const title = 'Folio study';
-  const book = buildSampleEpub({ title, chapters: 240, paragraphsPerChapter: 1 });
+  const book = buildSampleEpub({ title, chapters: chapterCount, paragraphsPerChapter: 1 });
   await importEpubFromWelcome(page, 'folios.epub', book, title);
 });
 
@@ -67,16 +103,12 @@ test('Save First disables dismissal only while the archive is pending', async ({
   await id('ribbon-close-book').click();
   const dialog = id('replace-book-confirm');
   const close = dialog.locator('[data-q-dialog-dismiss]');
-  const release = await holdCommands(page, 'archive');
   const download = page.waitForEvent('download');
-  try {
-    await id('save-before-close-book').click();
+  await whilePending(page, 'archive', () => id('save-before-close-book').click(), async () => {
     await expect(close).toBeDisabled();
     await page.keyboard.press('Escape');
     await expect(dialog).toBeVisible();
-  } finally {
-    await release();
-  }
+  });
   await download;
   await close.click();
   await expect(dialog).toBeHidden();
@@ -84,26 +116,25 @@ test('Save First disables dismissal only while the archive is pending', async ({
 });
 
 test('slow chapter loading stays centered and a late reply respects Escape', async ({ page }) => {
-  const release = await holdCommands(page, 'chapters');
   await page.getByTestId('ribbon-tab-structure').click();
-  await page.getByTestId('ribbon-split-books').click();
   const dialog = page.getByTestId('split-books-dialog');
   const stage = dialog.getByTestId('split-books-loading');
   const card = stage.getByRole('status', { name: /Loading chapters/ });
-  await expect(card).toBeVisible();
-  const offset = await card.evaluate((el) => {
-    const body = el.parentElement!.getBoundingClientRect();
-    const rect = el.getBoundingClientRect();
-    return Math.hypot(
-      rect.x + rect.width / 2 - (body.x + body.width / 2),
-      rect.y + rect.height / 2 - (body.y + body.height / 2),
-    );
+  await whilePending(page, 'chapters', () => page.getByTestId('ribbon-split-books').click(), async () => {
+    await expect(card).toBeVisible();
+    const offset = await card.evaluate((el) => {
+      const body = el.parentElement!.getBoundingClientRect();
+      const rect = el.getBoundingClientRect();
+      return Math.hypot(
+        rect.x + rect.width / 2 - (body.x + body.width / 2),
+        rect.y + rect.height / 2 - (body.y + body.height / 2),
+      );
+    });
+    expect(offset).toBeLessThanOrEqual(1);
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
   });
-  expect(offset).toBeLessThanOrEqual(1);
-  await page.keyboard.press('Escape');
-  await expect(dialog).toBeHidden();
-  await release();
-  // A subsequent worker round trip must complete without the old dialog reclaiming focus.
+  // A subsequent engine round trip must complete without the old dialog reclaiming focus.
   await page.getByTestId('ribbon-tab-edit').click();
   await page.getByTestId('ribbon-smart-typography').click();
   await expect(page.getByTestId('edit-review-tree')).toBeVisible();
@@ -120,15 +151,11 @@ test('Include all uses the current exclusions while the split preview is pending
   await expect(apply).toBeEnabled();
   await expect(note).toContainText('Excluded from print (1)');
 
-  const release = await holdCommands(page, 'split');
-  try {
-    await dialog.getByTestId('split-toggle-3').click();
+  await whilePending(page, 'split', () => dialog.getByTestId('split-toggle-3').click(), async () => {
     await expect(note).toContainText('Excluded from print (2)');
     await dialog.getByTestId('split-include-all').click();
     await expect(note).toHaveCount(0);
-  } finally {
-    await release();
-  }
+  });
   await expect(dialog.getByTestId('splits-summary')).toContainText('240 ch');
   await expect(apply).toBeDisabled();
 });
@@ -155,9 +182,7 @@ test('editing a book again while its preview is pending keeps the latest title a
     await expect(title).toHaveValue('Revised title');
   }
   await field('Subtitle').fill('Opening');
-  const release = await holdCommands(page, 'split');
-  try {
-    await title.press('Enter');
+  await whilePending(page, 'split', () => title.press('Enter'), async () => {
     await expect(apply).toBeDisabled();
     await expect(row).toBeFocused();
     await expect(row).toContainText('Revised title');
@@ -166,9 +191,7 @@ test('editing a book again while its preview is pending keeps the latest title a
     await expect(title).toHaveValue('Revised title');
     await expect(field('Subtitle')).toHaveValue('Opening');
     await field('Author line').fill('B. Leblanc');
-  } finally {
-    await release();
-  }
+  });
   await apply.click();
   await expect(id('split-books-dialog')).toBeHidden();
   await id('ribbon-split-books').click();
@@ -278,9 +301,7 @@ for (const [action, dialogId, fieldId, submitId] of [
     const chooser = action === 'combine'
       ? (await Promise.all([page.waitForEvent('filechooser'), id('combine-add-files').click()]))[0]
       : null;
-    const release = await holdCommands(page, action);
-    try {
-      await id(submitId).click();
+    await whilePending(page, action, () => id(submitId).click(), async () => {
       await expect(field).not.toBeEditable();
       if (action === 'partition') {
         const row = id('split-book-1');
@@ -303,9 +324,7 @@ for (const [action, dialogId, fieldId, submitId] of [
       await expect(id('dialog-dirty-guard')).toBeHidden();
       await expect(dialog).toHaveAttribute('data-q-dirty', 'true');
       expect(await canUnload()).toBe(false);
-    } finally {
-      await release();
-    }
+    });
     await expect(dialog).toBeHidden();
   });
 }
@@ -331,9 +350,7 @@ for (const action of ['rename-node', 'group-nodes']) {
     await title.dispatchEvent('keydown', { key: 'Enter', isComposing: true });
     await title.press('Escape');
     await expect(id('dialog-dirty-guard')).toBeVisible();
-    const release = await holdCommands(page, 'organize');
-    try {
-      await title.press('Enter');
+    await whilePending(page, 'organize', () => title.press('Enter'), async () => {
       await expect(title).not.toBeEditable();
       await expectDraftLocked(dialog);
       await expect(title).toBeFocused();
@@ -349,9 +366,7 @@ for (const action of ['rename-node', 'group-nodes']) {
       expect(await page.evaluate(() =>
         window.dispatchEvent(new Event('beforeunload', { cancelable: true })),
       )).toBe(false);
-    } finally {
-      await release();
-    }
+    });
     await expect(dialog).toBeHidden();
     await expect(id('literary-tree')).toContainText('Early spring');
     await id('btn-undo').click();
@@ -367,17 +382,13 @@ test('manuscript export keeps both exits locked until the report arrives', async
   const dismiss = dialog.locator('[data-q-dialog-dismiss]');
   await id('export-format-markdown').click();
   await id('export-opt-bundle-images').click();
-  const release = await holdCommands(page, 'manuscript');
-  try {
-    await id('export-manuscript-submit').click();
+  await whilePending(page, 'manuscript', () => id('export-manuscript-submit').click(), async () => {
     await expect(id('export-manuscript-close')).toBeDisabled();
     await expectDraftLocked(dialog);
     await expect(dismiss).toBeDisabled();
     await page.keyboard.press('Escape');
     await expect(dialog).toBeVisible();
-  } finally {
-    await release();
-  }
+  });
   await expect(id('export-manuscript-report')).toBeVisible();
   await expect(id('export-manuscript-close')).toBeEnabled();
   await dismiss.click();
@@ -385,18 +396,16 @@ test('manuscript export keeps both exits locked until the report arrives', async
 });
 
 test('initial scan has one status and a rescan never blanks the refresh button', async ({ page }) => {
-  const release = await holdCommands(page, 'scan');
   await page.getByTestId('ribbon-tab-edit').click();
-  await page.getByTestId('ribbon-smart-typography').click();
   const panel = page.getByTestId('smart-typography-dialog');
   const refresh = panel.getByTestId('btn-smart-dry-run');
-  await expect(panel.getByRole('status', { name: 'Loading…' })).toBeVisible();
-  await expect(panel.getByText('Loading…', { exact: true })).toHaveCount(1);
-  await expect(refresh.locator('svg')).toBeVisible();
-  await release();
+  await whilePending(page, 'scan', () => page.getByTestId('ribbon-smart-typography').click(), async () => {
+    await expect(panel.getByRole('status', { name: 'Loading…' })).toBeVisible();
+    await expect(panel.getByText('Loading…', { exact: true })).toHaveCount(1);
+    await expect(refresh.locator('svg')).toBeVisible();
+  });
   await expect(panel.getByTestId('edit-review-tree')).toBeVisible();
 
-  const finish = await holdCommands(page, 'scan');
   await refresh.evaluate((button) => {
     const observer = new MutationObserver(() => {
       if (!button.querySelector('svg, [data-q-slot="pending-spinner"]')) {
@@ -405,10 +414,10 @@ test('initial scan has one status and a rescan never blanks the refresh button',
     });
     observer.observe(button, { childList: true, subtree: true });
   });
-  await refresh.click();
-  await expect(refresh.locator('[data-q-slot="pending-spinner"]')).toBeVisible();
-  await expect(panel.getByTestId('edit-review-tree')).toBeVisible();
-  await finish();
+  await whilePending(page, 'scan', () => refresh.click(), async () => {
+    await expect(refresh.locator('[data-q-slot="pending-spinner"]')).toBeVisible();
+    await expect(panel.getByTestId('edit-review-tree')).toBeVisible();
+  });
   await expect(refresh.locator('svg')).toBeVisible();
   await expect(refresh).not.toHaveAttribute('data-blanked', 'true');
 });

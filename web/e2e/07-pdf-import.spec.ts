@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { expect, test, type Page } from './test';
 import { buildContentReferencesPdf, buildFontProofPdf, buildPageTreePdf, buildSampleEpub, buildSamplePdf, extractZipEntries } from './fixtures';
 import { importPdfFromWelcome, openOptionsSection, readDownloadBuffer } from './helpers';
+import { withImpositionReplies } from './impositionReplies';
 
 const SAMPLE_EPUB = buildSampleEpub({
   title: 'Crossmode Test Book',
@@ -501,51 +502,37 @@ test.describe('Direct PDF Import & Imposition Workflow (Dual Runtime)', () => {
     await expect(page.getByTestId('ribbon-tab-typeset')).toBeEnabled();
   });
 
-  test('a retyped range shares its pending reply while a changed range gets its own', async ({ page }, testInfo) => {
-    test.skip(testInfo.project.name !== 'local-native', 'Holds real MCP replies until after the next edit');
+  test('a retyped range shares its pending reply while a changed range gets its own', async ({ page }) => {
     const id = (key: string) => page.getByTestId(key);
     await page.goto('/studio');
     await importPdfFromWelcome(page, 'book.pdf', SAMPLE_PDF_16, 'The Typeset Monograph');
     await expect(id('imposed-sheet-stage')).toBeVisible();
     await id('ribbon-impose-options').click();
     const input = id('input-page-range');
-    const writes: string[] = [];
-    let hold = Promise.resolve();
-    await page.route('**/mcp', async (route) => {
-      const { params } = route.request().postDataJSON();
-      if (params?.name !== 'set_imposition') return route.continue();
-      const reply = await route.fetch();
-      writes.push(params.arguments.patch.page_range);
-      await hold;
-      await route.fulfill({ response: reply });
-    });
-    const retype = async (range: string, next = range) => {
-      let release!: () => void;
-      hold = new Promise<void>((resolve) => { release = resolve; });
-      const count = writes.length;
-      try {
+    const replies = await withImpositionReplies(page, async (hold) => {
+      const retype = (range: string, next = range) => hold(async () => {
         await input.fill(range);
         await input.press('Enter');
-        await expect.poll(() => writes.length).toBe(count + 1);
+      }, async ({ patch }) => {
+        expect(patch.page_range).toBe(range);
         await input.fill('1-');
         await input.fill(next);
         await input.press('Enter');
         await input.press('Enter');
-      } finally {
-        release();
-      }
-    };
-    await retype('1-21');
-    await expect(id('page-range-error')).toContainText('exceeds');
-    await retype('7-8');
-    await expect(id('impose-options-warnings')).toContainText('2 of 16');
-    await expect(id('impose-options-warnings')).not.toContainText('estimates until the book is typeset');
-    await expect(id('page-range-error')).toHaveCount(0);
-    await retype('1-4', '7-8');
-    await id('impose-options-close').click();
-    await expect(id('impose-options-dialog')).toBeHidden();
-    await expect(id('pdf-sig-jump-1')).toContainText('7–8');
-    expect(writes).toEqual(['1-21', '7-8', '1-4', '7-8']);
+      });
+      await retype('1-21');
+      await expect(id('page-range-error')).toContainText('exceeds');
+      await retype('7-8');
+      await expect(id('impose-options-warnings')).toContainText('2 of 16');
+      await expect(id('impose-options-warnings')).not.toContainText('estimates until the book is typeset');
+      await expect(id('page-range-error')).toHaveCount(0);
+      await retype('1-4', '7-8');
+      await id('impose-options-close').click();
+      await expect(id('impose-options-dialog')).toBeHidden();
+      await expect(id('pdf-sig-jump-1')).toContainText('7–8');
+    });
+    expect(replies.map(({ patch }) => patch.page_range)).toEqual(['1-21', '7-8', '1-4', '7-8']);
+    expect(replies.map(({ ok }) => ok)).toEqual([false, true, true, true]);
   });
 
   test('source rotation is off for an EPUB and says why on hover', async ({
