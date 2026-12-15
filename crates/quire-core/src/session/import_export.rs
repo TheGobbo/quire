@@ -797,7 +797,9 @@ impl QuireSession {
         let mut user_stage = FontShadowState::default();
         for single_face_pass in [true, false] {
             for (fname, entry) in &self.user_fonts {
-                if (entry.face_count == 1) != single_face_pass {
+                if self.is_font_quarantined(&entry.digest)
+                    || (entry.face_count == 1) != single_face_pass
+                {
                     continue;
                 }
                 let variants = entry.parsed.face_variants();

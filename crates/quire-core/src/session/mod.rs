@@ -824,7 +824,14 @@ impl QuireSession {
         // now re-enabled, dropping entries that fail validation/parsing.
         let mut drop_unparseable = Vec::new();
         for (id, entry) in &mut self.archive_fonts {
-            if entry.face_count == 0 && !self.quarantined_font_digests.contains(&entry.digest) {
+            if self.quarantined_font_digests.contains(&entry.digest) {
+                // A mid-session quarantine owns the same inert bytes as an
+                // archive opened with this face already turned off. A fallback
+                // disappears from active family selection while it is disabled.
+                entry.face_count = 0;
+                entry.families_lower.clear();
+                entry.parsed = FontRegistry::new();
+            } else if entry.face_count == 0 {
                 let mut parsed = FontRegistry::new();
                 let (face_count, families_lower) =
                     parsed.add_font_bytes_with_families(entry.bytes.clone());

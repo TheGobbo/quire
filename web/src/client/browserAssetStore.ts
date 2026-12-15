@@ -190,6 +190,7 @@ export async function loadBrowserAssets(): Promise<StoredBrowserAsset[]> {
 interface AssetGuard {
   matches(id: string, bytes: Uint8Array | undefined): boolean;
   conflictsWithName(id: string, category: BrowserAssetCategory): boolean;
+  conflictsWithBytes?(id: string, bytes: Uint8Array): boolean;
 }
 
 export class BrowserAssetConflict extends Error {}
@@ -201,7 +202,7 @@ export async function replaceBrowserAssets(
   replacedIds: readonly string[] = [],
   guard?: AssetGuard,
 ): Promise<boolean> {
-  if (!assets.length && !replacedIds.length) return false;
+  if (!assets.length && !replacedIds.length && !guard?.conflictsWithBytes) return false;
   try {
     await withAssetDb((db) =>
       new Promise<void>((resolve, reject) => {
@@ -231,6 +232,8 @@ export async function replaceBrowserAssets(
             if (assets.length || category === 'fonts') {
               const keys = store.getAllKeys();
               keys.onsuccess = () => {
+                const check = guard.conflictsWithBytes;
+                const remaining: string[] = [];
                 for (const key of keys.result) {
                   if (typeof key !== 'string') continue;
                   const split = key.indexOf(':');
@@ -239,7 +242,28 @@ export async function replaceBrowserAssets(
                   const id = key.slice(split + 1);
                   if (other === category && ids.has(id)) continue;
                   if (guard.conflictsWithName(id, other)) return conflict();
+                  if (other === category && check) remaining.push(id);
                 }
+                // A digest comparison needs the other rows in this transaction.
+                // Fetch one file at a time to bound temporary font bytes.
+                if (!check) return;
+                const inspectNext = () => {
+                  const id = remaining.pop();
+                  if (id === undefined) return;
+                  try {
+                    const req = store.get(assetKey(category, id));
+                    req.onsuccess = () => {
+                      const row = parseValidBrowserAsset(req.result);
+                      if (!row || row.id !== id || row.category !== category || check(id, row.bytes)) {
+                        return conflict();
+                      }
+                      inspectNext();
+                    };
+                  } catch {
+                    tx.abort();
+                  }
+                };
+                inspectNext();
               };
             }
           }

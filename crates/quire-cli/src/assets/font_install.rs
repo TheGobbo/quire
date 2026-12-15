@@ -2,7 +2,6 @@ use super::*;
 use quire_core::library_rules::{
     check_font_conflicts, extract_font_upload_zip, font_upload_name, validate_font_upload,
 };
-use quire_core::session::FontRemoval;
 use quire_core::typeset::{ExtractedFontFile, FontZipExtraction, is_zip_bytes};
 
 impl AssetLibrary {
@@ -46,14 +45,48 @@ impl AssetLibrary {
     ) -> Result<InstalledFontsReport, HostOpError> {
         let (mut st, _lock) = self.locked_state()?;
         let mut quarantine = st.quarantine();
-        let quarantined = quarantine.quarantined_digests();
+        let mut quarantined = st.blocked_digests(session.quarantined_book_fonts());
+        let digests = extracted
+            .fonts
+            .iter()
+            .map(|font| font_bytes_digest(&font.bytes))
+            .collect::<Vec<_>>();
+        let retries: Vec<_> = digests
+            .iter()
+            .filter(|digest| {
+                st.fonts.was_purged(digest) && quarantine.find_quarantined(digest).is_none()
+            })
+            .cloned()
+            .collect();
+        let existing_files = if retries.is_empty() {
+            None
+        } else {
+            Some(read_user_font_files(&self.root)?)
+        };
+        let reinstalled = session.superseded_font_digests(
+            retries,
+            existing_files
+                .iter()
+                .flatten()
+                .map(|(_, bytes)| font_bytes_digest(bytes)),
+        );
+        for digest in &reinstalled {
+            quarantined.remove(digest);
+        }
+        let lifted = session.stage_font_quarantine(&quarantined);
         let mut admission_records = Vec::new();
         let mut faces_added = 0usize;
-        for font in &extracted.fonts {
-            if !quarantined.contains(&font_bytes_digest(&font.bytes)) {
+        for (font, digest) in extracted.fonts.iter().zip(digests) {
+            if !quarantined.contains(&digest) {
                 let record = validate_font_upload(&font.bytes)?;
                 faces_added = faces_added.saturating_add(record.face_count);
                 admission_records.push(record);
+            } else if quarantine.find_quarantined(&digest).is_none() {
+                quarantine.quarantined.push(QuarantinedFontEntry {
+                    digest,
+                    name: font.filename.clone(),
+                    is_system_font: false,
+                });
             }
         }
 
@@ -73,18 +106,18 @@ impl AssetLibrary {
                 .fonts
                 .iter()
                 .map(|font| font.filename.as_str())
-                .chain(stored_names.iter().map(String::as_str)),
+                .chain(stored_names.iter().chain(&reinstalled).map(String::as_str)),
         )?;
         check_font_conflicts(&stored_names, overwrite)?;
 
         // Overwriting reloads the whole library. Read it before any write so
         // deferred sibling changes are included and a failed read changes nothing.
-        let reload = !stored_names.is_empty();
+        let reload = !stored_names.is_empty() || !reinstalled.is_empty();
         let mut replaced_digests = Vec::new();
-        let mut files = if reload {
-            read_user_font_files(&self.root)?
-        } else {
-            Vec::new()
+        let mut files = match existing_files {
+            Some(files) if reload => files,
+            _ if reload => read_user_font_files(&self.root)?,
+            _ => Vec::new(),
         };
         files.retain(|(name, previous)| {
             let Some(index) = existing_paths.iter().position(|p| {
@@ -105,23 +138,39 @@ impl AssetLibrary {
                 .into_iter()
                 .map(|font| (font.filename, font.bytes)),
         );
-        if reload {
-            session.check_font_reload_capacity(&files, &[], &replaced_digests)
+        let removal = if reload {
+            let removal = session
+                .prepare_font_reload(&files, &[], &lifted)
+                .map_err(HostOpError::from_session)?;
+            Self::check_font_pins(&st, session, &removal, &[])?;
+            Some(removal)
         } else {
-            session.check_font_upload_capacity(
-                &[],
-                files.iter().map(|(n, b)| (n.as_str(), b.as_slice())),
-            )
-        }
-        .map_err(HostOpError::from_session)?;
+            session
+                .check_font_upload_capacity(
+                    &[],
+                    files.iter().map(|(n, b)| (n.as_str(), b.as_slice())),
+                )
+                .map_err(HostOpError::from_session)?;
+            None
+        };
 
         let additions = &files[retained..];
         st.check_fonts(
             expected_revision,
             replaced_digests.iter().map(String::as_str),
         )?;
-        for digest in replaced_digests {
+        let mut next = st.clone();
+        next.fonts.reinstalled(&reinstalled);
+        let mut decisions = Vec::new();
+        let superseded = session.superseded_font_digests(
+            replaced_digests
+                .into_iter()
+                .filter(|digest| quarantine.find_quarantined(digest).is_some()),
+            files.iter().map(|(_, bytes)| font_bytes_digest(bytes)),
+        );
+        for digest in superseded {
             for entry in quarantine.remove_matching(&digest) {
+                decisions.push((entry.digest.clone(), FontDecision::Purged));
                 stored_names.extend([entry.name, entry.digest]);
             }
         }
@@ -130,11 +179,11 @@ impl AssetLibrary {
         if update_quarantine {
             st.check_fonts(expected_revision, stored_names.iter().map(String::as_str))?;
         }
-        let mut next = st.clone();
         next.quarantined = quarantine.quarantined;
-        let font_rev = next
-            .fonts
-            .record(filenames.iter().chain(&stored_names).map(String::as_str));
+        let font_rev = next.fonts.record_fonts(
+            filenames.iter().chain(&stored_names).map(String::as_str),
+            decisions,
+        );
         self.publish(&mut st, next, |after| {
             publish_fonts(&dir, additions, existing_paths, stage, || {
                 if update_quarantine {
@@ -148,8 +197,13 @@ impl AssetLibrary {
             .iter()
             .map(|name| dir.join(name).display().to_string())
             .collect();
-        if reload {
-            self.replace_session_fonts(session, files, st.quarantine().quarantined_digests());
+        if let Some(removal) = removal {
+            self.replace_session_fonts(
+                session,
+                files,
+                st.blocked_digests(session.quarantined_book_fonts()),
+                removal,
+            );
         } else {
             for (name, bytes) in files {
                 if !quarantined.contains(&font_bytes_digest(&bytes)) {
@@ -181,30 +235,35 @@ impl AssetLibrary {
     ) -> Result<u64, HostOpError> {
         let (mut st, _lock) = self.locked_state()?;
         st.check_fonts(Some(expected_revision), names.iter().map(String::as_str))?;
+        let lifted =
+            session.stage_font_quarantine(&st.blocked_digests(session.quarantined_book_fonts()));
         let mut files = read_user_font_files(&self.root)?;
         let removal = session
-            .prepare_font_removal(names, expected_state_version, Some(&files))
+            .prepare_font_removal_with_lifts(names, expected_state_version, Some(&files), &lifted)
             .map_err(HostOpError::from_session)?;
+        Self::check_font_pins(&st, session, &removal, names)?;
         let dir = self.root.join("fonts");
-        let mut deletes = Vec::with_capacity(names.len());
-        for name in names {
-            let path = dir.join(name);
-            let backup = BackupFile::prepare(&path)?;
-            deletes.push((path, backup));
-        }
+        let paths = names.iter().map(|name| dir.join(name)).collect();
         let mut next = st.clone();
-        next.fonts.record(names.iter().map(String::as_str));
-        if let Err(error) = self.publish(&mut st, next, |_| {
-            publish_font_files(Vec::new(), deletes, || Ok(()))
-        }) {
+        let decisions = files
+            .iter()
+            .filter(|(name, _)| removal.contains(name))
+            .map(|(_, bytes)| (font_bytes_digest(bytes), FontDecision::Removed));
+        next.fonts
+            .record_fonts(names.iter().map(String::as_str), decisions);
+        if let Err(error) = self.publish(&mut st, next, |_| delete_font_files(paths, || Ok(()))) {
             if matches!(error, HostOpError::RecoveryRequired(_)) {
                 retain_missing_faces(session, &dir, &files, removal);
             }
             return Err(error);
         }
         files.retain(|(name, _)| !removal.contains(name));
-        session.apply_font_removal(removal);
-        self.replace_session_fonts(session, files, st.quarantine().quarantined_digests());
+        self.replace_session_fonts(
+            session,
+            files,
+            st.blocked_digests(session.quarantined_book_fonts()),
+            removal,
+        );
         Ok(st.fonts.rev)
     }
 
@@ -282,6 +341,18 @@ fn publish_fonts(
         writes.push((pending, undo));
     }
     publish_font_files(writes, superseded, finish)
+}
+
+pub(super) fn delete_font_files(
+    paths: Vec<PathBuf>,
+    finish: impl FnOnce() -> Result<(), HostOpError>,
+) -> Result<(), PublishFailure> {
+    let mut deletes = Vec::with_capacity(paths.len());
+    for path in paths {
+        let backup = BackupFile::prepare(&path)?;
+        deletes.push((path, backup));
+    }
+    publish_font_files(Vec::new(), deletes, finish)
 }
 
 enum Undo {

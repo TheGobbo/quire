@@ -468,11 +468,13 @@ fn retaining_a_library_fallback_checks_the_exact_live_manifest_before_publicatio
         warning.detail,
         Some(crate::diagnostics::WarningDetail::FallbackFontsNotEmbedded)
     )));
-    for disk in [None, Some(files.as_slice())] {
-        let err = s
-            .prepare_font_removal(&names, Some(version), disk)
-            .err()
-            .unwrap();
+    for candidate in [
+        s.prepare_font_removal(&names, Some(version), None),
+        s.prepare_font_removal(&names, Some(version), Some(&files)),
+        s.prepare_file_removal(&names, &[]),
+        s.prepare_font_reload(&[], &[], &[]),
+    ] {
+        let err = candidate.err().unwrap();
         assert_eq!(err.reason(), Some(ErrorReason::ArchiveSizeLimit));
         assert!(s.archive_fonts.is_empty());
         assert_eq!(s.user_fonts.len(), 1);
@@ -1092,5 +1094,76 @@ fn repeated_font_replacements_keep_only_distinct_uncovered_book_faces() {
         s.apply_font_removal(plan);
         assert_eq!(s.archive_font_key(), before);
         assert_eq!(s.archive_fonts.len(), 1);
+    }
+}
+
+#[test]
+fn a_quarantined_book_fallback_stays_portable_until_explicitly_removed() {
+    for reopen in [false, true] {
+        let mut s = session(&illustrated_project());
+        let name = "Extra.ttf".to_owned();
+        let bytes = alternate_font_bytes();
+        let digest = font_bytes_digest(&bytes);
+        s.add_user_font_bytes(&name, bytes);
+        let plan = s
+            .prepare_font_removal(std::slice::from_ref(&name), None, None)
+            .unwrap();
+        s.apply_font_removal(plan);
+        if reopen {
+            let archive = s.export_project_archive().unwrap();
+            s.load_project_archive(&archive).unwrap();
+        }
+        let key = vec![(name, digest.clone())];
+        check_saved_fonts(&mut s, &key);
+        s.set_quarantined_font_digests(HashSet::from([digest.clone()]));
+        assert!(s.font_families().is_empty());
+        assert!(s.referenced_active_font_refs(Some(1), &[]).is_empty());
+        check_saved_fonts(&mut s, &key);
+        s.set_quarantined_font_digests(HashSet::new());
+        assert!(!s.font_families().is_empty());
+        check_saved_fonts(&mut s, &key);
+        s.set_quarantined_font_digests(HashSet::from([digest.clone()]));
+        assert!(s.remove_archive_font_by_digest(&digest));
+        check_saved_fonts(&mut s, &[]);
+    }
+}
+
+#[test]
+fn typst_exports_exclude_disabled_bytes_without_stripping_active_variants_or_book_copies() {
+    use crate::export::{ExportManuscriptArgs, ExportManuscriptFormat};
+    use std::io::Read;
+
+    let mut s = session(&illustrated_project());
+    let entries =
+        ["Regular", "Bold"].map(|style| (format!("{style}.ttf"), bundled_font_bytes(style)));
+    for (name, bytes) in &entries {
+        s.add_user_font_bytes(name, bytes.clone());
+    }
+    let original = s.export_project_archive().unwrap();
+    let saved = s.archive_font_key();
+    assert_eq!(saved.len(), 2);
+    let args = ExportManuscriptArgs::new(ExportManuscriptFormat::TypstBundle);
+    for reopen in [false, true] {
+        if reopen {
+            s.load_project_archive(&original).unwrap();
+        }
+        for disabled in [Some(0), Some(1), None] {
+            let blocked = disabled.map(|i| font_bytes_digest(&entries[i].1));
+            s.set_quarantined_font_digests(blocked.clone().into_iter().collect());
+            let exported = s.export_manuscript(&args).unwrap();
+            let mut zip = ZipArchive::new(Cursor::new(exported.bytes)).unwrap();
+            let mut included = HashSet::new();
+            for i in 0..zip.len() {
+                let mut bytes = Vec::new();
+                zip.by_index(i).unwrap().read_to_end(&mut bytes).unwrap();
+                included.insert(font_bytes_digest(&bytes));
+            }
+            for (_, digest) in &saved {
+                assert_eq!(included.contains(digest), Some(digest) != blocked.as_ref());
+            }
+            if reopen {
+                check_saved_fonts(&mut s, &saved);
+            }
+        }
     }
 }

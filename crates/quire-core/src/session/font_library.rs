@@ -1,6 +1,8 @@
 mod history;
 
 use super::*;
+use crate::library_rules::normalized_asset_key;
+use crate::typeset::QuarantinedFontEntry;
 use std::cmp::Reverse;
 
 /// A retained library tier still shadows the original book, including an
@@ -78,6 +80,61 @@ impl QuireSession {
         tiers
     }
 
+    /// An archive in this session may still own bytes that were removed from
+    /// the library and another book. Keep its recovery actions available.
+    pub fn quarantined_book_fonts(&self) -> Vec<QuarantinedFontEntry> {
+        self.archive_fonts
+            .iter()
+            .filter(|(_, font)| self.is_font_quarantined(&font.digest))
+            .map(|(key, font)| QuarantinedFontEntry {
+                name: key.name.clone(),
+                digest: font.digest.clone(),
+                is_system_font: false,
+            })
+            .collect()
+    }
+
+    /// Replacing one filename cannot approve another copy of the same
+    /// crash bytes. An open archive counts even when its face is inactive.
+    pub fn superseded_font_digests(
+        &self,
+        candidates: impl IntoIterator<Item = String>,
+        remaining: impl IntoIterator<Item = String>,
+    ) -> Vec<String> {
+        let mut gone: BTreeSet<_> = candidates.into_iter().collect();
+        if !gone.is_empty() {
+            for font in self.archive_fonts.values() {
+                gone.remove(&font.digest);
+            }
+            for digest in remaining {
+                gone.remove(&digest);
+                if gone.is_empty() {
+                    break;
+                }
+            }
+        }
+        gone.into_iter().collect()
+    }
+
+    /// Never delay a new crash quarantine, even on an unreadable or full
+    /// library. Lifting a quarantine waits for the checked reload to commit.
+    pub fn stage_font_quarantine(&mut self, blocked: &HashSet<String>) -> Vec<String> {
+        let lifted = self
+            .quarantined_font_digests
+            .difference(blocked)
+            .cloned()
+            .collect();
+        if !blocked.is_subset(&self.quarantined_font_digests) {
+            self.set_quarantined_font_digests(
+                self.quarantined_font_digests
+                    .union(blocked)
+                    .cloned()
+                    .collect(),
+            );
+        }
+        lifted
+    }
+
     /// Check the exact reviewed spellings as a unit. A family action never purges
     /// an embedded or quarantined face. Native reloads also include any deferred
     /// library changes, whereas browser storage stays scoped to the current tab.
@@ -86,6 +143,18 @@ impl QuireSession {
         requested: &[String],
         expected_state_version: Option<u64>,
         reload: Option<&[(String, Vec<u8>)]>,
+    ) -> Result<FontRemoval, SessionError> {
+        self.prepare_font_removal_with_lifts(requested, expected_state_version, reload, &[])
+    }
+
+    /// Native writes can also observe a peer's approval after a deferred reload.
+    /// Preflight newly active aliases with the rest of the resulting library.
+    pub fn prepare_font_removal_with_lifts(
+        &mut self,
+        requested: &[String],
+        expected_state_version: Option<u64>,
+        reload: Option<&[(String, Vec<u8>)]>,
+        reenable: &[String],
     ) -> Result<FontRemoval, SessionError> {
         self.check_expected_state_version(expected_state_version)?;
         if requested.is_empty() {
@@ -118,29 +187,92 @@ impl QuireSession {
         if let Some(missing) = pending.pop_first() {
             return Err(SessionError::AssetNotFound(missing));
         }
-        let removal = self.removed_font_pins(names);
         if let Some(files) = reload {
-            let previous = self.user_fonts.keys().cloned().collect::<Vec<_>>();
-            let kept = files
-                .iter()
-                .filter(|(name, _)| !removal.names.contains(name))
-                .map(|(name, bytes)| (name.as_str(), bytes.as_slice()));
-            self.project_font_change(&previous, kept, &removal.superseded, &[], &removal.pins)?;
+            self.plan_font_reload(files, names, &[], reenable)
         } else {
-            self.project_font_change(requested, [], &removal.superseded, &[], &removal.pins)?;
+            self.plan_font_change(names, requested, [], &[], reenable)
         }
+    }
+
+    /// A filename removes a library entry. Only a confirmed quarantine digest
+    /// can remove a book copy, including one already turned off in the library.
+    pub fn prepare_file_removal(
+        &mut self,
+        names: &[String],
+        purge: &[String],
+    ) -> Result<FontRemoval, SessionError> {
+        self.plan_font_change(names.iter().cloned().collect(), names, [], purge, purge)
+    }
+
+    /// Project the complete on-disk candidate, including changes this session
+    /// deferred earlier. A replacement under the same logical name is an
+    /// install, even when its spelling or bytes changed.
+    pub fn prepare_font_reload(
+        &mut self,
+        files: &[(String, Vec<u8>)],
+        purge: &[String],
+        reenable: &[String],
+    ) -> Result<FontRemoval, SessionError> {
+        self.plan_font_reload(files, BTreeSet::new(), purge, reenable)
+    }
+
+    fn plan_font_reload(
+        &mut self,
+        files: &[(String, Vec<u8>)],
+        mut removed: BTreeSet<String>,
+        purge: &[String],
+        reenable: &[String],
+    ) -> Result<FontRemoval, SessionError> {
+        let kept: Vec<_> = files
+            .iter()
+            .filter(|(name, _)| !removed.contains(name))
+            .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
+            .collect();
+        let present: HashSet<_> = kept
+            .iter()
+            .map(|(name, _)| normalized_asset_key(name))
+            .collect();
+        let previous: Vec<_> = self.user_fonts.keys().cloned().collect();
+        removed.extend(
+            previous
+                .iter()
+                .filter(|name| !present.contains(&normalized_asset_key(name)))
+                .cloned(),
+        );
+        self.plan_font_change(removed, &previous, kept, purge, reenable)
+    }
+
+    fn plan_font_change<'a>(
+        &mut self,
+        removed: BTreeSet<String>,
+        replaced: &[String],
+        kept: impl IntoIterator<Item = (&'a str, &'a [u8])>,
+        purge: &[String],
+        reenable: &[String],
+    ) -> Result<FontRemoval, SessionError> {
+        let removal = self.removed_font_pins(removed, purge);
+        let discarded = removal
+            .superseded
+            .iter()
+            .chain(purge)
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        self.project_font_change(replaced, kept, &discarded, reenable, &removal.pins)?;
         Ok(removal)
     }
 
     // A successful library delete precedes an independently guarded typography
     // edit. Keep selected faces available through a failed edit, Undo and Redo.
     // A later save only packs faces actually used by that revision of the book.
-    fn removed_font_pins(&self, names: BTreeSet<String>) -> FontRemoval {
+    fn removed_font_pins(&self, names: BTreeSet<String>, purge: &[String]) -> FontRemoval {
         let mut removal = FontRemoval {
             names,
             pins: Vec::new(),
             superseded: Vec::new(),
         };
+        if removal.names.is_empty() {
+            return removal;
+        }
         let Some(project) = self.project.as_ref().filter(|book| !book.is_pdf()) else {
             return removal;
         };
@@ -152,6 +284,7 @@ impl QuireSession {
                 continue;
             };
             if self.is_font_quarantined(&font.digest)
+                || purge.contains(&font.digest)
                 || !font
                     .families_lower
                     .iter()
@@ -191,7 +324,22 @@ impl QuireSession {
         removal
     }
 
+    /// Hosts with incomplete history can verify the provenance of pending
+    /// library copies before committing a reload that would retain them.
+    pub fn pending_font_pins<'a>(
+        &'a self,
+        removal: &'a FontRemoval,
+    ) -> impl Iterator<Item = (&'a str, &'a str)> {
+        removal
+            .pins
+            .iter()
+            .map(|(name, _)| (name.as_str(), self.user_fonts[name].digest.as_str()))
+    }
+
     pub fn apply_font_removal(&mut self, removal: FontRemoval) {
+        if removal.names.is_empty() {
+            return;
+        }
         self.archive_fonts
             .retain(|_, font| !removal.superseded.contains(&font.digest));
         for (name, key) in removal.pins {
@@ -203,24 +351,6 @@ impl QuireSession {
             .retain(|name, _| !removal.names.contains(name));
         self.invalidate_rendering();
         self.rebuild_fonts();
-    }
-
-    /// A full disk reload may include changes deferred by this session earlier.
-    pub fn check_font_reload_capacity(
-        &mut self,
-        files: &[(String, Vec<u8>)],
-        remove_archive: &[String],
-        reenable: &[String],
-    ) -> Result<(), SessionError> {
-        let previous: Vec<_> = self.user_fonts.keys().cloned().collect();
-        self.check_font_library_change(
-            &previous,
-            files
-                .iter()
-                .map(|(name, bytes)| (name.as_str(), bytes.as_slice())),
-            remove_archive,
-            reenable,
-        )
     }
 
     pub fn check_font_upload_capacity<'a>(
@@ -241,14 +371,18 @@ impl QuireSession {
         remove_archive: &[String],
         reenable: &[String],
     ) -> Result<(), SessionError> {
-        self.project_font_change(replaced, files, remove_archive, reenable, &[])
+        let discarded = remove_archive
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        self.project_font_change(replaced, files, &discarded, reenable, &[])
     }
 
     fn project_font_change<'a>(
         &mut self,
         replaced: &[String],
         files: impl IntoIterator<Item = (&'a str, &'a [u8])>,
-        remove_archive: &[String],
+        remove_archive: &[&str],
         reenable: &[String],
         pins: &[(String, BookFontKey)],
     ) -> Result<(), SessionError> {
