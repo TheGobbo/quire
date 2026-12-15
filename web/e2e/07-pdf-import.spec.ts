@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { expect, test, type Page } from './test';
-import { buildFontProofPdf, buildSampleEpub, buildSamplePdf } from './fixtures';
-import { importPdfFromWelcome, openOptionsSection } from './helpers';
+import { buildFontProofPdf, buildPageTreePdf, buildSampleEpub, buildSamplePdf, extractZipEntries } from './fixtures';
+import { importPdfFromWelcome, openOptionsSection, readDownloadBuffer } from './helpers';
 
 const SAMPLE_EPUB = buildSampleEpub({
   title: 'Crossmode Test Book',
@@ -67,6 +67,44 @@ async function expectFontProof(page: Page, stage: string) {
 }
 
 test.describe('Direct PDF Import & Imposition Workflow (Dual Runtime)', () => {
+  test('PDF proofs inherit the nearest page attributes through nulls and honor local overrides', async ({ page }) => {
+    const id = (name: string) => page.getByTestId(name);
+    await page.goto('/studio');
+    const source = buildPageTreePdf();
+    await importPdfFromWelcome(page, 'tree.pdf', source, 'Page tree');
+    const marks = (stage: string) => id(stage).locator('canvas').first().evaluate((canvas) => {
+      const { width, height } = canvas;
+      if (!width || !height) return null;
+      const pixels = canvas.getContext('2d')!.getImageData(0, 0, width, height).data;
+      const colors = new Set<string>();
+      for (let i = 0; i < pixels.length; i += 4) {
+        const r = pixels[i], g = pixels[i + 1], b = pixels[i + 2];
+        if (r > 220 && g < 40 && b < 40) colors.add('art');
+        if (g > 220 && r < 40 && b < 40) colors.add('seal');
+        if (r > 220 && g < 40 && b > 220) colors.add('bleed');
+        if (b > 220 && r < 40 && g < 40) colors.add(i / 4 < width * height / 2 ? 'top' : 'bottom');
+      }
+      return { aspect: width / height, colors: [...colors].sort() };
+    });
+    await expect.poll(() => marks('imposed-side-1')).toMatchObject({ colors: ['art', 'seal', 'top'] });
+    await id('view-mode-spread').click();
+    const check = (number: number, aspect: number, colors: string[]) =>
+      expect.poll(() => marks(`spread-page-${number}`)).toEqual({ aspect: expect.closeTo(aspect, 2), colors });
+    // Both inherited boxes constrain the page. The turn puts the blue mark at the top.
+    await check(1, 3 / 2, ['art', 'seal', 'top']);
+    await id('btn-next-spread').click();
+    await check(2, 3 / 2, ['art', 'top']);
+    await check(3, 2 / 3, ['bottom']);
+    await id('btn-next-spread').click();
+    await check(4, 3 / 2, ['top']);
+
+    await id('ribbon-tab-file').click();
+    const download = page.waitForEvent('download');
+    await id('ribbon-export-archive').click();
+    const entries = extractZipEntries(await readDownloadBuffer(await download));
+    expect(entries.find((entry) => entry.name === 'source.pdf')?.data).toEqual(source);
+  });
+
   test('both PDF proofs paint Japanese text, math and dingbats in black', async ({ page }) => {
     await page.goto('/studio');
     await importPdfFromWelcome(page, 'fonts.pdf', buildFontProofPdf(), 'Font proof');

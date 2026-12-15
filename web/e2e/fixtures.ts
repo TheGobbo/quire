@@ -465,6 +465,34 @@ export function buildSamplePdf(opts?: {
   return assemblePdf(objects);
 }
 
+/** Shared red artwork and a green stamp. Blue marks the corner inside the crop. */
+export function buildPageTreePdf(): Buffer {
+  const stream = (content: string, dict = '') =>
+    `<< ${dict} /Length ${content.length} >>\nstream\n${content}endstream`;
+  const form = '/Type /XObject /Subtype /Form /BBox [0 0 40 40]';
+  const markers = '0 0 1 rg 40 40 40 40 re f\n1 0 1 rg 4 4 10 10 re f\n';
+  return assemblePdf([
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 4 /Rotate 270 /Resources << /XObject << /Art 13 0 R >> >> >>',
+    '<< /Type /Pages /Parent 2 0 R /Kids [5 0 R 7 0 R 8 0 R 9 0 R] /Count 4 ' +
+      '/Rotate 90 /MediaBox [0 0 240 400] /CropBox [0 20 300 380] /Resources << /XObject << /Art 12 0 R /Seal 13 0 R >> >> >>',
+    '<< /Title (Page tree) >>',
+    '<< /Type /Pages /Parent 3 0 R /Kids [6 0 R] /Count 1 /Rotate null /CropBox 10 0 R /MediaBox null /Resources 10 0 R >>',
+    '<< /Type /Page /Parent 5 0 R /Contents 11 0 R /Rotate 10 0 R /CropBox null /MediaBox 10 0 R /Resources null /Annots [14 0 R] >>',
+    '<< /Type /Page /Parent 3 0 R /Contents 11 0 R >>',
+    '<< /Type /Page /Parent 3 0 R /Contents 16 0 R /Rotate 0 /Resources << >> >>',
+    // This page omits /Art from its own resources. The missing name must not leak in from its parent.
+    '<< /Type /Page /Parent 3 0 R /Contents 11 0 R /Resources << /ColorSpace << /Gray /DeviceGray >> >> >>',
+    'null',
+    stream('q 1 0 0 1 110 180 cm /Art Do Q\n' + markers),
+    stream('1 0 0 rg 0 0 40 40 re f\n', form + ' /Resources << >>'),
+    stream('0 1 0 rg 0 0 40 40 re f\n', form + ' /Resources << >>'),
+    '<< /Type /Annot /Subtype /Stamp /F 4 /Rect [180 300 220 340] /AP << /N 15 0 R >> >>',
+    stream('/Seal Do\n', form + ' /Resources 10 0 R'),
+    stream(markers),
+  ]);
+}
+
 /** Three lines of black type with no embedded fonts: Japanese, Symbol and Zapf Dingbats. */
 export function buildFontProofPdf(): Buffer {
   const text = Buffer.from('日本語の本と印刷', 'utf16le').swap16().toString('hex');

@@ -14,10 +14,27 @@ index b3300439a5c0e7ef36c13d19794d172326169e24..0224d9cd3680db558ef1b6ea9e1d057f
        loadingTask._capability.reject(wrapReason(ex));
      });
 diff --git a/build/pdf.worker.mjs b/build/pdf.worker.mjs
-index e33f30991d4e81617c2fec43e4eec96de095a39d..6908151537f22677892588e315e3fa407c78cf18 100644
+index e33f30991d4e81617c2fec43e4eec96de095a39d..11d444556b10752f46a63ef0bf6d248714fcfc0f 100644
 --- a/build/pdf.worker.mjs
 +++ b/build/pdf.worker.mjs
-@@ -34598,7 +34598,18 @@ class PartialEvaluator {
+@@ -1376,6 +1376,7 @@ function getInheritableProperty({
+   dict,
+   key,
+   getArray = false,
++  skipNull = false,
+   stopWhenFound = true
+ }) {
+   let values;
+@@ -1385,7 +1386,7 @@ function getInheritableProperty({
+       visited.put(dict.objId);
+     }
+     const value = getArray ? dict.getArray(key) : dict.get(key);
+-    if (value !== undefined) {
++    if (value !== undefined && (!skipNull || value !== null)) {
+       if (stopWhenFound) {
+         return value;
+       }
+@@ -34598,7 +34599,18 @@ class PartialEvaluator {
        warn("Image dimensions are missing, or not numbers.");
        return;
      }
@@ -37,6 +54,61 @@ index e33f30991d4e81617c2fec43e4eec96de095a39d..6908151537f22677892588e315e3fa40
        const msg = "Image exceeded maximum allowed size and was removed.";
        if (!ignoreErrors) {
          throw new Error(msg);
+@@ -53721,7 +53733,7 @@ class Annotation {
+   get _ownCanvasRequiresForms() {
+     return false;
+   }
+-  async getOperatorList(evaluator, task, intent, annotationStorage) {
++  async getOperatorList(evaluator, task, intent, annotationStorage, pageResources) {
+     const {
+       hasOwnCanvas,
+       id,
+@@ -53753,7 +53765,9 @@ class Annotation {
+     await evaluator.getOperatorList({
+       stream: appearance,
+       task,
+-      resources,
++      // Quire: legacy appearances can use page resources (ISO 32000-1, 7.8.3).
++      // Widgets retain their own field resource lookup.
++      resources: resources ?? pageResources,
+       operatorList: opList,
+       fallbackFontDict: this._fallbackFontDict
+     });
+@@ -59337,18 +59351,16 @@ class Page {
+     });
+   }
+   #getInheritableProperty(key, getArray = false) {
+-    const value = getInheritableProperty({
++    // Quire: only these page attributes inherit. Null means absent, but even
++    // an empty Resources dictionary replaces its parent (ISO 32000-1, Table 30).
++    if (key !== "Resources" && key !== "MediaBox" && key !== "CropBox" && key !== "Rotate") {
++      return getArray ? this.pageDict.getArray(key) : this.pageDict.get(key);
++    }
++    return getInheritableProperty({
+       dict: this.pageDict,
+       key,
+       getArray,
+-      stopWhenFound: false
+-    });
+-    if (!Array.isArray(value)) {
+-      return value;
+-    }
+-    return value.length === 1 || !(value[0] instanceof Dict) ? value[0] : Dict.merge({
+-      xref: this.xref,
+-      dictArray: value
++      skipNull: true
+     });
+   }
+   get content() {
+@@ -59654,7 +59666,7 @@ class Page {
+     const opListPromises = [];
+     for (const annotation of annotations) {
+       if (intentAny || intentDisplay && annotation.mustBeViewed(annotationStorage, renderForms) && annotation.mustBeViewedWhenEditing(isEditing, modifiedIds) || intentPrint && annotation.mustBePrinted(annotationStorage)) {
+-        opListPromises.push(annotation.getOperatorList(partialEvaluator, task, intent, annotationStorage).catch(reason => {
++        opListPromises.push(annotation.getOperatorList(partialEvaluator, task, intent, annotationStorage, this.resources).catch(reason => {
+           warn("getOperatorList - ignoring annotation data during " + `"${task.name}" task: "${reason}".`);
+           return {
+             opList: null,
 diff --git a/types/src/display/api.d.ts b/types/src/display/api.d.ts
 index 6ea28a65b05845ceff91cfcd1c061a8223ba1d76..d0a65bd67289d7beeed8c3805ca4eea648db8d3e 100644
 --- a/types/src/display/api.d.ts
