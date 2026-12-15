@@ -10,7 +10,7 @@ import {
   MANUSCRIPT_ACCEPT,
   detectCombineFileBadge,
 } from '@/state/store/helpers';
-import { QBadge, QButton, QInput, QSelect, type QSelectOption } from '@/ui';
+import { QBadge, QButton, QFilename, filenameEdges, QInput, QSelect, type QSelectOption } from '@/ui';
 import styles from './CombineImport.module.css';
 
 export interface CombineValidation {
@@ -165,6 +165,7 @@ export function CombineImportBody({
   const titleId = useId();
   const addInputRef = useRef<HTMLInputElement | null>(null);
 
+  const labels = useMemo(() => filenameEdges(files.map((file) => file.name)), [files]);
   const validation = useMemo(
     () => validateCombineSelection(files, importBounds),
     [files, importBounds],
@@ -297,8 +298,8 @@ export function CombineImportBody({
                 data-testid={`combine-file-row-${idx}`}
               >
                 <span className={styles.index}>{idx + 1}</span>
-                <span className={styles.name} title={file.name}>
-                  {file.name}
+                <span className={styles.name}>
+                  <QFilename name={file.name} edges={labels} />
                 </span>
                 <span className={styles.meta}>
                   <QBadge tone={unsupported ? 'danger' : 'neutral'}>
@@ -308,7 +309,7 @@ export function CombineImportBody({
                     {formatFileSize(file.size, formatNumber, t)}
                   </span>
                 </span>
-                <span className={styles.rowActions}>
+                <span className={styles.rowActions} data-q-tip={file.name}>
                   <QButton
                     variant="ghost"
                     size="xs"

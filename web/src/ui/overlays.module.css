@@ -282,6 +282,7 @@
 }
 
 .hoverTip {
+  overflow-wrap: anywhere;
   position: fixed;
   z-index: 220;
   inset: auto;

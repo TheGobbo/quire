@@ -964,7 +964,8 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
     const files = extractZipEntries(buildSampleEpub({ chapters: 1, paragraphsPerChapter: 1 }));
     const chapter = files.find((entry) => entry.name.endsWith('/chap1.xhtml'))!;
     const manifest = files.find((entry) => entry.name.endsWith('.opf'))!;
-    const matches = Array.from({ length: 36 }, (_, i) => `art-${String(i).padStart(2, '0')}`);
+    const editions = ['North', 'South'].map((side) => `PineForest-Gatefold-${side}-Chapter-Proof-2026-v3`);
+    const matches = [...editions, ...Array.from({ length: 34 }, (_, i) => `art-${String(i).padStart(2, '0')}`)];
     for (const [i, name] of [...matches, 'broken'].entries()) {
       files.push({ name: `OEBPS/${name}.png`, data: buildSamplePng(100 + i, 90) });
       manifest.data = Buffer.from(manifest.data.toString().replace('</manifest>',
@@ -1016,6 +1017,16 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
     await expect(all).toHaveAttribute('aria-checked', 'mixed');
     await page.setViewportSize({ width: 390, height: 844 });
     await expect(row(matches[0])).not.toBeChecked();
+    const labels = dialog.locator('[data-q-slot="filename"][data-q-tip]');
+    const visible = new Set<string>();
+    for (const name of editions) {
+      const label = labels.filter({ hasText: name });
+      await expect(label).toHaveAttribute('data-q-tip', name + '.png');
+      const shown = await label.locator('[data-display]').getAttribute('data-display');
+      expect(shown).toMatch(/….*\.png$/);
+      visible.add(shown!);
+    }
+    expect(visible.size).toBe(editions.length);
     await expect(row(matches.at(-1)!)).toHaveCount(0);
     await id('replace-all-rows').hover();
     await page.mouse.wheel(0, 5_000);

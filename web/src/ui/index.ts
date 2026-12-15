@@ -258,3 +258,5 @@ export {
   type QWindowedListProps,
 } from './QWindowedList';
 export { useBeforeUnloadGuard } from './useBeforeUnloadGuard';
+export { QFilename } from './QFilename';
+export { filenameEdges } from './filename';

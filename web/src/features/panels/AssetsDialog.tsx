@@ -1,5 +1,5 @@
 import { Check, ExternalLink, Trash2, Upload } from '@/ui/icons';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   DEFAULT_FONT_FAMILY,
   fontFileFamily,
@@ -19,7 +19,7 @@ import { useAssetObjectUrl } from '@/features/useAssetObjectUrl';
 import { useDirtyGuard, useDirtyState } from '@/features/useDirtyGuard';
 import type { FontUploadItem } from '@/state/store/types';
 import { type StudioState, useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
-import { QBadge, QButton, QDialog, QInput, QNumberInput, QSectionHeading, QSelect } from '@/ui';
+import { QBadge, QButton, QDialog, QFilename, filenameEdges, QInput, QNumberInput, QSectionHeading, QSelect } from '@/ui';
 import localStyles from './AssetsDialog.module.css';
 import {
   canRemoveQuarantinedFont,
@@ -395,6 +395,12 @@ export function AssetsDialog() {
   const initials = localAssets?.initials ?? [];
   const initialLetters = new Map(Object.entries(localAssets?.initial_letters ?? {}));
   const ornaments = localAssets?.ornaments ?? [];
+  const labels = useMemo(() => ({
+    disabled: filenameEdges((localAssets?.quarantined_fonts ?? []).map(quarantinedFontLabel)),
+    fonts: filenameEdges(localAssets?.fonts ?? []),
+    initials: filenameEdges(localAssets?.initials ?? []),
+    ornaments: filenameEdges(localAssets?.ornaments ?? []),
+  }), [localAssets]);
   const fontGroups = groupFontFiles(
     fonts,
     localAssets?.loaded_font_families ?? [],
@@ -928,17 +934,17 @@ export function AssetsDialog() {
                       className={styles.diagRow}
                       data-testid={`assets-quarantined-font-${label}`}
                     >
-                      <span>
-                        {label}{' '}
+                      <span className={localStyles.assetLabel}>
+                        <QFilename name={label} edges={labels.disabled} />
                         <QBadge tone="warn">{t('fontQuarantine.badge')}</QBadge>
                       </span>
-                      <div className={styles.ribbonRow}>
+                      <div className={styles.ribbonRow} data-q-tip={label}>
                         <QButton
                           variant="secondary"
                           size="xs"
                           disabled={fontBusy}
                           ariaLabel={t('fontQuarantine.reenableAria', { name: label })}
-                          title={t('fontQuarantine.reenableTip')}
+                          title={t('common.colonPair', { a: label, b: t('fontQuarantine.reenableTip') })}
                           testId={`reenable-quarantined-font-${label}`}
                           onClick={() => void reenableQuarantinedFont(entry.digest, label)}
                         >
@@ -974,10 +980,11 @@ export function AssetsDialog() {
                 {fontGroups.map(({ family, files }, idx) => {
                   const filesId = `assets-font-files-${idx}`;
                   const fileList = files.join(', ');
+                  const fileLabel = files.length === 1 && files[0] === family;
                   return (
                     <div key={family} className={styles.diagRow} data-testid={`assets-font-${family}`}>
-                      <span data-q-tip={fileList}>
-                        {family}{' '}
+                      <span data-q-tip={fileList} className={fileLabel ? localStyles.assetLabel : undefined}>
+                        {fileLabel ? <QFilename name={family} edges={labels.fonts} focusable={!client?.removeFonts} /> : family}{' '}
                         <span className={styles.optHint}>{tp('assets.fontFiles', files.length)}</span>
                         <span id={filesId} className={localStyles.srOnly}>
                           {` (${fileList})`}
@@ -991,6 +998,7 @@ export function AssetsDialog() {
                           disabled={fontBusy}
                           ariaLabel={t('assets.removeFontAria', { name: family })}
                           ariaDescribedBy={filesId}
+                          title={fileLabel ? family : undefined}
                           testId={`remove-font-${family}`}
                           onClick={() => void requestRemoveAsset('fonts', files, family)}
                         >
@@ -1056,9 +1064,11 @@ export function AssetsDialog() {
                   } = describeOrnamentUsage(id, volumeSettings?.layout, artworkDiagnostics, canTypeset);
                   return (
                     <div key={id} className={styles.diagRow}>
-                      <div className={styles.ribbonRow} style={{ flexWrap: 'wrap' }}>
-                        <AssetThumb category="ornaments" assetId={id} rev={thumbRev} />
-                        <code>{id}</code>
+                      <div className={localStyles.ornament}>
+                        <span className={localStyles.assetLabel}>
+                          <AssetThumb category="ornaments" assetId={id} rev={thumbRev} />
+                          <code><QFilename name={id} edges={labels.ornaments} focusable={!canRemove && !canTypeset} /></code>
+                        </span>
                         {showHeadingBadge && (
                           <QBadge tone="accent" testId={`assets-ornament-heading-badge-${id}`}>
                             {t('images.roleChapterHeadingOrnament')}
@@ -1066,7 +1076,7 @@ export function AssetsDialog() {
                         )}
                         {dpiWarning && <ArtworkDpiBadge diagnostic={dpiWarning} />}
                       </div>
-                      <div className={styles.ribbonRow}>
+                      <div className={styles.ribbonRow} data-q-tip={id}>
                         {canTypeset && isUsed && sceneBreakBounds && (
                           <QNumberInput
                             ariaLabel={t('assets.ornamentHeightAria')}
@@ -1202,7 +1212,7 @@ export function AssetsDialog() {
                     <div key={id} className={styles.diagRow} style={{ gap: 8 }}>
                       <AssetThumb category="initials" assetId={id} rev={thumbRev} />
                       <QBadge tone="accent">{initialLetters.get(id) ?? '?'}</QBadge>
-                      <code>{id}</code>
+                      <code className={localStyles.initial}><QFilename name={id} edges={labels.initials} focusable={!canRemove} /></code>
                       {dpiWarning && <ArtworkDpiBadge diagnostic={dpiWarning} />}
                       {canRemove && (
                         <QButton
@@ -1210,6 +1220,7 @@ export function AssetsDialog() {
                           size="xs"
                           disabled={pendingAssetWrites.initials > 0}
                           ariaLabel={t('assets.removeInitialAria', { id })}
+                          title={id}
                           icon={<Trash2 size={12} />}
                           onClick={() => void requestRemoveAsset('initials', [id], id)}
                         />
