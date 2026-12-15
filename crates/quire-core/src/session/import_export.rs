@@ -1730,6 +1730,9 @@ impl QuireSession {
             let sheet_tag = sheet_size_slug(&imp_spec);
 
             let mut warnings = ImportWarningLog::new();
+            for warning in job.plan_warnings() {
+                warnings.push_structured_summary(warning.clone());
+            }
             let mut min_scale = 1.0;
             let mut scale_warning = None;
             let mut cursor = Cursor::new(Vec::new());
@@ -1738,9 +1741,9 @@ impl QuireSession {
                 let opts =
                     SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
                 for sig in 1..=num_sigs {
-                    let imposed = job.reprint(sig)?;
+                    let imposed = job.render_zip_member(sig)?;
                     imposed.ensure_pages_visible()?;
-                    // Each signature repeats plan-wide notices. Keep the worst actual reduction
+                    // Keep the worst actual reduction
                     // across the set and bound page-specific source PDF warnings separately.
                     for warning in imposed.structured_warnings {
                         if warning.code == WarningCode::PagesScaledDown {

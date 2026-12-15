@@ -416,6 +416,11 @@ function printSelectionNotice(
   return t('warn.resetRangeAndSignatures', { book });
 }
 
+function signatureNumbers(first: number, rest: number[]): string {
+  const sample = [first, ...rest.slice(0, 3)].join(', ');
+  return rest.length > 3 ? sample + ', …' : sample;
+}
+
 function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
   const { t, tp } = i18n;
   const fmt = i18n.formatNumber ?? defaultTranslator.formatNumber;
@@ -606,11 +611,18 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
           return t('warn.pageRangeInvalid');
       }
       break;
-    case 'empty_signature_pass':
-      return t('warn.emptyPass', {
-        mode: t(detail.backs_only ? 'impose.duplexBacks' : 'impose.duplexFronts'),
-        signature: fi(detail.signature),
-      });
+    case 'empty_signature_pass': {
+      const mode = t(detail.backs_only ? 'impose.duplexBacks' : 'impose.duplexFronts');
+      return detail.additional_signatures?.length
+        ? t('warn.emptyPassGroup', { mode, signatures: signatureNumbers(detail.signature, detail.additional_signatures) })
+        : t('warn.emptyPass', { mode, signature: detail.signature });
+    }
+    case 'blank_signature_selection': {
+      const [first, ...rest] = detail.signatures;
+      return rest.length
+        ? t('warn.blankSignatureGroup', { signatures: signatureNumbers(first, rest) })
+        : t('warn.blankSignature', { signature: first });
+    }
     case 'uniform_signature_padding':
       return tp('warn.uniformPadding', detail.extra_sheets, {
         count: fi(detail.extra_sheets),

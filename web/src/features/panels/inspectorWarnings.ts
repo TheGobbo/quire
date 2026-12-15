@@ -202,6 +202,16 @@ export function warningActionsFor(
         actions: [imposeOption(t('inspector.actImposeOptions'), 'input-page-range', t('inspector.beaconPageRange'))],
       };
     case 'empty_signature_pass':
+      if (warn.detail?.kind === 'blank_signature_selection') {
+        const label = t('impose.signaturesMap');
+        return {
+          text: formatStructuredWarning(warn, i18n),
+          actions: [{
+            label, tab: 'impose', dialog: 'signatures', beaconLabel: label,
+            selector: `[data-testid="sig-dialog-row-${warn.detail.signatures[0]}"]`,
+          }],
+        };
+      }
       return {
         text: formatStructuredWarning(warn, i18n),
         actions: [imposeOption(t('impose.duplexMode'), 'select-duplex-mode')],
@@ -457,19 +467,31 @@ export function exportPreflightEngineWarnings(
   const extra = excluded ? [excluded] : [];
   if (kind === 'imposed') {
     const { diagnostics, volumeSettings, imposedOutput } = sources;
-    return collectCountedEngineWarnings({ diagnostics, volumeSettings, imposedOutput, extra }, i18n).filter(({ detail }) => {
-      if (detail?.kind === 'empty_signature_pass' && delivery?.type === 'signature') {
-        return detail.signature === delivery.signatureIndex;
-      }
-      if (detail?.kind === 'text_outside_trim' || detail?.kind === 'chapter_folio_overlap') {
-        return includesSignature(detail.signatures, delivery);
-      }
-      return true;
-    });
+    const warnings = collectCountedEngineWarnings({ diagnostics, volumeSettings, imposedOutput, extra }, i18n);
+    return warnings.flatMap((warning) => imposedWarningForDelivery(warning, delivery));
   }
   return collectCountedEngineWarnings({ diagnostics: sources.diagnostics, extra }, i18n).filter(
     (w) => !isSheetImpositionOnlyWarning(w),
   );
+}
+
+/** Keep the same groups as a full export, narrowing a reprint to its own signature. */
+function imposedWarningForDelivery(warning: InspectorWarning, delivery?: ExportPreflightDelivery): InspectorWarning[] {
+  const { detail } = warning;
+  if (detail?.kind === 'text_outside_trim' || detail?.kind === 'chapter_folio_overlap') {
+    return includesSignature(detail.signatures, delivery) ? [warning] : [];
+  }
+  if (delivery?.type !== 'signature') return [warning];
+  const signature = delivery.signatureIndex;
+  if (detail?.kind === 'empty_signature_pass') {
+    if (detail.signature !== signature && !detail.additional_signatures?.includes(signature)) return [];
+    return [{ ...warning, detail: { kind: detail.kind, signature, backs_only: detail.backs_only } }];
+  }
+  if (detail?.kind === 'blank_signature_selection') {
+    if (!detail.signatures.includes(signature)) return [];
+    return [{ ...warning, detail: { kind: detail.kind, signatures: [signature] } }];
+  }
+  return [warning];
 }
 
 export interface StatusWarningTally {

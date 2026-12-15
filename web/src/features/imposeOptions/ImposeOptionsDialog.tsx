@@ -306,9 +306,8 @@ export function ImposeOptionsDialog() {
       include_light_table: renderedView === 'duplex',
     },
     isCreep,
-    // A saved range can now point exclusively to blank versos. A compiled
-    // book knows which pages those are, even after the user changes the range.
-    pdf || (imp?.page_range && compiledTotalPages) ? activeVolumeId : undefined,
+    // Only the compiled book knows which versos and inserted leaves are blank.
+    pdf || compiledTotalPages ? activeVolumeId : undefined,
   );
 
   const sheetsPerSig = livePreview.preview?.plan.sheets_per_sig.length
