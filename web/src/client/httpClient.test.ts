@@ -504,19 +504,23 @@ describe('LocalHttpQuireClient', () => {
       requests.push(url.search);
       if (requests.length === 1) return sessionExpiredResponse();
       if (url.searchParams.has('preview')) return new Response(null, { status: 204 });
-      return new Response(new Uint8Array([1, 2, 3]));
+      return new Response(new Uint8Array([1, 2, 3]), {
+        headers: { 'Content-Disposition': 'attachment; filename="plate_2.png"' },
+      });
     });
     try {
       const client = makeClient();
       await client.init();
       expect(await client.getAssetPreview('plate', 'pages')).toBeNull();
       expect(await client.getAssetPreview('plate')).toBeNull();
-      expect((await client.getAssetBytes('plate')).bytes).toEqual(new Uint8Array([1, 2, 3]));
+      expect(await client.getAssetBytes('plate')).toMatchObject({
+        bytes: new Uint8Array([1, 2, 3]), export_name: 'plate_2.png',
+      });
       expect(requests).toEqual([
         '?id=plate&category=pages&preview=1',
         '?id=plate&category=pages&preview=1',
         '?id=plate&preview=1',
-        '?id=plate',
+        '?id=plate&download=1',
       ]);
       await client.dispose();
     } finally {

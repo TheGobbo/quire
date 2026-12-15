@@ -1174,9 +1174,9 @@ export class LocalHttpQuireClient implements QuireClient {
       // the client slot while the native handler is still using its session slot.
       if (signal?.aborted) return null;
       const catQuery = category ? `&category=${encodeURIComponent(category)}` : '';
-      const previewQuery = purpose === 'preview' ? '&preview=1' : '';
+      const mode = purpose === 'preview' ? '&preview=1' : category ? '' : '&download=1';
       const resp = await request(
-        `${this.baseUrl}/api/asset?id=${encodeURIComponent(assetId)}${catQuery}${previewQuery}`,
+        `${this.baseUrl}/api/asset?id=${encodeURIComponent(assetId)}${catQuery}${mode}`,
         { cache: 'no-store', headers: this.headers() },
       );
       if (!resp.ok) {
@@ -1193,7 +1193,10 @@ export class LocalHttpQuireClient implements QuireClient {
       this.observeLibrary(resp);
       if (resp.status === 204) return null;
       const mime = resp.headers.get('Content-Type') ?? 'application/octet-stream';
-      return { mime, bytes: new Uint8Array(await resp.arrayBuffer()) };
+      const disposition = resp.headers.get('Content-Disposition');
+      const encoded = disposition?.match(/filename\*=UTF-8''([^;]+)$/i)?.[1];
+      const export_name = encoded ? decodeURIComponent(encoded) : disposition?.match(/filename="([^"]+)"/i)?.[1];
+      return { mime, bytes: new Uint8Array(await resp.arrayBuffer()), export_name };
     });
     if (signal?.aborted) return null;
     if (!outcome.sessionExpired) return outcome.response;

@@ -35,7 +35,6 @@ import {
   spreadStart,
 } from '@/features/canvas/spreadMath';
 import {
-  bookAssetDownloadFilename,
   pickIllustrationTargetNodeId,
   shortAssetName,
 } from '@/features/panels/assetNames';
@@ -1722,12 +1721,24 @@ export function createEditorSlice(
 
     downloadBookAsset: async (assetId: string) => {
       await h.runAction(async (client) => {
-        const gen = get().projectGen;
-        const bin = await client.getAssetBytes(assetId);
-        if (gen !== get().projectGen) return;
-        const fname = bookAssetDownloadFilename(assetId, bin.mime);
-        deps.triggerDownload(bin.bytes, fname, bin.mime || 'application/octet-stream');
-        h.pushToast('ok', deps.i18n.t('toast.downloaded', { filename: fname }));
+        const { projectGen, activeModal, selectedImageAssetId, assetVersion, images } = get();
+        const expected = images.find((image) => image.asset_id === assetId)?.export_name;
+        if (!expected) throw new QuireError('Missing book illustration', 'asset_not_found');
+        const current = () => {
+          const state = get();
+          return !rt.disposed && !state.openingProject && state.client === client &&
+            state.projectGen === projectGen && state.assetVersion === assetVersion &&
+            state.activeModal === activeModal && state.selectedImageAssetId === selectedImageAssetId;
+        };
+        const bin = await client.getAssetBytes(assetId).catch((err) => {
+          if (current()) throw err;
+          return null;
+        });
+        if (!bin || !current()) return;
+        if (!bin.export_name) throw new QuireError('Missing book illustration', 'asset_not_found');
+        if (bin.export_name !== expected) throw new QuireError('Illustration name changed', 'stale_preview');
+        deps.triggerDownload(bin.bytes, bin.export_name, bin.mime || 'application/octet-stream');
+        h.pushToast('ok', deps.i18n.t('toast.downloaded', { filename: bin.export_name }));
       });
     },
 

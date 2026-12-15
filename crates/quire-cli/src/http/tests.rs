@@ -372,6 +372,26 @@ fn phase2_http_endpoints_serve_assets_theme_css_and_shutdown() {
     assert!(asset_ok.starts_with("HTTP/1.1 200 OK"));
     assert!(asset_ok.contains("Content-Type: image/svg+xml"));
     assert!(asset_ok.contains("<svg "));
+    assert!(!asset_ok.contains("Content-Disposition:"));
+
+    for (id, flags, named) in [
+        ("fig-1", "download=1", true),
+        ("fig-1", "preview=1&download=1", false),
+        ("orn-1", "download=1", false),
+        ("orn-1", "category=ornaments", false),
+    ] {
+        let response = send_raw_http(
+            &state,
+            &format!(
+                "GET /api/asset?id={id}&{flags} HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid}\r\n\r\n"
+            ),
+        );
+        assert!(response.starts_with("HTTP/1.1 200 OK"));
+        assert_eq!(response.contains("Content-Disposition:"), named);
+        if named {
+            assert!(response.contains(r#"attachment; filename="fig-1.svg""#));
+        }
+    }
 
     let custom_ok = send_raw_http(
         &state,
