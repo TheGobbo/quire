@@ -14,6 +14,8 @@ import type { I18nContextValue } from '@/i18n';
 import {
   createDiagramScale,
   DIAGRAM_DIM_PX,
+  DIAGRAM_EDGE_PX,
+  DIAGRAM_LABEL_PX,
   type DiagramScale,
   type DiagramScaleSpec,
   type DiagramStageBox,
@@ -117,6 +119,8 @@ export interface SheetDiagramGeo {
   readonly vFolds: readonly number[];
   readonly hFolds: readonly number[];
   readonly scale: DiagramScale;
+  /** Available space before the sheet is turned for display. */
+  readonly stage: DiagramStageBox;
   readonly cells: readonly SheetDiagramCell[];
   /** Maps a printed x (sheet mm) through the side's print transform to drawing units. */
   readonly printX: (x: number) => number;
@@ -124,6 +128,69 @@ export interface SheetDiagramGeo {
   readonly printY: (y: number) => number;
   /** Maps a paper rectangle (sheet mm, no print transform) to drawing units. */
   readonly paperRect: (x: number, y: number, w: number, h: number) => SheetRect;
+}
+
+// Compact paper digits use 6–7px in the serif face, dimension digits 7px in the UI face.
+const DIGIT_PX = 7;
+
+export const BLOCK_INSET = 0.14;
+
+export function pageTextBlock(r: SheetRect): SheetRect {
+  return {
+    l: r.l + r.w * BLOCK_INSET,
+    t: r.t + r.h * 0.12,
+    w: r.w * (1 - 2 * BLOCK_INSET),
+    h: r.h * 0.76,
+  };
+}
+
+/** Reserve a line for the number and its turned baseline. Quarter turns exchange the axes. */
+export function blockNumberFits(
+  { angle, label }: Pick<SheetDiagramCell, 'angle' | 'label'>,
+  scale: DiagramScale,
+  width: number,
+  height: number,
+  framed = false,
+): boolean {
+  if (label === null) return true;
+  const sideways = angle === 90 || angle === 270;
+  // The sheet's paper-backed number has 2px padding per side. Ink outlines need 1px.
+  const digits = String(label).length * DIGIT_PX + (framed ? DIAGRAM_EDGE_PX : 2);
+  return width * scale.pz >= (sideways ? DIAGRAM_LABEL_PX : digits) &&
+    height * scale.pz >= (sideways ? digits : DIAGRAM_LABEL_PX);
+}
+
+export function pageNumbers(cells: readonly SheetDiagramCell[]): string {
+  return cells.map(({ label }) => label ?? '·').join(', ');
+}
+
+/** Keep the paper fixed. Leave the value in the linked field when no clear line fits. */
+export function sheetDimension(
+  { scale: { pz }, stage, W, H, cells }: SheetDiagramGeo,
+  value: string,
+  part?: { top: number; center?: number },
+): { dimPlacement?: 'in' | 'under'; dimValue?: string } {
+  const halfWidth = value.length * DIGIT_PX / 2 + DIAGRAM_EDGE_PX;
+  const center = !part ? W * pz / 2 : part.center === undefined ? halfWidth : part.center * pz;
+  const x = (stage.w - W * pz) / 2 + center;
+  if (x < halfWidth || stage.w - x < halfWidth) return {};
+
+  // Horizontal dimension lines are 8px from the part edge, with a 4px gap to the label.
+  const room = (stage.h - H * pz) / 2;
+  const inset = 3 * DIAGRAM_EDGE_PX + DIAGRAM_LABEL_PX / 2;
+  if (!part && room >= inset + DIAGRAM_LABEL_PX / 2) {
+    return { dimPlacement: 'under', dimValue: value };
+  }
+  const clear = (y: number) =>
+    y + room >= DIAGRAM_LABEL_PX / 2 &&
+    H * pz + room - y >= DIAGRAM_LABEL_PX / 2 &&
+    cells.every(({ label, rect }) =>
+      label === null || Math.abs(y - (rect.t + rect.h / 2) * pz) >= 1.5 * DIAGRAM_LABEL_PX,
+    );
+  const top = (part?.top ?? 0) * pz;
+  if (clear(top + inset)) return { dimPlacement: 'in', dimValue: value };
+  if (part && clear(top - DIAGRAM_EDGE_PX)) return { dimValue: value };
+  return {};
 }
 
 /**
@@ -241,6 +308,7 @@ export function computeSheetDiagramGeo(
     vFolds: (model?.vertical_folds ?? []).map(paperX),
     hFolds: (model?.horizontal_folds ?? []).map(paperY),
     scale,
+    stage: rotated ? { w: box.h, h: box.w } : box,
     cells,
     printX,
     printY,

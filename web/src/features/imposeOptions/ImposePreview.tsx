@@ -26,7 +26,6 @@ import {
   QSegmentedControl,
 } from '@/ui';
 import {
-  DIAGRAM_LABEL_PX,
   DiagramBar,
   DiagramBox,
   DiagramPaper,
@@ -34,6 +33,7 @@ import {
   DiagramTag,
 } from '@/ui/diagram';
 import {
+  blockNumberFits,
   buildImposeScaleSpecs,
   computeSchematicDuplexShift,
   computeSchematicSewingStations,
@@ -46,6 +46,9 @@ import {
   mapMarkLines,
   mapThroughCellsToDiagram,
   markHitRects,
+  pageNumbers,
+  pageTextBlock,
+  sheetDimension,
   type SheetDiagramCell,
   type SheetDiagramGeo,
   type SheetRect,
@@ -168,7 +171,7 @@ function pageLabelFrame(rect: SheetRect, g: SheetDiagramGeo): SheetRect {
   return { l: g.mg + column * g.cw, t: g.mg + row * g.ch, w: g.cw, h: g.ch };
 }
 
-function SheetCell({ cell, g }: { cell: SheetDiagramCell; g: SheetDiagramGeo }) {
+function SheetCell({ cell, g, showNumbers }: { cell: SheetDiagramCell; g: SheetDiagramGeo; showNumbers: boolean }) {
   const { label, angle, rect } = cell;
   const frame = pageLabelFrame(rect, g);
   const compact = Math.min(rect.w, rect.h) * g.scale.pz < 48;
@@ -205,27 +208,20 @@ function SheetCell({ cell, g }: { cell: SheetDiagramCell; g: SheetDiagramGeo }) 
               ))}
             </>
           )}
-          <span className={styles.dgCellNo}>
-            <b data-testid={label === 1 ? 'impose-preview-page-one' : undefined} data-page-label={label}>
-              {label}
-              {angle !== 0 && (
-                <i className={styles.dgCellBaseline} data-testid="impose-preview-turned-baseline" />
-              )}
-            </b>
-          </span>
+          {showNumbers && (
+            <span className={styles.dgCellNo}>
+              <b data-testid={label === 1 ? 'impose-preview-page-one' : undefined} data-page-label={label}>
+                {label}
+                {angle !== 0 && (
+                  <i className={styles.dgCellBaseline} data-testid="impose-preview-turned-baseline" />
+                )}
+              </b>
+            </span>
+          )}
         </span>
       )}
     </div>
   );
-}
-
-function duplexBlock(cell: SheetRect): SheetRect {
-  return {
-    l: cell.l + cell.w * 0.14,
-    t: cell.t + cell.h * 0.12,
-    w: cell.w * 0.72,
-    h: cell.h * 0.76,
-  };
 }
 
 function DiagramLegend({
@@ -632,7 +628,7 @@ export function renderImposeOptionsPreview({
       w: g.cw,
       h: g.ch,
     };
-    const regBlock = duplexBlock(regCell);
+    const regBlock = pageTextBlock(regCell);
     const offX = imp.back_offset_x_mm ?? 0;
     const offY = imp.back_offset_y_mm ?? 0;
     const regDim = `ΔX ${formatDimMm(offX, mmUnit, formatNumber, 2)} · ΔY ${formatDimMm(offY, mmUnit, formatNumber, 2)}`;
@@ -643,26 +639,18 @@ export function renderImposeOptionsPreview({
 
     const paired = showFronts && showBacks;
     const faces = [...(showFronts ? g.cells : []), ...(showBacks ? backCellsGeo : [])];
-    // Reserve a line for the number and its turned baseline. Quarter turns exchange the axes.
-    const showNumbers = faces.every(({ rect, label, angle }) => {
-      if (label === null) return true;
-      const { w, h } = duplexBlock(rect);
-      const sideways = angle === 90 || angle === 270;
-      const digits = String(label).length * 7 + 2;
-      const room = paired ? h / 2 - Math.abs(shift.dy) : h;
-      return w * scale.pz >= (sideways ? DIAGRAM_LABEL_PX : digits) &&
-        room * scale.pz >= (sideways ? digits : DIAGRAM_LABEL_PX);
+    const showNumbers = faces.every((cell) => {
+      const { w, h } = pageTextBlock(cell.rect);
+      return blockNumberFits(cell, scale, w, paired ? h / 2 - Math.abs(shift.dy) : h);
     });
-    const numbers = (cells: readonly SheetDiagramCell[]) =>
-      cells.map(({ label }) => label ?? '·').join(', ');
     const numberTip = showNumbers ? undefined : [
-      showFronts && [t('impose.preview.front'), numbers(g.cells)].join(' '),
-      showBacks && [t('impose.preview.back'), numbers(backCellsGeo)].join(' '),
+      showFronts && [t('impose.preview.front'), pageNumbers(g.cells)].join(' '),
+      showBacks && [t('impose.preview.back'), pageNumbers(backCellsGeo)].join(' '),
     ].filter(Boolean).join(' · ');
 
     const blocks = (cells: readonly SheetDiagramCell[], face: ImposePreviewSide) =>
       cells.map(({ key, rect, label, angle }) => {
-        const { l, t, w, h } = duplexBlock(rect);
+        const { l, t, w, h } = pageTextBlock(rect);
         const front = face === 'front';
         const small = Math.min(w, h) * scale.pz < 48;
         const height = paired ? h / 2 : h;
@@ -859,7 +847,12 @@ export function renderImposeOptionsPreview({
     g,
   );
 
+  const showNumbers = g.cells.every((cell) => {
+    const { w, h } = pageLabelFrame(cell.rect, g);
+    return blockNumberFits(cell, scale, w, h, true);
+  });
   const sheetDim = `${formatNumber(g.realW, 3)} × ${formatDimMm(g.realH, mmUnit, formatNumber)}`;
+  const marginTop = g.rows === 1 ? g.H * 0.62 : g.H / 2 + scale.edge;
   const sideLabel = side === 'back' ? t('impose.preview.back') : t('impose.preview.front');
   const hasTurnedCells = g.cells.some((c) => c.label !== null && c.angle === 180);
 
@@ -868,7 +861,7 @@ export function renderImposeOptionsPreview({
       <DiagramPaper l={0} t={0} w={g.W} h={g.H} testId="impose-preview-paper" />
 
       {g.cells.map((c) => (
-        <SheetCell key={c.key} cell={c} g={g} />
+        <SheetCell key={c.key} cell={c} g={g} showNumbers={showNumbers} />
       ))}
 
       {showGuides && <SheetGuides g={g} />}
@@ -887,13 +880,13 @@ export function renderImposeOptionsPreview({
           <DiagramPart
             part="sheetMargin"
             l={0}
-            t={g.H * 0.62}
+            t={marginTop}
             w={g.mg}
             h={scale.u(36)}
             linked={ctx.isLinked('sheetMargin')}
             dim="h"
             dimAnchor="start"
-            dimValue={formatDimMm(g.realMargin, mmUnit, formatNumber)}
+            {...sheetDimension(g, formatDimMm(g.realMargin, mmUnit, formatNumber), { top: marginTop })}
             onClick={() => ctx.onPartClick('sheetMargin')}
           />
         </>
@@ -969,8 +962,7 @@ export function renderImposeOptionsPreview({
           h={g.H}
           linked={ctx.isLinked('sheet')}
           dim="h"
-          dimPlacement="under"
-          dimValue={sheetDim}
+          {...sheetDimension(g, sheetDim)}
           onClick={() => ctx.onPartClick('sheet')}
         />
         <DiagramPart
@@ -1022,6 +1014,7 @@ export function renderImposeOptionsPreview({
         g={g}
         rotated={rotated}
         ariaLabel={t('impose.preview.sheetAria', { format: formatLabel, side: sideLabel })}
+        tip={showNumbers ? undefined : [sideLabel, pageNumbers(g.cells)].join(' ')}
         data={{ 'data-side': side }}
       >
         {sheetContent}
@@ -1034,8 +1027,8 @@ export function renderImposeOptionsPreview({
       <DiagramLegend
         mode="sheet"
         showGuides={showGuides}
-        showPageOne={g.cells.some((c) => c.label === 1)}
-        showTurned={hasTurnedCells}
+        showPageOne={showNumbers && g.cells.some((c) => c.label === 1)}
+        showTurned={showNumbers && hasTurnedCells}
         t={t}
       />
     ),

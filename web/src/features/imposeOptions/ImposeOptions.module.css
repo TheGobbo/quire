@@ -218,12 +218,7 @@
   color: var(--q-paper-ink-muted);
 }
 
-.dgBlockLabelSmall {
-  font-size: var(--q-text-xs);
-  line-height: var(--q-leading-xs);
-}
-
-.figure[data-tab='duplex'] .dgBlockLabelSmall,
+.dgBlockLabelSmall,
 .dgCell[data-dense] .dgCellNo {
   font-size: var(--q-text-xs);
   line-height: 1;
