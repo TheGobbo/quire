@@ -16,6 +16,139 @@ use quire_core::typeset::{compile_document_with_library, new_library};
 use crate::common;
 
 #[test]
+fn vector_illustrations_report_the_printed_width_without_a_raster_limit() {
+    use quire_core::images::{ImageHeldBy, effective_inline_box_f64, inspect_image_with_caption};
+    use quire_core::model::{ImageRotation, bounds};
+
+    let layout = LayoutSpec::default();
+    let body_w = layout.trim_width_mm - layout.margin_inner_mm - layout.margin_outer_mm;
+    let body_h = layout.trim_height_mm - layout.margin_top_mm - layout.margin_bottom_mm;
+    let id = AssetId("vector".into());
+    for (w, h) in [(29.5, 972.5), (120.0, 120.0), (760.0, 56.5)] {
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}"><rect width="{w}" height="{h}"/></svg>"#
+        );
+        let asset = Asset::new("image/svg+xml", svg.into_bytes());
+        let dims = asset.cached_intrinsic_dims().unwrap().aspect_dims();
+        for rotation in [
+            ImageRotation::Deg0,
+            ImageRotation::Deg90,
+            ImageRotation::Deg180,
+            ImageRotation::Deg270,
+        ] {
+            for width_percent in [
+                bounds::IMAGE_WIDTH_MIN_PCT,
+                bounds::IMAGE_WIDTH_DEFAULT_PCT,
+                bounds::IMAGE_WIDTH_MAX_PCT,
+            ] {
+                let spec = ImageSpec {
+                    rotation,
+                    width_percent,
+                    ..Default::default()
+                };
+                for caption in [None, Some("On the river".to_string())] {
+                    let (width, _) = effective_inline_box_f64(
+                        Some(dims),
+                        None,
+                        body_w,
+                        body_h,
+                        &spec,
+                        caption.is_some(),
+                    );
+                    let diag = inspect_image_with_caption(&id, &asset, &spec, &layout, caption);
+                    assert_eq!(diag.effective_dpi, None);
+                    assert_eq!(diag.severity, DpiSeverity::Ok);
+                    assert!(diag.width_px.is_none() && diag.height_px.is_none());
+                    let limits = diag.limits.unwrap();
+                    assert_eq!(limits.svg_viewport, Some(dims));
+                    assert!(limits.plate_frame_mm.is_none() && limits.width_pct_minimum.is_none());
+                    let printed = diag.effective_width_percent.expect("measured inline width");
+                    assert!((printed * body_w / 100. - width).abs() < 1e-9);
+                    assert!(
+                        (printed - width_percent.min(limits.width_pct_page_height.unwrap())).abs()
+                            < 1e-9
+                    );
+                    assert_eq!(
+                        limits.held_by,
+                        if printed + 1e-9 < width_percent {
+                            ImageHeldBy::PageHeight
+                        } else {
+                            ImageHeldBy::None
+                        }
+                    );
+                    assert!(
+                        limits
+                            .dpi_marks
+                            .iter()
+                            .all(|m| m.width_pct.is_none() && m.zoom.is_none())
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn each_caption_reports_its_own_clip_box_and_the_other_inline_height_budget() {
+    use quire_core::images::{inspect_image_with_caption, plate_frame_mm_with_caption};
+    use quire_core::model::PageArtworkFit;
+
+    let layout = LayoutSpec::default();
+    let vector = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 480"><path d="M0 0h32v480z"/></svg>"#;
+    for asset in [
+        Asset::new("image/png", common::make_png(32, 480)),
+        Asset::new("image/svg+xml", vector.to_vec()),
+    ] {
+        let measure = |spec: &ImageSpec, caption: Option<&str>| {
+            inspect_image_with_caption(
+                &AssetId("figure".into()),
+                &asset,
+                spec,
+                &layout,
+                caption.map(str::to_owned),
+            )
+            .limits
+            .unwrap()
+        };
+        let inline = ImageSpec::default();
+        let plain = measure(&inline, None);
+        let captioned = measure(&inline, Some("The valley"));
+        assert_eq!(
+            plain.width_pct_caption_toggle,
+            captioned.width_pct_page_height
+        );
+        assert_eq!(
+            captioned.width_pct_caption_toggle,
+            plain.width_pct_page_height
+        );
+        assert!(captioned.width_pct_page_height < plain.width_pct_page_height);
+        for plate_fit in [
+            PageArtworkFit::Margins,
+            PageArtworkFit::Contain,
+            PageArtworkFit::Cover,
+        ] {
+            let spec = ImageSpec {
+                placement: ImagePlacement::FullPagePlate,
+                plate_fit,
+                ..Default::default()
+            };
+            let long = "The stones of the valley. ".repeat(40);
+            for caption in [None, Some("The valley"), Some(long.as_str())] {
+                let limits = measure(&spec, caption);
+                assert_eq!(
+                    limits.plate_frame_mm,
+                    Some(plate_frame_mm_with_caption(&layout, plate_fit, caption).0)
+                );
+                assert!(
+                    limits.width_pct_page_height.is_none()
+                        && limits.width_pct_caption_toggle.is_none()
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn dpi_marks_predict_measured_resolution_across_drags_and_rotations() {
     use quire_core::images::{classify_dpi, compute_effective_dpi};
     use quire_core::model::{ImageRotation, PageArtworkFit};

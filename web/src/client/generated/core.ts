@@ -1107,7 +1107,20 @@ export type ImageHeldBy = "none" | "natural_dpi" | "page_height" | "minimum_size
 
 export type ImageDpiMark = { dpi: number, width_pct?: number | null, zoom?: number | null, severity_below: DpiSeverity, is_cap: boolean, };
 
-export type ImageLimits = { dpi_marks: Array<ImageDpiMark>, column_width_mm: number, width_pct_page_height?: number | null, width_pct_minimum?: number | null, min_width_mm: number, held_by: ImageHeldBy, visible_px?: number | null, };
+export type ImageLimits = { dpi_marks: Array<ImageDpiMark>, column_width_mm: number, 
+/**
+ * Intrinsic SVG width and height used by the typesetter, in viewport units, not pixels.
+ */
+svg_viewport?: [number, number] | null, 
+/**
+ * Width and height of this plate's clip box after reserving its caption.
+ */
+plate_frame_mm?: [number, number] | null, 
+/**
+ * The other inline height ceiling while adding or removing a caption.
+ * Omitted when neither ceiling can constrain this illustration.
+ */
+width_pct_caption_toggle?: number | null, width_pct_page_height?: number | null, width_pct_minimum?: number | null, min_width_mm: number, held_by: ImageHeldBy, visible_px?: number | null, };
 
 export type ImageOccurrenceCaption = { 
 /**
@@ -1161,7 +1174,7 @@ dpi_cap_eligible?: boolean, rotation: ImageRotation, alignment: ImageAlignment, 
  */
 source_caption?: string | null, effective_dpi?: number | null, 
 /**
- * Printed width as a percentage of the body column for inline raster illustrations, after
+ * Printed width as a percentage of the body column for inline illustrations, after
  * the natural-size cap and the page-height budget. Below `width_percent` when either applies.
  */
 effective_width_percent?: number | null, severity: DpiSeverity, note?: string | null, 
