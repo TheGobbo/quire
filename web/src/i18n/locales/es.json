@@ -1203,6 +1203,7 @@
   "errors.localAssetLibraryChanged": "La biblioteca cambió. Vuelve a abrir este cuadro de diálogo y revisa el archivo antes de volver a intentarlo.",
   "errors.assetLibraryChanged": "La biblioteca de recursos cambió. Guarda tu trabajo, recarga esta pestaña e inténtalo de nuevo.",
   "errors.assetNotFound": "No se encontró esa ilustración en este libro.",
+  "errors.fontQuarantineStorage": "No se pudieron actualizar las fuentes desactivadas. Revisa el almacenamiento del navegador.",
   "errors.storageAccess": "No se pudo acceder al archivo. Comprueba los permisos y el espacio disponible.",
   "errors.fontFilename": "Cambia el nombre del archivo de la fuente y vuelve a intentarlo.",
   "errors.fontRejected": "No se pudo usar esta fuente. Elige otro archivo TTF, OTF o TTC.",

@@ -31,6 +31,37 @@ async function startWorker() {
   return call;
 }
 
+it('only issues readable decisions and preserves an unrelated purge through each transition', async () => {
+  const call = await startWorker();
+  const purged = 'a'.repeat(64);
+  const canonical = 'b'.repeat(64);
+  for (const digest of ['aa', 'g'.repeat(64), canonical]) {
+    const raw = JSON.stringify({
+      quarantined: [{ digest, name: 'Legacy.ttf', is_system_font: false }],
+      policy_revision: 1, decisions: { [purged]: [1, 'Purged'] },
+    });
+    for (const method of ['reenableQuarantinedFont', 'removeQuarantinedFontRecord']) {
+      const transition = call(method, raw, digest, []);
+      if (digest === canonical) {
+        const { state_json } = await transition;
+        const roundTrip = await call('promoteDeadFontOwners', state_json, []);
+        expect(JSON.parse(roundTrip.state_json).decisions[purged]).toEqual([1, 'Purged']);
+      } else await expect(transition).rejects.toMatchObject({ errorCode: 'font_quarantine_storage' });
+    }
+  }
+});
+
+it('rejects malformed owner lists without treating live or unknown owners as dead', async () => {
+  const call = await startWorker();
+  const ref = { digest: 'a'.repeat(64), name: 'Book.ttf', is_system_font: false };
+  const raw = JSON.stringify({ in_flight_by_owner: { live: [ref] } });
+  for (const args of [[{}, []], [['live'], {}]]) {
+    await expect(call('promoteDeadFontOwners', raw, ...args)).rejects.toMatchObject({ errorCode: 'invalid_input' });
+  }
+  const result = await call('promoteDeadFontOwners', raw, ['live'], []);
+  expect(JSON.parse(result.state_json).in_flight_by_owner.live).toEqual([ref]);
+});
+
 it('keeps oversized browser originals recoverable and reserves their names without replaying them', async () => {
   const call = await startWorker();
   const { WasmQuireSession } = await import('../wasm-pkg/quire_wasm.js');
@@ -613,4 +644,97 @@ it('never retires a quarantine for a session-only replacement after a storage re
   expect(change).toMatchObject({ stored: false, supersededDigests: [] });
   expect((await loadBrowserAssets())[0].bytes).toEqual(regular);
   expect(change.extracted[0].prior).toEqual({ id, digest });
+});
+
+it.each([false, true])('retains and explicitly lifts only the book copy after a peer purge (observed first %s)', async (seen) => {
+  const db = new VirtualIndexedDb();
+  vi.stubGlobal('indexedDB', db.factory);
+  const call = await startWorker();
+  const bytes = new Uint8Array(readFileSync('public/fonts/LiberationSerif-Regular.ttf'));
+  const id = 'Original.ttf';
+  const files = [{ id, bytes }, { id: 'Alias.ttf', bytes }];
+  for (const file of files) await call('registerUserFont', file.id, file.bytes);
+  const digest = (await call('listLocalAssets')).font_digests[id];
+  await call('importManuscript', 'book.md', new TextEncoder().encode('# Book\n\nBody.'));
+  await call('loadProjectArchive', await call('exportProjectArchive'));
+  expect((await call('activeUserFontRefs', 1, []))).toContainEqual(expect.objectContaining({ digest }));
+  const entry = { digest, name: id, is_system_font: false };
+  const blocked = await call('promoteDeadFontOwners', JSON.stringify({ in_flight: [entry] }), [], []);
+  const purge = await call('removeQuarantinedFontRecord', blocked.state_json, digest);
+  if (seen) {
+    await call('reconcileFontQuarantine', blocked.state_json, '{}', files, 1);
+    expect(await call('activeUserFontRefs', 1, [])).toEqual([]);
+  }
+
+  const change = await call('reconcileFontQuarantine', purge.state_json, seen ? blocked.state_json : '{}', files, 2);
+  expect(change.removed.sort()).toEqual(['Alias.ttf', id]);
+  expect(await call('activeUserFontRefs', 1, [])).toEqual([]);
+  const archive = await call('exportProjectArchive');
+  await call('loadProjectArchive', archive);
+  const disabled = await call('listLocalAssets', purge.state_json);
+  expect(disabled.fonts).toEqual([]);
+  expect(disabled.quarantined_fonts).toEqual([expect.objectContaining({ digest })]);
+  expect(await call('activeUserFontRefs', 1, [])).toEqual([]);
+
+  const approval = await call('reenableQuarantinedFont', purge.state_json, digest, []);
+  expect(approval.reenabled.digest).toBe(digest);
+  // A candidate alone is insufficient if its browser write is refused.
+  expect(await call('activeUserFontRefs', 1, [])).toEqual([]);
+  await call('reconcileFontQuarantine', approval.state_json, purge.state_json, [], 3);
+  expect((await call('listLocalAssets', approval.state_json)).quarantined_fonts).toEqual([]);
+  expect(await call('activeUserFontRefs', 1, [])).toContainEqual(expect.objectContaining({ digest }));
+});
+
+it('expires only changed replacement and family targets, preserving disjoint siblings', async () => {
+  const db = new VirtualIndexedDb();
+  vi.stubGlobal('indexedDB', db.factory);
+  const call = await startWorker();
+  const regular = new Uint8Array(readFileSync('public/fonts/LiberationSerif-Regular.ttf'));
+  const italic = new Uint8Array(readFileSync('public/fonts/LiberationSerif-Italic.ttf'));
+  const bold = new Uint8Array(readFileSync('public/fonts/LiberationSerif-Bold.ttf'));
+  const files = [{ id: 'One.ttf', bytes: regular }, { id: 'Two.ttf', bytes: italic }];
+  for (const font of files) await call('registerUserFont', font.id, font.bytes);
+  const initial = await call('listLocalAssets');
+  const digest = initial.font_digests['One.ttf'];
+  const entry = { digest, name: 'One.ttf', is_system_font: false };
+  const { state_json: raw } = await call('promoteDeadFontOwners', JSON.stringify({ in_flight: [entry] }), [], []);
+  await call('reconcileFontQuarantine', raw, '{}', files, 1);
+  const changed = { errorCode: 'font_library_changed' };
+  await expect(call('registerUserFont', 'ONE.ttf', bold, true, raw, 0)).rejects.toMatchObject(changed);
+  await expect(call('removeLocalAsset', 'fonts', ['One.ttf', 'Two.ttf'], [], files.map((f) => f.id), undefined, 0))
+    .rejects.toMatchObject(changed);
+  expect((await call('listLocalAssets', raw)).font_digests).toEqual(initial.font_digests);
+  expect(await call('registerUserFont', 'Two.ttf', bold, true, raw, 0)).toMatchObject({ stored: true });
+  const replaced = await call('registerUserFont', 'One.ttf', bold, true, raw);
+  expect(replaced.supersededDigests).toEqual([digest]);
+  const purge = await call('removeQuarantinedFontRecord', raw, digest);
+  await call('reconcileFontQuarantine', purge.state_json, raw, files.map(({ id }) => ({ id, bytes: bold })), 2);
+  expect(await call('registerUserFont', 'Two.ttf', italic, true, purge.state_json, 1))
+    .toMatchObject({ stored: true });
+});
+
+it.each(['single', 'ZIP'])('allows a fresh %s admission after a complete purge', async (kind) => {
+  const db = new VirtualIndexedDb();
+  vi.stubGlobal('indexedDB', db.factory);
+  const call = await startWorker();
+  const bytes = new Uint8Array(readFileSync('public/fonts/LiberationSerif-Regular.ttf'));
+  const { font_bytes_digest } = await import('../wasm-pkg/quire_wasm.js');
+  const digest = font_bytes_digest(bytes);
+  const raw = JSON.stringify({ quarantined: [{ name: 'Original.ttf', digest, is_system_font: false }] });
+  const purge = await call('removeQuarantinedFontRecord', raw, digest);
+  await call('reconcileFontQuarantine', purge.state_json, '{}', [], 1);
+  const zip = kind === 'ZIP';
+  const name = zip ? 'Fresh.zip' : 'Fresh.ttf';
+  const payload = zip ? new Uint8Array(buildSampleFontZip('Fresh')) : bytes;
+  await expect(call('registerUserFont', name, payload, false, purge.state_json, 0))
+    .rejects.toMatchObject({ errorCode: 'font_library_changed' });
+  const registered = await call('registerUserFont', name, payload, false, purge.state_json);
+  expect(registered.stored).toBe(true);
+  const files = registered.extracted.map((f: { filename: string; bytes: Uint8Array }) => ({
+    id: f.filename, bytes: f.bytes,
+  }));
+  await call('reconcileFontQuarantine', registered.installedPolicy, purge.state_json, files, 2);
+  const loaded = await call('listLocalAssets', registered.installedPolicy);
+  expect(loaded.quarantined_fonts).toEqual([]);
+  expect(loaded.font_families[zip ? 'Fresh-Regular.ttf' : name]).toContain('Liberation Serif');
 });

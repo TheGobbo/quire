@@ -31,7 +31,7 @@ import {
   type QuireErrorDetail,
   type StructureReport,
 } from './types';
-import type { CoreCommand } from './generated/core';
+import type { CoreCommand, FontQuarantineState } from './generated/core';
 import { createBrowserDraftStore } from './draftStore';
 import {
   BrowserAssetConflict,
@@ -201,6 +201,16 @@ let cachedDefaultFonts: Uint8Array[] = [];
 const registeredUserFonts = new Map<string, string[] | null>();
 /** Core SHA-256 digest of each registered user font file, keyed like `registeredUserFonts`. */
 const registeredUserFontDigests = new Map<string, string>();
+// Bound review stamps to files actually held here. A decision about one
+// alias cannot expire the other approved targets in a mixed selection.
+const fontProtectionChanged = new Map<string, number>();
+
+function checkFontReview(reviewed: number | undefined, names: Array<string | null | undefined>) {
+  if (reviewed !== undefined && (!names.some(Boolean) ||
+      names.some((name) => name && (fontProtectionChanged.get(name) ?? 0) > reviewed))) {
+    throw new QuireError('Font library changed in another tab', 'font_library_changed');
+  }
+}
 // A session-only replacement may have changed both the name and the bytes. Retain the
 // last committed identity under the live name until a later write succeeds.
 const storedFonts = new Map<string, StoredAssetIdentity>();
@@ -261,6 +271,7 @@ function recordUploadName(name: string, bytes: Uint8Array): void {
 }
 
 function forgetRegisteredFont(name: string): void {
+  fontProtectionChanged.delete(name);
   registeredUserFonts.delete(name);
   registeredUserFontDigests.delete(name);
   registeredUserFontUploadNames.delete(name);
@@ -414,6 +425,68 @@ function rebuildWorkerFonts(
   for (const font of userFonts) {
     registerUserFontFile(s, font.id, font.bytes);
   }
+}
+
+type LibraryFont = { id: string; bytes: Uint8Array };
+
+function checkLift(s: WasmQuireSession, digest: string, files: LibraryFont[]) {
+  const aliases = files.filter(({ id }) => registeredUserFontDigests.get(id) === digest);
+  s.check_font_reenable_capacity(
+    digest,
+    aliases.map((file) => file.id),
+    aliases[0]?.bytes ?? new Uint8Array(),
+  );
+  return aliases;
+}
+
+/** New blocks apply first. Each missed approval must fit with every alias,
+ * the book's embedded copies and any earlier approvals in the same catch-up. */
+function reconcileFontQuarantine(
+  s: WasmQuireSession,
+  raw: string,
+  previous: string,
+  files: LibraryFont[],
+  revision: number,
+) {
+  const before = s.archive_font_key();
+  const { blocked, lifted, purged } = JSON.parse(s.stage_font_quarantine(raw, previous, Array.from(registeredUserFontDigests.values()))) as {
+    blocked: string[]; lifted: string[]; purged: string[];
+  };
+  const retired = new Set(purged);
+  const removed: string[] = [];
+  const remaining = files.filter(({ id, bytes }) => {
+    if (!retired.has(registeredUserFontDigests.get(id) ?? font_bytes_digest(bytes))) return true;
+    storedFonts.delete(id);
+    fontProtectionChanged.delete(id);
+    removed.push(id);
+    return false;
+  });
+  const after = new Set(blocked);
+  for (const { id } of remaining) {
+    const digest = registeredUserFontDigests.get(id);
+    if (digest && quarantinedDigests.has(digest) !== after.has(digest)) {
+      fontProtectionChanged.set(id, revision);
+    }
+  }
+  const staged = new Set([...blocked, ...lifted]);
+  const changed = staged.size !== quarantinedDigests.size ||
+    Array.from(staged).some((d) => !quarantinedDigests.has(d));
+  if (changed || removed.length) {
+    applyQuarantinedDigests(s, Array.from(staged));
+    rebuildWorkerFonts(s, remaining);
+  }
+  for (const digest of lifted) {
+    const aliases = checkLift(s, digest, remaining);
+    staged.delete(digest);
+    applyQuarantinedDigests(s, Array.from(staged));
+    for (const file of aliases) registerUserFontFile(s, file.id, file.bytes, digest);
+  }
+  return {
+    removed,
+    blocked,
+    families: JSON.parse(s.font_families()) as string[],
+    bookChanged: before !== s.archive_font_key(),
+  };
 }
 
 async function handleCall(
@@ -726,20 +799,38 @@ async function handleCall(
       return { value: s.archive_font_key() };
     case 'registerUserFont': {
       const previousFontKey = s.archive_font_key();
-      const [filename, bytes, overwrite = true] = args as [string, Uint8Array, boolean?];
+      const [filename, bytes, overwrite = true, policy = '{}', reviewed] = args as [
+        string, Uint8Array, boolean?, string?, number?,
+      ];
+      const existing = [
+        ...registeredUserFontDigests.values(),
+        ...Array.from(storedFonts.values(), (font) => font.digest),
+      ];
+      const retries = policy === '{}' ? [] : s.font_reinstall_candidates(policy, existing);
+      const retryJson = reviewed === undefined && retries.length ? JSON.stringify(retries) : undefined;
       const names = Array.from(registeredUserFonts.keys());
       const uploadNames = names.map((name) => registeredUserFontUploadNames.get(name) ?? name);
       const zip = is_font_zip_upload(filename, bytes);
       let batch: ExtractedFontsZip;
       if (zip) {
-        batch = s.extract_fonts_from_zip(bytes, names, uploadNames, overwrite) as ExtractedFontsZip;
+        batch = s.extract_fonts_from_zip(bytes, names, uploadNames, overwrite, retryJson) as ExtractedFontsZip;
       } else {
         const stored = font_upload_name(filename, bytes);
-        // Quarantined bytes crashed a compile once. Never parse them again (DA-11).
-        if (!quarantinedDigests.has(font_bytes_digest(bytes))) validate_font_upload(bytes);
-        const replaced = s.check_font_upload_capacity(stored, bytes, names, uploadNames, overwrite);
+        // An upload picked before the purge is not a fresh installation.
+        const digest = font_bytes_digest(bytes);
+        if (!quarantinedDigests.has(digest) || (retryJson && retries.includes(digest))) {
+          validate_font_upload(bytes);
+        }
+        const replaced = s.check_font_upload_capacity(stored, bytes, names, uploadNames, overwrite, retryJson);
         batch = { fonts: [{ filename: stored, bytes, replaced }] };
       }
+      const reinstalling = retries.length
+        ? batch.fonts.map((file) => font_bytes_digest(file.bytes)).filter((d) => retries.includes(d))
+        : [];
+      if (reviewed !== undefined && reinstalling.length) {
+        throw new QuireError('Font library changed in another tab', 'font_library_changed');
+      }
+      if (overwrite) checkFontReview(reviewed, batch.fonts.map((file) => file.replaced));
       const added: Array<{ filename: string; bytes: Uint8Array; prior?: StoredAssetIdentity }> = [];
       const replacedNames = batch.fonts.flatMap(({ filename, replaced }) =>
         replaced && replaced !== filename ? [replaced] : [],
@@ -748,6 +839,7 @@ async function handleCall(
         'fonts',
         batch.fonts.map(({ filename: id, bytes }) => ({ id, mime: font_mime_for_name(id), bytes })),
         replacedNames,
+        reinstalling,
       );
       const supersededDigests = new Set<string>();
       let replacedCount = 0;
@@ -780,6 +872,14 @@ async function handleCall(
           replacedNames,
           overwroteExisting: replacedCount > 0,
           replacedCount,
+          installedPolicy: stored && policy !== '{}'
+            ? s.installed_font_quarantine(
+                policy,
+                added.map((file) => file.filename),
+                added.map((file) => registeredUserFontDigests.get(file.filename)!),
+                existing,
+              )
+            : undefined,
           supersededDigests: stored && supersededDigests.size
             ? s.superseded_font_digests(
                 Array.from(supersededDigests),
@@ -815,6 +915,10 @@ async function handleCall(
       }
       return { value: JSON.parse(s.font_families()) as string[] };
     }
+    case 'reconcileFontQuarantine': {
+      const [raw, previous, files, revision] = args as [string, string, LibraryFont[], number];
+      return { value: reconcileFontQuarantine(s, raw, previous, files, revision) };
+    }
     case 'ping': {
       return { value: true };
     }
@@ -841,9 +945,11 @@ async function handleCall(
       return { value: { state_json: font_quarantine_finish_owner(stateJson, ownerId, clearOom) } };
     }
     case 'promoteDeadFontOwners': {
-      const [stateJson, liveOwners] = args as [string, string[]];
+      const [stateJson, liveOwners, abandoned] = args as [string, string[], string[]?];
       return {
-        value: JSON.parse(font_quarantine_promote_dead_owners(stateJson, JSON.stringify(liveOwners))),
+        value: JSON.parse(font_quarantine_promote_dead_owners(
+          stateJson, JSON.stringify(liveOwners), JSON.stringify(abandoned),
+        )),
       };
     }
     case 'recordOomFontOwners': {
@@ -858,28 +964,18 @@ async function handleCall(
         string,
         Array<{ id: string; bytes: Uint8Array }>,
       ];
-      const result = JSON.parse(font_quarantine_reenable(stateJson, query)) as {
+      const result = JSON.parse(font_quarantine_reenable(s.review_font_quarantine(stateJson, query), query)) as {
         reenabled: QuarantinedFontEntry | null;
         quarantined: QuarantinedFontEntry[];
         state_json: string;
       };
       const previousFontKey = s.archive_font_key();
-      if (result.reenabled) {
-        const { digest } = result.reenabled;
-        const matches = files.filter((file) => font_bytes_digest(file.bytes) === digest);
-        s.check_font_reenable_capacity(
-          digest,
-          matches.map((file) => file.id),
-          matches[0]?.bytes ?? new Uint8Array(),
-        );
-        applyQuarantinedDigests(s, result.quarantined.map((entry) => entry.digest));
-        rebuildWorkerFonts(s, files);
-      }
+      if (result.reenabled) checkLift(s, result.reenabled.digest, files);
       return { value: { ...result, previousFontKey } };
     }
     case 'removeQuarantinedFontRecord': {
       const [stateJson, query] = args as [string, string];
-      return { value: JSON.parse(font_quarantine_remove(stateJson, query)) };
+      return { value: JSON.parse(font_quarantine_remove(s.review_font_quarantine(stateJson, query), query)) };
     }
     case 'registerCraftAsset': {
       const [category, assetId, mimeHint, bytes, overwrite = true] = args as [
@@ -954,10 +1050,11 @@ async function handleCall(
     case 'removeLocalAsset': {
       if (args[0] === 'fonts') {
         const previousFontKey = s.archive_font_key();
-        const [, fontId, extraDigests, storedNames, expectedVersion] = args as [
-          'fonts', string | string[], string[], string[], number?,
+        const [, fontId, extraDigests, storedNames, expectedVersion, reviewed] = args as [
+          'fonts', string | string[], string[], string[], number?, number?,
         ];
         const group = Array.isArray(fontId);
+        if (group) checkFontReview(reviewed, fontId);
         const digests = group ? [] : s.font_quarantine_removal(fontId, extraDigests);
         // A quarantine record may outlive its file. A new upload under the same
         // name does not belong to the old digest.
@@ -1007,6 +1104,8 @@ async function handleCall(
     case 'identifyInitials':
       return { value: JSON.parse(initial_asset_letters(args[0] as string[])) };
     case 'listLocalAssets': {
+      const [raw = '{}'] = args as [string?];
+      const state = JSON.parse(s.review_font_quarantine(raw)) as FontQuarantineState;
       // The library only, as native lists its asset folders: an asset embedded in the open book
       // but absent from the library is not listed, since Remove could never delete it.
       const initials = Array.from(registeredCustomAssets.initials.keys()).sort();
@@ -1027,6 +1126,7 @@ async function handleCall(
           pages: Array.from(pages).sort(),
           loaded_font_families: JSON.parse(s.font_families()),
           font_families: fontFamilies,
+          quarantined_fonts: state.quarantined ?? [],
           font_digests: Object.fromEntries(registeredUserFontDigests),
           font_upload_targets: JSON.parse(font_upload_targets(fonts, aliases)),
         },

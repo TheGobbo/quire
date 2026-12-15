@@ -63,6 +63,7 @@ const CODE_MESSAGES: Partial<Record<QuireErrorCode, MessageKey>> = {
   local_asset_library_changed: 'errors.localAssetLibraryChanged',
   asset_library_changed: 'errors.assetLibraryChanged',
   font_library_changed: 'errors.assetLibraryChanged',
+  font_quarantine_storage: 'errors.fontQuarantineStorage',
   nothing_to_undo: 'errors.nothingToUndo',
   nothing_to_redo: 'errors.nothingToRedo',
   unsupported_for_pdf: 'errors.epubOnly',

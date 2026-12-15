@@ -105,8 +105,9 @@ export function createConnectionSlice(
           return;
         }
         rt.assetFailureUnsub?.();
-        rt.assetFailureUnsub = client.onAssetStorageFailure?.(() => {
-          h.pushToast('warn', deps.i18n.t('toast.assetStorageFailed'));
+        rt.assetFailureUnsub = client.onAssetStorageFailure?.((reason) => {
+          h.pushToast('warn', deps.i18n.t(reason === 'quarantine'
+            ? 'errors.fontQuarantineStorage' : 'toast.assetStorageFailed'));
         }) ?? null;
         rt.fatalUnsub?.();
         rt.fatalUnsub = client.onFatalReset?.(handleFatalWorkerReset) ?? null;

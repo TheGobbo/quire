@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  abandonedFontOwners,
   abandonOwnerSentinelsInStorage,
+  clearAbandonedFontOwners,
+  fontQuarantinePolicy,
+  readFontQuarantineSnapshot,
   acquireCompileOwnerLock,
   createCompileOwnerId,
   FONT_QUARANTINE_STORAGE_KEY,
@@ -112,32 +116,49 @@ describe('font quarantine storage', () => {
     expect(() => abandonOwnerSentinelsInStorage(['tab-1'], blocked)).not.toThrow();
   });
 
-  it('abandons only the listed owners and keeps every other tab and field', () => {
-    const otherTab = [{ digest: D2, name: 'Other.ttf', is_system_font: false }];
-    const storage = memoryStorage({
-      [FONT_QUARANTINE_STORAGE_KEY]: JSON.stringify({
-        in_flight_by_owner: {
-          'tab-mine': [{ digest: D1, name: 'Mine.ttf', is_system_font: false }],
-          'tab-other': otherTab,
-        },
-        quarantined: [{ digest: D1, name: 'Old.ttf', is_system_font: false }],
-      }),
-    });
-    abandonOwnerSentinelsInStorage(['tab-mine', 'tab-missing'], storage);
-    const after = JSON.parse(readRawFontQuarantineJson(storage));
-    expect(after.in_flight_by_owner).toEqual({ 'tab-other': otherTab });
-    expect(after.quarantined).toHaveLength(1);
+  it('marks only armed owners on pagehide without replacing a concurrent peer decision', () => {
+    const other = [{ digest: D2, name: 'Other.ttf', is_system_font: false }];
+    const owners = { mine: other, sibling: other };
+    const raw = JSON.stringify({ in_flight_by_owner: owners });
+    const storage = memoryStorage({ [FONT_QUARANTINE_STORAGE_KEY]: raw });
+    const peer = JSON.stringify({ in_flight_by_owner: owners, quarantined: other });
+    const save = storage.setItem;
+    storage.setItem = (key, value) => {
+      save(FONT_QUARANTINE_STORAGE_KEY, peer);
+      save(key, value);
+    };
+    expect(abandonOwnerSentinelsInStorage(['mine', 'missing'], storage)).toBe(true);
+    expect(readFontQuarantineSnapshot(storage)).toBe(peer);
+    expect(abandonedFontOwners(peer, storage)).toEqual(['mine']);
+    expect(storage.length).toBe(2);
+    // A failed locked commit retains the marker for another attempt.
+    expect(abandonedFontOwners(peer, storage)).toEqual(['mine']);
+    storage.setItem = save;
+    const next = JSON.stringify({ in_flight_by_owner: { sibling: other }, quarantined: other });
+    writeRawFontQuarantineJson(next, storage);
+    clearAbandonedFontOwners(['mine'], storage);
+    expect(readFontQuarantineSnapshot(storage)).toBe(next);
+    expect(storage.length).toBe(1);
 
-    abandonOwnerSentinelsInStorage(['tab-other'], storage);
-    expect(JSON.parse(readRawFontQuarantineJson(storage))).toEqual({
-      quarantined: [{ digest: D1, name: 'Old.ttf', is_system_font: false }],
-    });
+    // Even if the tab disappeared between the two writes, boot reaps the orphan.
+    abandonOwnerSentinelsInStorage(['sibling'], storage);
+    writeRawFontQuarantineJson('{}', storage);
+    expect(abandonedFontOwners('{}', storage)).toEqual([]);
+    expect(storage.length).toBe(0);
+  });
 
-    const onlySentinel = memoryStorage({
-      [FONT_QUARANTINE_STORAGE_KEY]: JSON.stringify({ in_flight_by_owner: { 'tab-x': otherTab } }),
-    });
-    abandonOwnerSentinelsInStorage(['tab-x'], onlySentinel);
-    expect(onlySentinel.getItem(FONT_QUARANTINE_STORAGE_KEY)).toBeNull();
+  it('distinguishes a denied read from a fresh library and ignores ordinary owner churn', () => {
+    expect(readFontQuarantineSnapshot(null)).toBeNull();
+    expect(readFontQuarantineSnapshot(memoryStorage())).toBe('{}');
+    expect(fontQuarantinePolicy('{')).toBeNull();
+    const raw = JSON.stringify({ quarantined: [{ name: 'One.ttf', digest: D1 }] });
+    const armed = JSON.stringify({ ...JSON.parse(raw), in_flight_by_owner: { mine: [] }, last_oom_key: D2 });
+    expect(fontQuarantinePolicy(armed)).toBe(fontQuarantinePolicy(raw));
+    expect(fontQuarantinePolicy(raw)).not.toBe(fontQuarantinePolicy('{}'));
+    const blocked = memoryStorage({ [FONT_QUARANTINE_STORAGE_KEY]: armed });
+    blocked.setItem = () => { throw new Error('quota'); };
+    expect(abandonOwnerSentinelsInStorage(['mine'], blocked)).toBe(false);
+    expect(readFontQuarantineSnapshot(blocked)).toBe(armed);
   });
 });
 

@@ -1203,6 +1203,7 @@
   "errors.localAssetLibraryChanged": "The library changed. Reopen this dialog and review the file before trying again.",
   "errors.assetLibraryChanged": "The asset library changed. Save your work, reload this tab and try again.",
   "errors.assetNotFound": "That illustration could not be found in this book.",
+  "errors.fontQuarantineStorage": "Can’t update disabled fonts. Check browser storage.",
   "errors.storageAccess": "Couldn’t access the file. Check permissions and available space.",
   "errors.fontFilename": "Rename the font file and try again.",
   "errors.fontRejected": "Couldn’t use this font. Choose another TTF, OTF or TTC file.",

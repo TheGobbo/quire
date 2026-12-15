@@ -1203,6 +1203,7 @@
   "errors.localAssetLibraryChanged": "La bibliothèque a changé. Rouvrez cette boîte de dialogue et vérifiez le fichier avant de réessayer.",
   "errors.assetLibraryChanged": "La bibliothèque de ressources a changé. Enregistrez votre travail, rechargez cet onglet et réessayez.",
   "errors.assetNotFound": "Cette illustration est introuvable dans ce livre.",
+  "errors.fontQuarantineStorage": "Impossible de mettre à jour les polices désactivées. Vérifiez le stockage du navigateur.",
   "errors.storageAccess": "Accès au fichier impossible. Vérifiez les autorisations et l’espace disponible.",
   "errors.fontFilename": "Renommez le fichier de police et réessayez.",
   "errors.fontRejected": "Police inutilisable. Choisissez un autre fichier TTF, OTF ou TTC.",

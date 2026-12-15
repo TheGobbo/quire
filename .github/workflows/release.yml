@@ -72,10 +72,10 @@ jobs:
           export function font_upload_name(filename) { return filename; }
           export function font_mime_for_name() { return ''; }
           export function validate_font_upload() { return 0; }
-          export function font_quarantine_promote_dead_owners() { return '{"state_json":"{}","promoted":[],"quarantined":[]}'; }
+          export function font_quarantine_promote_dead_owners() { return '{"state_json":"{}","promoted":[],"quarantined":[],"blocked":[]}'; }
           export function font_quarantine_set_owner_in_flight() { return '{}'; }
           export function font_quarantine_finish_owner() { return '{}'; }
-          export function font_quarantine_record_oom() { return '{"state_json":"{}","promoted":[],"quarantined":[]}'; }
+          export function font_quarantine_record_oom() { return '{"state_json":"{}","promoted":[],"quarantined":[],"blocked":[]}'; }
           export function font_quarantine_reenable() { return '{"state_json":"{}","reenabled":null,"quarantined":[]}'; }
           export function font_quarantine_remove() { return '{"state_json":"{}","removed":[],"quarantined":[]}'; }
           export class WasmQuireSession {}
@@ -99,7 +99,7 @@ jobs:
           export function font_upload_name(filename: string, bytes: Uint8Array): string;
           export function font_mime_for_name(name: string): string;
           export function validate_font_upload(bytes: Uint8Array): number;
-          export function font_quarantine_promote_dead_owners(state_json: string, live_owners_json: string): string;
+          export function font_quarantine_promote_dead_owners(state_json: string, live_owners_json: string, abandoned_json?: string | null): string;
           export function font_quarantine_set_owner_in_flight(state_json: string, owner_id: string, refs_json: string): string;
           export function font_quarantine_finish_owner(state_json: string, owner_id: string, clear_oom: boolean): string;
           export function font_quarantine_record_oom(state_json: string, owner_ids_json: string): string;

@@ -466,6 +466,7 @@ export type AdapterErrorCode =
   | 'asset_library_changed'
   | 'local_asset_library_changed'
   | 'font_library_changed'
+  | 'font_quarantine_storage'
   | 'io_error'
   | 'file_read_failed'
   | 'recovery_required'
@@ -738,10 +739,10 @@ export interface QuireClient {
   getCompiledPdf?(volumeId: number): Promise<Uint8Array>;
   setMemoryProfile?(profile: MemoryProfile): Promise<void>;
   setMaxCompilePagesOverride?(maxPages: number | null): Promise<void>;
-  onAssetStorageFailure?(listener: () => void): () => void;
+  onAssetStorageFailure?(listener: (reason?: 'quarantine') => void): () => void;
   onFatalReset?(listener: (rawError: string, code?: string) => void): () => void;
   onSessionLost?(listener: (rawError: string) => void): () => void;
-  /** Native sessions share a library. A peer can change this book without a local edit. */
+  /** Native libraries and browser font decisions can change this book without a local edit. */
   onLibraryChange?(listener: (bookChanged: boolean) => void): () => void;
   checkLibrary?(): Promise<void>;
 
