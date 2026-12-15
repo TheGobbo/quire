@@ -369,6 +369,10 @@ pub enum WarningDetail {
         page: usize,
         count: usize,
     },
+    SourcePdfFormAppearance {
+        page: usize,
+        count: usize,
+    },
     SourcePdfUndecodableStreams {
         page: usize,
         count: usize,
@@ -753,6 +757,7 @@ impl WarningDetail {
             | Self::LineOverflowSummary { .. }
             | Self::SourcePdfDamaged { .. }
             | Self::SourcePdfUnflattenedAnnotations { .. }
+            | Self::SourcePdfFormAppearance { .. }
             | Self::SourcePdfUndecodableStreams { .. }
             | Self::MixedPageSizes { .. }
             | Self::DroppedContent { .. }
@@ -926,6 +931,7 @@ impl StructuredWarning {
             Some(
                 WarningDetail::LineOverflow { page, .. }
                 | WarningDetail::SourcePdfUnflattenedAnnotations { page, .. }
+                | WarningDetail::SourcePdfFormAppearance { page, .. }
                 | WarningDetail::SourcePdfUndecodableStreams { page, .. },
             ) => Some(*page),
             Some(WarningDetail::SourcePdfDamaged { page, .. }) => *page,
@@ -2594,6 +2600,16 @@ impl StructuredWarning {
         )
     }
 
+    pub(crate) fn source_pdf_form_appearance(page: usize, count: usize) -> Self {
+        Self::new(
+            WarningCode::DroppedContent,
+            format!(
+                "page {page} has {count} form field(s) that may print blank or show an old value. Check the values and flatten the form in the source PDF before importing it again"
+            ),
+            Some(WarningDetail::SourcePdfFormAppearance { page, count }),
+        )
+    }
+
     pub(crate) fn source_pdf_undecodable_streams(page: usize, count: usize) -> Self {
         Self::new(
             WarningCode::SourcePdfDamaged,
@@ -3193,6 +3209,7 @@ mod tests {
             ("running_head_truncated", false),
             ("sheet_orientation_mismatch", false),
             ("source_pdf_damaged", false),
+            ("source_pdf_form_appearance", false),
             ("source_pdf_undecodable_streams", false),
             ("source_pdf_unflattened_annotations", false),
             ("spine_thick", false),
@@ -3646,6 +3663,7 @@ mod tests {
             "preset_unknown_enum_value",
             "running_head_truncated",
             "sheet_orientation_mismatch",
+            "source_pdf_form_appearance",
             "source_pdf_undecodable_streams",
             "source_pdf_unflattened_annotations",
             "spine_thick",

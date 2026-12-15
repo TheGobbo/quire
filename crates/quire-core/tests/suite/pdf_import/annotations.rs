@@ -2,8 +2,9 @@ use super::{
     Document, Object, QuireSession, Stream, SyntheticPage, SyntheticPdfOpts, build_synthetic_pdf,
     dictionary,
 };
-use quire_core::command::{CoreCommand, CoreOutput, ExportTestPrintArgs};
-use quire_core::diagnostics::WarningDetail;
+use quire_core::command::{CoreCommand, CoreOutput, ExportTestPrintArgs, ImposePdfArgs};
+use quire_core::diagnostics::{StructuredWarning, WarningCode, WarningDetail};
+use quire_core::session::ImpositionPatch;
 
 fn annotated_pdf(indirect: bool, rotation: i64) -> Vec<u8> {
     let mut pdf = Document::load_mem(&build_synthetic_pdf(&SyntheticPdfOpts {
@@ -262,6 +263,186 @@ fn shared_stamps_keep_separate_layers_and_resources() -> lopdf::Result<()> {
             assert!(!names.contains(&"QAnn0") && !names.contains(&"QAnn1"));
             assert_eq!(props.get(b"QAnn1")?.as_reference()?, hidden);
         }
+    }
+    Ok(())
+}
+
+fn filled_form(refresh: Option<bool>, indirect: bool) -> lopdf::Result<Vec<u8>> {
+    let mut doc = Document::load_mem(&build_synthetic_pdf(&SyntheticPdfOpts {
+        pages: super::a5_pages(8),
+        title: None,
+        title_utf16be: false,
+        author: None,
+        rtl_viewer: false,
+        indirect_contents_array: indirect,
+    }))?;
+    let page = doc.get_pages()[&6];
+    let resources = doc.get_dictionary(page)?.get(b"Resources")?.clone();
+    let ink = doc.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject", "Subtype" => "Form", "Resources" => resources.clone(),
+            "BBox" => vec![0.into(), 0.into(), 120.into(), 24.into()],
+        },
+        b"/Tx BMC BT /F1 11 Tf 2 6 Td (Saved ink) Tj ET EMC\n".to_vec(),
+    ));
+    let mut fields = vec![];
+    let mut widgets = vec![];
+    // Include a print-only choice widget, a button, two non-printing text
+    // fields and a text field whose missing appearance has its own warning.
+    for (i, (kind, flags, has_ink)) in [
+        ("Tx", 4, true),
+        ("Ch", 36, true),
+        ("Btn", 4, true),
+        ("Tx", 6, true),
+        ("Tx", 0, true),
+        ("Tx", 4, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let y = 100 + 32 * i as i64;
+        let mut widget = dictionary! {
+            "Type" => "Annot", "Subtype" => "Widget", "P" => page, "F" => flags,
+            "Rect" => vec![20.into(), y.into(), 140.into(), (y + 24).into()],
+        };
+        if has_ink {
+            widget.set("AP", dictionary! { "N" => ink });
+        }
+        let annotation = doc.add_object(widget);
+        let field = if kind == "Ch" {
+            let parent = doc.add_object(dictionary! { "Kids" => vec![annotation.into()] });
+            doc.get_dictionary_mut(annotation)?.set("Parent", parent);
+            parent
+        } else {
+            annotation
+        };
+        let attrs = doc.get_dictionary_mut(field)?;
+        attrs.set("FT", kind);
+        attrs.set("T", Object::string_literal(format!("Field{i}")));
+        if kind == "Btn" {
+            attrs.set("Ff", 1 << 16);
+        } else {
+            let value = if refresh == Some(true) {
+                "Private value"
+            } else {
+                "Saved ink"
+            };
+            attrs.set("V", Object::string_literal(value));
+        }
+        fields.push(Object::Reference(field));
+        widgets.push(Object::Reference(annotation));
+    }
+    doc.get_dictionary_mut(page)?.set("Annots", widgets);
+    let mut form = dictionary! {
+        "Fields" => fields, "DR" => resources, "DA" => Object::string_literal("/F1 11 Tf 0 g"),
+    };
+    if let Some(value) = refresh {
+        let mut flag = Object::Boolean(value);
+        if indirect {
+            flag = Object::Reference(doc.add_object(flag));
+        }
+        form.set("NeedAppearances", flag);
+    }
+    let form = if indirect {
+        Object::Reference(doc.add_object(form))
+    } else {
+        form.into()
+    };
+    doc.catalog_mut()?.set("AcroForm", form);
+    let mut bytes = vec![];
+    doc.save_to(&mut bytes)?;
+    Ok(bytes)
+}
+
+#[test]
+fn only_printed_variable_fields_requesting_a_refresh_warn_about_stale_ink() -> lopdf::Result<()> {
+    for (refresh, indirect) in [
+        (None, false),
+        (Some(false), true),
+        (Some(true), false),
+        (Some(true), true),
+    ] {
+        let mut session = QuireSession::new();
+        session
+            .import_pdf(Some("fields.pdf"), filled_form(refresh, indirect)?)
+            .unwrap();
+        session
+            .set_imposition(
+                1,
+                ImpositionPatch {
+                    sheets_per_signature: Some(1),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let check = |warnings: &[StructuredWarning], included: bool| {
+            let mut stale = vec![];
+            let mut missing = vec![];
+            for warning in warnings {
+                assert!(!warning.message.contains("Private value"));
+                match warning.detail {
+                    Some(WarningDetail::SourcePdfFormAppearance { page, count }) => {
+                        assert_eq!(warning.code, WarningCode::DroppedContent);
+                        assert_eq!(warning.page, Some(page));
+                        assert!(!warning.is_informational());
+                        stale.push((page, count));
+                    }
+                    Some(WarningDetail::SourcePdfUnflattenedAnnotations { page, count }) => {
+                        missing.push((page, count))
+                    }
+                    _ => {}
+                }
+            }
+            assert_eq!(
+                stale,
+                (included && refresh == Some(true))
+                    .then_some((6, 2))
+                    .as_slice()
+            );
+            assert_eq!(missing, included.then_some((6, 1)).as_slice());
+        };
+        for imposed_sheet in [false, true] {
+            let CoreOutput::TestPrintPdf {
+                pdf_bytes,
+                structured_warnings,
+            } = session
+                .execute(CoreCommand::ExportTestPrint(ExportTestPrintArgs {
+                    volume_id: 1,
+                    node_id: None,
+                    page: 6,
+                    imposed_sheet,
+                }))
+                .unwrap()
+            else {
+                panic!("missing sample")
+            };
+            check(&structured_warnings, true);
+            let out = Document::load_mem(&pdf_bytes)?;
+            assert!(!out.catalog()?.has(b"AcroForm"));
+            let (_, ops) = stamp_overlay(&out, imposed_sheet)?;
+            assert_eq!(
+                String::from_utf8_lossy(&ops).matches(" cm /QAnn").count(),
+                3
+            );
+        }
+        for signature in [None, Some(1), Some(2)] {
+            let out = session.impose_volume_signature(1, signature).unwrap();
+            check(&out.structured_warnings, signature != Some(1));
+        }
+        let CoreOutput::ImposedSignaturesZip {
+            structured_warnings,
+            ..
+        } = session
+            .execute(CoreCommand::ImposePdf(ImposePdfArgs {
+                volume_id: 1,
+                signature_index: None,
+                all_signatures_zip: true,
+            }))
+            .unwrap()
+        else {
+            panic!("missing signatures")
+        };
+        check(&structured_warnings, true);
     }
     Ok(())
 }

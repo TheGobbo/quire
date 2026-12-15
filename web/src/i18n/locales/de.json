@@ -1805,6 +1805,8 @@
   "warn.sourcePdfDamagedMissingPages.one": "Das Quell-PDF wirkt beschädigt: {count} Seite verweist auf fehlende Inhaltsobjekte und wird leer gedruckt.",
   "warn.sourcePdfDamagedMissingPages.other": "Das Quell-PDF wirkt beschädigt: {count} Seiten verweisen auf fehlende Inhaltsobjekte und werden leer gedruckt.",
   "warn.sourcePdfMissingPageContent": "Seite {page} des Quell-PDFs verwies auf ein fehlendes Inhaltsobjekt und wurde leer gerendert.",
+  "warn.sourcePdfFormAppearance.one": "Auf Seite {page} kann {count} Feld leer oder mit einem alten Wert gedruckt werden. Prüfen und reduzieren Sie das Formular im Original-PDF und öffnen Sie es erneut.",
+  "warn.sourcePdfFormAppearance.other": "Auf Seite {page} können {count} Felder leer oder mit alten Werten gedruckt werden. Prüfen und reduzieren Sie das Formular im Original-PDF und öffnen Sie es erneut.",
   "warn.sourcePdfUnflattenedAnnotations.one": "Auf Seite {page} fehlt {count} druckbare Anmerkung. Reduzieren Sie die Anmerkungen im Quell-PDF und versuchen Sie es erneut.",
   "warn.sourcePdfUnflattenedAnnotations.other": "Auf Seite {page} fehlen {count} druckbare Anmerkungen. Reduzieren Sie die Anmerkungen im Quell-PDF und versuchen Sie es erneut.",
   "warn.sourcePdfUndecodableStreams.one": "Seite {page} des Quell-PDFs enthielt {count} unlesbaren Inhaltsstrom, der übersprungen wurde.",

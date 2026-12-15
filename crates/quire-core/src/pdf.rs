@@ -650,6 +650,28 @@ fn sanitize_pdf_text(raw: &str, max_chars: usize) -> String {
     out.trim().to_string()
 }
 
+/// Facts from the original document that survive pruning for a single signature.
+pub(crate) struct SourceObjects {
+    pub(crate) ids: HashSet<ObjectId>,
+    needs_appearances: bool,
+}
+
+impl SourceObjects {
+    fn capture(doc: &Document) -> Self {
+        // ISO 32000-1 §12.7.2. Retaining /AcroForm itself would also retain fields
+        // and page references outside the requested signature.
+        let needs_appearances = doc
+            .catalog()
+            .and_then(|catalog| catalog.get_deref(b"AcroForm", doc))
+            .and_then(|form| form.as_dict()?.get_deref(b"NeedAppearances", doc))
+            .is_ok_and(|value| matches!(value, Object::Boolean(true)));
+        Self {
+            ids: doc.objects.keys().copied().collect(),
+            needs_appearances,
+        }
+    }
+}
+
 /// Pre-parsed and sanitized source PDF ready for repeated single-signature or full-book
 /// imposition without re-parsing compressed streams and cross-reference tables on every call.
 pub struct LoadedPdf {
@@ -663,7 +685,7 @@ pub struct LoadedPdf {
     /// Empty pages known from the original typeset frames, before imposition padding.
     pub(crate) blank_pages: Vec<usize>,
     pub(crate) dangling_content_pages: HashSet<usize>,
-    pub(crate) sanitized_object_ids: HashSet<ObjectId>,
+    pub(crate) source_objects: SourceObjects,
     pub(crate) raw_len: usize,
     pub(crate) tail_damage: PdfTailDamage,
 }
@@ -702,7 +724,7 @@ pub fn load_pdf_for_imposition(source_pdf: &[u8]) -> Result<LoadedPdf, ImposeErr
         doc.max_id = doc.objects.keys().map(|&(n, _)| n).max().unwrap_or(0);
         initial_page_ids
     };
-    let sanitized_object_ids: HashSet<ObjectId> = doc.objects.keys().copied().collect();
+    let source_objects = SourceObjects::capture(&doc);
     let sizes: Vec<_> = all_source_page_ids
         .iter()
         .map(|&pid| effective_page_size_pt(&doc, pid).ok())
@@ -730,7 +752,7 @@ pub fn load_pdf_for_imposition(source_pdf: &[u8]) -> Result<LoadedPdf, ImposeErr
         facing_margins_mm: None,
         blank_pages: Vec::new(),
         dangling_content_pages,
-        sanitized_object_ids,
+        source_objects,
         raw_len: source_pdf.len(),
         tail_damage,
     })
@@ -838,7 +860,7 @@ pub(crate) fn extract_pdf_pages_with_warnings(
             pid,
             number,
             inherited_res.as_ref(),
-            &loaded.sanitized_object_ids,
+            &loaded.source_objects,
             warnings,
         )?;
         if let Ok(page_dict) = doc.get_dictionary_mut(pid) {

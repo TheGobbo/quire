@@ -1805,6 +1805,8 @@
   "warn.sourcePdfDamagedMissingPages.one": "Le PDF source semble endommagé : {count} page référence des objets manquants et sera rendue blanche.",
   "warn.sourcePdfDamagedMissingPages.other": "Le PDF source semble endommagé : {count} pages référencent des objets manquants et seront rendues blanches.",
   "warn.sourcePdfMissingPageContent": "La page {page} du PDF source référençait un objet manquant et a été rendue blanche.",
+  "warn.sourcePdfFormAppearance.one": "À la page {page}, {count} champ risque de rester vide ou d’afficher une ancienne valeur à l’impression. Vérifiez et aplatissez le formulaire dans le PDF d’origine, puis rouvrez-le.",
+  "warn.sourcePdfFormAppearance.other": "À la page {page}, {count} champs risquent de rester vides ou d’afficher d’anciennes valeurs à l’impression. Vérifiez et aplatissez le formulaire dans le PDF d’origine, puis rouvrez-le.",
   "warn.sourcePdfUnflattenedAnnotations.one": "Il manque {count} annotation imprimable à la page {page}. Aplatissez les annotations du PDF source et réessayez.",
   "warn.sourcePdfUnflattenedAnnotations.other": "Il manque {count} annotations imprimables à la page {page}. Aplatissez les annotations du PDF source et réessayez.",
   "warn.sourcePdfUndecodableStreams.one": "La page {page} du PDF source contenait {count} flux de contenu illisible qui a été ignoré.",

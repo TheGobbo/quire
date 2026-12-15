@@ -539,7 +539,9 @@ describe('humanizeError', () => {
     const text = formatStructuredWarning(hidden, tr);
     expect(formatStructuredWarningAtPage(hidden, tr)).toBe(`${tr.t('canvas.pageNum', { page: 17 })} · ${text}`);
     expect(formatStructuredWarningAtPage({ ...hidden, page: null }, tr)).toBe(text);
-    for (const kind of ['source_pdf_unflattened_annotations', 'source_pdf_undecodable_streams'] as const) {
+    for (const kind of [
+      'source_pdf_form_appearance', 'source_pdf_unflattened_annotations', 'source_pdf_undecodable_streams',
+    ] as const) {
       const warning: StructuredWarning = {
         code: 'general', message: 'raw', informational: false, page: 17,
         detail: { kind, page: 17, count: 1 },
@@ -647,6 +649,8 @@ describe('humanizeError', () => {
       { kind: 'source_pdf_damaged', missing_pages: 1 },
       { kind: 'source_pdf_damaged', missing_pages: 2 },
       { kind: 'source_pdf_damaged', page: 5 },
+      { kind: 'source_pdf_form_appearance', page: 3, count: 1 },
+      { kind: 'source_pdf_form_appearance', page: 3, count: 2 },
       { kind: 'source_pdf_unflattened_annotations', page: 3, count: 1 },
       { kind: 'source_pdf_unflattened_annotations', page: 3, count: 2 },
       { kind: 'source_pdf_undecodable_streams', page: 4, count: 1 },
