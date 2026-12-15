@@ -116,7 +116,7 @@ export function buildInitialSplitDraft(
     firstIdx: number;
     lastIdx: number;
     meta: SplitBookMeta;
-    ids: number[];
+    excludedOpener: number | undefined;
   }> = [];
 
   let normalizedInterleaved = false;
@@ -163,7 +163,7 @@ export function buildInitialSplitDraft(
     rawBooks.push({
       firstIdx: sorted[0],
       lastIdx: sorted[sorted.length - 1],
-      ids: sorted.map((i) => leaves[i].node.id),
+      excludedOpener: structure.excluded_openers?.[v.volume_id],
       meta: {
         title: v.title || structure.title,
         subtitle: specs[index].subtitle,
@@ -187,7 +187,7 @@ export function buildInitialSplitDraft(
     }
   }
 
-  // Build split points between consecutive books (placed at each book's first printed leaf).
+  // Seed the boundary once. Explicit moves and suggestions own subsequent edits.
   const splitIndices: number[] = [];
   const books: SplitBookMeta[] = [];
   if (rawBooks.length === 0) {
@@ -198,7 +198,10 @@ export function buildInitialSplitDraft(
   } else {
     books.push(rawBooks[0].meta);
     for (let i = 1; i < rawBooks.length; i += 1) {
-      const candidate = rawBooks[i].firstIdx;
+      const { firstIdx, excludedOpener } = rawBooks[i];
+      const candidate = !normalizedInterleaved && excludedOpener !== undefined
+        ? (leafIndexById.get(excludedOpener) ?? firstIdx)
+        : firstIdx;
       const prev = splitIndices[splitIndices.length - 1] ?? 0;
       if (candidate > prev && candidate < leaves.length) {
         splitIndices.push(candidate);
@@ -352,6 +355,17 @@ export function computeLegalPositions(
     out.push(b);
   }
   return out;
+}
+
+/** An existing boundary can sit inside an excluded run or a group. Step from
+ * its place in reading order even when it is no longer a legal destination. */
+export function stepSplitBoundary(legal: readonly number[], boundary: number, delta: number): number {
+  const found = legal.findIndex((position) => position >= boundary);
+  const at = found < 0 ? legal.length : found;
+  if (delta < 0) return at === 0 ? boundary : legal[Math.max(0, at + delta)];
+  const next = legal[at] === boundary ? at + 1 : at;
+  if (delta === 0 || next === legal.length) return boundary;
+  return legal[Math.min(legal.length - 1, next + delta - 1)];
 }
 
 /** True when a chapter row at `leafIdx` can legally start a new book via "Split Here". */

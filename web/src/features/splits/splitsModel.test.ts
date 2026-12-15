@@ -19,6 +19,7 @@ import {
   shownSuggestion,
   splitAtLeaf,
   splitDraftsEqual,
+  stepSplitBoundary,
   toggleLeafPrint,
   type SplitDraft,
 } from './splitsModel';
@@ -69,6 +70,27 @@ describe('splitsModel', () => {
     expect(subtitles(applySuggestedSplits(draft, [1, 2], leaves, report.title, ''))).toEqual([printed, undefined]);
   });
 
+  it('restores excluded openers in their own books until a new split moves them', () => {
+    const report = makeEpubReport();
+    const leaves = makeLeaves(12);
+    const [book] = report.volumes;
+    report.volumes = [[1, 2], [7, 8], [10, 11, 12]].map((node_ids, i) => ({
+      ...book, volume_id: i + 1, node_ids,
+    }));
+    const draftForReport = () => buildInitialSplitDraft(report, leaves, 'Book {n}').draft;
+    const printed = (draft: SplitDraft) =>
+      draftToSpecs(draft, leaves, report.title).map((spec) => spec.node_ids);
+    const includeAll = (draft: SplitDraft) => printed({ ...draft, excludedIds: new Set() });
+    expect(draftForReport().splitIndices).toEqual([6, 9]);
+    report.excluded_openers = { 2: 5, 3: 9 };
+    const draft = draftForReport();
+    expect(printed(draft)).toEqual(report.volumes.map((v) => v.node_ids));
+    expect(includeAll(draft)).toEqual([[1, 2, 3, 4], [5, 6, 7, 8], [9, 10, 11, 12]]);
+    expect(printed(toggleLeafPrint(draft, 4, leaves)!)).toEqual([[1, 2], [5, 7, 8], [10, 11, 12]]);
+    const moved = applySuggestedSplits(draft, [1, 8, 11], leaves, report.title, '');
+    expect(includeAll(moved)).toEqual([[1, 2, 3, 4, 5, 6, 7], [8, 9, 10], [11, 12]]);
+  });
+
   it('leaves a single book unnumbered unless the binder set a pattern for it', () => {
     const report = makeEpubReport();
     const leaves = makeLeaves(2);
@@ -116,6 +138,22 @@ describe('splitsModel', () => {
     expect(computeLegalPositions(0, [3], leaves, new Set([2, 3]), false, groupMap)).toEqual([
       1, 3, 4, 5,
     ]);
+  });
+
+  it('steps only towards legal destinations even when exclusions or groups strand a handle', () => {
+    const positions = [1, 2, 3, 4, 5, 6];
+    for (let mask = 0; mask < 1 << positions.length; mask++) {
+      const legal = positions.filter((_, i) => mask & (1 << i));
+      for (const current of positions) {
+        for (const delta of [-10, -2, -1, 0, 1, 2, 10]) {
+          const ahead = delta < 0
+            ? legal.filter((b) => b < current).reverse()
+            : legal.filter((b) => b > current);
+          const expected = ahead.slice(0, Math.abs(delta)).at(-1) ?? current;
+          expect(stepSplitBoundary(legal, current, delta)).toBe(expected);
+        }
+      }
+    }
   });
 
   it('removes a book when its last printed chapter is toggled off and refuses the sole chapter', () => {

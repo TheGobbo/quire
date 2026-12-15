@@ -93,6 +93,9 @@ pub struct StructureReport {
     pub source_writing_mode: Option<SourceWritingMode>,
     pub total_nodes: usize,
     pub chapter_count: usize,
+    /// Content nodes omitted from every book, independent of the requested tree window.
+    #[serde(default)]
+    pub excluded_node_count: usize,
     pub total_words: usize,
     pub asset_count: usize,
     pub asset_bytes: usize,
@@ -108,6 +111,10 @@ pub struct StructureReport {
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub redo_scope: Option<HistoryScope>,
     pub volumes: Vec<VolumeEstimate>,
+    /// First excluded chapter to restore before each book's printed opener, keyed by volume ID.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
+    pub excluded_openers: BTreeMap<u32, NodeId>,
     pub boilerplate_candidates: Vec<BoilerplateCandidate>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub import_warnings: Vec<String>,

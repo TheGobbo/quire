@@ -32,6 +32,7 @@ export function makeEpubReport(overrides?: Partial<StructureReport>): StructureR
     authors: ['Jane Binder'],
     total_nodes: 2,
     chapter_count: 2,
+    excluded_node_count: 0,
     total_words: 1200,
     asset_count: 0,
     asset_bytes: 0,

@@ -16,6 +16,7 @@ import {
   type LeafGroupInfo,
   type SplitDraft,
   splitInsideGroup,
+  stepSplitBoundary,
   type SplitRefusalReason,
 } from './splitsModel';
 import styles from './Splits.module.css';
@@ -191,12 +192,9 @@ function SplitHandle({
     };
   }, []);
 
-  const stepToIndex = (targetIdxInLegal: number, dir: -1 | 1) => {
+  const stepToBoundary = (nextBoundary: number, dir: -1 | 1) => {
     if (legal.length === 0) return;
-    const curPos = legal.indexOf(boundary);
-    const clamped = Math.max(0, Math.min(legal.length - 1, targetIdxInLegal));
-    const nextBoundary = legal[clamped];
-    if (nextBoundary === boundary || curPos === clamped) {
+    if (nextBoundary === boundary) {
       const candidate = boundary + dir;
       const reason = checkBoundaryLegality(
         candidate,
@@ -283,13 +281,11 @@ function SplitHandle({
     },
     onStep: (dx, _dy, { coarse }) => {
       if (dx === 0) return;
-      const curIdx = legal.indexOf(boundary);
-      const base = curIdx >= 0 ? curIdx : 0;
       const delta = dx * (coarse ? 10 : 1);
-      stepToIndex(base + delta, dx > 0 ? 1 : -1);
+      stepToBoundary(stepSplitBoundary(legal, boundary, delta), dx);
     },
     onJump: (edge) => {
-      stepToIndex(edge === 'start' ? 0 : legal.length - 1, edge === 'start' ? -1 : 1);
+      stepToBoundary(edge === 'start' ? legal[0] : legal[legal.length - 1], edge === 'start' ? -1 : 1);
     },
     onDelete: () => {
       onRemoveHandle(handleIdx);
@@ -305,8 +301,8 @@ function SplitHandle({
         tabIndex={0}
         aria-orientation="horizontal"
         aria-label={t('structure.splitHandleAria', { a: bookA, b: bookB })}
-        aria-valuemin={legal[0] ?? boundary}
-        aria-valuemax={legal[legal.length - 1] ?? boundary}
+        aria-valuemin={Math.min(boundary, legal[0] ?? boundary)}
+        aria-valuemax={Math.max(boundary, legal[legal.length - 1] ?? boundary)}
         aria-valuenow={boundary}
         aria-valuetext={valueText}
         data-testid={`split-handle-${bookB}`}

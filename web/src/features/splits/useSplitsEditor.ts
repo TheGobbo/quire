@@ -506,11 +506,11 @@ export function useSplitsEditor({ structure, initialTargetPages, onApplied }: Us
     suggestion?.structured_warnings?.some((w) => w.detail?.kind === 'split_volume_overshoot'),
   );
 
-  // Unassigned leaves that are not boilerplate candidates.
-  const unassignedNonBoilerplate = useMemo(() => {
-    const unassigned = previewReport?.unassigned_node_ids ?? [...draft.excludedIds];
-    return unassigned.filter((id) => !boilerplateIds.has(id));
-  }, [previewReport?.unassigned_node_ids, draft.excludedIds, boilerplateIds]);
+  // Include all acts on the current draft, even while the previous preview is visible.
+  const unassignedNonBoilerplate = useMemo(
+    () => [...draft.excludedIds].filter((id) => !boilerplateIds.has(id)),
+    [draft.excludedIds, boilerplateIds],
+  );
 
   const totalChapters = useMemo(
     () => volumes.reduce((acc, v) => acc + v.chapter_count, 0),

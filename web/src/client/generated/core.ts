@@ -860,7 +860,11 @@ removed_volume_id?: number | null, };
 
 export type LiterarySplitReport = { original_node_id: NodeId, created_node_id: NodeId, title: string, };
 
-export type StructureReport = { quire_version: string, source_kind: SourceKind, source_format?: SourceFormat | null, capabilities: ProjectCapabilities, pdf_source?: PdfSourceInfo | null, title: string, authors: Array<string>, language?: string | null, detected_language?: string | null, source_page_direction?: PageDirection | null, source_writing_mode?: SourceWritingMode | null, total_nodes: number, chapter_count: number, total_words: number, asset_count: number, asset_bytes: number, loaded_font_families: Array<string>, undo_depth: number, redo_depth: number, 
+export type StructureReport = { quire_version: string, source_kind: SourceKind, source_format?: SourceFormat | null, capabilities: ProjectCapabilities, pdf_source?: PdfSourceInfo | null, title: string, authors: Array<string>, language?: string | null, detected_language?: string | null, source_page_direction?: PageDirection | null, source_writing_mode?: SourceWritingMode | null, total_nodes: number, chapter_count: number, 
+/**
+ * Content nodes omitted from every book, independent of the requested tree window.
+ */
+excluded_node_count: number, total_words: number, asset_count: number, asset_bytes: number, loaded_font_families: Array<string>, undo_depth: number, redo_depth: number, 
 /**
  * What the next undo would change; absent when there is nothing to undo.
  */
@@ -868,7 +872,11 @@ undo_scope?: HistoryScope | null,
 /**
  * What the next redo would change; absent when there is nothing to redo.
  */
-redo_scope?: HistoryScope | null, volumes: Array<VolumeEstimate>, boilerplate_candidates: Array<BoilerplateCandidate>, import_warnings?: Array<string>, structured_import_warnings?: Array<StructuredWarning>, warnings?: Array<string>, structured_warnings?: Array<StructuredWarning>, tree_truncated: boolean, tree: Array<NodeSummary>, 
+redo_scope?: HistoryScope | null, volumes: Array<VolumeEstimate>, 
+/**
+ * First excluded chapter to restore before each book's printed opener, keyed by volume ID.
+ */
+excluded_openers?: { [key in number]: NodeId }, boilerplate_candidates: Array<BoilerplateCandidate>, import_warnings?: Array<string>, structured_import_warnings?: Array<StructuredWarning>, warnings?: Array<string>, structured_warnings?: Array<StructuredWarning>, tree_truncated: boolean, tree: Array<NodeSummary>, 
 /**
  * Observable import structure normalization decision (`DA-12`), present for Markdown/DOCX/TXT imports.
  */

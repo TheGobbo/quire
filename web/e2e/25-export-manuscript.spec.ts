@@ -190,6 +190,33 @@ test.describe('Exit Doors manuscript export (EPUB, DOCX, Markdown, Typst)', () =
     expect(readme).toContain('0.15.1');
   });
 
+  test('the excluded count matches the chapters restored to EPUB beyond the loaded outline', async ({ page }) => {
+    await openStudio(page);
+    const title = 'Long manuscript';
+    const sample = buildSampleEpub({ title, chapters: 240, paragraphsPerChapter: 1, includeBoilerplate: true });
+    await importEpubFromWelcome(page, 'long.epub', sample, title);
+    await expect(page.getByTestId('btn-load-more-nodes')).toHaveCount(1);
+    await page.getByTestId('ribbon-tab-file').click();
+
+    const exportCount = async (includeExcluded: boolean) => {
+      await page.getByTestId('ribbon-export-manuscript').click();
+      const dialog = page.getByTestId('export-manuscript-dialog');
+      await expect(dialog).toContainText('Include 2 excluded chapters');
+      if (includeExcluded) await dialog.getByTestId('export-opt-include-excluded').click();
+      const [download] = await Promise.all([
+        page.waitForEvent('download'),
+        dialog.getByTestId('export-manuscript-submit').click(),
+      ]);
+      await expect(dialog).toBeHidden();
+      const entries = extractZipEntries(await readDownloadBuffer(download));
+      return entries.filter(({ name }) => name.startsWith('OEBPS/text/') && name.endsWith('.xhtml')).length;
+    };
+
+    const printed = await exportCount(false);
+    expect(printed).toBe(240);
+    expect(await exportCount(true)).toBe(printed + 2);
+  });
+
   test('gates manuscript export on PDF-source projects in ribbon and Command Palette', async ({
     page,
   }) => {

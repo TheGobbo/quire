@@ -2093,7 +2093,7 @@ fn remap_keep_with_next_after_delete(
 fn summarize_siblings(
     nodes: &[LiteraryNode],
     preceding_sibling: Option<&LiteraryNode>,
-    owner_volumes: &HashMap<NodeId, u32>,
+    owner_volumes: &HashMap<NodeId, usize>,
     resolved_titles: &HashMap<NodeId, String>,
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
 ) -> Vec<NodeSummary> {
