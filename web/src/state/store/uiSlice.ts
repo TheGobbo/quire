@@ -1,4 +1,4 @@
-import type { MemoryProfile } from '@/client/types';
+import type { ChapterOverridePatch, MemoryProfile } from '@/client/types';
 import { activeImageWarnings, collectCountedEngineWarnings } from '@/features/panels/inspectorWarnings';
 import { DEFAULT_PAPER_CALIPER_MM } from '@/features/imposeOptions/caliperStack';
 import {
@@ -483,22 +483,31 @@ export function createUiSlice(
           ? { ...seed, token: (s.inspectorSeedOverride?.token ?? 0) + 1 }
           : null,
       })),
-    setInspectorOverrideDraft: (nodeId, draft) =>
-      set((s) => {
-        if (draft === null) {
-          if (!(nodeId in s.inspectorOverrideDrafts)) return s;
-          const next = { ...s.inspectorOverrideDrafts };
-          delete next[nodeId];
-          return { inspectorOverrideDrafts: next };
+    setInspectorOverrideDraft: (nodeId, patch) =>
+      set(({ inspectorOverrideDrafts: drafts }) => {
+        const draft = { ...drafts[nodeId] };
+        for (const field of Object.keys(patch) as (keyof ChapterOverridePatch)[]) {
+          const value = patch[field];
+          if (value !== undefined) draft[field] = { [field]: value };
         }
-        return {
-          inspectorOverrideDrafts: {
-            ...s.inspectorOverrideDrafts,
-            [nodeId]: draft,
-          },
-        };
+        return { inspectorOverrideDrafts: { ...drafts, [nodeId]: draft } };
       }),
-    clearInspectorOverrideDrafts: () => set({ inspectorOverrideDrafts: {} }),
+    clearInspectorOverrideDrafts: (submitted, nodeId) =>
+      set(({ inspectorOverrideDrafts: drafts }) => {
+        // A reopened Inspector can change one field while a write is pending.
+        const next = { ...drafts };
+        const ids = nodeId === undefined ? Object.keys(submitted).map(Number) : [nodeId];
+        for (const id of ids) {
+          if (!submitted[id] || !drafts[id]) continue;
+          const remaining = { ...drafts[id] };
+          for (const field of Object.keys(submitted[id]) as (keyof ChapterOverridePatch)[]) {
+            if (remaining[field] === submitted[id][field]) delete remaining[field];
+          }
+          if (Object.keys(remaining).length) next[id] = remaining;
+          else delete next[id];
+        }
+        return { inspectorOverrideDrafts: next };
+      }),
     setSettingsOpen: (open: boolean) =>
       set((s) => ({ settingsOpen: open, ribbonSheetOpen: open ? false : s.ribbonSheetOpen })),
     setBookshelfOpen: (open: boolean) => {

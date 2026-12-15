@@ -11,6 +11,7 @@ import type {
   BookDiagnostics,
   BootProgress,
   OversizeErrorDetails,
+  ChapterOverridePatch,
   ChapterPreview,
   ChapterView,
   CombineInput,
@@ -320,11 +321,11 @@ export interface InspectorSeedOverride {
   token: number;
 }
 
-export interface InspectorOverrideDraft {
-  leading: number;
-  tracking: number;
-  dropCapAsset: string;
-}
+// A one-field patch keeps its identity when a different input is edited during a save.
+type InspectorOverrideDraft = {
+  [Field in keyof ChapterOverridePatch]: Pick<ChapterOverridePatch, Field>;
+};
+type InspectorOverrideDrafts = Record<number, InspectorOverrideDraft>;
 
 export interface StudioState {
   ready: boolean;
@@ -373,7 +374,7 @@ export interface StudioState {
   /** One-shot override editor seed when Tune is clicked on a trailing row with a preview delta. */
   inspectorSeedOverride: InspectorSeedOverride | null;
   /** Unapplied per-chapter override drafts preserved across chapter switches and dock toggles. */
-  inspectorOverrideDrafts: Record<number, InspectorOverrideDraft>;
+  inspectorOverrideDrafts: InspectorOverrideDrafts;
   /** True while the single-flight typography patch queue is flushing. */
   typographyPending: boolean;
   impositionPending: boolean;
@@ -572,8 +573,8 @@ export interface StudioActions {
   seedInspectorOverride: (
     seed: { nodeId: number; leadingDeltaPt: number; trackingEm: number } | null,
   ) => void;
-  setInspectorOverrideDraft: (nodeId: number, draft: InspectorOverrideDraft | null) => void;
-  clearInspectorOverrideDrafts: () => void;
+  setInspectorOverrideDraft: (nodeId: number, patch: ChapterOverridePatch) => void;
+  clearInspectorOverrideDrafts: (submitted: InspectorOverrideDrafts, nodeId?: number) => void;
   setSettingsOpen: (open: boolean) => void;
   setBookshelfOpen: (open: boolean) => void;
   setExportManuscriptOpen: (open: boolean) => void;

@@ -315,6 +315,41 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await expect(row).toContainText('+0.020 em');
   });
 
+  test('an override draft keeps changed fields while the others follow Undo and Redo', async ({ page }) => {
+    const studio = await openStudio(page);
+    const id = (name: string) => page.getByTestId(name);
+    await id('input-import-file').setInputFiles({
+      name: 'spacing.md',
+      mimeType: 'text/markdown',
+      buffer: Buffer.from('# Opening\n\nA new book.\n\n# Ending\n\nThe end.'),
+    });
+    await id('status-inspector-toggle').click();
+    await id('inspector-tab-overrides').click();
+    const leading = id('override-leading-input');
+    const tracking = id('override-tracking-input');
+    const apply = id('override-apply-btn');
+    await tracking.fill('0.02');
+    await apply.click();
+    await expect(id('override-row-1')).toContainText('+0.020 em');
+    await expect(studio).toHaveAttribute('data-quire-busy', '');
+    await leading.fill('1');
+    await id('tree-node-2').click();
+    await id('tree-node-1').click();
+    await expect(leading).toHaveValue('1');
+    for (const [action, current] of [['undo', '0'], ['redo', '0.02'], ['undo', '0']] as const) {
+      await id(`btn-${action}`).click();
+      await expect(tracking).toHaveValue(current);
+      await expect(leading).toHaveValue('1');
+    }
+    await apply.click();
+    await expect(id('override-row-1')).toContainText('+1.00 pt');
+    await expect(id('override-row-1')).not.toContainText('tracking');
+    await leading.fill('0');
+    await apply.click();
+    await expect(id('override-row-1')).toHaveCount(0);
+    await expect(apply).toBeDisabled();
+  });
+
   test('split and merge previews account for printed inserts before and after Apply', async ({ page }) => {
     await openStudio(page, { width: 1366, height: 768 });
     await importEpubFromWelcome(page, 'inserts.epub', SAMPLE_EPUB, 'The Bindery Chronicles');

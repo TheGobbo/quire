@@ -1135,7 +1135,7 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
 
     // 2. Seed stale node-keyed UI state, apply replace -> clears drafts/skips & marks dirty;
     //    undo -> returns cleanly to saved state (`hasUnsavedChanges === false`)!
-    store.getState().setInspectorOverrideDraft(1, { leading: -0.3, tracking: -0.01, dropCapAsset: '' });
+    store.getState().setInspectorOverrideDraft(1, { leading_delta_pt: -0.3, tracking_em: -0.01, drop_cap_asset: null });
     store.getState().patchEditTool({ skippedKeys: ['1:0:0', '2:1:0'] });
     const replaceRes = await store.getState().applyReplaceManuscript({
       stage_id: 'replace-1',
