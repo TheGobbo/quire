@@ -97,17 +97,20 @@ function StudioLifecycle({ handle }: { handle: StudioStoreHandle }) {
       if (!cancelled) void store.getState().connectClient(() => cancelled);
     });
 
+    const dispose = () => {
+      if (cancelled) return;
+      cancelled = true;
+      handle.dispose();
+    };
     const onPageHide = (e: PageTransitionEvent) => {
-      // Never dispose the worker/HTTP session when the browser preserves the page in BFCache.
-      if (!e.persisted) {
-        void store.getState().client?.dispose();
-      }
+      // WebKit can signal visibilitychange after pagehide. Retire pending saves with the
+      // client so they cannot restart an engine on exit. A cached page still owns both.
+      if (!e.persisted) dispose();
     };
     window.addEventListener('pagehide', onPageHide);
     return () => {
-      cancelled = true;
       window.removeEventListener('pagehide', onPageHide);
-      handle.dispose();
+      dispose();
     };
   }, [handle, store]);
 
