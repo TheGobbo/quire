@@ -1018,6 +1018,7 @@ pub fn preview_divider_page(
         extra_assets,
         image_overrides,
         format,
+        1,
         memory_profile,
         None,
     )
@@ -1033,6 +1034,7 @@ pub(crate) fn preview_divider_page_with_cache(
     extra_assets: &AssetStore,
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
     format: PreviewFormat,
+    max_pages: usize,
     memory_profile: MemoryProfile,
     asset_cache: Option<&mut PreparedAssetCache>,
 ) -> Result<ChapterPreview, TypesetError> {
@@ -1117,65 +1119,15 @@ pub(crate) fn preview_divider_page_with_cache(
         }
     };
 
-    text_bounds::check_text_bounds(&document, 0..1, 0, &mut structured_warnings);
-
-    let res = match format {
-        PreviewFormat::Svg => {
-            let opts = SvgOptions::default();
-            let pages: Vec<String> = document
-                .pages()
-                .iter()
-                .take(1)
-                .map(|page| typst_svg::svg(page, &opts))
-                .collect();
-            let count = pages.len();
-            Ok((pages, None, count))
-        }
-        PreviewFormat::Pdf => {
-            let pdf_options = PdfOptions {
-                ident: Smart::Auto,
-                creator: Smart::Custom(Some(format!("Quire {}", crate::model::QUIRE_VERSION))),
-                page_ranges: Some(PageRanges::new(vec![
-                    NonZeroUsize::new(1)..=NonZeroUsize::new(1),
-                ])),
-                tagged: false,
-                ..PdfOptions::default()
-            };
-            typst_pdf::pdf(&document, &pdf_options)
-                .map(|bytes| (Vec::new(), Some(bytes), 1))
-                .map_err(|errs| {
-                    let joined = errs
-                        .into_iter()
-                        .map(|e| e.message.to_string())
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    TypesetError::PdfExport(joined)
-                })
-        }
-    };
-    drop(document);
-    memory_profile.evict_typst_cache();
-    let (svgs, pdf_bytes, rendered_pages) = res?;
-
-    let warnings = structured_warnings
-        .iter()
-        .map(|w| w.message.clone())
-        .collect();
-
-    Ok(ChapterPreview {
-        node_id: container.id,
-        title: container_display_title,
+    render_named_preview(
+        document,
+        container.id,
+        container_display_title,
         format,
-        page_offset: 0,
-        total_chapter_pages: rendered_pages.max(1),
-        total_pages_estimated: false,
-        rendered_pages,
-        truncated: false,
-        svgs,
-        pdf_bytes,
-        warnings,
+        max_pages,
         structured_warnings,
-    })
+        memory_profile,
+    )
 }
 
 /// Fast single-page preview of a physical book's named special page (`TitlePage` or `EndPage`),
@@ -1201,6 +1153,7 @@ pub fn preview_special_page(
         extra_assets,
         image_overrides,
         format,
+        1,
         memory_profile,
         None,
     )
@@ -1216,6 +1169,7 @@ pub(crate) fn preview_special_page_with_cache(
     extra_assets: &AssetStore,
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
     format: PreviewFormat,
+    max_pages: usize,
     memory_profile: MemoryProfile,
     asset_cache: Option<&mut PreparedAssetCache>,
 ) -> Result<ChapterPreview, TypesetError> {
@@ -1325,63 +1279,15 @@ pub(crate) fn preview_special_page_with_cache(
         }
     };
 
-    text_bounds::check_text_bounds(&document, 0..1, 0, &mut structured_warnings);
-
-    let res = match format {
-        PreviewFormat::Svg => {
-            let opts = SvgOptions::default();
-            let pages: Vec<String> = document
-                .pages()
-                .iter()
-                .take(1)
-                .map(|page| typst_svg::svg(page, &opts))
-                .collect();
-            let count = pages.len();
-            Ok((pages, None, count))
-        }
-        PreviewFormat::Pdf => {
-            let pdf_options = PdfOptions {
-                ident: Smart::Auto,
-                creator: Smart::Custom(Some(format!("Quire {}", crate::model::QUIRE_VERSION))),
-                page_ranges: Some(PageRanges::new(vec![
-                    NonZeroUsize::new(1)..=NonZeroUsize::new(1),
-                ])),
-                tagged: false,
-                ..PdfOptions::default()
-            };
-            typst_pdf::pdf(&document, &pdf_options)
-                .map(|bytes| (Vec::new(), Some(bytes), 1))
-                .map_err(|errs| {
-                    let joined = errs
-                        .into_iter()
-                        .map(|e| e.message.to_string())
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    TypesetError::PdfExport(joined)
-                })
-        }
-    };
-    drop(document);
-    memory_profile.evict_typst_cache();
-    let (svgs, pdf_bytes, rendered_pages) = res?;
-    let warnings = structured_warnings
-        .iter()
-        .map(|w| w.message.clone())
-        .collect();
-    Ok(ChapterPreview {
-        node_id: NodeId(0),
+    render_named_preview(
+        document,
+        NodeId(0),
         title,
         format,
-        page_offset: 0,
-        total_chapter_pages: rendered_pages.max(1),
-        total_pages_estimated: false,
-        rendered_pages,
-        truncated: false,
-        svgs,
-        pdf_bytes,
-        warnings,
+        max_pages,
         structured_warnings,
-    })
+        memory_profile,
+    )
 }
 
 /// Fast single-page preview of a user-added binder page, honoring custom artwork and
@@ -1407,6 +1313,7 @@ pub fn preview_added_page(
         extra_assets,
         image_overrides,
         format,
+        1,
         memory_profile,
         None,
     )
@@ -1422,6 +1329,7 @@ pub(crate) fn preview_added_page_with_cache(
     extra_assets: &AssetStore,
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
     format: PreviewFormat,
+    max_pages: usize,
     memory_profile: MemoryProfile,
     asset_cache: Option<&mut PreparedAssetCache>,
 ) -> Result<ChapterPreview, TypesetError> {
@@ -1507,32 +1415,55 @@ pub(crate) fn preview_added_page_with_cache(
         }
     };
 
-    text_bounds::check_text_bounds(&document, 0..1, 0, &mut structured_warnings);
+    render_named_preview(
+        document,
+        NodeId(0),
+        page.name.clone(),
+        format,
+        max_pages,
+        structured_warnings,
+        memory_profile,
+    )
+}
+
+/// A title can wrap across pages on a small trim, and a blank leaf has two sides.
+/// Named previews always start at the first page and report the whole typeset span.
+fn render_named_preview(
+    document: PagedDocument,
+    node_id: NodeId,
+    title: String,
+    format: PreviewFormat,
+    max_pages: usize,
+    mut structured_warnings: Vec<StructuredWarning>,
+    memory_profile: MemoryProfile,
+) -> Result<ChapterPreview, TypesetError> {
+    let total_chapter_pages = document.pages().len();
+    let rendered_pages = total_chapter_pages.min(max_pages);
+    text_bounds::check_text_bounds(&document, 0..rendered_pages, 0, &mut structured_warnings);
 
     let res = match format {
         PreviewFormat::Svg => {
             let opts = SvgOptions::default();
-            let pages: Vec<String> = document
+            let pages = document
                 .pages()
                 .iter()
-                .take(1)
-                .map(|p| typst_svg::svg(p, &opts))
+                .take(rendered_pages)
+                .map(|page| typst_svg::svg(page, &opts))
                 .collect();
-            let count = pages.len();
-            Ok((pages, None, count))
+            Ok((pages, None))
         }
         PreviewFormat::Pdf => {
             let pdf_options = PdfOptions {
                 ident: Smart::Auto,
                 creator: Smart::Custom(Some(format!("Quire {}", crate::model::QUIRE_VERSION))),
                 page_ranges: Some(PageRanges::new(vec![
-                    NonZeroUsize::new(1)..=NonZeroUsize::new(1),
+                    NonZeroUsize::new(1)..=NonZeroUsize::new(rendered_pages),
                 ])),
                 tagged: false,
                 ..PdfOptions::default()
             };
             typst_pdf::pdf(&document, &pdf_options)
-                .map(|bytes| (Vec::new(), Some(bytes), 1))
+                .map(|bytes| (Vec::new(), Some(bytes)))
                 .map_err(|errs| {
                     let joined = errs
                         .into_iter()
@@ -1545,20 +1476,20 @@ pub(crate) fn preview_added_page_with_cache(
     };
     drop(document);
     memory_profile.evict_typst_cache();
-    let (svgs, pdf_bytes, rendered_pages) = res?;
+    let (svgs, pdf_bytes) = res?;
     let warnings = structured_warnings
         .iter()
         .map(|w| w.message.clone())
         .collect();
     Ok(ChapterPreview {
-        node_id: NodeId(0),
-        title: page.name.clone(),
+        node_id,
+        title,
         format,
         page_offset: 0,
-        total_chapter_pages: rendered_pages.max(1),
+        total_chapter_pages,
         total_pages_estimated: false,
         rendered_pages,
-        truncated: false,
+        truncated: rendered_pages < total_chapter_pages,
         svgs,
         pdf_bytes,
         warnings,

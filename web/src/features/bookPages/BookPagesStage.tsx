@@ -31,6 +31,7 @@ interface PageRender {
   page: string;
   signature: string;
   svg: string | null;
+  totalPages: number;
 }
 
 type CornerId = 'nw' | 'ne' | 'se' | 'sw';
@@ -194,7 +195,12 @@ export function BookPagesStage({
         targetToPreviewPageKind(target),
         target.kind === 'added_page' ? target.id : undefined,
       );
-      return { page, signature: renderSignature, svg: preview.svgs?.[0] ?? null };
+      return {
+        page,
+        signature: renderSignature,
+        svg: preview.svgs?.[0] ?? null,
+        totalPages: preview.total_chapter_pages,
+      };
     },
   });
 
@@ -221,12 +227,16 @@ export function BookPagesStage({
     ? humanizeError(error, t).message
     : null;
   const cachedSvg = cached?.svg;
+  const previewRange = wantsSvg && cached?.totalPages > 1
+    ? t('canvas.spreadPage', { page: 1, total: cached.totalPages })
+    : null;
 
   // Fixed paper scale from stage size (adapts cleanly to compact phone figure height).
   const trimW = Math.max(40, layout.trim_width_mm);
   const trimH = Math.max(40, layout.trim_height_mm);
   const stageW = stageSize.width || 560;
-  const stageH = stageSize.height || 420;
+  const captionHeight = view === 'spread' || previewRange ? 24 : 0;
+  const stageH = (stageSize.height || 420) - captionHeight;
   const padPx = isCoarse ? 8 : 12;
   const pxPerMm =
     view === 'page'
@@ -239,7 +249,7 @@ export function BookPagesStage({
       : Math.max(
           0.3,
           Math.floor(
-            Math.min((stageW - padPx * 2 - 8) / (2 * trimW), (stageH - padPx * 2 - 24) / trimH) *
+            Math.min((stageW - padPx * 2 - 8) / (2 * trimW), (stageH - padPx * 2) / trimH) *
               20,
           ) / 20,
         );
@@ -504,6 +514,16 @@ export function BookPagesStage({
   const selectedOnRight = isRtl ? !isOdd : isOdd;
   const facing = activeEntry?.facing ?? 'none';
   const facingPageNum = selectedOnRight ? pageNum - 1 : pageNum + 1;
+  const physicalPage = view === 'spread' && activeEntry?.page != null
+    ? `${activeEntry.exact ? '' : '~'}${t('canvas.pageNum', { page: activeEntry.page })}`
+    : null;
+  const caption = [physicalPage, previewRange].filter(Boolean).join(' · ');
+  const selectedPage = (
+    <div className={view === 'page' ? styles.singlePageWrap : styles.spreadSide}>
+      {renderPaperContent()}
+      {caption && <span className={`${styles.pageCaption} q-mono`}>{caption}</span>}
+    </div>
+  );
 
   const renderFacingStandIn = () => {
     if (facing === 'none') return null;
@@ -555,36 +575,12 @@ export function BookPagesStage({
           onRetry={() => run(activeTarget)}
         />
       ) : view === 'page' ? (
-        <div className={styles.singlePageWrap}>{renderPaperContent()}</div>
+        selectedPage
       ) : (
         <div className={styles.spreadWrap} data-testid="book-pages-spread-view">
-          {selectedOnRight ? (
-            <>
-              {renderFacingStandIn()}
-              {facing !== 'none' && <span className={styles.spreadSpine} aria-hidden="true" />}
-              <div className={styles.spreadSide}>
-                {renderPaperContent()}
-                <span className={`${styles.pageCaption} q-mono`}>
-                  {activeEntry?.page != null
-                    ? `${activeEntry.exact ? '' : '~'}${t('canvas.pageNum', { page: activeEntry.page })}`
-                    : ''}
-                </span>
-              </div>
-            </>
-          ) : (
-            <>
-              <div className={styles.spreadSide}>
-                {renderPaperContent()}
-                <span className={`${styles.pageCaption} q-mono`}>
-                  {activeEntry?.page != null
-                    ? `${activeEntry.exact ? '' : '~'}${t('canvas.pageNum', { page: activeEntry.page })}`
-                    : ''}
-                </span>
-              </div>
-              {facing !== 'none' && <span className={styles.spreadSpine} aria-hidden="true" />}
-              {renderFacingStandIn()}
-            </>
-          )}
+          {selectedOnRight ? renderFacingStandIn() : selectedPage}
+          {facing !== 'none' && <span className={styles.spreadSpine} aria-hidden="true" />}
+          {selectedOnRight ? selectedPage : renderFacingStandIn()}
         </div>
       )}
     </div>
