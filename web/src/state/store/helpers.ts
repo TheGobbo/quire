@@ -371,7 +371,15 @@ export function slugFile(title: string, suffix: string): string {
     .replace(UNSAFE_FILENAME_FORMAT_RE, '')
     .replace(/[^\p{L}\p{N}]+/gu, '-')
     .replace(/^-+|-+$/g, '');
-  const slug = [...normalized].slice(0, 48).join('');
+  // Editions often differ only at the end. Reserve one separator within the title budget.
+  const limit = 48;
+  const letters = [...normalized];
+  let slug = normalized;
+  if (letters.length > limit) {
+    const head = letters.slice(0, Math.floor(limit / 2)).join('').replace(/-$/, '');
+    const tail = letters.slice(-Math.floor((limit - 1) / 2)).join('').replace(/^-/, '');
+    slug = `${head}-${tail}`;
+  }
   const cleanSuffix = suffix.replace(UNSAFE_FILENAME_FORMAT_RE, '');
   return `${slug || 'quire'}-${cleanSuffix}`;
 }
