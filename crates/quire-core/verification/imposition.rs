@@ -7,3 +7,5 @@ mod packing;
 mod page_range;
 mod physical;
 mod reading;
+#[vstd::prelude::verus_verify]
+mod signature;

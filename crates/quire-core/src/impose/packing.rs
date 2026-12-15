@@ -1,6 +1,8 @@
 // The optional Verus target checks these functions directly. Their predicates
 // and proof boundaries live in verification/packing.rs and verification/README.md.
 
+use super::{BlankPlacement, SignaturePlan};
+
 /// Every plan has at least one sheet and one signature. Round up a partial
 /// group without adding to the item count, which could overflow.
 #[cfg_attr(verus_keep_ghost, verifier::nonlinear)]
@@ -139,6 +141,21 @@ pub(crate) const fn selected_page(
     }
 }
 
+/// Map a one-based signature position to a one-based source page for the preview.
+#[cfg_attr(verus_keep_ghost, verus_spec(shown =>
+    requires can_preview(*plan, offset, position),
+    ensures displays(*plan, offset, position, shown),
+))]
+pub(super) fn preview_source_page(
+    plan: &SignaturePlan,
+    offset: usize,
+    position: usize,
+) -> Option<usize> {
+    let local = position.checked_sub(1)?;
+    let logical = selected_page(offset, local, plan.content_start(), plan.logical_pages)?;
+    Some(plan.source_page_index(logical) + 1)
+}
+
 /// Total pages and the portions reserved at the two ends of a book.
 pub(super) struct PageCounts {
     pub(super) total: usize,
@@ -194,6 +211,58 @@ pub(super) const fn split_blank_pages(
         total,
         front,
         back: total - front,
+    }
+}
+
+/// Distribute unused space only after the final signature sizes are known.
+#[cfg_attr(verus_keep_ghost, verus_spec(plan =>
+    requires
+        ready_to_pack(logical_pages, source_page_indices, pps, occupied, min_sheets, schedule),
+    ensures
+        packed(plan, placement),
+        plan.logical_pages == logical_pages, plan.source_page_indices == source_page_indices,
+        plan.front_flyleaf_pages == occupied.front, plan.back_flyleaf_pages == occupied.back,
+        plan.pages_per_sheet == pps, plan.minimum_sheets == min_sheets,
+        plan.sheets_per_sig == schedule.0, plan.total_sheets == schedule.1,
+))]
+pub(super) fn finish_plan(
+    logical_pages: usize,
+    source_page_indices: Option<Vec<usize>>,
+    pps: usize,
+    occupied: PageCounts,
+    min_sheets: usize,
+    schedule: (Vec<usize>, usize),
+    placement: BlankPlacement,
+) -> SignaturePlan {
+    let (sheets_per_sig, total_sheets) = schedule;
+    let padded_pages = total_sheets * pps;
+    let (front_weight, back_weight) = match placement {
+        BlankPlacement::AllAtBack => (0, 1),
+        BlankPlacement::MoreInBack => (1, 2),
+        BlankPlacement::Split => (1, 1),
+        BlankPlacement::MoreInFront => (2, 1),
+        BlankPlacement::AllAtFront => (1, 0),
+    };
+    let padding = split_blank_pages(padded_pages, occupied.total, front_weight, back_weight);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        recto_and_conservation(logical_pages, occupied, pps, total_sheets, padded_pages,
+            front_weight, back_weight, padding);
+    }
+
+    SignaturePlan {
+        logical_pages,
+        source_page_indices,
+        padded_pages,
+        blank_pages: padding.total,
+        pages_per_sheet: pps,
+        front_flyleaf_pages: occupied.front,
+        back_flyleaf_pages: occupied.back,
+        leading_blank_pages: padding.front,
+        trailing_blank_pages: padding.back,
+        minimum_sheets: min_sheets,
+        total_sheets,
+        sheets_per_sig,
     }
 }
 

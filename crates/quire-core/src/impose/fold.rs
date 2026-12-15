@@ -32,20 +32,13 @@ pub(super) fn planned_sides(
     signature_1based: Option<usize>,
 ) -> impl Iterator<Item = SheetSide> + '_ {
     let layout = format.layout();
-    let sizes = &plan.sheets_per_sig;
-    let (signatures, mut offset) =
-        signature_window(sizes, layout.pages_per_sheet, signature_1based);
-    let content_start = plan.front_flyleaf_pages + plan.leading_blank_pages;
-    let logical_pages = plan.logical_pages;
+    let (signatures, mut offset) = signature_window(
+        &plan.sheets_per_sig,
+        layout.pages_per_sheet,
+        signature_1based,
+    );
     signatures.flat_map(move |sig_index| {
-        layout.signature_sides(
-            sizes,
-            sig_index,
-            &mut offset,
-            page_direction,
-            content_start,
-            logical_pages,
-        )
+        layout.signature_sides(plan, sig_index, &mut offset, page_direction)
     })
 }
 

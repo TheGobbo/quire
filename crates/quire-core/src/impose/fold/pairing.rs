@@ -1,36 +1,34 @@
-use super::{CellPages, FoldLayout, PageDirection, SheetSide, advance_signature};
+use super::{CellPages, FoldLayout, PageDirection, SheetSide, SignaturePlan, advance_signature};
 
 impl FoldLayout {
     /// Advance the book offset once. Both faces of every sheet use the same start.
     #[cfg_attr(verus_keep_ghost, verus_spec(sides =>
         requires
-            layout_for(*self, self.format), sig_index < sizes.len(),
-            packing::at_boundary(sizes@, self.pages_per_sheet, sig_index as int, *old(offset)),
+            layout_for(*self, self.format), sig_index < plan.sheets_per_sig.len(),
+            first_page(*plan) <= usize::MAX,
+            packing::at_boundary(plan.sheets_per_sig@, self.pages_per_sheet, sig_index as int, *old(offset)),
         ensures
-            packing::at_boundary(sizes@, self.pages_per_sheet, sig_index + 1, *final(offset)),
-            paired(*self, direction, sizes@, sig_index as int, content_start, logical_pages,
-                sides.remaining(), sides.produces()),
+            packing::at_boundary(plan.sheets_per_sig@, self.pages_per_sheet, sig_index + 1, *final(offset)),
+            paired(*self, direction, *plan, sig_index as int, sides.remaining(), sides.produces()),
     ))]
     pub(super) fn signature_sides<'a>(
         &'a self,
-        sizes: &[usize],
+        plan: &SignaturePlan,
         sig_index: usize,
         offset: &mut usize,
         direction: PageDirection,
-        content_start: usize,
-        logical_pages: usize,
     ) -> impl Iterator<Item = SheetSide> + use<'a> {
-        let sheets = sizes[sig_index];
+        let sheets = plan.sheets_per_sig[sig_index];
         #[cfg(verus_keep_ghost)]
         proof! {
             checked_format(*self, self.format);
-            span_fits(sizes@, self.pages_per_sheet, sig_index, *offset);
+            span_fits(plan.sheets_per_sig@, self.pages_per_sheet, sig_index, *offset);
         }
         let (start, sig_pages) = advance_signature(offset, sheets, self.pages_per_sheet);
         let pages = CellPages::Reading {
             offset: start,
-            content_start,
-            logical_pages,
+            content_start: plan.content_start(),
+            logical_pages: plan.logical_pages,
         };
         (0..sheets * 2).map(
             #[cfg_attr(verus_keep_ghost, verus_spec(out: SheetSide =>

@@ -4,8 +4,11 @@
 //! and k counts new signatures. For page selection, pps counts pages per sheet.
 //! Only the executable functions in the included Rust source run in Quire.
 
+use crate::signature::{BlankPlacement, SignaturePlan};
+
 #[vstd::prelude::verus_verify]
 pub(crate) mod signatures {
+    use crate::signature::{first_page, indexed, resolves};
     use vstd::arithmetic::div_mod::{lemma_fundamental_div_mod, lemma_mod_bound};
     use vstd::arithmetic::mul::lemma_mul_inequality;
     use vstd::prelude::*;
@@ -270,6 +273,26 @@ pub(crate) mod signatures {
             }
         }
 
+        pub(crate) open spec fn can_preview(plan: SignaturePlan, offset: usize, position: usize) -> bool {
+            &&& indexed(plan)
+            &&& first_page(plan) <= usize::MAX
+            &&& offset + position - 1 <= usize::MAX
+            &&& plan.source_page_indices.is_some() ==>
+                crate::page_range::selection::bounded(plan.source_page_indices.unwrap()@, usize::MAX)
+        }
+
+        // Preview labels use one-based page numbers on both sides of the lookup.
+        pub(crate) open spec fn displays(
+            plan: SignaturePlan, offset: usize, position: usize, shown: Option<usize>,
+        ) -> bool {
+            let logical = offset + position - 1 - first_page(plan);
+            match shown {
+                Some(p) => position > 0 && p > 0 && 0 <= logical < plan.logical_pages
+                    && resolves(plan, logical as usize, (p - 1) as usize),
+                None => position == 0 || logical < 0 || logical >= plan.logical_pages,
+            }
+        }
+
         // Any schedule, including a uniform or custom one, counts positions
         // from the same origin. A signature starts after its predecessors.
         pub(crate) open spec fn offset(sizes: Seq<usize>, pps: usize, i: int) -> int {
@@ -376,15 +399,74 @@ pub(crate) mod signatures {
             &&& front > back ==> pages.back / 2 == leaves * back / (front + back)
         }
 
+        // The planner passes the actual schedule and the two flyleaf counts.
+        pub(super) open spec fn ready_to_pack(
+            logical: usize, sources: Option<Vec<usize>>, pps: usize,
+            content: PageCounts, minimum: usize, schedule: (Vec<usize>, usize),
+        ) -> bool {
+            &&& sources.is_some() ==> sources.unwrap().len() == logical
+            &&& content.front % 2 == 0 && content.back % 2 == 0
+            &&& content.total == content.front + logical + content.back
+            &&& pps > 0 && pps % 2 == 0
+            &&& minimal_groups(content.total, pps, minimum)
+            &&& minimum <= schedule.1
+            &&& content.total <= offset(schedule.0@, pps, schedule.0.len() as int)
+                == schedule.1 * pps <= usize::MAX
+        }
+
+        // Any successful selection and any schedule returned by signature_schedule
+        // satisfy the constructor's input contract when the padded length fits.
+        proof fn ready_after_schedule(
+            logical: usize, sources: Option<Vec<usize>>, front: usize, back: usize, cap: usize,
+            content: PageCounts, pps: usize, minimum: usize, target: usize, limit: usize,
+            custom: Option<&[usize]>, uniform: bool, balanced: bool, schedule: (Vec<usize>, usize),
+        )
+            requires
+                sources.is_some() ==> sources.unwrap().len() == logical,
+                occupied(logical, front, back, cap, content),
+                pps > 0, pps % 2 == 0, limit > 0, minimal_groups(content.total, pps, minimum),
+                dispatched(minimum, target, limit, custom, uniform, balanced, schedule),
+                schedule.1 * pps <= usize::MAX,
+            ensures ready_to_pack(logical, sources, pps, content, minimum, schedule),
+        {
+            planned_capacity(content.total, pps, minimum, target, limit, custom, uniform, balanced, schedule);
+        }
+
+        // Specify the number of leading leaves, independently of the weight pairs.
+        pub(crate) open spec fn leading_leaves(blanks: usize, placement: BlankPlacement) -> int {
+            let leaves = blanks as int / 2;
+            match placement {
+                BlankPlacement::AllAtBack => 0,
+                BlankPlacement::MoreInBack => leaves / 3,
+                BlankPlacement::Split => leaves / 2,
+                BlankPlacement::MoreInFront => (2 * leaves + 2) / 3,
+                BlankPlacement::AllAtFront => leaves,
+            }
+        }
+
+        pub(crate) open spec fn packed(plan: SignaturePlan, placement: BlankPlacement) -> bool {
+            let sizes = plan.sheets_per_sig@;
+            let pps = plan.pages_per_sheet;
+            let start = first_page(plan);
+            &&& indexed(plan)
+            &&& plan.padded_pages == offset(sizes, pps, sizes.len() as int) == plan.total_sheets * pps
+            &&& plan.leading_blank_pages == 2 * leading_leaves(plan.blank_pages, placement)
+            &&& plan.leading_blank_pages + plan.trailing_blank_pages == plan.blank_pages
+            &&& start % 2 == 0
+            &&& plan.trailing_blank_pages % 2 == plan.logical_pages % 2
+            &&& start + plan.logical_pages + plan.trailing_blank_pages + plan.back_flyleaf_pages
+                == plan.padded_pages
+        }
+
         // Page one stays on a recto. On an odd-length book the unmatched
         // blank verso must follow the reading pages.
         proof fn recto_and_conservation(
-            logical: usize, front: usize, back: usize, limit: usize, content: PageCounts,
-            pps: usize, sheets: usize, padded: usize,
+            logical: usize, content: PageCounts, pps: usize, sheets: usize, padded: usize,
             front_weight: usize, back_weight: usize, padding: PageCounts,
         )
             requires
-                occupied(logical, front, back, limit, content),
+                content.total == content.front + logical + content.back,
+                content.front % 2 == 0, content.back % 2 == 0,
                 pps % 2 == 0, padded == sheets * pps, padding.total + content.total == padded,
                 distribution(padding.total, front_weight, back_weight, padding),
             ensures
@@ -421,10 +503,13 @@ pub(crate) mod signatures {
             requires
                 offset(sizes, pps, sizes.len() as int) <= usize::MAX,
                 0 <= index < sizes.len(),
-            ensures offset(sizes, pps, index) + sizes[index] * pps
-                == offset(sizes, pps, index + 1) <= usize::MAX,
+            ensures
+                0 <= offset(sizes, pps, index),
+                offset(sizes, pps, index) + sizes[index] * pps
+                    == offset(sizes, pps, index + 1) <= usize::MAX,
         {
             offset_step(sizes, pps, index);
+            ordered_offsets(sizes, pps, 0, index);
             ordered_offsets(sizes, pps, index + 1, sizes.len() as int);
         }
 

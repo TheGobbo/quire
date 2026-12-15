@@ -1246,17 +1246,8 @@ fn preview_with_source(
         plan.pages_per_sheet,
         Some(sig_index + 1),
     );
-    let content_start = plan.front_flyleaf_pages + plan.leading_blank_pages;
-    let resolve_source_page = |sig_page_1based: usize| -> Option<usize> {
-        let logical_idx = super::packing::selected_page(
-            sig_page_offset,
-            sig_page_1based.checked_sub(1)?,
-            content_start,
-            plan.logical_pages,
-        )?;
-        Some(plan.source_page_index(logical_idx) + 1)
-    };
-
+    let resolve_source_page =
+        |page| super::packing::preview_source_page(&plan, sig_page_offset, page);
     let source_fn: Option<&dyn Fn(usize) -> Option<usize>> = raw_pages
         .filter(|&p| p > 0)
         .map(|_| &resolve_source_page as _);

@@ -1,9 +1,9 @@
 use crate::diagnostics::{PageRangeErrorKind, StructuredWarning};
 use crate::error::{RangeUnit, RangeViolation, SpecError};
 use crate::model::{
-    BlankPlacement, DuplexMode, ImpositionSpec, MAX_FLYLEAVES, MAX_PAGE_RANGE_PAGES,
-    MAX_SHEETS_PER_SIGNATURE, PageRangeSegment, PhysicalBook, RangeLimit, SignaturePlan,
-    expand_page_range, parse_page_range_segments,
+    DuplexMode, ImpositionSpec, MAX_FLYLEAVES, MAX_PAGE_RANGE_PAGES, MAX_SHEETS_PER_SIGNATURE,
+    PageRangeSegment, PhysicalBook, RangeLimit, SignaturePlan, expand_page_range,
+    parse_page_range_segments,
 };
 
 impl ImpositionSpec {
@@ -132,9 +132,7 @@ pub(super) fn checked_signature_plan(
     spec: &ImpositionSpec,
 ) -> Result<SignaturePlan, Box<StructuredWarning>> {
     let pages = source_page_indices(total_pages, spec)?;
-    let mut plan = plan_signatures_for_spec(pages.as_ref().map_or(total_pages, Vec::len), spec);
-    plan.source_page_indices = pages;
-    Ok(plan)
+    Ok(plan_pages(total_pages, pages, spec))
 }
 
 /// A preview can fall back to the whole book. Preflight reports the rejected range.
@@ -243,7 +241,7 @@ fn warn_empty_signatures(
     let mut blank = Vec::new();
     let mut empty_passes = Vec::new();
     let mut anchor = None;
-    let content_start = plan.front_flyleaf_pages + plan.leading_blank_pages;
+    let content_start = plan.content_start();
     let content_end = content_start + plan.logical_pages;
     let mut offset = 0;
     for (index, &sheets) in plan.sheets_per_sig.iter().enumerate() {
@@ -305,10 +303,17 @@ pub fn plan_signatures(logical_pages: usize, target_sheets: usize, balance: bool
 
 /// Computes signature layout using full imposition settings (format, custom signatures, blanks, flyleaves).
 pub fn plan_signatures_for_spec(logical_pages: usize, spec: &ImpositionSpec) -> SignaturePlan {
-    use super::packing::{
-        groups_needed, pages_with_flyleaves, signature_schedule, split_blank_pages,
-    };
+    plan_pages(logical_pages, None, spec)
+}
 
+fn plan_pages(
+    total_pages: usize,
+    source_page_indices: Option<Vec<usize>>,
+    spec: &ImpositionSpec,
+) -> SignaturePlan {
+    use super::packing::{finish_plan, groups_needed, pages_with_flyleaves, signature_schedule};
+
+    let logical_pages = source_page_indices.as_ref().map_or(total_pages, Vec::len);
     let pps = spec.format.pages_per_sheet();
     let occupied = pages_with_flyleaves(
         logical_pages,
@@ -318,7 +323,7 @@ pub fn plan_signatures_for_spec(logical_pages: usize, spec: &ImpositionSpec) -> 
     );
     let min_sheets = groups_needed(occupied.total, pps);
 
-    let (sheets_per_sig, total_sheets) = signature_schedule(
+    let schedule = signature_schedule(
         min_sheets,
         spec.sheets_per_signature,
         MAX_SHEETS_PER_SIGNATURE,
@@ -327,28 +332,13 @@ pub fn plan_signatures_for_spec(logical_pages: usize, spec: &ImpositionSpec) -> 
         spec.balance_signatures,
     );
 
-    let padded_pages = total_sheets * pps;
-    let (front_weight, back_weight) = match spec.blank_placement {
-        BlankPlacement::AllAtBack => (0, 1),
-        BlankPlacement::MoreInBack => (1, 2),
-        BlankPlacement::Split => (1, 1),
-        BlankPlacement::MoreInFront => (2, 1),
-        BlankPlacement::AllAtFront => (1, 0),
-    };
-    let padding = split_blank_pages(padded_pages, occupied.total, front_weight, back_weight);
-
-    SignaturePlan {
+    finish_plan(
         logical_pages,
-        source_page_indices: None,
-        padded_pages,
-        blank_pages: padding.total,
-        pages_per_sheet: pps,
-        front_flyleaf_pages: occupied.front,
-        back_flyleaf_pages: occupied.back,
-        leading_blank_pages: padding.front,
-        trailing_blank_pages: padding.back,
-        minimum_sheets: min_sheets,
-        total_sheets,
-        sheets_per_sig,
-    }
+        source_page_indices,
+        pps,
+        occupied,
+        min_sheets,
+        schedule,
+        spec.blank_placement,
+    )
 }

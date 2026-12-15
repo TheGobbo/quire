@@ -2,6 +2,7 @@
 use super::layout::{checked, checked_format, filled, layout_for, templates};
 use super::{FoldCellTemplate, assembly};
 use crate::packing::signatures as packing;
+use crate::signature::first_page;
 use vstd::prelude::*;
 use vstd::std_specs::iter::IteratorSpec;
 
@@ -48,14 +49,15 @@ verus! {
     // Verus tracks which values the caller consumes from the lazy map.
     // Preflight may stop before requesting the rest of the signature.
     pub(crate) open spec fn paired(
-        grid: FoldLayout, direction: PageDirection, sizes: Seq<usize>, index: int,
-        start: usize, count: usize, out: Seq<SheetSide>, produced: Seq<bool>,
+        grid: FoldLayout, direction: PageDirection, plan: SignaturePlan, index: int,
+        out: Seq<SheetSide>, produced: Seq<bool>,
     ) -> bool {
+        let sizes = plan.sheets_per_sig@;
         let sheets = sizes[index];
         let n = (sheets * grid.pages_per_sheet) as usize;
         let pages = CellPages::Reading {
             offset: packing::offset(sizes, grid.pages_per_sheet, index) as usize,
-            content_start: start, logical_pages: count,
+            content_start: first_page(plan) as usize, logical_pages: plan.logical_pages,
         };
         &&& out.len() == 2 * sheets
         &&& produced.len() == out.len()
@@ -65,14 +67,14 @@ verus! {
 
     // Connect a chosen occurrence to the real sheet side at its print index.
     pub(crate) open spec fn carries(
-        grid: FoldLayout, direction: PageDirection, sizes: Seq<usize>, index: int,
-        start: usize, count: usize, sheet: usize, back: bool, t: FoldCellTemplate, page: usize,
+        grid: FoldLayout, direction: PageDirection, plan: SignaturePlan, index: int,
+        sheet: usize, back: bool, t: FoldCellTemplate, page: usize,
     ) -> bool {
         let i = 2 * sheet + if back { 1int } else { 0 };
         let j = assembly::position(t, grid.cols, direction is Rtl);
-        &&& 0 <= i < 2 * sizes[index]
+        &&& 0 <= i < 2 * plan.sheets_per_sig@[index]
         &&& forall|out: Seq<SheetSide>, produced: Seq<bool>|
-            #[trigger] paired(grid, direction, sizes, index, start, count, out, produced)
+            #[trigger] paired(grid, direction, plan, index, out, produced)
             && produced[i] ==> {
                 let side = out[i];
                 &&& side.sig_index == index && side.sheet_in_sig == sheet && side.is_back == back
