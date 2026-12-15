@@ -598,7 +598,7 @@ test.describe('Mobile & phone UX invariants', () => {
     await expect(sheet).toBeHidden();
   });
 
-  test('360x740 German fits all five ribbon tabs, Settings wraps cleanly, 1p/2p toggle & Sheets swipe work, and long-press opens tooltip without click', async ({
+  test('360x740 German fits all five ribbon tabs, Settings wraps cleanly, 1p/2p toggle & Sheets swipe work', async ({
     page,
   }) => {
     await page.addInitScript(() => {
@@ -670,39 +670,6 @@ test.describe('Mobile & phone UX invariants', () => {
     await page.getByTestId('btn-pill-more').click();
     await page.getByTestId('toggle-spread-layout').click();
     await expect(book).toHaveAttribute('data-layout-mode', 'single');
-
-    // Long-press touch tooltip on an icon-only button shows tooltip without triggering click.
-    await expect(page.getByTestId('btn-zoom-in')).toBeVisible();
-    const zoomBefore = await page.getByTestId('zoom-readout').textContent();
-    await page.evaluate(() => {
-      const btn = document.querySelector('[data-testid="btn-zoom-in"]')!;
-      const r = btn.getBoundingClientRect();
-      btn.dispatchEvent(
-        new PointerEvent('pointerdown', {
-          bubbles: true,
-          pointerId: 7,
-          pointerType: 'touch',
-          clientX: r.left + r.width / 2,
-          clientY: r.top + r.height / 2,
-        }),
-      );
-    });
-    await expect(page.getByTestId('hover-tooltip')).toBeVisible({ timeout: 2_000 });
-    await page.evaluate(() => {
-      const btn = document.querySelector('[data-testid="btn-zoom-in"]')!;
-      const r = btn.getBoundingClientRect();
-      btn.dispatchEvent(
-        new PointerEvent('pointerup', {
-          bubbles: true,
-          pointerId: 7,
-          pointerType: 'touch',
-          clientX: r.left + r.width / 2,
-          clientY: r.top + r.height / 2,
-        }),
-      );
-      btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
-    });
-    expect(await page.getByTestId('zoom-readout').textContent()).toBe(zoomBefore);
 
     // Sheets swipe turns from Front to Back.
     await page.getByTestId('ribbon-tab-impose').click();
@@ -826,6 +793,43 @@ test.describe('Mobile & phone UX invariants', () => {
 
   test.describe('Narrow touch screen', () => {
     test.use({ hasTouch: true, locale: 'pt-BR' });
+
+    test('holding a tip blocks only that touch, even after the tip disappears', async ({ page }) => {
+      await openStudio(page, { width: 1366, height: 768 });
+      await startTutorialFromWelcome(page);
+      await expect(page.getByTestId('preview-svg-page-1')).toBeVisible({ timeout: 30_000 });
+      await closeTutorialGuide(page);
+      // Leave the mouse outside the resized viewport. Opening the tip can cause a
+      // mouse crossing under the still pointer while the finger is down.
+      await page.mouse.move(1000, 420);
+      await page.setViewportSize({ width: 360, height: 740 });
+      await page.clock.install();
+      const cdp = await page.context().newCDPSession(page);
+      const zoom = page.getByTestId('btn-zoom-in');
+      const readout = page.getByTestId('zoom-readout');
+      const tip = page.getByTestId('hover-tooltip');
+      await expect(zoom).toBeInViewport();
+      for (const afterDismissal of [false, true]) {
+        const before = (await readout.innerText()).trim();
+        const box = (await zoom.boundingBox())!;
+        await cdp.send('Input.dispatchTouchEvent', {
+          type: 'touchStart',
+          touchPoints: [{ x: box.x + box.width / 2, y: box.y + box.height / 2 }],
+        });
+        await expect(tip).toBeVisible();
+        await page.clock.runFor(64);
+        await expect(tip).toBeVisible();
+        if (afterDismissal) {
+          await page.clock.fastForward(3_000);
+          await expect(tip).toBeHidden();
+        }
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        await expect(readout).toHaveText(before);
+        if (afterDismissal) await zoom.press('Enter');
+        else await zoom.tap();
+        await expect(readout).not.toHaveText(before);
+      }
+    });
 
     test('320px peek keeps both arrows and a long return label inside the phone bar', async ({ page }) => {
       await openStudio(page, { width: 320, height: 680 });
