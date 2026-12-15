@@ -1,10 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ManuscriptExportReport } from '@/client/types';
-import { createTranslator, type LocaleMessages } from '@/i18n';
-import deMessages from '@/i18n/locales/de.json';
-import esMessages from '@/i18n/locales/es.json';
-import frMessages from '@/i18n/locales/fr.json';
-import ptBrMessages from '@/i18n/locales/pt-BR.json';
+import { testCatalogs } from '@/i18n/testCatalogs';
 import {
   buildExportPayload,
   formatExportReportText,
@@ -12,14 +8,6 @@ import {
   resolveEffectiveScope,
   type ExportManuscriptFormState,
 } from './exportManuscriptModel';
-
-const CATALOGS: Record<'en' | 'pt-BR' | 'es' | 'fr' | 'de', LocaleMessages | null> = {
-  en: null,
-  'pt-BR': ptBrMessages as LocaleMessages,
-  es: esMessages as LocaleMessages,
-  fr: frMessages as LocaleMessages,
-  de: deMessages as LocaleMessages,
-};
 
 const baseState: ExportManuscriptFormState = {
   format: 'epub',
@@ -81,7 +69,7 @@ describe('Export Manuscript model', () => {
     });
   });
 
-  it('formats structured export reports in all 5 shipped locales', () => {
+  it('formats structured export reports in every shipped locale', () => {
     const report: ManuscriptExportReport = {
       format: 'docx',
       filename_ext: 'docx',
@@ -159,8 +147,7 @@ describe('Export Manuscript model', () => {
       ],
     };
 
-    for (const locale of ['en', 'pt-BR', 'es', 'fr', 'de'] as const) {
-      const i18n = createTranslator(locale, CATALOGS[locale]);
+    for (const { i18n } of testCatalogs) {
       const lines = localizeExportReportLines(report, i18n);
       expect(lines).toHaveLength(9);
       for (const line of lines) {
