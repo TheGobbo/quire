@@ -10,10 +10,10 @@ use crate::model::{
     SewingMarkStyle, SewingMarksMode, SignaturePlan,
 };
 use crate::pdf::{
-    ImposeError, LoadedPdf, PAGE_TREE_DEPTH, SourceObjects, VisiblePage,
-    annotations::collect_printable_annots, clone_passthrough_stream, load_pdf_for_imposition,
-    page_resources, reparent_and_prune_catalog,
+    ImposeError, LoadedPdf, SourceObjects, VisiblePage, annotations::collect_printable_annots,
+    contents::page_stream, load_pdf_for_imposition, page_resources, reparent_and_prune_catalog,
 };
+use crate::policy::PAGE_TREE_DEPTH;
 
 use super::fold::{SheetSide, sides_for_print};
 use super::geometry::{MarkLine, SourceFit, compute_sheet_marks_mm};
@@ -23,8 +23,6 @@ use super::preflight::{
     PageSource, PlacementChecks, PrintGuides, creep_limit_warning, print_guides,
 };
 use super::{MM_TO_PT, mark_warnings};
-
-const MAX_PAGE_CONTENT_DECOMPRESS_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(serde::Serialize)]
 pub struct ImposedResult {
@@ -1014,7 +1012,6 @@ fn page_to_form_xobject(
     objects: &SourceObjects,
     warnings: &mut Vec<StructuredWarning>,
 ) -> Result<FormPage, ImposeError> {
-    let original_object_ids = &objects.ids;
     let source = VisiblePage::resolve(doc, page_id)?;
     let resources =
         page_resources(doc, page_id)?.unwrap_or_else(|| Object::Dictionary(Dictionary::new()));
@@ -1034,77 +1031,7 @@ fn page_to_form_xobject(
         _ => [1.0, 0.0, 0.0, 1.0, -x0, -y0],
     };
 
-    let contents_obj = doc
-        .get_dictionary(page_id)
-        .ok()
-        .and_then(|d| d.get(b"Contents").ok())
-        .cloned();
-
-    let resolved_contents = match contents_obj {
-        Some(Object::Reference(id)) if original_object_ids.contains(&id) => {
-            doc.get_object(id).ok().cloned()
-        }
-        Some(Object::Reference(_)) | Some(Object::Null) => None,
-        other => other,
-    };
-
-    let mut form_stream = match resolved_contents {
-        Some(Object::Stream(st)) => clone_passthrough_stream(st),
-        Some(Object::Array(items)) => {
-            let mut valid_streams: Vec<Stream> = Vec::with_capacity(items.len());
-            for item in items {
-                match item {
-                    Object::Reference(r) if original_object_ids.contains(&r) => {
-                        if let Ok(Object::Stream(st)) = doc.get_object(r) {
-                            valid_streams.push(st.clone());
-                        }
-                    }
-                    Object::Stream(st) => valid_streams.push(st),
-                    _ => {}
-                }
-            }
-            if valid_streams.is_empty() {
-                Stream::new(Dictionary::new(), Vec::new())
-            } else if valid_streams.len() == 1 {
-                // Single-stream array fast path: reuse compressed bytes verbatim (zero decode cost).
-                clone_passthrough_stream(valid_streams.pop().unwrap())
-            } else {
-                let mut merged = Vec::new();
-                let mut page_budget = MAX_PAGE_CONTENT_DECOMPRESS_BYTES;
-                let mut skipped_undecodable = 0usize;
-                for st in &valid_streams {
-                    match st.decompressed_content_with_limit(page_budget) {
-                        Ok(bytes) => {
-                            page_budget = page_budget.saturating_sub(bytes.len());
-                            merged.extend_from_slice(&bytes);
-                            merged.push(b'\n');
-                        }
-                        Err(lopdf::Error::Decompress(
-                            lopdf::DecompressError::MemoryLimitExceeded { .. },
-                        )) => {
-                            return Err(ImposeError::TooLarge(format!(
-                                "source PDF page {page_num_1based} content exceeds per-page decompressed size limit ({} MiB)",
-                                MAX_PAGE_CONTENT_DECOMPRESS_BYTES / (1024 * 1024)
-                            )));
-                        }
-                        Err(_) => {
-                            skipped_undecodable += 1;
-                        }
-                    }
-                }
-                if skipped_undecodable > 0 {
-                    warnings.push(StructuredWarning::source_pdf_undecodable_streams(
-                        page_num_1based,
-                        skipped_undecodable,
-                    ));
-                }
-                let mut s = Stream::new(Dictionary::new(), merged);
-                let _ = s.compress();
-                s
-            }
-        }
-        _ => Stream::new(Dictionary::new(), Vec::new()),
-    };
+    let mut form_stream = page_stream(doc, page_id, page_num_1based, objects, warnings)?;
 
     let bbox_arr = pdf_coordinates(source.bounds);
     let is_identity = matrix == [1., 0., 0., 1., 0., 0.];

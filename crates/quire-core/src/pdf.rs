@@ -1,9 +1,10 @@
 pub(crate) mod annotations;
+pub(crate) mod contents;
 pub(crate) mod preferences;
 
 use std::collections::{BTreeMap, HashSet};
 
-use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
+use lopdf::{Dictionary, Document, Object, ObjectId};
 use thiserror::Error;
 
 use crate::diagnostics::StructuredWarning;
@@ -11,6 +12,7 @@ use crate::error::ErrorReason;
 use crate::model::{
     MAX_PAGE_RANGE_PAGES, MAX_SOURCE_PDF_BYTES, MM_TO_PT, PageDirection, PdfSourceInfo,
 };
+use crate::policy::PAGE_TREE_DEPTH;
 
 #[derive(Debug, Error)]
 #[non_exhaustive]
@@ -1011,17 +1013,6 @@ pub(crate) fn resolve_name_obj<'a>(
     }
 }
 
-pub(crate) fn clone_passthrough_stream(st: Stream) -> Stream {
-    let mut dict = Dictionary::new();
-    if let Ok(f) = st.dict.get(b"Filter") {
-        dict.set("Filter", f.clone());
-    }
-    if let Ok(dp) = st.dict.get(b"DecodeParms") {
-        dict.set("DecodeParms", dp.clone());
-    }
-    Stream::new(dict, st.content)
-}
-
 // ISO 32000-1 §§7.3.9–10. A dictionary entry resolving to null is absent.
 // Keep the original reference, including malformed values such as cycles.
 fn non_null_entry<'a>(doc: &Document, dict: &'a Dictionary, key: &[u8]) -> Option<&'a Object> {
@@ -1031,10 +1022,6 @@ fn non_null_entry<'a>(doc: &Document, dict: &'a Dictionary, key: &[u8]) -> Optio
         _ => Some(value),
     }
 }
-
-// Keep the existing 256-level page walk in sync with subset copying and
-// lopdf's page-tree stack limit. The page itself occupies the first slot.
-pub(crate) const PAGE_TREE_DEPTH: usize = 256;
 
 fn resolve_inherited_obj<'a>(
     doc: &'a Document,

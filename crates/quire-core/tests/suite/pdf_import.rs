@@ -1472,3 +1472,4 @@ fn text_only_pdf_warnings_from_older_archives_survive_reopen_once() {
 
 mod annotations;
 mod inheritance;
+mod streams;

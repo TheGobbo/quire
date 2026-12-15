@@ -74,6 +74,19 @@ pub const MAX_REOPENED_FORMATTING_PER_NAME: usize = 3;
 /// >6x headroom while bounding stack and ancestor-tracking memory.
 pub const MAX_NESTING_DEPTH: usize = 256;
 
+/// Maximum PDF dictionaries visited per inherited page attribute, including the leaf.
+/// The subset copier needs the same ancestors. A deeper tree can still supply all keys locally.
+///
+/// Calibration: 16,073 pages in 1,906 PDFs needed at most 2 levels. 256 leaves 128x
+/// headroom while bounding each ancestor walk and its cycle detector.
+pub(crate) const PAGE_TREE_DEPTH: usize = 256;
+
+/// Total decoded bytes when joining a PDF page's content streams into one form.
+///
+/// Calibration: the same corpus peaked at 26,568 decoded bytes per page (single streams).
+/// 16 MiB leaves over 600x headroom for multi-stream pages while bounding expansion on WASM.
+pub(crate) const MAX_PAGE_CONTENT_DECOMPRESS_BYTES: usize = 16 * 1024 * 1024;
+
 /// Nested SVG documents loaded through image data URLs, excluding the outer document.
 /// The bundled book and proof fixtures use none. Eight levels allow repeated artwork
 /// wrappers while bounding the recursive SVG parser stack on WASM.
