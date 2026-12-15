@@ -41,3 +41,21 @@
 .initial {
   min-width: 0;
 }
+
+.replacements {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--q-space-1) var(--q-space-2);
+  padding: 0;
+}
+
+.replacements li {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: start;
+}
+
+.replacements [data-q-slot='badge'] {
+  justify-content: center;
+}

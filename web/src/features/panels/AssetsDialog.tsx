@@ -143,6 +143,7 @@ interface InitialUploadItem {
   assetId: string;
   letter: string;
   file: File;
+  edges?: ReturnType<typeof filenameEdges>;
 }
 
 type PendingOverwrite =
@@ -794,9 +795,12 @@ export function AssetsDialog() {
   const handleBulkInitialFiles = async (fileList: FileList) => {
     const files = Array.from(fileList);
     if (!client || files.length === 0) return;
-    const result = await client.identifyInitials(files.map((file) => file.name));
+    const names = files.map((file) => file.name);
+    const result = await client.identifyInitials(names);
     if (!uploadCurrent()) return;
     const letters = new Map(Object.entries(result));
+    // A skipped alternative may be the only name that distinguishes the chosen version.
+    const edges = filenameEdges(names);
 
     const seenLetters = new Set<string>();
     const items: InitialUploadItem[] = [];
@@ -814,7 +818,7 @@ export function AssetsDialog() {
         continue;
       }
       seenLetters.add(letter);
-      items.push({ assetId: `init-${letter.toLowerCase()}`, letter, file });
+      items.push({ assetId: `init-${letter.toLowerCase()}`, letter, file, edges });
     }
 
     if (unrecognized.length > 0) {
@@ -1298,6 +1302,7 @@ export function AssetsDialog() {
         title={t('assets.overwriteTitle')}
         size="sm"
         testId="assets-overwrite-confirm"
+        bodyLayout="document"
         confirm
         footer={
           pendingOverwrite && (
@@ -1386,11 +1391,18 @@ export function AssetsDialog() {
                             file: pendingOverwrite.items[0].file.name,
                           },
                         )
-                      : t('assets.overwriteBulk', {
-                          count: pendingOverwrite.conflicts.length,
-                          ids: pendingOverwrite.conflicts.map((c) => c.letter).join(', '),
-                        })}
+                      : tp('assets.overwriteBulk', pendingOverwrite.conflicts.length)}
           </p>
+        )}
+        {pendingOverwrite?.kind === 'initials' && pendingOverwrite.items.length > 1 && (
+          <ul className={`${styles.preflightLead} ${localStyles.replacements}`}>
+            {pendingOverwrite.conflicts.map(({ letter, file, edges }) => (
+              <li key={letter}>
+                <QBadge tone="accent">{letter}</QBadge>{' '}
+                <QFilename name={file.name} edges={edges} />
+              </li>
+            ))}
+          </ul>
         )}
       </QDialog>
     </>

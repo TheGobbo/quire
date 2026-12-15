@@ -76,12 +76,29 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await expect(page.getByTestId('asset-thumb-initials-init-a')).toBeVisible();
     await expect(page.getByTestId('asset-thumb-initials-init-b')).toBeVisible();
 
+    // Reversing two versions of one letter must change the visible approval.
+    const approval = page.getByTestId('assets-overwrite-confirm');
+    const rows = approval.getByRole('listitem');
+    const edition = (cut: string) =>
+      `A-ornamental-alphabet-from-the-winter-collection-${cut}-engraving-on-handmade-paper-final-print.png`;
+    for (const [first, duplicate] of [['Oak', 'Ash'], ['Ash', 'Oak']]) {
+      await page.getByTestId('assets-initials-bulk-file').setInputFiles(
+        [edition(first), 'C_ornate.png', edition(duplicate), 'floral_B.png'].map((name) => ({
+          name, mimeType: 'image/png', buffer: SAMPLE_PNG,
+        })),
+      );
+      await expect(rows).toHaveText([`A ${edition(first)}`, 'B floral_B.png']);
+      await expect(rows.first().locator('[data-display]')).toHaveAttribute('data-display', new RegExp(first));
+      await page.keyboard.press('Escape');
+      await expect(approval).toBeHidden();
+    }
+
     // Mixed batch (1 existing + 1 new) prompts overwrite confirmation with Skip Existing option
     await page.getByTestId('assets-initials-bulk-file').setInputFiles([
       { name: 'init-a.png', mimeType: 'image/png', buffer: SAMPLE_PNG },
       { name: 'C_ornate.png', mimeType: 'image/png', buffer: SAMPLE_PNG },
     ]);
-    await expect(page.getByTestId('assets-overwrite-confirm')).toBeVisible();
+    await expect(rows).toHaveText(['A init-a.png']);
     await page.getByTestId('skip-assets-overwrite').click();
     await expect(page.getByTestId('assets-overwrite-confirm')).toBeHidden();
     await expect(page.getByTestId('assets-dialog')).toContainText('init-c');
