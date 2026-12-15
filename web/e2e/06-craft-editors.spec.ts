@@ -1135,9 +1135,12 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
 
       const buttons = page.getByTestId(/^inspector-nudge-/);
       const links = page.getByTestId(/^trailing-page-/);
+      const heights = new Map<number, number>();
       for (const state of ['apply', 'apply-previewed']) {
         if (state === 'apply-previewed') await id('inspector-nudge-preview').click();
-        await expect(id(`inspector-nudge-${state}`)).toBeEnabled();
+        const apply = id(`inspector-nudge-${state}`);
+        await expect(apply).toBeEnabled();
+        await expect(apply).toHaveAccessibleName(await apply.innerText());
         for (const width of [1366, 390, 340, 321, 320]) {
           await page.setViewportSize({ width, height: 768 });
           await expect(buttons).toHaveText([/\S/, /\S/]);
@@ -1161,6 +1164,8 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
             };
           }));
           expect(boxes[0]!.height).toBeCloseTo(boxes[1]!.height);
+          if (state === 'apply') heights.set(width, boxes[0]!.height);
+          else expect(boxes[0]!.height, `Check at ${width}px`).toBeCloseTo(heights.get(width)!);
           for (const box of boxes) expect(box.clearance, `${width}px ${state}`).toBeGreaterThanOrEqual(0);
 
           await expect(links.first()).toBeVisible();
