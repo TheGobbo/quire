@@ -276,6 +276,51 @@ describe('QToastStack DOM placement', () => {
     }
   });
 
+  it('retires only idle workspace successes when clearing a control lifts the stack outside the canvas', () => {
+    const dismiss = vi.fn();
+    const imported = notice(1, 'Imported');
+    const notices: ToastNotice[] = [
+      imported,
+      { ...notice(2, 'Saved'), action: { label: 'Show', onClick: vi.fn() } },
+      { ...notice(3, 'Warning'), tone: 'warn' },
+      { ...notice(4, 'Error'), tone: 'danger' },
+      { ...notice(5, 'Progress'), tone: 'neutral' },
+    ];
+    const render = () => act(() => root.render(<QToastStack toasts={[...notices]} onDismiss={dismiss} />));
+    render();
+    const stack = document.querySelector<HTMLElement>('[data-testid="toast-stack"]')!;
+    const area = document.createElement('div');
+    area.setAttribute('data-q-toast-area', '');
+    const control = document.createElement('button');
+    control.setAttribute('data-q-toast-float', '');
+    document.body.append(control);
+    stack.getBoundingClientRect = () => {
+      const inset = Number.parseFloat(stack.style.getPropertyValue('--q-toast-lift')) || 40;
+      return domRect(480, window.innerHeight - inset - 100, 320, 100);
+    };
+    setBox(control, 500, 650, 280, 40);
+    render();
+    const top = stack.getBoundingClientRect().top;
+    document.body.append(area);
+    for (const y of [top - 100, top]) {
+      setBox(area, 0, y, 1280, window.innerHeight - y);
+      render();
+    }
+    setBox(area, 0, top + 1, 1280, window.innerHeight - top - 1);
+    setBox(control, 50, 650, 280, 40);
+    render();
+    setBox(control, 500, 650, 280, 40);
+    expect(dismiss).not.toHaveBeenCalled();
+    const button = stack.querySelector('button')!;
+    act(() => button.focus());
+    expect(document.activeElement).toBe(button);
+    render();
+    expect(dismiss).not.toHaveBeenCalled();
+    act(() => button.blur());
+    render();
+    expect(dismiss.mock.calls).toEqual([[imported.id]]);
+  });
+
   it('lifts the toast stack above a floating canvas bar sharing horizontal columns', () => {
     const pill = document.createElement('div');
     pill.setAttribute('data-q-toast-float', '');

@@ -188,7 +188,7 @@ function PageError({ retry }: { retry: () => void }) {
       <div className={styles.pdfRetryDetail}>
         <QPreviewError message={message} retryLabel={t('common.refresh')} onRetry={retry} />
       </div>
-      <div className={styles.pdfRetryCompact}>
+      <div className={styles.pdfRetryCompact} data-q-toast-float="">
         <span className="q-sr-only" id={id} role="alert">{message}</span>
         <QButton
           icon={<RefreshCw />}

@@ -436,6 +436,14 @@ function useToastPlacement(
     // The portal joins each new modal's Tab cycle. Its notices still belong to the layer
     // where they appeared. An alert that outlives a closed modal must not retain its DOM.
     const origins = new WeakMap<ToastNotice, WeakRef<HTMLElement>>();
+    const interacting = () => el.contains(document.activeElement) || !!el.querySelector(':hover, :focus-within');
+    const retireWorkspaceSuccesses = (notices: ToastNotice[]) => {
+      for (const notice of notices) {
+        if (notice.tone === 'ok' && !notice.action && origins.get(notice)?.deref() === document.body) {
+          dismiss(notice.id);
+        }
+      }
+    };
     let lastDialog: HTMLElement | null = null;
     let lastKey = '';
     let observedBounds: Element[] = [];
@@ -477,7 +485,7 @@ function useToastPlacement(
       el.style.setProperty('--q-toast-max-w', `${maxWidth}px`);
     };
     const liftAboveSheets = (sheets: HTMLElement[], floats: HTMLElement[] = []) => {
-      if (sheets.length === 0 && floats.length === 0) return;
+      if (sheets.length === 0 && floats.length === 0) return false;
       const stackRect = el.getBoundingClientRect();
       const sheetMetrics: { top: number; height: number; bottomInset?: number }[] = sheets.map((s) => {
         const r = s.getBoundingClientRect();
@@ -495,7 +503,9 @@ function useToastPlacement(
         if (r.left < stackRect.right && r.right > stackRect.left) sheetMetrics.push({ top: r.top, height: r.height });
       }
       const lift = toastBottomSheetLift(sheetMetrics, stackRect.height, window.innerHeight);
-      if (lift > 0) el.style.setProperty('--q-toast-lift', `${Math.ceil(lift)}px`);
+      if (lift <= 0) return false;
+      el.style.setProperty('--q-toast-lift', `${Math.ceil(lift)}px`);
+      return stackRect.bottom > window.innerHeight - Math.ceil(lift);
     };
     const update = (force = false) => {
       frame = 0;
@@ -547,10 +557,15 @@ function useToastPlacement(
           el.style.setProperty('--q-toast-left', `${rect.left}px`);
           el.style.setProperty('--q-toast-right', `${window.innerWidth - rect.right}px`);
         }
-        liftAboveSheets(
+        const lifted = liftAboveSheets(
           visibleAutoSheets,
           Array.from(document.querySelectorAll<HTMLElement>('[data-q-toast-float]')).filter(shownBox),
         );
+        // A notice lifted clear of a canvas action can otherwise cover the ribbon.
+        if (lifted && !modal && rect && rect.width > 0 && rect.height > 0 &&
+            el.getBoundingClientRect().top < rect.top && !interacting()) {
+          retireWorkspaceSuccesses(notices);
+        }
         return;
       }
 
@@ -651,12 +666,8 @@ function useToastPlacement(
 
       // Earlier notices may use a free margin or footer, never a new task's body.
       // Keep their timers and actions. Only a plain workspace success can retire early.
-      if (touchesDialog && !loading && (moved || !el.querySelector(':hover, :focus-within'))) {
-        for (const notice of notices) {
-          if (notice.tone === 'ok' && !notice.action && origins.get(notice)?.deref() === document.body) {
-            dismiss(notice.id);
-          }
-        }
+      if (touchesDialog && !loading && (moved || !interacting())) {
+        retireWorkspaceSuccesses(notices);
         if (body && !fresh) {
           el.setAttribute('data-q-toast-deferred', '');
           return;
