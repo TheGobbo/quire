@@ -124,6 +124,7 @@ export function QOptionsDialog<
   subjects,
   footer,
   labels,
+  dismissDisabled,
   dirtyGuard,
   float,
   sideNotice,
@@ -883,6 +884,7 @@ export function QOptionsDialog<
       size={size}
       bodyLayout="fill"
       testId={testId}
+      dismissDisabled={dismissDisabled}
       dirtyGuard={dirtyGuard}
       footer={
         footer

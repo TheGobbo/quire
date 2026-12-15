@@ -289,6 +289,7 @@ export function BookshelfDialog() {
                       <QInput
                         label={t('bookshelf.saveLabel')}
                         value={label}
+                        readOnly={saving}
                         onChange={setLabel}
                         placeholder={t('bookshelf.savePlaceholder')}
                         testId="bookshelf-label-input"

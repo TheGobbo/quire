@@ -94,6 +94,41 @@ async function expectCleanDialogAudit(page: Page, viewportWidth: number) {
   expect(report.runtimeErrors, 'runtime errors').toEqual([]);
 }
 
+test('a pending checkpoint accepts no edits to its submitted label', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== 'local-native', 'Only local saves have checkpoint labels');
+  await openStudio(page);
+  await importEpubFromWelcome(page, 'first.epub', FIRST_EPUB, FIRST_TITLE);
+  await page.getByTestId('ribbon-tab-file').click();
+  await page.getByTestId('ribbon-open-bookshelf').click();
+  const label = page.getByTestId('bookshelf-label-input');
+  const save = page.getByTestId('bookshelf-save-btn');
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => { release = resolve; });
+  await page.route('**/mcp', async (route) => {
+    const request = route.request();
+    if (request.method() !== 'POST' || request.postDataJSON()?.params?.name !== 'save_to_bookshelf') {
+      return route.continue();
+    }
+    const response = await route.fetch();
+    await pending;
+    await route.fulfill({ response });
+  });
+  try {
+    await label.fill('proof');
+    await save.click();
+    await expect(save).toBeDisabled();
+    await label.click();
+    await page.keyboard.type('!');
+    await expect(label).toHaveValue('proof');
+    await expect(label).not.toBeEditable();
+  } finally {
+    release();
+  }
+  await expect(label).toBeEditable();
+  await expect(label).toHaveValue('');
+  await expect(page.locator('[data-testid^="bookshelf-entry-"]').first()).toContainText('proof');
+});
+
 test.describe('Unified Browser Shelf, Multi-Tab Locks & Full-Storage Recovery', () => {
   test('opens Browser Storage from File ribbon, Command Palette, Welcome, and full-storage toast without closing the active book', async ({
     page,

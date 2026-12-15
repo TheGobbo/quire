@@ -1,12 +1,15 @@
 import type { Page } from '@playwright/test';
 import { buildSampleEpub } from './fixtures';
-import { importEpubFromWelcome, openStudio } from './helpers';
+import { importEpubFromWelcome, openStudio, waitForDraftSaved } from './helpers';
 import { expect, test } from './test';
 
 type Gate = Window & { releaseCommands?: () => void };
 
 /** Hold the real worker request so both sides of the loading transition are observable. */
-async function holdCommands(page: Page, operation: 'chapters' | 'scan' | 'split' | 'organize') {
+async function holdCommands(
+  page: Page,
+  operation: 'chapters' | 'scan' | 'split' | 'organize' | 'partition' | 'preset' | 'combine',
+) {
   await page.evaluate((operation) => {
     const post = Worker.prototype.postMessage;
     const queued: (() => void)[] = [];
@@ -16,19 +19,23 @@ async function holdCommands(page: Page, operation: 'chapters' | 'scan' | 'split'
         args?: {
           inspect_structure?: { tree_limit?: number };
           organize_literary?: unknown;
+          export_preset?: unknown;
           set_physical_splits?: { explicit?: { dry_run?: boolean } };
           edit_text?: { smart_typography?: { dry_run?: boolean } };
         }[];
       };
-      const cmd = message?.args?.[0];
+      const cmd = message?.method === 'command' ? message.args?.[0] : undefined;
       const hold = {
         chapters: (cmd?.inspect_structure?.tree_limit ?? 0) > 200,
         organize: cmd?.organize_literary,
+        partition: cmd?.set_physical_splits?.explicit?.dry_run === false,
+        preset: cmd?.export_preset,
+        combine: message?.method === 'importManuscripts',
         split: cmd?.set_physical_splits?.explicit?.dry_run,
         scan: cmd?.edit_text?.smart_typography?.dry_run,
       }[operation];
       const send = () => post.apply(this, args as Parameters<Worker['postMessage']>);
-      if (message?.method === 'command' && hold) queued.push(send);
+      if (hold) queued.push(send);
       else send();
     };
     (window as Gate).releaseCommands = () => {
@@ -97,6 +104,57 @@ test('Include all uses the current exclusions while the split preview is pending
   await expect(dialog.getByTestId('splits-summary')).toContainText('240 ch');
   await expect(apply).toBeDisabled();
 });
+
+for (const [action, dialogId, fieldId, submitId] of [
+  ['preset', 'preset-dialog', 'preset-export-name', 'preset-export-submit'],
+  ['combine', 'combine-import-dialog', 'combine-title-input', 'combine-submit'],
+  ['partition', 'split-books-dialog', 'split-subtitle-pattern', 'confirm-split-books'],
+] as const) {
+  test(`${action} keeps the draft guarded until the write completes`, async ({ page }) => {
+    const id = (name: string) => page.getByTestId(name);
+    const canUnload = () => page.evaluate(() =>
+      window.dispatchEvent(new Event('beforeunload', { cancelable: true })),
+    );
+    await waitForDraftSaved(page, 'Folio study');
+    await expect.poll(canUnload).toBe(true);
+    if (action === 'combine') {
+      await id('input-import-file').setInputFiles(['First', 'Last'].map((name) => ({
+        name: `${name}.md`, mimeType: 'text/markdown', buffer: Buffer.from(`# ${name}\n\nProof.\n`),
+      })));
+    } else if (action === 'preset') {
+      await id('ribbon-tab-file').click();
+      await id('ribbon-style-presets').click();
+    } else {
+      await id('ribbon-tab-structure').click();
+      await id('ribbon-split-books').click();
+      await id('split-toggle-2').click();
+    }
+    const dialog = id(dialogId);
+    const field = id(fieldId);
+    await field.fill('Folio {n}');
+    await field.press('Tab');
+    const chooser = action === 'combine'
+      ? (await Promise.all([page.waitForEvent('filechooser'), id('combine-add-files').click()]))[0]
+      : null;
+    const release = await holdCommands(page, action);
+    try {
+      await id(submitId).click();
+      await expect(field).not.toBeEditable();
+      if (chooser) {
+        await chooser.setFiles({ name: 'Late.md', mimeType: 'text/markdown', buffer: Buffer.from('# Late') });
+        await expect(dialog).not.toContainText('Late.md');
+      }
+      await expect(dialog.locator('[data-q-dialog-dismiss]')).toBeDisabled();
+      await page.keyboard.press('Escape');
+      await expect(id('dialog-dirty-guard')).toBeHidden();
+      await expect(dialog).toHaveAttribute('data-q-dirty', 'true');
+      expect(await canUnload()).toBe(false);
+    } finally {
+      await release();
+    }
+    await expect(dialog).toBeHidden();
+  });
+}
 
 for (const action of ['rename-node', 'group-nodes']) {
   test(`${action} accepts no further edits or dismissals during a save`, async ({ page }) => {
