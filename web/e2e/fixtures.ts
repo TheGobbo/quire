@@ -470,6 +470,29 @@ BT /Marks 32 Tf 48 150 Td <2c2d3334> Tj ET
   ]);
 }
 
+/** Blue registration patch, green print-only artwork and a red screen-only note. */
+export function buildLayeredPdf(): Buffer {
+  const page = [
+    '0 0 1 rg 50 220 60 60 re f',
+    '/OC /Artwork BDC 0 1 0 rg 150 220 60 60 re f EMC',
+    '',
+  ].join('\n');
+  const stamp = '1 0 0 rg 0 0 60 60 re f\n';
+  return assemblePdf([
+    '<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [5 0 R 6 0 R] /D << /Order [5 0 R 6 0 R] ' +
+      '/AS [<< /Event /View /Category [/View] /OCGs [5 0 R 6 0 R] >> ' +
+      '<< /Event /Print /Category [/Print] /OCGs [5 0 R 6 0 R] >>] >> >> >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 360 504] >>',
+    '<< /Type /Page /Parent 2 0 R /Resources << /Properties << /Artwork 5 0 R >> >> /Contents 7 0 R /Annots [8 0 R] >>',
+    '<< /Title (Layer proof) >>',
+    '<< /Type /OCG /Name (Artwork) /Usage << /View << /ViewState /OFF >> /Print << /PrintState /ON >> >> >>',
+    '<< /Type /OCG /Name (Notes) /Usage << /View << /ViewState /ON >> /Print << /PrintState /OFF >> >> >>',
+    `<< /Length ${page.length} >>\nstream\n${page}endstream`,
+    '<< /Type /Annot /Subtype /Stamp /F 4 /Rect [250 220 310 280] /OC 6 0 R /AP << /N 9 0 R >> >>',
+    `<< /Type /XObject /Subtype /Form /BBox [0 0 60 60] /Resources << >> /Length ${stamp.length} >>\nstream\n${stamp}endstream`,
+  ]);
+}
+
 function assemblePdf(objects: string[]): Buffer {
   const chunks: Buffer[] = [Buffer.from('%PDF-1.5\n%\xE2\xE3\xCF\xD3\n', 'latin1')];
   let offset = chunks[0].length;

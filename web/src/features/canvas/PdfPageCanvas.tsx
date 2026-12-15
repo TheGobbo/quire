@@ -127,6 +127,7 @@ export const PdfPageCanvas = memo(function PdfPageCanvas({
   doc,
   pageNumber,
   scale,
+  intent = 'display',
   testId,
   fill = false,
   maxWidth,
@@ -135,6 +136,7 @@ export const PdfPageCanvas = memo(function PdfPageCanvas({
   doc: PDFDocumentProxy;
   pageNumber: number;
   scale: number;
+  intent?: 'display' | 'print';
   testId?: string;
   /** Stretch to the parent box (when uniform) instead of sizing itself. Ignored when maxWidth/maxHeight are provided. */
   fill?: boolean;
@@ -186,7 +188,7 @@ export const PdfPageCanvas = memo(function PdfPageCanvas({
         }
 
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        renderTask = page.render({ canvasContext: ctx, viewport, canvas });
+        renderTask = page.render({ canvasContext: ctx, viewport, canvas, intent });
         await renderTask.promise;
         if (!cancelled) {
           page.cleanup();
@@ -208,7 +210,7 @@ export const PdfPageCanvas = memo(function PdfPageCanvas({
         void doc.cleanup().catch(() => {});
       }
     };
-  }, [doc, pageNumber, scale, fill, contain, maxWidth, maxHeight, maxDpr, maxPixels, lowMemory]);
+  }, [doc, pageNumber, scale, intent, fill, contain, maxWidth, maxHeight, maxDpr, maxPixels, lowMemory]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
