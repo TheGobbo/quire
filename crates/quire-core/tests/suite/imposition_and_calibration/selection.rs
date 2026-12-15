@@ -75,12 +75,12 @@ fn every_document_plan_keeps_the_selected_copies_but_samples_each_repeated_page_
 
 // A correct clipping rectangle and matrix can still paint the wrong page.
 // Follow each Do operator to the synthetic source's one-based page marker.
-fn printed_sources(
+fn printed_cells(
     doc: &lopdf::Document,
     page: u32,
     cols: usize,
     rows: usize,
-) -> lopdf::Result<Vec<Option<usize>>> {
+) -> lopdf::Result<Vec<Option<(usize, i8)>>> {
     let id = doc.get_pages()[&page];
     let resources = doc.get_dictionary(id)?.get(b"Resources")?.as_dict()?;
     let mut grid = vec![None; cols * rows];
@@ -96,7 +96,8 @@ fn printed_sources(
         let col = (x / w).round() as usize;
         let row = (y / h).round() as usize;
         assert!(col < cols && row < rows);
-        assert!(grid[row * cols + col].replace(source).is_none());
+        let turns = super::quarter_turn(&placement.m);
+        assert!(grid[row * cols + col].replace((source, turns)).is_none());
     }
     Ok(grid)
 }
@@ -105,15 +106,17 @@ fn printed_sources(
 fn exported_forms_follow_the_selected_copies_on_each_print_pass_and_reprint() -> lopdf::Result<()> {
     use ImpositionFormat::{Folio, Octavo, Quarto, Sextodecimo};
     use quire_core::impose::{
-        DuplexMode::*, PageDirection, build_sheet_sides, impose_loaded_pdf_with_options,
-        load_pdf_for_imposition, order_sides_for_output, parse_page_range,
+        DuplexMode::*, FlipEdge, PageDirection, SourceRotation, build_sheet_sides,
+        impose_loaded_pdf_with_options, load_pdf_for_imposition, order_sides_for_output,
+        parse_page_range,
     };
 
     for format in [Folio, Quarto, Octavo, Sextodecimo] {
         let pps = format.pages_per_sheet();
         let total = 4 * pps;
         let pdf = load_pdf_for_imposition(&synthetic_pdf(total, 40., 45.)).unwrap();
-        let range = format!("{}-,1-{pps},1", pps + 1);
+        // Start on an even source page and repeat it in another signature.
+        let range = format!("{pps}-,1-{pps}");
         let sources = parse_page_range(&range, total).unwrap();
         for page_direction in [PageDirection::Ltr, PageDirection::Rtl] {
             let mut spec = ImpositionSpec {
@@ -121,6 +124,8 @@ fn exported_forms_follow_the_selected_copies_on_each_print_pass_and_reprint() ->
                 page_direction,
                 front_flyleaves: 1,
                 custom_signatures: Some(vec![2, 3]),
+                source_rotation: SourceRotation::OddCwEvenCcw,
+                flip_edge: FlipEdge::LongEdge,
                 page_range: Some(range.clone()),
                 ..Default::default()
             };
@@ -142,14 +147,21 @@ fn exported_forms_follow_the_selected_copies_on_each_print_pass_and_reprint() ->
                     let doc = lopdf::Document::load_mem(&output.pdf_bytes)?;
                     assert_eq!(doc.get_pages().len(), expected.len());
                     for (page, side) in (1..).zip(expected) {
-                        let pages: Vec<_> = side
+                        // Landscape, long edge. A reversed manual stack still turns only backs.
+                        let turn = super::quarter_turn(&super::side_matrix(&doc, page));
+                        assert_eq!(turn, if side.is_back { 2 } else { 0 });
+                        let cells: Vec<_> = side
                             .cells
                             .iter()
-                            .map(|c| c.page.map(|i| sources[i] + 1))
+                            .map(|c| {
+                                let source = sources[c.page?] + 1;
+                                let turn = if source % 2 == 1 { 1 } else { -1 };
+                                Some((source, if c.rotate_180 { -turn } else { turn }))
+                            })
                             .collect();
                         assert_eq!(
-                            printed_sources(&doc, page, side.cols, side.rows)?,
-                            pages,
+                            printed_cells(&doc, page, side.cols, side.rows)?,
+                            cells,
                             "{format:?} {page_direction:?} {mode:?} reverse={reverse} signature={chosen:?} PDF page={page}",
                         );
                     }

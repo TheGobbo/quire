@@ -3,6 +3,7 @@
 
 mod duplex;
 mod fold;
+mod orientation;
 mod packing;
 mod page_range;
 mod physical;

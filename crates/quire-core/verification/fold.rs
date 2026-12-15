@@ -143,7 +143,7 @@ pub(crate) mod cells {
             &&& from_edge == s * w + position
         }
 
-        pub(super) proof fn each_cell_is_valid(
+        pub(crate) proof fn each_cell_is_valid(
             cs: Seq<FoldCellTemplate>, n: usize, pps: usize, sheets: usize, i: int, s: usize,
         )
             requires

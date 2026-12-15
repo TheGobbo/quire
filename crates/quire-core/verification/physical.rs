@@ -106,6 +106,10 @@ verus! {
     ) -> bool {
         let w = cols * rows;
         let f = physical_face(cs[cell], cols, rows, cell >= w, rtl);
+        reads_at(f, w, sheets, sheet, page)
+    }
+
+    pub open spec fn reads_at(f: Face, w: int, sheets: usize, sheet: usize, page: usize) -> bool {
         let block = if f.rank < w { sheet as int } else { 2 * sheets - 1 - sheet };
         let within = if f.rank < w { f.rank } else { f.rank - w };
         &&& f.x == 0 && f.y == 0

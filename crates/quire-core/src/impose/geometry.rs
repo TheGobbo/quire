@@ -1102,7 +1102,7 @@ fn sheet_geometry(
         rows,
         margin,
         cells,
-        rotate_180: is_back && spec.back_needs_180_rotation(),
+        rotate_180: spec.side_needs_180_rotation(is_back),
         off_x: if is_back { spec.back_offset_x_mm } else { 0.0 },
         off_y: if is_back { spec.back_offset_y_mm } else { 0.0 },
         vertical_folds,

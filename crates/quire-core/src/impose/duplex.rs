@@ -1,4 +1,4 @@
-use super::DuplexMode;
+use super::{DuplexMode, ImpositionSpec, SignaturePlan};
 
 /// One grid cell on an imposed sheet side (driven by `FoldLayout`).
 ///
@@ -10,6 +10,30 @@ pub struct SheetCell {
     pub rotate_180: bool,
     pub leaf_depth: usize,
     pub page: Option<usize>,
+}
+
+impl SheetCell {
+    /// Return the reading index, source form index and clockwise quarter turns.
+    /// A head-to-head row adds a half turn to the source page's own turn.
+    #[cfg_attr(verus_keep_ghost, verus_spec(result =>
+        requires orientation::can_place(*plan, *self),
+        ensures orientation::placement(*plan, spec.source_rotation, *self, result),
+    ))]
+    pub(super) fn print_source(
+        &self,
+        plan: &SignaturePlan,
+        spec: &ImpositionSpec,
+    ) -> Option<(usize, usize, i8)> {
+        let logical = self.page?;
+        let source = plan.source_page_index(logical);
+        let turn = spec.source_rotation.quarter_turns_for_page(source + 1);
+        let turns = match (self.rotate_180, turn) {
+            (false, _) => turn,
+            (true, 0) => 2,
+            (true, _) => -turn,
+        };
+        Some((logical, source, turns))
+    }
 }
 
 /// One physical printed sheet side (Front or Back) carrying all placed page cells.
