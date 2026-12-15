@@ -148,6 +148,17 @@ describe('inspectorWarnings', () => {
       .toEqual([text]);
     expect(selectors({ kind: 'text_page_direction_mismatch', rtl_text: true })).toEqual([text, binding]);
     expect(selectors({ kind: 'book_rtl_direction_mismatch', lang: 'ar', volume_id: 2 })).toEqual([text, binding]);
+    expect(selectors({ kind: 'book_rtl_text_direction_mismatch', lang: 'ar' })).toEqual([text]);
+    for (const [text_rtl, page_rtl] of [[false, true], [true, false], [false, false]]) {
+      const detail = { kind: 'book_rtl_direction_mismatch', lang: 'ar', volume_id: 2, text_rtl, page_rtl } as const;
+      const expected = [text_rtl ? null : text, page_rtl ? null : binding].filter(Boolean);
+      expect(selectors(detail)).toEqual(expected);
+      const structured_warnings = [{ detail, message: '', code: 'general' as const, informational: false }];
+      expect(collectEngineWarnings({
+        structure: { import_warnings: [], warnings: [], structured_warnings },
+        diagnostics: { warnings: [], structured_warnings },
+      }, enI18n)).toHaveLength(1);
+    }
     expect(target({ kind: 'book_rtl_direction_mismatch', lang: 'ar', volume_id: 1 }))
       .toMatchObject({ switchToVolume: 1, actions: [] });
   });

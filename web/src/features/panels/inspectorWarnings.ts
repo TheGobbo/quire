@@ -234,18 +234,21 @@ export function warningActionsFor(
         case 'drop_cap_cursive_skipped':
           return guided(bookOption(t('typeset.dropCap'), 'select-drop-cap'));
         case 'body_script_direction_mismatch':
+        case 'book_rtl_text_direction_mismatch':
           return guided(textDirection());
         case 'epub_unrecognized_direction':
         case 'book_cjk_default_ltr':
           return guided(pageDirection());
         case 'book_rtl_direction_mismatch':
           // The structure report includes warnings for other volumes too.
-          return warn.detail.volume_id === opts.activeVolumeId
-            ? guided(textDirection(), pageDirection())
-            : { ...guided(), switchToVolume: warn.detail.volume_id };
+          if (warn.detail.volume_id !== opts.activeVolumeId) {
+            return { ...guided(), switchToVolume: warn.detail.volume_id };
+          }
+          if (warn.detail.text_rtl) return guided(pageDirection());
+          if (warn.detail.page_rtl) return guided(textDirection());
+          return guided(textDirection(), pageDirection());
         case 'epub_rtl_direction_conflict':
         case 'combine_direction_mismatch':
-        case 'book_rtl_text_direction_mismatch':
         case 'text_page_direction_mismatch':
           return guided(textDirection(), pageDirection());
       }
