@@ -1,9 +1,8 @@
 import { APP_VERSION } from './version';
 import {
-  deleteBrowserAsset,
   loadBrowserAssets,
-  replaceBrowserAssets,
-  type StoredFontIdentity,
+  type StoredAssetIdentity,
+  type UnsavedArtwork,
 } from './browserAssetStore';
 import {
   abandonOwnerSentinelsInStorage,
@@ -162,7 +161,8 @@ export class WasmWorkerQuireClient implements QuireClient {
   private fontChanges: Promise<unknown> = Promise.resolve();
   // A failed replacement leaves the previous bytes on disk. Worker restart must
   // preserve the session version and check the same prior identity on retry.
-  private unsavedFonts = new Map<string, StoredFontIdentity | undefined>();
+  private unsavedFonts = new Map<string, StoredAssetIdentity | undefined>();
+  private unsavedArtwork = new Map<string, UnsavedArtwork>();
   private onBootProgress?: (progress: BootProgress) => void;
   /** True while the open book may carry archive-embedded fonts (set by `loadProjectArchive`). */
   private archiveMayHoldFonts = false;
@@ -505,7 +505,7 @@ export class WasmWorkerQuireClient implements QuireClient {
         mime: string;
         bytes: Uint8Array;
         sessionOnly?: boolean;
-        prior?: StoredFontIdentity;
+        prior?: StoredAssetIdentity;
       }> = [];
       const hidden = new Set(this.unsavedFonts.keys());
       for (const prior of this.unsavedFonts.values()) if (prior) hidden.add(prior.id);
@@ -534,6 +534,9 @@ export class WasmWorkerQuireClient implements QuireClient {
           sessionOnly: true,
           prior: this.unsavedFonts.get(id),
         });
+      }
+      for (const item of this.unsavedArtwork.values()) {
+        items.push({ ...item, bytes: new Uint8Array(item.bytes), sessionOnly: true });
       }
       const quarantined = await this.settleFontSentinelsOnBoot();
       if (items.length > 0) {
@@ -625,6 +628,7 @@ export class WasmWorkerQuireClient implements QuireClient {
     this.initialized = false;
     this.loadedUserFonts.clear();
     this.unsavedFonts.clear();
+    this.unsavedArtwork.clear();
     const err = new Error('WASM worker disposed');
     for (const entry of this.pending.values()) {
       entry.reject(err);
@@ -1369,7 +1373,7 @@ export class WasmWorkerQuireClient implements QuireClient {
       FontRegisterResult & {
         previousFontKey?: string;
         stored: boolean;
-        extracted: Array<{ filename: string; bytes: Uint8Array; prior?: StoredFontIdentity }>;
+        extracted: Array<{ filename: string; bytes: Uint8Array; prior?: StoredAssetIdentity }>;
         replacedNames?: string[];
         overwroteExisting?: boolean;
         supersededDigests?: string[];
@@ -1444,24 +1448,18 @@ export class WasmWorkerQuireClient implements QuireClient {
   ): Promise<CraftRegisterResult> {
     const mimeHint = guessImageMime(filename);
     const copy = new Uint8Array(bytes);
-    type CraftReply = CraftRegisterResult & { replacedId: string | null; mime: string };
-    const res = await this.call<CraftReply | string | null>(
-      'registerCraftAsset',
-      [category, assetId, mimeHint, copy, overwrite],
-      [copy.buffer],
-    );
-    const replacedId = typeof res === 'string' || res === null ? res : res.replacedId;
-    const persistedMime =
-      res && typeof res === 'object' && typeof res.mime === 'string' && res.mime.length > 0
-        ? res.mime
-        : mimeHint;
-    const stored = await replaceBrowserAssets(
-      category,
-      [{ id: assetId, mime: persistedMime, bytes }],
-      replacedId && replacedId !== assetId ? [replacedId] : [],
-    );
-    if (!stored) this.reportStorageFailure();
-    return { project_changed: typeof res === 'object' ? res?.project_changed : undefined };
+    const result = await this.call<CraftRegisterResult & {
+      replacedId: string | null;
+      unsaved?: UnsavedArtwork;
+    }>('registerCraftAsset', [category, assetId, mimeHint, copy, overwrite], [copy.buffer]);
+    if (result.replacedId) this.unsavedArtwork.delete(result.replacedId);
+    if (result.unsaved) {
+      this.unsavedArtwork.set(assetId, result.unsaved);
+      this.reportStorageFailure();
+    } else {
+      this.unsavedArtwork.delete(assetId);
+    }
+    return { project_changed: result.project_changed };
   }
 
   identifyInitials(names: string[]): Promise<Record<string, string>> {
@@ -1546,11 +1544,7 @@ export class WasmWorkerQuireClient implements QuireClient {
       return this.changeFonts(() => this.removeFont(assetId));
     }
     const removedId = await this.call<string | null>('removeLocalAsset', [category, assetId]);
-    try {
-      await deleteBrowserAsset(category, removedId ?? assetId);
-    } catch {
-      // Best-effort IndexedDB cleanup; worker asset tracking stays authoritative.
-    }
+    if (removedId !== null) this.unsavedArtwork.delete(removedId);
     return { changed: removedId !== null };
   }
 

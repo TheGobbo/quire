@@ -221,6 +221,57 @@ test.describe('Dual-Runtime Parity (Browser WASM vs Local Native)', () => {
     await expect(assetsDialog.getByTestId('assets-font-Legacy Raw Names')).toHaveCount(0);
   });
 
+  test('protects replacement artwork from an older confirmation and a later stale deletion', async ({
+    page, context,
+  }, testInfo) => {
+    test.skip(testInfo.project.name === 'local-native', 'Browser Storage is shared by tabs');
+    const name = 'fleuron-peer';
+    const image = (color: string) => SAMPLE_SVG.toString().replace('#8b3a2b', color);
+    const upload = async (tab: typeof page, svg: string) => {
+      await tab.getByTestId('assets-craft-id').fill(name);
+      await tab.getByTestId('assets-ornament-file').setInputFiles({
+        name: 'decoration.svg', mimeType: 'image/svg+xml', buffer: Buffer.from(svg),
+      });
+    };
+    const thumbnail = (tab: typeof page) =>
+      tab.getByTestId(`asset-thumb-ornaments-${name}`).locator('img').evaluate(async (img) =>
+        (await fetch(img.src)).text(),
+      );
+    await openStudio(page);
+    await openAssetsFromPalette(page);
+    await expect(page.getByTestId('assets-upload-craft')).toBeEnabled();
+    await upload(page, image('#770000'));
+    await expect.poll(() => thumbnail(page)).toBe(image('#770000'));
+    await upload(page, image('#000077'));
+    await expect(page.getByTestId('confirm-assets-overwrite')).toBeVisible();
+
+    const peer = await context.newPage();
+    await openStudio(peer);
+    await openAssetsFromPalette(peer);
+    await expect.poll(() => thumbnail(peer)).toBe(image('#770000'));
+    await upload(peer, image('#007700'));
+    await peer.getByTestId('confirm-assets-overwrite').click();
+    await expect.poll(() => thumbnail(peer)).toBe(image('#007700'));
+    await peer.close();
+
+    await page.getByTestId('confirm-assets-overwrite').click();
+    await expect(page.getByTestId('toast-danger')).toContainText(/reload this tab/i);
+    await expect(page.getByTestId('assets-craft-id')).toHaveValue(name);
+    await page.getByTestId('toast-danger').getByRole('button', { name: 'Dismiss notification' }).click();
+    await expect(page.getByTestId('toast-danger')).toHaveCount(0);
+    await page.getByTestId(`remove-ornament-${name}`).click();
+    await expect(page.getByTestId('toast-danger').last()).toContainText(/reload this tab/i);
+    await expect.poll(() => thumbnail(page)).toBe(image('#770000'));
+    await page.getByTestId('assets-craft-id').fill('');
+
+    await page.reload();
+    await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
+    await openAssetsFromPalette(page);
+    await expect.poll(() => thumbnail(page)).toBe(image('#007700'));
+    await page.getByTestId(`remove-ornament-${name}`).click();
+    await expect(page.getByTestId(`remove-ornament-${name}`)).toHaveCount(0);
+  });
+
   test('preserves a font replaced in another tab until the library is reloaded', async ({
     page, context,
   }, testInfo) => {

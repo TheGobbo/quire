@@ -246,6 +246,28 @@ describe('createStudioStore (assets, fonts & images)', () => {
     handle.dispose();
   });
 
+  it.each([true, false])('reports stale artwork in a batch and returns only committed names (partial=%s)', async (partial) => {
+    const client = createMockClient({
+      registerCraftAsset: async (_, id) => {
+        if (!partial || id !== 'fresh') throw new QuireError('peer changed the file', 'asset_library_changed');
+        return { project_changed: false };
+      },
+    });
+    const handle = createStudioStore({ createClient: async () => client });
+    const state = handle.store.getState;
+    try {
+      await state().connectClient();
+      const inputs = ['stale', 'fresh'].map((assetId) => ({ assetId, file: makeFile(assetId + '.png', [1]) }));
+      expect(await state().registerCraftAssetsBatch('initials', inputs, true)).toEqual(partial ? ['fresh'] : []);
+      expect(state().toasts.at(-1)).toMatchObject({
+        tone: 'danger', message: expect.stringMatching(/reload this tab/i),
+      });
+      expect(state().problemLog[0]?.raw).toBe('peer changed the file');
+    } finally {
+      handle.dispose();
+    }
+  });
+
   it('registers ZIP font bundles, returns conflicts without error toasts, and summarizes replaced families', async () => {
     const installedFonts: string[] = [];
     const loadedFamilies = ['Liberation Serif'];
