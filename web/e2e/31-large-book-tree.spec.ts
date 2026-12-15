@@ -329,6 +329,41 @@ test.describe('Large book chapter tree', () => {
   });
 });
 
+test('Group chapters reaches the last sibling without expanding the sidebar window', async ({ page }) => {
+  await openStudio(page);
+  const title = 'Long outline';
+  const book = buildSampleEpub({ title, chapters: 240, paragraphsPerChapter: 1 });
+  await importEpubFromWelcome(page, 'outline.epub', book, title);
+  const more = page.getByTestId('btn-load-more-nodes');
+  const before = await more.innerText();
+  await page.getByTestId('tree-node-2').click();
+  await page.getByTestId('ribbon-tab-structure').click();
+  const group = page.getByTestId('ribbon-group-nodes');
+  await group.click();
+  const picker = page.getByTestId('group-node-picker');
+  await expect(picker.getByRole('checkbox').first()).toBeVisible();
+  await picker.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+  const last = picker.getByRole('checkbox', { name: /^Chapter 240:/ });
+  await expect(last).toBeInViewport();
+  await page.keyboard.press('Escape');
+  await expect(picker).toBeHidden();
+  await expect(more).toHaveText(before);
+
+  await group.click();
+  await expect(picker.getByRole('checkbox').first()).toBeVisible();
+  await picker.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+  await last.click();
+  await page.getByTestId('btn-fill-group-range').click();
+  await expect(page.getByTestId('group-nodes-dialog')).toContainText('239 selected');
+  await page.getByTestId('group-title-input').fill('Later chapters');
+  await page.getByTestId('confirm-group-nodes').click();
+  await expect(picker).toBeHidden();
+  const outline = page.getByTestId('literary-tree');
+  await expect(outline.getByText('Later chapters', { exact: true })).toBeVisible();
+  await expect(more).toHaveCount(0);
+  await expect(outline.locator('[aria-level="2"]').first()).toHaveAttribute('aria-setsize', '239');
+});
+
 test.describe('Group Nodes on touch screens', () => {
   test.use({ hasTouch: true });
 
