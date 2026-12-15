@@ -7,6 +7,7 @@ import type {
   ContractBounds,
   ImageDiagnostic,
   TocConfig,
+  TypographyPatch,
 } from '@/client/types';
 import type { useI18n } from '@/i18n';
 import type {
@@ -42,6 +43,28 @@ import {
 
 export type Translate = ReturnType<typeof useI18n>['t'];
 export type TranslatePlural = ReturnType<typeof useI18n>['tp'];
+
+function changedMembers<T extends object>(before: T, after: T): Partial<T> | null {
+  const changed: Partial<T> = {};
+  for (const key in after) {
+    if (after[key] !== before[key]) changed[key] = after[key];
+  }
+  return Object.keys(changed).length ? changed : null;
+}
+
+// QOptionsDialog shallow-merges complete groups for its preview. Only send the
+// members changed from that same render, so a pending heading cannot travel with a style edit.
+export function toTypographyPatch(
+  values: BookOptionsFormValues,
+  { toc, accent_targets, ...fields }: Partial<BookOptionsFormValues>,
+): TypographyPatch | null {
+  const patch: TypographyPatch = fields;
+  const contents = toc && changedMembers(values.toc, toc);
+  const targets = accent_targets && changedMembers(values.accent_targets, accent_targets);
+  if (contents) patch.toc = contents;
+  if (targets) patch.accent_targets = targets;
+  return Object.keys(patch).length ? patch : null;
+}
 
 /** Sentinel option value for "no font set" (the body font prints). */
 export const MATCH_BODY = '__body__';
