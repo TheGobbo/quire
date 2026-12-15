@@ -186,7 +186,10 @@ export function createUiSlice(
         : opts.closeQuickFind
           ? false
           : state.editFindBarOpen,
-      ...(restoreLeftPane ? { leftPaneOpen: false } : {}),
+      ...(restoreLeftPane && {
+        leftPaneOpen: false,
+        leftPaneBeforeNarrowing: state.leftPaneBeforeNarrowing === null ? null : false,
+      }),
       editTool: {
         ...state.editTool,
         leftPaneAutoOpened: false,
@@ -373,8 +376,19 @@ export function createUiSlice(
           ? { ...s.editTool, leftPaneAutoOpened: false }
           : s.editTool,
       })),
-    fitLeftPaneToWidth: (open: boolean) =>
-      set({ leftPaneOpen: open, ...(open ? { ribbonSheetOpen: false } : {}) }),
+    fitLeftPaneToWidth: (wide: boolean) => {
+      const { leftPaneOpen, leftPaneBeforeNarrowing } = get();
+      if (wide === (leftPaneBeforeNarrowing === null)) return;
+      // A desktop pane must never mount as a drawer and claim focus or a Back entry on resize.
+      if (!wide) {
+        set({ leftPaneBeforeNarrowing: leftPaneOpen, leftPaneOpen: false });
+      } else {
+        set({
+          leftPaneBeforeNarrowing: null,
+          ...(leftPaneBeforeNarrowing && !leftPaneOpen && { leftPaneOpen: true, ribbonSheetOpen: false }),
+        });
+      }
+    },
     setInspectorOpen: (open: boolean) => {
       if (open) {
         get().openInspector();
@@ -654,7 +668,7 @@ export function createUiSlice(
       if (panel !== null) {
         if (!state.structure || !state.capabilities.can_edit_text) return;
         const prevCanvasView = state.canvasView;
-        const needLeftPane = !state.leftPaneOpen && deps.getViewportWidth() > 720;
+        const needLeftPane = !state.leftPaneOpen && state.leftPaneBeforeNarrowing === null;
         const switchingMode = state.rightToolPanel !== panel;
         writeRibbonCollapsed(deps.localStorage, false);
         set((s) => ({

@@ -12,6 +12,7 @@ import {
   EMPTY_CAPABILITIES,
   initialEditToolState,
   isDownloadPathname,
+  LEFT_PANE_DRAWER_MAX_WIDTH,
   readCompileLimitOverride,
   readMemoryProfile,
   readRibbonCollapsed,
@@ -236,6 +237,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
         return write;
       };
 
+    const wide = deps.getViewportWidth() > LEFT_PANE_DRAWER_MAX_WIDTH;
     const initialState: StudioState = {
       ready: false,
       bootProgress: null,
@@ -253,7 +255,8 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       ribbonSheetOpen: false,
       canvasView: 'spread',
       leftPaneTab: 'literary',
-      leftPaneOpen: deps.getViewportWidth() > 720,
+      leftPaneOpen: wide,
+      leftPaneBeforeNarrowing: wide ? null : false,
       inspectorOpen: false,
       inspectorPeek: null,
       inspectorScrollTop: 0,

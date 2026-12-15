@@ -1,5 +1,11 @@
 import { buildSampleEpub, buildSamplePdf } from './fixtures';
-import { dismissVisibleNotices, importEpubFromWelcome, importPdfFromWelcome, openStudio } from './helpers';
+import {
+  dismissVisibleNotices,
+  expectBackLayerReleased,
+  importEpubFromWelcome,
+  importPdfFromWelcome,
+  openStudio,
+} from './helpers';
 import { expect, type Locator, test } from './test';
 
 test.describe('Cross-engine Studio smoke', () => {
@@ -46,6 +52,39 @@ test.describe('Cross-engine Studio smoke', () => {
     await importPdfFromWelcome(page, 'stamps.pdf', pdf, 'The Typeset Monograph');
     await expect(id('imposed-sheet-stage')).toBeVisible({ timeout: 40_000 });
     await checkReadingOrder(id('ribbon-impose-download'), id('export-preflight-dialog'), id('preflight-inspect'));
+  });
+
+  test('narrowing with a pinned pane keeps one Back press per visible layer', async ({ page }) => {
+    const desktop = { width: 1366, height: 768 };
+    const phone = { width: 390, height: 844 };
+    const id = (name: string) => page.getByTestId(name);
+    const toggle = id('toggle-left-pane');
+    const drawer = id('left-pane-drawer');
+    const review = id('export-preflight-dialog');
+    const studio = await openStudio(page, desktop);
+    const pdf = buildSamplePdf({ pages: 8, missingStampPages: [3] });
+    await importPdfFromWelcome(page, 'review.pdf', pdf, 'The Typeset Monograph');
+    await expect(id('imposed-sheet-stage')).toBeVisible({ timeout: 40_000 });
+    await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+    await id('ribbon-impose-download').click();
+    await expect(review).toBeVisible();
+    await page.setViewportSize(phone);
+    await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+    await expect(drawer).toHaveCount(0);
+    await expect(review.locator(':focus')).toHaveCount(1);
+    await page.goBack();
+    await expect(review).toHaveCount(0);
+    await expectBackLayerReleased(page);
+    await expect(studio).toBeVisible();
+
+    await toggle.press('Enter');
+    await expect(drawer.locator(':focus')).toHaveCount(1);
+    await page.goBack();
+    await expect(drawer).toHaveCount(0);
+    await expectBackLayerReleased(page);
+    await expect(toggle).toBeFocused();
+    await page.setViewportSize(desktop);
+    await expect(toggle).toHaveAttribute('aria-pressed', 'true');
   });
 
   test('boots cleanly with zero console errors, imports an EPUB, compiles, renders spread and sheets, and passes auditLayout', async ({
