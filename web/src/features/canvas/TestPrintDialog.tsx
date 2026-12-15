@@ -77,6 +77,7 @@ export function TestPrintDialog({
 
   if (!volumeSettings) return null;
   const { imposition, layout } = volumeSettings;
+  const trimOmitted = volumeSettings.structured_warnings?.some((w) => w.code === 'trim_marks_suppressed');
   const sewingOmitted = volumeSettings.structured_warnings?.some((w) => w.code === 'sewing_marks_suppressed');
   // Imported PDFs keep each source page's own size, including mixed-size documents.
   const pageSize = isPdfProject ? null : printSize(i18n, layout);
@@ -183,6 +184,11 @@ export function TestPrintDialog({
           <p className={`${studioStyles.optHint} ${styles.testPrintCardHint}`}>
             {t('canvas.testPrintSheetHint', { flip: flipInstruction(t, imposition) })}
           </p>
+          {trimOmitted && (
+            <p role="note" className={`${studioStyles.optHint} ${styles.testPrintCardHint} ${studioStyles.optHintWarn}`}>
+              {t('impose.trimSuppressedShort')}
+            </p>
+          )}
           {sewingOmitted && (
             <p className={`${studioStyles.optHint} ${styles.testPrintCardHint} ${studioStyles.optHintWarn}`}>
               {t('warn.sewingMarksOmitted')}

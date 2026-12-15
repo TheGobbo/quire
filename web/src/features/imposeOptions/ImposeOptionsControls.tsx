@@ -1,4 +1,5 @@
 import type { ContractBounds } from '@/client/types';
+import { printMmPrecision } from '@/features/printSummary';
 import { QInput, QNumberInput, type TextCommitField } from '@/ui';
 import { QFieldNote } from '@/ui/options/QOptionsFieldNote';
 import {
@@ -7,7 +8,6 @@ import {
   STACK_SHEETS_MAX,
   STACK_SHEETS_MIN,
 } from './caliperStack';
-import { printMmPrecision } from './imposeOptionsModel';
 import styles from './ImposeOptions.module.css';
 
 export interface ImposeBlurCommitInputProps {

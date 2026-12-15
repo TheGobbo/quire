@@ -17,6 +17,7 @@ import type {
   MarkLineStyle,
   MarkTone,
 } from '@/client/types';
+import { printMm } from '@/features/printSummary';
 import type { I18nContextValue } from '@/i18n';
 import {
   type OptionsPreviewRenderContext,
@@ -851,7 +852,7 @@ export function renderImposeOptionsPreview({
     const { w, h } = pageLabelFrame(cell.rect, g);
     return blockNumberFits(cell, scale, w, h, true);
   });
-  const sheetDim = `${formatNumber(g.realW, 3)} × ${formatDimMm(g.realH, mmUnit, formatNumber)}`;
+  const sheetDim = `${printMm(formatNumber, g.realW)} × ${formatDimMm(g.realH, mmUnit, formatNumber)}`;
   const marginTop = g.rows === 1 ? g.H * 0.62 : g.H / 2 + scale.edge;
   const sideLabel = side === 'back' ? t('impose.preview.back') : t('impose.preview.front');
   const hasTurnedCells = g.cells.some((c) => c.label !== null && c.angle === 180);

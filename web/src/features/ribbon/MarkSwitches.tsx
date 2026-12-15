@@ -1,4 +1,5 @@
 import type { ImpositionPatch, ImpositionSpec, ImpositionSummary } from '@/client/types';
+import { trimClearanceLabels } from '@/features/printSummary';
 import { useI18n } from '@/i18n';
 import { QSwitch } from '@/ui';
 import styles from '@/ui/options/options.module.css';
@@ -38,10 +39,7 @@ export function MarkSwitches({ variant, imp, summary, disabled = false, onPatch,
   const trimSuppressed = Boolean(imp?.trim_marks && summary?.trim_suppressed);
   const trimWhy =
     trimSuppressed && summary
-      ? t('impose.trimSuppressed', {
-          gap: formatNumber(summary.trim_clearance_mm, 1, 1),
-          min: formatNumber(summary.trim_min_margin_mm, 1, 1),
-        })
+      ? t('impose.trimSuppressed', trimClearanceLabels(formatNumber, summary))
       : null;
 
   const fold = (
