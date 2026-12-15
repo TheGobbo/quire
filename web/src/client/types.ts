@@ -464,6 +464,7 @@ export interface RuntimeCapabilities {
 
 export type AdapterErrorCode =
   | 'bookshelf_changed'
+  | 'asset_library_changed'
   | 'font_library_changed'
   | 'io_error'
   | 'internal'

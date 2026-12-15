@@ -30,7 +30,14 @@ import {
 } from './types';
 import type { CoreCommand } from './generated/core';
 import { createBrowserDraftStore } from './draftStore';
-import { BrowserAssetConflict, replaceBrowserAssets, type StoredFontIdentity } from './browserAssetStore';
+import {
+  BrowserAssetConflict,
+  replaceBrowserAssets,
+  type BrowserAssetCategory,
+  type StoredAssetIdentity,
+  type StoredBrowserAsset,
+  type UnsavedArtwork,
+} from './browserAssetStore';
 
 interface ExtractedFontEntry {
   filename: string;
@@ -193,7 +200,7 @@ const registeredUserFonts = new Map<string, string[] | null>();
 const registeredUserFontDigests = new Map<string, string>();
 // A session-only replacement may have changed both the name and the bytes. Retain the
 // last committed identity under the live name until a later write succeeds.
-const storedFonts = new Map<string, StoredFontIdentity>();
+const storedFonts = new Map<string, StoredAssetIdentity>();
 /**
  * The name the core upload rule gives each registered font file, keyed like
  * `registeredUserFonts`. A font stored by an earlier version keeps its raw name; a new upload
@@ -258,29 +265,37 @@ function forgetRegisteredFont(name: string): void {
   registeredUserFontUploadNames.delete(name);
 }
 
-/** A stale tab cannot overwrite a peer's newer bytes or remove the old name of a renamed face. */
-async function persistFontChange(
-  fonts: readonly ExtractedFontEntry[],
+// The same SHA-256 helper identifies the last committed bytes for fonts and artwork.
+// A session-only rename may still have its old identity on disk.
+async function persistLibraryChange(
+  category: BrowserAssetCategory,
+  uploads: readonly Pick<StoredBrowserAsset, 'id' | 'mime' | 'bytes'>[],
   removed: readonly string[],
 ): Promise<boolean> {
-  const uploads = fonts.map(({ filename: id, bytes }) => ({ id, mime: font_mime_for_name(id), bytes }));
+  const previous = (id: string) => category === 'fonts'
+    ? storedFonts.get(id)
+    : registeredCustomAssets[category].get(id)?.stored;
   const keys = new Set(uploads.map(({ id }) => normalized_asset_key(id)));
   const expected = new Map<string, string>();
   const deletes = new Set(removed);
   for (const name of [...removed, ...uploads.map(({ id }) => id)]) {
-    const previous = storedFonts.get(name);
-    if (!previous) continue;
-    expected.set(previous.id, previous.digest);
-    if (previous.id !== name) deletes.add(previous.id);
+    const prior = previous(name);
+    if (!prior) continue;
+    expected.set(prior.id, prior.digest);
+    if (prior.id !== name) deletes.add(prior.id);
   }
   try {
-    return await replaceBrowserAssets('fonts', uploads, Array.from(deletes), {
+    return await replaceBrowserAssets(category, uploads, Array.from(deletes), {
       matches: (id, bytes) => expected.get(id) === (bytes && font_bytes_digest(bytes)),
-      conflictsWithName: (id) => !storedFonts.has(id) && keys.has(normalized_asset_key(id)),
+      conflictsWithName: (id, other) =>
+        (category === 'fonts') === (other === 'fonts') &&
+        (other !== category || !previous(id)) &&
+        keys.has(normalized_asset_key(id)),
     });
   } catch (err) {
     if (err instanceof BrowserAssetConflict) {
-      throw new QuireError('Font library changed in another tab', 'font_library_changed');
+      const code = category === 'fonts' ? 'font_library_changed' : 'asset_library_changed';
+      throw new QuireError('Asset library changed in another tab', code);
     }
     throw err;
   }
@@ -316,6 +331,7 @@ function isZipUpload(filename: string, bytes: Uint8Array): boolean {
 interface RegisteredCraftAsset {
   mime: string;
   bytes: Uint8Array;
+  stored?: StoredAssetIdentity;
   /** Retain legacy originals for download, removal and name conflicts only. */
   blocked?: boolean;
 }
@@ -422,6 +438,14 @@ async function handleCall(
       if (!Array.isArray(items)) {
         return { value: undefined };
       }
+      // A quota-failed upload stays authoritative in this tab across worker restarts.
+      // Preserve its prior identity even if a peer changed the spelling in storage.
+      const pendingArtwork = new Set<string>();
+      for (const item of items) {
+        if (item?.sessionOnly && item.category !== 'fonts' && typeof item.id === 'string') {
+          pendingArtwork.add(normalized_asset_key(item.id));
+        }
+      }
       for (const raw of items) {
         if (!raw || typeof raw !== 'object') continue;
         const item = raw as {
@@ -430,7 +454,7 @@ async function handleCall(
           mime?: unknown;
           bytes?: unknown;
           sessionOnly?: boolean;
-          prior?: StoredFontIdentity;
+          prior?: StoredAssetIdentity;
         };
         if (
           typeof item.id !== 'string' ||
@@ -460,6 +484,9 @@ async function handleCall(
           item.category === 'ornaments' ||
           item.category === 'pages'
         ) {
+          if (!item.sessionOnly && pendingArtwork.size && pendingArtwork.has(normalized_asset_key(item.id))) {
+            continue;
+          }
           let blocked = false;
           try {
             s.validate_image_asset(item.mime, bytes);
@@ -468,7 +495,8 @@ async function handleCall(
             if (detail.reason !== 'image_pixel_limit') continue;
             blocked = true;
           }
-          registeredCustomAssets[item.category].set(item.id, { mime: item.mime, bytes, blocked });
+          const stored = item.sessionOnly ? item.prior : { id: item.id, digest: font_bytes_digest(bytes) };
+          registeredCustomAssets[item.category].set(item.id, { mime: item.mime, bytes, blocked, stored });
         }
       }
       replayCustomAssetsIntoProject(s);
@@ -695,11 +723,15 @@ async function handleCall(
         const replaced = s.check_font_upload_capacity(stored, bytes, names, uploadNames, overwrite);
         batch = { fonts: [{ filename: stored, bytes, replaced }] };
       }
-      const added: Array<{ filename: string; bytes: Uint8Array; prior?: StoredFontIdentity }> = [];
+      const added: Array<{ filename: string; bytes: Uint8Array; prior?: StoredAssetIdentity }> = [];
       const replacedNames = batch.fonts.flatMap(({ filename, replaced }) =>
         replaced && replaced !== filename ? [replaced] : [],
       );
-      const stored = await persistFontChange(batch.fonts, replacedNames);
+      const stored = await persistLibraryChange(
+        'fonts',
+        batch.fonts.map(({ filename: id, bytes }) => ({ id, mime: font_mime_for_name(id), bytes })),
+        replacedNames,
+      );
       const supersededDigests = new Set<string>();
       let overwroteExisting = false;
       for (const { filename: name, bytes: owned, replaced } of batch.fonts) {
@@ -852,6 +884,12 @@ async function handleCall(
         replacedId =
           s.check_craft_upload(category, assetId, mimeHint, bytes, overwrite, storedJson) ?? null;
       }
+      const previous = registeredCustomAssets[category].get(replacedId ?? assetId)?.stored;
+      const persisted = await persistLibraryChange(
+        category,
+        [{ id: assetId, mime: sniffedMime, bytes }],
+        replacedId ? [replacedId] : [],
+      );
       const existingEntry =
         replacedId && replacedId !== assetId && libraryCraftIds.has(replacedId)
           ? registeredCustomAssets[category].get(replacedId)
@@ -875,8 +913,17 @@ async function handleCall(
       if (replacedId && replacedId !== assetId) {
         registeredCustomAssets[category].delete(replacedId);
       }
-      registeredCustomAssets[category].set(assetId, { mime: sniffedMime, bytes });
-      return { value: { replacedId, mime: sniffedMime, project_changed: projectChanged } };
+      const identity = persisted ? { id: assetId, digest: font_bytes_digest(bytes) } : previous;
+      registeredCustomAssets[category].set(assetId, { mime: sniffedMime, bytes, stored: identity });
+      return {
+        value: {
+          replacedId,
+          project_changed: projectChanged,
+          unsaved: persisted ? undefined : {
+            category, id: assetId, mime: sniffedMime, bytes, prior: previous,
+          } satisfies UnsavedArtwork,
+        },
+      };
     }
     case 'removeLocalAsset': {
       if (args[0] === 'fonts') {
@@ -898,7 +945,7 @@ async function handleCall(
           if (digest) digests.add(digest);
         }
         s.check_font_removal_capacity(removedNames, Array.from(digests));
-        const stored = await persistFontChange([], removedNames);
+        const stored = await persistLibraryChange('fonts', [], removedNames);
         for (const name of removedNames) {
           if (stored) storedFonts.delete(name);
           forgetRegisteredFont(name);
@@ -918,11 +965,15 @@ async function handleCall(
       }
       const [category, assetId] = args as ['initials' | 'ornaments' | 'pages', string];
       const existing = findRegisteredCraftAsset(category, assetId);
-      const removedLocal = existing !== undefined && registeredCustomAssets[category].delete(existing);
-      if (removedLocal && existing && s.has_project() && !s.is_pdf() && libraryCraftIds.delete(existing)) {
+      if (!existing) return { value: null };
+      const persisted = await persistLibraryChange(category, [], [existing]);
+      // A failed delete must leave a persistent item visible for retry.
+      if (!persisted && registeredCustomAssets[category].get(existing)?.stored) return { value: null };
+      registeredCustomAssets[category].delete(existing);
+      if (s.has_project() && !s.is_pdf() && libraryCraftIds.delete(existing)) {
         s.remove_custom_asset(existing);
       }
-      return { value: removedLocal ? existing : null };
+      return { value: existing };
     }
     case 'identifyInitials':
       return { value: JSON.parse(initial_asset_letters(args[0] as string[])) };
@@ -954,7 +1005,15 @@ async function handleCall(
   }
 }
 
-self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
+// No command may switch books or mutate the session between validation, the
+// IndexedDB transaction and the corresponding in-memory update.
+let requests = Promise.resolve();
+self.onmessage = (event: MessageEvent<WorkerRequest>) => {
+  requests = requests.then(() => respond(event));
+  return requests;
+};
+
+async function respond(event: MessageEvent<WorkerRequest>) {
   const { id, method, args } = event.data;
   const g = globalThis as { __quireLastPanic?: string };
   g.__quireLastPanic = undefined;
@@ -1007,4 +1066,4 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
     };
     self.postMessage(response);
   }
-};
+}

@@ -307,7 +307,7 @@ export function createAssetsSlice(
     ): Promise<string[]> => {
       const uploaded: string[] = [];
       const failed: string[] = [];
-      let unconfirmed: QuireError | undefined;
+      let writeError: QuireError | undefined;
       const conflicts: string[] = [];
       const gen = get().projectGen;
       await h.runAction(async (client) => {
@@ -324,15 +324,19 @@ export function createAssetsSlice(
               opts?.onConflicts
             ) {
               conflicts.push(item.assetId);
-            } else if (err instanceof QuireError && err.code === 'write_unconfirmed') {
-              unconfirmed ??= err;
+            } else if (
+              err instanceof QuireError &&
+              (err.code === 'write_unconfirmed' || err.code === 'asset_library_changed')
+            ) {
+              writeError ??= err;
+              if (err.code === 'asset_library_changed') failed.push(item.file.name);
             } else {
               failed.push(item.file.name);
             }
           }
         }
         if (uploaded.length > 0) await refreshAfterAssetChange(client, gen, 'upload');
-        else if (!unconfirmed) await refreshLibrary(client, gen);
+        else if (!writeError) await refreshLibrary(client, gen);
         if (uploaded.length > 0) {
           const summary = deps.i18n.t(
             overwrite ? 'toast.assetsBatchUpdated' : 'toast.assetsBatchRegistered',
@@ -344,7 +348,7 @@ export function createAssetsSlice(
               ? deps.i18n.t('toast.assetsBatchPartial', { summary, failed: failed.length })
               : summary,
           );
-        } else if (failed.length > 0) {
+        } else if (failed.length > 0 && !writeError) {
           h.pushToast(
             'danger',
             deps.i18n.t('toast.assetsBatchFailed', {
@@ -353,7 +357,7 @@ export function createAssetsSlice(
             }),
           );
         }
-        if (unconfirmed) h.reportProblem(unconfirmed, null);
+        if (writeError) h.reportProblem(writeError, null);
         if (conflicts.length > 0) {
           opts?.onConflicts?.(conflicts);
         }

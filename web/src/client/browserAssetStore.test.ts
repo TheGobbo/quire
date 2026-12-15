@@ -2,7 +2,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   BrowserAssetConflict,
   closeBrowserAssetDb,
-  deleteBrowserAsset,
   loadBrowserAssets,
   replaceBrowserAssets,
 } from './browserAssetStore';
@@ -265,7 +264,7 @@ describe('browserAssetStore persistent IndexedDB connection cache', () => {
 
     // InvalidStateError during a transaction evicts the stale handle and retries once cleanly.
     fake.failNextTxWithInvalidState();
-    await deleteBrowserAsset('ornaments', 'star');
+    await replaceBrowserAssets('ornaments', [], ['star']);
     expect(fake.openCalls).toBe(5);
     expect(await loadBrowserAssets()).toEqual([]);
 

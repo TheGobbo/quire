@@ -38,11 +38,17 @@ it('keeps oversized browser originals recoverable and reserves their names witho
   const small = new Uint8Array(buildSamplePng());
   const mime = 'image/png';
   const originals = { pages: 'Map', initials: 'A', ornaments: 'Rose' };
-  await call('hydrateBrowserAssets', [
-    ...Object.entries(originals).map(([category, id]) => ({ category, id, mime, bytes })),
-    { category: 'pages', id: 'Small', mime, bytes: small },
-    { category: 'pages', id: 'Broken', mime, bytes: new Uint8Array([0]) },
+  const db = new VirtualIndexedDb();
+  vi.stubGlobal('indexedDB', db.factory);
+  const { loadBrowserAssets, replaceBrowserAssets } = await import('./browserAssetStore');
+  for (const category of ['pages', 'initials', 'ornaments'] as const) {
+    await replaceBrowserAssets(category, [{ id: originals[category], mime, bytes }]);
+  }
+  await replaceBrowserAssets('pages', [
+    { id: 'Small', mime, bytes: small },
+    { id: 'Broken', mime, bytes: new Uint8Array([0]) },
   ]);
+  await call('hydrateBrowserAssets', await loadBrowserAssets());
   expect(await call('listLocalAssets')).toMatchObject({
     pages: ['Map', 'Small'],
     initials: ['A'],
@@ -168,4 +174,131 @@ it.each(['Book.ttf', 'BOOK.ttf'])('keeps the last committed identity across quot
     removedNames: [],
   });
   expect((await loadBrowserAssets())[0].bytes).toEqual(italic);
+});
+
+const artwork = (id: string, color: string) => ({
+  id,
+  mime: 'image/svg+xml',
+  bytes: new TextEncoder().encode(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"><rect width="12" height="12" fill="${color}"/></svg>`,
+  ),
+});
+
+it.each(['initials', 'ornaments', 'pages'] as const)(
+  'protects a peer’s replacement from stale writes, renames and removals in %s',
+  async (category) => {
+    const db = new VirtualIndexedDb();
+    vi.stubGlobal('indexedDB', db.factory);
+    const call = await startWorker();
+    const { loadBrowserAssets, replaceBrowserAssets } = await import('./browserAssetStore');
+    const original = artwork('Café', 'red');
+    await replaceBrowserAssets(category, [original]);
+    await call('hydrateBrowserAssets', await loadBrowserAssets());
+    await call('importManuscript', 'book.md', new TextEncoder().encode('# Book\n\nBody.'));
+    const snapshot = () => call('command', { inspect_structure: { tree_offset: 0, tree_limit: 1 } });
+    const before = await snapshot();
+    const peer = artwork(original.id, 'green');
+    await replaceBrowserAssets(category, [peer]);
+    const alias = 'CAFE\u0301';
+    const conflict = { errorCode: 'asset_library_changed' };
+    for (const id of [original.id, alias]) {
+      const next = artwork(id, 'blue');
+      await expect(
+        call('registerCraftAsset', category, id, 'image/png', next.bytes, true),
+      ).rejects.toMatchObject(conflict);
+      await expect(call('removeLocalAsset', category, id)).rejects.toMatchObject(conflict);
+      expect(await call('getAssetBytes', original.id)).toMatchObject({ bytes: original.bytes });
+      expect(await call('listLocalAssets')).toMatchObject({ [category]: [original.id] });
+      expect(await loadBrowserAssets()).toMatchObject([peer]);
+      expect(await snapshot()).toEqual(before);
+    }
+    // A disjoint write may proceed without approving the stale name.
+    const fresh = artwork('Other', 'blue');
+    await call('registerCraftAsset', category, fresh.id, 'image/jpeg', fresh.bytes, false);
+    expect(await loadBrowserAssets()).toMatchObject([peer, fresh]);
+    await expect(call('removeLocalAsset', category, original.id)).rejects.toMatchObject(conflict);
+  },
+);
+
+it('guards new aliases across all artwork categories without claiming font names', async () => {
+  const db = new VirtualIndexedDb();
+  vi.stubGlobal('indexedDB', db.factory);
+  const call = await startWorker();
+  const { loadBrowserAssets, replaceBrowserAssets } = await import('./browserAssetStore');
+  const peer = artwork('Café', 'green');
+  await replaceBrowserAssets('pages', [peer]);
+  await replaceBrowserAssets('fonts', [artwork('Other', 'green')]);
+  for (const category of ['pages', 'initials', 'ornaments']) {
+    const next = artwork('CAFE\u0301', 'blue');
+    await expect(
+      call('registerCraftAsset', category, next.id, next.mime, next.bytes, false),
+    ).rejects.toMatchObject({ errorCode: 'asset_library_changed' });
+    expect(await call('removeLocalAsset', category, peer.id)).toBeNull();
+  }
+  const other = artwork('Other', 'blue');
+  await call('registerCraftAsset', 'ornaments', other.id, 'image/png', other.bytes, false);
+  expect((await loadBrowserAssets()).filter(({ category }) => category !== 'fonts')).toMatchObject([
+    peer, other,
+  ]);
+});
+
+it.each(['retry', 'remove', 'peer-replace', 'peer-rename', 'peer-remove'])(
+  'retains the persisted artwork identity during a quota-failed rename and restart (%s)',
+  async (operation) => {
+    const db = new VirtualIndexedDb();
+    vi.stubGlobal('indexedDB', db.factory);
+    let call = await startWorker();
+    const { loadBrowserAssets, replaceBrowserAssets } = await import('./browserAssetStore');
+    const original = artwork('Rose', 'red');
+    const live = artwork('ROSE', 'blue');
+    const register = (entry: typeof original) =>
+      call('registerCraftAsset', 'ornaments', entry.id, 'image/jpeg', entry.bytes, true);
+    await register(original);
+    db.failNext('put', 'error');
+    const { unsaved } = await register(live);
+    expect(unsaved).toMatchObject({ ...live, prior: { id: original.id } });
+    expect(await loadBrowserAssets()).toMatchObject([original]);
+    if (operation.startsWith('peer-')) {
+      const id = operation === 'peer-rename' ? 'rose' : original.id;
+      const writes = operation === 'peer-remove' ? [] : [artwork(id, 'green')];
+      await replaceBrowserAssets('ornaments', writes, [original.id]);
+    }
+    const disk = await loadBrowserAssets();
+    vi.resetModules();
+    call = await startWorker();
+    await call('hydrateBrowserAssets', [...disk, { ...unsaved, sessionOnly: true }]);
+    expect(await call('listLocalAssets')).toMatchObject({ ornaments: [live.id] });
+    expect(await call('getAssetBytes', live.id)).toMatchObject({ bytes: live.bytes });
+    const remove = () => call('removeLocalAsset', 'ornaments', live.id);
+    if (operation === 'retry') {
+      await register(live);
+      expect(await loadBrowserAssets()).toMatchObject([live]);
+    } else if (operation === 'remove') {
+      db.failNext('delete', 'error');
+      expect(await remove()).toBeNull();
+      expect(await loadBrowserAssets()).toEqual(disk);
+      expect(await call('listLocalAssets')).toMatchObject({ ornaments: [live.id] });
+      expect(await remove()).toBe(live.id);
+      expect(await loadBrowserAssets()).toEqual([]);
+    } else {
+      const conflict = { errorCode: 'asset_library_changed' };
+      await expect(register(live)).rejects.toMatchObject(conflict);
+      await expect(remove()).rejects.toMatchObject(conflict);
+      expect(await loadBrowserAssets()).toEqual(disk);
+    }
+  },
+);
+
+it('checks artwork in the same worker turn as the project receiving it', async () => {
+  const db = new VirtualIndexedDb();
+  vi.stubGlobal('indexedDB', db.factory);
+  const call = await startWorker();
+  const { loadBrowserAssets } = await import('./browserAssetStore');
+  const entry = artwork('Rose', 'red');
+  // Two requests waiting on one write may not both validate against an empty registry.
+  const register = () => call('registerCraftAsset', 'pages', entry.id, entry.mime, entry.bytes, false);
+  const [first, second] = await Promise.allSettled([register(), register()]);
+  expect(first.status).toBe('fulfilled');
+  expect(second).toMatchObject({ status: 'rejected', reason: { errorCode: 'asset_exists' } });
+  expect(await loadBrowserAssets()).toMatchObject([entry]);
 });
