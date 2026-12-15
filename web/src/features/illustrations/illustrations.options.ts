@@ -20,11 +20,11 @@ import {
   cropPixelDimensions,
   type ImageDrafts,
   type ImagePreviewLink,
+  type ImageReadoutFlags,
   type ImageSpecValues,
   type ImageStageView,
 } from './illustrationsModel';
 import { IllustrationsCaptionField } from './IllustrationsCaptionField';
-import type { ImageReadoutFlags } from './IllustrationsResolution';
 import type { IllustrationCaptions } from './useIllustrationCaptions';
 import styles from './Illustrations.module.css';
 

@@ -32,6 +32,7 @@ import {
   type CropHandleId,
   cropPixelDimensions,
   type ImagePreviewLink,
+  imageReadoutFlags,
   type ImageSpecValues,
   type ImageStageView,
   type LiveImageMetrics,
@@ -227,12 +228,10 @@ export function IllustrationsStage({
   }
   const shownUrl = previewUrl ?? lastPreviewUrl;
 
-  const isSvg = !item.raster_overflow && item.mime.toLowerCase() === 'image/svg+xml';
+  const { isSvg, isUnreadable, isHidden } = imageReadoutFlags(item);
   const fallback = item.raster_overflow
     ? <TriangleAlert size={18} aria-hidden="true" />
-    : <span>{item.mime || t('images.unreadable')}</span>;
-  const isUnreadable = !isSvg && (item.width_px == null || item.height_px == null);
-  const isHidden = values.placement === 'hidden';
+    : <span>{isUnreadable ? t('images.unreadable') : item.mime}</span>;
   const zoomBounds = bounds.image.zoom;
   const offsetBounds = bounds.image.offset_x;
 

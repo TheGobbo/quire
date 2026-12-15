@@ -16,6 +16,7 @@ import {
   IMAGE_PREVIEW_LINKS,
   type ImagePreviewLink,
   type ImageSpecValues,
+  imageReadoutFlags,
   sectionForImageLink,
 } from './illustrationsModel';
 import type { IllustrationCaptions } from './useIllustrationCaptions';
@@ -77,17 +78,12 @@ function makeSections(
     offsetX: 0,
     offsetY: 0,
   };
-  const isSvg = item.mime === 'image/svg+xml';
   const sections = buildIllustrationsSections({
     item,
     values,
     imageBounds: TEST_CONTRACT_BOUNDS.image,
     layout: imagePreviewLayout(null),
-    flags: {
-      isSvg,
-      isHidden: placement === 'hidden',
-      isUnreadable: !isSvg && (item.width_px == null || item.height_px == null),
-    },
+    flags: imageReadoutFlags({ ...item, placement }),
     cropHitMax: false,
     captions: NO_CAPTIONS,
     t,
@@ -210,7 +206,7 @@ describe('Illustrations options definition contracts', () => {
       values: zoomedValues,
       imageBounds: TEST_CONTRACT_BOUNDS.image,
       layout: imagePreviewLayout(null),
-      flags: { isSvg: false, isHidden: false, isUnreadable: false },
+      flags: imageReadoutFlags(SAMPLE_IMAGE),
       cropHitMax: true,
       effectiveDpi: 187.6,
       captions: NO_CAPTIONS,

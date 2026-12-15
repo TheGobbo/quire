@@ -4,16 +4,13 @@ import { imageWarningHint } from '@/features/panels/inspectorWarnings';
 import { type I18nContextValue, useI18n } from '@/i18n';
 import { previewLinkAttrs, QBadge, type QBadgeTone, QSectionHeading, QSwitch } from '@/ui';
 import { TriangleAlert } from '@/ui/icons';
-import type { ImagePreviewLink, ImageSpecValues, LiveImageMetrics } from './illustrationsModel';
+import type {
+  ImagePreviewLink,
+  ImageReadoutFlags,
+  ImageSpecValues,
+  LiveImageMetrics,
+} from './illustrationsModel';
 import styles from './Illustrations.module.css';
-
-/** Which states leave the image without a meaningful resolution reading. */
-export interface ImageReadoutFlags {
-  isSvg: boolean;
-  isHidden: boolean;
-  isUnreadable: boolean;
-  oversized?: boolean;
-}
 
 export interface ImageDpiBadge {
   tone: QBadgeTone;
@@ -22,7 +19,7 @@ export interface ImageDpiBadge {
 
 /** Badge shown on the phone picker trigger, the phone readout strip, and the resolution block. */
 export function imageDpiBadge(
-  metrics: LiveImageMetrics,
+  metrics: Pick<LiveImageMetrics, 'severity' | 'effectiveDpi'>,
   { isSvg, isHidden, isUnreadable, oversized }: ImageReadoutFlags,
   t: I18nContextValue['t'],
 ): ImageDpiBadge {
@@ -30,7 +27,7 @@ export function imageDpiBadge(
     ? 'neutral'
     : isSvg
       ? 'ok'
-      : metrics.severity === 'critical'
+      : isUnreadable || metrics.severity === 'critical'
         ? 'danger'
         : metrics.severity === 'low'
           ? 'warn'
@@ -212,7 +209,11 @@ export function ResolutionBlock({
   const dpiBadgeTip = imageDpiHint(item, values, metrics, t);
 
   const capDisabled = isPlate || isSvg || isHidden || isUnreadable;
-  const capReason = isPlate ? t('images.capInlineOnly') : isSvg ? t('images.vector') : null;
+  const capReason = isSvg
+    ? t('images.vector')
+    : isPlate && capDpi !== null
+      ? t('images.capInlineOnly', { dpi: capDpi })
+      : null;
 
   return (
     <div className={styles.resolutionBlock} {...previewLinkAttrs<ImagePreviewLink>('cap')}>
