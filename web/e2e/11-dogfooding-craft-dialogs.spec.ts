@@ -1171,6 +1171,58 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
     await imgDialog.getByRole('button', { name: 'Close' }).click();
     await expect(imgDialog).toBeHidden();
   });
+  test('tips clear footers, dismiss buttons and nearby previews even in short dialogs', async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem('quire.locale', 'de'));
+    await openStudio(page, { width: 390, height: 780 });
+    await importEpubFromWelcome(page, 'canterville-ghost.epub', TUTORIAL_EPUB);
+    const id = (name: string) => page.getByTestId(name);
+    await expect(id('preview-svg-page-1')).toBeVisible();
+
+    const expectClear = async (control: string) => {
+      await id(control).hover();
+      const tip = id('hover-tooltip');
+      await expect(tip).toBeVisible();
+      await expect(tip).toHaveText((await id(control).getAttribute('data-q-tip'))!);
+      const collisions = await tip.evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        const hits: string[] = [];
+        if (r.left < 0 || r.right > innerWidth || r.top < 0 || r.bottom > innerHeight) hits.push('viewport');
+        for (const marker of ['data-q-dialog-footer', 'data-q-dialog-dismiss', 'data-agent-watch']) {
+          for (const node of document.querySelectorAll(`[${marker}]`)) {
+            const box = node.getBoundingClientRect();
+            if (
+              Math.max(r.left, box.left) < Math.min(r.right, box.right) &&
+              Math.max(r.top, box.top) < Math.min(r.bottom, box.bottom)
+            ) {
+              hits.push(marker);
+            }
+          }
+        }
+        return hits;
+      });
+      expect(collisions, control).toEqual([]);
+    };
+
+    await id('ribbon-tab-edit').click();
+    await id('ribbon-book-pages').click();
+    await expectClear('book-pages-show-in-spread');
+    await id('book-pages-close').click();
+    await expect(id('hover-tooltip')).toBeHidden();
+
+    await id('ribbon-tab-edit').click();
+    await id('ribbon-open-images').click();
+    await expectClear('image-toggle-original');
+    await expectClear('image-width-note');
+    await page.keyboard.press('Escape');
+    await expect(id('images-dialog')).toBeHidden();
+    await expect(id('hover-tooltip')).toBeHidden();
+
+    await page.setViewportSize({ width: 390, height: 300 });
+    await id('ribbon-tab-typeset').click();
+    await id('btn-more-typeset-options').click();
+    await expectClear('book-options-preview-fidelity');
+  });
+
   test('hover tips show beside lists that sit in the layout and stay off while a menu floats open', async ({
     page,
   }) => {
