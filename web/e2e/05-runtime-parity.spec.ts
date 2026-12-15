@@ -112,7 +112,9 @@ test.describe('Dual-Runtime Parity (Browser WASM vs Local Native)', () => {
     // Each upload carries its own 16-character family, so its row in the font list is found by it.
     const run = Date.now().toString(36).slice(-2);
     const family = (i: number) => `Name Parity ${run}${String(i).padStart(2, '0')}`;
+    const similar = ['A', 'B'].map((suffix) => `${'W'.repeat(60)}${suffix}.ttf`);
     const stored: Array<{ upload: string; family: string; name: string; zip?: boolean }> = [
+      ...similar.map((name) => ({ upload: name, name })),
       { upload: 'My:Font v1.ttf', name: 'MyFont_v1.ttf' },
       { upload: 'NoExtension', name: 'NoExtension.ttf' },
       { upload: `${'L'.repeat(150)}.ttf`, name: `${'L'.repeat(76)}.ttf` },
@@ -148,6 +150,18 @@ test.describe('Dual-Runtime Parity (Browser WASM vs Local Native)', () => {
         assetsDialog.getByTestId(`assets-font-${c.family}`).locator('[data-q-tip]'),
       ).toHaveAttribute('data-q-tip', c.name, { timeout: 15_000 });
     }
+
+    // The suffix may be the only way to distinguish the files being replaced.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await fontInput.setInputFiles(similar.map((name, i) => ({
+      name, mimeType: 'font/ttf', buffer: buildRenamedTestFontTtf(family(i)),
+    })));
+    const confirm = page.getByTestId('assets-overwrite-confirm');
+    const names = confirm.locator('p').filter({ hasText: similar[0] });
+    await expect(names).toContainText(similar[1]);
+    expect(await names.evaluate((p) => p.scrollWidth <= p.clientWidth)).toBe(true);
+    await page.keyboard.press('Escape');
+    await expect(confirm).toBeHidden();
 
     const studio = page.locator('[data-quire-studio]');
     for (const c of refused) {

@@ -594,7 +594,7 @@ export function AssetsDialog() {
   };
 
   const removalMessage = ({ name: id, category, removed, usages, assetIds }: PendingRemoveConfirm) => {
-    const lead = (text: string) => <p className={styles.preflightLead} style={{ overflowWrap: 'anywhere' }}>{text}</p>;
+    const lead = (text: string) => <p className={styles.preflightLead}>{text}</p>;
     if (removed) return lead(t('assets.unlinkIncomplete', { id }));
     if (category !== 'fonts') return lead(t('assets.removeInUseBody', { id, usages: usages.join(', ') }));
     const files = assetIds.join(', ');

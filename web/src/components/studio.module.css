@@ -1459,6 +1459,7 @@
 /* Preflight & Assets */
 .preflightLead {
   margin: 0;
+  overflow-wrap: anywhere;
   font-size: var(--q-text-sm);
   line-height: 1.45;
   color: var(--q-ink-secondary);
