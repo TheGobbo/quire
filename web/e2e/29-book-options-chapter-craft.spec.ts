@@ -43,9 +43,9 @@ test.describe('Book Options chapter craft', () => {
     await importEpubFromWelcome(page, 'chapter-craft.epub', CRAFT_EPUB, 'Chapter Craft');
     await page.getByTestId('ribbon-tab-typeset').click();
     await page.getByTestId('btn-more-typeset-options').click();
-    for (const [section, field, next, valid] of [
-      ['openings', 'input-scene-break-glyph', 'pages', '* * *'],
-      ['pages', 'input-toc-title', 'heads', 'Chapters'],
+    for (const [section, field, next, valid, reason] of [
+      ['openings', 'input-scene-break-glyph', 'pages', '* * *', 'scene-break-glyph-error'],
+      ['pages', 'input-toc-title', 'heads', 'Chapters', 'toc-title-error'],
     ] as const) {
       await openOptionsSection(page, section);
       if (section === 'pages') await page.getByTestId('switch-toc-enabled').click();
@@ -56,6 +56,9 @@ test.describe('Book Options chapter craft', () => {
       await expect(input).toHaveAttribute('aria-invalid', 'true');
       await expect(input).toBeFocused();
       await expect(input).toBeInViewport({ ratio: 1 });
+      const message = await page.getByTestId(reason).innerText();
+      expect(message).toContain(await input.getAttribute('aria-label'));
+      await expect(page.getByTestId('toast-stack')).toContainText(message);
       await page.getByTestId('book-options-close').click();
       await expect(input).toBeFocused();
       await expect(input).toHaveValue(draft);
@@ -67,6 +70,32 @@ test.describe('Book Options chapter craft', () => {
     }
     await page.getByTestId('book-options-close').click();
     await expect(page.getByTestId('typeset-craft-dialog')).toBeHidden();
+  });
+
+  test('Book Pages returns each rejection to the field that caused it and keeps sibling drafts', async ({ page }) => {
+    await openStudio(page);
+    await importEpubFromWelcome(page, 'chapter-craft.epub', CRAFT_EPUB, 'Chapter Craft');
+    const id = (name: string) => page.getByTestId(name);
+    await id('ribbon-tab-edit').click();
+    await id('ribbon-book-pages').click();
+    const reason = id('page-design-text-reason');
+    const controls = ['title', 'subtitle', 'author'].map((key) => id(`page-design-${key}-input`));
+    const draft = 'A'.repeat(512);
+    for (const input of controls) await input.fill(draft);
+    for (const input of controls) {
+      await id('book-pages-close').click();
+      await expect(input).toBeFocused();
+      await expect(input).toHaveAttribute('aria-invalid', 'true');
+      await expect(input).toHaveValue(draft);
+      await expect(reason).toContainText((await input.getAttribute('aria-label'))!);
+      await expect(id('toast-stack')).toContainText(await reason.innerText());
+      await input.fill('Alder');
+    }
+    await id('book-pages-close').click();
+    await expect(id('page-design-dialog')).toBeHidden();
+    await id('ribbon-book-pages').click();
+    for (const input of controls) await expect(input).toHaveValue('Alder');
+    await id('book-pages-close').click();
   });
 
   test('Book Pages marks partial title previews until the text fits on one page', async ({ page }) => {

@@ -3,9 +3,9 @@ import type { PendingTypography } from './types';
 
 type Intent = PendingTypography['intents'][number];
 
-export function settleTypography(entry: PendingTypography, ok: boolean) {
+export function settleTypography(entry: PendingTypography, ok: boolean, message?: string, field?: string) {
   for (const intent of entry.intents) {
-    for (const resolve of intent.resolvers) resolve(ok);
+    for (const resolve of intent.resolvers) resolve(ok, message, field);
   }
 }
 

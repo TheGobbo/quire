@@ -80,7 +80,7 @@ export interface BookPagesOptionsContext {
   savedPageAssets: readonly string[];
   bounds: ContractBounds;
   textDrafts: BookPagesTextDrafts;
-  textError: string | null;
+  textError: { field: BookPagesFocusField; message: string } | null;
   onRegisterInput: (field: BookPagesFocusField, el: HTMLInputElement | HTMLTextAreaElement | null) => void;
   currentAssetId: string | null;
   currentFraming: PageArtworkFraming;
@@ -190,7 +190,7 @@ export function buildBookPagesSections(ctx: BookPagesOptionsContext): readonly B
 
   let textReason: string | null = null;
   if (textError) {
-    textReason = textError;
+    textReason = textError.message;
   } else if (activeTarget.kind === 'title_page' && hasArtwork) {
     textReason = t('pageDesign.reasonTitleHidden');
   } else if (activeTarget.kind === 'divider_page' && hasArtwork) {
@@ -247,6 +247,7 @@ export function buildBookPagesSections(ctx: BookPagesOptionsContext): readonly B
   const textField = (field: BookPagesFocusField) => ({
     inputRef: (el: HTMLInputElement | HTMLTextAreaElement | null) => onRegisterInput(field, el),
     value: textDrafts[field],
+    invalid: textError?.field === field,
     onChange: (value: string) => onTextChange(field, value),
     // Leaving a refused draft to correct another field must not resubmit it.
     onBlur: textError ? undefined : () => void onCommitText(),
@@ -271,7 +272,6 @@ export function buildBookPagesSections(ctx: BookPagesOptionsContext): readonly B
             ariaLabel: t('pageDesign.bookTitle'),
             title: t('pageDesign.bookTitleTip'),
             ...textField('title'),
-            invalid: textError !== null && !textDrafts.title.trim(),
             testId: 'page-design-title-input',
             onEnter: () => void onCommitText(),
           }),
@@ -313,17 +313,16 @@ export function buildBookPagesSections(ctx: BookPagesOptionsContext): readonly B
       // Divider page heading
       {
         id: 'dividerTitle',
-        label: t('pageDesign.dividerTitle'),
+        label: t('structure.nodeTitle'),
         title: t('pageDesign.dividerTitleTip'),
         wide: true,
         control: 'custom',
         show: (v) => v.targetKind === 'divider_page',
         render: () =>
           createElement(QInput, {
-            ariaLabel: t('pageDesign.dividerTitle'),
+            ariaLabel: t('structure.nodeTitle'),
             title: t('pageDesign.dividerTitleTip'),
             ...textField('dividerTitle'),
-            invalid: textError !== null && !textDrafts.dividerTitle.trim(),
             testId: 'page-design-divider-input',
             onEnter: () => void onCommitText(),
           }),
@@ -400,7 +399,6 @@ export function buildBookPagesSections(ctx: BookPagesOptionsContext): readonly B
             ariaLabel: t('pageDesign.name'),
             title: t('pageDesign.nameTip'),
             ...textField('addedName'),
-            invalid: textError !== null && !textDrafts.addedName.trim(),
             testId: 'page-design-added-name',
             onEnter: () => void onCommitText(),
           }),

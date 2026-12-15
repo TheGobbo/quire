@@ -635,6 +635,83 @@ fn legacy_code_font_family_reads_as_monospace_font() {
 }
 
 #[test]
+fn section_title_limits_survive_grouping_and_renaming() {
+    use quire_core::error::RangeUnit;
+    use quire_core::policy::MAX_TITLE_CHARS;
+
+    let mut session = common::make_session(make_flat_work(2, 20), false).unwrap();
+    let version = session.state_version();
+    let title = "𐐀".repeat(MAX_TITLE_CHARS + 1);
+    for error in [
+        session
+            .update_node(NodeId(1), Some(title.clone()), None, None)
+            .unwrap_err(),
+        session
+            .group_literary(NodeKind::Part, title, &[NodeId(1)])
+            .unwrap_err(),
+    ] {
+        let range = error.to_structured().range.unwrap();
+        assert_eq!(range.field, "title");
+        assert_eq!(range.unit, Some(RangeUnit::Characters));
+        assert_eq!(range.max, MAX_TITLE_CHARS as f64);
+        assert_eq!(range.got, (MAX_TITLE_CHARS + 1) as f64);
+    }
+    assert_eq!(session.state_version(), version);
+}
+
+#[test]
+fn title_page_fields_report_the_same_character_bounds_on_preview_and_apply() {
+    use quire_core::error::{RangeUnit, RangeViolation};
+    use quire_core::model::bounds::{MAX_PAGE_SUBTITLE_CHARS, MAX_PAGE_TITLE_CHARS};
+
+    let mut session = common::make_session(make_flat_work(1, 20), false).unwrap();
+    for (field, min, max) in [
+        ("volume title", 1, MAX_PAGE_TITLE_CHARS),
+        ("volume subtitle", 0, MAX_PAGE_SUBTITLE_CHARS),
+        ("volume author_line", 0, MAX_PAGE_TITLE_CHARS),
+    ] {
+        let patch = |text| {
+            let mut patch = TypographyPatch::default();
+            match field {
+                "volume title" => patch.title = Some(text),
+                "volume subtitle" => patch.subtitle = Some(Some(text)),
+                _ => patch.author_line = Some(Some(text)),
+            }
+            patch
+        };
+        let valid = "𐐀".repeat(max);
+        session
+            .set_typography(1, patch(format!(" {valid} ")))
+            .unwrap();
+        let version = session.state_version();
+        let over = patch(format!("{valid}A"));
+        for error in [
+            session
+                .preview_typography_impact(1, over.clone(), None)
+                .unwrap_err(),
+            session.set_typography(1, over).unwrap_err(),
+        ] {
+            assert_eq!(
+                error.to_structured().range,
+                Some(RangeViolation {
+                    field: field.into(),
+                    min: min as f64,
+                    max: max as f64,
+                    got: (max + 1) as f64,
+                    unit: Some(RangeUnit::Characters),
+                })
+            );
+        }
+        assert!(
+            session
+                .set_typography(1, patch("two\nlines".into()))
+                .is_err()
+        );
+        assert_eq!(session.state_version(), version);
+    }
+}
+
+#[test]
 fn optional_layout_fonts_share_patch_validation_and_reference_contracts() {
     use quire_core::model::LayoutSpec;
     type LayoutField = fn(&mut LayoutSpec) -> &mut Option<String>;

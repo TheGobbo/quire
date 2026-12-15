@@ -617,6 +617,32 @@ describe('createStudioStore (layout, compile & dialog handoffs)', () => {
     handle.dispose();
   });
 
+  it('returns the reason for each refused field even when a later edit clears the global error', async () => {
+    const { state, handle } = await openTypographyQueue((patch) => {
+      const field = patch.scene_break_glyph ? 'scene_break_glyph' : patch.toc?.title ? 'toc.title' : null;
+      if (field) throw new QuireError('Reworded refusal', 'invalid_input', {
+        range: { field, unit: 'characters', min: 0, max: 7, got: 8 },
+      });
+      return false;
+    });
+    try {
+      const patches: TypographyPatch[] = [
+        { indent_em: 1 }, { scene_break_glyph: 'too long' }, { running_headers: false },
+        { toc: { title: 'too long' } }, { indent_em: 2 },
+      ];
+      const reasons = patches.map(() => vi.fn());
+      const results = await Promise.all(patches.map((patch, i) =>
+        state().updateTypography(patch, false, { onInvalid: reasons[i] })));
+      expect(results).toEqual([true, false, true, false, true]);
+      expect(reasons.map((reason) => reason.mock.calls.length)).toEqual([0, 1, 0, 1, 0]);
+      expect(reasons[1]).toHaveBeenCalledWith(expect.stringContaining('Scene break'), 'scene_break_glyph');
+      expect(reasons[3]).toHaveBeenCalledWith(expect.stringContaining('TOC Heading'), 'toc.title');
+      expect(state().lastError).toBeNull();
+    } finally {
+      handle.dispose();
+    }
+  });
+
   it.each(['first', 'last', 'between'] as const)(
     'keeps independent typography edits when the refused input comes %s',
     async (order) => {

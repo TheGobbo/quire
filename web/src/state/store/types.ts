@@ -266,6 +266,8 @@ export interface BookEditGuard {
   onInterrupted?: () => string;
 }
 
+export type FieldRefusal = (message: string, field?: string) => void;
+
 export interface PendingTypography {
   guard?: BookEditGuard;
   gen: number;
@@ -276,7 +278,7 @@ export interface PendingTypography {
   /** Settings shown before this queue entry's first optimistic apply (rollback fallback). */
   snapshot: VolumeSettingsView | null;
   /** Only independent calls can be separated after an atomic validation refusal. */
-  intents: Array<{ patch: TypographyPatch; resolvers: Array<(ok: boolean) => void> }>;
+  intents: Array<{ patch: TypographyPatch; resolvers: Array<(ok: boolean, message?: string, field?: string) => void> }>;
 }
 
 export interface PendingImposition {
@@ -729,7 +731,7 @@ export interface StudioActions {
   updateTypography: (
     patch: TypographyPatch,
     autoPreview?: boolean,
-    opts?: { recompileIfCompiled?: boolean; volumeId?: number; guard?: BookEditGuard },
+    opts?: { recompileIfCompiled?: boolean; volumeId?: number; guard?: BookEditGuard; onInvalid?: FieldRefusal },
   ) => Promise<boolean>;
   stageImposition: (patch: ImpositionPatch) => void;
   updateImposition: (patch: ImpositionPatch, onInvalid?: (message: string) => void) => Promise<boolean>;
@@ -777,6 +779,7 @@ export interface StudioActions {
     title?: string,
     kind?: NodeKind,
     excluded?: boolean,
+    onInvalid?: FieldRefusal,
   ) => Promise<boolean>;
   /** Appends a leaf chapter to its preceding leaf sibling and selects the result. */
   mergeNodeWithPrevious: (nodeId: number) => Promise<boolean>;

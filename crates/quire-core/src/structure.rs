@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 
 use crate::diagnostics::{BookDiagnostics, SpecialPageKind, StructuredWarning};
+use crate::edit::EditError;
 use crate::error::SpecError;
 use crate::impose::{SignaturePlan, plan_signatures_for_document};
 use crate::model::{
@@ -253,15 +254,30 @@ pub fn group_literary_nodes(
     title: String,
     member_ids: &[NodeId],
 ) -> Result<NodeId, String> {
+    group_literary_nodes_with_detail(work, kind, title, member_ids).map_err(EditError::into_message)
+}
+
+pub(crate) fn group_literary_nodes_with_detail(
+    work: &mut Work,
+    kind: NodeKind,
+    title: String,
+    member_ids: &[NodeId],
+) -> Result<NodeId, EditError> {
     if !matches!(kind, NodeKind::Part | NodeKind::Volume | NodeKind::Book) {
-        return Err("container kind must be part, volume, or book".into());
+        return Err(EditError::InvalidInput(
+            "container kind must be part, volume, or book".into(),
+        ));
     }
     if title.trim().is_empty() {
-        return Err("container title must not be empty".into());
+        return Err(EditError::InvalidInput(
+            "container title must not be empty".into(),
+        ));
     }
     validate_text_field(&title, "title", MAX_TITLE_CHARS)?;
     if member_ids.is_empty() {
-        return Err("member_ids must not be empty".into());
+        return Err(EditError::InvalidInput(
+            "member_ids must not be empty".into(),
+        ));
     }
 
     let new_id = {
@@ -269,10 +285,10 @@ pub fn group_literary_nodes(
         let mut unique_check = HashSet::with_capacity(member_ids.len());
         for &id in member_ids {
             if !unique_check.insert(id) {
-                return Err(format!("duplicate node_id {} in member_ids", id.0));
+                return Err(format!("duplicate node_id {} in member_ids", id.0).into());
             }
             if !node_map.contains_key(&id) {
-                return Err(format!("unknown node_id {}", id.0));
+                return Err(format!("unknown node_id {}", id.0).into());
             }
         }
         let live_max = node_map.keys().map(|id| id.0).max().unwrap_or(0);
@@ -281,7 +297,7 @@ pub fn group_literary_nodes(
             .unwrap_or(0)
             .max(live_max.saturating_add(1));
         if candidate == u32::MAX || node_map.contains_key(&NodeId(candidate)) {
-            return Err("node ID space exhausted".into());
+            return Err(EditError::InvalidInput("node ID space exhausted".into()));
         }
         NodeId(candidate)
     };
@@ -366,7 +382,9 @@ pub fn group_literary_nodes(
 
     let grouped = try_group_in(&mut work.tree, 0, kind, &mut title_opt, new_id, &unique)?;
     if !grouped {
-        return Err("member_ids must all share the same parent container".into());
+        return Err(EditError::InvalidInput(
+            "member_ids must all share the same parent container".into(),
+        ));
     }
     work.next_node_id = Some(new_id.0.saturating_add(1));
     Ok(new_id)
@@ -436,9 +454,20 @@ pub fn update_node_metadata(
     title: Option<String>,
     kind: Option<NodeKind>,
 ) -> Result<bool, String> {
+    update_node_metadata_with_detail(work, node_id, title, kind).map_err(EditError::into_message)
+}
+
+pub(crate) fn update_node_metadata_with_detail(
+    work: &mut Work,
+    node_id: NodeId,
+    title: Option<String>,
+    kind: Option<NodeKind>,
+) -> Result<bool, EditError> {
     if let Some(ref t) = title {
         if t.trim().is_empty() {
-            return Err("node title must not be empty".into());
+            return Err(EditError::InvalidInput(
+                "node title must not be empty".into(),
+            ));
         }
         validate_text_field(t, "title", MAX_TITLE_CHARS)?;
     }
@@ -453,7 +482,7 @@ pub fn update_node_metadata(
             "cannot change node {} to non-container kind while it has {} child node(s); ungroup it first",
             node_id.0,
             node.children.len()
-        ));
+        ).into());
     }
     let mut changed = false;
     if let Some(t) = title

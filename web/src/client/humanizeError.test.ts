@@ -189,7 +189,7 @@ describe('humanizeError', () => {
       range({ field: 'volume title', min: 1, max: 300, unit: 'characters', got: 301 }),
       (t) =>
         t('errors.valueBetween', {
-          field: t('errors.field.volumeTitle'),
+          field: t('pageDesign.bookTitle'),
           min: '1',
           max: `300 ${t('errors.field.characters')}`,
         }),
@@ -208,6 +208,34 @@ describe('humanizeError', () => {
         max: '20',
       });
     });
+  });
+
+  it('names each text control and gives the maximum without a redundant zero, including indexed pages', () => {
+    const labels: Record<string, MessageKey> = {
+      'toc.title': 'typeset.tocTitle',
+      'scene_break_glyph': 'typeset.sceneBreak',
+      'chapter_label_text': 'bookOpt.labelText',
+      'volume subtitle': 'pageDesign.subtitle',
+      'volume author_line': 'pageDesign.authorLine',
+      end_page_title: 'pageDesign.endTitle',
+      end_page_subtitle: 'pageDesign.endSubtitle',
+      'added_pages[0].name': 'pageDesign.name',
+      'added_pages[11].source': 'pageDesign.source',
+      'added_pages[2].text': 'pageDesign.tabText',
+      name: 'preset.exportNameLabel',
+      description: 'preset.exportDescLabel',
+      title: 'structure.nodeTitle',
+      'split.subtitle_pattern': 'structure.subtitlePattern',
+      'split.author_line': 'structure.volumeAuthor',
+    };
+    for (const [path, key] of Object.entries(labels)) {
+      for (const field of [path, 'patch.' + path]) {
+        const error = new QuireError('Technical detail', 'invalid_input', {
+          range: { field, unit: 'characters', min: 0, max: 127, got: 132 },
+        });
+        expectLocalized(error, (t) => t('errors.maxCharacters', { field: t(key), max: 127 }));
+      }
+    }
   });
 
   it('labels every numeric layout field the core range-checks in all five locales', () => {

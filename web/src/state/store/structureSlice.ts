@@ -1,4 +1,4 @@
-import { formatBookChanges } from '@/client/humanizeError';
+import { formatBookChanges, humanizeError } from '@/client/humanizeError';
 import {
   QuireError,
   type NodeKind,
@@ -364,6 +364,7 @@ export function createStructureSlice(
       title?: string,
       kind?: NodeKind,
       excluded?: boolean,
+      onInvalid?: Parameters<StudioActions['updateNode']>[4],
     ): Promise<boolean> => {
       // An exclusion change shares setNodeExcluded's re-entry guard and its toast wording.
       const togglesExclusion = excluded !== undefined;
@@ -374,7 +375,14 @@ export function createStructureSlice(
       const ok = await h.whileBooksChange(() => h.withStructuralLock(() =>
         h.runAction(async (client) => {
           const gen = get().projectGen;
-          await h.writeBook(client, () => client.updateNode(nodeId, title, kind, excluded));
+          try {
+            await h.writeBook(client, () => client.updateNode(nodeId, title, kind, excluded));
+          } catch (error) {
+            if (gen === get().projectGen && error instanceof QuireError && error.code === 'invalid_input') {
+              onInvalid?.(humanizeError(error, deps.i18n.t).message, error.detail.range?.field);
+            }
+            throw error;
+          }
           if (gen !== get().projectGen) return false;
           const refreshed = await internals.refreshStructureAndSettings(undefined, undefined, {
             changedChapters: [nodeId],
