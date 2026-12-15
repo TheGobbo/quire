@@ -151,6 +151,10 @@ pub struct BookDiagnostics {
     pub widows_and_orphans: Vec<WidowOrphanIssue>,
     /// Illustrations and layout artwork with low or critical effective print DPI (< 200 DPI).
     pub image_warnings: Vec<ImageDiagnostic>,
+    /// Printed pages of chapter figures, keyed by ImageSpec occurrence rather than shared asset.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
+    pub image_pages: BTreeMap<String, usize>,
     pub signature_plan: SignaturePlan,
     /// If present, the final signature of `signature_plan` carries only 1..=4 placed pages.
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
@@ -290,6 +294,7 @@ pub fn analyze_document(
     let mut chapter_start_pages = std::collections::HashSet::new();
     let mut special_pages: Vec<SpecialPageMarker> = Vec::new();
     let mut image_first_page: HashMap<AssetId, usize> = HashMap::new();
+    let mut image_pages = BTreeMap::new();
 
     for content in &markers {
         let Some(meta) = content.to_packed::<MetadataElem>() else {
@@ -381,6 +386,11 @@ pub fn analyze_document(
                 });
             }
             Some("image") => {
+                if let Ok(Value::Str(key)) = dict.get("occurrence") {
+                    image_pages
+                        .entry(key.as_str().to_string())
+                        .or_insert(pos.page.get());
+                }
                 if let Some(asset) = dict.get("asset").ok().and_then(|v| match v {
                     Value::Str(s) => Some(AssetId(s.as_str().to_string())),
                     _ => None,
@@ -585,7 +595,7 @@ pub fn analyze_document(
                 diag.used_in_node_ids = node_ids;
             }
             diag.export_name = export_names.get(&diag.asset_id).cloned();
-            diag.page = image_first_page.get(&diag.asset_id).copied();
+            diag.locate_illustration(&image_pages);
             Some(diag)
         })
         .chain(
@@ -674,6 +684,7 @@ pub fn analyze_document(
         short_trailing_pages,
         widows_and_orphans,
         image_warnings,
+        image_pages,
         signature_plan,
         signature_overflow_pages,
         warnings,
@@ -717,6 +728,7 @@ pub fn analyze_pdf_document(
         short_trailing_pages: Vec::new(),
         widows_and_orphans: Vec::new(),
         image_warnings: Vec::new(),
+        image_pages: BTreeMap::new(),
         signature_plan,
         signature_overflow_pages,
         warnings,
@@ -1862,6 +1874,7 @@ mod tests {
             short_trailing_pages: Vec::new(),
             widows_and_orphans: Vec::new(),
             image_warnings: Vec::new(),
+            image_pages: BTreeMap::new(),
             signature_plan: plan.clone(),
             signature_overflow_pages: compute_signature_overflow_pages(&plan),
             warnings: Vec::new(),

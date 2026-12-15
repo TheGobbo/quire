@@ -20,10 +20,14 @@ use crate::model::bounds::{
     CHAPTER_HEADING_ORNAMENT_HEIGHT_MAX_MM, CHAPTER_HEADING_ORNAMENT_HEIGHT_MIN_MM,
 };
 use crate::model::{
-    AddedPagePosition, Asset, AssetId, AssetStore, Block, Caption, DropCapStyle, ImageAlignment,
+    AddedPagePosition, Asset, AssetId, AssetStore, Block, DropCapStyle, ImageAlignment,
     ImagePlacement, ImageRotation, ImageSpec, LayoutSpec, LiteraryNode, NodeId, PageArtworkFit,
     PageArtworkFraming, PhysicalBook, Work, image_source_caption,
 };
+
+mod illustration;
+pub(crate) use illustration::inspect_image_with_occurrences_for_volume;
+pub use illustration::{inspect_image, inspect_image_with_caption, inspect_image_with_occurrences};
 
 const MM_PER_INCH: f64 = 25.4;
 
@@ -120,7 +124,7 @@ pub enum ImageRole {
 }
 
 /// One figure occurrence of a book illustration, carrying its own source/override caption.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 pub struct ImageOccurrenceCaption {
     /// Stable key matching `ImageSpec::occurrence_caption_overrides` (`"{node_id}:{block_index}"`,
@@ -138,6 +142,13 @@ pub struct ImageOccurrenceCaption {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub effective_caption: Option<String>,
+    /// A caption can change the printed size of one use of a shared image.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub effective_dpi: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub severity: Option<DpiSeverity>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -157,12 +168,20 @@ pub struct ImageDiagnostic {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
     pub used_in_node_ids: Vec<NodeId>,
+    /// The in-volume occurrence used for the DPI, page and geometry below.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub occurrence_key: Option<String>,
     /// Every figure occurrence of this illustration in reading order with its own caption.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
     pub occurrences: Vec<ImageOccurrenceCaption>,
     pub asset_id: AssetId,
     pub mime: String,
+    /// A failed decode stays visible in the gallery even when the image is hidden from print.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
+    pub unreadable: bool,
     pub size_bytes: usize,
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub width_px: Option<u32>,
@@ -209,7 +228,7 @@ pub struct ImageDiagnostic {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub export_name: Option<String>,
-    /// First 1-based page where this image prints, populated in compiled diagnostics.
+    /// One-based page of the lowest-resolution use, or the first use for equal resolutions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub page: Option<usize>,
@@ -711,7 +730,7 @@ pub fn compute_image_limits(
 ) -> ImageLimits {
     let body_w_mm = body_width_mm(layout);
     let body_h_mm = body_height_mm(layout);
-    let has_caption = resolved_caption.is_some();
+    let has_caption = resolved_caption.is_some_and(|c| !c.trim().is_empty());
     let thresholds = [
         (DPI_OK_THRESHOLD, DpiSeverity::Low, false),
         (DPI_LOW_THRESHOLD, DpiSeverity::Critical, true),
@@ -1293,222 +1312,6 @@ pub fn validate_image_bytes(mime: &str, bytes: &[u8]) -> Result<Option<(u32, u32
     validate_image_intrinsic_dims(mime, bytes).map(ImageIntrinsicDims::raster_px)
 }
 
-/// Inspects an image asset's pixel dimensions and computes its effective print DPI
-/// at the configured placement and trim geometry.
-pub fn inspect_image(
-    asset_id: &AssetId,
-    asset: &Asset,
-    spec: &ImageSpec,
-    layout: &LayoutSpec,
-) -> ImageDiagnostic {
-    inspect_image_with_caption(asset_id, asset, spec, layout, None)
-}
-
-/// Inspects an image asset, reducing the height budget identically to `typeset` when a caption prints.
-pub fn inspect_image_with_caption(
-    asset_id: &AssetId,
-    asset: &Asset,
-    spec: &ImageSpec,
-    layout: &LayoutSpec,
-    source_caption: Option<String>,
-) -> ImageDiagnostic {
-    inspect_image_with_occurrences(asset_id, asset, spec, layout, source_caption, Vec::new())
-}
-
-/// Inspects an image asset with its per-figure occurrences attached.
-pub fn inspect_image_with_occurrences(
-    asset_id: &AssetId,
-    asset: &Asset,
-    spec: &ImageSpec,
-    layout: &LayoutSpec,
-    source_caption: Option<String>,
-    occurrences: Vec<ImageOccurrenceCaption>,
-) -> ImageDiagnostic {
-    inspect_image_with_occurrences_for_volume(
-        asset_id,
-        asset,
-        spec,
-        layout,
-        source_caption,
-        occurrences,
-        None,
-    )
-}
-
-/// Inspects an image asset with its per-figure occurrences attached, scoping `has_caption` /
-/// height-budget calculation to the target volume's included nodes when `volume_node_order` is
-/// supplied so `inspect_images(volume)` agrees with `analyze_document` in multi-volume books.
-pub(crate) fn inspect_image_with_occurrences_for_volume(
-    asset_id: &AssetId,
-    asset: &Asset,
-    spec: &ImageSpec,
-    layout: &LayoutSpec,
-    source_caption: Option<String>,
-    occurrences: Vec<ImageOccurrenceCaption>,
-    volume_node_order: Option<&std::collections::HashMap<NodeId, usize>>,
-) -> ImageDiagnostic {
-    let scoped_occ = match volume_node_order {
-        Some(vol_order) => occurrences
-            .iter()
-            .filter(|o| vol_order.contains_key(&o.node_id))
-            .min_by_key(|o| vol_order[&o.node_id])
-            .or_else(|| occurrences.first()),
-        None => occurrences.first(),
-    };
-    let resolved_caption = if let Some(occ) = scoped_occ {
-        occ.effective_caption.clone()
-    } else {
-        spec.resolve_caption(source_caption.as_deref().map(Caption::Text))
-            .map(|c| c.plain_text())
-    };
-    let has_caption = resolved_caption.is_some();
-    let base = ImageDiagnostic {
-        role: ImageRole::Illustration,
-        node_id: None,
-        added_page_id: None,
-        used_in_node_ids: Vec::new(),
-        occurrences,
-        asset_id: asset_id.clone(),
-        mime: asset.mime.clone(),
-        size_bytes: asset.bytes.len(),
-        width_px: None,
-        height_px: None,
-        placement: spec.placement,
-        grayscale: spec.grayscale,
-        contrast: spec.contrast,
-        brightness: spec.brightness,
-        width_percent: spec.width_percent,
-        cap_to_natural_size: spec.cap_to_natural_size,
-        rotation: spec.rotation,
-        alignment: spec.alignment,
-        plate_fit: spec.plate_fit,
-        zoom: spec.zoom,
-        offset_x: spec.offset_x,
-        offset_y: spec.offset_y,
-        caption_override: spec.caption_override.clone(),
-        source_caption,
-        effective_dpi: None,
-        effective_width_percent: None,
-        severity: DpiSeverity::Ok,
-        raster_overflow: None,
-        note: None,
-        export_name: None,
-        page: None,
-        limits: None,
-        warnings: Vec::new(),
-        structured_warnings: Vec::new(),
-    };
-
-    let (w_px, h_px) = match decode_or_finish(asset, &base, "replace or set placement to 'hidden'")
-    {
-        Ok(dims) => dims,
-        Err(mut finished) => {
-            finished.limits = Some(compute_image_limits(
-                None,
-                spec,
-                layout,
-                resolved_caption.as_deref(),
-            ));
-            return *finished;
-        }
-    };
-    let limits = Some(compute_image_limits(
-        Some((w_px, h_px)),
-        spec,
-        layout,
-        resolved_caption.as_deref(),
-    ));
-    let base = ImageDiagnostic {
-        width_px: Some(w_px),
-        height_px: Some(h_px),
-        limits,
-        ..base
-    };
-
-    let (rot_w, rot_h) = spec.rotation.rotated_dims_u32(w_px, h_px);
-    let body_w_mm = body_width_mm(layout);
-    let body_h_mm = body_height_mm(layout);
-    let mut height_clamped_note: Option<String> = None;
-    let mut effective_width_percent = None;
-    let (target_w_mm, target_h_mm) = match spec.placement {
-        ImagePlacement::Hidden => {
-            return ImageDiagnostic {
-                note: Some("hidden from print".into()),
-                ..base
-            };
-        }
-        ImagePlacement::Inline => {
-            let requested_w = effective_inline_width_mm(Some(rot_w), body_w_mm, spec);
-            let (actual_w, actual_h) = effective_inline_box_mm(
-                Some(w_px),
-                Some(h_px),
-                body_w_mm,
-                body_h_mm,
-                spec,
-                has_caption,
-            );
-            if actual_w + 0.5 < requested_w {
-                height_clamped_note = Some(format!(
-                    "effective width clamped from {requested_w:.1} mm to {actual_w:.1} mm to fit page height budget"
-                ));
-            }
-            effective_width_percent =
-                Some((((actual_w / body_w_mm) * 1000.0).round() / 10.0).clamp(0.0, 100.0));
-            let eff_zoom = spec.zoom.clamp(1.0, 3.0);
-            (
-                actual_w * eff_zoom,
-                actual_h.unwrap_or(body_h_mm * 0.82) * eff_zoom,
-            )
-        }
-        ImagePlacement::FullPagePlate => {
-            let ((frame_w, frame_h), _) =
-                plate_frame_mm_with_caption(layout, spec.plate_fit, resolved_caption.as_deref());
-            let geom = compute_framed_geometry(
-                f64::from(w_px),
-                f64::from(h_px),
-                frame_w,
-                frame_h,
-                spec.plate_fit,
-                spec.rotation,
-                spec.zoom,
-                1.0,
-                spec.offset_x,
-                spec.offset_y,
-            );
-            (geom.vis_w_mm, geom.vis_h_mm)
-        }
-    };
-
-    let dpi = compute_effective_dpi(rot_w, rot_h, target_w_mm, target_h_mm);
-    let severity = classify_dpi(dpi);
-    let mut note = match severity {
-        DpiSeverity::Critical if spec.cap_to_natural_size && rot_w < 60 => Some(format!(
-            "low print resolution ({dpi:.0} DPI < 150; 200+ DPI recommended; tiny {w_px}x{h_px}px source hits 10 mm minimum inline size; use a higher-res asset, set an explicit small width_percent, or hide)"
-        )),
-        DpiSeverity::Critical => Some(format!(
-            "low print resolution ({dpi:.0} DPI < 150; 200+ DPI recommended); reduce width_percent or use a higher-res source"
-        )),
-        DpiSeverity::Low => Some(format!(
-            "borderline print resolution ({dpi:.0} DPI < 200; 200+ DPI recommended)"
-        )),
-        DpiSeverity::Ok => None,
-    };
-    if let Some(clamp_msg) = height_clamped_note {
-        note = Some(match note {
-            Some(existing) => format!("{existing}; {clamp_msg}"),
-            None => clamp_msg,
-        });
-    }
-
-    ImageDiagnostic {
-        effective_dpi: Some(dpi),
-        effective_width_percent,
-        severity,
-        note,
-        ..base
-    }
-}
-
 pub fn body_width_mm(layout: &LayoutSpec) -> f64 {
     (layout.trim_width_mm - layout.margin_inner_mm - layout.margin_outer_mm).max(10.0)
 }
@@ -1526,6 +1329,11 @@ fn decode_or_finish(
     raster_fix: &str,
 ) -> Result<(u32, u32), Box<ImageDiagnostic>> {
     let is_svg = asset.mime.eq_ignore_ascii_case("image/svg+xml");
+    let failure = if base.placement == ImagePlacement::Hidden {
+        DpiSeverity::Ok
+    } else {
+        DpiSeverity::Critical
+    };
     match asset
         .cached_intrinsic_dims()
         .map(ImageIntrinsicDims::raster_px)
@@ -1540,23 +1348,22 @@ fn decode_or_finish(
                 check_image_preview(&asset.mime, &asset.bytes) =>
         {
             Err(Box::new(ImageDiagnostic {
-                severity: if base.placement == ImagePlacement::Hidden {
-                    DpiSeverity::Ok
-                } else {
-                    DpiSeverity::Critical
-                },
+                severity: failure,
+                unreadable: true,
                 raster_overflow: Some(limit),
                 note: Some(format!("{limit}; {raster_fix}")),
                 ..base.clone()
             }))
         }
         Err(reason) if is_svg => Err(Box::new(ImageDiagnostic {
-            severity: DpiSeverity::Critical,
+            severity: failure,
+            unreadable: true,
             note: Some(format!("unreadable SVG image: {reason}")),
             ..base.clone()
         })),
         Err(reason) => Err(Box::new(ImageDiagnostic {
-            severity: DpiSeverity::Critical,
+            severity: failure,
+            unreadable: true,
             note: Some(format!("undecodable raster image ({reason}); {raster_fix}")),
             ..base.clone()
         })),
@@ -1853,11 +1660,8 @@ pub fn collect_image_occurrences_with_title(
         for (idx, block) in blocks.iter().enumerate() {
             match block {
                 Block::Image { asset_id, .. } => {
-                    let mut path = Vec::with_capacity(path_prefix.len() + 1);
-                    path.extend_from_slice(path_prefix);
-                    path.push(idx);
-                    let occurrence_key = ImageSpec::occurrence_key_path(node_id, &path);
-                    let block_index = path[0];
+                    let occurrence_key = ImageSpec::occurrence_key_at(node_id, path_prefix, idx);
+                    let block_index = path_prefix.first().copied().unwrap_or(idx);
                     let source = image_source_caption(blocks, idx);
                     let source_caption = source.map(|c| c.plain_text());
                     let spec = overrides.get(asset_id);
@@ -1882,6 +1686,8 @@ pub fn collect_image_occurrences_with_title(
                             source_caption,
                             caption_override,
                             effective_caption,
+                            effective_dpi: None,
+                            severity: None,
                         });
                 }
                 Block::BlockQuote(inner) => {
@@ -2166,10 +1972,12 @@ fn inspect_artwork(
         role,
         node_id,
         added_page_id,
+        occurrence_key: None,
         used_in_node_ids: Vec::new(),
         occurrences: Vec::new(),
         asset_id: asset_id.clone(),
         mime: asset.mime.clone(),
+        unreadable: false,
         size_bytes: asset.bytes.len(),
         width_px: None,
         height_px: None,
@@ -2240,7 +2048,7 @@ fn inspect_artwork(
                 "use a higher-res source (200+ DPI recommended)".to_string()
             }
         };
-        format!("{level} ({dpi:.0} DPI < {threshold}); {advice}")
+        format!("{level} ({dpi} DPI < {threshold}); {advice}")
     });
     ImageDiagnostic {
         width_px: Some(w_px),
