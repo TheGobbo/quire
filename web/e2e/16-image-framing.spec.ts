@@ -1124,6 +1124,56 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
     }
   });
 
+  test('both width endpoints keep the whole thumb reachable and its focus ring visible', async ({ page }) => {
+    const id = (name: string) => page.getByTestId(name);
+    await page.addInitScript(() => localStorage.setItem('quire.locale', 'fr'));
+    await openStudio(page, { width: 320, height: 700 });
+    // A height-limited plate shows both widths alongside a resolution warning.
+    await importEpubFromWelcome(page, 'tall.epub', buildSampleEpub({
+      chapters: 1, paragraphsPerChapter: 2, illustration: buildSamplePng(147, 990),
+    }));
+    await id('ribbon-tab-edit').click();
+    await id('ribbon-open-images').click();
+    await dismissVisibleNotices(page);
+    const slider = id('image-slider-width').locator('input');
+    const thumb = id('image-width-thumb');
+    for (const width of [320, 1366]) {
+      await page.setViewportSize({ width, height: 700 });
+      for (const key of ['Home', 'End']) {
+        await slider.press(key);
+        await expect(slider).toBeFocused();
+        const endpoint = await slider.inputValue();
+        const edge = await thumb.evaluate((el, key) => {
+          const r = el.getBoundingClientRect();
+          const clip = el.closest('[data-q-slot="options-scroll"]')!.getBoundingClientRect();
+          const style = getComputedStyle(el);
+          return {
+            x: key === 'Home' ? r.left + 1 : r.right - 1,
+            y: r.top + r.height / 2,
+            room: Math.min(r.left - clip.left, clip.right - r.right),
+            ring: parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset),
+          };
+        }, key);
+        expect(edge.ring).toBeGreaterThan(0);
+        expect(edge.room).toBeGreaterThanOrEqual(edge.ring);
+        await slider.click();
+        await expect(slider).not.toHaveValue(endpoint);
+        await page.mouse.click(edge.x, edge.y);
+        await expect(slider).toHaveValue(endpoint);
+      }
+      if (width === 320) {
+        const strip = id('images-phone-readout-strip');
+        await expect(strip.getByTestId('image-dpi-hint')).toBeVisible();
+        await expect.poll(() => strip.evaluate((el) => {
+          const r = el.getBoundingClientRect();
+          const label = el.firstElementChild!.getBoundingClientRect();
+          const badge = el.lastElementChild!.getBoundingClientRect();
+          return Math.abs((label.left - r.left) - (r.right - badge.right));
+        })).toBeLessThanOrEqual(1);
+      }
+    }
+  });
+
   test('on Phone the readout strip carries the resolution warning and the preview stays clear', async ({ page }) => {
     await openStudio(page, { width: 390, height: 844 });
     await startTutorialFromWelcome(page);
