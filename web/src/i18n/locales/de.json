@@ -1201,6 +1201,7 @@
   "errors.assetLibraryChanged": "Die Bibliothek wurde geändert. Speichere deine Arbeit, lade diesen Tab neu und versuche es erneut.",
   "errors.assetNotFound": "Diese Illustration wurde in diesem Buch nicht gefunden.",
   "errors.storageAccess": "Kein Dateizugriff. Prüfe die Berechtigungen und den freien Speicherplatz.",
+  "errors.fontFilename": "Benenne die Schriftdatei um und versuche es erneut.",
   "errors.fontRejected": "Schrift nicht verwendbar. Wähle eine andere TTF-, OTF- oder TTC-Datei.",
   "errors.fontZipRejected": "Schriften aus dieser ZIP-Datei konnten nicht geladen werden. Füge die TTF-, OTF- oder TTC-Dateien einzeln hinzu.",
   "errors.replaceUnsupportedPdfOrQuire": "PDF- und .quire-Dateien können die Quelle nicht ersetzen. Wähle ein Manuskript.",

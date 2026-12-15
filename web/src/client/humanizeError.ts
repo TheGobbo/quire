@@ -271,7 +271,9 @@ function localize(err: QuireError, t: Translate): string | HumanError | null {
   }
   if (detail.markup) return humanizeMarkupError(detail.markup, t);
   if (code === 'invalid_input' && detail.font_admission_code) {
-    return t(detail.font_admission_code === 'zip_rejected' ? 'errors.fontZipRejected' : 'errors.fontRejected');
+    if (detail.font_admission_code === 'invalid_filename') return t('errors.fontFilename');
+    if (detail.font_admission_code === 'zip_rejected') return t('errors.fontZipRejected');
+    return t('errors.fontRejected');
   }
   if (reason === 'missing_book_title' && id !== undefined) return t('errors.missingBookTitle', { id });
   if (reason === 'text_outside_trim') return t('errors.textOutsideTrim');

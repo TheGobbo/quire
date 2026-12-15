@@ -92,6 +92,7 @@ pub struct FontAdmissionRecord {
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum FontAdmissionErrorCode {
+    InvalidFilename,
     ZipRejected,
     InvalidContainer,
     TooManyCollectionFaces,
