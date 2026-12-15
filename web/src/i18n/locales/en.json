@@ -1148,7 +1148,7 @@
   "toast.fontReplaced": "Replaced font \"{name}\"",
   "toast.fontZipSkippedCorrupt.one": "Skipped {count} unreadable font file in ZIP ({names})",
   "toast.fontZipSkippedCorrupt.other": "Skipped {count} unreadable font files in ZIP ({names})",
-  "toast.exportInterrupted": "Export paused because the book kept changing. Try exporting again.",
+  "toast.exportInterrupted": "Export stopped. Check the book and export again.",
   "toast.fontReenabled": "Re-enabled font \"{name}\"",
   "toast.fontReenableFailed": "Could not re-enable font \"{name}\"",
   "toast.fontAdded": "Added font \"{name}\"",

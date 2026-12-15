@@ -228,12 +228,27 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
 
     // A submitted edit can still be awaiting the engine when the user heads Home.
     // Keep the original promise so callers can clear the draft before the exit check.
-    const trackEdit = <Args extends unknown[], T>(action: (...args: Args) => Promise<T>) =>
+    const trackEdit = <Args extends unknown[], T>(
+      action: (...args: Args) => Promise<T>,
+      options?: {
+        preview?: (...args: Args) => boolean;
+        accepted?: (result: T, ...args: Args) => boolean;
+      },
+    ) =>
       (...args: Args) => {
+        const gen = get().projectGen;
+        const submitted = !options?.preview?.(...args);
+        if (submitted) h.invalidatePrintRequests();
         const write = action(...args);
         rt.editorWrites.add(write);
-        const release = () => rt.editorWrites.delete(write);
-        void write.then(release, release);
+        const release = (accepted: boolean) => {
+          rt.editorWrites.delete(write);
+          if (submitted && !accepted && gen === get().projectGen) h.invalidatePrintRequests();
+        };
+        void write.then(
+          (result) => release(options?.accepted?.(result, ...args) ?? (result !== false && result !== null)),
+          () => release(false),
+        );
         return write;
       };
 
@@ -356,12 +371,16 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       ...project.actions,
       ...connection,
       ...assets,
-      registerUserFont: trackEdit(assets.registerUserFont),
+      registerUserFont: trackEdit(assets.registerUserFont, {
+        accepted: (outcome) => outcome?.status === 'ok' && !outcome.result.skippedCorruptCount,
+      }),
       reenableQuarantinedFont: trackEdit(assets.reenableQuarantinedFont),
       removeQuarantinedFont: trackEdit(assets.removeQuarantinedFont),
       removeLocalAssets: trackEdit(assets.removeLocalAssets),
       registerCraftAsset: trackEdit(assets.registerCraftAsset),
-      registerCraftAssetsBatch: trackEdit(assets.registerCraftAssetsBatch),
+      registerCraftAssetsBatch: trackEdit(assets.registerCraftAssetsBatch, {
+        accepted: (uploaded, _category, items) => uploaded.length === items.length,
+      }),
       ...bookshelf,
       ...exports,
       ...structure,
@@ -370,18 +389,26 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       editBlock: trackEdit(h.textWrites.order(editor.actions.editBlock)),
       deleteBlock: trackEdit(editor.actions.deleteBlock),
       deleteBlocks: trackEdit(editor.actions.deleteBlocks),
-      replaceText: trackEdit((opts) => opts.dryRun
-        ? editor.actions.replaceText(opts)
-        : h.textWrites.rewrite('all', () => editor.actions.replaceText(opts))),
-      applySmartTypography: trackEdit((opts) => opts.dryRun
-        ? editor.actions.applySmartTypography(opts)
-        : h.textWrites.rewrite('all', () => editor.actions.applySmartTypography(opts))),
+      replaceText: trackEdit(
+        (opts) => opts.dryRun
+          ? editor.actions.replaceText(opts)
+          : h.textWrites.rewrite('all', () => editor.actions.replaceText(opts)),
+        { preview: (opts) => !!opts.dryRun },
+      ),
+      applySmartTypography: trackEdit(
+        (opts) => opts.dryRun
+          ? editor.actions.applySmartTypography(opts)
+          : h.textWrites.rewrite('all', () => editor.actions.applySmartTypography(opts)),
+        { preview: (opts) => !!opts.dryRun },
+      ),
       configureImage: trackEdit(editor.actions.configureImage),
       setImageDpiCaps: trackEdit(editor.actions.setImageDpiCaps),
       replaceBookAsset: trackEdit(editor.actions.replaceBookAsset),
-      applyBookAssetBatch: trackEdit(editor.actions.applyBookAssetBatch),
+      applyBookAssetBatch: trackEdit(editor.actions.applyBookAssetBatch, {
+        accepted: (result) => result.ok,
+      }),
       ...layout.actions,
-      nudgeTrailingPages: trackEdit(layout.actions.nudgeTrailingPages),
+      nudgeTrailingPages: trackEdit(layout.actions.nudgeTrailingPages, { preview: (opts) => opts.dryRun }),
       ...render.actions,
     };
   });

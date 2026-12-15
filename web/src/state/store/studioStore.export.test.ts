@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { BookDiagnostics, StructuredWarning } from '@/client/generated/core';
 import { defaultTranslator } from '@/i18n';
 import { createStudioStore } from './createStudioStore';
-import { isCompileCurrent, isImposedViewCurrent } from './helpers';
+import { applyOptimisticImposition, isCompileCurrent, isImposedViewCurrent } from './helpers';
 import { BASE_SIGNATURE_PLAN, makeTestImageDiagnostic, makeTestVolumeSettings } from './testFixtures';
 import { createMockClient, makeEpubReport, makeFile } from './testHarness';
 import type { StudioStore } from './types';
@@ -87,6 +87,164 @@ describe('export preflight decides from a compile of the current state', () => {
     signature: (s) => s.downloadSignaturePdf(1),
     zip: (s) => s.downloadAllSignaturesZip(),
   };
+
+  const downloads: Record<string, (s: StudioStore) => Promise<unknown>> = {
+    ...exports,
+    proof: (s) => s.downloadTestPrint({ page: 1, imposedSheet: true }),
+    calibration: (s) => s.downloadCalibrationSheet(),
+    'reading download': (s) => s.downloadReadingPdf(),
+  };
+
+  const holdReply = () => {
+    let release!: () => void;
+    const reply = new Promise<void>((resolve) => { release = resolve; });
+    return { reply, release };
+  };
+  const orders = ['accepted', 'refused', 'both before', 'second after'] as const;
+  it.each(Object.keys(downloads).flatMap((kind) => orders.map((order) => ({ kind, order }))))(
+    'binds $kind to the settings submitted at the click ($order)',
+    async ({ kind, order }) => {
+      const triggerDownload = vi.fn();
+      const held = holdReply();
+      let settings = makeTestVolumeSettings();
+      const client = createMockClient({
+        getVolumeSettings: async () => settings,
+        setImposition: async (_id, patch) => {
+          await held.reply;
+          if (order === 'refused') throw new Error('Write refused');
+          settings = applyOptimisticImposition(settings, patch);
+          return settings;
+        },
+      });
+      const handle = createStudioStore({ createClient: async () => client, triggerDownload });
+      const state = handle.store.getState;
+      try {
+        await state().connectClient();
+        await state().importManuscript(makeFile('book.epub', [0x50, 0x4b]));
+        const writes = [state().updateImposition({ duplex_mode: 'fronts_only' })];
+        const change = () => writes.push(state().updateImposition({ duplex_mode: 'backs_only' }));
+        if (order === 'both before') change();
+        const request = downloads[kind](state());
+        expect(state().impositionPending).toBe(true);
+        if (order === 'second after') change();
+        held.release();
+        await request;
+        const accepted = order !== 'refused';
+        expect(await Promise.all(writes)).toEqual(writes.map(() => accepted));
+        const send = accepted && order !== 'second after';
+        expect(triggerDownload).toHaveBeenCalledTimes(send ? 1 : 0);
+        expect(state().exportPreflight).toBeNull();
+        if (writes.length === 2) expect(state().volumeSettings?.imposition.duplex_mode).toBe('backs_only');
+        if (send && ['signature', 'zip', 'imposed'].includes(kind)) {
+          expect(triggerDownload.mock.calls[0]?.[1]).toContain(writes.length === 2 ? '-backs' : '-fronts');
+        }
+        if (!send) expect(state().lastToast).toBe(defaultTranslator.t('toast.exportInterrupted'));
+      } finally {
+        handle.dispose();
+      }
+    },
+  );
+
+  const duringCheck: Array<[string, boolean, (s: StudioStore) => Promise<unknown>]> = [
+    ['split', true, (s) => s.setPhysicalSplits([{ node_ids: [1], title: 'Part' }])],
+    ['text edit', true, (s) => s.editBlock(1, 0, 'New text')],
+    ['font size', true, (s) => s.updateTypography({ font_size_pt: 14 }, false)],
+    ['spacing preview', false, (s) => s.nudgeTrailingPages({
+      dryRun: true, maxLeadingDeltaPt: 1, maxTrackingEm: 0.01,
+    })],
+    ['cleanup preview', false, (s) => s.applySmartTypography({ dryRun: true })],
+    ['replacement preview', false, (s) => s.replaceText({
+      find: 'First', replace: 'New', caseSensitive: false, dryRun: true, includeTitles: false,
+    })],
+  ];
+  it.each(duringCheck)(
+    'distinguishes edits from inspections during a library check (%s)',
+    async (_label, changed, action) => {
+      const triggerDownload = vi.fn();
+      const client = createMockClient();
+      const handle = createStudioStore({ createClient: async () => client, triggerDownload });
+      const state = handle.store.getState;
+      try {
+        await state().connectClient();
+        await state().importManuscript(makeFile('book.epub', [0x50, 0x4b]));
+        const started = holdReply();
+        const held = holdReply();
+        client.checkLibrary = () => {
+          started.release();
+          return held.reply;
+        };
+        const request = state().requestExportPdf('reading');
+        await started.reply;
+        expect(await action(state())).toBeTruthy();
+        held.release();
+        await request;
+        expect(state().activeVolumeId).toBe(1);
+        expect(triggerDownload).toHaveBeenCalledTimes(changed ? 0 : 1);
+        expect(state().exportPreflight).toBeNull();
+        if (changed) expect(state().lastToast).toBe(defaultTranslator.t('toast.exportInterrupted'));
+      } finally {
+        handle.dispose();
+      }
+    },
+  );
+
+  it.each([0, 1, 2])('only delivers a request that waited for a complete artwork batch (%i accepted)', async (count) => {
+    const triggerDownload = vi.fn();
+    const held = holdReply();
+    const client = createMockClient({
+      registerCraftAsset: async (_, id) => {
+        await held.reply;
+        if (Number(id) >= count) throw new Error('Artwork unavailable');
+        return { project_changed: true };
+      },
+    });
+    const handle = createStudioStore({ createClient: async () => client, triggerDownload });
+    const state = handle.store.getState;
+    try {
+      await state().connectClient();
+      await state().importManuscript(makeFile('book.epub', [0x50, 0x4b]));
+      const files = ['0', '1'].map((assetId) => ({ assetId, file: makeFile(assetId + '.png', [1]) }));
+      const upload = state().registerCraftAssetsBatch('pages', files);
+      const request = state().requestExportPdf('reading');
+      held.release();
+      expect(await upload).toHaveLength(count);
+      await request;
+      expect(triggerDownload).toHaveBeenCalledTimes(count === files.length ? 1 : 0);
+      expect(state().exportPreflight).toBeNull();
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it.each(Object.keys(exports))('a rejected setting while confirming %s cannot approve a fallback', async (kind) => {
+    const { client } = versionedEngine();
+    const triggerDownload = vi.fn();
+    const handle = createStudioStore({ createClient: async () => client, triggerDownload });
+    const state = handle.store.getState;
+    try {
+      await state().connectClient();
+      await state().importManuscript(makeFile('book.epub', [0x50, 0x4b]));
+      await exports[kind](state());
+      expect(state().exportPreflight).not.toBeNull();
+      const started = holdReply();
+      const held = holdReply();
+      client.checkLibrary = () => {
+        started.release();
+        return held.reply;
+      };
+      const confirming = state().confirmExportPreflight();
+      await started.reply;
+      vi.mocked(client.setImposition).mockRejectedValueOnce(new Error('Refused'));
+      expect(await state().updateImposition({ duplex_mode: 'backs_only' })).toBe(false);
+      held.release();
+      await confirming;
+      expect(triggerDownload).not.toHaveBeenCalled();
+      expect(state().exportPreflight).toBeNull();
+      expect(state().lastToast).toBe(defaultTranslator.t('toast.exportInterrupted'));
+    } finally {
+      handle.dispose();
+    }
+  });
 
   it.each(Object.keys(exports))('checks shared files before %s review and again before delivery', async (kind) => {
     const { client, engine } = versionedEngine();
@@ -313,11 +471,9 @@ describe('export preflight decides from a compile of the current state', () => {
   });
 
   const outputs: Record<string, (s: StudioStore) => Promise<unknown>> = {
-    ...exports,
+    ...downloads,
     compile: (s) => s.compileActiveVolume(),
     sheets: (s) => s.imposeActiveVolume(),
-    proof: (s) => s.downloadTestPrint({ page: 1, imposedSheet: false }),
-    'reading download': (s) => s.downloadReadingPdf(),
   };
   it.each(Object.keys(outputs))('drops %s when the volume changes while patches flush', async (kind) => {
     const volume = (id: number) => ({
@@ -706,7 +862,7 @@ describe('export retries, signature preflight, and no-op preset application', ()
     }
   });
 
-  it('pushes a warning toast when continuous changes exhaust export compile/impose retries', async () => {
+  it('retries lost sheets but requires a fresh download request after a user edit', async () => {
     const base = createMockClient();
     const triggerDownload = vi.fn();
     let handleRef: ReturnType<typeof createStudioStore> | null = null;
@@ -738,6 +894,7 @@ describe('export retries, signature preflight, and no-op preset application', ()
     // Case 1: compile keeps becoming stale during impose on all 3 rounds.
     vi.mocked(client.compileBook).mockImplementation(async (volId) => base.compileBook(volId));
     await store.getState().requestExportPdf('imposed');
+    expect(client.imposePdf).toHaveBeenCalledTimes(3);
     expect(triggerDownload).not.toHaveBeenCalled();
     expect(store.getState().exportPreflight).toBeNull();
     expect(store.getState().toasts.at(-1)).toMatchObject({
@@ -745,7 +902,7 @@ describe('export retries, signature preflight, and no-op preset application', ()
       message: defaultTranslator.t('toast.exportInterrupted'),
     });
 
-    // Case 2: a real typography edit keeps landing during every compile round, invalidating it.
+    // A new edit is a new decision even if compiling some later revision would succeed.
     let compileRound = 0;
     vi.mocked(client.compileBook).mockImplementation(async (volId) => {
       compileRound += 1;
@@ -755,13 +912,18 @@ describe('export retries, signature preflight, and no-op preset application', ()
     });
     store.setState({ diagnostics: null, toasts: [] });
     await store.getState().requestExportPdf('reading');
-    expect(compileRound).toBe(3);
+    expect(compileRound).toBe(1);
+    expect(store.getState().compileState).not.toBe('compiling');
     expect(triggerDownload).not.toHaveBeenCalled();
     expect(store.getState().exportPreflight).toBeNull();
     expect(store.getState().toasts.at(-1)).toMatchObject({
       tone: 'warn',
       message: defaultTranslator.t('toast.exportInterrupted'),
     });
+    vi.mocked(client.compileBook).mockImplementation((volId) => base.compileBook(volId));
+    await store.getState().requestExportPdf('reading');
+    expect(triggerDownload).toHaveBeenCalledOnce();
+    expect(store.getState().compileState).toBe('ready');
     handle.dispose();
   });
 

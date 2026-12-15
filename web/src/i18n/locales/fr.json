@@ -1148,7 +1148,7 @@
   "toast.fontReplaced": "Police « {name} » remplacée",
   "toast.fontZipSkippedCorrupt.one": "{count} fichier de police illisible ignoré dans le ZIP ({names})",
   "toast.fontZipSkippedCorrupt.other": "{count} fichiers de police illisibles ignorés dans le ZIP ({names})",
-  "toast.exportInterrupted": "Exportation interrompue car le livre continuait d'être modifié. Réessayez.",
+  "toast.exportInterrupted": "Export interrompu. Vérifiez le livre et relancez l’export.",
   "toast.fontReenabled": "Police « {name} » réactivée",
   "toast.fontReenableFailed": "Impossible de réactiver la police « {name} »",
   "toast.fontAdded": "Police « {name} » ajoutée",

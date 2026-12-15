@@ -219,6 +219,7 @@ export function createLayoutSlice(
       resolveResult?.(false);
       return;
     }
+    h.invalidatePrintRequests();
     const callGen = get().projectGen;
     const targetVolId = get().activeVolumeId;
     const shownBefore = get().volumeSettings;
@@ -371,6 +372,7 @@ export function createLayoutSlice(
           }
           succeeded = ok === true && acknowledged;
         } finally {
+          if (!succeeded && entryGen === get().projectGen) h.invalidatePrintRequests();
           for (const resolve of entry.resolvers) resolve(succeeded);
         }
       }
@@ -405,6 +407,7 @@ export function createLayoutSlice(
       opts?: Parameters<StudioActions['updateTypography']>[2],
     ): Promise<boolean> => {
       if (get().openingProject) return false;
+      h.invalidatePrintRequests();
       const callGen = get().projectGen;
       const targetVolId = opts?.volumeId ?? get().activeVolumeId;
       const shownBefore = get().volumeSettings;
@@ -656,6 +659,7 @@ export function createLayoutSlice(
             if (spreadRefreshes.has(volId)) await refreshSpreadAndReport(volId, entryGen);
             succeeded = ok === true && acknowledged && get().projectGen === entryGen;
           } finally {
+            if (!succeeded && entryGen === get().projectGen) h.invalidatePrintRequests();
             for (const resolve of entry.resolvers) resolve(succeeded);
           }
         }

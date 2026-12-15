@@ -1148,7 +1148,7 @@
   "toast.fontReplaced": "Fuente «{name}» reemplazada",
   "toast.fontZipSkippedCorrupt.one": "Se omitió {count} archivo de fuente ilegible del ZIP ({names})",
   "toast.fontZipSkippedCorrupt.other": "Se omitieron {count} archivos de fuente ilegibles del ZIP ({names})",
-  "toast.exportInterrupted": "La exportación se detuvo porque el libro siguió cambiando. Inténtalo de nuevo.",
+  "toast.exportInterrupted": "Se detuvo la exportación. Revisa el libro y vuelve a exportarlo.",
   "toast.fontReenabled": "Fuente \"{name}\" reactivada",
   "toast.fontReenableFailed": "No se pudo reactivar la fuente \"{name}\"",
   "toast.fontAdded": "Fuente «{name}» añadida",

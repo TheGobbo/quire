@@ -1148,7 +1148,7 @@
   "toast.fontReplaced": "Schrift „{name}“ ersetzt",
   "toast.fontZipSkippedCorrupt.one": "{count} unlesbare Schriftdatei im ZIP übersprungen ({names})",
   "toast.fontZipSkippedCorrupt.other": "{count} unlesbare Schriftdateien im ZIP übersprungen ({names})",
-  "toast.exportInterrupted": "Export angehalten, da sich das Buch weiter geändert hat. Bitte erneut exportieren.",
+  "toast.exportInterrupted": "Export gestoppt. Buch prüfen und erneut exportieren.",
   "toast.fontReenabled": "Schrift „{name}“ reaktiviert",
   "toast.fontReenableFailed": "Schrift „{name}“ konnte nicht reaktiviert werden",
   "toast.fontAdded": "Schrift „{name}“ hinzugefügt",
