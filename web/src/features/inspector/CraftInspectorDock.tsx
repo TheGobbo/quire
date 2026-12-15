@@ -1,7 +1,7 @@
 import { type ReactNode, useCallback, useEffect, useRef } from 'react';
 import { useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
-import { modalDialogOpen, QButton, QSheet, useBackDismiss, usePhoneLayout } from '@/ui';
+import { modalDialogOpen, QButton, QSheet, restoreFocusAfterClose, useBackDismiss, usePhoneLayout } from '@/ui';
 import { Checklist, X } from '@/ui/icons';
 import { InspectorBody } from './InspectorBody';
 import styles from './Inspector.module.css';
@@ -47,14 +47,7 @@ export function CraftInspectorDock({ topSlot }: { topSlot?: ReactNode }) {
 
   const closeDock = useCallback(() => {
     setInspectorOpen(false);
-    window.requestAnimationFrame(() => {
-      const target = openerRef.current;
-      if (target && target.isConnected && target.getClientRects().length > 0) {
-        target.focus();
-      } else {
-        document.querySelector<HTMLElement>('[data-testid="status-inspector-toggle"]')?.focus();
-      }
-    });
+    restoreFocusAfterClose(openerRef.current, '[data-testid="status-inspector-toggle"]');
   }, [setInspectorOpen]);
 
   // Desktop Escape order: yields to popups, drags, modal dialogs, mobile left drawer, block editor.

@@ -83,6 +83,16 @@ function isUsableFocusTarget(el: HTMLElement | null | undefined): el is HTMLElem
   return true;
 }
 
+/** Wait for the panel to unmount without taking focus from a newer interaction. */
+export function restoreFocusAfterClose(opener: HTMLElement | null, ...fallbackSelectors: string[]) {
+  const previous = document.activeElement;
+  window.requestAnimationFrame(() => {
+    if (document.activeElement !== document.body && document.activeElement !== previous) return;
+    const candidates = [opener, ...fallbackSelectors.map((selector) => document.querySelector<HTMLElement>(selector))];
+    candidates.find(isUsableFocusTarget)?.focus();
+  });
+}
+
 /**
  * Fallback focus target when a dialog/modal sheet closes after its opener unmounted (e.g. a
  * command inside the phone ribbon bottom sheet, which closes when opening the dialog).

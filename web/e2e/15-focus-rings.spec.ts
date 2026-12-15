@@ -1,5 +1,6 @@
 import { expect, type Locator, type Page, test } from './test';
-import { closeTutorialGuide, openOptionsSection, openStudio, startTutorialFromWelcome } from './helpers';
+import { buildSampleEpub } from './fixtures';
+import { closeTutorialGuide, importEpubFromWelcome, openOptionsSection, openStudio, startTutorialFromWelcome } from './helpers';
 
 /**
  * Ring focus geometry invariants across the Studio shell and dialogs.
@@ -195,6 +196,56 @@ async function expectUnclippedFocusRing(page: Page, locator: Locator, label: str
   expect(report.clipViolations, `${label}: focus ring stays inside every clipping ancestor`).toEqual([]);
   return report;
 }
+
+test('Inspector restores its opener or the Inspector toggle when the opening control is gone', async ({ page }) => {
+  await openStudio(page);
+  await importEpubFromWelcome(page, 'focus.epub', buildSampleEpub(), 'The Bindery Chronicles');
+  const inspector = page.getByTestId('craft-inspector');
+  const warnings = page.getByTestId('status-warnings');
+  const toggle = page.getByTestId('status-inspector-toggle');
+  for (const dismiss of ['Escape', 'button']) {
+    const close = async () => {
+      await expect(inspector).toBeVisible();
+      if (dismiss === 'Escape') await page.keyboard.press('Escape');
+      else await page.getByTestId('craft-inspector-close').click();
+      await expect(inspector).toBeHidden();
+    };
+    await warnings.click();
+    await close();
+    await expect(warnings).toBeFocused();
+
+    await page.keyboard.press('Control+k');
+    await page.getByTestId('palette-item-chapter-overrides').click();
+    await expect(page.getByTestId('inspector-tab-overrides')).toBeFocused();
+    await close();
+    await expect(toggle).toBeFocused();
+  }
+});
+
+test('closing a panel leaves focus in a dialog opened before the next frame', async ({ page }) => {
+  await openStudio(page);
+  await importEpubFromWelcome(page, 'focus.epub', buildSampleEpub(), 'The Bindery Chronicles');
+  const id = (name: string) => page.getByTestId(name);
+  await id('ribbon-tab-edit').click();
+  await page.clock.install();
+  for (const [opener, panel] of [
+    ['status-warnings', 'craft-inspector'],
+    ['ribbon-find-replace', 'quick-find-bar'],
+    ['ribbon-smart-typography', 'smart-typography-dialog'],
+  ]) {
+    await id(opener).click();
+    await expect(id(panel)).toBeVisible();
+    await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 60_000);
+    await page.keyboard.press('Escape');
+    await id('btn-settings').press('Enter');
+    await page.clock.runFor(32);
+    await page.clock.resume();
+    await expect(id(panel)).toBeHidden();
+    await expect(id('settings-dialog').locator(':focus')).toHaveCount(1);
+    await page.keyboard.press('Escape');
+    await expect(id('settings-dialog')).toBeHidden();
+  }
+});
 
 test('focus-visible rings never clip in ribbons, segmented controls, filmstrips, or switches', async ({
   page,
