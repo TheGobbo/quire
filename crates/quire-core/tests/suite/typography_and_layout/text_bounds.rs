@@ -10,6 +10,12 @@ use quire_core::typeset::{PreviewFormat, PreviewPageKind};
 use crate::common;
 
 fn book() -> QuireSession {
+    book_with_blocks(vec![Block::paragraph(vec![Inline::Text(
+        "A distant light.".into(),
+    )])])
+}
+
+fn book_with_blocks(blocks: Vec<Block>) -> QuireSession {
     let work = Work {
         metadata: WorkMetadata {
             title: "At sea".into(),
@@ -20,9 +26,7 @@ fn book() -> QuireSession {
             id: NodeId(1),
             kind: NodeKind::Chapter,
             title: "Beacon".into(),
-            blocks: vec![Block::paragraph(vec![Inline::Text(
-                "A distant light.".into(),
-            )])],
+            blocks,
             children: vec![],
         }],
         ..Default::default()
@@ -53,6 +57,109 @@ fn issues(warnings: &[StructuredWarning]) -> Vec<(usize, WarningCode, &str)> {
             _ => None,
         })
         .collect()
+}
+
+fn narrow_book(width: f64, blocks: Vec<Block>) -> QuireSession {
+    let mut session = book_with_blocks(blocks);
+    session
+        .set_typography(
+            1,
+            TypographyPatch {
+                trim_width_mm: Some(width),
+                trim_height_mm: Some(105.),
+                margin_inner_mm: Some(12.),
+                margin_outer_mm: Some(12.),
+                font_size_pt: Some(12.),
+                hyphenate: Some(false),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    session
+}
+
+fn margin_lines(warnings: &[StructuredWarning]) -> Vec<(usize, &str)> {
+    warnings
+        .iter()
+        .filter_map(|w| match &w.detail {
+            Some(WarningDetail::LineOverflow {
+                page,
+                clipped,
+                snippet,
+                ..
+            }) => {
+                assert!(!clipped, "advances alone cannot establish trim loss");
+                Some((*page, snippet.as_str()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn margin_advice_and_trim_loss_are_distinct_even_when_ink_and_advance_disagree() {
+    let plain = "Donaudampfschifffahrtsgesellschaftskapitän.";
+    let italic = "Unabhängigkeitsbewegungsbrief";
+    for (width, text, emphasis, margin, clipped) in [
+        (105., plain, false, false, false),
+        (95., plain, false, true, false),
+        // In 12 pt Liberation Serif the final period's advance ends at
+        // 88.37 mm but its ink stops at 88.11 mm.
+        (88.3, plain, false, true, false),
+        (74., plain, false, false, true),
+        // The italic f reaches 68.22 mm on a 67.73 mm advance.
+        (67.8, italic, true, false, true),
+    ] {
+        let mut run = Inline::Text(text.into());
+        if emphasis {
+            run = Inline::Emphasis(vec![run]);
+        }
+        let mut session = narrow_book(width, vec![Block::paragraph(vec![run])]);
+        let compiled = session.compile_and_inspect(1).unwrap();
+        let preview = session
+            .preview_chapter_window(1, Some(NodeId(1)), 1, 0, false, PreviewFormat::Pdf)
+            .unwrap();
+        for warnings in [&compiled.structured_warnings, &preview.structured_warnings] {
+            assert_eq!(
+                margin_lines(warnings),
+                margin.then_some((1, text)).as_slice(),
+                "{width}"
+            );
+            let loss = clipped.then_some((1, WarningCode::TextOutsideTrim, text));
+            assert_eq!(issues(warnings), loss.as_slice(), "{width}");
+        }
+        assert_eq!(
+            unless_clipped(session.ensure_print_ready(1)).is_none(),
+            clipped
+        );
+    }
+}
+
+#[test]
+fn a_clipped_run_preserves_other_margin_advice_only_on_the_pages_shown() {
+    let clipped = "Donaudampfschifffahrtsgesellschaftskapitän";
+    let ordinary = "Antidisestablishmentarianism";
+    let paragraph = |s: &str| Block::paragraph(vec![Inline::Text(s.into())]);
+    let mut blocks = vec![paragraph(clipped), paragraph(ordinary)];
+    blocks.extend((0..20).map(|_| paragraph("A distant light.")));
+    let mut session = narrow_book(74., blocks);
+    let compiled = session.compile_and_inspect(1).unwrap();
+    assert!(compiled.total_pages > 1);
+    let first = session
+        .preview_chapter_window(1, Some(NodeId(1)), 1, 0, false, PreviewFormat::Svg)
+        .unwrap();
+    for warnings in [&compiled.structured_warnings, &first.structured_warnings] {
+        assert_eq!(
+            issues(warnings),
+            [(1, WarningCode::TextOutsideTrim, clipped)]
+        );
+        assert_eq!(margin_lines(warnings), [(1, ordinary)]);
+    }
+    let last = session
+        .preview_chapter_window(1, Some(NodeId(1)), 1, 1000, false, PreviewFormat::Pdf)
+        .unwrap();
+    assert!(issues(&last.structured_warnings).is_empty());
+    assert!(margin_lines(&last.structured_warnings).is_empty());
 }
 
 #[test]

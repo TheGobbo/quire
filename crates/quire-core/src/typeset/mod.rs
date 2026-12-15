@@ -6,6 +6,7 @@ mod preflight;
 mod quarantine;
 mod script_fonts;
 mod text_bounds;
+pub(crate) use text_bounds::run_crosses_trim;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::num::NonZeroUsize;
@@ -885,7 +886,6 @@ pub(crate) fn preview_chapter_window_with_cache(
         }
     };
 
-    detect_preview_warnings(&document, &preview_book.layout, &mut structured_warnings);
     detect_craft_layout_warnings(&document, &preview_book.layout, &mut structured_warnings);
 
     let slice_pages = document.pages().len();
@@ -906,9 +906,17 @@ pub(crate) fn preview_chapter_window_with_cache(
         let first_page = (!was_truncated && remaining > 0).then_some(local_offset + 1);
         structured_warnings.push(warning.on_page(first_page));
     }
+    let window = local_offset..local_offset + limit;
     text_bounds::check_text_bounds(
         &document,
-        local_offset..local_offset + limit,
+        window.clone(),
+        approx_page_base,
+        &mut structured_warnings,
+    );
+    detect_preview_warnings(
+        &document,
+        &preview_book.layout,
+        window,
         approx_page_base,
         &mut structured_warnings,
     );
