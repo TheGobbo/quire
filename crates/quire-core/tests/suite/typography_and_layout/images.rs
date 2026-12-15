@@ -71,6 +71,63 @@ fn dpi_marks_predict_measured_resolution_across_drags_and_rotations() {
 }
 
 #[test]
+fn printed_hairlines_keep_their_area_in_inline_and_rotated_frames() {
+    use quire_core::model::ImageRotation;
+
+    for (w, h, rotation) in [
+        (1200, 1, ImageRotation::Deg0),
+        (16000, 1, ImageRotation::Deg180),
+        (1, 16000, ImageRotation::Deg90),
+    ] {
+        let mut assets = AssetStore::default();
+        let id = AssetId("rule".into());
+        assets.insert(&id.0, "image/png", common::make_png(w, h));
+        let work = Work {
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Rules".into(),
+                blocks: vec![Block::Image {
+                    asset_id: id.clone(),
+                    alt: "Rule".into(),
+                    caption: Some("Hairline".into()),
+                }],
+                children: vec![],
+            }],
+            assets,
+            ..Default::default()
+        };
+        let Some(mut session) = common::make_session(work, true) else {
+            return;
+        };
+        session
+            .configure_image(
+                id,
+                ImageSpecPatch {
+                    width_percent: Some(5.0),
+                    rotation: Some(rotation),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        session.compile_and_inspect(1).unwrap();
+        let pdf = lopdf::Document::load_mem(session.compiled_pdf(1).unwrap()).unwrap();
+        let printed = pdf.get_pages().into_values().any(|page| {
+            let images = pdf.get_page_images(page).unwrap();
+            images
+                .iter()
+                .any(|image| (image.width, image.height) == (i64::from(w), i64::from(h)))
+                && lopdf::content::Content::decode(&pdf.get_page_content(page))
+                    .unwrap()
+                    .operations
+                    .iter()
+                    .any(|op| op.operator == "Do")
+        });
+        assert!(printed, "omitted the {w}x{h} rule with {rotation:?}");
+    }
+}
+
+#[test]
 fn images_small_dpi_cap_plate_suppression_caption_pairing_and_grayscale() {
     let Some(fonts) = common::load_test_font() else {
         return;

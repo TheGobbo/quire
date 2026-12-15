@@ -41,7 +41,7 @@ impl PreparedAsset {
 pub(super) fn format_framed_image_box(vpath: &str, geom: FramedImageGeometry) -> String {
     let escaped = escape_typst_string(vpath);
     let img = format!(
-        "#box(width: {:.3}mm, height: {:.3}mm)[#image(\"{escaped}\", width: {:.3}mm, height: {:.3}mm, fit: \"contain\")]",
+        "#box(width: {}mm, height: {}mm)[#image(\"{escaped}\", width: {}mm, height: {}mm, fit: \"contain\")]",
         geom.pre_rot_w_mm, geom.pre_rot_h_mm, geom.pre_rot_w_mm, geom.pre_rot_h_mm,
     );
     // Rotate with `origin: top + left, reflow: false` so Typst applies a pure rotation around
@@ -65,7 +65,7 @@ pub(super) fn format_framed_image_box(vpath: &str, geom: FramedImageGeometry) ->
         ),
     };
     format!(
-        "#box(width: {:.3}mm, height: {:.3}mm, clip: true)[#place(top + left, dx: {place_dx:.3}mm, dy: {place_dy:.3}mm)[{rotated}]]",
+        "#box(width: {}mm, height: {}mm, clip: true)[#place(top + left, dx: {place_dx}mm, dy: {place_dy}mm)[{rotated}]]",
         geom.frame_w_mm, geom.frame_h_mm,
     )
 }

@@ -1636,7 +1636,7 @@ fn build_heading_rules(
             // line's descender room, which would print as extra space beside the heading gap.
             (
                 format!(
-                    "#metadata((kind: \"heading-ornament\")) <quire-marker>#block(image(\"{escaped}\", width: {draw_w_mm:.3}mm, height: {draw_h_mm:.3}mm, fit: \"contain\"))"
+                    "#metadata((kind: \"heading-ornament\")) <quire-marker>#block(image(\"{escaped}\", width: {draw_w_mm}mm, height: {draw_h_mm}mm, fit: \"contain\"))"
                 ),
                 draw_h_mm,
             )
@@ -1737,7 +1737,7 @@ fn build_heading_rules(
         // The ornament is centered behind the label and title in a box as tall as the taller of
         // the two, so it never reaches the running head above or the opening text below.
         Some((ref orn, draw_h_mm)) if behind => format!(
-            "#layout(region => {{\n        let stack = align({align_kw})[\n        #set par(spacing: 0pt)\n        #set block(spacing: 0pt)\n        {stack}\n        ]\n        block(width: 100%, height: calc.max(measure(block(width: region.width, stack)).height, {draw_h_mm:.3}mm))[\n          #place(center + horizon)[{orn}]\n          #align(horizon)[#stack]\n        ]\n      }})"
+            "#layout(region => {{\n        let stack = align({align_kw})[\n        #set par(spacing: 0pt)\n        #set block(spacing: 0pt)\n        {stack}\n        ]\n        block(width: 100%, height: calc.max(measure(block(width: region.width, stack)).height, {draw_h_mm}mm))[\n          #place(center + horizon)[{orn}]\n          #align(horizon)[#stack]\n        ]\n      }})"
         ),
         _ if multi_part => format!(
             "#align({align_kw})[\n        #set par(spacing: 0pt)\n        #set block(spacing: 0pt)\n        {stack}\n      ]"
@@ -2570,11 +2570,13 @@ fn emit_image_block(
                     );
                     format_framed_image_box(&pa.vpath, geom)
                 } else {
+                    // Keep the short edge of rules and panoramas. Even at the
+                    // default width it can round to zero at display precision.
                     let h_expr = target_h_mm
-                        .map(|h| format!("{h:.2}mm"))
+                        .map(|h| format!("{h}mm"))
                         .unwrap_or_else(|| "auto".to_string());
                     let inner = format!(
-                        "#image(\"{}\", width: {:.2}mm, height: {h_expr}, fit: \"contain\")",
+                        "#image(\"{}\", width: {}mm, height: {h_expr}, fit: \"contain\")",
                         escape_typst_string(&pa.vpath),
                         target_w_mm
                     );
@@ -2600,7 +2602,7 @@ fn emit_image_block(
                 } else {
                     let _ = writeln!(
                         out,
-                        "#block(breakable: false, sticky: {sticky}, width: 100%, above: 3mm, below: 3mm)[#align({align_str})[#box(width: {target_w_mm:.2}mm)[#align(center)[\n  {img_markup}\n  {img_marker}",
+                        "#block(breakable: false, sticky: {sticky}, width: 100%, above: 3mm, below: 3mm)[#align({align_str})[#box(width: {target_w_mm}mm)[#align(center)[\n  {img_markup}\n  {img_marker}",
                     );
                     if let Some(cap) = caption_markup {
                         let _ = writeln!(
