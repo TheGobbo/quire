@@ -214,20 +214,19 @@
 }
 
 .dgBlockLabelFront {
-  justify-content: flex-start;
-  padding-block-start: 10%;
   font-weight: var(--q-weight-regular);
   color: var(--q-paper-ink-muted);
-}
-
-.dgBlockLabelBack {
-  justify-content: flex-end;
-  padding-block-end: 10%;
 }
 
 .dgBlockLabelSmall {
   font-size: var(--q-text-xs);
   line-height: var(--q-leading-xs);
+}
+
+.figure[data-tab='duplex'] .dgBlockLabelSmall,
+.dgCell[data-dense] .dgCellNo {
+  font-size: var(--q-text-xs);
+  line-height: 1;
 }
 
 .dgBlockNumber {

@@ -26,6 +26,7 @@ import {
   QSegmentedControl,
 } from '@/ui';
 import {
+  DIAGRAM_LABEL_PX,
   DiagramBar,
   DiagramBox,
   DiagramPaper,
@@ -191,6 +192,7 @@ function SheetCell({ cell, g }: { cell: SheetDiagramCell; g: SheetDiagramGeo }) 
       style={boxVars(rect.l, rect.t, rect.w, rect.h)}
       data-testid="impose-preview-page-block"
       data-compact={compact && label !== null ? '' : undefined}
+      data-dense={smallPx < 24 ? '' : undefined}
       data-turn={angle}
     >
       {label !== null && (
@@ -215,6 +217,15 @@ function SheetCell({ cell, g }: { cell: SheetDiagramCell; g: SheetDiagramGeo }) 
       )}
     </div>
   );
+}
+
+function duplexBlock(cell: SheetRect): SheetRect {
+  return {
+    l: cell.l + cell.w * 0.14,
+    t: cell.t + cell.h * 0.12,
+    w: cell.w * 0.72,
+    h: cell.h * 0.76,
+  };
 }
 
 function DiagramLegend({
@@ -621,12 +632,7 @@ export function renderImposeOptionsPreview({
       w: g.cw,
       h: g.ch,
     };
-    const regBlock: SheetRect = {
-      l: regCell.l + regCell.w * 0.14,
-      t: regCell.t + regCell.h * 0.12,
-      w: regCell.w * 0.72,
-      h: regCell.h * 0.76,
-    };
+    const regBlock = duplexBlock(regCell);
     const offX = imp.back_offset_x_mm ?? 0;
     const offY = imp.back_offset_y_mm ?? 0;
     const regDim = `ΔX ${formatDimMm(offX, mmUnit, formatNumber, 2)} · ΔY ${formatDimMm(offY, mmUnit, formatNumber, 2)}`;
@@ -634,6 +640,50 @@ export function renderImposeOptionsPreview({
     const showOffsets = regBlock.w * scale.pz >= 164 && regBlock.h * scale.pz >= 200;
     const edgeSpace = g.mg + g.ch * 0.12 + Math.min(0, edgeTop ? shift.dy : -shift.dy);
     const showEdgeLabel = edgeSpace * scale.pz >= 28 && g.W * scale.pz >= 150;
+
+    const paired = showFronts && showBacks;
+    const faces = [...(showFronts ? g.cells : []), ...(showBacks ? backCellsGeo : [])];
+    // Reserve a line for the number and its turned baseline. Quarter turns exchange the axes.
+    const showNumbers = faces.every(({ rect, label, angle }) => {
+      if (label === null) return true;
+      const { w, h } = duplexBlock(rect);
+      const sideways = angle === 90 || angle === 270;
+      const digits = String(label).length * 7 + 2;
+      const room = paired ? h / 2 - Math.abs(shift.dy) : h;
+      return w * scale.pz >= (sideways ? DIAGRAM_LABEL_PX : digits) &&
+        room * scale.pz >= (sideways ? digits : DIAGRAM_LABEL_PX);
+    });
+    const numbers = (cells: readonly SheetDiagramCell[]) =>
+      cells.map(({ label }) => label ?? '·').join(', ');
+    const numberTip = showNumbers ? undefined : [
+      showFronts && [t('impose.preview.front'), numbers(g.cells)].join(' '),
+      showBacks && [t('impose.preview.back'), numbers(backCellsGeo)].join(' '),
+    ].filter(Boolean).join(' · ');
+
+    const blocks = (cells: readonly SheetDiagramCell[], face: ImposePreviewSide) =>
+      cells.map(({ key, rect, label, angle }) => {
+        const { l, t, w, h } = duplexBlock(rect);
+        const front = face === 'front';
+        const small = Math.min(w, h) * scale.pz < 48;
+        const height = paired ? h / 2 : h;
+        return (
+          <div key={key} style={{ display: 'contents' }}>
+            <DiagramBox variant={front && paired ? 'outlineDotted' : 'outline'} l={l} t={t} w={w} h={h} />
+            {showNumbers && (
+              <div
+                className={[
+                  styles.dgBlockLabel,
+                  front && paired ? styles.dgBlockLabelFront : '',
+                  small ? styles.dgBlockLabelSmall : '',
+                ].filter(Boolean).join(' ')}
+                style={boxVars(l, t + (front ? 0 : h - height), w, height)}
+              >
+                <SheetNumber label={label} angle={angle} />
+              </div>
+            )}
+          </div>
+        );
+      });
 
     const duplexContent = (
       <>
@@ -643,38 +693,7 @@ export function renderImposeOptionsPreview({
 
         {showFronts && (
           <div className={styles.dgLayer} data-testid="impose-preview-front-blocks">
-            {g.cells.map((c) => {
-              const blk: SheetRect = {
-                l: c.rect.l + c.rect.w * 0.14,
-                t: c.rect.t + c.rect.h * 0.12,
-                w: c.rect.w * 0.72,
-                h: c.rect.h * 0.76,
-              };
-              const small = Math.min(blk.w, blk.h) * scale.pz < 44;
-              return (
-                <div key={`f-${c.key}`} style={{ display: 'contents' }}>
-                  <DiagramBox
-                    variant={showBacks ? 'outlineDotted' : 'outline'}
-                    l={blk.l}
-                    t={blk.t}
-                    w={blk.w}
-                    h={blk.h}
-                  />
-                  <div
-                    className={[
-                      styles.dgBlockLabel,
-                      showBacks ? styles.dgBlockLabelFront : '',
-                      small ? styles.dgBlockLabelSmall : '',
-                    ]
-                      .filter(Boolean)
-                      .join(' ')}
-                    style={boxVars(blk.l, blk.t, blk.w, blk.h)}
-                  >
-                    <SheetNumber label={c.label} angle={c.angle} />
-                  </div>
-                </div>
-              );
-            })}
+            {blocks(g.cells, 'front')}
           </div>
         )}
 
@@ -688,32 +707,7 @@ export function renderImposeOptionsPreview({
               data-testid="impose-preview-back-blocks"
               data-linked={ctx.isLinked('registration') ? '' : undefined}
             >
-              {backCellsGeo.map((c, idx) => {
-                const blk: SheetRect = {
-                  l: c.rect.l + c.rect.w * 0.14,
-                  t: c.rect.t + c.rect.h * 0.12,
-                  w: c.rect.w * 0.72,
-                  h: c.rect.h * 0.76,
-                };
-                const small = Math.min(blk.w, blk.h) * scale.pz < 44;
-                return (
-                  <div key={`b-${idx}`} style={{ display: 'contents' }}>
-                    <DiagramBox variant="outline" l={blk.l} t={blk.t} w={blk.w} h={blk.h} />
-                    <div
-                      className={[
-                        styles.dgBlockLabel,
-                        showFronts ? styles.dgBlockLabelBack : '',
-                        small ? styles.dgBlockLabelSmall : '',
-                      ]
-                        .filter(Boolean)
-                        .join(' ')}
-                      style={boxVars(blk.l, blk.t, blk.w, blk.h)}
-                    >
-                      <SheetNumber label={c.label} angle={c.angle} />
-                    </div>
-                  </div>
-                );
-              })}
+              {blocks(backCellsGeo, 'back')}
             </div>
 
             <div
@@ -796,6 +790,7 @@ export function renderImposeOptionsPreview({
           testId="impose-preview-light-table"
           g={g}
           rotated={rotated}
+          tip={numberTip}
           ariaLabel={[t('impose.preview.duplexAria'), scaleNoteText, showBacks ? flipLine : null]
             .filter(Boolean)
             .join(' · ')}

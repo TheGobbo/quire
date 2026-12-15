@@ -1385,6 +1385,57 @@ test.describe('French on a narrow touch screen', () => {
     await expect(id('select-flip-edge').locator(':focus')).toHaveCount(1);
   });
 
+  test('dense folds keep page numbers separate or make both sides available on focus', async ({ page }) => {
+    const id = (name: string) => page.getByTestId(name);
+    await openStudio(page, { width: 320, height: 568 });
+    const pdf = buildSamplePdf({ pages: 64, widthMm: 220, heightMm: 310 });
+    await importPdfFromWelcome(page, 'dense.pdf', pdf);
+    await expect(id('imposed-sheet-stage')).toBeVisible();
+    await dismissVisibleNotices(page);
+    await page.keyboard.press('Control+k');
+    await id('command-palette-input').fill('offset x');
+    await id('palette-item-back-offset-x').tap();
+    const setFold = async (name: RegExp, cells: number) => {
+      await openOptionsSection(page, 'layout', 'impose-options-dialog');
+      await id('select-impose-format-dialog').tap();
+      await page.getByRole('option', { name }).tap();
+      await expect(id('impose-preview-page-block')).toHaveCount(cells);
+    };
+    const readNumbers = async (view: string) => {
+      const numbers = id(view).locator('[data-page-label]');
+      await expect(numbers).toHaveCount(16);
+      const overlaps = await numbers.evaluateAll((nodes) => {
+        const boxes = nodes.map((n) => n.getBoundingClientRect());
+        return boxes.some((r, i) => boxes.slice(i + 1).some((q) =>
+          r.left < q.right && q.left < r.right && r.top < q.bottom && q.top < r.bottom));
+      });
+      expect(overlaps, view).toBe(false);
+      return numbers.allTextContents();
+    };
+
+    await setFold(/octavo/i, 8);
+    await openOptionsSection(page, 'duplex', 'impose-options-dialog');
+    const table = 'impose-preview-light-table';
+    const pages = await readNumbers(table);
+    const rotate = id('btn-rotate-preview');
+    await rotate.tap();
+    await expect(id(table)).toHaveAttribute('data-rotated', 'true');
+    await expect(id(table).locator('[data-page-label]')).toHaveCount(0);
+    await rotate.press('Tab');
+    await expect(id(table).getByRole('img')).toBeFocused();
+    const tip = page.getByRole('tooltip');
+    await expect(tip).toBeVisible();
+    expect((await tip.innerText()).match(/\d+/g)).toEqual(pages);
+
+    await setFold(/seize/i, 16);
+    const sheet = 'impose-preview-sheet-face';
+    await expect(id(sheet)).toHaveAttribute('data-rotated', 'true');
+    await readNumbers(sheet);
+    await id('impose-preview-side').tap();
+    await expect(id(sheet)).toHaveAttribute('data-side', 'back');
+    await readNumbers(sheet);
+  });
+
   test('the chapter preview keeps page turns, zoom and fit visible above the tutorial', async ({ page }) => {
     await openStudio(page, { width: 390, height: 844 });
     await startTutorialFromWelcome(page);

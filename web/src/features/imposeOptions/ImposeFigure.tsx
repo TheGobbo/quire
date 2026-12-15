@@ -61,6 +61,7 @@ export interface ImposeSheetFigureProps extends Omit<ImposeFigureProps, 'childre
   g: SheetDiagramGeo;
   rotated: boolean;
   ariaLabel: string;
+  tip?: string;
   children: ReactNode;
 }
 
@@ -69,7 +70,7 @@ export interface ImposeSheetFigureProps extends Omit<ImposeFigureProps, 'childre
  * Rotate view turns the drawing a quarter and swaps the frame. `data-frame` is the drawn frame,
  * width then height, in drawing units.
  */
-export function ImposeSheetFigure({ g, rotated, ariaLabel, data, children, ...figure }: ImposeSheetFigureProps) {
+export function ImposeSheetFigure({ g, rotated, ariaLabel, tip, data, children, ...figure }: ImposeSheetFigureProps) {
   const w = rotated ? g.H : g.W;
   const h = rotated ? g.W : g.H;
   return (
@@ -82,7 +83,7 @@ export function ImposeSheetFigure({ g, rotated, ariaLabel, data, children, ...fi
         ...data,
       }}
     >
-      <DiagramBook scale={g.scale} w={w} h={h} ariaLabel={ariaLabel}>
+      <DiagramBook scale={g.scale} w={w} h={h} ariaLabel={ariaLabel} tip={tip}>
         <div
           className={rotated ? `${styles.rot} ${styles.rotOn}` : styles.rot}
           style={{ '--x-w': g.W, '--x-h': g.H } as CssVars}
