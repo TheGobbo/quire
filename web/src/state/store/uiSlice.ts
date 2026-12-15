@@ -279,9 +279,16 @@ export function createUiSlice(
       })),
     setInspectorScrollTop: (top) => set({ inspectorScrollTop: top }),
     returnToInspectorFromPeek: () =>
-      set({
-        inspectorPeek: null,
-        inspectorOpen: true,
+      set(({ inspectorPeek, inspectorReveal }) => {
+        const page = inspectorPeek?.items[inspectorPeek.index]?.page;
+        const section = inspectorPeek?.section;
+        return {
+          inspectorPeek: null,
+          inspectorOpen: true,
+          inspectorReveal: section && page
+            ? { section, page, token: (inspectorReveal?.token ?? 0) + 1 }
+            : null,
+        };
       }),
 
     setRibbonTab: (tab: RibbonTabId, opts?: { syncPosition?: boolean }) => {

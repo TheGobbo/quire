@@ -449,8 +449,7 @@ function PhoneReturnBar() {
     setInspectorPeek,
     returnToInspectorFromPeek,
     jumpToBlock,
-    setActiveSpreadPage,
-    switchCanvasView,
+    jumpToSpreadPage,
   } = useStudioShallow((s) => ({
     rightToolPanel: s.rightToolPanel,
     editTool: s.editTool,
@@ -459,8 +458,7 @@ function PhoneReturnBar() {
     setInspectorPeek: s.setInspectorPeek,
     returnToInspectorFromPeek: s.returnToInspectorFromPeek,
     jumpToBlock: s.jumpToBlock,
-    setActiveSpreadPage: s.setActiveSpreadPage,
-    switchCanvasView: s.switchCanvasView,
+    jumpToSpreadPage: s.jumpToSpreadPage,
   }));
 
   let config: {
@@ -506,10 +504,9 @@ function PhoneReturnBar() {
         const next = (pos + delta + total) % total;
         const item = items[next];
         if (!item) return;
-        setInspectorPeek({ items, index: next });
+        setInspectorPeek({ ...inspectorPeek, index: next });
         if (item.kind === 'spread' && item.page !== undefined) {
-          setActiveSpreadPage(item.page);
-          switchCanvasView('spread', { syncPosition: false });
+          jumpToSpreadPage(item.page);
         } else if (item.kind === 'text' && item.nodeId !== undefined) {
           void jumpToBlock(item.nodeId, item.blockIndex ?? 0);
         }

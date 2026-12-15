@@ -110,8 +110,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
     nudgeTrailingPages,
     selectNode,
     jumpToBlock,
-    setActiveSpreadPage,
-    switchCanvasView,
+    jumpToSpreadPage,
     setImagesModalOpen,
     setPageDesignTarget,
     setAssetsOpen,
@@ -157,8 +156,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
     nudgeTrailingPages: s.nudgeTrailingPages,
     selectNode: s.selectNode,
     jumpToBlock: s.jumpToBlock,
-    setActiveSpreadPage: s.setActiveSpreadPage,
-    switchCanvasView: s.switchCanvasView,
+    jumpToSpreadPage: s.jumpToSpreadPage,
     setImagesModalOpen: s.setImagesModalOpen,
     setPageDesignTarget: s.setPageDesignTarget,
     setAssetsOpen: s.setAssetsOpen,
@@ -237,10 +235,10 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
   }, [phoneMode, scrollerEl, inspectorScrollTop]);
 
   const enterPhonePeek = useCallback(
-    (items: InspectorPeekItem[], index: number) => {
+    (items: InspectorPeekItem[], index: number, section?: InspectorTabId) => {
       if (!phoneMode) return;
       setInspectorScrollTop(scrollerRef.current?.scrollTop ?? 0);
-      setInspectorPeek({ items, index });
+      setInspectorPeek({ items, index, section });
     },
     [phoneMode, setInspectorScrollTop, setInspectorPeek],
   );
@@ -358,14 +356,21 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
     }
   }, [isCompiled]);
 
-  // Reveal a requested section: scroll its head to the top of the body, focus it, and clear the one-shot request.
+  // A phone sheet takes initial focus on mount. Reveal the requested row after that,
+  // keeping the focused link and its warning clear of the sticky heading.
   useEffect(() => {
     if (!inspectorReveal) return;
-    const head = headRefs.current[inspectorReveal.section];
-    clearInspectorReveal();
-    if (!head) return;
-    head.scrollIntoView({ block: 'start', behavior: 'auto' });
-    head.focus({ preventScroll: true });
+    const frame = window.requestAnimationFrame(() => {
+      const { section, page } = inspectorReveal;
+      const head = headRefs.current[section];
+      const link = page && head?.parentElement?.querySelector<HTMLElement>(`[data-inspector-page="${page}"]`);
+      const target = link || head;
+      clearInspectorReveal();
+      if (!target) return;
+      target.focus({ preventScroll: true });
+      target.scrollIntoView({ block: link ? 'nearest' : 'start', behavior: 'auto' });
+    });
+    return () => window.cancelAnimationFrame(frame);
   }, [inspectorReveal, clearInspectorReveal]);
 
   const handleRunNudge = useCallback(
@@ -447,21 +452,24 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
 
   // A quick preview is paginated independently. Only a compiled book (or a source
   // PDF) has stable page numbers that can be opened in the spread.
+  const warningPage = ({ uiKind, page }: InspectorWarning) =>
+    uiKind !== 'preview' && page && page > 0 && diagnostics && page <= diagnostics.total_pages ? page : null;
   const warningPageLink = (warning: InspectorWarning) => {
-    const page = warning.page;
-    if (warning.uiKind === 'preview' || !page || page < 1 || !diagnostics || page > diagnostics.total_pages) {
-      return null;
-    }
+    const page = warningPage(warning);
+    if (!page) return null;
     return (
       <button
         type="button"
         className={styles.rowLink}
         data-testid="inspector-warning-page"
+        data-inspector-page={page}
         data-q-tip={t('images.showInSpread')}
         onClick={() => {
-          setActiveSpreadPage(page);
-          switchCanvasView('spread', { syncPosition: false });
-          enterPhonePeek([{ kind: 'spread', page }], 0);
+          jumpToSpreadPage(page);
+          if (!phoneMode) return;
+          // Step through distinct linked pages in the order their rows appear.
+          const pages = [...new Set([...activeWarnings, ...infoNotes].map(warningPage).filter((p) => p !== null))];
+          enterPhonePeek(pages.map((p) => ({ kind: 'spread', page: p })), pages.indexOf(page), 'warnings');
         }}
       >
         {t('canvas.pageNum', { page })}
@@ -640,8 +648,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
                           className={styles.rowLink}
                           data-q-tip={t('images.showInSpread')}
                           onClick={() => {
-                            setActiveSpreadPage(item.page);
-                            switchCanvasView('spread', { syncPosition: false });
+                            jumpToSpreadPage(item.page);
                             enterPhonePeek(
                               widows.map((w) => ({ kind: 'spread', page: w.page })),
                               idx,
@@ -932,6 +939,9 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
           {activeWarnings.length > 0 && (
             <CappedSectionList
               items={activeWarnings}
+              activeIndex={spreadPageForCurrent === null
+                ? -1
+                : activeWarnings.findIndex((warning) => warningPage(warning) === spreadPageForCurrent)}
               resetKey={resetKey}
               showMoreTestId="inspector-warnings-show-more"
               renderRow={(warn, idx) => {

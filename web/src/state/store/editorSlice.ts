@@ -122,6 +122,7 @@ export type EditorSliceActions = Pick<
   | 'setTextSelection'
   | 'markFocusedBlockScrolled'
   | 'selectNode'
+  | 'jumpToSpreadPage'
   | 'jumpToBlock'
   | 'loadMoreBlocks'
   | 'editBlock'
@@ -870,6 +871,24 @@ export function createEditorSlice(
       set((s) =>
         s.focusedBlock?.token === token ? { focusedBlock: { ...s.focusedBlock, scrolled: true } } : s,
       );
+    },
+
+    jumpToSpreadPage: (page) => {
+      const state = get();
+      const { diagnostics, structure, selectedNodeId } = state;
+      if (!diagnostics || page < 1 || page > diagnostics.total_pages) return;
+      // An excluded chapter has its own preview even after the book is compiled.
+      // Supersede its selection and any pending chapter read before showing the book.
+      if (selectedNodeId !== null && chapterLocation(structure, selectedNodeId).volumeId === null) {
+        selection.pick({
+          nodeId: chapterForSpreadPage(diagnostics, page)?.chapter.node_id ?? null,
+          chapter: null,
+          preview: null,
+          extra: { pendingTextScrollBlock: null },
+        });
+      }
+      state.setActiveSpreadPage(page);
+      state.switchCanvasView('spread', { syncPosition: false });
     },
 
     selectNode: async (

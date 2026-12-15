@@ -219,6 +219,8 @@ export interface InspectorPeekItem {
 }
 
 export interface InspectorPeekState {
+  /** When stepping through page warnings, reveal the last page visited on return. */
+  section?: InspectorTabId;
   items: InspectorPeekItem[];
   index: number;
 }
@@ -334,7 +336,7 @@ export interface StudioState {
   /** True once the inspector has been opened in this project (preserves user's open set). */
   inspectorHasOpened: boolean;
   /** One-shot reveal target scrolled and focused when an opener jumps to a section. */
-  inspectorReveal: { section: InspectorTabId; token: number } | null;
+  inspectorReveal: { section: InspectorTabId; token: number; page?: number } | null;
   inspectorPrintReport: (InspectorPrintReport & { volumeId: number; version: number }) | null;
   /** Persisted nudge limits (null = use `ContractBounds` default). */
   inspectorNudgeMaxLeading: number | null;
@@ -576,6 +578,8 @@ export interface StudioActions {
   cancelExportPreflight: () => void;
   setSelectedImageAssetId: (assetId: string | null) => void;
   setActiveSpreadPage: (page: number) => void;
+  /** Jump to a page of the compiled book, leaving any excluded chapter preview. */
+  jumpToSpreadPage: (page: number) => void;
   setActiveSheetIndex: (idx: number) => void;
   setPreviewSpreadPage: (page: number) => void;
   openSplitEditor: (targetPages?: number) => void;

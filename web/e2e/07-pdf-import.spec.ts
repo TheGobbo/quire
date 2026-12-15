@@ -498,3 +498,34 @@ test.describe('Direct PDF Import & Imposition Workflow (Dual Runtime)', () => {
     ).toContainText('90° clockwise');
   });
 });
+
+test('phone warning links step across list pages and return to the last viewed warning', async ({ page }) => {
+  const id = (name: string) => page.getByTestId(name);
+  const pages = 64;
+  const pdf = buildSamplePdf({
+    title: 'Stamp proofs',
+    pages,
+    missingStampPages: Array.from({ length: pages }, (_, index) => index + 1),
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/studio');
+  await importPdfFromWelcome(page, 'stamps.pdf', pdf, 'Stamp proofs');
+  await expect(id('imposed-sheet-stage')).toBeVisible();
+  await id('status-inspector-toggle').click();
+  await id('inspector-warnings-show-more').click();
+  const links = id('inspector-warning-page');
+  await expect(links).toHaveCount(pages);
+  const targets = (await links.allInnerTexts()).map((text) => Number(text.match(/\d+/)?.[0]));
+  await links.last().click();
+  await expect(id(`spread-page-${targets.at(-1)}`)).toBeVisible();
+  await id('phone-return-next').click();
+  await expect(id(`spread-page-${targets[0]}`)).toBeVisible();
+  await id('phone-return-prev').click();
+  await id('phone-return-prev').click();
+  await expect(id(`spread-page-${targets.at(-2)}`)).toBeVisible();
+  await id('phone-return-back').click();
+  const viewed = links.nth(pages - 2);
+  await expect(viewed).toBeInViewport({ ratio: 1 });
+  await expect(viewed).toBeFocused();
+  await viewed.click({ trial: true });
+});
