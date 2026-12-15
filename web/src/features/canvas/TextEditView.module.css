@@ -696,6 +696,22 @@
   margin-inline-start: auto;
 }
 
+.draftRecovery {
+  display: grid;
+  gap: var(--q-space-2);
+  margin-block-end: var(--q-space-3);
+  padding: var(--q-space-3);
+  border: 1px solid var(--q-warn-border);
+  border-radius: var(--q-radius-sm);
+  background: var(--q-warn-surface);
+  font-family: var(--q-font-ui);
+}
+
+.draftRecovery .msEditBarActions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
 .msCjkHint {
   font-size: var(--q-text-xs);
   color: var(--q-ink-secondary);

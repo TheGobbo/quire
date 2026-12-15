@@ -268,6 +268,8 @@ export interface PendingImposition {
 export interface TextDraft {
   value: string;
   format: TextFormat;
+  /** Preserve this draft separately if another writer moves or replaces its block. */
+  target?: { count: number; kind: string };
 }
 
 export interface InspectorNudgeMeta {
@@ -440,8 +442,9 @@ export interface StudioState {
   pendingTextScrollBlock: { nodeId: number; blockIndex: number; token: number } | null;
   textScrollTops: Record<number, number>;
   textSelection: { nodeId: number; indices: number[] } | null;
-  /** The visible block indices in this chapter may already differ from the engine. */
-  deletingBlocksIn: number | null;
+  /** The visible blocks in this scope may already differ from the engine. */
+  textRewrite: number | 'all' | null;
+  savingText: Record<string, TextDraft>;
   /** Non-null when the Combine Manuscripts dialog/sheet is open with ordered source files. */
   pendingCombineFiles: File[] | null;
   /** Non-null when opening another book or closing the current book would discard unsaved edits. */
@@ -898,7 +901,6 @@ export interface StudioRuntime {
   impInFlightGen: number | null;
   impWaiters: Array<() => void>;
   compiledByVol: Map<number, CachedVolumeCompile>;
-  historyChain: Promise<void>;
   importSeq: number;
   spreadNavSeq: number;
   lastSyncedSpreadSeq: number;

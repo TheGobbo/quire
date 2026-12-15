@@ -56,35 +56,6 @@ export function buildExportPayload(
   return payload;
 }
 
-export async function copyTextToClipboard(text: string): Promise<boolean> {
-  const writeText = globalThis.navigator?.clipboard?.writeText;
-  if (typeof writeText === 'function') {
-    try {
-      await writeText.call(globalThis.navigator.clipboard, text);
-      return true;
-    } catch {
-      // Fall through to execCommand fallback for plain-HTTP local server contexts.
-    }
-  }
-  if (typeof document === 'undefined' || !document.body) return false;
-  const ta = document.createElement('textarea');
-  ta.value = text;
-  ta.setAttribute('readonly', '');
-  ta.style.position = 'fixed';
-  ta.style.opacity = '0';
-  ta.style.pointerEvents = 'none';
-  document.body.appendChild(ta);
-  try {
-    ta.focus();
-    ta.select();
-    return typeof document.execCommand === 'function' && document.execCommand('copy');
-  } catch {
-    return false;
-  } finally {
-    ta.remove();
-  }
-}
-
 export function localizeExportReportLines(
   report: Pick<ManuscriptExportReport, 'structured_warnings'>,
   i18n: Pick<I18nContextValue, 't' | 'tp' | 'formatNumber'>,

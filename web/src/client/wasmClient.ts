@@ -892,18 +892,25 @@ export class WasmWorkerQuireClient implements QuireClient {
           new_text: opts.newText,
           format: opts.format,
           align: opts.align,
+          expected_state_version: opts.expectedStateVersion,
         },
       },
     });
   }
 
-  async deleteBlock(nodeId: number, blockIndex: number): Promise<void> {
-    await this.deleteBlocks(nodeId, [blockIndex]);
+  async deleteBlock(nodeId: number, blockIndex: number, expectedStateVersion?: number): Promise<void> {
+    await this.deleteBlocks(nodeId, [blockIndex], expectedStateVersion);
   }
 
-  async deleteBlocks(nodeId: number, blockIndices: number[]): Promise<number> {
+  async deleteBlocks(nodeId: number, blockIndices: number[], expectedStateVersion?: number): Promise<number> {
     const res = await this.command<{ deleted: number }>({
-      edit_text: { delete_blocks: { node_id: nodeId, block_indices: blockIndices } },
+      edit_text: {
+        delete_blocks: {
+          node_id: nodeId,
+          block_indices: blockIndices,
+          expected_state_version: expectedStateVersion,
+        },
+      },
     });
     return res.deleted;
   }

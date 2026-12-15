@@ -121,6 +121,10 @@ pub struct ReadChapterOptions {
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 pub struct EditBlockResult {
     pub changed: bool,
+    // The refresh after an acknowledged save may already contain another writer's changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional))]
+    pub state_version: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<StructuredWarning>,
 }
@@ -199,6 +203,10 @@ pub struct ChapterView {
     pub word_count: usize,
     pub total_blocks: usize,
     pub blocks: Vec<ReadableBlock>,
+    // Session version when these blocks were read. Standalone work reads omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional))]
+    pub state_version: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -274,6 +282,7 @@ pub fn read_chapter_with(
         .is_empty()
         .then(|| work.resolved_node_title(node.id));
     Some(ChapterView {
+        state_version: None,
         node_id: node.id,
         kind: node.kind,
         title: node.title.clone(),
@@ -764,6 +773,7 @@ pub(crate) fn edit_block_text_with_detail(
                 return Ok((
                     EditBlockResult {
                         changed: false,
+                        state_version: None,
                         warnings: Vec::new(),
                     },
                     false,
@@ -778,6 +788,7 @@ pub(crate) fn edit_block_text_with_detail(
             return Ok((
                 EditBlockResult {
                     changed: true,
+                    state_version: None,
                     warnings,
                 },
                 true,
@@ -801,6 +812,7 @@ pub(crate) fn edit_block_text_with_detail(
     Ok((
         EditBlockResult {
             changed: text_changed || align_changed,
+            state_version: None,
             warnings,
         },
         text_changed,

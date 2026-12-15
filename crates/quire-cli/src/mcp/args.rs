@@ -275,12 +275,14 @@ pub(super) struct EditBlockMcpArgs {
     pub(super) block_index: usize,
     #[serde(default)]
     pub(super) new_text: Option<String>,
-    /// `plain` or canonical `markup` for `new_text`.
+    /// Requires `new_text`.
     #[serde(default)]
     pub(super) format: Option<TextFormat>,
-    /// Alignment (`inherit`, `left`, `center`, `right`).
     #[serde(default)]
     pub(super) align: Option<BlockAlignPatch>,
+    /// `read_chapter.state_version`
+    #[serde(default)]
+    pub(super) expected_state_version: Option<u64>,
 }
 
 impl From<EditBlockMcpArgs> for EditTextCommand {
@@ -291,6 +293,7 @@ impl From<EditBlockMcpArgs> for EditTextCommand {
             new_text: a.new_text,
             format: a.format,
             align: a.align,
+            expected_state_version: a.expected_state_version,
         }
     }
 }
@@ -300,6 +303,9 @@ impl From<EditBlockMcpArgs> for EditTextCommand {
 pub(super) struct DeleteBlocksMcpArgs {
     pub(super) node_id: NodeId,
     pub(super) block_indices: Vec<usize>,
+    /// `read_chapter.state_version`
+    #[serde(default)]
+    pub(super) expected_state_version: Option<u64>,
 }
 
 impl From<DeleteBlocksMcpArgs> for EditTextCommand {
@@ -307,6 +313,7 @@ impl From<DeleteBlocksMcpArgs> for EditTextCommand {
         Self::DeleteBlocks {
             node_id: a.node_id,
             block_indices: a.block_indices,
+            expected_state_version: a.expected_state_version,
         }
     }
 }

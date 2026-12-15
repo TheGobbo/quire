@@ -123,7 +123,6 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
     impInFlightGen: null,
     impWaiters: [],
     compiledByVol: new Map(),
-    historyChain: Promise.resolve(),
     importSeq: 0,
     spreadNavSeq: 0,
     lastSyncedSpreadSeq: 0,
@@ -323,7 +322,8 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       pendingTextScrollBlock: null,
       textScrollTops: {},
       textSelection: null,
-      deletingBlocksIn: null,
+      textRewrite: null,
+      savingText: {},
       pendingCombineFiles: null,
       pendingReplace: null,
       problemLog: initialProblems,
@@ -357,11 +357,15 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       ...structure,
       appendManuscript: trackEdit(project.actions.appendManuscript),
       ...editor.actions,
-      editBlock: trackEdit(editor.actions.editBlock),
+      editBlock: trackEdit(h.textWrites.order(editor.actions.editBlock)),
       deleteBlock: trackEdit(editor.actions.deleteBlock),
       deleteBlocks: trackEdit(editor.actions.deleteBlocks),
-      replaceText: trackEdit(editor.actions.replaceText),
-      applySmartTypography: trackEdit(editor.actions.applySmartTypography),
+      replaceText: trackEdit((opts) => opts.dryRun
+        ? editor.actions.replaceText(opts)
+        : h.textWrites.rewrite('all', () => editor.actions.replaceText(opts))),
+      applySmartTypography: trackEdit((opts) => opts.dryRun
+        ? editor.actions.applySmartTypography(opts)
+        : h.textWrites.rewrite('all', () => editor.actions.applySmartTypography(opts))),
       configureImage: trackEdit(editor.actions.configureImage),
       setImageDpiCaps: trackEdit(editor.actions.setImageDpiCaps),
       replaceBookAsset: trackEdit(editor.actions.replaceBookAsset),

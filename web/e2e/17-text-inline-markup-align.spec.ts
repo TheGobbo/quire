@@ -20,7 +20,68 @@ async function auditLayout(page: Page): Promise<LayoutAudit> {
   );
 }
 
+// Pause one actual save at the transport. The next keystroke must still belong to the user.
+async function holdEdit(page: Page, native: boolean) {
+  if (native) {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    await page.route('**/mcp', async (route) => {
+      const req = route.request();
+      if (req.method() === 'POST' && req.postDataJSON()?.params?.name === 'edit_block') await gate;
+      await route.continue();
+    });
+    return release;
+  }
+  type Gate = Window & { releaseEdit?: () => void };
+  await page.evaluate(() => {
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (this: Worker, ...args: unknown[]) {
+      const msg = args[0] as { args?: Array<{ edit_text?: { edit_block?: unknown } }> };
+      const send = () => post.apply(this, args as Parameters<Worker['postMessage']>);
+      if (!msg?.args?.[0]?.edit_text?.edit_block) return send();
+      Worker.prototype.postMessage = post;
+      (window as Gate).releaseEdit = send;
+    };
+  });
+  return async () => {
+    await expect.poll(() => page.evaluate(() => Boolean((window as Gate).releaseEdit))).toBe(true);
+    await page.evaluate(() => (window as Gate).releaseEdit!());
+  };
+}
+
 test.describe('Text View Inline Formatting, Canonical Markup & Block Alignment', () => {
+  test('typing after Save preserves the old wording as a new draft and keeps focus', async ({ page }, info) => {
+    const id = (name: string) => page.getByTestId(name);
+    await openStudio(page);
+    await id('input-import-file').setInputFiles({
+      name: 'typing.md', mimeType: 'text/markdown', buffer: Buffer.from('# One\n\nFirst\n\nSecond\n'),
+    });
+    await id('tree-node-1').click();
+    await id('view-mode-edit').click();
+    await id('block-prose-1-0').click();
+    const first = id('block-editor-1-0');
+    const release = await holdEdit(page, info.project.name === 'local-native');
+    await first.fill('First!');
+    await first.press('Control+s');
+    await expect(id('save-block-1-0')).toBeDisabled();
+    await first.press('Backspace');
+    await first.press('Control+Enter');
+    await id('block-prose-1-1').click();
+    const second = id('block-editor-1-1');
+    await second.fill('Second!');
+    await release();
+    await expect(id('block-prose-1-0')).toHaveText('First');
+    await expect(second).toBeFocused();
+    await page.keyboard.type('?');
+    await expect(second).toHaveValue('Second!?');
+    await second.press('Control+s');
+    await expect(id('block-prose-1-1')).toHaveText('Second!?');
+    for (const expected of ['Second', 'First!', 'First']) {
+      await id('btn-undo').click();
+      await expect(id(expected === 'Second' ? 'block-prose-1-1' : 'block-prose-1-0')).toHaveText(expected);
+    }
+  });
+
   test('Delete protects the selected draft and keeps its text when other blocks shift', async ({ page }) => {
     const id = (s: string) => page.getByTestId(s);
     await openStudio(page);

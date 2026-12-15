@@ -1335,6 +1335,82 @@ fn mcp_set_imposition_auto_creep_and_embedded_asset_conflict_code() {
 }
 
 #[test]
+fn mcp_block_writes_validate_the_version_returned_by_read_chapter_on_both_transports() {
+    use crate::mcp::McpTransport;
+    use crate::mcp::schema::tool_definitions;
+
+    let (tmp, host) = temp_mcp_host("chapter-version");
+    let files = Arc::new(FileStore::new().unwrap());
+    let http = http_ctx(&files);
+    let archive = sample_archive("Versioned block edits");
+    for ctx in [None, Some(&http)] {
+        let mut srv = McpServer::with_host(Arc::clone(&host), false);
+        srv.session.load_project_archive(&archive).unwrap();
+        let tools = tool_definitions(McpTransport::from_http_ctx(ctx))
+            .as_array()
+            .unwrap();
+        let read = |srv: &mut McpServer| {
+            srv.dispatch_tool("read_chapter", &json!({"node_id": 1}), ctx)
+                .unwrap()
+        };
+        let original = read(&mut srv);
+        let version = original["state_version"].as_u64().unwrap();
+        assert_eq!(version, srv.session.state_version());
+        let edited = call(
+            &mut srv,
+            "edit_block",
+            json!({
+                "node_id": 1, "block_index": 0, "new_text": "Current text", "expected_state_version": version
+            }),
+            ctx,
+        );
+        assert_eq!(edited["isError"], false, "{edited}");
+        let current = read(&mut srv);
+        assert_eq!(current["blocks"][0]["text"], "Current text");
+        assert_ne!(current["state_version"], version);
+        for (name, mut args) in [
+            (
+                "edit_block",
+                json!({"node_id": 1, "block_index": 0, "align": "right"}),
+            ),
+            ("delete_blocks", json!({"node_id": 1, "block_indices": [0]})),
+        ] {
+            let tool = tools.iter().find(|tool| tool["name"] == name).unwrap();
+            let schema = &tool["inputSchema"];
+            assert!(schema["properties"]["expected_state_version"].is_object());
+            assert!(
+                !schema["required"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("expected_state_version"))
+            );
+            for (value, code) in [
+                (json!(-1), "invalid_input"),
+                (json!("1"), "invalid_input"),
+                (json!(version), "stale_preview"),
+            ] {
+                args["expected_state_version"] = value;
+                let result = call(&mut srv, name, args.clone(), ctx);
+                assert_eq!(assert_structured_error(&result, name)["code"], code);
+                assert_eq!(read(&mut srv), current);
+            }
+        }
+        let deleted = call(
+            &mut srv,
+            "delete_blocks",
+            json!({
+                "node_id": 1, "block_indices": [0], "expected_state_version": current["state_version"]
+            }),
+            ctx,
+        );
+        assert_eq!(deleted["isError"], false, "{deleted}");
+        assert_eq!(read(&mut srv)["total_blocks"], 0);
+    }
+    files.cleanup();
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
 fn mcp_contracts_stale_preview_splits_nudge_and_special_pages() {
     let (tmp, host) = temp_mcp_host("wave1a-contracts");
     fs::create_dir_all(&tmp).unwrap();
