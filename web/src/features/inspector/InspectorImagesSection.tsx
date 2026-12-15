@@ -17,6 +17,7 @@ import styles from './Inspector.module.css';
 interface InspectorImagesProps {
   warnings: readonly ImageDiagnostic[];
   activePage: number | null;
+  revealedRow?: number;
   chapterTitles: ReadonlyMap<number, string>;
   activeNodes: ReadonlySet<number>;
   resetKey: string;
@@ -25,7 +26,7 @@ interface InspectorImagesProps {
 }
 
 export function InspectorImagesSection({
-  warnings, activePage, chapterTitles, activeNodes, resetKey, onTuneChapter, onPeek,
+  warnings, activePage, revealedRow, chapterTitles, activeNodes, resetKey, onTuneChapter, onPeek,
 }: InspectorImagesProps) {
   const { t, formatNumber } = useI18n();
   const store = useStudioStoreApi();
@@ -39,11 +40,20 @@ export function InspectorImagesSection({
     return titles;
   }, [pages]);
 
-  const showPage = (page: number) => {
-    store.getState().jumpToSpreadPage(page);
+  const chapterOf = (image: ImageDiagnostic) => image.role === 'illustration'
+    ? pickIllustrationTargetNodeId(image, activeNodes) ?? undefined
+    : image.node_id ?? undefined;
+
+  const showPage = (page: number, row: number) => {
+    store.getState().jumpToSpreadPage(page, chapterOf(warnings[row]));
     if (!onPeek) return;
-    const targets = [...new Set(warnings.map((i) => i.page).filter((p) => p != null))];
-    onPeek(targets.map((p) => ({ kind: 'spread', page: p })), targets.indexOf(page));
+    // Chapters can share a printed page, and several illustrations can share a chapter.
+    const items: InspectorPeekItem[] = [];
+    for (const [index, image] of warnings.entries()) {
+      if (image.page == null) continue;
+      items.push({ kind: 'spread', row: index, page: image.page, nodeId: chapterOf(image) });
+    }
+    onPeek(items, items.findIndex((item) => item.row === row));
   };
 
   const openArtwork = (target: PageDesignTarget) =>
@@ -96,12 +106,12 @@ export function InspectorImagesSection({
   return (
     <CappedSectionList
       items={warnings}
-      activeIndex={activePage === null ? -1 : warnings.findIndex((i) => i.page === activePage)}
+      activeIndex={revealedRow ?? (activePage === null ? -1 : warnings.findIndex((i) => i.page === activePage))}
       resetKey={resetKey}
       showMoreTestId="inspector-images-show-more"
-      renderRow={(image) => {
+      renderRow={(image, row) => {
         const { role, page, asset_id: assetId, added_page_id: addedId } = image;
-        const node = role === 'illustration' ? pickIllustrationTargetNodeId(image, activeNodes) : null;
+        const node = role === 'illustration' ? chapterOf(image) : null;
         const location =
           (node != null ? chapterTitles.get(node) : placedTitles.get(addedId ?? `divider:${image.node_id}`)) ||
           imageRoleLabel(role, t) || '';
@@ -132,10 +142,11 @@ export function InspectorImagesSection({
                 type="button"
                 className={styles.rowLink}
                 data-testid="inspector-image-page"
+                data-inspector-row={row}
                 data-inspector-page={page ?? undefined}
                 data-q-tip={`${t('images.showInSpread')} · ${reference}`}
                 aria-label={`${reference} (${assetId})`}
-                onClick={() => page ? showPage(page) :
+                onClick={() => page ? showPage(page, row) :
                   void store.getState().showImageInView(assetId, 'spread', node, image.occurrence_key)}
               >
                 <span className={styles.imageLocation}>{reference || t('images.showInSpread')}</span>

@@ -306,6 +306,58 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
     await expect(id('image-preview-caption')).toHaveCount(0);
   });
 
+  for (const width of [390, 1366]) {
+    test(`image findings keep their chapter and row on a shared page at ${width}px`, async ({ page }) => {
+      const id = (name: string) => page.getByTestId(name);
+      const files = extractZipEntries(buildSampleEpub({ chapters: 2, paragraphsPerChapter: 0 }));
+      const manifest = files.find((f) => f.name.endsWith('.opf'))!;
+      const second = files.find((f) => f.name.endsWith('/chap2.xhtml'))!;
+      for (const name of ['raven', 'wren']) {
+        files.push({ name: `OEBPS/${name}.png`, data: buildSamplePng(64, 32) });
+        manifest.data = Buffer.from(manifest.data.toString().replace('</manifest>',
+          `<item id="${name}" href="${name}.png" media-type="image/png"/></manifest>`));
+        const figure = `<figure><img src="${name}.png" alt="${name}"/></figure>`;
+        second.data = Buffer.from(second.data.toString().replace('</body>', figure.repeat(2) + '</body>'));
+      }
+      const studio = await openStudio(page, { width, height: 844 });
+      await importEpubFromWelcome(page, 'shared.epub', buildZip(files), 'The Bindery Chronicles');
+      await id('ribbon-tab-typeset').click();
+      await id('btn-more-typeset-options').click();
+      await openOptionsSection(page, 'opener');
+      await id('select-chapter-start').click();
+      await page.getByRole('option', { name: /Same page/i }).click();
+      await page.keyboard.press('Escape');
+      await expect(id('typeset-craft-dialog')).toBeHidden();
+      await expect(studio).toHaveAttribute('data-quire-busy', '');
+      if (!await id('ribbon-compile-book').isVisible()) await id('ribbon-tab-typeset').click();
+      await id('ribbon-compile-book').click();
+      await expect(id('spread-toolbar')).toBeVisible();
+      await id('status-warnings').click();
+      if (await id('inspector-tab-images').getAttribute('aria-expanded') !== 'true') {
+        await id('inspector-tab-images').click();
+      }
+      const links = id('inspector-image-page');
+      await expect(links).toHaveCount(3);
+      const target = await links.last().getAttribute('data-inspector-page');
+      await expect(links.first()).toHaveAttribute('data-inspector-page', target!);
+      await expect(links.last()).toContainText('Folio 2');
+      await links.last().click();
+      await expect(id(`spread-page-${target}`)).toBeVisible();
+      if (width === 390) {
+        await expect(id('phone-return-pos')).toHaveText('3 of 3');
+        await id('phone-return-prev').click();
+        await id('phone-return-back').click();
+        await expect(links.nth(1)).toBeFocused();
+        await links.first().click();
+        await id('phone-return-next').click();
+      } else {
+        await expect(id('tree-node-2')).toHaveAttribute('aria-selected', 'true');
+      }
+      await id('view-mode-edit').click();
+      await expect(id('block-card-2-0')).toBeVisible();
+    });
+  }
+
   test('a repeated illustration follows the focused figure in quick preview, print and text', async ({ page }) => {
     const id = (name: string) => page.getByTestId(name);
     const book = extractZipEntries(buildSampleEpub({ illustration: buildSamplePng(400, 1100) }));
