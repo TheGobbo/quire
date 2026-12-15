@@ -25,8 +25,8 @@ export interface LayoutMeasurements {
     lines: number;
   })[];
   /**
-   * Toolbars, tab lists, and the document wider than their box. A ribbon track scrolls by design
-   * and is never listed (see `scrollsByDesign`).
+   * Plain dialog paragraphs, toolbars, tab lists, and the document wider than their box.
+   * A ribbon track scrolls by design and is never listed (see `scrollsByDesign`).
    */
   horizontalOverflows: (AuditTarget & { scrollWidth: number; clientWidth: number })[];
   /** Modal dialogs, then visible docked tool panels. */
@@ -859,6 +859,26 @@ export function measureLayout(): LayoutMeasurements {
 
   const layers = [...document.querySelectorAll<HTMLElement>(MODAL_LAYER_QUERY)].filter(shown);
   const topLayer = topModalLayer(layers, (el) => !el.closest('[inert]'));
+  // Measure the formatted number in its own font. Even 1px can hide part of a digit.
+  // Editors can scroll while typing. Only check plain prose directly inside the dialog body.
+  const numbers = '[data-q-slot="number-input"] input:not(:focus, [type="hidden"])';
+  const scope = topLayer ? numbers + ', [data-q-dialog-body] > p' : numbers;
+  for (const el of (topLayer ?? document).querySelectorAll<HTMLElement>(scope)) {
+    const { scrollWidth, clientWidth } = el;
+    if (!clientWidth || scrollWidth <= clientWidth || !shown(el)) continue;
+    if (el.closest('[inert], [aria-hidden="true"], ' + USER_TEXT_QUERY)) continue;
+    const box = visibleBox(el);
+    if (!box || !intersection(box, { left: 0, top: 0, right: innerWidth, bottom: innerHeight })) continue;
+    if (el instanceof HTMLInputElement) {
+      clippedControls.push({ ...target(el), reason: 'content', lines: 1, scrollWidth, clientWidth });
+    } else {
+      if (el.childElementCount || el.isContentEditable || scrollWidth <= clientWidth + 1) continue;
+      const style = getComputedStyle(el);
+      if (isScrollableOverflow(style.overflowX) || style.textOverflow === 'ellipsis') continue;
+      horizontalOverflows.push({ ...target(el), scrollWidth, clientWidth });
+    }
+  }
+
   const dialogs = layers.filter((el) => el.matches(MODAL_QUERY));
   const modalSet = new Set<Element>(dialogs);
   const panels = [...document.querySelectorAll<HTMLElement>(PANEL_QUERY)].filter(

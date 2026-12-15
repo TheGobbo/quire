@@ -491,6 +491,55 @@ test.describe('RTL Isolation & @ui-sdk/react/agent Bridge', () => {
     expect(planted.overlays.some((o) => o.dialog === 'qa-background')).toBe(false);
   });
 
+  test('auditLayout separates resting numeric values and wrapping prose from scrollable text', async ({ page }) => {
+    const id = (name: string) => page.getByTestId(name);
+    await page.goto('/studio');
+    await id('input-import-file').setInputFiles({
+      name: 'layout.epub', mimeType: 'application/epub+zip', buffer: SAMPLE_EPUB,
+    });
+    await id('ribbon-tab-typeset').click();
+    const field = id('input-font-size');
+    await expect(field).toBeEnabled();
+    await page.evaluate(() => document.fonts.ready);
+    const clipped = () => field.evaluate(el =>
+      (window as unknown as { __quireAgent: AgentBridge }).__quireAgent.auditLayout().clippedControls
+        .some(item => item.testId === el.dataset.testid && item.reason === 'content'),
+    );
+    expect(await clipped()).toBe(false);
+    await field.focus();
+    await field.evaluate(el => { el.style.cssText += ';min-width:0;max-width:1ch'; });
+    expect(await field.evaluate(el => el.scrollWidth > el.clientWidth)).toBe(true);
+    expect(await clipped()).toBe(false);
+    await field.press('Tab');
+    expect(await clipped()).toBe(true);
+
+    await id('btn-settings').click();
+    const dialog = id('settings-dialog');
+    await expect(dialog).toBeVisible();
+    await expect.poll(clipped).toBe(false);
+    const cases = await dialog.locator('[data-q-dialog-body]').evaluate(body => {
+      const api = (window as unknown as { __quireAgent: AgentBridge }).__quireAgent;
+      const copy = document.createElement('p');
+      copy.dataset.testid = 'qa-prose';
+      copy.textContent = 'W'.repeat(30);
+      body.prepend(copy);
+      const reported = (style: string) => {
+        copy.style.cssText = 'width:12ch;overflow-wrap:normal;word-break:normal;' + style;
+        return api.auditLayout().horizontalOverflows.some(item => item.testId === copy.dataset.testid);
+      };
+      const result = {
+        spills: reported(''),
+        wraps: reported('overflow-wrap:anywhere'),
+        scrolls: reported('overflow:auto'),
+        ellipsis: reported('overflow:hidden;white-space:nowrap;text-overflow:ellipsis'),
+        offscreen: reported('transform:translateY(200vh)'),
+      };
+      copy.remove();
+      return result;
+    });
+    expect(cases).toEqual({ spills: true, wraps: false, scrolls: false, ellipsis: false, offscreen: false });
+  });
+
   test('auditLayout distinguishes framed artwork from lost control content', async ({ page }) => {
     const id = (name: string) => page.getByTestId(name);
     await page.goto('/studio');
