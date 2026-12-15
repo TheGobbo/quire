@@ -590,14 +590,19 @@ describe('WasmWorkerQuireClient', () => {
     }
   });
 
-  it('restores both session limits on a new worker in one command', async () => {
+  it('restores both accepted session limits on a new worker in one command', async () => {
     const sent: PostedMessage[] = [];
+    let refuse = false;
     class FakeWorker {
       onmessage: ((event: MessageEvent) => void) | null = null;
       onerror: ((event: ErrorEvent) => void) | null = null;
       constructor(_url: string | URL, _opts?: WorkerOptions) {}
       postMessage(data: PostedMessage) {
         sent.push(data);
+        if (refuse && data.method === 'command') {
+          this.onmessage?.({ data: { id: data.id, ok: false, error: 'Refused', errorCode: 'invalid_input' } } as MessageEvent);
+          return;
+        }
         const result = data.method === 'init' ? { version: '2026.12.08' } : {};
         this.onmessage?.({ data: { id: data.id, ok: true, result } } as MessageEvent);
       }
@@ -610,8 +615,18 @@ describe('WasmWorkerQuireClient', () => {
       await client.setMaxCompilePagesOverride(0);
       expect(sent).toEqual([]);
       await client.init();
-      const commands = sent.filter((m) => m.method === 'command').map((m) => m.args[0]);
-      expect(commands).toEqual([{ set_session_limits: { memory_profile: 'fast', max_compile_pages: 0 } }]);
+      const commands = () => sent.filter((m) => m.method === 'command').map((m) => m.args[0]);
+      const accepted = [{ set_session_limits: { memory_profile: 'fast', max_compile_pages: 0 } }];
+      expect(commands()).toEqual(accepted);
+
+      refuse = true;
+      await expect(client.setMemoryProfile('low_memory')).rejects.toMatchObject({ code: 'invalid_input' });
+      await expect(client.setMaxCompilePagesOverride(200)).rejects.toMatchObject({ code: 'invalid_input' });
+      await client.dispose();
+      sent.length = 0;
+      refuse = false;
+      await client.init();
+      expect(commands()).toEqual(accepted);
       await client.dispose();
     } finally {
       vi.unstubAllGlobals();

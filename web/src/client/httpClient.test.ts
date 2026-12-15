@@ -2124,7 +2124,27 @@ describe('LocalHttpQuireClient', () => {
     }
   });
 
-  it('re-sends session limits while a fresh session initializes without waiting on itself', async () => {
+  it('rejects a limit change if its retry also expires', async () => {
+    let sid = 0;
+    vi.stubGlobal('fetch', async (_url: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'DELETE') return new Response(null, { status: 204 });
+      const req = JSON.parse(String(init?.body));
+      return req.method === 'initialize'
+        ? jsonResponse({ result: {} }, 200, { 'Mcp-Session-Id': `sid-${++sid}` })
+        : sessionExpiredResponse();
+    });
+    const client = makeClient();
+    try {
+      await client.init();
+      await expect(client.setMemoryProfile('low_memory')).rejects.toMatchObject({ code: 'session_expired' });
+      expect(sid).toBe(2);
+    } finally {
+      await client.dispose();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('re-sends only accepted session limits while a fresh session initializes without waiting on itself', async () => {
     let initCalls = 0;
     let inspectCalls = 0;
     const limitCalls: Array<{ sid: string; args: Record<string, unknown> }> = [];
@@ -2146,7 +2166,12 @@ describe('LocalHttpQuireClient', () => {
       }
       const sid = new Headers(init?.headers).get('Mcp-Session-Id') ?? '';
       if (req.params?.name === 'set_session_limits') {
-        limitCalls.push({ sid, args: req.params.arguments ?? {} });
+        const args = req.params.arguments ?? {};
+        limitCalls.push({ sid, args });
+        if (args.memory_profile === 'low_memory' || args.max_compile_pages === 200) {
+          const failure = { code: 'invalid_input', message: 'Refused' };
+          return jsonResponse({ result: { isError: true, _meta: { quire_error: failure } } });
+        }
       } else if (req.params?.name === 'inspect_structure') {
         inspectCalls += 1;
         if (inspectCalls === 1) return sessionExpiredResponse();
@@ -2163,12 +2188,16 @@ describe('LocalHttpQuireClient', () => {
       await client.init();
       await client.setMemoryProfile('fast');
       await client.setMaxCompilePagesOverride(0);
+      await expect(client.setMemoryProfile('low_memory')).rejects.toMatchObject({ code: 'invalid_input' });
+      await expect(client.setMaxCompilePagesOverride(200)).rejects.toMatchObject({ code: 'invalid_input' });
 
       await expect(client.inspectStructure()).rejects.toMatchObject({ code: 'session_expired' });
       expect(initCalls).toBe(2);
       expect(limitCalls).toEqual([
         { sid: 'sid-1', args: { memory_profile: 'fast' } },
         { sid: 'sid-1', args: { max_compile_pages: 0 } },
+        { sid: 'sid-1', args: { memory_profile: 'low_memory' } },
+        { sid: 'sid-1', args: { max_compile_pages: 200 } },
         { sid: 'sid-2', args: { memory_profile: 'fast', max_compile_pages: 0 } },
       ]);
       await client.dispose();

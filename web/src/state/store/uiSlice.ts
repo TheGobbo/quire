@@ -1,3 +1,4 @@
+import { humanizeError } from '@/client/humanizeError';
 import type { ChapterOverridePatch, MemoryProfile } from '@/client/types';
 import { activeImageWarnings, collectCountedEngineWarnings } from '@/features/panels/inspectorWarnings';
 import {
@@ -22,6 +23,7 @@ import type {
   RibbonTabId,
   RightToolPanel,
   SliceSet,
+  SliceStatePatch,
   StoreGet,
   StoreInternals,
   StudioActions,
@@ -202,37 +204,72 @@ export function createUiSlice(
     };
   };
 
-  return {
-    setMemoryProfile: (profile: MemoryProfile) => {
-      trimCompiledVolumeCache(rt.compiledByVol, profile, get().activeVolumeId);
-      set({ memoryProfile: profile });
-      writeMemoryProfile(deps.localStorage, profile);
-      void get()
-        .client?.setMemoryProfile?.(profile)
-        .catch(() => {
-          // Ignore if client isn't connected yet; connectClient syncs on init.
-        });
-    },
+  // Both controls change the same engine session. Send rapid choices in order, including a
+  // return to the original value while the first request is still pending.
+  type LimitChange = { memoryProfile: MemoryProfile } | { maxCompilePagesOverride: number | null };
+  let pendingLimit: Promise<boolean> | null = null;
+  const latest: { profile?: LimitChange; override?: LimitChange } = {};
+  const changeLimit = (change: LimitChange) => {
+    const key = 'memoryProfile' in change ? 'profile' : 'override';
+    latest[key] = change;
+    const { client, projectGen, lastOversizeError, dismissedOversize, toasts } = get();
+    const notice = lastOversizeError && toasts.find((toast) =>
+      toast.tone === 'warn' && toast.action && toast.message === rt.lastProblem?.message,
+    );
+    const connected = () => !rt.disposed && get().client === client && !get().serverStopped;
+    const apply = async () => {
+      if (!connected()) return false;
+      try {
+        if ('memoryProfile' in change) {
+          if (get().memoryProfile === change.memoryProfile) return true;
+          if (client?.setMemoryProfile) await client.setMemoryProfile(change.memoryProfile);
+          if (!connected()) return false;
+          trimCompiledVolumeCache(rt.compiledByVol, change.memoryProfile, get().activeVolumeId);
+          writeMemoryProfile(deps.localStorage, change.memoryProfile);
+        } else {
+          if (get().maxCompilePagesOverride === change.maxCompilePagesOverride) return true;
+          if (client?.setMaxCompilePagesOverride) {
+            await client.setMaxCompilePagesOverride(change.maxCompilePagesOverride);
+          }
+          if (!connected()) return false;
+          writeCompileLimitOverride(deps.localStorage, change.maxCompilePagesOverride);
+        }
+      } catch (error) {
+        if (connected() && latest[key] === change) {
+          h.pushToast('danger', humanizeError(error, deps.i18n.t).message);
+        }
+        return false;
+      }
 
-    setMaxCompilePagesOverride: async (maxPages: number | null) => {
-      const client = get().client;
-      if (client?.setMaxCompilePagesOverride) {
-        try {
-          await client.setMaxCompilePagesOverride(maxPages);
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          h.pushToast('danger', msg);
-          return;
+      // Preferences span books. Retire only the failure the user saw, keeping the problem log.
+      const s = get();
+      const patch: SliceStatePatch = { ...change };
+      if (s.projectGen === projectGen && !s.isPdfProject) {
+        if (s.dismissedOversize === dismissedOversize) patch.dismissedOversize = null;
+        if (lastOversizeError && s.lastOversizeError === lastOversizeError) {
+          patch.lastOversizeError = null;
+          patch.lastError = null;
+          if (s.compileState === 'error' && s.activeVolumeId === lastOversizeError.volume_id) {
+            patch.compileState = 'idle';
+          }
+          if (notice && s.toasts.includes(notice)) h.dismissToast(notice.id);
         }
       }
-      writeCompileLimitOverride(deps.localStorage, maxPages);
-      set((s) => ({
-        maxCompilePagesOverride: maxPages,
-        dismissedOversize: null,
-        lastOversizeError: null,
-        lastError: s.lastOversizeError ? null : s.lastError,
-      }));
-    },
+      set(patch);
+      return true;
+    };
+    if (!client) return apply();
+    const write = pendingLimit ? pendingLimit.then(apply) : apply();
+    const tracked = write.finally(() => {
+      if (pendingLimit === tracked) pendingLimit = null;
+    });
+    pendingLimit = tracked;
+    return tracked;
+  };
+
+  return {
+    setMemoryProfile: (memoryProfile) => changeLimit({ memoryProfile }),
+    setMaxCompilePagesOverride: (maxCompilePagesOverride) => changeLimit({ maxCompilePagesOverride }),
 
     setShowPrintGuides: (show: boolean) => {
       set({ showPrintGuides: show });

@@ -1227,17 +1227,17 @@ export class WasmWorkerQuireClient implements QuireClient {
   }
 
   async setMemoryProfile(profile: MemoryProfile): Promise<void> {
-    this.memoryProfile = profile;
     if (this.worker) {
       await this.command({ set_session_limits: { memory_profile: profile } });
     }
+    this.memoryProfile = profile;
   }
 
   async setMaxCompilePagesOverride(maxPages: number | null): Promise<void> {
-    this.maxCompilePagesOverride = maxPages;
     if (this.worker) {
       await this.command({ set_session_limits: { max_compile_pages: maxPages } });
     }
+    this.maxCompilePagesOverride = maxPages;
   }
 
   async setNodeExcluded(nodeId: number, excluded: boolean): Promise<boolean> {
