@@ -254,12 +254,14 @@ export function IllustrationsDialog() {
   );
 
   const widthBounds = bounds?.image.width_percent;
+  const layout = useMemo(() => imagePreviewLayout(volumeSettings?.layout), [volumeSettings?.layout]);
+  const stageCaption = captions.stageCaption;
   const metrics = useMemo(
     () =>
       values && widthBounds
-        ? computeLiveImageMetrics(figure, values, widthBounds.max)
+        ? computeLiveImageMetrics(figure, values, widthBounds.max, { text: stageCaption, layout })
         : null,
-    [figure, values, widthBounds],
+    [figure, values, widthBounds, stageCaption, layout],
   );
 
   const lowDpiItems = useMemo(
@@ -370,10 +372,8 @@ export function IllustrationsDialog() {
   const dpiBadge = inactive
     ? { tone: 'neutral' as const, text: inactive.label }
     : imageDpiBadge(metrics, flags, t);
-  const dpiHint = imageDpiHint(figure ?? selected, values, metrics, t);
+  const dpiHint = imageDpiHint(figure ?? selected, values, metrics, t, bounds.image.width_percent.min, formatNumber);
   const stageNotice = inactive?.hint ?? (flags.oversized ? dpiHint : null);
-  const layout = imagePreviewLayout(volumeSettings?.layout);
-  const stageCaption = captions.stageCaption;
   const hasCaption = !isHidden && Boolean(stageCaption.trim());
   const tone = imageTonePreview({
     mime: selected.mime,
@@ -420,6 +420,7 @@ export function IllustrationsDialog() {
     values,
     imageBounds: bounds.image,
     layout,
+    plateFrame: metrics.plateFrame,
     flags,
     cropHitMax,
     effectiveDpi: metrics.effectiveDpi,

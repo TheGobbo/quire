@@ -1,10 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import type { ImageDiagnostic } from '@/client/types';
+import { imagePreviewLayout } from '@/features/panels/artworkFraming';
 import { TEST_CONTRACT_BOUNDS } from '@/state/store/testFixtures';
+import { DRAG_HIT_TARGET_PX } from '@/ui';
 import {
   computeBoundaryRect,
   computeCropRect,
   computeLiveImageMetrics,
+  cropFitSpan,
+  cropHandleLayout,
   cropPixelDimensions,
   focusedFigure,
   imageReadoutFlags,
@@ -67,6 +71,61 @@ const defaultValues: ImageSpecValues = {
 };
 
 describe('illustrationsModel', () => {
+  it('reserves three independent targets at either end of every compact crop', () => {
+    const { zoom, offset_x: offset } = TEST_CONTRACT_BOUNDS.image;
+    for (const hit of Object.values(DRAG_HIT_TARGET_PX)) {
+      for (const side of [3 * hit, 3 * hit + 1, 4 * hit, 9 * hit]) {
+        for (const ratio of [1 / 30000, 0.2, 1, 1.5]) {
+          const span = cropFitSpan(side, hit, ratio, zoom.max);
+          for (const pos of [offset.min, offset.default, offset.max]) {
+            const length = Math.min(1, ratio / zoom.max);
+            const start = (1 - length) * ((pos + 1) / 2);
+            for (const horizontal of [true, false]) {
+              const crop = {
+                left: start, top: start, width: length, height: length, ratioX: ratio, ratioY: ratio,
+                canMoveX: true, canMoveY: true, canResizeX: true, canResizeY: true,
+              };
+              const box = horizontal ? { w: span, h: 1 } : { w: 1, h: span };
+              const layout = cropHandleLayout(crop, box, hit, { width: side, height: side });
+              const centre = side / 2 + (start + length / 2 - 0.5) * span;
+              const west = centre - length * span / 2 + layout.shift - layout.spread;
+              const east = centre + length * span / 2 + layout.shift + layout.spread;
+              expect(layout.visible(horizontal ? 'x' : 'y')).toBe(true);
+              expect(west - hit / 2).toBeGreaterThanOrEqual(-1e-9);
+              expect(east + hit / 2).toBeLessThanOrEqual(side + 1e-9);
+              expect(west + hit / 2).toBeLessThan(centre);
+              expect(east - hit / 2).toBeGreaterThan(centre);
+              expect(east - west).toBeGreaterThanOrEqual(2 * hit - 1e-9);
+            }
+          }
+        }
+      }
+    }
+  });
+
+  it('keeps the selected vector placement at its height ceiling without applying a raster DPI cap', () => {
+    const layout = imagePreviewLayout(null);
+    for (const limit of [0.01, 8.4, 35]) {
+      const source: ImageDiagnostic = {
+        ...sampleDiag, mime: 'image/svg+xml', width_px: null, height_px: null,
+        effective_dpi: null, effective_width_percent: limit, severity: 'ok',
+        limits: { ...sampleDiag.limits!, svg_viewport: [10, 120], held_by: 'page_height',
+          width_pct_page_height: limit, width_pct_caption_toggle: limit / 2 },
+      };
+      for (const widthPercent of [TEST_CONTRACT_BOUNDS.image.width_percent.min, 85, 100]) {
+        for (const text of ['', 'A caption']) {
+          const height = text ? limit / 2 : limit;
+          const metrics = computeLiveImageMetrics(source, { ...defaultValues, widthPercent }, 100, { text, layout });
+          expect(metrics).toMatchObject({
+            printedPct: Math.min(widthPercent, height), effectiveDpi: null, marks: [], capMark: null,
+            heldBy: height < widthPercent ? 'page_height' : 'none',
+          });
+          expect(metrics.printedMm).toBeCloseTo(Math.min(widthPercent, height) * 1.16);
+        }
+      }
+    }
+  });
+
   it('attributes a DPI limit only when it reduces the requested width', () => {
     const item = {
       ...sampleDiag,
@@ -79,6 +138,35 @@ describe('illustrationsModel', () => {
       const metrics = computeLiveImageMetrics(item, { ...defaultValues, widthPercent });
       expect(metrics.heldBy).toBe(widthPercent > 9 ? 'minimum_size' : 'none');
       expect(metrics.printedPct).toBe(Math.min(widthPercent, 9));
+    }
+  });
+
+  it('classifies the displayed measurement during width and zoom drags on both sides of each threshold', () => {
+    for (const placement of ['inline', 'full_page_plate'] as const) {
+      for (const [raw, expected, severity] of [
+        [148.91, 148.9, 'critical'], [149.94, 149.9, 'critical'], [149.96, 150, 'low'],
+        [199.86, 199.9, 'low'], [199.96, 200, 'ok'], [200.2, 200.2, 'ok'],
+      ] as const) {
+        const zoom = 1.25;
+        const widthPercent = raw < 149 ? 5 : 55;
+        const marks = sampleDiag.limits!.dpi_marks.map((mark) => ({
+          ...mark,
+          width_pct: placement === 'inline' ? (widthPercent * raw * zoom) / mark.dpi : null,
+          zoom: (zoom * raw) / mark.dpi,
+        }));
+        const item = {
+          ...sampleDiag, placement, limits: { ...sampleDiag.limits!, dpi_marks: marks },
+        };
+        const draft = { ...defaultValues, placement, widthPercent, zoom, capToNaturalSize: false };
+        expect(computeLiveImageMetrics(item, draft)).toMatchObject({ effectiveDpi: expected, severity });
+      }
+    }
+  });
+
+  it('does not carry old DPI marks across a pending rotation or frame change', () => {
+    for (const change of [{ rotation: 'deg90' }, { placement: 'full_page_plate' }] as const) {
+      expect(computeLiveImageMetrics(sampleDiag, { ...defaultValues, ...change }))
+        .toMatchObject({ severity: null, effectiveDpi: null, marks: [], capMark: null });
     }
   });
 
@@ -138,8 +226,7 @@ describe('illustrationsModel', () => {
       rotation: 'deg0',
       srcW: 1200,
       srcH: 900,
-      frameW: 200,
-      frameH: 150,
+      layout: imagePreviewLayout(null), caption: null,
       zoom: 1,
       offsetX: 0,
       offsetY: 0,
@@ -156,8 +243,7 @@ describe('illustrationsModel', () => {
       rotation: 'deg0',
       srcW: 1200,
       srcH: 900,
-      frameW: 200,
-      frameH: 150,
+      layout: imagePreviewLayout(null), caption: null,
       zoom: 2,
       offsetX: 0.5,
       offsetY: -0.5,
@@ -179,8 +265,7 @@ describe('illustrationsModel', () => {
       rotation: 'deg0',
       srcW: 1200,
       srcH: 900,
-      frameW: 200,
-      frameH: 150,
+      layout: imagePreviewLayout(null), caption: null,
       zoom: 1,
       offsetX: 0,
       offsetY: 0,
@@ -210,6 +295,57 @@ describe('illustrationsModel', () => {
     });
     expect(resized.zoom).toBeGreaterThan(1);
     expect(resized.zoom).toBeLessThanOrEqual(4);
+  });
+
+  it('anchors the opposite edge or corner through rotation and at the zoom limit', () => {
+    const { zoom, offset_x: offset } = TEST_CONTRACT_BOUNDS.image;
+    for (const rotation of ['deg0', 'deg90'] as const) {
+      for (const srcW of [165, 30000]) {
+        const frame = {
+          placement: 'full_page_plate', plateFit: 'cover', rotation,
+          srcW, srcH: srcW === 165 ? 120 : 1, layout: imagePreviewLayout(null), caption: null,
+          zoom: zoom.min, offsetX: 0, offsetY: 0, minZoom: zoom.min,
+        } as const;
+        const startCrop = computeCropRect(frame);
+        for (const handle of ['n', 'ne', 'e', 'se', 's', 'sw', 'w', 'nw'] as const) {
+          const fixed = (crop: typeof startCrop) => [
+            crop.left + crop.width * (handle.includes('w') ? 1 : handle.includes('e') ? 0 : 0.5),
+            crop.top + crop.height * (handle.includes('n') ? 1 : handle.includes('s') ? 0 : 0.5),
+          ];
+          const [x, y] = fixed(startCrop);
+          const resized = resizeCropFromHandle({
+            handle, startCrop, pointerNormX: x, pointerNormY: y, boxW: 240, boxH: 180,
+            zCap: 2, zoomBounds: zoom, offsetBounds: offset,
+          });
+          expect(resized).toMatchObject({ zoom: zoom.max, hitMax: true });
+          const [afterX, afterY] = fixed(computeCropRect({ ...frame, ...resized }));
+          // Offsets round to hundredths of half the available travel.
+          expect(afterX).toBeCloseTo(x, 2);
+          expect(afterY).toBeCloseTo(y, 2);
+        }
+      }
+    }
+  });
+
+  it('snaps a narrow crop only on the moving axis', () => {
+    for (const handle of ['n', 's', 'w', 'e'] as const) {
+      const horizontal = handle === 'w' || handle === 'e';
+      const drag = (span: number) => resizeCropFromHandle({
+        handle, boxW: horizontal ? 300 : 5, boxH: horizontal ? 5 : 300,
+        startCrop: computeCropRect({
+          placement: 'inline', plateFit: 'margins', rotation: 'deg0',
+          srcW: 300, srcH: 300, layout: imagePreviewLayout(null), caption: null,
+          zoom: 1, offsetX: 0, offsetY: 0, minZoom: 1,
+        }),
+        pointerNormX: handle === 'w' ? 1 - span : span,
+        pointerNormY: handle === 'n' ? 1 - span : span,
+        zCap: 2,
+        zoomBounds: TEST_CONTRACT_BOUNDS.image.zoom,
+        offsetBounds: TEST_CONTRACT_BOUNDS.image.offset_x,
+      }).zoom;
+      expect(drag(0.8)).toBeCloseTo(1.25);
+      expect(drag(0.51)).toBe(2);
+    }
   });
 
   it('detects modified state against reset defaults', () => {

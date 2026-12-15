@@ -231,7 +231,7 @@ describe('Illustrations options definition contracts', () => {
         cropNote = first?.text ?? null;
       }
     });
-    expect(cropNote).toBe('Smallest sharp crop (187 DPI)');
+    expect(cropNote).toBe('Minimum crop size (187 DPI)');
     expect(cropNote).not.toContain('{dpi}');
   });
 });

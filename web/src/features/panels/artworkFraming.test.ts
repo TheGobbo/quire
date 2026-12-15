@@ -12,6 +12,7 @@ import {
   CAPTION_MIN_CPL,
   CAPTION_MIN_LEADING_GAP_PT,
   CAPTION_MM_PER_CHAR,
+  computeImagePreviewFrame,
   computePreviewPlacement,
   DEFAULT_PAGE_FRAMING,
   estimateCaptionLines,
@@ -21,12 +22,36 @@ import {
   PLATE_MARGINS_NO_CAPTION_FILL,
   PLATE_MAX_RESERVE_FRAC,
   PLATE_MIN_HEIGHT_MM,
-  plateFrameHeightMm,
+  plateFrameMm,
   rectoMarginRectPx,
   stepRotation,
 } from './artworkFraming';
 
 describe('artworkFraming', () => {
+  it('preserves the printed scale of small pictures and page-height-limited strips at every zoom', () => {
+    const layout = imagePreviewLayout(null);
+    for (const scale of [0.2, 0.65, 1, 4]) {
+      const mockW = layout.trim_width_mm * scale;
+      const mockH = layout.trim_height_mm * scale;
+      const marginRect = rectoMarginRectPx(mockW, mockH, layout);
+      for (const rotation of ['deg0', 'deg90'] as const) {
+        for (const [w, h, pct] of [[40, 34, 5], [24, 925, 3.23], [1700, 3, 5]]) {
+          const frame = computeImagePreviewFrame({
+            placement: 'inline', layout, mockW, mockH, marginRect,
+            srcW: rotation === 'deg0' ? w : h, srcH: rotation === 'deg0' ? h : w,
+            visualWidthPct: pct, caption: null, rotation, plateFit: 'margins',
+            zoom: 1, offsetX: 0, offsetY: 0,
+          });
+          const expectedW = 116 * pct / 100;
+          expect(frame.frameW / scale).toBeCloseTo(expectedW, 6);
+          expect(frame.frameH / scale).toBeCloseTo(expectedW * h / w, 6);
+          expect(frame.placement.visW).toBeCloseTo(frame.frameW, 6);
+          expect(frame.placement.visH).toBeCloseTo(frame.frameH, 6);
+        }
+      }
+    }
+  });
+
   it('steps clockwise and counter-clockwise through quarter turns', () => {
     expect(stepRotation('deg0', 1)).toBe('deg90');
     expect(stepRotation('deg90', 1)).toBe('deg180');
@@ -135,8 +160,8 @@ describe('artworkFraming', () => {
       leading_pt: 14.5,
     };
     expect(estimateCaptionLines('Short legend.', 116)).toBe(1);
-    expect(plateFrameHeightMm(a5, 'cover', 'Short legend.')).toBeCloseTo(178, 3);
-    expect(plateFrameHeightMm(a5, 'margins', 'Short legend.')).toBeCloseTo(176 * 0.86, 3);
+    expect(plateFrameMm(a5, 'cover', 'Short legend.').height).toBeCloseTo(178, 3);
+    expect(plateFrameMm(a5, 'margins', 'Short legend.').height).toBeCloseTo(176 * 0.86, 3);
 
     const a6 = {
       trim_width_mm: 105,
@@ -152,7 +177,7 @@ describe('artworkFraming', () => {
       'Descriptive archival plate legend explaining provenance, binding craft, and woodblock details. '.repeat(
         6,
       );
-    const hCover = plateFrameHeightMm(a6, 'cover', longCap);
+    const hCover = plateFrameMm(a6, 'cover', longCap).height;
     expect(hCover).toBeLessThan(95);
     expect(hCover).toBeGreaterThanOrEqual(148 * 0.45 - 0.1);
   });

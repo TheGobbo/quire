@@ -11,7 +11,7 @@ import type {
   ImageSpecPatch,
   PageArtworkFit,
 } from '@/client/types';
-import { computePreviewPlacement } from '@/features/panels/artworkFraming';
+import { computePreviewPlacement, type ImagePreviewLayout, plateFrameMm } from '@/features/panels/artworkFraming';
 
 export type ImageStageView = 'image' | 'page';
 
@@ -30,7 +30,7 @@ export const IMAGE_PREVIEW_LINKS = {
   placement: { selector: '[data-testid="image-placement-control"]' },
   align: { selector: '[data-testid="image-alignment-control"]' },
   fit: { selector: '[data-testid="image-plate-fit-control"]' },
-  width: { selector: '[data-testid="image-slider-width"]' },
+  width: { selector: '[data-testid="image-slider-width"] input' },
   caption: { selector: null }, // The preview belongs to one of several caption inputs.
   cap: { selector: '[data-testid="image-cap-natural-switch"]' },
   crop: { selector: '[data-testid="image-crop-frame"]' },
@@ -88,7 +88,7 @@ export interface LiveImageMetrics {
   printedPct: number;
   printedMm: number | null;
   pageHeightPct: number | null;
-  minWidthPct: number | null;
+  plateFrame?: { width: number; height: number };
   minWidthMm: number | null;
   heldBy: ImageHeldBy;
   effectiveDpi: number | null;
@@ -96,7 +96,30 @@ export interface LiveImageMetrics {
   zCap: number | null;
 }
 
-/** Builds reset patch strictly from `ContractBounds` (zero hardcoded numeric literals). */
+/** A nonzero print size must never read as zero at the displayed precision. */
+export function printDimension(value: number, format: (n: number, digits: number) => string) {
+  return value > 0 && value < 0.1 ? `<${format(0.1, 1)}` : format(value, 1);
+}
+
+export function widthReadout(metrics: LiveImageMetrics, format: (n: number, digits: number) => string) {
+  const requested = printDimension(metrics.askedPct, format);
+  const printed = printDimension(metrics.printedPct, format);
+  return metrics.heldBy !== 'none' && requested !== printed ? `${requested}% → ${printed}%` : `${requested}%`;
+}
+
+export function cropDefaults(bounds: ImageBounds) {
+  return {
+    zoom: bounds.zoom.default,
+    offset_x: bounds.offset_x.default,
+    offset_y: bounds.offset_y.default,
+  };
+}
+
+export function isCropModified(values: ImageSpecValues, bounds: ImageBounds) {
+  const defaults = cropDefaults(bounds);
+  return values.zoom !== defaults.zoom || values.offsetX !== defaults.offset_x || values.offsetY !== defaults.offset_y;
+}
+
 export function imageResetDefaults(bounds: ContractBounds): ImageSpecPatch {
   const img = bounds.image;
   return {
@@ -109,9 +132,7 @@ export function imageResetDefaults(bounds: ContractBounds): ImageSpecPatch {
     rotation: 'deg0',
     alignment: 'center',
     plate_fit: 'margins',
-    zoom: img.zoom.default,
-    offset_x: img.offset_x.default,
-    offset_y: img.offset_y.default,
+    ...cropDefaults(img),
     caption_override: null,
     occurrence_caption_overrides: null,
   };
@@ -150,16 +171,14 @@ export function isImageModified(
   return (
     values.placement !== def.placement ||
     values.grayscale !== def.grayscale ||
-    Math.abs(values.contrast - bounds.image.contrast.default) > 0.01 ||
-    Math.abs(values.brightness - bounds.image.brightness.default) > 0.01 ||
-    Math.abs(values.widthPercent - bounds.image.width_percent.default) > 0.1 ||
+    values.contrast !== def.contrast ||
+    values.brightness !== def.brightness ||
+    values.widthPercent !== def.width_percent ||
     values.capToNaturalSize !== def.cap_to_natural_size ||
     values.rotation !== def.rotation ||
     values.alignment !== def.alignment ||
     values.plateFit !== def.plate_fit ||
-    Math.abs(values.zoom - bounds.image.zoom.default) > 0.01 ||
-    Math.abs(values.offsetX - bounds.image.offset_x.default) > 0.01 ||
-    Math.abs(values.offsetY - bounds.image.offset_y.default) > 0.01 ||
+    isCropModified(values, bounds.image) ||
     (item.caption_override ?? null) !== null ||
     (item.occurrences ?? []).some((occ) => (occ.caption_override ?? null) !== null)
   );
@@ -197,172 +216,126 @@ export function focusedFigure(item: ImageDiagnostic, key: string | null): ImageD
   };
 }
 
-/**
- * Computes live Width track marks, printed width, effective DPI, `held_by`, and severity
- * during a Width slider or Crop frame drag strictly from the core's reported `item.limits`
- * (spec 2.6). Never embeds 150, 200, 25.4, 0.74, 0.82, or 10 mm constants in TypeScript.
- */
+// mirrors crates/quire-core/src/images.rs (compute_effective_dpi)
+// Round the measurement once. The slider's visual tolerance must never
+// suppress a warning for the DPI shown alongside it.
+function draftResolution(estimate: number | null, marks: ImageDpiMark[]) {
+  if (estimate == null) return { effectiveDpi: null, severity: null };
+  const effectiveDpi = Math.round(estimate * 10) / 10;
+  let severity: DpiSeverity = 'ok';
+  for (const mark of marks) {
+    if (effectiveDpi < mark.dpi) severity = mark.severity_below;
+  }
+  return { effectiveDpi, severity };
+}
+
+interface PreviewCaption {
+  text: string;
+  layout: ImagePreviewLayout;
+}
+
+/** Only an uncommitted plate caption needs a synchronous estimate of the frame. */
+function previewPlate(
+  item: ImageDiagnostic,
+  values: ImageSpecValues,
+  draft: PreviewCaption | undefined,
+) {
+  const saved = item.limits?.plate_frame_mm;
+  if (!saved || values.placement !== 'full_page_plate') return {};
+  const frame = { width: saved[0], height: saved[1] };
+  if (!draft) return { plateFrame: frame };
+  const plateFrame = plateFrameMm(draft.layout, values.plateFit, draft.text);
+  if (plateFrame.height === frame.height || !item.width_px || !item.height_px) return { plateFrame };
+  // A changed clip box scales both axes uniformly. Scale the measured DPI marks with it.
+  const placedWidth = (box: typeof frame) => computePreviewPlacement({
+    srcW: item.width_px!, srcH: item.height_px!, frameW: box.width, frameH: box.height,
+    fit: values.plateFit, rotation: values.rotation, zoom: 1, minZoom: 1, offsetX: 0, offsetY: 0,
+  }).visW;
+  return { plateFrame, zoomScale: placedWidth(frame) / placedWidth(plateFrame) };
+}
+
+/** Interpolate the core's width and crop marks only while the controls have a draft. */
 export function computeLiveImageMetrics(
   item: ImageDiagnostic | null,
   values: ImageSpecValues,
   widthMax = 100,
+  caption?: PreviewCaption,
 ): LiveImageMetrics {
-  const limits = item?.limits ?? null;
-  const rawMarks = limits?.dpi_marks ?? [];
-  const capRaw = rawMarks.find((m) => m.is_cap) ?? null;
-  const highestRaw = rawMarks.length > 0 ? rawMarks[0] : null;
-  const flags = item && imageReadoutFlags(item);
-
-  if (!item || !limits || flags?.isSvg || flags?.isUnreadable || values.placement === 'hidden') {
-    const colMm = limits?.column_width_mm ?? null;
-    const printedPct = Math.min(widthMax, values.widthPercent);
-    return {
-      marks: rawMarks,
-      capMark: capRaw,
-      highestMark: highestRaw,
-      askedPct: values.widthPercent,
-      printedPct,
-      printedMm:
-        values.placement === 'inline' && colMm != null ? (printedPct / 100) * colMm : null,
-      pageHeightPct: limits?.width_pct_page_height ?? null,
-      minWidthPct: limits?.width_pct_minimum ?? null,
-      minWidthMm: limits?.min_width_mm ?? null,
-      heldBy: 'none',
-      effectiveDpi: item?.effective_dpi ?? null,
-      severity: item?.limits === null ? null : item?.severity ?? null,
-      zCap: null,
-    };
-  }
-
-  const savedZoom = Math.max(1e-3, item.zoom || 1);
-  const draftZoom = Math.max(1e-3, values.zoom || 1);
-  const zoomScale = savedZoom / draftZoom;
-  const pH = limits.width_pct_page_height ?? null;
-  const pMin = limits.width_pct_minimum ?? null;
+  const limits = item?.limits;
   const askedPct = values.widthPercent;
-  // The ticks are rounded for display. Interpolate between them only during a drag,
-  // otherwise a value just below a threshold can acquire a green badge.
-  if (
-    values.placement === item.placement &&
-    values.rotation === item.rotation &&
-    values.plateFit === item.plate_fit &&
-    values.capToNaturalSize === item.cap_to_natural_size &&
-    askedPct === item.width_percent &&
-    draftZoom === savedZoom
-  ) {
-    const inline = values.placement === 'inline';
-    const printedPct = inline ? item.effective_width_percent ?? askedPct : widthMax;
+  const inline = values.placement === 'inline';
+  const flags = item && imageReadoutFlags(item);
+  const changedFrame = item && (
+    item.placement !== values.placement ||
+    item.rotation !== values.rotation ||
+    (!inline && item.plate_fit !== values.plateFit)
+  );
+  if (!item || !limits || flags?.isUnreadable || values.placement === 'hidden' || changedFrame) {
     return {
-      marks: rawMarks,
-      capMark: capRaw,
-      highestMark: highestRaw,
-      askedPct,
-      printedPct,
-      printedMm: inline ? (printedPct / 100) * limits.column_width_mm : null,
-      pageHeightPct: inline ? pH : null,
-      minWidthPct: pMin,
-      minWidthMm: limits.min_width_mm,
-      heldBy: limits.held_by,
-      effectiveDpi: item.effective_dpi ?? null,
-      severity: item.severity,
-      zCap: capRaw?.zoom ?? null,
+      marks: [], capMark: null, highestMark: null, askedPct, printedPct: askedPct, printedMm: null,
+      pageHeightPct: null, minWidthMm: null, heldBy: 'none', effectiveDpi: null,
+      severity: flags?.isUnreadable ? item?.severity ?? null : null, zCap: null,
     };
   }
-  const savedAskedEff = pH != null ? Math.min(item.width_percent, pH) : item.width_percent;
-  const draftAskedEff = pH != null ? Math.min(askedPct, pH) : askedPct;
-  const widthZoomScale = draftAskedEff > 1e-4 ? savedAskedEff / draftAskedEff : 1;
 
-  // Scale each reported mark's width_pct by savedZoom/draftZoom and zoom by savedAsked/draftAsked.
-  const scaledMarks: ImageDpiMark[] = rawMarks.map((m) => ({
+  const occurrence = caption && item.occurrences?.find((o) => o.occurrence_key === item.occurrence_key);
+  const savedCaption = occurrence
+    ? occurrence.effective_caption
+    : item.caption_override ?? item.source_caption;
+  const savedText = savedCaption?.trim() ?? '';
+  const draft = caption && caption.text.trim() !== savedText ? caption : undefined;
+  const toggled = draft && Boolean(draft.text.trim()) !== Boolean(savedText);
+  const savedLimit = limits.width_pct_page_height ?? null;
+  const pageHeightPct = toggled ? limits.width_pct_caption_toggle ?? savedLimit : savedLimit;
+  const plate = previewPlate(item, values, draft);
+  const sameSize = pageHeightPct === savedLimit && plate.zoomScale == null &&
+    values.capToNaturalSize === item.cap_to_natural_size &&
+    askedPct === item.width_percent && values.zoom === item.zoom;
+
+  const rawMarks = flags?.isSvg ? [] : limits.dpi_marks;
+  const zoomScale = item.zoom / values.zoom;
+  const frameScale = inline
+    ? Math.min(item.width_percent, savedLimit ?? widthMax) / Math.min(askedPct, pageHeightPct ?? widthMax)
+    : plate.zoomScale ?? 1;
+  const marks = sameSize ? rawMarks : rawMarks.map((m) => ({
     ...m,
     width_pct: m.width_pct != null ? m.width_pct * zoomScale : null,
-    zoom: m.zoom != null ? m.zoom * widthZoomScale : null,
+    zoom: m.zoom != null ? m.zoom * frameScale : null,
   }));
-  const capMark = scaledMarks.find((m) => m.is_cap) ?? null;
-  const highestMark = scaledMarks.length > 0 ? scaledMarks[0] : null;
-
-  if (values.placement === 'full_page_plate') {
-    const zCap = capMark?.zoom ?? null;
-    const effectiveDpi =
-      capMark != null && zCap != null
-        ? (capMark.dpi * zCap) / draftZoom
-        : item.effective_dpi != null
-          ? item.effective_dpi * zoomScale
-          : null;
-    let severity: DpiSeverity = 'ok';
-    for (const m of scaledMarks) {
-      if (m.zoom != null && draftZoom > m.zoom + 1e-4) {
-        severity = m.severity_below;
-      }
-    }
+  const capMark = marks.find((m) => m.is_cap) ?? null;
+  const zCap = capMark?.zoom ?? null;
+  const common = {
+    marks, capMark, highestMark: marks[0] ?? null, askedPct, pageHeightPct, zCap,
+    minWidthMm: limits.min_width_mm, plateFrame: plate.plateFrame,
+  };
+  const printedWidth = (pct: number) => (pct / 100) * limits.column_width_mm;
+  if (sameSize) {
+    const printedPct = inline ? item.effective_width_percent ?? askedPct : widthMax;
     return {
-      marks: scaledMarks,
-      capMark,
-      highestMark,
-      askedPct,
-      printedPct: widthMax,
-      printedMm: null,
-      pageHeightPct: null,
-      minWidthPct: pMin,
-      minWidthMm: limits.min_width_mm,
-      heldBy: 'none',
-      effectiveDpi,
-      severity,
-      zCap,
+      ...common, printedPct, printedMm: inline ? printedWidth(printedPct) : null,
+      heldBy: limits.held_by, effectiveDpi: item.effective_dpi ?? null, severity: item.severity,
+    };
+  }
+  if (!inline) {
+    const dpi = capMark && zCap != null ? (capMark.dpi * zCap) / values.zoom : null;
+    return {
+      ...common, printedPct: widthMax, printedMm: null, heldBy: 'none',
+      ...draftResolution(dpi, marks),
     };
   }
 
-  // Inline raster calculation strictly from reported marks and ceilings.
-  const pCap = capMark?.width_pct ?? null;
-  const natHold =
-    values.capToNaturalSize && pCap != null
-      ? Math.max(pCap, pMin ?? 0)
-      : null;
-
-  let holdPoint = widthMax;
-  let heldBy: ImageHeldBy = 'none';
-  if (pH != null && pH < holdPoint) {
-    holdPoint = pH;
-  }
-  if (natHold != null && natHold < holdPoint) {
-    holdPoint = natHold;
-  }
-
-  const printedPct = Math.min(askedPct, holdPoint);
-  if (askedPct > holdPoint + 0.05) {
-    if (pH != null && (natHold == null || pH < natHold)) {
-      heldBy = 'page_height';
-    } else if (natHold != null) {
-      heldBy = pMin != null && pCap != null && pCap < pMin - 0.05 ? 'minimum_size' : 'natural_dpi';
-    }
-  }
-
-  const effectiveDpi =
-    capMark != null && pCap != null && printedPct > 1e-4
-      ? (capMark.dpi * pCap) / printedPct
-      : item.effective_dpi ?? null;
-
-  let severity: DpiSeverity = 'ok';
-  for (const m of scaledMarks) {
-    if (m.width_pct != null && printedPct > m.width_pct + 0.05) {
-      severity = m.severity_below;
-    }
-  }
-
+  const cap = capMark?.width_pct;
+  const floor = limits.width_pct_minimum ?? 0;
+  const natural = values.capToNaturalSize && cap != null ? Math.max(cap, floor) : widthMax;
+  const height = pageHeightPct ?? widthMax;
+  const printedPct = Math.min(askedPct, height, natural);
+  const heldBy = printedPct === askedPct ? 'none'
+    : height < natural ? 'page_height'
+      : cap != null && cap < floor ? 'minimum_size' : 'natural_dpi';
+  const dpi = capMark && cap != null ? (capMark.dpi * cap) / printedPct : null;
   return {
-    marks: scaledMarks,
-    capMark,
-    highestMark,
-    askedPct,
-    printedPct,
-    printedMm: (printedPct / 100) * limits.column_width_mm,
-    pageHeightPct: pH,
-    minWidthPct: pMin,
-    minWidthMm: limits.min_width_mm,
-    heldBy,
-    effectiveDpi,
-    severity,
-    zCap: capMark?.zoom ?? null,
+    ...common, printedPct, printedMm: printedWidth(printedPct), heldBy,
+    ...draftResolution(dpi, marks),
   };
 }
 
@@ -378,9 +351,9 @@ export interface NormalizedCropRect {
   /** True when the crop frame leaves room to move along that axis. */
   canMoveX: boolean;
   canMoveY: boolean;
-  /** True when an axis is currently clipped by the frame (edge handles active). */
-  clipsX: boolean;
-  clipsY: boolean;
+  /** The image reaches both edges on this axis, so a handle can resize it. */
+  canResizeX: boolean;
+  canResizeY: boolean;
 }
 
 /**
@@ -393,14 +366,15 @@ export function computeCropRect(params: {
   rotation: ImageRotation;
   srcW: number;
   srcH: number;
-  frameW: number;
-  frameH: number;
+  layout: ImagePreviewLayout;
+  plateFrame?: LiveImageMetrics['plateFrame'];
+  caption: string | null;
   zoom: number;
   offsetX: number;
   offsetY: number;
   minZoom: number;
 }): NormalizedCropRect {
-  const { placement, plateFit, rotation, srcW, srcH, frameW, frameH, zoom, offsetX, offsetY, minZoom } =
+  const { placement, plateFit, rotation, srcW, srcH, layout, caption, zoom, offsetX, offsetY, minZoom } =
     params;
   if (placement !== 'full_page_plate') {
     const z = Math.max(minZoom, zoom);
@@ -417,11 +391,12 @@ export function computeCropRect(params: {
       ratioY: 1,
       canMoveX: 1 - w > 1e-4,
       canMoveY: 1 - h > 1e-4,
-      clipsX: true,
-      clipsY: true,
+      canResizeX: true,
+      canResizeY: true,
     };
   }
 
+  const { width: frameW, height: frameH } = params.plateFrame ?? plateFrameMm(layout, plateFit, caption);
   const basePlacement = computePreviewPlacement({
     srcW,
     srcH,
@@ -450,8 +425,8 @@ export function computeCropRect(params: {
     ratioY,
     canMoveX: 1 - w > 1e-4,
     canMoveY: 1 - h > 1e-4,
-    clipsX: w < 1 - 1e-4 || plateFit === 'cover',
-    clipsY: h < 1 - 1e-4 || plateFit === 'cover',
+    canResizeX: ratioX <= z + 1e-4,
+    canResizeY: ratioY <= z + 1e-4,
   };
 }
 
@@ -482,6 +457,42 @@ export function computeBoundaryRect(params: {
 }
 
 export type CropHandleId = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
+
+/** Fit once for the entire gesture. At either end of travel, the crop centre still
+ * needs a full handle between it and the edge of the workspace. */
+export function cropFitSpan(available: number, hit: number, ratio: number, maxZoom: number) {
+  const travel = 1 - Math.min(1, ratio / maxZoom);
+  const fit = available - hit;
+  // Leave at least one whole CSS pixel of the pan area on each side of its centre.
+  const movable = travel > 0 ? (available - 2 * (hit + 1)) / travel : fit;
+  return Math.max(1, Math.min(fit, movable));
+}
+
+/** Keep a distinct pan target between resize handles on narrow or very small crops. */
+export function cropHandleLayout(
+  crop: NormalizedCropRect,
+  box: { w: number; h: number },
+  hit: number,
+  viewport: { width: number; height: number },
+) {
+  const w = crop.width * box.w;
+  const h = crop.height * box.h;
+  const compact = Math.min(w, h) < hit || Math.max(w, h) < 2 * hit;
+  const axis = crop.canResizeX && (!crop.canResizeY || w >= h) ? 'x' : 'y';
+  // Only spread the targets, never the crop itself. The pan target may shift
+  // toward the centre of the workspace when a grip reaches the outer edge.
+  const spread = compact ? Math.max(0, hit - (axis === 'x' ? w : h) / 2) : 0;
+  const centre = axis === 'x' ? (crop.left - 0.5) * box.w + w / 2 : (crop.top - 0.5) * box.h + h / 2;
+  const room = Math.max(0, ((axis === 'x' ? viewport.width : viewport.height) - 3 * hit) / 2);
+  const shift = spread > 0 ? Math.min(room, Math.max(-room, centre)) - centre : 0;
+  return {
+    axis, spread, shift,
+    visible(edge?: 'x' | 'y') {
+      if (compact) return edge === axis;
+      return !edge || (edge === 'x' ? h : w) >= 2 * hit;
+    },
+  };
+}
 
 /**
  * Resizes the crop frame from a dragged corner or edge handle while keeping the opposite
@@ -528,33 +539,27 @@ export function resizeCropFromHandle(params: {
       ? startCrop.top
       : startCrop.top + startCrop.height * 0.5;
 
-  const candidates: number[] = [];
-  if (hasW) {
-    const frac = Math.max(1e-4, anchorX - Math.min(anchorX - 1e-4, Math.max(0, pointerNormX)));
-    candidates.push(startCrop.ratioX / frac);
-  } else if (hasE) {
-    const frac = Math.max(1e-4, Math.max(anchorX + 1e-4, Math.min(1, pointerNormX)) - anchorX);
-    candidates.push(startCrop.ratioX / frac);
-  }
-  if (hasN) {
-    const frac = Math.max(1e-4, anchorY - Math.min(anchorY - 1e-4, Math.max(0, pointerNormY)));
-    candidates.push(startCrop.ratioY / frac);
-  } else if (hasS) {
-    const frac = Math.max(1e-4, Math.max(anchorY + 1e-4, Math.min(1, pointerNormY)) - anchorY);
-    candidates.push(startCrop.ratioY / frac);
-  }
-
-  const rawZoom = candidates.length > 0 ? Math.min(...candidates) : zoomBounds.min;
+  // A very thin cover can occupy a tiny fraction of its source even before zoom.
+  // Crossing the anchor reaches the zoom limit, regardless of that fraction.
+  const x = hasW ? anchorX - Math.max(0, pointerNormX) : Math.min(1, pointerNormX) - anchorX;
+  const y = hasN ? anchorY - Math.max(0, pointerNormY) : Math.min(1, pointerNormY) - anchorY;
+  const rawZoom = Math.min(
+    (hasW || hasE) && x > 0 ? startCrop.ratioX / x : Infinity,
+    (hasN || hasS) && y > 0 ? startCrop.ratioY / y : Infinity,
+  );
   const hitMax = rawZoom >= zoomBounds.max - 1e-4;
   let nextZoom = Math.max(zoomBounds.min, Math.min(zoomBounds.max, rawZoom));
 
-  // Snap to zCap dotted boundary when within snapPx of its size on either axis.
+  // A short or fully exposed axis can remain within the snap radius for the
+  // whole gesture. Compare only the moving edges, including both on a corner.
   if (zCap != null && zCap >= zoomBounds.min && zCap <= zoomBounds.max) {
-    const curW = Math.min(1, startCrop.ratioX / nextZoom) * boxW;
-    const capW = Math.min(1, startCrop.ratioX / zCap) * boxW;
-    const curH = Math.min(1, startCrop.ratioY / nextZoom) * boxH;
-    const capH = Math.min(1, startCrop.ratioY / zCap) * boxH;
-    if (Math.abs(curW - capW) <= snapPx || Math.abs(curH - capH) <= snapPx) {
+    const near = (ratio: number, size: number) => {
+      const span = (zoom: number) => Math.min(1, ratio / zoom) * size;
+      const travel = span(zoomBounds.min) - span(zoomBounds.max);
+      return travel > 2 * snapPx && Math.abs(span(nextZoom) - span(zCap)) <= snapPx;
+    };
+    if ((!(hasW || hasE) || near(startCrop.ratioX, boxW)) &&
+        (!(hasN || hasS) || near(startCrop.ratioY, boxH))) {
       nextZoom = zCap;
     }
   }

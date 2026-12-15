@@ -930,7 +930,12 @@ export function dpiSeverityLabel(severity: DpiSeverity, t: I18nContextValue['t']
 export function imageWarningHint(
   img: ImageDiagnostic,
   t: I18nContextValue['t'],
-  opts?: { widthPercent?: number; heldBy?: ImageHeldBy },
+  opts?: {
+    widthPercent?: number;
+    heldBy?: ImageHeldBy;
+    widthMin?: number;
+    formatNumber?: I18nContextValue['formatNumber'];
+  },
 ): string | null {
   if (img.placement === 'hidden') return null;
   if (img.raster_overflow) {
@@ -975,6 +980,12 @@ export function imageWarningHint(
   if (img.placement !== 'inline') {
     return framedHint();
   }
+  const requestedWidth = opts?.widthPercent ?? img.width_percent;
+  const effectivePct = img.effective_width_percent ?? null;
+  if (opts?.widthMin != null && (effectivePct ?? requestedWidth) <= opts.widthMin) {
+    if (isZoomed) return t(img.severity === 'critical' ? 'images.dpiHintCriticalZoom' : 'images.dpiHintLowZoom');
+    return t(img.severity === 'critical' ? 'images.dpiHintCriticalFixed' : 'images.dpiHintLowFixed');
+  }
   if (img.severity === 'critical') {
     if (!isZoomed && (opts?.heldBy ?? img.limits?.held_by) === 'minimum_size' && img.limits) {
       return t('images.dpiHintCriticalTiny', { min: img.limits.min_width_mm });
@@ -987,11 +998,9 @@ export function imageWarningHint(
   if (isZoomed) {
     return t('images.dpiHintLowInlineZoom');
   }
-  const requestedWidth = opts?.widthPercent ?? img.width_percent;
-  const effectivePct = img.effective_width_percent ?? null;
-  if (img.cap_to_natural_size && effectivePct != null && effectivePct < requestedWidth - 0.5) {
+  if (effectivePct != null && effectivePct < requestedWidth - 0.05) {
     return t('images.dpiHintBorderlineCapped', {
-      pct: Math.floor(effectivePct),
+      pct: opts?.formatNumber?.(effectivePct, 1) ?? effectivePct,
       dpi,
     });
   }

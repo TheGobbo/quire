@@ -17,12 +17,15 @@ import { type OptionsFieldDef, type OptionsSectionDef, QButton } from '@/ui';
 import { RotateCcw, RotateCw } from '@/ui/icons';
 import {
   computeCropRect,
+  cropDefaults,
+  isCropModified,
   cropPixelDimensions,
   type ImageDrafts,
   type ImagePreviewLink,
   type ImageReadoutFlags,
   type ImageSpecValues,
   type ImageStageView,
+  type LiveImageMetrics,
 } from './illustrationsModel';
 import { IllustrationsCaptionField } from './IllustrationsCaptionField';
 import type { IllustrationCaptions } from './useIllustrationCaptions';
@@ -33,6 +36,7 @@ export interface IllustrationsOptionsContext {
   values: ImageSpecValues;
   imageBounds: ImageBounds;
   layout: ImagePreviewLayout;
+  plateFrame?: LiveImageMetrics['plateFrame'];
   flags: ImageReadoutFlags;
   /** The last crop drag or step tried to shrink the frame past the largest zoom. */
   cropHitMax: boolean;
@@ -111,20 +115,18 @@ export function buildIllustrationsSections(
     placement: values.placement,
     plateFit: values.plateFit,
     rotation: values.rotation,
-    srcW: item.width_px ?? 4,
-    srcH: item.height_px ?? 3,
-    frameW: 100,
-    frameH: (100 * layout.trim_height_mm) / Math.max(10, layout.trim_width_mm),
+    srcW: item.width_px ?? item.limits?.svg_viewport?.[0] ?? 4,
+    srcH: item.height_px ?? item.limits?.svg_viewport?.[1] ?? 3,
+    layout,
+    plateFrame: ctx.plateFrame,
+    caption: captions.stageCaption,
     zoom: values.zoom,
     offsetX: values.offsetX,
     offsetY: values.offsetY,
     minZoom: zoomBounds.min,
   });
   const cropPx = cropPixelDimensions(item, values.rotation, cropRect);
-  const cropModified =
-    Math.abs(values.zoom - zoomBounds.default) > 0.01 ||
-    Math.abs(values.offsetX) > 0.01 ||
-    Math.abs(values.offsetY) > 0.01;
+  const cropModified = isCropModified(values, imageBounds);
   const atSmallestCrop = cropHitMax || values.zoom >= zoomBounds.max - 1e-4;
   const toneReason = offReason ?? (isSvg ? t('images.toneVector') : null);
   const cropOff = () => layoutOff;
@@ -300,7 +302,7 @@ export function buildIllustrationsSections(
               onClick: () => {
                 onFollowView('image');
                 onCropHitMaxChange(false);
-                onCommit({ zoom: zoomBounds.default, offset_x: 0, offset_y: 0 });
+                onCommit(cropDefaults(imageBounds));
               },
             },
             t('common.reset'),
