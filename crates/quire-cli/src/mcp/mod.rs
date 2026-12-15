@@ -67,6 +67,8 @@ Printing: `compile_book` and full-volume `impose_pdf` accept `proof: true` for p
 For `edit_block` and `delete_blocks`, pass `state_version` from `read_chapter` as `expected_state_version`. Any project change can advance this version. On `stale_preview`, read the chapter again and verify the target blocks before retrying.
 For `undo` and `redo`, check `undo_scope` or `redo_scope` in `inspect_structure` and pass its `state_version` as `expected_state_version`. On `stale_preview`, inspect history again.
 
+For local asset changes, pass `library.library_revision` from `list_local_assets` as `expected_library_revision` to guard the affected names on this server. On `local_asset_library_changed`, list again and confirm the new contents before retrying.
+
 Text markup (`format: 'markup'` on `read_chapter` and `edit_block`): `<b>`, `<i>`, `<sup>`, `<sub>`, `<br/>`, `<fn>`, `<ruby>BASE<rt>RT</rt></ruby>`.
 
 Tool inputs reject unknown fields and wrong types.";
@@ -206,6 +208,9 @@ impl From<HostOpError> for McpToolError {
                 tool_err
             }
             HostOpError::Session(se) => Self::from_structured(*se),
+            HostOpError::AssetLibraryChanged => {
+                Self::plain("local_asset_library_changed", err.message().into())
+            }
             HostOpError::BookshelfChanged => Self::plain("bookshelf_changed", err.message().into()),
             HostOpError::Conflict(message) => Self::conflict(message),
             HostOpError::Io(message) => Self::io_error(message),

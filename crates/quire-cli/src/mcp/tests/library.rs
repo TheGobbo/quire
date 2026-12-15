@@ -265,6 +265,7 @@ fn mcp_cross_session_asset_and_font_refresh_propagates_add_overwrite_and_remove(
             None,
         )
         .unwrap();
+    let listed = observed_revision(&mut illustrated);
     let before_overwrite = illustrated.session.state_version();
     let unused = session_b.library_updates.book_revision;
     session_b.sync_library();
@@ -307,6 +308,22 @@ fn mcp_cross_session_asset_and_font_refresh_propagates_add_overwrite_and_remove(
     assert_eq!(illustrated.library_updates.revision, replaced);
     assert_eq!(
         session_b
+            .session
+            .get_asset(&AssetId("fleuron".into()))
+            .map(|(_, b)| b),
+        Some(svg_v2.as_slice())
+    );
+
+    assert_stale_asset(
+        &mut illustrated,
+        "remove_local_asset",
+        json!({
+            "category": "ornaments", "asset_id": "fleuron", "expected_library_revision": listed
+        }),
+    );
+    assert_eq!(illustrated.session.state_version(), replaced);
+    assert_eq!(
+        illustrated
             .session
             .get_asset(&AssetId("fleuron".into()))
             .map(|(_, b)| b),
@@ -989,6 +1006,7 @@ fn mcp_local_assets_exposes_quarantined_fonts_and_supports_reenable_and_remove()
         assert_eq!(listed["loaded_font_families"], json!([]));
     }
 
+    let before = observed_revision(&mut server);
     // Re-enabling via MCP action restores the font and clears quarantine.
     let reenabled = server
         .dispatch_tool(
@@ -1007,6 +1025,24 @@ fn mcp_local_assets_exposes_quarantined_fonts_and_supports_reenable_and_remove()
             .any(|v| v.as_str() == Some("Liberation Serif"))
     );
 
+    for id in [&digest, "Suspect.ttf"] {
+        assert_stale_asset(
+            &mut server,
+            "remove_local_asset",
+            json!({
+                "category":"fonts", "asset_id":id, "expected_library_revision":before
+            }),
+        );
+        assert_stale_asset(
+            &mut server,
+            "reenable_font",
+            json!({
+                "asset_id":id, "expected_library_revision":before
+            }),
+        );
+    }
+    assert!(tmp.join("assets/fonts/Suspect.ttf").exists());
+
     // Rejects unexpected fields on reenable_font.
     let bad = server
         .dispatch_tool(
@@ -1019,4 +1055,160 @@ fn mcp_local_assets_exposes_quarantined_fonts_and_supports_reenable_and_remove()
 
     files.cleanup();
     let _ = fs::remove_dir_all(&tmp);
+}
+
+fn observed_revision(server: &mut McpServer) -> String {
+    server
+        .dispatch_tool("list_local_assets", &json!({}), None)
+        .unwrap()["library"]["library_revision"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+fn assert_stale_asset(server: &mut McpServer, name: &str, args: Value) {
+    let result = server
+        .handle_parsed_value(
+            json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": name, "arguments": args}
+            }),
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        result["result"]["_meta"]["quire_error"]["code"], "local_asset_library_changed",
+        "{result}"
+    );
+}
+
+#[test]
+fn guarded_art_writes_compare_the_listed_name_even_after_session_sync() {
+    let (tmp, host) = temp_mcp_host("guarded-art");
+    let mut a = McpServer::with_host(Arc::clone(&host), false);
+    let mut b = McpServer::with_host(Arc::clone(&host), false);
+    let svg = |mark| {
+        format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><text>{mark}</text></svg>"#
+        )
+    };
+    for (category, id, alias) in [
+        ("initials", "init-a", "INIT-A"),
+        ("ornaments", "Rose", "rose"),
+        ("pages", "Café", "cafe\u{301}"),
+    ] {
+        let upload = |name: &str, mark: char| {
+            json!({
+                "category":category, "asset_id":name, "filename":"art.svg",
+                "overwrite":true, "base64_data":encode_base64(svg(mark).as_bytes())
+            })
+        };
+        a.dispatch_tool("register_local_asset", &upload(id, 'a'), None)
+            .unwrap();
+        let old = observed_revision(&mut a);
+        b.dispatch_tool("register_local_asset", &upload(alias, 'b'), None)
+            .unwrap();
+        a.sync_library();
+        let fresh = observed_revision(&mut a);
+        let version = a.session.state_version();
+        for invalid in [Value::Null, json!(42), json!({})] {
+            let err = a
+                .dispatch_tool(
+                    "remove_local_asset",
+                    &json!({
+                        "category":category, "asset_id":id, "expected_library_revision":invalid
+                    }),
+                    None,
+                )
+                .unwrap_err();
+            assert_eq!(err.structured.code, "invalid_input");
+        }
+        let mut stale = upload(id, 'c');
+        stale["expected_library_revision"] = json!(old);
+        assert_stale_asset(&mut a, "register_local_asset", stale);
+        for target in [id.to_owned(), format!("{alias}.svg")] {
+            assert_stale_asset(
+                &mut a,
+                "remove_local_asset",
+                json!({
+                    "category":category, "asset_id":target, "expected_library_revision":old
+                }),
+            );
+        }
+        assert_eq!(
+            host.assets()
+                .read_craft_asset(Some(category), id)
+                .unwrap()
+                .1,
+            svg('b').as_bytes()
+        );
+        assert_eq!(a.session.state_version(), version);
+        assert_eq!(observed_revision(&mut a), fresh);
+        let mut retry = upload(id, 'd');
+        retry["expected_library_revision"] = json!(fresh);
+        a.dispatch_tool("register_local_asset", &retry, None)
+            .unwrap();
+        let new = observed_revision(&mut a);
+        b.dispatch_tool(
+            "remove_local_asset",
+            &json!({"category":category, "asset_id":id}),
+            None,
+        )
+        .unwrap();
+        retry["expected_library_revision"] = json!(new);
+        assert_stale_asset(&mut a, "register_local_asset", retry);
+        assert!(host.assets().read_craft_asset(Some(category), id).is_none());
+    }
+    let _ = fs::remove_dir_all(tmp);
+}
+
+#[test]
+fn guarded_font_zip_checks_every_member_before_publishing_any_and_allows_disjoint_changes() {
+    let (tmp, host) = temp_mcp_host("guarded-fonts");
+    let mut a = McpServer::with_host(Arc::clone(&host), false);
+    let mut b = McpServer::with_host(host, false);
+    let regular = include_bytes!("../../../../../web/public/fonts/LiberationSerif-Regular.ttf");
+    let bold = include_bytes!("../../../../../web/public/fonts/LiberationSerif-Bold.ttf");
+    let path = tmp.join("assets/fonts");
+    let old = observed_revision(&mut a);
+    b.dispatch_tool(
+        "register_font",
+        &json!({
+            "filename":"Face.ttf", "base64_data":encode_base64(bold)
+        }),
+        None,
+    )
+    .unwrap();
+    let zip = crate::assets::tests::build_stored_zip(&[("A.ttf", regular), ("face.ttf", regular)]);
+    let mut pack = json!({
+        "filename":"faces.zip", "base64_data":encode_base64(&zip),
+        "expected_library_revision":old, "overwrite":true
+    });
+    assert_stale_asset(&mut a, "register_font", pack.clone());
+    assert_stale_asset(
+        &mut a,
+        "remove_local_asset",
+        json!({
+            "category":"fonts", "asset_id":"FACE.ttf", "expected_library_revision":old
+        }),
+    );
+    assert!(!path.join("A.ttf").exists());
+    assert_eq!(fs::read(path.join("Face.ttf")).unwrap(), bold.as_slice());
+    pack["expected_library_revision"] = json!(observed_revision(&mut a));
+    a.dispatch_tool("register_font", &pack, None).unwrap();
+    let current = observed_revision(&mut a);
+    for name in ["A.ttf", "face.ttf"] {
+        let removed = a
+            .dispatch_tool(
+                "remove_local_asset",
+                &json!({
+                    "category":"fonts", "asset_id":name, "expected_library_revision":current
+                }),
+                None,
+            )
+            .unwrap();
+        assert_eq!(removed["removed"], true);
+    }
+    assert_eq!(fs::read_dir(path).unwrap().count(), 0);
+    let _ = fs::remove_dir_all(tmp);
 }

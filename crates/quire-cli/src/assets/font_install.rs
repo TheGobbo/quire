@@ -12,6 +12,7 @@ impl AssetLibrary {
         raw_filename: &str,
         bytes: Vec<u8>,
         overwrite: bool,
+        expected_revision: Option<&str>,
     ) -> Result<InstalledFontsReport, HostOpError> {
         let extracted =
             if raw_filename.to_ascii_lowercase().ends_with(".zip") || is_zip_bytes(&bytes) {
@@ -25,7 +26,13 @@ impl AssetLibrary {
                     skipped_corrupt_names: Vec::new(),
                 }
             };
-        self.install_fonts(session, extracted, overwrite, PendingFile::write)
+        self.install_fonts(
+            session,
+            extracted,
+            overwrite,
+            expected_revision,
+            PendingFile::write,
+        )
     }
 
     pub(super) fn install_fonts(
@@ -33,6 +40,7 @@ impl AssetLibrary {
         session: &mut QuireSession,
         extracted: FontZipExtraction,
         overwrite: bool,
+        expected_revision: Option<&str>,
         stage: impl FnMut(&Path, &[u8]) -> Result<PendingFile, HostOpError>,
     ) -> Result<InstalledFontsReport, HostOpError> {
         let quarantined = self.quarantine.quarantined_digests();
@@ -57,6 +65,14 @@ impl AssetLibrary {
             }
             existing_paths.push(existing);
         }
+        st.check_fonts(
+            expected_revision,
+            extracted
+                .fonts
+                .iter()
+                .map(|font| font.filename.as_str())
+                .chain(stored_names.iter().map(String::as_str)),
+        )?;
         check_font_conflicts(&stored_names, overwrite)?;
 
         // Overwriting reloads the whole library. Read it before any write so
@@ -101,7 +117,11 @@ impl AssetLibrary {
         publish_fonts(&dir, additions, existing_paths, stage)
             .inspect_err(|_| self.invalidate_font_meta_cache())?;
         for digest in replaced_digests {
-            let _ = self.quarantine.remove_matching(&digest);
+            if let Ok(removed) = self.quarantine.remove_matching(&digest) {
+                for entry in removed {
+                    stored_names.extend([entry.name, entry.digest]);
+                }
+            }
         }
         let filenames: Vec<_> = additions.iter().map(|(name, _)| name.clone()).collect();
         let saved_paths = filenames
@@ -118,6 +138,10 @@ impl AssetLibrary {
                 }
             }
         }
+        let font_rev = self.publish_font_revision(
+            &mut st,
+            filenames.iter().chain(&stored_names).map(String::as_str),
+        );
         Ok(InstalledFontsReport {
             filenames,
             saved_paths,
@@ -126,7 +150,7 @@ impl AssetLibrary {
             skipped_corrupt_count: extracted.skipped_corrupt_count,
             skipped_corrupt_names: extracted.skipped_corrupt_names,
             admission_records,
-            font_rev: self.publish_font_revision(&mut st),
+            font_rev,
             reloaded_session_fonts: reload,
         })
     }
@@ -139,7 +163,7 @@ impl AssetLibrary {
         bytes: Vec<u8>,
         overwrite: bool,
     ) -> Result<(String, usize, u64), HostOpError> {
-        let report = self.install_font_upload(session, raw_filename, bytes, overwrite)?;
+        let report = self.install_font_upload(session, raw_filename, bytes, overwrite, None)?;
         Ok((
             report.saved_paths[0].clone(),
             report.faces_added,
