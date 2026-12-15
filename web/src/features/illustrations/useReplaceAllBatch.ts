@@ -1,167 +1,103 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import type {
-  AssetBatchStageReport,
-  ContractBounds,
-  StagedBatchFilePayload,
-} from '@/client/types';
-import { useI18n } from '@/i18n';
-import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
+import { useCallback, useLayoutEffect, useRef, useState } from 'react';
+import type { StagedImageBatch } from '@/state/store/types';
+import { useStudioShallow } from '@/state/studioStore';
+import { useBeforeUnloadGuard } from '@/ui';
 
-export interface ReplaceAllBatch {
-  report: AssetBatchStageReport | null;
-  /** Reading and staging the picked files. */
-  staging: boolean;
-  applying: boolean;
-  stagePickedFiles: (files: File[]) => Promise<void>;
-  apply: (selectedAssetIds: string[]) => Promise<void>;
-  /** Discards the staged batch, if any, and forgets the picked files. */
-  close: () => void;
+interface Review {
+  files: File[];
+  stage: StagedImageBatch;
+  state: 'ready' | 'stale' | 'refreshed';
 }
 
-/**
- * Replace All staged batch (spec 2.11 & 2.17): stages picked files or one ZIP, applies the
- * selected rows, and discards a lingering batch on unmount.
- */
-export function useReplaceAllBatch(bounds: ContractBounds | undefined): ReplaceAllBatch {
-  const { t } = useI18n();
-  const storeApi = useStudioStoreApi();
-  const {
-    stageBookAssetBatchZip,
-    stageBookAssetBatchFiles,
-    applyBookAssetBatch,
-    discardBookAssetBatch,
-    pushToast,
-  } = useStudioShallow((s) => ({
-    stageBookAssetBatchZip: s.stageBookAssetBatchZip,
-    stageBookAssetBatchFiles: s.stageBookAssetBatchFiles,
-    applyBookAssetBatch: s.applyBookAssetBatch,
-    discardBookAssetBatch: s.discardBookAssetBatch,
-    pushToast: s.pushToast,
-  }));
-  const [report, setReport] = useState<AssetBatchStageReport | null>(null);
-  const [staging, setStaging] = useState(false);
-  const [applying, setApplying] = useState(false);
-  const reportIdRef = useRef<string | null>(null);
-  const pickedFilesRef = useRef<File[] | null>(null);
-
-  useEffect(() => {
-    reportIdRef.current = report?.batch_id ?? null;
-  }, [report?.batch_id]);
-
-  useEffect(() => {
-    return () => {
-      const lingeringBatchId = reportIdRef.current;
-      reportIdRef.current = null;
-      if (lingeringBatchId) {
-        void storeApi.getState().discardBookAssetBatch(lingeringBatchId);
-      }
-    };
-  }, [storeApi]);
-
-  const stagePickedFiles = useCallback(
-    async (files: File[]) => {
-      if (files.length === 0 || !bounds) return;
-      const maxFiles = bounds.image.max_batch_files;
-      const maxBatchBytes = bounds.image.max_batch_input_bytes;
-      const maxAssetBytes = bounds.image.max_asset_bytes;
-
-      if (files.length > maxFiles) {
-        pushToast('danger', t('errors.archiveCauseTooManyFiles'));
-        return;
-      }
-
-      setStaging(true);
-      try {
-        // Single ZIP goes unopened to core
-        const first = files[0];
-        const isSingleZip =
-          files.length === 1 &&
-          (first.name.toLowerCase().endsWith('.zip') || first.type === 'application/zip');
-
-        let staged: AssetBatchStageReport | null = null;
-        if (isSingleZip) {
-          if (first.size > maxBatchBytes) {
-            pushToast(
-              'danger',
-              `${t('errors.replaceAllRefused')} ${t('errors.archiveCauseSizeLimit')}`,
-            );
-            return;
-          }
-          staged = await stageBookAssetBatchZip(first);
-        } else {
-          let totalBytes = 0;
-          const payloads: StagedBatchFilePayload[] = [];
-          for (const f of files) {
-            totalBytes += f.size;
-            if (totalBytes > maxBatchBytes) {
-              pushToast(
-                'danger',
-                `${t('errors.replaceAllRefused')} ${t('errors.archiveCauseSizeLimit')}`,
-              );
-              return;
-            }
-            if (f.size > maxAssetBytes) {
-              // Never read bytes of a file over the per-image cap (spec 2.11).
-              payloads.push({
-                filename: f.name,
-                mime: f.type || undefined,
-                declaredSizeBytes: f.size,
-              });
-            } else {
-              payloads.push({
-                filename: f.name,
-                mime: f.type || undefined,
-                bytes: new Uint8Array(await f.arrayBuffer()),
-                declaredSizeBytes: f.size,
-              });
-            }
-          }
-          staged = await stageBookAssetBatchFiles(payloads);
-        }
-
-        if (staged) {
-          pickedFilesRef.current = files;
-          setReport(staged);
-        }
-      } finally {
-        setStaging(false);
-      }
-    },
-    [bounds, pushToast, stageBookAssetBatchZip, stageBookAssetBatchFiles, t],
-  );
-
-  const apply = useCallback(
-    async (selectedAssetIds: string[]) => {
-      if (!report) return;
-      setApplying(true);
-      try {
-        const res = await applyBookAssetBatch(report.batch_id, {
-          selectedAssetIds,
-          expectedStateVersion: report.state_version,
-        });
-        if (res.ok) {
-          setReport(null);
-          pickedFilesRef.current = null;
-          return;
-        }
-        // If stale_preview caused rejection, refresh staging automatically from retained Files.
-        if (res.code === 'stale_preview' && pickedFilesRef.current) {
-          await stagePickedFiles(pickedFilesRef.current);
-        }
-      } finally {
-        setApplying(false);
-      }
-    },
-    [report, applyBookAssetBatch, stagePickedFiles],
-  );
+export function useReplaceAllBatch() {
+  const { client, projectGen, revision, activeModal, activeVolumeId, stageBookAssetBatch, applyBookAssetBatch } =
+    useStudioShallow((s) => ({
+      client: s.client,
+      projectGen: s.projectGen,
+      revision: s.structure?.state_version,
+      activeModal: s.activeModal,
+      activeVolumeId: s.activeVolumeId,
+      stageBookAssetBatch: s.stageBookAssetBatch,
+      applyBookAssetBatch: s.applyBookAssetBatch,
+    }));
+  const [review, setReview] = useState<Review | null>(null);
+  const [busy, setBusy] = useState(false);
+  const stale = Boolean(review && (review.state === 'stale' ||
+    (revision !== undefined && revision > review.stage.report.state_version)));
+  const pending = useRef<AbortController | null>(null);
+  const staged = useRef<StagedImageBatch | null>(null);
 
   const close = useCallback(() => {
-    if (report) {
-      void discardBookAssetBatch(report.batch_id);
-    }
-    setReport(null);
-    pickedFilesRef.current = null;
-  }, [report, discardBookAssetBatch]);
+    pending.current?.abort();
+    pending.current = null;
+    void staged.current?.discard();
+    staged.current = null;
+    setBusy(false);
+    setReview(null);
+  }, []);
+  useLayoutEffect(() => close, [close, client, projectGen, activeVolumeId, activeModal]);
+  useBeforeUnloadGuard(busy, () => Boolean(staged.current && pending.current));
 
-  return { report, staging, applying, stagePickedFiles, apply, close };
+  async function stage(files: File[], signal: AbortSignal, refreshed = false) {
+    const next = await stageBookAssetBatch(files, signal);
+    if (signal.aborted) {
+      void next?.discard();
+      return;
+    }
+    if (next) {
+      // Staging atomically supersedes the previous batch in the same session.
+      staged.current = next;
+      setReview({ files, stage: next, state: refreshed ? 'refreshed' : 'ready' });
+    }
+  }
+
+  const run = async (work: (signal: AbortSignal) => Promise<void>) => {
+    if (pending.current) return;
+    pending.current = new AbortController();
+    const { signal } = pending.current;
+    setBusy(true);
+    try {
+      await work(signal);
+    } finally {
+      if (!signal.aborted) {
+        pending.current = null;
+        setBusy(false);
+      }
+    }
+  };
+
+  // The engine rejects a missing or superseded batch as invalid input. Changing
+  // the checked rows cannot make any selection from that report valid again.
+  const invalidate = (code?: string) => {
+    if (!review || (code !== 'stale_preview' && code !== 'invalid_input')) return false;
+    setReview((current) => current === review ? { ...review, state: 'stale' } : current);
+    return true;
+  };
+
+  const apply = (selectedAssetIds: string[]) => run(async (signal) => {
+    if (!review || stale || staged.current !== review.stage || !selectedAssetIds.length) return;
+    const { batch_id, state_version } = review.stage.report;
+    const result = await applyBookAssetBatch(batch_id, { selectedAssetIds, expectedStateVersion: state_version });
+    if (signal.aborted) return;
+    if (result.ok) {
+      staged.current = null;
+      setReview(null);
+      return;
+    }
+    if (invalidate(result.code)) await stage(review.files, signal, true);
+  });
+
+  return {
+    report: review?.stage.report ?? null,
+    stale,
+    refreshed: review?.state === 'refreshed',
+    invalidate,
+    busy,
+    stagePickedFiles: (files: File[]) => run((signal) => stage(files, signal)),
+    refresh: () => { if (review) void run((signal) => stage(review.files, signal)); },
+    apply,
+    close,
+  };
 }
+
+export type ReplaceAllBatch = ReturnType<typeof useReplaceAllBatch>;

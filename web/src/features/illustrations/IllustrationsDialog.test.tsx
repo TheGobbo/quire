@@ -2,6 +2,7 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { QuireError, type AssetBatchStageReport, type QuireClient } from '@/client/types';
 import { I18nProvider } from '@/i18n';
 import { createStudioStore } from '@/state/store/createStudioStore';
 import { makeTestImageDiagnostic } from '@/state/store/testFixtures';
@@ -20,10 +21,11 @@ describe('IllustrationsDialog edit ownership and recovery', () => {
   async function openIllustrations(
     first = makeTestImageDiagnostic({ asset_id: 'fig-1.png' }),
     focusOccurrenceKey?: string,
+    overrides?: Partial<QuireClient>,
   ) {
     const second = makeTestImageDiagnostic({ asset_id: 'fig-2.png', dpi_cap_eligible: true });
     const inspectImages = vi.fn(async () => [first, second]);
-    const client = createMockClient({ inspectImages });
+    const client = createMockClient({ inspectImages, ...overrides });
     const configureImage = vi.mocked(client.configureImage);
     const handle = createStudioStore({
       createClient: async () => client,
@@ -65,6 +67,271 @@ describe('IllustrationsDialog edit ownership and recovery', () => {
     };
     return { store, configureImage, inspectImages, replies, drain, input, click, dispose };
   }
+
+  describe('matching image review', () => {
+    const zip = () => makeFile('art.zip', [80, 75, 3, 4]);
+    const loose = () => makeFile('art.png', [137, 80, 78, 71]);
+    const stage = (version: number, ids = ['a', 'b', 'c', 'd']): AssetBatchStageReport => ({
+      batch_id: `batch-${version}`, state_version: version, volume_id: 1,
+      total_files: ids.length, matched_count: ids.length, unchanged_count: 0,
+      unreadable_count: 0, unmatched_count: 0, unmatched_omitted: 0, ambiguous_count: 0, too_large_count: 0,
+      project_headroom_bytes: 0, projected_delta_bytes: 0, over_limit_bytes: 0,
+      rows: ids.map((id, index) => ({
+        index, filename: `${id}.png`, matched_asset_id: id, status: 'matched', size_bytes: 30, size_delta_bytes: 1,
+      })),
+    });
+
+    async function openReview(client: Partial<QuireClient> = {}) {
+      const surface = await openIllustrations(undefined, undefined, {
+        stageBookAssetBatchZip: async () => stage(1),
+        stageBookAssetBatchFiles: async () => stage(1),
+        ...client,
+      });
+      const { input, replies } = surface;
+      const pick = async (...files: File[]) => {
+        const target = input('images-replace-all-input');
+        Object.defineProperty(target, 'files', { configurable: true, value: files });
+        await act(async () => { target.dispatchEvent(new Event('change', { bubbles: true })); });
+      };
+      const toggle = async (name: string) => {
+        const row = document.querySelector<HTMLElement>(`[role="checkbox"][aria-label="${name}.png"]`)!;
+        await act(async () => row.click());
+      };
+      const calls = (name: keyof QuireClient) => replies.calls.filter((c) => c.name === name).map((c) => c.args);
+      const disabled = () => input('replace-all-apply').getAttribute('aria-disabled') === 'true';
+      return { ...surface, pick, toggle, calls, disabled };
+    }
+
+    for (const make of [zip, loose]) {
+      const filename = make().name;
+      it(`shows a failed read of ${filename} without leaking a rejection or staging partial files`, async () => {
+        const { pick, drain, calls, input, store, dispose } = await openReview();
+        try {
+          const file = make();
+          vi.spyOn(file, 'arrayBuffer').mockRejectedValueOnce(new Error('read failed'));
+          await pick(file);
+          await drain();
+          expect(store.getState().toasts.at(-1)?.tone).toBe('danger');
+          expect(input('images-replace-all-dialog')).toBeNull();
+          expect(calls('stageBookAssetBatchFiles')).toHaveLength(0);
+          expect(calls('stageBookAssetBatchZip')).toHaveLength(0);
+          await pick(file);
+          await drain();
+          expect(input('images-replace-all-dialog')).not.toBeNull();
+        } finally { dispose(); }
+      });
+
+      it.each(['reading', 'staging', 'reviewing'] as const)(
+        `retires the ${filename} pick on project change while %s`, async (phase) => {
+          const { pick, drain, calls, input, store, dispose } = await openReview();
+          try {
+            const file = make();
+            let release!: (value: ArrayBuffer) => void;
+            const bytes = new Promise<ArrayBuffer>((resolve) => { release = resolve; });
+            if (phase === 'reading') vi.spyOn(file, 'arrayBuffer').mockReturnValue(bytes);
+            await pick(file);
+            if (phase === 'reviewing') await drain();
+            act(() => store.setState((s) => ({ projectGen: s.projectGen + 1, dryRunSummary: null })));
+            release(new ArrayBuffer(file.size));
+            await drain();
+            const sent = phase === 'reading' ? 0 : 1;
+            expect(calls('stageBookAssetBatchZip').length + calls('stageBookAssetBatchFiles').length).toBe(sent);
+            expect(calls('discardBookAssetBatch')).toEqual(sent ? [['batch-1']] : []);
+            expect(input('images-replace-all-dialog')).toBeNull();
+            expect(store.getState().dryRunSummary).toBeNull();
+          } finally { dispose(); }
+        },
+      );
+    }
+
+    it('coalesces subset checks and never applies a superseded archive projection', async () => {
+      const { pick, drain, toggle, calls, input, click, disabled, dispose } = await openReview({
+        previewBookAssetBatch: async (batch_id, { expectedStateVersion, selectedAssetIds }) => ({
+          batch_id, state_version: expectedStateVersion, projected_delta_bytes: 0,
+          over_limit_bytes: selectedAssetIds.length === 1 ? 7 : 0,
+        }),
+      });
+      try {
+        await pick(zip());
+        await drain();
+        expect(disabled()).toBe(false);
+        await toggle('d');
+        await toggle('a');
+        await toggle('b');
+        expect(disabled()).toBe(true);
+        await click('replace-all-apply');
+        expect(calls('applyBookAssetBatch')).toHaveLength(0);
+        await drain();
+        expect(calls('previewBookAssetBatch')).toEqual([['a', 'b', 'c'], ['c']].map((selectedAssetIds) => [
+          'batch-1', { selectedAssetIds, expectedStateVersion: 1 },
+        ]));
+        expect(input('replace-all-over-limit').textContent).toContain('7 B');
+        expect(disabled()).toBe(true);
+        await toggle('a');
+        await drain();
+        expect(disabled()).toBe(false);
+        await click('replace-all-apply');
+        expect(calls('applyBookAssetBatch')).toEqual([['batch-1', {
+          expectedStateVersion: 1, selectedAssetIds: ['c', 'a'],
+        }]]);
+      } finally { dispose(); }
+    });
+
+    it.each(['version', 'identity', 'superseded'] as const)(
+      'never revives a stale stage by selecting all after a mismatch (%s)', async (change) => {
+        const { pick, drain, toggle, click, disabled, calls, dispose } = await openReview({
+          previewBookAssetBatch: async (id, selection) => {
+            if (change === 'superseded') throw new QuireError('another batch', 'invalid_input');
+            return {
+              batch_id: change === 'identity' ? 'other' : id,
+              state_version: selection.expectedStateVersion + (change === 'version' ? 1 : 0),
+              projected_delta_bytes: 0, over_limit_bytes: 0,
+            };
+          },
+        });
+        try {
+          await pick(zip());
+          await drain();
+          await toggle('b');
+          await drain();
+          expect(disabled()).toBe(true);
+          await click('replace-all-select-matches');
+          expect(disabled()).toBe(true);
+          await click('replace-all-apply');
+          expect(calls('applyBookAssetBatch')).toHaveLength(0);
+        } finally { dispose(); }
+      },
+    );
+
+    it('retains the previous review after a failed refresh and never reapplies it', async () => {
+      const { pick, drain, toggle, click, input, disabled, calls, dispose } = await openReview({
+        stageBookAssetBatchZip: vi.fn<QuireClient['stageBookAssetBatchZip']>()
+          .mockResolvedValueOnce(stage(1))
+          .mockRejectedValueOnce(new QuireError('busy', 'server_busy'))
+          .mockResolvedValueOnce(stage(3)),
+        applyBookAssetBatch: async () => { throw new QuireError('', 'stale_preview'); },
+      });
+      try {
+        await pick(zip());
+        await drain();
+        await toggle('a');
+        await drain();
+        await click('replace-all-apply');
+        expect(disabled()).toBe(true);
+        await drain();
+        expect(disabled()).toBe(true);
+        await act(async () => input('replace-all-summary').querySelector('button')!.click());
+        await drain();
+        await drain();
+        expect(disabled()).toBe(false);
+        expect(calls('previewBookAssetBatch').at(-1)).toEqual(['batch-3', {
+          selectedAssetIds: ['b', 'c', 'd'], expectedStateVersion: 3,
+        }]);
+        await click('replace-all-cancel');
+        expect(calls('discardBookAssetBatch')).toEqual([['batch-3']]);
+      } finally { dispose(); }
+    });
+
+    it('expires every selection when a newer revision is already visible', async () => {
+      const { pick, drain, store, click, disabled, calls, dispose } = await openReview();
+      try {
+        await pick(zip());
+        await drain();
+        act(() => store.setState((s) => ({ structure: { ...s.structure!, state_version: 2 } })));
+        expect(disabled()).toBe(true);
+        await click('replace-all-apply');
+        expect(calls('applyBookAssetBatch')).toHaveLength(0);
+      } finally { dispose(); }
+    });
+
+    it('rejects excessive picks before reading and leaves oversize rows for the engine', async () => {
+      const { pick, drain, store, calls, dispose } = await openReview();
+      const bounds = store.getState().volumeSettings!.bounds.image;
+      const file = loose();
+      const read = vi.spyOn(file, 'arrayBuffer');
+      try {
+        await pick(...Array<File>(bounds.max_batch_files + 1).fill(file));
+        expect(store.getState().toasts.at(-1)?.tone).toBe('danger');
+        Object.defineProperty(file, 'size', { configurable: true, value: bounds.max_batch_input_bytes + 1 });
+        await pick(file);
+        expect(store.getState().toasts.at(-1)?.message).not.toMatch(/\{detail\}|\.quire/);
+        Object.defineProperty(file, 'size', { value: bounds.max_asset_bytes + 1 });
+        await pick(file, loose());
+        await drain();
+        expect(read).not.toHaveBeenCalled();
+        expect(calls('stageBookAssetBatchFiles')).toHaveLength(1);
+        expect(calls('stageBookAssetBatchFiles')[0][0]).toMatchObject([
+          { filename: file.name, declaredSizeBytes: file.size },
+          { filename: file.name, bytes: expect.any(Uint8Array) },
+        ]);
+      } finally { dispose(); }
+    });
+
+    it.each(['applied', 'stale', 'rejected'] as const)(
+      'ignores a write reply from another project (%s)', async (reply) => {
+        const { store, pick, drain, click, input, calls, dispose } = await openReview({
+          applyBookAssetBatch: async () => {
+            if (reply === 'stale') throw new QuireError('', 'stale_preview');
+            if (reply === 'rejected') throw new QuireError('', 'server_busy');
+            return { state_version: 2, replaced_count: 4, replaced_asset_ids: ['a', 'b', 'c', 'd'], diagnostics: [] };
+          },
+        });
+        try {
+          await pick(zip());
+          await drain();
+          await click('replace-all-apply');
+          expect(calls('applyBookAssetBatch')).toHaveLength(1);
+          act(() => store.setState((s) => ({ projectGen: s.projectGen + 1, toasts: [] })));
+          await drain();
+          expect(calls('stageBookAssetBatchZip')).toHaveLength(1);
+          expect(store.getState().toasts).toEqual([]);
+          expect(input('images-replace-all-dialog')).toBeNull();
+        } finally { dispose(); }
+      },
+    );
+
+    it.each(['preview', 'apply', 'discard'] as const)('keeps only explicitly selected surviving rows after a stale %s', async (phase) => {
+      let version = 0;
+      const { pick, store, drain, toggle, calls, input, click, disabled, dispose } = await openReview({
+        stageBookAssetBatchFiles: async () => ++version === 1 ? stage(1) : stage(2, ['d', 'a', 'new']),
+        previewBookAssetBatch: async (batch_id, { expectedStateVersion }) => {
+          if (phase === 'preview' && version === 1) throw new QuireError('', 'stale_preview');
+          return { batch_id, state_version: expectedStateVersion, projected_delta_bytes: 0, over_limit_bytes: 0 };
+        },
+        applyBookAssetBatch: async () => {
+          if (version === 1) throw new QuireError('superseded', phase === 'discard' ? 'invalid_input' : 'stale_preview');
+          return { state_version: 3, replaced_count: 1, replaced_asset_ids: ['a'], diagnostics: [] };
+        },
+      });
+      try {
+        await pick(loose());
+        await drain();
+        await toggle('d');
+        await drain();
+        if (phase === 'preview') {
+          expect(disabled()).toBe(true);
+          await act(async () => input('replace-all-summary').querySelector('button')!.click());
+        } else {
+          await click('replace-all-apply');
+        }
+        await drain();
+        await drain();
+        expect(version).toBe(2);
+        expect(store.getState().toasts.some((toast) => toast.tone === 'danger')).toBe(false);
+        if (phase !== 'preview') expect(input('replace-all-summary').textContent).toContain('Preview refreshed');
+        expect(calls('previewBookAssetBatch').at(-1)).toEqual(['batch-2', {
+          selectedAssetIds: ['a'], expectedStateVersion: 2,
+        }]);
+        expect(disabled()).toBe(false);
+        await click('replace-all-apply');
+        await drain();
+        expect(calls('applyBookAssetBatch').at(-1)).toEqual(['batch-2', {
+          selectedAssetIds: ['a'], expectedStateVersion: 2,
+        }]);
+        expect(input('images-replace-all-dialog')).toBeNull();
+      } finally { dispose(); }
+    });
+  });
 
   it('guards a pending batch from reload and orders later edits after it', async () => {
     const first = makeTestImageDiagnostic({

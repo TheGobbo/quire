@@ -174,9 +174,9 @@ export function IllustrationsDialog() {
     setInspectOpen(false);
   }
 
-  const batch = useReplaceAllBatch(bounds);
+  const batch = useReplaceAllBatch();
   const { report: batchReport, close: closeBatch } = batch;
-  const batchBusy = batch.staging || batch.applying;
+  const batchBusy = batch.busy;
 
   const flags = selected && imageReadoutFlags({
     ...selected,
@@ -723,11 +723,8 @@ export function IllustrationsDialog() {
       />
 
       <ReplaceAllDialog
-        report={batchReport}
+        batch={batch}
         bounds={bounds}
-        applying={batch.applying}
-        onClose={closeBatch}
-        onApply={batch.apply}
         onDownloadAll={() => void downloadAllBookAssetsZip()}
       />
     </>

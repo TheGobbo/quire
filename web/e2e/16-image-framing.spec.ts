@@ -959,6 +959,93 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
     expect(compiled.compileState).toBe('ready');
   });
 
+  test('matching images keep one selection across windowed rows, phone review and Undo', async ({ page }) => {
+    const id = (name: string) => page.getByTestId(name);
+    const files = extractZipEntries(buildSampleEpub({ chapters: 1, paragraphsPerChapter: 1 }));
+    const chapter = files.find((entry) => entry.name.endsWith('/chap1.xhtml'))!;
+    const manifest = files.find((entry) => entry.name.endsWith('.opf'))!;
+    const matches = Array.from({ length: 36 }, (_, i) => `art-${String(i).padStart(2, '0')}`);
+    for (const [i, name] of [...matches, 'broken'].entries()) {
+      files.push({ name: `OEBPS/${name}.png`, data: buildSamplePng(100 + i, 90) });
+      manifest.data = Buffer.from(manifest.data.toString().replace('</manifest>',
+        `<item id="${name}" href="${name}.png" media-type="image/png"/></manifest>`));
+      chapter.data = Buffer.from(chapter.data.toString().replace('</body>',
+        `<figure><img src="${name}.png" alt="${name}"/></figure></body>`));
+    }
+    const replacements = matches.map((name, i) => ({ name: `${name}.png`, data: buildSamplePng(200 + i, 150) }));
+    const loose = (entry: { name: string; data: Buffer }) => ({
+      name: entry.name, mimeType: 'image/png', buffer: entry.data,
+    });
+    const bundle = {
+      name: 'plates.zip', mimeType: 'application/zip',
+      buffer: buildZip([
+        ...replacements.slice(1),
+        { name: 'plate.png', data: files.find((entry) => entry.name.endsWith('/plate.png'))!.data },
+        { name: 'broken.png', data: Buffer.from('damaged') },
+        { name: 'absent.png', data: buildSamplePng(160, 120) },
+      ]),
+    };
+    const pick = async () => {
+      if (await id('images-phone-picker-trigger').isVisible()) await id('images-phone-picker-trigger').click();
+      const [chooser] = await Promise.all([page.waitForEvent('filechooser'), id('images-replace-all').click()]);
+      await chooser.setFiles([loose(replacements[0]), bundle]);
+      await expect(dialog).toBeVisible();
+    };
+    const dialog = id('images-replace-all-dialog');
+    const apply = id('replace-all-apply');
+    const all = id('replace-all-select-matches');
+    const row = (name: string) => dialog.getByRole('checkbox', { name: `${name}.png`, exact: true });
+    const count = (n: number) => expect(apply).toHaveText(`Replace ${n} image${n === 1 ? '' : 's'}`);
+    await openStudio(page, { width: 1366, height: 768 });
+    await importEpubFromWelcome(page, 'plates.epub', buildZip(files), 'The Bindery Chronicles');
+    await id('ribbon-tab-edit').click();
+    await id('ribbon-open-images').click();
+    await pick();
+    await count(matches.length);
+    await expect(id('replace-all-source-zip')).toHaveText(bundle.name);
+    await expect(all).toBeChecked();
+    await all.press('Space');
+    await count(0);
+    await expect(apply).toBeDisabled();
+    await row(matches[0]).click();
+    await expect(all).toHaveAttribute('aria-checked', 'mixed');
+    await count(1);
+    await all.press('Space');
+    await count(matches.length);
+    await row(matches[0]).press('Space');
+    await expect(all).toHaveAttribute('aria-checked', 'mixed');
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(row(matches[0])).not.toBeChecked();
+    await expect(row(matches.at(-1)!)).toHaveCount(0);
+    await id('replace-all-rows').hover();
+    await page.mouse.wheel(0, 5_000);
+    await expect(row(matches.at(-1)!)).toBeChecked();
+    for (const name of ['plate', 'broken', 'absent']) {
+      await expect(row(name)).toBeDisabled();
+      await expect(row(name)).not.toBeChecked();
+    }
+    await row(matches.at(-1)!).click();
+    await count(matches.length - 2);
+    await apply.click();
+    await expect(dialog).toBeHidden();
+    await pick();
+    await count(2);
+    await expect(row(matches[0])).toBeChecked();
+    await expect(row(matches.at(-1)!)).toBeChecked();
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    await expect(id('images-dialog')).toBeVisible();
+    await page.setViewportSize({ width: 1366, height: 768 });
+    await id('images-close').click();
+    await id('btn-undo').click();
+    await id('ribbon-open-images').click();
+    await pick();
+    await count(matches.length);
+    await id('replace-all-cancel').click();
+    await expect(dialog).toBeHidden();
+    await id('images-close').click();
+  });
+
   test('Replace all names a source archive only when the binder picked a ZIP', async ({ page }) => {
     await openStudio(page, { width: 1366, height: 768 });
     await startTutorialFromWelcome(page);
