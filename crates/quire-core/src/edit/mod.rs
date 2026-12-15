@@ -1,3 +1,4 @@
+mod capacity;
 pub mod markup;
 pub mod replace;
 mod scoped_captions;
@@ -22,37 +23,42 @@ use crate::error::SpecError;
 const PLAIN_NEWLINE_ERR: &str = "plain text edits cannot contain line breaks; use format 'markup' with '<br/>' for an explicit line break";
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum EditBlockError {
+pub(crate) enum EditError {
     PlainNewlineUnsupported,
     Markup(MarkupParseError),
     InvalidInput(String),
     Spec(SpecError),
+    ArchiveFull(usize),
 }
 
-impl EditBlockError {
+impl EditError {
     pub(crate) fn into_message(self) -> String {
         match self {
             Self::PlainNewlineUnsupported => PLAIN_NEWLINE_ERR.to_string(),
             Self::Markup(err) => err.to_string(),
             Self::InvalidInput(msg) => msg,
             Self::Spec(err) => err.to_string(),
+            Self::ArchiveFull(bytes) => format!(
+                "edit would grow the project past the {} MiB project archive limit",
+                bytes / (1024 * 1024)
+            ),
         }
     }
 }
 
-impl From<MarkupParseError> for EditBlockError {
+impl From<MarkupParseError> for EditError {
     fn from(err: MarkupParseError) -> Self {
         Self::Markup(err)
     }
 }
 
-impl From<String> for EditBlockError {
+impl From<String> for EditError {
     fn from(msg: String) -> Self {
         Self::InvalidInput(msg)
     }
 }
 
-impl From<SpecError> for EditBlockError {
+impl From<SpecError> for EditError {
     fn from(err: SpecError) -> Self {
         Self::Spec(err)
     }
@@ -60,11 +66,12 @@ impl From<SpecError> for EditBlockError {
 
 pub use crate::model::normalize_inlines;
 pub use crate::structure::SplitChapterUnavailableReason;
+pub(crate) use capacity::EditBudget;
 pub use markup::{
     MAX_MARKUP_BYTES, MAX_MARKUP_DEPTH, MarkupParseError, format_inlines_markup,
     parse_inlines_markup,
 };
-pub(crate) use replace::replace_text_with_archive_overhead;
+pub(crate) use replace::replace_text_with_budget;
 pub use replace::{
     ChangeOccurrence, DiffMark, DiffSegment, MAX_SAMPLE_LIMIT, NodeMatchCount, ReplaceOptions,
     ReplaceReport, SampleLocationKind, SampleWindow, TypographyDiffSample, replace_text,
@@ -501,6 +508,7 @@ pub fn edit_block_text_with(
     align_patch: Option<BlockAlignPatch>,
 ) -> Result<EditBlockResult, String> {
     let empty = BTreeMap::new();
+    let mut capacity = EditBudget::manuscript(work, &empty).capacity;
     edit_block_text_with_detail(
         work,
         &empty,
@@ -509,9 +517,10 @@ pub fn edit_block_text_with(
         new_text,
         format,
         align_patch,
+        &mut capacity,
     )
     .map(|(res, _)| res)
-    .map_err(EditBlockError::into_message)
+    .map_err(EditError::into_message)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -693,6 +702,7 @@ fn masked_caption_warning(asset_id: &AssetId, reason: CaptionMaskReason) -> Stru
 /// Internal variant returning `(result, text_changed)` so session undo history can label
 /// alignment-only edits `"edit_block_align"` even when `new_text` matches the existing text,
 /// and warn when an edited source caption is masked by an active `caption_override`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn edit_block_text_with_detail(
     work: &mut Work,
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
@@ -701,28 +711,31 @@ pub(crate) fn edit_block_text_with_detail(
     new_text: Option<String>,
     format: TextFormat,
     align_patch: Option<BlockAlignPatch>,
-) -> Result<(EditBlockResult, bool), EditBlockError> {
+    capacity: &mut crate::archive::EditCapacity,
+) -> Result<(EditBlockResult, bool), EditError> {
     if new_text.is_none() && align_patch.is_none() {
-        return Err(EditBlockError::InvalidInput(
+        return Err(EditError::InvalidInput(
             "edit_block requires at least one of 'new_text' or 'align'".into(),
         ));
     }
     let node = work
         .find_node_mut(node_id)
-        .ok_or_else(|| EditBlockError::InvalidInput(format!("node {} not found", node_id.0)))?;
+        .ok_or_else(|| EditError::InvalidInput(format!("node {} not found", node_id.0)))?;
     if node.blocks.is_empty() && !node.children.is_empty() {
-        return Err(EditBlockError::InvalidInput(format!(
+        return Err(EditError::InvalidInput(format!(
             "node {} is a container with no direct text blocks; target a child chapter node instead",
             node_id.0
         )));
     }
     if block_index >= node.blocks.len() {
-        return Err(EditBlockError::InvalidInput(format!(
+        return Err(EditError::InvalidInput(format!(
             "block index {block_index} out of bounds"
         )));
     }
 
-    let (text_changed, align_changed, mut warnings) = match &mut node.blocks[block_index] {
+    let block = &mut node.blocks[block_index];
+    let mut candidate = block.clone();
+    let (text_changed, align_changed, mut warnings) = match &mut candidate {
         Block::Paragraph {
             content: inlines,
             align,
@@ -734,7 +747,7 @@ pub(crate) fn edit_block_text_with_detail(
         } => apply_inline_edit(inlines, Some(align), new_text, format, align_patch)?,
         Block::Preformatted { content, .. } => {
             if align_patch.is_some() {
-                return Err(EditBlockError::InvalidInput(
+                return Err(EditError::InvalidInput(
                     "cannot set text alignment on a preformatted block".into(),
                 ));
             }
@@ -744,23 +757,23 @@ pub(crate) fn edit_block_text_with_detail(
             asset_id, caption, ..
         } => {
             if align_patch.is_some() {
-                return Err(EditBlockError::InvalidInput(
+                return Err(EditError::InvalidInput(
                     "cannot set text alignment on an image block; adjust image alignment instead"
                         .into(),
                 ));
             }
             if format == TextFormat::Markup {
-                return Err(EditBlockError::InvalidInput(
+                return Err(EditError::InvalidInput(
                     "image captions are plain text and do not accept format 'markup'".into(),
                 ));
             }
             let next_text = new_text.ok_or_else(|| {
-                EditBlockError::InvalidInput(
+                EditError::InvalidInput(
                     "missing required string field 'new_text' for image caption edit".to_string(),
                 )
             })?;
             if next_text.len() > MAX_MARKUP_BYTES {
-                return Err(EditBlockError::InvalidInput(format!(
+                return Err(EditError::InvalidInput(format!(
                     "image caption exceeds maximum size of {MAX_MARKUP_BYTES} bytes"
                 )));
             }
@@ -771,40 +784,33 @@ pub(crate) fn edit_block_text_with_detail(
                 Some(next_text)
             };
             if *caption == next {
-                return Ok((
-                    EditBlockResult {
-                        changed: false,
-                        state_version: None,
-                        warnings: Vec::new(),
-                    },
-                    false,
-                ));
+                (false, false, Vec::new())
+            } else {
+                *caption = next;
+                let occ_key = ImageSpec::occurrence_key(node_id, block_index);
+                let warnings = image_caption_mask(image_overrides, asset_id, &occ_key)
+                    .map(|reason| masked_caption_warning(asset_id, reason))
+                    .into_iter()
+                    .collect();
+                (true, false, warnings)
             }
-            *caption = next;
-            let occ_key = ImageSpec::occurrence_key(node_id, block_index);
-            let warnings = image_caption_mask(image_overrides, asset_id, &occ_key)
-                .map(|reason| masked_caption_warning(asset_id, reason))
-                .into_iter()
-                .collect();
-            return Ok((
-                EditBlockResult {
-                    changed: true,
-                    state_version: None,
-                    warnings,
-                },
-                true,
-            ));
         }
         Block::SceneBreak | Block::BlockQuote(_) | Block::List { .. } | Block::Table { .. } => {
-            return Err(EditBlockError::InvalidInput(
+            return Err(EditError::InvalidInput(
                 "cannot edit text or alignment on a scene_break, list, table, or nested blockquote directly"
                     .into(),
             ));
         }
     };
+    if text_changed || align_changed {
+        let growth = crate::archive::json_bytes(&candidate) - crate::archive::json_bytes(block);
+        *capacity = capacity.after(growth).map_err(EditError::ArchiveFull)?;
+        *block = candidate;
+    }
     // Decide pairing on the post-edit paragraph so un-pairing never emits a false
     // warning and editing a paragraph into a masked "Fig. N" caption warns accurately.
     if text_changed
+        && !matches!(block, Block::Image { .. })
         && let Some((asset_id, reason)) =
             masked_paired_image_at(node_id, &[], &node.blocks, block_index, image_overrides)
     {
@@ -828,7 +834,7 @@ fn apply_inline_edit(
     new_text: Option<String>,
     format: TextFormat,
     align_patch: Option<BlockAlignPatch>,
-) -> Result<(bool, bool, Vec<StructuredWarning>), EditBlockError> {
+) -> Result<(bool, bool, Vec<StructuredWarning>), EditError> {
     let mut text_changed = false;
     let mut align_changed = false;
     let mut warnings = Vec::new();
@@ -845,17 +851,17 @@ fn apply_inline_edit(
             }
             TextFormat::Plain => {
                 if next_text.len() > MAX_MARKUP_BYTES {
-                    return Err(EditBlockError::InvalidInput(format!(
+                    return Err(EditError::InvalidInput(format!(
                         "block text exceeds maximum size of {MAX_MARKUP_BYTES} bytes"
                     )));
                 }
                 if next_text.contains('\0') {
-                    return Err(EditBlockError::InvalidInput(
+                    return Err(EditError::InvalidInput(
                         "block text must not contain NUL bytes".into(),
                     ));
                 }
                 if next_text.contains(['\n', '\r']) {
-                    return Err(EditBlockError::PlainNewlineUnsupported);
+                    return Err(EditError::PlainNewlineUnsupported);
                 }
                 let old_plain = plain_text_of_inlines(inlines);
                 if next_text != old_plain {
@@ -885,7 +891,7 @@ fn apply_preformatted_edit(
     content: &mut Vec<Inline>,
     new_text: Option<String>,
     format: TextFormat,
-) -> Result<(bool, bool, Vec<StructuredWarning>), EditBlockError> {
+) -> Result<(bool, bool, Vec<StructuredWarning>), EditError> {
     let Some(next_text) = new_text else {
         return Ok((false, false, Vec::new()));
     };
@@ -894,12 +900,12 @@ fn apply_preformatted_edit(
         TextFormat::Markup => normalize_preformatted(parse_inlines_markup(&next_text)?),
         TextFormat::Plain => {
             if next_text.len() > MAX_MARKUP_BYTES {
-                return Err(EditBlockError::InvalidInput(format!(
+                return Err(EditError::InvalidInput(format!(
                     "block text exceeds maximum size of {MAX_MARKUP_BYTES} bytes"
                 )));
             }
             if next_text.contains('\0') {
-                return Err(EditBlockError::InvalidInput(
+                return Err(EditError::InvalidInput(
                     "block text must not contain NUL bytes".into(),
                 ));
             }

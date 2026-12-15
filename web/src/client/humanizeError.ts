@@ -262,6 +262,7 @@ function localize(err: QuireError, t: Translate): string | HumanError | null {
       ? t('errors.archiveFailedWithCause', { cause: t(archiveCause) })
       : t('errors.archiveFailed');
   }
+  if (code === 'invalid_input' && reason === 'archive_size_limit') return t('errors.editArchiveLimit');
   // The import sniffer rejects a mislabeled container as `invalid_input`; the reason still
   // names a manuscript that could not be read.
   const importCause = reason && IMPORT_CAUSES[reason];

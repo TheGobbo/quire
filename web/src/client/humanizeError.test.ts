@@ -133,6 +133,9 @@ describe('humanizeError', () => {
     expectLocalized(new QuireError('project archive failed: io', 'archive_failed'), (t) =>
       t('errors.archiveFailed'),
     );
+    expectLocalized(new QuireError('x', 'invalid_input', { reason: 'archive_size_limit' }), (t) =>
+      t('errors.editArchiveLimit'),
+    );
     expect(
       humanizeError(
         new QuireError('x', 'archive_failed', { reason: 'missing_manifest' }),

@@ -2464,7 +2464,7 @@ fn replace_text_rejects_empty_or_whitespace_only_chapter_titles_on_dry_run_and_a
 
 #[test]
 fn replace_text_enforces_whole_project_archive_growth_budget() {
-    use super::replace::replace_text_with_archive_overhead;
+    use super::replace::replace_text_with_budget;
     use crate::archive::export_project_archive;
     use crate::model::Project;
 
@@ -2530,7 +2530,7 @@ fn replace_text_enforces_whole_project_archive_growth_budget() {
         ..Work::default()
     };
     let tight_overhead = crate::policy::MAX_ARCHIVE_TOTAL_BYTES - 50_000;
-    let err = replace_text_with_archive_overhead(
+    let err = replace_text_with_budget(
         &mut small_work,
         &mut BTreeMap::new(),
         None,
@@ -2538,9 +2538,13 @@ fn replace_text_enforces_whole_project_archive_growth_budget() {
         &"b".repeat(100),
         &opts,
         false,
-        tight_overhead,
+        EditBudget {
+            capacity: crate::archive::EditCapacity::new(0, tight_overhead),
+            books: &[],
+        },
     )
-    .expect_err("growth exceeding remaining total archive budget must be rejected");
+    .expect_err("growth exceeding remaining total archive budget must be rejected")
+    .into_message();
     assert!(
         err.contains("project archive limit"),
         "expected project-archive-limit error, got: {err}"
@@ -2548,7 +2552,7 @@ fn replace_text_enforces_whole_project_archive_growth_budget() {
     assert!(small_work.tree[0].blocks[0].plain_text().starts_with("a "));
 
     // 3. Shrinking replacements still succeed even under tight binary overhead.
-    let shrunk = replace_text_with_archive_overhead(
+    let shrunk = replace_text_with_budget(
         &mut small_work,
         &mut BTreeMap::new(),
         None,
@@ -2556,7 +2560,10 @@ fn replace_text_enforces_whole_project_archive_growth_budget() {
         "z",
         &opts,
         false,
-        tight_overhead,
+        EditBudget {
+            capacity: crate::archive::EditCapacity::new(0, tight_overhead),
+            books: &[],
+        },
     )
     .expect("shrinking replacement must not be blocked by growth guard");
     assert_eq!(shrunk.replacements, 2_000);
@@ -2829,7 +2836,7 @@ fn shared_caption_scopes_preserve_unselected_placements_and_round_trip_history()
 
 #[test]
 fn shared_caption_copies_check_capacity_and_archive_growth_before_any_edits() {
-    use super::smarten::apply_smart_typography_with_archive_overhead;
+    use super::smarten::apply_smart_typography_with_budget;
     use crate::model::MAX_OCCURRENCE_CAPTION_OVERRIDES;
 
     for smart in [true, false] {
@@ -2854,17 +2861,20 @@ fn shared_caption_copies_check_capacity_and_archive_growth_before_any_edits() {
                 };
                 let scope = Some(&[NodeId(2)][..]);
                 let err = if smart {
-                    apply_smart_typography_with_archive_overhead(
+                    apply_smart_typography_with_budget(
                         &mut work,
                         &mut overrides,
                         scope,
                         dry,
                         &Default::default(),
-                        extra,
+                        EditBudget {
+                            capacity: crate::archive::EditCapacity::new(0, extra),
+                            books: &[],
+                        },
                     )
                     .unwrap_err()
                 } else {
-                    replace_text_with_archive_overhead(
+                    replace_text_with_budget(
                         &mut work,
                         &mut overrides,
                         scope,
@@ -2872,10 +2882,14 @@ fn shared_caption_copies_check_capacity_and_archive_growth_before_any_edits() {
                         "!",
                         &exact(),
                         dry,
-                        extra,
+                        EditBudget {
+                            capacity: crate::archive::EditCapacity::new(0, extra),
+                            books: &[],
+                        },
                     )
                     .unwrap_err()
-                };
+                }
+                .into_message();
                 assert!(
                     err.contains(if overflow {
                         "per-occurrence"

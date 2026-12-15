@@ -1204,6 +1204,7 @@
   "errors.archiveCauseUnsupportedVersion": "A versão deste arquivo .quire não é compatível.",
   "errors.archiveCauseMissingAsset": "Faltam uma ou mais imagens, fontes ou arquivos PDF embutidos.",
   "errors.archiveCauseSizeLimit": "O arquivo ultrapassa o tamanho máximo permitido.",
+  "errors.editArchiveLimit": "Com esta alteração, o arquivo .quire ficaria grande demais para salvar. Tente uma alteração menor.",
   "errors.archiveCauseUnsafePath": "O arquivo contém um caminho interno inválido.",
   "errors.archiveCauseCorruptPdf": "O PDF embutido está danificado ou ilegível.",
   "errors.archiveCauseInvalidStructure": "O projeto contém referências duplicadas ou inválidas de capítulos ou livros.",

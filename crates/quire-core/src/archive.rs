@@ -110,6 +110,114 @@ struct ExportManifest<'a> {
     merged_heading_kinds: &'a [(NodeId, usize, NodeKind)],
 }
 
+/// Count with the same serializer as export. A single writer type keeps the
+/// manifest serializer shared on WASM, without buffering a second project.json.
+fn write_json(writer: &mut dyn Write, value: &(impl Serialize + ?Sized)) -> serde_json::Result<()> {
+    serde_json::to_writer(writer, value)
+}
+
+pub(crate) fn json_bytes(value: &(impl Serialize + ?Sized)) -> i64 {
+    struct Counter(i64);
+
+    impl Write for Counter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0 += buf.len() as i64;
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut counter = Counter(0);
+    write_json(&mut counter, value).expect("archive fields serialize into an infallible counter");
+    counter.0
+}
+
+impl<'a> ExportManifest<'a> {
+    fn new(
+        project: &'a Project,
+        work: &'a Work,
+        custom_assets: &'a AssetStore,
+        custom_fonts: &'a AssetStore,
+        exclusions: &'a ChapterExclusions,
+        merged_heading_kinds: &'a [(NodeId, usize, NodeKind)],
+    ) -> Self {
+        Self {
+            version: &project.version,
+            source_kind: project.source_kind(),
+            pdf_source: match &project.source {
+                ProjectSource::Literary(_) => None,
+                ProjectSource::PreTypesetPdf(pdf) => Some(&pdf.info),
+            },
+            work,
+            volumes: &project.volumes,
+            custom_assets,
+            custom_fonts,
+            image_overrides: &project.image_overrides,
+            excluded_node_ids: &exclusions.ids,
+            excluded_chapter_anchors: &exclusions.anchors,
+            merged_heading_kinds,
+        }
+    }
+}
+
+/// Remaining space for text edits, limited by both the individual manifest
+/// and the whole uncompressed archive. Signed so a shrinking edit can recover space.
+#[derive(Clone, Copy)]
+pub(crate) struct EditCapacity {
+    remaining: i64,
+    limit: usize,
+}
+
+impl EditCapacity {
+    pub(crate) fn new(manifest: i64, binary: usize) -> Self {
+        let total = MAX_ARCHIVE_TOTAL_BYTES as i64 - binary as i64;
+        Self {
+            remaining: total.min(MAX_ARCHIVE_ENTRY_BYTES as i64) - manifest,
+            limit: if total < MAX_ARCHIVE_ENTRY_BYTES as i64 {
+                MAX_ARCHIVE_TOTAL_BYTES
+            } else {
+                MAX_ARCHIVE_ENTRY_BYTES
+            },
+        }
+    }
+
+    pub(crate) fn project(
+        project: &Project,
+        custom_assets: &AssetStore,
+        custom_fonts: &AssetStore,
+        exclusions: &ChapterExclusions,
+        merged_heading_kinds: &[(NodeId, usize, NodeKind)],
+        extra_bytes: usize,
+    ) -> Self {
+        let work = project.work().expect("editable project");
+        let manifest = ExportManifest::new(
+            project,
+            work,
+            custom_assets,
+            custom_fonts,
+            exclusions,
+            merged_heading_kinds,
+        );
+        Self::new(
+            json_bytes(&manifest),
+            work.assets.total_bytes().saturating_add(extra_bytes),
+        )
+    }
+
+    pub(crate) fn after(self, growth: i64) -> Result<Self, usize> {
+        if growth > 0 && growth > self.remaining {
+            return Err(self.limit);
+        }
+        Ok(Self {
+            remaining: self.remaining - growth,
+            ..self
+        })
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ImportManifest {
@@ -201,12 +309,8 @@ pub(crate) fn export_project_archive_with_metadata(
 
     // For PDF projects, materialize the lightweight compatibility Work shell only for project.json.
     let pdf_compat_work;
-    let (work_ref, pdf_source_ref, source_pdf_bytes): (
-        &Work,
-        Option<&PdfSourceInfo>,
-        Option<&[u8]>,
-    ) = match &project.source {
-        ProjectSource::Literary(work) => (work, None, None),
+    let (work_ref, source_pdf_bytes) = match &project.source {
+        ProjectSource::Literary(work) => (work, None),
         ProjectSource::PreTypesetPdf(pdf) => {
             pdf_compat_work = Work {
                 metadata: WorkMetadata {
@@ -232,11 +336,7 @@ pub(crate) fn export_project_archive_with_metadata(
                 replaced_asset_source_hashes: std::collections::BTreeMap::new(),
                 structure_decision: None,
             };
-            (
-                &pdf_compat_work,
-                Some(&pdf.info),
-                Some(pdf.bytes.as_slice()),
-            )
+            (&pdf_compat_work, Some(pdf.bytes.as_slice()))
         }
     };
 
@@ -245,20 +345,16 @@ pub(crate) fn export_project_archive_with_metadata(
         work.validate_tree_depth().map_err(SpecError::Structure)?;
     }
 
-    let manifest_view = ExportManifest {
-        version: &project.version,
-        source_kind: project.source_kind(),
-        pdf_source: pdf_source_ref,
-        work: work_ref,
-        volumes: &project.volumes,
+    let manifest_view = ExportManifest::new(
+        project,
+        work_ref,
         custom_assets,
         custom_fonts,
-        image_overrides: &project.image_overrides,
-        excluded_node_ids: &exclusions.ids,
-        excluded_chapter_anchors: &exclusions.anchors,
+        exclusions,
         merged_heading_kinds,
-    };
-    let manifest = serde_json::to_vec(&manifest_view)?;
+    );
+    let mut manifest = Vec::new();
+    write_json(&mut manifest, &manifest_view)?;
     if manifest.len() > MAX_ARCHIVE_ENTRY_BYTES {
         return Err(ArchiveError::SizeLimitExceeded(MAX_ARCHIVE_ENTRY_BYTES));
     }
