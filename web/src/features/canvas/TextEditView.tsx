@@ -338,7 +338,9 @@ const BlockCard = memo(function BlockCard({
     baseline,
   } = blockEditBaseline(block, draft?.format ?? formatOverride, defaultFormat);
   const draftValue = draft ? draft.value : baseline;
-  const isDirty = draft !== undefined && (saving !== undefined || draft.value !== baseline);
+  // A refreshed paragraph can equal an unacknowledged draft. Keep Save and Discard
+  // available until the user resolves it, just as the navigation guard does.
+  const isDirty = draft !== undefined;
   const submitted = saving?.value === draftValue && saving.format === effectiveFormat;
   const hasRemoveMe = tutorialActive && draftValue.includes(SAMPLE_MANIFEST.markerText);
   const isActive =
@@ -1538,15 +1540,8 @@ export function TextEditView({
       if (!EDITABLE_KINDS.has(block.kind)) continue;
       const key = `${activeChapter.node_id}:${block.index}`;
       if (detached.has(key)) continue;
-      const draft = textDrafts[key];
-      const { baseline: base } = blockEditBaseline(
-        block,
-        draft?.format ?? blockFormatOverrides[key],
-        textEditFormat,
-      );
-      const dirty = draft !== undefined && (savingText[key] !== undefined || draft.value !== base);
       const hasErr = (textBlockErrors[key] ?? null) !== null || plainEnterErrorKey === key;
-      if (dirty || hasErr) return key;
+      if (textDrafts[key] || hasErr) return key;
     }
     return null;
   }, [
@@ -1559,9 +1554,6 @@ export function TextEditView({
     editPeeking,
     inspectorPeekActive,
     textDrafts,
-    savingText,
-    blockFormatOverrides,
-    textEditFormat,
     textBlockErrors,
     plainEnterErrorKey,
   ]);
