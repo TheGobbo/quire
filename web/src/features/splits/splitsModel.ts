@@ -34,6 +34,11 @@ export interface SplitDraft {
   subtitlePattern: string;
 }
 
+/** A delayed preview may supply a generated line, never a previous literal override. */
+export function shownBookSubtitle(book: SplitBookMeta, preview: VolumeEstimate | undefined) {
+  return book.subtitle ?? (preview?.subtitle_pattern != null ? preview.subtitle : null);
+}
+
 export interface LeafGroupInfo {
   groupId: number | null;
   groupTitle: string | null;

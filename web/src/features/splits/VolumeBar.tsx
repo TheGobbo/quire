@@ -13,6 +13,7 @@ import {
   bookRange,
   checkBoundaryLegality,
   computeLegalPositions,
+  shownBookSubtitle,
   type LeafGroupInfo,
   type SplitDraft,
   splitInsideGroup,
@@ -298,6 +299,7 @@ function SplitHandle({
         ref={buttonRef}
         type="button"
         role="slider"
+        disabled={disabled}
         tabIndex={0}
         aria-orientation="horizontal"
         aria-label={t('structure.splitHandleAria', { a: bookA, b: bookB })}
@@ -671,8 +673,8 @@ export function VolumeBar({
           const hasWarn = (vol?.structured_warnings?.length ?? 0) > 0;
           const bookNum = b + 1;
           const badgeText = t('pane.volBadge', { id: bookNum });
-          const displaySub =
-            vol?.subtitle && vol.subtitle !== badgeText ? vol.subtitle : book.title;
+          const subtitle = shownBookSubtitle(book, vol);
+          const displaySub = subtitle && subtitle !== badgeText ? subtitle : book.title;
           const labelText =
             overview && segW < 6 + String(bookCount).length * 7
               ? ''
