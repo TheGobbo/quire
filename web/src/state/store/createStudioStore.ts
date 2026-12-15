@@ -201,6 +201,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
     internals.resetWorkspaceState = project.resetWorkspaceState;
     internals.syncAfterProjectLoad = project.syncAfterProjectLoad;
     internals.refreshStructureAndSettings = project.refreshStructureAndSettings;
+    internals.ensureBookSelection = project.ensureBookSelection;
     internals.switchBookForNode = project.switchBookForNode;
     internals.enqueueImport = project.enqueueImport;
     internals.guardReplaceOrRun = project.guardReplaceOrRun;
@@ -212,7 +213,6 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
     const layout = createLayoutSlice(sliceSet, get, rt, deps, h, internals);
     internals.requireLayoutRead = layout.requireLayoutRead;
     internals.ensureLayoutSettings = layout.ensureLayoutSettings;
-    internals.writeLayoutReport = layout.writeLayoutReport;
     internals.flushImposition = layout.flushImposition;
 
     const editor = createEditorSlice(sliceSet, get, rt, deps, h, internals, selection);

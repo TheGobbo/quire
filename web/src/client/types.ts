@@ -444,6 +444,7 @@ export type AdapterErrorCode =
   | 'request_timeout'
   | 'wasm_panic'
   | 'wasm_oom'
+  | 'write_unconfirmed'
   | 'network_error';
 
 export type QuireErrorCode = ErrorCode | AdapterErrorCode | (string & {});
@@ -460,6 +461,17 @@ export class QuireError extends Error {
     this.name = 'QuireError';
     this.code = code;
     this.detail = detail;
+  }
+}
+
+// A failed upload or local read cannot have changed the engine's current project.
+export class BeforeCommandError extends QuireError {
+  constructor(error: unknown) {
+    super(
+      error instanceof Error ? error.message : String(error),
+      error instanceof QuireError ? error.code : undefined,
+      error instanceof QuireError ? error.detail : undefined,
+    );
   }
 }
 

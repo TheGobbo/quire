@@ -1223,6 +1223,7 @@
   "errors.imposeFailed": "A imposição parou. {cause}",
   "errors.serverBusy": "O Quire já atingiu o limite de livros abertos ao mesmo tempo. Feche uma janela ou aba sem uso e tente novamente.",
   "errors.tooManyConnections": "O Quire está atendendo muitas solicitações no momento. Aguarde um instante e tente novamente.",
+  "errors.writeUnconfirmed": "Não foi possível confirmar a alteração. Confira o livro antes de tentar de novo.",
   "errors.serverUnreachable": "O Quire local não está respondendo. Reinicie o app e tente de novo.",
   "errors.sessionExpired": "Sessão expirada. Reabra pela Estante ou restaure seu rascunho.",
   "errors.requestBlocked": "Solicitação bloqueada pela política de segurança local. Abra o Studio diretamente em http://127.0.0.1 ou http://localhost na porta do servidor.",

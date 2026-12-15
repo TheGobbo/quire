@@ -1,4 +1,5 @@
 import {
+  BeforeCommandError,
   parseErrorDetail,
   QuireError,
   type AppendInput,
@@ -705,7 +706,15 @@ export class LocalHttpQuireClient implements QuireClient {
     return result;
   }
 
-  private async uploadFile(
+  private async uploadFile(filename: string, data: Uint8Array | Blob): Promise<string> {
+    try {
+      return await this.sendUpload(filename, data);
+    } catch (error) {
+      throw new BeforeCommandError(error);
+    }
+  }
+
+  private async sendUpload(
     filename: string,
     data: Uint8Array | Blob,
     allowRetry = true,
@@ -736,7 +745,7 @@ export class LocalHttpQuireClient implements QuireClient {
       const raw = await resp.text().catch(() => resp.statusText);
       if (isSessionExpiredError(resp.status, raw) && allowRetry) {
         await this.initializeSession(sentSid);
-        return this.uploadFile(filename, data, false);
+        return this.sendUpload(filename, data, false);
       }
       throw buildHttpQuireError(
         raw,

@@ -17,6 +17,48 @@ async function open(client: QuireClient) {
 }
 
 describe('text writes and chapter refreshes', () => {
+  const bookWrites = [
+    ['replaceText', (s) => s.replaceText({
+      find: 'First', replace: 'Updated', dryRun: false, caseSensitive: false, includeTitles: false,
+    })],
+    ['applySmartTypography', (s) => s.applySmartTypography({ dryRun: false })],
+    ['appendManuscript', (s) => s.appendManuscript(makeFile('append.md', '# New chapter'))],
+    ['applyReplaceManuscript', (s) => s.applyReplaceManuscript({
+      stage_id: 'next', expected_state_version: 0, source_digest: 'a'.repeat(64),
+    })],
+  ] as const satisfies ReadonlyArray<[keyof QuireClient, (s: StudioStore) => Promise<unknown>]>;
+
+  for (const committed of [false, true]) {
+    it.each(bookWrites)(`reconciles a lost %s reply when the book ${committed ? 'changed' : 'stayed intact'}`,
+      async (method, change) => {
+        let version = 0;
+        const client = createShelfClient({
+          readChapter: async () => ({ ...makeChapter(1), state_version: version }),
+          inspectStructure: async () => makeEpubReport({ state_version: version, undo_depth: version }),
+        });
+        const { state, dispose } = await open(client);
+        try {
+          await state().compileActiveVolume();
+          const pdf = state().compiledPdfBytes;
+          expect(pdf).not.toBeNull();
+          vi.mocked(client[method]).mockImplementationOnce(async () => {
+            if (committed) version++;
+            throw new QuireError('Lost reply', 'request_timeout');
+          });
+          await change(state());
+          expect(client[method]).toHaveBeenCalledOnce();
+          expect(state().compiledPdfBytes).toBe(committed ? null : pdf);
+          expect(state().hasUnsavedChanges).toBe(committed);
+          expect(state().activeChapter?.state_version).toBe(version);
+          expect(state().structure?.undo_depth).toBe(version);
+          expect(state().lastError).toBe('Lost reply');
+          expect(state().lastToast).toContain('Check the book');
+        } finally {
+          dispose();
+        }
+      });
+  }
+
   it('keeps the latest window during a delayed save, with access to every hidden draft', async () => {
     const total = 5000;
     let saved = false;

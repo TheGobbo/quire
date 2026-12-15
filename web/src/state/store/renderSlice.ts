@@ -176,6 +176,7 @@ export function createRenderSlice(
 
   const waitForPrint = async () => {
     await h.waitForOutput();
+    if (!(await internals.ensureBookSelection())) return false;
     return await internals.ensureLayoutSettings() && !h.hasPendingPatches();
   };
 

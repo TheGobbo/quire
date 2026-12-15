@@ -969,6 +969,8 @@ export interface StoreInternals {
     opts?: {
       fromHistory?: boolean;
       historyEvicted?: boolean;
+      /** Re-read a failed structural refresh without counting the same edit twice. */
+      recovery?: boolean;
       selectResult?: { started: SelectionPick; nodeId: number };
       changedChapters?: readonly number[];
       fallbackNodeId?: number | null;
@@ -993,12 +995,8 @@ export interface StoreInternals {
   ) => Promise<void>;
   scheduleAutoImpose: (volId: number, caliperMm: number, delayMs?: number) => void;
   requireLayoutRead: () => void;
+  ensureBookSelection: () => boolean | Promise<boolean>;
   ensureLayoutSettings: () => Promise<boolean>;
-  writeLayoutReport: <T extends PresetApplied | NudgeReport>(
-    client: QuireClient,
-    write: () => Promise<T>,
-    preferredVolumeId?: number,
-  ) => Promise<T | null>;
   refreshLoadedChapter: (client: QuireClient) => Promise<void>;
   syncReadingPosition: (fromView: CanvasViewMode, toView: CanvasViewMode) => void;
   openChapterForPage: (
