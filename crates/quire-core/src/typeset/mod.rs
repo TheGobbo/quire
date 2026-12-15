@@ -58,6 +58,7 @@ pub(crate) use markup::{
 use markup::{
     collect_needed_assets, emit_added_page, emit_divider_page, emit_end_page, emit_title_page,
 };
+pub(crate) use preflight::MissingGlyphTracker;
 use preflight::{collect_content_warnings, collect_divider_warnings};
 pub use quarantine::{ActiveFontRef, FontQuarantineState, QuarantinedFontEntry, font_bytes_digest};
 use script_fonts::is_cursive_joining_char;
@@ -300,6 +301,8 @@ pub(crate) fn chapter_leading_warning(
 fn detect_craft_layout_warnings(
     document: &PagedDocument,
     layout: &LayoutSpec,
+    window: std::ops::Range<usize>,
+    page_base: usize,
     out: &mut Vec<StructuredWarning>,
 ) {
     // 1. Running heads truncated with an ellipsis.
@@ -316,14 +319,15 @@ fn detect_craft_layout_warnings(
         for elem in &trunc_elems {
             if let Some(meta) = elem.to_packed::<MetadataElem>()
                 && let Value::Str(s) = &meta.value
+                && let Some(pos) = elem
+                    .location()
+                    .and_then(|loc| document.introspector().position(loc))
+                && window.contains(&(pos.page.get() - 1))
             {
                 let text = s.as_str().trim().to_string();
                 if !text.is_empty() && seen.insert(text.clone()) && first_sample.is_none() {
                     first_sample = Some(text);
-                    first_page = elem
-                        .location()
-                        .and_then(|loc| document.introspector().position(loc))
-                        .map(|pos| pos.page.get());
+                    first_page = Some(page_base.saturating_add(pos.page.get()));
                 }
             }
         }
@@ -420,7 +424,10 @@ fn detect_craft_layout_warnings(
         let Some(pos) = document.introspector().position(loc) else {
             continue;
         };
-        let page_idx = pos.page.get().saturating_sub(1);
+        let page_idx = pos.page.get() - 1;
+        if !window.contains(&page_idx) {
+            continue;
+        }
         let Some(page) = document.pages().get(page_idx) else {
             continue;
         };
@@ -479,7 +486,7 @@ fn detect_craft_layout_warnings(
                 title_height_mm,
                 reported_sink_mm,
             )
-            .on_page(Some(page)),
+            .on_page(Some(page_base.saturating_add(page))),
         );
     }
 }
@@ -886,8 +893,6 @@ pub(crate) fn preview_chapter_window_with_cache(
         }
     };
 
-    detect_craft_layout_warnings(&document, &preview_book.layout, &mut structured_warnings);
-
     let slice_pages = document.pages().len();
     let total_chapter_pages = stable_total_est
         .map(|est| est.max(approx_page_base.saturating_add(slice_pages)))
@@ -907,6 +912,13 @@ pub(crate) fn preview_chapter_window_with_cache(
         structured_warnings.push(warning.on_page(first_page));
     }
     let window = local_offset..local_offset + limit;
+    detect_craft_layout_warnings(
+        &document,
+        &preview_book.layout,
+        window.clone(),
+        approx_page_base,
+        &mut structured_warnings,
+    );
     text_bounds::check_text_bounds(
         &document,
         window.clone(),
@@ -916,6 +928,7 @@ pub(crate) fn preview_chapter_window_with_cache(
     detect_preview_warnings(
         &document,
         &preview_book.layout,
+        fonts,
         window,
         approx_page_base,
         &mut structured_warnings,
@@ -1818,7 +1831,13 @@ fn compile_document_with_cache(
         });
     }
 
-    detect_craft_layout_warnings(&document, &book.layout, &mut structured_warnings);
+    detect_craft_layout_warnings(
+        &document,
+        &book.layout,
+        0..document.pages().len(),
+        0,
+        &mut structured_warnings,
+    );
     text_bounds::check_text_bounds(
         &document,
         0..document.pages().len(),

@@ -112,29 +112,27 @@ export function hasCjkMissingGlyphWarning(
   });
 }
 
-/**
- * True in Browser WASM Text view when the active chapter contains CJK text AND the engine's
- * loaded font set has reported missing CJK glyphs:
- * 1. Prefer this chapter's own `chapterPreview` when present (authoritative for this chapter).
- * 2. Else prefer whole-book `compiledWarnings` (covers every chapter in the volume).
- * 3. Else check the latest `volumePreviewWarnings` from another chapter of the same volume (font
- *    coverage is volume-wide, so switching CJK chapter A -> B in Text view keeps the signal).
- */
-export function shouldShowBrowserCjkHint(opts: {
+/** The dismissal key must describe the same evidence that triggered the hint.
+ * A clean window cannot rule out missing glyphs on other pages of the chapter. */
+export function browserCjkHintSignature(opts: {
   runtimeMode: RuntimeMode | null | undefined;
   canTypeset: boolean;
   chapterHasCjk: boolean;
   chapterPreviewWarnings: readonly StructuredWarning[] | null | undefined;
+  partialPreview: boolean;
   compiledWarnings: readonly StructuredWarning[] | null | undefined;
   volumePreviewWarnings?: readonly StructuredWarning[] | null | undefined;
-}): boolean {
-  if (opts.runtimeMode !== 'browser_wasm' || !opts.canTypeset) return false;
-  if (!opts.chapterHasCjk) return false;
-  if (opts.chapterPreviewWarnings != null) {
-    return hasCjkMissingGlyphWarning(opts.chapterPreviewWarnings);
-  }
-  if (opts.compiledWarnings != null) {
-    return hasCjkMissingGlyphWarning(opts.compiledWarnings);
-  }
-  return hasCjkMissingGlyphWarning(opts.volumePreviewWarnings);
+}): string | null {
+  if (opts.runtimeMode !== 'browser_wasm' || !opts.canTypeset || !opts.chapterHasCjk) return null;
+  const chapter = opts.chapterPreviewWarnings;
+  const warnings = chapter && (!opts.partialPreview || hasCjkMissingGlyphWarning(chapter))
+    ? chapter
+    : opts.compiledWarnings ?? opts.volumePreviewWarnings;
+  if (!warnings || !hasCjkMissingGlyphWarning(warnings)) return null;
+  return warnings
+    .filter((w) => w.code === 'missing_glyphs')
+    .map((w) => w.detail?.kind === 'missing_glyphs'
+      ? `${w.detail.distinct_count}:${w.detail.samples}`
+      : w.message)
+    .join('|');
 }

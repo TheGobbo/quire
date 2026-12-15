@@ -5,7 +5,7 @@ import {
   findRichInlineKinds,
   findTouchedPlainSpans,
   hasCjkMissingGlyphWarning,
-  shouldShowBrowserCjkHint,
+  browserCjkHintSignature,
 } from './textViewCues';
 
 describe('findRichInlineKinds', () => {
@@ -113,83 +113,39 @@ describe('Browser WASM CJK fallback hint', () => {
     expect(hasCjkMissingGlyphWarning([])).toBe(false);
   });
 
-  it('shows only in browser_wasm when this chapter has CJK and engine confirms missing CJK glyphs', () => {
-    expect(
-      shouldShowBrowserCjkHint({
-        runtimeMode: 'browser_wasm',
-        canTypeset: true,
-        chapterHasCjk: true,
-        chapterPreviewWarnings: [cjkWarning],
-        compiledWarnings: null,
-      }),
-    ).toBe(true);
+  const chapter = {
+    runtimeMode: 'browser_wasm' as const,
+    canTypeset: true,
+    chapterHasCjk: true,
+    chapterPreviewWarnings: [cjkWarning],
+    partialPreview: false,
+    compiledWarnings: null,
+  };
 
-    // Local Native discovers system fonts and never shows the browser-only hint.
-    expect(
-      shouldShowBrowserCjkHint({
-        runtimeMode: 'local_native',
-        canTypeset: true,
-        chapterHasCjk: true,
-        chapterPreviewWarnings: [cjkWarning],
-        compiledWarnings: [cjkWarning],
-      }),
-    ).toBe(false);
+  it('ties the browser hint to confirmed missing CJK glyphs in a CJK chapter', () => {
+    expect(browserCjkHintSignature(chapter)).toBe('2:漢字');
+    for (const patch of [
+      { runtimeMode: 'local_native' as const },
+      { chapterHasCjk: false },
+      { canTypeset: false },
+      { chapterPreviewWarnings: [arabicWarning], compiledWarnings: [arabicWarning] },
+      { chapterPreviewWarnings: null },
+    ]) {
+      expect(browserCjkHintSignature({ ...chapter, ...patch })).toBeNull();
+    }
+    expect(browserCjkHintSignature({
+      ...chapter, chapterPreviewWarnings: null, volumePreviewWarnings: [cjkWarning],
+    })).toBe('2:漢字');
+  });
 
-    // Non-CJK chapter stays quiet even when whole-book diagnostics have a CJK warning.
-    expect(
-      shouldShowBrowserCjkHint({
-        runtimeMode: 'browser_wasm',
-        canTypeset: true,
-        chapterHasCjk: false,
-        chapterPreviewWarnings: null,
-        compiledWarnings: [cjkWarning],
-      }),
-    ).toBe(false);
-
-    // Non-CJK missing glyph (e.g. Arabic) must not trigger the CJK hint on a covered CJK chapter.
-    expect(
-      shouldShowBrowserCjkHint({
-        runtimeMode: 'browser_wasm',
-        canTypeset: true,
-        chapterHasCjk: true,
-        chapterPreviewWarnings: [arabicWarning],
-        compiledWarnings: [arabicWarning],
-      }),
-    ).toBe(false);
-
-    // Chapter preview with zero warnings (e.g. embedded EPUB CJK font) suppresses stale compiled warnings.
-    expect(
-      shouldShowBrowserCjkHint({
-        runtimeMode: 'browser_wasm',
-        canTypeset: true,
-        chapterHasCjk: true,
-        chapterPreviewWarnings: [],
-        compiledWarnings: [cjkWarning],
-      }),
-    ).toBe(false);
-
-    // Switching CJK chapters inside Text view keeps the hint via volumePreviewWarnings before compile.
-    expect(
-      shouldShowBrowserCjkHint({
-        runtimeMode: 'browser_wasm',
-        canTypeset: true,
-        chapterHasCjk: true,
-        chapterPreviewWarnings: null,
-        compiledWarnings: null,
-        volumePreviewWarnings: [cjkWarning],
-      }),
-    ).toBe(true);
-
-    // No engine warning check yet: stay silent rather than falsely alarming embedded-font EPUBs.
-    expect(
-      shouldShowBrowserCjkHint({
-        runtimeMode: 'browser_wasm',
-        canTypeset: true,
-        chapterHasCjk: true,
-        chapterPreviewWarnings: null,
-        compiledWarnings: null,
-        volumePreviewWarnings: null,
-      }),
-    ).toBe(false);
+  it('only a complete clean chapter can supersede compiled evidence of missing glyphs', () => {
+    for (const chapterPreviewWarnings of [[], [arabicWarning]]) {
+      const clean = { ...chapter, chapterPreviewWarnings, compiledWarnings: [cjkWarning] };
+      expect(browserCjkHintSignature(clean)).toBeNull();
+      expect(browserCjkHintSignature({ ...clean, partialPreview: true })).toBe('2:漢字');
+    }
+    expect(browserCjkHintSignature({
+      ...chapter, partialPreview: true, compiledWarnings: [cappedNonCjkSamplesWarning],
+    })).toBe('2:漢字');
   });
 });

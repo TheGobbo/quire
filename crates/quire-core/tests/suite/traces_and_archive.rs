@@ -954,7 +954,7 @@ fn portable_font_fixtures() -> Option<&'static PortableFontFixtures> {
         .as_ref()
 }
 
-fn portable_fallback_font() -> Vec<u8> {
+pub(super) fn portable_fallback_font() -> Vec<u8> {
     // Only the bundled italic face covers U+F001. Give it a separate family so the
     // test exercises an automatic fallback without depending on host fonts.
     let italic = std::fs::read(

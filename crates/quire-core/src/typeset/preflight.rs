@@ -40,14 +40,14 @@ fn first_alphabetic_char(inlines: &[Inline]) -> Option<char> {
     None
 }
 
-struct MissingGlyphTracker {
+pub(crate) struct MissingGlyphTracker {
     checked_chars: HashSet<char>,
     missing_chars: Vec<char>,
     missing_total: usize,
 }
 
 impl MissingGlyphTracker {
-    fn new(capacity: usize) -> Self {
+    pub(crate) fn new(capacity: usize) -> Self {
         Self {
             checked_chars: HashSet::with_capacity(capacity),
             missing_chars: Vec::new(),
@@ -64,15 +64,17 @@ impl MissingGlyphTracker {
         }
     }
 
-    fn scan_str(&mut self, fonts: &FontRegistry, s: &str) {
+    pub(crate) fn scan_str(&mut self, fonts: &FontRegistry, s: &str) -> bool {
+        let before = self.missing_total;
         for ch in s.chars() {
             if !is_ignorable_glyph_char(ch) {
                 self.check_char(fonts, ch);
             }
         }
+        self.missing_total > before
     }
 
-    fn into_warning(self) -> Option<StructuredWarning> {
+    pub(crate) fn into_warning(self) -> Option<StructuredWarning> {
         if self.missing_total == 0 {
             return None;
         }

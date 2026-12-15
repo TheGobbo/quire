@@ -18,6 +18,7 @@ use crate::model::{
     NodeId, PageDirection, PdfSourceInfo, PhysicalBook, TextDirection, Work,
 };
 use crate::structure::estimate_spine_thickness_mm;
+use crate::typeset::{FontRegistry, MissingGlyphTracker};
 
 pub use crate::warning_classify::{
     ImportSplitRule, OverflowSide, PageRangeErrorKind, StructuredWarning, SystemFontSkipReason,
@@ -404,7 +405,14 @@ pub fn analyze_document(
             _ => {}
         }
     }
-    let page_summaries = summarize_pages(document, &book.layout, 0, &mut structured_warnings);
+    let page_summaries = summarize_pages(
+        document,
+        &book.layout,
+        0..total_pages,
+        0,
+        None,
+        &mut structured_warnings,
+    );
 
     let blank_verso_pages: Vec<usize> = page_summaries
         .iter()
@@ -787,12 +795,13 @@ fn page_horizontal_margins_pt(page_num: usize, layout: &LayoutSpec) -> (f64, f64
 /// Use the shaped runs that actually printed. A font on the fallback list may
 /// never be used, and a character count alone cannot locate a page after reflow.
 #[derive(Default)]
-struct PrintedFonts {
+struct PrintedFonts<'a> {
     first_missing: Option<usize>,
+    preview_missing: Option<(&'a FontRegistry, MissingGlyphTracker)>,
     fallbacks: BTreeMap<String, (usize, String)>,
 }
 
-impl PrintedFonts {
+impl PrintedFonts<'_> {
     fn observe(&mut self, layout: &LayoutSpec, page: usize, run: &typst::text::TextItem) {
         let family = run.font.info().family.as_str();
         let visible = |glyph: &typst::text::Glyph| {
@@ -801,7 +810,14 @@ impl PrintedFonts {
                     .any(|ch| !crate::typeset::is_ignorable_glyph_char(ch))
             })
         };
-        if self.first_missing.is_none() && run.glyphs.iter().any(|g| g.id == 0 && visible(g)) {
+        if let Some((fonts, missing)) = &mut self.preview_missing {
+            for glyph in run.glyphs.iter().filter(|g| g.id == 0 && visible(g)) {
+                if missing.scan_str(fonts, &run.text[glyph.range()]) {
+                    self.first_missing.get_or_insert(page);
+                }
+            }
+        } else if self.first_missing.is_none() && run.glyphs.iter().any(|g| g.id == 0 && visible(g))
+        {
             self.first_missing = Some(page);
         }
         if layout
@@ -821,7 +837,9 @@ impl PrintedFonts {
 fn summarize_pages(
     document: &PagedDocument,
     layout: &LayoutSpec,
+    window: std::ops::Range<usize>,
     page_base: usize,
+    preview_fonts: Option<&FontRegistry>,
     warnings: &mut Vec<StructuredWarning>,
 ) -> Vec<PageFrameSummary> {
     let clipped_pages: BTreeSet<_> = warnings
@@ -831,23 +849,44 @@ fn summarize_pages(
         .collect();
     let min_y = layout.margin_top_mm * MM_TO_PT - 1.5;
     let max_y = (layout.trim_height_mm - layout.margin_bottom_mm) * MM_TO_PT + 3.0;
-    let mut fonts = PrintedFonts::default();
+    // Preflight scans the whole source slice, including lead-in and trailing pages.
+    // In a preview, count and sample missing glyphs only where they actually print.
+    let mut fonts = PrintedFonts {
+        preview_missing: preview_fonts
+            .filter(|_| {
+                warnings
+                    .iter()
+                    .any(|w| w.code == WarningCode::MissingGlyphs)
+            })
+            .map(|fonts| (fonts, MissingGlyphTracker::new(0))),
+        ..Default::default()
+    };
     let summaries = document
         .pages()
         .iter()
         .enumerate()
+        .take(window.end)
+        .skip(window.start)
         .map(|(i, page)| {
-            let clipped = clipped_pages.contains(&page_base.saturating_add(i + 1));
+            let page_number = page_base.saturating_add(i + 1);
+            let clipped = clipped_pages.contains(&page_number);
             extract_page_summary(&page.frame, min_y, max_y, &mut |run, local| {
-                fonts.observe(layout, i + 1, run);
+                fonts.observe(layout, page_number, run);
                 clipped
                     && crate::typeset::run_crosses_trim(run, local, page.frame.size().to_point())
             })
         })
         .collect();
-    for warning in warnings.iter_mut() {
-        if warning.code == WarningCode::MissingGlyphs {
-            warning.page = fonts.first_missing;
+    if let Some((_, missing)) = fonts.preview_missing {
+        warnings.retain(|w| w.code != WarningCode::MissingGlyphs);
+        if let Some(warning) = missing.into_warning() {
+            warnings.push(warning.on_page(fonts.first_missing));
+        }
+    } else {
+        for warning in warnings.iter_mut() {
+            if warning.code == WarningCode::MissingGlyphs {
+                warning.page = fonts.first_missing;
+            }
         }
     }
     for (family, (page, sample)) in fonts.fallbacks {
@@ -859,11 +898,19 @@ fn summarize_pages(
 pub(crate) fn detect_preview_warnings(
     document: &PagedDocument,
     layout: &LayoutSpec,
+    fonts: &FontRegistry,
     window: std::ops::Range<usize>,
     page_base: usize,
     warnings: &mut Vec<StructuredWarning>,
 ) {
-    let summaries = summarize_pages(document, layout, page_base, warnings);
+    let summaries = summarize_pages(
+        document,
+        layout,
+        window.clone(),
+        page_base,
+        Some(fonts),
+        warnings,
+    );
     detect_line_overflows_from_summaries(&summaries, layout, window, page_base, warnings);
 }
 
@@ -879,12 +926,9 @@ fn detect_line_overflows_from_summaries(
     let mut reported = 0usize;
     let mut suppressed = 0usize;
 
-    for (idx, summary) in summaries
-        .iter()
-        .enumerate()
-        .take(window.end)
-        .skip(window.start)
-    {
+    // Margins follow the actual frame parity, even when the estimated chapter
+    // offset has the opposite parity. Only reported locations need the offset.
+    for (idx, summary) in window.zip(summaries) {
         let (left, right_margin) = page_horizontal_margins_pt(idx + 1, layout);
         let right = trim_w_pt - right_margin;
         for line in &summary.body_lines {
