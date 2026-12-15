@@ -1,9 +1,12 @@
-import type { ChapterView, EditBlockResult, QuireClient } from '@/client/types';
+import type { ChapterView, EditBlockOptions, EditBlockResult, QuireClient } from '@/client/types';
 import { firstBlock, rereadChapter } from './chapterWindow';
 import { STUDIO_READ_CHAPTER_OPTS } from './helpers';
 import type { SliceSet, StoreGet, StudioActions, StudioRuntime, TextDraft } from './types';
 
 type Write = Promise<EditBlockResult | null>;
+export type BlockEdit = (
+  nodeId: number, index: number, opts: EditBlockOptions, submitted: TextDraft | undefined,
+) => Write;
 
 export function draftLostTarget(draft: TextDraft | undefined, chapter: ChapterView, index: number) {
   if (!draft?.target) return false;
@@ -60,17 +63,17 @@ export function createTextWrites(set: SliceSet, get: StoreGet, rt: StudioRuntime
     return job;
   }
 
-  const order = (edit: StudioActions['editBlock']): StudioActions['editBlock'] =>
+  const order = (edit: BlockEdit): StudioActions['editBlock'] =>
     (nodeId, index, patch) => {
       if (blocked(nodeId)) return Promise.resolve(null);
-      const { projectGen: gen, savingText, textEditFormat } = get();
+      const { projectGen: gen, savingText, textEditFormat, activeChapter, textDrafts } = get();
       const opts = typeof patch === 'string' ? { newText: patch } : patch;
-      const run = () => edit(nodeId, index, patch);
+      const key = `${nodeId}:${index}`;
+      const submitted = textDrafts[key];
+      const run = () => edit(nodeId, index, opts, submitted);
       if (opts.newText === undefined) return enqueue(gen, run);
 
-      const key = `${nodeId}:${index}`;
-      const { activeChapter, textDrafts } = get();
-      if (activeChapter?.node_id === nodeId && draftLostTarget(textDrafts[key], activeChapter, index)) {
+      if (activeChapter?.node_id === nodeId && draftLostTarget(submitted, activeChapter, index)) {
         return Promise.resolve(null);
       }
       const draft: TextDraft = { value: opts.newText, format: opts.format ?? textEditFormat };

@@ -5,7 +5,6 @@ import {
   type AssetBatchStageReport,
   type ChangeOccurrence,
   type ChapterPreview,
-  type EditBlockOptions,
   type HistoryScope,
   type ImageDiagnostic,
   type ImageSpec,
@@ -67,7 +66,7 @@ import {
 } from './chapterWindow';
 import { readLocalFile, type RuntimeHelpers } from './runtimeHelpers';
 import type { SelectionController, SelectionPick } from './selection';
-import { displayedVersion, draftLostTarget } from './textWrites';
+import { type BlockEdit, displayedVersion, draftLostTarget } from './textWrites';
 import { outcomeUnknown, retryRead, unconfirmedWrite } from './writeRecovery';
 import type {
   ApplyBookAssetBatchResult,
@@ -169,7 +168,6 @@ export type EditorSliceActions = Pick<
   | 'jumpToSpreadPage'
   | 'jumpToBlock'
   | 'loadMoreBlocks'
-  | 'editBlock'
   | 'deleteBlock'
   | 'deleteBlocks'
   | 'replaceText'
@@ -185,7 +183,7 @@ export type EditorSliceActions = Pick<
   | 'downloadBookAsset'
   | 'downloadAllBookAssetsZip'
   | 'showImageInView'
->;
+> & { editBlock: BlockEdit };
 
 export function formatSmartTypographyToast(
   blocks: number,
@@ -1285,12 +1283,7 @@ export function createEditorSlice(
       }
     },
 
-    editBlock: async (
-      nodeId: number,
-      blockIndex: number,
-      patch: string | EditBlockOptions,
-    ) => {
-      const opts: EditBlockOptions = typeof patch === 'string' ? { newText: patch } : patch;
+    editBlock: async (nodeId, blockIndex, opts, submitted) => {
       const draftKey = `${nodeId}:${blockIndex}`;
       return h.runAction(async (client) => {
         const gen = get().projectGen;
@@ -1346,30 +1339,24 @@ export function createEditorSlice(
                 err.code === 'server_busy' ||
                 err.code === 'session_limit')) ||
             /^(?:WASM (?:worker|panic:|out of memory)|Session expired|Unknown or expired Mcp-Session-Id)/i.test(raw);
+          let msg: string;
           if (opts.format === 'markup' && !isTransportErr) {
-            const msg =
+            msg =
               err instanceof QuireError && err.detail.markup
                 ? humanizeMarkupError(err.detail.markup, deps.i18n.t)
                 : err instanceof QuireError && err.detail.reason === 'invalid_inline_markup'
                   ? deps.i18n.t('errors.markupInvalid')
                   : raw;
-            if (gen === get().projectGen) {
-              set((s) => ({ textBlockErrors: { ...s.textBlockErrors, [draftKey]: msg } }));
-            }
-            return null;
+          } else if (err instanceof QuireError && err.code === 'plain_newline_unsupported') {
+            msg = deps.i18n.t('errors.plainNewlineUnsupported');
+          } else {
+            throw err;
           }
-          if (err instanceof QuireError && err.code === 'plain_newline_unsupported') {
-            if (gen === get().projectGen) {
-              set((s) => ({
-                textBlockErrors: {
-                  ...s.textBlockErrors,
-                  [draftKey]: deps.i18n.t('errors.plainNewlineUnsupported'),
-                },
-              }));
-            }
-            return null;
+          // A draft can be replaced or discarded while its Save is still queued.
+          if (gen === get().projectGen && get().textDrafts[draftKey] === submitted) {
+            set((s) => ({ textBlockErrors: { ...s.textBlockErrors, [draftKey]: msg } }));
           }
-          throw err;
+          return null;
         }
         if (gen !== get().projectGen) return res;
         if (opts.newText !== undefined && draftKey in get().textBlockErrors) {
