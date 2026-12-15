@@ -293,3 +293,75 @@ fn rejected_edits_and_history_transitions_preserve_version_contents_ids_and_both
         "A's chapter 1"
     );
 }
+
+pub(super) fn alternate_font_bytes() -> Vec<u8> {
+    let mut font = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../web/public/fonts/LiberationSerif-Regular.ttf"),
+    )
+    .unwrap();
+    // A second family without depending on host fonts.
+    for key in [
+        b"Liberation Serif".to_vec(),
+        "Liberation Serif"
+            .encode_utf16()
+            .flat_map(u16::to_be_bytes)
+            .collect(),
+    ] {
+        while let Some(index) = font.windows(key.len()).position(|slice| slice == key) {
+            font[index + usize::from(key[0] == 0)] = b'X';
+        }
+    }
+    font
+}
+
+#[test]
+fn activating_an_embedded_fallback_counts_even_when_the_new_text_is_shorter() {
+    let mut work = Work::default();
+    work.metadata.title = "😀".into();
+    work.tree.push(LiteraryNode {
+        id: NodeId(1),
+        kind: NodeKind::Chapter,
+        title: "😀".into(),
+        blocks: vec![Block::paragraph(vec![Inline::Text("😀".into())])],
+        children: Vec::new(),
+    });
+    let mut project = Project::from_work(work);
+    let book = &mut project.volumes[0];
+    book.toc.enabled = false;
+    book.layout.chapter_label_mode = crate::model::ChapterLabelMode::None;
+    book.layout.include_end_page = false;
+    let mut fonts = AssetStore::default();
+    fonts.insert("Dormant.ttf", "font/ttf", alternate_font_bytes());
+    let mut s = QuireSession::new();
+    s.replace_project(project, fonts);
+    assert!(s.archive_font_key().is_empty());
+    s.edit_block_with(NodeId(1), 0, Some("A".into()), TextFormat::Plain, None)
+        .unwrap();
+    assert_eq!(s.archive_font_key().len(), 1);
+    s.undo().unwrap();
+    fill_manifest(&mut s);
+    let version = s.state_version();
+    for dry in [true, false] {
+        let err = s
+            .replace_text(None, "😀", "A", true, dry, false)
+            .unwrap_err();
+        assert_eq!(err.reason(), Some(ErrorReason::ArchiveSizeLimit));
+    }
+    let err = s
+        .edit_block_with(NodeId(1), 0, Some("A".into()), TextFormat::Plain, None)
+        .unwrap_err();
+    assert_eq!(err.reason(), Some(ErrorReason::ArchiveSizeLimit));
+    // A conservative upper bound alone must never reject a safe edit.
+    let report = s.replace_text(None, "😀", "🙂", true, true, false).unwrap();
+    assert!(report.dry_run);
+    assert_eq!(report.replacements, 1);
+    assert_eq!(s.state_version(), version);
+    assert_eq!((s.undo_depth(), s.redo_depth()), (0, 1));
+    assert!(s.archive_font_key().is_empty());
+    let report = s
+        .replace_text(None, "😀", "🙂", true, false, false)
+        .unwrap();
+    assert_eq!(report.replacements, 1);
+    assert_eq!((s.undo_depth(), s.redo_depth()), (1, 0));
+}

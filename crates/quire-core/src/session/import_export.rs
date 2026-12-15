@@ -1283,6 +1283,43 @@ impl QuireSession {
             .collect()
     }
 
+    /// A different script can activate an archived face even when the edit
+    /// shrinks the text. This upper bound only decides whether to recheck the
+    /// candidate. It never rejects a change or selects files for a real export.
+    pub(super) fn reserve_fallbacks(&self, project: &Project) -> Option<i64> {
+        if self.archive_fonts.is_empty() {
+            return None;
+        }
+        let mut families = project.referenced_font_families();
+        let configured = families.len();
+        for font in self.archive_fonts.values() {
+            families.extend(font.families_lower.iter().cloned());
+        }
+        if families.len() == configured {
+            return None;
+        }
+
+        // Count all possible files without deduplication or shadowing. Reserve
+        // the longest supplemental rank and collision suffix for each name.
+        let mut possible = AssetStore::default();
+        let mut bytes = 0_i64;
+        for (i, (name, font)) in self
+            .user_fonts
+            .iter()
+            .chain(&self.archive_fonts)
+            .enumerate()
+        {
+            if font.face_count != 0 && !font.families_lower.iter().any(|f| families.contains(f)) {
+                continue;
+            }
+            let id = AssetId(format!("~sys{}-{i}-{name}_{}", u32::MAX, u32::MAX));
+            let mime = crate::images::sanitize_mime_type(&font.mime, &font.bytes);
+            possible.items.insert(id, Asset::new(mime, Vec::new()));
+            bytes += font.bytes.len() as i64;
+        }
+        Some(bytes + crate::archive::json_bytes(&BTreeMap::from([("custom_fonts", possible)])))
+    }
+
     pub(super) fn edit_archive_capacity(&mut self) -> Result<EditCapacity, SessionError> {
         if let Some(capacity) = self.edit_capacity {
             return Ok(capacity);
@@ -2283,23 +2320,7 @@ mod tests {
         use crate::diagnostics::WarningDetail;
         use crate::importer::MarkdownImporter;
 
-        let mut font = std::fs::read(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../web/public/fonts/LiberationSerif-Regular.ttf"),
-        )
-        .unwrap();
-        // A second family without depending on host fonts.
-        for key in [
-            b"Liberation Serif".to_vec(),
-            "Liberation Serif"
-                .encode_utf16()
-                .flat_map(u16::to_be_bytes)
-                .collect(),
-        ] {
-            while let Some(index) = font.windows(key.len()).position(|slice| slice == key) {
-                font[index + usize::from(key[0] == 0)] = b'X';
-            }
-        }
+        let font = crate::session::edit_capacity::alternate_font_bytes();
         let mut session = QuireSession::new();
         session.add_user_font_bytes("Extra.ttf", font);
         session
