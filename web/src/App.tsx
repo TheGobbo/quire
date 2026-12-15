@@ -374,20 +374,8 @@ function CanvasArea() {
     </div>
   );
 
-  if (isPhone) {
-    return (
-      <div className={styles.canvasHost}>
-        <div className={styles.canvasRow}>{canvasColumn}</div>
-        {showEditReview && (
-          <LazySlot resetKey={rightToolPanel} onError={handleEditReviewError}>
-            <EditReviewPanel />
-          </LazySlot>
-        )}
-        <CraftInspectorDock />
-      </div>
-    );
-  }
-
+  // Keep the canvas mounted when a dock moves to a phone sheet. It owns the
+  // current zoom, editor position and open proof dialog.
   return (
     <div className={styles.canvasHost}>
       <QSplitPane
@@ -423,7 +411,7 @@ function CanvasArea() {
         >
           <div className={styles.canvasRow}>
             {canvasColumn}
-            {!showSplitEditReview && (
+            {!isPhone && !showSplitEditReview && (
               <CraftInspectorDock
                 topSlot={
                   tutorialActive ? (
@@ -437,6 +425,12 @@ function CanvasArea() {
           </div>
         </QSplitPanel>
       </QSplitPane>
+      {isPhone && showEditReview && (
+        <LazySlot resetKey={rightToolPanel} onError={handleEditReviewError}>
+          <EditReviewPanel />
+        </LazySlot>
+      )}
+      {isPhone && <CraftInspectorDock />}
     </div>
   );
 }
@@ -587,7 +581,8 @@ function WorkspaceBody({
   fileDragActive: boolean;
 }) {
   const { t } = useI18n();
-  const navSplit = usePinnedPanelWidth('left-nav', hasStructure && leftPaneOpen && !isMobileDrawer);
+  const pinned = hasStructure && leftPaneOpen && !isMobileDrawer;
+  const navSplit = usePinnedPanelWidth('left-nav', pinned);
   const mobileDrawerActive = hasStructure && leftPaneOpen && isMobileDrawer;
   const drawerRef = useRef<HTMLDivElement | null>(null);
   const backgroundRef = useRef<HTMLDivElement | null>(null);
@@ -681,29 +676,29 @@ function WorkspaceBody({
             <StudioLanding fileDragActive={fileDragActive} />
             <BusyOverlay />
           </div>
-        ) : leftPaneOpen && !isMobileDrawer ? (
-          <QSplitPane
-            orientation="horizontal"
-            autoSaveId="quire-main-split-v2"
-            ariaLabel={t('pane.resizeNav')}
-            className={styles.mainSplit}
-            controller={navSplit.controller}
-            onLayoutCommit={navSplit.onLayoutCommit}
-          >
-            <QSplitPanel id="left-nav" defaultSize="260px" minSize="160px" maxSize="420px">
-              <LeftPane />
-            </QSplitPanel>
-            <QSplitHandle orientation="horizontal" ariaLabel={t('pane.resizeNav')} />
-            <QSplitPanel id="center-canvas" minSize="200px">
-              <CanvasArea />
-            </QSplitPanel>
-          </QSplitPane>
         ) : (
           <>
             <div ref={backgroundRef} className={styles.mainSplit}>
-              <CanvasArea />
+              <QSplitPane
+                orientation="horizontal"
+                autoSaveId={pinned ? 'quire-main-split-v2' : undefined}
+                ariaLabel={t('pane.resizeNav')}
+                className={styles.mainSplit}
+                controller={navSplit.controller}
+                onLayoutCommit={navSplit.onLayoutCommit}
+              >
+                {pinned && (
+                  <QSplitPanel id="left-nav" defaultSize="260px" minSize="160px" maxSize="420px">
+                    <LeftPane />
+                  </QSplitPanel>
+                )}
+                {pinned && <QSplitHandle orientation="horizontal" ariaLabel={t('pane.resizeNav')} />}
+                <QSplitPanel id="center-canvas" minSize={pinned ? '200px' : undefined}>
+                  <CanvasArea />
+                </QSplitPanel>
+              </QSplitPane>
             </div>
-            {leftPaneOpen && isMobileDrawer && (
+            {mobileDrawerActive && (
               <>
                 <div
                   className={styles.drawerScrim}
