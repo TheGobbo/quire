@@ -170,7 +170,8 @@ describe('QToastStack DOM placement', () => {
       act(() => root.render(<QToastStack toasts={toasts} onDismiss={onDismiss} />));
     };
     render([imported, actionable, warning]);
-    setBox(document.querySelector<HTMLElement>('[data-testid="toast-stack"]')!, 500, 720, 280, 64);
+    const stack = document.querySelector<HTMLElement>('[data-testid="toast-stack"]')!;
+    setBox(stack, 500, 720, 280, 64);
 
     const dialog = document.createElement('div');
     dialog.setAttribute('data-q-slot', 'dialog');
@@ -187,7 +188,14 @@ describe('QToastStack DOM placement', () => {
     expect(onDismiss).not.toHaveBeenCalled();
     pending.remove();
     render([imported, actionable, warning]);
+    expect(stack.hasAttribute('data-q-toast-deferred')).toBe(true);
     render([actionable, warning, notice(4, 'Copied')]);
+    expect(stack.hasAttribute('data-q-toast-deferred')).toBe(false);
+    render([actionable, warning]);
+    expect(stack.hasAttribute('data-q-toast-deferred')).toBe(true);
+    dialog.remove();
+    render([actionable, warning]);
+    expect(stack.hasAttribute('data-q-toast-deferred')).toBe(false);
     expect(onDismiss.mock.calls).toEqual([[imported.id]]);
   });
 
@@ -237,6 +245,26 @@ describe('QToastStack DOM placement', () => {
       if (moved) other.focus();
       render([]);
       expect(document.activeElement).toBe(moved ? other : opener);
+    }
+  });
+
+  it('uses the bottom edge only while the workspace has no canvas or sheet', () => {
+    const render = () => {
+      act(() => root.render(<QToastStack toasts={[notice(1, 'Saved')]} onDismiss={() => {}} />));
+    };
+    render();
+    const stack = document.querySelector<HTMLElement>('[data-testid="toast-stack"]')!;
+    expect(stack.hasAttribute('data-q-toast-edge')).toBe(true);
+    for (const attr of ['data-q-toast-area', 'data-q-toast-clear']) {
+      const surface = document.createElement('div');
+      surface.setAttribute(attr, '');
+      setBox(surface, 0, 680, 1280, 120);
+      document.body.append(surface);
+      render();
+      expect(stack.hasAttribute('data-q-toast-edge')).toBe(false);
+      surface.remove();
+      render();
+      expect(stack.hasAttribute('data-q-toast-edge')).toBe(true);
     }
   });
 

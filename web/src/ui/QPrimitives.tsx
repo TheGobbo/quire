@@ -424,7 +424,7 @@ function useToastPlacement(
         });
       }
     };
-    let canvasConfirmations: ToastNotice[] = [];
+    let workspaceNotices: ToastNotice[] = [];
     let lastDialog: HTMLElement | null = null;
     let lastKey = '';
     let observedBounds: Element[] = [];
@@ -449,6 +449,8 @@ function useToastPlacement(
     const resetStack = () => {
       el.removeAttribute(TOAST_LANE_ATTR);
       el.removeAttribute('data-q-toast-docked');
+      el.removeAttribute('data-q-toast-edge');
+      el.removeAttribute('data-q-toast-deferred');
       el.removeAttribute(TOAST_DOCK_ONE_ATTR);
       el.style.removeProperty('--q-toast-lift');
       el.style.removeProperty('--q-toast-max-w');
@@ -513,13 +515,14 @@ function useToastPlacement(
       lastBarsKey = barsKey;
 
       if (!dialog) {
-        canvasConfirmations = currentNotices().filter((notice) => notice.tone === 'ok' && !notice.action);
+        if (!modal) workspaceNotices = currentNotices();
         lastDialog = null;
         lastKey = '';
         observeFooter(null);
         const rect = area?.getBoundingClientRect();
         resetStack();
         el.removeAttribute('data-q-dialog-open');
+        el.toggleAttribute('data-q-toast-edge', !modal && !area && visibleAutoSheets.length === 0);
         el.toggleAttribute('data-q-sheet-open', visibleAutoSheets.length > 0);
         if (rect && rect.width > 0 && rect.height > 0) {
           capStackWidth(rect.width);
@@ -618,15 +621,17 @@ function useToastPlacement(
         capStackWidth(rect.width);
       }
 
-      // A workspace confirmation can stay in a free footer lane until it would cover
-      // the next task. Preserve notices the user is reading or that arose in the dialog.
-      if (touchesDialog && !loading) {
-        if (!el.matches(':hover, :focus-within')) {
-          for (const notice of canvasConfirmations) {
-            if (currentNotices().includes(notice)) dismiss(notice.id);
-          }
+      // A workspace notice can use a free margin or footer. Leave the body to the new
+      // task, including controls that can scroll under the stack. Keep the original timer.
+      if (touchesDialog && !loading && !el.querySelector(':hover, :focus-within')) {
+        const notices = currentNotices();
+        for (const notice of workspaceNotices) {
+          if (notice.tone === 'ok' && !notice.action && notices.includes(notice)) dismiss(notice.id);
         }
-        canvasConfirmations = [];
+        if (body && notices.every((notice) => workspaceNotices.includes(notice))) {
+          el.setAttribute('data-q-toast-deferred', '');
+          return;
+        }
       }
 
       // The body above that edge, which the stack partly covers.
