@@ -145,6 +145,129 @@ describe('export preflight decides from a compile of the current state', () => {
     },
   );
 
+  it.each(['preview first', 'print first', 'two prints', 'review', 'failure'])(
+    'shares the current sheet render without losing the latest print (%s)',
+    async (order) => {
+      const triggerDownload = vi.fn();
+      const client = order === 'review' ? versionedEngine().client : createMockClient();
+      const handle = createStudioStore({ createClient: async () => client, triggerDownload });
+      const state = handle.store.getState;
+      const checking = holdReply();
+      const rendering = holdReply();
+      vi.useFakeTimers();
+      try {
+        await state().connectClient();
+        await state().importManuscript(makeFile('book.epub', [0x50, 0x4b]));
+        await state().compileActiveVolume();
+        const check = vi.fn(async () => {});
+        client.checkLibrary = check;
+        const impose = vi.mocked(client.imposePdf);
+        const render = impose.getMockImplementation()!;
+        impose.mockImplementationOnce(async (...args) => {
+          const sheets = await render(...args);
+          await rendering.reply;
+          if (order === 'failure') throw new Error('Cannot render sheets');
+          return sheets;
+        });
+        const preview = () => state().imposeActiveVolume();
+        const print = () => state().requestExportPdf('imposed');
+        const latePreview = order === 'preview first' || order === 'review';
+        if (latePreview) check.mockImplementationOnce(() => checking.reply);
+        const first = latePreview ? preview() : print();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(impose).toHaveBeenCalledTimes(latePreview ? 0 : 1);
+        const second = order === 'print first' ? preview() : print();
+        await vi.advanceTimersByTimeAsync(0);
+        checking.release();
+        await vi.advanceTimersByTimeAsync(0);
+        rendering.release();
+        await Promise.all([first, second]);
+
+        if (order === 'failure') {
+          expect(state().lastError).toBe('Cannot render sheets');
+          expect(state().compileState).toBe('error');
+          expect(triggerDownload).not.toHaveBeenCalled();
+          await print();
+        } else if (order === 'review') {
+          expect(state().exportPreflight?.imposed?.output).toBe(state().imposedOutput);
+          expect(triggerDownload).not.toHaveBeenCalled();
+          await state().confirmExportPreflight();
+        }
+        expect(triggerDownload).toHaveBeenCalledOnce();
+        expect(triggerDownload.mock.calls[0][0]).toBe(state().imposedOutput?.pdfBytes);
+        expect(state().compileState).toBe('ready');
+        expect(impose).toHaveBeenCalledTimes(order === 'failure' ? 2 : 1);
+        expect(check).toHaveBeenCalledTimes(order === 'failure' || order === 'review' ? 3 : 2);
+      } finally {
+        checking.release();
+        rendering.release();
+        handle.dispose();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  const twoBooks = () => {
+    const volume = (id: number) => ({
+      ...makeEpubReport().volumes[0],
+      volume_id: id,
+      title: `Book ${id}`,
+      first_node: id,
+      last_node: id,
+      node_ids: [id],
+    });
+    return makeEpubReport({ volumes: [volume(1), volume(2)] });
+  };
+
+  it.each(['library', 'edit', 'volume round trip'])(
+    'never shares an obsolete sheet render after a %s change',
+    async (change) => {
+      const client = createMockClient();
+      const report = twoBooks();
+      vi.mocked(client.importManuscript).mockResolvedValue(report);
+      vi.mocked(client.inspectStructure).mockResolvedValue(report);
+      let notify: ((bookChanged: boolean) => void) | undefined;
+      client.onLibraryChange = (listener) => {
+        notify = listener;
+        return () => { notify = undefined; };
+      };
+      const started = holdReply();
+      const held = holdReply();
+      const impose = vi.mocked(client.imposePdf);
+      const render = impose.getMockImplementation()!;
+      impose.mockImplementationOnce(async (...args) => {
+        const sheets = await render(...args);
+        started.release();
+        await held.reply;
+        return sheets;
+      });
+      const triggerDownload = vi.fn();
+      const handle = createStudioStore({ createClient: async () => client, triggerDownload });
+      const state = handle.store.getState;
+      try {
+        await state().connectClient();
+        await state().importManuscript(makeFile('book.epub', [0x50, 0x4b]));
+        const old = state().imposeActiveVolume();
+        await started.reply;
+        if (change === 'library') notify!(false);
+        else if (change === 'edit') await state().editBlock(1, 0, 'Updated text');
+        else {
+          await state().selectVolume(2);
+          await state().selectVolume(1);
+        }
+        await state().requestExportPdf('imposed');
+        held.release();
+        expect(await old).toBeNull();
+        expect(impose).toHaveBeenCalledTimes(2);
+        expect(triggerDownload).toHaveBeenCalledOnce();
+        expect(triggerDownload.mock.calls[0][0]).toBe(state().imposedOutput?.pdfBytes);
+      } finally {
+        held.release();
+        handle.dispose();
+      }
+    },
+  );
+
   const duringCheck: Array<[string, boolean, (s: StudioStore) => Promise<unknown>]> = [
     ['split', true, (s) => s.setPhysicalSplits([{ node_ids: [1], title: 'Part' }])],
     ['text edit', true, (s) => s.editBlock(1, 0, 'New text')],
@@ -476,15 +599,7 @@ describe('export preflight decides from a compile of the current state', () => {
     sheets: (s) => s.imposeActiveVolume(),
   };
   it.each(Object.keys(outputs))('drops %s when the volume changes while patches flush', async (kind) => {
-    const volume = (id: number) => ({
-      ...makeEpubReport().volumes[0],
-      volume_id: id,
-      title: `Book ${id}`,
-      first_node: id,
-      last_node: id,
-      node_ids: [id],
-    });
-    const report = makeEpubReport({ volumes: [volume(1), volume(2)] });
+    const report = twoBooks();
     const { client } = versionedEngine();
     vi.mocked(client.importManuscript).mockResolvedValue(report);
     vi.mocked(client.inspectStructure).mockResolvedValue(report);
