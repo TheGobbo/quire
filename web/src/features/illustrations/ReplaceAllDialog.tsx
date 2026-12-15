@@ -7,9 +7,11 @@ import type {
   DpiSeverity,
 } from '@/client/types';
 import { useAssetObjectUrl } from '@/features/useAssetObjectUrl';
-import { useI18n } from '@/i18n';
+import { type Translate, useI18n } from '@/i18n';
 import { QBadge, QButton, QCheckbox, QDialog, QFilename, filenameEdges, QWindowedList, useDelayedPending, useMediaQuery } from '@/ui';
 import { Download } from '@/ui/icons';
+import { illustrationThumbnail } from './IllustrationsRail';
+import { imageDpiBadge } from './IllustrationsResolution';
 import type { ReplaceAllBatch } from './useReplaceAllBatch';
 import { useReplacementSelection } from './useReplacementSelection';
 import styles from './Illustrations.module.css';
@@ -20,11 +22,25 @@ export interface ReplaceAllDialogProps {
   onDownloadAll: () => void;
 }
 
-function severityTone(sev: DpiSeverity | null | undefined): 'ok' | 'warn' | 'danger' | 'neutral' {
-  if (sev === 'ok') return 'ok';
-  if (sev === 'low') return 'warn';
-  if (sev === 'critical') return 'danger';
-  return 'neutral';
+function reviewBadge(
+  dpi: number | null | undefined,
+  severity: DpiSeverity | null | undefined,
+  t: Translate,
+) {
+  // Each printed side carries its own severity, including vector and failed decodes.
+  if (severity == null) return null;
+  const unreadable = dpi == null && severity === 'critical';
+  const badge = imageDpiBadge(
+    { effectiveDpi: dpi ?? null, severity },
+    {
+      isSvg: dpi == null && severity === 'ok',
+      isUnreadable: unreadable,
+      isHidden: false,
+      oversized: false,
+    },
+    t,
+  );
+  return { unreadable, label: <QBadge tone={badge.tone}>{badge.text}</QBadge> };
 }
 
 function targetName(row: AssetBatchRow) {
@@ -32,11 +48,11 @@ function targetName(row: AssetBatchRow) {
   return row.matched_export_name || row.matched_asset_id || '';
 }
 
-function RowThumb({ assetId }: { assetId?: string | null }) {
-  const url = useAssetObjectUrl(assetId ?? null);
+function RowThumb({ assetId, unreadable }: { assetId?: string | null; unreadable: boolean }) {
+  const url = useAssetObjectUrl(unreadable ? null : assetId ?? null);
   return (
     <span className={styles.raThumb}>
-      {url ? <img src={url} alt="" /> : null}
+      {illustrationThumbnail(unreadable, url)}
     </span>
   );
 }
@@ -291,6 +307,8 @@ export function ReplaceAllDialog({ batch, bounds, onDownloadAll }: ReplaceAllDia
                 const isMatched = entry.status === 'matched' && Boolean(entry.matched_asset_id);
                 const checked = isMatched && selectedIds.has(entry.matched_asset_id!);
                 const hasDecoded = entry.status === 'matched' || entry.status === 'unchanged';
+                const before = hasDecoded ? reviewBadge(entry.dpi_before, entry.severity_before, t) : null;
+                const after = isMatched ? reviewBadge(entry.dpi_after, entry.severity_after, t) : null;
                 const target = targetName(entry);
                 const pair = entry.matched_asset_id ? `${entry.filename} → ${entry.matched_asset_id}` : entry.filename;
                 const meta = entry.review_target && !checked
@@ -317,7 +335,7 @@ export function ReplaceAllDialog({ batch, bounds, onDownloadAll }: ReplaceAllDia
                       />
                     </span>
                     <span role="gridcell" className={styles.raPreview}>
-                      <RowThumb assetId={entry.matched_asset_id} />
+                      <RowThumb assetId={entry.matched_asset_id} unreadable={before?.unreadable ?? false} />
                     </span>
                     <span
                       role="gridcell"
@@ -346,27 +364,9 @@ export function ReplaceAllDialog({ batch, bounds, onDownloadAll }: ReplaceAllDia
                         : ''}
                     </span>
                     <span role="gridcell" className={styles.raDpiCell}>
-                      {hasDecoded && (
-                        <>
-                          {entry.dpi_before != null ? (
-                            <QBadge tone={severityTone(entry.severity_before)}>
-                              {t('images.dpiValue', { dpi: Math.floor(entry.dpi_before) })}
-                            </QBadge>
-                          ) : entry.mime?.toLowerCase() === 'image/svg+xml' ? (
-                            <QBadge tone="ok">{t('images.vector')}</QBadge>
-                          ) : null}
-                          {entry.status === 'matched' && entry.dpi_after != null && (
-                            <>
-                              <span className={styles.raArrowCell} aria-hidden="true">
-                                →
-                              </span>
-                              <QBadge tone={severityTone(entry.severity_after)}>
-                                {t('images.dpiValue', { dpi: Math.floor(entry.dpi_after) })}
-                              </QBadge>
-                            </>
-                          )}
-                        </>
-                      )}
+                      {before?.label}
+                      {before && after && <span className={styles.raArrowCell} aria-hidden="true">→</span>}
+                      {after?.label}
                     </span>
                     <span role="gridcell" className={`${styles.raMetaCell} ${styles.raRightCol} q-mono`}>
                       {entry.size_bytes < 1024

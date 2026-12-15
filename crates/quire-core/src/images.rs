@@ -26,9 +26,11 @@ use crate::model::{
 };
 
 mod artwork;
+mod batch_dpi;
 mod illustration;
 pub use artwork::inspect_layout_artwork;
 pub(crate) use artwork::{PrintedDecorations, inspect_placed_artwork};
+pub(crate) use batch_dpi::measure_batch_dpi;
 pub(crate) use illustration::inspect_image_with_occurrences_for_volume;
 pub use illustration::{inspect_image, inspect_image_with_caption, inspect_image_with_occurrences};
 

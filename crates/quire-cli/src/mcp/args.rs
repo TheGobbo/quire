@@ -468,7 +468,7 @@ pub(super) struct StageAssetBatchMcpArgs {
     pub(super) bundle_upload_id: Option<String>,
     #[serde(flatten)]
     pub(super) input: FileInputArg,
-    /// Volume for the DPI check.
+    /// Gallery book. Global DPI.
     #[serde(default)]
     #[schemars(range(min = 1))]
     pub(super) volume_id: Option<u32>,
