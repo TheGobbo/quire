@@ -40,12 +40,10 @@ impl QuireSession {
         action: &'static str,
         edit: impl FnOnce(&mut BTreeMap<AssetId, ImageSpec>),
     ) -> Result<(), SessionError> {
-        let snapshot = self
-            .capture_meta_snapshot(action)
-            .ok_or(SessionError::NoProject)?;
+        let pending = self.begin_edit(self.capture_meta_snapshot(action))?;
         edit(&mut self.project_mut()?.image_overrides);
+        self.finish_edit(pending, Ok(()))?;
         self.invalidate_compiled_all();
-        self.push_snapshot(snapshot);
         Ok(())
     }
 

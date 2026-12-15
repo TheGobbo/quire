@@ -190,3 +190,106 @@ fn block_capacity_includes_escaped_text_markup_and_alignment() {
         });
     }
 }
+
+/// Fill an unchanged field outside the undo snapshot so tests exercise the real
+/// wire limit without holding extra full copies of the manuscript or an archive.
+fn fill_manifest(s: &mut QuireSession) {
+    s.project_mut()
+        .unwrap()
+        .work_mut()
+        .unwrap()
+        .import_warnings
+        .push(String::new());
+    let available = MAX_ARCHIVE_ENTRY_BYTES - manifest_size(s) as usize;
+    *s.project_mut()
+        .unwrap()
+        .work_mut()
+        .unwrap()
+        .import_warnings
+        .last_mut()
+        .unwrap() = "w".repeat(available);
+    s.edit_capacity = None;
+}
+
+#[test]
+fn rejected_edits_and_history_transitions_preserve_version_contents_ids_and_both_stacks() {
+    let mut s = session(&illustrated_project());
+    s.update_node(NodeId(1), Some("A".into()), None, None)
+        .unwrap();
+    s.update_node(NodeId(1), Some("A longer redo title".into()), None, None)
+        .unwrap();
+    s.undo().unwrap();
+    let original = s.project().unwrap().clone();
+    let version = s.state_version();
+    let id = s
+        .project()
+        .unwrap()
+        .image_overrides
+        .keys()
+        .next()
+        .unwrap()
+        .clone();
+    fill_manifest(&mut s);
+    for err in [
+        s.update_node(
+            NodeId(3),
+            Some("A much longer group title".into()),
+            None,
+            None,
+        )
+        .unwrap_err(),
+        s.update_node(NodeId(1), None, None, Some(true))
+            .unwrap_err(),
+        s.group_literary(NodeKind::Part, "New group".into(), &[NodeId(1)])
+            .unwrap_err(),
+        s.undo().unwrap_err(),
+        s.redo().unwrap_err(),
+        s.configure_image(
+            id.clone(),
+            crate::model::ImageSpecPatch {
+                caption_override: Some(Some("An expanded caption".into())),
+                ..Default::default()
+            },
+        )
+        .unwrap_err(),
+    ] {
+        assert_eq!(err.reason(), Some(ErrorReason::ArchiveSizeLimit));
+    }
+    assert_eq!(s.state_version(), version);
+    assert_eq!((s.undo_depth(), s.redo_depth()), (1, 1));
+    assert!(s.exclusions.ids.is_empty());
+    let project = s.project().unwrap();
+    assert_eq!(
+        project.work().unwrap().next_node_id,
+        original.work().unwrap().next_node_id
+    );
+    assert_eq!(
+        serde_json::to_value(&project.work().unwrap().tree).unwrap(),
+        serde_json::to_value(&original.work().unwrap().tree).unwrap()
+    );
+    assert_eq!(project.volumes, original.volumes);
+    assert_eq!(project.image_overrides, original.image_overrides);
+    assert!(s.edit_archive_capacity().unwrap().after(1).is_err());
+
+    // Once space is available again the very same history steps must work.
+    s.project_mut()
+        .unwrap()
+        .work_mut()
+        .unwrap()
+        .import_warnings
+        .clear();
+    s.edit_capacity = None;
+    s.redo().unwrap();
+    s.undo().unwrap();
+    s.undo().unwrap();
+    assert_eq!(
+        s.project()
+            .unwrap()
+            .work()
+            .unwrap()
+            .find_node(NodeId(1))
+            .unwrap()
+            .title,
+        "A's chapter 1"
+    );
+}

@@ -566,47 +566,21 @@ impl QuireSession {
             drop(bytes);
             incoming.attach_import_warnings(warnings);
 
-            let mut before_snap = self
-                .capture_full_snapshot("append_manuscript")
-                .ok_or(SessionError::NoProject)?;
-            before_snap.work_meta = self.capture_work_meta_snapshot();
-
-            let delta = match self
+            let mut pending = self.begin_edit(self.capture_full_snapshot("append_manuscript"))?;
+            let snapshot = &mut pending.history.snap;
+            snapshot.work_meta = self.capture_work_meta_snapshot();
+            let result = self
                 .project_mut()
                 .and_then(|project| append_into(project, incoming, options, filename))
-            {
-                Ok(d) => d,
-                Err(err) => {
-                    // Roll back cleanly via `before_snap` without bumping `state_version`,
-                    // invalidating compiled caches, or clearing `staged_asset_batch`.
-                    let _ = self.apply_snapshot_to_project(before_snap);
-                    return Err(err);
-                }
-            };
-
-            // Enforce full project archive headroom (including custom assets, fonts, manifest reserve).
-            match self.project_archive_headroom_bytes() {
-                Ok(headroom) if headroom >= 0 => {}
-                Ok(_) => {
-                    before_snap.asset_delta.remove_asset_ids = delta.added_asset_ids;
-                    let _ = self.apply_snapshot_to_project(before_snap);
-                    return Err(SessionError::ProjectArchiveFull {
-                        max_mib: MAX_ARCHIVE_TOTAL_BYTES / (1024 * 1024),
-                    });
-                }
-                Err(err) => {
-                    before_snap.asset_delta.remove_asset_ids = delta.added_asset_ids;
-                    let _ = self.apply_snapshot_to_project(before_snap);
-                    return Err(err);
-                }
-            }
-
-            before_snap.asset_delta.remove_asset_ids = delta.added_asset_ids;
-            before_snap.scope = super::HistoryScope::nodes(delta.added_node_ids);
+                .map(|delta| {
+                    snapshot.asset_delta.remove_asset_ids = delta.added_asset_ids;
+                    snapshot.scope = super::HistoryScope::nodes(delta.added_node_ids);
+                    delta.warnings
+                });
+            let (warnings, history_dropped) = self.finish_edit(pending, result)?;
             self.invalidate_compiled_all();
-            let history_dropped = self.push_snapshot(before_snap);
             let mut report = self.inspect_structure(0, 40)?;
-            for warning in delta.warnings {
+            for warning in warnings {
                 if matches!(
                     warning.detail,
                     Some(WarningDetail::BookPrintSelectionReset { .. })
@@ -1313,6 +1287,12 @@ impl QuireSession {
         if let Some(capacity) = self.edit_capacity {
             return Ok(capacity);
         }
+        let capacity = self.measure_archive_capacity()?;
+        self.edit_capacity = Some(capacity);
+        Ok(capacity)
+    }
+
+    pub(super) fn measure_archive_capacity(&self) -> Result<EditCapacity, SessionError> {
         let project = self.project()?;
         let configured = project.referenced_font_families();
         let mut families = configured.clone();
@@ -1327,16 +1307,14 @@ impl QuireSession {
         );
         let (fonts, font_bytes) = archive_files(selected.files(), false);
         let (assets, asset_bytes) = archive_files(archive_artwork(project), false);
-        let capacity = EditCapacity::project(
+        Ok(EditCapacity::project(
             project,
             &assets,
             &fonts,
             &self.exclusions,
             &self.merged_kinds_for_archive(),
             asset_bytes.saturating_add(font_bytes),
-        );
-        self.edit_capacity = Some(capacity);
-        Ok(capacity)
+        ))
     }
 
     /// A text edit can activate a large library font even without growing the text.
