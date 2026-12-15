@@ -293,6 +293,48 @@ test('Inspector links leave an excluded preview and open the printed chapter wit
 });
 
 for (const width of [390, 1366]) {
+  test(`a printed warning opens its exact source near the end of a long chapter at ${width}px`, async ({ page }) => {
+    const id = (name: string) => page.getByTestId(name);
+    const studio = await openStudio(page, { width, height: 844 });
+    const count = 2270;
+    const target = count - 4;
+    const paragraphs = Array.from({ length: count }, (_, i) =>
+      `Folio ${i + 1} wraps each book in cloth.${i === target ? ' \ue222' : ''}`);
+    await id('input-import-file').setInputFiles({
+      name: 'inventory.md', mimeType: 'text/markdown',
+      buffer: Buffer.from(['# Inventory', ...paragraphs].join('\n\n')),
+    });
+    await expect(id('preview-svg-page-1')).toBeVisible();
+    await expect(studio).toHaveAttribute('data-quire-busy', '');
+    if (!await id('ribbon-compile-book').isVisible()) await id('ribbon-tab-typeset').click();
+    await id('ribbon-compile-book').click();
+    await expect(id('spread-toolbar')).toBeVisible({ timeout: 25_000 });
+    await id('status-warnings').click();
+    const link = id('inspector-warning-page');
+    await expect(link).toHaveAttribute('data-inspector-block', String(target));
+    await link.click();
+    await id('view-mode-edit').click();
+    const paragraph = id(`block-prose-1-${target}`);
+    await expect(paragraph).toBeInViewport();
+    await expect(id(`block-card-1-${target}`)).toHaveClass(/Focused/);
+    await expect(paragraph).toHaveText(paragraphs[target]);
+    await expect(id('block-prose-1-0')).toHaveCount(0);
+    await id('btn-load-earlier-blocks').click();
+    await expect(id(`block-prose-1-${target - 90}`)).toBeAttached();
+    await expect(paragraph).toHaveText(paragraphs[target]);
+    if (width === 390) {
+      await id('phone-return-back').click();
+      await expect(link).toBeFocused();
+    }
+    const edit = page.locator('[data-testid^="inspector-warning-text-"]');
+    await edit.click();
+    await expect(paragraph).toBeInViewport();
+    if (width === 390) {
+      await id('phone-return-back').click();
+      await expect(edit).toBeFocused();
+    }
+  });
+
   test(`Inspector links keep the named chapter when several share a page at ${width}px`, async ({ page }) => {
     const id = (name: string) => page.getByTestId(name);
     const studio = await openStudio(page, { width, height: 844 });

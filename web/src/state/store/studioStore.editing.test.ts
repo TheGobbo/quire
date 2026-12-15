@@ -145,7 +145,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     store.getState().setTextSelection({ nodeId: 1, indices: [0, 1] });
     store.getState().switchCanvasView('spread');
     store.getState().switchCanvasView('edit');
-    expect(store.getState().textScrollTops[1]).toBe(420);
+    expect(store.getState().textScrollPositions[1]).toEqual({ top: 420, first: 0 });
     expect(store.getState().textSelection).toEqual({ nodeId: 1, indices: [0, 1] });
 
     await store.getState().jumpToBlock(1, 1);
@@ -158,12 +158,12 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
 
     await store.getState().deleteBlock(1, 0);
     expect(store.getState().textSelection).toBeNull();
-    expect(store.getState().textScrollTops[1]).toBe(420);
+    expect(store.getState().textScrollPositions[1]).toEqual({ top: 420, first: 0 });
 
     await store.getState().closeProject();
-    expect(store.getState().textScrollTops).toEqual({});
+    expect(store.getState().textScrollPositions).toEqual({});
     store.getState().setTextScrollTop(gen, 1, 999);
-    expect(store.getState().textScrollTops).toEqual({});
+    expect(store.getState().textScrollPositions).toEqual({});
 
     handle.dispose();
   });
@@ -260,6 +260,20 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     store.getState().setActiveSpreadPage(4);
     store.getState().switchCanvasView('spread');
     expect(store.getState().activeSpreadPage).toBe(4);
+
+    // An exact location accompanies a finding only while it is still the current destination.
+    const state = store.getState;
+    state().jumpToSpreadPage(4, 1, 8);
+    state().switchCanvasView('edit');
+    await vi.waitFor(() => expect(state().pendingTextScrollBlock).toMatchObject({ nodeId: 1, blockIndex: 8 }));
+    expect(state().focusedBlock).toMatchObject({ nodeId: 1, blockIndex: 8 });
+    state().jumpToSpreadPage(4, 1, 8);
+    state().setActiveSpreadPage(5);
+    state().setActiveSpreadPage(4);
+    state().switchCanvasView('edit');
+    expect(state().pendingTextScrollBlock).toMatchObject({ nodeId: 1, blockIndex: 5 });
+    expect(state().focusedBlock).toBeNull();
+    state().switchCanvasView('spread');
 
     // Clicking the Status Bar draft pill jumps directly back to Chapter 1 block 10 with the draft intact.
     await store.getState().jumpToTextDraft();

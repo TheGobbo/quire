@@ -111,7 +111,11 @@ export function parseDraftKey(key: string): TextDraftTarget | null {
 export function pickFirstDraftTarget(
   textDrafts: Readonly<Record<string, unknown>>,
   orderedLeafIds: readonly number[],
-  opts?: { preferredNodeId?: number | null; excludeNodeId?: number | null },
+  opts?: {
+    preferredNodeId?: number | null;
+    excludeNodeId?: number | null;
+    visibleRange?: { start: number; end: number } | null;
+  },
 ): TextDraftTarget | null {
   const targets: TextDraftTarget[] = [];
   for (const key of Object.keys(textDrafts)) {
@@ -121,13 +125,13 @@ export function pickFirstDraftTarget(
   if (targets.length === 0) return null;
 
   const excluded = opts?.excludeNodeId ?? null;
-  const eligible =
-    excluded !== null && targets.some((t) => t.nodeId !== excluded)
-      ? targets.filter((t) => t.nodeId !== excluded)
-      : targets;
+  const range = opts?.visibleRange;
+  const outside = targets.filter((t) => t.nodeId !== excluded ||
+    (range && (t.blockIndex < range.start || t.blockIndex >= range.end)));
+  const eligible = outside.length ? outside : targets;
 
   const preferred = opts?.preferredNodeId ?? null;
-  if (preferred !== null && preferred !== excluded) {
+  if (preferred !== null && (preferred !== excluded || range)) {
     const inPreferred = eligible.filter((t) => t.nodeId === preferred);
     if (inPreferred.length > 0) {
       inPreferred.sort((a, b) => a.blockIndex - b.blockIndex);

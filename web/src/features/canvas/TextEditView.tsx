@@ -41,6 +41,7 @@ import type {
 import { QuickFindBar } from '@/features/editReview/QuickFindBar';
 import { SAMPLE_MANIFEST } from '@/features/tutorial/manifest';
 import { type MessageKey, type Translate, useI18n } from '@/i18n';
+import { blockEnd, firstBlock } from '@/state/store/chapterWindow';
 import { remapDeletedBlockKey } from '@/state/store/runtimeHelpers';
 import { draftLostTarget } from '@/state/store/textWrites';
 import type { EditTextMark, TextDraft } from '@/state/store/types';
@@ -1220,6 +1221,7 @@ export function TextEditView({
   }, [structure, selectedNodeId]);
 
   const chapterNodeId = activeChapter?.node_id ?? null;
+  const chapterStart = activeChapter ? firstBlock(activeChapter) : 0;
   const selectedIndices = useMemo(
     () =>
       new Set(textSelection && textSelection.nodeId === chapterNodeId ? textSelection.indices : []),
@@ -1440,13 +1442,15 @@ export function TextEditView({
         clearPendingTextScroll(pending.token);
       }
     } else {
-      const saved = state.textScrollTops[chapterNodeId] ?? 0;
-      if (stageRef.current) setStageScrollProgrammatic(stageRef.current, saved);
-      else scrollTopRef.current = saved;
+      const saved = state.textScrollPositions[chapterNodeId];
+      const top = saved?.first === chapterStart ? saved.top : 0;
+      if (stageRef.current) setStageScrollProgrammatic(stageRef.current, top);
+      else scrollTopRef.current = top;
     }
-    return () => setTextScrollTop(projectGen, chapterNodeId, scrollTopRef.current);
+    return () => setTextScrollTop(projectGen, chapterNodeId, scrollTopRef.current, chapterStart);
   }, [
     chapterNodeId,
+    chapterStart,
     projectGen,
     storeApi,
     setTextScrollTop,
@@ -1729,6 +1733,11 @@ export function TextEditView({
         onScroll={handleStageScroll}
       >
         <div className={styles.editorContainer} data-testid="manuscript-column">
+          {chapterStart > 0 && (
+            <QButton variant="secondary" size="sm" testId="btn-load-earlier-blocks" onClick={() => void loadMoreBlocks('before')}>
+              {t('edit.loadEarlierBlocks')} ({formatNumber(chapterStart, 0)})
+            </QButton>
+          )}
           <div
             ref={sheetRef}
             className={`${styles.manuscriptSheet} ${reviewPanel !== null ? styles.edReview : ''}`}
@@ -1800,9 +1809,9 @@ export function TextEditView({
             })}
           </div>
 
-          {activeChapter.blocks.length < activeChapter.total_blocks && (
-            <QButton variant="secondary" size="sm" testId="btn-load-more-blocks" onClick={loadMoreBlocks}>
-              {t('edit.loadMoreBlocks')} ({activeChapter.blocks.length}/{activeChapter.total_blocks})
+          {blockEnd(activeChapter) < activeChapter.total_blocks && (
+            <QButton variant="secondary" size="sm" testId="btn-load-more-blocks" onClick={() => void loadMoreBlocks()}>
+              {t('edit.loadMoreBlocks')} ({formatNumber(blockEnd(activeChapter), 0)}/{formatNumber(activeChapter.total_blocks, 0)})
             </QButton>
           )}
         </div>

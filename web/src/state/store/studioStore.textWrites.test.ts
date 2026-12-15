@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { QuireError, type QuireClient } from '@/client/types';
 import { createStudioStore } from './createStudioStore';
-import { readChapterBlocks } from './helpers';
+import { extendChapter } from './chapterWindow';
 import { createMockClient, createReplyQueue, createShelfClient, makeChapter, makeEpubReport, makeFile } from './testHarness';
 import { draftLostTarget } from './textWrites';
 import type { StudioStore } from './types';
@@ -17,6 +17,64 @@ async function open(client: QuireClient) {
 }
 
 describe('text writes and chapter refreshes', () => {
+  it('keeps the latest window during a delayed save, with access to every hidden draft', async () => {
+    const total = 5000;
+    let saved = false;
+    let release!: () => void;
+    const response = new Promise<void>((resolve) => { release = resolve; });
+    let arrived!: () => void;
+    const started = new Promise<void>((resolve) => { arrived = resolve; });
+    const client = createMockClient({
+      readChapter: async (node, start = 0, count = 80) => {
+        if (node !== 1) return makeChapter(node);
+        const length = Math.min(count, Math.max(0, total - start));
+        const chapter = {
+          ...makeChapter(node), total_blocks: total, state_version: saved ? 2 : 1,
+          blocks: Array.from({ length }, (_, i) => ({
+            index: start + i, kind: 'paragraph', text: saved && start + i === 5 ? 'Saved' : `Block ${start + i}`,
+          })),
+        };
+        if (saved && start === 0) {
+          arrived();
+          await response;
+        }
+        return chapter;
+      },
+      editBlock: async () => {
+        saved = true;
+        return { changed: true, state_version: 2 };
+      },
+    });
+    const { state, dispose } = await open(client);
+    try {
+      state().switchCanvasView('edit');
+      state().setTextSelection({ nodeId: 1, indices: [6, 8] });
+      state().setTextDraft('1:3', 'Opening draft');
+      state().setTextDraft('1:5', 'Saved');
+      const write = state().editBlock(1, 5, 'Saved');
+      await started;
+      await state().jumpToBlock(1, 4700);
+      expect(state().textSelection).toBeNull();
+      release();
+      expect((await write)?.changed).toBe(true);
+      expect(state().activeChapter?.blocks.some((b) => b.index === 4700)).toBe(true);
+      state().setTextDraft('1:5', null);
+      state().setTextDraft('1:4700', 'Later draft');
+      await state().jumpToTextDraft();
+      expect(state().focusedBlock?.blockIndex).toBe(3);
+      expect(state().activeChapter?.blocks[5].text).toBe('Saved');
+      await state().jumpToTextDraft();
+      expect(state().focusedBlock?.blockIndex).toBe(4700);
+      expect(state().textDrafts['1:4700'].value).toBe('Later draft');
+      await state().selectNode(2);
+      await state().selectNode(1);
+      expect(state().activeChapter?.blocks.some((b) => b.index === 4700)).toBe(true);
+    } finally {
+      release();
+      dispose();
+    }
+  });
+
   it('restarts a paged read once instead of mixing blocks from different revisions', async () => {
     const first = makeChapter(1);
     const current = makeChapter(1);
@@ -27,7 +85,7 @@ describe('text writes and chapter refreshes', () => {
       }),
     });
     const loaded = { ...first, state_version: 2, blocks: first.blocks.slice(0, 1) };
-    const result = await readChapterBlocks(client, 1, 2, loaded);
+    const result = await extendChapter(client, loaded, false);
     expect(result.blocks).toEqual(current.blocks);
     expect(result.state_version).toBe(3);
   });

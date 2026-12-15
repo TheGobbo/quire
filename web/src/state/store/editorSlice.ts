@@ -49,13 +49,22 @@ import {
 import {
   MEMORY_PROFILE_VIEW,
   STUDIO_READ_CHAPTER_OPTS,
-  readChapterBlocks,
   selectCurrentSheets,
   slugFile,
   structureSlicePatch,
 } from './helpers';
+import {
+  blockEnd,
+  containsBlock,
+  extendChapter,
+  findImageWindow,
+  firstBlock,
+  readChapterAt,
+  rereadChapter,
+  sameWindow,
+} from './chapterWindow';
 import type { RuntimeHelpers } from './runtimeHelpers';
-import type { SelectionController } from './selection';
+import type { SelectionController, SelectionPick } from './selection';
 import { displayedVersion, draftLostTarget, outcomeUnknown } from './textWrites';
 import type {
   ApplyBookAssetBatchResult,
@@ -205,10 +214,9 @@ export function createEditorSlice(
     const nodeId = get().selectedNodeId;
     if (loaded) {
       const ch = await readAfterWrite(snap.gen, () =>
-        readChapterBlocks(client, loaded.node_id, Math.max(80, loaded.blocks.length)),
+        rereadChapter(client, loaded.node_id, loaded),
       );
-      // A refresh replaces only the chapter it re-read: a pick made before it started may still be
-      // loading its own chapter, and a later one replaces this read anyway.
+      if (!sameWindow(loaded, get().activeChapter)) return;
       selection.refreshInPlace({
         expectedGen: snap.gen,
         chapter: ch ?? null,
@@ -372,12 +380,12 @@ export function createEditorSlice(
       get().selectedNodeId === nodeId ||
       (get().activeChapter?.node_id === nodeId && get().selectedNodeId === initialSelectedNodeId);
     const loaded = get().activeChapter;
-    const count = loaded?.node_id === nodeId ? Math.max(80, loaded.blocks.length) : 80;
     const chapter = isStillViewingNode()
-      ? await readAfterWrite(gen, () => readChapterBlocks(client, nodeId, count))
+      ? await readAfterWrite(gen, () => rereadChapter(client, nodeId, loaded))
       : undefined;
     if (gen !== get().projectGen) return;
-    h.remapChapterTextDrafts(nodeId, indices, isStillViewingNode() ? chapter ?? null : undefined);
+    const replace = isStillViewingNode() && sameWindow(loaded, get().activeChapter);
+    h.remapChapterTextDrafts(nodeId, indices, replace ? chapter ?? null : undefined);
     await internals.refreshStructureAndSettings();
     if (gen !== get().projectGen) return;
     await internals.invalidateCompiled(true, get().activeVolumeId, get().selectedNodeId);
@@ -644,6 +652,17 @@ export function createEditorSlice(
     });
   };
 
+  // Keep the exact source of a printed finding for the next switch to Text.
+  // A different page, selection or book revision retires the link.
+  let linkedSource: {
+    pick: SelectionPick;
+    seq: number;
+    version: number | undefined;
+    page: number;
+    nodeId: number;
+    blockIndex: number;
+  } | undefined;
+
   const openChapterForPage = async (
     nodeId: number,
     page: number,
@@ -651,24 +670,32 @@ export function createEditorSlice(
     endPage: number,
     opts?: { switchView?: boolean },
   ) => {
+    const source = linkedSource;
+    linkedSource = undefined;
+    const exact = source && source.page === page && source.nodeId === nodeId &&
+      source.seq === rt.spreadNavSeq && source.version === get().structure?.state_version &&
+      selection.isPickCurrent(source.pick) ? source.blockIndex : undefined;
+    const targetFor = (count: number) => exact !== undefined && exact >= 0 && exact < count
+      ? exact : spreadPageToBlockIndex(page, startPage, endPage, count);
+    const position = (blockIndex: number) => {
+      rt.textReadingBlockByNode.set(nodeId, blockIndex);
+      rt.lastSyncedSpreadSeq = rt.spreadNavSeq;
+      rt.lastSyncedTextSeq = rt.textNavSeq;
+      const target = { nodeId, blockIndex, token: ++rt.textScrollToken };
+      return {
+        pendingTextScrollBlock: target,
+        focusedBlock: exact === blockIndex ? { ...target, scrolled: true } : null,
+      };
+    };
     const pick = selection.pick({ nodeId, extra: { pendingTextScrollBlock: null } });
     if (opts?.switchView !== false) {
       get().switchCanvasView('edit', { syncPosition: false });
     }
     const existing = get().activeChapter;
     if (existing && existing.node_id === nodeId) {
-      const targetBlock = spreadPageToBlockIndex(page, startPage, endPage, existing.total_blocks);
-      if (targetBlock < existing.blocks.length) {
-        rt.textReadingBlockByNode.set(nodeId, targetBlock);
-        rt.lastSyncedSpreadSeq = rt.spreadNavSeq;
-        rt.lastSyncedTextSeq = rt.textNavSeq;
-        set({
-          pendingTextScrollBlock: {
-            nodeId,
-            blockIndex: targetBlock,
-            token: ++rt.textScrollToken,
-          },
-        });
+      const targetBlock = targetFor(existing.total_blocks);
+      if (containsBlock(existing, targetBlock)) {
+        set(position(targetBlock));
         return;
       }
     }
@@ -681,27 +708,14 @@ export function createEditorSlice(
               ? existing
               : await client.readChapter(nodeId, 0, 80, STUDIO_READ_CHAPTER_OPTS);
           if (!selection.isPickCurrent(pick)) return;
-          const targetBlock = spreadPageToBlockIndex(page, startPage, endPage, ch.total_blocks);
-          if (targetBlock >= ch.blocks.length && ch.blocks.length < ch.total_blocks) {
-            const needed = Math.min(2000, Math.max(80, targetBlock + 20));
-            ch = await readChapterBlocks(client, nodeId, needed);
+          const targetBlock = targetFor(ch.total_blocks);
+          if (ch.total_blocks > 0 && !containsBlock(ch, targetBlock)) {
+            ch = await readChapterAt(client, nodeId, targetBlock);
             if (!selection.isPickCurrent(pick)) return;
           }
-          rt.textReadingBlockByNode.set(nodeId, targetBlock);
-          rt.lastSyncedSpreadSeq = rt.spreadNavSeq;
-          rt.lastSyncedTextSeq = rt.textNavSeq;
           selection.showForPick(pick, {
             chapter: ch,
-            extra: () =>
-              get().canvasView === 'edit'
-                ? {
-                    pendingTextScrollBlock: {
-                      nodeId,
-                      blockIndex: targetBlock,
-                      token: ++rt.textScrollToken,
-                    },
-                  }
-                : {},
+            extra: (state) => state.canvasView === 'edit' ? position(targetBlock) : {},
           });
         });
       },
@@ -907,7 +921,12 @@ export function createEditorSlice(
               })()
             : s.textBlockErrors;
         const dirty = rt.editRevision !== rt.savedRevision || Object.keys(next).length > 0;
-        return { textDrafts: next, textBlockErrors: nextErrors, hasUnsavedChanges: dirty };
+        return {
+          textDrafts: next,
+          textBlockErrors: nextErrors,
+          hasUnsavedChanges: dirty,
+          focusedBlock: normalized ? null : s.focusedBlock,
+        };
       });
     },
 
@@ -924,12 +943,12 @@ export function createEditorSlice(
       });
     },
 
-    setTextScrollTop: (projectGen: number, nodeId: number, scrollTop: number) => {
-      set((s) =>
-        s.projectGen !== projectGen || s.textScrollTops[nodeId] === scrollTop
-          ? s
-          : { textScrollTops: { ...s.textScrollTops, [nodeId]: scrollTop } },
-      );
+    setTextScrollTop: (projectGen, nodeId, top, first = 0) => {
+      set((s) => {
+        const saved = s.textScrollPositions[nodeId];
+        if (s.projectGen !== projectGen || (saved?.top === top && saved.first === first)) return s;
+        return { textScrollPositions: { ...s.textScrollPositions, [nodeId]: { top, first } } };
+      });
     },
 
     setTextReadingBlock: (
@@ -956,9 +975,11 @@ export function createEditorSlice(
       const s = get();
       if (!s.structure || s.isPdfProject || !s.capabilities.can_edit_text) return;
       const orderedLeafIds = collectLeafIds(s.structure.tree);
+      const visible = s.canvasView === 'edit' ? s.activeChapter : null;
       const target = pickFirstDraftTarget(s.textDrafts, orderedLeafIds, {
         preferredNodeId: s.selectedNodeId,
-        excludeNodeId: s.canvasView === 'edit' ? (s.activeChapter?.node_id ?? null) : null,
+        excludeNodeId: visible?.node_id,
+        visibleRange: visible && { start: firstBlock(visible), end: blockEnd(visible) },
       });
       if (!target) return;
       await get().jumpToBlock(target.nodeId, target.blockIndex);
@@ -972,7 +993,7 @@ export function createEditorSlice(
       );
     },
 
-    jumpToSpreadPage: (page, nodeId) => {
+    jumpToSpreadPage: (page, nodeId, blockIndex) => {
       const state = get();
       const { diagnostics, structure, selectedNodeId } = state;
       if (!diagnostics || page < 1 || page > diagnostics.total_pages) return;
@@ -987,6 +1008,12 @@ export function createEditorSlice(
         });
       }
       state.setActiveSpreadPage(page);
+      linkedSource = nodeId !== undefined && blockIndex !== undefined ? {
+        pick: selection.snapshot(),
+        seq: rt.spreadNavSeq,
+        version: state.structure?.state_version,
+        page, nodeId, blockIndex,
+      } : undefined;
       state.switchCanvasView('spread', { syncPosition: false });
     },
 
@@ -1009,7 +1036,9 @@ export function createEditorSlice(
       // Resolve leaf node for container items (used for Text View & volume membership), while
       // letting Spread View preview/jump straight to the container's printed half-title divider!
       const { leafId, summary, container: isContainer, volumeId } = chapterLocation(curStruct, nodeId);
-      rt.textReadingBlockByNode.set(leafId, 0);
+      const resume = targetView === 'edit' && !switchToEdit && !isContainer
+        ? rt.textReadingBlockByNode.get(leafId) ?? 0 : 0;
+      rt.textReadingBlockByNode.set(leafId, resume);
       if (targetView === 'edit') {
         rt.textNavSeq += 1;
         rt.lastNavSource = 'text';
@@ -1117,8 +1146,20 @@ export function createEditorSlice(
         previewIt ? deps.i18n.t('busy.preview') : deps.i18n.t('busy.openChapter'),
         async () => {
           await h.runAction(async (client) => {
-            const ch = await client.readChapter(leafId, 0, 80, STUDIO_READ_CHAPTER_OPTS);
-            selection.showForPick(pick, { chapter: ch });
+            const ch = await readChapterAt(client, leafId, resume);
+            // A pixel offset from a different window is meaningless. Resume at the
+            // reading block when a fresh chapter read has a different starting point.
+            const saved = get().textScrollPositions[leafId];
+            const reposition = resume > 0 && (!saved || saved.first !== firstBlock(ch));
+            selection.showForPick(pick, {
+              chapter: ch,
+              extra: reposition ? {
+                pendingTextScrollBlock: {
+                  nodeId: leafId, blockIndex: Math.min(resume, Math.max(0, ch.total_blocks - 1)),
+                  token: ++rt.textScrollToken,
+                },
+              } : undefined,
+            });
           });
           const client = get().client;
           if (!previewIt || !client) return;
@@ -1180,7 +1221,10 @@ export function createEditorSlice(
       rt.lastNavSource = 'text';
       get().switchCanvasView('edit', { syncPosition: false });
       await h.runAction(async (client) => {
-        const ch = await readChapterBlocks(client, nodeId, Math.max(80, blockIndex + 20));
+        const active = get().activeChapter;
+        const ch = active?.node_id === nodeId && containsBlock(active, blockIndex)
+          ? await rereadChapter(client, nodeId, active)
+          : await readChapterAt(client, nodeId, blockIndex);
         selection.showForPick(pick, {
           chapter: ch,
           extra: { focusedBlock: { nodeId, blockIndex, token: Date.now(), scrolled: false } },
@@ -1188,29 +1232,28 @@ export function createEditorSlice(
       });
     },
 
-    loadMoreBlocks: async () => {
+    loadMoreBlocks: async (edge = 'after') => {
       const s = get();
       const ch = s.activeChapter;
-      if (!ch || ch.blocks.length >= ch.total_blocks) return;
+      const earlier = edge === 'before';
+      if (!ch || (earlier ? !firstBlock(ch) : blockEnd(ch) >= ch.total_blocks)) return;
       const snap = selection.snapshot();
       const nodeId = ch.node_id;
-      const offset = ch.blocks.length;
       const initialSelectedNodeId = s.selectedNodeId;
-      const inFlightKey = `${snap.gen}:${nodeId}:${offset}`;
+      const inFlightKey = `${snap.gen}:${nodeId}:${firstBlock(ch)}:${blockEnd(ch)}`;
       if (rt.loadingMoreBlocks.has(inFlightKey)) return;
       rt.loadingMoreBlocks.add(inFlightKey);
       try {
         await h.runAction(async (client) => {
-          const next = await readChapterBlocks(client, nodeId, offset + 80, ch);
-          selection.showForPick(snap, {
+          const next = await extendChapter(client, ch, earlier);
+          const applied = selection.showForPick(snap, {
             expectedSelectedNodeId: initialSelectedNodeId,
-            chapter: (cur) => {
-              if (!cur || cur.node_id !== nodeId || cur.blocks.length !== offset) {
-                return undefined;
-              }
-              return next;
-            },
+            chapter: (cur) => cur === ch ? next : undefined,
+            extra: earlier ? {
+              pendingTextScrollBlock: { nodeId, blockIndex: firstBlock(next), token: ++rt.textScrollToken },
+            } : undefined,
           });
+          if (applied && earlier) rt.textReadingBlockByNode.set(nodeId, firstBlock(next));
         });
       } finally {
         rt.loadingMoreBlocks.delete(inFlightKey);
@@ -1312,17 +1355,16 @@ export function createEditorSlice(
           });
         }
         if (!res.changed) return res;
-        const full = isStillViewingNode();
         const loaded = get().activeChapter;
-        const count = loaded?.node_id === nodeId ? Math.max(80, loaded.blocks.length) : 80;
+        const full = isStillViewingNode() && (!loaded || loaded.node_id !== nodeId || containsBlock(loaded, blockIndex));
         const refreshed = full
-          ? await readAfterWrite(gen, () => readChapterBlocks(client, nodeId, count))
+          ? await readAfterWrite(gen, () => rereadChapter(client, nodeId, loaded))
           : hasText && draftKey in get().textDrafts
             ? await readAfterWrite(gen, () =>
                 client.readChapter(nodeId, blockIndex, 1, STUDIO_READ_CHAPTER_OPTS))
             : undefined;
         if (gen !== get().projectGen) return res;
-        if (full && isStillViewingNode()) {
+        if (full && isStillViewingNode() && sameWindow(loaded, get().activeChapter)) {
           selection.refreshInPlace({ expectedGen: gen, chapter: refreshed ?? null });
         }
         let conflict = false;
@@ -1708,47 +1750,17 @@ export function createEditorSlice(
         deps.i18n.t('busy.openChapter'),
         async () => {
           await h.runAction(async (client) => {
-            const pageSize = 80;
-            const maxBlocksToScan = 2000;
-            let loaded = await client.readChapter(
-              resolvedNodeId,
-              0,
-              pageSize,
-              STUDIO_READ_CHAPTER_OPTS,
-            );
-            if (!selection.isPickCurrent(pick)) return;
-            let match = loaded.blocks.find(
-              (b) => b.kind === 'image' && b.asset_id?.trim() === assetId,
-            );
-            while (
-              !match &&
-              loaded.blocks.length < loaded.total_blocks &&
-              loaded.blocks.length < maxBlocksToScan
-            ) {
-              const next = await client.readChapter(
-                resolvedNodeId,
-                loaded.blocks.length,
-                pageSize,
-                STUDIO_READ_CHAPTER_OPTS,
-              );
-              if (!selection.isPickCurrent(pick)) return;
-              if (next.blocks.length === 0) break;
-              loaded = { ...next, blocks: [...loaded.blocks, ...next.blocks] };
-              match = next.blocks.find(
-                (b) => b.kind === 'image' && b.asset_id?.trim() === assetId,
-              );
-            }
-            if (!selection.isPickCurrent(pick)) return;
-            if (match) {
-              rt.textReadingBlockByNode.set(resolvedNodeId, match.index);
-            }
+            const match = await findImageWindow(client, resolvedNodeId, assetId, () => selection.isPickCurrent(pick));
+            if (!match || !selection.isPickCurrent(pick)) return;
+            const { chapter, index } = match;
+            if (index !== undefined) rt.textReadingBlockByNode.set(resolvedNodeId, index);
             selection.showForPick(pick, {
-              chapter: loaded,
-              extra: match
+              chapter,
+              extra: index !== undefined
                 ? {
                     focusedBlock: {
                       nodeId: resolvedNodeId,
-                      blockIndex: match.index,
+                      blockIndex: index,
                       token: Date.now(),
                       scrolled: false,
                     },

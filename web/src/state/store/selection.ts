@@ -5,6 +5,7 @@ import type {
   VolumeEstimate,
 } from '@/client/types';
 import { chapterLocation, findNodeSummary } from '@/state/structureTree';
+import { containsBlock } from './chapterWindow';
 import { findFirstLeafNodeId } from './helpers';
 import type {
   SelectionKeys,
@@ -392,6 +393,12 @@ export function createSelectionController(
           return s;
         }
         next.activeChapter = nextChapter;
+        // A jump can replace the visible blocks within one chapter. Hidden selections
+        // must never be acted on by Delete or a formatting command.
+        if (nextChapter && s.textSelection?.nodeId === nextChapter.node_id &&
+            s.textSelection.indices.some((index) => !containsBlock(nextChapter, index))) {
+          next.textSelection = null;
+        }
       }
       if (update.preview !== undefined) {
         next.chapterPreview = update.preview;

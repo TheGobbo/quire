@@ -276,6 +276,7 @@
   "edit.saveBlockTip": "Block speichern (Strg+S)",
   "edit.figureBlock": "Abbildung · Alternativtext",
   "edit.loadMoreBlocks": "Weitere Blöcke laden",
+  "edit.loadEarlierBlocks": "Vorherige Blöcke laden",
   "edit.selectChapterPrompt": "Wähle links ein Kapitel, um seinen Text zu bearbeiten.",
   "typeset.group.page": "Seite (mm)",
   "typeset.group.type": "Schrift",

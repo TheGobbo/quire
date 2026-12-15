@@ -44,14 +44,19 @@ export function InspectorImagesSection({
     ? pickIllustrationTargetNodeId(image, activeNodes) ?? undefined
     : image.node_id ?? undefined;
 
+  const blockOf = (image: ImageDiagnostic) =>
+    image.occurrences?.find((o) => o.occurrence_key === image.occurrence_key)?.block_index;
   const showPage = (page: number, row: number) => {
-    store.getState().jumpToSpreadPage(page, chapterOf(warnings[row]));
+    const target = warnings[row];
+    store.getState().jumpToSpreadPage(page, chapterOf(target), blockOf(target));
     if (!onPeek) return;
     // Chapters can share a printed page, and several illustrations can share a chapter.
     const items: InspectorPeekItem[] = [];
     for (const [index, image] of warnings.entries()) {
       if (image.page == null) continue;
-      items.push({ kind: 'spread', row: index, page: image.page, nodeId: chapterOf(image) });
+      items.push({
+        kind: 'spread', row: index, page: image.page, nodeId: chapterOf(image), blockIndex: blockOf(image),
+      });
     }
     onPeek(items, items.findIndex((item) => item.row === row));
   };
