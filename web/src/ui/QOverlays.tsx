@@ -156,8 +156,8 @@ export interface QDialogProps {
   description?: React.ReactNode;
   wide?: boolean;
   size?: QDialogSize;
-  /** `'scroll'` (default) scrolls the body vertically; `'fill'` gives children full clipped height. */
-  bodyLayout?: 'scroll' | 'fill';
+  /** `document` adds a tab stop to overflowing read-only text. `fill` leaves scrolling to children. */
+  bodyLayout?: 'scroll' | 'document' | 'fill';
   testId?: string;
   /**
    * Marks a confirmation: it asks before a destructive or replacing action. Window file drops
@@ -314,7 +314,9 @@ export function QDialog({
   const alive = openProp || suspended;
   const [content, setContent] = React.useState<HTMLDivElement | null>(null);
   const [bodyEl, setBodyEl] = React.useState<HTMLDivElement | null>(null);
-  const bodyScroll = useVerticalScrollEdges(bodyEl, open && bodyLayout === 'scroll');
+  const bodyScrollable = bodyLayout !== 'fill';
+  const bodyScroll = useVerticalScrollEdges(bodyEl, open && bodyScrollable);
+  const focusBody = bodyLayout === 'document' && (bodyScroll.canScrollTop || bodyScroll.canScrollBottom);
   const openerRef = React.useRef<HTMLElement | null>(null);
   const wasOpenRef = React.useRef(false);
   const returnFocus = useSuspendedPlace(content, alive, suspended);
@@ -499,12 +501,15 @@ export function QDialog({
           <div
             ref={setBodyEl}
             className={`${styles.dialogBody} ${bodyLayout === 'fill' ? styles.dialogBodyFill : ''}`}
+            role={focusBody ? 'region' : undefined}
+            aria-label={focusBody ? title : undefined}
+            tabIndex={focusBody ? 0 : undefined}
             data-q-dialog-body=""
             data-q-keep-scroll="body"
           >
             {bodyContent}
           </div>
-          {bodyLayout === 'scroll' && <QScrollCue visible={bodyScroll.canScrollBottom} />}
+          {bodyScrollable && <QScrollCue visible={bodyScroll.canScrollBottom} />}
         </div>
         {(footerContent || showGuard) && (
           <div

@@ -1,8 +1,53 @@
-import { buildSampleEpub } from './fixtures';
-import { dismissVisibleNotices, importEpubFromWelcome, openStudio } from './helpers';
-import { expect, test } from './test';
+import { buildSampleEpub, buildSamplePdf } from './fixtures';
+import { dismissVisibleNotices, importEpubFromWelcome, importPdfFromWelcome, openStudio } from './helpers';
+import { expect, type Locator, test } from './test';
 
 test.describe('Cross-engine Studio smoke', () => {
+  test('keyboard users can read overflowing dialog text and tab to the next action', async ({ page }) => {
+    const id = (name: string) => page.getByTestId(name);
+    const desktop = { width: 1366, height: 768 };
+    async function checkReadingOrder(opener: Locator, dialog: Locator, firstAction?: Locator) {
+      const dismiss = dialog.locator('[data-q-dialog-dismiss]');
+      const next = firstAction ?? dismiss;
+      const body = dialog.getByRole('region');
+      await opener.press('Enter');
+      await expect(dismiss).toBeFocused();
+      await page.keyboard.press('Tab');
+      await expect(next).toBeFocused();
+
+      await page.setViewportSize({ width: 760, height: 320 });
+      await expect(body).toHaveAccessibleName(await dialog.getByRole('heading').innerText());
+      await dismiss.press('Tab');
+      await expect(body).toBeFocused();
+      await page.keyboard.press('End');
+      await expect.poll(() =>
+        body.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop),
+      ).toBeLessThan(1);
+      await page.keyboard.press('Tab');
+      await expect(next).toBeFocused();
+      await expect(next).toBeInViewport({ ratio: 1 });
+      await page.keyboard.press('Shift+Tab');
+      await expect(body).toBeFocused();
+      await page.keyboard.press('Home');
+      await expect.poll(() => body.evaluate((el) => el.scrollTop)).toBe(0);
+
+      await page.setViewportSize(desktop);
+      await expect(body).toHaveCount(0);
+      await dismiss.press('Tab');
+      await expect(next).toBeFocused();
+      await page.keyboard.press('Escape');
+      await expect(dialog).toHaveCount(0);
+      await expect(opener).toBeFocused();
+    }
+
+    await openStudio(page, desktop);
+    await checkReadingOrder(id('welcome-format-guide-toggle'), id('welcome-format-guide'));
+    const pdf = buildSamplePdf({ pages: 8, missingStampPages: [1, 2, 3, 4, 5, 6] });
+    await importPdfFromWelcome(page, 'stamps.pdf', pdf, 'The Typeset Monograph');
+    await expect(id('imposed-sheet-stage')).toBeVisible({ timeout: 40_000 });
+    await checkReadingOrder(id('ribbon-impose-download'), id('export-preflight-dialog'), id('preflight-inspect'));
+  });
+
   test('boots cleanly with zero console errors, imports an EPUB, compiles, renders spread and sheets, and passes auditLayout', async ({
     page,
   }, testInfo) => {
