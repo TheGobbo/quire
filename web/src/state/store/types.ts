@@ -917,7 +917,7 @@ export interface StudioRuntime {
   /** Includes loading the first preview after the incoming project is published. */
   opening: Promise<boolean> | null;
   pendingReplace: (() => Promise<void>) | null;
-  lastProblem: { raw: string; at: number } | null;
+  lastProblem: { raw: string; message: string; at: number } | null;
   togglingExclude: Set<number>;
   loadingMoreBlocks: Set<string>;
   pendingPreviewRefresh: boolean;

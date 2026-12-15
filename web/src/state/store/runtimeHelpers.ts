@@ -270,12 +270,13 @@ export function createRuntimeHelpers(
   const reportProblem = (errOrRaw: unknown, context: string | null, shown?: string) => {
     const raw = errOrRaw instanceof Error ? errOrRaw.message : String(errOrRaw);
     const now = Date.now();
-    if (rt.lastProblem && rt.lastProblem.raw === raw && now - rt.lastProblem.at < 2000) {
-      return;
-    }
-    rt.lastProblem = { raw, at: now };
     const human = humanizeError(errOrRaw, deps.i18n.t);
     const message = shown ?? human.message;
+    // The same transport failure can require different advice after a write.
+    if (rt.lastProblem?.raw === raw && rt.lastProblem.message === message && now - rt.lastProblem.at < 2000) {
+      return;
+    }
+    rt.lastProblem = { raw, message, at: now };
     console.warn(`[quire] ${context ?? 'operation'} failed: ${raw}`);
     set((s) => {
       const next = [

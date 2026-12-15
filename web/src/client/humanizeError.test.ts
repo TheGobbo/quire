@@ -508,6 +508,7 @@ describe('humanizeError', () => {
       ['request_timeout', 'errors.requestTimeout'],
       ['wasm_panic', 'errors.engineCrashed'],
       ['wasm_oom', 'errors.outOfMemory'],
+      ['invalid_response', 'errors.invalidResponse'],
       ['network_error', 'errors.serverUnreachable'],
     ];
     for (const [code, key] of cases) {
