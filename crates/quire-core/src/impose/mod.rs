@@ -348,6 +348,74 @@ mod tests {
     }
 
     #[test]
+    fn schematic_previews_reserve_flyleaves_before_distributing_blank_pages() {
+        use ImpositionFormat::{Folio, Octavo, Quarto, Sextodecimo};
+
+        for logical_pages in [None, Some(0)] {
+            let query = ImpositionPreviewQuery {
+                logical_pages,
+                sheet_target: Some(PreviewSheetTarget::InnermostOfLargest),
+                ..Default::default()
+            };
+            for format in [Folio, Quarto, Octavo, Sextodecimo] {
+                for (target, front, back) in [
+                    (1, 1, 0),
+                    (4, 0, 0),
+                    (3, 0, 2),
+                    (1, MAX_FLYLEAVES, MAX_FLYLEAVES),
+                ] {
+                    let spec = ImpositionSpec {
+                        format,
+                        sheets_per_signature: target,
+                        custom_signatures: Some(vec![2, 5]),
+                        front_flyleaves: front,
+                        back_flyleaves: back,
+                        blank_placement: BlankPlacement::AllAtFront,
+                        ..Default::default()
+                    };
+                    let preview = preview_imposition(&spec, &query).unwrap();
+                    let p = preview.plan;
+                    assert_eq!(preview.sheet_index + 1, target);
+                    assert_eq!(p.logical_pages, 0);
+                    assert_eq!(
+                        (p.front_flyleaf_pages, p.back_flyleaf_pages),
+                        (2 * front, 2 * back)
+                    );
+                    assert_eq!(p.padded_pages, 2 * (front + back) + p.blank_pages);
+                    assert_eq!(
+                        (p.leading_blank_pages, p.trailing_blank_pages),
+                        (p.blank_pages, 0)
+                    );
+                    assert_eq!(p.total_sheets, p.sheets_per_sig.iter().sum::<usize>());
+                    assert!(p.sheets_per_sig.iter().all(|&size| size == target));
+                    let capacity = target * format.pages_per_sheet();
+                    assert_eq!(p.padded_pages, p.sheets_per_sig.len() * capacity);
+                    assert_eq!(
+                        p.sheets_per_sig.len(),
+                        (2 * (front + back)).div_ceil(capacity).max(1)
+                    );
+                }
+            }
+            for spec in [
+                ImpositionSpec {
+                    sheets_per_signature: 0,
+                    ..Default::default()
+                },
+                ImpositionSpec {
+                    custom_signatures: Some(vec![0]),
+                    ..Default::default()
+                },
+                ImpositionSpec {
+                    page_range: Some("3-1".into()),
+                    ..Default::default()
+                },
+            ] {
+                assert!(preview_imposition(&spec, &query).is_err());
+            }
+        }
+    }
+
+    #[test]
     fn preview_imposition_matches_fold_layout_and_suggests_source_rotation() {
         // Landscape PDF on portrait A4 Folio cells -> suggests 90° turn.
         let spec = ImpositionSpec {
