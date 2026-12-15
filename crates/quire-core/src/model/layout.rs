@@ -1808,9 +1808,9 @@ impl LayoutSpec {
             .check("font_size_pt", self.font_size_pt, Some(RangeUnit::Pt))?;
         // Leading scales with the font: solid at minimum, four lines' worth at most.
         NumericBound {
-            min: self.font_size_pt,
-            max: self.font_size_pt * 4.0,
-            default: self.font_size_pt,
+            min: self.font_size_pt * b.leading_ratio.min,
+            max: self.font_size_pt * b.leading_ratio.max,
+            default: self.font_size_pt * b.leading_ratio.default,
         }
         .check("leading_pt", self.leading_pt, Some(RangeUnit::Pt))?;
         b.indent_em

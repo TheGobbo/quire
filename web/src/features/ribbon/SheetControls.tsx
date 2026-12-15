@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { matchedSheetPresetId, SHEET_PRESETS } from '@/client/sheetPresets';
+import { inchesFromMm, matchedSheetPresetId, SHEET_PRESETS } from '@/client/sheetPresets';
 import type {
   ImpositionBounds,
   ImpositionFormat,
@@ -11,8 +11,6 @@ import { useI18n } from '@/i18n';
 import { flushFocusedNumberInput, QNumberInput, QSegmentedControl, QSelect, useToolbarContext } from '@/ui';
 import { OrientLandscape, OrientPortrait } from '@/ui/icons';
 import styles from '@/ui/options/options.module.css';
-
-const MM_PER_INCH = 25.4;
 
 type Orientation = 'portrait' | 'landscape';
 
@@ -71,7 +69,7 @@ export function SheetControls({
   const sheetOptions = [
     ...SHEET_PRESETS.map((p) => {
       const { w, h } = oriented(p);
-      const inch = (mm: number) => formatNumber(mm / MM_PER_INCH, 2);
+      const inch = (mm: number) => formatNumber(inchesFromMm(mm), 2);
       const size = p.inches
         ? t('impose.sheetSizeIn', { w: inch(w), h: inch(h) })
         : t('pane.pdfSize', { w: Math.round(w), h: Math.round(h) });
