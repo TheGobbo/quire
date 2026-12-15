@@ -9,6 +9,7 @@ impl FoldLayout {
             packing::at_boundary(plan.sheets_per_sig@, self.pages_per_sheet, sig_index as int, *old(offset)),
         ensures
             packing::at_boundary(plan.sheets_per_sig@, self.pages_per_sheet, sig_index + 1, *final(offset)),
+            sides.obeys_prophetic_iter_laws(), sides.decrease().is_some(),
             paired(*self, direction, *plan, sig_index as int, sides.remaining(), sides.produces()),
     ))]
     pub(super) fn signature_sides<'a>(

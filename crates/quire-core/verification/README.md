@@ -213,16 +213,31 @@ Separate passes keep just their own side. Only the manual and backs-only passes
 can reverse the back stack. The proof preserves repeated inputs and makes no
 assumption that the input already has matched pairs.
 
+## From signatures to the print job
+
+[output.rs](output.rs) checks the [Rust collection loops](../src/impose/fold/output.rs)
+used by `build_sheet_sides` and by the renderer's `sides_for_print`.
+`plan_ready` derives the required counts from the planner. The inner loop
+consumes every face of one signature, including entirely blank sides.
+`joined` proves that each signature occupies its own contiguous slice,
+with two sides per sheet. A reprint starts at the beginning of its output
+vector and keeps the original book offset for every cell.
+
+The renderer orders passes once across the selected signatures.
+`emitted` traces any side in that ordered vector back to its signature.
+[`rendered_cell`](reading.rs) then checks source and preview agreement for
+every surviving cell, including reversed backs, repeated pages and blanks.
+
 ## Proof boundaries
 
 Outside the bounds established above, callers must supply representable
 sizes and consistent inputs. The Rust suite checks page-range string parsing,
 the [callers](../src/impose/plan.rs) passing the expanded indices to
-`plan_pages`, and the outer
-[`planned_sides`](../src/impose/fold.rs) iterator joining signatures in order.
-It also checks the source forms painted into exported PDFs. Those calls,
-allocation failures, physical dimensions, rendered ink, PDF serialization
-and the printer's duplex settings remain outside the proofs.
+`plan_pages`, the lazy [preflight traversal](../src/impose/fold.rs) and
+the [renderer](../src/impose/render.rs) using the ordered sides to paint
+source forms into exported PDFs. Those calls, allocation failures, physical
+dimensions, rendered ink, PDF serialization and the printer's duplex
+settings remain outside the proofs.
 
 ## How to change a format
 
@@ -238,4 +253,5 @@ cargo test -p quire-core --lib --test suite -- impose::tests imposition_and_cali
 The Rust suite exercises the public planner and an independent fold simulation
 for both binding directions, every supported signature depth, and additional
 jobs with blanks and flyleaves. It compares each signature reprint with the
-corresponding sides in full output and checks the preview's source pages.
+corresponding sides in full output for every duplex mode and both back-stack
+settings. It also checks the preview's source pages.

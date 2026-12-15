@@ -241,6 +241,7 @@ mod tests {
 
     #[test]
     fn signature_reprints_match_every_side_and_source_page_of_the_full_job() {
+        use DuplexMode::{BacksOnly, Duplex, FrontsOnly, ManualDuplex};
         use ImpositionFormat::{Folio, Octavo, Quarto, Sextodecimo};
 
         for format in [Folio, Quarto, Octavo, Sextodecimo] {
@@ -256,16 +257,34 @@ mod tests {
                     front_flyleaves: 1,
                     back_flyleaves: 1,
                     blank_placement: BlankPlacement::Split,
-                    custom_signatures: Some(vec![1, 3, 2, 1]),
+                    // Oversized at both ends to include entirely blank signatures.
+                    custom_signatures: Some(vec![1, 1, 3, 2, 1, 1]),
                     ..Default::default()
                 };
                 let plan = plan_signatures_for_document(total, &spec);
                 let full = build_sheet_sides(&plan, format, page_direction);
-                for chosen in 0..=plan.sheets_per_sig.len() + 1 {
-                    let reprint: Vec<_> =
-                        fold::planned_sides(&plan, format, page_direction, Some(chosen)).collect();
-                    let expected = full.iter().filter(|side| side.sig_index + 1 == chosen);
-                    assert!(reprint.iter().eq(expected));
+                let inspected: Vec<_> =
+                    fold::preflight_sides(&plan, format, page_direction).collect();
+                assert_eq!(inspected, full);
+                for mode in [Duplex, ManualDuplex, FrontsOnly, BacksOnly] {
+                    for reverse in [false, true] {
+                        let pass = ImpositionSpec {
+                            duplex_mode: mode,
+                            reverse_manual_backs: reverse,
+                            ..spec.clone()
+                        };
+                        let output = order_sides_for_output(full.clone(), mode, reverse, None);
+                        assert_eq!(fold::sides_for_print(&plan, &pass, None), output);
+                        for chosen in 0..=plan.sheets_per_sig.len() + 1 {
+                            let reprint = fold::sides_for_print(&plan, &pass, Some(chosen));
+                            let expected =
+                                output.iter().filter(|side| side.sig_index + 1 == chosen);
+                            assert!(
+                                reprint.iter().eq(expected),
+                                "{format:?}, {page_direction:?}, {mode:?}, reverse {reverse}, signature {chosen}"
+                            );
+                        }
+                    }
                 }
                 for side in full {
                     let preview = preview_imposition(

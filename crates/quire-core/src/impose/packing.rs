@@ -313,7 +313,7 @@ fn finish_plan(
     requires offset(sizes@, pps, sizes.len() as int) <= usize::MAX,
     ensures signature_range(sizes@, pps, chosen, window.0.start, window.0.end, window.1),
 ))]
-pub(super) fn signature_window(
+pub(crate) fn signature_window(
     sizes: &[usize],
     pps: usize,
     chosen: Option<usize>,
