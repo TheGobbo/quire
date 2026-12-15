@@ -10,10 +10,10 @@ use std::time::SystemTime;
 use quire_core::library_rules::is_safe_path_segment;
 use quire_core::typeset::{ActiveFontRef, FontQuarantineState, QuarantinedFontEntry};
 
-use crate::host::{HostOpError, atomic_write};
+use crate::host::{HostOpError, atomic_write, lock_store};
 
 /// Upper bound on persisted `font-quarantine.json` bytes read at startup.
-const MAX_QUARANTINE_FILE_BYTES: usize = 1024 * 1024;
+pub(super) const MAX_QUARANTINE_FILE_BYTES: usize = 1024 * 1024;
 
 static OWNER_INSTANCE_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -41,10 +41,6 @@ fn read_file_stamp(path: &Path) -> Option<FileStamp> {
 struct QuarantineRuntime {
     state: FontQuarantineState,
     last_file_stamp: Option<FileStamp>,
-    /// Quarantined digest set last applied into this process's `font_rev`. Compared against the
-    /// live on-disk set so sibling CLI/MCP processes modifying `font-quarantine.json` trigger an
-    /// immediate `font_rev` bump in running `quire serve` sessions.
-    applied_quarantined_digests: HashSet<String>,
     next_token: u64,
     active_compiles: BTreeMap<u64, Vec<ActiveFontRef>>,
     /// Exclusive OS file lock held for the lifetime of this instance once it starts a guarded
@@ -64,7 +60,6 @@ struct QuarantineRuntime {
 /// each other's Re-enable/Remove updates.
 pub(super) struct FontQuarantineStore {
     path: PathBuf,
-    lock_path: PathBuf,
     owner_id: String,
     owner_lock_path: PathBuf,
     inner: Mutex<QuarantineRuntime>,
@@ -84,13 +79,12 @@ impl FontQuarantineStore {
         let seq = OWNER_INSTANCE_SEQ.fetch_add(1, Ordering::Relaxed);
         let owner_id = format!("p{}-{seq}", std::process::id());
         let parent = path.parent().unwrap_or_else(|| Path::new("."));
-        let lock_path = parent.join(".font-quarantine.lock");
         let owner_lock_path = parent.join(format!(".font-quarantine-owner-{owner_id}.lock"));
 
         let state = if path.exists() || parent.exists() {
             // Single unified lock order everywhere: in-process mutex (none during open) ->
             // `.font-quarantine.lock` -> owner lock files and `font-quarantine.json`.
-            let _file_lock = acquire_state_lock(&lock_path);
+            let _file_lock = acquire_state_lock(&path);
             let loaded = if path.exists() {
                 let mut loaded = load_state_from_disk(&path);
                 let live_owners = detect_live_owners(parent, &loaded);
@@ -119,16 +113,13 @@ impl FontQuarantineStore {
         };
 
         let last_file_stamp = read_file_stamp(&path);
-        let applied_quarantined_digests = state.quarantined_digests();
         Self {
             path,
-            lock_path,
             owner_id,
             owner_lock_path,
             inner: Mutex::new(QuarantineRuntime {
                 state,
                 last_file_stamp,
-                applied_quarantined_digests,
                 next_token: 1,
                 active_compiles: BTreeMap::new(),
                 owner_lock: None,
@@ -155,22 +146,8 @@ impl FontQuarantineStore {
         rt.last_file_stamp = stamp;
     }
 
-    /// Checks whether a sibling process changed the on-disk quarantined digest set since this
-    /// process last synchronized its `font_rev`. Fast path is a single `lstat` when unchanged.
-    pub(super) fn sync_if_disk_changed(&self) -> Vec<String> {
-        let current_stamp = read_file_stamp(&self.path);
-        let mut rt = self.lock();
-        if current_stamp != rt.last_file_stamp {
-            let _file_lock = acquire_state_lock(&self.lock_path);
-            self.refresh_locked(&mut rt);
-        }
-        let live_digests = rt.state.quarantined_digests();
-        let changes = live_digests
-            .symmetric_difference(&rt.applied_quarantined_digests)
-            .cloned()
-            .collect();
-        rt.applied_quarantined_digests = live_digests;
-        changes
+    pub(super) fn disk_changed(&self) -> bool {
+        read_file_stamp(&self.path) != self.lock().last_file_stamp
     }
 
     fn ensure_owner_lock(&self, rt: &mut QuarantineRuntime) {
@@ -199,8 +176,8 @@ impl FontQuarantineStore {
 
     pub(super) fn list_quarantined(&self) -> Vec<QuarantinedFontEntry> {
         let mut rt = self.lock();
-        if self.path.exists() {
-            let _file_lock = acquire_state_lock(&self.lock_path);
+        if rt.last_file_stamp.is_some() || self.path.exists() {
+            let _file_lock = acquire_state_lock(&self.path);
             self.refresh_locked(&mut rt);
         }
         rt.state.quarantined.clone()
@@ -208,20 +185,29 @@ impl FontQuarantineStore {
 
     pub(super) fn quarantined_digests(&self) -> HashSet<String> {
         let mut rt = self.lock();
-        if self.path.exists() {
-            let _file_lock = acquire_state_lock(&self.lock_path);
+        if rt.last_file_stamp.is_some() || self.path.exists() {
+            let _file_lock = acquire_state_lock(&self.path);
             self.refresh_locked(&mut rt);
         }
         rt.state.quarantined_digests()
     }
 
-    pub(super) fn find_quarantined(&self, digest_or_name: &str) -> Option<QuarantinedFontEntry> {
+    /// Library edits hold the asset lock. A compile may have changed the
+    /// in-flight owners since validation, so replace only the reviewed entries.
+    pub(super) fn replace_quarantined(
+        &self,
+        entries: &[QuarantinedFontEntry],
+    ) -> Result<(), HostOpError> {
         let mut rt = self.lock();
-        if self.path.exists() {
-            let _file_lock = acquire_state_lock(&self.lock_path);
-            self.refresh_locked(&mut rt);
-        }
-        rt.state.find_quarantined(digest_or_name).cloned()
+        let _file_lock = acquire_state_lock(&self.path)
+            .ok_or_else(|| HostOpError::io("lock font quarantine"))?;
+        self.refresh_locked(&mut rt);
+        let mut state = rt.state.clone();
+        state.quarantined = entries.to_vec();
+        save_state_to_disk(&self.path, &state)?;
+        rt.state = state;
+        rt.last_file_stamp = read_file_stamp(&self.path);
+        Ok(())
     }
 
     pub(super) fn begin_compile(&self, active_fonts: Vec<ActiveFontRef>) -> Option<u64> {
@@ -239,7 +225,7 @@ impl FontQuarantineStore {
 
         // Acquire `.font-quarantine.lock` BEFORE creating/locking the owner lock file so no
         // sibling startup sweep can unlink this owner lock between open and `try_lock`.
-        let _file_lock = acquire_state_lock(&self.lock_path);
+        let _file_lock = acquire_state_lock(&self.path);
         self.ensure_owner_lock(&mut rt);
         self.refresh_locked(&mut rt);
         rt.state.set_owner_in_flight(&self.owner_id, owner_refs);
@@ -256,7 +242,7 @@ impl FontQuarantineStore {
         };
         let remaining_refs = union_active_refs(&rt.active_compiles);
 
-        let _file_lock = acquire_state_lock(&self.lock_path);
+        let _file_lock = acquire_state_lock(&self.path);
         self.refresh_locked(&mut rt);
         let promoted = if panicking {
             rt.state.promote_refs(&refs)
@@ -270,42 +256,7 @@ impl FontQuarantineStore {
         }
         let _ = save_state_to_disk(&self.path, &rt.state);
         rt.last_file_stamp = read_file_stamp(&self.path);
-        if !promoted.is_empty() {
-            rt.applied_quarantined_digests = rt.state.quarantined_digests();
-        }
         promoted
-    }
-
-    pub(super) fn reenable(
-        &self,
-        digest_or_name: &str,
-    ) -> Result<Option<QuarantinedFontEntry>, HostOpError> {
-        let mut rt = self.lock();
-        let _file_lock = acquire_state_lock(&self.lock_path);
-        self.refresh_locked(&mut rt);
-        let removed = rt.state.reenable(digest_or_name);
-        if removed.is_some() {
-            save_state_to_disk(&self.path, &rt.state)?;
-            rt.last_file_stamp = read_file_stamp(&self.path);
-            rt.applied_quarantined_digests = rt.state.quarantined_digests();
-        }
-        Ok(removed)
-    }
-
-    pub(super) fn remove_matching(
-        &self,
-        digest_or_name: &str,
-    ) -> Result<Vec<QuarantinedFontEntry>, HostOpError> {
-        let mut rt = self.lock();
-        let _file_lock = acquire_state_lock(&self.lock_path);
-        self.refresh_locked(&mut rt);
-        let removed = rt.state.remove_matching(digest_or_name);
-        if !removed.is_empty() {
-            save_state_to_disk(&self.path, &rt.state)?;
-            rt.last_file_stamp = read_file_stamp(&self.path);
-            rt.applied_quarantined_digests = rt.state.quarantined_digests();
-        }
-        Ok(removed)
     }
 
     /// Clears this host instance's in-flight sentinel on deliberate shutdown (Ctrl-C, SIGTERM,
@@ -316,7 +267,7 @@ impl FontQuarantineStore {
         let had_active = !rt.active_compiles.is_empty();
         rt.active_compiles.clear();
         if had_active || self.path.exists() || rt.owner_lock.is_some() {
-            let _file_lock = acquire_state_lock(&self.lock_path);
+            let _file_lock = acquire_state_lock(&self.path);
             if had_active || self.path.exists() {
                 self.refresh_locked(&mut rt);
                 if rt.state.clear_owner_in_flight(&self.owner_id) {
@@ -414,24 +365,8 @@ fn sweep_unlocked_owner_lock_files(parent: &Path, own_lock_path: &Path) {
     }
 }
 
-fn acquire_state_lock(lock_path: &Path) -> Option<File> {
-    if let Some(parent) = lock_path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    if let Ok(meta) = fs::symlink_metadata(lock_path)
-        && !meta.file_type().is_file()
-    {
-        return None;
-    }
-    let file = OpenOptions::new()
-        .create(true)
-        .read(true)
-        .write(true)
-        .truncate(false)
-        .open(lock_path)
-        .ok()?;
-    file.lock().ok()?;
-    Some(file)
+fn acquire_state_lock(path: &Path) -> Option<File> {
+    lock_store(path.parent()?, "font-quarantine", File::lock).ok()
 }
 
 fn load_state_from_disk(path: &Path) -> FontQuarantineState {

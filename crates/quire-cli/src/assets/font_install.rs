@@ -43,7 +43,9 @@ impl AssetLibrary {
         expected_revision: Option<&str>,
         stage: impl FnMut(&Path, &[u8]) -> Result<PendingFile, HostOpError>,
     ) -> Result<InstalledFontsReport, HostOpError> {
-        let quarantined = self.quarantine.quarantined_digests();
+        let (mut st, _lock) = self.locked_state()?;
+        let mut quarantine = st.quarantine();
+        let quarantined = quarantine.quarantined_digests();
         let mut admission_records = Vec::new();
         let mut faces_added = 0usize;
         for font in &extracted.fonts {
@@ -54,7 +56,6 @@ impl AssetLibrary {
             }
         }
 
-        let mut st = self.write_state();
         let dir = self.root.join("fonts");
         let mut stored_names = Vec::new();
         let mut existing_paths = Vec::with_capacity(extracted.fonts.len());
@@ -114,34 +115,47 @@ impl AssetLibrary {
         .map_err(HostOpError::from_session)?;
 
         let additions = &files[retained..];
-        publish_fonts(&dir, additions, existing_paths, stage)
-            .inspect_err(|_| self.invalidate_font_meta_cache())?;
+        st.check_fonts(
+            expected_revision,
+            replaced_digests.iter().map(String::as_str),
+        )?;
         for digest in replaced_digests {
-            if let Ok(removed) = self.quarantine.remove_matching(&digest) {
-                for entry in removed {
-                    stored_names.extend([entry.name, entry.digest]);
-                }
+            for entry in quarantine.remove_matching(&digest) {
+                stored_names.extend([entry.name, entry.digest]);
             }
         }
         let filenames: Vec<_> = additions.iter().map(|(name, _)| name.clone()).collect();
+        let update_quarantine = quarantine.quarantined != st.quarantined;
+        if update_quarantine {
+            st.check_fonts(expected_revision, stored_names.iter().map(String::as_str))?;
+        }
+        let mut next = st.clone();
+        next.quarantined = quarantine.quarantined;
+        let font_rev = next
+            .fonts
+            .record(filenames.iter().chain(&stored_names).map(String::as_str));
+        self.publish(&mut st, next, |after| {
+            publish_fonts(&dir, additions, existing_paths, stage, || {
+                if update_quarantine {
+                    self.quarantine.replace_quarantined(&after.quarantined)?;
+                }
+                Ok(())
+            })
+        })
+        .inspect_err(|_| self.invalidate_font_meta_cache())?;
         let saved_paths = filenames
             .iter()
             .map(|name| dir.join(name).display().to_string())
             .collect();
         if reload {
-            self.replace_session_fonts(session, files, self.quarantine.quarantined_digests());
+            self.replace_session_fonts(session, files, st.quarantine().quarantined_digests());
         } else {
-            let quarantined = self.quarantine.quarantined_digests();
             for (name, bytes) in files {
                 if !quarantined.contains(&font_bytes_digest(&bytes)) {
                     let _ = session.add_user_font_bytes(name, bytes);
                 }
             }
         }
-        let font_rev = self.publish_font_revision(
-            &mut st,
-            filenames.iter().chain(&stored_names).map(String::as_str),
-        );
         Ok(InstalledFontsReport {
             filenames,
             saved_paths,
@@ -179,7 +193,8 @@ fn publish_fonts(
     prepared: &[(String, Vec<u8>)],
     existing_paths: Vec<Option<PathBuf>>,
     mut stage: impl FnMut(&Path, &[u8]) -> Result<PendingFile, HostOpError>,
-) -> Result<(), HostOpError> {
+    finish: impl FnOnce() -> Result<(), HostOpError>,
+) -> Result<(), PublishFailure> {
     enum Undo {
         Remove(PathBuf),
         Restore(PendingFile),
@@ -219,7 +234,7 @@ fn publish_fonts(
                 .map_err(|e| HostOpError::io(format!("remove superseded font: {e}")))?;
             applied.push(Undo::Restore(backup));
         }
-        Ok(())
+        finish()
     })();
     result.map_err(|error| {
         let mut failure = None;
@@ -234,8 +249,10 @@ fn publish_fonts(
             }
         }
         match failure {
-            Some(err) => HostOpError::io(format!("{error}. Font rollback failed: {err}")),
-            None => error,
+            Some(err) => PublishFailure::Rollback(HostOpError::io(format!(
+                "{error}. Font rollback failed: {err}"
+            ))),
+            None => error.into(),
         }
     })
 }

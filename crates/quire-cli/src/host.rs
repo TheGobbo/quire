@@ -194,6 +194,33 @@ pub(crate) fn is_regular_non_symlink_file(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
+/// A fresh handle to a stable file coordinates independent serve and stdio
+/// processes across replacement or deletion of the files being protected.
+pub(crate) fn lock_store(
+    root: &Path,
+    name: &str,
+    acquire: fn(&File) -> std::io::Result<()>,
+) -> Result<File, HostOpError> {
+    let path = root.join(format!(".{name}.lock"));
+    let lock_error = |e| HostOpError::io(format!("lock {name}: {e}"));
+    fs::create_dir_all(root).map_err(lock_error)?;
+    if let Ok(meta) = fs::symlink_metadata(&path)
+        && !meta.file_type().is_file()
+    {
+        return Err(HostOpError::io(format!("invalid {name} lock file")));
+    }
+    let file = File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .or_else(|_| File::open(&path))
+        .map_err(lock_error)?;
+    acquire(&file).map_err(lock_error)?;
+    Ok(file)
+}
+
 /// A complete sibling file ready for a single rename. Preparing the larger files
 /// first keeps failed allocations from replacing any published book.
 pub(crate) struct PendingFile {

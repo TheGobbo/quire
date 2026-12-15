@@ -717,6 +717,7 @@ fn failed_font_zip_staging_or_rename_preserves_library_and_session() {
                 assert_eq!(fs::read(dir.join(name)).unwrap(), regular);
             }
             let after = lib.list();
+            assert_eq!(after.library_revision, before.library_revision);
             assert_eq!(after.fonts, before.fonts);
             assert_eq!(after.font_digests, before.font_digests);
             assert_eq!(lib.font_revision(), rev);
@@ -1447,7 +1448,7 @@ fn cross_process_quarantine_changes_bump_live_font_rev_and_skip_parsing_quaranti
     live_server
         .install_font_bytes(&mut live_session, "SharedFace.ttf", regular.to_vec(), false)
         .unwrap();
-    let rev_installed = live_server.sync_quarantine_from_disk();
+    let rev_installed = live_server.sync_from_disk();
     assert!(rev_installed > rev0);
     assert!(
         !live_session.font_families().is_empty(),
@@ -1463,7 +1464,7 @@ fn cross_process_quarantine_changes_bump_live_font_rev_and_skip_parsing_quaranti
     assert!(panic_res.is_err());
 
     // Live server detects the on-disk quarantine change immediately and bumps font_rev.
-    let rev_quarantined = live_server.sync_quarantine_from_disk();
+    let rev_quarantined = live_server.sync_from_disk();
     assert!(
         rev_quarantined > rev_installed,
         "live server must bump font_rev after sibling quarantine"
@@ -1490,7 +1491,27 @@ fn cross_process_quarantine_changes_bump_live_font_rev_and_skip_parsing_quaranti
         .reenable_quarantined_font(&mut sibling_session, "SharedFace.ttf", None)
         .unwrap();
     assert!(reenabled);
-    let rev_reenabled = live_server.sync_quarantine_from_disk();
+    for key in [
+        "SharedFace.ttf",
+        listed_quarantined.font_digests["SharedFace.ttf"].as_str(),
+    ] {
+        let reviewed = Some(listed_quarantined.library_revision.as_str());
+        assert_eq!(
+            live_server.reenable_quarantined_font(&mut live_session, key, reviewed),
+            Err(HostOpError::AssetLibraryChanged)
+        );
+        assert_eq!(
+            live_server.remove_asset(
+                &mut live_session,
+                &mut HashSet::new(),
+                "fonts",
+                key,
+                reviewed
+            ),
+            Err(HostOpError::AssetLibraryChanged)
+        );
+    }
+    let rev_reenabled = live_server.sync_from_disk();
     assert!(
         rev_reenabled > rev_quarantined,
         "live server must bump font_rev after sibling re-enable"
@@ -1536,4 +1557,134 @@ fn cross_process_quarantine_changes_bump_live_font_rev_and_skip_parsing_quaranti
     );
 
     let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn independent_libraries_choose_one_writer_per_name_and_preserve_disjoint_edits() {
+    let root = std::env::temp_dir().join(format!("quire-asset-race-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let open = || AssetLibrary::with_system_fonts(root.clone(), Arc::new(FontRegistry::new()));
+    let hosts = [open(), open()];
+    let svg = |id: &str| {
+        format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><text>{id}</text></svg>"#
+        )
+        .into_bytes()
+    };
+    fn write(
+        lib: &AssetLibrary,
+        id: &str,
+        bytes: Vec<u8>,
+        token: &str,
+    ) -> Result<(String, u64), HostOpError> {
+        lib.install_craft_asset_bytes(
+            &mut QuireSession::new(),
+            &mut HashSet::new(),
+            "ornaments",
+            id,
+            "art.svg",
+            bytes,
+            true,
+            Some(token),
+        )
+    }
+    for turn in 0..4 {
+        let barrier = std::sync::Barrier::new(2);
+        let outcomes = std::thread::scope(|scope| {
+            let barrier = &barrier;
+            let writes = [(&hosts[0], "Rose"), (&hosts[1], "rose")].map(|(lib, id)| {
+                scope.spawn(move || {
+                    let listed = lib.list().library_revision;
+                    let bytes = svg(&format!("{turn}-{id}"));
+                    barrier.wait();
+                    let result = write(lib, id, bytes.clone(), &listed);
+                    (bytes, result)
+                })
+            });
+            writes.map(|writer| writer.join().unwrap())
+        });
+        let winners: Vec<_> = outcomes
+            .iter()
+            .filter(|(_, result)| result.is_ok())
+            .collect();
+        assert_eq!(winners.len(), 1);
+        assert!(
+            outcomes
+                .iter()
+                .any(|(_, result)| *result == Err(HostOpError::AssetLibraryChanged))
+        );
+        assert_eq!(
+            hosts[0].read_craft_asset(None, "rose").unwrap().1,
+            winners[0].0
+        );
+    }
+    let observed = hosts[0].list().library_revision;
+    let prior = hosts[0].read_craft_asset(None, "rose").unwrap().1;
+    hosts[1]
+        .remove_asset(
+            &mut QuireSession::new(),
+            &mut HashSet::new(),
+            "ornaments",
+            "rose",
+            None,
+        )
+        .unwrap();
+    write(&hosts[1], "Rose", prior, &hosts[1].list().library_revision).unwrap();
+    assert_eq!(
+        write(&hosts[0], "rose", svg("again"), &observed),
+        Err(HostOpError::AssetLibraryChanged)
+    );
+    write(&hosts[0], "iris", svg("other"), &observed).unwrap();
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn an_incomplete_font_rollback_keeps_peer_tokens_invalid() {
+    let root = std::env::temp_dir().join(format!("quire-asset-rollback-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let original = BUNDLED_LIBERATION_SERIF[0];
+    let replacement = BUNDLED_LIBERATION_SERIF[2];
+    let first = AssetLibrary::with_system_fonts(root.clone(), Arc::new(FontRegistry::new()));
+    let other = AssetLibrary::with_system_fonts(root.clone(), Arc::new(FontRegistry::new()));
+    let mut session = QuireSession::new();
+    first
+        .install_font_bytes(&mut session, "A.ttf", original.to_vec(), false)
+        .unwrap();
+    let observed = other.list().library_revision;
+    let dir = root.join("fonts");
+    let zip = build_stored_zip(&[("A.ttf", replacement), ("B.ttf", replacement)]);
+    let error = first
+        .install_fonts(
+            &mut session,
+            extract_font_upload_zip(&zip).unwrap(),
+            true,
+            None,
+            |dst, bytes| {
+                if dst.ends_with("B.ttf") {
+                    // Lose the staged backup of A, then force the second rename to fail.
+                    for file in fs::read_dir(&dir).unwrap() {
+                        let path = file.unwrap().path();
+                        if is_dotfile(&path) && fs::read(&path).unwrap() == original {
+                            fs::remove_file(path).unwrap();
+                        }
+                    }
+                    return PendingFile::write(&dir, bytes);
+                }
+                PendingFile::write(dst, bytes)
+            },
+        )
+        .unwrap_err();
+    assert!(error.contains("rollback failed"));
+    assert_eq!(fs::read(dir.join("A.ttf")).unwrap(), replacement);
+    assert_eq!(
+        other.remove_asset(
+            &mut QuireSession::new(),
+            &mut HashSet::new(),
+            "fonts",
+            "A.ttf",
+            Some(&observed)
+        ),
+        Err(HostOpError::AssetLibraryChanged)
+    );
+    let _ = fs::remove_dir_all(root);
 }
