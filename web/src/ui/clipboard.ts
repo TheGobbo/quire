@@ -9,6 +9,7 @@ export async function copyTextToClipboard(text: string): Promise<boolean> {
     }
   }
   if (typeof document === 'undefined' || !document.body) return false;
+  const focused = document.activeElement;
   const ta = document.createElement('textarea');
   ta.value = text;
   ta.setAttribute('readonly', '');
@@ -24,5 +25,8 @@ export async function copyTextToClipboard(text: string): Promise<boolean> {
     return false;
   } finally {
     ta.remove();
+    if (document.activeElement === document.body && focused instanceof HTMLElement && focused.isConnected) {
+      focused.focus({ preventScroll: true });
+    }
   }
 }
