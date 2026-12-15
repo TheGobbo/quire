@@ -21,7 +21,7 @@ import {
   canSplitHereAtLeaf,
   edgeMoveAtLeaf,
   excludeBookFromDraft,
-  mergeBookIntoPrev,
+  shownBookSubtitle,
   splitAtLeaf,
   toggleLeafPrint,
 } from './splitsModel';
@@ -172,8 +172,8 @@ export function SplitsList({ editor }: { editor: SplitsEditor }) {
             const bookNum = b + 1;
             const collapsed = collapsedBooks.has(b);
             const badgeText = t('pane.volBadge', { id: bookNum });
-            const shownTitle = vol?.title || book.title || t('structure.untitledVolume');
-            const shownSub = vol?.subtitle ?? book.subtitle;
+            const shownTitle = book.title || t('structure.untitledVolume');
+            const shownSub = shownBookSubtitle(book, vol);
             const showSub = Boolean(shownSub && shownSub !== badgeText);
             const isEditingThis = editing?.bookIdx === b;
             const bookWarns = vol?.structured_warnings ?? [];
@@ -193,6 +193,7 @@ export function SplitsList({ editor }: { editor: SplitsEditor }) {
                   editor.setLinked(b, null);
                 }}
                 onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing || e.repeat) return;
                   if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === 'F2')) {
                     e.preventDefault();
                     editor.startEditing(b);
@@ -216,15 +217,13 @@ export function SplitsList({ editor }: { editor: SplitsEditor }) {
                   <div
                     className={styles.editInlineRow}
                     onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        commitEditing();
-                      } else if (e.key === 'Escape') {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        editor.cancelEditing();
-                      }
+                      if (e.key !== 'Enter' && e.key !== 'Escape') return;
+                      e.stopPropagation();
+                      if (e.nativeEvent.isComposing || e.repeat) return;
+                      e.preventDefault();
+                      e.currentTarget.closest<HTMLElement>('[role="row"]')?.focus({ preventScroll: true });
+                      if (e.key === 'Enter') commitEditing();
+                      else editor.cancelEditing();
                     }}
                   >
                     <input
@@ -334,7 +333,7 @@ export function SplitsList({ editor }: { editor: SplitsEditor }) {
                           title={t('structure.splitMerge', { prev: b })}
                           held={applying}
                           testId={`split-merge-${bookNum}`}
-                          onClick={() => editor.editFromHeader(b, (base) => mergeBookIntoPrev(base, b))}
+                          onClick={() => editor.mergeBook(b)}
                         />
                       )}
                     </span>

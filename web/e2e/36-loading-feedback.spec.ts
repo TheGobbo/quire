@@ -1,6 +1,6 @@
-import type { Page } from '@playwright/test';
-import { buildSampleEpub } from './fixtures';
-import { importEpubFromWelcome, openStudio, waitForDraftSaved } from './helpers';
+import type { Locator, Page } from '@playwright/test';
+import { buildSampleEpub, buildZip, extractZipEntries } from './fixtures';
+import { importEpubFromWelcome, openStudio, readDownloadBuffer, waitForDraftSaved } from './helpers';
 import { expect, test } from './test';
 
 type Gate = Window & { releaseCommands?: () => void };
@@ -106,6 +106,118 @@ test('Include all uses the current exclusions while the split preview is pending
   await expect(apply).toBeDisabled();
 });
 
+test('editing a book again while its preview is pending keeps the latest title and subtitle', async ({ page }) => {
+  const id = (name: string) => page.getByTestId(name);
+  await id('ribbon-tab-structure').click();
+  await id('ribbon-split-books').click();
+  await id('split-here-4').click();
+  const apply = id('confirm-split-books');
+  const row = id('split-book-1');
+  const field = (name: string) => row.getByRole('textbox', { name, exact: true });
+  const title = field('Book title');
+  await expect(apply).toBeEnabled();
+  await id('split-rename-1').click();
+  await title.fill('Revised title');
+  for (const stroke of [
+    { key: 'Enter', isComposing: true },
+    { key: 'Escape', isComposing: true },
+    { key: 'Enter', repeat: true },
+  ]) {
+    await title.dispatchEvent('keydown', stroke);
+    await expect(title).toBeFocused();
+    await expect(title).toHaveValue('Revised title');
+  }
+  await field('Subtitle').fill('Opening');
+  const release = await holdCommands(page, 'split');
+  try {
+    await title.press('Enter');
+    await expect(apply).toBeDisabled();
+    await expect(row).toBeFocused();
+    await expect(row).toContainText('Revised title');
+    await expect(row).toContainText('Opening');
+    await page.keyboard.press('F2');
+    await expect(title).toHaveValue('Revised title');
+    await expect(field('Subtitle')).toHaveValue('Opening');
+    await field('Author line').fill('B. Leblanc');
+  } finally {
+    await release();
+  }
+  await apply.click();
+  await expect(id('split-books-dialog')).toBeHidden();
+  await id('ribbon-split-books').click();
+  await id('split-rename-1').click();
+  await expect(title).toHaveValue('Revised title');
+  await expect(field('Subtitle')).toHaveValue('Opening');
+  await expect(field('Author line')).toHaveValue('B. Leblanc');
+  await title.press('Escape');
+  await expect(row).toBeFocused();
+});
+
+test('a missing book title stays empty until the binder corrects it and retries the preview', async ({ page }) => {
+  const id = (name: string) => page.getByTestId(name);
+  await waitForDraftSaved(page, 'Folio study');
+  await id('ribbon-tab-file').click();
+  const [backup] = await Promise.all([page.waitForEvent('download'), id('ribbon-export-archive').click()]);
+  const entries = extractZipEntries(await readDownloadBuffer(backup));
+  const manifest = entries.find((entry) => entry.name === 'project.json')!;
+  const project = JSON.parse(manifest.data.toString());
+  project.work.metadata.title = '';
+  project.volumes[0].title = '';
+  manifest.data = Buffer.from(JSON.stringify(project));
+  await id('ribbon-close-book').click();
+  await id('input-import-file').setInputFiles({ name: 'missing.quire', mimeType: 'application/zip', buffer: buildZip(entries) });
+  await id('ribbon-tab-structure').click();
+  await id('ribbon-split-books').click();
+  await expect(id('splits-preview-error')).toBeVisible();
+  await id('split-rename-1').click();
+  const title = id('split-book-1').getByRole('textbox', { name: 'Book title' });
+  await expect(title).toHaveValue('');
+  const apply = id('confirm-split-books');
+  await expect(apply).toBeDisabled();
+  await title.fill('Restored title');
+  await apply.click();
+  await expect(apply).toHaveText('Apply');
+  await apply.click();
+  await expect(id('split-books-dialog')).toBeHidden();
+  await id('ribbon-split-books').click();
+  await expect(id('split-book-1')).toContainText('Restored title');
+});
+
+test('merging by handle keeps an open rename with its original book', async ({ page }) => {
+  const id = (name: string) => page.getByTestId(name);
+  await id('ribbon-tab-structure').click();
+  await id('ribbon-split-books').click();
+  for (const chapter of [3, 5, 7]) await id(`split-here-${chapter}`).click();
+  const rename = async (book: number, name: string) => {
+    await id(`split-rename-${book}`).click();
+    await id(`split-book-${book}`).getByRole('textbox', { name: 'Book title' }).fill(name);
+  };
+  const merge = async (key: string) => {
+    await id('split-handle-2').press(key);
+    await expect(id('split-book-1')).toBeFocused();
+  };
+  await rename(4, 'Final folio');
+  await merge('Delete');
+  await expect(id('split-book-3')).toContainText('Final folio');
+  // The earlier book keeps its name. The removed book cannot rename the following one.
+  await rename(2, 'Removed folio');
+  await merge('Backspace');
+  await expect(id('split-book-1')).toContainText('Folio study');
+  await expect(id('split-book-2')).toContainText('Final folio');
+  await id('confirm-split-books').click();
+  await expect(id('split-books-dialog')).toBeHidden();
+  await id('ribbon-split-books').click();
+  await expect(id('split-book-2')).toContainText('Final folio');
+});
+
+async function expectDraftLocked(dialog: Locator) {
+  const fields = dialog.locator(
+    'input:not([type="hidden"]), textarea, select, [contenteditable]:not([contenteditable="false"])',
+  );
+  for (const field of await fields.all()) await expect(field).not.toBeEditable();
+  for (const slider of await dialog.getByRole('slider').all()) await expect(slider).toBeDisabled();
+}
+
 for (const [action, dialogId, fieldId, submitId] of [
   ['preset', 'preset-dialog', 'preset-export-name', 'preset-export-submit'],
   ['combine', 'combine-import-dialog', 'combine-title-input', 'combine-submit'],
@@ -129,6 +241,8 @@ for (const [action, dialogId, fieldId, submitId] of [
       await id('ribbon-tab-structure').click();
       await id('ribbon-split-books').click();
       await id('split-toggle-2').click();
+      await id('split-here-4').click();
+      await expect(id('split-handle-2')).toBeEnabled();
     }
     const dialog = id(dialogId);
     const field = id(fieldId);
@@ -141,6 +255,18 @@ for (const [action, dialogId, fieldId, submitId] of [
     try {
       await id(submitId).click();
       await expect(field).not.toBeEditable();
+      if (action === 'partition') {
+        const row = id('split-book-1');
+        await expect(id('split-rename-1')).toBeDisabled();
+        await row.getByText('Folio study', { exact: true }).dblclick();
+        for (const key of ['F2', 'Enter']) {
+          await row.press(key);
+          await expect(row.getByRole('textbox')).toHaveCount(0);
+        }
+        await expect(id('split-segment-1')).toHaveCSS('cursor', 'not-allowed');
+        await expect(id('split-handle-2')).toBeDisabled();
+      }
+      await expectDraftLocked(dialog);
       if (chooser) {
         await chooser.setFiles({ name: 'Late.md', mimeType: 'text/markdown', buffer: Buffer.from('# Late') });
         await expect(dialog).not.toContainText('Late.md');
@@ -168,7 +294,10 @@ for (const action of ['rename-node', 'group-nodes']) {
     const tooLong = 'Spring '.repeat(120);
     await title.fill(tooLong);
     await title.press('Enter');
-    await expect.poll(() => page.evaluate(() => window.__quireAgent.getCraftTelemetry().lastError)).toBeTruthy();
+    await expect.poll(() => page.evaluate(() => {
+      const { __quireAgent } = window as unknown as { __quireAgent: { getCraftTelemetry(): { lastError: string | null } } };
+      return __quireAgent.getCraftTelemetry().lastError;
+    })).toBeTruthy();
     await expect(title).toHaveValue(tooLong);
     await expect(title).toBeFocused();
     await title.fill('Early spring');
@@ -179,6 +308,7 @@ for (const action of ['rename-node', 'group-nodes']) {
     try {
       await title.press('Enter');
       await expect(title).not.toBeEditable();
+      await expectDraftLocked(dialog);
       await expect(title).toBeFocused();
       await page.keyboard.type('!');
       await page.keyboard.press('Enter');
@@ -214,6 +344,7 @@ test('manuscript export keeps both exits locked until the report arrives', async
   try {
     await id('export-manuscript-submit').click();
     await expect(id('export-manuscript-close')).toBeDisabled();
+    await expectDraftLocked(dialog);
     await expect(dismiss).toBeDisabled();
     await page.keyboard.press('Escape');
     await expect(dialog).toBeVisible();

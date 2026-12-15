@@ -268,18 +268,20 @@ export function useSplitsEditor({ structure, initialTargetPages, onApplied }: Us
 
   /** Commits an open rename, then applies `change` to the result (`null` keeps it as is). */
   const edit = (change: (base: SplitDraft) => SplitDraft | null) => {
+    if (applyingRef.current) return draft;
     const base = commitInlineEdit(draft);
     const next = change(base) ?? base;
     if (next !== draft) setDraft(next);
+    return next;
   };
 
   const startEditing = (bookIdx: number) => {
-    edit(() => null);
-    const book = draft.books[bookIdx];
-    const vol = volumes[bookIdx];
+    if (applyingRef.current) return;
+    // A preview may still describe a previous name or a different partition.
+    const book = edit(() => null).books[bookIdx];
     setEditing({
       bookIdx,
-      title: vol?.title || book.title || t('structure.untitledVolume'),
+      title: book.title,
       subtitle: book.subtitle ?? '',
       authorLine: book.authorLine,
     });
@@ -301,12 +303,13 @@ export function useSplitsEditor({ structure, initialTargetPages, onApplied }: Us
 
   const apply = useCallback(async (): Promise<boolean> => {
     if (applyingRef.current || draftDryRun.pending) return false;
-    if (!draftCurrent || !previewReport) {
-      draftDryRun.run({ specs: draftSpecs, subtitlePattern });
-      return false;
-    }
     const finalized = commitInlineEdit(draft);
     if (finalized !== draft) setDraft(finalized);
+    if (!draftCurrent || !previewReport) {
+      // A corrected inline title starts a new preview through the changed draft.
+      if (finalized === draft) draftDryRun.run({ specs: draftSpecs, subtitlePattern });
+      return false;
+    }
     const specs = draftToSpecs(finalized, leaves, structure.title);
     if (specs.length === 0) return false;
     applyingRef.current = true;
@@ -557,27 +560,23 @@ export function useSplitsEditor({ structure, initialTargetPages, onApplied }: Us
       return { ...base, excludedIds: nextExcluded };
     });
 
-  const moveHandle = useCallback(
-    (handleIdx: number, nextBoundary: number) => {
-      setDraft((prev) => {
-        if (prev.splitIndices[handleIdx] === nextBoundary) return prev;
-        const nextSplits = [...prev.splitIndices];
-        nextSplits[handleIdx] = nextBoundary;
-        return { ...prev, splitIndices: nextSplits };
-      });
-      // The book after the handle opens, followed by its first chapter once the edge has moved.
-      setOpenChapterId(leaves[nextBoundary]?.node.id ?? null);
-      requestReveal({ kind: 'book', bookIdx: handleIdx + 1 });
-    },
-    [leaves],
-  );
+  const moveHandle = (handleIdx: number, nextBoundary: number) => {
+    edit((base) => {
+      if (base.splitIndices[handleIdx] === nextBoundary) return null;
+      const splitIndices = [...base.splitIndices];
+      splitIndices[handleIdx] = nextBoundary;
+      return { ...base, splitIndices };
+    });
+    // The book after the handle opens, followed by its first chapter once the edge has moved.
+    setOpenChapterId(leaves[nextBoundary]?.node.id ?? null);
+    requestReveal({ kind: 'book', bookIdx: handleIdx + 1 });
+  };
 
-  const removeHandle = useCallback((handleIdx: number) => {
-    setDraft((prev) => mergeBookIntoPrev(prev, handleIdx + 1));
-  }, []);
+  const mergeBook = (bookIdx: number) =>
+    editFromHeader(bookIdx, (base) => mergeBookIntoPrev(base, bookIdx));
 
   const setSubtitlePattern = (subtitlePattern: string) =>
-    setDraft((prev) => ({ ...prev, subtitlePattern }));
+    edit((base) => ({ ...base, subtitlePattern }));
 
   return {
     structure,
@@ -634,7 +633,8 @@ export function useSplitsEditor({ structure, initialTargetPages, onApplied }: Us
     moveEdge,
     editFromChapter,
     editFromHeader,
-    removeHandle,
+    mergeBook,
+    removeHandle: (handleIdx: number) => mergeBook(handleIdx + 1),
     scrollToBook,
     scrollToLeaf,
     toggleCollapsed,

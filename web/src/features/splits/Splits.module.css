@@ -111,6 +111,11 @@
   cursor: pointer;
 }
 
+.segment:disabled,
+.handle:disabled {
+  cursor: not-allowed;
+}
+
 .barRegion[data-overview] .segment {
   border-radius: 0;
   border-inline: 0;
