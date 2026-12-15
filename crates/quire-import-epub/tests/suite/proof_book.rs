@@ -736,6 +736,7 @@ fn proof_book_replace_round_trip_and_expected_counts() {
             "thread",
             "QPTHREADTOKEN",
             &ReplaceOptions {
+                caption_placements: false,
                 case_sensitive: cs,
                 whole_word: ww,
                 include_titles: titles,
@@ -794,6 +795,7 @@ fn proof_book_replace_round_trip_and_expected_counts() {
                 find,
                 "QPREPL",
                 &ReplaceOptions {
+                    caption_placements: false,
                     case_sensitive: cs,
                     whole_word: ww,
                     include_titles: false,
@@ -818,6 +820,7 @@ fn proof_book_replace_round_trip_and_expected_counts() {
             "thread",
             "QPTHREADTOKEN",
             &ReplaceOptions {
+                caption_placements: false,
                 case_sensitive: true,
                 whole_word: false,
                 include_titles: true,
@@ -839,6 +842,7 @@ fn proof_book_replace_round_trip_and_expected_counts() {
             "QPTHREADTOKEN",
             "thread",
             &ReplaceOptions {
+                caption_placements: false,
                 case_sensitive: true,
                 whole_word: false,
                 include_titles: true,

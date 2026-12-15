@@ -29,14 +29,11 @@ pub struct ChangeOccurrence {
     pub node_id: NodeId,
     /// `None` means the node's title; `Some(idx)` means block index `idx`.
     #[serde(default)]
-    #[cfg_attr(feature = "schemars", schemars(description = "Block (null: title)."))]
+    #[cfg_attr(feature = "schemars", schemars(description = "Null for title."))]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub block_index: Option<usize>,
     /// 0-based index of this change among all unfiltered changes in the item (`DiffSegment.ordinal`).
-    #[cfg_attr(
-        feature = "schemars",
-        schemars(description = "0-based change ordinal.")
-    )]
+    #[cfg_attr(feature = "schemars", schemars(description = "Zero-based."))]
     pub ordinal: usize,
 }
 
@@ -226,18 +223,12 @@ pub struct SampleWindow {
     pub limit: usize,
     /// Optional inclusive starting block index filter.
     #[serde(default)]
-    #[cfg_attr(
-        feature = "schemars",
-        schemars(description = "Inclusive start block index.")
-    )]
+    #[cfg_attr(feature = "schemars", schemars(description = "Inclusive."))]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub block_start: Option<usize>,
     /// Optional exclusive ending block index filter.
     #[serde(default)]
-    #[cfg_attr(
-        feature = "schemars",
-        schemars(description = "Exclusive end block index.")
-    )]
+    #[cfg_attr(feature = "schemars", schemars(description = "Exclusive."))]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub block_end: Option<usize>,
 }
@@ -273,6 +264,10 @@ pub struct ReplaceOptions {
     #[serde(default)]
     #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
     pub samples: SampleWindow,
+    /// Match each placement of a shared image caption independently.
+    #[serde(default)]
+    #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
+    pub caption_placements: bool,
     /// Specific change occurrences to exclude from this run.
     #[serde(default)]
     pub skip: Option<Vec<ChangeOccurrence>>,
@@ -630,7 +625,13 @@ pub(crate) fn replace_text_with_budget(
         None => None,
     };
 
-    let mut captions = CaptionScope::new(work, image_overrides, expanded_scope.as_ref(), &filter);
+    let mut captions = CaptionScope::new(
+        work,
+        image_overrides,
+        expanded_scope.as_ref(),
+        &filter,
+        opts.caption_placements,
+    );
     let mut handled_overrides = captions.seen.clone();
 
     let mut growth = EditGrowth::default();
@@ -645,6 +646,7 @@ pub(crate) fn replace_text_with_budget(
         &filter,
         &mut growth,
     )?;
+    growth.bytes += captions.placement_bytes(image_overrides)?;
     budget.check(work, growth)?;
 
     let mut report = ReplaceReport {
@@ -918,7 +920,7 @@ fn validate_replace_limits(
                     | ActiveImageCaption::Override(ov)
                     | ActiveImageCaption::Source(ov)) => {
                         let shared = matches!(active, ActiveImageCaption::Override(_));
-                        if shared {
+                        if shared && !opts.caption_placements {
                             checked.seen.insert(asset_id.clone());
                         }
                         let mut candidate = ov.to_owned();
@@ -933,6 +935,9 @@ fn validate_replace_limits(
                             ord,
                         );
                         if matches == 0 {
+                            if shared && opts.caption_placements {
+                                checked.record(asset_id, occ_key, ov, candidate);
+                            }
                             return Ok(());
                         }
                         if matches!(active, ActiveImageCaption::Source(_)) {
@@ -946,7 +951,9 @@ fn validate_replace_limits(
                             let field = format!("caption_override on image '{}'", asset_id.0);
                             validate_text_field(&candidate, &field, MAX_IMAGE_CAPTION_CHARS)?;
                         }
-                        if shared && checked.split(asset_id) {
+                        if shared && opts.caption_placements {
+                            checked.record(asset_id, occ_key, ov, candidate);
+                        } else if shared && checked.split(asset_id) {
                             growth.bytes += checked.copy_bytes(
                                 asset_id,
                                 &image_overrides[asset_id],
@@ -1766,14 +1773,16 @@ fn replace_block_segments_inner(
                         out.push(seg);
                     }
                 }
-                mark_image_overrides_seen(
-                    node_id,
-                    &child_path,
-                    child,
-                    image_overrides,
-                    handled_overrides,
-                    &mut local_handled,
-                );
+                if !opts.caption_placements {
+                    mark_image_overrides_seen(
+                        node_id,
+                        &child_path,
+                        child,
+                        image_overrides,
+                        handled_overrides,
+                        &mut local_handled,
+                    );
+                }
                 emitted_any = true;
             }
             for id in local_handled {
@@ -1924,7 +1933,7 @@ fn count_selected_in_block(
                     ordinal_cursor,
                 ),
                 ActiveImageCaption::Override(ov) => {
-                    if handled_overrides.insert(asset_id.clone()) {
+                    if !opts.caption_placements && handled_overrides.insert(asset_id.clone()) {
                         newly_handled.push(asset_id.clone());
                     }
                     count_selected_in_string(
@@ -2074,6 +2083,25 @@ fn replace_selected_in_block(
             asset_id, caption, ..
         } => {
             let occ_key = ImageSpec::occurrence_key_path(node_id, path);
+            // Preflight staged the per-placement edits against the original caption.
+            // Keep it intact until the last duplicate has consumed its ordinals.
+            if opts.caption_placements
+                && let ImageCaptionState::Override(text) =
+                    image_caption_state(image_overrides, asset_id, &occ_key)
+            {
+                if text.trim().is_empty() {
+                    return 0;
+                }
+                return count_selected_in_string(
+                    text,
+                    find,
+                    opts,
+                    node_id,
+                    Some(bidx),
+                    filter,
+                    ordinal_cursor,
+                );
+            }
             match resolve_editable_image_caption(
                 asset_id,
                 &occ_key,

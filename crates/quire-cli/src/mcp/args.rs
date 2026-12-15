@@ -332,7 +332,7 @@ fn default_true() -> bool {
 pub(super) struct ReplaceTextMcpArgs {
     pub(super) find: String,
     pub(super) replace: String,
-    /// Node or container IDs to search (default: whole book).
+    /// Subtrees (default: manuscript).
     #[serde(default)]
     pub(super) scope_node_ids: Option<Vec<NodeId>>,
     #[serde(default = "default_true")]
@@ -341,15 +341,18 @@ pub(super) struct ReplaceTextMcpArgs {
     pub(super) whole_word: bool,
     #[serde(default)]
     pub(super) include_titles: bool,
+    /// Edit shared captions per placement.
+    #[serde(default)]
+    pub(super) caption_placements: bool,
     #[serde(default)]
     pub(super) samples: Option<SampleWindow>,
-    /// Occurrences to leave unchanged.
+    /// Omit these hits.
     #[serde(default)]
     pub(super) skip: Option<Vec<ChangeOccurrence>>,
-    /// Change only these occurrences.
+    /// Only these hits.
     #[serde(default)]
     pub(super) only: Option<Vec<ChangeOccurrence>>,
-    /// Preview without mutating.
+    /// Preview only.
     #[serde(default)]
     pub(super) dry_run: bool,
     /// `state_version` guard.
@@ -367,6 +370,7 @@ impl From<ReplaceTextMcpArgs> for EditTextCommand {
                 case_sensitive: a.case_sensitive,
                 include_titles: a.include_titles,
                 whole_word: a.whole_word,
+                caption_placements: a.caption_placements,
                 samples: a.samples.unwrap_or_default(),
                 skip: a.skip,
                 only: a.only,
@@ -380,21 +384,24 @@ impl From<ReplaceTextMcpArgs> for EditTextCommand {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct SmartTypographyMcpArgs {
-    /// Node or container IDs to clean (default: whole book).
+    /// Subtrees (default: manuscript).
     #[serde(default)]
     pub(super) scope_node_ids: Option<Vec<NodeId>>,
     /// Rules to run (default: all).
     #[serde(default)]
     pub(super) rules: Option<Vec<SmartRule>>,
+    /// Edit shared captions per placement.
+    #[serde(default)]
+    pub(super) caption_placements: bool,
     #[serde(default)]
     pub(super) samples: Option<SampleWindow>,
-    /// Occurrences to leave unchanged.
+    /// Omit these hits.
     #[serde(default)]
     pub(super) skip: Option<Vec<ChangeOccurrence>>,
-    /// Change only these occurrences.
+    /// Only these hits.
     #[serde(default)]
     pub(super) only: Option<Vec<ChangeOccurrence>>,
-    /// Preview without mutating.
+    /// Preview only.
     #[serde(default)]
     pub(super) dry_run: bool,
     /// `state_version` guard.
@@ -408,6 +415,7 @@ impl From<SmartTypographyMcpArgs> for EditTextCommand {
             scope_node_ids: a.scope_node_ids,
             options: SmartTypographyOptions {
                 rules: a.rules,
+                caption_placements: a.caption_placements,
                 samples: a.samples.unwrap_or_default(),
                 skip: a.skip,
                 only: a.only,

@@ -423,11 +423,13 @@ describe('WasmWorkerQuireClient', () => {
         caseSensitive: true,
         dryRun: false,
         includeTitles: false,
+        captionPlacements: true,
         only: [{ node_id: 2, block_index: 0, ordinal: 1 }],
       });
       await client.applySmartTypography({
         scopeNodeIds: [],
         dryRun: false,
+        captionPlacements: true,
         skip: [{ node_id: 2, block_index: 3, ordinal: 0 }],
       });
       expect(await client.organizeLiteraryGroup('part', 'Part I', [1, 2])).toBe(9);
@@ -519,6 +521,7 @@ describe('WasmWorkerQuireClient', () => {
               options: {
                 case_sensitive: true,
                 include_titles: false,
+                caption_placements: true,
                 only: [{ node_id: 2, block_index: 0, ordinal: 1 }],
               },
               dry_run: false,
@@ -528,7 +531,7 @@ describe('WasmWorkerQuireClient', () => {
         {
           edit_text: {
             smart_typography: {
-              options: { skip: [{ node_id: 2, block_index: 3, ordinal: 0 }] },
+              options: { caption_placements: true, skip: [{ node_id: 2, block_index: 3, ordinal: 0 }] },
               dry_run: false,
             },
           },

@@ -2380,6 +2380,7 @@ fn contract_bounds_stale_preview_splits_images_and_special_pages() {
             "bindery",
             "atelier",
             &ReplaceOptions {
+                caption_placements: false,
                 case_sensitive: true,
                 include_titles: false,
                 whole_word: true,
@@ -2403,6 +2404,7 @@ fn contract_bounds_stale_preview_splits_images_and_special_pages() {
             find: "bindery".into(),
             replace: "atelier".into(),
             options: ReplaceOptions {
+                caption_placements: false,
                 case_sensitive: true,
                 include_titles: false,
                 whole_word: true,
@@ -3336,6 +3338,7 @@ fn selecting_a_part_title_preserves_its_children_and_round_trips_through_history
                     "...",
                     "…",
                     &ReplaceOptions {
+                        caption_placements: false,
                         case_sensitive: true,
                         include_titles: true,
                         whole_word: false,
@@ -3495,6 +3498,7 @@ fn edit_proofing_skip_only_diff_marks_spans_caps_and_container_sums() {
             "alpha",
             "OMEGA",
             &ReplaceOptions {
+                caption_placements: false,
                 case_sensitive: false,
                 include_titles: true,
                 whole_word: true,
@@ -3569,6 +3573,7 @@ fn edit_proofing_skip_only_diff_marks_spans_caps_and_container_sums() {
             "alpha",
             "OMEGA",
             &ReplaceOptions {
+                caption_placements: false,
                 case_sensitive: false,
                 include_titles: true,
                 whole_word: true,
@@ -3595,6 +3600,7 @@ fn edit_proofing_skip_only_diff_marks_spans_caps_and_container_sums() {
             "alpha",
             "OMEGA",
             &ReplaceOptions {
+                caption_placements: false,
                 case_sensitive: false,
                 include_titles: false,
                 whole_word: true,
@@ -3627,6 +3633,7 @@ fn edit_proofing_skip_only_diff_marks_spans_caps_and_container_sums() {
             "alpha",
             &huge_repl,
             &ReplaceOptions {
+                caption_placements: false,
                 case_sensitive: false,
                 include_titles: false,
                 whole_word: false,
@@ -3645,6 +3652,7 @@ fn edit_proofing_skip_only_diff_marks_spans_caps_and_container_sums() {
             "alpha",
             "beta",
             &ReplaceOptions {
+                caption_placements: false,
                 case_sensitive: true,
                 include_titles: false,
                 whole_word: false,
@@ -3672,6 +3680,7 @@ fn edit_proofing_skip_only_diff_marks_spans_caps_and_container_sums() {
             None,
             true,
             &SmartTypographyOptions {
+                caption_placements: false,
                 rules: None,
                 samples: SampleWindow {
                     limit: 0,
@@ -3706,6 +3715,7 @@ fn edit_proofing_skip_only_diff_marks_spans_caps_and_container_sums() {
             Some(&[NodeId(1)]),
             false,
             &SmartTypographyOptions {
+                caption_placements: false,
                 rules: None,
                 samples: SampleWindow::default(),
                 skip: Some(vec![ChangeOccurrence {

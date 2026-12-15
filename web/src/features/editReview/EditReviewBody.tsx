@@ -213,13 +213,14 @@ export function EditReviewBody({
     if (!structure || scopeNodeIds === null) return null;
     if (mode === 'smart') {
       const rules = enabledRules.length === SMART_RULES.length ? undefined : enabledRules;
-      return { mode, query: { scopeNodeIds, rules }, rescanToken } as const;
+      return { mode, query: { scopeNodeIds, rules, captionPlacements: true }, rescanToken } as const;
     }
     if (!findQuery) return null;
     return {
       mode,
       query: {
         scopeNodeIds, find: findQuery, replace: replacement, caseSensitive, wholeWord, includeTitles,
+        captionPlacements: true,
       },
       rescanToken,
     } as const;
@@ -385,8 +386,7 @@ export function EditReviewBody({
     ): Promise<{ samples: TypographyDiffSample[]; total: number } | null> => {
       if (!scan) return null;
       if (!groupById.has(nodeId)) return { samples: [], total: 0 };
-      // A narrower scope can expand a part into its children or claim a caption
-      // whose first placement is in an earlier chapter.
+      // Narrowing a scan can expand a part or require extra caption overrides.
       const keepScope = groupById.get(nodeId)?.isContainer || sharedCaptions.has(nodeId);
       const scopeNodeIds = keepScope ? scan.query.scopeNodeIds : [nodeId];
       const prevSummary = storeApi.getState().dryRunSummary;
@@ -790,7 +790,7 @@ export function EditReviewBody({
         const options = { expectedStateVersion: scan.state_version, dryRun: false };
         const skip = buildOccurrenceList(editTool.skippedKeys, targetNodeId);
         let selection;
-        if (target && (target.isContainer || sharedCaptions.has(target.nodeId))) {
+        if (target?.isContainer) {
           // Apply exactly the group's own rows with the same scope as the preview.
           const samples = await fetchAllSamplePages(
             (offset) => fetchNodeSamples(target.nodeId, offset, NODE_PAGE_SIZE),
@@ -832,7 +832,6 @@ export function EditReviewBody({
       scanCurrent,
       editTool.skippedKeys,
       groupById,
-      sharedCaptions,
       projectGen,
       fetchNodeSamples,
       skippedSet,

@@ -1081,6 +1081,7 @@ export class LocalHttpQuireClient implements QuireClient {
     }
     if (opts.wholeWord) args.whole_word = true;
     if (opts.samples) args.samples = opts.samples;
+    if (opts.captionPlacements) args.caption_placements = true;
     if (opts.skip) args.skip = opts.skip;
     if (opts.only) args.only = opts.only;
     if (opts.expectedStateVersion !== undefined) {
@@ -1096,6 +1097,7 @@ export class LocalHttpQuireClient implements QuireClient {
     }
     if (opts.rules) args.rules = opts.rules;
     if (opts.samples) args.samples = opts.samples;
+    if (opts.captionPlacements) args.caption_placements = true;
     if (opts.skip) args.skip = opts.skip;
     if (opts.only) args.only = opts.only;
     if (opts.expectedStateVersion !== undefined) {

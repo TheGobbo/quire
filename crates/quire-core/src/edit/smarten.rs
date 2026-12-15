@@ -76,6 +76,10 @@ pub struct SmartTypographyOptions {
     #[serde(default)]
     #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
     pub samples: SampleWindow,
+    /// Match each placement of a shared image caption independently.
+    #[serde(default)]
+    #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
+    pub caption_placements: bool,
     /// Specific change occurrences to exclude from this run.
     #[serde(default)]
     pub skip: Option<Vec<ChangeOccurrence>>,
@@ -198,7 +202,13 @@ fn smart_pass(
         None => None,
     };
 
-    let mut captions = CaptionScope::new(work, image_overrides, expanded_scope.as_ref(), &filter);
+    let mut captions = CaptionScope::new(
+        work,
+        image_overrides,
+        expanded_scope.as_ref(),
+        &filter,
+        opts.caption_placements,
+    );
     let mut report = TypographyCleanReport {
         dry_run,
         blocks_modified: 0,
@@ -357,6 +367,7 @@ fn smart_pass(
         return Err(error);
     }
     if dry_run {
+        pass.growth.bytes += captions.placement_bytes(image_overrides)?;
         budget.check(work, pass.growth)?;
     } else {
         captions.commit(image_overrides);
@@ -1042,6 +1053,18 @@ fn smarten_block(
             pass.literal(&format!("[Image: {}]", asset_id.0));
             let occ_key = ImageSpec::occurrence_key_path(node_id, path);
             let state = image_caption_state(image_overrides, asset_id, &occ_key);
+            if let ImageCaptionState::Override(text) = state
+                && captions.by_placement(asset_id)
+            {
+                pass.literal(": ");
+                let before = pass.growth.bytes;
+                let mut edited = String::new();
+                let count = pass.smarten(text, &mut edited);
+                // Charge the final caption fields once, after comparing all placements.
+                pass.growth.bytes = before;
+                captions.record(asset_id, occ_key, text, edited);
+                return count;
+            }
             let is_source = matches!(state, ImageCaptionState::Source);
             let shared = matches!(state, ImageCaptionState::Override(_));
             match resolve_editable_image_caption(

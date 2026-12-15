@@ -926,6 +926,7 @@ export class WasmWorkerQuireClient implements QuireClient {
           options: {
             case_sensitive: opts.caseSensitive,
             include_titles: opts.includeTitles,
+            caption_placements: opts.captionPlacements,
             whole_word: opts.wholeWord,
             samples: opts.samples,
             skip: opts.skip,
@@ -943,7 +944,13 @@ export class WasmWorkerQuireClient implements QuireClient {
       edit_text: {
         smart_typography: {
           scope_node_ids: scopeIds(opts.scopeNodeIds),
-          options: { rules: opts.rules, samples: opts.samples, skip: opts.skip, only: opts.only },
+          options: {
+            rules: opts.rules,
+            caption_placements: opts.captionPlacements,
+            samples: opts.samples,
+            skip: opts.skip,
+            only: opts.only,
+          },
           dry_run: opts.dryRun,
           expected_state_version: opts.expectedStateVersion,
         },
