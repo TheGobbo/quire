@@ -4,6 +4,7 @@ import { ChevronLeft, ChevronRight } from './icons';
 import { QScrollCue } from './QOverlays';
 import { QSectionHeading } from './QPrimitives';
 import { FOCUSABLE_QUERY } from './dialogFocus';
+import { scrollElementIntoContainer } from './scroll';
 import { useVerticalScrollEdges } from './useVerticalScrollEdges';
 import styles from './buttons.module.css';
 import overlayStyles from './overlays.module.css';
@@ -265,6 +266,24 @@ function QRibbonToolbar({
     if (!track) return;
     const toolbar = track.closest<HTMLElement>('[data-q-slot="ribbon-toolbar"]');
     if (!toolbar) return;
+    // A tap can make text fields :focus-visible. Ignore its synthetic mouse press,
+    // but never keep a target from a click that did not move focus.
+    let pressed: EventTarget | null = null;
+    const recordPress = (event: MouseEvent) => {
+      pressed = event.target;
+      requestAnimationFrame(() => { pressed = null; });
+    };
+    const revealFocus = () => {
+      const active = document.activeElement;
+      if (active === pressed || !active?.matches(':focus-visible') || !track.contains(active)) return;
+      const control = active.closest('[data-q-slot="ribbon-group-body"] > *');
+      const target = control && control.clientWidth <= track.clientWidth ? control : active;
+      const box = target.getBoundingClientRect();
+      const visible = track.getBoundingClientRect();
+      if (box.left < visible.left || box.right > visible.right) {
+        scrollElementIntoContainer(target, { container: track, inline: 'center' });
+      }
+    };
     const syncWidth = () => {
       if (!toolbar.clientWidth) return;
       fitRibbonLabels(toolbar);
@@ -281,13 +300,7 @@ function QRibbonToolbar({
         output?.querySelectorAll<HTMLElement>(FOCUSABLE_QUERY)[restoreFocus.current]?.focus();
         restoreFocus.current = -1;
       }
-      const active = document.activeElement;
-      // Keep keyboard focus visible without moving a switch under the pointer when it toggles.
-      if (active?.matches(':focus-visible') && track.contains(active)) {
-        const control = active.closest('[data-q-slot="ribbon-group-body"] > *');
-        const target = control && control.clientWidth <= track.clientWidth ? control : active;
-        target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-      }
+      revealFocus();
       measure();
     };
     syncWidth();
@@ -309,12 +322,16 @@ function QRibbonToolbar({
     document.fonts?.addEventListener('loadingdone', schedule);
     // Changing gutters mid-gesture can interrupt smooth scrolling.
     const scrollEvent = 'onscrollend' in track ? 'scrollend' : 'scroll';
+    track.addEventListener('mousedown', recordPress, true);
+    track.addEventListener('focusin', revealFocus);
     track.addEventListener(scrollEvent, measure, { passive: true });
     return () => {
       observer.disconnect();
       text.disconnect();
       cancelAnimationFrame(frame);
       document.fonts?.removeEventListener('loadingdone', schedule);
+      track.removeEventListener('mousedown', recordPress, true);
+      track.removeEventListener('focusin', revealFocus);
       track.removeEventListener(scrollEvent, measure);
     };
   }, [measure, unpinTrailing]);

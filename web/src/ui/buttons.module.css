@@ -348,16 +348,6 @@
   display: none;
 }
 
-@media (max-width: 760px) {
-  .toolbarTrack {
-    scroll-snap-type: x proximity;
-  }
-
-  .toolbarGroup {
-    scroll-snap-align: start;
-  }
-}
-
 .toolbarScroll {
   flex: none;
   display: inline-flex;
