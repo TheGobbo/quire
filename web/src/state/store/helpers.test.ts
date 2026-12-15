@@ -40,6 +40,22 @@ describe('studioStore helpers', () => {
     ).toBe('vol2-imposed-sextodecimo-manual-a4.pdf');
   });
 
+  it('keeps whole Unicode letters and the full export suffix at the filename limit', () => {
+    const suffixes = [
+      'project.quire', 'vol1-reading.pdf', 'illustrations.zip', 'quire-preset.json',
+      imposedFilenameSuffix(1),
+      imposedFilenameSuffix(1, undefined, { type: 'all_signatures_zip' }),
+    ];
+    for (const suffix of suffixes) {
+      for (const count of [0, 1, 45, 46, 47, 48, 49]) {
+        const title = 'A'.repeat(count) + '𐐀'.repeat(120);
+        const stem = 'a'.repeat(Math.min(count, 48)) + '𐐨'.repeat(Math.max(0, 48 - count));
+        expect(slugFile(title, suffix)).toBe(stem + '-' + suffix);
+      }
+      expect(slugFile(' .. E\u0301toile 📚 𐐀 ', suffix)).toBe('étoile-𐐨-' + suffix);
+    }
+  });
+
   it('sniffs dropped file kinds in lockstep with ImporterRegistry::sniff across all manuscript, PDF, archive, and rejected formats', () => {
     const enc = (s: string) => new TextEncoder().encode(s);
     const ole2 = new Uint8Array([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1]);
