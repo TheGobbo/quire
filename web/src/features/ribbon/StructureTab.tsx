@@ -158,7 +158,7 @@ function GroupNodesDialog({
   onCommitKind: (kind: GroupKind) => void;
   onOpenChange: (open: boolean) => void;
 }) {
-  const { t } = useI18n();
+  const { t, tp } = useI18n();
   const coarsePointer = useMediaQuery('(pointer: coarse)');
   const stacked = useMediaQuery('(max-width: 480px)');
   const rowHeight = stacked ? STACKED_GROUP_ROW_HEIGHT : coarsePointer ? COARSE_GROUP_ROW_HEIGHT : GROUP_ROW_HEIGHT;
@@ -309,7 +309,7 @@ function GroupNodesDialog({
         <div className={styles.nodePickerHead}>
           <span className={styles.optLabel}>{t('structure.groupMembers')}</span>
           <QBadge tone={groupSelectionInfo.isContiguous ? 'accent' : 'neutral'}>
-            {t('structure.groupSelectedCount', { count: groupSelectionInfo.orderedIds.length })}
+            {tp('structure.groupSelectedCount', groupSelectionInfo.orderedIds.length)}
           </QBadge>
         </div>
 
@@ -692,7 +692,7 @@ const GroupMemberRow = memo(function GroupMemberRow({
   disabled: boolean;
   onToggle: (id: number, checked: boolean) => void;
 }) {
-  const { t, formatNumber } = useI18n();
+  const { t, tp, formatNumber } = useI18n();
   return (
     <div
       className={`${styles.nodePickerRow} ${styles.nodePickerRowFixed} ${checked ? styles.nodePickerRowActive : ''}`}
@@ -711,8 +711,8 @@ const GroupMemberRow = memo(function GroupMemberRow({
         <QBadge tone="neutral">{t(`structure.kind.${node.kind}`)}</QBadge>
         <span>
           {node.children.length > 0
-            ? t('structure.groupItemsCount', { count: node.children.length })
-            : t('structure.wordsShort', { words: formatNumber(node.word_count) })}
+            ? tp('edit.itemsCount', node.children.length)
+            : tp('structure.wordsShort', node.word_count, { count: formatNumber(node.word_count) })}
         </span>
       </div>
     </div>
