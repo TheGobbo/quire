@@ -962,7 +962,7 @@ const modalOpenAtKeydown = new WeakSet<KeyboardEvent>();
 if (typeof window !== 'undefined') {
   // A held key belongs to the confirmation, dialog or workspace that received its first press.
   // Focus can move before the key is released, including when a dialog unmounts.
-  const heldKeys = new Map<string, WeakRef<Node>>();
+  const heldKeys = new Map<string, { owner: WeakRef<Node>; button?: WeakRef<HTMLButtonElement> }>();
   window.addEventListener('keyup', (event) => heldKeys.delete(event.key), true);
   window.addEventListener('blur', () => heldKeys.clear());
 
@@ -975,10 +975,12 @@ if (typeof window !== 'undefined') {
         const owner = event.target instanceof Element
           ? event.target.closest(`[data-q-confirm="true"], ${MODAL_DIALOG_QUERY}`) ?? document
           : document;
+        // Enter may repeat a move on the same button, never a removal on its successor.
+        const button = event.key === 'Enter' && event.target instanceof HTMLButtonElement ? event.target : undefined;
         const first = heldKeys.get(event.key);
         if (!event.repeat || !first) {
-          heldKeys.set(event.key, new WeakRef(owner));
-        } else if (first.deref() !== owner) {
+          heldKeys.set(event.key, { owner: new WeakRef(owner), button: button && new WeakRef(button) });
+        } else if (first.owner.deref() !== owner || first.button?.deref() !== button) {
           event.preventDefault();
           event.stopImmediatePropagation();
           return;
