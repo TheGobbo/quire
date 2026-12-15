@@ -263,6 +263,8 @@ pub struct McpServer {
     host: Arc<HostServices>,
     verbose: bool,
     synced_font_rev: u64,
+    /// Retry an oversized shared library only when it or the book has changed.
+    deferred_font_sync: Option<(u64, u64)>,
     synced_craft_rev: u64,
     pub(crate) library_updates: LibraryUpdates,
     /// Craft asset IDs injected into `self.session` from the shared local library (as opposed to
@@ -299,6 +301,7 @@ impl McpServer {
             host,
             verbose,
             synced_font_rev,
+            deferred_font_sync: None,
             synced_craft_rev,
             library_updates: LibraryUpdates::default(),
             library_craft_ids: HashSet::new(),
@@ -402,13 +405,22 @@ impl McpServer {
         let before = self.session.state_version();
         let mut book_changed = false;
         let latest_font_rev = assets.sync_quarantine_from_disk();
-        if self.synced_font_rev != latest_font_rev {
+        if self.synced_font_rev != latest_font_rev
+            && self.deferred_font_sync != Some((latest_font_rev, before))
+        {
             let fonts = self.session.archive_font_key();
-            if let Ok(rev) =
-                assets.reload_fonts_into_with_cjk(&mut self.session, self.cjk_fonts_loaded)
-            {
-                self.synced_font_rev = rev;
-                self.recheck_project_font_families();
+            match assets.reload_fonts_into_with_cjk(&mut self.session, self.cjk_fonts_loaded) {
+                Ok(rev) => {
+                    self.synced_font_rev = rev;
+                    self.deferred_font_sync = None;
+                    self.recheck_project_font_families();
+                }
+                Err(HostOpError::Session(err))
+                    if err.reason == Some(ErrorReason::ArchiveSizeLimit) =>
+                {
+                    self.deferred_font_sync = Some((latest_font_rev, self.session.state_version()));
+                }
+                Err(_) => {}
             }
             book_changed = fonts != self.session.archive_font_key();
         }

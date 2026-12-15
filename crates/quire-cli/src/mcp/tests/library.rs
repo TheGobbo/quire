@@ -660,6 +660,92 @@ fn mcp_sibling_sync_preserves_same_id_archive_assets_and_embedded_fonts() {
 }
 
 #[test]
+fn font_changes_preserve_savable_books_and_retry_when_the_book_shrinks() {
+    use crate::assets::system_fonts::BUNDLED_LIBERATION_SERIF;
+    use quire_core::archive::{MAX_ARCHIVE_ENTRY_BYTES, export_project_archive};
+    use quire_core::error::ErrorReason;
+
+    let (tmp, host) = temp_mcp_host("font-reload");
+    let mut reader = McpServer::with_host(Arc::clone(&host), false);
+    let mut installer = McpServer::with_host(Arc::clone(&host), false);
+    reader
+        .dispatch_tool(
+            "import_source",
+            &json!({
+                "filename": "book.md", "base64_data": encode_base64(b"# First\n\nWords.")
+            }),
+            None,
+        )
+        .unwrap();
+    let mut book = reader.session.project().unwrap().clone();
+    book.volumes[0].title = "A".repeat(160);
+    book.work_mut().unwrap().metadata.identifier = Some(String::new());
+    let bytes = export_project_archive(&book).unwrap();
+    let mut baseline = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let room = MAX_ARCHIVE_ENTRY_BYTES - baseline.by_name("project.json").unwrap().size() as usize;
+    book.work_mut().unwrap().metadata.identifier = Some("x".repeat(room));
+    let archive = export_project_archive(&book).unwrap();
+    drop(book);
+    reader.session.load_project_archive(&archive).unwrap();
+
+    let before = reader.session.state_version();
+    let upload = json!({
+        "filename": "Paper.ttf", "base64_data": encode_base64(BUNDLED_LIBERATION_SERIF[0])
+    });
+    let err = reader
+        .dispatch_tool("register_font", &upload, None)
+        .unwrap_err();
+    assert_eq!(err.structured.reason, Some(ErrorReason::ArchiveSizeLimit));
+    assert!(host.assets().list().fonts.is_empty());
+    installer
+        .dispatch_tool("register_font", &upload, None)
+        .unwrap();
+    let mut spare = upload.clone();
+    spare["filename"] = json!("Spare.ttf");
+    installer
+        .dispatch_tool("register_font", &spare, None)
+        .unwrap();
+    for _ in 0..2 {
+        reader.sync_library();
+        assert_eq!(reader.session.state_version(), before);
+        assert!(reader.session.archive_font_key().is_empty());
+    }
+    // A removal or overwrite reloads every on-disk font, including Paper.ttf.
+    // The reader has not accepted that revision yet.
+    let rev = host.assets().font_revision();
+    spare["overwrite"] = json!(true);
+    for (tool, args) in [
+        (
+            "remove_local_asset",
+            json!({"category": "fonts", "asset_id": "Spare.ttf"}),
+        ),
+        ("register_font", spare),
+    ] {
+        let err = reader.dispatch_tool(tool, &args, None).unwrap_err();
+        assert_eq!(err.structured.reason, Some(ErrorReason::ArchiveSizeLimit));
+        assert_eq!(reader.session.state_version(), before);
+        assert_eq!(host.assets().font_revision(), rev);
+        assert_eq!(host.assets().list().fonts, ["Paper.ttf", "Spare.ttf"]);
+    }
+    reader.session.export_project_archive().unwrap();
+    reader
+        .dispatch_tool(
+            "set_typography",
+            &json!({"patch": {"title": "Short"}}),
+            None,
+        )
+        .unwrap();
+    reader.sync_library();
+    assert_eq!(reader.session.archive_font_key().len(), 1);
+    assert_eq!(
+        reader.library_updates.book_revision,
+        reader.session.state_version()
+    );
+    reader.session.export_project_archive().unwrap();
+    let _ = fs::remove_dir_all(tmp);
+}
+
+#[test]
 fn mcp_local_assets_register_font_accepts_zip_in_stdio_and_http_modes() {
     let (tmp, host) = temp_mcp_host("font-zip");
     let mut session_a = McpServer::with_host(Arc::clone(&host), false);
