@@ -14,6 +14,38 @@ import {
   TUTORIAL_STEP_COUNT,
 } from './helpers';
 
+test('Inspector text navigation follows the chosen finding until an edit invalidates the layout', async ({ page }) => {
+  const id = (name: string) => page.getByTestId(name);
+  await openStudio(page, { width: 390, height: 844 });
+  const paragraphs = Array.from({ length: 120 }, (_, i) =>
+    'Here is a paragraph. ' + 'The binders arranged sheets carefully before pressing the books. '.repeat(1 + i * 5 % 7)
+    + 'This is the last sentence of this book.',
+  );
+  await id('input-import-file').setInputFiles({
+    name: 'repeated.md', mimeType: 'text/markdown',
+    buffer: Buffer.from(['# Narrative', ...paragraphs].join('\n\n')),
+  });
+  await id('preview-svg-page-1').waitFor();
+  await id('ribbon-tab-typeset').click();
+  await id('switch-widow-control').click();
+  await id('ribbon-compile-book').click();
+  await expect(id('spread-toolbar')).toBeVisible();
+  await id('status-inspector-toggle').click();
+  const actions = page.locator('[data-testid^="widow-edit-"]');
+  await expect(actions.nth(1)).toBeVisible();
+  const total = await actions.count();
+  await actions.last().click();
+  await expect(id('phone-return-pos')).toHaveText(`${total} of ${total}`);
+  await id('phone-return-next').click();
+  await expect(id('phone-return-pos')).toHaveText(`1 of ${total}`);
+  await id('block-prose-1-0').click();
+  await id('delete-block-1-0').click();
+  await expect(id('block-prose-1-0')).toHaveText(paragraphs[1]!);
+  await expect(id('phone-return-next')).toHaveCount(0);
+  await id('phone-return-back').click();
+  await expect(id('inspector-compile-btn')).toBeVisible();
+});
+
 interface AuditReport {
   clippedControls: Array<{ testId: string | null; reason: string; text: string }>;
   horizontalOverflows: Array<{ testId: string | null; scrollWidth: number; clientWidth: number }>;

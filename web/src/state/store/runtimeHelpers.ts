@@ -617,11 +617,16 @@ export function createRuntimeHelpers(
       selection.isVolumePickCurrent(pick) && revision === rt.editRevision && epoch === invalidation;
   };
 
-  // Keep the way back to the inspector when its page links belong to a previous layout.
+  // Page numbers and paragraph indices both belong to the inspected layout.
+  // Keep the way back while retiring its navigation and spacing check.
   const retireInspectorPages = () => {
-    const peek = get().inspectorPeek;
-    if (peek?.items[peek.index]?.kind === 'spread') {
-      set({ inspectorPeek: { items: [], index: 0 } });
+    const { inspectorPeek, inspectorNudgeState } = get();
+    if (inspectorPeek?.items.length || inspectorNudgeState) {
+      set({
+        inspectorPeek: inspectorPeek ? { items: [], index: 0 } : null,
+        inspectorNudgeState: null,
+        dryRunSummary: null,
+      });
     }
   };
 

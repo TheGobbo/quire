@@ -30,13 +30,18 @@ async function openImposeOptions() {
 }
 
 describe('Output tracks the accepted book revision', () => {
-  it.each(['layout', 'page range'])('keeps a way back without stale Inspector pages after changing %s', async (kind) => {
+  it.each([
+    ['layout', 'spread'], ['layout', 'text'], ['page range', 'spread'], ['page range', 'text'],
+  ] as const)('keeps a way back after changing %s during an Inspector %s visit', async (kind, view) => {
     const { handle, state } = await openImposeOptions();
     try {
       state().setImposeOptionsOpen(false);
       await state().compileActiveVolume();
       state().setInspectorPeek({
-        section: 'warnings', index: 1, items: [{ kind: 'spread', page: 1 }, { kind: 'spread', page: 2 }],
+        section: 'widows', index: 1,
+        items: [1, 2].map((page) => view === 'spread'
+          ? { kind: 'spread', page }
+          : { kind: 'text', nodeId: 1, blockIndex: page - 1 }),
       });
       const anotherBook = await state().updateTypography({ font_size_pt: 14 }, false, { volumeId: 2 });
       expect(anotherBook).toBe(true);

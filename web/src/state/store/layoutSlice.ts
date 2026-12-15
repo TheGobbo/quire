@@ -608,13 +608,15 @@ export function createLayoutSlice(
       dryRun: boolean;
       expectedStateVersion?: number;
     }) => {
-      await h.waitForPendingPatches();
       const gen = get().projectGen;
       const volId = get().activeVolumeId;
+      const checked = h.captureOutput();
+      await h.waitForPendingPatches();
+      if (!checked()) return null;
       return h.runAction(
         async (client) => {
           const report = await client.nudgeTrailingPages({ volumeId: volId, ...opts });
-          if (gen !== get().projectGen) return null;
+          if (gen !== get().projectGen || (opts.dryRun && !checked())) return null;
           if (opts.dryRun) {
             set({
               dryRunSummary: `nudge dry-run: pages ${report.before_pages} -> ${report.after_pages}, short ends ${report.before_short_trailing} -> ${report.after_short_trailing}`,
