@@ -8,7 +8,7 @@ type Gate = Window & { releaseCommands?: () => void };
 /** Hold the real worker request so both sides of the loading transition are observable. */
 async function holdCommands(
   page: Page,
-  operation: 'chapters' | 'scan' | 'split' | 'organize' | 'partition' | 'preset' | 'combine' | 'manuscript',
+  operation: 'chapters' | 'scan' | 'split' | 'organize' | 'partition' | 'preset' | 'combine' | 'manuscript' | 'archive',
 ) {
   await page.evaluate((operation) => {
     const post = Worker.prototype.postMessage;
@@ -32,6 +32,7 @@ async function holdCommands(
         preset: cmd?.export_preset,
         combine: message?.method === 'importManuscripts',
         manuscript: message?.method === 'exportManuscript',
+        archive: message?.method === 'exportProjectArchive',
         split: cmd?.set_physical_splits?.explicit?.dry_run,
         scan: cmd?.edit_text?.smart_typography?.dry_run,
       }[operation];
@@ -54,6 +55,32 @@ test.beforeEach(async ({ page }, testInfo) => {
   const title = 'Folio study';
   const book = buildSampleEpub({ title, chapters: 240, paragraphsPerChapter: 1 });
   await importEpubFromWelcome(page, 'folios.epub', book, title);
+});
+
+test('Save First disables dismissal only while the archive is pending', async ({ page }) => {
+  const id = (name: string) => page.getByTestId(name);
+  await waitForDraftSaved(page, 'Folio study');
+  await id('view-mode-edit').click();
+  await id('block-prose-1-0').click();
+  await id('block-editor-1-0').fill('Unapplied change');
+  await id('ribbon-tab-file').click();
+  await id('ribbon-close-book').click();
+  const dialog = id('replace-book-confirm');
+  const close = dialog.locator('[data-q-dialog-dismiss]');
+  const release = await holdCommands(page, 'archive');
+  const download = page.waitForEvent('download');
+  try {
+    await id('save-before-close-book').click();
+    await expect(close).toBeDisabled();
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeVisible();
+  } finally {
+    await release();
+  }
+  await download;
+  await close.click();
+  await expect(dialog).toBeHidden();
+  await expect(id('block-editor-1-0')).toHaveValue('Unapplied change');
 });
 
 test('slow chapter loading stays centered and a late reply respects Escape', async ({ page }) => {
