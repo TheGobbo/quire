@@ -311,7 +311,6 @@ pub(crate) fn generate_typst_source_with_options(
         .or_else(|| work.metadata.authors.first().map(String::as_str))
         .unwrap_or(&book.title);
 
-    let min_numbered_page: usize = if l.include_title_page { 3 } else { 1 };
     let cost_pct = if l.widow_orphan_control { "100%" } else { "0%" };
 
     // Small capitals are the font's own where it has them, drawn from capitals otherwise.
@@ -441,10 +440,11 @@ pub(crate) fn generate_typst_source_with_options(
   )
 }}
 
-#let quire-is-toc-page(target) = {{
-  let starts = query(<quire-toc-start>)
+// Title text and contents can each span several pages on small trims.
+#let quire-in-page-range(target, start-label, end-label) = {{
+  let starts = query(start-label)
   if starts.len() == 0 {{ return false }}
-  let ends = query(<quire-toc-end>)
+  let ends = query(end-label)
   (
     ends.len() > 0
     and starts.first().location().page() <= target
@@ -452,19 +452,19 @@ pub(crate) fn generate_typst_source_with_options(
   )
 }}
 
-#let quire-is-plate-page(target) = quire-first-on-page(<quire-plate>, target) != none
-
-#let quire-is-title-page(target) = quire-first-on-page(<quire-title-page>, target) != none
-
-#let quire-is-added-page(target) = quire-first-on-page(<quire-added-page>, target) != none
-
-#let quire-is-divider-page(target) = quire-first-on-page(<quire-divider-page>, target) != none
+#let quire-unnumbered-page(target) = (
+  quire-is-blank-page(target)
+  or quire-in-page-range(target, <quire-title-start>, <quire-title-end>)
+  or quire-first-on-page(<quire-plate>, target) != none
+  or quire-first-on-page(<quire-added-page>, target) != none
+  or quire-first-on-page(<quire-divider-page>, target) != none
+)
 
 // Contents pages and chapter openers suppress the running head and move
 // top-outer folios to the footer. A continuation above a flowing heading
 // places the preceding chapter's end marker before that heading.
 #let quire-footer-only-page(target) = {{
-  if quire-is-toc-page(target) {{ return true }}
+  if quire-in-page-range(target, <quire-toc-start>, <quire-toc-end>) {{ return true }}
   let first = quire-first-on-page(<quire-marker>, target)
   first != none and first.value.kind == "chapter-start"
 }}
@@ -551,13 +551,13 @@ pub(crate) fn generate_typst_source_with_options(
   header: context {{
     let p = counter(page).get().first()
     let pg = here().page()
-    if p < {min_p} or quire-is-blank-page(pg) or quire-is-plate-page(pg) or quire-is-title-page(pg) or quire-is-added-page(pg) or quire-is-divider-page(pg) or quire-footer-only-page(pg) {{ return }}
+    if quire-unnumbered-page(pg) or quire-footer-only-page(pg) {{ return }}
     {header_body}
   }},
   footer: context {{
     let p = counter(page).get().first()
     let pg = here().page()
-    if p < {min_p} or quire-is-blank-page(pg) or quire-is-plate-page(pg) or quire-is-title-page(pg) or quire-is-added-page(pg) or quire-is-divider-page(pg) {{ return }}
+    if quire-unnumbered-page(pg) {{ return }}
     {footer_body}
   }},
 )
@@ -747,7 +747,6 @@ pub(crate) fn generate_typst_source_with_options(
         mo = l.margin_outer_mm,
         mt = l.margin_top_mm,
         mb = l.margin_bottom_mm,
-        min_p = min_numbered_page,
         header_body = header_body,
         footer_body = footer_body,
         font_expr = font_expr,
@@ -973,13 +972,14 @@ pub(super) fn emit_title_page(
     prepared_assets: &HashMap<AssetId, PreparedAsset>,
 ) {
     let l = &book.layout;
+    out.push_str("#metadata((kind: \"title-page\")) <quire-marker>\n");
     if let Some(ref tp_id) = l.title_page_asset
         && let Some(pa) = prepared_assets.get(tp_id)
     {
         let (content, bleed) = format_page_art_content(pa, l, &l.title_page_framing);
         let _ = writeln!(
             out,
-            "#metadata(true) <quire-title-page>\n#metadata(true) <quire-plate>\n#metadata((kind: \"title-page\")) <quire-marker>\n#quire-full-page-art([{content}], bleed: {bleed})\n",
+            "#metadata(true) <quire-plate>\n#quire-full-page-art([{content}], bleed: {bleed})\n",
         );
     } else {
         let lines = resolve_title_page_lines(work, book);
@@ -1009,13 +1009,13 @@ pub(super) fn emit_title_page(
             .unwrap_or_default();
         let _ = writeln!(
             out,
-            r#"#metadata(true) <quire-title-page>
-#metadata((kind: "title-page")) <quire-marker>
+            r#"#metadata(true) <quire-title-start>
 #align(center + horizon)[
   #set text(hyphenate: false)
   #set par(justify: false, first-line-indent: 0pt)
   #text(size: 20pt)[{title}]{subtitle}{author}
 ]
+#metadata(true) <quire-title-end>
 "#,
             title = escape_typst_markup(&lines.title),
         );
@@ -1468,7 +1468,8 @@ fn build_header_snippet(
       let title = if ch == none {{ [{right_txt}] }} else if part == none or part.value == none {{ ch.body }} else {{ [#part.value · #ch.body] }}"
         ),
     };
-    let suppress_part_intro_guard = if l.running_head_recto == RunningHeadRecto::PartAndChapter {
+    // A part introduction has no chapter heading. A lookup there would find the previous chapter.
+    let suppress_part_intro_guard = if l.running_head_recto != RunningHeadRecto::Book {
         if l.page_number_position == PageNumberPosition::TopOuter {
             format!(
                 "if quire-is-part-intro-page(pg) {{ set text(size: 8.5pt); if calc.even(p) {{ align({even_outer})[#p] }} else {{ align({odd_outer})[#p] }}; return }}\n    "
