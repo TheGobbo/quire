@@ -1,6 +1,7 @@
 //! The optional Verus driver enables specifications on Rust loops.
 #![feature(proc_macro_hygiene)]
 
+mod duplex;
 mod fold;
 mod packing;
 mod page_range;

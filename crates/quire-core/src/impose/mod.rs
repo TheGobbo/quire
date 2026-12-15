@@ -1,4 +1,5 @@
 pub mod calibration;
+mod duplex;
 pub mod fold;
 pub mod geometry;
 mod packing;

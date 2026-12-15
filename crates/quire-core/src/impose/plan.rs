@@ -82,26 +82,6 @@ pub(crate) fn parse_page_range_structured(
     })
 }
 
-impl DuplexMode {
-    pub(super) fn prints_side(self, is_back: bool) -> bool {
-        match self {
-            Self::FrontsOnly => !is_back,
-            Self::BacksOnly => is_back,
-            Self::Duplex | Self::ManualDuplex => true,
-        }
-    }
-
-    /// Keep separate print passes distinct on disk, including after extracting signature ZIPs.
-    pub const fn filename_suffix(self) -> &'static str {
-        match self {
-            Self::Duplex => "",
-            Self::ManualDuplex => "-manual",
-            Self::FrontsOnly => "-fronts",
-            Self::BacksOnly => "-backs",
-        }
-    }
-}
-
 /// Paper name, long and short edges in millimetres, and whether sold in inches.
 pub const SHEET_PRESETS: &[(&str, f64, f64, bool)] = &[
     ("A4", 297.0, 210.0, false),
