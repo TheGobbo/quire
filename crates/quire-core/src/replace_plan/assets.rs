@@ -220,6 +220,9 @@ fn apply_chrome_remapping(
     let mut cleared_ch = 0usize;
     l.chapter_overrides.retain(|_, ov| {
         remap_opt_slot(&mut ov.drop_cap_asset, None, promoted, cleared);
+        if ov.drop_cap_asset.is_none() {
+            ov.drop_cap_letter = None;
+        }
         let empty = ov.leading_delta_pt.abs() < 1e-9
             && ov.tracking_em.abs() < 1e-9
             && ov.drop_cap_asset.is_none();

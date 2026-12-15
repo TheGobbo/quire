@@ -840,7 +840,7 @@ pub(crate) fn preview_chapter_window_with_cache(
     // Never spend preview pages on outer Volume/Part half-title dividers; preview the chapter itself.
     let zero_heading_tracking = volume_zero_heading_tracking(work, book)
         || display_title.chars().any(is_cursive_joining_char);
-    let markup = generate_typst_source_with_options(
+    let source = generate_typst_source_with_options(
         work,
         &preview_book,
         &[effective_node],
@@ -850,9 +850,8 @@ pub(crate) fn preview_chapter_window_with_cache(
         Some(fonts),
         &BTreeSet::new(),
         zero_heading_tracking,
-    )
-    .markup;
-    let world = QuireWorld::new_with_bytes(library, markup, fonts, virtual_files);
+    );
+    let world = QuireWorld::new_with_bytes(library, source.markup, fonts, virtual_files);
     let warned = typst::compile::<PagedDocument>(&world);
     let mut structured_warnings = collect_content_warnings(
         work,
@@ -864,6 +863,7 @@ pub(crate) fn preview_chapter_window_with_cache(
         &prepared_assets,
         &bad_assets,
     );
+    structured_warnings.extend(source.warnings);
     if was_truncated {
         if slice_start_idx == 0 {
             structured_warnings.push(StructuredWarning::general(format!(
@@ -1791,6 +1791,7 @@ fn compile_document_with_cache(
         &prepared_assets,
         &bad_assets,
     );
+    structured_warnings.extend(source.warnings);
     structured_warnings.extend(
         nodes
             .iter()

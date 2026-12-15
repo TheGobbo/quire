@@ -245,7 +245,8 @@ describe('quire-core mirror parity', () => {
 
     const planRust = readRust('crates/quire-core/src/impose/plan.rs');
     expect(planRust).toContain('pub fn parse_page_range(raw: &str, total_pages: usize)');
-    expect(planRust).toContain('let end = seg.end.unwrap_or(total_pages);');
+    expect(planRust).toContain('expand_page_range(&segments, total_pages, MAX_PAGE_RANGE_PAGES)');
+    expect(readRust('crates/quire-core/src/model/page_range.rs')).toContain('let end = seg.end.unwrap_or(total_pages);');
     expect(resolveSelectedPages('2-4, 7-', 9)).toEqual([2, 3, 4, 7, 8, 9]);
     expect(resolveSelectedPages('bad-range', 5)).toEqual([1, 2, 3, 4, 5]);
     expect(resolveSelectedPages('', 4)).toEqual([1, 2, 3, 4]);
@@ -845,7 +846,7 @@ describe('quire-core mirror parity', () => {
       bounds: TEST_CONTRACT_BOUNDS.layout,
       fontFamilies: ['Liberation Serif'],
       ornaments: ['vine'],
-      initials: ['A'],
+      initialsByLetter: { A: 'A' },
       artworkDiagnostics: [],
       defaultChapterLabel: { before: 'Chapter ', after: '' },
       bookHasGroups: false,

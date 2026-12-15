@@ -65,6 +65,7 @@ jobs:
           export function inspect_font_families() { return '[]'; }
           export function font_bytes_digest() { return ''; }
           export function normalized_asset_key(name) { return name; }
+          export function initial_asset_letters() { return '{}'; }
           export function find_colliding_asset_name() { return undefined; }
           export function font_upload_name(filename) { return filename; }
           export function validate_font_upload() { return 0; }
@@ -89,6 +90,7 @@ jobs:
           export function inspect_font_families(bytes: Uint8Array): string;
           export function font_bytes_digest(bytes: Uint8Array): string;
           export function normalized_asset_key(name: string): string;
+          export function initial_asset_letters(names: string[]): string;
           export function find_colliding_asset_name(stored: string[], name: string): string | undefined;
           export function font_upload_name(filename: string, bytes: Uint8Array): string;
           export function validate_font_upload(bytes: Uint8Array): number;

@@ -13,6 +13,123 @@ use quire_core::typeset::{
 use crate::common;
 
 #[test]
+fn chapter_artwork_only_replaces_the_same_initial_in_structure_preview_and_print() {
+    use quire_core::diagnostics::{StructuredWarning, WarningDetail};
+    use quire_core::model::{ImagePlacement, ImageSpecPatch};
+    use quire_core::session::{ChapterOverridePatch, QuireSession};
+
+    let body = "Before the sun rose the family walked back to the river.";
+    let replacement = "During the night the boats came back to the village.";
+    let id = NodeId(1);
+    for (name, align) in [
+        ("init-b", TextAlign::Center),
+        ("B_ornate", TextAlign::Left),
+        ("Antique", TextAlign::Right),
+    ] {
+        let mut work = Work::default();
+        let figure = work
+            .assets
+            .insert("river", "image/png", common::make_png(64, 32));
+        let art = work
+            .assets
+            .insert(name, "image/png", common::make_png(64, 64));
+        let text = |s: &str| vec![Inline::Text(s.to_string())];
+        work.tree.push(LiteraryNode {
+            id,
+            kind: NodeKind::Chapter,
+            title: "Dawn".into(),
+            blocks: vec![
+                Block::aligned_paragraph(text("All is well."), Some(align)),
+                Block::Image {
+                    asset_id: figure.clone(),
+                    alt: "River".into(),
+                    caption: None,
+                },
+                Block::paragraph(text("Figure 1. The river at sunrise.")),
+                Block::paragraph(text(body)),
+            ],
+            children: vec![],
+        });
+        let Some(mut session) = common::make_session(work, true) else {
+            return;
+        };
+        let patch = TypographyPatch {
+            include_title_page: Some(false),
+            chapter_overrides: BTreeMap::from([(
+                id,
+                Some(ChapterOverridePatch {
+                    drop_cap_asset: Some(Some(art)),
+                    ..Default::default()
+                }),
+            )]),
+            ..Default::default()
+        };
+        let settings = session.set_typography(1, patch.clone()).unwrap();
+        assert_eq!(
+            settings.layout.chapter_overrides[&id].drop_cap_letter,
+            Some('B')
+        );
+
+        let check = |session: &mut QuireSession, letter: &str, printed: &str| {
+            let skipped = |warnings: &[StructuredWarning]| {
+                warnings.iter().any(|warning| {
+                    matches!(&warning.detail, Some(WarningDetail::DropCapSkipped { node_id, asset_id })
+                        if *node_id == id.0 && asset_id == name)
+                })
+            };
+            let tree = session.inspect_structure(0, 1).unwrap().tree;
+            assert_eq!(tree[0].opening_letter.as_deref(), Some(letter), "{name}");
+            let preview = session
+                .preview_chapter(1, Some(id), 2, PreviewFormat::Pdf)
+                .unwrap();
+            let book = session.compile_and_inspect(1).unwrap();
+            assert_eq!(
+                book.chapters[0].opening_letter.as_deref(),
+                Some(letter),
+                "{name}"
+            );
+            assert_eq!(skipped(&book.structured_warnings), letter != "B", "{name}");
+            assert_eq!(
+                skipped(&preview.structured_warnings),
+                letter != "B",
+                "{name}"
+            );
+            for pdf in [
+                preview.pdf_bytes.as_deref().unwrap(),
+                session.compiled_pdf(1).unwrap(),
+            ] {
+                if let Some(text) = common::pdftotext(pdf, &["-layout"]) {
+                    assert!(
+                        text.split_whitespace().any(|word| word == printed),
+                        "{name}: {text}"
+                    );
+                }
+            }
+        };
+        check(&mut session, "B", "efore");
+        session
+            .configure_image(
+                figure,
+                ImageSpecPatch {
+                    placement: Some(ImagePlacement::Hidden),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        check(&mut session, "F", "Figure");
+        session.undo().unwrap();
+        session.edit_block(id, 3, replacement.into()).unwrap();
+        // Re-applying the existing asset with other typography edits must not rebind it.
+        session.set_typography(1, patch).unwrap();
+        let archive = session.export_project_archive().unwrap();
+        session.load_project_archive(&archive).unwrap();
+        check(&mut session, "D", "During");
+        session.edit_block(id, 3, body.into()).unwrap();
+        check(&mut session, "B", "efore");
+    }
+}
+
+#[test]
 fn drop_cap_preserves_inlines_and_next_paragraph_indent_plus_woodcut_mode() {
     let Some(fonts) = common::load_test_font() else {
         return;

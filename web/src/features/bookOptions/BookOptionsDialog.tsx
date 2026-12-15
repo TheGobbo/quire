@@ -6,6 +6,7 @@ import { suspendedModalOf } from '@/state/store/helpers';
 import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import { QOptionsDialog, scrollElementIntoContainer, useBlurCommitField } from '@/ui';
 import { BookOpen, FileText, RotateCcw, StackedPages } from '@/ui/icons';
+import { woodcutAlphabet } from '@/features/panels/assetNames';
 import { buildBookOptionsSections } from './bookOptions.options';
 import {
   type BookOptionsFormValues,
@@ -229,14 +230,13 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
   if (!layout || !toc || !bounds || !volumeSettings) return null;
 
   const ornaments = localAssets?.ornaments ?? [];
-  const initials = localAssets?.initials ?? [];
   const customPageCount = countCustomBookPages(layout);
 
   const sections = buildBookOptionsSections({
     bounds,
     fontFamilies,
     ornaments,
-    initials,
+    initialsByLetter: woodcutAlphabet(localAssets?.initial_letters),
     artworkDiagnostics: volumeSettings.artwork_diagnostics ?? [],
     defaultChapterLabel: volumeSettings.default_chapter_label,
     bookHasGroups,

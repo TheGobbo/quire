@@ -27,7 +27,7 @@ function sectionsFor(ornaments: readonly string[]) {
     bounds,
     fontFamilies: ['Liberation Serif'],
     ornaments: [...ornaments],
-    initials: [],
+    initialsByLetter: {},
     artworkDiagnostics: [],
     defaultChapterLabel: { before: 'Chapter ', after: '' },
     bookHasGroups: false,

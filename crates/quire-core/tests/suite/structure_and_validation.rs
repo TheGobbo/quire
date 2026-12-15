@@ -5576,6 +5576,7 @@ mod replace_source_properties {
                             drop_cap_asset: rng
                                 .bool_pct(60)
                                 .then(|| AssetId("initials/D.svg".into())),
+                            ..Default::default()
                         },
                     );
                 }
@@ -6383,8 +6384,7 @@ mod replace_source_properties {
                 tracked_leaf,
                 ChapterOverride {
                     leading_delta_pt: -0.3,
-                    tracking_em: 0.0,
-                    drop_cap_asset: None,
+                    ..Default::default()
                 },
             );
             project.volumes[0]
@@ -6508,8 +6508,7 @@ mod replace_source_properties {
                 NodeId(1),
                 ChapterOverride {
                     leading_delta_pt: -0.25,
-                    tracking_em: 0.0,
-                    drop_cap_asset: None,
+                    ..Default::default()
                 },
             );
             let dup_new = Work {
@@ -6628,8 +6627,7 @@ mod replace_source_properties {
                 NodeId(1),
                 ChapterOverride {
                     leading_delta_pt: -0.2,
-                    tracking_em: 0.0,
-                    drop_cap_asset: None,
+                    ..Default::default()
                 },
             );
             let opening_edit_new = Work {
@@ -6737,8 +6735,7 @@ mod replace_source_properties {
                 NodeId(1),
                 ChapterOverride {
                     leading_delta_pt: -0.3,
-                    tracking_em: 0.0,
-                    drop_cap_asset: None,
+                    ..Default::default()
                 },
             );
             let short_new = Work {
@@ -7012,6 +7009,7 @@ mod replace_source_properties {
                                     leading_delta_pt: 0.0,
                                     tracking_em: 0.0,
                                     drop_cap_asset: Some(drop_cap.clone()),
+                                    ..Default::default()
                                 },
                             );
                         }
@@ -7021,7 +7019,7 @@ mod replace_source_properties {
                                 ChapterOverride {
                                     leading_delta_pt: 0.5,
                                     tracking_em: 0.02,
-                                    drop_cap_asset: None,
+                                    ..Default::default()
                                 },
                             );
                         }

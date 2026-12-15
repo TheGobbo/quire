@@ -318,7 +318,7 @@ describe('preview link routing', () => {
       bounds,
       fontFamilies: ['Liberation Serif'],
       ornaments: ['vine'],
-      initials: ['A'],
+      initialsByLetter: { A: 'A' },
       artworkDiagnostics: [],
       defaultChapterLabel: { before: 'Chapter ', after: '' },
       bookHasGroups: false,

@@ -30,6 +30,7 @@ impl McpServer {
                 "font_digests": listing.font_digests,
                 "quarantined_fonts": listing.quarantined_fonts,
                 "initials": listing.initials,
+                "initial_letters": listing.initial_letters,
                 "ornaments": listing.ornaments,
                 "pages": listing.pages
             })

@@ -32,7 +32,7 @@ function makeBookSections() {
     bounds: TEST_CONTRACT_BOUNDS.layout,
     fontFamilies: ['Liberation Serif', 'DejaVu Sans Mono'],
     ornaments: ['vine-rule'],
-    initials: ['initial-A'],
+    initialsByLetter: { A: 'initial-A' },
     artworkDiagnostics: [],
     defaultChapterLabel: { before: 'Chapter ', after: '' },
     bookHasGroups: false,

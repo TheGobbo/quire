@@ -12,6 +12,7 @@ import initWasm, {
   font_quarantine_remove,
   font_quarantine_set_owner_in_flight,
   font_upload_name,
+  initial_asset_letters,
   inspect_font_families,
   normalized_asset_key,
   quire_version,
@@ -905,10 +906,12 @@ async function handleCall(
       }
       return { value: removedLocal ? existing : null };
     }
+    case 'identifyInitials':
+      return { value: JSON.parse(initial_asset_letters(args[0] as string[])) };
     case 'listLocalAssets': {
       // The library only, as native lists its asset folders: an asset embedded in the open book
       // but absent from the library is not listed, since Remove could never delete it.
-      const initials = registeredCustomAssets.initials.keys();
+      const initials = Array.from(registeredCustomAssets.initials.keys()).sort();
       const ornaments = registeredCustomAssets.ornaments.keys();
       const pages = registeredCustomAssets.pages.keys();
       const fontFamilies: Record<string, string[]> = {};
@@ -918,7 +921,8 @@ async function handleCall(
       return {
         value: {
           fonts: Array.from(registeredUserFonts.keys()).sort(),
-          initials: Array.from(initials).sort(),
+          initials,
+          initial_letters: JSON.parse(initial_asset_letters(initials)),
           ornaments: Array.from(ornaments).sort(),
           pages: Array.from(pages).sort(),
           loaded_font_families: JSON.parse(s.font_families()),

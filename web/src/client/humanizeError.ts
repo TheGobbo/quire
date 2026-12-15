@@ -534,6 +534,8 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
           });
     case 'monospace_font_not_fixed_pitch':
       return t('warn.monospaceFontNotFixedPitch', { font: detail.font_family });
+    case 'drop_cap_skipped':
+      return t('warn.dropCapSkipped', { asset: detail.asset_id });
     case 'drop_cap_cursive_skipped':
       return t('warn.dropCapCursiveSkipped');
     case 'preformatted_without_monospace_font':

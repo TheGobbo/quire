@@ -5,7 +5,7 @@
 //! checks second: craft uploads get a [`CraftUpload`] only after validation passes, and fonts are
 //! checked with [`font_upload_name`] and [`validate_font_upload`] before [`check_font_conflicts`].
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use unicode_normalization::UnicodeNormalization;
 
@@ -19,6 +19,15 @@ use crate::typeset::{
 
 /// Craft-image categories. One asset-ID namespace spans all three.
 pub const CRAFT_CATEGORIES: [&str; 3] = ["initials", "ornaments", "pages"];
+
+/// Bulk upload and stored initials use the same letter evidence as the typesetter.
+/// Omit ambiguous names so that the artist can assign them explicitly.
+pub fn initial_asset_letters(names: &[String]) -> BTreeMap<String, char> {
+    names
+        .iter()
+        .filter_map(|id| crate::model::initial_asset_letter(id).map(|ch| (id.clone(), ch)))
+        .collect()
+}
 
 /// Asset IDs and stored font filenames, in UTF-8 bytes.
 const MAX_ASSET_ID_BYTES: usize = 80;

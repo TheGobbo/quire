@@ -1,9 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ChapterOverride, ChapterOverrideBounds } from '@/client/types';
-import {
-  extractOpeningLetter,
-  inferInitialLetter,
-} from '@/features/panels/inspectorWarnings';
 import { useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
 import { QButton, QNumberInput, QSelect } from '@/ui';
@@ -41,7 +37,6 @@ export function InspectorOverridesSection({
   const { t, formatNumber } = useI18n();
   const {
     selectedNodeId,
-    activeChapter,
     volumeSettings,
     localAssets,
     inspectorSeedOverride,
@@ -52,7 +47,6 @@ export function InspectorOverridesSection({
     updateTypography,
   } = useStudioShallow((s) => ({
     selectedNodeId: s.selectedNodeId,
-    activeChapter: s.activeChapter,
     volumeSettings: s.volumeSettings,
     localAssets: s.localAssets,
     inspectorSeedOverride: s.inspectorSeedOverride,
@@ -130,18 +124,16 @@ export function InspectorOverridesSection({
     seedInspectorOverride,
   ]);
 
-  const openingLetter = useMemo(() => {
-    if (activeNodeId === null) return null;
-    const fromCore = openingLetterById.get(activeNodeId);
-    if (fromCore) return fromCore;
-    if (activeChapter?.node_id === activeNodeId) {
-      return extractOpeningLetter(activeChapter);
-    }
-    return null;
-  }, [activeNodeId, openingLetterById, activeChapter]);
-
+  const openingLetter = activeNodeId === null ? null : openingLetterById.get(activeNodeId);
   const selectedAssetId = dropCapAsset === '__default__' ? null : dropCapAsset;
-  const selectedInitialLetter = selectedAssetId ? inferInitialLetter(selectedAssetId) : null;
+  const initialLetters = useMemo(() => {
+    const letters = new Map(Object.entries(localAssets?.initial_letters ?? {}));
+    if (savedOverride?.drop_cap_asset && savedOverride.drop_cap_letter) {
+      letters.set(savedOverride.drop_cap_asset, savedOverride.drop_cap_letter);
+    }
+    return letters;
+  }, [localAssets?.initial_letters, savedOverride]);
+  const selectedInitialLetter = selectedAssetId ? initialLetters.get(selectedAssetId) : null;
   const hasLetterMismatch = Boolean(
     openingLetter && selectedInitialLetter && selectedInitialLetter !== openingLetter,
   );
@@ -228,7 +220,7 @@ export function InspectorOverridesSection({
     return [
       { value: '__default__', label: t('inspector.overrideDefault') },
       ...[...ids].map((id) => {
-        const letter = inferInitialLetter(id);
+        const letter = initialLetters.get(id);
         const matches = Boolean(openingLetter && letter === openingLetter);
         return {
           value: id,
@@ -238,7 +230,7 @@ export function InspectorOverridesSection({
         };
       }),
     ];
-  }, [initials, selectedAssetId, openingLetter, t]);
+  }, [initials, initialLetters, selectedAssetId, openingLetter, t]);
 
   const activeListIndex =
     activeNodeId !== null ? overrideEntries.findIndex((e) => e.nodeId === activeNodeId) : -1;

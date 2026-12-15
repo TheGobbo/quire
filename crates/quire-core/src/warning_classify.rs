@@ -228,6 +228,10 @@ pub enum WarningDetail {
         field: String,
         value: String,
     },
+    DropCapSkipped {
+        node_id: u32,
+        asset_id: String,
+    },
     DropCapCursiveSkipped,
     VerseParagraphsSet {
         count: usize,
@@ -701,6 +705,7 @@ impl WarningDetail {
             | Self::ChapterLeadingLimited { .. }
             | Self::HeadingOrnamentNotFaded { .. }
             | Self::PresetUnknownEnumValue { .. }
+            | Self::DropCapSkipped { .. }
             | Self::DropCapCursiveSkipped
             | Self::FontMissingStyleFace { .. }
             | Self::UnreadableLayoutAsset { .. }
@@ -2081,6 +2086,16 @@ impl StructuredWarning {
         )
     }
 
+    pub(crate) fn drop_cap_skipped(node_id: u32, asset_id: String) -> Self {
+        Self::new(
+            WarningCode::General,
+            format!(
+                "Could not apply initial '{asset_id}' in chapter {node_id}. Check the opening paragraph and the letter on the artwork."
+            ),
+            Some(WarningDetail::DropCapSkipped { node_id, asset_id }),
+        )
+    }
+
     pub(crate) fn drop_cap_cursive_skipped() -> Self {
         Self::new(WarningCode::General, "drop_cap skipped on chapter(s) starting with cursive-joining script (e.g. Arabic) to preserve letter joining and line alignment".into(), Some(WarningDetail::DropCapCursiveSkipped))
     }
@@ -3019,6 +3034,7 @@ mod tests {
             ("docx_track_changes_resolved", false),
             ("docx_unsupported_media", false),
             ("drawn_small_caps", true),
+            ("drop_cap_skipped", false),
             ("drop_cap_cursive_skipped", false),
             ("drop_cap_font_fallback", false),
             ("dropped_content", false),
@@ -3518,6 +3534,7 @@ mod tests {
             "blank_signature_selection",
             "uniform_signature_padding",
             "drawn_small_caps",
+            "drop_cap_skipped",
             "drop_cap_cursive_skipped",
             "drop_cap_font_fallback",
             "dropped_content",

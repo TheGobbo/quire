@@ -377,6 +377,8 @@ export interface BookshelfEntry {
 export interface LocalAssetListing {
   fonts: string[];
   initials: string[];
+  /** Stored artwork ID to letter. The engine omits names with no unambiguous letter. */
+  initial_letters?: Record<string, string>;
   ornaments: string[];
   pages: string[];
   loaded_font_families: string[];
@@ -747,6 +749,7 @@ export interface QuireClient {
     overwrite?: boolean,
   ): Promise<FontRegisterResult>;
   normalizeFontFilename?(filename: string, headerBytes?: Uint8Array): Promise<string>;
+  identifyInitials(names: string[]): Promise<Record<string, string>>;
   registerCraftAsset(
     category: 'initials' | 'ornaments' | 'pages',
     assetId: string,

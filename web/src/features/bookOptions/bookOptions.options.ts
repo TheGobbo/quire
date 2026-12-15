@@ -8,7 +8,6 @@ import type {
   ImageDiagnostic,
   TocConfig,
 } from '@/client/types';
-import { inferInitialLetter } from '@/features/panels/inspectorWarnings';
 import type { useI18n } from '@/i18n';
 import type {
   OptionsFieldDef,
@@ -113,7 +112,7 @@ export interface BookOptionsBuilderContext {
   bounds: ContractBounds['layout'];
   fontFamilies: readonly string[];
   ornaments: readonly string[];
-  initials: readonly string[];
+  initialsByLetter: Readonly<Record<string, string>>;
   artworkDiagnostics: readonly ImageDiagnostic[];
   defaultChapterLabel: ChapterLabelWord;
   bookHasGroups: boolean;
@@ -153,7 +152,7 @@ export function buildBookOptionsSections(
     bounds,
     fontFamilies,
     ornaments,
-    initials,
+    initialsByLetter,
     artworkDiagnostics,
     defaultChapterLabel,
     bookHasGroups,
@@ -734,16 +733,11 @@ export function buildBookOptionsSections(
                 : 'none',
           set: (next, v) => {
             if (next === 'woodcut') {
-              const byLetter: Record<string, string> =
-                v.drop_cap.mode === 'woodcut_images' ? { ...v.drop_cap.assets_by_letter } : {};
-              for (const id of initials) {
-                const letter = inferInitialLetter(id);
-                if (letter) byLetter[letter] = id;
-              }
+              const saved = v.drop_cap.mode === 'woodcut_images' ? v.drop_cap.assets_by_letter : {};
               return {
                 drop_cap: {
                   mode: 'woodcut_images',
-                  assets_by_letter: byLetter,
+                  assets_by_letter: { ...initialsByLetter, ...saved },
                   lines: bounds.drop_cap_lines.default,
                   gap_mm: bounds.drop_cap_gap_mm.default,
                 },
@@ -763,7 +757,7 @@ export function buildBookOptionsSections(
           options: (v) => [
             { value: 'none', label: t('typeset.dropCapNone') },
             { value: 'typographic', label: t('typeset.dropCapTypographic') },
-            ...(initials.length > 0 || v.drop_cap.mode === 'woodcut_images'
+            ...(Object.keys(initialsByLetter).length > 0 || v.drop_cap.mode === 'woodcut_images'
               ? [{ value: 'woodcut', label: t('typeset.dropCapWoodcut') }]
               : []),
           ],

@@ -6,6 +6,7 @@ import {
   removesLastFontFace,
   summarizeRegisteredFamilies,
 } from '@/client/fontSummary';
+import { humanizeError } from '@/client/humanizeError';
 import type {
   ImageDiagnostic,
   ImageRole,
@@ -26,7 +27,8 @@ import {
   quarantinedFontLabel,
   QuarantinedFontRemoveConfirm,
 } from './FontQuarantine';
-import { activeMissingGlyphWarning, dpiSeverityLabel, imageWarningHint, inferInitialLetter } from './inspectorWarnings';
+import { woodcutAlphabet } from './assetNames';
+import { activeMissingGlyphWarning, dpiSeverityLabel, imageWarningHint } from './inspectorWarnings';
 
 const INITIAL_LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('');
 const MAX_ASSET_ID_BYTES = 80;
@@ -185,23 +187,6 @@ function ArtworkDpiBadge({ diagnostic }: { diagnostic: ImageDiagnostic }) {
         : dpiSeverityLabel(diagnostic.severity, t)}
     </QBadge>
   );
-}
-
-/**
- * Strict filename-to-letter inference for bulk A–Z initial uploads:
- * matches "A.png", "init-a.svg", "dropcap_B.webp", "C_ornate.png", etc.,
- * without accidentally mapping arbitrary filenames like "fleuron.png" to "F".
- */
-function inferBulkInitialLetter(filename: string): string | null {
-  const stem = filename.replace(/\.[^.]+$/, '').trim();
-  if (!stem) return null;
-  const exact = /^([a-zA-Z])$/.exec(stem);
-  if (exact) return exact[1].toUpperCase();
-  const trailing = /(?:^|[-_\s])([a-zA-Z])$/.exec(stem);
-  if (trailing) return trailing[1].toUpperCase();
-  const leading = /^([a-zA-Z])[-_\s]/.exec(stem);
-  if (leading) return leading[1].toUpperCase();
-  return null;
 }
 
 function isZipFilename(name: string): boolean {
@@ -474,6 +459,7 @@ export function AssetsDialog() {
     }
   };
   const initials = localAssets?.initials ?? [];
+  const initialLetters = new Map(Object.entries(localAssets?.initial_letters ?? {}));
   const ornaments = localAssets?.ornaments ?? [];
   const fontGroups = groupFontFiles(
     fonts,
@@ -656,37 +642,34 @@ export function AssetsDialog() {
     }
   };
 
-  const syncActiveWoodcutLetters = async (allInitialIds: string[]) => {
-    if (!canTypeset || !woodcutActive || volumeSettings?.layout.drop_cap.mode !== 'woodcut_images') {
-      return;
-    }
-    const byLetter: Record<string, string> = { ...volumeSettings.layout.drop_cap.assets_by_letter };
-    for (const id of allInitialIds) {
-      const ch = inferInitialLetter(id);
-      if (ch) byLetter[ch] = id;
-    }
-    await updateTypography({
-      drop_cap: {
-        mode: 'woodcut_images',
-        assets_by_letter: byLetter,
-        lines: volumeSettings.layout.drop_cap.lines,
-        gap_mm: volumeSettings.layout.drop_cap.gap_mm,
-      },
-    });
+  const syncActiveWoodcutLetters = async (items: InitialUploadItem[]) => {
+    if (
+      !canTypeset ||
+      volumeSettings?.layout.drop_cap.mode !== 'woodcut_images' ||
+      projectGenRef.current !== projectGen
+    ) return;
+    const style = volumeSettings.layout.drop_cap;
+    const byLetter = { ...style.assets_by_letter };
+    for (const { letter, assetId } of items) byLetter[letter] = assetId;
+    return updateTypography(
+      { drop_cap: { ...style, assets_by_letter: byLetter } },
+      true,
+      { volumeId: volumeSettings.volume_id },
+    );
   };
 
   const applyWoodcutDropCaps = async () => {
-    if (!canTypeset) return;
-    const byLetter: Record<string, string> = {};
-    for (const id of initials) {
-      const ch = inferInitialLetter(id);
-      if (ch) byLetter[ch] = id;
-    }
-    if (Object.keys(byLetter).length === 0) return;
+    if (!canTypeset || !volumeSettings) return;
+    const { drop_cap_lines, drop_cap_gap_mm } = volumeSettings.bounds.layout;
     const ok = await updateTypography({
       drop_cap: woodcutActive
         ? { mode: 'none' }
-        : { mode: 'woodcut_images', assets_by_letter: byLetter, lines: 3, gap_mm: 2.0 },
+        : {
+            mode: 'woodcut_images',
+            assets_by_letter: woodcutAlphabet(localAssets?.initial_letters),
+            lines: drop_cap_lines.default,
+            gap_mm: drop_cap_gap_mm.default,
+          },
     });
     if (!ok) return;
     pushToast('ok', woodcutActive ? t('assets.woodcutDisabled') : t('assets.woodcutEnabled'));
@@ -706,7 +689,7 @@ export function AssetsDialog() {
           }),
       });
       if (!ok) return;
-      await syncActiveWoodcutLetters([...initials, items[0].assetId]);
+      await syncActiveWoodcutLetters(items);
     } else {
       const registered = await registerCraftAssetsBatch(
         'initials',
@@ -729,7 +712,8 @@ export function AssetsDialog() {
         },
       );
       if (registered.length > 0) {
-        await syncActiveWoodcutLetters([...initials, ...registered]);
+        const accepted = new Set(registered);
+        await syncActiveWoodcutLetters(items.filter((item) => accepted.has(item.assetId)));
       }
     }
     setThumbRev((n) => n + 1);
@@ -932,9 +916,20 @@ export function AssetsDialog() {
     void commitInitialsUpload([item], false);
   };
 
-  const handleBulkInitialFiles = (fileList: FileList) => {
+  const handleBulkInitialFiles = async (fileList: FileList) => {
     const files = Array.from(fileList);
-    if (files.length === 0) return;
+    if (!client || files.length === 0) return;
+    let letters: Map<string, string>;
+    try {
+      const result = await client.identifyInitials(files.map((file) => file.name));
+      letters = new Map(Object.entries(result));
+    } catch (err) {
+      if (assetsOpenRef.current && projectGenRef.current === projectGen) {
+        pushToast('danger', humanizeError(err, t).message);
+      }
+      return;
+    }
+    if (!assetsOpenRef.current || projectGenRef.current !== projectGen) return;
 
     const seenLetters = new Set<string>();
     const items: InitialUploadItem[] = [];
@@ -942,7 +937,7 @@ export function AssetsDialog() {
     const duplicateInBatch: string[] = [];
 
     for (const file of files) {
-      const letter = inferBulkInitialLetter(file.name);
+      const letter = letters.get(file.name);
       if (!letter) {
         unrecognized.push(file.name);
         continue;
@@ -1308,7 +1303,7 @@ export function AssetsDialog() {
                 disabled={!engineReady}
                 onChange={(e) => {
                   if (e.target.files && e.target.files.length > 0) {
-                    handleBulkInitialFiles(e.target.files);
+                    void handleBulkInitialFiles(e.target.files);
                   }
                   e.target.value = '';
                 }}
@@ -1324,7 +1319,7 @@ export function AssetsDialog() {
               >
                 {t('assets.bulkUploadInitials')}
               </QButton>
-              {canTypeset && initials.length > 0 && (
+              {canTypeset && (woodcutActive || initialLetters.size > 0) && (
                 <QButton
                   variant={woodcutActive ? 'primary' : 'secondary'}
                   size="sm"
@@ -1345,7 +1340,7 @@ export function AssetsDialog() {
                   return (
                     <div key={id} className={styles.diagRow} style={{ gap: 8 }}>
                       <AssetThumb category="initials" assetId={id} rev={thumbRev} />
-                      <QBadge tone="accent">{inferInitialLetter(id) ?? '?'}</QBadge>
+                      <QBadge tone="accent">{initialLetters.get(id) ?? '?'}</QBadge>
                       <code>{id}</code>
                       {dpiWarning && <ArtworkDpiBadge diagnostic={dpiWarning} />}
                       {canRemove && (

@@ -195,6 +195,12 @@ pub fn normalized_asset_key(name: &str) -> String {
     library_rules::normalized_asset_key(name)
 }
 
+#[wasm_bindgen]
+pub fn initial_asset_letters(names: Vec<String>) -> String {
+    serde_json::to_string(&library_rules::initial_asset_letters(&names))
+        .expect("initial letters are a string-keyed map")
+}
+
 /// The stored asset name that `name` collides with, exact match first.
 #[wasm_bindgen]
 pub fn find_colliding_asset_name(stored: Vec<String>, name: &str) -> Option<String> {
