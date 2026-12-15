@@ -539,8 +539,21 @@ impl WasmQuireSession {
         self.inner.superseded_font_digests(candidates, remaining)
     }
 
-    pub fn font_quarantine_removal(&self, query: &str, candidates: Vec<String>) -> Vec<String> {
-        library_rules::font_quarantine_removal(query, candidates)
+    pub fn font_removal_targets(
+        &self,
+        query: &str,
+        reviewed: Vec<String>,
+        names: Vec<String>,
+        digests: Vec<String>,
+    ) -> Result<String, JsValue> {
+        let targets = library_rules::font_removal_targets(
+            query,
+            &reviewed,
+            names.iter().map(String::as_str).zip(digests),
+            std::convert::identity,
+        )
+        .map_err(rule_err)?;
+        serde_json::to_string(&targets).map_err(|err| JsValue::from_str(&err.to_string()))
     }
 
     pub fn prepare_file_removal(
@@ -563,11 +576,9 @@ impl WasmQuireSession {
     ) -> Result<String, JsValue> {
         let mut state = parse_quarantine_state(state_json)?;
         if let Some(query) = query {
-            if state.find_quarantined(&query).is_none()
-                && let Some(entry) = self.inner.reenable_font_entry(&mut state, &query)
-            {
-                state.quarantined.push(entry);
-            }
+            self.inner
+                .review_font_quarantine(&mut state, &query)
+                .map_err(rule_err)?;
         } else {
             self.inner
                 .include_quarantined_book_fonts(&mut state.quarantined);

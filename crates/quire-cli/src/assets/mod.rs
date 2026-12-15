@@ -15,11 +15,10 @@ use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::SystemTime;
 
 use serde::Serialize;
-use unicode_normalization::UnicodeNormalization;
 
 use quire_core::images::{image_mime_to_ext, validate_and_decode_image_asset};
 use quire_core::library_rules::{
-    CRAFT_CATEGORIES, normalized_asset_key, sanitize_font_filename, validate_asset_id,
+    CRAFT_CATEGORIES, font_removal_targets, normalized_asset_key, validate_asset_id,
     validate_craft_upload,
 };
 use quire_core::model::AssetId;
@@ -612,7 +611,8 @@ impl AssetLibrary {
         }
         let (mut st, _lock) = self.locked_state()?;
         let mut candidate = st.quarantine();
-        let entry = session.reenable_font_entry(&mut candidate, trimmed);
+        session.review_font_quarantine(&mut candidate, trimmed)?;
+        let entry = candidate.reenable(trimmed);
         st.check_fonts(
             expected_revision,
             std::iter::once(trimmed).chain(
@@ -843,57 +843,44 @@ impl AssetLibrary {
         let (mut st, _lock) = self.locked_state()?;
         if category == "fonts" {
             let mut quarantine = st.quarantine();
-            let entry = quarantine
-                .find_quarantined(name_or_id)
-                .cloned()
-                .or_else(|| {
-                    session
-                        .quarantined_book_fonts()
-                        .into_iter()
-                        .find(|entry| entry.digest.eq_ignore_ascii_case(name_or_id))
-                });
-            let digests = quire_core::library_rules::font_quarantine_removal(
+            session.review_font_quarantine(&mut quarantine, name_or_id)?;
+            let entry = quarantine.find_quarantined(name_or_id);
+            let candidates: Vec<_> = entry
+                .filter(|e| !e.is_system_font)
+                .map(|e| e.digest.clone())
+                .into_iter()
+                .collect();
+            let mut files = read_user_font_files(&self.root)?;
+            let targets = font_removal_targets(
                 name_or_id,
-                entry
+                &candidates,
+                files
                     .iter()
-                    .filter(|e| !e.is_system_font)
-                    .map(|e| e.digest.clone()),
-            );
-            let dir = self.root.join("fonts");
+                    .map(|(name, bytes)| (name.as_str(), bytes.as_slice())),
+                font_bytes_digest,
+            )?;
             let mut changed_names = vec![name_or_id.to_owned()];
             if let Some(entry) = entry {
-                changed_names.extend([entry.name, entry.digest]);
+                changed_names.extend([entry.name.clone(), entry.digest.clone()]);
             }
-            let mut files = read_user_font_files(&self.root)?;
+            let dir = self.root.join("fonts");
             let mut paths = Vec::new();
             let mut decisions = Vec::new();
             let mut reviewed = Vec::new();
-            if digests.is_empty() {
-                if let Some(path) = find_font_file_for_removal(&dir, name_or_id)? {
-                    let name = stored_file_name(&path, name_or_id);
-                    files.retain(|(key, bytes)| {
-                        if *key == name {
-                            decisions.push((font_bytes_digest(bytes), FontDecision::Removed));
-                            return false;
-                        }
-                        true
-                    });
-                    reviewed.push(name.clone());
-                    changed_names.push(name);
-                    paths.push(path);
+            let removed: HashSet<_> = targets.names.into_iter().collect();
+            let digests = targets.digests;
+            files.retain(|(name, bytes)| {
+                if !removed.contains(name) {
+                    return true;
                 }
-            } else {
-                // A digest owns every identical library copy, never a newer
-                // upload that happens to reuse the old name.
-                files.retain(|(name, bytes)| {
-                    if !digests.contains(&font_bytes_digest(bytes)) {
-                        return true;
-                    }
-                    changed_names.push(name.clone());
-                    paths.push(dir.join(name));
-                    false
-                });
-            }
+                if digests.is_empty() {
+                    decisions.push((font_bytes_digest(bytes), FontDecision::Removed));
+                    reviewed.push(name.clone());
+                }
+                changed_names.push(name.clone());
+                paths.push(dir.join(name));
+                false
+            });
             for digest in &digests {
                 decisions.push((digest.clone(), FontDecision::Purged));
                 for removed in quarantine.remove_matching(digest) {
@@ -1073,27 +1060,6 @@ fn load_user_fonts_from(
         loaded += session.add_user_font_bytes(file_name, bytes);
     }
     Ok(loaded)
-}
-
-fn find_font_file_for_removal(
-    fonts_dir: &Path,
-    name_or_id: &str,
-) -> Result<Option<PathBuf>, HostOpError> {
-    if let Some(found) = find_colliding_font_file(fonts_dir, name_or_id)? {
-        return Ok(Some(found));
-    }
-    let nfc_name: String = name_or_id.nfc().collect();
-    let unicode_sanitized = sanitize_font_filename(&nfc_name);
-    if unicode_sanitized != name_or_id
-        && let Some(found) = find_colliding_font_file(fonts_dir, &unicode_sanitized)?
-    {
-        return Ok(Some(found));
-    }
-    let ascii_sanitized = sanitize_filename(&nfc_name);
-    if ascii_sanitized != name_or_id && ascii_sanitized != unicode_sanitized {
-        return find_colliding_font_file(fonts_dir, &ascii_sanitized);
-    }
-    Ok(None)
 }
 
 fn read_local_craft_asset_from(

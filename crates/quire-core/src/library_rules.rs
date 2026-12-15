@@ -13,8 +13,8 @@ use crate::error::{ErrorCode, ErrorReason, SessionError};
 use crate::images::validate_and_decode_image_asset;
 use crate::policy::MAX_SAFE_FILENAME_LEN;
 use crate::typeset::{
-    FontAdmissionErrorCode, FontAdmissionRecord, FontZipExtraction, admit_font_bytes,
-    extract_fonts_from_zip,
+    FontAdmissionErrorCode, FontAdmissionRecord, FontDecision, FontZipExtraction,
+    QuarantinedFontEntry, admit_font_bytes, extract_fonts_from_zip,
 };
 
 /// Craft-image categories. One asset-ID namespace spans all three.
@@ -411,16 +411,94 @@ pub fn ornament_upload_id(
     Ok(find_colliding_name(existing.iter().map(String::as_str), &id).map_or(id, str::to_owned))
 }
 
-/// Only an explicit quarantine digest can authorize purging an embedded
-/// face. Its former filename might already refer to a different library file.
-pub fn font_quarantine_removal(
+/// A content ID never falls back to a filename, even when absent from the library.
+fn font_digest_query(query: &str) -> Option<String> {
+    let digest = query.trim().to_ascii_lowercase();
+    FontDecision::valid_digest(&digest).then_some(digest)
+}
+
+pub(crate) fn reviewed_quarantined_font<'a>(
     query: &str,
-    candidates: impl IntoIterator<Item = String>,
-) -> Vec<String> {
-    candidates
-        .into_iter()
-        .filter(|digest| digest.eq_ignore_ascii_case(query))
-        .collect()
+    entries: &'a [QuarantinedFontEntry],
+) -> Result<Option<&'a QuarantinedFontEntry>, LibraryRuleError> {
+    let query = query.trim();
+    if query.is_empty() {
+        return Ok(None);
+    }
+    let key = font_digest_query(query)
+        .is_none()
+        .then(|| normalized_asset_key(query));
+    let mut matches = entries.iter().filter(|entry| {
+        entry.digest.eq_ignore_ascii_case(query)
+            || key
+                .as_ref()
+                .is_some_and(|key| normalized_asset_key(&entry.name) == *key)
+    });
+    let Some(entry) = matches.next() else {
+        return Ok(None);
+    };
+    if matches.any(|other| {
+        !other.digest.eq_ignore_ascii_case(&entry.digest)
+            || other.is_system_font != entry.is_system_font
+    }) {
+        return Err(LibraryRuleError::invalid(
+            "Ambiguous disabled font name. Specify the SHA-256 digest.",
+        ));
+    }
+    Ok(Some(entry))
+}
+
+#[derive(Default, serde::Serialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct FontRemovalTargets {
+    pub names: Vec<String>,
+    pub digests: Vec<String>,
+}
+
+/// Resolve storage names and book purges together. Only a reviewed digest
+/// can address every copy of the same bytes or remove an embedded face.
+pub fn font_removal_targets<'a, T>(
+    query: &str,
+    reviewed: &[String],
+    files: impl IntoIterator<Item = (&'a str, T)>,
+    digest_of: impl Fn(T) -> String,
+) -> Result<FontRemovalTargets, LibraryRuleError> {
+    if let Some(digest) = font_digest_query(query) {
+        if !reviewed.iter().any(|id| id.eq_ignore_ascii_case(&digest)) {
+            return Ok(Default::default());
+        }
+        let names = files
+            .into_iter()
+            .filter_map(|(name, file)| (digest_of(file) == digest).then(|| name.to_owned()))
+            .collect();
+        return Ok(FontRemovalTargets {
+            names,
+            digests: vec![digest],
+        });
+    }
+    let names: Vec<_> = files.into_iter().map(|(name, _)| name.to_owned()).collect();
+    let targets = font_upload_targets(&names, &[]);
+    let ambiguous = || LibraryRuleError::invalid("Ambiguous font filename.");
+    let lookup = |spelling: &str| match targets.get(&normalized_asset_key(spelling)) {
+        Some(None) => Err(ambiguous()),
+        target => Ok(target.copied().flatten()),
+    };
+    let mut target = lookup(query)?;
+    if target.is_none() && validate_asset_id(query).is_ok() {
+        // Older installs used both filename sanitizers. Neither alias can
+        // authorize choosing between two different files.
+        let nfc: String = query.nfc().collect();
+        let unicode = lookup(&sanitize_font_filename(&nfc))?;
+        let ascii = lookup(&sanitize_filename(&nfc))?;
+        if unicode.is_some() && ascii.is_some() && unicode != ascii {
+            return Err(ambiguous());
+        }
+        target = unicode.or(ascii);
+    }
+    Ok(FontRemovalTargets {
+        names: target.into_iter().map(str::to_owned).collect(),
+        digests: Vec::new(),
+    })
 }
 
 /// A craft-image upload whose category, ID, and bytes passed validation.

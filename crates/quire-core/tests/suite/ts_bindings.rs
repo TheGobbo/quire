@@ -50,6 +50,7 @@ use quire_core::impose::{
     ScalingMode, SewingLayout, SewingMarkStyle, SewingMarksMode, SewingMarksSpec, SheetGeometry,
     SheetMarksGeometry, SignaturePlan, SourceRotation, SourceTurnSuggestion, ThroughCellGeometry,
 };
+use quire_core::library_rules::FontRemovalTargets;
 use quire_core::model::{
     AccentTargets, AccentTargetsPatch, AddedPage, AddedPageKind, AddedPagePosition, AddedPageStart,
     AssetId, ChapterHeadingOrnamentPosition, ChapterHeadingStyle, ChapterLabelMode,
@@ -336,6 +337,7 @@ fn render_core_ts() -> String {
     export_decl::<QuarantinedFontEntry>(&cfg, &mut out);
     export_decl::<FontDecision>(&cfg, &mut out);
     export_decl::<FontQuarantineState>(&cfg, &mut out);
+    export_decl::<FontRemovalTargets>(&cfg, &mut out);
 
     // Command wire form
     export_decl::<InspectStructureArgs>(&cfg, &mut out);

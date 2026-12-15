@@ -211,6 +211,14 @@ it.each(['Book.ttf', 'BOOK.ttf'])('keeps the last committed identity across quot
   expect(failed.stored).toBe(false);
   expect(failed.extracted[0].prior).toEqual({ id: original, digest: oldDigest });
   expect((await loadBrowserAssets())[0].bytes).toEqual(regular);
+  // Neither identity authorizes deleting the other half of a pending replacement.
+  const pending = (await call('listLocalAssets')).font_digests[id];
+  for (const digest of [oldDigest, pending]) {
+    await expect(call('removeLocalAsset', 'fonts', digest, [digest], [id]))
+      .rejects.toMatchObject({ errorCode: 'font_library_changed' });
+    expect((await loadBrowserAssets())[0].bytes).toEqual(regular);
+    expect((await call('listLocalAssets')).font_digests[id]).toBe(pending);
+  }
   if (id !== original) {
     vi.resetModules();
     call = await startWorker();
@@ -461,6 +469,61 @@ it.each([false, true])(
   },
 );
 
+it.each([false, true])('keeps a disabled font decision scoped to its bytes in storage (reversed %s)', async (reversed) => {
+  vi.stubGlobal('indexedDB', new VirtualIndexedDb().factory);
+  const call = await startWorker();
+  const { loadBrowserAssets, replaceBrowserAssets } = await import('./browserAssetStore');
+  const { font_bytes_digest } = await import('../wasm-pkg/quire_wasm.js');
+  const regular = new Uint8Array(readFileSync('public/fonts/LiberationSerif-Regular.ttf'));
+  const italic = new Uint8Array(readFileSync('public/fonts/LiberationSerif-Italic.ttf'));
+  const digest = font_bytes_digest(regular);
+  const alias = digest.toUpperCase();
+  const files = [{ id: 'Book.ttf', bytes: regular }, { id: alias, bytes: italic }];
+  if (reversed) files.reverse();
+  const entries = files.map(({ id, bytes }) => ({ name: id, digest: font_bytes_digest(bytes), is_system_font: false }));
+  const raw = JSON.stringify({ quarantined: entries });
+  await replaceBrowserAssets('fonts', files.map((file) => ({ ...file, mime: 'font/ttf' })));
+  await call('hydrateBrowserAssets', await loadBrowserAssets(), entries.map((entry) => entry.digest));
+  const names = files.map((file) => file.id);
+  const other = entries.find((entry) => entry.name === alias)!;
+  const query = reversed ? alias : digest;
+  const approval = await call('reenableQuarantinedFont', raw, query, files);
+  expect(approval.reenabled.digest).toBe(digest);
+  expect(approval.quarantined).toEqual([other]);
+  const purge = await call('removeQuarantinedFontRecord', raw, query);
+  expect(purge.quarantined).toEqual([other]);
+  expect(JSON.parse(purge.state_json).decisions).toEqual({ [digest]: [1, 'Purged'] });
+  for (const approved of [[], [digest]]) {
+    const result = await call('removeLocalAsset', 'fonts', query, approved, names);
+    expect(result.removedNames).toEqual(approved.length ? ['Book.ttf'] : []);
+    expect(result.removedDigests).toEqual(approved);
+  }
+  const stored = await loadBrowserAssets();
+  expect(stored.map((entry) => entry.id)).toEqual([alias]);
+  expect(font_bytes_digest(stored[0].bytes)).toBe(other.digest);
+});
+
+it('refuses an ambiguous disabled name before changing the browser library', async () => {
+  vi.stubGlobal('indexedDB', new VirtualIndexedDb().factory);
+  const call = await startWorker();
+  const { loadBrowserAssets, replaceBrowserAssets } = await import('./browserAssetStore');
+  const { font_bytes_digest } = await import('../wasm-pkg/quire_wasm.js');
+  const files = [
+    { id: 'Café.ttf', bytes: new Uint8Array(readFileSync('public/fonts/LiberationSerif-Regular.ttf')) },
+    { id: 'CAFE\u0301.TTF', bytes: new Uint8Array(readFileSync('public/fonts/LiberationSerif-Italic.ttf')) },
+  ];
+  const entries = files.map(({ id, bytes }) => ({ name: id, digest: font_bytes_digest(bytes), is_system_font: false }));
+  const raw = JSON.stringify({ quarantined: entries });
+  await replaceBrowserAssets('fonts', files.map((file) => ({ ...file, mime: 'font/ttf' })));
+  await call('hydrateBrowserAssets', await loadBrowserAssets(), entries.map((entry) => entry.digest));
+  const names = files.map((file) => file.id);
+  for (const method of ['reenableQuarantinedFont', 'removeQuarantinedFontRecord']) {
+    await expect(call(method, raw, 'café.ttf', files)).rejects.toMatchObject({ errorCode: 'invalid_input' });
+  }
+  await expect(call('removeLocalAsset', 'fonts', 'café.ttf', [], names)).rejects.toMatchObject({ errorCode: 'invalid_input' });
+  expect((await loadBrowserAssets()).map((file) => file.id).sort()).toEqual(names.sort());
+});
+
 it('does not forget a persistent font when a deletion fails, including quarantine requests', async () => {
   const db = new VirtualIndexedDb();
   vi.stubGlobal('indexedDB', db.factory);
@@ -676,6 +739,20 @@ it.each([false, true])('retains and explicitly lifts only the book copy after a 
   expect(disabled.quarantined_fonts).toEqual([expect.objectContaining({ digest })]);
   expect(await call('activeUserFontRefs', 1, [])).toEqual([]);
 
+  const { font_bytes_digest } = await import('../wasm-pkg/quire_wasm.js');
+  const italic = new Uint8Array(readFileSync('public/fonts/LiberationSerif-Italic.ttf'));
+  const alias = { ...entry, digest: font_bytes_digest(italic), name: digest.toUpperCase() };
+  const heldName = disabled.quarantined_fonts[0].name;
+  const alongside = (name: string) => JSON.stringify({
+    ...JSON.parse(purge.state_json), quarantined: [{ ...alias, name }],
+  });
+  const reviewed = alongside(alias.name);
+  for (const method of ['reenableQuarantinedFont', 'removeQuarantinedFontRecord']) {
+    await expect(call(method, alongside(heldName), heldName, [])).rejects.toMatchObject({ errorCode: 'invalid_input' });
+    const decision = await call(method, reviewed, alias.name, []);
+    expect(decision.quarantined).toEqual([alias]);
+    expect(Object.keys(JSON.parse(decision.state_json).decisions)).toEqual([digest]);
+  }
   const approval = await call('reenableQuarantinedFont', purge.state_json, digest, []);
   expect(approval.reenabled.digest).toBe(digest);
   // A candidate alone is insufficient if its browser write is refused.

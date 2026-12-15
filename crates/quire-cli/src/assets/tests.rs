@@ -1690,6 +1690,87 @@ fn an_incomplete_font_rollback_keeps_peer_tokens_invalid() {
 }
 
 #[test]
+fn a_disabled_font_action_addresses_only_the_reviewed_bytes_across_library_and_book() {
+    let root = std::env::temp_dir().join(format!("quire-disabled-target-{}", std::process::id()));
+    let regular = BUNDLED_LIBERATION_SERIF[0];
+    let italic = BUNDLED_LIBERATION_SERIF[1];
+    let digest = font_bytes_digest(regular);
+    let name = "Body.ttf";
+    let selected = QuarantinedFontEntry {
+        name: name.into(),
+        digest: digest.clone(),
+        is_system_font: false,
+    };
+    let alias = QuarantinedFontEntry {
+        name: digest.to_ascii_uppercase(),
+        digest: font_bytes_digest(italic),
+        is_system_font: false,
+    };
+    for book_only in [false, true] {
+        for approve in [false, true] {
+            let _ = fs::remove_dir_all(&root);
+            let lib = AssetLibrary::with_system_fonts(root.clone(), Arc::new(FontRegistry::new()));
+            let mut session = session_with_project();
+            lib.install_font_bytes(&mut session, name, regular.to_vec(), false)
+                .unwrap();
+            lib.install_font_bytes(&mut session, "Italic.ttf", italic.to_vec(), false)
+                .unwrap();
+            let archive = session.export_project_archive().unwrap();
+            session.load_project_archive(&archive).unwrap();
+            lib.quarantine
+                .replace_quarantined(&[alias.clone(), selected.clone()])
+                .unwrap();
+            lib.reload_fonts_into(&mut session).unwrap();
+            if book_only {
+                lib.remove_asset(
+                    &mut session_with_project(),
+                    &mut HashSet::new(),
+                    "fonts",
+                    &digest,
+                    None,
+                )
+                .unwrap();
+                lib.reload_fonts_into(&mut session).unwrap();
+                assert_eq!(lib.list().quarantined_fonts, std::slice::from_ref(&alias));
+            }
+            let reviewed = lib.list_for_session(&session);
+            assert_eq!(reviewed.quarantined_fonts.len(), 2);
+            let revision = Some(reviewed.library_revision.as_str());
+            let query = if book_only {
+                alias.name.as_str()
+            } else {
+                &digest
+            };
+            let changed = if approve {
+                lib.reenable_quarantined_font(&mut session, query, revision)
+            } else {
+                lib.remove_asset(&mut session, &mut HashSet::new(), "fonts", query, revision)
+            };
+            assert!(changed.unwrap().0);
+            assert_eq!(
+                lib.list_for_session(&session).quarantined_fonts,
+                std::slice::from_ref(&alias)
+            );
+            assert_eq!(fs::read(root.join("fonts/Italic.ttf")).unwrap(), italic);
+            assert_eq!(
+                root.join("fonts").join(name).exists(),
+                approve && !book_only
+            );
+            assert_eq!(
+                session
+                    .archive_font_key()
+                    .iter()
+                    .any(|(_, id)| id == &digest),
+                approve
+            );
+            assert_eq!(session.quarantined_book_fonts()[0].digest, alias.digest);
+            drop(lib);
+            fs::remove_dir_all(&root).unwrap();
+        }
+    }
+}
+
+#[test]
 fn only_a_quarantined_digest_can_purge_an_embedded_face() {
     let root =
         std::env::temp_dir().join(format!("quire-archive-quarantine-{}", std::process::id()));
