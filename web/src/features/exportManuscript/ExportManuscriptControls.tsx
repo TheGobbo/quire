@@ -1,8 +1,8 @@
 import { copyTextToClipboard } from '@/ui/clipboard';
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import type { ExportManuscriptFormat, ManuscriptExportReport } from '@/client/types';
 import { useI18n } from '@/i18n';
-import { QBadge, QButton } from '@/ui';
+import { QBadge, QButton, scrollElementIntoContainer } from '@/ui';
 import { BookOpen, Check, Code2, Copy, FileEdit, FileText, TriangleAlert } from '@/ui/icons';
 import {
   EXPORT_FORMATS,
@@ -134,6 +134,11 @@ export function ExportReportCard({ bookTitle, report, onCopyFailed }: ExportRepo
   const [copiedForReport, setCopiedForReport] = useState<ManuscriptExportReport | null>(null);
   const copiedTimerRef = useRef<number | null>(null);
   const copied = copiedForReport === report;
+  const reportRef = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    if (reportRef.current) scrollElementIntoContainer(reportRef.current);
+  }, [report]);
 
   useEffect(() => {
     return () => {
@@ -163,7 +168,7 @@ export function ExportReportCard({ bookTitle, report, onCopyFailed }: ExportRepo
   };
 
   return (
-    <div className={styles.reportCard} role="status" data-testid="export-manuscript-report">
+    <div ref={reportRef} className={styles.reportCard} role="status" data-testid="export-manuscript-report">
       <div className={styles.reportHeader}>
         <span className={styles.reportTitle}>
           <TriangleAlert size={15} />
