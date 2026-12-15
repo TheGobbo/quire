@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { countReportWarnings } from '@/client/humanizeError';
-import type { ManuscriptExportReport, NodeSummary, VolumeEstimate } from '@/client/types';
+import type { ManuscriptExportReport } from '@/client/types';
 import { useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
 import { QButton, QOptionsDialog, usePhoneLayout } from '@/ui';
@@ -9,31 +9,6 @@ import { buildExportManuscriptSections } from './exportManuscript.options';
 import styles from './ExportManuscript.module.css';
 import { ExportReportCard } from './ExportManuscriptControls';
 import { buildExportPayload, type ExportManuscriptFormState } from './exportManuscriptModel';
-
-function countExcludedLeaves(
-  nodes: readonly NodeSummary[],
-  volumes: readonly VolumeEstimate[],
-): number {
-  const assigned = new Set<number>();
-  for (const vol of volumes) {
-    for (const id of vol.node_ids ?? []) {
-      assigned.add(id);
-    }
-  }
-  if (assigned.size === 0) return 0;
-  let count = 0;
-  const walk = (list: readonly NodeSummary[]) => {
-    for (const n of list) {
-      if (n.children.length > 0) {
-        walk(n.children);
-      } else if (!assigned.has(n.id)) {
-        count += 1;
-      }
-    }
-  };
-  walk(nodes);
-  return count;
-}
 
 export function ExportManuscriptDialog() {
   const { t, tp, formatNumber } = useI18n();
@@ -63,10 +38,6 @@ export function ExportManuscriptDialog() {
   }));
 
   const volumes = useMemo(() => structure?.volumes ?? [], [structure]);
-  const excludedCount = useMemo(
-    () => (structure ? countExcludedLeaves(structure.tree, structure.volumes) : 0),
-    [structure],
-  );
   const initialVolumeId = useMemo(
     () =>
       volumes.some((v) => v.volume_id === activeVolumeId)
@@ -151,7 +122,7 @@ export function ExportManuscriptDialog() {
     tp,
     formatNumber,
     volumes,
-    excludedCount,
+    excludedCount: structure.excluded_node_count,
     showSystemFontsOption,
     submitting,
     renderNotes: () => (

@@ -23,9 +23,10 @@ use crate::images::{
 };
 use crate::impose::{PageSource, book_print_preflight, plan_signatures_for_document};
 use crate::model::{
-    AddedPagePosition, Asset, AssetId, ContractBounds, ImageSpec, LayoutSpec, NodeId, NodeKind,
-    PageDirection, ProjectSource, QUIRE_VERSION, SourceKind, SourceWritingMode, TextDirection,
-    Work, bounds::BOUNDS, is_cjk_traditionally_vertical_language, is_rtl_language,
+    AddedPagePosition, Asset, AssetId, ContractBounds, ImageSpec, LayoutSpec, LiteraryNode, NodeId,
+    NodeKind, PageDirection, PhysicalBook, ProjectSource, QUIRE_VERSION, SourceKind,
+    SourceWritingMode, TextDirection, Work, bounds::BOUNDS, is_cjk_traditionally_vertical_language,
+    is_rtl_language,
 };
 use crate::structure::{
     PhysicalSplitSpec, SplitPreviewReport, VolumeEstimate,
@@ -57,6 +58,45 @@ enum ExclusionChange {
         id: u32,
         continuations: Vec<(u32, BTreeSet<NodeId>)>,
     },
+}
+
+// A split can move the anchor past a neighbouring book. Keep the preceding book
+// fallback for gaps without a surviving anchor in range.
+fn restoration_book(before: usize, after: usize, anchor: Option<usize>) -> usize {
+    anchor
+        .filter(|id| (before..=after).contains(id))
+        .unwrap_or(before)
+}
+
+fn excluded_openers(
+    leaves: &[&LiteraryNode],
+    volumes: &[PhysicalBook],
+    owners: &HashMap<NodeId, usize>,
+    anchors: &BTreeMap<NodeId, NodeId>,
+) -> BTreeMap<u32, NodeId> {
+    let mut starts = BTreeMap::new();
+    if anchors.is_empty() {
+        return starts;
+    }
+    // Only a gap between two different books can change a split point. Inspect
+    // each gap once in reading order, independent of the requested tree window.
+    let mut previous = None;
+    for (at, node) in leaves.iter().enumerate() {
+        let Some(&after) = owners.get(&node.id) else {
+            continue;
+        };
+        if let Some((last, before)) = previous
+            && before < after
+            && let Some(opener) = leaves[last + 1..at].iter().find(|leaf| {
+                let anchor = anchors.get(&leaf.id).and_then(|id| owners.get(id)).copied();
+                restoration_book(before, after, anchor) == after
+            })
+        {
+            starts.insert(volumes[after].id, opener.id);
+        }
+        previous = Some((at, after));
+    }
+    starts
 }
 
 impl QuireSession {
@@ -101,6 +141,7 @@ impl QuireSession {
                     source_writing_mode: None,
                     total_nodes: 0,
                     chapter_count: 0,
+                    excluded_node_count: 0,
                     total_words: 0,
                     asset_count: 0,
                     asset_bytes: pdf.bytes.len(),
@@ -110,6 +151,7 @@ impl QuireSession {
                     undo_scope: self.undo_stack.back().map(|e| e.snap.scope.clone()),
                     redo_scope: self.redo_stack.back().map(|e| e.snap.scope.clone()),
                     volumes: summarize_volumes(project),
+                    excluded_openers: BTreeMap::new(),
                     boilerplate_candidates: Vec::new(),
                     import_warnings: pdf
                         .import_warnings
@@ -191,14 +233,16 @@ impl QuireSession {
 
                 let resolved_titles = work.resolved_titles();
                 let node_map = work.node_map();
-                let mut owner_volumes: HashMap<NodeId, u32> = HashMap::new();
-                for v in &project.volumes {
+                // Archived IDs are unique but need not follow book order.
+                let mut owner_volumes = HashMap::new();
+                for (index, v) in project.volumes.iter().enumerate() {
                     let expanded = Work::expand_node_ids_with_map(&v.node_ids, &node_map)
                         .unwrap_or_else(|_| v.node_ids.clone());
                     for id in expanded {
-                        owner_volumes.entry(id).or_insert(v.id);
+                        owner_volumes.entry(id).or_insert(index);
                     }
                 }
+                let leaves = work.reading_order_nodes();
                 let preceding_top = if tree_offset > 0 && tree_offset <= total_top {
                     work.tree.get(tree_offset - 1)
                 } else {
@@ -217,7 +261,14 @@ impl QuireSession {
                     source_page_direction: work.source_page_direction,
                     source_writing_mode: work.source_writing_mode,
                     total_nodes: work.total_nodes(),
-                    chapter_count: work.chapter_nodes().len(),
+                    chapter_count: leaves
+                        .iter()
+                        .filter(|node| node.kind == NodeKind::Chapter)
+                        .count(),
+                    excluded_node_count: leaves
+                        .iter()
+                        .filter(|node| !owner_volumes.contains_key(&node.id))
+                        .count(),
                     total_words: work.total_words(),
                     asset_count: work.assets.len(),
                     asset_bytes: work.assets.total_bytes(),
@@ -227,6 +278,12 @@ impl QuireSession {
                     undo_scope: self.undo_stack.back().map(|e| e.snap.scope.clone()),
                     redo_scope: self.redo_stack.back().map(|e| e.snap.scope.clone()),
                     volumes: summarize_volumes(project),
+                    excluded_openers: excluded_openers(
+                        &leaves,
+                        &project.volumes,
+                        &owner_volumes,
+                        &self.exclusions.anchors,
+                    ),
                     boilerplate_candidates: detect_boilerplate(work),
                     import_warnings,
                     structured_import_warnings,
@@ -745,8 +802,6 @@ impl QuireSession {
                     "no physical volumes available to include chapter".into(),
                 ));
             }
-            // A later split may have moved the anchor beyond the two books bordering
-            // this gap. Without a usable anchor keep the original preceding-book rule.
             let before = vol_leaves
                 .iter()
                 .rposition(|ids| {
@@ -761,10 +816,9 @@ impl QuireSession {
                         .any(|id| order_pos.get(id).is_some_and(|&pos| pos > target_pos))
                 })
                 .unwrap_or(vol_leaves.len() - 1);
-            let dest_idx = anchor
-                .and_then(|id| vol_leaves.iter().position(|ids| ids.contains(&id)))
-                .filter(|idx| (before..=after).contains(idx))
-                .unwrap_or(before);
+            let anchor_book =
+                anchor.and_then(|id| vol_leaves.iter().position(|ids| ids.contains(&id)));
+            let dest_idx = restoration_book(before, after, anchor_book);
             let mut next_ids = std::mem::take(&mut vol_leaves[dest_idx]);
             next_ids.push(node_id);
             next_ids.sort_by_key(|id| order_pos.get(id).copied().unwrap_or(usize::MAX));

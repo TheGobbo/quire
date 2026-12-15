@@ -1298,6 +1298,51 @@ mod exclusion_restoration {
     }
 
     #[test]
+    fn restored_openers_follow_book_order_independent_of_archive_ids() {
+        let mut session = common::make_session(make_flat_work(6, 8), false).unwrap();
+        session
+            .set_physical_splits(books(&[&[1, 2], &[3, 4], &[5, 6]]))
+            .unwrap();
+        let mut project = session.project().unwrap().clone();
+        for (vol, id) in project.volumes.iter_mut().zip([7, 1, 4]) {
+            vol.id = id;
+        }
+        let bytes = super::export_project_archive(&project).unwrap();
+        session.load_project_archive(&bytes).unwrap();
+        set_excluded(&mut session, 3, true);
+        set_excluded(&mut session, 5, true);
+        reopen(&mut session);
+        let report = session.inspect_structure(0, 1).unwrap();
+        assert_eq!(report.excluded_openers.get(&1), Some(&NodeId(3)));
+        assert_eq!(report.excluded_openers.get(&4), Some(&NodeId(5)));
+        set_excluded(&mut session, 3, false);
+        set_excluded(&mut session, 5, false);
+        assert_eq!(session.project().unwrap().volumes, project.volumes);
+    }
+
+    #[test]
+    fn excluded_count_tracks_whole_work_across_tree_windows_and_history() {
+        let mut session = common::make_session(make_flat_work(8, 8), false).unwrap();
+        session
+            .set_physical_splits(books(&[&[1, 2, 4], &[5, 6, 7]]))
+            .unwrap();
+        let check = |session: &QuireSession, expected| {
+            for (offset, limit) in [(0, 0), (0, 1), (3, 3), (0, 8)] {
+                let report = session.inspect_structure(offset, limit).unwrap();
+                assert_eq!(report.excluded_node_count, expected);
+            }
+        };
+        check(&session, 2);
+        set_excluded(&mut session, 5, true);
+        check(&session, 3);
+        session.undo().unwrap();
+        check(&session, 2);
+        session.redo().unwrap();
+        reopen(&mut session);
+        check(&session, 3);
+    }
+
+    #[test]
     fn excluding_the_last_chapter_preserves_each_book_and_its_history() {
         use quire_core::error::{ErrorCode, ErrorReason};
         use quire_core::model::NodeKind;
@@ -1390,9 +1435,21 @@ mod exclusion_restoration {
                     reopen(&mut session);
                     removed.reverse();
                 }
+                let book = boundary / 4 + 1;
                 for id in removed {
+                    let report = session.inspect_structure(0, 1).unwrap();
+                    let printed = &report.volumes[(book - 1) as usize].node_ids;
+                    let expected = (printed[0].0 > boundary + 1).then_some(NodeId(boundary + 1));
+                    assert_eq!(report.excluded_openers.get(&book).copied(), expected);
                     set_excluded(&mut session, id, false);
                 }
+                assert!(
+                    session
+                        .inspect_structure(0, 1)
+                        .unwrap()
+                        .excluded_openers
+                        .is_empty()
+                );
                 assert_eq!(session.project().unwrap().volumes, original);
                 for _ in removed {
                     session.undo().unwrap();
@@ -1419,6 +1476,8 @@ mod exclusion_restoration {
             .unwrap();
         set_excluded(&mut session, 1, true);
         reopen(&mut session);
+        let report = session.inspect_structure(0, 0).unwrap();
+        assert_eq!(report.excluded_openers.get(&2), Some(&NodeId(4)));
         set_excluded(&mut session, 4, false);
         assert_eq!(
             session.project().unwrap().volumes[1].node_ids,
@@ -1431,6 +1490,13 @@ mod exclusion_restoration {
             .set_physical_splits(books(&[&[2, 3, 5], &[6, 7]]))
             .unwrap();
         reopen(&mut session);
+        assert!(
+            session
+                .inspect_structure(0, 0)
+                .unwrap()
+                .excluded_openers
+                .is_empty()
+        );
         set_excluded(&mut session, 4, false);
         assert_eq!(
             session.project().unwrap().volumes[0].node_ids,
@@ -4197,7 +4263,9 @@ fn prose_bearing_container_exclusions_and_splits_never_reexpand_children() {
         sess.project().unwrap().validate().unwrap();
 
         // Toggling exclude on prose-bearing container excludes only its intro prose cleanly.
+        assert_eq!(sess.inspect_structure(0, 1).unwrap().excluded_node_count, 0);
         sess.update_node(NodeId(1), None, None, Some(true)).unwrap();
+        assert_eq!(sess.inspect_structure(0, 1).unwrap().excluded_node_count, 1);
         assert_eq!(
             sess.project().unwrap().volumes[0].node_ids,
             vec![NodeId(2), NodeId(3)]

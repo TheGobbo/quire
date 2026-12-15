@@ -211,6 +211,32 @@ test.describe('Chapter Boundaries, Untitled Labels & Structure Decision', () => 
     });
   });
 
+  test('a split between excluded chapters steps from its original position', async ({ page }) => {
+    await openStudio(page);
+    const title = 'Two bindings';
+    await importEpubFromWelcome(page, 'two.epub', buildSampleEpub({
+      title, chapters: 10, paragraphsPerChapter: 1,
+    }), title);
+    const id = (name: string) => page.getByTestId(name);
+    await id('ribbon-tab-structure').click();
+    await id('ribbon-split-books').click();
+    await id('split-node-6').hover();
+    await id('split-here-6').click();
+    await id('confirm-split-books').click();
+    await expect(id('split-books-dialog')).toBeHidden();
+    for (const chapter of [5, 6]) {
+      await id(`toggle-exclude-${chapter}`).click();
+      await expect(id(`book-tree-${chapter === 5 ? 1 : 2}`).getByTestId(`tree-node-${chapter}`)).toHaveCount(0);
+    }
+    await id('ribbon-split-books').click();
+    const handle = id('split-handle-2');
+    await expect(handle).toHaveAttribute('aria-valuenow', '5');
+    await handle.press('ArrowRight');
+    await expect(handle).toHaveAttribute('aria-valuenow', '6');
+    await handle.press('ArrowLeft');
+    await expect(handle).toHaveAttribute('aria-valuenow', '4');
+  });
+
   test('Split into Books reads a long book without loading the Studio tree, keeps its bar lighter than the book, marks what the pointer is on and draws suggested splits on their handles', async ({
     page,
   }) => {
