@@ -1,10 +1,13 @@
 import {
   BeforeCommandError,
+  assetBatchCommand,
   parseErrorDetail,
   QuireError,
   type AppendInput,
   type ApplyReplaceManuscriptArgs,
   type AssetBatchApplyReport,
+  type AssetBatchSelection,
+  type AssetBatchSelectionReport,
   type AssetBatchStageReport,
   type AssetBinary,
   type BookDiagnostics,
@@ -682,8 +685,6 @@ export class LocalHttpQuireClient implements QuireClient {
       case 'redo':
       case 'configure_image':
       case 'replace_book_asset':
-      case 'stage_asset_batch':
-      case 'apply_asset_batch':
       case 'apply_replace_manuscript':
       case 'apply_preset':
       case 'load_project_archive':
@@ -697,6 +698,7 @@ export class LocalHttpQuireClient implements QuireClient {
         this.invalidateCompiledUrls();
         break;
       case 'set_explicit_splits':
+      case 'apply_asset_batch':
       case 'auto_split_books':
       case 'replace_text':
       case 'smart_typography':
@@ -1238,16 +1240,15 @@ export class LocalHttpQuireClient implements QuireClient {
     return zipEntries.length > 0 ? withoutPackedArchiveName(report) : report;
   }
 
-  async applyBookAssetBatch(
+  previewBookAssetBatch(batchId: string, selection: AssetBatchSelection): Promise<AssetBatchSelectionReport> {
+    return this.callTool('apply_asset_batch', assetBatchCommand(batchId, selection, true));
+  }
+
+  applyBookAssetBatch(
     batchId: string,
-    opts?: { selectedAssetIds?: string[]; expectedStateVersion?: number },
+    opts?: Partial<AssetBatchSelection>,
   ): Promise<AssetBatchApplyReport> {
-    const args: Record<string, unknown> = { batch_id: batchId };
-    if (opts?.selectedAssetIds) args.selected_asset_ids = opts.selectedAssetIds;
-    if (opts?.expectedStateVersion !== undefined) {
-      args.expected_state_version = opts.expectedStateVersion;
-    }
-    return this.callTool<AssetBatchApplyReport>('apply_asset_batch', args);
+    return this.callTool('apply_asset_batch', assetBatchCommand(batchId, opts));
   }
 
   async discardBookAssetBatch(batchId?: string): Promise<boolean> {

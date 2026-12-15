@@ -406,6 +406,10 @@ describe('WasmWorkerQuireClient', () => {
         dryRun: false,
         expectedStateVersion: 10,
       });
+      await client.previewBookAssetBatch('batch-1', {
+        selectedAssetIds: ['img-1'],
+        expectedStateVersion: 12,
+      });
       await client.applyBookAssetBatch('batch-1', {
         selectedAssetIds: ['img-1'],
         expectedStateVersion: 12,
@@ -494,6 +498,14 @@ describe('WasmWorkerQuireClient', () => {
             max_tracking_em: 0.015,
             dry_run: false,
             expected_state_version: 10,
+          },
+        },
+        {
+          apply_book_asset_batch: {
+            batch_id: 'batch-1',
+            selected_asset_ids: ['img-1'],
+            expected_state_version: 12,
+            dry_run: true,
           },
         },
         {
