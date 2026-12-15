@@ -261,6 +261,34 @@ test.describe('Locale: unsupported browser language', () => {
 test.describe('Locale: Studio Settings and Command Palette', () => {
   test.use({ locale: 'en-US' });
 
+  test('the search shortcut toggles once per press and leaves composition alone', async ({ page }) => {
+    await openStudio(page);
+    const opener = page.getByTestId('btn-theme-toggle');
+    const input = page.getByTestId('command-palette-input');
+    await opener.focus();
+    for (const modifier of ['Control', 'Meta']) {
+      await page.keyboard.down(modifier);
+      try {
+        await page.keyboard.down('k');
+        await expect(input).toBeFocused();
+        await page.keyboard.down('k');
+        await expect(input).toBeFocused();
+        await page.keyboard.up('k');
+        await input.dispatchEvent('keydown', {
+          key: 'k', ctrlKey: modifier === 'Control', metaKey: modifier === 'Meta', isComposing: true,
+        });
+        await expect(input).toBeFocused();
+        await page.keyboard.down('k');
+        await expect(opener).toBeFocused();
+        await page.keyboard.down('k');
+        await expect(input).toBeHidden();
+      } finally {
+        await page.keyboard.up('k');
+        await page.keyboard.up(modifier);
+      }
+    }
+  });
+
   test('command results share one selection across pointer, arrows and Tab', async ({ page }) => {
     await openStudio(page);
     await page.keyboard.press('Control+k');
