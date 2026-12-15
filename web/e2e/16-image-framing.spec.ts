@@ -165,9 +165,19 @@ test('a same-name page replacement preserves the old image without offering stal
   const image = id('book-pages-stage-paper').locator('img');
   const frame = id('book-pages-artwork-frame');
   const y = id('page-design-offset-y-input');
+  const spinner = id('preview-pending-spinner');
   const upload = await holdPageArtwork(page, 'first.png');
+  await interceptBookPageRequest(page, 'preview');
   await upload();
+  await expect(spinner).toBeVisible();
+  await expect(frame).toBeHidden();
+  await page.evaluate(async () => {
+    const state = window as HeldPageWrite;
+    await state.releasePageWrite!();
+    delete state.releasePageWrite;
+  });
   await expect(frame).toBeVisible();
+  await expect(spinner).toBeHidden();
   await expect(y).toBeEnabled();
   const previous = await image.boundingBox();
   const replace = await holdPageArtwork(page, 'first.png', true);

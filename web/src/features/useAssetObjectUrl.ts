@@ -52,19 +52,19 @@ export interface AssetObjectUrlController {
   dispose(): void;
 }
 
+/** Undefined while a new selection loads, null when cleared or unavailable. */
 export function createAssetObjectUrlController(
-  onChange: (entry: LoadedAssetUrl | null) => void,
+  onChange: (entry: LoadedAssetUrl | null | undefined) => void,
   revokeDelayMs = REVOKE_DELAY_MS,
 ): AssetObjectUrlController {
   let current: LoadedAssetUrl | null = null;
   let pending: AbortController | null = null;
 
-  const retireCurrent = (notify: boolean) => {
+  const retireCurrent = () => {
     if (!current) return;
     const staleUrl = current.url;
     current = null;
     scheduleRevokeObjectUrl(staleUrl, revokeDelayMs);
-    if (notify) onChange(null);
   };
 
   return {
@@ -72,14 +72,15 @@ export function createAssetObjectUrlController(
       pending?.abort();
 
       if (!client || !assetId) {
-        retireCurrent(false);
+        retireCurrent();
         onChange(null);
         return;
       }
 
       if (current && (current.assetId !== assetId || current.category !== category)) {
-        retireCurrent(true);
+        retireCurrent();
       }
+      if (!current) onChange(undefined);
 
       pending = new AbortController();
       const { signal } = pending;
@@ -88,7 +89,8 @@ export function createAssetObjectUrlController(
         .then((bin) => {
           if (signal.aborted) return;
           if (!bin) {
-            retireCurrent(true);
+            retireCurrent();
+            onChange(null);
             return;
           }
           const nextUrl = URL.createObjectURL(
@@ -103,7 +105,7 @@ export function createAssetObjectUrlController(
         })
         .catch(() => {
           if (signal.aborted) return;
-          retireCurrent(false);
+          retireCurrent();
           onChange(null);
         });
     },
@@ -115,7 +117,7 @@ export function createAssetObjectUrlController(
 
     dispose() {
       pending?.abort();
-      retireCurrent(false);
+      retireCurrent();
     },
   };
 }
@@ -132,10 +134,10 @@ export function useAssetPreviewUrl(
   assetId: string | null | undefined,
   category?: AssetObjectUrlCategory,
   rev = 0,
-): (LoadedAssetUrl & { current: boolean }) | null {
+): (LoadedAssetUrl & { current: boolean }) | null | undefined {
   const client = useStudioSelector((s) => s.client);
   const assetVersion = useStudioSelector((s) => s.assetVersion);
-  const [entry, setEntry] = useState<LoadedAssetUrl | null>(null);
+  const [entry, setEntry] = useState<LoadedAssetUrl | null>();
   const controllerRef = useRef<AssetObjectUrlController | null>(null);
 
   useEffect(() => {
@@ -151,9 +153,9 @@ export function useAssetPreviewUrl(
     };
   }, []);
 
-  return assetId && entry && entry.assetId === assetId && entry.category === category
-    ? { ...entry, current: entry.revision === assetVersion }
-    : null;
+  if (!client || !assetId || entry === null) return null;
+  if (!entry || entry.assetId !== assetId || entry.category !== category) return undefined;
+  return { ...entry, current: entry.revision === assetVersion };
 }
 
 export function useAssetObjectUrl(

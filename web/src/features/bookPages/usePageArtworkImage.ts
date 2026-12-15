@@ -24,7 +24,7 @@ export function usePageArtworkImage(
   }, [vector, assetId, diagnostic, inBook, settings]);
   const natural = loaded?.url === url ? loaded : null;
   // While bytes change under one name, retain the visible image at its own size.
-  const refreshing = preview?.current === false;
+  const refreshing = preview === undefined || preview?.current === false;
   const srcW = refreshing ? natural?.w : vector ? svg?.[0]
     : diagnostic?.width_px ?? inBook?.width_px ?? natural?.w;
   const srcH = refreshing ? natural?.h : vector ? svg?.[1]
