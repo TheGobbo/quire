@@ -378,8 +378,17 @@
   display: flex;
 }
 
-/* In the free stretch of a dialog's footer row: compact, the height of the row's buttons. */
+/* Measure every visible notice together, with its actions at their natural width. */
+.toastStack[data-q-toast-lane] {
+  flex-direction: row;
+}
+
+.toastStack[data-q-toast-lane] > .toastItem > button {
+  flex-shrink: 0;
+}
+
 .toastStack[data-q-toast-lane] > .toastItem {
+  flex-grow: 1;
   padding-block: 3px;
   padding-inline: 12px 4px;
   font-size: var(--q-text-sm);

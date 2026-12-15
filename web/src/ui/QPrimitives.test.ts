@@ -126,19 +126,15 @@ describe('a notice in a dialog footer row', () => {
   });
 });
 
-describe('the footer row holds a notice', () => {
-  it('only while one notice is up, so no second notice waits there unseen', () => {
-    // An upload error (7 s) and a success a second later (4.5 s): both must show, so the stack
-    // leaves the row for the body's edge until one of them has gone.
-    expect(toastFitsFooterRow(1, 34, 51)).toBe(true);
-    expect(toastFitsFooterRow(2, 34, 51)).toBe(false);
-    expect(toastFitsFooterRow(3, 34, 51)).toBe(false);
-    expect(toastFitsFooterRow(0, 0, 51)).toBe(false);
-  });
-
-  it('only when the notice is no taller than the row allows', () => {
-    expect(toastFitsFooterRow(1, 47, 51)).toBe(true);
-    expect(toastFitsFooterRow(1, 48, 51)).toBe(false);
+describe('the compact row of notices', () => {
+  it('fits only when the full content clears both the row edges and the actions', () => {
+    for (const height of [34, 42, 56]) {
+      const row = height + 4;
+      expect(toastFitsFooterRow(height, row, 0)).toBe(true);
+      expect(toastFitsFooterRow(height, row - 1, 0)).toBe(false);
+      expect(toastFitsFooterRow(height, row, 1)).toBe(false);
+      expect(toastFitsFooterRow(0, row, 0)).toBe(false);
+    }
   });
 });
 

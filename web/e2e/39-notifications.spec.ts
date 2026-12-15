@@ -1,0 +1,124 @@
+import { buildSamplePng } from './fixtures';
+import { openAssetsFromPalette, openStudio } from './helpers';
+import { expect, type Page, test } from './test';
+
+async function failFontUpload(page: Page) {
+  const pick = page.waitForEvent('filechooser');
+  await page.getByTestId('assets-upload-font').click();
+  await (await pick).setFiles({ name: 'broken.ttf', mimeType: 'font/ttf', buffer: Buffer.from('broken') });
+  await expect(page.getByTestId('toast-danger')).toBeVisible();
+}
+
+for (const viewport of [{ width: 1366, height: 768 }, { width: 390, height: 844 }]) {
+  test(`dialog notices join the Tab cycle and restore the previous control at ${viewport.width}px`, async ({ page }) => {
+    await openStudio(page, viewport);
+    await openAssetsFromPalette(page);
+    const dialog = page.getByTestId('assets-dialog');
+    const first = dialog.getByRole('button', { name: 'Dismiss dialog' });
+    const last = dialog.getByRole('button', { name: 'Close', exact: true });
+    const error = page.getByTestId('toast-danger');
+    const details = page.getByTestId('toast-action-danger');
+    const dismiss = error.getByRole('button', { name: 'Dismiss notification' });
+    await expect(page.getByTestId('assets-upload-font')).toBeEnabled();
+    await page.clock.install();
+    await failFontUpload(page);
+
+    // Neither the upload nor the notification takes focus from the user.
+    await expect(page.getByTestId('assets-upload-font')).toBeFocused();
+    await last.press('Tab');
+    await expect(error).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(details).toBeFocused();
+    await page.clock.fastForward(8_000);
+    await expect(details).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('settings-diagnostics')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('settings-dialog')).toBeHidden();
+    await expect(last).toBeFocused();
+
+    // A retry creates a fresh alert. Its last button wraps back to the same dialog.
+    await failFontUpload(page);
+    await first.press('Shift+Tab');
+    await expect(dismiss).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(first).toBeFocused();
+    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press('Space');
+    await expect(error).toBeHidden();
+    await expect(first).toBeFocused();
+    await expect(dialog).toBeVisible();
+
+    // Escape on a notice action belongs to the dialog, and never traps a later dialog.
+    await failFontUpload(page);
+    await last.press('Tab');
+    await page.keyboard.press('Tab');
+    await expect(details).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    await expect(error).toBeVisible();
+    await page.clock.fastForward(8_000);
+    await expect(error).toBeHidden();
+    await openAssetsFromPalette(page);
+    await last.press('Tab');
+    await expect(first).toBeFocused();
+  });
+}
+
+test('concurrent notices share free footer space and follow a nested confirmation', async ({ page }) => {
+  await openStudio(page, { width: 1366, height: 768 });
+  await openAssetsFromPalette(page);
+  const dialog = page.getByTestId('assets-dialog');
+  const upload = page.getByTestId('assets-upload-craft');
+  const stack = page.getByTestId('toast-stack');
+  const image = { name: 'star.png', mimeType: 'image/png', buffer: buildSamplePng(24, 24) };
+  const choose = async () => {
+    await page.getByTestId('assets-craft-id').fill('Star');
+    const pick = page.waitForEvent('filechooser');
+    await upload.click();
+    await (await pick).setFiles(image);
+  };
+  await expect(upload).toBeEnabled();
+  // Hold both lifetimes while checking the whole row, including on a busy worker.
+  await page.clock.install();
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 60_000);
+  await choose();
+  await expect(page.getByTestId('toast-ok')).toBeVisible();
+  const before = await dialog.boundingBox();
+  await failFontUpload(page);
+  const cards = stack.locator(':scope > [data-q-persistent-overlay]:visible');
+  await expect(cards).toHaveCount(2);
+  await stack.hover();
+  expect(await stack.getAttribute('data-q-toast-lane')).toBe('');
+  await stack.evaluate((el) => Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished)));
+  const footer = (await dialog.locator('[data-q-dialog-footer]').boundingBox())!;
+  const close = (await dialog.getByRole('button', { name: 'Close', exact: true }).boundingBox())!;
+  let left = footer.x;
+  for (const card of await cards.all()) {
+    const box = (await card.boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(left);
+    left = box.x + box.width;
+    expect(left).toBeLessThanOrEqual(close.x);
+    expect(box.y).toBeGreaterThanOrEqual(footer.y);
+    expect(box.y + box.height).toBeLessThanOrEqual(footer.y + footer.height);
+    for (const button of await card.getByRole('button').all()) await button.click({ trial: true });
+  }
+  expect(await dialog.boundingBox()).toEqual(before);
+  await page.getByTestId('assets-bulk-upload-initials').click({ trial: true });
+
+  await choose();
+  const confirm = page.getByTestId('assets-overwrite-confirm');
+  await expect(confirm).toBeVisible();
+  await page.clock.runFor(32);
+  await page.getByTestId('confirm-assets-overwrite').press('Tab');
+  await expect(page.getByTestId('toast-ok')).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(page.getByTestId('toast-ok').getByRole('button', { name: 'Dismiss notification' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await page.clock.runFor(32);
+  await expect(confirm).toBeHidden();
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('button', { name: 'Close', exact: true }).press('Tab');
+  await expect(page.getByTestId('toast-ok')).toBeFocused();
+  await page.clock.resume();
+});

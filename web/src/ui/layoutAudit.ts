@@ -1,3 +1,4 @@
+import { MODAL_LAYER_QUERY, MODAL_QUERY } from './dialogFocus';
 import { PERSISTENT_OVERLAY_QUERY } from './QOverlays';
 import { isFixedContainingBlock } from './scroll';
 
@@ -96,9 +97,6 @@ const TOAST_QUERY = '[data-testid="toast-stack"] > *';
 const OVERLAY_QUERY = `${PERSISTENT_OVERLAY_QUERY}, [data-testid="hover-tooltip"], ${TOAST_QUERY}`;
 const OCCLUSION_QUERY = 'button, [role="button"], [role="tab"]';
 const FOOTER_CONTROL_QUERY = 'button, a, input, select, [role="button"]';
-const MODAL_QUERY = '[data-q-slot="dialog"]';
-/** Every modal layer in document order: dialogs, and the media lightbox that opens above one. */
-const MODAL_LAYER_QUERY = `${MODAL_QUERY}, [data-q-slot="lightbox"]`;
 const PANEL_QUERY =
   '[data-testid="find-replace-dialog"], [data-testid="smart-typography-dialog"], [data-testid="craft-inspector"]';
 const BAR_CONTROL_QUERY = 'button, [role="button"], [role="tab"], input, select';
