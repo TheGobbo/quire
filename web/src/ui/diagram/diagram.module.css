@@ -337,22 +337,6 @@
   display: block;
 }
 
-.dgDimV {
-  inset-block: 0;
-  inset-inline-start: var(--q-space-2);
-  width: 0;
-  border-inline-start: var(--q-guide-w) solid currentColor;
-}
-
-.dgDimV.dgDimEnd {
-  inset-inline-start: auto;
-  inset-inline-end: var(--q-space-2);
-}
-
-.dgDimV.dgDimOut {
-  inset-inline-start: calc(-1 * var(--q-space-2));
-}
-
 .dgDimH {
   inset-inline: 0;
   inset-block-start: var(--q-space-2);
@@ -365,30 +349,11 @@
   inset-block-end: calc(-1 * var(--q-space-2));
 }
 
-.dgDim::before,
-.dgDim::after {
+.dgDimH::before,
+.dgDimH::after {
   content: '';
   position: absolute;
   background-color: currentColor;
-}
-
-.dgDimV::before,
-.dgDimV::after {
-  inset-inline-start: calc(-1 * var(--q-space-1) - var(--q-guide-w) / 2);
-  width: calc(var(--q-space-2) + var(--q-guide-w));
-  height: var(--q-guide-w);
-}
-
-.dgDimV::before {
-  inset-block-start: 0;
-}
-
-.dgDimV::after {
-  inset-block-end: 0;
-}
-
-.dgDimH::before,
-.dgDimH::after {
   inset-block-start: calc(-1 * var(--q-space-1) - var(--q-guide-w) / 2);
   height: calc(var(--q-space-2) + var(--q-guide-w));
   width: var(--q-guide-w);
@@ -403,8 +368,6 @@
 }
 
 .dgDim > b {
-  position: absolute;
-  padding-inline: var(--q-space-1);
   border-radius: var(--q-radius-xs);
   background-color: var(--q-bg-paper);
   font-family: var(--q-font-ui);
@@ -415,23 +378,61 @@
   white-space: nowrap;
 }
 
+/* In a narrow band, shrink both gutters equally around the measured label. With room to
+   spare, the trailing gutter grows and the label stays next to the dimension line. */
+.dgDimV {
+  inset: 0;
+  align-items: center;
+  justify-content: center;
+}
+
+.dgPart[data-linked] > .dgDimV,
+.dgDimAlways.dgDimV {
+  display: flex;
+}
+
+.dgDimV.dgDimEnd,
+.dgDimV.dgDimOut {
+  flex-direction: row-reverse;
+}
+
+.dgDimV.dgDimOut {
+  inset-inline: auto 100%;
+  width: max-content;
+}
+
+.dgDimV.dgDimOut.dgDimFromEnd {
+  inset-inline: 100% auto;
+  flex-direction: row;
+}
+
+.dgDimV::before,
+.dgDimV:not(.dgDimOut)::after {
+  content: '';
+  width: calc(2 * var(--q-space-2));
+  height: 100%;
+}
+
+.dgDimV::before {
+  --line: linear-gradient(currentColor 0 0);
+  background:
+    var(--line) center / var(--q-guide-w) 100% no-repeat,
+    var(--line) center top / 50% var(--q-guide-w) no-repeat,
+    var(--line) center bottom / 50% var(--q-guide-w) no-repeat;
+}
+
+.dgDimV::after {
+  flex-grow: 1;
+}
+
 .dgDimV > b {
-  inset-inline-start: var(--q-space-2);
-  inset-block-start: 50%;
-  transform: translateY(-50%);
-}
-
-.dgDimV.dgDimEnd > b {
-  inset-inline-start: auto;
-  inset-inline-end: var(--q-space-2);
-}
-
-.dgDimV.dgDimOut > b {
-  inset-inline-start: auto;
-  inset-inline-end: var(--q-space-2);
+  flex: none;
+  padding-inline: var(--q-border-w);
 }
 
 .dgDimH > b {
+  position: absolute;
+  padding-inline: var(--q-space-1);
   inset-inline-start: 50%;
   inset-block-end: var(--q-space-1);
   transform: translateX(-50%);
@@ -489,8 +490,13 @@
     background-color: transparent;
   }
 
-  .dgDim {
+  .dgDimH {
     background-color: Highlight;
+  }
+
+  .dgDimV::before {
+    color: Highlight;
+    forced-color-adjust: none;
   }
 
   .dgDim > b {

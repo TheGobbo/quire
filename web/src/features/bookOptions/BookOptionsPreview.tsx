@@ -68,6 +68,8 @@ export type BookPreviewNoteKey = 'openerFull' | 'inlineFull' | 'titleWide' | 'he
 const PAGE_H = 210;
 /** The lines of preceding text in the inline sample, in both measurement and drawing. */
 const INLINE_CONTEXT_LINES = 2;
+/** Space for a millimetre label and its rule in the ornament gap. */
+const DIMENSION_BAND_PX = 80;
 
 export interface BookScaleSpecs {
   readonly sink: DiagramScaleSpec;
@@ -408,6 +410,33 @@ function buildSpreadGeometry(
   };
 }
 
+function outerEdge(g: SpreadGeometry, side: 'verso' | 'recto'): 'start' | 'end' {
+  const atStart = g.rtlBook ? side === 'recto' : side === 'verso';
+  return atStart ? 'start' : 'end';
+}
+
+/** Compressed bands and small ornaments can use the outside margin, clear of the other page. */
+function makeVerticalDimension(
+  box: DiagramStageBox,
+  scale: DiagramScale,
+  g: SpreadGeometry,
+  side: 'verso' | 'recto',
+) {
+  const width = scale.u(DIMENSION_BAND_PX);
+  const spread = g.single ? g.PW : 2 * g.PW;
+  const margin = (scale.u(box.w) - spread) / 2 + g.outer;
+  const anchor = outerEdge(g, side);
+  return (h: number, placement: 'start' | 'end' | 'out', artWidth?: number) => {
+    const clipped = h < scale.u(DIAGRAM_LABEL_PX) || (artWidth !== undefined && artWidth < width);
+    const outside = placement === 'out' || (clipped && margin >= width);
+    return {
+      dim: 'v',
+      dimPlacement: outside ? 'out' : placement,
+      dimAnchor: outside ? anchor : undefined,
+    } as const;
+  };
+}
+
 function isInked(layout: LayoutSpec, target: keyof AccentTargets): boolean {
   return Boolean(layout.accent_color) && layout.accent_targets[target];
 }
@@ -477,8 +506,7 @@ function renderFolio(
       : layout.page_number_position;
   const top = pos === 'top_outer';
   const outer = pos !== 'bottom_center';
-  const outerIsStart = g.rtlBook ? side === 'recto' : side === 'verso';
-  const align = outer ? (outerIsStart ? 'start' : 'end') : 'center';
+  const align = outer ? outerEdge(g, side) : 'center';
   return (
     <DiagramWord
       key={key}
@@ -510,11 +538,10 @@ function renderFolioPart(
       : layout.page_number_position;
   const top = pos === 'top_outer';
   const w = scale.u(26);
-  const outerIsStart = g.rtlBook ? side === 'recto' : side === 'verso';
   const l =
     pos === 'bottom_center'
       ? x + g.BW / 2 - w / 2
-      : outerIsStart
+      : outerEdge(g, side) === 'start'
         ? x - scale.u(4)
         : x + g.BW - w + scale.u(4);
   return (
@@ -683,6 +710,9 @@ function renderChapterDiagram(args: RenderChapterArgs): ReactNode {
   const { BW } = g;
   // Same page shows both openings in reading order, even on the compact sheet.
   const openerX = same ? g.versoX : g.rectoX;
+  const openerSide = same ? 'verso' : 'recto';
+  const dimension = makeVerticalDimension(ctx.box, scale, g, openerSide);
+  const gapWidth = scale.u(DIMENSION_BAND_PX);
   const P = DIAGRAM_PITCH;
 
   // Title typography: readable floor -> ceiling, preserving true-page wrapping behavior.
@@ -816,8 +846,7 @@ function renderChapterDiagram(args: RenderChapterArgs): ReactNode {
         w={BW}
         h={sinkD}
         linked={ctx.isLinked('chapterSink')}
-        dim="v"
-        dimPlacement={nextDimSide()}
+        {...dimension(sinkD, nextDimSide())}
         dimValue={formatMm(layout.chapter_top_space_mm, unitMm, locale)}
         onClick={() => ctx.onPartClick('chapterSink')}
       />,
@@ -844,8 +873,7 @@ function renderChapterDiagram(args: RenderChapterArgs): ReactNode {
         w={aw}
         h={artD}
         linked={artLinked}
-        dim="v"
-        dimPlacement={isBehind ? 'out' : nextDimSide()}
+        {...dimension(artD, isBehind ? 'out' : nextDimSide(), aw)}
         dimValue={formatMm(layout.chapter_heading_ornament_height_mm, unitMm, locale)}
         onClick={() => ctx.onPartClick('chapterHeadingOrnament')}
       />,
@@ -861,13 +889,12 @@ function renderChapterDiagram(args: RenderChapterArgs): ReactNode {
         <DiagramPart
           key="part-gap-above"
           part="chapterGap"
-          l={openerX + BW / 2 - scale.u(40)}
+          l={openerX + (BW - gapWidth) / 2}
           t={y}
-          w={scale.u(80)}
+          w={gapWidth}
           h={gap2D}
           linked={ctx.isLinked('chapterGap')}
-          dim="v"
-          dimPlacement={nextDimSide()}
+          {...dimension(gap2D, nextDimSide())}
           dimValue={formatMm(layout.chapter_ornament_gap_mm, unitMm, locale)}
           onClick={() => ctx.onPartClick('chapterGap')}
         />,
@@ -928,13 +955,12 @@ function renderChapterDiagram(args: RenderChapterArgs): ReactNode {
         <DiagramPart
           key="part-gap-label"
           part="chapterGap"
-          l={openerX + BW / 2 - scale.u(40)}
+          l={openerX + (BW - gapWidth) / 2}
           t={y}
-          w={scale.u(80)}
+          w={gapWidth}
           h={gap1D}
           linked={ctx.isLinked('chapterGap')}
-          dim="v"
-          dimPlacement={nextDimSide()}
+          {...dimension(gap1D, nextDimSide())}
           dimValue={formatMm(layout.chapter_ornament_gap_mm, unitMm, locale)}
           onClick={() => ctx.onPartClick('chapterGap')}
         />,
@@ -1024,13 +1050,12 @@ function renderChapterDiagram(args: RenderChapterArgs): ReactNode {
         <DiagramPart
           key="part-gap-below"
           part="chapterGap"
-          l={openerX + BW / 2 - scale.u(40)}
+          l={openerX + (BW - gapWidth) / 2}
           t={y}
-          w={scale.u(80)}
+          w={gapWidth}
           h={gap2D}
           linked={ctx.isLinked('chapterGap')}
-          dim="v"
-          dimPlacement={nextDimSide()}
+          {...dimension(gap2D, nextDimSide())}
           dimValue={formatMm(layout.chapter_ornament_gap_mm, unitMm, locale)}
           onClick={() => ctx.onPartClick('chapterGap')}
         />,
@@ -1072,8 +1097,7 @@ function renderChapterDiagram(args: RenderChapterArgs): ReactNode {
         w={BW}
         h={afterD}
         linked={ctx.isLinked('chapterAfter')}
-        dim="v"
-        dimPlacement="end"
+        {...dimension(afterD, 'end')}
         dimValue={formatMm(layout.chapter_after_space_mm, unitMm, locale)}
         onClick={() => ctx.onPartClick('chapterAfter')}
       />,
@@ -1229,7 +1253,6 @@ function renderChapterDiagram(args: RenderChapterArgs): ReactNode {
     );
   }
 
-  const openerSide = same ? 'verso' : 'recto';
   elements.push(renderFolio('opener-folio', layout, g, openerSide, openerX, same ? 12 : 1, true));
   parts.push(
     renderFolioPart(
@@ -1340,6 +1363,7 @@ function renderBodyDiagram({
       />
     );
   } else {
+    const dimension = makeVerticalDimension(ctx.box, scale, g, 'recto');
     const sw = Math.min(BW, sceneH * (sceneAspect ?? 3));
     const sy = by + (breakH - sceneH) / 2;
     sceneEl = (
@@ -1365,7 +1389,7 @@ function renderBodyDiagram({
         w={sw}
         h={sceneH}
         linked={sceneLinked}
-        dim="v"
+        {...dimension(sceneH, 'start', sw)}
         dimValue={formatMm(
           layout.scene_break_height_mm ?? bounds.scene_break_height_mm.default,
           unitMm,
