@@ -341,10 +341,8 @@ impl QuireSession {
         self.state_version
     }
 
-    pub(super) fn check_expected_state_version(
-        &self,
-        expected: Option<u64>,
-    ) -> Result<(), SessionError> {
+    /// Checks a caller's revision before an adapter prepares a guarded command.
+    pub fn check_expected_state_version(&self, expected: Option<u64>) -> Result<(), SessionError> {
         if let Some(exp) = expected
             && exp != self.state_version
         {

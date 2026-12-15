@@ -4,6 +4,7 @@ use quire_core::command::{
     CoreCommand, CoreOutput, EditTextCommand, GetVolumeSettingsArgs, InspectStructureArgs,
     OrganizeLiteraryCommand, PhysicalSplitsCommand, ReadChapterArgs,
 };
+use quire_core::typeset::str_contains_cjk;
 
 use crate::mcp::args::{
     AutoSplitBooksMcpArgs, DeleteBlocksMcpArgs, EditBlockMcpArgs, GroupNodesMcpArgs,
@@ -12,6 +13,32 @@ use crate::mcp::args::{
 };
 use crate::mcp::validate::parse_args;
 use crate::mcp::{McpServer, McpToolError, to_json};
+
+// Avoid rescanning a large manuscript on ordinary paragraph edits. A split can
+// introduce book and contents titles.
+fn may_need_cjk_fonts(cmd: &CoreCommand) -> bool {
+    match cmd {
+        CoreCommand::EditText(
+            EditTextCommand::EditBlock {
+                new_text: Some(text),
+                ..
+            }
+            | EditTextCommand::Replace { replace: text, .. },
+        )
+        | CoreCommand::OrganizeLiterary(
+            OrganizeLiteraryCommand::Group { title: text, .. }
+            | OrganizeLiteraryCommand::Update {
+                title: Some(text), ..
+            },
+        ) => str_contains_cjk(text),
+        CoreCommand::ConfigureImage(args) => {
+            args.spec.caption_override.is_some() || args.spec.occurrence_caption_overrides.is_some()
+        }
+        CoreCommand::SetPhysicalSplits(_)
+        | CoreCommand::EditText(EditTextCommand::SmartTypography { .. }) => true,
+        _ => false,
+    }
+}
 
 impl McpServer {
     pub(super) fn tool_inspect_structure(&mut self, args: &Value) -> Result<Value, McpToolError> {
@@ -117,9 +144,27 @@ impl McpServer {
         )
     }
 
-    /// Runs a command whose `CoreOutput` serializes to the tool's JSON result unchanged.
     pub(super) fn run_json_command(&mut self, cmd: CoreCommand) -> Result<Value, McpToolError> {
-        let out: CoreOutput = self.session.execute(cmd)?;
+        let check_fonts = !self.cjk_fonts_loaded && may_need_cjk_fonts(&cmd);
+        let before = self.session.state_version();
+        let mut out = self.session.execute(cmd)?;
+        if matches!(out, CoreOutput::Undone(_) | CoreOutput::Redone(_)) {
+            self.recheck_project_font_families();
+        }
+        // Load fonts only after a committed edit. Deferring this to the next
+        // preview would invalidate the revision just given to the editor.
+        if check_fonts
+            && self.session.state_version() != before
+            && self.ensure_cjk_fonts_if_needed(&[], false)
+        {
+            let version = self.session.state_version();
+            match &mut out {
+                CoreOutput::BlockEdited(result) => result.state_version = Some(version),
+                CoreOutput::TextReplaced(report) => report.state_version = version,
+                CoreOutput::SmartTypography(report) => report.state_version = version,
+                _ => {}
+            }
+        }
         to_json(out)
     }
 }

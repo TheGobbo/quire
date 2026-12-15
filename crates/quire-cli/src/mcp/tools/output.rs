@@ -63,7 +63,21 @@ impl McpServer {
         };
         let extra_refs: Vec<&str> = extra_fams.iter().map(String::as_str).collect();
         let patch_needs_cjk = typography_patch_needs_cjk_fonts(&patch);
-        self.ensure_cjk_fonts_if_needed(&extra_refs, patch_needs_cjk);
+        let before = self.session.state_version();
+        let mut expected_state_version = parsed.expected_state_version;
+        if dry_run
+            && self
+                .session
+                .project()
+                .is_ok_and(|project| !project.is_pdf())
+        {
+            // A preview needs fonts before compilation. Check the caller's revision
+            // before loading them, then pin the preview to the prepared session.
+            self.session
+                .check_expected_state_version(expected_state_version)?;
+            self.ensure_cjk_fonts_if_needed(&extra_refs, patch_needs_cjk);
+            expected_state_version = expected_state_version.map(|_| self.session.state_version());
+        }
         let host = dry_run.then(|| Arc::clone(&self.host));
         let _font_guard = host.as_ref().map(|h| {
             h.assets()
@@ -75,9 +89,18 @@ impl McpServer {
                 volume_id,
                 patch,
                 dry_run,
-                expected_state_version: parsed.expected_state_version,
+                expected_state_version,
             })))? {
-            CoreOutput::VolumeSettings(updated) => to_json(*updated),
+            CoreOutput::VolumeSettings(mut updated) => {
+                // Let the core check the original revision before attaching fonts for this patch.
+                if updated.state_version != before
+                    && (patch_needs_cjk || !extra_refs.is_empty())
+                    && self.ensure_cjk_fonts_if_needed(&extra_refs, patch_needs_cjk)
+                {
+                    updated.state_version = self.session.state_version();
+                }
+                to_json(*updated)
+            }
             CoreOutput::TypographyPreview(preview) => to_json(*preview),
             _ => unreachable!(),
         }

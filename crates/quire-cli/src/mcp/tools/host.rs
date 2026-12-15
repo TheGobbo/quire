@@ -43,6 +43,14 @@ impl McpServer {
         }))
     }
 
+    fn finish_local_font_reload(&mut self) {
+        if self.cjk_fonts_loaded {
+            self.host.assets().load_cjk_fonts_into(&mut self.session);
+        } else {
+            self.recheck_project_font_families();
+        }
+    }
+
     pub(super) fn tool_register_font(
         &mut self,
         args: &Value,
@@ -58,10 +66,7 @@ impl McpServer {
             parsed.overwrite,
         )?;
         if report.reloaded_session_fonts {
-            self.cjk_checked_state_version = None;
-            if self.cjk_fonts_loaded {
-                self.host.assets().load_cjk_fonts_into(&mut self.session);
-            }
+            self.finish_local_font_reload();
         }
         if report.font_rev == self.synced_font_rev.wrapping_add(1) {
             self.synced_font_rev = report.font_rev;
@@ -142,10 +147,7 @@ impl McpServer {
         )?;
         if removed {
             if category == "fonts" {
-                self.cjk_checked_state_version = None;
-                if self.cjk_fonts_loaded {
-                    self.host.assets().load_cjk_fonts_into(&mut self.session);
-                }
+                self.finish_local_font_reload();
                 self.synced_font_rev = rev;
             } else if rev == self.synced_craft_rev.wrapping_add(1) {
                 self.synced_craft_rev = rev;
@@ -177,17 +179,14 @@ impl McpServer {
         let (reenabled, rev) =
             assets.reenable_quarantined_font(&mut self.session, &parsed.asset_id)?;
         if reenabled {
-            self.cjk_checked_state_version = None;
-            if self.cjk_fonts_loaded {
-                self.host.assets().load_cjk_fonts_into(&mut self.session);
-            }
+            self.finish_local_font_reload();
             self.synced_font_rev = rev;
         }
         Ok(json!({
             "asset_id": parsed.asset_id,
             "reenabled": reenabled,
             "project_changed": self.session.archive_font_key() != fonts,
-            "quarantined_fonts": assets.list().quarantined_fonts,
+            "quarantined_fonts": self.host.assets().list().quarantined_fonts,
             "loaded_font_families": self.session.font_families()
         }))
     }
