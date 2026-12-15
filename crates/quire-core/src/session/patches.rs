@@ -133,6 +133,10 @@ pub struct StructureReport {
     /// Monotonic session state version at the time this structure report was built.
     #[serde(default)]
     pub state_version: u64,
+    /// Last revision that could have changed text review targets.
+    /// Only `state_version` is valid for guarding a write.
+    #[serde(default)]
+    pub review_version: u64,
     /// Authoritative numeric validation ranges and defaults (`ContractBounds`).
     #[serde(default)]
     pub bounds: ContractBounds,

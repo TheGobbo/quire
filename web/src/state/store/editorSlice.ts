@@ -378,7 +378,7 @@ export function createEditorSlice(
   const checkReviewVersion = async (client: QuireClient, gen: number, version: number) => {
     const known = get().structure?.state_version;
     if (known === undefined || version <= known) return;
-    await h.reconcileUnconfirmedWrite(client, gen, known);
+    await h.reconcileUnconfirmedWrite(client, gen, known, undefined, 'review');
   };
 
   const writeImage = async <T>(client: QuireClient, gen: number, write: () => Promise<T>) => {

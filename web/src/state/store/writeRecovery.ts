@@ -73,16 +73,21 @@ export function createWriteRecovery(
   // remap paragraph indices just because the book changed.
   const reconcileUnconfirmedWrite = async (
     client: QuireClient, gen: number, expectedVersion: number | undefined, nodeId?: number,
-    options?: { requireConfirmedChange?: boolean },
+    preview?: 'split' | 'review',
   ) => {
     if (!current(gen)) return;
     const live = await client.inspectStructure(0, 0).catch(() => null);
     if (!current(gen)) return;
     // A failed preview cannot have changed the book. Only a newer version proves another edit.
-    if (options?.requireConfirmedChange && (!live || live.state_version <= (get().structure?.state_version ?? 0))) return;
+    if (preview === 'split' && (!live || live.state_version <= (get().structure?.state_version ?? 0))) return;
     if (expectedVersion !== undefined && live?.state_version === expectedVersion &&
         get().structure?.state_version === expectedVersion) return;
-    invalidateReviewTargets();
+    // The full revision guards a write. Layout and font revisions alone
+    // cannot move a skipped match, even across several consecutive edits.
+    const keepTargets = live && expectedVersion !== undefined &&
+      (live.review_version ?? live.state_version) <= expectedVersion;
+    if (keepTargets && preview === 'review' && live.state_version === get().volumeSettings?.state_version) return;
+    if (!keepTargets) invalidateReviewTargets();
     set((state) => ({
       assetVersion: state.assetVersion + (nodeId === undefined ? 1 : 0),
       textSelection: nodeId === undefined || state.textSelection?.nodeId === nodeId ? null : state.textSelection,
@@ -95,6 +100,8 @@ export function createWriteRecovery(
           ? { fromHistory: true, historyEvicted: true }
           : { changedChapters: [nodeId] },
       );
+      if (current(gen) && keepTargets && (!refreshed ||
+          (refreshed.review_version ?? refreshed.state_version) > expectedVersion)) invalidateReviewTargets();
       if (current(gen) && refreshed && get().capabilities.can_preview_chapter) {
         const { activeVolumeId, selectedNodeId, activeModal } = get();
         if (activeModal?.kind === 'images') rt.pendingPreviewRefresh = true;

@@ -179,6 +179,7 @@ impl QuireSession {
                     tree: Vec::new(),
                     structure_decision: None,
                     state_version: self.state_version,
+                    review_version: self.review_version,
                     bounds: ContractBounds::current(),
                 }
             }
@@ -300,6 +301,7 @@ impl QuireSession {
                     ),
                     structure_decision: work.structure_decision.as_deref().cloned(),
                     state_version: self.state_version,
+                    review_version: self.review_version,
                     bounds: ContractBounds::current(),
                 }
             }
@@ -679,6 +681,7 @@ impl QuireSession {
                 self.invalidate_compiled_volume(*id);
                 // A neighbour can now open a group that used to start in the edited book.
                 self.evict_changed_continuations(continuations);
+                self.review_version = self.state_version;
             } else {
                 self.invalidate_compiled_all();
             }

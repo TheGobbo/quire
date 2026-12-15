@@ -886,6 +886,11 @@ structure_decision?: StructureDecision | null,
  */
 state_version: number, 
 /**
+ * Last revision that could have changed text review targets.
+ * Only `state_version` is valid for guarding a write.
+ */
+review_version: number, 
+/**
  * Authoritative numeric validation ranges and defaults (`ContractBounds`).
  */
 bounds: ContractBounds, };
