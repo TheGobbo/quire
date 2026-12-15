@@ -668,6 +668,7 @@ fn leading_blanks_fill_whole_leaves_so_page_one_is_always_a_recto() {
                                     "plain and balanced signatures add no extra sheet: {ctx}"
                                 );
                             }
+                            let leaves = plan.blank_pages / 2;
                             match blank_placement {
                                 BlankPlacement::AllAtBack => {
                                     assert_eq!(plan.leading_blank_pages, 0, "{ctx}");
@@ -677,7 +678,17 @@ fn leading_blanks_fill_whole_leaves_so_page_one_is_always_a_recto() {
                                     plan.blank_pages % 2,
                                     "every whole blank leaf goes to the front: {ctx}"
                                 ),
-                                _ => {}
+                                BlankPlacement::MoreInBack => {
+                                    assert_eq!(plan.leading_blank_pages, 2 * (leaves / 3), "{ctx}");
+                                }
+                                BlankPlacement::Split => {
+                                    assert_eq!(plan.leading_blank_pages, 2 * (leaves / 2), "{ctx}");
+                                }
+                                BlankPlacement::MoreInFront => assert_eq!(
+                                    plan.leading_blank_pages,
+                                    2 * (2 * leaves).div_ceil(3),
+                                    "{ctx}"
+                                ),
                             }
                             leading_by_placement.push(plan.leading_blank_pages);
                         }

@@ -31,6 +31,20 @@ for any positive capacity.
   corresponding total. It requires room in `usize` for up to one signature
   less one sheet of padding.
 
+## Flyleaves and blank placement
+
+`pages_with_flyleaves` caps each end at the supplied leaf limit and counts two
+pages per leaf. It assumes room for the logical pages and the maximum flyleaves
+at both ends. Given enough padded pages, `split_blank_pages` allocates the
+remaining space using front and back weights.
+
+- `recto_and_conservation` shows that flyleaves, reading pages and padding add
+  up to the padded total. With an even number of pages per sheet, page one
+  starts on a recto and an unmatched blank verso stays at the back.
+- `placements` checks all five weight pairs and the order of their leading
+  blank counts. Reversing the two-to-one split exchanges whole blank leaves.
+  An odd blank page remains at the back in both directions.
+
 ## Fold tables and page addresses
 
 [fold.rs](fold.rs) checks the [cell definitions](../src/impose/fold/cells.rs).
@@ -58,10 +72,11 @@ total large enough for the leading blanks and content, `every_page` and
 A page range can intentionally select the same source page more than once.
 
 The proofs assume consistent sheet counts, offsets and sizes representable by
-`usize`. They do not verify the caller's choice of schedule, format dispatch,
-page-range parsing, placement of blanks, accumulation of offsets in the iterator,
-allocation failures, paper geometry, rendered ink, PDF serialization or a
-printer's duplex settings.
+`usize`. The Rust suite checks how the planner maps each `BlankPlacement` choice
+to weights. The proofs do not cover that dispatch, the choice of schedule or
+format, page-range parsing, accumulation of offsets in the iterator, allocation
+failures, paper geometry, rendered ink, PDF serialization or a printer's duplex
+settings.
 
 ## How to change a format
 

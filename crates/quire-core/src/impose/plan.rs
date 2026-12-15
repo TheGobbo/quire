@@ -190,14 +190,20 @@ pub fn plan_signatures(logical_pages: usize, target_sheets: usize, balance: bool
 
 /// Computes signature layout using full imposition settings (format, custom signatures, blanks, flyleaves).
 pub fn plan_signatures_for_spec(logical_pages: usize, spec: &ImpositionSpec) -> SignaturePlan {
-    use super::packing::{append_signatures, groups_needed, uniform_signatures};
+    use super::packing::{
+        append_signatures, groups_needed, pages_with_flyleaves, split_blank_pages,
+        uniform_signatures,
+    };
 
     let pps = spec.format.pages_per_sheet();
     let target = spec.sheets_per_signature.clamp(1, MAX_SHEETS_PER_SIGNATURE);
-    let front_flyleaf_pages = spec.front_flyleaves.min(MAX_FLYLEAVES) * 2;
-    let back_flyleaf_pages = spec.back_flyleaves.min(MAX_FLYLEAVES) * 2;
-    let placed_pages = front_flyleaf_pages + logical_pages + back_flyleaf_pages;
-    let min_sheets = groups_needed(placed_pages, pps);
+    let occupied = pages_with_flyleaves(
+        logical_pages,
+        spec.front_flyleaves,
+        spec.back_flyleaves,
+        MAX_FLYLEAVES,
+    );
+    let min_sheets = groups_needed(occupied.total, pps);
 
     let (sheets_per_sig, total_sheets) = match spec.custom_signatures.as_deref() {
         Some(custom) if !custom.is_empty() => {
@@ -221,29 +227,24 @@ pub fn plan_signatures_for_spec(logical_pages: usize, spec: &ImpositionSpec) -> 
     };
 
     let padded_pages = total_sheets * pps;
-    let blank_pages = padded_pages.saturating_sub(placed_pages);
-    // Leading blanks come in whole leaves, so page 1 always lands on a recto and mirrored
-    // inside and outside margins keep their sides. On an odd-page book the one blank page that
-    // does not fill a leaf goes to the back, where it becomes the final verso.
-    let blank_leaves = blank_pages / 2;
-    let leading_blank_pages = match spec.blank_placement {
-        BlankPlacement::AllAtBack => 0,
-        BlankPlacement::MoreInBack => (blank_leaves / 3) * 2,
-        BlankPlacement::Split => (blank_leaves / 2) * 2,
-        BlankPlacement::MoreInFront => (blank_leaves * 2).div_ceil(3).min(blank_leaves) * 2,
-        BlankPlacement::AllAtFront => blank_leaves * 2,
+    let (front_weight, back_weight) = match spec.blank_placement {
+        BlankPlacement::AllAtBack => (0, 1),
+        BlankPlacement::MoreInBack => (1, 2),
+        BlankPlacement::Split => (1, 1),
+        BlankPlacement::MoreInFront => (2, 1),
+        BlankPlacement::AllAtFront => (1, 0),
     };
-    let trailing_blank_pages = blank_pages.saturating_sub(leading_blank_pages);
+    let padding = split_blank_pages(padded_pages, occupied.total, front_weight, back_weight);
 
     SignaturePlan {
         logical_pages,
         padded_pages,
-        blank_pages,
+        blank_pages: padding.total,
         pages_per_sheet: pps,
-        front_flyleaf_pages,
-        back_flyleaf_pages,
-        leading_blank_pages,
-        trailing_blank_pages,
+        front_flyleaf_pages: occupied.front,
+        back_flyleaf_pages: occupied.back,
+        leading_blank_pages: padding.front,
+        trailing_blank_pages: padding.back,
         minimum_sheets: min_sheets,
         total_sheets,
         sheets_per_sig,
