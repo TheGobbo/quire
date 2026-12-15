@@ -1,4 +1,5 @@
 import { expect, type Locator, test } from './test';
+import { whilePending } from './pendingOperation';
 import {
   buildFormattedInlineEpub,
   buildRenamedTestFontTtf,
@@ -1384,6 +1385,50 @@ test('Quick Find sends keys to the latest field even before the next frame', asy
   await page.clock.resume();
 });
 
+test('Quick Find waits for a locked editor and yields to newer focus or dismissal', async ({ page }) => {
+  await openStudio(page);
+  const id = (name: string) => page.getByTestId(name);
+  await id('input-import-file').setInputFiles({
+    name: 'focus.md', mimeType: 'text/markdown', buffer: Buffer.from('# One\n\nFirst\n'),
+  });
+  await id('view-mode-edit').click();
+  const paragraph = id('block-prose-1-0');
+  await paragraph.click();
+  const editor = id('block-editor-1-0');
+  await editor.fill('Second');
+  await editor.press('Control+s');
+  await expect(paragraph).toHaveText('Second');
+  const find = id('input-find-text');
+  const text = id('text-edit-view');
+  const opener = id('view-mode-edit');
+  const next = id('ribbon-find-replace');
+  for (const action of ['move', 'return', 'dismiss', 'keep']) {
+    await whilePending(page, 'undo', () => id('btn-undo').click(), async () => {
+      await expect(text).toHaveAttribute('inert', '');
+      await opener.click();
+      await page.keyboard.press('Control+f');
+      await expect(find).toBeVisible();
+      if (action === 'move' || action === 'return') await next.focus();
+      if (action === 'return') await opener.focus();
+      if (action === 'dismiss') await page.keyboard.press('Escape');
+    });
+    await expect(text).not.toHaveAttribute('inert');
+    await expect(paragraph).toHaveText('First');
+    if (action === 'keep') break;
+    if (action !== 'dismiss') {
+      await expect(action === 'move' ? next : opener).toBeFocused();
+      await page.keyboard.press('Escape');
+    }
+    await expect(find).toBeHidden();
+    await id('btn-redo').click();
+    await expect(paragraph).toHaveText('Second');
+  }
+  await expect(find).toBeFocused();
+  await page.keyboard.type('Fir');
+  await expect(find).toHaveValue('Fir');
+  await expect(paragraph).toHaveText('First');
+});
+
 test('Quick Find and Review keep Unicode filters reversible and apply only the marked text', async ({ page }) => {
   await openStudio(page);
   const id = (name: string) => page.getByTestId(name);
@@ -1423,6 +1468,112 @@ test('Quick Find and Review keep Unicode filters reversible and apply only the m
   await id('btn-undo').click();
   await expect(quote).toHaveText('📚 ΦΩΣ και φως.');
   await expect(quote.locator('strong')).toHaveText('ΩΣ');
+});
+
+test('Quick Find reveals each match through sparse windows and keeps manual scrolling during replacement typing', async ({ page }) => {
+  await openStudio(page);
+  const id = (name: string) => page.getByTestId(name);
+  const positions = [93, 365, 471];
+  const body = Array.from({ length: positions.at(-1)! + 1 }, (_, index) =>
+    positions.includes(index) ? `> Passage ${index} · São Tomé` : `Folio ${index}`,
+  );
+  await id('input-import-file').setInputFiles({
+    name: 'passages.md', mimeType: 'text/markdown',
+    buffer: Buffer.from(['# Crossing', ...body, '# Crossing', 'Another São Tomé'].join('\n\n')),
+  });
+  await id('view-mode-edit').click();
+  const stage = id('text-edit-scroll');
+  await id('btn-load-more-blocks').waitFor();
+  const draft = id('block-editor-1-0');
+  await id('edit-block-1-0').press('Enter');
+  await draft.fill('Unsaved folio');
+  await page.keyboard.press('Control+f');
+  const find = id('input-find-text');
+  const replace = id('btn-quick-find-replace-one');
+  const current = stage.locator('mark[aria-current=true]');
+  const expectCurrent = async (index: number) => {
+    await expect(id(`block-card-1-${index}`).locator('mark[aria-current=true]')).toBeInViewport({ ratio: 1 });
+    await expect(current).toHaveText('São Tomé');
+    await expect(replace).toBeEnabled();
+  };
+  await find.fill('São Tomé');
+  await expectCurrent(positions[0]);
+  await expect(find).toBeFocused();
+  await stage.evaluate((el) => el.scrollTo(0, 0));
+  await expect(current).not.toBeInViewport();
+  await id('input-replace-text').fill('Ponte');
+  await expect(id('btn-quick-find-replace-all')).toBeEnabled();
+  await expect(id('input-replace-text')).toBeFocused();
+  await expect(current).not.toBeInViewport();
+  await replace.press('Enter');
+  await expectCurrent(positions[0]);
+  await expect(replace).toBeFocused();
+  await find.press('Enter');
+  for (const [step, index] of [...positions.slice(1), positions[0]].entries()) {
+    await expectCurrent(index);
+    if (step === 0) {
+      await id('quick-find-drafts-jump').click();
+      await expect(draft).toBeInViewport();
+      await expect(current).toHaveCount(0);
+      await replace.press('Enter');
+      await expectCurrent(index);
+      await expect(replace).toBeFocused();
+    }
+    await replace.click();
+    await expect(id('quick-find-count')).toHaveText(new RegExp(`of ${positions.length - step}$`));
+  }
+  await expect(id('quick-find-count')).toHaveText('0 of 1');
+  await expect(replace).toBeDisabled();
+  await expect(find).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(id('tree-node-2')).toHaveAttribute('aria-selected', 'true');
+  await expect(current).toBeInViewport();
+  await id('quick-find-drafts-jump').click();
+  await expect(draft).toHaveValue('Unsaved folio');
+});
+
+test('Quick Find skips newly inserted matches when continuing single replacements', async ({ page }) => {
+  await openStudio(page);
+  const id = (name: string) => page.getByTestId(name);
+  const words = ['one', 'two', 'three'];
+  const replacement = '📚 port to port';
+  const title = 'Harbours and crossings '.repeat(14) + 'Azores';
+  await id('input-import-file').setInputFiles({
+    name: 'harbours.md', mimeType: 'text/markdown',
+    buffer: Buffer.from(`# ${title}\n\n` + words.map((word) => `📚 ${word} port.`).join(' ')),
+  });
+  await id('view-mode-edit').click();
+  const paragraph = id('block-prose-1-0');
+  await paragraph.waitFor();
+  await page.keyboard.press('Control+f');
+  await id('input-find-text').fill('port');
+  await id('input-replace-text').fill(replacement);
+  const matches = paragraph.locator('mark');
+  await expect(matches).toHaveCount(words.length);
+  await matches.nth(1).click();
+  const replace = id('btn-quick-find-replace-one');
+  for (const [step, word] of [words[1], words[2], words[0]].entries()) {
+    await expect(paragraph.locator('mark[aria-current=true]')).toBeVisible();
+    await expect.poll(() => paragraph.locator('mark[aria-current=true]').evaluate(
+      (mark, label) => mark.previousSibling?.textContent?.trim().endsWith(label), word,
+    )).toBe(true);
+    await replace.click();
+    await expect(paragraph).toContainText(`${word} ${replacement}.`);
+    if (step + 1 < words.length) await expect(replace).toBeFocused();
+  }
+  await expect(matches).toHaveCount(2 * words.length);
+  await expect(replace).toBeDisabled();
+  await id('btn-quick-find-next').click();
+  await expect(replace).toBeEnabled();
+
+  const heading = id('text-edit-view').getByRole('heading', { name: title });
+  await id('input-replace-text').fill('Cape');
+  await id('find-include-titles').click();
+  await id('input-find-text').fill('Azores');
+  await expect(heading.locator('mark[aria-current=true]')).toBeInViewport();
+  await expect(heading).not.toHaveCSS('text-overflow', 'ellipsis');
+  await id('input-find-text').fill('port');
+  await expect(heading).toHaveJSProperty('scrollLeft', 0);
 });
 
 test('Quick Find walks the displayed count in both directions and respects chapter scope', async ({

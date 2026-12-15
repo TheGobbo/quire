@@ -721,7 +721,7 @@ export interface StudioActions {
     switchToEdit?: boolean,
     opts?: { atEnd?: boolean; stayOnCanvas?: boolean; occurrence?: ImageOccurrenceCaption },
   ) => Promise<void>;
-  jumpToBlock: (nodeId: number, blockIndex: number) => Promise<void>;
+  jumpToBlock: (nodeId: number, blockIndex: number, forCurrentMatch?: () => boolean) => Promise<void>;
   excludeBoilerplate: () => Promise<void>;
   setNodeExcluded: (nodeId: number, excluded: boolean) => Promise<boolean>;
   toggleKeepWithNext: (nodeId: number, blockIndex: number) => Promise<void>;

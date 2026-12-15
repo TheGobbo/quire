@@ -73,6 +73,11 @@
   text-overflow: ellipsis;
 }
 
+/* Ellipsis can hide the letters of a horizontally scrolled match. */
+.editorTitle[data-find-hit] {
+  text-overflow: clip;
+}
+
 .editorMeta {
   flex: 1 1 auto;
   min-width: 0;

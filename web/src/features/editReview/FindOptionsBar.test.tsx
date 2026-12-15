@@ -4,16 +4,17 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '@/i18n';
 import { createStudioStore } from '@/state/store/createStudioStore';
-import { createMockClient, makeFile } from '@/state/store/testHarness';
+import { createMockClient, makeChapter, makeFile } from '@/state/store/testHarness';
 import { StudioStoreContext } from '@/state/studioStore';
 import { EditScope } from './EditScope';
 import { FindOptionsBar } from './FindOptionsBar';
-import { QuickFindBar } from './QuickFindBar';
+import { TextEditView } from '@/features/canvas/TextEditView';
 
 describe('FindOptionsBar & QuickFindBar skip invalidation', () => {
   afterEach(() => {
     document.body.innerHTML = '';
     vi.useRealTimers();
+    vi.restoreAllMocks();
   });
 
   it('clears skippedKeys on every Find option and scope change', async () => {
@@ -130,7 +131,7 @@ describe('FindOptionsBar & QuickFindBar skip invalidation', () => {
               after: 'New word',
               count: 1,
               segments: [
-                { text: 'Old', after: 'New', ordinal: 0 },
+                { text: 'Old', after: 'New', ordinal: 0, plain_start: 0, plain_end: 3 },
                 { text: ' word' },
               ],
             },
@@ -138,7 +139,14 @@ describe('FindOptionsBar & QuickFindBar skip invalidation', () => {
         : [],
       state_version: opts.dryRun ? 1 : 2,
     }));
-    const client = createMockClient({ replaceText });
+    const client = createMockClient({
+      replaceText,
+      readChapter: async (id) => {
+        const chapter = makeChapter(id);
+        chapter.blocks[0].text = 'Old word';
+        return chapter;
+      },
+    });
     const handle = createStudioStore({
       createClient: async () => client,
       localStorage: null,
@@ -149,6 +157,7 @@ describe('FindOptionsBar & QuickFindBar skip invalidation', () => {
     await store.getState().connectClient();
     await store.getState().importManuscript(makeFile('qf.epub', [0x50, 0x4b, 0x03, 0x04]));
 
+    await store.getState().selectNode(1, true);
     store.getState().openQuickFind();
     store.getState().patchEditTool({
       findQuery: 'Old',
@@ -160,12 +169,16 @@ describe('FindOptionsBar & QuickFindBar skip invalidation', () => {
     const container = document.createElement('div');
     document.body.appendChild(container);
     const root = createRoot(container);
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 100, 20));
+    vi.spyOn(document, 'elementFromPoint').mockImplementation(() =>
+      container.querySelector('mark[aria-current=true]'),
+    );
 
     act(() => {
       root.render(
         <I18nProvider initialLocale="en">
           <StudioStoreContext.Provider value={store}>
-            <QuickFindBar />
+            <TextEditView />
           </StudioStoreContext.Provider>
         </I18nProvider>,
       );
@@ -180,7 +193,8 @@ describe('FindOptionsBar & QuickFindBar skip invalidation', () => {
       '[data-testid="btn-quick-find-replace-one"]',
     );
     expect(replaceOneBtn).not.toBeNull();
-    expect(replaceOneBtn!.disabled).toBe(false);
+    await act(async () => { await vi.advanceTimersToNextFrame(); });
+    expect(replaceOneBtn!.matches(':disabled, [aria-disabled="true"]')).toBe(false);
 
     await act(async () => {
       replaceOneBtn!.click();

@@ -1250,7 +1250,7 @@ export function TextEditView({
   const activeChapterHasCjk = useMemo(() => chapterHasCjk(activeChapter), [activeChapter]);
 
   const deleting = textRewrite !== null;
-  const indicesChanging = textRewrite === 'all' || (deleting && textRewrite === chapterNodeId);
+  const editorInert = openingProject || textRewrite === 'all' || (deleting && textRewrite === chapterNodeId);
   const selectedDraft = Array.from(selectedIndices).some((i) => textDrafts[`${chapterNodeId}:${i}`]);
 
   const applyDeleteRemap = useCallback((deletedNodeId: number, deletedIndices: number[]) => {
@@ -1540,7 +1540,7 @@ export function TextEditView({
   }, [activeChapter, textDrafts]);
 
   const phoneKeyBarKey = useMemo(() => {
-    if (!isPhone || !activeChapter || openingProject || indicesChanging) return null;
+    if (!isPhone || !activeChapter || editorInert) return null;
     if (activeBlockKey && !detached.has(activeBlockKey)) {
       const matched = activeChapter.blocks.find(
         (b) => EDITABLE_KINDS.has(b.kind) && `${activeChapter.node_id}:${b.index}` === activeBlockKey,
@@ -1561,8 +1561,7 @@ export function TextEditView({
   }, [
     isPhone,
     activeChapter,
-    openingProject,
-    indicesChanging,
+    editorInert,
     detached,
     activeBlockKey,
     editPeeking,
@@ -1613,6 +1612,7 @@ export function TextEditView({
     setPlainEnterErrorKey(null);
   };
 
+  const titleHit = reviewPanel === null && activeChapterMarks.title?.some((mark) => mark.current);
   const chapterMeta = tp('edit.chapterMeta', activeChapter.word_count, {
     id: activeChapter.node_id,
     kind: NODE_KIND_KEYS[activeChapter.kind]
@@ -1625,7 +1625,7 @@ export function TextEditView({
     <div
       className={`${styles.textViewShell} ${reviewPanel !== null ? styles.edReview : ''}`}
       data-testid="text-edit-view"
-      inert={openingProject || indicesChanging}
+      inert={editorInert}
     >
       <div className={styles.edTextHead} data-q-slot="pane-header">
         <div className={styles.editorContainer}>
@@ -1656,8 +1656,13 @@ export function TextEditView({
             <div className={styles.editorIdentity}>
               <h2
                 className={styles.editorTitle}
+                data-find-hit={titleHit || undefined}
                 ref={(heading) => {
-                  if (heading) heading.title = heading.textContent ?? '';
+                  if (!heading) return;
+                  heading.title = heading.textContent ?? '';
+                  const hit = titleHit && heading.querySelector('mark[aria-current=true]');
+                  if (hit) scrollElementIntoContainer(hit, { container: heading, inline: 'nearest' });
+                  else heading.scrollLeft = 0;
                 }}
               >
                 <InlineRuns
@@ -1747,7 +1752,7 @@ export function TextEditView({
             </div>
           )}
 
-          <QuickFindBar />
+          <QuickFindBar stageRef={stageRef} activeBlockKey={activeBlockKey} editorInert={editorInert} />
         </div>
       </div>
 
