@@ -76,13 +76,19 @@ function isEventInPersistentOverlay(event: Event | undefined): boolean {
   return target instanceof Element && target.closest(PERSISTENT_OVERLAY_QUERY) !== null;
 }
 
-/** Wait for the panel to unmount without taking focus from a newer interaction. */
-export function restoreFocusAfterClose(opener: HTMLElement | null, ...fallbackSelectors: string[]) {
+/** Wait for the shell to become usable without taking focus from a newer interaction. */
+function restoreShellFocus(resolve: () => HTMLElement | null | undefined, options?: FocusOptions) {
   const previous = document.activeElement;
   window.requestAnimationFrame(() => {
-    if (document.activeElement !== document.body && document.activeElement !== previous) return;
+    if (modalDialogOpen() || (document.activeElement !== document.body && document.activeElement !== previous)) return;
+    resolve()?.focus(options);
+  });
+}
+
+export function restoreFocusAfterClose(opener: HTMLElement | null, ...fallbackSelectors: string[]) {
+  restoreShellFocus(() => {
     const candidates = [opener, ...fallbackSelectors.map((selector) => document.querySelector<HTMLElement>(selector))];
-    candidates.find(isUsableFocusTarget)?.focus();
+    return candidates.find(isUsableFocusTarget);
   });
 }
 
@@ -652,45 +658,25 @@ export function QSheet({
   const [catcherTop, setCatcherTop] = React.useState<number>(83);
   const useModalDialog = size === 'full' || layer === 'modal';
 
-  const restoreFocus = React.useCallback(() => {
-    const resolved =
-      typeof returnFocusTo === 'function' ? returnFocusTo() : (returnFocusTo ?? openerRef.current);
-    if (resolved && resolved.isConnected) {
-      window.requestAnimationFrame(() => {
-        if (resolved.isConnected) resolved.focus({ preventScroll: true });
-      });
-    }
+  const resolveFinalFocus = React.useCallback((): HTMLElement | null => {
+    const explicit = typeof returnFocusTo === 'function' ? returnFocusTo() : returnFocusTo;
+    if (isUsableFocusTarget(explicit)) return explicit;
+    if (isUsableFocusTarget(openerRef.current)) return openerRef.current;
+    return fallbackShellFocusTarget();
   }, [returnFocusTo]);
 
-  const closeSheet = React.useCallback(() => {
+  const closeSheet = React.useCallback((onClose?: () => void) => {
     flushFocusedNumberInput(sheetEl);
-    onOpenChange(false);
-    if (!useModalDialog) restoreFocus();
-  }, [sheetEl, onOpenChange, useModalDialog, restoreFocus]);
-
-  const handleCloseButtonClick = React.useCallback(() => {
-    flushFocusedNumberInput(sheetEl);
-    if (onCloseClick) {
-      onCloseClick();
-      if (!useModalDialog) restoreFocus();
-    } else {
-      onOpenChange(false);
-      if (!useModalDialog) restoreFocus();
-    }
-  }, [sheetEl, onCloseClick, onOpenChange, useModalDialog, restoreFocus]);
+    if (onClose) onClose();
+    else onOpenChange(false);
+    if (!useModalDialog) restoreShellFocus(resolveFinalFocus, { preventScroll: true });
+  }, [sheetEl, onOpenChange, useModalDialog, resolveFinalFocus]);
 
   // System Back dismisses one level at a time (`onBack` when nested, else closes sheet).
   useBackDismiss(open, () => {
     if (onBack) onBack();
     else closeSheet();
   });
-
-  const resolveModalFinalFocus = React.useCallback((): HTMLElement | null => {
-    const explicit = typeof returnFocusTo === 'function' ? returnFocusTo() : returnFocusTo;
-    if (isUsableFocusTarget(explicit)) return explicit;
-    if (isUsableFocusTarget(openerRef.current)) return openerRef.current;
-    return fallbackShellFocusTarget();
-  }, [returnFocusTo]);
 
   // Capture opener once per `closed -> open` transition (for both modal and non-modal sheets).
   React.useLayoutEffect(() => {
@@ -783,7 +769,7 @@ export function QSheet({
         data-q-dialog-dismiss=""
         data-testid={closeTestId}
         className={`${btnStyles.btn} ${btnStyles['btn-ghost']} ${btnStyles['btn-sm']} ${btnStyles['btn-iconOnly']} ${styles.sheetHeaderBtn}`}
-        onClick={handleCloseButtonClick}
+        onClick={() => closeSheet(onCloseClick)}
       >
         <X size={16} aria-hidden="true" />
       </Button>
@@ -839,7 +825,7 @@ export function QSheet({
         {size === 'auto' && <DialogBackdrop className={styles.sheetCatcherModal} />}
         <DialogContent
           ref={setSheetEl}
-          finalFocus={resolveModalFinalFocus}
+          finalFocus={resolveFinalFocus}
           id={id}
           data-testid={testId}
           data-q-slot="dialog"
@@ -868,7 +854,7 @@ export function QSheet({
         data-q-sheet-catcher=""
         data-testid={testId ? `${testId}-catcher` : 'sheet-catcher'}
         aria-hidden="true"
-        onClick={closeSheet}
+        onClick={() => closeSheet()}
       />
       <section
         ref={setSheetEl}
