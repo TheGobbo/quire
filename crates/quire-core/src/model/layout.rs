@@ -1039,6 +1039,20 @@ impl ImageSpec {
         key
     }
 
+    pub(crate) fn occurrence_key_at(
+        node_id: NodeId,
+        path_prefix: &[usize],
+        index: usize,
+    ) -> String {
+        if path_prefix.is_empty() {
+            return Self::occurrence_key(node_id, index);
+        }
+        let mut key = Self::occurrence_key_path(node_id, path_prefix);
+        use std::fmt::Write as _;
+        let _ = write!(key, ".{index}");
+        key
+    }
+
     /// Borrows the canonical default [`ImageSpec`] without allocating or cloning.
     pub const fn default_ref() -> &'static Self {
         &DEFAULT_IMAGE_SPEC
@@ -1094,10 +1108,10 @@ impl ImageSpec {
         let printed = if self.occurrence_caption_overrides.is_empty() {
             self.resolve_caption(source)
         } else {
-            let mut path = Vec::with_capacity(path_prefix.len() + 1);
-            path.extend_from_slice(path_prefix);
-            path.push(index);
-            self.resolve_caption_for_key(&Self::occurrence_key_path(node_id, &path), source)
+            self.resolve_caption_for_key(
+                &Self::occurrence_key_at(node_id, path_prefix, index),
+                source,
+            )
         };
         (printed, consumed)
     }

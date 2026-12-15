@@ -1095,7 +1095,11 @@ export type ImageOccurrenceCaption = {
  * Stable key matching `ImageSpec::occurrence_caption_overrides` (`"{node_id}:{block_index}"`,
  * or `"{node_id}:{outer}.{inner}"` inside nested blockquotes).
  */
-occurrence_key: string, node_id: NodeId, block_index: number, node_title: string, source_caption?: string | null, caption_override?: string | null, effective_caption?: string | null, };
+occurrence_key: string, node_id: NodeId, block_index: number, node_title: string, source_caption?: string | null, caption_override?: string | null, effective_caption?: string | null, 
+/**
+ * A caption can change the printed size of one use of a shared image.
+ */
+effective_dpi?: number | null, severity?: DpiSeverity | null, };
 
 export type RasterOverflow = { width_px: number, height_px: number, max_pixels: number, };
 
@@ -1113,9 +1117,17 @@ added_page_id?: string | null,
  */
 used_in_node_ids?: Array<NodeId>, 
 /**
+ * The in-volume occurrence used for the DPI, page and geometry below.
+ */
+occurrence_key?: string | null, 
+/**
  * Every figure occurrence of this illustration in reading order with its own caption.
  */
-occurrences?: Array<ImageOccurrenceCaption>, asset_id: AssetId, mime: string, size_bytes: number, width_px?: number | null, height_px?: number | null, placement: ImagePlacement, grayscale: boolean, contrast: number, brightness: number, width_percent: number, cap_to_natural_size: boolean, rotation: ImageRotation, alignment: ImageAlignment, plate_fit: PageArtworkFit, zoom: number, offset_x: number, offset_y: number, caption_override?: string | null, 
+occurrences?: Array<ImageOccurrenceCaption>, asset_id: AssetId, mime: string, 
+/**
+ * A failed decode stays visible in the gallery even when the image is hidden from print.
+ */
+unreadable?: boolean, size_bytes: number, width_px?: number | null, height_px?: number | null, placement: ImagePlacement, grayscale: boolean, contrast: number, brightness: number, width_percent: number, cap_to_natural_size: boolean, rotation: ImageRotation, alignment: ImageAlignment, plate_fit: PageArtworkFit, zoom: number, offset_x: number, offset_y: number, caption_override?: string | null, 
 /**
  * The caption the image carries from its source: its own caption, else a paired
  * figure-caption paragraph. `caption_override` replaces or hides it in print.
@@ -1132,7 +1144,7 @@ effective_width_percent?: number | null, severity: DpiSeverity, note?: string | 
  */
 export_name?: string | null, 
 /**
- * First 1-based page where this image prints, populated in compiled diagnostics.
+ * One-based page of the lowest-resolution use, or the first use for equal resolutions.
  */
 page?: number | null, 
 /**
@@ -1764,7 +1776,11 @@ widows_and_orphans: Array<WidowOrphanIssue>,
 /**
  * Illustrations and layout artwork with low or critical effective print DPI (< 200 DPI).
  */
-image_warnings: Array<ImageDiagnostic>, signature_plan: SignaturePlan, 
+image_warnings: Array<ImageDiagnostic>, 
+/**
+ * Printed pages of chapter figures, keyed by ImageSpec occurrence rather than shared asset.
+ */
+image_pages?: { [key in string]: number }, signature_plan: SignaturePlan, 
 /**
  * If present, the final signature of `signature_plan` carries only 1..=4 placed pages.
  */

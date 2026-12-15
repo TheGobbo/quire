@@ -17,7 +17,7 @@ use crate::images::{
     AssetBatchApplyReport, AssetBatchPayload, AssetBatchRow, AssetBatchRowStatus,
     AssetBatchStageReport, ImageDiagnostic, MAX_IMAGE_ASSET_BYTES,
     collect_image_occurrences_with_title, collect_image_usages, collect_source_captions,
-    compute_book_asset_export_names, inspect_image_with_caption,
+    compute_book_asset_export_names, inspect_image_with_occurrences,
     inspect_image_with_occurrences_for_volume, inspect_layout_artwork,
     validate_and_decode_image_asset,
 };
@@ -1795,6 +1795,9 @@ impl QuireSession {
                 diag.used_in_node_ids = nodes;
             }
             diag.export_name = export_names.get(id).cloned();
+            if let Some(compiled) = self.compiled_diagnostics(volume_id) {
+                diag.locate_illustration(&compiled.image_pages);
+            }
             out.push(diag);
         }
         Ok(out)
@@ -2169,6 +2172,20 @@ impl QuireSession {
             let node_map = work.node_map();
             let source_captions = collect_volume_source_captions(work, Some(vol), &node_map);
 
+            let mut occurrences = BTreeMap::new();
+            for nid in Work::expand_node_ids_with_map(&vol.node_ids, &node_map)
+                .map_err(SessionError::InvalidInput)?
+            {
+                if let Some(&node) = node_map.get(&nid) {
+                    collect_image_occurrences_with_title(
+                        node,
+                        &node.title,
+                        &project.image_overrides,
+                        &mut occurrences,
+                    );
+                }
+            }
+
             // Step 1: Resolve candidate matches by ASCII name / stem alone.
             enum NameMatch {
                 Matched(AssetId),
@@ -2368,12 +2385,13 @@ impl QuireSession {
                     .cloned()
                     .unwrap_or_default();
                 let source_caption = source_captions.get(&aid).cloned().flatten();
-                let before_diag = inspect_image_with_caption(
+                let before_diag = inspect_image_with_occurrences(
                     &aid,
                     existing,
                     &spec,
                     &vol.layout,
                     source_caption.clone(),
+                    occurrences.remove(&aid).unwrap_or_default(),
                 );
 
                 if existing.mime == canonical_mime && existing.bytes == cand.bytes {
@@ -2404,12 +2422,13 @@ impl QuireSession {
                 let size_delta = new_len as i64 - existing.bytes.len() as i64;
                 let candidate_asset =
                     Asset::with_intrinsic_dims(canonical_mime.to_string(), cand.bytes, Ok(dims));
-                let after_diag = inspect_image_with_caption(
+                let after_diag = inspect_image_with_occurrences(
                     &aid,
                     &candidate_asset,
                     &spec,
                     &vol.layout,
                     source_caption,
+                    before_diag.occurrences,
                 );
                 matched_count += 1;
                 projected_delta_bytes = projected_delta_bytes.saturating_add(size_delta);

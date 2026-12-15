@@ -2,6 +2,7 @@ mod artwork;
 mod book_assets;
 mod chapter_craft;
 mod drop_caps_alignment;
+mod figure_placement;
 mod font_safety;
 mod images;
 mod nudge;

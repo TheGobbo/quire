@@ -1909,6 +1909,7 @@ fn emit_chapter(
             if emit_image_block(
                 out,
                 asset_id,
+                &ImageSpec::occurrence_key(node.id, bi),
                 alt,
                 printed,
                 spec,
@@ -2411,6 +2412,7 @@ fn space_preserving_line(line: &[Inline], keep_inner_runs: bool) -> Vec<Inline> 
 fn emit_image_block(
     out: &mut String,
     asset_id: &AssetId,
+    occurrence_key: &str,
     alt: &str,
     caption: Option<Caption<'_>>,
     spec: &ImageSpec,
@@ -2424,6 +2426,10 @@ fn emit_image_block(
     // Keep-with-next only means something for an image in the text flow: a full-page plate
     // sits between its own page breaks.
     let sticky = sticky && spec.placement == ImagePlacement::Inline;
+    let img_marker = format!(
+        "#metadata((kind: \"image\", asset: \"{}\", occurrence: \"{occurrence_key}\")) <quire-marker>",
+        escape_typst_string(&asset_id.0)
+    );
     let body_w_mm =
         (layout.trim_width_mm - layout.margin_inner_mm - layout.margin_outer_mm).max(20.0);
     let body_h_mm =
@@ -2503,10 +2509,6 @@ fn emit_image_block(
                     format!("#box(height: auto)[{rotated}]")
                 };
 
-                let img_marker = format!(
-                    "#metadata((kind: \"image\", asset: \"{}\")) <quire-marker>",
-                    escape_typst_string(&asset_id.0)
-                );
                 if spec.alignment == ImageAlignment::Center {
                     let _ = writeln!(
                         out,
@@ -2536,11 +2538,7 @@ fn emit_image_block(
             ImagePlacement::FullPagePlate => {
                 out.push_str("#pagebreak(weak: true)\n");
                 out.push_str("#metadata(true) <quire-plate>\n");
-                let _ = writeln!(
-                    out,
-                    "#metadata((kind: \"image\", asset: \"{}\")) <quire-marker>",
-                    escape_typst_string(&asset_id.0)
-                );
+                let _ = writeln!(out, "{img_marker}");
                 let ((frame_w, frame_h), _) =
                     plate_frame_mm_with_caption(layout, spec.plate_fit, caption_plain.as_deref());
                 let framed = if let Some((src_w, src_h)) = pa.aspect_dims() {
@@ -2608,8 +2606,7 @@ fn emit_image_block(
         };
         let _ = writeln!(
             out,
-            "#block(breakable: false, sticky: {sticky}, width: 100%, above: 2.5mm, below: 2.5mm, inset: 2.5mm, stroke: 0.4pt + luma(160))[#align(center)[\n  #metadata((kind: \"image\", asset: \"{}\")) <quire-marker>\n  #set par(first-line-indent: 0pt, justify: false)\n  #text(size: 8.5pt, style: \"italic\")[{}]",
-            escape_typst_string(&asset_id.0),
+            "#block(breakable: false, sticky: {sticky}, width: 100%, above: 2.5mm, below: 2.5mm, inset: 2.5mm, stroke: 0.4pt + luma(160))[#align(center)[\n  {img_marker}\n  #set par(first-line-indent: 0pt, justify: false)\n  #text(size: 8.5pt, style: \"italic\")[{}]",
             escape_typst_markup(&label)
         );
         if let Some(caption) = caption_markup {
@@ -2679,6 +2676,7 @@ fn emit_blockquote_blocks(
                         if emit_image_block(
                             out,
                             asset_id,
+                            &ImageSpec::occurrence_key_at(node_id, path_prefix, idx),
                             alt,
                             resolved_caption,
                             spec,
@@ -2695,6 +2693,7 @@ fn emit_blockquote_blocks(
                         emit_image_block(
                             out,
                             asset_id,
+                            &ImageSpec::occurrence_key_at(node_id, path_prefix, idx),
                             alt,
                             resolved_caption,
                             spec,
