@@ -51,6 +51,7 @@ const NO_CAPTIONS: IllustrationCaptions = {
   drafts: {},
   errors: {},
   activeOccurrenceKey: null,
+  inactivePlacements: new Map(),
   setActiveOccurrenceKey: () => {},
   registerInput: () => {},
   stageCaption: '',

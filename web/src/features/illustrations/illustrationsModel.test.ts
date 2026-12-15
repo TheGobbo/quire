@@ -6,6 +6,7 @@ import {
   computeCropRect,
   computeLiveImageMetrics,
   cropPixelDimensions,
+  focusedFigure,
   imageReadoutFlags,
   imageResetDefaults,
   isImageModified,
@@ -76,6 +77,27 @@ describe('illustrationsModel', () => {
         const zoomed = computeLiveImageMetrics(item, { ...settings, zoom: 3 });
         expect(zoomed.effectiveDpi).toBeLessThan(dpi);
         expect(computeLiveImageMetrics(item, settings)).toEqual(saved);
+      }
+    }
+  });
+
+  it('does not use one book to estimate print size or DPI in another, even during drags', () => {
+    const item: ImageDiagnostic = {
+      ...sampleDiag,
+      occurrence_key: '1:0',
+      occurrences: [
+        { occurrence_key: '1:0', node_id: 1, block_index: 0, node_title: 'First', severity: 'ok' },
+        { occurrence_key: '2:0', node_id: 2, block_index: 0, node_title: 'Next' },
+      ],
+    };
+    for (const placement of ['inline', 'full_page_plate'] as const) {
+      for (const zoom of [1, 2]) {
+        const values = { ...defaultValues, placement, zoom };
+        expect(computeLiveImageMetrics(focusedFigure(item, '2:0'), values)).toMatchObject({
+          effectiveDpi: null, printedMm: null, severity: null, capMark: null, marks: [], zCap: null,
+        });
+        expect(computeLiveImageMetrics(focusedFigure(item, '1:0'), values))
+          .toEqual(computeLiveImageMetrics(item, values));
       }
     }
   });

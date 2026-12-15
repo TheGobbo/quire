@@ -501,6 +501,8 @@
   "images.captionResetTip": "Ursprüngliche Bildunterschrift wiederherstellen",
   "images.usedInPlaces": "An {count} Stellen verwendet",
   "images.occurrenceLabel": "Abbildung {index}",
+  "images.otherBookPreview": "Ungefähre Vorschau. Öffne Buch {id} für die Druckdetails.",
+  "images.excludedPreview": "Ungefähre Vorschau. Dieses Kapitel ist vom Druck ausgeschlossen.",
   "images.dpiValue": "{dpi} DPI",
   "images.vector": "Vektor",
   "images.toneApprox": "Angenähert",

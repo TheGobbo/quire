@@ -92,7 +92,7 @@ export interface LiveImageMetrics {
   minWidthMm: number | null;
   heldBy: ImageHeldBy;
   effectiveDpi: number | null;
-  severity: DpiSeverity;
+  severity: DpiSeverity | null;
   zCap: number | null;
 }
 
@@ -180,10 +180,12 @@ export function imageReadoutFlags(item: ImageDiagnostic) {
 export type ImageReadoutFlags = ReturnType<typeof imageReadoutFlags>;
 
 /** A focused caption can reserve a different amount of the page for the same source. */
-export function focusedFigure(item: ImageDiagnostic, key: string | null): ImageDiagnostic {
+export function focusedFigure(item: ImageDiagnostic, key: string | null): ImageDiagnostic | null {
   if (!key || item.occurrence_key === key) return item;
   const occurrence = item.occurrences?.find((o) => o.occurrence_key === key);
-  if (!occurrence || occurrence.severity == null) return item;
+  if (!occurrence) return item;
+  // The inventory includes every caption, but only this book's occurrences are measured.
+  if (occurrence.severity == null) return null;
   return {
     ...item,
     occurrence_key: key,
@@ -201,20 +203,17 @@ export function focusedFigure(item: ImageDiagnostic, key: string | null): ImageD
  * (spec 2.6). Never embeds 150, 200, 25.4, 0.74, 0.82, or 10 mm constants in TypeScript.
  */
 export function computeLiveImageMetrics(
-  item: ImageDiagnostic,
+  item: ImageDiagnostic | null,
   values: ImageSpecValues,
   widthMax = 100,
 ): LiveImageMetrics {
-  const limits = item.limits ?? null;
+  const limits = item?.limits ?? null;
   const rawMarks = limits?.dpi_marks ?? [];
   const capRaw = rawMarks.find((m) => m.is_cap) ?? null;
   const highestRaw = rawMarks.length > 0 ? rawMarks[0] : null;
-  const { isSvg, isUnreadable } = imageReadoutFlags(item);
-  const savedZoom = Math.max(1e-3, item.zoom || 1);
-  const draftZoom = Math.max(1e-3, values.zoom || 1);
-  const zoomScale = savedZoom / draftZoom;
+  const flags = item && imageReadoutFlags(item);
 
-  if (!limits || isSvg || isUnreadable || values.placement === 'hidden') {
+  if (!item || !limits || flags?.isSvg || flags?.isUnreadable || values.placement === 'hidden') {
     const colMm = limits?.column_width_mm ?? null;
     const printedPct = Math.min(widthMax, values.widthPercent);
     return {
@@ -229,12 +228,15 @@ export function computeLiveImageMetrics(
       minWidthPct: limits?.width_pct_minimum ?? null,
       minWidthMm: limits?.min_width_mm ?? null,
       heldBy: 'none',
-      effectiveDpi: item.effective_dpi ?? null,
-      severity: item.severity,
+      effectiveDpi: item?.effective_dpi ?? null,
+      severity: item?.severity ?? null,
       zCap: null,
     };
   }
 
+  const savedZoom = Math.max(1e-3, item.zoom || 1);
+  const draftZoom = Math.max(1e-3, values.zoom || 1);
+  const zoomScale = savedZoom / draftZoom;
   const pH = limits.width_pct_page_height ?? null;
   const pMin = limits.width_pct_minimum ?? null;
   const askedPct = values.widthPercent;

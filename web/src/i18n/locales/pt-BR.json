@@ -501,6 +501,8 @@
   "images.captionResetTip": "Restaurar a legenda do livro",
   "images.usedInPlaces": "Usada em {count} lugares",
   "images.occurrenceLabel": "Figura {index}",
+  "images.otherBookPreview": "Prévia aproximada. Abra o Livro {id} para ver os detalhes de impressão.",
+  "images.excludedPreview": "Prévia aproximada. Este capítulo está excluído da impressão.",
   "images.dpiValue": "{dpi} DPI",
   "images.vector": "Vetorial",
   "images.toneApprox": "Aproximado",

@@ -252,6 +252,60 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
     await expect(single).not.toBeChecked();
   });
 
+  test('a shared image reports print measurements only for placements in the open book', async ({ page }) => {
+    const id = (name: string) => page.getByTestId(name);
+    const book = extractZipEntries(buildSampleEpub({ chapters: 3, illustration: buildSamplePng(400, 1100) }));
+    for (const name of ['chap2.xhtml', 'chap3.xhtml']) {
+      const chapter = book.find((e) => e.name.endsWith(name))!;
+      chapter.data = Buffer.from(chapter.data.toString().replace(
+        '</body>', '<figure><img src="plate.png" alt="Another view"/></figure></body>',
+      ));
+    }
+    await openStudio(page, { width: 1366, height: 768 });
+    await importEpubFromWelcome(page, 'shared.epub', buildZip(book), 'The Bindery Chronicles');
+    await id('ribbon-tab-structure').click();
+    await id('ribbon-split-books').click();
+    await id('split-here-2').click();
+    await id('split-toggle-3').click();
+    await id('confirm-split-books').click();
+    await id('ribbon-tab-edit').click();
+    await id('ribbon-open-images').click();
+    const badge = id('image-dpi-badge');
+    await expect(badge).toHaveText(/\d+ DPI/);
+    const measured = await badge.innerText();
+    for (const [index, label, reason] of [
+      [1, 'Book 2', 'Open Book 2'],
+      [2, 'Excluded', 'excluded from print'],
+    ] as const) {
+      const field = id(`image-caption-input-${index}`);
+      await expect(field).toHaveAccessibleName(new RegExp(label));
+      await field.focus();
+      await expect(badge).toHaveText(label);
+      await expect(id('image-rail-card-OEBPS/plate.png')).toContainText(label);
+      await expect(id('image-dpi-hint')).toContainText(reason);
+      await expect(id('image-width-note')).toHaveCount(0);
+      await expect(id('image-cap-natural-switch')).toBeEnabled();
+      await id('image-caption-input').focus();
+      await expect(badge).toHaveText(measured);
+    }
+    await id('image-caption-input-1').fill('Revised in Book 2');
+    await id('image-show-in-spread').click();
+    await expect.poll(() => page.evaluate(() => window.__quireAgent.getCraftTelemetry().volumeId)).toBe(2);
+    await id('ribbon-open-images').click();
+    await expect(id('image-caption-input-1')).toHaveValue('Revised in Book 2');
+    await expect(badge).toHaveText(/\d+ DPI/);
+    await id('image-caption-input').focus();
+    await expect(badge).toHaveText('Book 1');
+
+    await id('image-caption-reset-1').click();
+    await expect(id('images-next-low-dpi')).toBeVisible();
+    await id('image-caption-input').focus();
+    await expect(badge).toHaveText('Book 1');
+    await id('images-next-low-dpi').click();
+    await expect(badge).toHaveText(/\d+ DPI/);
+    await expect(id('image-preview-caption')).toHaveCount(0);
+  });
+
   test('a repeated illustration follows the focused figure in quick preview, print and text', async ({ page }) => {
     const id = (name: string) => page.getByTestId(name);
     const book = extractZipEntries(buildSampleEpub({ illustration: buildSamplePng(400, 1100) }));
@@ -294,6 +348,9 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
     const worst = await id('image-dpi-badge').innerText();
     await id('image-caption-input').focus();
     await expect(id('image-dpi-badge')).not.toHaveText(worst);
+    await id('images-next-low-dpi').click();
+    await expect(id('image-dpi-badge')).toHaveText(worst);
+    await id('image-caption-input').focus();
     await id('image-show-in-spread').click();
     await expect(id(`spread-page-${first}`)).toBeVisible();
     await openImages();

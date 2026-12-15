@@ -501,6 +501,8 @@
   "images.captionResetTip": "Restore the caption from the book",
   "images.usedInPlaces": "Used in {count} places",
   "images.occurrenceLabel": "Figure {index}",
+  "images.otherBookPreview": "Approximate preview. Open Book {id} for print details.",
+  "images.excludedPreview": "Approximate preview. This chapter is excluded from print.",
   "images.dpiValue": "{dpi} DPI",
   "images.vector": "Vector",
   "images.toneApprox": "Approximate",

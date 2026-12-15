@@ -143,11 +143,12 @@ export function IllustrationsDialog() {
 
   const captions = useIllustrationCaptions({
     selected,
+    volumes: structure?.volumes,
     maxCaptionChars: bounds?.image.max_caption_chars,
     currentWrite: edits.currentWrite,
     configureImage: edits.saveCaption,
   });
-  const { commitCaption, hasDrafts, activeOccurrenceKey } = captions;
+  const { commitCaption, hasDrafts, activeOccurrenceKey, setActiveOccurrenceKey } = captions;
   useBeforeUnloadGuard(open, () => hasDrafts() || edits.pending());
   const figure = useMemo(
     () => selected && focusedFigure(selected, activeOccurrenceKey),
@@ -198,11 +199,12 @@ export function IllustrationsDialog() {
 
   const selectImage = useCallback(
     async (nextAssetId: string) => {
-      if (nextAssetId !== currentAssetId && await flushSelection()) {
-        setSelectedImageAssetId(nextAssetId);
-      }
+      if (!(await flushSelection())) return;
+      // A warning can lead back to the same image after a different caption took focus.
+      if (nextAssetId === currentAssetId) setActiveOccurrenceKey(null);
+      else setSelectedImageAssetId(nextAssetId);
     },
-    [currentAssetId, flushSelection, setSelectedImageAssetId],
+    [currentAssetId, flushSelection, setActiveOccurrenceKey, setSelectedImageAssetId],
   );
 
   // The caption belongs to Page. A refused draft must stay visible and editable.
@@ -249,7 +251,7 @@ export function IllustrationsDialog() {
   const widthBounds = bounds?.image.width_percent;
   const metrics = useMemo(
     () =>
-      figure && values && widthBounds
+      values && widthBounds
         ? computeLiveImageMetrics(figure, values, widthBounds.max)
         : null,
     [figure, values, widthBounds],
@@ -351,13 +353,19 @@ export function IllustrationsDialog() {
       </QDialog>
     );
   }
-  if (!bounds || !selected || !values || !metrics || !flags || !figure) return null;
+  if (!bounds || !selected || !values || !metrics || !flags) return null;
 
   const { isSvg, isUnreadable, isHidden } = flags;
   const isPlate = values.placement === 'full_page_plate';
   const dimensions = selected.raster_overflow ?? selected;
-  const dpiBadge = imageDpiBadge(metrics, flags, t);
-  const dpiHint = imageDpiHint(figure, values, metrics, t);
+  const inactive = activeOccurrenceKey && !isHidden && !isUnreadable
+    ? captions.inactivePlacements.get(activeOccurrenceKey)
+    : undefined;
+  const dpiBadge = inactive
+    ? { tone: 'neutral' as const, text: inactive.label }
+    : imageDpiBadge(metrics, flags, t);
+  const dpiHint = imageDpiHint(figure ?? selected, values, metrics, t);
+  const stageNotice = inactive?.hint ?? (flags.oversized ? dpiHint : null);
   const layout = imagePreviewLayout(volumeSettings?.layout);
   const stageCaption = captions.stageCaption;
   const hasCaption = !isHidden && Boolean(stageCaption.trim());
@@ -390,7 +398,8 @@ export function IllustrationsDialog() {
   );
   const resolutionBlock = (
     <ResolutionBlock
-      item={figure}
+      capDpi={selected.limits?.dpi_marks.find((m) => m.is_cap)?.dpi ?? null}
+      dpiHint={dpiHint}
       values={values}
       metrics={metrics}
       flags={flags}
@@ -546,7 +555,7 @@ export function IllustrationsDialog() {
           tabsLabel: t('images.tabsLabel'),
           listTestId: 'images-rail-list',
           activeId: assetId,
-          items: () => illustrationsRailItems(scopedImages, t),
+          items: () => illustrationsRailItems(scopedImages, t, assetId, dpiBadge),
           onSelect: (id) => void selectImage(id),
           top: (
             <IllustrationsRailActions
@@ -568,8 +577,7 @@ export function IllustrationsDialog() {
               images={scopedImages}
               selected={selected}
               previewUrl={previewUrl}
-              dpiBadgeTone={dpiBadge.tone}
-              dpiBadgeText={dpiBadge.text}
+              dpiBadge={dpiBadge}
               allBooks={allBooks}
               dpiLimits={dpiLimits}
               structuralBusy={structuralBusy}
@@ -666,9 +674,9 @@ export function IllustrationsDialog() {
           }),
         }}
         stageAfter={
-          flags.oversized && dpiHint ? (
+          stageNotice ? (
             <div className={styles.imageLimitHint} role="note" data-testid="image-dpi-hint">
-              {dpiHint}
+              {stageNotice}
             </div>
           ) : isPhone ? (
             <PhoneReadoutStrip

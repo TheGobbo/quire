@@ -71,7 +71,8 @@ export function WidthTrackControl({
     [min, max],
   );
 
-  const showZones = !disabled && !isSvg && !isUnreadable && placement === 'inline';
+  const showZones =
+    !disabled && !isSvg && !isUnreadable && placement === 'inline' && metrics.severity != null;
   const printedPct = Math.max(min, Math.min(max, metrics.printedPct));
   const askedClamped = Math.max(min, Math.min(max, askedPct));
   const held = showZones && metrics.heldBy !== 'none' && askedClamped > printedPct + 0.4;

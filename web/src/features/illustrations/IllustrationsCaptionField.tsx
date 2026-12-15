@@ -90,7 +90,7 @@ export function IllustrationsCaptionField({
             const occInputId = `${captionInputId}-${idx}`;
             const occErrorId = `${captionErrorId}-${idx}`;
             const page = imagePages?.[occKey];
-            const placement = [
+            const placement = captions.inactivePlacements.get(occKey)?.label ?? [
               page ? t('canvas.pageNum', { page: formatNumber(page, 0) }) : null,
               occ.effective_dpi != null ? t('images.dpiValue', { dpi: Math.floor(occ.effective_dpi) }) : null,
             ].filter(Boolean).join(' · ');

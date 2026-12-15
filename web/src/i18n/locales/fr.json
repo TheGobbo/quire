@@ -501,6 +501,8 @@
   "images.captionResetTip": "Rétablir la légende d'origine du livre",
   "images.usedInPlaces": "Utilisée à {count} endroits",
   "images.occurrenceLabel": "Figure {index}",
+  "images.otherBookPreview": "Aperçu approximatif. Ouvrez le Livre {id} pour voir les détails d’impression.",
+  "images.excludedPreview": "Aperçu approximatif. Ce chapitre est exclu de l’impression.",
   "images.dpiValue": "{dpi} DPI",
   "images.vector": "Vectoriel",
   "images.toneApprox": "Approximatif",
