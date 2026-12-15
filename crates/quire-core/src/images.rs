@@ -16,6 +16,9 @@ use typst::{Library, World};
 
 use crate::diagnostics::StructuredWarning;
 use crate::error::{ErrorReason, SessionError};
+use crate::model::bounds::{
+    IMAGE_WIDTH_MAX_PCT, IMAGE_WIDTH_MIN_PCT, IMAGE_ZOOM_MAX, IMAGE_ZOOM_MIN,
+};
 use crate::model::{
     Asset, AssetId, AssetStore, Block, ImageAlignment, ImagePlacement, ImageRotation, ImageSpec,
     LayoutSpec, LiteraryNode, NodeId, PageArtworkFit, Work, image_source_caption,
@@ -82,6 +85,19 @@ pub struct ImageDpiMark {
 pub struct ImageLimits {
     pub dpi_marks: Vec<ImageDpiMark>,
     pub column_width_mm: f64,
+    /// Intrinsic SVG width and height used by the typesetter, in viewport units, not pixels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub svg_viewport: Option<(f64, f64)>,
+    /// Width and height of this plate's clip box after reserving its caption.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub plate_frame_mm: Option<(f64, f64)>,
+    /// The other inline height ceiling while adding or removing a caption.
+    /// Omitted when neither ceiling can constrain this illustration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub width_pct_caption_toggle: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub width_pct_page_height: Option<f64>,
@@ -225,7 +241,7 @@ pub struct ImageDiagnostic {
     pub source_caption: Option<String>,
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub effective_dpi: Option<f64>,
-    /// Printed width as a percentage of the body column for inline raster illustrations, after
+    /// Printed width as a percentage of the body column for inline illustrations, after
     /// the natural-size cap and the page-height budget. Below `width_percent` when either applies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
@@ -246,7 +262,7 @@ pub struct ImageDiagnostic {
     /// book illustrations.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
-    pub limits: Option<ImageLimits>,
+    pub limits: Option<Box<ImageLimits>>,
     /// Non-fatal operation warnings (for example undo history budget exceeded on asset replace).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
@@ -463,18 +479,41 @@ pub struct FramedImageGeometry {
 /// capping tiny images so they never upscale below 150 DPI when `spec.cap_to_natural_size` is true.
 /// `w_px` is the visual horizontal pixel count (already accounting for quarter-turn rotation).
 pub fn effective_inline_width_mm(w_px: Option<u32>, body_w_mm: f64, spec: &ImageSpec) -> f64 {
-    let pct_w = body_w_mm * (spec.width_percent.clamp(5.0, 100.0) / 100.0);
+    let pct_w = body_w_mm
+        * (spec
+            .width_percent
+            .clamp(IMAGE_WIDTH_MIN_PCT, IMAGE_WIDTH_MAX_PCT)
+            / 100.0);
     if spec.cap_to_natural_size
         && let Some(px) = w_px
         && px > 0
     {
-        let eff_zoom = spec.zoom.clamp(1.0, 3.0);
+        let eff_zoom = spec.zoom.clamp(IMAGE_ZOOM_MIN, IMAGE_ZOOM_MAX);
         let visible_px = f64::from(px) / eff_zoom;
         let natural_150dpi_mm =
             (visible_px / DPI_LOW_THRESHOLD * MM_PER_INCH).max(INLINE_MIN_WIDTH_MM);
         pct_w.min(natural_150dpi_mm)
     } else {
         pct_w
+    }
+}
+
+fn inline_height_mm(body_h_mm: f64, has_caption: bool) -> f64 {
+    (body_h_mm * if has_caption { 0.74 } else { 0.82 }).max(24.0)
+}
+
+fn inline_box(
+    width_mm: f64,
+    max_height_mm: f64,
+    rotated: Option<(f64, f64)>,
+) -> (f64, Option<f64>) {
+    match rotated {
+        Some((w, h)) if w > 0.0 && h > 0.0 => {
+            let aspect = h / w;
+            let height = (width_mm * aspect).min(max_height_mm);
+            ((height / aspect).min(width_mm), Some(height))
+        }
+        _ => (width_mm.min(max_height_mm * 2.0), None),
     }
 }
 
@@ -496,17 +535,11 @@ pub fn effective_inline_box_mm(
         }
         (w, h) => (w, h),
     };
-    let w = effective_inline_width_mm(rot_w, body_w_mm, spec);
-    let max_h = (body_h_mm * if has_caption { 0.74 } else { 0.82 }).max(24.0);
-    match (rot_w, rot_h) {
-        (Some(wp), Some(hp)) if wp > 0 && hp > 0 => {
-            let aspect = f64::from(hp) / f64::from(wp);
-            let h = (w * aspect).min(max_h);
-            let actual_w = (h / aspect.max(1e-6)).min(w);
-            (actual_w, Some(h))
-        }
-        _ => (w.min(max_h * 2.0), None),
-    }
+    inline_box(
+        effective_inline_width_mm(rot_w, body_w_mm, spec),
+        inline_height_mm(body_h_mm, has_caption),
+        rot_w.zip(rot_h).map(|(w, h)| (f64::from(w), f64::from(h))),
+    )
 }
 
 /// Same as `effective_inline_box_mm`, but accepts floating-point intrinsic dimensions (such as SVG
@@ -529,18 +562,11 @@ pub fn effective_inline_box_f64(
             has_caption,
         );
     }
-    let w = effective_inline_width_mm(None, body_w_mm, spec);
-    let max_h = (body_h_mm * if has_caption { 0.74 } else { 0.82 }).max(24.0);
-    match intrinsic {
-        Some((sw, sh)) if sw > 0.0 && sh > 0.0 => {
-            let (rw, rh) = spec.rotation.rotated_dims_f64(sw, sh);
-            let aspect = rh / rw.max(1e-6);
-            let h = (w * aspect).min(max_h);
-            let actual_w = (h / aspect.max(1e-6)).min(w);
-            (actual_w, Some(h))
-        }
-        _ => (w.min(max_h * 2.0), None),
-    }
+    inline_box(
+        effective_inline_width_mm(None, body_w_mm, spec),
+        inline_height_mm(body_h_mm, has_caption),
+        intrinsic.map(|(w, h)| spec.rotation.rotated_dims_f64(w, h)),
+    )
 }
 
 /// The `(width_mm, height_mm)` an image of `w` x `h` takes when fitted with `fit: "contain"`
@@ -753,146 +779,117 @@ pub fn compute_image_limits(
     layout: &LayoutSpec,
     resolved_caption: Option<&str>,
 ) -> ImageLimits {
-    let body_w_mm = body_width_mm(layout);
-    let body_h_mm = body_height_mm(layout);
-    let has_caption = resolved_caption.is_some_and(|c| !c.trim().is_empty());
+    let dims = raster_px
+        .filter(|&(w, h)| w > 0 && h > 0)
+        .map(|(width_px, height_px)| ImageIntrinsicDims::Raster {
+            width_px,
+            height_px,
+        });
+    placement_limits(dims, spec, layout, resolved_caption)
+}
+
+fn placement_limits(
+    dims: Option<ImageIntrinsicDims>,
+    spec: &ImageSpec,
+    layout: &LayoutSpec,
+    resolved_caption: Option<&str>,
+) -> ImageLimits {
+    let column_width_mm = body_width_mm(layout);
+    let as_pct = |mm: f64| mm / column_width_mm * 100.0;
+    let rotated_px = dims
+        .and_then(ImageIntrinsicDims::raster_px)
+        .map(|(w, h)| spec.rotation.rotated_dims_u32(w, h));
+    let zoom = spec.zoom.clamp(IMAGE_ZOOM_MIN, IMAGE_ZOOM_MAX);
+    let visible_px = rotated_px.map(|(w, _)| f64::from(w) / zoom);
     let thresholds = [
         (DPI_OK_THRESHOLD, DpiSeverity::Low, false),
         (DPI_LOW_THRESHOLD, DpiSeverity::Critical, true),
     ];
-
-    let Some((w_px, h_px)) = raster_px.filter(|&(w, h)| w > 0 && h > 0) else {
-        return ImageLimits {
-            dpi_marks: thresholds
-                .into_iter()
-                .map(|(dpi, severity_below, is_cap)| ImageDpiMark {
-                    dpi,
-                    width_pct: None,
-                    zoom: None,
-                    severity_below,
-                    is_cap,
-                })
-                .collect(),
-            column_width_mm: body_w_mm,
-            width_pct_page_height: None,
-            width_pct_minimum: (spec.placement == ImagePlacement::Inline)
-                .then_some((INLINE_MIN_WIDTH_MM / body_w_mm) * 100.0),
-            min_width_mm: INLINE_MIN_WIDTH_MM,
-            held_by: ImageHeldBy::None,
-            visible_px: None,
-        };
+    let mut limits = ImageLimits {
+        dpi_marks: thresholds
+            .into_iter()
+            .map(|(dpi, severity_below, is_cap)| ImageDpiMark {
+                dpi,
+                severity_below,
+                is_cap,
+                width_pct: None,
+                zoom: None,
+            })
+            .collect(),
+        column_width_mm,
+        svg_viewport: dims
+            .filter(|d| matches!(d, ImageIntrinsicDims::Svg { .. }))
+            .map(ImageIntrinsicDims::aspect_dims),
+        plate_frame_mm: None,
+        width_pct_caption_toggle: None,
+        width_pct_page_height: None,
+        width_pct_minimum: None,
+        min_width_mm: INLINE_MIN_WIDTH_MM,
+        held_by: ImageHeldBy::None,
+        visible_px: visible_px.map(|px| (px * 10.0).round() / 10.0),
     };
-
-    let (rot_w, rot_h) = spec.rotation.rotated_dims_u32(w_px, h_px);
-    let eff_zoom = spec.zoom.clamp(1.0, 3.0);
-    let visible_px = f64::from(rot_w) / eff_zoom;
-
+    let Some(dims) = dims else { return limits };
+    let (w, h) = dims.aspect_dims();
     match spec.placement {
-        ImagePlacement::Hidden => ImageLimits {
-            dpi_marks: thresholds
-                .into_iter()
-                .map(|(dpi, severity_below, is_cap)| ImageDpiMark {
-                    dpi,
-                    width_pct: None,
-                    zoom: None,
-                    severity_below,
-                    is_cap,
-                })
-                .collect(),
-            column_width_mm: body_w_mm,
-            width_pct_page_height: None,
-            width_pct_minimum: None,
-            min_width_mm: INLINE_MIN_WIDTH_MM,
-            held_by: ImageHeldBy::None,
-            visible_px: Some((visible_px * 10.0).round() / 10.0),
-        },
+        ImagePlacement::Hidden => {}
         ImagePlacement::Inline => {
-            let max_h = (body_h_mm * if has_caption { 0.74 } else { 0.82 }).max(24.0);
-            let aspect = f64::from(rot_h) / f64::from(rot_w);
-            let w_page_height_mm = max_h / aspect.max(1e-6);
-            let asked_w_mm = body_w_mm * (spec.width_percent.clamp(5.0, 100.0) / 100.0);
-            let box_w_without_cap_mm = asked_w_mm.min(w_page_height_mm);
-
-            let nat_raw_mm = (visible_px / DPI_LOW_THRESHOLD) * MM_PER_INCH;
-            let nat_clamped_mm = nat_raw_mm.max(INLINE_MIN_WIDTH_MM);
-            let held_by = if spec.cap_to_natural_size && nat_clamped_mm + 1e-6 < asked_w_mm {
-                if w_page_height_mm + 1e-6 < nat_clamped_mm {
-                    ImageHeldBy::PageHeight
-                } else if nat_raw_mm + 1e-6 < INLINE_MIN_WIDTH_MM {
-                    ImageHeldBy::MinimumSize
-                } else {
-                    ImageHeldBy::NaturalDpi
+            let (rot_w, rot_h) = spec.rotation.rotated_dims_f64(w, h);
+            let has_caption = resolved_caption.is_some_and(|c| !c.trim().is_empty());
+            let height_limit =
+                |caption| inline_height_mm(body_height_mm(layout), caption) / (rot_h / rot_w);
+            let page_mm = height_limit(has_caption);
+            let other_mm = height_limit(!has_caption);
+            limits.width_pct_page_height = Some(as_pct(page_mm));
+            if page_mm.min(other_mm) < column_width_mm {
+                limits.width_pct_caption_toggle = Some(as_pct(other_mm));
+            }
+            let requested = effective_inline_width_mm(None, column_width_mm, spec);
+            let uncapped = requested.min(page_mm);
+            if page_mm + 1e-6 < requested {
+                limits.held_by = ImageHeldBy::PageHeight;
+            }
+            if let Some(px) = visible_px {
+                limits.width_pct_minimum = Some(as_pct(INLINE_MIN_WIDTH_MM));
+                let natural = px / DPI_LOW_THRESHOLD * MM_PER_INCH;
+                let capped = natural.max(INLINE_MIN_WIDTH_MM);
+                if spec.cap_to_natural_size && capped + 1e-6 < requested && capped <= page_mm + 1e-6
+                {
+                    limits.held_by = if natural + 1e-6 < INLINE_MIN_WIDTH_MM {
+                        ImageHeldBy::MinimumSize
+                    } else {
+                        ImageHeldBy::NaturalDpi
+                    };
                 }
-            } else if w_page_height_mm + 1e-6 < asked_w_mm {
-                ImageHeldBy::PageHeight
-            } else {
-                ImageHeldBy::None
-            };
-
-            let dpi_marks = thresholds
-                .into_iter()
-                .map(|(dpi, severity_below, is_cap)| {
-                    let w_mm = (visible_px / dpi) * MM_PER_INCH;
-                    let width_pct = Some((w_mm / body_w_mm) * 100.0);
-                    let zoom =
-                        Some((f64::from(rot_w) * MM_PER_INCH) / (dpi * box_w_without_cap_mm));
-                    ImageDpiMark {
-                        dpi,
-                        width_pct,
-                        zoom,
-                        severity_below,
-                        is_cap,
-                    }
-                })
-                .collect();
-
-            ImageLimits {
-                dpi_marks,
-                column_width_mm: body_w_mm,
-                width_pct_page_height: Some((w_page_height_mm / body_w_mm) * 100.0),
-                width_pct_minimum: Some((INLINE_MIN_WIDTH_MM / body_w_mm) * 100.0),
-                min_width_mm: INLINE_MIN_WIDTH_MM,
-                held_by,
-                visible_px: Some((visible_px * 10.0).round() / 10.0),
+                for mark in &mut limits.dpi_marks {
+                    mark.width_pct = Some(as_pct(px / mark.dpi * MM_PER_INCH));
+                    mark.zoom = Some(rot_w * MM_PER_INCH / (mark.dpi * uncapped));
+                }
             }
         }
         ImagePlacement::FullPagePlate => {
-            let ((frame_w, frame_h), _) =
-                plate_frame_mm_with_caption(layout, spec.plate_fit, resolved_caption);
-            let base_geom = compute_framed_geometry(
-                f64::from(w_px),
-                f64::from(h_px),
-                frame_w,
-                frame_h,
-                spec.plate_fit,
-                spec.rotation,
-                1.0,
-                1.0,
-                spec.offset_x,
-                spec.offset_y,
-            );
-            let dpi_at_1 = unrounded_dpi(rot_w, rot_h, base_geom.vis_w_mm, base_geom.vis_h_mm);
-            let dpi_marks = thresholds
-                .into_iter()
-                .map(|(dpi, severity_below, is_cap)| ImageDpiMark {
-                    dpi,
-                    width_pct: None,
-                    zoom: Some(dpi_at_1 / dpi),
-                    severity_below,
-                    is_cap,
-                })
-                .collect();
-            ImageLimits {
-                dpi_marks,
-                column_width_mm: body_w_mm,
-                width_pct_page_height: None,
-                width_pct_minimum: None,
-                min_width_mm: INLINE_MIN_WIDTH_MM,
-                held_by: ImageHeldBy::None,
-                visible_px: Some((visible_px * 10.0).round() / 10.0),
+            let (frame, _) = plate_frame_mm_with_caption(layout, spec.plate_fit, resolved_caption);
+            limits.plate_frame_mm = Some(frame);
+            if let Some((rot_w, rot_h)) = rotated_px {
+                let geom = compute_framed_geometry(
+                    w,
+                    h,
+                    frame.0,
+                    frame.1,
+                    spec.plate_fit,
+                    spec.rotation,
+                    IMAGE_ZOOM_MIN,
+                    IMAGE_ZOOM_MIN,
+                    spec.offset_x,
+                    spec.offset_y,
+                );
+                let dpi_at_1 = unrounded_dpi(rot_w, rot_h, geom.vis_w_mm, geom.vis_h_mm);
+                for mark in &mut limits.dpi_marks {
+                    mark.zoom = Some(dpi_at_1 / mark.dpi);
+                }
             }
         }
     }
+    limits
 }
 
 /// Looks an asset up in the same order the typesetter does: book assets, then custom assets.

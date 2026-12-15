@@ -5,10 +5,12 @@ use std::collections::{BTreeMap, HashMap};
 
 use super::{
     DPI_LOW_THRESHOLD, DPI_OK_THRESHOLD, DpiSeverity, INLINE_MIN_WIDTH_MM, ImageDiagnostic,
-    ImageHeldBy, ImageOccurrenceCaption, ImageRole, body_height_mm, body_width_mm, classify_dpi,
-    compute_effective_dpi, compute_framed_geometry, compute_image_limits, decode_or_finish,
-    effective_inline_box_mm, effective_inline_width_mm, plate_frame_mm_with_caption,
+    ImageHeldBy, ImageIntrinsicDims, ImageOccurrenceCaption, ImageRole, body_height_mm,
+    body_width_mm, classify_dpi, compute_effective_dpi, compute_framed_geometry, decode_or_finish,
+    effective_inline_box_f64, effective_inline_width_mm, placement_limits,
+    plate_frame_mm_with_caption,
 };
+use crate::model::bounds::{IMAGE_ZOOM_MAX, IMAGE_ZOOM_MIN};
 use crate::model::{Asset, AssetId, Caption, ImagePlacement, ImageSpec, LayoutSpec, NodeId};
 
 impl ImageDiagnostic {
@@ -123,9 +125,9 @@ pub(crate) fn inspect_image_with_occurrences_for_volume(
         },
         Err(finished) => *finished,
     };
-    let pixels = diag.width_px.zip(diag.height_px);
+    let intrinsic = asset.cached_intrinsic_dims().ok();
     let measure = |caption: Option<&str>| {
-        pixels.and_then(|dims| measure_placement(dims, spec, layout, caption))
+        intrinsic.and_then(|dims| measure_placement(dims, spec, layout, caption))
     };
 
     // Keep the manuscript order of the captions. A physical book may order its chapters differently.
@@ -139,13 +141,15 @@ pub(crate) fn inspect_image_with_occurrences_for_volume(
                 None => index,
             };
             let size = measure(occ.effective_caption.as_deref());
-            occ.effective_dpi = size.as_ref().map(|s| s.dpi);
+            occ.effective_dpi = size.as_ref().and_then(|s| s.dpi);
             occ.effective_width_percent = size.as_ref().and_then(|s| s.effective_width_percent);
             occ.severity = Some(occ.effective_dpi.map(classify_dpi).unwrap_or(diag.severity));
             Some((index, rank, size))
         })
         .min_by(|(_, a_rank, a), (_, b_rank, b)| {
-            let dpi = |size: &Option<PrintSize>| size.as_ref().map_or(f64::INFINITY, |s| s.dpi);
+            let dpi = |size: &Option<PrintSize>| {
+                size.as_ref().and_then(|s| s.dpi).unwrap_or(f64::INFINITY)
+            };
             dpi(a).total_cmp(&dpi(b)).then(a_rank.cmp(b_rank))
         });
 
@@ -166,45 +170,49 @@ pub(crate) fn inspect_image_with_occurrences_for_volume(
             (caption, size)
         }
     };
-    diag.limits = Some(compute_image_limits(
-        pixels,
+    diag.limits = Some(Box::new(placement_limits(
+        intrinsic,
         spec,
         layout,
         caption.as_deref(),
-    ));
+    )));
     for occ in &mut diag.occurrences {
-        if occ.effective_dpi.is_some() && occ.effective_caption != caption {
+        if occ.severity.is_some() && occ.effective_caption != caption {
             let limits =
-                compute_image_limits(pixels, spec, layout, occ.effective_caption.as_deref());
-            if Some(&limits) != diag.limits.as_ref() {
+                placement_limits(intrinsic, spec, layout, occ.effective_caption.as_deref());
+            if Some(&limits) != diag.limits.as_deref() {
                 occ.limits = Some(Box::new(limits));
             }
         }
     }
     if let Some(size) = size {
-        diag.effective_dpi = Some(size.dpi);
         diag.effective_width_percent = size.effective_width_percent;
-        diag.severity = classify_dpi(size.dpi);
-        diag.note = size.note(spec, diag.severity, diag.limits.as_ref().map(|l| l.held_by));
-    } else if pixels.is_some() {
+        if let Some(dpi) = size.dpi {
+            diag.effective_dpi = Some(dpi);
+            diag.severity = classify_dpi(dpi);
+            diag.note = size.note(spec, diag.severity, diag.limits.as_ref().map(|l| l.held_by));
+        }
+    } else if intrinsic.is_some() {
         diag.note = Some("hidden from print".into());
     }
     diag
 }
 
 struct PrintSize {
-    dpi: f64,
+    dpi: Option<f64>,
     effective_width_percent: Option<f64>,
     clamped_width_mm: Option<(f64, f64)>,
 }
 
 fn measure_placement(
-    (w_px, h_px): (u32, u32),
+    dims: ImageIntrinsicDims,
     spec: &ImageSpec,
     layout: &LayoutSpec,
     caption: Option<&str>,
 ) -> Option<PrintSize> {
-    let (rot_w, rot_h) = spec.rotation.rotated_dims_u32(w_px, h_px);
+    let raster = dims.raster_px();
+    let rotated = raster.map(|(w, h)| spec.rotation.rotated_dims_u32(w, h));
+    let (w, h) = dims.aspect_dims();
     let body_w_mm = body_width_mm(layout);
     let body_h_mm = body_height_mm(layout);
     let mut clamped_width_mm = None;
@@ -212,10 +220,10 @@ fn measure_placement(
     let (target_w_mm, target_h_mm) = match spec.placement {
         ImagePlacement::Hidden => return None,
         ImagePlacement::Inline => {
-            let requested_w = effective_inline_width_mm(Some(rot_w), body_w_mm, spec);
-            let (actual_w, actual_h) = effective_inline_box_mm(
-                Some(w_px),
-                Some(h_px),
+            let requested_w = effective_inline_width_mm(rotated.map(|(w, _)| w), body_w_mm, spec);
+            let (actual_w, actual_h) = effective_inline_box_f64(
+                Some((w, h)),
+                raster,
                 body_w_mm,
                 body_h_mm,
                 spec,
@@ -225,24 +233,21 @@ fn measure_placement(
                 clamped_width_mm = Some((requested_w, actual_w));
             }
             effective_width_percent = Some(((actual_w / body_w_mm) * 100.0).clamp(0.0, 100.0));
-            let eff_zoom = spec.zoom.clamp(1.0, 3.0);
-            (
-                actual_w * eff_zoom,
-                actual_h.unwrap_or(body_h_mm * 0.82) * eff_zoom,
-            )
+            let eff_zoom = spec.zoom.clamp(IMAGE_ZOOM_MIN, IMAGE_ZOOM_MAX);
+            (actual_w * eff_zoom, actual_h? * eff_zoom)
         }
         ImagePlacement::FullPagePlate => {
             let ((frame_w, frame_h), _) =
                 plate_frame_mm_with_caption(layout, spec.plate_fit, caption);
             let geom = compute_framed_geometry(
-                f64::from(w_px),
-                f64::from(h_px),
+                w,
+                h,
                 frame_w,
                 frame_h,
                 spec.plate_fit,
                 spec.rotation,
                 spec.zoom,
-                1.0,
+                IMAGE_ZOOM_MIN,
                 spec.offset_x,
                 spec.offset_y,
             );
@@ -250,7 +255,8 @@ fn measure_placement(
         }
     };
 
-    let dpi = compute_effective_dpi(rot_w, rot_h, target_w_mm, target_h_mm);
+    let dpi =
+        rotated.map(|(rot_w, rot_h)| compute_effective_dpi(rot_w, rot_h, target_w_mm, target_h_mm));
     Some(PrintSize {
         dpi,
         effective_width_percent,
@@ -265,7 +271,7 @@ impl PrintSize {
         severity: DpiSeverity,
         held_by: Option<ImageHeldBy>,
     ) -> Option<String> {
-        let dpi = self.dpi;
+        let dpi = self.dpi?;
         let resolution = match severity {
             DpiSeverity::Critical => {
                 let advice = match (spec.placement, held_by) {
