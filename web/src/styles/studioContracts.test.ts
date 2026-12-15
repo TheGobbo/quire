@@ -143,7 +143,7 @@ describe('L3 CommandPalette to Studio control parity', () => {
       )) {
         declared.add(m[1] ?? m[2] ?? m[3]);
       }
-      for (const m of src.matchAll(/\btestId\s*:\s*['"]([^'"]+)['"]/g)) {
+      for (const m of src.matchAll(/\b(?:testId|rowTestId|subTestId)\s*:\s*['"]([^'"]+)['"]/g)) {
         declared.add(m[1]);
       }
     }

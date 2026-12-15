@@ -261,6 +261,48 @@ test.describe('Locale: unsupported browser language', () => {
 test.describe('Locale: Studio Settings and Command Palette', () => {
   test.use({ locale: 'en-US' });
 
+  test('changing or clearing a search reveals the command Enter will run', async ({ page }) => {
+    await openStudio(page);
+    await importEpubFromWelcome(page, 'palette.epub', buildSampleEpub(), 'The Bindery Chronicles');
+    await page.keyboard.press('Control+k');
+    const input = page.getByTestId('command-palette-input');
+    const options = page.getByTestId('command-palette').getByRole('option');
+    for (const query of ['a', '']) {
+      await options.last().scrollIntoViewIfNeeded();
+      await expect(options.first()).not.toBeInViewport();
+      if (query) await input.fill(query);
+      else await page.getByTestId('command-palette-clear').click();
+      await expect(input).toBeFocused();
+      await expect(options.first()).toHaveAttribute('aria-selected', 'true');
+      await expect(options.first()).toBeInViewport({ ratio: 1 });
+    }
+  });
+
+  test('chapter spacing search focuses the visible field for each chapter start', async ({ page }) => {
+    await openStudio(page);
+    await importEpubFromWelcome(page, 'spacing.epub', buildSampleEpub(), 'The Bindery Chronicles');
+    await page.keyboard.press('Control+k');
+    await page.getByTestId('palette-item-chapter-start').click();
+    const start = page.getByTestId('select-chapter-start');
+    const spacing = page.getByTestId('chapter-spacing').getByRole('textbox');
+    const search = page.getByTestId('command-palette-input');
+    for (const key of ['typeset.chapterStartSame', 'typeset.chapterStartNext', 'typeset.chapterStartRecto']) {
+      await start.click();
+      await page.getByRole('option', { name: en[key], exact: true }).click();
+      await expect(start).toContainText(en[key]);
+      await page.keyboard.press('Escape');
+      await expect(page.getByTestId('typeset-craft-dialog')).toBeHidden();
+      await page.keyboard.press('Control+k');
+      await search.fill(en['palette.cmd.chapterSpacing.label']);
+      await expect(page.getByTestId('palette-item-chapter-spacing')).toHaveAttribute('aria-selected', 'true');
+      await search.press('Enter');
+      await expect(spacing).toBeFocused();
+      await expect(start).toContainText(en[key]);
+      await expect(spacing).toBeInViewport({ ratio: 1 });
+      await expect(page.getByTestId('spotlight-beacon')).toBeVisible();
+    }
+  });
+
   test('switches Studio language live across all 5 locales with diacritic/umlaut-insensitive Command Palette search', async ({
     page,
   }, testInfo) => {
