@@ -845,14 +845,16 @@ export function buildImportReport(
   return `${lines.join('\n')}\n`;
 }
 
-/** Filter `inspect_images` results to images referenced by `volumeNodeIds` (or unreferenced). */
+/** The gallery also keeps unused files and a direct target opened from an excluded chapter. */
 export function filterImagesForVolume(
   images: ImageDiagnostic[],
   volumeNodeIds?: ReadonlySet<number> | null,
+  targetAssetId?: string,
 ): ImageDiagnostic[] {
   if (!volumeNodeIds || volumeNodeIds.size === 0) return images;
   return images.filter(
     (i) =>
+      i.asset_id === targetAssetId ||
       !i.used_in_node_ids ||
       i.used_in_node_ids.length === 0 ||
       i.used_in_node_ids.some((nid) => volumeNodeIds.has(nid)),

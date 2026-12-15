@@ -79,6 +79,7 @@ export function IllustrationsDialog() {
     activeVolumeId,
     images,
     selectedImageAssetId,
+    target,
     volumeSettings,
     structuralBusy,
     busyLabel,
@@ -97,6 +98,7 @@ export function IllustrationsDialog() {
     activeVolumeId: s.activeVolumeId,
     images: s.images,
     selectedImageAssetId: s.selectedImageAssetId,
+    target: s.activeModal?.kind === 'images' ? s.activeModal.target : undefined,
     volumeSettings: s.volumeSettings,
     structuralBusy: s.structuralBusy,
     busyLabel: s.busyLabel,
@@ -118,15 +120,17 @@ export function IllustrationsDialog() {
     [activeVol],
   );
   const scopedImages = useMemo(
-    () => filterImagesForVolume(images, activeNodeIds),
-    [images, activeNodeIds],
+    // Text can explicitly open a figure in an excluded chapter. Keep that
+    // placement reachable without adding it to this book's print warnings.
+    () => filterImagesForVolume(images, activeNodeIds, target?.assetId),
+    [images, activeNodeIds, target],
   );
   const selected = useMemo(
     () =>
       scopedImages.find((img) => img.asset_id === selectedImageAssetId) ??
-      scopedImages[0] ??
+      (target && selectedImageAssetId === target.assetId ? null : scopedImages[0]) ??
       null,
-    [scopedImages, selectedImageAssetId],
+    [scopedImages, selectedImageAssetId, target],
   );
 
   const [tab, setTab] = useState<ImageStageView>('page');
@@ -143,6 +147,7 @@ export function IllustrationsDialog() {
 
   const captions = useIllustrationCaptions({
     selected,
+    initialOccurrenceKey: currentAssetId === target?.assetId ? target.occurrenceKey : undefined,
     volumes: structure?.volumes,
     maxCaptionChars: bounds?.image.max_caption_chars,
     currentWrite: edits.currentWrite,
@@ -213,9 +218,9 @@ export function IllustrationsDialog() {
     setTab(nextTab);
     // Stage links focus their control without switching away from the view the user clicked.
     if (link) {
-      const selector = IMAGE_PREVIEW_LINKS[link].selector;
       window.requestAnimationFrame(() => {
-        document.querySelector<HTMLElement>(selector)?.focus();
+        if (link === 'caption') captions.focusCaption();
+        else document.querySelector<HTMLElement>(IMAGE_PREVIEW_LINKS[link].selector)?.focus();
       });
       return;
     }
@@ -325,7 +330,7 @@ export function IllustrationsDialog() {
     />
   );
 
-  if (scopedImages.length === 0) {
+  if (!selected) {
     return (
       <QDialog
         open={open}
@@ -354,7 +359,7 @@ export function IllustrationsDialog() {
       </QDialog>
     );
   }
-  if (!bounds || !selected || !values || !metrics || !flags) return null;
+  if (!bounds || !values || !metrics || !flags) return null;
 
   const { isSvg, isUnreadable, isHidden } = flags;
   const isPlate = values.placement === 'full_page_plate';

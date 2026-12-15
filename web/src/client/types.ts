@@ -132,6 +132,7 @@ export type {
   ImageDpiMark,
   ImageHeldBy,
   ImageLimits,
+  ImageOccurrenceCaption,
   ImagePlacement,
   ImageRole,
   ImageRotation,
