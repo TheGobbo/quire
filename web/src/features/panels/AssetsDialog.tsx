@@ -249,7 +249,7 @@ type PendingOverwrite =
       fresh: File[];
       remainingZips: File[];
     }
-  | { kind: 'ornament'; assetId: string; file: File; inBook?: boolean }
+  | { kind: 'ornament'; assetId: string; file: File; revision: number; inBook?: boolean }
   | {
       kind: 'initials';
       items: InitialUploadItem[];
@@ -415,9 +415,11 @@ export function AssetsDialog() {
     assetsOpenRef.current = assetsOpen;
     projectGenRef.current = projectGen;
   }, [assetsOpen, projectGen]);
+  const ornamentRevision = useRef(0);
   const [ornamentId, setOrnamentIdText] = useState('');
   const [ornamentIdDirty, setOrnamentIdDirty, isOrnamentIdDirty] = useDirtyState();
   const setOrnamentId = (next: string) => {
+    ornamentRevision.current += 1;
     setOrnamentIdText(next);
     setOrnamentIdDirty(next.trim().length > 0);
   };
@@ -875,14 +877,16 @@ export function AssetsDialog() {
     await commitFontFiles(fontFiles, false, zipFiles);
   };
 
-  // The typed name is the user's draft: it clears only once the ornament is saved under it.
-  const registerOrnament = async (assetId: string, file: File, overwrite: boolean) => {
+  // An upload can finish after the user has started naming the next ornament.
+  const registerOrnament = async (
+    assetId: string, file: File, overwrite: boolean, revision = ornamentRevision.current,
+  ) => {
     const ok = await registerCraftAsset('ornaments', assetId, file, overwrite, {
-      onConflict: () => setPendingOverwrite({ kind: 'ornament', assetId, file, inBook: true }),
+      onConflict: () => setPendingOverwrite({ kind: 'ornament', assetId, file, revision, inBook: true }),
     });
     if (!ok) return;
     setThumbRev((n) => n + 1);
-    setOrnamentId('');
+    if (revision === ornamentRevision.current) setOrnamentId('');
   };
 
   const handleOrnamentFile = (file: File) => {
@@ -900,7 +904,9 @@ export function AssetsDialog() {
       (o) => fontAssetLookupKey(o) === fontAssetLookupKey(cleanId),
     );
     if (existingOrnament) {
-      setPendingOverwrite({ kind: 'ornament', assetId: existingOrnament, file });
+      setPendingOverwrite({
+        kind: 'ornament', assetId: existingOrnament, file, revision: ornamentRevision.current,
+      });
       return;
     }
     void registerOrnament(cleanId, file, false);
@@ -1479,7 +1485,7 @@ export function AssetsDialog() {
                   } else if (target.kind === 'fontsBulk') {
                     void commitFontFiles(target.files, true, target.remainingZips);
                   } else if (target.kind === 'ornament') {
-                    void registerOrnament(target.assetId, target.file, true);
+                    void registerOrnament(target.assetId, target.file, true, target.revision);
                   } else {
                     void commitInitialsUpload(target.items, true);
                   }
