@@ -61,7 +61,7 @@ export function DetachedTextDrafts() {
       draft.bookTitle || t('app.untitled'),
       draft.chapterTitle,
       draft.blockIndex === null ? format : t('edit.blockEditorAria', {
-        index: formatNumber(draft.blockIndex, 0), kind: format,
+        index: formatNumber(draft.blockIndex + 1, 0), kind: format,
       }),
       draft.submitted && t('edit.unconfirmedSave'),
     ].filter(Boolean).join(' · ');

@@ -133,13 +133,14 @@ test.describe('Text View Inline Formatting, Canonical Markup & Block Alignment',
     const toggle = async (index: number) => {
       const card = id(`block-card-1-${index}`);
       await card.hover();
-      await card.getByRole('checkbox').click();
+      await card.getByRole('checkbox', { name: `Select block ${index + 1}`, exact: true }).click();
     };
     await toggle(0);
     await toggle(1);
     await id('block-prose-1-1').click();
     const next = 'Keep this version of the second paragraph.';
     await id('block-editor-1-1').fill(next);
+    await expect(id('block-editor-1-1')).toHaveAccessibleName('Block 2 (paragraph)');
     for (const button of [id('delete-block-1-1'), id('btn-delete-selected-blocks')]) {
       await expect(button).toBeDisabled();
       await expect(button).toHaveAttribute('data-q-tip', /Save or discard/);
@@ -148,6 +149,8 @@ test.describe('Text View Inline Formatting, Canonical Markup & Block Alignment',
     await toggle(2);
     await id('btn-delete-selected-blocks').click();
     await expect(id('block-editor-1-0')).toHaveValue(next);
+    await expect(id('block-editor-1-0')).toHaveAccessibleName('Block 1 (paragraph)');
+    await expect(id('save-block-1-0')).toHaveAccessibleName('Save block 1');
     await expect(id('block-prose-1-1')).toHaveText('Fourth');
     await id('save-block-1-0').click();
     await expect(id('block-prose-1-0')).toHaveText(next);
