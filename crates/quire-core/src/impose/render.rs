@@ -10,9 +10,9 @@ use crate::model::{
     SewingMarkStyle, SewingMarksMode, SignaturePlan,
 };
 use crate::pdf::{
-    ImposeError, LoadedPdf, SourceObjects, VisiblePage, annotations::collect_printable_annots,
-    clone_passthrough_stream, load_pdf_for_imposition, reparent_and_prune_catalog,
-    resolve_inherited_obj,
+    ImposeError, LoadedPdf, PAGE_TREE_DEPTH, SourceObjects, VisiblePage,
+    annotations::collect_printable_annots, clone_passthrough_stream, load_pdf_for_imposition,
+    page_resources, reparent_and_prune_catalog,
 };
 
 use super::fold::{SheetSide, sides_for_print};
@@ -325,7 +325,7 @@ fn clone_doc_for_pages(src: &Document, keep_page_ids: &[ObjectId]) -> Document {
             let mut hops = 0usize;
             while let Some(pid) = parent_cursor {
                 hops += 1;
-                if hops > 64 || !visited.insert(pid) {
+                if hops >= PAGE_TREE_DEPTH || !visited.insert(pid) {
                     break;
                 }
                 if let Ok(Object::Dictionary(pdict)) = src.get_object(pid) {
@@ -1016,8 +1016,8 @@ fn page_to_form_xobject(
 ) -> Result<FormPage, ImposeError> {
     let original_object_ids = &objects.ids;
     let source = VisiblePage::resolve(doc, page_id)?;
-    let resources = resolve_inherited_obj(doc, page_id, b"Resources")
-        .unwrap_or_else(|| Object::Dictionary(Dictionary::new()));
+    let resources =
+        page_resources(doc, page_id)?.unwrap_or_else(|| Object::Dictionary(Dictionary::new()));
     let page_group = doc
         .get_dictionary(page_id)
         .ok()

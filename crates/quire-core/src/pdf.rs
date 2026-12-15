@@ -113,7 +113,7 @@ impl VisiblePage {
         Ok(Self {
             bounds,
             unit: resolve_page_user_unit(doc, page_id),
-            rotation: resolve_page_rotate(doc, page_id),
+            rotation: resolve_page_rotate(doc, page_id)?,
         })
     }
 
@@ -408,6 +408,18 @@ fn repair_damaged_pdf_doc(
     doc: &mut Document,
     page_ids: &[ObjectId],
 ) -> Result<Vec<u8>, ImposeError> {
+    // Reopening a repaired file must not mistake a broken visibility
+    // condition for an explicitly null one and print previously hidden ink.
+    // Leave the original bytes intact when the layer cannot be resolved.
+    for annotation in page_ids
+        .iter()
+        .filter_map(|&id| doc.get_page_annotations(id).ok())
+        .flatten()
+    {
+        if let Ok(layer) = annotation.get(b"OC") {
+            doc.dereference(layer)?;
+        }
+    }
     let existing: HashSet<ObjectId> = doc.objects.keys().copied().collect();
     strip_dangling_page_contents(doc, page_ids, &existing);
     prune_dangling_page_tree_kids(doc, &existing);
@@ -869,43 +881,28 @@ pub(crate) fn extract_pdf_pages_with_warnings(
 
     let pages_root_id = doc.new_object_id();
     for (&pid, &number) in kept_ids.iter().zip(pages_1based) {
-        // Materialize inherited /MediaBox, /CropBox, /Resources, /Rotate before reparenting,
-        // and drop interactive /Annots links that could pull pruned pages back into the file.
-        let inherited_media = resolve_inherited_obj(&doc, pid, b"MediaBox");
-        let inherited_crop = resolve_inherited_obj(&doc, pid, b"CropBox");
-        let inherited_res = resolve_inherited_obj(&doc, pid, b"Resources");
-        let inherited_rot = resolve_inherited_obj(&doc, pid, b"Rotate");
+        let resources = page_resources(&mut doc, pid)?;
         annotations::flatten_sample(
             &mut doc,
             pid,
             number,
-            inherited_res.as_ref(),
+            resources.as_ref(),
             &loaded.source_objects,
             warnings,
         )?;
+        // Only values still supplied by an ancestor need copying. Flattening may
+        // already have installed a page-local dictionary containing stamp ink.
+        for key in [b"MediaBox".as_slice(), b"CropBox", b"Rotate", b"Resources"] {
+            if let Some((owner, value)) = resolve_inherited_obj(&doc, pid, key)?
+                && owner != pid
+            {
+                let value = value.clone();
+                doc.get_dictionary_mut(pid)?.set(key, value);
+            }
+        }
         if let Ok(page_dict) = doc.get_dictionary_mut(pid) {
             page_dict.set("Parent", Object::Reference(pages_root_id));
             page_dict.remove(b"Annots");
-            if page_dict.get(b"MediaBox").is_err()
-                && let Some(v) = inherited_media
-            {
-                page_dict.set("MediaBox", v);
-            }
-            if page_dict.get(b"CropBox").is_err()
-                && let Some(v) = inherited_crop
-            {
-                page_dict.set("CropBox", v);
-            }
-            if page_dict.get(b"Resources").is_err()
-                && let Some(v) = inherited_res
-            {
-                page_dict.set("Resources", v);
-            }
-            if page_dict.get(b"Rotate").is_err()
-                && let Some(v) = inherited_rot
-            {
-                page_dict.set("Rotate", v);
-            }
         }
     }
 
@@ -931,7 +928,12 @@ pub(crate) fn extract_pdf_pages_with_warnings(
 }
 
 fn nullify_dangling_references(doc: &mut Document, existing: &HashSet<ObjectId>) {
-    fn rewrite(obj: &mut Object, existing: &HashSet<ObjectId>, depth: usize) {
+    fn rewrite(
+        obj: &mut Object,
+        existing: &HashSet<ObjectId>,
+        nulls: &HashSet<ObjectId>,
+        depth: usize,
+    ) {
         if depth > 64 {
             return;
         }
@@ -941,27 +943,43 @@ fn nullify_dangling_references(doc: &mut Document, existing: &HashSet<ObjectId>)
             }
             Object::Array(items) => {
                 for item in items {
-                    rewrite(item, existing, depth + 1);
+                    rewrite(item, existing, nulls, depth + 1);
                 }
             }
             Object::Dictionary(dict) => {
+                // An explicitly null annotation layer means no condition. A
+                // broken reference must still reach the unreadable-layer guard.
+                if dict.has(b"OC")
+                    && let Ok(layer) = dict.get(b"OC")
+                    && dict.has(b"Rect")
+                    && dict.has(b"Subtype")
+                    && (matches!(layer, Object::Null)
+                        || matches!(layer, Object::Reference(id) if nulls.contains(id)))
+                {
+                    dict.remove(b"OC");
+                }
                 for (_, val) in dict.iter_mut() {
-                    rewrite(val, existing, depth + 1);
+                    rewrite(val, existing, nulls, depth + 1);
                 }
             }
             Object::Stream(st) => {
                 for (_, val) in st.dict.iter_mut() {
-                    rewrite(val, existing, depth + 1);
+                    rewrite(val, existing, nulls, depth + 1);
                 }
             }
             _ => {}
         }
     }
+    let nulls = doc
+        .objects
+        .iter()
+        .filter_map(|(&id, value)| matches!(value, Object::Null).then_some(id))
+        .collect();
     for obj in doc.objects.values_mut() {
-        rewrite(obj, existing, 0);
+        rewrite(obj, existing, &nulls, 0);
     }
     for (_, val) in doc.trailer.iter_mut() {
-        rewrite(val, existing, 0);
+        rewrite(val, existing, &nulls, 0);
     }
 }
 
@@ -1004,20 +1022,63 @@ pub(crate) fn clone_passthrough_stream(st: Stream) -> Stream {
     Stream::new(dict, st.content)
 }
 
-pub(crate) fn resolve_inherited_obj(
-    doc: &Document,
+// ISO 32000-1 §§7.3.9–10. A dictionary entry resolving to null is absent.
+// Keep the original reference, including malformed values such as cycles.
+fn non_null_entry<'a>(doc: &Document, dict: &'a Dictionary, key: &[u8]) -> Option<&'a Object> {
+    let value = dict.get(key).ok()?;
+    match doc.dereference(value) {
+        Ok((_, Object::Null)) | Err(lopdf::Error::ObjectNotFound(_)) => None,
+        _ => Some(value),
+    }
+}
+
+// Keep the existing 256-level page walk in sync with subset copying and
+// lopdf's page-tree stack limit. The page itself occupies the first slot.
+pub(crate) const PAGE_TREE_DEPTH: usize = 256;
+
+fn resolve_inherited_obj<'a>(
+    doc: &'a Document,
     mut id: ObjectId,
     key: &[u8],
-) -> Option<Object> {
+) -> Result<Option<(ObjectId, &'a Object)>, ImposeError> {
     let mut visited = HashSet::new();
-    while visited.insert(id) && visited.len() <= 256 {
-        let dict = doc.get_dictionary(id).ok()?;
-        if let Ok(val) = dict.get(key) {
-            return Some(val.clone());
+    while visited.insert(id) {
+        if visited.len() > PAGE_TREE_DEPTH {
+            return Err(ImposeError::InvalidStructure(format!(
+                "page tree exceeds {PAGE_TREE_DEPTH} levels. Flatten the page tree before printing"
+            )));
         }
-        id = dict.get(b"Parent").ok()?.as_reference().ok()?;
+        let Ok(dict) = doc.get_dictionary(id) else {
+            break;
+        };
+        if let Some(value) = non_null_entry(doc, dict, key) {
+            return Ok(Some((id, value)));
+        }
+        let Ok(parent) = dict.get(b"Parent").and_then(Object::as_reference) else {
+            break;
+        };
+        id = parent;
     }
-    None
+    Ok(None)
+}
+
+pub(crate) fn page_resources(
+    doc: &mut Document,
+    page: ObjectId,
+) -> Result<Option<Object>, ImposeError> {
+    let Some((owner, resources)) = resolve_inherited_obj(doc, page, b"Resources")? else {
+        return Ok(None);
+    };
+    if owner == page || !matches!(resources, Object::Dictionary(d) if !d.is_empty()) {
+        return Ok(Some(resources.clone()));
+    }
+    // Once removed from the page tree, sibling forms must still share a
+    // single resource dictionary, even when the parent supplied it inline.
+    let id = doc.try_new_object_id()?;
+    let entry = doc.get_dictionary_mut(owner)?.get_mut(b"Resources")?;
+    let resources = std::mem::replace(entry, Object::Reference(id));
+    doc.objects.insert(id, resources);
+    Ok(Some(Object::Reference(id)))
 }
 
 /// Use the same decimal coordinates that lopdf writes into the output PDF.
@@ -1034,12 +1095,12 @@ pub(crate) fn pdf_number(value: &Object) -> Option<f64> {
 
 pub(crate) fn parse_pdf_rect(
     doc: &Document,
-    obj: Object,
+    obj: &Object,
     name: &str,
 ) -> Result<[f64; 4], ImposeError> {
     let arr = match obj {
         Object::Array(a) => a,
-        Object::Reference(r) => doc.get_object(r).and_then(Object::as_array)?.clone(),
+        Object::Reference(r) => doc.get_object(*r).and_then(Object::as_array)?,
         _ => {
             return Err(ImposeError::InvalidStructure(format!(
                 "invalid {name} object"
@@ -1079,10 +1140,10 @@ fn intersect_rects(a: [f64; 4], b: [f64; 4]) -> Option<[f64; 4]> {
 /// inherited `/CropBox` ∩ `/MediaBox`) so print-ready PDFs with bleed impose at true trim size,
 /// falling back to `/CropBox` ∩ `/MediaBox` and finally `/MediaBox`.
 fn resolve_visible_box(doc: &Document, page_id: ObjectId) -> Result<[f64; 4], ImposeError> {
-    let media_obj = resolve_inherited_obj(doc, page_id, b"MediaBox")
+    let (_, media_obj) = resolve_inherited_obj(doc, page_id, b"MediaBox")?
         .ok_or_else(|| ImposeError::InvalidStructure("page missing MediaBox".into()))?;
     let mut visible = parse_pdf_rect(doc, media_obj, "MediaBox")?;
-    if let Some(crop_obj) = resolve_inherited_obj(doc, page_id, b"CropBox")
+    if let Some((_, crop_obj)) = resolve_inherited_obj(doc, page_id, b"CropBox")?
         && let Ok(crop) = parse_pdf_rect(doc, crop_obj, "CropBox")
         && let Some(inter) = intersect_rects(visible, crop)
     {
@@ -1090,7 +1151,7 @@ fn resolve_visible_box(doc: &Document, page_id: ObjectId) -> Result<[f64; 4], Im
     }
     if let Ok(page_dict) = doc.get_dictionary(page_id)
         && let Ok(trim_obj) = page_dict.get(b"TrimBox")
-        && let Ok(trim) = parse_pdf_rect(doc, trim_obj.clone(), "TrimBox")
+        && let Ok(trim) = parse_pdf_rect(doc, trim_obj, "TrimBox")
         && let Some(inter) = intersect_rects(visible, trim)
     {
         visible = inter;
@@ -1119,25 +1180,21 @@ fn resolve_page_user_unit(doc: &Document, page_id: ObjectId) -> f64 {
 }
 
 /// Resolves inherited `/Rotate` normalized to `0`, `90`, `180`, or `270` degrees clockwise.
-fn resolve_page_rotate(doc: &Document, page_id: ObjectId) -> i64 {
-    let Some(obj) = resolve_inherited_obj(doc, page_id, b"Rotate") else {
-        return 0;
+fn resolve_page_rotate(doc: &Document, page_id: ObjectId) -> Result<i64, ImposeError> {
+    let Some((_, obj)) = resolve_inherited_obj(doc, page_id, b"Rotate")? else {
+        return Ok(0);
     };
-    let resolved = match obj {
-        Object::Reference(r) => match doc.get_object(r) {
-            Ok(o) => o,
-            Err(_) => return 0,
-        },
-        ref other => other,
+    let Ok((_, resolved)) = doc.dereference(obj) else {
+        return Ok(0);
     };
     let deg = match resolved {
         Object::Integer(v) => *v,
         Object::Real(v) => v.round() as i64,
-        _ => return 0,
+        _ => return Ok(0),
     };
     let norm = deg.rem_euclid(360);
-    match norm {
+    Ok(match norm {
         90 | 180 | 270 => norm,
         _ => 0,
-    }
+    })
 }
