@@ -13,6 +13,7 @@ import { useUiLabels } from './labels';
 import { useBeforeUnloadGuard } from './useBeforeUnloadGuard';
 import { QButton } from './QButton';
 import { useBackDismiss } from './useBackDismiss';
+import { isEditableFocused } from './useKeyboardInset';
 import { useCoarsePointer, usePhoneLayout } from './useMediaQuery';
 import { useVerticalScrollEdges } from './useVerticalScrollEdges';
 import React from 'react';
@@ -939,10 +940,26 @@ if (typeof window !== 'undefined') {
   window.addEventListener(
     'keydown',
     (event) => {
-      if (document.querySelector(MODAL_DIALOG_QUERY) !== null) modalOpenAtKeydown.add(event);
+      if (document.querySelector(MODAL_DIALOG_QUERY) === null) return;
+      modalOpenAtKeydown.add(event);
+      // WebKit can route Undo from a dialog button to the last edited field behind it.
+      // Stop the shortcut before it consumes that field's undo entry.
+      if (event.isComposing || event.altKey || !(event.ctrlKey || event.metaKey)) return;
+      if (/^[zy]$/i.test(event.key) && !isEditableFocused()) event.preventDefault();
     },
     true,
   );
+
+  // A field inside a dialog can run out of local edits and reach an inert editor too.
+  window.addEventListener('beforeinput', (event) => {
+    if (
+      event.cancelable &&
+      (event.inputType === 'historyUndo' || event.inputType === 'historyRedo') &&
+      event.target instanceof Element && event.target.closest('[inert]') && modalDialogOpen()
+    ) {
+      event.preventDefault();
+    }
+  });
 }
 
 /**

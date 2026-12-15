@@ -9,7 +9,7 @@ export interface KeyboardInsetState {
   keyboardInsetPx: number;
 }
 
-function isEditableFocused(): boolean {
+export function isEditableFocused(): boolean {
   if (typeof document === 'undefined') return false;
   const active = document.activeElement;
   if (!(active instanceof HTMLElement)) return false;
