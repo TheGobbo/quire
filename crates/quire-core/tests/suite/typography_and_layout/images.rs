@@ -16,6 +16,61 @@ use quire_core::typeset::{compile_document_with_library, new_library};
 use crate::common;
 
 #[test]
+fn dpi_marks_predict_measured_resolution_across_drags_and_rotations() {
+    use quire_core::images::{classify_dpi, compute_effective_dpi};
+    use quire_core::model::{ImageRotation, PageArtworkFit};
+
+    let layout = LayoutSpec::default();
+    let id = AssetId("rule".into());
+    // The shorter edge can be a fraction of a millimetre. Neither axis can
+    // force the other to a lower DPI when both dimensions scale together.
+    for n in [1, 2, 3, 100] {
+        assert_eq!(
+            compute_effective_dpi(600, n, 50.8, f64::from(n) * 25.4 / 300.0),
+            300.0
+        );
+    }
+    for (w, h) in [(502, 500), (503, 500), (34, 34), (2400, 1), (24, 925)] {
+        let asset = Asset::new("image/png", common::make_png(w, h));
+        for rotation in [ImageRotation::Deg0, ImageRotation::Deg90] {
+            for (placement, plate_fit) in [
+                (ImagePlacement::Inline, PageArtworkFit::Margins),
+                (ImagePlacement::FullPagePlate, PageArtworkFit::Contain),
+                (ImagePlacement::FullPagePlate, PageArtworkFit::Cover),
+            ] {
+                let spec = ImageSpec {
+                    cap_to_natural_size: false,
+                    rotation,
+                    placement,
+                    plate_fit,
+                    ..Default::default()
+                };
+                let base = inspect_image(&id, &asset, &spec, &layout).limits.unwrap();
+                for (width_percent, zoom) in [(5., 1.), (55., 1.), (100., 1.65), (20., 3.)] {
+                    let draft = ImageSpec {
+                        width_percent,
+                        zoom,
+                        ..spec.clone()
+                    };
+                    let measured = inspect_image(&id, &asset, &draft, &layout);
+                    for mark in &base.dpi_marks {
+                        let estimate = if let Some(tick) = mark.width_pct {
+                            let printed = width_percent.min(base.width_pct_page_height.unwrap());
+                            mark.dpi * tick / printed / zoom
+                        } else {
+                            mark.dpi * mark.zoom.unwrap() / zoom
+                        };
+                        let dpi = (estimate * 10.).round() / 10.;
+                        assert_eq!(Some(dpi), measured.effective_dpi, "{w}x{h} {draft:?}");
+                        assert_eq!(classify_dpi(dpi), measured.severity);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn images_small_dpi_cap_plate_suppression_caption_pairing_and_grayscale() {
     let Some(fonts) = common::load_test_font() else {
         return;

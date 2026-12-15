@@ -224,8 +224,7 @@ fn measure_placement(
             if actual_w + 0.5 < requested_w {
                 clamped_width_mm = Some((requested_w, actual_w));
             }
-            effective_width_percent =
-                Some((((actual_w / body_w_mm) * 1000.0).round() / 10.0).clamp(0.0, 100.0));
+            effective_width_percent = Some(((actual_w / body_w_mm) * 100.0).clamp(0.0, 100.0));
             let eff_zoom = spec.zoom.clamp(1.0, 3.0);
             (
                 actual_w * eff_zoom,
