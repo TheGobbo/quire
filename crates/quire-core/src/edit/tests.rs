@@ -3157,3 +3157,59 @@ fn caption_placements_keep_uniform_edits_compact_and_protect_a_skipped_copy() {
         }
     }
 }
+
+#[test]
+fn quote_match_offsets_follow_effective_captions_and_the_prose_after_each_image() {
+    let (mut work, id, mut spec) = shared_plate();
+    let image = work.tree[0].blocks[0].clone();
+    spec.caption_override = Some("🔖 Longer... shared...".into());
+    spec.occurrence_caption_overrides
+        .insert("1:0.2.0".into(), "Local...".into());
+    let text = || Block::paragraph(vec![Inline::Text("Next...".into())]);
+    work.tree.truncate(1);
+    work.tree[0].blocks = vec![Block::BlockQuote(vec![
+        image.clone(),
+        Block::SceneBreak,
+        Block::BlockQuote(vec![image.clone(), text()]),
+        image,
+        text(),
+    ])];
+    for placements in [false, true] {
+        let mut overrides = BTreeMap::from([(id.clone(), spec.clone())]);
+        let read = read_chapter(&work, &overrides, NodeId(1), 0, 1).unwrap();
+        let text = &read.blocks[0].text;
+        assert_eq!(text.matches("🔖 Longer... shared...").count(), 2);
+        assert!(text.contains("Local..."));
+        assert!(!text.contains("Source..."));
+        let replace = ReplaceOptions {
+            caption_placements: placements,
+            ..exact()
+        };
+        let smart = SmartTypographyOptions {
+            caption_placements: placements,
+            ..Default::default()
+        };
+        for report in [
+            replace_text(&mut work, &mut overrides, None, "...", "!", &replace, true)
+                .unwrap()
+                .samples,
+            apply_smart_typography(&mut work, &mut overrides, None, true, &smart)
+                .unwrap()
+                .samples,
+        ] {
+            let mut last = 0;
+            let mut count = 0;
+            for segment in &report[0].segments {
+                let (Some(start), Some(end)) = (segment.plain_start, segment.plain_end) else {
+                    continue;
+                };
+                assert!(start >= last);
+                let actual: Vec<_> = text.encode_utf16().skip(start).take(end - start).collect();
+                assert_eq!(String::from_utf16(&actual).unwrap(), segment.text);
+                last = end;
+                count += 1;
+            }
+            assert_eq!(count, if placements { 7 } else { 5 });
+        }
+    }
+}

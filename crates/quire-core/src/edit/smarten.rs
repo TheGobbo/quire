@@ -975,12 +975,17 @@ fn smarten_block(
             pass.literal(&text);
             0
         }
-        Block::SceneBreak => 0,
+        Block::SceneBreak => {
+            pass.literal("* * *");
+            0
+        }
         Block::BlockQuote(blocks) => {
             let mut n = 0;
             let mut emitted_any = false;
             for idx in 0..blocks.len() {
                 if masked_paired_image_at(node_id, path, blocks, idx, image_overrides).is_some() {
+                    // The suppressed paragraph is still present in the chapter read.
+                    pass.plain_utf16_pos += 1 + blocks[idx].plain_text().encode_utf16().count();
                     continue;
                 }
                 if emitted_any {
@@ -1050,13 +1055,12 @@ fn smarten_block(
             alt,
             caption,
         } => {
-            pass.literal(&format!("[Image: {}]", asset_id.0));
             let occ_key = ImageSpec::occurrence_key_path(node_id, path);
             let state = image_caption_state(image_overrides, asset_id, &occ_key);
             if let ImageCaptionState::Override(text) = state
                 && captions.by_placement(asset_id)
             {
-                pass.literal(": ");
+                pass.literal(&format!("[Image: {}]: ", asset_id.0));
                 let before = pass.growth.bytes;
                 let mut edited = String::new();
                 let count = pass.smarten(text, &mut edited);
@@ -1065,7 +1069,6 @@ fn smarten_block(
                 captions.record(asset_id, occ_key, text, edited);
                 return count;
             }
-            let is_source = matches!(state, ImageCaptionState::Source);
             let shared = matches!(state, ImageCaptionState::Override(_));
             match resolve_editable_image_caption(
                 asset_id,
@@ -1075,7 +1078,7 @@ fn smarten_block(
                 &mut captions.seen,
             ) {
                 EditableImageCaption::Override(target) | EditableImageCaption::Source(target) => {
-                    pass.literal(": ");
+                    pass.literal(&format!("[Image: {}]: ", asset_id.0));
                     if !pass.write && shared && captions.split(asset_id) {
                         let before = pass.growth.bytes;
                         let mut preview = String::new();
@@ -1097,9 +1100,13 @@ fn smarten_block(
                     }
                 }
                 EditableImageCaption::Skip => {
-                    if is_source && caption.is_none() && !alt.is_empty() {
-                        pass.literal(&format!(" (alt: {alt})"));
-                    }
+                    pass.literal(&super::image_review_text(
+                        image_overrides,
+                        asset_id,
+                        &occ_key,
+                        caption.as_deref(),
+                        alt,
+                    ));
                     0
                 }
             }
