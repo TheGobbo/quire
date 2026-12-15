@@ -1,4 +1,4 @@
-import { formatStructuredWarning } from '@/client/humanizeError';
+import { formatBookChanges } from '@/client/humanizeError';
 import type { NodeKind, PhysicalSplitSpec, QuireClient, VolumeEstimate } from '@/client/types';
 import { pruneSkippedKeysForNodes } from '@/features/editReview/editReviewModel';
 import { splitImpact } from '@/features/splits/splitsModel';
@@ -47,7 +47,7 @@ export function createStructureSlice(
   const reportPartition = (books: VolumeEstimate[], message: string) => {
     const impact = splitImpact(books);
     if (impact.length) {
-      h.pushToast('warn', impact.map((w) => formatStructuredWarning(w, deps.i18n)).join(' '));
+      h.pushToast('warn', formatBookChanges(impact, deps.i18n));
     } else {
       h.pushToast('ok', message);
     }

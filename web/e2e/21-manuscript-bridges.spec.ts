@@ -46,6 +46,61 @@ async function importMarkdownFromWelcome(page: Page, name: string, markdown: str
 }
 
 test.describe('Style & Imposition Presets and Staged Replace Manuscript Source', () => {
+  for (const operation of ['split', 'append', 'replace'] as const) {
+    test(`${operation} discloses changed print selections and Undo restores both choices`, async ({ page }) => {
+      const id = (name: string) => page.getByTestId(name);
+      const source = '---\ntitle: The Binding\n---\n# First\n\nOpening.\n\n# Second\n\nEnding.';
+      const added = '\n\n# Third\n\nMore text.';
+      const file = (text: string) => ({
+        name: 'revision.md', mimeType: 'text/markdown', buffer: Buffer.from(text),
+      });
+      const options = async () => {
+        await id('ribbon-tab-impose').click();
+        await id('ribbon-impose-options').click();
+        await openOptionsSection(page, 'signatures', 'impose-options-dialog');
+      };
+      await openStudio(page);
+      await importMarkdownFromWelcome(page, 'original.md', source, 'The Binding');
+      await options();
+      const range = id('input-page-range');
+      const schedule = id('input-custom-signatures');
+      await range.fill('1-2');
+      await range.press('Enter');
+      await schedule.fill('2, 1');
+      await schedule.press('Enter');
+      await id('impose-options-close').click();
+      await dismissVisibleNotices(page);
+      const change = 'Book 1 · Page range and custom signatures reset.';
+      if (operation === 'split') {
+        await id('ribbon-tab-structure').click();
+        await id('ribbon-split-books').click();
+        const second = page.getByTestId(/^split-node-/).filter({ hasText: 'Second' }).first();
+        await second.hover();
+        await second.getByTestId(/^split-here-/).click();
+        await expect(id('splits-impact')).toContainText(change);
+        await id('confirm-split-books').click();
+      } else if (operation === 'append') {
+        await id('ribbon-input-append').setInputFiles(file(added));
+      } else {
+        await id('ribbon-tab-file').click();
+        await id('ribbon-replace-source').click();
+        await id('replace-source-input').setInputFiles(file(source + added));
+        await expect(id('replace-preview-import-warnings')).toContainText(change);
+        await id('replace-source-apply').click();
+      }
+      await expect(id('toast-warn')).toContainText(change);
+      await dismissVisibleNotices(page);
+      await options();
+      await expect(range).toHaveValue('');
+      await expect(schedule).toHaveValue('');
+      await id('impose-options-close').click();
+      await id('btn-undo').click();
+      await options();
+      await expect(range).toHaveValue('1-2');
+      await expect(schedule).toHaveValue(/^2,\s*1$/);
+    });
+  }
+
   test('exports and applies .quire-preset.json across literary RTL and pre-typeset PDF books with Preset Report', async ({
     page,
     context,

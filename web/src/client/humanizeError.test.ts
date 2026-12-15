@@ -9,6 +9,7 @@ import ptBrMessages from '@/i18n/locales/pt-BR.json';
 import { formatSmartTypographyToast } from '@/state/store/editorSlice';
 import {
   countReportWarnings,
+  formatBookChanges,
   formatByteLimit,
   formatStructuredWarning,
   formatStructuredWarningAtPage,
@@ -83,6 +84,19 @@ function expectLocalized(err: QuireError, expected: (t: typeof en.t) => string) 
 const MIB = 1024 * 1024;
 
 describe('humanizeError', () => {
+  it('names one affected book and keeps a many-book notice short without losing either print setting', () => {
+    const reset = (id: number, range: boolean, schedule: boolean): StructuredWarning => ({
+      code: 'general', informational: false, message: '',
+      detail: { kind: 'book_print_selection_reset', volume_id: id, page_range: range, custom_signatures: schedule },
+    });
+    const one = reset(7, true, false);
+    expect(formatBookChanges([one], en)).toBe('Book 7 · Page range reset.');
+    expect(formatBookChanges([one, reset(8, true, false)], en)).toBe('2 books · Page range reset.');
+    expect(formatBookChanges([one, reset(8, false, true)], en)).toBe(
+      '2 books · Page range and custom signatures reset.',
+    );
+  });
+
   it('reads no English error prose: humanizeError.ts has no word-bearing regex literals', () => {
     const path = new URL('./humanizeError.ts', import.meta.url);
     const source = ts.createSourceFile('humanizeError.ts', readFileSync(path, 'utf8'), ts.ScriptTarget.Latest);
@@ -747,6 +761,9 @@ describe('humanizeError', () => {
       { kind: 'split_added_pages_changed', removed: 1, added: 0 },
       { kind: 'split_added_pages_changed', removed: 0, added: 1 },
       { kind: 'split_added_pages_changed', removed: 3, added: 2 },
+      { kind: 'book_print_selection_reset', volume_id: 1, page_range: true, custom_signatures: false },
+      { kind: 'book_print_selection_reset', volume_id: 2, page_range: false, custom_signatures: true },
+      { kind: 'book_print_selection_reset', volume_id: 3, page_range: true, custom_signatures: true },
       {
         kind: 'split_volume_overshoot',
         volume_id: 2,

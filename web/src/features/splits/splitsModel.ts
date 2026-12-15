@@ -9,7 +9,7 @@ import { isBareBookNumber, type LeafNodeEntry } from '@/state/structureTree';
 
 /** A change to the whole partition travels with the first volume in the core report. */
 export function isSplitImpact(w: StructuredWarning): boolean {
-  return w.detail?.kind === 'split_added_pages_changed';
+  return w.detail?.kind === 'split_added_pages_changed' || w.detail?.kind === 'book_print_selection_reset';
 }
 
 export function splitImpact(volumes: readonly VolumeEstimate[]): StructuredWarning[] {

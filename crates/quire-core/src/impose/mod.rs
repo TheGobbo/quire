@@ -39,7 +39,9 @@ pub use plan::{
     effective_logical_pages, parse_page_range, plan_signatures, plan_signatures_for_document,
     plan_signatures_for_spec, sheet_size_slug,
 };
-pub(crate) use plan::{imposition_plan_structured_warnings, parse_page_range_structured};
+pub(crate) use plan::{
+    imposition_plan_structured_warnings, parse_page_range_structured, reset_book_selection,
+};
 pub(crate) use preflight::{
     PageSource, book_print_preflight, book_print_warnings, locate_text_warnings, mark_warnings,
 };

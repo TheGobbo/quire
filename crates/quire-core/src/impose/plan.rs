@@ -1,8 +1,23 @@
 use crate::diagnostics::{PageRangeErrorKind, StructuredWarning};
 use crate::model::{
     BlankPlacement, DuplexMode, ImpositionSpec, MAX_FLYLEAVES, MAX_PAGE_RANGE_PAGES,
-    MAX_SHEETS_PER_SIGNATURE, SignaturePlan, parse_page_range_segments,
+    MAX_SHEETS_PER_SIGNATURE, PhysicalBook, SignaturePlan, parse_page_range_segments,
 };
+
+impl ImpositionSpec {
+    /// Physical settings can travel between books. Page numbers and an
+    /// exact schedule refer to this particular set of pages in order.
+    pub(crate) fn clear_book_selection(&mut self) {
+        self.page_range = None;
+        self.custom_signatures = None;
+    }
+}
+
+pub(crate) fn reset_book_selection(book: &mut PhysicalBook) -> Option<StructuredWarning> {
+    let notice = StructuredWarning::book_print_selection_reset(book);
+    book.imposition.clear_book_selection();
+    notice
+}
 
 /// Parses a 1-based page range string into ordered 0-based page indices validated against `total_pages`.
 pub fn parse_page_range(raw: &str, total_pages: usize) -> Result<Vec<usize>, String> {

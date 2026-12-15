@@ -529,6 +529,15 @@ impl QuireSession {
             self.invalidate_compiled_all();
             let history_dropped = self.push_snapshot(before_snap);
             let mut report = self.inspect_structure(0, 40)?;
+            for warning in delta.warnings {
+                if matches!(
+                    warning.detail,
+                    Some(WarningDetail::BookPrintSelectionReset { .. })
+                ) {
+                    report.warnings.push(warning.message.clone());
+                    report.structured_warnings.push(warning);
+                }
+            }
             if history_dropped {
                 let warn = StructuredWarning::undo_budget_exceeded();
                 report.warnings.push(warn.message.clone());
@@ -1904,10 +1913,9 @@ impl QuireSession {
             };
             test_imp.balance_signatures = false;
             test_imp.uniform_signatures = false;
-            test_imp.custom_signatures = None;
+            test_imp.clear_book_selection();
             test_imp.front_flyleaves = 0;
             test_imp.back_flyleaves = 0;
-            test_imp.page_range = None;
 
             let pps = test_imp.format.pages_per_sheet();
 

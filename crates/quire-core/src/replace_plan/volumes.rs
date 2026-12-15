@@ -166,8 +166,7 @@ pub(crate) fn plan_volumes(
         ) {
             (SplitsMigrationStatus::Preserved, vols, false)
         } else {
-            let mut vol1 = project.volumes[0].clone();
-            vol1.id = 1;
+            let vol1 = project.volumes[0].clone();
             (SplitsMigrationStatus::ResetToSingleVolume, vec![vol1], true)
         }
     } else {

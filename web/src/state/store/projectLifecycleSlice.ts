@@ -1,4 +1,4 @@
-import { formatStructuredWarning } from '@/client/humanizeError';
+import { formatBookChanges } from '@/client/humanizeError';
 import {
   type AppendInput,
   type ApplyReplaceManuscriptArgs,
@@ -877,11 +877,8 @@ export function createProjectLifecycleSlice(
               count: added,
             }),
           );
-          for (const warn of report.structured_warnings ?? []) {
-            if (warn.detail?.kind === 'undo_budget_exceeded') {
-              h.pushToast('warn', formatStructuredWarning(warn, deps.i18n));
-            }
-          }
+          const notice = formatBookChanges(report.structured_warnings ?? [], deps.i18n);
+          if (notice) h.pushToast('warn', notice);
           return true;
         },
         deps.i18n.t('busy.appendManuscript', { name: file.name }),
@@ -1020,11 +1017,8 @@ export function createProjectLifecycleSlice(
                   String(refreshed.report.chapter_count),
               }),
             );
-            for (const warn of report.structured_warnings ?? []) {
-              if (warn.detail?.kind === 'undo_budget_exceeded') {
-                h.pushToast('warn', formatStructuredWarning(warn, deps.i18n));
-              }
-            }
+            const notice = formatBookChanges(report.structured_warnings ?? [], deps.i18n);
+            if (notice) h.pushToast('warn', notice);
             return true;
           },
           deps.i18n.t('busy.applyReplaceSource'),
