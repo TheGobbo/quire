@@ -2,11 +2,8 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import type { LocalAssetListing, QuarantinedFontEntry } from '@/client/types';
-import { createTranslator, I18nProvider, type LocaleMessages } from '@/i18n';
-import deMessages from '@/i18n/locales/de.json';
-import esMessages from '@/i18n/locales/es.json';
-import frMessages from '@/i18n/locales/fr.json';
-import ptBrMessages from '@/i18n/locales/pt-BR.json';
+import { I18nProvider } from '@/i18n';
+import { testCatalogs } from '@/i18n/testCatalogs';
 import { createStudioStore } from '@/state/store/createStudioStore';
 import { createMockClient } from '@/state/store/testHarness';
 import { StudioStoreContext } from '@/state/studioStore';
@@ -103,24 +100,16 @@ describe('QuarantinedFontBanner', () => {
   });
 
   it('has removal confirmation copy in every locale', () => {
-    const catalogs: Array<['en' | 'pt-BR' | 'es' | 'fr' | 'de', LocaleMessages | null]> = [
-      ['en', null],
-      ['pt-BR', ptBrMessages as LocaleMessages],
-      ['es', esMessages as LocaleMessages],
-      ['fr', frMessages as LocaleMessages],
-      ['de', deMessages as LocaleMessages],
-    ];
     const bodies = new Set<string>();
     const filename = 'Café & Serif.ttf';
-    for (const [locale, messages] of catalogs) {
-      const { t } = createTranslator(locale, messages);
-      const title = t('fontQuarantine.removeTitle');
-      const body = t('fontQuarantine.removeBody', { name: filename });
+    for (const { i18n } of testCatalogs) {
+      const title = i18n.t('fontQuarantine.removeTitle');
+      const body = i18n.t('fontQuarantine.removeBody', { name: filename });
       expect(title).not.toContain('fontQuarantine.');
       expect(body.split(filename)).toHaveLength(2);
       bodies.add(body);
       expect(`${title}${body}`).not.toContain('—');
     }
-    expect(bodies.size).toBe(catalogs.length);
+    expect(bodies.size).toBe(testCatalogs.length);
   });
 });

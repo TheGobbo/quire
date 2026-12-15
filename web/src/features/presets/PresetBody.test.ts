@@ -1,10 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { PresetApplied } from '@/client/types';
-import { createTranslator, type LocaleMessages } from '@/i18n';
-import deMessages from '@/i18n/locales/de.json';
-import esMessages from '@/i18n/locales/es.json';
-import frMessages from '@/i18n/locales/fr.json';
-import ptBrMessages from '@/i18n/locales/pt-BR.json';
+import { testCatalogs } from '@/i18n/testCatalogs';
 import {
   buildApplyPresetOptions,
   buildExportPresetArgs,
@@ -12,14 +8,6 @@ import {
   localizePresetReportLines,
 } from './PresetBody';
 import { exportTextDiffers } from './PresetDialog';
-
-const CATALOGS: Record<'en' | 'pt-BR' | 'es' | 'fr' | 'de', LocaleMessages | null> = {
-  en: null,
-  'pt-BR': ptBrMessages as LocaleMessages,
-  es: esMessages as LocaleMessages,
-  fr: frMessages as LocaleMessages,
-  de: deMessages as LocaleMessages,
-};
 
 describe('PresetBody helpers', () => {
   it('builds export and apply payloads respecting direction opt-in and multi-volume scope', () => {
@@ -79,7 +67,7 @@ describe('PresetBody helpers', () => {
     expect(exportTextDiffers({ ...initial, includeDirection: true }, initial)).toBe(true);
   });
 
-  it('localizes every preset warning variant cleanly across all 5 locales', () => {
+  it('formats all preset warnings without raw keys or em-dashes in every locale', () => {
     const applied: PresetApplied = {
       preset_name: 'Press Style',
       volumes_updated: [1],
@@ -145,8 +133,7 @@ describe('PresetBody helpers', () => {
       ],
     };
 
-    for (const locale of ['en', 'pt-BR', 'es', 'fr', 'de'] as const) {
-      const i18n = createTranslator(locale, CATALOGS[locale]);
+    for (const { i18n } of testCatalogs) {
       const lines = localizePresetReportLines(applied, i18n);
       expect(lines).toHaveLength(7);
       for (const line of lines) {
