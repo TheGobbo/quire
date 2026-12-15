@@ -1,15 +1,62 @@
-import type { BookDiagnostics, ImpositionSpec, LayoutSpec, VolumeSettingsView } from '@/client/types';
+import type {
+  BookDiagnostics,
+  ImpositionSpec,
+  ImpositionSummary,
+  LayoutSpec,
+  VolumeSettingsView,
+} from '@/client/types';
 import styles from '@/components/studio.module.css';
 import type { I18nContextValue, Translate } from '@/i18n';
 import type { ExportPreflightState } from '@/state/store/types';
 
 type PrintLabels = Pick<I18nContextValue, 't' | 'tp' | 'formatNumber'>;
 
+type FormatNumber = PrintLabels['formatNumber'];
+
+/** Keep a fourth decimal for a saved shift that would otherwise display as zero. */
+export function printMmPrecision(mm: number): number {
+  return mm !== 0 && Math.round(Math.abs(mm) * 1000) === 0 ? 4 : 3;
+}
+
+/** The field tip retains the full saved value when a dimension only fits approximately. */
+export function printMm(formatNumber: FormatNumber, mm: number, minDigits = 0): string {
+  const precision = printMmPrecision(mm);
+  const label = formatNumber(mm, precision, minDigits);
+  if (Number(mm.toFixed(precision)) === mm) return label;
+  const zero = formatNumber(0, precision, minDigits);
+  if (formatNumber(Math.abs(mm), precision, minDigits) === zero) return `${mm < 0 ? '<' : '>'}${zero}`;
+  return `≈${label}`;
+}
+
+/** Only the engine decides suppression. Keep short labels unless rounding hides the shortfall. */
+export function trimClearanceLabels(
+  formatNumber: FormatNumber,
+  { trim_clearance_mm: gap, trim_min_margin_mm: required }: Pick<
+    ImpositionSummary, 'trim_clearance_mm' | 'trim_min_margin_mm'
+  >,
+) {
+  const min = formatNumber(required, 17, 1);
+  const zero = formatNumber(0, 1, 1);
+  const precision = printMmPrecision(gap);
+  for (let digits = 1; digits <= precision; digits++) {
+    const shown = formatNumber(gap, digits, 1);
+    if (shown === formatNumber(required, digits, 1) || (gap > 0 && shown === zero)) continue;
+    return { gap: shown, min };
+  }
+  const bound = gap > 0 && formatNumber(gap, precision, 1) === zero
+    ? formatNumber(Math.min(required, 10 ** -precision), 17)
+    : min;
+  return { gap: `<${bound}`, min };
+}
+
 export function printSize({ t, formatNumber }: PrintLabels, paper: ImpositionSpec | LayoutSpec) {
   const [width, height] = 'sheet_width_mm' in paper
     ? [paper.sheet_width_mm, paper.sheet_height_mm]
     : [paper.trim_width_mm, paper.trim_height_mm];
-  return t('pane.pdfSize', { w: formatNumber(width, 2), h: formatNumber(height, 2) }).replaceAll(' ', '\u00a0');
+  return t('pane.pdfSize', {
+    w: printMm(formatNumber, width),
+    h: printMm(formatNumber, height),
+  }).replaceAll(' ', '\u00a0');
 }
 
 export function flipInstruction(t: Translate, imp: Pick<ImpositionSpec, 'flip_edge'>) {

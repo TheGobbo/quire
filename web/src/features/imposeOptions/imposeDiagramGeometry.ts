@@ -10,6 +10,7 @@ import type {
   SheetMarksGeometry,
   ThroughCellGeometry,
 } from '@/client/types';
+import { printMm } from '@/features/printSummary';
 import type { I18nContextValue } from '@/i18n';
 import {
   createDiagramScale,
@@ -21,7 +22,6 @@ import {
   type DiagramStageBox,
   mapSchematic,
 } from '@/ui/diagram';
-import { printMmPrecision } from './imposeOptionsModel';
 
 /** Canonical long-side extent in schematic drawing units for every sheet size. */
 export const IMPOSE_SHEET_LONG = 297;
@@ -664,5 +664,5 @@ export function formatDimMm(
   formatNumber: I18nContextValue['formatNumber'],
   minDigits = 0,
 ): string {
-  return `${formatNumber(value, printMmPrecision(value), minDigits)} ${unit}`;
+  return `${printMm(formatNumber, value, minDigits)} ${unit}`;
 }

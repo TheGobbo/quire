@@ -5,6 +5,7 @@ import type {
   SheetGeometry,
 } from '@/client/types';
 import studioStyles from '@/components/studio.module.css';
+import { printMmPrecision } from '@/features/printSummary';
 import type { I18nContextValue } from '@/i18n';
 import type { OptionsPreviewRenderContext } from '@/ui';
 import {
@@ -37,7 +38,6 @@ import {
   type ImposeOptionsFormValues,
   type ImposePreviewLink,
   type ImposePreviewTab,
-  printMmPrecision,
   snapCreepMm,
 } from './imposeOptionsModel';
 import styles from './ImposeOptions.module.css';

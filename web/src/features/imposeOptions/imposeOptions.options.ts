@@ -16,6 +16,7 @@ import type {
   SewingMarksMode,
   SourceRotation,
 } from '@/client/types';
+import { printMmPrecision, trimClearanceLabels } from '@/features/printSummary';
 import type { I18nContextValue } from '@/i18n';
 import type {
   OptionsFieldDef,
@@ -41,7 +42,6 @@ import {
   type ImposePreviewTab,
   PRESET_PERFECT_SHEETS,
   PRESET_STANDARD_SHEETS,
-  printMmPrecision,
   resolveSigPreset,
   type SigPresetId,
 } from './imposeOptionsModel';
@@ -130,10 +130,7 @@ export function buildImposeOptionsSections(
   const trimWhyFor = (v: ImposeOptionsFormValues): string | null => {
     if (v.trim_marks && ctx.unsafeCut?.trim) return ctx.unsafeCut.reason;
     if (!(v.trim_marks && summary?.trim_suppressed)) return null;
-    return t('impose.trimSuppressed', {
-      gap: formatNumber(summary.trim_clearance_mm, 1, 1),
-      min: formatNumber(summary.trim_min_margin_mm, 1, 1),
-    });
+    return t('impose.trimSuppressed', trimClearanceLabels(formatNumber, summary));
   };
 
   const spineWhyFor = (v: ImposeOptionsFormValues): string | null => {

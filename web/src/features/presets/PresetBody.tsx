@@ -115,6 +115,9 @@ export function PresetBody({
 }: PresetBodyProps) {
   const i18n = useI18n();
   const { t, tp, formatNumber } = i18n;
+  // Show the full saved dimensions before Apply. Signed zero means no offset.
+  const mm = (value: number) =>
+    value === 0 ? formatNumber(0) : value.toLocaleString(i18n.locale, { maximumSignificantDigits: 17 });
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [copiedForReport, setCopiedForReport] = useState<PresetApplied | null>(null);
@@ -353,8 +356,8 @@ export function PresetBody({
                     <>
                       <QBadge tone="neutral">
                         {t('preset.factTrim', {
-                          w: formatNumber(summary.layout.trim_width_mm, 2),
-                          h: formatNumber(summary.layout.trim_height_mm, 2),
+                          w: mm(summary.layout.trim_width_mm),
+                          h: mm(summary.layout.trim_height_mm),
                         })}
                       </QBadge>
                       <QBadge tone="neutral">
@@ -373,8 +376,8 @@ export function PresetBody({
                   </QBadge>
                   <QBadge tone="neutral">
                     {t('preset.factSheet', {
-                      w: formatNumber(summary.imposition.sheet_width_mm, 2),
-                      h: formatNumber(summary.imposition.sheet_height_mm, 2),
+                      w: mm(summary.imposition.sheet_width_mm),
+                      h: mm(summary.imposition.sheet_height_mm),
                     })}
                   </QBadge>
                   {summary.imposition.duplex_mode === 'duplex' && (
@@ -382,13 +385,13 @@ export function PresetBody({
                   )}
                   <QBadge>{printMode(t, summary.imposition)}</QBadge>
                   <QBadge>
-                    {t('impose.caliper')} {formatNumber(summary.paper_caliper_mm, 3)} {t('unit.mm')}
+                    {t('impose.caliper')} {mm(summary.paper_caliper_mm)} {t('unit.mm')}
                   </QBadge>
                   <QBadge>
-                    {t('impose.offsetX')} {formatNumber(summary.imposition.back_offset_x_mm, 2)} {t('unit.mm')}
+                    {t('impose.offsetX')} {mm(summary.imposition.back_offset_x_mm)} {t('unit.mm')}
                   </QBadge>
                   <QBadge>
-                    {t('impose.offsetY')} {formatNumber(summary.imposition.back_offset_y_mm, 2)} {t('unit.mm')}
+                    {t('impose.offsetY')} {mm(summary.imposition.back_offset_y_mm)} {t('unit.mm')}
                   </QBadge>
                   {summary.direction && (
                     <>
