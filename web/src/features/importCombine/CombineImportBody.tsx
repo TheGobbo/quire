@@ -199,7 +199,7 @@ export function CombineImportBody({
   };
 
   const handleAddFiles = (picked: FileList | null) => {
-    if (!picked || picked.length === 0) return;
+    if (disabled || !picked || picked.length === 0) return;
     onFilesChange([...files, ...Array.from(picked)]);
   };
 
@@ -251,6 +251,7 @@ export function CombineImportBody({
             ref={addInputRef}
             type="file"
             accept={MANUSCRIPT_ACCEPT}
+            disabled={disabled}
             multiple
             tabIndex={-1}
             aria-label={t('combine.addFiles')}

@@ -135,7 +135,8 @@ function SplitBooksEditor({ structure, initialTargetPages, onRefresh, onClose }:
       title={t('structure.explicitTitle')}
       size={DIALOG_SIZE}
       testId="split-books-dialog"
-      dirtyGuard={applying ? undefined : dirtyGuard}
+      dismissDisabled={applying}
+      dirtyGuard={dirtyGuard}
       ariaBusy={applying}
       sections={sections}
       values={values}

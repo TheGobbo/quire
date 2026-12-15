@@ -405,6 +405,7 @@ export interface OptionsDialogConfig<
   subjects?: OptionsSubjectsConfig<V>;
   footer?: OptionsFooterConfig;
   labels?: OptionsDialogLabels;
+  dismissDisabled?: boolean;
   dirtyGuard?: QDialogDirtyGuard;
   /** Optional floating content anchored inside the dialog body (e.g. Book Pages Add popover). */
   float?: ReactNode;

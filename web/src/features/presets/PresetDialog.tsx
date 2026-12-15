@@ -211,7 +211,8 @@ export function PresetDialog() {
       title={t('preset.title')}
       size={isPhone ? 'xl' : 'md'}
       testId="preset-dialog"
-      dirtyGuard={submitting ? undefined : dirtyGuard}
+      dismissDisabled={submitting}
+      dirtyGuard={dirtyGuard}
       footer={({ requestClose }) => (
         <div className={styles.footerActions}>
           <QButton
