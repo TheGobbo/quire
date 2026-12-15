@@ -59,9 +59,11 @@ test.describe('Dual-door Welcome & manuscript importers (Markdown, Plain Text, H
     await guideToggle.click();
     const guide = page.getByTestId('welcome-format-guide');
     await expect(guide).toBeVisible();
-    for (const ext of ['.epub', '.pdf', '.docx', '.md', '.txt', '.html', '.quire']) {
-      await expect(guide).toContainText(ext);
-    }
+    const accept = await page.getByTestId('input-import-file').getAttribute('accept');
+    const extensions = accept!.split(',').filter((token) => token.startsWith('.'));
+    const mentioned = (await guide.innerText()).match(/\.[a-z]+\b/g);
+    expect(mentioned).toEqual(expect.arrayContaining(extensions));
+    for (const format of await guide.locator('dt').allInnerTexts()) expect(extensions).toContain(format);
     await page.keyboard.press('Escape');
     await expect(guide).toHaveCount(0);
 

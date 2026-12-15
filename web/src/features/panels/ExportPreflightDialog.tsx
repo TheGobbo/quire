@@ -98,6 +98,7 @@ export function ExportPreflightDialog() {
         />
       }
       size="md"
+      bodyLayout="document"
       testId="export-preflight-dialog"
       confirm
       footer={

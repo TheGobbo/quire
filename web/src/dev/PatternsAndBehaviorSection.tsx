@@ -3,6 +3,7 @@ import type { ImpositionPatch, ImpositionSpec, ImpositionSummary } from '@/clien
 import studioStyles from '@/components/studio.module.css';
 import { CanvasPill, PillDivider, ZoomControls } from '@/features/canvas/CanvasPill';
 import { PX_PER_PT, useFitZoom } from '@/features/canvas/canvasHooks';
+import { FormatGuide } from '@/features/landing/FormatGuide';
 import { MarkSwitches } from '@/features/ribbon/MarkSwitches';
 import optStyles from '@/ui/options/options.module.css';
 import { SheetControls } from '@/features/ribbon/SheetControls';
@@ -700,6 +701,7 @@ export function PatternsAndBehaviorSection({ onRaiseToast }: PatternsAndBehavior
             >
               Open Confirm Dialog
             </QButton>
+            <FormatGuide />
             <QButton
               variant="ghost"
               size="xs"

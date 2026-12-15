@@ -182,6 +182,11 @@
   gap: 12px;
 }
 
+.dialogBody:focus-visible {
+  outline-offset: var(--q-focus-offset-inset);
+  box-shadow: var(--q-focus-shadow-inset);
+}
+
 .dialogBodyFill {
   padding-block-end: 16px;
   overflow: clip;
@@ -199,6 +204,10 @@
   padding-block-end: 5px;
   pointer-events: none;
   background: linear-gradient(to bottom, transparent, var(--q-bg-chrome) 40%);
+}
+
+.dialogBody:focus-visible + .scrollCue {
+  clip-path: inset(0 var(--q-focus-w) var(--q-focus-w));
 }
 
 .scrollCueSubtle {

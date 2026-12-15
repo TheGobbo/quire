@@ -34,6 +34,7 @@ export function FormatGuide() {
         open={open}
         onOpenChange={setOpen}
         size="sm"
+        bodyLayout="document"
         title={t('canvas.formatGuideTitle')}
         testId="welcome-format-guide"
       >
