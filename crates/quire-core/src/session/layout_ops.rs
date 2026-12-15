@@ -1046,6 +1046,7 @@ impl QuireSession {
                         &project.custom_assets,
                         &project.image_overrides,
                         format,
+                        max_pages,
                         self.memory_profile,
                         Some(&mut self.prepared_asset_cache),
                     )?)
@@ -1083,6 +1084,7 @@ impl QuireSession {
                         &project.custom_assets,
                         &project.image_overrides,
                         format,
+                        max_pages,
                         self.memory_profile,
                         Some(&mut self.prepared_asset_cache),
                     )?)
@@ -1135,6 +1137,7 @@ impl QuireSession {
                         &project.custom_assets,
                         &project.image_overrides,
                         format,
+                        max_pages,
                         self.memory_profile,
                         Some(&mut self.prepared_asset_cache),
                     )?)
@@ -1213,6 +1216,7 @@ impl QuireSession {
                         &project.custom_assets,
                         &project.image_overrides,
                         format,
+                        max_pages,
                         self.memory_profile,
                         Some(&mut self.prepared_asset_cache),
                     )?;

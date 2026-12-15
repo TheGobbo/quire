@@ -69,6 +69,27 @@ test.describe('Book Options chapter craft', () => {
     await expect(page.getByTestId('typeset-craft-dialog')).toBeHidden();
   });
 
+  test('Book Pages marks partial title previews until the text fits on one page', async ({ page }) => {
+    await openStudio(page);
+    await importEpubFromWelcome(page, 'chapter-craft.epub', CRAFT_EPUB, 'Chapter Craft');
+    await page.getByTestId('ribbon-tab-edit').click();
+    await page.getByTestId('ribbon-book-pages').click();
+    const title = page.getByTestId('page-design-title-input');
+    const stage = page.getByTestId('book-pages-stage');
+    const range = stage.getByText(/Page 1 of [2-9]/);
+    await title.fill('WWWWWWWWWW '.repeat(27).trim());
+    await title.press('Enter');
+    await expect(range).toBeInViewport();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await stage.getByText('Spread', { exact: true }).click();
+    await expect(page.getByTestId('book-pages-spread-view')).toBeVisible();
+    await expect(range).toBeInViewport();
+    await title.fill('Chapter Craft');
+    await title.press('Enter');
+    await expect(range).toHaveCount(0);
+    await expectAuditClean(page);
+  });
+
   test('Book Pages text fields fill their rows across desktop and phone layouts', async ({ page }) => {
     await openStudio(page);
     await importEpubFromWelcome(page, 'chapter-craft.epub', CRAFT_EPUB, 'Chapter Craft');

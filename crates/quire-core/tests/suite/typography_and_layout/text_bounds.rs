@@ -333,6 +333,74 @@ fn single_page_inserts_report_actual_clipping_at_either_edge_in_previews_and_boo
 }
 
 #[test]
+fn named_previews_report_the_printed_span_and_check_only_rendered_pages() {
+    let mut session = book();
+    let leaf = AddedPage {
+        position: AddedPagePosition::BeforeEnd,
+        starts_on: AddedPageStart::Recto,
+        text: None,
+        list_in_contents: false,
+        ..insert(AddedPageKind::BlankLeaf, "")
+    };
+    session
+        .set_typography(
+            1,
+            TypographyPatch {
+                trim_width_mm: Some(74.),
+                trim_height_mm: Some(105.),
+                include_title_page: Some(true),
+                include_toc: Some(false),
+                title: Some("A distant shore ".repeat(16)),
+                subtitle: Some(Some("Along the coast ".repeat(16))),
+                author_line: Some(Some("W".repeat(60))),
+                added_pages: Some(vec![leaf.clone()]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let compiled = session.compile_and_inspect(1).unwrap();
+    let span = compiled.chapters[0].start_page - 1;
+    let clipped = issues(&compiled.structured_warnings);
+    assert_eq!(clipped.len(), 1);
+    assert!((2..=span).contains(&clipped[0].0));
+    for (kind, id, total) in [
+        (PreviewPageKind::TitlePage, None, span),
+        (PreviewPageKind::AddedPage, Some(leaf.id.as_str()), 2),
+    ] {
+        for (format, max) in [
+            (PreviewFormat::Svg, 1),
+            (PreviewFormat::Pdf, 1),
+            (PreviewFormat::Svg, total + 1),
+            (PreviewFormat::Pdf, total),
+        ] {
+            let preview = session
+                .preview_chapter_with_selector(1, None, max, 0, false, format, Some(kind), id)
+                .unwrap();
+            let count = match format {
+                PreviewFormat::Svg => preview.svgs.len(),
+                PreviewFormat::Pdf => {
+                    lopdf::Document::load_mem(preview.pdf_bytes.as_ref().unwrap())
+                        .unwrap()
+                        .get_pages()
+                        .len()
+                }
+            };
+            assert_eq!(count, total.min(max));
+            assert_eq!(preview.rendered_pages, count);
+            assert_eq!(preview.total_chapter_pages, total);
+            assert!(!preview.total_pages_estimated);
+            assert_eq!(preview.truncated, count < total);
+            let expected = if kind == PreviewPageKind::TitlePage && count == total {
+                clipped.as_slice()
+            } else {
+                &[]
+            };
+            assert_eq!(issues(&preview.structured_warnings), expected);
+        }
+    }
+}
+
+#[test]
 fn special_page_text_can_exceed_a_margin_but_must_fit_the_physical_width() {
     let mut session = book();
     for (len, clipped) in [(10, false), (60, true)] {
