@@ -1413,3 +1413,128 @@ fn toc_pdf_text_layer_omits_invisible_joiners_and_bidi_controls_across_styles_an
         }
     }
 }
+
+#[test]
+fn stranded_lines_follow_the_printed_paragraph_with_or_without_front_pages() {
+    use quire_core::diagnostics::BreakIssueKind;
+    use quire_core::model::Project;
+
+    let Some(fonts) = common::load_test_font() else {
+        return;
+    };
+    let library = new_library();
+    let (mut widow, mut orphan, mut early, mut clipped) = (false, false, false, false);
+    for (leading, tracking) in [(0.0, 0.0), (1.5, 0.025)] {
+        let blocks = (0..7 * 18)
+            .map(|i| {
+                Block::paragraph(vec![Inline::Text(format!(
+                    "Leaf {i:04} was read. {}Here ends a manuscript about leaf {i:04}.",
+                    "The binders arranged sheets carefully before pressing the books. "
+                        .repeat(1 + i * 5 % 7),
+                ))])
+            })
+            .collect::<Vec<_>>();
+        // Identical paragraphs rule out finding a source by searching for the quoted text.
+        let work = Work {
+            tree: vec![LiteraryNode {
+                id: NodeId(7),
+                kind: NodeKind::Chapter,
+                title: "The bindery".into(),
+                blocks: blocks.iter().chain(&blocks).cloned().collect(),
+                children: Vec::new(),
+            }],
+            ..Default::default()
+        };
+        let mut book = Project::from_work(work.clone()).volumes.remove(0);
+        book.layout.widow_orphan_control = false;
+        let spacing = book.layout.chapter_overrides.entry(NodeId(7)).or_default();
+        spacing.leading_delta_pt = leading;
+        spacing.tracking_em = tracking;
+        let mut findings = Vec::new();
+        for title in [true, false] {
+            book.layout.include_title_page = title;
+            let (doc, diag, _) = compile_document_with_library(
+                &work,
+                &book,
+                &fonts,
+                &library,
+                &AssetStore::default(),
+                &BTreeMap::new(),
+                &book.imposition,
+            )
+            .unwrap();
+            let start = diag.chapters[0].start_page;
+            let mut relative = Vec::new();
+            for issue in diag.widows_and_orphans {
+                let lines = common::extract_frame_lines(
+                    &doc.pages()[issue.page - 1].frame,
+                    book.layout.margin_top_mm * MM_TO_PT - 2.0,
+                    (book.layout.trim_height_mm - book.layout.margin_bottom_mm) * MM_TO_PT + 2.0,
+                );
+                let line = match issue.kind {
+                    BreakIssueKind::Widow => {
+                        widow = true;
+                        lines.first()
+                    }
+                    BreakIssueKind::Orphan => {
+                        orphan = true;
+                        lines.last()
+                    }
+                }
+                .unwrap();
+                early |= issue.page <= 2;
+                clipped |= issue.snippet.ends_with('…');
+                assert!(
+                    line.text
+                        .trim()
+                        .starts_with(issue.snippet.trim_end_matches('…'))
+                );
+                assert_eq!(issue.node_id, Some(NodeId(7)));
+                let index = issue.block_index.expect("source of the printed line");
+                let tag = format!("{:04}", index % blocks.len());
+                assert!(line.text.contains(&tag), "{issue:?} on {line:?}");
+                relative.push((issue.kind, issue.page - start, index));
+            }
+            assert!(relative.windows(2).all(|pair| pair[0].2 <= pair[1].2));
+            assert!(relative.iter().any(|(_, _, index)| *index >= blocks.len()));
+            if let Some((_, _, index)) = relative
+                .iter()
+                .find(|(kind, _, _)| *kind == BreakIssueKind::Widow)
+                && !title
+            {
+                // End this chapter on the stranded line and open a sibling on
+                // the same page. They share a title and identical paragraphs.
+                let mut shared = work.clone();
+                let mut sibling = shared.tree[0].clone();
+                sibling.id = NodeId(9);
+                shared.tree[0].blocks.truncate(index + 1);
+                shared.tree.push(sibling);
+                book.node_ids.push(NodeId(9));
+                book.layout.chapter_start = ChapterStart::SamePage;
+                let (_, overlap, _) = compile_document_with_library(
+                    &shared,
+                    &book,
+                    &fonts,
+                    &library,
+                    &AssetStore::default(),
+                    &BTreeMap::new(),
+                    &book.imposition,
+                )
+                .unwrap();
+                let page = overlap.chapters[0].end_page;
+                assert_eq!(overlap.chapters[1].start_page, page);
+                assert!(
+                    overlap.widows_and_orphans.iter().any(|w| w.page == page
+                        && w.kind == BreakIssueKind::Widow
+                        && w.node_id == Some(NodeId(7))
+                        && w.block_index == Some(*index)),
+                    "{:?}",
+                    overlap.widows_and_orphans
+                );
+            }
+            findings.push(relative);
+        }
+        assert_eq!(findings[0], findings[1]);
+    }
+    assert!(widow && orphan && early && clipped);
+}
