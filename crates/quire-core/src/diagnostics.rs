@@ -212,8 +212,7 @@ fn compute_signature_overflow_pages(plan: &SignaturePlan) -> Option<usize> {
 /// `analyze_document`, `analyze_pdf_document`, and `refresh_imposition_diagnostics`.
 fn collect_imposition_structured_warnings(
     total_pages: usize,
-    layout: &LayoutSpec,
-    pdf_source: Option<&PdfSourceInfo>,
+    source: PageSource<'_>,
     imposition: &ImpositionSpec,
     paper_caliper_mm: f64,
     signature_plan: &SignaturePlan,
@@ -224,32 +223,31 @@ fn collect_imposition_structured_warnings(
         imposition,
         paper_caliper_mm,
         signature_plan,
-        PageSource::for_book(layout, pdf_source),
+        source,
     );
     if estimated_spine_mm > crate::policy::SPINE_THICKNESS_WARNING_MM {
         out.push(StructuredWarning::spine_thick(
             estimated_spine_mm,
             crate::policy::SPINE_THICKNESS_WARNING_MM,
-            pdf_source.is_some(),
+            !source.upright,
         ));
     }
-    if pdf_source.is_none() {
+    if let (Some((inner, _)), Some((width, height))) = (source.margins, source.nominal) {
         let min_safe_gutter_mm = (estimated_spine_mm * 0.35 + 4.0).max(8.0);
-        if layout.margin_inner_mm < min_safe_gutter_mm {
+        if inner < min_safe_gutter_mm {
             out.push(StructuredWarning::inner_gutter_narrow(
-                layout.margin_inner_mm,
+                inner,
                 estimated_spine_mm,
                 min_safe_gutter_mm,
             ));
         }
         let (cell_avail_w, cell_avail_h) = imposition.cell_available_mm();
         if imposition.scaling_mode == crate::impose::ScalingMode::Original
-            && (layout.trim_width_mm > cell_avail_w + 0.2
-                || layout.trim_height_mm > cell_avail_h + 0.2)
+            && (width > cell_avail_w + 0.2 || height > cell_avail_h + 0.2)
         {
             out.push(StructuredWarning::pages_scaled_down_layout(
-                layout.trim_width_mm,
-                layout.trim_height_mm,
+                width,
+                height,
                 cell_avail_w,
                 cell_avail_h,
                 imposition.format,
@@ -642,8 +640,7 @@ pub fn analyze_document(
     );
     structured_warnings.extend(collect_imposition_structured_warnings(
         total_pages,
-        &book.layout,
-        None,
+        PageSource::for_manuscript(&book.layout, &blank_verso_pages),
         imposition,
         book.paper_caliper_mm,
         &signature_plan,
@@ -687,8 +684,7 @@ pub fn analyze_pdf_document(
     let mut structured_warnings = import_warnings.to_vec();
     structured_warnings.extend(collect_imposition_structured_warnings(
         total_pages,
-        &book.layout,
-        Some(pdf_info),
+        PageSource::for_pdf(pdf_info),
         imposition,
         book.paper_caliper_mm,
         &signature_plan,
@@ -742,8 +738,10 @@ pub fn refresh_imposition_diagnostics(
     diag.structured_warnings
         .extend(collect_imposition_structured_warnings(
             total_pages,
-            layout,
-            pdf_source,
+            pdf_source.map_or_else(
+                || PageSource::for_manuscript(layout, &diag.blank_verso_pages),
+                PageSource::for_pdf,
+            ),
             imposition,
             paper_caliper_mm,
             &diag.signature_plan,
@@ -1746,9 +1744,14 @@ mod tests {
         fresh.push_structured_warning(StructuredWarning::outer_margins_narrow(
             3.0, 16.0, 18.0, 5.0,
         ));
-        for w in
-            collect_imposition_structured_warnings(400, &layout, None, &imp, 0.12, &plan, spine)
-        {
+        for w in collect_imposition_structured_warnings(
+            400,
+            PageSource::for_manuscript(&layout, &[]),
+            &imp,
+            0.12,
+            &plan,
+            spine,
+        ) {
             fresh.push_structured_warning(w);
         }
         // Late non-imposition warning (as appended by compile_and_inspect) inserts before imposition warnings.

@@ -846,6 +846,7 @@
   "preflight.titleHidden": "Eine Seite würde fehlen",
   "errors.pageHidden": "Eine Seite würde fehlen. Verdrängung und Rückseitenversatz prüfen.",
   "warn.pageRangeSelected": "Der Bereich wählt {selected} von {total} Seiten aus. Leeren Sie ihn, um das ganze Buch zu drucken.",
+  "warn.pageRangeBlank": "Nur leere Seiten ausgewählt. Seitenbereich ändern oder löschen.",
   "warn.pageRangeReordered": "Der Bereich wählt {selected} von {total} Seiten in anderer Reihenfolge aus. Leeren Sie ihn, um das ganze Buch in der ursprünglichen Reihenfolge zu drucken.",
   "warn.textOutsideTrim": "„{sample}“ ragt über den Beschnitt hinaus. Text kürzen oder Layout anpassen.",
   "warn.chapterFolioOverlap": "„{sample}“ überdeckt die Seitenzahl. Überschrift verkleinern oder nach oben verschieben.",

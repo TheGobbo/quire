@@ -51,8 +51,8 @@ export function useImpositionPreview(
     generation,
     execute: async (key: string) => {
       if (!client) return null;
-      const { imp: spec, query: q, creep: useLargest, sourceVolumeId: pdf } = JSON.parse(key) as Request;
-      const fetchSignature = (sig_index: number) => client.previewImposition(spec, { ...q, sig_index }, pdf);
+      const { imp: spec, query: q, creep: useLargest, sourceVolumeId: volume } = JSON.parse(key) as Request;
+      const fetchSignature = (sig_index: number) => client.previewImposition(spec, { ...q, sig_index }, volume);
       const index = useLargest ? largest.current : 0;
       let preview = await fetchSignature(index);
       // The previous plan is only a hint. Correct it if this edit moved the largest signature.

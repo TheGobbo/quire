@@ -580,6 +580,7 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
         margin: f1(detail.margin_inner_mm),
       });
     case 'page_range_selection':
+      if (detail.only_blank) return t('warn.pageRangeBlank');
       return t(detail.reordered ? 'warn.pageRangeReordered' : 'warn.pageRangeSelected', {
         selected: fi(detail.selected_pages),
         total: fi(detail.total_pages),

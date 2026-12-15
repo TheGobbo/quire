@@ -316,7 +316,7 @@ pub struct PreviewImpositionArgs {
     pub spec: ImpositionSpec,
     #[serde(default)]
     pub query: ImpositionPreviewQuery,
-    // Use the current project's inspected page boxes without sending a copy to the client.
+    // Resolve measured page boxes or compiled blank pages inside the current session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional))]
     #[cfg_attr(feature = "schemars", schemars(range(min = 1)))]
@@ -661,7 +661,7 @@ pub enum CoreOutput {
 }
 
 /// A standalone preview accepts only explicit geometry. A source-bound request
-/// must resolve the inspected PDF inside its own session.
+/// must resolve its book inside its own session.
 pub fn execute_preview_imposition(
     args: &PreviewImpositionArgs,
 ) -> Result<ImpositionPreviewResult, SessionError> {
@@ -681,11 +681,20 @@ impl QuireSession {
         };
         let id = require_positive_volume_id(volume_id)?;
         let project = self.project()?;
-        project.volume(id).ok_or(SessionError::VolumeNotFound(id))?;
-        let source = project.pdf_source().ok_or_else(|| {
-            SessionError::InvalidInput("source_volume_id requires an imported PDF".into())
-        })?;
-        crate::impose::preview_imposition_for_pdf(&args.spec, &args.query, source)
+        let volume = project.volume(id).ok_or(SessionError::VolumeNotFound(id))?;
+        use crate::impose::PageSource;
+        let (total, source) = if let Some(pdf) = project.pdf_source() {
+            (pdf.page_count, PageSource::for_pdf(pdf))
+        } else if let Some(diag) = self.compiled_diagnostics(id) {
+            (
+                diag.total_pages,
+                PageSource::for_manuscript(&volume.layout, &diag.blank_verso_pages),
+            )
+        } else {
+            // An intervening edit may have invalidated the compile.
+            return preview_imposition(&args.spec, &args.query).map_err(SessionError::InvalidInput);
+        };
+        crate::impose::preview_imposition_for_source(&args.spec, &args.query, total, source)
             .map_err(SessionError::InvalidInput)
     }
 

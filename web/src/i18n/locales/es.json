@@ -846,6 +846,7 @@
   "preflight.titleHidden": "Faltaría una página",
   "errors.pageHidden": "Faltaría una página. Comprueba la compensación y los desplazamientos del reverso.",
   "warn.pageRangeSelected": "El intervalo selecciona {selected} de {total} páginas. Bórralo para imprimir el libro entero.",
+  "warn.pageRangeBlank": "Solo hay páginas en blanco en el intervalo. Cámbialo o bórralo.",
   "warn.pageRangeReordered": "El intervalo selecciona {selected} de {total} páginas en otro orden. Bórralo para imprimir el libro entero en orden.",
   "warn.textOutsideTrim": "«{sample}» sobrepasa la línea de corte. Acorta el texto o ajusta la maquetación.",
   "warn.chapterFolioOverlap": "«{sample}» se superpone al número de página. Reduce el tamaño del título o súbelo.",

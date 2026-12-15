@@ -680,6 +680,8 @@ pub struct LoadedPdf {
     pub(crate) page_sizes_mm: Vec<(f64, f64)>,
     /// Inner and outer margins, known only for books typeset in this session.
     pub(crate) facing_margins_mm: Option<(f64, f64)>,
+    /// Empty pages known from the original typeset frames, before imposition padding.
+    pub(crate) blank_pages: Vec<usize>,
     pub(crate) dangling_content_pages: HashSet<usize>,
     pub(crate) sanitized_object_ids: HashSet<ObjectId>,
     pub(crate) raw_len: usize,
@@ -746,6 +748,7 @@ pub fn load_pdf_for_imposition(source_pdf: &[u8]) -> Result<LoadedPdf, ImposeErr
         dominant_page_size_pt,
         page_sizes_mm,
         facing_margins_mm: None,
+        blank_pages: Vec::new(),
         dangling_content_pages,
         sanitized_object_ids,
         raw_len: source_pdf.len(),

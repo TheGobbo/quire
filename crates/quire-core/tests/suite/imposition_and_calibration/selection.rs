@@ -277,6 +277,7 @@ fn a_range_counts_distinct_source_pages_across_all_exports_and_never_leaks_into_
                         selected_pages,
                         total_pages,
                         reordered,
+                        only_blank: false,
                     }) => {
                         assert_eq!(total_pages, 12);
                         assert_eq!(w.code, WarningCode::PageRangeApplied);
@@ -308,6 +309,99 @@ fn a_range_counts_distinct_source_pages_across_all_exports_and_never_leaks_into_
                     .iter()
                     .all(|w| w.code != WarningCode::PageRangeApplied)
             );
+        }
+    }
+}
+
+#[test]
+fn only_a_compiled_selection_entirely_on_blank_pages_warns_across_print_paths() {
+    use quire_core::model::ChapterStart;
+    use quire_core::session::{TocPatch, TypographyPatch};
+    use quire_core::typeset::MemoryProfile;
+    fn selections(report: &[StructuredWarning]) -> Vec<bool> {
+        report
+            .iter()
+            .filter_map(|w| match w.detail {
+                Some(WarningDetail::PageRangeSelection { only_blank, .. }) => {
+                    assert!(!w.is_informational());
+                    Some(only_blank)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+    for profile in [MemoryProfile::Balanced, MemoryProfile::LowMemory] {
+        let mut session = QuireSession::new();
+        session.set_memory_profile(profile);
+        session.add_font_bytes(crate::common::load_test_font_bytes().unwrap());
+        session
+            .import_source(
+                &quire_core::importer::MarkdownImporter,
+                b"# First\n\nOne.\n\n# Middle\n\nTwo.\n\n# Last\n\nThree.",
+            )
+            .unwrap();
+        session
+            .set_typography(
+                1,
+                TypographyPatch {
+                    chapter_start: Some(ChapterStart::Recto),
+                    running_headers: Some(false),
+                    include_title_page: Some(false),
+                    include_end_page: Some(false),
+                    toc: Some(TocPatch {
+                        enabled: Some(false),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        for (range, blank, swapped) in [
+            ("2", true, None),
+            ("2,3", false, Some(3)),
+            ("4,2,4", true, None),
+            ("1,3", false, Some(3)),
+        ] {
+            let settings = session
+                .set_imposition(
+                    1,
+                    ImpositionPatch {
+                        page_range: Some(Some(range.into())),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            if let Some(cached) = &settings.compiled_structured_warnings {
+                assert_eq!(selections(cached), [blank]);
+                assert_eq!(selections(&settings.structured_warnings), [blank]);
+            } else {
+                assert!(!selections(&settings.structured_warnings).contains(&true));
+            }
+            let mut reports = print_reports(&mut session);
+            let diag = session.compiled_diagnostics(1).unwrap();
+            assert_eq!(diag.blank_verso_pages, [2, 4]);
+            reports.push(session.get_volume_settings(1).unwrap().structured_warnings);
+            let preview = super::selected_geometry::preview(
+                &mut session,
+                &settings.imposition,
+                ImpositionPreviewQuery::default(),
+            );
+            reports.push(preview.structured_warnings);
+            for report in reports {
+                assert_eq!(
+                    report
+                        .iter()
+                        .find(|w| w.code == WarningCode::PageSidesSwapped)
+                        .and_then(|w| w.page),
+                    swapped,
+                    "{profile:?} {range} {report:?}"
+                );
+                assert_eq!(
+                    selections(&report),
+                    [blank],
+                    "{profile:?} {range} {report:?}"
+                );
+            }
         }
     }
 }

@@ -130,6 +130,7 @@ pub(crate) fn imposition_plan_structured_warnings(
     spec: &ImpositionSpec,
     plan: &SignaturePlan,
     selection: Option<&[usize]>,
+    blank_pages: &[usize],
 ) -> Vec<StructuredWarning> {
     let mut warnings = Vec::new();
     if total_pages == 0 {
@@ -156,11 +157,19 @@ pub(crate) fn imposition_plan_structured_warnings(
         }
         // A saved range can remain valid after a book grows, leaving out
         // every new page. Count distinct pages, not printed copies.
-        if seen.len() < total_pages || reordered {
+        // Only the typesetter can certify empty source pages. Estimates
+        // and imported PDFs have no such evidence.
+        let only_blank = !seen.is_empty()
+            && seen.len() <= blank_pages.len()
+            && seen
+                .iter()
+                .all(|&idx| blank_pages.binary_search(&(idx + 1)).is_ok());
+        if seen.len() < total_pages || reordered || only_blank {
             warnings.push(StructuredWarning::page_range_selection(
                 seen.len(),
                 total_pages,
                 reordered,
+                only_blank,
             ));
         }
     }

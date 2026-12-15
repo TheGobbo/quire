@@ -846,6 +846,7 @@
   "preflight.titleHidden": "A page would be missing",
   "errors.pageHidden": "A page would be missing. Check creep and back offsets.",
   "warn.pageRangeSelected": "The range selects {selected} of {total} pages. Clear it to print the whole book.",
+  "warn.pageRangeBlank": "Only blank pages are selected. Change or clear the range.",
   "warn.pageRangeReordered": "The range selects {selected} of {total} pages out of order. Clear it to print the whole book in order.",
   "warn.textOutsideTrim": "“{sample}” crosses the trim edge. Shorten the text or adjust the layout.",
   "warn.chapterFolioOverlap": "“{sample}” overlaps the page number. Reduce the heading size or move it up.",
