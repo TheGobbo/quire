@@ -278,12 +278,10 @@ pub fn plan_signatures(logical_pages: usize, target_sheets: usize, balance: bool
 /// Computes signature layout using full imposition settings (format, custom signatures, blanks, flyleaves).
 pub fn plan_signatures_for_spec(logical_pages: usize, spec: &ImpositionSpec) -> SignaturePlan {
     use super::packing::{
-        append_signatures, groups_needed, pages_with_flyleaves, split_blank_pages,
-        uniform_signatures,
+        groups_needed, pages_with_flyleaves, signature_schedule, split_blank_pages,
     };
 
     let pps = spec.format.pages_per_sheet();
-    let target = spec.sheets_per_signature.clamp(1, MAX_SHEETS_PER_SIGNATURE);
     let occupied = pages_with_flyleaves(
         logical_pages,
         spec.front_flyleaves,
@@ -292,26 +290,14 @@ pub fn plan_signatures_for_spec(logical_pages: usize, spec: &ImpositionSpec) -> 
     );
     let min_sheets = groups_needed(occupied.total, pps);
 
-    let (sheets_per_sig, total_sheets) = match spec.custom_signatures.as_deref() {
-        Some(custom) if !custom.is_empty() => {
-            let mut sizes: Vec<usize> = custom
-                .iter()
-                .map(|&k| k.clamp(1, MAX_SHEETS_PER_SIGNATURE))
-                .collect();
-            let covered: usize = sizes.iter().sum();
-            if covered < min_sheets {
-                let tail = *sizes.last().unwrap_or(&target);
-                append_signatures(&mut sizes, min_sheets - covered, tail, false);
-            }
-            (sizes, covered.max(min_sheets))
-        }
-        _ if spec.uniform_signatures => uniform_signatures(min_sheets, target),
-        _ => {
-            let mut sizes = Vec::new();
-            append_signatures(&mut sizes, min_sheets, target, spec.balance_signatures);
-            (sizes, min_sheets)
-        }
-    };
+    let (sheets_per_sig, total_sheets) = signature_schedule(
+        min_sheets,
+        spec.sheets_per_signature,
+        MAX_SHEETS_PER_SIGNATURE,
+        spec.custom_signatures.as_deref(),
+        spec.uniform_signatures,
+        spec.balance_signatures,
+    );
 
     let padded_pages = total_sheets * pps;
     let (front_weight, back_weight) = match spec.blank_placement {

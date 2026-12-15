@@ -48,6 +48,20 @@ for any positive capacity.
 - `uniform_signatures` fills every signature to capacity and returns the
   corresponding total. It requires room in `usize` for up to one signature
   less one sheet of padding.
+- `signature_schedule` clamps the target and custom sizes to the supplied
+  limit. A nonempty custom list takes precedence and retains excess sheets.
+  A short list continues at its last clamped size, with only the final
+  added signature allowed to be smaller. When no custom sizes are supplied,
+  requesting uniform signatures overrides the balance setting.
+- `schedule_total` proves that the returned count equals the sum of the
+  actual vector, with each size between one and the limit. `planned_capacity`
+  shows that the page offset after the last signature equals the padded
+  page count and covers all occupied pages.
+
+The schedule proof assumes a positive minimum sheet count and room in `usize`
+for the largest possible uniform padding, each running custom total and the
+final padded page count. `custom_totals_fit` proves that the custom sums fit
+whenever the number of entries times the per-signature limit fits.
 
 ## Flyleaves and blank placement
 
@@ -102,8 +116,8 @@ the complete book before a reprint or duplex pass filters its sides.
 
 The proofs assume consistent sheet counts, offsets and sizes representable by
 `usize`. The Rust suite checks how the planner maps each `BlankPlacement` choice
-to weights. The proofs do not cover that dispatch, the choice of schedule or
-format, page-range string parsing, iteration over printed sheet sides, allocation
+to weights. The proofs do not cover that dispatch, the choice of format,
+page-range string parsing, iteration over printed sheet sides, allocation
 failures, paper geometry, rendered ink, PDF serialization or a printer's duplex
 settings.
 

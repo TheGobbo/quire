@@ -105,6 +105,150 @@ mod signatures {
             lemma_fundamental_div_mod(n as int, k);
         }
 
+        pub(super) open spec fn capped(raw: usize, limit: usize) -> usize {
+            if raw == 0 { 1 } else if raw > limit { limit } else { raw }
+        }
+
+        pub(super) open spec fn adjusted(entries: Seq<usize>, limit: usize) -> Seq<usize> {
+            Seq::new(entries.len(), |i: int| capped(entries[i], limit))
+        }
+
+        // A custom schedule can overfill the book. Its running totals must fit.
+        pub(super) open spec fn prefixes_fit(entries: Seq<usize>, limit: usize) -> bool {
+            forall|i: int| 0 <= i < entries.len() ==>
+                allocated(adjusted(entries, limit), i) + capped(#[trigger] entries[i], limit) <= usize::MAX
+        }
+
+        pub(super) open spec fn measured(
+            entries: Seq<usize>, limit: usize, i: int, sizes: Seq<usize>, covered: usize,
+        ) -> bool {
+            let wanted = adjusted(entries, limit);
+            &&& limit > 0
+            &&& prefixes_fit(entries, limit)
+            &&& 0 <= i <= entries.len()
+            &&& sizes =~= wanted.take(i)
+            &&& i == entries.len() ==> sizes =~= wanted
+            &&& covered == allocated(wanted, i)
+        }
+
+        pub(super) open spec fn explicit(custom: Option<&[usize]>, limit: usize) -> Seq<usize> {
+            match custom { Some(s) => adjusted(s@, limit), None => Seq::empty() }
+        }
+
+        // Compare the actual schedule with the clamped custom plan first,
+        // then uniform padding, then the fixed or balanced automatic spans.
+        pub(super) open spec fn dispatched(
+            sheets: usize, target: usize, limit: usize, custom: Option<&[usize]>,
+            uniform: bool, balanced: bool, plan: (Vec<usize>, usize),
+        ) -> bool {
+            let cap = capped(target, limit);
+            let sizes = plan.0@;
+            let total = plan.1;
+            let original = explicit(custom, limit);
+            let covered = allocated(original, original.len() as int);
+            &&& 0 < sizes.len() <= usize::MAX
+            &&& sheets <= total
+            &&& if original.len() != 0 {
+                if covered >= sheets {
+                    sizes == original && total == covered
+                } else {
+                    &&& schedule(original, sizes, (sheets - covered) as usize, original.last(), false)
+                    &&& total == sheets
+                }
+            } else if uniform {
+                &&& minimal_groups(sheets, cap, sizes.len() as usize)
+                &&& forall|i: int| 0 <= i < sizes.len() ==> #[trigger] sizes[i] == cap
+                &&& total == sizes.len() * cap
+            } else {
+                &&& schedule(Seq::empty(), sizes, sheets, cap, balanced)
+                &&& total == sheets
+            }
+        }
+
+        // For uniform signatures the lower and upper bounds coincide.
+        #[verifier::nonlinear]
+        proof fn sum_bounds(sizes: Seq<usize>, i: int, low: usize, high: usize)
+            requires
+                0 <= i <= sizes.len(),
+                forall|j: int| 0 <= j < i ==> low <= #[trigger] sizes[j] <= high,
+            ensures i * low <= allocated(sizes, i) <= i * high,
+            decreases i,
+        {
+            if i > 0 {
+                sum_bounds(sizes, i - 1, low, high);
+            }
+        }
+
+        // It suffices that the number of custom entries times the per-entry
+        // limit fits, regardless of the raw values.
+        proof fn custom_totals_fit(entries: Seq<usize>, limit: usize)
+            requires limit > 0, entries.len() * limit <= usize::MAX,
+            ensures prefixes_fit(entries, limit),
+        {
+            let sizes = adjusted(entries, limit);
+            assert forall|i: int| 0 <= i < entries.len() implies
+                allocated(sizes, i) + capped(#[trigger] entries[i], limit) <= usize::MAX by {
+                sum_bounds(sizes, i + 1, 1, limit);
+                lemma_mul_inequality(i + 1, entries.len() as int, limit as int);
+            }
+        }
+
+        proof fn prefix_sum_is_preserved(a: Seq<usize>, b: Seq<usize>, i: int)
+            requires
+                0 <= i <= a.len(), i <= b.len(),
+                forall|j: int| 0 <= j < i ==> #[trigger] a[j] == b[j],
+            ensures allocated(a, i) == allocated(b, i),
+            decreases i,
+        {
+            if i > 0 {
+                prefix_sum_is_preserved(a, b, i - 1);
+            }
+        }
+
+        proof fn schedule_total(
+            sheets: usize, target: usize, limit: usize, custom: Option<&[usize]>,
+            uniform: bool, balanced: bool, plan: (Vec<usize>, usize),
+        )
+            requires
+                sheets > 0, limit > 0,
+                dispatched(sheets, target, limit, custom, uniform, balanced, plan),
+            ensures
+                allocated(plan.0@, plan.0.len() as int) == plan.1,
+                forall|i: int| 0 <= i < plan.0.len() ==> 1 <= #[trigger] plan.0@[i] <= limit,
+        {
+            let sizes = plan.0@;
+            let cap = capped(target, limit);
+            let original = explicit(custom, limit);
+            let covered = allocated(original, original.len() as int);
+            if original.len() != 0 {
+                sum_bounds(original, original.len() as int, 1, limit);
+                if covered < sheets {
+                    covers_book(original, sizes, (sheets - covered) as usize, original.last(), false);
+                    prefix_sum_is_preserved(original, sizes, original.len() as int);
+                }
+            } else if uniform {
+                sum_bounds(sizes, sizes.len() as int, cap, cap);
+            } else {
+                covers_book(Seq::empty(), sizes, sheets, cap, balanced);
+            }
+        }
+
+        // The padded length used for blank placement is the offset just
+        // past the last signature, even for an oversized custom schedule.
+        proof fn planned_capacity(
+            occupied: usize, pps: usize, sheets: usize, target: usize, limit: usize,
+            custom: Option<&[usize]>, uniform: bool, balanced: bool, plan: (Vec<usize>, usize),
+        )
+            requires
+                pps > 0, limit > 0, minimal_groups(occupied, pps, sheets),
+                dispatched(sheets, target, limit, custom, uniform, balanced, plan),
+                plan.1 * pps <= usize::MAX,
+            ensures occupied <= offset(plan.0@, pps, plan.0.len() as int) == plan.1 * pps,
+        {
+            schedule_total(sheets, target, limit, custom, uniform, balanced, plan);
+            lemma_mul_inequality(sheets as int, plan.1 as int, pps as int);
+        }
+
         // With the minimum sheet count as the target, one signature suffices.
         proof fn one_booklet(
             pages: usize, pps: usize, sheets: usize, sizes: Seq<usize>, balanced: bool,

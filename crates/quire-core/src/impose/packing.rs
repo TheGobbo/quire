@@ -16,6 +16,50 @@ pub(super) const fn groups_needed(items: usize, capacity: usize) -> usize {
     }
 }
 
+/// Explicit schedules take precedence. A short one continues at its last
+/// gathering size, without rebalancing the custom entries.
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    requires
+        sheets > 0, limit > 0, sheets + limit - 1 <= usize::MAX,
+        custom.is_some() ==> prefixes_fit(custom.unwrap()@, limit),
+    ensures dispatched(sheets, target, limit, custom, uniform, balanced, result),
+))]
+pub(super) fn signature_schedule(
+    sheets: usize,
+    target: usize,
+    limit: usize,
+    custom: Option<&[usize]>,
+    uniform: bool,
+    balanced: bool,
+) -> (Vec<usize>, usize) {
+    let capacity = target.clamp(1, limit);
+    match custom {
+        Some(entries) if !entries.is_empty() => {
+            let mut sizes = Vec::with_capacity(entries.len());
+            let mut covered = 0;
+            #[cfg_attr(verus_keep_ghost, verus_spec(iter =>
+                invariant measured(entries@, limit, iter.index@, sizes@, covered),
+            ))]
+            for &entry in entries {
+                let size = entry.clamp(1, limit);
+                sizes.push(size);
+                covered += size;
+            }
+            if covered < sheets {
+                let tail = *sizes.last().unwrap_or(&capacity);
+                append_signatures(&mut sizes, sheets - covered, tail, false);
+            }
+            (sizes, covered.max(sheets))
+        }
+        _ if uniform => uniform_signatures(sheets, capacity),
+        _ => {
+            let mut sizes = Vec::new();
+            append_signatures(&mut sizes, sheets, capacity, balanced);
+            (sizes, sheets)
+        }
+    }
+}
+
 /// Uniform signatures deliberately pad the last signature to full capacity.
 #[cfg_attr(verus_keep_ghost, verus_spec(plan =>
     requires sheets > 0, capacity > 0, sheets + capacity - 1 <= usize::MAX,
@@ -24,7 +68,7 @@ pub(super) const fn groups_needed(items: usize, capacity: usize) -> usize {
         forall|i: int| 0 <= i < plan.0.len() ==> #[trigger] plan.0@[i] == capacity,
         plan.1 == plan.0.len() * capacity, sheets <= plan.1 < sheets + capacity,
 ))]
-pub(super) fn uniform_signatures(sheets: usize, capacity: usize) -> (Vec<usize>, usize) {
+fn uniform_signatures(sheets: usize, capacity: usize) -> (Vec<usize>, usize) {
     let count = groups_needed(sheets, capacity);
     (vec![capacity; count], count * capacity)
 }
@@ -34,12 +78,7 @@ pub(super) fn uniform_signatures(sheets: usize, capacity: usize) -> (Vec<usize>,
     requires sheets > 0, capacity > 0,
     ensures schedule(old(sizes)@, final(sizes)@, sheets, capacity, balanced),
 ))]
-pub(super) fn append_signatures(
-    sizes: &mut Vec<usize>,
-    sheets: usize,
-    capacity: usize,
-    balanced: bool,
-) {
+fn append_signatures(sizes: &mut Vec<usize>, sheets: usize, capacity: usize, balanced: bool) {
     let groups = groups_needed(sheets, capacity);
     let start = sizes.len();
     sizes.reserve(groups);
