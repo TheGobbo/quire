@@ -3,6 +3,7 @@ mod changes;
 #[cfg(test)]
 mod edit_capacity;
 pub mod editing;
+mod font_library;
 mod image_specs;
 pub mod import_export;
 pub mod layout_ops;
@@ -1030,7 +1031,7 @@ impl QuireSession {
     /// tier/rank boundary so a static face and a variable face inside the SAME tier (whether
     /// single-face or inside a `.ttc`) never shadow each other, while higher tiers strictly shadow
     /// lower tiers even against variable fonts with different default weights.
-    fn rebuild_fonts(&mut self) {
+    fn resolved_fonts(&self) -> FontRegistry {
         let mut fonts = FontRegistry::new();
         let mut committed = FontShadowState::default();
         let mut seen_bytes: Vec<&[u8]> = Vec::new();
@@ -1089,7 +1090,11 @@ impl QuireSession {
             &mut system_stage,
             &self.quarantined_font_digests,
         );
-        self.fonts = fonts;
+        fonts
+    }
+
+    fn rebuild_fonts(&mut self) {
+        self.fonts = self.resolved_fonts();
         self.font_rev = self.font_rev.wrapping_add(1);
         if let Ok(mut guard) = self.font_refs_cache.lock() {
             *guard = None;
@@ -1190,66 +1195,54 @@ impl QuireSession {
         self.rebuild_fonts();
     }
 
+    fn user_font_entry(&self, name: &str, bytes: Vec<u8>) -> Option<UserFontEntry> {
+        crate::typeset::validate_font_for_typst(&bytes).ok()?;
+        let mime = font_mime_for_name(name).to_owned();
+        if let Some(existing) = self.user_fonts.values().find(|e| e.bytes == bytes) {
+            return Some(UserFontEntry {
+                mime,
+                digest: existing.digest.clone(),
+                face_count: existing.face_count,
+                families_lower: existing.families_lower.clone(),
+                parsed: existing.parsed.clone(),
+                bytes,
+            });
+        }
+        let mut parsed = FontRegistry::new();
+        let (face_count, families_lower) = parsed.add_font_bytes_with_families(bytes.clone());
+        (face_count > 0).then(|| UserFontEntry {
+            mime,
+            digest: font_bytes_digest(&bytes),
+            face_count,
+            families_lower,
+            parsed,
+            bytes,
+        })
+    }
+
     /// Registers a user-supplied font file (`.ttf`/`.otf`/`.ttc`). When exporting a `.quire`
     /// archive, any user font whose family is referenced by a volume's typography is embedded
     /// automatically so the archive stays self-contained across Native and Browser WASM.
     pub fn add_user_font_bytes(&mut self, name: impl Into<String>, bytes: Vec<u8>) -> usize {
-        if crate::typeset::validate_font_for_typst(&bytes).is_err() {
-            return 0;
-        }
         let name = name.into();
         if let Some(existing) = self.user_fonts.get(&name)
             && existing.bytes == bytes
         {
             return existing.face_count;
         }
-        // Deduplicate identical font payloads across filenames so duplicate files on disk
-        // never register redundant faces into Typst's `FontBook`.
-        if let Some(existing) = self.user_fonts.values().find(|e| e.bytes == bytes) {
-            // An alias can change which filename wins for the same face.
-            self.edit_capacity.take();
-            let digest = existing.digest.clone();
-            let face_count = existing.face_count;
-            let families_lower = existing.families_lower.clone();
-            let parsed = existing.parsed.clone();
-            let mime = font_mime_for_name(&name).to_string();
-            self.user_fonts.insert(
-                name,
-                UserFontEntry {
-                    mime,
-                    digest,
-                    face_count,
-                    families_lower,
-                    parsed,
-                    bytes,
-                },
-            );
-            return face_count;
-        }
-        let mut parsed = FontRegistry::new();
-        let (added, families_lower) = parsed.add_font_bytes_with_families(bytes.clone());
-        if added > 0 {
-            self.invalidate_rendering();
-            let mime = font_mime_for_name(&name).to_string();
-            let digest = font_bytes_digest(&bytes);
-            self.user_fonts.insert(
-                name,
-                UserFontEntry {
-                    mime,
-                    digest,
-                    face_count: added,
-                    families_lower,
-                    parsed,
-                    bytes,
-                },
-            );
-            self.rebuild_fonts();
-            self.traces.record_ok(
-                "add_user_font_bytes",
-                None,
-                format!("registered {added} user font face(s)"),
-            );
-        }
+        let Some(entry) = self.user_font_entry(&name, bytes) else {
+            return 0;
+        };
+        let added = entry.face_count;
+        // An alias can change both the first file in the registry and its archived name.
+        self.invalidate_rendering();
+        self.user_fonts.insert(name, entry);
+        self.rebuild_fonts();
+        self.traces.record_ok(
+            "add_user_font_bytes",
+            None,
+            format!("registered {added} user font face(s)"),
+        );
         added
     }
 

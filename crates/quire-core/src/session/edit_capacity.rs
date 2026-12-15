@@ -347,6 +347,94 @@ fn embedded_fallback_project() -> (Project, AssetStore) {
 }
 
 #[test]
+fn font_uploads_check_the_whole_candidate_without_changing_the_book_or_history() {
+    let read = |face| {
+        std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join(format!("../../web/public/fonts/LiberationSerif-{face}.ttf")),
+        )
+        .unwrap()
+    };
+    let regular = read("Regular");
+    let bold = read("Bold");
+    let project = illustrated_project();
+    let mut s = session(&project);
+    s.update_node(NodeId(1), Some("A".into()), None, None)
+        .unwrap();
+    s.undo().unwrap();
+    let mut with_font = session(&project);
+    with_font.add_user_font_bytes("z.ttf", regular.clone());
+    let growth = (manifest_size(&mut with_font) - manifest_size(&mut s)) as usize;
+    fill_manifest(&mut s);
+    let padding = s
+        .project_mut()
+        .unwrap()
+        .work_mut()
+        .unwrap()
+        .import_warnings
+        .last_mut()
+        .unwrap();
+    padding.truncate(padding.len() - growth);
+    let version = s.state_version();
+    let first = ("z.ttf", regular.as_slice());
+    let second = ("b.ttf", bold.as_slice());
+    for file in [first, second] {
+        s.check_font_upload_capacity(&[], [file]).unwrap();
+    }
+    for batch in [[first, second], [second, first]] {
+        let err = s.check_font_upload_capacity(&[], batch).unwrap_err();
+        assert_eq!(err.reason(), Some(ErrorReason::ArchiveSizeLimit));
+    }
+    assert!(s.user_fonts.is_empty());
+    assert_eq!(s.state_version(), version);
+    assert_eq!((s.undo_depth(), s.redo_depth()), (0, 1));
+
+    assert_eq!(s.add_user_font_bytes("z.ttf", regular.clone()), 1);
+    let version = s.state_version();
+    let key = s.archive_font_key();
+    let rev = s.font_rev;
+    // The alias that sorts first supplies the stored name, even for identical bytes.
+    let err = s
+        .check_font_upload_capacity(&[], [("a-long.ttf", regular.as_slice())])
+        .unwrap_err();
+    assert_eq!(err.reason(), Some(ErrorReason::ArchiveSizeLimit));
+    s.check_font_upload_capacity(&[], [("zz-long.ttf", regular.as_slice())])
+        .unwrap();
+    s.check_font_upload_capacity(&["z.ttf".into()], [("Z.ttf", bold.as_slice())])
+        .unwrap();
+    s.check_font_upload_capacity(&[], [("unused.ttf", alternate_font_bytes().as_slice())])
+        .unwrap();
+    assert_eq!(s.archive_font_key(), key);
+    assert_eq!(s.user_fonts.len(), 1);
+    assert_eq!(s.state_version(), version);
+    assert_eq!(s.font_rev, rev);
+    assert_eq!((s.undo_depth(), s.redo_depth()), (0, 1));
+    assert_eq!(manifest_size(&mut s), MAX_ARCHIVE_ENTRY_BYTES as i64);
+    s.redo().unwrap();
+    s.undo().unwrap();
+
+    // Removing the first alias or re-enabling a required face is also a library change.
+    s.add_user_font_bytes("zz-long.ttf", regular.clone());
+    let digest = font_bytes_digest(&bold);
+    s.set_quarantined_font_digests(HashSet::from([digest.clone()]));
+    let version = s.state_version();
+    let key = s.archive_font_key();
+    let err = s
+        .check_font_library_change(&["z.ttf".into()], [], &[font_bytes_digest(&regular)], &[])
+        .unwrap_err();
+    assert_eq!(err.reason(), Some(ErrorReason::ArchiveSizeLimit));
+    s.check_font_upload_capacity(&[], [second]).unwrap();
+    let err = s
+        .check_font_library_change(&[], [second], &[], std::slice::from_ref(&digest))
+        .unwrap_err();
+    assert_eq!(err.reason(), Some(ErrorReason::ArchiveSizeLimit));
+    assert!(s.is_font_quarantined(&digest));
+    assert_eq!(s.state_version(), version);
+    assert_eq!(s.archive_font_key(), key);
+    assert_eq!(manifest_size(&mut s), MAX_ARCHIVE_ENTRY_BYTES as i64);
+}
+
+#[test]
 fn fallback_font_bytes_use_the_total_budget_without_forcing_a_preview_snapshot() {
     let (project, fonts) = embedded_fallback_project();
     let mut s = QuireSession::new();
