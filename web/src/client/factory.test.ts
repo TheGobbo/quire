@@ -177,7 +177,7 @@ describe('createQuireClient runtime probe', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
     try {
-      stubBrowserWindow({ protocol: 'https:', hostname: 'quire.magician.party' });
+      stubBrowserWindow({ protocol: 'https:', hostname: 'bookbinder.party' });
       const onModeDetected = vi.fn();
       const client = await createQuireClient(undefined, onModeDetected);
       expect(client.info.mode).toBe('browser_wasm');
@@ -195,7 +195,7 @@ describe('createQuireClient runtime probe', () => {
       fetchMock.mockClear();
       stubBrowserWindow({
         protocol: 'https:',
-        hostname: 'quire.magician.party',
+        hostname: 'bookbinder.party',
         search: '?runtime=local_native',
       });
       await createQuireClient();
@@ -206,7 +206,7 @@ describe('createQuireClient runtime probe', () => {
   });
 
   it('prewarms client boot once, replays mode and in-flight progress to late listeners, and retries fresh', async () => {
-    stubBrowserWindow({ protocol: 'https:', hostname: 'quire.magician.party' });
+    stubBrowserWindow({ protocol: 'https:', hostname: 'bookbinder.party' });
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
     let resolveInit!: () => void;

@@ -16,7 +16,7 @@ Guided by the [No AI Slop Manifesto](https://www.slopmanifesto.com/):
 ┌──────────────────────────────────────────────────────────────────────┐
 │  Layer 3: Presentation & Adapters (Thin Clients)                     │
 │  ├── Web UI (Ribbon + Spread Canvas, React + Zustand + @ui-sdk Q*)   │
-│  │     • Hosted on quire.magician.party (calls Rust WASM Worker)     │
+│  │     • Hosted on bookbinder.party (calls Rust WASM Worker)         │
 │  │     • Embedded inside `quire` binary (calls local Rust HTTP API)  │
 │  └── CLI & MCP Adapter (stdio `quire mcp` + Streamable HTTP `/mcp`)  │
 ├──────────────────────────────────────────────────────────────────────┤
@@ -40,12 +40,12 @@ Guided by the [No AI Slop Manifesto](https://www.slopmanifesto.com/):
 
 ### Runtime Parity & Distribution
 One Rust core compiles to two targets with identical behavior:
-1. **Browser WASM (`wasm32-unknown-unknown`) on `quire.magician.party`:** Zero install, offline PWA, zero backend compute. Includes full in-memory Undo/Redo, portable `.quire` archive export/import, and best-effort IndexedDB draft recovery, while clearly denoting *Browser Mode* in Settings and recommending the Local Native download for permanent multi-book storage, massive works, persistent asset libraries, and Local MCP.
+1. **Browser WASM (`wasm32-unknown-unknown`) on `bookbinder.party`:** Zero install, offline PWA, zero backend compute. Includes full in-memory Undo/Redo, portable `.quire` archive export/import, and best-effort IndexedDB draft recovery, while clearly denoting *Browser Mode* in Settings and recommending the Local Native download for permanent multi-book storage, massive works, persistent asset libraries, and Local MCP.
 2. **Local Native Binary (`quire` for Linux / macOS / Windows):** Single executable embedding the static frontend + native Rust core + local web server (`http://127.0.0.1:<port>`) + **Local MCP server** (`http://127.0.0.1:<port>/mcp` and `quire mcp` stdio). Handles 3,000+ chapter books at native memory/speed, persists work in a `.quire`-backed **Local Bookshelf** with checkpoint history, saves reusable fonts/initials/ornaments/custom page artwork locally, and exposes copyable MCP snippets in Settings.
 
 ### Download, Updates & Date Versioning
 - **Versioning:** ISO CalVer **`YYYY.MM.DD`** (e.g., `2026.11.25`, with `.2` only for same-day hotfixes). The root `Cargo.toml` `[workspace.package]` version is the single source; it strips leading zeros where Cargo requires it, while user-facing tags and `/release.json` use `YYYY.MM.DD`. `web/package.json` has no `version` field.
-- **Download & Check for Updates:** Static `/download` view links to GitHub Release binaries + checksums. An explicit, user-triggered **Check for Updates** button fetches a static `/release.json` from `quire.magician.party` (no silent phone-home) and compares `YYYY.MM.DD` strings.
+- **Download & Check for Updates:** Static `/download` view links to GitHub Release binaries + checksums. An explicit, user-triggered **Check for Updates** button fetches a static `/release.json` from `bookbinder.party` (no silent phone-home) and compares `YYYY.MM.DD` strings.
 
 ## 3. Core Domain Model (The Secret Sauce)
 

@@ -1,4 +1,4 @@
 User-agent: *
 Allow: /
 
-Sitemap: https://quire.magician.party/sitemap.xml
+Sitemap: https://bookbinder.party/sitemap.xml

@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { readWorkspaceMeta } from '../scripts/workspace-meta.mjs';
 import { expect, type Page, test } from './test';
 import { buildSampleEpub } from './fixtures';
 import {
@@ -16,7 +17,7 @@ import {
  * Every test pins the browser locale, because Playwright otherwise uses the system one.
  */
 
-const SITE = 'https://quire.magician.party';
+const { homepage: SITE } = readWorkspaceMeta();
 const STORAGE_KEY = 'quire.locale';
 
 type Catalog = Record<string, string>;
