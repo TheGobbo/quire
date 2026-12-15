@@ -222,6 +222,20 @@ describe('warning surfaces', () => {
     }
   });
 
+  it('lists missing streams ahead of recovered streams even on the same source page', () => {
+    const recovered: StructuredWarning[] = Array.from({ length: 8 }, (_, i) => ({
+      code: 'source_pdf_damaged', page: i + 1, message: 'Recovered', informational: false,
+      detail: { kind: 'source_pdf_recovered_streams', page: i + 1, count: 2 },
+    }));
+    const missing: StructuredWarning = {
+      code: 'source_pdf_damaged', page: 8, message: 'Missing', informational: false,
+      detail: { kind: 'source_pdf_undecodable_streams', page: 8, count: 1 },
+    };
+    const imposedOutput = { warnings: [], structured_warnings: [...recovered, missing] };
+    const warnings = exportPreflightEngineWarnings('imposed', { imposedOutput }, defaultTranslator);
+    expect(warnings).toEqual([missing, ...recovered]);
+  });
+
   it('keeps all damaged source pages in the Inspector but checks only the rendered pages before download', () => {
     const pageWarning = (page: number): StructuredWarning => ({
       code: 'source_pdf_damaged', page, message: 'Source damage', informational: false,

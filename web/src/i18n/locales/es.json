@@ -1865,6 +1865,7 @@
   "warn.sourcePdfFormAppearance.other": "En la página {page}, {count} campos podrían imprimirse vacíos o con valores anteriores. Revisa y aplana el formulario en el PDF original y vuelve a abrirlo.",
   "warn.sourcePdfUnflattenedAnnotations.one": "Falta {count} anotación imprimible en la página {page}. Aplana las anotaciones del PDF original e inténtalo de nuevo.",
   "warn.sourcePdfUnflattenedAnnotations.other": "Faltan {count} anotaciones imprimibles en la página {page}. Aplana las anotaciones del PDF original e inténtalo de nuevo.",
+  "warn.sourcePdfRecoveredStreams": "Quire recuperó contenido de la página {page} del PDF de origen pese a un error en la suma de comprobación. Revisa la página antes de imprimir.",
   "warn.sourcePdfUndecodableStreams.one": "Quire no pudo decodificar {count} flujo de contenido de la página {page} del PDF de origen. La hoja podría estar incompleta. Vuelve a exportar e importar el PDF.",
   "warn.sourcePdfUndecodableStreams.other": "Quire no pudo decodificar {count} flujos de contenido de la página {page} del PDF de origen. La hoja podría estar incompleta. Vuelve a exportar e importar el PDF.",
   "warn.mixedPageSizes": "El PDF de origen contiene tamaños de página mixtos ({minW}-{maxW} × {minH}-{maxH} mm); cada página se colocará por separado en su celda.",

@@ -89,6 +89,8 @@ pub(crate) const PAGE_TREE_DEPTH: usize = 256;
 pub(crate) const PDF_RENUMBER_AT_ID: u32 = 1_000_000;
 
 /// Total decoded bytes when joining a PDF page's content streams into one form.
+/// Each filter must fit the remaining budget. Charge completed streams at their
+/// final size and failed streams at the largest decoded output observed before failure.
 ///
 /// Calibration: the same corpus peaked at 26,568 decoded bytes per page (single streams).
 /// 16 MiB leaves over 600x headroom for multi-stream pages while bounding expansion on WASM.

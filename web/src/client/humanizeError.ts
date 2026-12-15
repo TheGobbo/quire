@@ -789,6 +789,8 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
         page: String(detail.page),
         count: fi(detail.count),
       });
+    case 'source_pdf_recovered_streams':
+      return t('warn.sourcePdfRecoveredStreams', { page: String(detail.page) });
     case 'source_pdf_undecodable_streams':
       return tp('warn.sourcePdfUndecodableStreams', detail.count, {
         page: String(detail.page),
