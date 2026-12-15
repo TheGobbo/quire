@@ -138,6 +138,46 @@ describe('LocalHttpQuireClient', () => {
     }
   });
 
+  it('only acknowledges shutdown on an explicit positive response and never retries it', async () => {
+    const client = makeClient();
+    const invalid = [
+      new Response(null, { status: 204 }), new Response('{'), jsonResponse({}),
+      ...[null, false, 1, 'true'].map((shutting_down) => jsonResponse({ shutting_down })),
+    ];
+    const send = vi.fn();
+    for (const reply of invalid) send.mockResolvedValueOnce(reply);
+    send.mockResolvedValueOnce(jsonResponse({ shutting_down: true }));
+    vi.stubGlobal('fetch', send);
+    try {
+      for (let i = 0; i < invalid.length; i++) {
+        await expect(client.shutdownServer()).rejects.toMatchObject({ code: 'invalid_response' });
+      }
+      await expect(client.shutdownServer()).resolves.toBeUndefined();
+      expect(send).toHaveBeenCalledTimes(invalid.length + 1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('returns control after a stalled shutdown without repeating the request', async () => {
+    vi.useFakeTimers();
+    const send = vi.fn((_url: string, { signal }: RequestInit) =>
+      new Promise<Response>((_, reject) => signal?.addEventListener('abort', () => reject(signal.reason))),
+    );
+    vi.stubGlobal('fetch', send);
+    try {
+      const reply = makeClient().shutdownServer();
+      const failed = expect(reply).rejects.toMatchObject({ code: 'network_error' });
+      expect(vi.getTimerCount()).toBeGreaterThan(0);
+      await vi.runAllTimersAsync();
+      await failed;
+      expect(send).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
   it('a missing upload handle stops before the tool call', async () => {
     const client = makeClient();
     const fetchMock = vi.fn()

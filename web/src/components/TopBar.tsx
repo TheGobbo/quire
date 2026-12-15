@@ -373,22 +373,27 @@ export function TopBarEnd({
   /** Controls placed before Search in the same group, e.g. the tutorial toggle. */
   leading?: ReactNode;
 }) {
-  const { t } = useI18n();
+  const { t, tp } = useI18n();
   const { resolved, toggle } = useTheme();
   const {
     canShutdown,
+    openingProject,
+    textDraftCount,
     setSettingsOpen,
     setCommandPaletteOpen,
     shutdownLocalServer,
     busyLabel,
   } = useStudioShallow((s) => ({
     canShutdown: s.runtime?.capabilities.canShutdown ?? false,
+    openingProject: s.openingProject,
+    textDraftCount: Object.keys(s.textDrafts).length,
     setSettingsOpen: s.setSettingsOpen,
     setCommandPaletteOpen: s.setCommandPaletteOpen,
     shutdownLocalServer: s.shutdownLocalServer,
     busyLabel: s.busyLabel,
   }));
-  const [quitOpen, setQuitOpen] = useState(false);
+  const [quit, setQuit] = useState<'closed' | 'confirm' | 'pending'>('closed');
+  const quitting = quit === 'pending';
 
   return (
     <>
@@ -436,7 +441,8 @@ export function TopBarEnd({
               title={t('topbar.quitNative')}
               testId="btn-quit-native"
               agentConfirm={t('topbar.quitConfirmAgent')}
-              onClick={() => setQuitOpen(true)}
+              disabled={openingProject}
+              onClick={() => setQuit('confirm')}
             >
               {t('topbar.quit')}
             </QButton>
@@ -451,7 +457,8 @@ export function TopBarEnd({
             title={t('topbar.quitNative')}
             testId="btn-quit-native"
             agentConfirm={t('topbar.quitConfirmAgent')}
-            onClick={() => setQuitOpen(true)}
+            disabled={openingProject}
+            onClick={() => setQuit('confirm')}
           />
         )}
       </div>
@@ -467,31 +474,42 @@ export function TopBarEnd({
       )}
 
       <QDialog
-        open={quitOpen}
-        onOpenChange={setQuitOpen}
+        open={quit !== 'closed'}
+        onOpenChange={(open) => {
+          if (!open) setQuit('closed');
+        }}
         title={t('topbar.quitConfirmTitle')}
         testId="quit-confirm-dialog"
         confirm
-        footer={
+        dismissDisabled={quitting}
+        footer={({ requestClose }) => (
           <>
-            <QButton variant="secondary" onClick={() => setQuitOpen(false)}>
+            <QButton variant="secondary" dialogDismiss disabled={quitting} onClick={requestClose}>
               {t('common.cancel')}
             </QButton>
             <QButton
               variant="danger"
               testId="confirm-quit-native"
               agentConfirm={t('topbar.quitConfirmAgent')}
+              busy={quitting}
+              reserveBusyWidth
+              disabled={openingProject}
               onClick={async () => {
-                setQuitOpen(false);
-                await shutdownLocalServer();
+                setQuit('pending');
+                setQuit(await shutdownLocalServer() ? 'closed' : 'confirm');
               }}
             >
               {t('topbar.quitNative')}
             </QButton>
           </>
-        }
+        )}
       >
         <p className={styles.preflightLead}>{t('topbar.quitConfirmBody')}</p>
+        {textDraftCount > 0 && (
+          <p role="note" className={`${styles.optHint} ${styles.optHintWarn}`}>
+            {tp('topbar.quitDrafts', textDraftCount)}
+          </p>
+        )}
       </QDialog>
     </>
   );
