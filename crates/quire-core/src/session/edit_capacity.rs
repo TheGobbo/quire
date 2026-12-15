@@ -305,12 +305,16 @@ fn rejected_edits_and_history_transitions_preserve_version_contents_ids_and_both
     );
 }
 
-pub(super) fn alternate_font_bytes() -> Vec<u8> {
-    let mut font = std::fs::read(
+fn bundled_font_bytes(face: &str) -> Vec<u8> {
+    std::fs::read(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../web/public/fonts/LiberationSerif-Regular.ttf"),
+            .join(format!("../../web/public/fonts/LiberationSerif-{face}.ttf")),
     )
-    .unwrap();
+    .unwrap()
+}
+
+pub(super) fn alternate_font_bytes() -> Vec<u8> {
+    let mut font = bundled_font_bytes("Regular");
     // A second family without depending on host fonts.
     for key in [
         b"Liberation Serif".to_vec(),
@@ -348,15 +352,8 @@ fn embedded_fallback_project() -> (Project, AssetStore) {
 
 #[test]
 fn font_uploads_check_the_whole_candidate_without_changing_the_book_or_history() {
-    let read = |face| {
-        std::fs::read(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join(format!("../../web/public/fonts/LiberationSerif-{face}.ttf")),
-        )
-        .unwrap()
-    };
-    let regular = read("Regular");
-    let bold = read("Bold");
+    let regular = bundled_font_bytes("Regular");
+    let bold = bundled_font_bytes("Bold");
     let project = illustrated_project();
     let mut s = session(&project);
     s.update_node(NodeId(1), Some("A".into()), None, None)
@@ -877,9 +874,45 @@ fn replacement_diagnostics_keep_staged_order_and_measure_fresh_bytes_in_the_prin
     }
 }
 
+fn check_saved_fonts(session: &mut QuireSession, expected: &[(String, String)]) {
+    assert_eq!(session.archive_font_key(), expected);
+    let archive = session.export_project_archive().unwrap();
+    let mut fresh = QuireSession::new();
+    fresh.load_project_archive(&archive).unwrap();
+    assert_eq!(fresh.archive_fonts.len(), expected.len());
+    assert_eq!(fresh.archive_font_key(), expected);
+}
+
+#[test]
+fn a_retained_font_travels_as_a_fallback_until_the_default_can_render_the_book() {
+    let mut project = illustrated_project();
+    let default_family = project.volumes[0].layout.font_family.clone();
+    project.volumes[0].layout.font_family = "Xiberation Serif".into();
+    let mut s = session(&project);
+    let bytes = alternate_font_bytes();
+    let digest = font_bytes_digest(&bytes);
+    let name = "Retained.ttf";
+    assert!(s.add_user_font_bytes(name, bytes) > 0);
+    let removal = s.prepare_font_removal(&[name.into()], None, None).unwrap();
+    s.apply_font_removal(removal);
+    s.set_typography(
+        1,
+        TypographyPatch {
+            font_family: Some(default_family),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    check_saved_fonts(&mut s, &[(name.into(), digest)]);
+    assert!(s.add_font_bytes(bundled_font_bytes("Regular")) > 0);
+    check_saved_fonts(&mut s, &[]);
+}
+
 #[test]
 fn removing_a_library_face_preserves_live_and_historical_typography_until_project_replacement() {
     let project = illustrated_project();
+    let default_family = &project.volumes[0].layout.font_family;
+    let bundled = bundled_font_bytes("Regular");
     let bytes = alternate_font_bytes();
     let name = "Legacy.ttf";
     let digest = font_bytes_digest(&bytes);
@@ -895,14 +928,17 @@ fn removing_a_library_face_preserves_live_and_historical_typography_until_projec
             )
             .unwrap();
     };
+    let selected = [(name.to_string(), digest)];
     for position in ["live", "undo", "redo", "unused"] {
         let mut s = session(&project);
+        assert!(s.add_font_bytes(bundled.clone()) > 0);
+        let baseline = s.font_families();
         assert!(s.add_user_font_bytes(name, bytes.clone()) > 0);
         if position != "unused" {
             choose(&mut s, family);
         }
         match position {
-            "undo" => choose(&mut s, "Other"),
+            "undo" => choose(&mut s, default_family),
             "redo" => {
                 s.undo().unwrap();
             }
@@ -922,13 +958,13 @@ fn removing_a_library_face_preserves_live_and_historical_typography_until_projec
         assert_eq!(s.archive_font_key(), key);
         assert_eq!((s.undo_depth(), s.redo_depth()), depth);
         assert_eq!(s.archive_fonts.is_empty(), position == "unused");
+        if position == "live" {
+            check_saved_fonts(&mut s, &selected);
+            choose(&mut s, default_family);
+        }
+        check_saved_fonts(&mut s, &[]);
         match position {
-            "live" => {
-                choose(&mut s, "Other");
-                assert!(s.archive_font_key().is_empty());
-                s.undo().unwrap();
-            }
-            "undo" => {
+            "live" | "undo" => {
                 s.undo().unwrap();
             }
             "redo" => {
@@ -936,14 +972,10 @@ fn removing_a_library_face_preserves_live_and_historical_typography_until_projec
             }
             _ => continue,
         }
-        let expected = vec![(name.to_string(), digest.clone())];
-        assert_eq!(s.archive_font_key(), expected);
-        let archive = s.export_project_archive().unwrap();
-        let mut fresh = QuireSession::new();
-        fresh.load_project_archive(&archive).unwrap();
-        assert_eq!(fresh.archive_font_key(), expected);
+        assert_eq!(s.get_volume_settings(1).unwrap().layout.font_family, family);
+        check_saved_fonts(&mut s, &selected);
         s.replace_project(project.clone(), AssetStore::default());
-        assert!(s.font_families().is_empty());
+        assert_eq!(s.font_families(), baseline);
     }
 }
 
