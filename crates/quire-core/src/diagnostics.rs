@@ -404,7 +404,7 @@ pub fn analyze_document(
             _ => {}
         }
     }
-    let page_summaries = summarize_pages(document, &book.layout, &mut structured_warnings);
+    let page_summaries = summarize_pages(document, &book.layout, 0, &mut structured_warnings);
 
     let blank_verso_pages: Vec<usize> = page_summaries
         .iter()
@@ -631,7 +631,13 @@ pub fn analyze_document(
             );
         }
     }
-    detect_line_overflows_from_summaries(&page_summaries, &book.layout, &mut structured_warnings);
+    detect_line_overflows_from_summaries(
+        &page_summaries,
+        &book.layout,
+        0..total_pages,
+        0,
+        &mut structured_warnings,
+    );
     crate::impose::locate_text_warnings(
         &mut structured_warnings,
         imposition,
@@ -815,8 +821,14 @@ impl PrintedFonts {
 fn summarize_pages(
     document: &PagedDocument,
     layout: &LayoutSpec,
+    page_base: usize,
     warnings: &mut Vec<StructuredWarning>,
 ) -> Vec<PageFrameSummary> {
+    let clipped_pages: BTreeSet<_> = warnings
+        .iter()
+        .filter(|w| w.code == WarningCode::TextOutsideTrim)
+        .filter_map(|w| w.page)
+        .collect();
     let min_y = layout.margin_top_mm * MM_TO_PT - 1.5;
     let max_y = (layout.trim_height_mm - layout.margin_bottom_mm) * MM_TO_PT + 3.0;
     let mut fonts = PrintedFonts::default();
@@ -825,8 +837,11 @@ fn summarize_pages(
         .iter()
         .enumerate()
         .map(|(i, page)| {
-            extract_page_summary(&page.frame, min_y, max_y, &mut |run| {
-                fonts.observe(layout, i + 1, run)
+            let clipped = clipped_pages.contains(&page_base.saturating_add(i + 1));
+            extract_page_summary(&page.frame, min_y, max_y, &mut |run, local| {
+                fonts.observe(layout, i + 1, run);
+                clipped
+                    && crate::typeset::run_crosses_trim(run, local, page.frame.size().to_point())
             })
         })
         .collect();
@@ -844,15 +859,19 @@ fn summarize_pages(
 pub(crate) fn detect_preview_warnings(
     document: &PagedDocument,
     layout: &LayoutSpec,
+    window: std::ops::Range<usize>,
+    page_base: usize,
     warnings: &mut Vec<StructuredWarning>,
 ) {
-    let summaries = summarize_pages(document, layout, warnings);
-    detect_line_overflows_from_summaries(&summaries, layout, warnings);
+    let summaries = summarize_pages(document, layout, page_base, warnings);
+    detect_line_overflows_from_summaries(&summaries, layout, window, page_base, warnings);
 }
 
 fn detect_line_overflows_from_summaries(
     summaries: &[PageFrameSummary],
     layout: &LayoutSpec,
+    window: std::ops::Range<usize>,
+    page_base: usize,
     warnings: &mut Vec<StructuredWarning>,
 ) {
     let trim_w_pt = layout.trim_width_mm * MM_TO_PT;
@@ -860,44 +879,37 @@ fn detect_line_overflows_from_summaries(
     let mut reported = 0usize;
     let mut suppressed = 0usize;
 
-    for (idx, summary) in summaries.iter().enumerate() {
-        let page_num = idx + 1;
-        let (left_margin_pt, right_margin_pt) = page_horizontal_margins_pt(page_num, layout);
-        let allowed_min_x = left_margin_pt - 6.0;
-        let allowed_max_x = trim_w_pt - right_margin_pt + 6.0;
+    for (idx, summary) in summaries
+        .iter()
+        .enumerate()
+        .take(window.end)
+        .skip(window.start)
+    {
+        let (left, right_margin) = page_horizontal_margins_pt(idx + 1, layout);
+        let right = trim_w_pt - right_margin;
         for line in &summary.body_lines {
-            if line.max_x > allowed_max_x {
-                if reported < MAX_REPORTED {
-                    let over_mm = (line.max_x - (trim_w_pt - right_margin_pt)) / MM_TO_PT;
-                    warnings.push(StructuredWarning::line_overflow(
-                        page_num,
-                        over_mm,
-                        line.max_x > trim_w_pt,
-                        OverflowSide::Right,
-                        truncate_snippet(&line.text, 48),
-                    ));
-                    reported += 1;
-                } else {
-                    suppressed += 1;
-                }
-                break;
+            // Advances measure the text block. Only glyph ink can establish
+            // trim loss, which already has its own print-blocking warning.
+            let (side, excess) = if !line.right_clipped && line.max_x > right + 6.0 {
+                (OverflowSide::Right, line.max_x - right)
+            } else if !line.left_clipped && line.min_x < left - 6.0 {
+                (OverflowSide::Left, left - line.min_x)
+            } else {
+                continue;
+            };
+            if reported < MAX_REPORTED {
+                warnings.push(StructuredWarning::line_overflow(
+                    page_base.saturating_add(idx + 1),
+                    excess / MM_TO_PT,
+                    false,
+                    side,
+                    truncate_snippet(&line.text, 48),
+                ));
+                reported += 1;
+            } else {
+                suppressed += 1;
             }
-            if line.min_x < allowed_min_x {
-                if reported < MAX_REPORTED {
-                    let over_mm = (left_margin_pt - line.min_x) / MM_TO_PT;
-                    warnings.push(StructuredWarning::line_overflow(
-                        page_num,
-                        over_mm,
-                        line.min_x < 0.0,
-                        OverflowSide::Left,
-                        truncate_snippet(&line.text, 48),
-                    ));
-                    reported += 1;
-                } else {
-                    suppressed += 1;
-                }
-                break;
-            }
+            break;
         }
     }
     if suppressed > 0 {
@@ -935,6 +947,8 @@ struct LineBox {
     y: f64,
     min_x: f64,
     max_x: f64,
+    left_clipped: bool,
+    right_clipped: bool,
     text: String,
 }
 
@@ -1252,26 +1266,49 @@ pub(crate) fn truncate_snippet(s: &str, max_chars: usize) -> String {
     }
 }
 
-fn group_spans_into_lines(mut spans: Vec<(f64, f64, f64, &str)>) -> Vec<LineBox> {
-    spans.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
+struct BodySpan<'a> {
+    y: f64,
+    x0: f64,
+    x1: f64,
+    text: &'a str,
+    clipped: bool,
+}
+
+fn group_spans_into_lines(mut spans: Vec<BodySpan<'_>>) -> Vec<LineBox> {
+    spans.sort_by(|a, b| a.y.total_cmp(&b.y).then_with(|| a.x0.total_cmp(&b.x0)));
 
     let mut lines: Vec<LineBox> = Vec::new();
-    for (y, x0, x1, txt) in spans {
+    for BodySpan {
+        y,
+        x0,
+        x1,
+        text,
+        clipped,
+    } in spans
+    {
         if let Some(prev) = lines.last_mut()
             && (y - prev.y).abs() <= 2.5
         {
-            prev.min_x = prev.min_x.min(x0);
-            prev.max_x = prev.max_x.max(x1);
-            if !prev.text.is_empty() && !prev.text.ends_with(' ') && !txt.starts_with(' ') {
+            if x0 < prev.min_x {
+                prev.min_x = x0;
+                prev.left_clipped = clipped;
+            }
+            if x1 > prev.max_x {
+                prev.max_x = x1;
+                prev.right_clipped = clipped;
+            }
+            if !prev.text.is_empty() && !prev.text.ends_with(' ') && !text.starts_with(' ') {
                 prev.text.push(' ');
             }
-            prev.text.push_str(txt);
+            prev.text.push_str(text);
         } else {
             lines.push(LineBox {
                 y,
                 min_x: x0,
                 max_x: x1,
-                text: txt.to_string(),
+                left_clipped: clipped,
+                right_clipped: clipped,
+                text: text.to_string(),
             });
         }
     }
@@ -1282,9 +1319,9 @@ fn extract_page_summary(
     frame: &Frame,
     min_y_pt: f64,
     max_y_pt: f64,
-    observe: &mut impl FnMut(&typst::text::TextItem),
+    observe: &mut impl FnMut(&typst::text::TextItem, Transform) -> bool,
 ) -> PageFrameSummary {
-    let mut spans: Vec<(f64, f64, f64, &str)> = Vec::new();
+    let mut spans = Vec::new();
     let mut has_any_text = false;
     let mut has_visual = false;
     collect_page_summary_items(
@@ -1335,7 +1372,7 @@ fn measure_page_body_lines(
     min_y_pt: f64,
     max_y_pt: f64,
 ) -> (usize, f64) {
-    let summary = extract_page_summary(frame, min_y_pt, max_y_pt, &mut |_| {});
+    let summary = extract_page_summary(frame, min_y_pt, max_y_pt, &mut |_, _| false);
     measure_lines_in_range(&summary.body_lines, layout, min_y_pt, max_y_pt)
 }
 
@@ -1347,8 +1384,8 @@ fn collect_page_summary_items<'a>(
     max_y_pt: f64,
     has_any_text: &mut bool,
     has_visual: &mut bool,
-    out: &mut Vec<(f64, f64, f64, &'a str)>,
-    observe: &mut impl FnMut(&typst::text::TextItem),
+    out: &mut Vec<BodySpan<'a>>,
+    observe: &mut impl FnMut(&typst::text::TextItem, Transform) -> bool,
 ) {
     for (pos, item) in frame.items() {
         let local = transform.pre_concat(Transform::translate(pos.x, pos.y));
@@ -1374,7 +1411,7 @@ fn collect_page_summary_items<'a>(
                     continue;
                 }
                 *has_any_text = true;
-                observe(text);
+                let clipped = observe(text, local);
                 let y = local.ty.to_pt();
                 if y >= min_y_pt && y <= max_y_pt {
                     let x0 = local.tx.to_pt();
@@ -1383,7 +1420,13 @@ fn collect_page_summary_items<'a>(
                         .iter()
                         .map(|g| g.x_advance.at(text.size).to_pt())
                         .sum();
-                    out.push((y, x0, x0 + width_pt, text.text.as_str()));
+                    out.push(BodySpan {
+                        y,
+                        x0,
+                        x1: x0 + width_pt,
+                        text: text.text.as_str(),
+                        clipped,
+                    });
                 }
             }
             _ => {}

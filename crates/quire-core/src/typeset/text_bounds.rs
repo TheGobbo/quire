@@ -43,6 +43,17 @@ pub(super) fn check_text_bounds(
     }
 }
 
+/// Recheck the margin candidate on a page with known trim loss. Another line
+/// on the same page can still need independent advice about the text block.
+pub(crate) fn run_crosses_trim(run: &TextItem, local: Transform, trim: Point) -> bool {
+    let mut ink = PageInk {
+        trim,
+        ..Default::default()
+    };
+    ink.observe(run, local);
+    ink.outside.is_some()
+}
+
 #[derive(Default)]
 struct PageInk<'a> {
     trim: Point,
