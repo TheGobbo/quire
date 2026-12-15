@@ -321,6 +321,43 @@ async function dragArtworkDown(page: Page, frame: Locator) {
   await page.mouse.up();
 }
 
+test('a drag belongs to the artwork in view even if a peer replaces it before commit', async ({
+  page, context,
+}, info) => {
+  test.skip(info.project.name !== 'local-native', 'Local Native synchronizes shared artwork before each command');
+  const setup = async (tab: Page, title: string, width: number, height: number) => {
+    await openStudio(tab);
+    await importEpubFromWelcome(tab, title + '.epub', buildSampleEpub({ title }), title);
+    await tab.getByTestId('ribbon-tab-edit').click();
+    await tab.getByTestId('ribbon-book-pages').click();
+    await tab.getByTestId('page-design-file-input').setInputFiles({
+      name: 'shared-plate.png', mimeType: 'image/png', buffer: buildSamplePng(width, height),
+    });
+    if (tab !== page) await tab.getByTestId('confirm-page-design-overwrite').click();
+    await expect(tab.getByTestId('book-pages-artwork-frame')).toBeVisible();
+  };
+  await setup(page, 'First', 640, 320);
+  const frame = page.getByTestId('book-pages-artwork-frame');
+  await interceptBookPageRequest(page, 'frame');
+  await dragArtworkDown(page, frame);
+  await page.waitForFunction(() => Boolean((window as HeldPageWrite).releasePageWrite));
+
+  const peer = await context.newPage();
+  await setup(peer, 'Second', 320, 640);
+  await page.evaluate(() => (window as HeldPageWrite).releasePageWrite!());
+  const y = page.getByTestId('page-design-offset-y-input');
+  await expect(y).toBeDisabled();
+  await expect(y).toHaveValue('0');
+  await frame.press('Shift+ArrowRight');
+  await page.getByTestId('book-pages-close').click();
+  await page.getByTestId('ribbon-tab-file').click();
+  const [archive] = await Promise.all([page.waitForEvent('download'), page.getByTestId('ribbon-export-archive').click()]);
+  const files = extractZipEntries(await readDownloadBuffer(archive));
+  const manifest = JSON.parse(files.find((f) => f.name === 'project.json')!.data.toString());
+  expect(manifest.volumes[0].layout.title_page_framing).toMatchObject({ offset_y: 0, offset_x: 0.2 });
+  await peer.close();
+});
+
 test('page artwork uses the printed SVG ratio for fields, frame and drag at every preview scale', async ({ page }) => {
   const id = (name: string) => page.getByTestId(name);
   await openStudio(page);

@@ -5,7 +5,7 @@ import { DEFAULT_PAGE_FRAMING } from '@/features/panels/artworkFraming';
 import { useOptionDrafts } from '@/features/useOptionDrafts';
 import { useI18n } from '@/i18n';
 import { isCompileCurrent } from '@/state/store/helpers';
-import type { FieldRefusal } from '@/state/store/types';
+import type { BookEditGuard, FieldRefusal } from '@/state/store/types';
 import { findNodeSummary } from '@/state/structureTree';
 import {
   type PageDesignTarget,
@@ -102,6 +102,7 @@ export function BookPagesDialog() {
   const {
     structure,
     projectGen,
+    assetVersion,
     activeVolumeId,
     volumeSettings,
     diagnostics,
@@ -119,6 +120,7 @@ export function BookPagesDialog() {
   } = useStudioShallow((s) => ({
     structure: s.structure,
     projectGen: s.projectGen,
+    assetVersion: s.assetVersion,
     activeVolumeId: s.activeVolumeId,
     volumeSettings: s.volumeSettings,
     diagnostics: s.diagnostics,
@@ -154,6 +156,7 @@ export function BookPagesDialog() {
   const framingTimerRef = useRef<number | null>(null);
   const pendingFramingRef = useRef<Partial<PageArtworkFraming>>({});
   const framingRevision = useRef(0);
+  const framingGuard = useRef<BookEditGuard | null>(null);
   const framingSave = useRef<Promise<boolean> | null>(null);
   const textDraftOverrideRef = useRef<Partial<BookPagesTextDrafts> | null>(null);
   const textCommitInFlightRef = useRef<{
@@ -225,8 +228,25 @@ export function BookPagesDialog() {
     setPendingRemove(null);
   }
 
-  // Flush any pending debounced framing patch and clear timer on unmount.
-  useEffect(() => {
+  // Queued gestures on one image advance together, only on an acknowledged edit.
+  const writeFraming = useCallback((target: PageDesignTarget, pending: Partial<PageArtworkFraming>) => {
+    const state = storeApi.getState();
+    const saved = state.volumeSettings;
+    if (state.projectGen !== projectGen || state.assetVersion !== assetVersion ||
+        state.activeVolumeId !== activeVolumeId || saved?.volume_id !== activeVolumeId) return Promise.resolve(false);
+    if (!framingGuard.current || !framingSave.current) {
+      framingGuard.current = {
+        expectedStateVersion: saved.state_version,
+        onApplied(version) { this.expectedStateVersion = version; },
+      };
+    }
+    return state.updateTypography(framingPatchForTarget(saved.layout, target, pending), true, {
+      guard: framingGuard.current,
+    });
+  }, [storeApi, projectGen, activeVolumeId, assetVersion]);
+
+  // A library refresh retires the old draft. Only an ordinary exit may flush it.
+  useLayoutEffect(() => {
     return () => {
       if (framingTimerRef.current !== null) {
         window.clearTimeout(framingTimerRef.current);
@@ -234,14 +254,13 @@ export function BookPagesDialog() {
       }
       const pending = pendingFramingRef.current;
       pendingFramingRef.current = {};
-      const state = storeApi.getState();
-      if (state.projectGen !== projectGen || state.activeVolumeId !== activeVolumeId) return;
-      const saved = state.volumeSettings;
-      if (saved?.volume_id === activeVolumeId && Object.keys(pending).length > 0) {
-        void state.updateTypography(framingPatchForTarget(saved.layout, activeTargetRef.current, pending));
-      }
+      if (Object.keys(pending).length) void writeFraming(activeTargetRef.current, pending);
+      framingRevision.current++;
+      framingSave.current = null;
+      setFramingDraft(null);
+      setFrameBoundHit(null);
     };
-  }, [storeApi, projectGen, activeVolumeId]);
+  }, [writeFraming]);
 
   const bookPages = useMemo<BookPageEntry[]>(
     () => volumeSettings?.book_pages ?? [],
@@ -349,11 +368,10 @@ export function BookPagesDialog() {
     }
     const pending = { ...pendingFramingRef.current, ...patch };
     if (Object.keys(pending).length === 0) return framingSave.current ?? Promise.resolve(true);
-    const latestLayout = currentLayout();
-    if (!latestLayout) return Promise.resolve(false);
+    if (!currentLayout()) return Promise.resolve(false);
     pendingFramingRef.current = {};
     const revision = ++framingRevision.current;
-    const save = updateTypography(framingPatchForTarget(latestLayout, activeTarget, pending)).then((ok) => {
+    const save = writeFraming(activeTarget, pending).then((ok) => {
       if (framingSave.current === save) framingSave.current = null;
       if (revision !== framingRevision.current || !currentLayout()) return false;
       if (ok) {
@@ -366,7 +384,7 @@ export function BookPagesDialog() {
     });
     framingSave.current = save;
     return save;
-  }, [activeTarget, currentLayout, updateTypography]);
+  }, [activeTarget, currentLayout, writeFraming]);
 
   const commitText = useCallback(async (): Promise<boolean> => {
     const opening = storeApi.getState().activeModal;

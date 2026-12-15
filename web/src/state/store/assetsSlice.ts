@@ -169,8 +169,9 @@ export function createAssetsSlice(
     if (!current(gen)) return;
     const fonts = change === 'fonts' || change === 'peer';
     // Retire a replaced image's measurements before the new preview bytes can arrive.
-    if (change === 'upload' || pageIds?.length) set(({ assetVersion, volumeSettings }) => {
-      const next = { assetVersion: assetVersion + Number(change === 'upload') };
+    const replacing = change === 'upload' || (change === 'peer' && pageIds !== undefined);
+    if (replacing || pageIds?.length) set(({ assetVersion, volumeSettings }) => {
+      const next = { assetVersion: assetVersion + Number(replacing) };
       if (!volumeSettings || !pageIds?.length) return next;
       const changed = new Set(pageIds);
       const viewports = { ...volumeSettings.unprinted_page_svg_viewports };
@@ -197,7 +198,7 @@ export function createAssetsSlice(
       // row requests its deleted file while the listing is still in flight.
       await refreshLibrary(client, gen);
       if (!current(gen)) return;
-      if (change === 'remove' || change === 'peer') set((s) => ({ assetVersion: s.assetVersion + 1 }));
+      if (change === 'remove' || (change === 'peer' && !replacing)) set((s) => ({ assetVersion: s.assetVersion + 1 }));
       if (!get().structure) return;
       if (fonts) {
         const updated = await retryRead(
@@ -295,7 +296,7 @@ export function createAssetsSlice(
       }
       // Either a font or a piece of artwork changed. Retire both caches before
       // the response which revealed the update can finish an export.
-      const pages = bookChanged ? get().localAssets?.pages : undefined;
+      const pages = bookChanged ? get().localAssets?.pages ?? [] : undefined;
       void refreshAfterAssetChange(client, projectGen, 'peer', pages).catch((error) => {
         if (current(projectGen)) {
           internals.requireLayoutRead();
