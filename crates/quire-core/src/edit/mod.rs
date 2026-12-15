@@ -301,6 +301,55 @@ pub fn read_chapter_with(
     })
 }
 
+/// A quote's flattened text is the coordinate system for match offsets. Keep
+/// source padding as in Block::plain_text, but resolve each nested image at its
+/// full path so a caption override displaces the source text and alt.
+fn quote_text(
+    node_id: NodeId,
+    path: &mut Vec<usize>,
+    block: &Block,
+    overrides: &BTreeMap<AssetId, ImageSpec>,
+) -> String {
+    match block {
+        Block::BlockQuote(children) => {
+            let mut text = String::new();
+            for (index, child) in children.iter().enumerate() {
+                if index > 0 {
+                    text.push('\n');
+                }
+                path.push(index);
+                text.push_str(&quote_text(node_id, path, child, overrides));
+                path.pop();
+            }
+            text
+        }
+        Block::Image {
+            asset_id,
+            alt,
+            caption,
+        } => {
+            let key = ImageSpec::occurrence_key_path(node_id, path);
+            image_review_text(overrides, asset_id, &key, caption.as_deref(), alt)
+        }
+        _ => block.plain_text(),
+    }
+}
+
+fn image_review_text(
+    overrides: &BTreeMap<AssetId, ImageSpec>,
+    asset: &AssetId,
+    key: &str,
+    source: Option<&str>,
+    alt: &str,
+) -> String {
+    let spec = overrides.get(asset).unwrap_or(ImageSpec::default_ref());
+    let caption = match spec.resolve_caption_for_key(key, source.map(Caption::Text)) {
+        Some(Caption::Text(text)) => Some(text),
+        _ => None,
+    };
+    format_image_plain_text(asset, caption, alt)
+}
+
 fn build_readable_block(
     node_id: NodeId,
     path_prefix: &[usize],
@@ -445,6 +494,17 @@ fn build_readable_block(
                 })
                 .collect();
             (None, None, None, preformatted_plain_text(content), spans)
+        }
+        Block::BlockQuote(_) if !image_overrides.is_empty() && b.contains_image() => {
+            let mut path = path_prefix.to_vec();
+            path.push(index);
+            (
+                None,
+                None,
+                None,
+                quote_text(node_id, &mut path, b, image_overrides),
+                Vec::new(),
+            )
         }
         _ => (None, None, None, b.plain_text(), Vec::new()),
     };

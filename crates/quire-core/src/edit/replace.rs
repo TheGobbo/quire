@@ -1663,8 +1663,9 @@ fn replace_block_segments_inner(
                 image_overrides,
                 handled_overrides,
             ) {
-                ActiveImageCaption::Hidden => {}
-                ActiveImageCaption::OccurrenceOverride(ov) | ActiveImageCaption::Override(ov) => {
+                ActiveImageCaption::OccurrenceOverride(ov)
+                | ActiveImageCaption::Override(ov)
+                | ActiveImageCaption::Source(ov) => {
                     push_same_seg(&mut out, ": ");
                     pos += 2;
                     let (lead_u16, trimmed_u16) = trim_params(ov);
@@ -1688,38 +1689,14 @@ fn replace_block_segments_inner(
                         }
                     }
                 }
-                ActiveImageCaption::Source(c) => {
-                    push_same_seg(&mut out, ": ");
-                    pos += 2;
-                    let (lead_u16, trimmed_u16) = trim_params(c);
-                    for seg in replace_string_segments(
-                        c,
-                        find,
-                        replace,
-                        opts,
-                        node_id,
-                        Some(bidx),
-                        filter,
-                        ordinal_cursor,
-                        pos,
-                        lead_u16,
-                        trimmed_u16,
-                    ) {
-                        if seg.after.is_none() {
-                            push_same_seg(&mut out, &seg.text);
-                        } else {
-                            out.push(seg);
-                        }
-                    }
-                }
-                ActiveImageCaption::None => {
-                    if matches!(
-                        image_caption_state(image_overrides, asset_id, &occ_key),
-                        ImageCaptionState::Source
-                    ) && !alt.is_empty()
-                    {
-                        push_same_seg(&mut out, &format!(" (alt: {alt})"));
-                    }
+                ActiveImageCaption::Hidden | ActiveImageCaption::None => {
+                    return vec![same_segment(super::image_review_text(
+                        image_overrides,
+                        asset_id,
+                        &occ_key,
+                        caption.as_deref(),
+                        alt,
+                    ))];
                 }
             }
             out
@@ -1733,7 +1710,13 @@ fn replace_block_segments_inner(
                 if idx > 0 {
                     pos += 1;
                 }
-                let child_plain_len = child.plain_text().encode_utf16().count();
+                let mut child_path = Vec::with_capacity(path.len() + 1);
+                child_path.extend_from_slice(path);
+                child_path.push(idx);
+                let child_plain_len =
+                    super::quote_text(node_id, &mut child_path, child, image_overrides)
+                        .encode_utf16()
+                        .count();
                 if masked_paired_image_at(node_id, path, children, idx, image_overrides).is_some() {
                     pos += child_plain_len;
                     continue;
@@ -1747,9 +1730,6 @@ fn replace_block_segments_inner(
                     emitted_any = true;
                     continue;
                 }
-                let mut child_path = Vec::with_capacity(path.len() + 1);
-                child_path.extend_from_slice(path);
-                child_path.push(idx);
                 let child_segs = replace_block_segments_inner(
                     child,
                     image_overrides,
