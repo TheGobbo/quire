@@ -315,6 +315,57 @@ test.describe('RTL Isolation & @ui-sdk/react/agent Bridge', () => {
     expect(planted.occluded).toContain('qa-buried-button:qa-lid');
   });
 
+  test('auditLayout respects a top-layer popover boundary and still detects clipped or covered contents', async ({
+    page,
+  }) => {
+    await page.goto('/studio');
+    await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
+    const result = await page.evaluate(() => {
+      const api = (window as unknown as { __quireAgent: AgentBridge }).__quireAgent;
+      const outer = document.createElement('div');
+      outer.dataset.testid = 'qa-outer';
+      outer.style.cssText = 'position: fixed; inset: 0 auto auto 0; transform: translateZ(0); overflow: clip;';
+      const panel = document.createElement('div');
+      panel.dataset.testid = 'qa-panel';
+      panel.style.cssText = 'position: fixed; inset: 80px auto auto 80px; margin: 0; overflow: clip;';
+      const button = document.createElement('button');
+      button.dataset.testid = 'qa-action';
+      button.textContent = 'Action';
+      panel.append(button);
+      outer.append(panel);
+      document.body.append(outer);
+      const measure = () => {
+        const rect = button.getBoundingClientRect();
+        const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+        const issue = api.auditLayout().occludedControls.find((c) => c.testId === 'qa-action');
+        return { reachable: button.contains(hit), coveredBy: issue?.coveredBy.testId ?? null };
+      };
+      const ordinary = measure();
+      panel.popover = 'manual';
+      panel.showPopover();
+      const elevated = measure();
+      button.style.cssText = 'position: relative; left: 100%;';
+      const clipped = measure();
+      button.removeAttribute('style');
+      const lid = document.createElement('div');
+      lid.dataset.testid = 'qa-cover';
+      lid.popover = 'manual';
+      lid.style.cssText = 'inset: 0; width: 100%; height: 100%;';
+      document.body.append(lid);
+      lid.showPopover();
+      const covered = measure();
+      lid.remove();
+      outer.remove();
+      return { ordinary, elevated, clipped, covered };
+    });
+    expect(result).toEqual({
+      ordinary: { reachable: false, coveredBy: 'qa-outer' },
+      elevated: { reachable: true, coveredBy: null },
+      clipped: { reachable: false, coveredBy: 'qa-panel' },
+      covered: { reachable: false, coveredBy: 'qa-cover' },
+    });
+  });
+
   test('auditLayout reports overlapping bar controls, controls below a dialog fold, and overlays over watched previews', async ({
     page,
   }) => {
