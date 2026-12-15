@@ -1203,7 +1203,7 @@
   "errors.archiveCauseBadManifest": "Its project manifest could not be read.",
   "errors.archiveCauseUnsupportedVersion": "Its archive format version is not supported.",
   "errors.archiveCauseMissingAsset": "One or more embedded images, fonts, or PDF files are missing.",
-  "errors.archiveCauseSizeLimit": "The archive exceeds the maximum allowed size.",
+  "errors.archiveCauseSizeLimit": "This .quire file is too large. Try smaller images or fewer fonts.",
   "errors.editArchiveLimit": "This change would make the .quire file too large to save. Try a smaller change.",
   "errors.archiveCauseUnsafePath": "The archive contains an invalid file path.",
   "errors.archiveCauseCorruptPdf": "Its embedded PDF is damaged or unreadable.",

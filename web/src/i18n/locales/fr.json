@@ -1203,7 +1203,7 @@
   "errors.archiveCauseBadManifest": "Le manifeste du projet est illisible.",
   "errors.archiveCauseUnsupportedVersion": "La version de cette archive .quire n'est pas prise en charge.",
   "errors.archiveCauseMissingAsset": "Une ou plusieurs images, polices ou fichiers PDF intégrés sont manquants.",
-  "errors.archiveCauseSizeLimit": "L'archive dépasse la taille maximale autorisée.",
+  "errors.archiveCauseSizeLimit": "Ce fichier .quire est trop volumineux. Essayez des images plus petites ou moins de polices.",
   "errors.editArchiveLimit": "Cette modification rendrait le fichier .quire trop volumineux pour être enregistré. Essayez une modification plus petite.",
   "errors.archiveCauseUnsafePath": "L'archive contient un chemin interne non valide.",
   "errors.archiveCauseCorruptPdf": "Son PDF intégré est endommagé ou illisible.",
