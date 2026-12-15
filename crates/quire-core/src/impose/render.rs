@@ -1141,8 +1141,15 @@ fn page_to_form_xobject(
     let bbox_arr = pdf_coordinates(source.bounds);
     let is_identity = matrix == [1., 0., 0., 1., 0., 0.];
 
-    let printable_annots =
-        collect_printable_annots(doc, page_id, page_num_1based, &resources, objects, warnings);
+    let printable_annots = collect_printable_annots(
+        doc,
+        page_id,
+        page_num_1based,
+        source.rotation,
+        &resources,
+        objects,
+        warnings,
+    );
 
     form_stream
         .dict
