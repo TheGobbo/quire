@@ -146,6 +146,75 @@ mod tests {
     }
 
     #[test]
+    fn explicit_gatherings_and_uniform_padding_take_precedence_over_balancing() {
+        use ImpositionFormat::{Folio, Octavo, Quarto, Sextodecimo};
+
+        fn check(
+            plan: &SignaturePlan,
+            prefix: &[usize],
+            cap: usize,
+            uniform: bool,
+            balanced: bool,
+        ) {
+            let sheets = plan.minimum_sheets;
+            let covered = prefix.iter().sum::<usize>();
+            let tail_size = prefix.last().copied().unwrap_or(cap);
+            let sizes = &plan.sheets_per_sig;
+            let tail = sizes.strip_prefix(prefix).unwrap();
+            let needed = sheets.saturating_sub(covered);
+            assert_eq!(tail.len(), needed.div_ceil(tail_size));
+            assert!(tail.iter().all(|n| (1..=tail_size).contains(n)));
+            if prefix.is_empty() && uniform {
+                assert!(tail.iter().all(|&n| n == cap));
+            } else {
+                assert_eq!(plan.total_sheets, sheets.max(covered));
+                if prefix.is_empty() && balanced {
+                    assert!(tail.is_sorted_by(|a, b| a >= b));
+                    assert!(tail[0] - tail[tail.len() - 1] <= 1);
+                } else {
+                    assert!(tail.iter().rev().skip(1).all(|&n| n == tail_size));
+                }
+            }
+            assert_eq!(plan.total_sheets, sizes.iter().sum::<usize>());
+            assert_eq!(plan.padded_pages, plan.total_sheets * plan.pages_per_sheet);
+        }
+
+        let max = MAX_SHEETS_PER_SIGNATURE;
+        // Validation rejects invalid sizes. The planner itself clamps them.
+        for (custom, prefix) in [
+            (None, vec![]),
+            (Some(vec![]), vec![]),
+            (Some(vec![2, 5]), vec![2, 5]),
+            (Some(vec![5, 0]), vec![5, 1]),
+            (Some(vec![0, usize::MAX]), vec![1, max]),
+            (Some(vec![max, 1, 3]), vec![max, 1, 3]),
+        ] {
+            for (target, cap) in [(0, 1), (4, 4), (usize::MAX, max)] {
+                for (uniform, balanced) in
+                    [(false, false), (false, true), (true, false), (true, true)]
+                {
+                    for format in [Folio, Quarto, Octavo, Sextodecimo] {
+                        let spec = ImpositionSpec {
+                            format,
+                            sheets_per_signature: target,
+                            custom_signatures: custom.clone(),
+                            uniform_signatures: uniform,
+                            balance_signatures: balanced,
+                            ..Default::default()
+                        };
+                        for sheets in [1_usize, 7, 13, 18, max + 3, 2 * max + 2] {
+                            let pps = format.pages_per_sheet();
+                            let plan = plan_signatures_for_spec(sheets * pps - 1, &spec);
+                            assert_eq!(plan.minimum_sheets, sheets);
+                            check(&plan, &prefix, cap, uniform, balanced);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn folio_sheet_order_for_8_page_signature() {
         let plan = plan_signatures(8, 2, true);
         let sides = build_sheet_sides(&plan, ImpositionFormat::Folio, PageDirection::Ltr);
