@@ -423,11 +423,39 @@ impl FileStore {
         token: &str,
         session_id: &str,
     ) -> Result<(StoredFile, Vec<u8>), HostOpError> {
+        self.read_for_session(token, session_id, |entry| {
+            fs::read(&entry.path).map_err(|e| HostOpError::io(format!("read stored file: {e}")))
+        })
+    }
+
+    /// Stream an upload into its final buffers. Only a successful read lowers its eviction priority.
+    pub fn read_upload_for_session<T>(
+        &self,
+        token: &str,
+        session_id: &str,
+        read: impl FnOnce(fs::File, usize) -> Result<T, HostOpError>,
+    ) -> Result<T, HostOpError> {
+        self.read_for_session(token, session_id, |entry| {
+            if !matches!(entry.role, FileRole::Upload { .. }) {
+                return Err(HostOpError::invalid_input("expected an upload token"));
+            }
+            let file = fs::File::open(&entry.path)
+                .map_err(|e| HostOpError::io(format!("open upload: {e}")))?;
+            read(file, entry.size)
+        })
+        .map(|(_, result)| result)
+    }
+
+    fn read_for_session<T>(
+        &self,
+        token: &str,
+        session_id: &str,
+        read: impl FnOnce(&StoredFile) -> Result<T, HostOpError>,
+    ) -> Result<(StoredFile, T), HostOpError> {
         let entry = self.get_for_session(token, session_id).ok_or_else(|| {
             HostOpError::invalid_input("unknown or expired upload_id / file token")
         })?;
-        let bytes =
-            fs::read(&entry.path).map_err(|e| HostOpError::io(format!("read stored file: {e}")))?;
+        let result = read(&entry)?;
         if let Ok(mut inner) = self.inner.lock()
             && let Some(stored) = inner.entries.get_mut(token)
             && stored.session_id == session_id
@@ -435,7 +463,7 @@ impl FileStore {
         {
             stored.role = FileRole::Upload { consumed: true };
         }
-        Ok((entry, bytes))
+        Ok((entry, result))
     }
 
     /// Revokes every upload and download token owned by `session_id` and removes its backing files.
@@ -605,6 +633,44 @@ mod tests {
             );
             assert!(seen.insert(tok), "CSPRNG tokens must be distinct");
         }
+    }
+
+    #[test]
+    fn streamed_reads_mark_only_successful_owned_uploads_consumed() {
+        use std::io::{Read, Write};
+        let store = FileStore::new().unwrap();
+        let (token, entry) = store
+            .put_from_writer("owner", "batch", "application/octet-stream", 3, |file| {
+                file.write_all(b"abc").map(|_| 3)
+            })
+            .unwrap();
+        let role = || store.get_for_session(&token, "owner").unwrap().role;
+        assert!(
+            store
+                .read_upload_for_session::<()>(&token, "other", |_, _| unreachable!())
+                .is_err()
+        );
+        assert!(
+            store
+                .read_upload_for_session::<()>(&token, "owner", |_, _| {
+                    Err(HostOpError::invalid_input("invalid ranges"))
+                })
+                .is_err()
+        );
+        assert_eq!(role(), FileRole::Upload { consumed: false });
+        for _ in 0..2 {
+            let bytes = store
+                .read_upload_for_session(&token, "owner", |mut file, size| {
+                    let mut data = vec![0; size];
+                    file.read_exact(&mut data).unwrap();
+                    Ok(data)
+                })
+                .unwrap();
+            assert_eq!(bytes, b"abc");
+            assert_eq!(role(), FileRole::Upload { consumed: true });
+        }
+        assert_eq!(store.revoke_session("owner"), 1);
+        assert!(!entry.path.exists());
     }
 
     #[test]

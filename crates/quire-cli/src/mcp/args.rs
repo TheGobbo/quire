@@ -459,6 +459,10 @@ pub(super) struct BatchFileMcpArg {
     /// Size of an oversize file (`> 64 MiB`) that was not sent.
     #[serde(default)]
     pub(super) declared_size_bytes: Option<usize>,
+    #[serde(default)]
+    pub(super) byte_offset: Option<usize>,
+    #[serde(default)]
+    pub(super) byte_len: Option<usize>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -467,6 +471,9 @@ pub(super) struct StageAssetBatchMcpArgs {
     /// Named images (exclusive with a ZIP input).
     #[serde(default)]
     pub(super) files: Option<Vec<BatchFileMcpArg>>,
+    /// One raw upload for contiguous files[].byte_offset and byte_len ranges. Omit for all-empty ranges.
+    #[serde(default)]
+    pub(super) bundle_upload_id: Option<String>,
     #[serde(flatten)]
     pub(super) input: FileInputArg,
     /// Volume for the DPI check.

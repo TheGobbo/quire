@@ -776,7 +776,7 @@ fn mcp_tools_list_is_transport_clean_within_byte_budget_and_free_of_ticket_refs(
         "write_raw_pdf_path",
         "bundle_path",
     ];
-    const STDIO_FORBIDDEN: &[&str] = &["upload_id", "bundle_upload_id"];
+    const STDIO_FORBIDDEN: &[&str] = &["upload_id", "bundle_upload_id", "byte_offset", "byte_len"];
     const STDIO_REQUIRED_OUTPUT_TOOLS: &[&str] = &[
         "save_project_archive",
         "impose_pdf",

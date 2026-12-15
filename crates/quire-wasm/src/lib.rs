@@ -7,7 +7,7 @@ use quire_core::diagnostics::StructuredWarning;
 use quire_core::error::SessionError;
 use quire_core::export::ExportManuscriptArgs;
 use quire_core::images::{
-    AssetBatchPayload, StagedBatchFileInput, check_image_preview, validate_and_decode_image_asset,
+    AssetBatchManifest, AssetBatchPayload, check_image_preview, validate_and_decode_image_asset,
 };
 use quire_core::importer::{
     AppendOptions, CombineOptions, ImporterRegistry, MAX_COMBINE_FILES, MAX_COMBINE_INPUT_BYTES,
@@ -782,43 +782,16 @@ impl WasmQuireSession {
         concatenated_bytes: Vec<u8>,
         volume_id: Option<u32>,
     ) -> Result<String, JsValue> {
-        #[derive(serde::Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct ManifestEntry {
-            filename: String,
-            #[serde(default)]
-            mime: Option<String>,
-            byte_offset: usize,
-            byte_len: usize,
-            #[serde(default)]
-            declared_size_bytes: Option<usize>,
-        }
-        let entries: Vec<ManifestEntry> = parse_json(manifest_json)?;
-        let mut files = Vec::with_capacity(entries.len());
-        for entry in entries {
-            let end = entry
-                .byte_offset
-                .checked_add(entry.byte_len)
-                .ok_or_else(|| {
-                    session_err(SessionError::InvalidInput(
-                        "batch file byte range overflow".into(),
-                    ))
-                })?;
-            if end > concatenated_bytes.len() {
-                return Err(session_err(SessionError::InvalidInput(
-                    "batch file byte range exceeds buffer length".into(),
-                )));
-            }
-            files.push(StagedBatchFileInput {
-                filename: entry.filename,
-                mime: entry.mime,
-                bytes: concatenated_bytes[entry.byte_offset..end].to_vec(),
-                declared_size_bytes: entry.declared_size_bytes,
-            });
-        }
+        let manifest =
+            AssetBatchManifest::new(parse_json(manifest_json)?, concatenated_bytes.len())
+                .map_err(|message| session_err(SessionError::InvalidInput(message)))?;
+        let payload = manifest
+            .read(concatenated_bytes.as_slice())
+            .map_err(|e| session_err(SessionError::InvalidInput(e.to_string())))?;
+        drop(concatenated_bytes);
         let report = self
             .inner
-            .stage_book_asset_batch(AssetBatchPayload::Files(files), volume_id)
+            .stage_book_asset_batch(payload, volume_id)
             .map_err(session_err)?;
         serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
     }

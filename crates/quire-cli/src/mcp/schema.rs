@@ -28,7 +28,8 @@ use super::args::{
 
 const HTTP_FORBIDDEN_PROPS: &[&str] = &["path", "output_path", "bundle_path"];
 
-const STDIO_FORBIDDEN_PROPS: &[&str] = &["upload_id", "bundle_upload_id"];
+const STDIO_FORBIDDEN_PROPS: &[&str] =
+    &["upload_id", "bundle_upload_id", "byte_offset", "byte_len"];
 
 /// Normalizes schemars Draft-07 output into the universal subset supported by every MCP client:
 /// - Converts single-string `const` into `{ type: "string", enum: [...] }`.

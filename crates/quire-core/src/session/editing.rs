@@ -2,8 +2,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::batch_zip::{
     MAX_BATCH_FILES, MAX_BATCH_INPUT_BYTES, MAX_BATCH_UNMATCHED_ROWS, basename_from_raw,
-    extract_asset_batch_zip, is_ignored_os_metadata, is_safe_cross_os_basename,
-    looks_like_zip_signature, sanitize_display_filename,
+    charge_batch_bytes, extract_asset_batch_zip, extract_asset_batch_zip_with_limits,
+    is_ignored_os_metadata, is_safe_cross_os_basename, looks_like_zip_signature,
+    sanitize_display_filename,
 };
 use crate::diagnostics::{StructuredWarning, WarningDetail, analyze_pdf_document};
 use crate::edit::{
@@ -1970,7 +1971,6 @@ impl QuireSession {
 
             let mut source_zip_name: Option<String> = None;
             let mut candidates: Vec<CandidateInput> = Vec::new();
-            let mut total_input_bytes: usize = 0;
 
             match payload {
                 AssetBatchPayload::Zip { filename, bytes } => {
@@ -1992,6 +1992,7 @@ impl QuireSession {
                 }
                 AssetBatchPayload::Files(files) => {
                     let mut saw_zip = false;
+                    let mut remaining = MAX_BATCH_INPUT_BYTES;
                     for file in files {
                         if is_ignored_os_metadata(&file.filename) {
                             continue;
@@ -2016,11 +2017,13 @@ impl QuireSession {
                             }
                             saw_zip = true;
                             source_zip_name = Some(display_name);
-                            let extracted = extract_asset_batch_zip(&file.bytes)
-                                .map_err(SessionError::InvalidInput)?;
+                            let extracted = extract_asset_batch_zip_with_limits(
+                                &file.bytes,
+                                MAX_IMAGE_ASSET_BYTES,
+                                &mut remaining,
+                            )
+                            .map_err(SessionError::InvalidInput)?;
                             for entry in extracted {
-                                total_input_bytes =
-                                    total_input_bytes.saturating_add(entry.bytes.len());
                                 candidates.push(CandidateInput {
                                     display_name: entry.display_name,
                                     raw_basename: entry.raw_basename,
@@ -2037,13 +2040,8 @@ impl QuireSession {
                         let too_large = observed_size > MAX_IMAGE_ASSET_BYTES
                             || file.bytes.len() > MAX_IMAGE_ASSET_BYTES;
                         if !too_large {
-                            total_input_bytes = total_input_bytes.saturating_add(file.bytes.len());
-                        }
-                        if total_input_bytes > MAX_BATCH_INPUT_BYTES {
-                            return Err(SessionError::InvalidInput(format!(
-                                "batch input exceeds maximum size limit of {} MiB",
-                                MAX_BATCH_INPUT_BYTES / (1024 * 1024)
-                            )));
+                            charge_batch_bytes(&mut remaining, file.bytes.len())
+                                .map_err(SessionError::InvalidInput)?;
                         }
                         let unsafe_basename = !is_safe_cross_os_basename(&raw_base);
                         candidates.push(CandidateInput {
