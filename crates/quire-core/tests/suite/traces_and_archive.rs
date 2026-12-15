@@ -1223,6 +1223,54 @@ fn historical_fallbacks_follow_printed_captions_labels_and_scene_artwork() {
 }
 
 #[test]
+fn automatic_fallback_order_survives_a_move_between_library_and_archive() {
+    let fixtures = portable_font_fixtures().expect("bundled faces");
+    let mut work = portable_make_work();
+    work.tree[0].blocks.push(Block::paragraph(vec![Inline::Text(
+        "Music \u{f001}.".into(),
+    )]));
+    let source = export_project_archive(&Project::from_work(work)).unwrap();
+    let chosen = portable_fallback_font();
+    let other = synthesize_test_system_font(&fixtures.italic_base, "RiverStone Serif", Some(0));
+    let collection = build_two_face_ttc(&other, &fixtures.restricted_ttf);
+    for (first, second, competitor) in [
+        ("alpha.ttf", "beta.ttf", &other),
+        ("~sys-old.ttf", "Ä.ttf", &other),
+        ("z.ttf", "a.ttc", &collection),
+    ] {
+        for remove in [first, second] {
+            let mut s = QuireSession::new();
+            s.add_font_bytes(fixtures.base_ttf.clone());
+            // The nearest style lacks this glyph. Typst may need to break
+            // the tie itself after exhausting the requested family stack.
+            s.add_system_font_bytes("Other.ttf", fixtures.system_bold_ttf.clone());
+            s.add_user_font_bytes(second, competitor.clone());
+            s.add_user_font_bytes(first, chosen.clone());
+            s.load_project_archive(&source).unwrap();
+            let selected = s.archive_font_key();
+            assert_eq!(selected.len(), 1);
+            assert_printed_fallback(&mut s, true);
+            let pdf = s.compiled_pdf(1).unwrap().to_vec();
+            let plan = s
+                .prepare_font_removal(&[remove.to_string()], None, None)
+                .unwrap();
+            s.apply_font_removal(plan);
+            assert_eq!(s.archive_font_key(), selected);
+            assert_eq!(
+                s.font_families().iter().any(|f| f == "RiverStone Serif"),
+                remove != second
+            );
+            assert_printed_fallback(&mut s, true);
+            assert!(s.compiled_pdf(1).unwrap() == pdf);
+            let book = s.export_project_archive().unwrap();
+            s.load_project_archive(&book).unwrap();
+            assert_eq!(s.archive_font_key(), selected);
+            assert_printed_fallback(&mut s, true);
+        }
+    }
+}
+
+#[test]
 fn archives_keep_font_fallbacks_only_when_the_book_uses_them() {
     let regular = common::load_test_font_bytes().expect("bundled regular");
     let fallback = portable_fallback_font();

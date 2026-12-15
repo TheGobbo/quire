@@ -195,7 +195,7 @@ pub(super) struct StagedAssetBatch {
 }
 
 /// User-library or archive-embedded font buffer paired with its pre-parsed `Arc`-backed faces so
-/// `rebuild_fonts` enforces a deterministic `user_fonts > archive_fonts > system_fonts` order
+/// `rebuild_fonts` enforces `user_fonts > archive_fonts > system_fonts` variant priority
 /// without re-parsing or copying font bytes.
 struct UserFontEntry {
     mime: String,
@@ -248,8 +248,7 @@ struct CachedFontRefs {
 /// Zero duplicated domain logic across presentation layers.
 pub struct QuireSession {
     project: Option<Project>,
-    /// Active registry in deterministic priority order: `user_fonts`, then `archive_fonts`,
-    /// then `system_fonts` (bundled + OS system fonts).
+    /// Active registry with resolved variant shadows and portable fallback order.
     fonts: FontRegistry,
     /// Bundled and OS system faces. Survives project replacement and always yields to same-family
     /// faces supplied by `user_fonts` or the active `.quire` archive.
@@ -1036,7 +1035,7 @@ impl QuireSession {
         self.rebuild_fonts();
     }
 
-    /// Rebuilds `self.fonts` in deterministic priority order:
+    /// Resolves font variants in deterministic priority order:
     /// 1. `user_fonts` (single-face before collections, committed as one tier),
     /// 2. retained library tiers, then embedded tiers (`0` explicit, `1` `~sys-`,
     ///    `2` `~sys2-`, ...; single-face before collections within each rank, committed at each
@@ -1052,11 +1051,15 @@ impl QuireSession {
         let mut committed = FontShadowState::default();
         let mut seen_bytes: Vec<&[u8]> = Vec::new();
 
+        // Removing a library file moves it into the book. Break ties between
+        // unrelated automatic families in the same order they reopen at rank 0,
+        // independently of the tier shadows that choose each family's variants.
+        let mut fallback_files = Vec::new();
         // Tier 1: user_fonts (one committed tier; single-face registers before collections so
         // static exact-variant ties still pick single-face first without shadowing same-tier VFs).
         let mut user_stage = FontShadowState::default();
         for single_face_pass in [true, false] {
-            for entry in self.user_fonts.values() {
+            for (name, entry) in &self.user_fonts {
                 if self.is_font_quarantined(&entry.digest)
                     || (entry.face_count == 1) != single_face_pass
                 {
@@ -1064,17 +1067,25 @@ impl QuireSession {
                 }
                 if !seen_bytes.contains(&entry.bytes.as_slice()) {
                     seen_bytes.push(entry.bytes.as_slice());
+                    let start = fonts.face_count();
                     fonts.extend_from_unshadowed(&entry.parsed, &committed, &mut user_stage);
+                    if !self.archive_fonts.is_empty() {
+                        fallback_files.push((
+                            !single_face_pass,
+                            import_export::escape_rank_zero_font_name(name),
+                            start..fonts.face_count(),
+                        ));
+                    }
                 }
             }
         }
         committed.merge(user_stage);
 
         // A whole tier commits together, including mixed collections.
-        for entries in self.book_font_tiers().into_values() {
+        for (tier, entries) in self.book_font_tiers() {
             let mut rank_stage = FontShadowState::default();
             for single_face_pass in [true, false] {
-                for &(_, entry) in &entries {
+                for &(name, entry) in &entries {
                     if self.is_font_quarantined(&entry.digest)
                         || (entry.face_count == 1) != single_face_pass
                     {
@@ -1082,12 +1093,28 @@ impl QuireSession {
                     }
                     if !seen_bytes.contains(&entry.bytes.as_slice()) {
                         seen_bytes.push(entry.bytes.as_slice());
+                        let start = fonts.face_count();
                         fonts.extend_from_unshadowed(&entry.parsed, &committed, &mut rank_stage);
+                        if tier <= BookFontTier::Embedded(0) {
+                            fallback_files.push((
+                                !single_face_pass,
+                                name.to_owned(),
+                                start..fonts.face_count(),
+                            ));
+                        }
                     }
                 }
             }
             committed.merge(rank_stage);
         }
+
+        fallback_files.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+        fonts.order_custom_families(
+            fallback_files
+                .into_iter()
+                .flat_map(|(_, _, range)| range)
+                .collect(),
+        );
 
         // Tier 3: system_fonts (bundled + OS system faces, checked against higher tiers and
         // skipping any quarantined OS system font digest while never skipping bundled faces).

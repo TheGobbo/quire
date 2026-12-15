@@ -941,6 +941,29 @@ impl FontRegistry {
         added
     }
 
+    /// Both our coverage walk and Typst's last-resort fallback break ties in
+    /// registration order. Permute the custom prefix by family, taking each
+    /// family's variants in their original order so explicit choices stay put.
+    pub(crate) fn order_custom_families(&mut self, order: Vec<usize>) {
+        if order.is_sorted() {
+            return;
+        }
+        debug_assert!(self.system_fonts.is_empty());
+        let mut ordered = Self::new();
+        let remaining = order.len()..self.fonts.len();
+        for slot in order.into_iter().chain(remaining) {
+            let family = &self.face_families_lower[slot];
+            let prior = ordered.family_index.get(family).map_or(0, Vec::len);
+            let index = self.family_index[family][prior];
+            ordered.push_face_with_small_caps(
+                self.fonts[index].clone(),
+                family.clone(),
+                self.face_small_caps[index].clone(),
+            );
+        }
+        *self = ordered;
+    }
+
     pub fn face_count(&self) -> usize {
         self.fonts.len()
     }
