@@ -114,20 +114,18 @@ pub(crate) fn imposition_plan_structured_warnings(
     total_pages: usize,
     spec: &ImpositionSpec,
     plan: &SignaturePlan,
+    selection: Option<&[usize]>,
 ) -> Vec<StructuredWarning> {
     let mut warnings = Vec::new();
     if total_pages == 0 {
         return warnings;
     }
-    if let Some(raw) = spec.page_range.as_deref().map(str::trim)
-        && !raw.is_empty()
-        && let Ok(selected_indices) = parse_page_range(raw, total_pages)
-    {
+    if let Some(selected_indices) = selection {
         let mut seen = std::collections::HashSet::with_capacity(selected_indices.len());
         let mut duplicates = Vec::new();
         let mut previous = None;
         let mut reordered = false;
-        for &idx in &selected_indices {
+        for &idx in selected_indices {
             if seen.insert(idx) {
                 reordered |= previous.is_some_and(|last| idx < last);
                 previous = Some(idx);
@@ -151,7 +149,7 @@ pub(crate) fn imposition_plan_structured_warnings(
             ));
         }
     }
-    if let Some(ref custom) = spec.custom_signatures {
+    if let Some(custom) = spec.custom_signatures.as_deref().filter(|s| !s.is_empty()) {
         let requested: usize = custom.iter().sum();
         let min_needed = plan.minimum_sheets;
         if requested < min_needed {
@@ -167,8 +165,58 @@ pub(crate) fn imposition_plan_structured_warnings(
                 min_needed,
             ));
         }
+    } else if spec.uniform_signatures && plan.total_sheets > plan.minimum_sheets {
+        let extra = plan.total_sheets - plan.minimum_sheets;
+        warnings.push(StructuredWarning::uniform_signature_padding(
+            extra,
+            extra * plan.pages_per_sheet,
+        ));
     }
+    warn_empty_passes(spec, plan, selection, &mut warnings);
     warnings
+}
+
+/// A partial pass still needs all its sides for duplex registration. Only
+/// signatures at the two edges of the reading pages can put all their content
+/// on the other pass. Leave deliberately empty gatherings alone.
+fn warn_empty_passes(
+    spec: &ImpositionSpec,
+    plan: &SignaturePlan,
+    selection: Option<&[usize]>,
+    warnings: &mut Vec<StructuredWarning>,
+) {
+    let backs_only = match spec.duplex_mode {
+        DuplexMode::FrontsOnly => false,
+        DuplexMode::BacksOnly => true,
+        DuplexMode::Duplex | DuplexMode::ManualDuplex => return,
+    };
+    let content_start = plan.front_flyleaf_pages + plan.leading_blank_pages;
+    let content_end = content_start + plan.logical_pages;
+    let mut offset = 0;
+    for (index, &sheets) in plan.sheets_per_sig.iter().enumerate() {
+        let (start, pages) =
+            super::packing::advance_signature(&mut offset, sheets, plan.pages_per_sheet);
+        let first = content_start.max(start);
+        let end = content_end.min(offset);
+        if first >= end || end - first == pages {
+            continue;
+        }
+        let signature = index + 1;
+        let has_content =
+            super::fold::planned_sides(plan, spec.format, spec.page_direction, Some(signature))
+                .any(|side| {
+                    side.is_back == backs_only && side.cells.iter().any(|c| c.page.is_some())
+                });
+        if !has_content {
+            let logical = first - content_start;
+            let source = selection.map_or(logical, |pages| pages[logical]);
+            warnings.push(StructuredWarning::empty_signature_pass(
+                signature,
+                backs_only,
+                source + 1,
+            ));
+        }
+    }
 }
 
 /// Computes default Folio (2-up) signature layout with optional even balancing to avoid 1-sheet stub signatures; use `plan_signatures_for_spec` for Quarto, Octavo, or Sextodecimo.

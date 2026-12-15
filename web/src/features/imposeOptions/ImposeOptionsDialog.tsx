@@ -8,8 +8,8 @@ import { matchedSheetPresetId, SHEET_PRESETS } from '@/client/sheetPresets';
 import type {
   ImpositionFormat,
   SewingMarksMode,
-  WarningCode,
 } from '@/client/types';
+import { isSheetImpositionOnlyWarning } from '@/features/panels/inspectorWarnings';
 import { STEPS } from '@/features/tutorial/steps';
 import { useDirtyGuard, useDirtyState } from '@/features/useDirtyGuard';
 import { useI18n } from '@/i18n';
@@ -44,24 +44,6 @@ import {
 import { type CreepView, renderImposeOptionsPreview } from './ImposePreview';
 import { useImpositionPreview } from './useImpositionPreview';
 import styles from './ImposeOptions.module.css';
-
-// A newly empty preview clears geometry warnings from the previously saved settings.
-const previewWarningCodes = new Set<WarningCode>([
-  'creep_excessive',
-  'sewing_tape_ignored',
-  'page_sides_swapped',
-  'creep_limited',
-  'creep_clips_page',
-  'back_page_clipped',
-  'pages_scaled_down',
-  'sheet_orientation_mismatch',
-  'trim_marks_suppressed',
-  'mixed_size_marks_suppressed',
-  'spine_bounds_suppressed',
-  'back_marks_clipped',
-  'collation_marks_dense',
-  'sewing_marks_suppressed',
-]);
 
 // `preview_imposition` clamps `sheet_in_sig` to `sheets_in_sig - 1`, so any large index
 // always selects the exact innermost sheet of the newly planned signature.
@@ -482,7 +464,7 @@ export function ImposeOptionsDialog() {
   const planWarnings = useMemo(() => {
     const saved = toStructuredList(volumeSettings?.structured_warnings, volumeSettings?.warnings);
     const warnings = liveWarnings
-      ? [...saved.filter((w) => !previewWarningCodes.has(w.code)), ...liveWarnings.filter((w) => previewWarningCodes.has(w.code))]
+      ? [...saved.filter((w) => !isSheetImpositionOnlyWarning(w)), ...liveWarnings.filter(isSheetImpositionOnlyWarning)]
       : saved;
     return warnings.filter((w) => !isInformationalWarning(w));
   }, [volumeSettings?.structured_warnings, volumeSettings?.warnings, liveWarnings]);

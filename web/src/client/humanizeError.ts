@@ -593,6 +593,16 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
           return t('warn.pageRangeInvalid');
       }
       break;
+    case 'empty_signature_pass':
+      return t('warn.emptyPass', {
+        mode: t(detail.backs_only ? 'impose.duplexBacks' : 'impose.duplexFronts'),
+        signature: fi(detail.signature),
+      });
+    case 'uniform_signature_padding':
+      return tp('warn.uniformPadding', detail.extra_sheets, {
+        count: fi(detail.extra_sheets),
+        blanks: fi(detail.extra_blank_pages),
+      });
     case 'custom_signatures_short':
       return tp('warn.customSignaturesShort', detail.requested_sheets, {
         count: fi(detail.requested_sheets),

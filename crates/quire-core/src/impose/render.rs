@@ -3,7 +3,7 @@ use std::fmt::Write as _;
 
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
 
-use crate::diagnostics::StructuredWarning;
+use crate::diagnostics::{StructuredWarning, WarningDetail};
 use crate::error::{RangeViolation, SessionError};
 use crate::model::{
     DEFAULT_PAPER_CALIPER_MM, DuplexMode, FlipEdge, ImpositionFormat, ImpositionSpec, MarkTone,
@@ -432,6 +432,7 @@ pub(crate) struct ImpositionJob<'a> {
     paper_caliper_mm: f64,
     selected_indices: Vec<usize>,
     plan: SignaturePlan,
+    plan_warnings: Vec<StructuredWarning>,
     guides: PrintGuides<'a>,
 }
 
@@ -445,10 +446,14 @@ impl<'a> ImpositionJob<'a> {
             .map_err(|e| ImposeError::InvalidOption(e.to_string()))?;
 
         let all_source_page_ids = &loaded.all_source_page_ids;
-        let selected_indices: Vec<usize> = match spec.page_range.as_deref().map(str::trim) {
-            Some(raw) if !raw.is_empty() => parse_page_range(raw, all_source_page_ids.len())
-                .map_err(ImposeError::InvalidOption)?,
-            _ => (0..all_source_page_ids.len()).collect(),
+        let total_pages = all_source_page_ids.len();
+        let range = spec
+            .page_range
+            .as_deref()
+            .filter(|raw| !raw.trim().is_empty());
+        let selected_indices = match range {
+            Some(raw) => parse_page_range(raw, total_pages).map_err(ImposeError::InvalidOption)?,
+            None => (0..total_pages).collect(),
         };
         if selected_indices.is_empty() {
             return Err(ImposeError::InvalidOption(
@@ -458,6 +463,12 @@ impl<'a> ImpositionJob<'a> {
 
         let logical_pages = selected_indices.len();
         let plan = plan_signatures_for_spec(logical_pages, spec);
+        let plan_warnings = imposition_plan_structured_warnings(
+            total_pages,
+            spec,
+            &plan,
+            range.map(|_| selected_indices.as_slice()),
+        );
         let source = PageSource {
             nominal: loaded
                 .dominant_page_size_pt
@@ -480,6 +491,7 @@ impl<'a> ImpositionJob<'a> {
             paper_caliper_mm,
             selected_indices,
             plan,
+            plan_warnings,
             guides,
         })
     }
@@ -781,8 +793,17 @@ fn impose_pdf_impl(
     doc.save_to(&mut out)?;
 
     let final_scale = checks.scale();
-    let mut structured_warnings =
-        imposition_plan_structured_warnings(all_source_page_ids.len(), spec, plan);
+    let mut structured_warnings: Vec<_> = job
+        .plan_warnings
+        .iter()
+        .filter(|warning| match &warning.detail {
+            Some(WarningDetail::EmptySignaturePass { signature, .. }) => {
+                signature_index.is_none_or(|index| index == *signature)
+            }
+            _ => true,
+        })
+        .cloned()
+        .collect();
     structured_warnings.extend(checks.orientation_warning(spec));
     structured_warnings.extend(job.guides.warning.clone());
     structured_warnings.extend(mark_warnings(

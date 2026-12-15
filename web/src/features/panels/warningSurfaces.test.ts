@@ -33,6 +33,8 @@ const EVERY_CODE: Record<WarningCode, true> = {
   page_range_applied: true,
   page_range_invalid: true,
   custom_signatures_mismatch: true,
+  uniform_signature_padding: true,
+  empty_signature_pass: true,
   sheet_orientation_mismatch: true,
   spine_thick: true,
   collation_marks_dense: true,
@@ -163,6 +165,21 @@ describe('warning surfaces', () => {
       const shown = exportPreflightEngineWarnings(kind, { diagnostics }, defaultTranslator);
       expect(codes(shown.slice(0, risks.length))).toEqual(risks);
     }
+  });
+
+  it('shows an empty pass only in exports containing the affected signature', () => {
+    const warning: StructuredWarning = {
+      code: 'empty_signature_pass', page: 9, message: 'Blank pass', informational: false,
+      detail: { kind: 'empty_signature_pass', signature: 2, backs_only: true },
+    };
+    const diagnostics = { warnings: [], structured_warnings: [warning] };
+    const sources = { diagnostics, imposedOutput: diagnostics };
+    const signature = (signatureIndex: number) =>
+      exportPreflightEngineWarnings('imposed', sources, defaultTranslator, { type: 'signature', signatureIndex });
+    expect(signature(1)).toEqual([]);
+    expect(signature(2)).toEqual([warning]);
+    expect(exportPreflightEngineWarnings('imposed', sources, defaultTranslator)).toEqual([warning]);
+    expect(exportPreflightEngineWarnings('reading', sources, defaultTranslator)).toEqual([]);
   });
 
   it.each(['text_outside_trim', 'chapter_folio_overlap'] as const)(
