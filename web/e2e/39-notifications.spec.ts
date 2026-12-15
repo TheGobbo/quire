@@ -2,6 +2,18 @@ import { buildSampleEpub, buildSamplePdf, buildSamplePng, buildZip } from './fix
 import { dismissVisibleNotices, importEpubFromWelcome, importPdfFromWelcome, openAssetsFromPalette, openStudio, readDownloadBuffer } from './helpers';
 import { expect, type Page, test } from './test';
 
+// With the clock installed, Firefox can miss a later chooser if the last listener
+// is removed between clicks. Keep one counter while each click waits for its own event.
+function watchFileChoosers(page: Page) {
+  let count = 0;
+  const record = () => { count++; };
+  page.on('filechooser', record);
+  return (expected: number) => {
+    page.off('filechooser', record);
+    expect(count).toBe(expected);
+  };
+}
+
 async function failFontUpload(page: Page) {
   const pick = page.waitForEvent('filechooser');
   await page.getByTestId('assets-upload-font').click();
@@ -21,6 +33,7 @@ for (const viewport of [{ width: 1366, height: 768 }, { width: 390, height: 844 
     const dismiss = error.getByRole('button', { name: 'Dismiss notification' });
     await expect(page.getByTestId('assets-upload-font')).toBeEnabled();
     await page.clock.install();
+    const checkChoosers = watchFileChoosers(page);
     await failFontUpload(page);
 
     // Neither the upload nor the notification takes focus from the user.
@@ -51,6 +64,7 @@ for (const viewport of [{ width: 1366, height: 768 }, { width: 390, height: 844 
 
     // Escape on a notice action belongs to the dialog, and never traps a later dialog.
     await failFontUpload(page);
+    checkChoosers(3);
     await last.press('Tab');
     await page.keyboard.press('Tab');
     await expect(details).toBeFocused();
@@ -100,6 +114,7 @@ test.describe('compact notifications', () => {
     await expect(id('assets-upload-font')).toBeEnabled();
     await page.clock.install();
     await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 60_000);
+    const checkChoosers = watchFileChoosers(page);
     const errors = id('toast-stack').getByRole('alert');
     const names = ['empty.zip', 'A collection of fonts for the second illustrated edition.zip'];
     for (const name of names) {
@@ -110,6 +125,7 @@ test.describe('compact notifications', () => {
       await pick.setFiles([]);
       await expect(errors).toBeVisible();
     }
+    checkChoosers(names.length);
     // Wider dialogs expose both reports. Each keeps its own filename, remedy and timer.
     await resize(page, { width: 760, height: 700 });
     await expect(errors).toHaveCount(2);
@@ -192,12 +208,14 @@ test.describe('compact notifications', () => {
     await expect(bulk).toBeEnabled();
     await page.clock.runFor(64);
     await expect(error).toBeHidden();
+    const checkChoosers = watchFileChoosers(page);
     const [pick] = await Promise.all([page.waitForEvent('filechooser'), bulk.tap()]);
     await pick.setFiles([]);
     await expect(error).toBeHidden();
     // A fresh alert still belongs to this dialog. Tapping its dismissal must not revive
     // the covered card under the stationary pointer.
     await failFontUpload(page);
+    checkChoosers(2);
     await expect(error).toHaveCount(2);
     const fresh = id('toast-stack').getByRole('alert');
     await expect(fresh).not.toContainText(message);
@@ -243,6 +261,7 @@ test('concurrent notices share free footer space and follow a nested confirmatio
   // Hold both lifetimes while checking the whole row, including on a busy worker.
   await page.clock.install();
   await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 60_000);
+  const checkChoosers = watchFileChoosers(page);
   await choose();
   await expect(page.getByTestId('toast-ok')).toBeVisible();
   const before = await dialog.boundingBox();
@@ -268,6 +287,7 @@ test('concurrent notices share free footer space and follow a nested confirmatio
   await page.getByTestId('assets-bulk-upload-initials').click({ trial: true });
 
   await choose();
+  checkChoosers(3);
   const confirm = page.getByTestId('assets-overwrite-confirm');
   await expect(confirm).toBeVisible();
   await page.clock.runFor(32);
