@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
-import { QuireError, type StructuredWarning, type VolumeSettingsView } from '@/client/types';
+import {
+  BeforeCommandError,
+  QuireError,
+  type StructuredWarning,
+  type TypographyPatch,
+  type VolumeSettingsView,
+} from '@/client/types';
 import { defaultTranslator } from '@/i18n';
 import { createStudioStore } from './createStudioStore';
 import { applyOptimisticImposition, applyOptimisticTypography, isImposedViewCurrent } from './helpers';
@@ -27,6 +33,23 @@ async function openImposeOptions() {
   state().setImposeOptionsOpen(true);
   vi.mocked(client.inspectStructure).mockClear();
   return { handle, client, state };
+}
+
+async function openTypographyQueue(refuse: (patch: TypographyPatch) => boolean | Promise<boolean>) {
+  const ctx = await openImposeOptions();
+  const { client, state } = ctx;
+  state().setImposeOptionsOpen(false);
+  let saved = state().volumeSettings!;
+  const applied: TypographyPatch[] = [];
+  vi.mocked(client.getVolumeSettings).mockImplementation(async () => saved);
+  const calls = vi.mocked(client.setTypography).mockImplementation(async (_, patch) => {
+    if (await refuse(patch)) throw new QuireError('Rejected setting', 'invalid_input');
+    applied.push(patch);
+    saved = { ...applyOptimisticTypography(saved, patch), state_version: saved.state_version + 1 };
+    return saved;
+  });
+  const edit = (patch: TypographyPatch) => state().updateTypography(patch, false);
+  return { ...ctx, calls, applied, edit, saved: () => saved };
 }
 
 describe('Output tracks the accepted book revision', () => {
@@ -592,6 +615,154 @@ describe('createStudioStore (layout, compile & dialog handoffs)', () => {
     expect(store.getState().lastError).toBe('accent_color must be a 6-digit hex color');
     expect(store.getState().problemLog[0]?.message).toBe(defaultTranslator.t('errors.invalidColor'));
     handle.dispose();
+  });
+
+  it.each(['first', 'last', 'between'] as const)(
+    'keeps independent typography edits when the refused input comes %s',
+    async (order) => {
+      const { handle, state, saved, edit, calls } = await openTypographyQueue(
+        (patch) => patch.toc?.title === 'refuse' || patch.scene_break_glyph === 'refuse',
+      );
+      try {
+        const base = saved();
+        const valid: TypographyPatch[] = [
+          { page_number_position: 'top_outer' },
+          { toc: { enabled: true } },
+          { indent_em: 2 },
+        ];
+        const refused: TypographyPatch[] = [
+          { toc: { title: 'refuse' } },
+          { scene_break_glyph: 'refuse', chapter_top_space_mm: 27 },
+        ];
+        const pending = [...valid];
+        pending.splice(order === 'first' ? 0 : order === 'last' ? valid.length : 1, 0, ...refused);
+        const edits = [{ running_headers: false }, ...pending];
+        const results = await Promise.all(edits.map(edit));
+        expect(results).toEqual(edits.map((p) => !refused.includes(p)));
+        expect(saved().layout).toMatchObject({
+          running_headers: false, page_number_position: 'top_outer', indent_em: 2,
+          scene_break_glyph: base.layout.scene_break_glyph,
+          chapter_top_space_mm: base.layout.chapter_top_space_mm,
+        });
+        expect(saved().toc).toMatchObject({ enabled: true, title: base.toc.title });
+        expect(state().volumeSettings).toEqual(saved());
+        expect(calls.mock.calls.length).toBeLessThanOrEqual(2 * pending.length);
+      } finally {
+        handle.dispose();
+      }
+    },
+  );
+
+  it.each([false, true])(
+    'does not reapply earlier overrides before a queued clear (replace afterwards %s)',
+    async (replace) => {
+      const { handle, edit, applied } = await openTypographyQueue((patch) => Boolean(patch.subtitle));
+      try {
+        const replacement = { chapter_overrides: { 2: { tracking_em: 0.01 } } };
+        const changes = [
+          { justify: false },
+          { chapter_overrides: { 1: { tracking_em: 0.08 } } },
+          { subtitle: 'refuse' },
+          { clear_chapter_overrides: true },
+          ...(replace ? [replacement] : []),
+        ];
+        const results = await Promise.all(changes.map(edit));
+        expect(results).toEqual(changes.map((patch) => !('subtitle' in patch)));
+        expect(applied).toEqual([
+          { justify: false },
+          { clear_chapter_overrides: true, ...(replace ? replacement : {}) },
+        ]);
+      } finally {
+        handle.dispose();
+      }
+    },
+  );
+
+  it.each(['new edit', 'new book', 'export'] as const)(
+    'keeps a refused batch scoped to its original work during %s',
+    async (whilePending) => {
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      const { handle, client, state, calls, saved, edit } = await openTypographyQueue(async (patch) => {
+        if (patch.subtitle !== 'refuse') return false;
+        await gate;
+        return true;
+      });
+      try {
+        const old = [edit({ justify: false }), edit({ subtitle: 'refuse' }), edit({ indent_em: 2 })];
+        await vi.waitFor(() => expect(calls).toHaveBeenCalledTimes(2));
+        if (whilePending === 'new book') {
+          await state().importManuscript(makeFile('second.epub', [0x50, 0x4b]));
+          await state().confirmPendingReplace();
+        }
+        const next = whilePending === 'export'
+          ? state().requestExportPdf('reading')
+          : edit({ indent_em: 3 });
+        const values: number[] = [];
+        const unsubscribe = handle.store.subscribe((s) => {
+          if (s.volumeSettings) values.push(s.volumeSettings.layout.indent_em);
+        });
+        release();
+        const results = await Promise.all(old);
+        await next;
+        unsubscribe();
+        expect(results.slice(1)).toEqual([false, whilePending !== 'new book']);
+        if (whilePending === 'export') {
+          expect(client.compileBook).not.toHaveBeenCalled();
+          expect(saved().layout.indent_em).toBe(2);
+        } else {
+          expect(saved().layout.indent_em).toBe(3);
+          expect(values).not.toContain(2);
+          if (whilePending === 'new book') expect(calls).toHaveBeenCalledTimes(3);
+        }
+      } finally {
+        release();
+        handle.dispose();
+      }
+    },
+  );
+
+  it('never puts a superseded step into history when another setting fails', async () => {
+    const { handle, state, edit, calls, saved, applied } = await openTypographyQueue(
+      (patch) => patch.subtitle === 'refuse',
+    );
+    try {
+      const steps = Array.from({ length: 64 }, (_, index) => ({ indent_em: 1 + index / 100 }));
+      const pending = [
+        edit({ justify: false }), ...steps.map(edit),
+        edit({ subtitle: 'refuse' }), edit({ indent_em: 2 }),
+      ];
+      const results = await Promise.all(pending);
+      expect(results.filter((ok) => !ok)).toHaveLength(1);
+      expect(results.slice(-2)).toEqual([false, true]);
+      expect(applied).toEqual([{ justify: false }, { indent_em: 2 }]);
+      expect(calls).toHaveBeenCalledTimes(4);
+      expect(state().volumeSettings).toEqual(saved());
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it.each([
+    new QuireError('Missing reply', 'network_error'),
+    new QuireError('Truncated reply', 'invalid_response'),
+    new BeforeCommandError(new QuireError('Local input', 'invalid_input')),
+    new Error('Rejected setting'),
+  ])('never replays a batch after $message', async (error) => {
+    const { handle, state, client } = await openImposeOptions();
+    try {
+      const apply = vi.mocked(client.setTypography);
+      apply.mockResolvedValueOnce(state().volumeSettings!).mockRejectedValueOnce(error);
+      const results = await Promise.all([
+        state().updateTypography({ justify: false }, false),
+        state().updateTypography({ toc: { title: 'Index' } }, false),
+        state().updateTypography({ indent_em: 2 }, false),
+      ]);
+      expect(results).toEqual([true, false, false]);
+      expect(apply).toHaveBeenCalledTimes(2);
+    } finally {
+      handle.dispose();
+    }
   });
 
   it('isolates an invalid custom ink patch from queued sibling typography patches in both orders', async () => {
