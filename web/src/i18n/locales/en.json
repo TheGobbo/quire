@@ -1421,6 +1421,7 @@
   "inspector.overrideTracking": "Tracking",
   "inspector.overrideDropCap": "Drop cap initial",
   "inspector.overrideDefault": "Book default",
+  "inspector.overrideInactive": "Inactive",
   "inspector.overrideTune": "Tune",
   "inspector.overrideStartsWith": "Opens with “{letter}”",
   "inspector.overrideLetterMismatch": "“{assetId}” won’t replace the opening “{chapterLetter}”.",

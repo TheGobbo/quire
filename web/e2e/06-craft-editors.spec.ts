@@ -266,6 +266,55 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await expect(page.getByTestId('volume-card-2')).toBeVisible();
   });
 
+  test('a split retains old overrides without counting or editing them as printed settings', async ({ page }) => {
+    const studio = await openStudio(page);
+    const id = (name: string) => page.getByTestId(name);
+    const section = id('inspector-tab-overrides');
+    const row = id('override-row-3');
+    await id('input-import-file').setInputFiles({
+      name: 'repeated.md',
+      mimeType: 'text/markdown',
+      buffer: Buffer.from([1, 2, 3, 4].map((i) => `# Shared\n\nManuscript ${i}.`).join('\n\n')),
+    });
+    await id('tree-node-3').click();
+    await id('status-inspector-toggle').click();
+    await section.click();
+    const tracking = id('override-tracking-input');
+    await tracking.fill('0.04');
+    await tracking.blur();
+    await id('override-apply-btn').click();
+    await expect(row).toContainText('+0.040 em');
+    await expect(studio).toHaveAttribute('data-quire-busy', '');
+    await id('ribbon-tab-structure').click();
+    await id('ribbon-split-here').click();
+    await expect(id('book-folder-2')).toBeVisible();
+    await id('tree-node-1').click();
+    await expect(section).toHaveAccessibleName('Chapter Overrides, 0');
+    await expect(row).toContainText('Inactive');
+    await expect(id('override-delete-3')).toHaveAccessibleName(/Book 1/);
+    const tune = row.getByRole('button', { name: /Tune.*Book 2/ });
+    await tune.click();
+    await expect(section).toHaveAccessibleName('Chapter Overrides, 1');
+    await expect(id('override-editor-3')).toContainText('Book 2');
+    await expect(tracking).toHaveValue('0.04');
+    await tracking.fill('0.02');
+    await tracking.blur();
+    await id('override-apply-btn').click();
+    await expect(row).toContainText('+0.020 em');
+    await expect(studio).toHaveAttribute('data-quire-busy', '');
+    await id('tree-node-1').click();
+    await expect(row).toContainText('+0.040 em');
+    await expect(id('override-clear-all-btn')).toContainText('Book 1');
+    await id('override-clear-all-btn').click();
+    await expect(row).toHaveCount(0);
+    await id('tree-node-3').click();
+    await expect(row).toContainText('+0.020 em');
+    await id('override-reset-btn').click();
+    await expect(section).toHaveAccessibleName('Chapter Overrides, 0');
+    await id('btn-undo').click();
+    await expect(row).toContainText('+0.020 em');
+  });
+
   test('split and merge previews account for printed inserts before and after Apply', async ({ page }) => {
     await openStudio(page, { width: 1366, height: 768 });
     await importEpubFromWelcome(page, 'inserts.epub', SAMPLE_EPUB, 'The Bindery Chronicles');

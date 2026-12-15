@@ -1421,6 +1421,7 @@
   "inspector.overrideTracking": "Laufweite",
   "inspector.overrideDropCap": "Initiale",
   "inspector.overrideDefault": "Buchstandard",
+  "inspector.overrideInactive": "Inaktiv",
   "inspector.overrideTune": "Anpassen",
   "inspector.overrideStartsWith": "Beginnt mit „{letter}“",
   "inspector.overrideLetterMismatch": "„{assetId}“ ersetzt den Anfangsbuchstaben „{chapterLetter}“ nicht.",
