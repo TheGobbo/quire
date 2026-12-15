@@ -91,9 +91,9 @@ export interface SheetDiagramCell {
   readonly key: string;
   readonly col: number;
   readonly row: number;
-  readonly label: number;
+  /** Source number, or null on an unprinted slot. */
+  readonly label: number | null;
   readonly angle: number;
-  readonly quarterTurn: -1 | 0 | 1;
   readonly creepDxMm: number;
   readonly rect: SheetRect;
   readonly flatRect: SheetRect;
@@ -217,9 +217,8 @@ export function computeSheetDiagramGeo(
       key: `${c.col}-${c.row}`,
       col: c.col,
       row: c.row,
-      label: c.label,
+      label: c.source_page,
       angle: cellAngleDeg(c, rotate180),
-      quarterTurn: c.quarter_turn,
       creepDxMm: c.creep_dx_mm,
       rect: rectOf(printX, printY, c.x, c.y, c.w, c.h),
       flatRect: rectOf(printX, printY, c.page_x - c.creep_dx_mm, c.y, c.page_w, c.h),
@@ -265,9 +264,8 @@ export function mapThroughCellsToDiagram(
         key: `back-${idx}-${c.label}`,
         col: 0,
         row: 0,
-        label: c.label,
+        label: c.source_page,
         angle,
-        quarterTurn: c.quarter_turn,
         creepDxMm: 0,
         rect,
         flatRect: rect,

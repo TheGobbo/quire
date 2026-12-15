@@ -61,6 +61,7 @@ function buildSheetFixture(format: 'folio' | 'quarto'): {
     rotate_180: rotate180,
     quarter_turn: 0,
     label,
+    source_page: label,
     x: col * cw,
     y: row * ch,
     w: cw,

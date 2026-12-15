@@ -50,7 +50,7 @@ import {
   type SheetRect,
 } from './imposeDiagramGeometry';
 import { type CreepView, renderCreepDiagram } from './ImposeCreepFigures';
-import { ImposeSheetFigure, SheetGuides } from './ImposeFigure';
+import { ImposeSheetFigure, SheetGuides, SheetNumber } from './ImposeFigure';
 import {
   gatheringMode,
   type ImposeOptionsFormValues,
@@ -158,68 +158,61 @@ function MarkParts({
   );
 }
 
-// A narrow placed page can sit flush against the sewing line. Give its
-// number and click target the full column when the text bars no longer fit.
-function pageBlock(rect: SheetRect, g: SheetDiagramGeo) {
-  const compact = Math.min(rect.w, rect.h) * g.scale.pz < 48;
-  if (!compact) return { rect, compact };
+// Keep the printed page at its measured size. Only its number and hit area use
+// the full fold slot when the page is too small to contain a legible label.
+function pageLabelFrame(rect: SheetRect, g: SheetDiagramGeo): SheetRect {
+  if (Math.min(rect.w, rect.h) * g.scale.pz >= 36) return rect;
   const column = Math.floor((rect.l + rect.w / 2 - g.mg) / g.cw);
-  return { rect: { ...rect, l: g.mg + column * g.cw, w: g.cw }, compact };
+  const row = Math.floor((rect.t + rect.h / 2 - g.mg) / g.ch);
+  return { l: g.mg + column * g.cw, t: g.mg + row * g.ch, w: g.cw, h: g.ch };
 }
 
 function SheetCell({ cell, g }: { cell: SheetDiagramCell; g: SheetDiagramGeo }) {
-  const { label, angle, quarterTurn } = cell;
-  const { rect, compact } = pageBlock(cell.rect, g);
-  const k = rect.h / 210;
-  const smallPx = Math.min(rect.w, rect.h) * g.scale.pz;
-  const turned = angle === 180;
-  const rotClass =
-    turned
-      ? styles.dgCellTurned
-      : quarterTurn === 1
-        ? styles.dgCellCw
-        : quarterTurn === -1
-          ? styles.dgCellCcw
-          : '';
+  const { label, angle, rect } = cell;
+  const frame = pageLabelFrame(rect, g);
+  const compact = Math.min(rect.w, rect.h) * g.scale.pz < 48;
+  const sideways = angle === 90 || angle === 270;
+  const w = sideways ? frame.h : frame.w;
+  const h = sideways ? frame.w : frame.h;
+  const k = h / 210;
+  const smallPx = Math.min(frame.w, frame.h) * g.scale.pz;
   const sizeClass =
     smallPx < 44 ? styles.dgCellSmall : smallPx < 72 ? styles.dgCellMedium : '';
   const cls = [
     styles.dgCell,
-    rotClass,
     sizeClass,
     label === 1 ? styles.dgCellOne : '',
-  ]
-    .filter(Boolean)
-    .join(' ');
+  ].filter(Boolean).join(' ');
+  const inset = boxVars(frame.l - rect.l + (frame.w - w) / 2, frame.t - rect.t + (frame.h - h) / 2, w, h);
 
   return (
     <div
       className={cls}
       style={boxVars(rect.l, rect.t, rect.w, rect.h)}
       data-testid="impose-preview-page-block"
+      data-compact={compact && label !== null ? '' : undefined}
       data-turn={angle}
     >
-      <span className={styles.dgCellIn}>
-        {!compact && (
-          <>
-            <DiagramBar l={rect.w * 0.3} t={rect.h * 0.07} w={rect.w * 0.4} h={2.6 * k + 0.8} />
-            {[0.17, 0.23, 0.29, 0.7, 0.76, 0.82].map((f) => (
-              <DiagramBar key={f} l={rect.w * 0.14} t={rect.h * f} w={rect.w * 0.72} h={3.4 * k + 0.6} />
-            ))}
-          </>
-        )}
-        <span className={styles.dgCellNo}>
-          <b data-testid={label === 1 ? 'impose-preview-page-one' : undefined} data-page-label={label}>
-            {label}
-            {(turned || quarterTurn !== 0) && (
-              <i
-                className={styles.dgCellBaseline}
-                data-testid="impose-preview-turned-baseline"
-              />
-            )}
-          </b>
+      {label !== null && (
+        <span className={styles.dgCellIn} style={{ ...inset, transform: `rotate(${angle}deg)` }}>
+          {!compact && (
+            <>
+              <DiagramBar l={w * 0.3} t={h * 0.07} w={w * 0.4} h={2.6 * k + 0.8} />
+              {[0.17, 0.23, 0.29, 0.7, 0.76, 0.82].map((f) => (
+                <DiagramBar key={f} l={w * 0.14} t={h * f} w={w * 0.72} h={3.4 * k + 0.6} />
+              ))}
+            </>
+          )}
+          <span className={styles.dgCellNo}>
+            <b data-testid={label === 1 ? 'impose-preview-page-one' : undefined} data-page-label={label}>
+              {label}
+              {angle !== 0 && (
+                <i className={styles.dgCellBaseline} data-testid="impose-preview-turned-baseline" />
+              )}
+            </b>
+          </span>
         </span>
-      </span>
+      )}
     </div>
   );
 }
@@ -655,7 +648,6 @@ export function renderImposeOptionsPreview({
                 h: c.rect.h * 0.76,
               };
               const small = Math.min(blk.w, blk.h) * scale.pz < 44;
-              const turned = c.angle === 180;
               return (
                 <div key={`f-${c.key}`} style={{ display: 'contents' }}>
                   <DiagramBox
@@ -670,18 +662,12 @@ export function renderImposeOptionsPreview({
                       styles.dgBlockLabel,
                       showBacks ? styles.dgBlockLabelFront : '',
                       small ? styles.dgBlockLabelSmall : '',
-                      turned ? styles.dgBlockLabelTurned : '',
                     ]
                       .filter(Boolean)
                       .join(' ')}
                     style={boxVars(blk.l, blk.t, blk.w, blk.h)}
                   >
-                    <span data-page-label={c.label}>
-                      {c.label}
-                      {turned && (
-                        <i className={styles.dgCellBaseline} data-testid="impose-preview-turned-baseline" />
-                      )}
-                    </span>
+                    <SheetNumber label={c.label} angle={c.angle} />
                   </div>
                 </div>
               );
@@ -707,7 +693,6 @@ export function renderImposeOptionsPreview({
                   h: c.rect.h * 0.76,
                 };
                 const small = Math.min(blk.w, blk.h) * scale.pz < 44;
-                const turned = c.angle === 180;
                 return (
                   <div key={`b-${idx}`} style={{ display: 'contents' }}>
                     <DiagramBox variant="outline" l={blk.l} t={blk.t} w={blk.w} h={blk.h} />
@@ -716,18 +701,12 @@ export function renderImposeOptionsPreview({
                         styles.dgBlockLabel,
                         showFronts ? styles.dgBlockLabelBack : '',
                         small ? styles.dgBlockLabelSmall : '',
-                        turned ? styles.dgBlockLabelTurned : '',
                       ]
                         .filter(Boolean)
                         .join(' ')}
                       style={boxVars(blk.l, blk.t, blk.w, blk.h)}
                     >
-                      <span data-page-label={c.label}>
-                        {c.label}
-                        {turned && (
-                          <i className={styles.dgCellBaseline} data-testid="impose-preview-turned-baseline" />
-                        )}
-                      </span>
+                      <SheetNumber label={c.label} angle={c.angle} />
                     </div>
                   </div>
                 );
@@ -877,14 +856,14 @@ export function renderImposeOptionsPreview({
   const spineBoxes = spineLines.map(lineRect);
   const otherMarks = [...foldBoxes, ...spineBoxes, ...collationBoxes];
 
-  const firstCell = pageBlock(
-    g.cells[g.cells.length - 1]?.rect ?? { l: g.mg, t: g.mg, w: g.cw, h: g.ch },
+  const firstCell = pageLabelFrame(
+    g.cells.slice().reverse().find((cell) => cell.label !== null)?.rect ?? { l: g.mg, t: g.mg, w: g.cw, h: g.ch },
     g,
-  ).rect;
+  );
 
   const sheetDim = `${formatNumber(g.realW, g.realW % 1 ? 1 : 0)} × ${formatDimMm(g.realH, mmUnit, formatNumber)}`;
   const sideLabel = side === 'back' ? t('impose.preview.back') : t('impose.preview.front');
-  const hasTurnedCells = g.cells.some((c) => c.angle !== 0);
+  const hasTurnedCells = g.cells.some((c) => c.label !== null && c.angle === 180);
 
   const sheetContent = (
     <>

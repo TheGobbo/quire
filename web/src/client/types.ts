@@ -693,6 +693,7 @@ export interface QuireClient {
   previewImposition(
     spec: ImpositionSpec,
     query: ImpositionPreviewQuery,
+    sourceVolumeId?: number,
   ): Promise<ImpositionPreviewResult>;
   nudgeTrailingPages(opts: {
     volumeId: number;

@@ -8,6 +8,23 @@ import styles from './ImposeOptions.module.css';
 type CssVars = CSSProperties & Record<`--${string}`, string | number | undefined>;
 type DataAttrs = Record<`data-${string}`, string | number | undefined>;
 
+/** Shared by the light table and creep diagrams. Padding has no page number. */
+export function SheetNumber({ label, angle }: { label: number | null; angle: number }) {
+  if (label === null) return null;
+  return (
+    <span
+      className={styles.dgBlockNumber}
+      data-page-label={label}
+      style={{ transform: `rotate(${angle}deg)` }}
+    >
+      {label}
+      {angle !== 0 && (
+        <i className={styles.dgCellBaseline} data-testid="impose-preview-turned-baseline" />
+      )}
+    </span>
+  );
+}
+
 export function SheetGuides({ g }: { g: SheetDiagramGeo }) {
   return (
     <FoldGuides

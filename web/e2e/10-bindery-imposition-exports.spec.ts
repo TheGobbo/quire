@@ -515,6 +515,46 @@ test('the signature map and PDF sidebar reveal the current gathering without fol
   await expect(last).toBeInViewport({ ratio: 1 });
 });
 
+test('sheet and light table follow selected PDF page sizes, numbers and turns, leaving unused slots blank', async ({ page }) => {
+  const id = (name: string) => page.getByTestId(name);
+  await openStudio(page, { width: 1366, height: 768 });
+  const pdf = buildSamplePdf({
+    pages: 10, title: 'Plates', pageSizesMm: { 9: [60, 96], 10: [120, 72] },
+  });
+  await importPdfFromWelcome(page, 'plates.pdf', pdf, 'Plates');
+  await expect(id('imposed-sheet-stage')).toBeVisible();
+  await id('ribbon-impose-options').click();
+  await openOptionsSection(page, 'signatures', 'impose-options-dialog');
+  await setField(page, 'input-page-range', '9,10');
+  await id('impose-preview-sheet').click();
+  const face = id('impose-preview-sheet-face');
+  const labels = pageLabels(face);
+  const checkSide = async (number: string, ratio: number) => {
+    await expect(labels).toHaveText([number]);
+    const block = face.getByTestId('impose-preview-page-block').filter({ has: page.locator('[data-page-label]') });
+    await expect.poll(async () => {
+      const box = await block.boundingBox();
+      return box ? box.width / box.height : null;
+    }).toBeCloseTo(ratio, 2);
+  };
+  await checkSide('9', 60 / 96);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await checkSide('9', 60 / 96);
+  await id('impose-preview-side').click();
+  await checkSide('10', 120 / 72);
+  await openOptionsSection(page, 'layout', 'impose-options-dialog');
+  await pickOption(page, 'select-source-rotation', 'Odd clockwise, even counter');
+  await checkSide('10', 72 / 120);
+  await id('impose-preview-duplex').click();
+  const front = pageLabels(id('impose-preview-front-blocks'));
+  const back = pageLabels(id('impose-preview-back-blocks'));
+  await expect(front).toHaveText(['9']);
+  await expect(back).toHaveText(['10']);
+  await expect.poll(() => turnsOf(front)).toEqual([90]);
+  // Viewing the back through the sheet reverses the counter-clockwise turn.
+  await expect.poll(() => turnsOf(back)).toEqual([90]);
+});
+
 test('Single Booklet removes custom padding even when Uniform was on and the old plan exceeds the booklet limit', async ({ page }) => {
   const id = (name: string) => page.getByTestId(name);
   await openStudio(page);

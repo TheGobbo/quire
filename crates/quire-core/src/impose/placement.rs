@@ -3,7 +3,7 @@
 
 use super::ImpositionSpec;
 use super::fold::{SheetCell, cell_creep};
-use super::geometry::{cell_origin, effective_creep_mm, placed_source_mm};
+use super::geometry::{SourceFit, cell_origin, effective_creep_mm};
 
 pub(super) struct PlacementGrid<'a> {
     spec: &'a ImpositionSpec,
@@ -16,7 +16,7 @@ pub(super) struct PlacementGrid<'a> {
 /// The uncut page and the portion still visible inside its own cell.
 /// Registration moves both rectangles together on the back of the sheet.
 pub(super) struct PlacedPage {
-    pub scale: f64,
+    pub fit: SourceFit,
     pub page_x: f64,
     pub page_y: f64,
     pub page_w: f64,
@@ -50,7 +50,8 @@ impl<'a> PlacementGrid<'a> {
         upright: bool,
     ) -> PlacedPage {
         let spec = self.spec;
-        let (page_w, page_h, scale) = placed_source_mm(spec, source_mm, upright);
+        let fit = SourceFit::new(spec, source_mm, upright);
+        let (page_w, page_h) = fit.placed_mm();
         let creep = cell_creep(
             self.total_creep,
             sheet_in_sig,
@@ -80,7 +81,7 @@ impl<'a> PlacementGrid<'a> {
         let w = ((page_x + page_w).min(clip_x + self.cell_w) - x).max(0.0);
         let h = ((page_y + page_h).min(clip_y + self.cell_h) - y).max(0.0);
         PlacedPage {
-            scale,
+            fit,
             page_x,
             page_y,
             page_w,

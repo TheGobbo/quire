@@ -160,13 +160,18 @@ impl McpServer {
             include_light_table: matches!(view, ImpositionPreviewView::LightTable),
         };
         let mut spec = vol.imposition.clone();
-        if !project.is_pdf() {
+        let source_volume_id = project.is_pdf().then_some(volume_id);
+        if source_volume_id.is_none() {
             spec.source_rotation = quire_core::model::SourceRotation::None;
         }
         match self
             .session
             .execute(CoreCommand::PreviewImposition(Box::new(
-                PreviewImpositionArgs { spec, query },
+                PreviewImpositionArgs {
+                    spec,
+                    query,
+                    source_volume_id,
+                },
             )))? {
             CoreOutput::ImpositionPreview(preview) => {
                 let mut out = to_json(*preview)?;

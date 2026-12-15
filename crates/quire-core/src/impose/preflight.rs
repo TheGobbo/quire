@@ -1,13 +1,16 @@
 use super::SheetSide;
 use super::fold::planned_sides;
-use super::geometry::{caliper_creep_mm, effective_creep_mm};
+use super::geometry::{
+    ImpositionSummary, SourceFit, caliper_creep_mm, compute_imposition_summary, effective_creep_mm,
+    orientation_warning,
+};
 use super::placement::{PlacedPage, PlacementGrid};
 use super::{CreepMode, PagePositioning, ScalingMode, SignaturePlan};
 use crate::diagnostics::{StructuredWarning, WarningDetail};
 use crate::model::{LayoutSpec, MAX_CREEP_MM, PdfSourceInfo};
 use std::collections::BTreeSet;
 
-use super::geometry::{PrintMarkVisibility, back_mark_overhang, placed_source_mm};
+use super::geometry::{PrintMarkVisibility, back_mark_overhang};
 use super::{ImpositionSpec, SewingLayout, SewingMarksMode};
 
 /// A page with a text warning may be repeated, omitted by a page range or
@@ -73,7 +76,7 @@ pub(crate) fn mark_warnings(
     upright_source: bool,
     signatures: usize,
 ) -> Vec<StructuredWarning> {
-    let (w, h, _) = placed_source_mm(spec, source_page_mm, upright_source);
+    let (w, h) = SourceFit::new(spec, source_page_mm, upright_source).placed_mm();
     let marks = PrintMarkVisibility::for_placed_page(spec, w, h);
     let front = spec.duplex_mode.prints_side(false);
     let mut warnings = Vec::new();
@@ -130,14 +133,18 @@ pub(crate) struct PageSource<'a> {
 }
 
 impl<'a> PageSource<'a> {
+    pub fn for_pdf(pdf: &'a PdfSourceInfo) -> Self {
+        Self {
+            nominal: Some((pdf.page_width_mm, pdf.page_height_mm)),
+            upright: false,
+            margins: None,
+            sizes: &pdf.page_sizes_mm,
+        }
+    }
+
     pub fn for_book(layout: &LayoutSpec, pdf: Option<&'a PdfSourceInfo>) -> Self {
         match pdf {
-            Some(p) => Self {
-                nominal: Some((p.page_width_mm, p.page_height_mm)),
-                upright: false,
-                margins: None,
-                sizes: &p.page_sizes_mm,
-            },
+            Some(p) => Self::for_pdf(p),
             None => Self {
                 nominal: Some((layout.trim_width_mm, layout.trim_height_mm)),
                 upright: true,
@@ -157,6 +164,16 @@ pub(crate) fn book_print_warnings(
     plan: &SignaturePlan,
     source: PageSource<'_>,
 ) -> Vec<StructuredWarning> {
+    book_print_preflight(total_pages, spec, caliper, plan, source).1
+}
+
+pub(crate) fn book_print_preflight(
+    total_pages: usize,
+    spec: &ImpositionSpec,
+    caliper: f64,
+    plan: &SignaturePlan,
+    source: PageSource<'_>,
+) -> (ImpositionSummary, Vec<StructuredWarning>) {
     let mut warnings = Vec::new();
     let selection = spec
         .page_range
@@ -176,36 +193,20 @@ pub(crate) fn book_print_warnings(
         spec,
         plan,
     ));
-    warnings.extend(super::sheet_orientation_mismatch_structured_warning(
-        spec,
-        source.nominal,
-        source.upright,
-    ));
-    warnings.extend(mark_warnings(
-        spec,
-        source.nominal,
-        source.upright,
-        plan.sheets_per_sig.len(),
-    ));
-    warnings.extend(placement_warnings(
-        spec,
-        caliper,
-        plan,
-        source,
-        selection.as_deref(),
-    ));
-    warnings
+    let (summary, placement) = print_preflight(spec, caliper, plan, source, selection.as_deref());
+    warnings.extend(placement);
+    (summary, warnings)
 }
 
 /// Use the same occupied slots as the writer. Ignore blank leaves and
 /// unprinted faces, and map the selected logical index back to the source.
-pub(crate) fn placement_warnings(
+pub(super) fn print_preflight(
     spec: &ImpositionSpec,
     caliper: f64,
     plan: &SignaturePlan,
     source: PageSource<'_>,
     selection: Option<&[usize]>,
-) -> Vec<StructuredWarning> {
+) -> (ImpositionSummary, Vec<StructuredWarning>) {
     let max_sheets = plan.sheets_per_sig.iter().copied().max().unwrap_or(1);
     let grid = PlacementGrid::new(spec, caliper, max_sheets);
     let mut checks = PlacementChecks::default();
@@ -234,13 +235,36 @@ pub(crate) fn placement_warnings(
                 }
             }
         }
-        warnings.extend(checks.warnings());
+    }
+    let mut summary =
+        compute_imposition_summary(spec, source.nominal, source.upright, caliper, max_sheets);
+    if plan.logical_pages == 0 {
+        // A schematic with no book still has a proposed trim.
+        warnings.extend(super::sheet_orientation_mismatch_structured_warning(
+            spec,
+            source.nominal,
+            source.upright,
+        ));
+    } else {
+        warnings.extend(checks.orientation_warning(spec));
         if !source.upright {
-            warnings.extend(checks.scaling_warning(spec, false));
+            summary.source_turn_suggestion = checks
+                .turn_fit()
+                .and_then(|(page, turned)| page.fit.turn_suggestion(spec, turned));
         }
     }
+    warnings.extend(mark_warnings(
+        spec,
+        source.nominal,
+        source.upright,
+        plan.sheets_per_sig.len(),
+    ));
+    warnings.extend(checks.warnings());
+    if !source.upright {
+        warnings.extend(checks.scaling_warning(spec, false));
+    }
     warnings.extend(creep_limit_warning(spec, caliper, max_sheets));
-    warnings
+    (summary, warnings)
 }
 
 pub(super) fn creep_limit_warning(
@@ -270,6 +294,8 @@ pub(super) struct PlacementChecks {
     back: Option<BackClip>,
     gutter: Option<GutterClip>,
     scale: Option<Reduction>,
+    turned_scale: Option<f64>,
+    turn_shrinks_page: bool,
     swapped: Option<usize>,
     back_hidden: BTreeSet<usize>,
     gutter_hidden: BTreeSet<usize>,
@@ -292,9 +318,7 @@ struct GutterClip {
 
 struct Reduction {
     page: usize,
-    scale: f64,
-    source_w: f64,
-    source_h: f64,
+    fit: SourceFit,
 }
 
 impl PlacementChecks {
@@ -320,13 +344,16 @@ impl PlacementChecks {
                 inner
             }
         });
-        if self.scale.as_ref().is_none_or(|s| placed.scale < s.scale) {
-            self.scale = Some(Reduction {
-                page,
-                scale: placed.scale,
-                source_w: placed.page_w / placed.scale,
-                source_h: placed.page_h / placed.scale,
-            });
+        let fit = placed.fit;
+        let turned = fit.turned_scale(spec);
+        self.turned_scale = Some(self.turned_scale.map_or(turned, |old| old.min(turned)));
+        self.turn_shrinks_page |= turned < fit.scale;
+        if self
+            .scale
+            .as_ref()
+            .is_none_or(|s| (fit.scale, page) < (s.fit.scale, s.page))
+        {
+            self.scale = Some(Reduction { page, fit });
         }
         self.check_gutter(spec, side.sig_index + 1, page, placed, facing_margin);
         if side.is_back && placed.w > EDGE_EPSILON && placed.h > EDGE_EPSILON {
@@ -352,7 +379,7 @@ impl PlacementChecks {
                     ((spec.cell_available_mm().0 - placed.page_w) * 0.5).max(0.0)
                 }
             };
-            let margin = facing_margin.map(|m| m * placed.scale + gap);
+            let margin = facing_margin.map(|m| m * placed.fit.scale + gap);
             let lost = (creep - gap).min(placed.page_w).max(0.0);
             let hidden = placed.w <= EDGE_EPSILON;
             if hidden {
@@ -418,8 +445,22 @@ impl PlacementChecks {
         }
     }
 
+    // One turn changes every printed page. Offer it only if none shrinks,
+    // and quote the weakest fit after turning, which may be a different page.
+    fn turn_fit(&self) -> Option<(&Reduction, f64)> {
+        if self.turn_shrinks_page {
+            return None;
+        }
+        Some((self.scale.as_ref()?, self.turned_scale?))
+    }
+
+    pub fn orientation_warning(&self, spec: &ImpositionSpec) -> Option<StructuredWarning> {
+        let (page, turned) = self.turn_fit()?;
+        orientation_warning(spec, page.fit, turned)
+    }
+
     pub fn scale(&self) -> f64 {
-        self.scale.as_ref().map_or(1.0, |s| s.scale)
+        self.scale.as_ref().map_or(1.0, |s| s.fit.scale)
     }
 
     pub fn warnings(&self) -> Vec<StructuredWarning> {
@@ -456,23 +497,23 @@ impl PlacementChecks {
         exported: bool,
     ) -> Option<StructuredWarning> {
         let reduced = self.scale.as_ref()?;
-        if spec.scaling_mode != ScalingMode::Original || reduced.scale >= 0.999 {
+        if spec.scaling_mode != ScalingMode::Original || reduced.fit.scale >= 0.999 {
             return None;
         }
         let (aw, ah) = spec.cell_available_mm();
         let warning = if exported {
             StructuredWarning::pages_scaled_down_impose(
-                reduced.source_w,
-                reduced.source_h,
+                reduced.fit.source_mm.0,
+                reduced.fit.source_mm.1,
                 aw,
                 ah,
                 spec.format,
-                reduced.scale * 100.0,
+                reduced.fit.scale * 100.0,
             )
         } else {
             StructuredWarning::pages_scaled_down_pdf(
-                reduced.source_w,
-                reduced.source_h,
+                reduced.fit.source_mm.0,
+                reduced.fit.source_mm.1,
                 aw,
                 ah,
                 spec.format,

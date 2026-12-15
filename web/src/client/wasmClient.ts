@@ -1121,8 +1121,9 @@ export class WasmWorkerQuireClient implements QuireClient {
   previewImposition(
     spec: ImpositionSpec,
     query: ImpositionPreviewQuery,
+    sourceVolumeId?: number,
   ): Promise<ImpositionPreviewResult> {
-    return this.command({ preview_imposition: { spec, query } });
+    return this.command({ preview_imposition: { spec, query, source_volume_id: sourceVolumeId } });
   }
 
   nudgeTrailingPages(opts: {

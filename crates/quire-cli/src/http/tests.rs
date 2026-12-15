@@ -774,6 +774,33 @@ fn impose_preview_endpoint_returns_geometry_and_summary() {
     assert_eq!(parsed["summary"]["pages_per_sheet"], 4);
     assert!(parsed["plan"]["total_sheets"].as_u64().unwrap_or(0) >= 8);
 
+    // A PDF preview must never fall back to schematic geometry after losing the project.
+    let (sid, _) = state.create_session().unwrap();
+    let session_header = format!("Mcp-Session-Id: {sid}\r\n");
+    for (header, volume_id, code) in [
+        ("", 1, "invalid_input"),
+        ("Mcp-Session-Id: expired\r\n", 1, "session_expired"),
+        (session_header.as_str(), 1, "no_project"),
+        (session_header.as_str(), 0, "invalid_input"),
+    ] {
+        let pdf_body = serde_json::json!({
+            "spec": ImpositionSpec::default(),
+            "source_volume_id": volume_id,
+        })
+        .to_string();
+        let response = send_raw_http(
+            &state,
+            &format!(
+                "POST /api/impose/preview HTTP/1.1\r\nHost: 127.0.0.1:7420\r\n{header}Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{pdf_body}",
+                pdf_body.len()
+            ),
+        );
+        assert!(response.starts_with("HTTP/1.1 4"), "{response}");
+        let error: serde_json::Value =
+            serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(error["code"], code, "{response}");
+    }
+
     // Negative sheet dimensions and extreme logical_pages must return 400 Bad Request cleanly.
     let bad_spec = ImpositionSpec {
         sheet_width_mm: -1.0,
