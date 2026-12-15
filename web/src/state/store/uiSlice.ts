@@ -1,5 +1,5 @@
 import type { MemoryProfile } from '@/client/types';
-import { collectCountedEngineWarnings } from '@/features/panels/inspectorWarnings';
+import { activeImageWarnings, collectCountedEngineWarnings } from '@/features/panels/inspectorWarnings';
 import { DEFAULT_PAPER_CALIPER_MM } from '@/features/imposeOptions/caliperStack';
 import {
   activeModalOf,
@@ -413,13 +413,13 @@ export function createUiSlice(
           if (diag) {
             if (diag.short_trailing_pages.length > 0) initial.push('trailing');
             if (diag.widows_and_orphans.length > 0) initial.push('widows');
-            if (diag.image_warnings.length > 0) initial.push('images');
-          } else {
-            const imgCount =
-              s.images.filter((i) => i.severity !== 'ok').length +
-              (s.volumeSettings?.artwork_diagnostics ?? []).filter((i) => i.severity !== 'ok').length;
-            if (imgCount > 0) initial.push('images');
           }
+          const volume = s.structure?.volumes.find((v) => v.volume_id === s.activeVolumeId);
+          const warnings = activeImageWarnings(
+            diag, s.images, s.volumeSettings?.artwork_diagnostics, s.isPdfProject,
+            volume?.node_ids && new Set(volume.node_ids),
+          );
+          if (warnings.length > 0) initial.push('images');
           const engineWarns = collectCountedEngineWarnings(s, deps.i18n);
           if (engineWarns.length > 0) initial.push('warnings');
           nextSections = initial;

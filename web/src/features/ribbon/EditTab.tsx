@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
 import { BookPages, FindReplace, Image as ImageIcon, SmartTypography } from '@/ui/icons';
 import { resolveDefaultBookPagesTarget } from '@/features/bookPages/bookPagesModel';
-import { filterImagesForVolume } from '@/features/panels/inspectorWarnings';
+import { isIllustrationWarning } from '@/features/panels/inspectorWarnings';
 import { useI18n } from '@/i18n';
 import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import { QBadgedIcon, QButton, QToolbar, QToolbarGroup } from '@/ui';
@@ -46,10 +46,10 @@ export function EditTab() {
     const activeVol = volumes?.find((v) => v.volume_id === activeVolumeId);
     return activeVol?.node_ids && activeVol.node_ids.length > 0 ? new Set(activeVol.node_ids) : null;
   }, [volumes, activeVolumeId]);
-  const lowDpiCount = useMemo(() => {
-    const scopedImages = filterImagesForVolume(images, activeNodeIds);
-    return scopedImages.filter((i) => i.severity !== 'ok' && i.placement !== 'hidden').length;
-  }, [images, activeNodeIds]);
+  const lowDpiCount = useMemo(
+    () => images.filter((i) => isIllustrationWarning(i, activeNodeIds)).length,
+    [images, activeNodeIds],
+  );
   const lowDpiText = lowDpiCount > 0 ? tp('images.warningCount', lowDpiCount) : '';
   const findActive = editFindBarOpen || rightToolPanel === 'find';
 

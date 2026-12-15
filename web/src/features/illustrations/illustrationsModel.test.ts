@@ -67,6 +67,21 @@ const defaultValues: ImageSpecValues = {
 };
 
 describe('illustrationsModel', () => {
+  it('attributes a DPI limit only when it reduces the requested width', () => {
+    const item = {
+      ...sampleDiag,
+      limits: {
+        ...sampleDiag.limits!,
+        dpi_marks: [{ dpi: 150, width_pct: 4, is_cap: true, severity_below: 'critical' as const }],
+      },
+    };
+    for (const widthPercent of [5, 8, 9, 10, 70]) {
+      const metrics = computeLiveImageMetrics(item, { ...defaultValues, widthPercent });
+      expect(metrics.heldBy).toBe(widthPercent > 9 ? 'minimum_size' : 'none');
+      expect(metrics.printedPct).toBe(Math.min(widthPercent, 9));
+    }
+  });
+
   it('uses the measured resolution between drags even when tick rounding crosses a threshold', () => {
     for (const placement of ['inline', 'full_page_plate'] as const) {
       for (const [dpi, severity] of [[149.9, 'critical'], [199.9, 'low'], [200, 'ok']] as const) {
