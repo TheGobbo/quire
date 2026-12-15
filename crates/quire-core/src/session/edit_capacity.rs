@@ -347,6 +347,40 @@ fn embedded_fallback_project() -> (Project, AssetStore) {
 }
 
 #[test]
+fn fallback_font_bytes_use_the_total_budget_without_forcing_a_preview_snapshot() {
+    let (project, fonts) = embedded_fallback_project();
+    let mut s = QuireSession::new();
+    s.replace_project(project, fonts);
+    let entry = MAX_ARCHIVE_ENTRY_BYTES as i64;
+    let total = MAX_ARCHIVE_TOTAL_BYTES;
+    let mut counts = Vec::new();
+    // The renamed Liberation Serif face exceeds 384 KiB. Even with collision
+    // suffixes its metadata fits in 1 KiB. Only the archive needs the binary.
+    for capacity in [
+        EditCapacity::new(entry - 1024, 0),
+        EditCapacity::new(entry - 1, 0),
+        EditCapacity::new(0, total - 1024),
+    ] {
+        s.edit_capacity = capacity.into();
+        let snapshots = std::cell::Cell::new(0);
+        let preview = s
+            .checked_text_edit(
+                true,
+                &mut None,
+                |s| {
+                    snapshots.set(snapshots.get() + 1);
+                    s.capture_scoped_text_snapshot("replace_text", None, None)
+                },
+                |_, preview, _| Ok((preview, false)),
+            )
+            .unwrap();
+        counts.push((snapshots.get(), preview));
+    }
+    assert_eq!(counts, [(0, true), (1, false), (1, false)]);
+    assert_eq!((s.undo_depth(), s.redo_depth()), (0, 0));
+}
+
+#[test]
 fn activating_an_embedded_fallback_counts_even_when_the_new_text_is_shorter() {
     let (project, fonts) = embedded_fallback_project();
     let mut s = QuireSession::new();

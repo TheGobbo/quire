@@ -1200,19 +1200,28 @@ size_delta_bytes: number, width_px?: number | null, height_px?: number | null, d
 
 export type AssetBatchStageReport = { batch_id: string, volume_id: number, state_version: number, source_zip_name?: string | null, total_files: number, matched_count: number, unchanged_count: number, too_large_count: number, unreadable_count: number, ambiguous_count: number, unmatched_count: number, unmatched_omitted: number, 
 /**
- * Remaining project archive headroom (bytes) before applying any row in this batch.
+ * Remaining archive-wide budget in bytes for required uncompressed content.
+ * Automatic fallback fonts are optional and can vary by host.
  */
 project_headroom_bytes: number, 
 /**
- * Signed change in uncompressed archive bytes, including replacement metadata.
+ * Signed change in required uncompressed bytes, including replacement metadata.
  */
 projected_delta_bytes: number, 
 /**
- * Non-zero when applying all `matched` rows would exceed the maximum project archive budget.
+ * Additional bytes over the project.json or total limit for all matched rows.
  */
 over_limit_bytes: number, rows: Array<AssetBatchRow>, };
 
-export type AssetBatchSelectionReport = { batch_id: string, state_version: number, projected_delta_bytes: number, over_limit_bytes: number, };
+export type AssetBatchSelectionReport = { batch_id: string, state_version: number, 
+/**
+ * Signed change in required uncompressed bytes, including replacement metadata.
+ */
+projected_delta_bytes: number, 
+/**
+ * Additional bytes over the project.json or total limit for the selected rows.
+ */
+over_limit_bytes: number, };
 
 export type AssetBatchApplyReport = { replaced_count: number, replaced_asset_ids: Array<AssetId>, diagnostics: Array<ImageDiagnostic>, state_version: number, warnings?: Array<string>, structured_warnings?: Array<StructuredWarning>, };
 
