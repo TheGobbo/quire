@@ -1656,6 +1656,10 @@ description?: string | null,
  */
 include_direction?: boolean, };
 
+export type InspectPresetArgs = { preset_json: string, };
+
+export type PresetInspection = { preset: CraftPreset, structured_warnings: Array<StructuredWarning>, };
+
 export type ApplyPresetArgs = { 
 /**
  * Raw `.quire-preset.json` text (max `256 KiB`).
@@ -1976,5 +1980,5 @@ export type GetTracesArgs = {
  */
 clear: boolean, };
 
-export type CoreCommand = { "inspect_structure": InspectStructureArgs } | { "get_volume_settings": GetVolumeSettingsArgs } | { "organize_literary": OrganizeLiteraryCommand } | { "set_physical_splits": PhysicalSplitsCommand } | { "read_chapter": ReadChapterArgs } | { "edit_text": EditTextCommand } | "undo" | "redo" | { "inspect_images": InspectImagesArgs } | { "configure_image": ConfigureImageArgs } | { "apply_book_asset_batch": ApplyBookAssetBatchCommand } | { "discard_book_asset_batch": DiscardBookAssetBatchCommand } | { "export_preset": ExportPresetArgs } | { "apply_preset": ApplyPresetArgs } | { "apply_replace_manuscript": ApplyReplaceManuscriptArgs } | { "discard_replace_manuscript": DiscardReplaceManuscriptArgs } | { "set_typography": SetTypographyArgs } | { "set_imposition": SetImpositionArgs } | { "preview_imposition": PreviewImpositionArgs } | { "nudge_trailing_pages": NudgeTrailingPagesArgs } | { "preview_chapter": PreviewChapterArgs } | { "compile_book": CompileBookArgs } | { "impose_pdf": ImposePdfArgs } | { "set_session_limits": SetSessionLimitsArgs } | { "get_traces": GetTracesArgs } | "close_project";
+export type CoreCommand = { "inspect_structure": InspectStructureArgs } | { "get_volume_settings": GetVolumeSettingsArgs } | { "organize_literary": OrganizeLiteraryCommand } | { "set_physical_splits": PhysicalSplitsCommand } | { "read_chapter": ReadChapterArgs } | { "edit_text": EditTextCommand } | "undo" | "redo" | { "inspect_images": InspectImagesArgs } | { "configure_image": ConfigureImageArgs } | { "apply_book_asset_batch": ApplyBookAssetBatchCommand } | { "discard_book_asset_batch": DiscardBookAssetBatchCommand } | { "export_preset": ExportPresetArgs } | { "inspect_preset": InspectPresetArgs } | { "apply_preset": ApplyPresetArgs } | { "apply_replace_manuscript": ApplyReplaceManuscriptArgs } | { "discard_replace_manuscript": DiscardReplaceManuscriptArgs } | { "set_typography": SetTypographyArgs } | { "set_imposition": SetImpositionArgs } | { "preview_imposition": PreviewImpositionArgs } | { "nudge_trailing_pages": NudgeTrailingPagesArgs } | { "preview_chapter": PreviewChapterArgs } | { "compile_book": CompileBookArgs } | { "impose_pdf": ImposePdfArgs } | { "set_session_limits": SetSessionLimitsArgs } | { "get_traces": GetTracesArgs } | "close_project";
 

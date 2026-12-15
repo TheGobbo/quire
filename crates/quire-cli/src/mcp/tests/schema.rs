@@ -950,7 +950,7 @@ fn mcp_tools_list_is_transport_clean_within_byte_budget_and_free_of_ticket_refs(
             .expect("tools/list response");
         let tools_val = &list["result"]["tools"];
         let tools = tools_val.as_array().expect("tools array");
-        assert_eq!(tools.len(), 55);
+        assert_eq!(tools.len(), 56);
 
         let mut forbidden_hits = Vec::new();
         check_forbidden_props(tools_val, forbidden, label, &mut forbidden_hits);

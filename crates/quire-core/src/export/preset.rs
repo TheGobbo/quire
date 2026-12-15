@@ -2,9 +2,8 @@
 //!
 //! Separates reusable bookbinding craft recipes (trim, margins, typography, TOC, ornaments,
 //! drop caps, imposition, paper caliper) from book-specific node IDs, intrinsic script/binding
-//! direction, and volume partitions. Every preset DTO uses `#[serde(default)]` with ZERO
-//! `deny_unknown_fields` for genuine forward compatibility, while rejecting missing or `< 1`
-//! `schema_version` so `{}` or unrelated JSON can never reset volumes to defaults.
+//! direction, and volume partitions. A preset must supply a version and at least one craft
+//! setting that applies to the book. Unknown fields are ignored for forward compatibility.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashSet};
@@ -743,9 +742,8 @@ impl From<&ImpositionSpec> for PresetImpositionSpec {
 
 /// Portable `.quire-preset.json` payload.
 ///
-/// `Default` sets `schema_version = 0` so `{}` or unrelated JSON is rejected cleanly on import,
-/// while valid presets omitting optional fields inherit valid craft defaults and ignore unknown
-/// future keys.
+/// A preset describes a complete recipe. Omitted settings inherit craft defaults, so the
+/// importer must distinguish explicit settings from metadata before applying the recipe.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
@@ -805,6 +803,22 @@ pub struct ExportPresetArgs {
     #[serde(default)]
     #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
     pub include_direction: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct InspectPresetArgs {
+    pub preset_json: String,
+}
+
+/// The decoded recipe, with the defaults that would replace omitted settings.
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct PresetInspection {
+    pub preset: CraftPreset,
+    pub structured_warnings: Vec<StructuredWarning>,
 }
 
 /// Arguments for [`crate::command::CoreCommand::ApplyPreset`].
@@ -1148,13 +1162,8 @@ fn resolve_preset_asset_ref(
     None
 }
 
-fn apply_imposition_from_preset(
-    vol: &mut PhysicalBook,
-    preset_imp: &PresetImpositionSpec,
-    direction: Option<PresetDirectionSpec>,
-) {
+fn apply_imposition_from_preset(target: &mut ImpositionSpec, preset_imp: &PresetImpositionSpec) {
     // Leave the book's page range, custom signatures and source rotation untouched.
-    let target = &mut vol.imposition;
     target.sheet_width_mm = preset_imp.sheet_width_mm;
     target.sheet_height_mm = preset_imp.sheet_height_mm;
     target.format = preset_imp.format;
@@ -1181,11 +1190,122 @@ fn apply_imposition_from_preset(
     target.blank_placement = preset_imp.blank_placement;
     target.front_flyleaves = preset_imp.front_flyleaves;
     target.back_flyleaves = preset_imp.back_flyleaves;
+}
 
-    if let Some(dir) = direction {
-        // Facing spreads use the layout binding even for pre-typeset PDFs.
-        target.page_direction = dir.page_direction;
-        vol.layout.page_direction = dir.page_direction;
+fn trimmed(value: &Option<String>) -> Option<String> {
+    value
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn normalize_preset_layout(layout: &mut PresetLayoutSpec) {
+    let family = layout.font_family.trim();
+    layout.font_family = if family.is_empty() {
+        LayoutSpec::default().font_family
+    } else {
+        family.to_string()
+    };
+    layout.chapter_heading_font = trimmed(&layout.chapter_heading_font);
+    layout.monospace_font = trimmed(&layout.monospace_font);
+    layout.chapter_label_text = trimmed(&layout.chapter_label_text);
+    if let PresetDropCapSpec::Typographic { font_family, .. } = &mut layout.drop_cap {
+        *font_family = trimmed(font_family);
+    }
+    // Preserve an invalid color so the layout validator can report it.
+    layout.accent_color =
+        trimmed(&layout.accent_color).map(|color| normalize_hex_color(&color).unwrap_or(color));
+}
+
+fn preset_drop_cap_style(
+    spec: &PresetDropCapSpec,
+    mut resolve: impl FnMut(char, &PresetAssetRef) -> Option<AssetId>,
+) -> DropCapStyle {
+    match spec {
+        PresetDropCapSpec::None => DropCapStyle::None,
+        PresetDropCapSpec::Typographic {
+            font_family,
+            lines,
+            gap_mm,
+        } => DropCapStyle::Typographic {
+            font_family: font_family.clone(),
+            lines: *lines,
+            gap_mm: *gap_mm,
+        },
+        PresetDropCapSpec::WoodcutImages {
+            assets_by_letter,
+            lines,
+            gap_mm,
+        } => {
+            let resolved: BTreeMap<_, _> = assets_by_letter
+                .iter()
+                .filter_map(|(&ch, asset)| resolve(ch, asset).map(|id| (ch, id)))
+                .collect();
+            if !assets_by_letter.is_empty() && resolved.is_empty() {
+                DropCapStyle::None
+            } else {
+                DropCapStyle::WoodcutImages {
+                    assets_by_letter: resolved,
+                    lines: *lines,
+                    gap_mm: *gap_mm,
+                }
+            }
+        }
+    }
+}
+
+fn apply_layout_from_preset(l: &mut LayoutSpec, preset: &PresetLayoutSpec) {
+    l.trim_width_mm = preset.trim_width_mm;
+    l.trim_height_mm = preset.trim_height_mm;
+    l.margin_inner_mm = preset.margin_inner_mm;
+    l.margin_outer_mm = preset.margin_outer_mm;
+    l.margin_top_mm = preset.margin_top_mm;
+    l.margin_bottom_mm = preset.margin_bottom_mm;
+    l.font_family = preset.font_family.clone();
+    l.font_size_pt = preset.font_size_pt;
+    l.leading_pt = preset.leading_pt;
+    l.indent_em = preset.indent_em;
+    l.chapter_start = preset.chapter_start;
+    l.chapter_break_space_mm = preset.chapter_break_space_mm;
+    l.chapter_top_space_mm = preset.chapter_top_space_mm;
+    l.chapter_heading_style = preset.chapter_heading_style;
+    l.chapter_heading_font = preset.chapter_heading_font.clone();
+    l.monospace_font = preset.monospace_font.clone();
+    l.chapter_title_size_pt = preset.chapter_title_size_pt;
+    l.chapter_title_case = preset.chapter_title_case;
+    l.chapter_title_tracking_em = preset.chapter_title_tracking_em;
+    l.accent_color = preset.accent_color.clone();
+    l.accent_targets = preset.accent_targets.into();
+    l.chapter_label_mode = preset.chapter_label_mode;
+    l.chapter_label_text = preset.chapter_label_text.clone();
+    l.opening_lead_in = preset.opening_lead_in;
+    l.opening_lead_in_words = preset.opening_lead_in_words;
+    l.opening_lead_in_style = preset.opening_lead_in_style;
+    l.chapter_ornament_gap_mm = preset.chapter_ornament_gap_mm;
+    l.chapter_after_space_mm = preset.chapter_after_space_mm;
+    l.chapter_heading_ornament_position = preset.chapter_heading_ornament_position;
+    l.chapter_heading_ornament_height_mm = preset.chapter_heading_ornament_height_mm;
+    l.chapter_heading_ornament_opacity = preset.chapter_heading_ornament_opacity;
+    l.include_title_page = preset.include_title_page;
+    l.include_end_page = preset.include_end_page;
+    l.justify = preset.justify;
+    l.hyphenate = preset.hyphenate;
+    l.widow_orphan_control = preset.widow_orphan_control;
+    l.running_headers = preset.running_headers;
+    l.page_number_position = preset.page_number_position;
+    l.running_head_size_pt = preset.running_head_size_pt;
+    l.running_head_case = preset.running_head_case;
+    l.running_head_italic = preset.running_head_italic;
+    l.running_head_tracking_em = preset.running_head_tracking_em;
+    l.running_head_recto = preset.running_head_recto;
+    l.scene_break_glyph = preset.scene_break_glyph.clone();
+    l.scene_break_height_mm = preset.scene_break_height_mm;
+    if let Some(frame) = &preset.title_page_framing {
+        l.title_page_framing = frame.into();
+    }
+    if let Some(frame) = &preset.end_page_framing {
+        l.end_page_framing = frame.into();
     }
 }
 
@@ -1199,39 +1319,39 @@ pub(crate) struct PreparedPresetApplication {
     pub(crate) structured_warnings: Vec<StructuredWarning>,
 }
 
-/// Parses, validates, and builds the candidate updated `PhysicalBook` list for `apply_preset`
-/// without mutating `project`.
-pub(crate) fn prepare_preset_application(
-    project: &Project,
-    args: &ApplyPresetArgs,
-    has_font_family: impl Fn(&str) -> bool,
-) -> Result<PreparedPresetApplication, SessionError> {
-    if args.preset_json.len() > MAX_PRESET_JSON_BYTES {
+// Match supplied leaves against the decoded recipe so new settings are recognized without
+// a second field list. An explicit zero or false counts even when it equals the default.
+fn supplies_setting(input: &serde_json::Value, decoded: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    match (input, decoded) {
+        (Value::Object(fields), Value::Object(known)) => fields.iter().any(|(key, value)| {
+            let key = match key.as_str() {
+                "code_font_family" => "monospace_font",
+                key => key,
+            };
+            known.get(key).is_some_and(|v| supplies_setting(value, v))
+        }),
+        (Value::String(raw), Value::String(value)) => !raw.trim().is_empty() && raw == value,
+        (Value::Number(_), Value::Number(_)) | (Value::Bool(_), Value::Bool(_)) => true,
+        _ => false,
+    }
+}
+
+/// Decode the same recipe for inspection and application. Direction is optional metadata
+/// and can never authorize replacement of the rest of the book's settings by itself.
+fn parse_craft_preset(json: &str, is_pdf: bool) -> Result<CraftPreset, SessionError> {
+    if json.len() > MAX_PRESET_JSON_BYTES {
         return Err(SessionError::InvalidInput(format!(
             "craft preset JSON exceeds maximum {} KiB limit (got {} bytes)",
             MAX_PRESET_JSON_BYTES / 1024,
-            args.preset_json.len()
+            json.len()
         )));
     }
-    if let Some(vid) = args.volume_id {
-        if vid == 0 {
-            return Err(SessionError::InvalidInput(
-                "invalid 'volume_id': must be >= 1".into(),
-            ));
-        }
-        if project.volume(vid).is_none() {
-            return Err(SessionError::VolumeNotFound(vid));
-        }
-    }
 
-    let preset_json = args
-        .preset_json
-        .strip_prefix('\u{feff}')
-        .unwrap_or(&args.preset_json);
-    let (preset_res, unknown_enums) =
-        collect_unknown_preset_enums(|| serde_json::from_str::<CraftPreset>(preset_json));
-    let preset: CraftPreset = preset_res
-        .map_err(|e| SessionError::InvalidInput(format!("invalid craft preset JSON: {e}")))?;
+    let json = json.strip_prefix('\u{feff}').unwrap_or(json);
+    let invalid_json = |e| SessionError::InvalidInput(format!("invalid craft preset JSON: {e}"));
+    // Decode directly from the text first. A JSON map would silently collapse duplicate keys.
+    let mut preset: CraftPreset = serde_json::from_str(json).map_err(invalid_json)?;
 
     if preset.schema_version < 1 {
         return Err(SessionError::InvalidInput(
@@ -1256,22 +1376,112 @@ pub(crate) fn prepare_preset_application(
         )));
     }
 
-    let mut structured_warnings: Vec<StructuredWarning> = Vec::new();
-    let mut omitted_warnings = 0usize;
+    let input: serde_json::Value = serde_json::from_str(json).map_err(invalid_json)?;
+    let decoded = serde_json::to_value(&preset).map_err(invalid_json)?;
+    let supplied = |key: &str| supplies_setting(&input[key], &decoded[key]);
+    if !(supplied("imposition")
+        || supplied("paper_caliper_mm")
+        || (!is_pdf && (supplied("layout") || supplied("toc"))))
+    {
+        return Err(SessionError::InvalidInput(
+            "invalid craft preset: no recognized settings for this book".into(),
+        ));
+    }
+    let direction_supplied = if is_pdf {
+        supplies_setting(
+            &input["direction"]["page_direction"],
+            &decoded["direction"]["page_direction"],
+        )
+    } else {
+        supplied("direction")
+    };
+    if !direction_supplied {
+        preset.direction = None;
+    }
+    preset.name = preset.name.trim().to_string();
+    preset.description = trimmed(&preset.description);
+    Ok(preset)
+}
+
+fn validate_preset_caliper(mm: f64) -> Result<(), SessionError> {
+    crate::model::bounds::BOUNDS
+        .imposition
+        .paper_caliper_mm
+        .check("paper_caliper_mm", mm, Some(crate::error::RangeUnit::Mm))?;
+    Ok(())
+}
+
+// Warn before Apply about settings that decode to a fallback. Asset checks need the target book.
+fn decode_recipe(json: &str, is_pdf: bool) -> Result<PresetInspection, SessionError> {
+    let (preset, unknown) = collect_unknown_preset_enums(|| parse_craft_preset(json, is_pdf));
+    let preset = preset?;
+    let mut structured_warnings = Vec::new();
     if preset.schema_version > PRESET_SCHEMA_VERSION {
-        push_preset_warning(
-            &mut structured_warnings,
-            &mut omitted_warnings,
-            StructuredWarning::preset_newer_version(preset.schema_version, PRESET_SCHEMA_VERSION),
-        );
+        structured_warnings.push(StructuredWarning::preset_newer_version(
+            preset.schema_version,
+            PRESET_SCHEMA_VERSION,
+        ));
     }
-    for (field, value) in unknown_enums {
-        push_preset_warning(
-            &mut structured_warnings,
-            &mut omitted_warnings,
-            StructuredWarning::preset_unknown_enum_value(field, value),
-        );
+    // At most one warning per enum field. The potentially long asset list is capped on Apply.
+    structured_warnings.extend(
+        unknown
+            .into_iter()
+            .map(|(field, value)| StructuredWarning::preset_unknown_enum_value(field, value)),
+    );
+    Ok(PresetInspection {
+        preset,
+        structured_warnings,
+    })
+}
+
+/// Validate the recipe with the same field assignments as a real volume. Asset availability
+/// and settings that belong to a particular book are checked only when applying the preset.
+pub(crate) fn inspect_craft_preset(
+    json: &str,
+    is_pdf: bool,
+) -> Result<PresetInspection, SessionError> {
+    let mut inspection = decode_recipe(json, is_pdf)?;
+    let preset = &mut inspection.preset;
+    validate_preset_caliper(preset.paper_caliper_mm)?;
+    if !is_pdf {
+        normalize_preset_layout(&mut preset.layout);
+        TocConfig::from(&preset.toc).validate()?;
+        let mut layout = LayoutSpec::default();
+        apply_layout_from_preset(&mut layout, &preset.layout);
+        layout.drop_cap = preset_drop_cap_style(&preset.layout.drop_cap, |_, asset| {
+            Some(asset.asset_id.clone())
+        });
+        layout.validate(None, None)?;
     }
+    let mut imposition = ImpositionSpec::default();
+    apply_imposition_from_preset(&mut imposition, &preset.imposition);
+    imposition.validate()?;
+    Ok(inspection)
+}
+
+/// Parses, validates, and builds the candidate updated `PhysicalBook` list for `apply_preset`
+/// without mutating `project`.
+pub(crate) fn prepare_preset_application(
+    project: &Project,
+    args: &ApplyPresetArgs,
+    has_font_family: impl Fn(&str) -> bool,
+) -> Result<PreparedPresetApplication, SessionError> {
+    if let Some(vid) = args.volume_id {
+        if vid == 0 {
+            return Err(SessionError::InvalidInput(
+                "invalid 'volume_id': must be >= 1".into(),
+            ));
+        }
+        if project.volume(vid).is_none() {
+            return Err(SessionError::VolumeNotFound(vid));
+        }
+    }
+    let is_pdf = project.is_pdf();
+    let PresetInspection {
+        mut preset,
+        mut structured_warnings,
+    } = decode_recipe(&args.preset_json, is_pdf)?;
+    let mut omitted_warnings = 0usize;
 
     let opt_in_direction = if args.apply_direction {
         preset.direction
@@ -1280,7 +1490,6 @@ pub(crate) fn prepare_preset_application(
     };
     let direction_applied = opt_in_direction.is_some();
 
-    let is_pdf = project.is_pdf();
     let work_assets = project.work().map(|w| &w.assets);
     let mut next_volumes = project.volumes.clone();
     let mut volumes_updated = Vec::new();
@@ -1291,15 +1500,10 @@ pub(crate) fn prepare_preset_application(
             &mut omitted_warnings,
             StructuredWarning::preset_pdf_typography_skipped(),
         );
-        for vol in &mut next_volumes {
-            if args.volume_id.is_some_and(|vid| vol.id != vid) {
-                continue;
-            }
-            apply_imposition_from_preset(vol, &preset.imposition, opt_in_direction);
-            vol.paper_caliper_mm = preset.paper_caliper_mm;
-            volumes_updated.push(vol.id);
-        }
     } else {
+        // An explicitly blank body font inherits the default without a missing-font warning.
+        let check_body_font = !preset.layout.font_family.trim().is_empty();
+        normalize_preset_layout(&mut preset.layout);
         // Precompute custom asset SHA-256 digests once when preset references any artwork.
         let custom_hashes: BTreeMap<AssetId, String> =
             if preset_references_any_asset(&preset.layout) {
@@ -1338,70 +1542,32 @@ pub(crate) fn prepare_preset_application(
             )
         });
 
-        let mut resolved_drop_cap = match &preset.layout.drop_cap {
-            PresetDropCapSpec::None => DropCapStyle::None,
-            PresetDropCapSpec::Typographic {
-                font_family,
-                lines,
-                gap_mm,
-            } => DropCapStyle::Typographic {
-                font_family: font_family
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string),
-                lines: *lines,
-                gap_mm: *gap_mm,
-            },
-            PresetDropCapSpec::WoodcutImages {
-                assets_by_letter,
-                lines,
-                gap_mm,
-            } => {
-                let mut resolved_map = BTreeMap::new();
-                for (&ch, aref) in assets_by_letter {
-                    let role = format!("drop_cap:{ch}");
-                    if let Some(aid) = resolve_preset_asset_ref(
-                        aref,
-                        &role,
-                        &custom_hashes,
-                        work_assets,
-                        &mut structured_warnings,
-                        &mut omitted_warnings,
-                    ) {
-                        resolved_map.insert(ch, aid);
-                    }
-                }
-                if !assets_by_letter.is_empty() && resolved_map.is_empty() {
-                    DropCapStyle::None
-                } else {
-                    DropCapStyle::WoodcutImages {
-                        assets_by_letter: resolved_map,
-                        lines: *lines,
-                        gap_mm: *gap_mm,
-                    }
-                }
-            }
-        };
+        let mut resolved_drop_cap = preset_drop_cap_style(&preset.layout.drop_cap, |ch, aref| {
+            resolve_preset_asset_ref(
+                aref,
+                &format!("drop_cap:{ch}"),
+                &custom_hashes,
+                work_assets,
+                &mut structured_warnings,
+                &mut omitted_warnings,
+            )
+        });
         resolved_drop_cap.normalize_keys();
 
         // Check missing fonts (deduplicated case-insensitively).
         let mut warned_fonts: HashSet<String> = HashSet::new();
-        let mut check_font = |raw: &str| {
-            let trimmed = raw.trim();
-            if trimmed.is_empty() {
-                return;
-            }
-            let low = trimmed.to_lowercase();
-            if !has_font_family(trimmed) && warned_fonts.insert(low) {
+        let mut check_font = |family: &str| {
+            if !has_font_family(family) && warned_fonts.insert(family.to_lowercase()) {
                 push_preset_warning(
                     &mut structured_warnings,
                     &mut omitted_warnings,
-                    StructuredWarning::preset_font_not_loaded(trimmed.to_string()),
+                    StructuredWarning::preset_font_not_loaded(family.to_string()),
                 );
             }
         };
-        check_font(&preset.layout.font_family);
+        if check_body_font {
+            check_font(&preset.layout.font_family);
+        }
         if let Some(ref hf) = preset.layout.chapter_heading_font {
             check_font(hf);
         }
@@ -1416,49 +1582,6 @@ pub(crate) fn prepare_preset_application(
             check_font(dcf);
         }
 
-        // Validate optional framings even if target volumes have no title/end page artwork yet.
-        let parsed_title_framing = preset
-            .layout
-            .title_page_framing
-            .as_ref()
-            .map(PageArtworkFraming::from);
-        if let Some(ref tf) = parsed_title_framing {
-            tf.validate("title_page_framing")
-                .map_err(SessionError::from)?;
-        }
-        let parsed_end_framing = preset
-            .layout
-            .end_page_framing
-            .as_ref()
-            .map(PageArtworkFraming::from);
-        if let Some(ref ef) = parsed_end_framing {
-            ef.validate("end_page_framing")
-                .map_err(SessionError::from)?;
-        }
-
-        let normalized_font_family = {
-            let trimmed = preset.layout.font_family.trim();
-            if trimmed.is_empty() {
-                LayoutSpec::default().font_family
-            } else {
-                trimmed.to_string()
-            }
-        };
-        let normalize_optional_font = |font: &Option<String>| {
-            font.as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-        };
-        let normalized_heading_font = normalize_optional_font(&preset.layout.chapter_heading_font);
-        let normalized_monospace_font = normalize_optional_font(&preset.layout.monospace_font);
-        let normalized_label_text = normalize_optional_font(&preset.layout.chapter_label_text);
-        // A valid color is stored in canonical form; anything else is kept so validation rejects it.
-        let normalized_accent = preset.layout.accent_color.as_deref().and_then(|raw| {
-            let trimmed = raw.trim();
-            (!trimmed.is_empty())
-                .then(|| normalize_hex_color(trimmed).unwrap_or_else(|| trimmed.to_string()))
-        });
         let parsed_toc = TocConfig::from(&preset.toc);
 
         for vol in &mut next_volumes {
@@ -1466,81 +1589,30 @@ pub(crate) fn prepare_preset_application(
                 continue;
             }
             let l = &mut vol.layout;
-            l.trim_width_mm = preset.layout.trim_width_mm;
-            l.trim_height_mm = preset.layout.trim_height_mm;
-            l.margin_inner_mm = preset.layout.margin_inner_mm;
-            l.margin_outer_mm = preset.layout.margin_outer_mm;
-            l.margin_top_mm = preset.layout.margin_top_mm;
-            l.margin_bottom_mm = preset.layout.margin_bottom_mm;
-            l.font_family = normalized_font_family.clone();
-            l.font_size_pt = preset.layout.font_size_pt;
-            l.leading_pt = preset.layout.leading_pt;
-            l.indent_em = preset.layout.indent_em;
-            l.chapter_start = preset.layout.chapter_start;
-            l.chapter_break_space_mm = preset.layout.chapter_break_space_mm;
-            l.chapter_top_space_mm = preset.layout.chapter_top_space_mm;
-            l.chapter_heading_style = preset.layout.chapter_heading_style;
-            l.chapter_heading_font = normalized_heading_font.clone();
-            l.monospace_font = normalized_monospace_font.clone();
-            l.chapter_title_size_pt = preset.layout.chapter_title_size_pt;
-            l.chapter_title_case = preset.layout.chapter_title_case;
-            l.chapter_title_tracking_em = preset.layout.chapter_title_tracking_em;
-            l.accent_color = normalized_accent.clone();
-            l.accent_targets = preset.layout.accent_targets.into();
-            l.chapter_label_mode = preset.layout.chapter_label_mode;
-            l.chapter_label_text = normalized_label_text.clone();
-            l.opening_lead_in = preset.layout.opening_lead_in;
-            l.opening_lead_in_words = preset.layout.opening_lead_in_words;
-            l.opening_lead_in_style = preset.layout.opening_lead_in_style;
-            l.chapter_ornament_gap_mm = preset.layout.chapter_ornament_gap_mm;
-            l.chapter_after_space_mm = preset.layout.chapter_after_space_mm;
+            apply_layout_from_preset(l, &preset.layout);
             l.chapter_heading_ornament_asset = resolved_heading_ornament.clone();
-            l.chapter_heading_ornament_position = preset.layout.chapter_heading_ornament_position;
-            l.chapter_heading_ornament_height_mm = preset.layout.chapter_heading_ornament_height_mm;
-            l.chapter_heading_ornament_opacity = preset.layout.chapter_heading_ornament_opacity;
-            l.include_title_page = preset.layout.include_title_page;
-            l.include_end_page = preset.layout.include_end_page;
-            l.justify = preset.layout.justify;
-            l.hyphenate = preset.layout.hyphenate;
-            l.widow_orphan_control = preset.layout.widow_orphan_control;
-            l.running_headers = preset.layout.running_headers;
-            l.page_number_position = preset.layout.page_number_position;
-            l.running_head_size_pt = preset.layout.running_head_size_pt;
-            l.running_head_case = preset.layout.running_head_case;
-            l.running_head_italic = preset.layout.running_head_italic;
-            l.running_head_tracking_em = preset.layout.running_head_tracking_em;
-            l.running_head_recto = preset.layout.running_head_recto;
-            l.scene_break_glyph = preset.layout.scene_break_glyph.clone();
             l.scene_break_asset = resolved_scene_break.clone();
-            l.scene_break_height_mm = preset.layout.scene_break_height_mm;
             l.drop_cap = resolved_drop_cap.clone();
-            if let Some(ref tf) = parsed_title_framing {
-                l.title_page_framing = tf.clone();
-            }
-            if let Some(ref ef) = parsed_end_framing {
-                l.end_page_framing = ef.clone();
-            }
             if let Some(dir) = opt_in_direction {
                 l.text_direction = dir.text_direction;
             }
 
             vol.toc = parsed_toc.clone();
-            apply_imposition_from_preset(vol, &preset.imposition, opt_in_direction);
-            vol.paper_caliper_mm = preset.paper_caliper_mm;
-            volumes_updated.push(vol.id);
         }
     }
 
-    // Validate every updated volume's LayoutSpec, TocConfig, ImpositionSpec, and caliper before commit.
-    for vol in &next_volumes {
-        crate::model::bounds::BOUNDS
-            .imposition
-            .paper_caliper_mm
-            .check(
-                "paper_caliper_mm",
-                vol.paper_caliper_mm,
-                Some(crate::error::RangeUnit::Mm),
-            )?;
+    for vol in &mut next_volumes {
+        if args.volume_id.is_none_or(|id| id == vol.id) {
+            apply_imposition_from_preset(&mut vol.imposition, &preset.imposition);
+            if let Some(dir) = opt_in_direction {
+                // Facing spreads use the layout binding even for pre-typeset PDFs.
+                vol.imposition.page_direction = dir.page_direction;
+                vol.layout.page_direction = dir.page_direction;
+            }
+            vol.paper_caliper_mm = preset.paper_caliper_mm;
+            volumes_updated.push(vol.id);
+        }
+        validate_preset_caliper(vol.paper_caliper_mm)?;
         vol.toc.validate().map_err(SessionError::from)?;
         vol.layout
             .validate(work_assets, Some(&project.custom_assets))
@@ -1555,14 +1627,12 @@ pub(crate) fn prepare_preset_application(
     // Report only volumes whose settings differ; an empty list means the apply is a no-op.
     volumes_updated.retain(|id| project.volume(*id) != next_volumes.iter().find(|v| v.id == *id));
 
-    let preset_name = if preset.name.trim().is_empty() {
-        "Craft Preset".to_string()
-    } else {
-        preset.name.trim().to_string()
-    };
-
     Ok(PreparedPresetApplication {
-        preset_name,
+        preset_name: if preset.name.is_empty() {
+            "Craft Preset".into()
+        } else {
+            preset.name
+        },
         next_volumes,
         volumes_updated,
         direction_applied,
@@ -1811,6 +1881,7 @@ mod tests {
             "{}",
             r#"{"schema_version": 0, "name": "Zero"}"#,
             "not json at all",
+            r#"{"schema_version":1,"imposition":{"format":"octavo","format":"folio"}}"#,
             r#"{"schema_version": 1, "name": "Bad Trim", "layout": {"trim_width_mm": 5.0}}"#,
             r#"{"schema_version": 1, "name": "Bad Caliper", "paper_caliper_mm": 9.9}"#,
         ] {
@@ -1844,6 +1915,211 @@ mod tests {
 
         assert_eq!(session.state_version(), ver_before);
         assert_eq!(session.undo_depth(), 0);
+    }
+
+    #[test]
+    fn presets_without_applicable_settings_preserve_calibration_and_history() {
+        use crate::session::ImpositionPatch;
+        use serde_json::json;
+
+        for mut session in [
+            make_pdf_session(),
+            session_from_project(&make_two_volume_project()),
+        ] {
+            let is_pdf = session.project().unwrap().is_pdf();
+            for offset in [1.25, -0.75] {
+                session
+                    .set_imposition(
+                        1,
+                        ImpositionPatch {
+                            format: Some(ImpositionFormat::Octavo),
+                            back_offset_x_mm: Some(offset),
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+            }
+            session.undo().unwrap();
+            let volumes = session.project().unwrap().volumes.clone();
+            let version = session.state_version();
+            let mut inputs = vec![
+                json!({}),
+                json!({"name":"Ink", "swatches":["black"]}),
+                json!({"layout":{}, "toc":{}, "imposition":{}}),
+                json!({"imposition":{"paper":"A4", "page_range":"1-2"}}),
+                json!({"imposition":{"sewing_marks":{"spacing":12}}}),
+                json!({"layout":{"accent_targets":{}, "chapter_heading_font":null}}),
+                json!({"layout":{"scene_break_asset":{"file":"unused.svg"}}}),
+                json!({"layout":{"font_family":"  "}, "toc":{"pages":[]}}),
+                json!({"direction":{"page_direction":"rtl"}}),
+            ];
+            if is_pdf {
+                inputs.push(json!({"layout":{"trim_width_mm":130}, "toc":{"enabled":true}}));
+            }
+            for mut input in inputs {
+                input["schema_version"] = json!(1);
+                let preset_json = input.to_string();
+                let err = inspect_craft_preset(&preset_json, is_pdf).unwrap_err();
+                assert_eq!(err.code(), crate::error::ErrorCode::InvalidInput);
+                for apply_direction in [false, true] {
+                    let err = session
+                        .apply_preset(&ApplyPresetArgs {
+                            preset_json: preset_json.clone(),
+                            volume_id: None,
+                            apply_direction,
+                        })
+                        .unwrap_err();
+                    assert_eq!(err.code(), crate::error::ErrorCode::InvalidInput);
+                    assert_eq!(session.project().unwrap().volumes, volumes);
+                    assert_eq!(session.state_version(), version);
+                    assert_eq!((session.undo_depth(), session.redo_depth()), (1, 1));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sparse_presets_recognize_explicit_defaults_and_legacy_fields() {
+        use serde_json::json;
+
+        for (section, settings) in [
+            (
+                "layout",
+                serde_json::to_value(PresetLayoutSpec::default()).unwrap(),
+            ),
+            (
+                "toc",
+                serde_json::to_value(PresetTocConfig::default()).unwrap(),
+            ),
+            (
+                "imposition",
+                serde_json::to_value(PresetImpositionSpec::default()).unwrap(),
+            ),
+        ] {
+            for (field, value) in settings.as_object().unwrap() {
+                let raw = json!({"schema_version":1, section:{field:value}}).to_string();
+                inspect_craft_preset(&raw, false).unwrap_or_else(|e| panic!("{raw}: {e}"));
+                assert_eq!(
+                    inspect_craft_preset(&raw, true).is_ok(),
+                    section == "imposition",
+                    "{raw}"
+                );
+            }
+        }
+        let alias = r#"{"schema_version":1,"layout":{"code_font_family":"Courier"}}"#;
+        let preset = inspect_craft_preset(alias, false).unwrap().preset;
+        assert_eq!(preset.layout.monospace_font.as_deref(), Some("Courier"));
+        for direction in [
+            json!({}),
+            json!({"unknown":1}),
+            json!({"text_direction":"rtl"}),
+            json!({"text_direction":"rtl", "page_direction":"future"}),
+        ] {
+            let json = json!({"schema_version":2, "direction":direction, "paper_caliper_mm":0.13});
+            let preset = inspect_craft_preset(&json.to_string(), true)
+                .unwrap()
+                .preset;
+            assert_eq!(preset.direction, None);
+            assert_eq!(preset.paper_caliper_mm, 0.13);
+        }
+    }
+
+    #[test]
+    fn inspection_and_application_validate_the_same_settings_for_each_source() {
+        use serde_json::json;
+
+        for mut session in [
+            make_pdf_session(),
+            session_from_project(&make_literary_project("Target", 2)),
+        ] {
+            let pdf = session.project().unwrap().is_pdf();
+            for (invalid, ignored_on_pdf) in [
+                (json!({"paper_caliper_mm": 3.0}), false),
+                (json!({"imposition":{"sheet_width_mm": 1}}), false),
+                (json!({"imposition":{"back_offset_x_mm": -26}}), false),
+                (
+                    json!({"imposition":{"sewing_marks":{"stations": 0}}}),
+                    false,
+                ),
+                (json!({"toc":{"depth": 77}}), true),
+                (json!({"layout":{"trim_height_mm": 3}}), true),
+                (json!({"layout":{"font_size_pt":14, "leading_pt":8}}), true),
+                (json!({"layout":{"accent_color":"blue"}}), true),
+                (json!({"layout":{"title_page_framing":{"zoom":0}}}), true),
+                (
+                    json!({"layout":{"drop_cap":{"mode":"typographic","lines":0}}}),
+                    true,
+                ),
+            ] {
+                let mut raw = json!({"schema_version":1,"imposition":{"format":"octavo"}});
+                raw.as_object_mut()
+                    .unwrap()
+                    .extend(invalid.as_object().unwrap().clone());
+                let preset_json = raw.to_string();
+                let preview = inspect_craft_preset(&preset_json, pdf);
+                let apply = session.apply_preset(&ApplyPresetArgs {
+                    preset_json,
+                    volume_id: None,
+                    apply_direction: false,
+                });
+                if pdf && ignored_on_pdf {
+                    assert!(preview.is_ok(), "{raw}");
+                    assert!(apply.unwrap().pdf_imposition_only);
+                } else {
+                    let expected = preview.unwrap_err();
+                    let actual = apply.unwrap_err();
+                    assert_eq!(actual.code(), expected.code(), "{raw}");
+                    assert_eq!(actual.to_string(), expected.to_string(), "{raw}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn inspected_text_and_color_match_the_applied_recipe() {
+        use serde_json::json;
+
+        let mut session = session_from_project(&make_literary_project("Target", 2));
+        for family in ["  ", "  Quire Test Face  "] {
+            let preset_json = json!({
+                "schema_version":1,
+                "name":"  Print Job  ",
+                "layout":{
+                    "font_family":family,
+                    "code_font_family":"  Mono Face  ",
+                    "chapter_heading_font":"   ",
+                    "chapter_label_text":"  Book  ",
+                    "accent_color":"  #8b2626  ",
+                    "drop_cap":{"mode":"typographic","font_family":"  Letter Face  "}
+                }
+            })
+            .to_string();
+            let inspected = inspect_craft_preset(&preset_json, false).unwrap().preset;
+            let applied = session
+                .apply_preset(&ApplyPresetArgs {
+                    preset_json,
+                    volume_id: None,
+                    apply_direction: false,
+                })
+                .unwrap();
+            let layout = session.get_volume_settings(1).unwrap().layout;
+            assert_eq!(inspected.name, applied.preset_name);
+            assert_eq!(inspected.name, "Print Job");
+            assert_eq!(inspected.layout.font_family, layout.font_family);
+            assert_eq!(inspected.layout.chapter_heading_font, None);
+            assert_eq!(inspected.layout.monospace_font, layout.monospace_font);
+            assert_eq!(
+                inspected.layout.chapter_label_text,
+                layout.chapter_label_text
+            );
+            assert_eq!(inspected.layout.accent_color, layout.accent_color);
+            assert_eq!(inspected.layout.accent_color.as_deref(), Some("#8B2626"));
+            let PresetDropCapSpec::Typographic { font_family, .. } = inspected.layout.drop_cap
+            else {
+                panic!("expected a typographic drop cap");
+            };
+            assert_eq!(font_family.as_deref(), Some("Letter Face"));
+        }
     }
 
     #[test]

@@ -812,6 +812,10 @@ impl McpServer {
         Ok(out)
     }
 
+    pub(super) fn tool_inspect_preset(&mut self, args: &Value) -> Result<Value, McpToolError> {
+        self.run_json_command(CoreCommand::InspectPreset(parse_args(args)?))
+    }
+
     pub(super) fn tool_apply_preset(
         &mut self,
         args: &Value,

@@ -53,6 +53,7 @@ import {
   type PhysicalSplitSpec,
   type PresetApplied,
   type PresetExported,
+  type PresetInspection,
   type PreviewPageKind,
   type QuarantinedFontEntry,
   type QuireClient,
@@ -1269,6 +1270,10 @@ export class WasmWorkerQuireClient implements QuireClient {
 
   exportPreset(args?: Partial<ExportPresetArgs>): Promise<PresetExported> {
     return this.command({ export_preset: args ?? {} });
+  }
+
+  inspectPreset(presetJson: string): Promise<PresetInspection> {
+    return this.command({ inspect_preset: { preset_json: presetJson } });
   }
 
   applyPreset(

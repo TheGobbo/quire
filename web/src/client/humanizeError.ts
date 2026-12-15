@@ -325,7 +325,7 @@ export function formatPrintScalePercent(percent: number, fmt: I18nContextValue['
   return percent > 0 && percent < 0.1 ? `<${fmt(0.1, 1, 1)}` : fmt(percent, 1, 1);
 }
 
-function formatImpositionFormatName(format: ImpositionFormat, t: Translate): string {
+export function formatImpositionFormatName(format: ImpositionFormat, t: Translate): string {
   switch (format) {
     case 'folio':
       return t('impose.formatFolioShort');

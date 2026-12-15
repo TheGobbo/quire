@@ -10,10 +10,10 @@ pub mod preset;
 pub mod typst_bundle;
 
 pub use preset::{
-    ApplyPresetArgs, CraftPreset, ExportPresetArgs, MAX_PRESET_JSON_BYTES, PRESET_SCHEMA_VERSION,
-    PresetAccentTargets, PresetApplied, PresetAssetRef, PresetDirectionSpec, PresetDropCapSpec,
-    PresetExported, PresetImpositionSpec, PresetLayoutSpec, PresetPageArtworkFraming,
-    PresetTocConfig,
+    ApplyPresetArgs, CraftPreset, ExportPresetArgs, InspectPresetArgs, MAX_PRESET_JSON_BYTES,
+    PRESET_SCHEMA_VERSION, PresetAccentTargets, PresetApplied, PresetAssetRef, PresetDirectionSpec,
+    PresetDropCapSpec, PresetExported, PresetImpositionSpec, PresetInspection, PresetLayoutSpec,
+    PresetPageArtworkFraming, PresetTocConfig,
 };
 
 use std::collections::{BTreeMap, HashSet};
@@ -40,6 +40,7 @@ fn default_true() -> bool {
 /// Output format for [`crate::command::CoreCommand::ExportManuscript`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(description = ""))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum ExportManuscriptFormat {

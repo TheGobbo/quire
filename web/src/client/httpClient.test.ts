@@ -762,6 +762,11 @@ describe('LocalHttpQuireClient', () => {
       await client.getCompiledPdf(1);
       expect(compiles).toBe(1);
 
+      await client.inspectPreset('{}');
+      expect(tools.at(-1)).toBe('inspect_preset');
+      await client.getCompiledPdf(1);
+      expect(compiles).toBe(1);
+
       await client.applyPreset('{}');
       await client.getCompiledPdf(1);
       expect(compiles).toBe(2);

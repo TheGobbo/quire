@@ -7179,6 +7179,7 @@ fn core_command_wire_name(cmd: &CoreCommand) -> &'static str {
         CoreCommand::ApplyBookAssetBatch(_) => "apply_book_asset_batch",
         CoreCommand::DiscardBookAssetBatch(_) => "discard_book_asset_batch",
         CoreCommand::ExportPreset(_) => "export_preset",
+        CoreCommand::InspectPreset(_) => "inspect_preset",
         CoreCommand::ApplyPreset(_) => "apply_preset",
         CoreCommand::ApplyReplaceManuscript(_) => "apply_replace_manuscript",
         CoreCommand::DiscardReplaceManuscript(_) => "discard_replace_manuscript",
@@ -7229,6 +7230,7 @@ fn every_json_core_command_parses_from_its_wire_form_and_byte_commands_do_not() 
         r#"{"apply_book_asset_batch":{"batch_id":"b","selected_asset_ids":["img"],"expected_state_version":1}}"#,
         r#"{"discard_book_asset_batch":{"batch_id":"b"}}"#,
         r#"{"export_preset":{"volume_id":1}}"#,
+        r#"{"inspect_preset":{"preset_json":"{}"}}"#,
         r#"{"apply_preset":{"preset_json":"{}","apply_direction":true}}"#,
         r#"{"apply_replace_manuscript":{"stage_id":"s","expected_state_version":1,"source_digest":"d"}}"#,
         r#"{"discard_replace_manuscript":{"stage_id":"s"}}"#,
@@ -7264,7 +7266,7 @@ fn every_json_core_command_parses_from_its_wire_form_and_byte_commands_do_not() 
     );
     assert_eq!(
         seen.len(),
-        26,
+        27,
         "every JSON command variant has a wire sample"
     );
 

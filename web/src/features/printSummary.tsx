@@ -12,11 +12,11 @@ export function printSize({ t, formatNumber }: PrintLabels, paper: ImpositionSpe
   return t('pane.pdfSize', { w: formatNumber(width, 2), h: formatNumber(height, 2) }).replaceAll(' ', '\u00a0');
 }
 
-export function flipInstruction(t: Translate, imp: ImpositionSpec) {
+export function flipInstruction(t: Translate, imp: Pick<ImpositionSpec, 'flip_edge'>) {
   return t(imp.flip_edge === 'short_edge' ? 'print.flipShort' : 'print.flipLong');
 }
 
-export function printMode(t: Translate, imp: ImpositionSpec) {
+export function printMode(t: Translate, imp: Pick<ImpositionSpec, 'duplex_mode' | 'flip_edge'>) {
   switch (imp.duplex_mode) {
     case 'duplex': return flipInstruction(t, imp);
     case 'manual_duplex': return t('impose.duplexManual');

@@ -7,6 +7,7 @@ use quire_core::command::{
     ConfigureImageArgs, EmptyArgs, GetTracesArgs, GetVolumeSettingsArgs, InspectImagesArgs,
     InspectStructureArgs, NudgeTrailingPagesArgs, ReadChapterArgs, SetSessionLimitsArgs,
 };
+use quire_core::export::InspectPresetArgs;
 use quire_core::session::ApplyReplaceManuscriptArgs;
 
 use super::McpTransport;
@@ -622,19 +623,25 @@ fn build_tool_definitions(transport: McpTransport) -> Value {
         tool_def::<ExportManuscriptMcpArgs>(
             transport,
             "export_manuscript",
-            "Export manuscript as `epub`, `docx`, `markdown`, or `typst_bundle` (literary only).",
+            "Export a literary manuscript.",
             true,
         ),
         tool_def::<ExportPresetMcpArgs>(
             transport,
             "export_preset",
-            "Export volume craft settings as `.quire-preset.json`.",
+            "Export .quire-preset.json (default volume 1).",
+            false,
+        ),
+        tool_def::<InspectPresetArgs>(
+            transport,
+            "inspect_preset",
+            "Read a preset with defaults. No edits.",
             false,
         ),
         tool_def::<ApplyPresetMcpArgs>(
             transport,
             "apply_preset",
-            "Apply a `.quire-preset.json` (`preset_json` or file). PDF: imposition/caliper only.",
+            "Apply JSON or file. All volumes by default. PDF only changes imposition/caliper.",
             false,
         ),
         tool_def::<GenerateCalibrationSheetMcpArgs>(

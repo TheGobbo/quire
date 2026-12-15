@@ -100,6 +100,7 @@
 }
 
 .dropzoneTitle {
+  overflow-wrap: anywhere;
   margin: 0;
   font-size: var(--q-text-sm);
   font-weight: 600;
@@ -147,6 +148,7 @@
 }
 
 .summaryDesc {
+  overflow-wrap: anywhere;
   margin: 0;
   font-size: var(--q-text-xs);
   color: var(--q-ink-secondary);
@@ -157,6 +159,12 @@
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+}
+
+.summaryFacts [data-q-slot='badge'] {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .scopeRow {
@@ -211,6 +219,7 @@
 }
 
 .reportList {
+  overflow-wrap: anywhere;
   margin: 0;
   padding-inline-start: 18px;
   display: flex;

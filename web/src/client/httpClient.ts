@@ -37,6 +37,7 @@ import {
   type PhysicalSplitSpec,
   type PresetApplied,
   type PresetExported,
+  type PresetInspection,
   type PreviewPageKind,
   type QuarantinedFontEntry,
   type QuireClient,
@@ -1607,6 +1608,10 @@ export class LocalHttpQuireClient implements QuireClient {
       warnings: res.warnings ?? [],
       structured_warnings: res.structured_warnings ?? [],
     };
+  }
+
+  inspectPreset(presetJson: string): Promise<PresetInspection> {
+    return this.callTool<PresetInspection>('inspect_preset', { preset_json: presetJson });
   }
 
   async applyPreset(

@@ -1554,6 +1554,50 @@ fn mcp_presets_http_stdio_and_pdf_parity() {
         "export_preset reports bytes"
     );
 
+    // Inspection must use the same defaults on both transports and preserve
+    // the current print job, even when inspecting a different paper format.
+    let settings = |srv: &mut McpServer| {
+        srv.dispatch_tool("get_volume_settings", &json!({ "volume_id": 1 }), None)
+            .unwrap()
+    };
+    let before = settings(&mut srv);
+    for transport in [None, Some(&http_ctx)] {
+        let recipe = srv
+            .dispatch_tool(
+                "inspect_preset",
+                &json!({ "preset_json": preset_json }),
+                transport,
+            )
+            .unwrap();
+        assert_eq!(
+            recipe["preset"],
+            serde_json::from_str::<serde_json::Value>(&preset_json).unwrap()
+        );
+        let sparse = json!({"schema_version": 1, "imposition":{"format": "octavo"}});
+        let response = srv
+            .dispatch_tool(
+                "inspect_preset",
+                &json!({ "preset_json": sparse.to_string() }),
+                transport,
+            )
+            .unwrap();
+        assert_eq!(response["preset"]["imposition"]["format"], "octavo");
+        assert!(response["preset"]["imposition"]["sheet_width_mm"].is_number());
+        for tool in ["inspect_preset", "apply_preset"] {
+            let foreign = json!({"schema_version": 1, "name": "Ink", "inks": ["black"]});
+            let req = json!({
+                "jsonrpc": "2.0", "id": 803, "method": "tools/call",
+                "params": { "name": tool, "arguments": { "preset_json": foreign.to_string() } }
+            });
+            let reply = srv.handle_message(&req.to_string(), transport).unwrap();
+            assert_eq!(
+                reply["result"]["_meta"]["quire_error"]["code"],
+                "invalid_input"
+            );
+        }
+        assert_eq!(settings(&mut srv), before);
+    }
+
     // 3. Stdio export writes `.quire-preset.json` to disk, and stdio apply reads it via `path`.
     let preset_file = tmp.join("house.quire-preset.json");
     srv.dispatch_tool(
