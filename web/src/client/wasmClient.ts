@@ -1,3 +1,4 @@
+import { assetBatchCommand, packAssetBatch } from './assetBatch';
 import { APP_VERSION } from './version';
 import {
   loadBrowserAssets,
@@ -15,7 +16,6 @@ import {
   writeRawFontQuarantineJson,
 } from './fontQuarantine';
 import {
-  assetBatchCommand,
   parseErrorDetail,
   QuireError,
   type ActiveFontRef,
@@ -1002,45 +1002,11 @@ export class WasmWorkerQuireClient implements QuireClient {
     return this.call('stageBookAssetBatchZip', [filename, copy, volumeId], [copy.buffer]);
   }
 
-  stageBookAssetBatchFiles(
+  async stageBookAssetBatchFiles(
     files: StagedBatchFilePayload[],
     volumeId?: number,
   ): Promise<AssetBatchStageReport> {
-    let totalBytes = 0;
-    for (const f of files) {
-      if (f.bytes) totalBytes += f.bytes.byteLength;
-    }
-    const packed = new Uint8Array(totalBytes);
-    const manifest: Array<{
-      filename: string;
-      mime?: string;
-      byte_offset: number;
-      byte_len: number;
-      declared_size_bytes?: number;
-    }> = [];
-    let offset = 0;
-    for (const f of files) {
-      const byteLen = f.bytes ? f.bytes.byteLength : 0;
-      if (f.bytes && byteLen > 0) {
-        packed.set(f.bytes, offset);
-      }
-      const entry: {
-        filename: string;
-        mime?: string;
-        byte_offset: number;
-        byte_len: number;
-        declared_size_bytes?: number;
-      } = {
-        filename: f.filename,
-        byte_offset: offset,
-        byte_len: byteLen,
-      };
-      const resolvedMime = f.mime?.trim() || guessImageMimeOptional(f.filename);
-      if (resolvedMime) entry.mime = resolvedMime;
-      if (f.declaredSizeBytes !== undefined) entry.declared_size_bytes = f.declaredSizeBytes;
-      manifest.push(entry);
-      offset += byteLen;
-    }
+    const { manifest, packed } = packAssetBatch(files);
     return this.call(
       'stageBookAssetBatchFiles',
       [manifest, packed, volumeId],
