@@ -283,35 +283,34 @@ pub(super) fn guess_image_mime_from_filename(filename: &str) -> Option<&'static 
 pub(super) fn slug_download_name(title: &str, suffix: &str) -> String {
     use unicode_normalization::UnicodeNormalization;
 
-    // Mirrors `web/src/state/store/helpers.ts` (`slugFile`): preserve Unicode letters/digits
-    // after NFKC + lowercase folding while stripping bidi/line-separator format characters,
-    // separators, quotes, control chars, and Windows-forbidden characters so Native and
-    // Browser WASM produce identical download names for non-Latin book titles.
+    // Like Studio's slugFile, reserve a separator within the title budget to keep edition
+    // numbers and other distinguishing endings without cutting a Unicode scalar.
+    const LIMIT: usize = 48;
     let mut slug = String::new();
-    let mut last_dash = false;
-    let mut chars_written = 0usize;
+    let mut separator = false;
     for ch in title.nfkc().flat_map(char::to_lowercase) {
         if crate::files::is_unsafe_filename_format_char(ch) {
             continue;
         }
-        if ch.is_alphabetic() || ch.is_numeric() {
-            if chars_written >= 48 {
-                break;
+        if ch.is_alphanumeric() {
+            if separator {
+                slug.push('-');
+                separator = false;
             }
             slug.push(ch);
-            chars_written += 1;
-            last_dash = false;
-        } else if !last_dash && !slug.is_empty() {
-            if chars_written >= 48 {
-                break;
-            }
-            slug.push('-');
-            chars_written += 1;
-            last_dash = true;
+        } else {
+            separator = !slug.is_empty();
         }
     }
-    while slug.ends_with('-') {
-        slug.pop();
+    let count = slug.chars().count();
+    if count > LIMIT {
+        let head: String = slug.chars().take(LIMIT / 2).collect();
+        let tail: String = slug.chars().skip(count - (LIMIT - 1) / 2).collect();
+        slug = format!(
+            "{}-{}",
+            head.trim_end_matches('-'),
+            tail.trim_start_matches('-')
+        );
     }
     let clean_suffix: Cow<'_, str> = if suffix
         .chars()

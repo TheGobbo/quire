@@ -11,6 +11,42 @@ use crate::mcp::{HttpContext, McpServer, McpToolError};
 use super::temp_mcp_host;
 
 #[test]
+fn download_names_retain_both_ends_and_the_export_suffix_at_the_unicode_limit() {
+    assert_eq!(
+        slug_download_name(
+            "Atlas des îles du golfe / édition spéciale / annexe Est",
+            "project.quire"
+        ),
+        "atlas-des-îles-du-golfe-ion-spéciale-annexe-est-project.quire"
+    );
+    assert_eq!(
+        slug_download_name(
+            "12345678901234567890123 // cropped // 1234567890123456789012",
+            "vol2-reading.pdf"
+        ),
+        "12345678901234567890123-1234567890123456789012-vol2-reading.pdf"
+    );
+    for suffix in ["project.quire", "vol1-reading.pdf", "vol3-signatures.zip"] {
+        for ascii in 0..=49 {
+            for wide in [1, 23, 48, 120] {
+                let title = format!("{}{}", "A".repeat(ascii), "𐐀".repeat(wide));
+                let normalized = title.to_lowercase();
+                let name = slug_download_name(&title, suffix);
+                let stem = name.strip_suffix(&format!("-{suffix}")).unwrap();
+                if ascii + wide <= 48 {
+                    assert_eq!(stem, normalized);
+                } else {
+                    let (head, tail) = stem.split_once('-').unwrap();
+                    assert_eq!(stem.chars().count(), 48);
+                    assert_eq!(head.chars().count(), tail.chars().count() + 1);
+                    assert!(normalized.starts_with(head) && normalized.ends_with(tail));
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn mcp_strict_arg_validation_batch_rejection_and_http_path_guards() {
     let (tmp, host) = temp_mcp_host("strict-args");
     let mut srv = McpServer::with_host(host, false);
