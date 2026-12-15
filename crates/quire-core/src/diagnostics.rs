@@ -123,6 +123,7 @@ fn is_imposition_dependent_warning(code: WarningCode) -> bool {
             | WarningCode::CreepExcessive
             | WarningCode::TrimMarksSuppressed
             | WarningCode::MixedSizeMarksSuppressed
+            | WarningCode::MixedPageSizes
             | WarningCode::SpineBoundsSuppressed
             | WarningCode::BackPageClipped
             | WarningCode::CreepClipsPage
@@ -767,7 +768,12 @@ pub fn analyze_pdf_document(
     let estimated_spine_mm =
         estimate_spine_thickness_mm(signature_plan.padded_pages, book.paper_caliper_mm);
 
-    let mut structured_warnings = import_warnings.to_vec();
+    // The import report describes the whole PDF. Its selected pages can have a different size range.
+    let mut structured_warnings: Vec<_> = import_warnings
+        .iter()
+        .filter(|w| w.code != WarningCode::MixedPageSizes)
+        .cloned()
+        .collect();
     structured_warnings.extend(collect_imposition_structured_warnings(
         total_pages,
         PageSource::for_pdf(pdf_info),

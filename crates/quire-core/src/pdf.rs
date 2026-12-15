@@ -152,6 +152,46 @@ pub(crate) fn dominant_page_size_pt(
         .map(|(_, _, w_pt, h_pt)| (w_pt, h_pt))
 }
 
+/// Track only the visible source dimensions of the pages in this job.
+/// The page farthest from the book's reference trim illustrates the difference.
+/// Break ties by source page, independent of sheet order or repeated selections.
+#[derive(Default)]
+pub(crate) struct PageSizeRange {
+    min_w: f64,
+    max_w: f64,
+    min_h: f64,
+    max_h: f64,
+    example: Option<(f64, usize)>,
+}
+
+impl PageSizeRange {
+    pub(crate) fn observe(&mut self, page: usize, (w, h): (f64, f64), reference: (f64, f64)) {
+        if self.example.is_none() {
+            self.min_w = w;
+            self.min_h = h;
+        }
+        self.min_w = self.min_w.min(w);
+        self.max_w = self.max_w.max(w);
+        self.min_h = self.min_h.min(h);
+        self.max_h = self.max_h.max(h);
+        let delta = (w - reference.0).abs().max((h - reference.1).abs());
+        if self
+            .example
+            .is_none_or(|(d, p)| delta > d || (delta == d && page < p))
+        {
+            self.example = Some((delta, page));
+        }
+    }
+
+    pub(crate) fn warning(&self) -> Option<StructuredWarning> {
+        let (_, page) = self.example?;
+        (self.max_w - self.min_w > 1.0 || self.max_h - self.min_h > 1.0).then(|| {
+            StructuredWarning::mixed_page_sizes(self.min_w, self.max_w, self.min_h, self.max_h)
+                .on_page(Some(page))
+        })
+    }
+}
+
 /// Inspects an arbitrary PDF for direct imposition import: validates PDF size, structure, and
 /// encryption, resolves every page's visible `/TrimBox` / `/CropBox` / `/MediaBox`, `/UserUnit`,
 /// and inherited `/Rotate`, reads `/Info` metadata and `/ViewerPreferences /Direction`, and
@@ -177,31 +217,11 @@ pub fn inspect_pdf(bytes: &[u8], filename: Option<&str>) -> Result<InspectedPdf,
         )));
     }
 
-    let mut first_dims_mm: Option<(f64, f64)> = None;
-    let mut all_dims_pt: Vec<(f64, f64)> = Vec::with_capacity(page_count);
-    let mut mixed_page_sizes = false;
-    let mut min_w = f64::INFINITY;
-    let mut max_w = 0.0f64;
-    let mut min_h = f64::INFINITY;
-    let mut max_h = 0.0f64;
+    let mut all_dims_pt = Vec::with_capacity(page_count);
     let mut pages_with_missing_contents = 0usize;
 
     for &page_id in &page_ids {
-        let (eff_w_pt, eff_h_pt) = effective_page_size_pt(&doc, page_id)?;
-        all_dims_pt.push((eff_w_pt, eff_h_pt));
-        let w_mm = eff_w_pt / MM_TO_PT;
-        let h_mm = eff_h_pt / MM_TO_PT;
-        min_w = min_w.min(w_mm);
-        max_w = max_w.max(w_mm);
-        min_h = min_h.min(h_mm);
-        max_h = max_h.max(h_mm);
-        if let Some((fw, fh)) = first_dims_mm {
-            if (w_mm - fw).abs() > 1.0 || (h_mm - fh).abs() > 1.0 {
-                mixed_page_sizes = true;
-            }
-        } else {
-            first_dims_mm = Some((w_mm, h_mm));
-        }
+        all_dims_pt.push(effective_page_size_pt(&doc, page_id)?);
         if page_has_dangling_contents(&doc, page_id) {
             pages_with_missing_contents += 1;
         }
@@ -209,10 +229,15 @@ pub fn inspect_pdf(bytes: &[u8], filename: Option<&str>) -> Result<InspectedPdf,
 
     // Preserve the print geometry. Even rounding to a tenth of a millimetre can
     // change whether a pair of sewing marks fits on the trimmed spine.
-    let (page_width_mm, page_height_mm) = dominant_page_size_pt(all_dims_pt.iter().copied())
-        .map(|(w_pt, h_pt)| (w_pt / MM_TO_PT, h_pt / MM_TO_PT))
-        .or(first_dims_mm)
-        .unwrap_or((148.0, 210.0));
+    let (w, h) =
+        dominant_page_size_pt(all_dims_pt.iter().copied()).ok_or(ImposeError::EmptyDocument)?;
+    let (page_width_mm, page_height_mm) = (w / MM_TO_PT, h / MM_TO_PT);
+    let mut sizes = PageSizeRange::default();
+    let mut page_sizes_mm = all_dims_pt;
+    for (index, size) in page_sizes_mm.iter_mut().enumerate() {
+        *size = (size.0 / MM_TO_PT, size.1 / MM_TO_PT);
+        sizes.observe(index + 1, *size, (page_width_mm, page_height_mm));
+    }
 
     let mut warnings = Vec::new();
     let tail_damage = check_pdf_tail_damage(bytes);
@@ -237,11 +262,9 @@ pub fn inspect_pdf(bytes: &[u8], filename: Option<&str>) -> Result<InspectedPdf,
             format!("source PDF appears damaged or truncated: {detail}"),
         ));
     }
-    if mixed_page_sizes {
-        warnings.push(StructuredWarning::mixed_page_sizes(
-            min_w, max_w, min_h, max_h,
-        ));
-    }
+    let mixed = sizes.warning();
+    let mixed_page_sizes = mixed.is_some();
+    warnings.extend(mixed);
 
     let (meta_title, meta_author) = read_pdf_info_metadata(&doc);
     let title = meta_title
@@ -269,16 +292,13 @@ pub fn inspect_pdf(bytes: &[u8], filename: Option<&str>) -> Result<InspectedPdf,
             page_count,
             page_width_mm,
             page_height_mm,
-            max_page_width_mm: Some(max_w),
-            max_page_height_mm: Some(max_h),
+            max_page_width_mm: Some(sizes.max_w),
+            max_page_height_mm: Some(sizes.max_h),
             mixed_page_sizes,
             // The public mixed-size flag tolerates minor differences, but
             // even a fraction of a millimetre can cross a printable edge.
-            page_sizes_mm: if max_w > min_w || max_h > min_h {
-                all_dims_pt
-                    .into_iter()
-                    .map(|(w, h)| (w / MM_TO_PT, h / MM_TO_PT))
-                    .collect()
+            page_sizes_mm: if sizes.max_w > sizes.min_w || sizes.max_h > sizes.min_h {
+                page_sizes_mm.into()
             } else {
                 Default::default()
             },
