@@ -94,6 +94,7 @@ export function KitchenSinkApp() {
       back: t('common.back'),
       close: t('common.close'),
       dismissDialog: t('common.dismissDialog'),
+      loading: t('common.loading'),
       dismissNotice: t('common.dismissNotice'),
       increaseValue: (label) => t('common.increaseValue', { label }),
       decreaseValue: (label) => t('common.decreaseValue', { label }),

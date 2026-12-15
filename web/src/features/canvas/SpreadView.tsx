@@ -30,7 +30,7 @@ import {
   nodeDisplayTitle,
 } from '@/state/structureTree';
 import { type PageDesignTarget, useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
-import { LazySlot, QBadge, QButton, QSheet, usePhoneLayout } from '@/ui';
+import { LazyDialogSlot, QBadge, QButton, QSheet, usePhoneLayout } from '@/ui';
 import studioStyles from '@/components/studio.module.css';
 import styles from './SpreadView.module.css';
 import {
@@ -821,10 +821,14 @@ function CompiledSpread({
         </QSheet>
       )}
       {testPrintMounted && (
-        <LazySlot
+        <LazyDialogSlot
           resetKey={testPrintOpen}
-          onError={() => {
+          title={t('canvas.testPrintTitle')}
+          onClose={() => {
+            setTestPrintMounted(false);
             setTestPrintOpen(false);
+          }}
+          onError={() => {
             store.getState().pushToast('danger', t('errorBoundary.title'), {
               label: t('errorBoundary.reload'),
               onClick: () => window.location.reload(),
@@ -843,7 +847,7 @@ function CompiledSpread({
                 : [activeSpreadPage]
             }
           />
-        </LazySlot>
+        </LazyDialogSlot>
       )}
     </div>
   );
@@ -1425,10 +1429,14 @@ function PreviewSpread({ location, isExcluded }: {
         </QSheet>
       )}
       {chapterPreview && testPrintMounted && (
-        <LazySlot
+        <LazyDialogSlot
           resetKey={testPrintOpen}
-          onError={() => {
+          title={t('canvas.testPrintTitle')}
+          onClose={() => {
+            setTestPrintMounted(false);
             setTestPrintOpen(false);
+          }}
+          onError={() => {
             store.getState().pushToast('danger', t('errorBoundary.title'), {
               label: t('errorBoundary.reload'),
               onClick: () => window.location.reload(),
@@ -1442,7 +1450,7 @@ function PreviewSpread({ location, isExcluded }: {
             nodeId={chapterPreview.node_id}
             previewLabel={previewLabel}
           />
-        </LazySlot>
+        </LazyDialogSlot>
       )}
     </div>
   );

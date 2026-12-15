@@ -24,6 +24,7 @@ import { ThemeProvider } from '@/theme/ThemeProvider';
 import {
   createSplitController,
   HoverTipLayer,
+  LazyDialogSlot,
   LazySlot,
   modalDialogOpen,
   QButton,
@@ -732,6 +733,7 @@ function WorkspaceBody({
 
 /** Conditionally mounts modals & top-layer overlays only while active, keeping Ctrl+K global. */
 function StudioOverlays() {
+  const { t } = useI18n();
   const { store, notifyLoadError, handleTutorialChunkError } = useChunkLoadRecovery();
   const {
     activeModal,
@@ -793,148 +795,135 @@ function StudioOverlays() {
   return (
     <>
       {activeModal === 'images' && (
-        <LazySlot
+        <LazyDialogSlot
           resetKey={activeModal}
-          onError={() => {
-            store.getState().setImagesModalOpen(false);
-            notifyLoadError();
-          }}
+          title={t('images.openGallery')}
+          onClose={() => store.getState().setImagesModalOpen(false)}
+          onError={notifyLoadError}
         >
           <IllustrationsDialog />
-        </LazySlot>
+        </LazyDialogSlot>
       )}
       {activeModal === 'pageDesign' && (
-        <LazySlot
+        <LazyDialogSlot
           resetKey={activeModal}
-          onError={() => {
-            store.getState().setPageDesignTarget(null);
-            notifyLoadError();
-          }}
+          title={t('pageDesign.dialogTitle')}
+          onClose={() => store.getState().setPageDesignTarget(null)}
+          onError={notifyLoadError}
         >
           <BookPagesDialog />
-        </LazySlot>
+        </LazyDialogSlot>
       )}
       {bookshelfOpen && (
-        <LazySlot
+        <LazyDialogSlot
           resetKey={bookshelfOpen}
-          onError={() => {
-            store.getState().setBookshelfOpen(false);
-            notifyLoadError();
-          }}
+          title={t('file.bookshelfOpen')}
+          onClose={() => store.getState().setBookshelfOpen(false)}
+          onError={notifyLoadError}
         >
           <BookshelfDialog />
-        </LazySlot>
+        </LazyDialogSlot>
       )}
       {activeModal === 'exportManuscript' && (
-        <LazySlot
+        <LazyDialogSlot
           resetKey={activeModal}
-          onError={() => {
-            store.getState().setExportManuscriptOpen(false);
-            notifyLoadError();
-          }}
+          title={t('exportManuscript.title')}
+          onClose={() => store.getState().setExportManuscriptOpen(false)}
+          onError={notifyLoadError}
         >
           <ExportManuscriptDialog />
-        </LazySlot>
+        </LazyDialogSlot>
       )}
       {activeModal === 'preset' && (
-        <LazySlot
+        <LazyDialogSlot
           resetKey={activeModal}
-          onError={() => {
-            store.getState().setPresetDialogOpen(false);
-            notifyLoadError();
-          }}
+          title={t('preset.title')}
+          onClose={() => store.getState().setPresetDialogOpen(false)}
+          onError={notifyLoadError}
         >
           <PresetDialog />
-        </LazySlot>
+        </LazyDialogSlot>
       )}
       {activeModal === 'replaceSource' && (
-        <LazySlot
+        <LazyDialogSlot
           resetKey={activeModal}
-          onError={() => {
-            store.getState().setReplaceSourceOpen(false);
-            notifyLoadError();
-          }}
+          title={t('replaceSource.title')}
+          onClose={() => store.getState().setReplaceSourceOpen(false)}
+          onError={notifyLoadError}
         >
           <ReplaceSourceDialog />
-        </LazySlot>
+        </LazyDialogSlot>
       )}
       {activeModal === 'assets' && (
-        <LazySlot
+        <LazyDialogSlot
           resetKey={activeModal}
-          onError={() => {
-            store.getState().setAssetsOpen(false);
-            notifyLoadError();
-          }}
+          title={t('assets.title')}
+          onClose={() => store.getState().setAssetsOpen(false)}
+          onError={notifyLoadError}
         >
           <AssetsDialog />
-        </LazySlot>
+        </LazyDialogSlot>
       )}
       {settingsOpen && <SettingsDialog />}
       {activeModal === 'splitBooks' && (
-        <LazySlot
+        <LazyDialogSlot
           resetKey={activeModal}
-          onError={() => {
-            store.getState().closeSplitEditor();
-            notifyLoadError();
-          }}
+          title={t('structure.explicitTitle')}
+          onClose={() => store.getState().closeSplitEditor()}
+          onError={notifyLoadError}
         >
           <SplitBooksDialog />
-        </LazySlot>
+        </LazyDialogSlot>
       )}
       {activeModal === 'signatures' && (
-        <LazySlot
+        <LazyDialogSlot
           resetKey={activeModal}
-          onError={() => {
-            store.getState().setSignaturesDialogOpen(false);
-            notifyLoadError();
-          }}
+          title={t('impose.signaturesMap')}
+          onClose={() => store.getState().setSignaturesDialogOpen(false)}
+          onError={notifyLoadError}
         >
           <SignaturesMapDialog />
-        </LazySlot>
+        </LazyDialogSlot>
       )}
       {commandPaletteOpen && (
-        <LazySlot
+        <LazyDialogSlot
           resetKey={commandPaletteOpen}
-          onError={() => {
-            store.getState().setCommandPaletteOpen(false);
-            notifyLoadError();
-          }}
+          title={t('palette.title')}
+          onClose={() => store.getState().setCommandPaletteOpen(false)}
+          onError={notifyLoadError}
         >
           <CommandPalette />
-        </LazySlot>
+        </LazyDialogSlot>
       )}
       {exportPreflightOpen && (
-        <LazySlot
+        <LazyDialogSlot
           resetKey={exportPreflightOpen}
-          onError={() => {
-            store.getState().cancelExportPreflight();
-            notifyLoadError();
-          }}
+          title={t('preflight.title')}
+          onClose={() => store.getState().cancelExportPreflight()}
+          onError={notifyLoadError}
         >
           <ExportPreflightDialog />
-        </LazySlot>
+        </LazyDialogSlot>
       )}
       {activeModal === 'tutorialConfirm' && (
-        <LazySlot
+        <LazyDialogSlot
           resetKey={activeModal}
-          onError={() => {
-            store.getState().setTutorialConfirmOpen(false);
-            notifyLoadError();
-          }}
+          title={t('file.tutorialBook')}
+          onClose={() => store.getState().setTutorialConfirmOpen(false)}
+          onError={notifyLoadError}
         >
           <TutorialConfirmDialog />
-        </LazySlot>
+        </LazyDialogSlot>
       )}
       {combineImportOpen && (
-        <LazySlot
+        <LazyDialogSlot
           resetKey={combineImportOpen}
-          onError={() => {
-            store.getState().closeCombineImport();
-            notifyLoadError();
-          }}
+          title={t('combine.title')}
+          onClose={() => store.getState().closeCombineImport()}
+          onError={notifyLoadError}
         >
           <CombineImportDialog />
-        </LazySlot>
+        </LazyDialogSlot>
       )}
       {pendingReplaceOpen && <ReplaceBookConfirmDialog />}
       <div data-testid="tutorial-layer-host">
@@ -1352,6 +1341,7 @@ function UiLabelsBridge({ children }: { children: ReactNode }) {
       back: t('common.back'),
       close: t('common.close'),
       dismissDialog: t('common.dismissDialog'),
+      loading: t('common.loading'),
       dismissNotice: t('common.dismissNotice'),
       increaseValue: (label) => t('common.increaseValue', { label }),
       decreaseValue: (label) => t('common.decreaseValue', { label }),

@@ -2,7 +2,7 @@
 import { act, Component, lazy, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { LazySlot } from './LazySlot';
+import { LazyDialogSlot, LazySlot } from './LazySlot';
 
 class ParentBoundary extends Component<
   { children: ReactNode; onParentError: (error: Error) => void },
@@ -88,6 +88,44 @@ describe('LazySlot', () => {
 
     act(() => root.unmount());
     container.remove();
+  });
+
+  it.each(['active', 'dismissed'])('a failed modal import respects the %s request', async (owner) => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const onClose = vi.fn();
+    const onError = vi.fn();
+    const failure = new Error('Chunk request failed');
+    let reject!: (error: unknown) => void;
+    const Child = lazy(() => new Promise<{ default: () => ReactNode }>((_, fail) => { reject = fail; }));
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root = createRoot(host);
+    try {
+      act(() => root.render(
+        <LazyDialogSlot title="Options" onClose={onClose} onError={onError}>
+          <Child />
+        </LazyDialogSlot>,
+      ));
+      const modal = document.querySelector('[role="dialog"]');
+      expect(modal?.textContent).toContain('Options');
+      expect(modal?.textContent).toContain('Loading…');
+      expect(modal?.querySelector('button')).toBeNull();
+      expect(modal?.querySelector('[role="status"]')).toBeNull();
+
+      if (owner === 'dismissed') act(() => root.render(<button>Next action</button>));
+      await act(async () => { reject(failure); });
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      if (owner === 'active') {
+        expect(onClose).toHaveBeenCalledTimes(1);
+        expect(onError).toHaveBeenCalledExactlyOnceWith(failure);
+      } else {
+        expect(onClose).not.toHaveBeenCalled();
+        expect(onError).not.toHaveBeenCalled();
+      }
+    } finally {
+      act(() => root.unmount());
+      host.remove();
+    }
   });
 
   it('renders an optional errorFallback when a child throws and clears it when resetKey changes', () => {

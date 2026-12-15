@@ -4,6 +4,7 @@ export interface QUiLabels {
   back: string;
   close: string;
   dismissDialog: string;
+  loading: string;
   dismissNotice: string;
   increaseValue: (label: string) => string;
   decreaseValue: (label: string) => string;
@@ -22,6 +23,7 @@ const DEFAULT_UI_LABELS: QUiLabels = {
   back: 'Back',
   close: 'Close',
   dismissDialog: 'Dismiss dialog',
+  loading: 'Loading…',
   dismissNotice: 'Dismiss notification',
   increaseValue: (label: string) => `Increase ${label}`,
   decreaseValue: (label: string) => `Decrease ${label}`,
