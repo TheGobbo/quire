@@ -887,26 +887,13 @@ impl WasmQuireSession {
             })
             .map_err(CraftUploadCheckError::Rule)?;
         if self.inner.has_project() && !self.is_pdf() {
-            let freed_referenced = conflict_replaced
-                .as_deref()
-                .filter(|&rep| rep != asset_id)
-                .and_then(|rep| {
-                    let project = self.inner.project().ok()?;
-                    let rep_id = AssetId(rep.to_string());
-                    project
-                        .referenced_custom_asset_ids()
-                        .contains(&rep_id)
-                        .then(|| {
-                            project
-                                .custom_assets
-                                .get(&rep_id)
-                                .map_or(0, |a| a.bytes.len())
-                        })
-                })
-                .unwrap_or(0);
-            let effective_new_bytes = bytes.len().saturating_sub(freed_referenced);
+            // A case-variant ID can remain pinned by the book or undo history.
             self.inner
-                .check_custom_asset_headroom(&AssetId(asset_id.to_string()), effective_new_bytes)
+                .check_craft_upload_capacity(
+                    &AssetId(asset_id.to_string()),
+                    upload.mime,
+                    bytes.len(),
+                )
                 .map_err(CraftUploadCheckError::Session)?;
         }
         Ok(PreparedCraftUpload {
