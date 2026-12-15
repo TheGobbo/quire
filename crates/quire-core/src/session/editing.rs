@@ -1809,27 +1809,25 @@ impl QuireSession {
     }
 
     pub fn inspect_images(&self, volume_id: u32) -> Result<Vec<ImageDiagnostic>, SessionError> {
-        let project = self.project()?;
-        let vol = project
-            .volume(volume_id)
-            .ok_or(SessionError::VolumeNotFound(volume_id))?;
-        if project.is_pdf() {
-            return Ok(Vec::new());
-        }
+        self.inspect_book_assets(Some(volume_id), None)
+    }
 
+    /// A replacement report uses fresh bytes and staged order, including an
+    /// unprinted cover if requested. The gallery uses the current page map.
+    pub(super) fn inspect_book_assets(
+        &self,
+        volume_id: Option<u32>,
+        replacements: Option<&[AssetId]>,
+    ) -> Result<Vec<ImageDiagnostic>, SessionError> {
+        let project = self.project()?;
+        let mut target_vol = volume_id
+            .map(|id| project.volume(id).ok_or(SessionError::VolumeNotFound(id)))
+            .transpose()?;
         let Some(work) = project.work() else {
             return Ok(Vec::new());
         };
         let node_map = work.node_map();
-        let vol_node_order: HashMap<NodeId, usize> =
-            Work::expand_node_ids_with_map(&vol.node_ids, &node_map)
-                .unwrap_or_else(|_| vol.node_ids.clone())
-                .into_iter()
-                .enumerate()
-                .map(|(idx, nid)| (nid, idx))
-                .collect();
         let resolved_titles = work.resolved_titles();
-        let source_captions = collect_volume_source_captions(work, Some(vol), &node_map);
         let mut image_usages = BTreeMap::new();
         let mut image_occurrences = BTreeMap::new();
         for node in work.reading_order_nodes() {
@@ -1846,100 +1844,25 @@ impl QuireSession {
             );
         }
 
-        let export_names: HashMap<AssetId, String> =
-            compute_book_asset_export_names(work).into_iter().collect();
-        let included = project.included_leaf_set_with_map(&node_map);
-        let mut out = Vec::with_capacity(work.assets.len());
-        for (id, asset) in &work.assets.items {
-            // EPUB artwork declared outside the reading order has no printed size or DPI.
-            if work.assets.cover.as_ref() == Some(id) && !image_usages.contains_key(id) {
-                continue;
-            }
-            let spec = project
-                .image_overrides
+        // A direct replacement without a volume uses the first book printing this image.
+        if let (None, Some([id])) = (target_vol, replacements) {
+            let used: std::collections::HashSet<_> = image_usages
                 .get(id)
-                .unwrap_or(ImageSpec::default_ref());
-            let source_caption = source_captions.get(id).cloned().flatten();
-            let occurrences = image_occurrences.remove(id).unwrap_or_default();
-            let mut diag = inspect_image_with_occurrences_for_volume(
-                id,
-                asset,
-                spec,
-                &vol.layout,
-                source_caption,
-                occurrences,
-                Some(&vol_node_order),
-            );
-            if let Some(nodes) = image_usages.remove(id) {
-                diag.used_in_node_ids = nodes;
-            }
-            diag.dpi_cap_eligible = super::image_specs::dpi_cap_eligible(
-                &included,
-                &diag.used_in_node_ids,
-                asset,
-                spec,
-            );
-            diag.export_name = export_names.get(id).cloned();
-            if let Some(compiled) = self.compiled_diagnostics(volume_id) {
-                diag.locate_illustration(&compiled.image_pages);
-            }
-            out.push(diag);
-        }
-        Ok(out)
-    }
-
-    pub(super) fn inspect_single_book_asset(
-        &self,
-        asset_id: &AssetId,
-        volume_id: Option<u32>,
-    ) -> Result<ImageDiagnostic, SessionError> {
-        let project = self.project()?;
-        let work = project
-            .work()
-            .ok_or(SessionError::UnsupportedForPdf("replace_book_asset"))?;
-        let asset = work
-            .assets
-            .get(asset_id)
-            .ok_or_else(|| SessionError::AssetNotFound(asset_id.0.clone()))?;
-        let resolved_titles = work.resolved_titles();
-        let mut image_usages = BTreeMap::new();
-        let mut image_occurrences = BTreeMap::new();
-        for node in work.reading_order_nodes() {
-            let title = resolved_titles
-                .get(&node.id)
-                .map(String::as_str)
-                .unwrap_or(&node.title);
-            collect_image_usages(node.id, &node.blocks, &mut image_usages);
-            collect_image_occurrences_with_title(
-                node,
-                title,
-                &project.image_overrides,
-                &mut image_occurrences,
-            );
-        }
-        let used_in_node_ids = image_usages.remove(asset_id).unwrap_or_default();
-        let occurrences = image_occurrences.remove(asset_id).unwrap_or_default();
-        let node_map = work.node_map();
-        let target_vol = if let Some(vid) = volume_id {
-            Some(
-                project
-                    .volume(vid)
-                    .ok_or(SessionError::VolumeNotFound(vid))?,
-            )
-        } else {
-            let used_set: std::collections::HashSet<NodeId> =
-                used_in_node_ids.iter().copied().collect();
-            project
+                .into_iter()
+                .flatten()
+                .copied()
+                .collect();
+            target_vol = project
                 .volumes
                 .iter()
-                .find(|v| {
-                    let expanded =
-                        crate::model::Work::expand_node_ids_with_map(&v.node_ids, &node_map)
-                            .unwrap_or_else(|_| v.node_ids.clone());
-                    expanded.iter().any(|nid| used_set.contains(nid))
+                .find(|book| {
+                    Work::expand_node_ids_with_map(&book.node_ids, &node_map)
+                        .unwrap_or_else(|_| book.node_ids.clone())
+                        .iter()
+                        .any(|nid| used.contains(nid))
                 })
-                .or_else(|| project.volumes.first())
-        };
+                .or_else(|| project.volumes.first());
+        }
         let vol_node_order: Option<HashMap<NodeId, usize>> = target_vol.map(|v| {
             Work::expand_node_ids_with_map(&v.node_ids, &node_map)
                 .unwrap_or_else(|_| v.node_ids.clone())
@@ -1948,34 +1871,65 @@ impl QuireSession {
                 .map(|(idx, nid)| (nid, idx))
                 .collect()
         });
-        let source_captions = collect_volume_source_captions(work, target_vol, &node_map);
+        let mut source_captions = collect_volume_source_captions(work, target_vol, &node_map);
+        let mut export_names: HashMap<AssetId, String> =
+            compute_book_asset_export_names(work).into_iter().collect();
+        let included = project.included_leaf_set_with_map(&node_map);
+        let compiled = target_vol
+            .filter(|_| replacements.is_none())
+            .and_then(|vol| self.compiled_diagnostics(vol.id));
+        let unprinted_cover = work
+            .assets
+            .cover
+            .as_ref()
+            .filter(|id| !image_usages.contains_key(*id));
         let default_layout = LayoutSpec::default();
         let layout = target_vol.map_or(&default_layout, |v| &v.layout);
-        let spec = project
-            .image_overrides
-            .get(asset_id)
-            .unwrap_or(ImageSpec::default_ref());
-        let source_caption = source_captions.get(asset_id).cloned().flatten();
-        let mut diag = inspect_image_with_occurrences_for_volume(
-            asset_id,
-            asset,
-            spec,
-            layout,
-            source_caption,
-            occurrences,
-            vol_node_order.as_ref(),
-        );
-        diag.dpi_cap_eligible = super::image_specs::dpi_cap_eligible(
-            &project.included_leaf_set_with_map(&node_map),
-            &used_in_node_ids,
-            asset,
-            spec,
-        );
-        diag.used_in_node_ids = used_in_node_ids;
-        diag.export_name = compute_book_asset_export_names(work)
-            .into_iter()
-            .find_map(|(id, name)| (id == *asset_id).then_some(name));
-        Ok(diag)
+        let mut inspect = |id: &AssetId, asset: &Asset| {
+            let spec = project
+                .image_overrides
+                .get(id)
+                .unwrap_or(ImageSpec::default_ref());
+            let mut diag = inspect_image_with_occurrences_for_volume(
+                id,
+                asset,
+                spec,
+                layout,
+                source_captions.remove(id).flatten(),
+                image_occurrences.remove(id).unwrap_or_default(),
+                vol_node_order.as_ref(),
+            );
+            diag.used_in_node_ids = image_usages.remove(id).unwrap_or_default();
+            diag.dpi_cap_eligible = super::image_specs::dpi_cap_eligible(
+                &included,
+                &diag.used_in_node_ids,
+                asset,
+                spec,
+            );
+            diag.export_name = export_names.remove(id);
+            if let Some(compiled) = compiled {
+                diag.locate_illustration(&compiled.image_pages);
+            }
+            diag
+        };
+        if let Some(ids) = replacements {
+            return ids
+                .iter()
+                .map(|id| {
+                    work.assets
+                        .get(id)
+                        .map(|asset| inspect(id, asset))
+                        .ok_or_else(|| SessionError::AssetNotFound(id.0.clone()))
+                })
+                .collect();
+        }
+        Ok(work
+            .assets
+            .items
+            .iter()
+            .filter(|(id, _)| Some(*id) != unprinted_cover)
+            .map(|(id, asset)| inspect(id, asset))
+            .collect())
     }
 
     /// Stages a bulk illustration replacement batch from either one unopened ZIP archive or loose

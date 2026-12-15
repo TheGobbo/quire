@@ -141,7 +141,10 @@ impl QuireSession {
                 .ok_or_else(|| SessionError::AssetNotFound(asset_id.0.clone()))?;
             let (canonical_mime, dims) = validate_and_decode_image_asset(mime, &bytes)?;
             if existing.mime == canonical_mime && existing.bytes == bytes {
-                return self.inspect_single_book_asset(asset_id, volume_id);
+                return self
+                    .inspect_book_assets(volume_id, Some(std::slice::from_ref(asset_id)))?
+                    .pop()
+                    .ok_or_else(|| SessionError::AssetNotFound(asset_id.0.clone()));
             }
             let asset = Asset::with_intrinsic_dims(canonical_mime, bytes, Ok(dims));
             let replacement = StagedBatchReplacement::new(work, asset_id.clone(), asset, existing);
@@ -310,11 +313,7 @@ impl QuireSession {
             ids.push(id);
         }
         snapshot.asset_delta = AssetDeltaSnapshot::from_replaced_book_assets(previous);
-        let diagnostics = ids
-            .iter()
-            .map(|id| self.inspect_single_book_asset(id, volume_id))
-            .collect::<Result<Vec<_>, _>>();
-        let diagnostics = match diagnostics {
+        let diagnostics = match self.inspect_book_assets(volume_id, Some(&ids)) {
             Ok(diags) => diags,
             Err(error) => {
                 self.apply_snapshot_to_project(snapshot)?;
