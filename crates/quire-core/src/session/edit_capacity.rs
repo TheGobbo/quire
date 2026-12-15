@@ -410,7 +410,8 @@ fn font_uploads_check_the_whole_candidate_without_changing_the_book_or_history()
     s.redo().unwrap();
     s.undo().unwrap();
 
-    // Removing the first alias or re-enabling a required face is also a library change.
+    // Discarding the book copy would expose the longer alias. An ordinary
+    // removal keeps the original rank-zero name and fits exactly.
     s.add_user_font_bytes("zz-long.ttf", regular.clone());
     let digest = font_bytes_digest(&bold);
     s.set_quarantined_font_digests(HashSet::from([digest.clone()]));
@@ -426,11 +427,7 @@ fn font_uploads_check_the_whole_candidate_without_changing_the_book_or_history()
         ("zz-long.ttf".into(), regular.clone()),
     ];
     for disk in [None, Some(files.as_slice())] {
-        let error = s
-            .prepare_font_removal(&names, Some(version), disk)
-            .err()
-            .unwrap();
-        assert_eq!(error.reason(), Some(ErrorReason::ArchiveSizeLimit));
+        s.prepare_font_removal(&names, Some(version), disk).unwrap();
         assert!(s.archive_fonts.is_empty());
         assert_eq!(s.user_fonts.len(), 2);
         assert_eq!(s.archive_font_key(), key);
@@ -444,6 +441,70 @@ fn font_uploads_check_the_whole_candidate_without_changing_the_book_or_history()
     assert!(s.is_font_quarantined(&digest));
     assert_eq!(s.state_version(), version);
     assert_eq!(s.archive_font_key(), key);
+    let plan = s.prepare_font_removal(&names, Some(version), None).unwrap();
+    s.apply_font_removal(plan);
+    assert_eq!(s.archive_font_key(), key);
+    assert_eq!(key[0].0, "z.ttf");
+    let retained = s.archive_fonts.values().next().unwrap();
+    assert_eq!(
+        retained.bytes.as_ptr(),
+        s.user_fonts["zz-long.ttf"].bytes.as_ptr()
+    );
+    assert_eq!(
+        retained.bytes.as_ptr(),
+        retained.parsed.fonts()[0].data().as_ptr()
+    );
+    assert_eq!(manifest_size(&mut s), MAX_ARCHIVE_ENTRY_BYTES as i64);
+}
+
+#[test]
+fn releasing_an_occupied_font_name_checks_its_escaped_size_before_removal() {
+    let mut s = session(&illustrated_project());
+    let regular = bundled_font_bytes("Regular");
+    let digest = font_bytes_digest(&regular);
+    let original = "~sys-A.ttf";
+    let alias = "Älias.ttf";
+    assert_eq!(original.len(), alias.len());
+    let files = [
+        (original.to_owned(), alternate_font_bytes()),
+        (alias.to_owned(), regular.clone()),
+    ];
+    let names = [original.to_owned()];
+    s.add_user_font_bytes(original, regular.clone());
+    s.add_user_font_bytes(alias, regular.clone());
+    let plan = s.prepare_font_removal(&names, None, None).unwrap();
+    s.apply_font_removal(plan);
+    s.add_user_font_bytes(original, files[0].1.clone());
+    let key = vec![(alias.to_owned(), digest.clone())];
+    assert_eq!(s.archive_font_key(), key);
+    fill_manifest(&mut s);
+    let version = s.state_version();
+    for disk in [None, Some(files.as_slice())] {
+        let error = s
+            .prepare_font_removal(&names, Some(version), disk)
+            .err()
+            .unwrap();
+        assert_eq!(error.reason(), Some(ErrorReason::ArchiveSizeLimit));
+        assert_eq!(s.archive_font_key(), key);
+        assert_eq!(s.user_fonts.len(), 2);
+        assert_eq!(s.archive_fonts.len(), 1);
+        assert_eq!(s.state_version(), version);
+    }
+    let padding = s
+        .project_mut()
+        .unwrap()
+        .work_mut()
+        .unwrap()
+        .import_warnings
+        .last_mut()
+        .unwrap();
+    padding.pop();
+    s.edit_capacity.take();
+    s.prepare_font_removal(&names, Some(version), Some(&files))
+        .unwrap();
+    let plan = s.prepare_font_removal(&names, Some(version), None).unwrap();
+    s.apply_font_removal(plan);
+    check_saved_fonts(&mut s, &[("~sys~-A.ttf".into(), digest)]);
     assert_eq!(manifest_size(&mut s), MAX_ARCHIVE_ENTRY_BYTES as i64);
 }
 

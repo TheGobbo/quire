@@ -795,90 +795,77 @@ impl QuireSession {
         // matching `rebuild_fonts` so same-tier static + variable faces never shadow each
         // other across the single-face/collection boundary).
         let mut user_stage = FontShadowState::default();
-        for single_face_pass in [true, false] {
-            for (fname, entry) in &self.user_fonts {
-                if self.is_font_quarantined(&entry.digest)
-                    || (entry.face_count == 1) != single_face_pass
-                {
-                    continue;
-                }
-                let variants = entry.parsed.face_variants();
-                let has_active_ref = variants.iter().any(|(fam, variant, is_var)| {
-                    ref_families.contains(fam) && !committed.is_shadowed(fam, *variant, *is_var)
-                });
-                if !has_active_ref
-                    || embedded_fonts
-                        .values()
-                        .any(|existing| existing.bytes == entry.bytes)
-                {
-                    continue;
-                }
-                if opts.check_user_and_archive_policy {
-                    let policy = font_file_embed_policy(&entry.bytes);
-                    if policy > opts.system_max_policy {
-                        for (low, disp) in entry_uncovered_families(entry, &committed) {
-                            push_font_skip_warning(
-                                opts.for_typst_bundle,
-                                &disp,
-                                &low,
-                                0,
-                                &mut warned_skips,
-                                &mut structured_warnings,
-                                &mut skipped_families,
-                            );
-                        }
-                        for (fam_lower, variant, is_var) in variants {
-                            if ref_families.contains(&fam_lower)
-                                && !committed.is_shadowed(&fam_lower, variant, is_var)
-                            {
-                                user_stage.record(fam_lower, variant, is_var);
-                            }
-                        }
-                        continue;
-                    }
-                    let entry_len = entry.bytes.len();
-                    if entry_len > MAX_ARCHIVE_ENTRY_BYTES
-                        || projected_total.saturating_add(entry_len) > opts.max_total_bytes
-                    {
-                        for (low, disp) in entry_uncovered_families(entry, &committed) {
-                            push_font_skip_warning(
-                                opts.for_typst_bundle,
-                                &disp,
-                                &low,
-                                1,
-                                &mut warned_skips,
-                                &mut structured_warnings,
-                                &mut skipped_families,
-                            );
-                        }
-                        for (fam_lower, variant, is_var) in variants {
-                            if ref_families.contains(&fam_lower)
-                                && !committed.is_shadowed(&fam_lower, variant, is_var)
-                            {
-                                user_stage.record(fam_lower, variant, is_var);
-                            }
-                        }
-                        continue;
-                    }
-                }
-                for (fam_lower, variant, is_var) in variants {
-                    if ref_families.contains(&fam_lower)
-                        && !committed.is_shadowed(&fam_lower, variant, is_var)
-                    {
-                        user_stage.record(fam_lower, variant, is_var);
-                    }
-                }
-                projected_total = projected_total.saturating_add(entry.bytes.len());
-                // Escape any literal `~sys*` user filename (`~sys*` -> `~sys~*`) so it stays
-                // in rank 0 on reopen while strictly preserving UTF-8 filename ordering.
-                let base_name = if opts.for_typst_bundle {
-                    fname.clone()
-                } else {
-                    escape_rank_zero_font_name(fname)
-                };
-                let stored_name = unique_archive_font_name(&base_name, &embedded_fonts);
-                embedded_fonts.insert(AssetId(stored_name), SelectedFont::from(entry));
+        for (filename, archive_name, entry) in self.active_library_fonts() {
+            let variants = entry.parsed.face_variants();
+            let has_active_ref = variants.iter().any(|(fam, variant, is_var)| {
+                ref_families.contains(fam) && !committed.is_shadowed(fam, *variant, *is_var)
+            });
+            if !has_active_ref {
+                continue;
             }
+            if opts.check_user_and_archive_policy {
+                let policy = font_file_embed_policy(&entry.bytes);
+                if policy > opts.system_max_policy {
+                    for (low, disp) in entry_uncovered_families(entry, &committed) {
+                        push_font_skip_warning(
+                            opts.for_typst_bundle,
+                            &disp,
+                            &low,
+                            0,
+                            &mut warned_skips,
+                            &mut structured_warnings,
+                            &mut skipped_families,
+                        );
+                    }
+                    for (fam_lower, variant, is_var) in variants {
+                        if ref_families.contains(&fam_lower)
+                            && !committed.is_shadowed(&fam_lower, variant, is_var)
+                        {
+                            user_stage.record(fam_lower, variant, is_var);
+                        }
+                    }
+                    continue;
+                }
+                let entry_len = entry.bytes.len();
+                if entry_len > MAX_ARCHIVE_ENTRY_BYTES
+                    || projected_total.saturating_add(entry_len) > opts.max_total_bytes
+                {
+                    for (low, disp) in entry_uncovered_families(entry, &committed) {
+                        push_font_skip_warning(
+                            opts.for_typst_bundle,
+                            &disp,
+                            &low,
+                            1,
+                            &mut warned_skips,
+                            &mut structured_warnings,
+                            &mut skipped_families,
+                        );
+                    }
+                    for (fam_lower, variant, is_var) in variants {
+                        if ref_families.contains(&fam_lower)
+                            && !committed.is_shadowed(&fam_lower, variant, is_var)
+                        {
+                            user_stage.record(fam_lower, variant, is_var);
+                        }
+                    }
+                    continue;
+                }
+            }
+            for (fam_lower, variant, is_var) in variants {
+                if ref_families.contains(&fam_lower)
+                    && !committed.is_shadowed(&fam_lower, variant, is_var)
+                {
+                    user_stage.record(fam_lower, variant, is_var);
+                }
+            }
+            projected_total = projected_total.saturating_add(entry.bytes.len());
+            let base_name = if opts.for_typst_bundle {
+                filename
+            } else {
+                &archive_name
+            };
+            let stored_name = unique_archive_font_name(base_name, &embedded_fonts);
+            embedded_fonts.insert(AssetId(stored_name), SelectedFont::from(entry));
         }
         committed.merge(user_stage);
 
@@ -902,7 +889,7 @@ impl QuireSession {
                             && self.is_font_quarantined(&entry.digest)
                             && !embedded_fonts
                                 .values()
-                                .any(|existing| existing.bytes == entry.bytes)
+                                .any(|existing| existing.bytes == entry.bytes.as_slice())
                             && !rank_entries
                                 .iter()
                                 .any(|(_, pending)| pending.bytes == entry.bytes)
@@ -922,7 +909,7 @@ impl QuireSession {
                     if !has_active_ref
                         || embedded_fonts
                             .values()
-                            .any(|existing| existing.bytes == entry.bytes)
+                            .any(|existing| existing.bytes == entry.bytes.as_slice())
                         || rank_entries
                             .iter()
                             .any(|(_, pending)| pending.bytes == entry.bytes)

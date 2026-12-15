@@ -1271,6 +1271,80 @@ fn automatic_fallback_order_survives_a_move_between_library_and_archive() {
 }
 
 #[test]
+fn automatic_fallback_survives_alias_removal_history_and_recipient_libraries() {
+    let fixtures = portable_font_fixtures().expect("bundled faces");
+    let plain = export_project_archive(&Project::from_work(portable_make_work())).unwrap();
+    let chosen = portable_fallback_font();
+    let other = synthesize_test_system_font(&fixtures.italic_base, "RiverStone Serif", Some(0));
+    let collection = build_two_face_ttc(&chosen, &fixtures.restricted_ttf);
+    let rival = build_two_face_ttc(&other, &fixtures.restricted_ttf);
+    for (first, middle, last, selected, competitor, state) in [
+        ("A.ttf", "B.ttf", "C.ttf", &chosen, &other, "live"),
+        ("~sys-X.ttf", "~sys-Y.ttf", "Ä.ttf", &chosen, &other, "undo"),
+        ("A.ttc", "B.ttc", "Z.ttc", &collection, &rival, "redo"),
+    ] {
+        let files = [(last, selected), (middle, competitor), (first, selected)];
+        let library = |indices: &[usize]| {
+            let mut session = QuireSession::new();
+            session.add_font_bytes(fixtures.base_ttf.clone());
+            for &i in indices {
+                let (name, bytes) = files[i];
+                assert!(session.add_user_font_bytes(name, bytes.clone()) > 0);
+            }
+            session
+        };
+        let mut s = library(&[0, 1, 2]);
+        s.load_project_archive(&plain).unwrap();
+        s.edit_block(NodeId(1), 0, "Music \u{f001}.".into())
+            .unwrap();
+        assert_printed_fallback(&mut s, true);
+        let printed = s.compiled_pdf(1).unwrap().to_vec();
+        let key = s.archive_font_key();
+        assert_eq!(key.len(), 1);
+        match state {
+            "undo" => {
+                s.edit_block(NodeId(1), 0, "Plain.".into()).unwrap();
+            }
+            "redo" => {
+                s.undo().unwrap();
+            }
+            _ => {}
+        }
+        let remove = |s: &mut QuireSession, name: &str| {
+            let plan = s.prepare_font_removal(&[name.into()], None, None).unwrap();
+            s.apply_font_removal(plan);
+        };
+        remove(&mut s, first);
+        if state != "live" {
+            assert!(s.archive_font_key().is_empty());
+            if state == "undo" {
+                s.undo().unwrap();
+            } else {
+                s.redo().unwrap();
+            }
+        }
+        assert_printed_fallback(&mut s, true);
+        assert!(s.compiled_pdf(1).unwrap() == printed);
+        assert_eq!(s.archive_font_key(), key);
+        let archive = s.export_project_archive().unwrap();
+        let fonts = import_project_archive(&archive).unwrap().custom_fonts;
+        assert_eq!(fonts.items.len(), 1);
+        assert!(fonts.items[&AssetId(key[0].0.clone())].bytes == *selected);
+        for aliases in [&[][..], &[1], &[0, 1], &[0, 1, 2]] {
+            let mut recipient = library(aliases);
+            recipient.load_project_archive(&archive).unwrap();
+            assert_printed_fallback(&mut recipient, true);
+            assert!(recipient.compiled_pdf(1).unwrap() == printed);
+            assert_eq!(recipient.archive_font_key(), key);
+        }
+        remove(&mut s, last);
+        assert_eq!(s.archive_font_key(), key);
+        assert_printed_fallback(&mut s, true);
+        assert!(s.compiled_pdf(1).unwrap() == printed);
+    }
+}
+
+#[test]
 fn archives_keep_font_fallbacks_only_when_the_book_uses_them() {
     let regular = common::load_test_font_bytes().expect("bundled regular");
     let fallback = portable_fallback_font();
