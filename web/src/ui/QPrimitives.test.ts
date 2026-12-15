@@ -12,6 +12,7 @@ import {
   toastFitsFooterRow,
   toastFitsOverBody,
   toastFooterLane,
+  toastOutsideSlots,
   toastStackTouchesDialog,
 } from './QPrimitives';
 
@@ -65,6 +66,41 @@ describe('toast over an open dialog', () => {
     { width: 390, height: 844 },
     { width: 844, height: 390 },
   ];
+
+  it('keeps outside notices clear of the dialog, tutorial rail and unsafe screen edges', () => {
+    for (const { width, height } of viewports) {
+      for (const rail of [0, 164]) {
+        const available = width - rail;
+        for (const margin of [0, 16, available / 3]) {
+          for (const gap of [0, 16, 110.5]) {
+            const dialog = box(margin, gap, available - 2 * margin, height - 2 * gap);
+            for (const safe of [box(0, 0, width, height), box(18, 14, width - 65, height - 48)]) {
+              const slots = toastOutsideSlots(dialog, safe);
+              for (const slot of slots) {
+                expect(slot.left).toBeGreaterThanOrEqual(safe.left);
+                expect(slot.right).toBeLessThanOrEqual(Math.min(available, safe.right));
+                expect(slot.top).toBeGreaterThanOrEqual(safe.top);
+                expect(slot.bottom).toBeLessThanOrEqual(safe.bottom);
+                expect(toastStackTouchesDialog(slot, dialog)).toBe(false);
+                if (slot.position === 'below') {
+                  expect(slot.left + slot.right).toBeCloseTo(dialog.left + dialog.right);
+                }
+              }
+              if (!gap && !margin) expect(slots).toEqual([]);
+            }
+          }
+        }
+      }
+    }
+  });
+
+  it('tries a dialog-width row before a wider one and then a side stack', () => {
+    const dialog = box(200, 52, 460, 640);
+    const slots = toastOutsideSlots(dialog, box(0, 0, 860, 744));
+    expect(slots.map((slot) => slot.position)).toEqual(['below', 'below', 'beside']);
+    expect(slots[0]).toMatchObject({ left: dialog.left, right: dialog.right });
+    expect(slots[1].left).toBeLessThan(slots[0].left);
+  });
 
   it('puts the stack above the footer, inside the dialog, leaving the floor of the body uncovered', () => {
     for (const viewport of viewports) {

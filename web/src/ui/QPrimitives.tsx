@@ -312,6 +312,50 @@ export function toastFitsFooterRow(height: number, rowHeight: number, overflow: 
   return height > 0 && height <= rowHeight - 4 && overflow <= 0;
 }
 
+type ToastSlot = Box & { position: 'footer' | 'below' | 'beside' };
+
+function toastViewport(el: HTMLElement): Box {
+  const css = getComputedStyle(el);
+  const inset = (edge: keyof Box) =>
+    Number.parseFloat(css.getPropertyValue(`--q-toast-safe-${edge}`)) || 0;
+  return {
+    top: inset('top'),
+    left: inset('left'),
+    right: window.innerWidth - inset('right'),
+    bottom: window.innerHeight - inset('bottom'),
+  };
+}
+
+/**
+ * Keep the row as wide as the dialog unless wrapping requires more room.
+ * Equal margins keep a tutorial rail outside both the wider row and the side stack.
+ */
+export function toastOutsideSlots(dialog: Box, viewport: Box): ToastSlot[] {
+  const slots: ToastSlot[] = [];
+  const margin = Math.min(dialog.left - viewport.left, viewport.right - dialog.right);
+  const gap = TOAST_DOCK_GAP_PX / 2;
+  const top = dialog.bottom + gap;
+  const bottom = viewport.bottom - gap;
+  if (bottom > top) {
+    const inset = Math.max(0, -margin);
+    const left = dialog.left + inset;
+    const right = dialog.right - inset;
+    if (right > left) slots.push({ position: 'below', top, bottom, left, right });
+    const extra = margin - TOAST_DOCK_INSET_PX;
+    if (extra > 0) slots.push({ position: 'below', top, bottom, left: left - extra, right: right + extra });
+  }
+  if (margin > 2 * TOAST_DOCK_INSET_PX) {
+    slots.push({
+      position: 'beside',
+      left: dialog.right,
+      right: dialog.right + margin,
+      top: Math.max(dialog.top, viewport.top + gap),
+      bottom: Math.min(dialog.bottom, bottom),
+    });
+  }
+  return slots;
+}
+
 /** The free stretch of a footer row (see `toastFooterLane`): its controls, text and icons take room. */
 function footerLane(footer: HTMLElement): { left: number; right: number } | null {
   const f = footer.getBoundingClientRect();
@@ -336,8 +380,8 @@ function footerLane(footer: HTMLElement): { left: number; right: number } | null
 
 /**
  * A notice never changes the dialog's layout. When the stack touches a modal, try its free
- * footer space first. If the complete row would clip, float it over the lower edge of the
- * body. A short body shows one notice when that keeps the rest of the form usable.
+ * footer space first, then the margins of the dialog before covering the body.
+ * A short body shows one notice when that keeps the rest of the form usable.
  */
 function useToastPlacement(
   host: HTMLElement,
@@ -510,7 +554,9 @@ function useToastPlacement(
       // before deciding whether a previous success must be dismissed.
       const loading = !footer && body?.childElementCount === 1 &&
         body.firstElementChild?.getAttribute('aria-busy') === 'true';
+      const viewport = toastViewport(el);
       const key = [
+        viewport.left, viewport.right, viewport.top, viewport.bottom,
         loading,
         rect.left,
         rect.top,
@@ -538,20 +584,34 @@ function useToastPlacement(
       const touchesDialog = toastStackTouchesDialog(stackRect, rect);
       // The stack's lower edge: just above the action row, else the dialog's inner bottom edge.
       const edge = footerTop ?? rect.bottom - Number.parseFloat(getComputedStyle(dialog).borderBottomWidth || '0');
-      const lane = touchesDialog && footer ? footerLane(footer) : null;
-      if (lane && footer) {
-        el.setAttribute(TOAST_LANE_ATTR, '');
-        el.style.setProperty('--q-toast-max-w', `${Math.floor(lane.right - lane.left)}px`);
-        const height = el.getBoundingClientRect().height;
-        const row = footer.getBoundingClientRect();
-        if (toastFitsFooterRow(height, row.height, el.scrollWidth - el.clientWidth)) {
-          el.setAttribute('data-q-toast-docked', '');
-          el.style.setProperty('--q-toast-left', `${Math.round(lane.left)}px`);
-          el.style.setProperty('--q-toast-right', `${Math.round(window.innerWidth - lane.right)}px`);
-          el.style.setProperty(
-            '--q-toast-lift',
-            `${Math.round(window.innerHeight - row.bottom + (row.height - height) / 2)}px`,
-          );
+      if (touchesDialog) {
+        const slots = loading || visibleAutoSheets.length
+          ? []
+          : toastOutsideSlots(rect, viewport);
+        const lane = footer && footerLane(footer);
+        if (lane && footer) {
+          const row = footer.getBoundingClientRect();
+          slots.unshift({ ...lane, position: 'footer', top: row.top, bottom: row.bottom });
+        }
+        for (const slot of slots) {
+          const width = slot.right - slot.left;
+          const beside = slot.position === 'beside';
+          el.setAttribute(TOAST_LANE_ATTR, beside ? 'beside' : '');
+          if (beside) capStackWidth(width);
+          else el.style.setProperty('--q-toast-max-w', `${Math.floor(width)}px`);
+          const { width: measured, height } = el.getBoundingClientRect();
+          const overflow = Math.max(el.scrollWidth - el.clientWidth, measured - width);
+          const room = slot.bottom - slot.top;
+          const fits = slot.position === 'footer'
+            ? toastFitsFooterRow(height, room, overflow)
+            : height > 0 && height <= room && overflow <= 0;
+          if (!fits) continue;
+
+          el.setAttribute('data-q-toast-docked', slot.position === 'footer' ? '' : slot.position);
+          el.style.setProperty('--q-toast-left', `${Math.round(slot.left)}px`);
+          el.style.setProperty('--q-toast-right', `${Math.round(window.innerWidth - slot.right)}px`);
+          const lift = window.innerHeight - slot.bottom + (beside ? 0 : (room - height) / 2);
+          el.style.setProperty('--q-toast-lift', `${Math.round(lift)}px`);
           return;
         }
         el.removeAttribute(TOAST_LANE_ATTR);

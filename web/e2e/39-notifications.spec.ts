@@ -1,5 +1,5 @@
-import { buildSamplePng } from './fixtures';
-import { openAssetsFromPalette, openStudio } from './helpers';
+import { buildSamplePdf, buildSamplePng } from './fixtures';
+import { dismissVisibleNotices, importPdfFromWelcome, openAssetsFromPalette, openStudio, readDownloadBuffer } from './helpers';
 import { expect, type Page, test } from './test';
 
 async function failFontUpload(page: Page) {
@@ -120,5 +120,49 @@ test('concurrent notices share free footer space and follow a nested confirmatio
   await expect(dialog).toBeVisible();
   await dialog.getByRole('button', { name: 'Close', exact: true }).press('Tab');
   await expect(page.getByTestId('toast-ok')).toBeFocused();
+  await page.clock.resume();
+});
+
+test('concurrent print notices leave the next sample reachable as the available space changes', async ({ page }) => {
+  const id = (name: string) => page.getByTestId(name);
+  const title = 'The bookbinder and the collector, second edition';
+  await openStudio(page, { width: 1366, height: 768 });
+  await importPdfFromWelcome(page, 'proof.pdf', buildSamplePdf({ title, damagedContentPages: [1] }), title);
+  await expect(id('imposed-sheet-stage')).toBeVisible();
+  await dismissVisibleNotices(page);
+  await id('view-mode-spread').click();
+  await id('btn-open-test-print').click();
+  const dialog = id('test-print-dialog');
+  const stack = id('toast-stack');
+  const sheet = id('btn-test-print-sheet');
+  await expect(sheet).toBeEnabled();
+  // Keep both receipts active so an intercepted click cannot pass after they time out.
+  await page.clock.install();
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 60_000);
+  const sample = async (kind: 'single' | 'sheet') => {
+    const [file] = await Promise.all([
+      page.waitForEvent('download'),
+      id(`btn-test-print-${kind}`).click(),
+    ]);
+    await expect(id('test-print-warnings')).toContainText(file.suggestedFilename());
+    return readDownloadBuffer(file);
+  };
+  await sample('single');
+  const expected = await sample('sheet');
+  for (const viewport of [{ width: 1366, height: 768 }, { width: 760, height: 700 }, { width: 1024, height: 530 }]) {
+    await page.setViewportSize(viewport);
+    await page.clock.runFor(64);
+    await expect(stack.locator(':scope > :visible')).toHaveCount(2);
+    const surface = (await dialog.boundingBox())!;
+    const notices = (await stack.boundingBox())!;
+    expect(notices.y >= surface.y + surface.height || notices.x >= surface.x + surface.width).toBe(true);
+    await expect(sheet).toBeInViewport({ ratio: 1 });
+    expect(await sample('sheet')).toEqual(expected);
+    await expect(stack.locator(':scope > :visible')).toHaveCount(2);
+    expect(await dialog.boundingBox()).toEqual(surface);
+  }
+  await stack.getByRole('button', { name: 'Dismiss notification' }).last().click();
+  await expect(id('toast-warn')).toHaveCount(1);
+  await expect(dialog).toBeVisible();
   await page.clock.resume();
 });

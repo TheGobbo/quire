@@ -315,13 +315,17 @@
 .toastStack {
   /* The stack's width cap. QToastStack reads it to size the docked cap, --q-toast-max-w. */
   --q-toast-w: 400px;
+  --q-toast-safe-top: env(safe-area-inset-top, 0px);
+  --q-toast-safe-right: env(safe-area-inset-right, 0px);
+  --q-toast-safe-bottom: env(safe-area-inset-bottom, 0px);
+  --q-toast-safe-left: env(safe-area-inset-left, 0px);
   position: fixed;
   inset: auto;
   /* --q-toast-lift: set by QToastStack to clear an open bottom sheet, or to sit in a dialog's
      footer row or over the lower edge of its body (see .toastStack[data-q-toast-docked]). */
   inset-block-end: max(calc(var(--q-statusbar-h) + 12px), var(--q-toast-lift, 0px));
   /* Centre on the canvas, falling back to the viewport outside the tutorial rail.
-     Over a dialog, QToastStack uses a free stretch of its footer or sits above the footer. */
+     QToastStack tries the dialog footer and the surrounding space before covering the body. */
   left: var(--q-toast-left, 0px);
   right: var(--q-toast-right, var(--q-guide-lane, 0px));
   width: fit-content;
@@ -351,7 +355,7 @@
   }
 
   .toastStack[data-q-dialog-open] {
-    inset-block-end: max(8px, var(--q-toast-lift, 0px));
+    inset-block-end: max(calc(8px + var(--q-toast-safe-bottom)), var(--q-toast-lift, 0px));
   }
 }
 
@@ -368,7 +372,7 @@
   }
 }
 
-/* In a dialog's footer row or over its body: the exact place, ahead of the viewport-edge minimums above. */
+/* A measured position takes precedence over the viewport-edge minimums above. */
 .toastStack[data-q-toast-docked] {
   inset-block-end: var(--q-toast-lift);
 }
@@ -386,7 +390,7 @@
 }
 
 /* Measure every visible notice together, with its actions at their natural width. */
-.toastStack[data-q-toast-lane] {
+.toastStack[data-q-toast-lane=""] {
   flex-direction: row;
 }
 
@@ -400,6 +404,17 @@
   padding-inline: 12px 4px;
   font-size: var(--q-text-sm);
   box-shadow: var(--q-shadow-md);
+}
+
+/* Let long actions use a second line in a narrow side margin. */
+.toastStack[data-q-toast-lane="beside"] > .toastItem {
+  gap: var(--q-space-1);
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.toastStack[data-q-toast-lane="beside"] > .toastItem > span {
+  margin-inline-end: auto;
 }
 
 .toastStack:empty {
