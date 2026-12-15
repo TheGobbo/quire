@@ -1304,6 +1304,47 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await closeBtn.click();
   });
 
+  test('Left and Right navigate keyboard-focused tabs and view options, and turn pages after a click', async ({ page }) => {
+    await bootStudio(page);
+    const id = (name: string) => page.getByTestId(name);
+    const move = async (key: string, target: string) => {
+      await page.keyboard.press(key);
+      await expect(id(target)).toBeFocused();
+    };
+    await id('input-import-file').setInputFiles({
+      name: 'workshop.epub',
+      mimeType: 'application/epub+zip',
+      buffer: SAMPLE_EPUB,
+    });
+    await expect(id('preview-svg-page-1')).toBeVisible();
+
+    await id('view-mode-spread').click();
+    await move('Shift+Tab', 'ribbon-tab-typeset');
+    await move('ArrowRight', 'ribbon-tab-impose');
+    await expect(id('ribbon-tab-impose')).toHaveAttribute('aria-selected', 'true');
+    await id('btn-impose-from-canvas').click();
+    const sheets = id('imposed-toolbar');
+    await expect(sheets).toHaveAttribute('data-quire-sheet-side', 'front', { timeout: 40_000 });
+
+    await id('ribbon-tab-impose').click();
+    await move('Tab', 'view-mode-imposed');
+    await move('ArrowLeft', 'view-mode-spread');
+    await expect(id('spread-page-1')).toBeVisible();
+    await move('ArrowRight', 'view-mode-imposed');
+    await expect(id('view-mode-imposed')).toBeChecked();
+    await expect(sheets).toHaveAttribute('data-quire-sheet-side', 'front');
+
+    // A click on the already focused option need not fire another focus event.
+    await id('view-mode-imposed').click();
+    await page.keyboard.press('ArrowRight');
+    await expect(sheets).toHaveAttribute('data-quire-sheet-side', 'back');
+    await page.keyboard.press('ArrowLeft');
+    await expect(sheets).toHaveAttribute('data-quire-sheet-side', 'front');
+    await move('Shift+Tab', 'ribbon-tab-impose');
+    await move('ArrowLeft', 'ribbon-tab-typeset');
+    await expect(id('spread-page-1')).toBeVisible();
+  });
+
   test('arrow keys turn pages after ribbon clicks, sidebar chapters navigate on every view, Ctrl+K finds RTL, and edge tooltips stay onscreen', async ({
     page,
   }) => {

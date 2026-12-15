@@ -6,6 +6,7 @@ import { BareTopBar, EmptyShellTopBar } from '@/components/TopBar';
 import styles from '@/components/studio.module.css';
 import { canReceiveBookFiles } from '@/features/BookFileInput';
 import { BusyOverlay } from '@/features/canvas/BusyOverlay';
+import { pageTurnFocus } from '@/features/canvas/canvasHooks';
 import { DetachedTextDrafts } from '@/features/canvas/DraftRecovery';
 import { OversizeGuidance } from '@/features/canvas/OversizeGuidance';
 import { setPhoneKeyBarHostEl } from '@/features/canvas/phoneKeyBarHost';
@@ -1184,7 +1185,7 @@ function StudioShell({ onStudioOpen }: { onStudioOpen?: () => void }) {
   }
 
   return (
-    <div className={styles.studioShell} {...telemetryAttrs}>
+    <div className={styles.studioShell} {...telemetryAttrs} {...pageTurnFocus}>
       <DetachedTextDrafts />
       {route === 'download' ? (
         <>
