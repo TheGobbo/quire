@@ -220,6 +220,10 @@ pub enum WarningDetail {
         count: usize,
         widest_mm: f64,
         measure_mm: f64,
+        /// Text from the widest affected line on the reported page.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+        sample: Option<String>,
     },
     RunningHeadTruncated {
         count: usize,
@@ -877,7 +881,7 @@ pub struct StructuredWarning {
     /// of `detail`: set by every constructor and recomputed when a warning is read back, so a
     /// stored value never decides it.
     informational: bool,
-    // First affected 1-based document page, when the engine can locate the finding.
+    // One-based page of the reported sample or first affected occurrence, when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub page: Option<usize>,
@@ -2011,7 +2015,7 @@ impl StructuredWarning {
         Self::new(
             WarningCode::General,
             format!(
-                "requested monospace font '{requested_font}' is not loaded; preformatted text uses the body font"
+                "requested monospace font '{requested_font}' is not loaded. Preformatted text uses the body font"
             ),
             Some(WarningDetail::MonospaceFontFallback { requested_font }),
         )
@@ -2025,7 +2029,7 @@ impl StructuredWarning {
         Self::new(
             WarningCode::General,
             format!(
-                "monospace font '{font_family}' lacks {count} distinct character(s) used in preformatted blocks (e.g. {samples}); those glyphs fall back to the body font"
+                "monospace font '{font_family}' lacks {count} distinct character(s) used in preformatted text ({samples}). These characters may print in another font or be missing"
             ),
             Some(WarningDetail::MonospaceFontMissingGlyphs {
                 font_family,
@@ -2039,7 +2043,7 @@ impl StructuredWarning {
         Self::new(
             WarningCode::General,
             format!(
-                "selected monospace font '{font_family}' is proportional rather than fixed-pitch; aligned columns in preformatted text will not line up"
+                "selected monospace font '{font_family}' is proportional. Columns in preformatted text may be misaligned"
             ),
             Some(WarningDetail::MonospaceFontNotFixedPitch { font_family }),
         )
@@ -2048,7 +2052,7 @@ impl StructuredWarning {
     pub(crate) fn preformatted_without_monospace_font() -> Self {
         Self::new(
             WarningCode::General,
-            "preformatted text is set in the body font because no monospace font is chosen; columns align only in a monospace font".into(),
+            "preformatted text uses the body font. Choose a fixed-pitch font to keep columns aligned".into(),
             Some(WarningDetail::PreformattedWithoutMonospaceFont),
         )
     }
@@ -2057,18 +2061,27 @@ impl StructuredWarning {
         count: usize,
         widest_mm: f64,
         measure_mm: f64,
+        sample: String,
     ) -> Self {
-        let widest_mm = round1(widest_mm);
-        let measure_mm = round1(measure_mm);
+        // If the two would display as equal, round outwards to show which one is wider.
+        let (widest_mm, measure_mm) = if round1(widest_mm) == round1(measure_mm) {
+            (
+                (widest_mm * 10.0).ceil() / 10.0,
+                (measure_mm * 10.0).floor() / 10.0,
+            )
+        } else {
+            (round1(widest_mm), round1(measure_mm))
+        };
         Self::new(
             WarningCode::General,
             format!(
-                "{count} preformatted line(s) exceed the text measure (widest {widest_mm:.1} mm vs {measure_mm:.1} mm) and will wrap"
+                "{count} preformatted line(s) exceed the text column. The widest (“{sample}”) measures {widest_mm:.1} mm in a {measure_mm:.1} mm column"
             ),
             Some(WarningDetail::PreformattedLinesExceedMeasure {
                 count,
                 widest_mm,
                 measure_mm,
+                sample: Some(sample),
             }),
         )
     }

@@ -3,6 +3,7 @@ mod font_zip;
 pub mod fonts;
 pub mod markup;
 mod preflight;
+mod printed_code;
 mod quarantine;
 mod script_fonts;
 mod text_bounds;
@@ -295,17 +296,18 @@ pub(crate) fn chapter_leading_warning(
         .then(|| StructuredWarning::chapter_leading_limited(node_id.0, requested, effective))
 }
 
-/// Post-compile layout checks for chapter craft invariants:
-/// 1. Running heads truncated with an ellipsis (`<quire-head-truncated>`).
-/// 2. Wrapped chapter titles whose height exceeds the configured chapter top sink.
+/// Post-compile checks for code blocks, running heads and chapter titles.
 fn detect_craft_layout_warnings(
     document: &PagedDocument,
     layout: &LayoutSpec,
+    fonts: &FontRegistry,
     window: std::ops::Range<usize>,
     page_base: usize,
     out: &mut Vec<StructuredWarning>,
 ) {
-    // 1. Running heads truncated with an ellipsis.
+    printed_code::check(document, layout, fonts, window.clone(), page_base, out);
+
+    // Running heads truncated with an ellipsis.
     let head_label = Label::new(typst::utils::PicoStr::intern("quire-head-truncated"))
         .expect("valid static label");
     let trunc_elems = document
@@ -338,7 +340,7 @@ fn detect_craft_layout_warnings(
         }
     }
 
-    // 2. Wrapped chapter titles exceeding the configured chapter top sink.
+    // Wrapped chapter titles exceeding the configured chapter top sink.
     let ch_label = Label::new(typst::utils::PicoStr::intern("quire-chapter-heading"))
         .expect("valid static label");
     let headings = document
@@ -922,6 +924,7 @@ pub(crate) fn preview_chapter_window_with_cache(
     detect_craft_layout_warnings(
         &document,
         &preview_book.layout,
+        fonts,
         window.clone(),
         approx_page_base,
         &mut structured_warnings,
@@ -1778,6 +1781,7 @@ fn compile_document_with_cache(
     detect_craft_layout_warnings(
         &document,
         &book.layout,
+        fonts,
         0..document.pages().len(),
         0,
         &mut structured_warnings,

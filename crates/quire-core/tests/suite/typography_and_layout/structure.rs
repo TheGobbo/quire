@@ -575,10 +575,12 @@ fn chapter_start_modes_preview_chapter_nudge_and_layout_warnings() {
         warned.warnings
     );
     assert!(
-        warned
-            .warnings
-            .iter()
-            .any(|w| w.contains("inner gutter margin") && w.contains("narrow")),
+        warned.structured_warnings.iter().any(|w| matches!(
+            w.detail,
+            Some(quire_core::diagnostics::WarningDetail::InnerGutterNarrow {
+                inner_mm: 5.0, recommended_mm, ..
+            }) if recommended_mm > 5.0
+        )),
         "expected narrow inner-margin warning, got {:?}",
         warned.warnings
     );
