@@ -63,6 +63,22 @@ describe('text writes and chapter refreshes', () => {
       });
   }
 
+  it('keeps the unconfirmed write warning after an identical preview failure', async () => {
+    const client = createShelfClient();
+    const { state, dispose } = await open(client);
+    try {
+      vi.mocked(client.applySmartTypography).mockRejectedValue(new QuireError('Truncated', 'invalid_response'));
+      await state().applySmartTypography({ dryRun: true });
+      expect(state().lastToast).toContain("Couldn't read the reply");
+      await state().applySmartTypography({ dryRun: false });
+      expect(state().lastToast).toContain('Check the book');
+      expect(vi.mocked(client.applySmartTypography).mock.calls.map(([opts]) => opts.dryRun))
+        .toEqual([true, true, false]);
+    } finally {
+      dispose();
+    }
+  });
+
   for (const method of ['replaceText', 'applySmartTypography'] as const) {
     it(`retries a lost ${method} preview once without issuing a write`, async () => {
       const client = createShelfClient();

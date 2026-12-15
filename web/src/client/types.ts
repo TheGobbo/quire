@@ -451,6 +451,7 @@ export type AdapterErrorCode =
   | 'wasm_panic'
   | 'wasm_oom'
   | 'write_unconfirmed'
+  | 'invalid_response'
   | 'network_error';
 
 export type QuireErrorCode = ErrorCode | AdapterErrorCode | (string & {});

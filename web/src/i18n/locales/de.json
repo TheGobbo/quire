@@ -1231,6 +1231,7 @@
   "errors.serverBusy": "Quire hat bereits die maximale Zahl gleichzeitig geöffneter Bücher erreicht. Schließe ein ungenutztes Fenster oder einen Tab und versuche es erneut.",
   "errors.tooManyConnections": "Quire verarbeitet gerade zu viele Anfragen. Warte einen Moment und versuche es erneut.",
   "errors.writeUnconfirmed": "Änderung nicht bestätigt. Prüfe das Buch vor einem weiteren Versuch.",
+  "errors.invalidResponse": "Die Antwort des lokalen Quire konnte nicht gelesen werden.",
   "errors.serverUnreachable": "Lokales Quire antwortet nicht. Starte die App neu und versuche es erneut.",
   "errors.sessionExpired": "Sitzung abgelaufen. Öffne neu aus dem Buchregal oder stelle deinen Entwurf wieder her.",
   "errors.requestBlocked": "Anfrage durch die lokale Sicherheitsrichtlinie blockiert. Öffne Studio direkt über http://127.0.0.1 oder http://localhost auf dem Serverport.",

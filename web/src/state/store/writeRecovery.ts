@@ -7,7 +7,8 @@ import type { SliceSet, StoreGet, StoreInternals, StudioDeps, StudioRuntime } fr
 export function outcomeUnknown(error: unknown): boolean {
   if (error instanceof BeforeCommandError) return false;
   if (error instanceof QuireError) {
-    return error.code === 'network_error' || error.code === 'request_timeout' || error.code === 'internal';
+    return error.code === 'network_error' || error.code === 'invalid_response' ||
+      error.code === 'request_timeout' || error.code === 'internal';
   }
   const raw = error instanceof Error ? error.message : String(error);
   return error instanceof SyntaxError || error instanceof TypeError ||

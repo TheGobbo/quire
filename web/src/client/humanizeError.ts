@@ -51,6 +51,7 @@ const CODE_MESSAGES: Partial<Record<QuireErrorCode, MessageKey>> = {
   request_timeout: 'errors.requestTimeout',
   wasm_panic: 'errors.engineCrashed',
   wasm_oom: 'errors.outOfMemory',
+  invalid_response: 'errors.invalidResponse',
   network_error: 'errors.serverUnreachable',
   write_unconfirmed: 'errors.writeUnconfirmed',
   no_project: 'errors.noProject',

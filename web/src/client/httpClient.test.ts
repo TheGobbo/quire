@@ -37,6 +37,10 @@ function sessionExpiredResponse(): Response {
   );
 }
 
+function toolReply(payload: unknown) {
+  return { result: { content: [{ type: 'text', text: JSON.stringify(payload) }] } };
+}
+
 describe('LocalHttpQuireClient', () => {
   it('processes peer edits once even if a later thumbnail arrives before the older command', async () => {
     const client = makeClient();
@@ -45,14 +49,15 @@ describe('LocalHttpQuireClient', () => {
       'X-Quire-Library-Revision': String(revision),
       'X-Quire-Book-Asset-Revision': String(book),
     });
+    const limits = toolReply({ memory_profile: 'balanced' });
     const replies = [
       jsonResponse({ result: {} }, 200, headers(0, 0)),
       new Response(null, { status: 204, headers: headers(8, 5) }),
-      jsonResponse({ result: {} }, 200, headers(5, 5)),
-      jsonResponse({ result: {} }, 200, headers(8, 5)),
-      jsonResponse({ result: {} }, 200, headers(14, 14, 'retired')),
-      jsonResponse({ result: {} }, 200, headers(9, 5)),
-      jsonResponse({ result: {} }, 200, headers(10, 10)),
+      jsonResponse(limits, 200, headers(5, 5)),
+      jsonResponse(limits, 200, headers(8, 5)),
+      jsonResponse(limits, 200, headers(14, 14, 'retired')),
+      jsonResponse(limits, 200, headers(9, 5)),
+      jsonResponse(limits, 200, headers(10, 10)),
     ];
     vi.stubGlobal('fetch', async () => replies.shift() ?? new Response(null, { status: 204 }));
     const listener = vi.fn();
@@ -96,6 +101,56 @@ describe('LocalHttpQuireClient', () => {
       const result = await client.importManuscript('book.md', new Uint8Array([1])).catch((e) => e);
       expect(result).toMatchObject({ code: 'network_error' });
       expect(result instanceof BeforeCommandError).toBe(stage === 'upload');
+    } finally {
+      await client.dispose();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('rejects unreadable native replies without acknowledging or repeating a write', async () => {
+    const client = makeClient();
+    const invalid = [
+      new Response(''), new Response('{'), jsonResponse({}), jsonResponse({ result: {} }),
+      jsonResponse({ result: { content: [{ text: '{' }] } }), jsonResponse(toolReply(null)), jsonResponse(toolReply({})),
+      jsonResponse({ ...toolReply({ node_id: 1 }), id: -1 }),
+    ];
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ result: {} }, 200, { 'Mcp-Session-Id': 'sid' }));
+    for (const reply of invalid) fetchMock.mockResolvedValueOnce(reply);
+    const failure = { code: 'invalid_input', message: 'Rejected', reason: 'empty_file' };
+    fetchMock.mockResolvedValueOnce(jsonResponse({
+      result: { isError: true, _meta: { quire_error: failure } },
+    }));
+    fetchMock.mockResolvedValueOnce(jsonResponse(toolReply([])));
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      await client.init();
+      for (let i = 0; i < invalid.length; i++) {
+        await expect(client.updateNode(1, 'New title')).rejects.toMatchObject({ code: 'invalid_response' });
+      }
+      await expect(client.updateNode(1, 'Rejected')).rejects.toMatchObject({
+        code: failure.code, message: failure.message, detail: { reason: failure.reason },
+      });
+      await expect(client.inspectImages(1)).resolves.toEqual([]);
+      expect(fetchMock).toHaveBeenCalledTimes(invalid.length + 3);
+    } finally {
+      await client.dispose();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('a missing upload handle stops before the tool call', async () => {
+    const client = makeClient();
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ result: {} }, 200, { 'Mcp-Session-Id': 'sid' }))
+      .mockResolvedValueOnce(jsonResponse({}));
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      await client.init();
+      const failure = await client.importManuscript('book.md', new Uint8Array([1])).catch((e) => e);
+      expect(failure).toBeInstanceOf(BeforeCommandError);
+      expect(failure).toMatchObject({ code: 'invalid_response' });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
     } finally {
       await client.dispose();
       vi.unstubAllGlobals();
@@ -321,7 +376,7 @@ describe('LocalHttpQuireClient', () => {
         if (rpc.method === 'initialize') {
           return jsonResponse({ result: {} }, 200, { 'Mcp-Session-Id': `sid-${++session}` });
         }
-        if (rpc.params?.name === 'set_session_limits') return jsonResponse({ result: {} });
+        if (rpc.params?.name === 'set_session_limits') return jsonResponse(toolReply({ memory_profile: 'fast' }));
         if (rpc.params?.name === 'inspect_structure') return sessionExpiredResponse();
         const sid = new Headers(init?.headers).get('Mcp-Session-Id');
         reads.push(`${sid}:${url.searchParams.get('id')}`);
@@ -803,7 +858,7 @@ describe('LocalHttpQuireClient', () => {
       const name = req.params?.name ?? '';
       tools.push(name);
       if (name === 'compile_book') compiles += 1;
-      const payload = name === 'compile_book' ? { download_url: `/api/files/pdf-${compiles}` } : {};
+      const payload = name === 'compile_book' ? { download_url: `/api/files/pdf-${compiles}` } : { state_version: 1 };
       return jsonResponse({
         jsonrpc: '2.0',
         id: req.id,
@@ -1333,7 +1388,7 @@ describe('LocalHttpQuireClient', () => {
       return jsonResponse({
         jsonrpc: '2.0',
         id: req.id,
-        result: { content: [{ type: 'text', text: '{}' }] },
+        ...toolReply({ state_version: 1 }),
       });
     });
     vi.stubGlobal('fetch', fetchMock);
@@ -1470,7 +1525,7 @@ describe('LocalHttpQuireClient', () => {
         const text =
           name === 'discard_staged'
             ? JSON.stringify({ discarded: true })
-            : JSON.stringify({});
+            : JSON.stringify({ state_version: 1 });
         return jsonResponse({
           jsonrpc: '2.0',
           id: req.id,
@@ -1889,7 +1944,7 @@ describe('LocalHttpQuireClient', () => {
       const args = req.params?.arguments ?? {};
       const name = req.params?.name ?? '';
       calls.push({ name, args });
-      const reply = replies[name] ?? {};
+      const reply = replies[name] ?? { state_version: 1 };
       return jsonResponse({
         jsonrpc: '2.0',
         id: req.id,
@@ -2023,7 +2078,7 @@ describe('LocalHttpQuireClient', () => {
       return jsonResponse({
         jsonrpc: '2.0',
         id: req.id,
-        result: { content: [{ type: 'text', text: JSON.stringify(replies[name] ?? {}) }] },
+        result: { content: [{ type: 'text', text: JSON.stringify(replies[name] ?? { state_version: 1 }) }] },
       });
     });
     vi.stubGlobal('fetch', fetchMock);
@@ -2122,7 +2177,7 @@ describe('LocalHttpQuireClient', () => {
       return jsonResponse({
         jsonrpc: '2.0',
         id: req.id,
-        result: { content: [{ type: 'text', text: '{}' }] },
+        ...toolReply({ state_version: 1 }),
       });
     });
     vi.stubGlobal('fetch', fetchMock);
@@ -2232,7 +2287,7 @@ describe('LocalHttpQuireClient', () => {
       if (method === 'initialize') {
         return jsonResponse({ jsonrpc: '2.0', id, result: {} }, 200, { 'Mcp-Session-Id': 'sid' });
       }
-      let payload = {};
+      let payload: object = { state_version: 1 };
       if (params.name === 'compile_book') {
         const skip = new Headers(init?.headers).has('X-Quire-Skip-File-Output');
         payload = { total_pages: revision, ...(!skip && { download_url: `/api/files/${revision}` }) };
@@ -2404,7 +2459,7 @@ describe('LocalHttpQuireClient', () => {
       return jsonResponse({
         jsonrpc: '2.0',
         id: req.id,
-        result: { content: [{ type: 'text', text: '{}' }] },
+        ...toolReply({ state_version: 1 }),
       });
     });
 
@@ -2531,7 +2586,7 @@ describe('LocalHttpQuireClient', () => {
         return jsonResponse({
           jsonrpc: '2.0',
           id: req.id,
-          result: { content: [{ type: 'text', text: JSON.stringify({}) }] },
+          ...toolReply({ state_version: 1 }),
         });
       }
       if (req.params?.name === 'register_font') {

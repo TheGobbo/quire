@@ -108,6 +108,23 @@ async function request(input: string, init?: RequestInit): Promise<Response> {
   }
 }
 
+// A successful HTTP status alone cannot confirm a write. Native JSON routes
+// return objects or arrays, with a second JSON document inside MCP tool text.
+async function readReply<T>(source: Response | string): Promise<T> {
+  let value: unknown;
+  try {
+    value = typeof source === 'string' ? JSON.parse(source) : await source.json();
+  } catch (error) {
+    throw new QuireError(error instanceof Error ? error.message : String(error), 'invalid_response');
+  }
+  // An empty list is valid. No tool acknowledges a write with an empty object.
+  if (value === null || typeof value !== 'object' ||
+      (typeof source === 'string' && !Array.isArray(value) && !Object.keys(value).length)) {
+    throw new QuireError('Missing or invalid Local Quire payload', 'invalid_response');
+  }
+  return value as T;
+}
+
 const SESSION_EXPIRED = Symbol('session expired');
 type SessionReply<T> =
   | { response: T; sessionExpired?: false }
@@ -513,7 +530,7 @@ export class LocalHttpQuireClient implements QuireClient {
       await this.initializeSession(outcome.expiredSessionId);
       return this.applySessionLimits(limits, false);
     }
-    this.readToolResult('set_session_limits', outcome.response);
+    await this.readToolResult('set_session_limits', outcome.response);
     this.invalidateCompiledUrlsForTool('set_session_limits', limits as Record<string, unknown>);
   }
 
@@ -541,7 +558,7 @@ export class LocalHttpQuireClient implements QuireClient {
           infoResp.status,
         );
       }
-      const rawInfo = (await infoResp.json()) as RawApiInfo;
+      const rawInfo = await readReply<RawApiInfo>(infoResp);
       this.info = this.mapRuntimeInfo(rawInfo);
     }
 
@@ -631,11 +648,14 @@ export class LocalHttpQuireClient implements QuireClient {
         throw buildHttpQuireError(errText, resp.statusText, `HTTP ${resp.status}: `, resp.status);
       }
       this.observeLibrary(resp);
-      const data = (await resp.json()) as JsonRpcResponse;
+      const data = await readReply<JsonRpcResponse>(resp);
       if (data.error) {
         throw buildQuireError(data.error.message, data.error.data?.quire_error);
       }
       const sid = resp.headers.get('Mcp-Session-Id');
+      if (!data.result || (data.id !== undefined && data.id !== id) || (method === 'initialize' && !sid)) {
+        throw new QuireError('Incomplete or mismatched Local Quire reply', 'invalid_response');
+      }
       if (sid && method === 'initialize') this.sessionId = sid;
       return data;
     }, manageSession);
@@ -699,16 +719,17 @@ export class LocalHttpQuireClient implements QuireClient {
     }
   }
 
-  private readToolResult<T>(name: string, resp: JsonRpcResponse): T {
-    const text = resp.result?.content?.[0]?.text ?? '';
-    if (resp.result?.isError) {
-      throw buildQuireError(
-        text || `Tool '${name}' failed`,
-        resp.result._meta?.quire_error,
-      );
+  private readToolResult<T>(name: string, resp: JsonRpcResponse): Promise<T> {
+    const text = resp.result?.content?.[0]?.text;
+    const meta = resp.result?._meta?.quire_error;
+    if (resp.result?.isError || meta) {
+      const fallback = typeof meta?.message === 'string' ? meta.message : `Tool '${name}' failed`;
+      throw buildQuireError(typeof text === 'string' && text ? text : fallback, meta);
     }
-    if (!text) return undefined as T;
-    return JSON.parse(text) as T;
+    if (typeof text !== 'string' || !text) {
+      throw new QuireError(`Missing result for '${name}'`, 'invalid_response');
+    }
+    return readReply<T>(text);
   }
 
   private async callTool<T>(
@@ -728,7 +749,7 @@ export class LocalHttpQuireClient implements QuireClient {
         throw this.sessionLost(expiredSid);
       }
     }
-    const result = this.readToolResult<T>(name, outcome.response);
+    const result = await this.readToolResult<T>(name, outcome.response);
     this.invalidateCompiledUrlsForTool(name, args);
     return result;
   }
@@ -781,7 +802,10 @@ export class LocalHttpQuireClient implements QuireClient {
         resp.status,
       );
     }
-    const json = (await resp.json()) as { upload_id: string };
+    const json = await readReply<{ upload_id: string }>(resp);
+    if (typeof json.upload_id !== 'string' || !json.upload_id) {
+      throw new QuireError('Missing Local Quire upload ID', 'invalid_response');
+    }
     return json.upload_id;
   }
 
@@ -1346,7 +1370,7 @@ export class LocalHttpQuireClient implements QuireClient {
         if (isSessionExpiredError(resp.status, raw)) return SESSION_EXPIRED;
         throw buildHttpQuireError(raw, `Imposition preview failed (${resp.status})`, undefined, resp.status);
       }
-      return (await resp.json()) as ImpositionPreviewResult;
+      return readReply<ImpositionPreviewResult>(resp);
     });
     if (outcome.sessionExpired) throw this.sessionLost(outcome.expiredSessionId);
     return outcome.response;
@@ -1775,11 +1799,11 @@ export class LocalHttpQuireClient implements QuireClient {
         resp.status >= 500 ? 'internal' : 'invalid_input',
       );
     }
-    const data = (await resp.json()) as {
+    const data = await readReply<{
       stored_name?: string | null;
       error?: string;
       code?: string;
-    };
+    }>(resp);
     if (typeof data.stored_name !== 'string') {
       throw new QuireError(
         data.error || 'Font filename check failed',
@@ -1815,7 +1839,7 @@ export class LocalHttpQuireClient implements QuireClient {
       const raw = await resp.text().catch(() => resp.statusText);
       throw buildHttpQuireError(raw, resp.statusText, undefined, resp.status);
     }
-    return resp.json();
+    return readReply<Record<string, string>>(resp);
   }
 
   async listLocalAssets(): Promise<LocalAssetListing> {
@@ -1871,14 +1895,14 @@ export class LocalHttpQuireClient implements QuireClient {
       headers: this.headers({ 'Content-Type': 'text/css; charset=utf-8' }),
       body: cssText,
     });
-    const raw = await resp.text().catch(() => '');
     if (!resp.ok) {
+      const raw = await resp.text().catch(() => '');
       throw buildHttpQuireError(raw, `Failed to save theme.css (${resp.status})`);
     }
-    const data = (raw ? JSON.parse(raw) : {}) as {
+    const data = await readReply<{
       custom_theme_css_present?: boolean;
       custom_theme_css_path?: string;
-    };
+    }>(resp);
     this.info = {
       ...this.info,
       customThemeCssPresent: true,
@@ -1895,11 +1919,11 @@ export class LocalHttpQuireClient implements QuireClient {
       method: 'DELETE',
       headers: this.headers(),
     });
-    const raw = await resp.text().catch(() => '');
     if (!resp.ok) {
+      const raw = await resp.text().catch(() => '');
       throw buildHttpQuireError(raw, `Failed to reset theme.css (${resp.status})`);
     }
-    const data = (raw ? JSON.parse(raw) : {}) as { removed?: boolean };
+    const data = await readReply<{ removed?: boolean }>(resp);
     this.info = {
       ...this.info,
       customThemeCssPresent: false,
