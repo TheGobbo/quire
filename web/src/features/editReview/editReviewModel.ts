@@ -1,6 +1,7 @@
 import type {
   ChangeOccurrence,
   DiffSegment,
+  ImageDiagnostic,
   NodeMatchCount,
   NodeSummary,
   NodeTypographyCount,
@@ -393,6 +394,20 @@ export function collectOccurrenceKeys(samples: readonly TypographyDiffSample[]):
   return keys;
 }
 
+/** A shared caption belongs to its first placement in the scan. Narrowing the
+ * scan to another chapter can introduce matches absent from its review group. */
+export function sharedCaptionNodes(
+  images: readonly Pick<ImageDiagnostic, 'caption_override' | 'used_in_node_ids'>[],
+): Set<number> {
+  const ids = new Set<number>();
+  for (const { caption_override, used_in_node_ids } of images) {
+    if (caption_override && used_in_node_ids && used_in_node_ids.length > 1) {
+      for (const id of used_in_node_ids) ids.add(id);
+    }
+  }
+  return ids;
+}
+
 /** One page of a node's dry-run samples, with the node's sample total. */
 export interface SamplePage<T> {
   samples: T[];
@@ -418,8 +433,8 @@ export async function fetchAllSamplePages<T>(
 
 /**
  * Quick Find's report with every match of the open chapter. The first read keeps the query's
- * scope, because it carries the scope-wide counts; later pages are scoped to the chapter alone, so
- * each costs one chapter, not the whole scope. A superseded run stops after its current page, and
+ * scope for counts. Later pages can narrow to the chapter unless that would change the
+ * ownership of a shared caption. A superseded run stops after its current page, and
  * a run that stops or fails keeps the first page.
  */
 export async function readChapterMatches(
@@ -428,6 +443,7 @@ export async function readChapterMatches(
   chapterId: number,
   pageSize: number,
   isCancelled: () => boolean,
+  keepScope = false,
 ): Promise<ReplaceReport | null> {
   const first = await replaceText({
     ...query,
@@ -440,7 +456,7 @@ export async function readChapterMatches(
   const rest = await fetchAllSamplePages(async (offset) => {
     const page = await replaceText({
       ...query,
-      scopeNodeIds: [chapterId],
+      scopeNodeIds: keepScope ? query.scopeNodeIds : [chapterId],
       dryRun: true,
       samples: { node_id: chapterId, offset: first.samples.length + offset, limit: pageSize },
     });

@@ -46,6 +46,7 @@ import {
   pruneSkippedKeysForNodes,
   type ReviewGroupRow,
   type ReviewTreeRow,
+  sharedCaptionNodes,
   skippedNodeIds,
   SMART_RULES,
   visibleWhitespace,
@@ -131,6 +132,7 @@ export function EditReviewBody({
   const storeApi = useStudioStoreApi();
   const {
     structure,
+    images,
     projectGen,
     diagnostics,
     volumeSettings,
@@ -145,6 +147,7 @@ export function EditReviewBody({
     jumpToTextDraft,
   } = useStudioShallow((s) => ({
     structure: s.structure,
+    images: s.images,
     projectGen: s.projectGen,
     diagnostics: s.diagnostics,
     volumeSettings: s.volumeSettings,
@@ -372,6 +375,7 @@ export function EditReviewBody({
     () => excludedReviewNodes(groups, structure),
     [groups, structure],
   );
+  const sharedCaptions = useMemo(() => sharedCaptionNodes(images), [images]);
   const groupById = useMemo(() => new Map(groups.map((g) => [g.nodeId, g])), [groups]);
 
   const fetchNodeSamples = useCallback(
@@ -382,9 +386,10 @@ export function EditReviewBody({
     ): Promise<{ samples: TypographyDiffSample[]; total: number } | null> => {
       if (!scan) return null;
       if (!groupById.has(nodeId)) return { samples: [], total: 0 };
-      // A chapter scope expands a part without prose into its children. Keep the original
-      // scope for containers and let the sample window select the exact node.
-      const scopeNodeIds = groupById.get(nodeId)?.isContainer ? scan.query.scopeNodeIds : [nodeId];
+      // A narrower scope can expand a part into its children or claim a caption
+      // whose first placement is in an earlier chapter.
+      const keepScope = groupById.get(nodeId)?.isContainer || sharedCaptions.has(nodeId);
+      const scopeNodeIds = keepScope ? scan.query.scopeNodeIds : [nodeId];
       const prevSummary = storeApi.getState().dryRunSummary;
       let res: TypographyCleanReport | ReplaceReport | null;
       if (scan.kind === 'smart') {
@@ -413,7 +418,7 @@ export function EditReviewBody({
         total: res.samples_total ?? res.samples.length,
       };
     },
-    [scan, groupById, applySmartTypography, replaceText, storeApi, projectGen],
+    [scan, groupById, sharedCaptions, applySmartTypography, replaceText, storeApi, projectGen],
   );
 
   // Prune stale occurrence skip keys whenever a fresh scan/rescan finishes, rebuilding the valid
@@ -786,8 +791,8 @@ export function EditReviewBody({
         const options = { expectedStateVersion: scan.state_version, dryRun: false };
         const skip = buildOccurrenceList(editTool.skippedKeys, targetNodeId);
         let selection;
-        if (target?.isContainer) {
-          // Applying a part's own edits must never apply the chapters underneath it.
+        if (target && (target.isContainer || sharedCaptions.has(target.nodeId))) {
+          // Apply exactly the group's own rows with the same scope as the preview.
           const samples = await fetchAllSamplePages(
             (offset) => fetchNodeSamples(target.nodeId, offset, NODE_PAGE_SIZE),
             () => !mountedRef.current || storeApi.getState().projectGen !== projectGen,
@@ -839,6 +844,7 @@ export function EditReviewBody({
       scanCurrent,
       editTool.skippedKeys,
       groupById,
+      sharedCaptions,
       projectGen,
       fetchNodeSamples,
       skippedSet,

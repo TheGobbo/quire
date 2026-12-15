@@ -21,6 +21,7 @@ import {
   extractSampleOccurrences,
   parseOccurrenceKey,
   readChapterMatches,
+  sharedCaptionNodes,
   type SampleOccurrenceItem,
 } from './editReviewModel';
 import { EditScope, useEditScopeIds } from './EditScope';
@@ -223,6 +224,7 @@ export function QuickFindBar() {
         chapterId,
         CHAPTER_PAGE_SIZE,
         () => run !== runTokenRef.current,
+        sharedCaptionNodes(storeApi.getState().images).has(chapterId),
       );
       if (!report || run !== runTokenRef.current) return null;
       if (step) {

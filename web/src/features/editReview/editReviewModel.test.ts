@@ -21,6 +21,7 @@ import {
   pruneSkippedKeysForNodes,
   pruneSkippedKeysFromBlockIndex,
   readChapterMatches,
+  sharedCaptionNodes,
   skippedNodeIds,
   visibleWhitespace,
 } from './editReviewModel';
@@ -233,6 +234,21 @@ describe('readChapterMatches', () => {
       await readChapterMatches(replaceText, { ...query, scopeNodeIds }, 7, 200, () => false);
       expect(calls[0].scopeNodeIds).toEqual(scopeNodeIds);
       for (const later of calls.slice(1)) expect(later.scopeNodeIds).toEqual([7]);
+    }
+  });
+
+  it('keeps shared captions assigned to the same chapter on every page', async () => {
+    const shared = sharedCaptionNodes([
+      { caption_override: 'Plate', used_in_node_ids: [4, 7] },
+      { caption_override: 'Detail', used_in_node_ids: [12] },
+      { used_in_node_ids: [18, 27] },
+    ]);
+    expect([...shared]).toEqual([4, 7]);
+    for (const scopeNodeIds of [undefined, [4, 7, 12]]) {
+      const { calls, replaceText } = core(401);
+      await readChapterMatches(replaceText, { ...query, scopeNodeIds }, 7, 200, () => false, shared.has(7));
+      expect(calls).toHaveLength(3);
+      for (const page of calls) expect(page.scopeNodeIds).toEqual(scopeNodeIds);
     }
   });
 

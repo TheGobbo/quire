@@ -9,8 +9,9 @@ use crate::diagnostics::{StructuredWarning, WarningDetail, analyze_pdf_document}
 use crate::edit::{
     BlockAlignPatch, ChapterView, EditBlockError, EditBlockResult, ReadChapterOptions,
     ReplaceOptions, ReplaceReport, SampleWindow, SmartTypographyOptions, TextFormat,
-    TypographyCleanReport, apply_smart_typography, delete_blocks, detect_boilerplate,
-    edit_block_text_with_detail, read_chapter_with, replace_text_with_archive_overhead,
+    TypographyCleanReport, delete_blocks, detect_boilerplate, edit_block_text_with_detail,
+    read_chapter_with, replace_text_with_archive_overhead,
+    smarten::apply_smart_typography_with_archive_overhead,
 };
 use crate::error::{ErrorReason, RangeUnit, SessionError};
 use crate::images::{
@@ -1657,6 +1658,32 @@ impl QuireSession {
         self.replace_text_with(scope, find, replace, &opts, dry_run)
     }
 
+    fn edit_archive_overhead(
+        &self,
+        text_may_grow: bool,
+        scoped: bool,
+    ) -> Result<usize, SessionError> {
+        let project = self.project()?;
+        if !(text_may_grow
+            || scoped
+                && project
+                    .image_overrides
+                    .values()
+                    .any(|s| s.caption_override.is_some()))
+        {
+            return Ok(0);
+        }
+        let ref_custom = project.referenced_custom_asset_ids();
+        let custom_bytes: usize = project
+            .custom_assets
+            .items
+            .iter()
+            .filter(|(id, _)| ref_custom.contains(*id))
+            .map(|(_, a)| a.bytes.len())
+            .sum();
+        Ok(custom_bytes.saturating_add(self.referenced_custom_font_bytes(project)))
+    }
+
     /// Find & Replace with every option: whole-word matching and a sample window.
     pub fn replace_text_with(
         &mut self,
@@ -1704,26 +1731,13 @@ impl QuireSession {
                 snap =
                     self.capture_scoped_text_snapshot("replace_text", scope, opts.only.as_deref());
             }
-            let extra_archive_bytes = if replace.len() > find.len()
+            let text_may_grow = replace.len() > find.len()
                 || !opts.case_sensitive
                 || replace
                     .bytes()
-                    .any(|b| matches!(b, b'"' | b'\\' | 0..=0x1F))
-            {
-                let project = self.project()?;
-                let ref_custom = project.referenced_custom_asset_ids();
-                let custom_bytes: usize = project
-                    .custom_assets
-                    .items
-                    .iter()
-                    .filter(|(id, _)| ref_custom.contains(*id))
-                    .map(|(_, a)| a.bytes.len())
-                    .sum();
-                let font_bytes = self.referenced_custom_font_bytes(project);
-                custom_bytes.saturating_add(font_bytes)
-            } else {
-                0
-            };
+                    .any(|b| matches!(b, b'"' | b'\\' | 0..=0x1F));
+            let extra_archive_bytes =
+                self.edit_archive_overhead(text_may_grow, scope.is_some() || opts.only.is_some())?;
             let project = self.project_mut()?;
             let ProjectSource::Literary(work) = &mut project.source else {
                 return Err(SessionError::UnsupportedForPdf("replace_text"));
@@ -1803,13 +1817,21 @@ impl QuireSession {
                     opts.only.as_deref(),
                 );
             }
+            let extra_archive_bytes =
+                self.edit_archive_overhead(false, scope.is_some() || opts.only.is_some())?;
             let project = self.project_mut()?;
             let ProjectSource::Literary(work) = &mut project.source else {
                 return Err(SessionError::UnsupportedForPdf("apply_smart_typography"));
             };
-            let mut report =
-                apply_smart_typography(work, &mut project.image_overrides, scope, dry_run, opts)
-                    .map_err(SessionError::InvalidInput)?;
+            let mut report = apply_smart_typography_with_archive_overhead(
+                work,
+                &mut project.image_overrides,
+                scope,
+                dry_run,
+                opts,
+                extra_archive_bytes,
+            )
+            .map_err(SessionError::InvalidInput)?;
             if !dry_run && (report.blocks_modified > 0 || report.titles_modified > 0) {
                 if report.titles_modified > 0 {
                     self.refresh_group_subtitles(&mut snap)?;
