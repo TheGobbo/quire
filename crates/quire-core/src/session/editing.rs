@@ -7,11 +7,10 @@ use crate::batch_zip::{
 };
 use crate::diagnostics::{StructuredWarning, WarningDetail, analyze_pdf_document};
 use crate::edit::{
-    BlockAlignPatch, ChapterView, EditBlockError, EditBlockResult, ReadChapterOptions,
+    BlockAlignPatch, ChapterView, EditBlockResult, EditBudget, EditError, ReadChapterOptions,
     ReplaceOptions, ReplaceReport, SampleWindow, SmartTypographyOptions, TextFormat,
     TypographyCleanReport, delete_blocks, detect_boilerplate, edit_block_text_with_detail,
-    read_chapter_with, replace_text_with_archive_overhead,
-    smarten::apply_smart_typography_with_archive_overhead,
+    read_chapter_with, replace_text_with_budget, smarten::apply_smart_typography_with_budget,
 };
 use crate::error::{ErrorReason, RangeUnit, SessionError};
 use crate::images::{
@@ -50,6 +49,21 @@ use super::{
     remap_keep_with_next_after_delete, remap_occurrence_caption_overrides_after_delete,
     summarize_siblings,
 };
+
+impl From<EditError> for SessionError {
+    fn from(error: EditError) -> Self {
+        match error {
+            EditError::PlainNewlineUnsupported => Self::PlainNewlineUnsupported,
+            EditError::Markup(err) => Self::InvalidMarkup(err),
+            EditError::InvalidInput(msg) => Self::InvalidInput(msg),
+            EditError::Spec(err) => err.into(),
+            EditError::ArchiveFull(_) => Self::Rejected {
+                reason: ErrorReason::ArchiveSizeLimit,
+                message: error.into_message(),
+            },
+        }
+    }
+}
 
 /// Cache effects are deferred until the full node edit, including its printed lines, validates.
 enum ExclusionChange {
@@ -1534,6 +1548,7 @@ impl QuireSession {
         let res = (|| {
             self.require_editable_work("edit_block")?;
             self.check_expected_state_version(expected_state_version)?;
+            let mut capacity = self.edit_archive_capacity()?;
             snap = self.capture_node_snapshot("edit_block", node_id);
             let project = self.project_mut()?;
             let ProjectSource::Literary(work) = &mut project.source else {
@@ -1547,16 +1562,15 @@ impl QuireSession {
                 new_text,
                 format,
                 align,
-            )
-            .map_err(|err| match err {
-                EditBlockError::PlainNewlineUnsupported => SessionError::PlainNewlineUnsupported,
-                EditBlockError::Markup(err) => SessionError::InvalidMarkup(err),
-                EditBlockError::InvalidInput(msg) => SessionError::InvalidInput(msg),
-                EditBlockError::Spec(err) => err.into(),
-            })?;
+                &mut capacity,
+            )?;
             text_changed = did_text_change;
             if edit_res.changed {
                 self.invalidate_compiled_all();
+                // Only previously embedded fallback families can change the required files.
+                if self.archive_fonts.is_empty() {
+                    self.edit_capacity = Some(capacity);
+                }
             }
             edit_res.state_version = Some(self.state_version);
             Ok(edit_res)
@@ -1658,32 +1672,6 @@ impl QuireSession {
         self.replace_text_with(scope, find, replace, &opts, dry_run)
     }
 
-    fn edit_archive_overhead(
-        &self,
-        text_may_grow: bool,
-        scoped: bool,
-    ) -> Result<usize, SessionError> {
-        let project = self.project()?;
-        if !(text_may_grow
-            || scoped
-                && project
-                    .image_overrides
-                    .values()
-                    .any(|s| s.caption_override.is_some()))
-        {
-            return Ok(0);
-        }
-        let ref_custom = project.referenced_custom_asset_ids();
-        let custom_bytes: usize = project
-            .custom_assets
-            .items
-            .iter()
-            .filter(|(id, _)| ref_custom.contains(*id))
-            .map(|(_, a)| a.bytes.len())
-            .sum();
-        Ok(custom_bytes.saturating_add(self.referenced_custom_font_bytes(project)))
-    }
-
     /// Find & Replace with every option: whole-word matching and a sample window.
     pub fn replace_text_with(
         &mut self,
@@ -1731,18 +1719,12 @@ impl QuireSession {
                 snap =
                     self.capture_scoped_text_snapshot("replace_text", scope, opts.only.as_deref());
             }
-            let text_may_grow = replace.len() > find.len()
-                || !opts.case_sensitive
-                || replace
-                    .bytes()
-                    .any(|b| matches!(b, b'"' | b'\\' | 0..=0x1F));
-            let extra_archive_bytes =
-                self.edit_archive_overhead(text_may_grow, scope.is_some() || opts.only.is_some())?;
+            let capacity = self.edit_archive_capacity()?;
             let project = self.project_mut()?;
             let ProjectSource::Literary(work) = &mut project.source else {
                 return Err(SessionError::UnsupportedForPdf("replace_text"));
             };
-            let mut report = replace_text_with_archive_overhead(
+            let mut report = replace_text_with_budget(
                 work,
                 &mut project.image_overrides,
                 scope,
@@ -1750,9 +1732,11 @@ impl QuireSession {
                 replace,
                 opts,
                 dry_run,
-                extra_archive_bytes,
-            )
-            .map_err(SessionError::InvalidInput)?;
+                EditBudget {
+                    capacity,
+                    books: &project.volumes,
+                },
+            )?;
             if !dry_run && report.replacements > 0 {
                 if opts.include_titles {
                     self.refresh_group_subtitles(&mut snap)?;
@@ -1817,21 +1801,22 @@ impl QuireSession {
                     opts.only.as_deref(),
                 );
             }
-            let extra_archive_bytes =
-                self.edit_archive_overhead(false, scope.is_some() || opts.only.is_some())?;
+            let capacity = self.edit_archive_capacity()?;
             let project = self.project_mut()?;
             let ProjectSource::Literary(work) = &mut project.source else {
                 return Err(SessionError::UnsupportedForPdf("apply_smart_typography"));
             };
-            let mut report = apply_smart_typography_with_archive_overhead(
+            let mut report = apply_smart_typography_with_budget(
                 work,
                 &mut project.image_overrides,
                 scope,
                 dry_run,
                 opts,
-                extra_archive_bytes,
-            )
-            .map_err(SessionError::InvalidInput)?;
+                EditBudget {
+                    capacity,
+                    books: &project.volumes,
+                },
+            )?;
             if !dry_run && (report.blocks_modified > 0 || report.titles_modified > 0) {
                 if report.titles_modified > 0 {
                     self.refresh_group_subtitles(&mut snap)?;

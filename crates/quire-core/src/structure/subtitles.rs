@@ -66,11 +66,16 @@ impl<'a> Pattern<'a> {
 
 /// Validate the entire new set before changing a line. A longer group name or
 /// the extra digit of a new book count can make an otherwise valid line too long.
-pub(crate) fn refresh(work: &Work, books: &mut [PhysicalBook]) -> Result<(), SpecError> {
+pub(crate) fn revised_lines(
+    work: &Work,
+    books: &[PhysicalBook],
+    edited_titles: HashMap<NodeId, String>,
+) -> Result<Vec<(usize, Option<String>)>, SpecError> {
     let Some(text) = active_pattern(books) else {
-        return Ok(());
+        return Ok(Vec::new());
     };
-    let pattern = Pattern::new(work, text, books.len())?;
+    let mut pattern = Pattern::new(work, text, books.len())?;
+    pattern.titles.extend(edited_titles);
     let mut lines = Vec::new();
     for (index, book) in books.iter().enumerate() {
         if let Some(source) = &book.subtitle_pattern {
@@ -82,7 +87,11 @@ pub(crate) fn refresh(work: &Work, books: &mut [PhysicalBook]) -> Result<(), Spe
             lines.push((index, pattern.render(index, &book.node_ids)?));
         }
     }
-    for (index, line) in lines {
+    Ok(lines)
+}
+
+pub(crate) fn refresh(work: &Work, books: &mut [PhysicalBook]) -> Result<(), SpecError> {
+    for (index, line) in revised_lines(work, books, HashMap::new())? {
         books[index].subtitle = line;
     }
     Ok(())

@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod edit_capacity;
 pub mod editing;
 mod image_specs;
 pub mod import_export;
@@ -255,6 +257,8 @@ pub struct QuireSession {
     staged_asset_batch: Option<StagedAssetBatch>,
     staged_replace: Option<crate::replace_plan::StagedReplacePlan>,
     nudge_cache: Option<nudge::CachedNudgePreview>,
+    /// Reuse the serialized baseline across sample pages of the same edit preview.
+    edit_capacity: Option<crate::archive::EditCapacity>,
     leaf_estimate_cache: Option<(u64, crate::structure::LeafEstimateTable)>,
     memory_profile: MemoryProfile,
     /// Optional user override for the single-volume page ceiling (`None` = profile default,
@@ -319,6 +323,7 @@ impl QuireSession {
             staged_asset_batch: None,
             staged_replace: None,
             nudge_cache: None,
+            edit_capacity: None,
             leaf_estimate_cache: None,
             memory_profile: MemoryProfile::Balanced,
             max_compile_pages_override: None,
@@ -379,6 +384,7 @@ impl QuireSession {
     }
 
     pub(super) fn bump_state_version(&mut self) {
+        self.edit_capacity = None;
         self.state_version = self.state_version.wrapping_add(1);
         self.leaf_estimate_cache = None;
         self.staged_replace = None;
@@ -1175,6 +1181,8 @@ impl QuireSession {
         // Deduplicate identical font payloads across filenames so duplicate files on disk
         // never register redundant faces into Typst's `FontBook`.
         if let Some(existing) = self.user_fonts.values().find(|e| e.bytes == bytes) {
+            // An alias can change which filename wins for the same face.
+            self.edit_capacity = None;
             let digest = existing.digest.clone();
             let face_count = existing.face_count;
             let families_lower = existing.families_lower.clone();
@@ -1569,10 +1577,14 @@ impl QuireSession {
                             .max()
                             .unwrap_or(0)
                     }
-                    let needed = max_id(&work.tree).saturating_add(1);
-                    let cur = work.next_node_id.unwrap_or(0);
-                    if needed > cur {
-                        work.next_node_id = Some(needed);
+                    // Text-only history allocates no IDs. Materializing an absent
+                    // high-water mark would make Undo grow a full archive.
+                    let restored = max_id(&work.tree);
+                    if restored != max_id(&prev) {
+                        let needed = restored.saturating_add(1);
+                        if needed > work.next_node_id.unwrap_or(0) {
+                            work.next_node_id = Some(needed);
+                        }
                     }
                     TreeSnapshot::Full(prev)
                 }

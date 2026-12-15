@@ -6,9 +6,11 @@ use crate::model::{
     AssetId, Block, ImageSpec, Inline, LiteraryNode, NodeId, Work, primary_lang_subtag,
 };
 
+use super::EditError;
+use super::capacity::{EditBudget, EditGrowth};
 use super::replace::{
-    ArchiveGrowthGuard, ChangeOccurrence, DiffMark, DiffSegment, SampleCursor, SampleLocationKind,
-    SampleWindow, SelectionFilter, TypographyDiffSample, same_segment, sample_from_segments,
+    ChangeOccurrence, DiffMark, DiffSegment, SampleCursor, SampleLocationKind, SampleWindow,
+    SelectionFilter, TypographyDiffSample, same_segment, sample_from_segments,
     sample_location_kind_for_block,
 };
 use super::scoped_captions::CaptionScope;
@@ -136,17 +138,60 @@ pub fn apply_smart_typography(
     dry_run: bool,
     opts: &SmartTypographyOptions,
 ) -> Result<TypographyCleanReport, String> {
-    apply_smart_typography_with_archive_overhead(work, image_overrides, scope, dry_run, opts, 0)
+    apply_smart_typography_with_budget(
+        work,
+        image_overrides,
+        scope,
+        dry_run,
+        opts,
+        EditBudget::manuscript(work, image_overrides),
+    )
+    .map_err(EditError::into_message)
 }
 
-pub(crate) fn apply_smart_typography_with_archive_overhead(
+pub(crate) fn apply_smart_typography_with_budget(
     work: &mut Work,
     image_overrides: &mut BTreeMap<AssetId, ImageSpec>,
     scope: Option<&[NodeId]>,
     dry_run: bool,
     opts: &SmartTypographyOptions,
-    extra_archive_bytes: usize,
-) -> Result<TypographyCleanReport, String> {
+    budget: EditBudget<'_>,
+) -> Result<TypographyCleanReport, EditError> {
+    // Preflight the same selection before writing without allocating diff samples.
+    if !dry_run {
+        smart_pass(
+            work,
+            image_overrides,
+            scope,
+            true,
+            opts,
+            budget,
+            SampleWindow {
+                limit: 0,
+                ..Default::default()
+            },
+        )?;
+    }
+    smart_pass(
+        work,
+        image_overrides,
+        scope,
+        dry_run,
+        opts,
+        budget,
+        opts.samples,
+    )
+}
+
+fn smart_pass(
+    work: &mut Work,
+    image_overrides: &mut BTreeMap<AssetId, ImageSpec>,
+    scope: Option<&[NodeId]>,
+    dry_run: bool,
+    opts: &SmartTypographyOptions,
+    budget: EditBudget<'_>,
+    samples: SampleWindow,
+) -> Result<TypographyCleanReport, EditError> {
     let filter = SelectionFilter::new(opts.skip.as_deref(), opts.only.as_deref())?;
     let expanded_scope: Option<HashSet<NodeId>> = match scope {
         Some(ids) => Some(work.expand_node_ids(ids)?.into_iter().collect()),
@@ -154,19 +199,6 @@ pub(crate) fn apply_smart_typography_with_archive_overhead(
     };
 
     let mut captions = CaptionScope::new(work, image_overrides, expanded_scope.as_ref(), &filter);
-    // A shared caption split can grow the archive or hit the per-image limit.
-    // Check the actual selected changes before writing any prose.
-    if !dry_run && captions.has_splits() {
-        apply_smart_typography_with_archive_overhead(
-            work,
-            image_overrides,
-            scope,
-            true,
-            opts,
-            extra_archive_bytes,
-        )?;
-    }
-
     let mut report = TypographyCleanReport {
         dry_run,
         blocks_modified: 0,
@@ -187,15 +219,7 @@ pub(crate) fn apply_smart_typography_with_archive_overhead(
         filter,
     );
     pass.write = !dry_run;
-    if dry_run && captions.has_splits() {
-        pass.caption_growth = Some(ArchiveGrowthGuard::new(
-            work,
-            image_overrides,
-            extra_archive_bytes,
-            0,
-        ));
-    }
-    let mut cursor = SampleCursor::new(opts.samples);
+    let mut cursor = SampleCursor::new(samples);
 
     #[allow(clippy::too_many_arguments)]
     fn walk(
@@ -218,7 +242,16 @@ pub(crate) fn apply_smart_typography_with_archive_overhead(
 
             if in_scope && pass.filter.allows_node(node.id) {
                 pass.begin(node.id, None, cursor.wants(node.id, None));
-                let n = pass.leaf(&mut node.title);
+                let n = if !pass.write && !node.children.is_empty() {
+                    let mut candidate = String::new();
+                    let n = pass.smarten(&node.title, &mut candidate);
+                    if n > 0 && !candidate.trim().is_empty() {
+                        pass.growth.titles.insert(node.id, candidate);
+                    }
+                    n
+                } else {
+                    pass.leaf(&mut node.title)
+                };
                 if n > 0 {
                     let (rules, segs) = pass.finish();
                     if let Some(segs) = segs {
@@ -321,9 +354,11 @@ pub(crate) fn apply_smart_typography_with_archive_overhead(
         &mut report,
     );
     if let Some(error) = pass.caption_error {
-        return Err(error);
+        return Err(error.into());
     }
-    if !dry_run {
+    if dry_run {
+        budget.check(work, pass.growth)?;
+    } else {
         captions.commit(image_overrides);
     }
     report.by_node.retain(|n| n.substitutions > 0);
@@ -374,7 +409,7 @@ pub(super) struct SmartPass {
     trace: Option<Vec<DiffSegment>>,
     filter: SelectionFilter,
     caption_error: Option<String>,
-    caption_growth: Option<ArchiveGrowthGuard>,
+    growth: EditGrowth,
     current_node_id: NodeId,
     current_block_index: Option<usize>,
     item_ordinal: usize,
@@ -405,7 +440,7 @@ impl SmartPass {
             trace: None,
             filter,
             caption_error: None,
-            caption_growth: None,
+            growth: EditGrowth::default(),
             current_node_id: NodeId(0),
             current_block_index: None,
             item_ordinal: 0,
@@ -482,6 +517,9 @@ impl SmartPass {
         leaf_start: usize,
         leaf_end: usize,
     ) {
+        if !self.write {
+            self.growth.text(src, emitted);
+        }
         self.by_rule[rule as usize] += 1;
         self.block_rules |= rule.bit();
         if self.first_by_rule[rule as usize].is_none() {
@@ -998,16 +1036,20 @@ fn smarten_block(
             ) {
                 EditableImageCaption::Override(target) | EditableImageCaption::Source(target) => {
                     pass.literal(": ");
-                    if shared && pass.caption_growth.is_some() {
+                    if !pass.write && shared && captions.split(asset_id) {
+                        let before = pass.growth.bytes;
                         let mut preview = String::new();
                         let changed = pass.smarten(target, &mut preview);
-                        if changed > 0
-                            && let Some(guard) = &mut pass.caption_growth
-                            && let Err(error) = captions
-                                .check(asset_id)
-                                .and_then(|keys| guard.charge_copies(keys, &preview))
-                        {
-                            pass.caption_error = Some(error);
+                        if changed > 0 {
+                            // The shared value stays put. Charge only the new copies.
+                            match captions.copy_bytes(
+                                asset_id,
+                                &image_overrides[asset_id],
+                                &preview,
+                            ) {
+                                Ok(bytes) => pass.growth.bytes = before + bytes,
+                                Err(error) => pass.caption_error = Some(error),
+                            }
                         }
                         changed
                     } else {

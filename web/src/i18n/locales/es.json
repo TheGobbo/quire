@@ -1204,6 +1204,7 @@
   "errors.archiveCauseUnsupportedVersion": "La versión de formato de este archivo .quire no es compatible.",
   "errors.archiveCauseMissingAsset": "Faltan una o más imágenes, fuentes o archivos PDF incrustados.",
   "errors.archiveCauseSizeLimit": "El archivo supera el tamaño máximo permitido.",
+  "errors.editArchiveLimit": "Con este cambio el archivo .quire sería demasiado grande para guardarlo. Prueba con un cambio menor.",
   "errors.archiveCauseUnsafePath": "El archivo contiene una ruta interna no válida.",
   "errors.archiveCauseCorruptPdf": "Su PDF incrustado está dañado o es ilegible.",
   "errors.archiveCauseInvalidStructure": "Contiene referencias duplicadas o no válidas de capítulos o libros.",

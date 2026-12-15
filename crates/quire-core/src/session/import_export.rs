@@ -6,7 +6,7 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
 use crate::archive::{
-    ArchiveError, MAX_ARCHIVE_ENTRY_BYTES, MAX_ARCHIVE_TOTAL_BYTES,
+    ArchiveError, EditCapacity, MAX_ARCHIVE_ENTRY_BYTES, MAX_ARCHIVE_TOTAL_BYTES,
     export_project_archive_with_metadata, import_project_archive_with_metadata,
 };
 use crate::diagnostics::{
@@ -38,7 +38,9 @@ use crate::impose::{
     sheet_size_slug,
 };
 use crate::model::layout::BUNDLED_DEFAULT_FONT;
-use crate::model::{AssetId, AssetStore, ImagePlacement, NodeId, NodeKind, Project, ProjectSource};
+use crate::model::{
+    Asset, AssetId, AssetStore, ImagePlacement, NodeId, NodeKind, Project, ProjectSource,
+};
 use crate::structure::estimate_volume_pagination;
 use crate::trace::Stopwatch;
 use crate::typeset::PreviewFormat;
@@ -272,13 +274,45 @@ struct SelectedExportFonts<'a> {
 }
 
 impl SelectedExportFonts<'_> {
-    fn assets(&self) -> AssetStore {
-        let mut files = AssetStore::default();
-        for (id, font) in &self.fonts {
-            files.insert(id.0.clone(), font.mime, font.bytes.to_vec());
-        }
-        files
+    fn files(&self) -> impl Iterator<Item = (&AssetId, &str, &[u8])> {
+        self.fonts
+            .iter()
+            .map(|(id, font)| (id, font.mime, font.bytes))
     }
+
+    fn assets(&self) -> AssetStore {
+        archive_files(self.files(), true).0
+    }
+}
+
+fn archive_artwork(project: &Project) -> impl Iterator<Item = (&AssetId, &str, &[u8])> {
+    let referenced = project.referenced_custom_asset_ids();
+    project
+        .custom_assets
+        .items
+        .iter()
+        .filter(move |(id, _)| referenced.contains(*id))
+        .map(|(id, file)| (id, file.mime.as_str(), file.bytes.as_slice()))
+}
+
+/// Metadata is identical for sizing and saving. Only a real export copies the payloads.
+fn archive_files<'a>(
+    files: impl Iterator<Item = (&'a AssetId, &'a str, &'a [u8])>,
+    include_bytes: bool,
+) -> (AssetStore, usize) {
+    let mut store = AssetStore::default();
+    let mut total = 0usize;
+    for (id, mime, bytes) in files {
+        total = total.saturating_add(bytes.len());
+        let mime = crate::images::sanitize_mime_type(mime, bytes);
+        let data = if include_bytes {
+            bytes.to_vec()
+        } else {
+            Vec::new()
+        };
+        store.items.insert(id.clone(), Asset::new(mime, data));
+    }
+    (store, total)
 }
 
 fn push_font_skip_warning(
@@ -1256,6 +1290,55 @@ impl QuireSession {
         }
     }
 
+    fn required_archive_families(
+        &self,
+        configured: &HashSet<String>,
+        families: &mut HashSet<String>,
+    ) {
+        let mut required = configured.clone();
+        for entry in self.archive_fonts.values() {
+            required.extend(entry.families_lower.iter().cloned());
+        }
+        families.retain(|family| required.contains(family));
+    }
+
+    fn merged_kinds_for_archive(&self) -> Vec<(NodeId, usize, NodeKind)> {
+        self.merged_heading_kinds
+            .iter()
+            .map(|(&(nid, idx), &kind)| (nid, idx, kind))
+            .collect()
+    }
+
+    pub(super) fn edit_archive_capacity(&mut self) -> Result<EditCapacity, SessionError> {
+        if let Some(capacity) = self.edit_capacity {
+            return Ok(capacity);
+        }
+        let project = self.project()?;
+        let configured = project.referenced_font_families();
+        let mut families = configured.clone();
+        if !self.archive_fonts.is_empty() {
+            families = self.archive_font_families(project);
+            self.required_archive_families(&configured, &mut families);
+        }
+        let selected = self.select_export_fonts(
+            &families,
+            &configured,
+            &ExportFontOptions::archive(false, 0),
+        );
+        let (fonts, font_bytes) = archive_files(selected.files(), false);
+        let (assets, asset_bytes) = archive_files(archive_artwork(project), false);
+        let capacity = EditCapacity::project(
+            project,
+            &assets,
+            &fonts,
+            &self.exclusions,
+            &self.merged_kinds_for_archive(),
+            asset_bytes.saturating_add(font_bytes),
+        );
+        self.edit_capacity = Some(capacity);
+        Ok(capacity)
+    }
+
     /// A text edit can activate a large library font even without growing the text.
     /// If the archive is full, preserve the manuscript, selected fonts and embedded
     /// faces. Only newly discovered fallbacks may be left on the sender's machine.
@@ -1270,20 +1353,16 @@ impl QuireSession {
         let configured = project.referenced_font_families();
         let mut families = self.archive_font_families(project);
         let selected = self.select_export_fonts(&families, &configured, options);
-        match pack(&selected.assets()) {
+        let failure = match pack(&selected.assets()) {
             Ok(bytes) => return Ok((bytes, selected.warnings)),
-            Err(ArchiveError::SizeLimitExceeded(MAX_ARCHIVE_TOTAL_BYTES)) => {}
+            Err(error @ ArchiveError::SizeLimitExceeded(_)) => error,
             Err(err) => return Err(err),
-        }
+        };
         drop(selected);
-        let mut required = project.referenced_font_families();
-        for entry in self.archive_fonts.values() {
-            required.extend(entry.families_lower.iter().cloned());
-        }
         let before = families.len();
-        families.retain(|family| required.contains(family));
+        self.required_archive_families(&configured, &mut families);
         if families.len() == before {
-            return Err(ArchiveError::SizeLimitExceeded(MAX_ARCHIVE_TOTAL_BYTES));
+            return Err(failure);
         }
         let mut selected = self.select_export_fonts(&families, &configured, options);
         let bytes = pack(&selected.assets())?;
@@ -1308,17 +1387,8 @@ impl QuireSession {
             project
                 .validate()
                 .map_err(|e| SessionError::Archive(ArchiveError::InvalidProject(e)))?;
-            let ref_assets = project.referenced_custom_asset_ids();
-            let mut filtered_custom_assets = AssetStore::default();
-            for (id, asset) in &project.custom_assets.items {
-                if ref_assets.contains(id) {
-                    filtered_custom_assets.insert(
-                        id.0.clone(),
-                        asset.mime.clone(),
-                        asset.bytes.clone(),
-                    );
-                }
-            }
+            let (filtered_custom_assets, asset_bytes) =
+                archive_files(archive_artwork(project), true);
 
             let manifest_reserve = match &project.source {
                 ProjectSource::Literary(work) => {
@@ -1336,16 +1406,10 @@ impl QuireSession {
                         initial_projected_bytes.saturating_add(asset.bytes.len());
                 }
             }
-            for asset in filtered_custom_assets.items.values() {
-                initial_projected_bytes = initial_projected_bytes.saturating_add(asset.bytes.len());
-            }
+            initial_projected_bytes = initial_projected_bytes.saturating_add(asset_bytes);
 
             let options = ExportFontOptions::archive(embed_system_fonts, initial_projected_bytes);
-            let merged_kinds: Vec<(NodeId, usize, NodeKind)> = self
-                .merged_heading_kinds
-                .iter()
-                .map(|(&(nid, idx), &kind)| (nid, idx, kind))
-                .collect();
+            let merged_kinds = self.merged_kinds_for_archive();
             let (bytes, structured_warnings) =
                 self.pack_archive_fonts(project, &options, |fonts| {
                     export_project_archive_with_metadata(
@@ -2265,25 +2329,36 @@ mod tests {
             .unwrap();
         let mut project = session.project().unwrap().clone();
         let options = ExportFontOptions::archive(true, 0);
-        let pack = |fonts: &AssetStore| {
-            if fonts.is_empty() {
-                Ok(Vec::new())
-            } else {
-                Err(ArchiveError::SizeLimitExceeded(MAX_ARCHIVE_TOTAL_BYTES))
-            }
-        };
-        let (_, warnings) = session
-            .pack_archive_fonts(&project, &options, pack)
-            .unwrap();
-        assert!(matches!(
-            warnings[0].detail,
-            Some(WarningDetail::FallbackFontsNotEmbedded)
-        ));
-        project.volumes[0].layout.font_family = session.font_families()[0].clone();
-        assert!(matches!(
-            session.pack_archive_fonts(&project, &options, pack),
-            Err(ArchiveError::SizeLimitExceeded(MAX_ARCHIVE_TOTAL_BYTES))
-        ));
+        for limit in [MAX_ARCHIVE_ENTRY_BYTES, MAX_ARCHIVE_TOTAL_BYTES] {
+            let pack = |fonts: &AssetStore| {
+                if fonts.is_empty() {
+                    Ok(Vec::new())
+                } else {
+                    Err(ArchiveError::SizeLimitExceeded(limit))
+                }
+            };
+            let (_, warnings) = session
+                .pack_archive_fonts(&project, &options, pack)
+                .unwrap();
+            assert!(matches!(
+                warnings[0].detail,
+                Some(WarningDetail::FallbackFontsNotEmbedded)
+            ));
+            // If the manuscript or artwork alone exceeds the limit, retrying cannot hide it.
+            assert!(matches!(
+                session.pack_archive_fonts(&project, &options, |_| Err(ArchiveError::SizeLimitExceeded(limit))),
+                Err(ArchiveError::SizeLimitExceeded(bytes)) if bytes == limit
+            ));
+            let prior = std::mem::replace(
+                &mut project.volumes[0].layout.font_family,
+                session.font_families()[0].clone(),
+            );
+            assert!(matches!(
+                session.pack_archive_fonts(&project, &options, pack),
+                Err(ArchiveError::SizeLimitExceeded(bytes)) if bytes == limit
+            ));
+            project.volumes[0].layout.font_family = prior;
+        }
     }
 
     #[test]

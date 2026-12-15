@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashSet};
 
+use crate::archive::json_bytes;
 use crate::model::{
     AssetId, Block, ImagePlacement, ImageSpec, MAX_OCCURRENCE_CAPTION_OVERRIDES, NodeId, Work,
 };
@@ -90,21 +91,31 @@ impl CaptionScope {
         plan
     }
 
-    pub fn has_splits(&self) -> bool {
-        !self.partial.is_empty()
+    pub fn split(&self, asset: &AssetId) -> bool {
+        self.partial.contains_key(asset)
     }
 
-    pub fn check(&self, asset: &AssetId) -> Result<&[String], String> {
-        let Some(t) = self.partial.get(asset) else {
-            return Ok(&[]);
-        };
-        if t.keys.len() > t.capacity {
+    /// A scoped edit leaves the shared string intact. Measure the added fields,
+    /// including the occurrence map itself when it was absent on export.
+    pub fn copy_bytes(
+        &self,
+        asset: &AssetId,
+        spec: &ImageSpec,
+        edited: &str,
+    ) -> Result<i64, String> {
+        let targets = &self.partial[asset];
+        if targets.before == edited {
+            return Ok(0);
+        }
+        if targets.keys.len() > targets.capacity {
             return Err(format!(
                 "caption edit on image '{}' would exceed the maximum of {MAX_OCCURRENCE_CAPTION_OVERRIDES} per-occurrence captions",
                 asset.0
             ));
         }
-        Ok(&t.keys)
+        let mut candidate = spec.clone();
+        targets.copy_into(&mut candidate, edited);
+        Ok(json_bytes(&candidate) - json_bytes(spec))
     }
 
     pub fn commit(self, overrides: &mut BTreeMap<AssetId, ImageSpec>) {
@@ -118,11 +129,17 @@ impl CaptionScope {
             if *shared == targets.before {
                 continue;
             }
-            let edited = std::mem::replace(shared, targets.before);
-            for key in targets.keys {
-                spec.occurrence_caption_overrides
-                    .insert(key, edited.clone());
-            }
+            let edited = std::mem::replace(shared, targets.before.clone());
+            targets.copy_into(spec, &edited);
+        }
+    }
+}
+
+impl CaptionTargets {
+    fn copy_into(&self, spec: &mut ImageSpec, edited: &str) {
+        for key in &self.keys {
+            spec.occurrence_caption_overrides
+                .insert(key.clone(), edited.to_owned());
         }
     }
 }
