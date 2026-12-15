@@ -109,7 +109,7 @@ export type PageDesignTarget = (
   | { kind: 'divider_page'; nodeId: number; title: string }
   | { kind: 'added_page'; id: string }
   | { kind: 'end_page' }
-) & { returnToBookOptions?: boolean };
+) & { returnToBookOptions?: boolean; openArtwork?: boolean };
 
 /**
  * Workspace dialogs that never stack: opening one replaces the active one, and closing a kind
@@ -664,7 +664,7 @@ export interface StudioActions {
   selectNode: (
     nodeId: number,
     switchToEdit?: boolean,
-    opts?: { atEnd?: boolean; stayOnCanvas?: boolean },
+    opts?: { atEnd?: boolean; stayOnCanvas?: boolean; occurrenceKey?: string },
   ) => Promise<void>;
   jumpToBlock: (nodeId: number, blockIndex: number) => Promise<void>;
   excludeBoilerplate: () => Promise<void>;
@@ -749,7 +749,7 @@ export interface StudioActions {
     assetId: string,
     view: 'edit' | 'spread',
     targetNodeId?: number | null,
-    page?: number | null,
+    occurrenceKey?: string | null,
   ) => Promise<void>;
   nudgeTrailingPages: (opts: {
     maxLeadingDeltaPt: number;

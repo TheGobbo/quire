@@ -1,6 +1,7 @@
-import { useId } from 'react';
+import { useId, useMemo } from 'react';
 import type { ImageDiagnostic } from '@/client/types';
 import { useI18n } from '@/i18n';
+import { useStudioSelector } from '@/state/studioStore';
 import { previewLinkAttrs, QBadge, QButton, QInput } from '@/ui';
 import { RotateCcw } from '@/ui/icons';
 import type { ImagePreviewLink } from './illustrationsModel';
@@ -32,6 +33,14 @@ export function IllustrationsCaptionField({
 
   const occurrences = item.occurrences ?? [];
   const isMultiOccurrence = occurrences.length > 1;
+  const imagePages = useStudioSelector((s) => s.diagnostics?.image_pages);
+  const titleCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const occ of item.occurrences ?? []) {
+      counts.set(occ.node_title, (counts.get(occ.node_title) ?? 0) + 1);
+    }
+    return counts;
+  }, [item.occurrences]);
   const singleOcc = occurrences[0] ?? null;
   const sourceCaption = singleOcc?.source_caption ?? item.source_caption ?? '';
   const savedCaption = singleOcc?.caption_override ?? item.caption_override ?? sourceCaption;
@@ -80,14 +89,16 @@ export function IllustrationsCaptionField({
             const occHasOverride = (occ.caption_override ?? null) !== null;
             const occInputId = `${captionInputId}-${idx}`;
             const occErrorId = `${captionErrorId}-${idx}`;
-            const sameTitleCount = occurrences.filter(
-              (o) => o.node_title === occ.node_title,
-            ).length;
+            const page = imagePages?.[occKey];
+            const placement = [
+              page ? t('canvas.pageNum', { page: formatNumber(page, 0) }) : null,
+              occ.effective_dpi != null ? t('images.dpiValue', { dpi: Math.floor(occ.effective_dpi) }) : null,
+            ].filter(Boolean).join(' · ');
             const baseLabel =
               occ.node_title.trim() ||
               t('images.occurrenceLabel', { index: formatNumber(idx + 1, 0) });
             const occLabel =
-              sameTitleCount > 1
+              (titleCounts.get(occ.node_title) ?? 0) > 1
                 ? `${baseLabel} (${t('images.occurrenceLabel', { index: formatNumber(idx + 1, 0) })})`
                 : baseLabel;
             return (
@@ -98,9 +109,10 @@ export function IllustrationsCaptionField({
                 onFocusCapture={() => captions.setActiveOccurrenceKey(occKey)}
               >
                 <div className={styles.captionOccurrenceMeta}>
-                  <label htmlFor={occInputId} className={styles.captionOccurrenceLabel}>
+                  <label htmlFor={occInputId} className={styles.captionOccurrenceLabel} data-q-tip={occLabel}>
                     {occLabel}
                   </label>
+                  {placement && !occError && <span className={styles.captionLocation}>{placement}</span>}
                   {occError && (
                     <span
                       id={occErrorId}
@@ -126,7 +138,7 @@ export function IllustrationsCaptionField({
                     }
                     disabled={disabled}
                     invalid={occError !== null}
-                    ariaLabel={`${t('images.caption')} (${occLabel})`}
+                    ariaLabel={`${t('images.caption')} (${occLabel})${placement ? `, ${placement}` : ''}`}
                     ariaDescribedBy={occError ? occErrorId : undefined}
                     title={t('images.captionTip')}
                     testId={idx === 0 ? 'image-caption-input' : `image-caption-input-${idx}`}

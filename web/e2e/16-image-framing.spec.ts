@@ -1,4 +1,4 @@
-import { buildSampleEpub, buildSamplePng, buildZip } from './fixtures';
+import { buildSampleEpub, buildSamplePng, buildZip, extractZipEntries } from './fixtures';
 import {
   closeTutorialGuide,
   dismissVisibleNotices,
@@ -126,6 +126,59 @@ test('Book Pages shows only the requested preview and keeps newer artwork steps 
 });
 
 test.describe('Image framing, rotation, alignment, and full-page artwork fit', () => {
+  test('a repeated illustration follows the focused figure in quick preview, print and text', async ({ page }) => {
+    const id = (name: string) => page.getByTestId(name);
+    const book = extractZipEntries(buildSampleEpub({ illustration: buildSamplePng(400, 1100) }));
+    const opener = book.find((e) => e.name.endsWith('/chap1.xhtml'))!;
+    opener.data = Buffer.from(opener.data.toString().replace(
+      '</body>',
+      '<blockquote><figure><img src="plate.png" alt="Another view"/></figure></blockquote></body>',
+    ));
+    await openStudio(page, { width: 1366, height: 768 });
+    await importEpubFromWelcome(page, 'repeated.epub', buildZip(book), 'The Bindery Chronicles');
+    const openImages = async () => {
+      await id('ribbon-tab-edit').click();
+      await id('ribbon-open-images').click();
+      await expect(id('image-caption-occurrences')).toBeVisible();
+    };
+    await openImages();
+    await id('image-caption-input-1').focus();
+    await id('image-show-in-spread').click();
+    await expect.poll(() => id('preview-toolbar').evaluate((toolbar) =>
+      Math.max(Number(toolbar.dataset.quireSpreadLeftPage), Number(toolbar.dataset.quireSpreadRightPage)),
+    )).toBeGreaterThan(1);
+
+    await id('ribbon-tab-typeset').click();
+    await id('ribbon-compile-book').click();
+    await expect.poll(() => page.evaluate(() => window.__quireAgent.getCraftTelemetry().compileState)).toBe('ready');
+    await id('status-warnings').click();
+    if (await id('inspector-tab-images').getAttribute('aria-expanded') !== 'true') {
+      await id('inspector-tab-images').click();
+    }
+    const link = id('inspector-image-page');
+    await expect(link).toContainText(/p\. \d+/);
+    const printed = Number(await link.getAttribute('data-inspector-page'));
+    await link.click();
+    await expect(id(`spread-page-${printed}`)).toBeVisible();
+    await id('inspector-section-images').getByRole('button', { name: /Illustrations/ }).click();
+    const captions = id('image-caption-occurrences');
+    await expect(captions).toContainText(`p. ${printed}`);
+    const first = Number((await captions.innerText()).match(/p\. (\d+)/)?.[1]);
+    expect(first).toBeLessThan(printed);
+    const worst = await id('image-dpi-badge').innerText();
+    await id('image-caption-input').focus();
+    await expect(id('image-dpi-badge')).not.toHaveText(worst);
+    await id('image-show-in-spread').click();
+    await expect(id(`spread-page-${first}`)).toBeVisible();
+    await openImages();
+    await id('image-caption-input-1').focus();
+    const path = await captions.locator('[data-occurrence-key]').nth(1).getAttribute('data-occurrence-key');
+    const [node, block] = path!.split(/[.:]/);
+    await id('image-show-in-text').click();
+    await expect(id(`block-card-${node}-${block}`)).toBeInViewport();
+    await expect(id(`block-card-${node}-${block}`)).toHaveClass(/Focused/);
+  });
+
   test('Customize Book Pages frames wide artwork with Fit/Fill/Margins, rotation, scale, and live DPI', async ({
     page,
   }) => {

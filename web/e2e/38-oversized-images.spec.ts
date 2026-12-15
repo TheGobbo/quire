@@ -140,7 +140,7 @@ test('a small compressed scan over the pixel budget stays recoverable and blocks
   await expect(id('preflight-download-anyway')).toHaveCount(0);
   await id('preflight-inspect').click();
   await expect(id('inspector-tab-images')).toHaveAttribute('aria-expanded', 'true');
-  await page.getByRole('button', { name: 'Illustrations', exact: true }).last().click();
+  await id('inspector-section-images').getByRole('button', { name: /Illustrations/ }).click();
   const dialog = id('images-dialog');
   await expect(dialog).toBeVisible();
   await expect(id('image-dpi-hint')).toContainText('64 MP');

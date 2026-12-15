@@ -1,0 +1,159 @@
+import { useMemo } from 'react';
+import type { ImageDiagnostic } from '@/client/types';
+import { pickIllustrationTargetNodeId, shortAssetName } from '@/features/panels/assetNames';
+import { imageRoleLabel, imageWarningHint } from '@/features/panels/inspectorWarnings';
+import { useI18n } from '@/i18n';
+import {
+  type InspectorPeekItem,
+  type PageDesignTarget,
+  useStudioSelector,
+  useStudioStoreApi,
+} from '@/state/studioStore';
+import { QBadge, QButton } from '@/ui';
+import { Fleuron, Image as ImageIcon, PageFrame, SlidersHorizontal } from '@/ui/icons';
+import { CappedSectionList, InspectorRow } from './InspectorRow';
+import styles from './Inspector.module.css';
+
+interface InspectorImagesProps {
+  warnings: readonly ImageDiagnostic[];
+  activePage: number | null;
+  chapterTitles: ReadonlyMap<number, string>;
+  activeNodes: ReadonlySet<number>;
+  resetKey: string;
+  onTuneChapter: (nodeId: number) => void;
+  onPeek?: (items: InspectorPeekItem[], index: number) => void;
+}
+
+export function InspectorImagesSection({
+  warnings, activePage, chapterTitles, activeNodes, resetKey, onTuneChapter, onPeek,
+}: InspectorImagesProps) {
+  const { t, formatNumber } = useI18n();
+  const store = useStudioStoreApi();
+  const pages = useStudioSelector((s) => s.volumeSettings?.book_pages);
+  const placedTitles = useMemo(() => {
+    const titles = new Map<string, string>();
+    for (const { key, title } of pages ?? []) {
+      if (key.kind === 'added_page') titles.set(key.id, title);
+      if (key.kind === 'divider_page') titles.set(`divider:${key.node_id}`, title);
+    }
+    return titles;
+  }, [pages]);
+
+  const showPage = (page: number) => {
+    store.getState().jumpToSpreadPage(page);
+    if (!onPeek) return;
+    const targets = [...new Set(warnings.map((i) => i.page).filter((p) => p != null))];
+    onPeek(targets.map((p) => ({ kind: 'spread', page: p })), targets.indexOf(page));
+  };
+
+  const openArtwork = (target: PageDesignTarget) =>
+    store.getState().setPageDesignTarget({ ...target, openArtwork: true });
+  const openOption = (control: string, label: string) => {
+    const state = store.getState();
+    state.setBookOptionsOpen(true);
+    state.pulseSpotlight(`[data-testid="${control}"]`, label);
+  };
+
+  function actionFor(image: ImageDiagnostic, location: string) {
+    const { role, node_id: nodeId, added_page_id: id } = image;
+    const artwork = (target: PageDesignTarget) => ({
+      icon: <PageFrame size={13} />,
+      label: `${t('pageDesign.dialogTitle')} · ${t('pageDesign.tabArtwork')}`,
+      run: () => openArtwork(target),
+    });
+    const option = (control: string) => ({
+      icon: role === 'drop_cap' ? <SlidersHorizontal size={13} /> : <Fleuron size={13} />,
+      label: `${t('typeset.bookOptions')} · ${location}`,
+      run: () => openOption(control, location),
+    });
+    switch (role) {
+      case 'title_page':
+      case 'end_page':
+        return artwork({ kind: role });
+      case 'divider_page':
+        return nodeId == null ? null : artwork({ kind: role, nodeId, title: location });
+      case 'added_page':
+        return id ? artwork({ kind: role, id }) : null;
+      case 'chapter_heading_ornament':
+        return option('select-heading-ornament');
+      case 'scene_break':
+        return option('select-scene-break-ornament');
+      case 'drop_cap':
+        return nodeId == null ? option('select-drop-cap') : {
+          icon: <SlidersHorizontal size={13} />,
+          label: t('inspector.overrideTune'),
+          run: () => onTuneChapter(nodeId),
+        };
+      case 'illustration':
+        return {
+          icon: <ImageIcon size={13} />,
+          label: t('images.openGallery'),
+          run: () => store.getState().setImagesModalOpen(true, image.asset_id),
+        };
+    }
+  }
+
+  return (
+    <CappedSectionList
+      items={warnings}
+      activeIndex={activePage === null ? -1 : warnings.findIndex((i) => i.page === activePage)}
+      resetKey={resetKey}
+      showMoreTestId="inspector-images-show-more"
+      renderRow={(image) => {
+        const { role, page, asset_id: assetId, added_page_id: addedId } = image;
+        const node = role === 'illustration' ? pickIllustrationTargetNodeId(image, activeNodes) : null;
+        const location =
+          (node != null ? chapterTitles.get(node) : placedTitles.get(addedId ?? `divider:${image.node_id}`)) ||
+          imageRoleLabel(role, t) || '';
+        const action = actionFor(image, location);
+        const displayName = shortAssetName(image.export_name ?? assetId);
+        const reference = [page && t('canvas.pageNum', { page: formatNumber(page, 0) }), location]
+          .filter(Boolean).join(' · ');
+        const dpi = image.effective_dpi != null
+          ? t('images.dpiValue', { dpi: Math.floor(image.effective_dpi) })
+          : t(image.raster_overflow ? 'images.statusTooLarge' : 'images.unreadable');
+        return (
+          <InspectorRow
+            key={JSON.stringify([role, image.node_id, addedId, assetId])}
+            title={displayName}
+            capitalizeTitle
+            current={page != null && page === activePage}
+            outcomeSlot={
+              <QBadge
+                tone={image.severity === 'critical' ? 'danger' : 'warn'}
+                focusable
+                title={imageWarningHint(image, t) ?? undefined}
+              >
+                {dpi}
+              </QBadge>
+            }
+            meta={page || node != null ? (
+              <button
+                type="button"
+                className={styles.rowLink}
+                data-testid="inspector-image-page"
+                data-inspector-page={page ?? undefined}
+                data-q-tip={`${t('images.showInSpread')} · ${reference}`}
+                aria-label={`${reference} (${assetId})`}
+                onClick={() => page ? showPage(page) :
+                  void store.getState().showImageInView(assetId, 'spread', node, image.occurrence_key)}
+              >
+                <span className={styles.imageLocation}>{reference || t('images.showInSpread')}</span>
+              </button>
+            ) : <span className={styles.imageLocation} data-q-tip={location}>{location}</span>}
+            actions={action && (
+              <QButton
+                variant="ghost"
+                size="xs"
+                icon={action.icon}
+                ariaLabel={`${action.label} · ${displayName} · ${reference}`}
+                title={action.label}
+                onClick={action.run}
+              />
+            )}
+          />
+        );
+      }}
+    />
+  );
+}

@@ -261,6 +261,13 @@
   text-decoration: underline;
 }
 
+.imageLocation {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .rowLink:focus-visible {
   outline: var(--q-focus-w) solid var(--q-focus-ring);
   outline-offset: var(--q-focus-offset);

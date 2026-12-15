@@ -649,6 +649,14 @@
   min-width: 0;
 }
 
+.captionLocation {
+  flex: none;
+  color: var(--q-ink-muted);
+  font-size: var(--q-text-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 .captionOccurrenceLabel {
   font-size: var(--q-text-xs);
   font-weight: 500;

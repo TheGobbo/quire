@@ -179,6 +179,22 @@ export function imageReadoutFlags(item: ImageDiagnostic) {
 
 export type ImageReadoutFlags = ReturnType<typeof imageReadoutFlags>;
 
+/** A focused caption can reserve a different amount of the page for the same source. */
+export function focusedFigure(item: ImageDiagnostic, key: string | null): ImageDiagnostic {
+  if (!key || item.occurrence_key === key) return item;
+  const occurrence = item.occurrences?.find((o) => o.occurrence_key === key);
+  if (!occurrence || occurrence.severity == null) return item;
+  return {
+    ...item,
+    occurrence_key: key,
+    page: null,
+    limits: occurrence.limits ?? item.limits,
+    effective_width_percent: occurrence.effective_width_percent,
+    effective_dpi: occurrence.effective_dpi,
+    severity: occurrence.severity,
+  };
+}
+
 /**
  * Computes live Width track marks, printed width, effective DPI, `held_by`, and severity
  * during a Width slider or Crop frame drag strictly from the core's reported `item.limits`
