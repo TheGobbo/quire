@@ -228,7 +228,7 @@ export async function replaceBrowserAssets(
                 if (!guard.matches(id, row?.bytes)) conflict();
               };
             }
-            if (assets.length) {
+            if (assets.length || category === 'fonts') {
               const keys = store.getAllKeys();
               keys.onsuccess = () => {
                 for (const key of keys.result) {

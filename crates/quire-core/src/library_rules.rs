@@ -319,6 +319,18 @@ pub fn validate_asset_id(asset_id: &str) -> Result<(), LibraryRuleError> {
     ))
 }
 
+/// Only an explicit quarantine digest can authorize purging an embedded
+/// face. Its former filename might already refer to a different library file.
+pub fn font_quarantine_removal(
+    query: &str,
+    candidates: impl IntoIterator<Item = String>,
+) -> Vec<String> {
+    candidates
+        .into_iter()
+        .filter(|digest| digest.eq_ignore_ascii_case(query))
+        .collect()
+}
+
 /// A craft-image upload whose category, ID, and bytes passed validation.
 #[derive(Debug)]
 pub struct CraftUpload<'a> {

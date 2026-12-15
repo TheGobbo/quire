@@ -818,16 +818,16 @@ impl AssetLibrary {
                 changed_names.push(stored_file_name(target, name_or_id));
             }
             let mut files = read_user_font_files(&self.root)?;
-            let mut digests = vec![name_or_id.to_string()];
-            if let Some(ref entry) = entry {
-                digests.push(entry.digest.clone());
-            }
+            let digests = quire_core::library_rules::font_quarantine_removal(
+                name_or_id,
+                entry
+                    .into_iter()
+                    .filter(|e| !e.is_system_font)
+                    .map(|e| e.digest),
+            );
             if let Some(ref target) = path {
                 let name = stored_file_name(target, name_or_id);
-                if let Some(index) = files.iter().position(|(key, _)| *key == name) {
-                    let (_, bytes) = files.remove(index);
-                    digests.push(font_bytes_digest(&bytes));
-                }
+                files.retain(|(key, _)| *key != name);
             }
             for digest in &digests {
                 for removed in quarantine.remove_matching(digest) {

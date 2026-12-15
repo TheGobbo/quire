@@ -736,6 +736,10 @@ fn font_changes_preserve_savable_books_and_retry_when_the_book_shrinks() {
             "remove_local_asset",
             json!({"category": "fonts", "asset_id": "Spare.ttf"}),
         ),
+        (
+            "remove_fonts",
+            json!({"filenames": ["Spare.ttf"], "expected_library_revision":observed_revision(&mut reader)}),
+        ),
         ("register_font", spare),
     ] {
         let err = reader.dispatch_tool(tool, &args, None).unwrap_err();
@@ -1236,5 +1240,103 @@ fn guarded_fonts(shared_host: bool) {
         assert_eq!(removed["removed"], true);
     }
     assert_eq!(fs::read_dir(path).unwrap().count(), 0);
+    let _ = fs::remove_dir_all(tmp);
+}
+
+#[test]
+fn font_removal_checks_every_reviewed_file_and_book_version_before_committing_once() {
+    let (tmp, host) = temp_mcp_host("remove-fonts");
+    let mut owner = McpServer::with_host(Arc::clone(&host), false);
+    let mut peer = McpServer::with_host(Arc::new(HostServices::with_data_root(tmp.clone())), false);
+    let regular = include_bytes!("../../../../../web/public/fonts/LiberationSerif-Regular.ttf");
+    let italic = include_bytes!("../../../../../web/public/fonts/LiberationSerif-Italic.ttf");
+    let bold = include_bytes!("../../../../../web/public/fonts/LiberationSerif-Bold.ttf");
+    let names = ["Book.ttf", "Italics.ttf"];
+    let zip = crate::assets::tests::build_stored_zip(&[(names[0], regular), (names[1], italic)]);
+    owner
+        .dispatch_tool(
+            "register_font",
+            &json!({
+                "filename":"faces.zip", "base64_data":encode_base64(&zip)
+            }),
+            None,
+        )
+        .unwrap();
+    owner
+        .dispatch_tool(
+            "import_source",
+            &json!({
+                "filename":"book.md", "base64_data":encode_base64(b"# First\n\nWords")
+            }),
+            None,
+        )
+        .unwrap();
+    let old = observed_revision(&mut owner);
+    peer.dispatch_tool(
+        "register_font",
+        &json!({
+            "filename":names[1], "base64_data":encode_base64(bold), "overwrite":true
+        }),
+        None,
+    )
+    .unwrap();
+    let fresh = observed_revision(&mut owner);
+    let version = owner.session.state_version();
+    let key = owner.session.archive_font_key();
+    let depth = (owner.session.undo_depth(), owner.session.redo_depth());
+    let disk = host.assets().list().font_digests;
+    let request = |targets: Value, revision: &str, expected: u64| json!({"filenames":targets, "expected_library_revision":revision, "expected_state_version":expected});
+    for targets in [
+        json!(names),
+        json!([names[1], names[0]]),
+        json!([names[0], "ITALICS.TTF"]),
+    ] {
+        assert_stale_asset(&mut owner, "remove_fonts", request(targets, &old, version));
+    }
+    for (input, code) in [
+        (json!({"filenames":names}), "invalid_input"),
+        (
+            json!({"filenames":names, "expected_library_revision":null}),
+            "invalid_input",
+        ),
+        (request(json!([]), &fresh, version), "invalid_input"),
+        (
+            request(json!([names[0], names[0]]), &fresh, version),
+            "invalid_input",
+        ),
+        (
+            request(json!([names[0], "../elsewhere.ttf"]), &fresh, version),
+            "invalid_input",
+        ),
+        (
+            request(json!([names[0], "Missing.ttf"]), &fresh, version),
+            "asset_not_found",
+        ),
+        (request(json!(names), &fresh, version + 1), "stale_preview"),
+    ] {
+        let err = owner
+            .dispatch_tool("remove_fonts", &input, None)
+            .unwrap_err();
+        assert_eq!(err.structured.code, code, "{input}");
+    }
+    assert_eq!(observed_revision(&mut owner), fresh);
+    assert_eq!(host.assets().list().font_digests, disk);
+    assert_eq!(owner.session.state_version(), version);
+    assert_eq!(owner.session.archive_font_key(), key);
+    assert_eq!(key.len(), 2);
+    let args = request(json!(names), &fresh, version);
+    let before = host.assets().font_revision();
+    let result = owner.dispatch_tool("remove_fonts", &args, None).unwrap();
+    assert_eq!(result["removed"], true);
+    assert_eq!(result["project_changed"], false);
+    assert_eq!(result["state_version"], owner.session.state_version());
+    assert_eq!(host.assets().font_revision(), before + 1);
+    assert!(host.assets().list().fonts.is_empty());
+    assert_eq!(owner.session.archive_font_key(), key);
+    assert_eq!(
+        (owner.session.undo_depth(), owner.session.redo_depth()),
+        depth
+    );
+    assert_stale_asset(&mut owner, "remove_fonts", args);
     let _ = fs::remove_dir_all(tmp);
 }

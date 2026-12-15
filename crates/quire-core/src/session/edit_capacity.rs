@@ -423,6 +423,22 @@ fn font_uploads_check_the_whole_candidate_without_changing_the_book_or_history()
         .check_font_library_change(&["z.ttf".into()], [], &[font_bytes_digest(&regular)], &[])
         .unwrap_err();
     assert_eq!(err.reason(), Some(ErrorReason::ArchiveSizeLimit));
+    let names = ["z.ttf".to_string()];
+    let files = [
+        ("z.ttf".into(), regular.clone()),
+        ("zz-long.ttf".into(), regular.clone()),
+    ];
+    for disk in [None, Some(files.as_slice())] {
+        let error = s
+            .prepare_font_removal(&names, Some(version), disk)
+            .err()
+            .unwrap();
+        assert_eq!(error.reason(), Some(ErrorReason::ArchiveSizeLimit));
+        assert!(s.archive_fonts.is_empty());
+        assert_eq!(s.user_fonts.len(), 2);
+        assert_eq!(s.archive_font_key(), key);
+        assert_eq!(s.state_version(), version);
+    }
     s.check_font_upload_capacity(&[], [second]).unwrap();
     let err = s
         .check_font_library_change(&[], [second], &[], std::slice::from_ref(&digest))
@@ -858,5 +874,107 @@ fn replacement_diagnostics_keep_staged_order_and_measure_fresh_bytes_in_the_prin
                 serde_json::to_vec(&direct).unwrap()
             );
         }
+    }
+}
+
+#[test]
+fn removing_a_library_face_preserves_live_and_historical_typography_until_project_replacement() {
+    let project = illustrated_project();
+    let bytes = alternate_font_bytes();
+    let name = "Legacy.ttf";
+    let digest = font_bytes_digest(&bytes);
+    let family = "Xiberation Serif";
+    let choose = |session: &mut QuireSession, family: &str| {
+        session
+            .set_typography(
+                1,
+                TypographyPatch {
+                    font_family: Some(family.to_owned()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+    };
+    for position in ["live", "undo", "redo", "unused"] {
+        let mut s = session(&project);
+        assert!(s.add_user_font_bytes(name, bytes.clone()) > 0);
+        if position != "unused" {
+            choose(&mut s, family);
+        }
+        match position {
+            "undo" => choose(&mut s, "Other"),
+            "redo" => {
+                s.undo().unwrap();
+            }
+            _ => {}
+        }
+        let version = s.state_version();
+        let key = s.archive_font_key();
+        let depth = (s.undo_depth(), s.redo_depth());
+        let removal = s
+            .prepare_font_removal(&[name.into()], Some(version), None)
+            .unwrap();
+        assert_eq!(s.state_version(), version);
+        assert!(s.archive_fonts.is_empty());
+        assert_eq!(s.archive_font_key(), key);
+        s.apply_font_removal(removal);
+        assert!(s.user_fonts.is_empty());
+        assert_eq!(s.archive_font_key(), key);
+        assert_eq!((s.undo_depth(), s.redo_depth()), depth);
+        assert_eq!(s.archive_fonts.is_empty(), position == "unused");
+        match position {
+            "live" => {
+                choose(&mut s, "Other");
+                assert!(s.archive_font_key().is_empty());
+                s.undo().unwrap();
+            }
+            "undo" => {
+                s.undo().unwrap();
+            }
+            "redo" => {
+                s.redo().unwrap();
+            }
+            _ => continue,
+        }
+        let expected = vec![(name.to_string(), digest.clone())];
+        assert_eq!(s.archive_font_key(), expected);
+        let archive = s.export_project_archive().unwrap();
+        let mut fresh = QuireSession::new();
+        fresh.load_project_archive(&archive).unwrap();
+        assert_eq!(fresh.archive_font_key(), expected);
+        s.replace_project(project.clone(), AssetStore::default());
+        assert!(s.font_families().is_empty());
+    }
+}
+
+#[test]
+fn repeated_font_replacements_keep_only_distinct_uncovered_book_faces() {
+    let mut s = session(&illustrated_project());
+    s.set_typography(
+        1,
+        TypographyPatch {
+            font_family: Some("Xiberation Serif".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let bytes = alternate_font_bytes();
+    for (index, name) in ["A.ttf", "B.ttf", "A.ttf", "C.ttf"].iter().enumerate() {
+        let mut variant = bytes.clone();
+        variant.extend((index as u32 % 2).to_be_bytes());
+        let names = [name.to_string(), "Z.ttf".to_string()];
+        for alias in &names {
+            assert!(s.add_user_font_bytes(alias, variant.clone()) > 0);
+        }
+        let before = s.archive_font_key();
+        assert_eq!(
+            before,
+            vec![(name.to_string(), font_bytes_digest(&variant))]
+        );
+        let plan = s.prepare_font_removal(&names, None, None).unwrap();
+        assert_eq!(s.archive_font_key(), before);
+        s.apply_font_removal(plan);
+        assert_eq!(s.archive_font_key(), before);
+        assert_eq!(s.archive_fonts.len(), 1);
     }
 }

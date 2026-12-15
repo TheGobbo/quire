@@ -169,6 +169,39 @@ impl AssetLibrary {
         })
     }
 
+    /// Guard the complete set against the original listing while holding the
+    /// publication lock. Prepare every backup before deleting the first file.
+    pub fn remove_fonts(
+        &self,
+        session: &mut QuireSession,
+        names: &[String],
+        expected_revision: &str,
+        expected_state_version: Option<u64>,
+    ) -> Result<u64, HostOpError> {
+        let (mut st, _lock) = self.locked_state()?;
+        st.check_fonts(Some(expected_revision), names.iter().map(String::as_str))?;
+        let mut files = read_user_font_files(&self.root)?;
+        let removal = session
+            .prepare_font_removal(names, expected_state_version, Some(&files))
+            .map_err(HostOpError::from_session)?;
+        let dir = self.root.join("fonts");
+        let mut deletes = Vec::with_capacity(names.len());
+        for name in names {
+            let path = dir.join(name);
+            let backup = PendingFile::copy(&path, &path)?;
+            deletes.push((path, backup));
+        }
+        let mut next = st.clone();
+        next.fonts.record(names.iter().map(String::as_str));
+        self.publish(&mut st, next, |_| {
+            publish_font_files(Vec::new(), deletes, || Ok(()))
+        })?;
+        files.retain(|(name, _)| !removal.contains(name));
+        session.apply_font_removal(removal);
+        self.replace_session_fonts(session, files, st.quarantine().quarantined_digests());
+        Ok(st.fonts.rev)
+    }
+
     #[cfg(test)]
     pub fn install_font_bytes(
         &self,
@@ -195,10 +228,6 @@ fn publish_fonts(
     mut stage: impl FnMut(&Path, &[u8]) -> Result<PendingFile, HostOpError>,
     finish: impl FnOnce() -> Result<(), HostOpError>,
 ) -> Result<(), PublishFailure> {
-    enum Undo {
-        Remove(PathBuf),
-        Restore(PendingFile),
-    }
     fs::create_dir_all(dir).map_err(|e| HostOpError::io(format!("create fonts dir: {e}")))?;
     let mut writes = Vec::with_capacity(prepared.len());
     let mut superseded = Vec::new();
@@ -223,15 +252,27 @@ fn publish_fonts(
         };
         writes.push((pending, undo));
     }
-    let mut applied = Vec::with_capacity(writes.len() + superseded.len());
+    publish_font_files(writes, superseded, finish)
+}
+
+enum Undo {
+    Remove(PathBuf),
+    Restore(PendingFile),
+}
+
+fn publish_font_files(
+    writes: Vec<(PendingFile, Undo)>,
+    deletes: Vec<(PathBuf, PendingFile)>,
+    finish: impl FnOnce() -> Result<(), HostOpError>,
+) -> Result<(), PublishFailure> {
+    let mut applied = Vec::with_capacity(writes.len() + deletes.len());
     let result = (|| {
         for (pending, undo) in writes {
             pending.commit()?;
             applied.push(undo);
         }
-        for (old, backup) in superseded {
-            fs::remove_file(&old)
-                .map_err(|e| HostOpError::io(format!("remove superseded font: {e}")))?;
+        for (old, backup) in deletes {
+            fs::remove_file(&old).map_err(|e| HostOpError::io(format!("remove font: {e}")))?;
             applied.push(Undo::Restore(backup));
         }
         finish()
@@ -255,4 +296,38 @@ fn publish_fonts(
             None => error.into(),
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_font_deletions_restore_every_prior_member_and_leave_no_backups() {
+        let root = std::env::temp_dir().join(format!("quire-removed-fonts-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let names = ["A.ttf", "B.ttf", "C.ttf"];
+        for fault in 0..=names.len() {
+            let mut deletes = Vec::new();
+            for (index, name) in names.iter().enumerate() {
+                let path = root.join(name);
+                fs::write(&path, name.as_bytes()).unwrap();
+                let backup = PendingFile::copy(&path, &path).unwrap();
+                // Removing a directory with remove_file fails even for privileged callers.
+                let target = if index == fault { root.clone() } else { path };
+                deletes.push((target, backup));
+            }
+            let result = publish_font_files(Vec::new(), deletes, || {
+                assert_eq!(fault, names.len());
+                Err(HostOpError::io("quarantine write failed"))
+            });
+            assert!(matches!(result, Err(PublishFailure::Unchanged(_))));
+            for name in names {
+                assert_eq!(fs::read(root.join(name)).unwrap(), name.as_bytes());
+            }
+            assert_eq!(fs::read_dir(&root).unwrap().count(), names.len());
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
 }

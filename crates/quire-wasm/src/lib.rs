@@ -324,6 +324,10 @@ pub fn font_quarantine_remove(state_json: &str, query: &str) -> String {
     .to_string()
 }
 
+/// Holds a checked, byte-free plan until IndexedDB commits or aborts.
+#[wasm_bindgen]
+pub struct WasmFontRemoval(quire_core::session::FontRemoval);
+
 /// Stateful browser-side handle binding `QuireSession` directly for the WASM worker.
 #[wasm_bindgen]
 pub struct WasmQuireSession {
@@ -439,6 +443,25 @@ impl WasmQuireSession {
         let conflicts =
             self.check_font_upload(&names, &upload_names, overwrite, &[(name, bytes)])?;
         Ok(conflicts[0].map(String::from))
+    }
+
+    pub fn prepare_font_removal(
+        &mut self,
+        names: Vec<String>,
+        expected_state_version: Option<u64>,
+    ) -> Result<WasmFontRemoval, JsValue> {
+        self.inner
+            .prepare_font_removal(&names, expected_state_version, None)
+            .map(WasmFontRemoval)
+            .map_err(session_err)
+    }
+
+    pub fn apply_font_removal(&mut self, removal: WasmFontRemoval) {
+        self.inner.apply_font_removal(removal.0);
+    }
+
+    pub fn font_quarantine_removal(&self, query: &str, candidates: Vec<String>) -> Vec<String> {
+        library_rules::font_quarantine_removal(query, candidates)
     }
 
     pub fn check_font_removal_capacity(

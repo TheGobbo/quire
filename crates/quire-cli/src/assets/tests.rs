@@ -1688,3 +1688,38 @@ fn an_incomplete_font_rollback_keeps_peer_tokens_invalid() {
     );
     let _ = fs::remove_dir_all(root);
 }
+
+#[test]
+fn only_a_quarantined_digest_can_purge_an_embedded_face() {
+    let root =
+        std::env::temp_dir().join(format!("quire-archive-quarantine-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let lib = AssetLibrary::with_system_fonts(root.clone(), Arc::new(FontRegistry::new()));
+    let mut session = session_with_project();
+    let name = "Book.ttf";
+    let regular = BUNDLED_LIBERATION_SERIF[0];
+    let digest = quire_core::typeset::font_bytes_digest(regular);
+    lib.install_font_bytes(&mut session, name, regular.to_vec(), false)
+        .unwrap();
+    let archive = session.export_project_archive().unwrap();
+    session.load_project_archive(&archive).unwrap();
+    let key = vec![(name.to_string(), digest.clone())];
+    let remove = |session: &mut QuireSession, query: &str| {
+        lib.remove_asset(session, &mut HashSet::new(), "fonts", query, None)
+            .unwrap()
+            .0
+    };
+    assert!(!remove(&mut session, &digest));
+    assert!(remove(&mut session, name));
+    assert_eq!(session.archive_font_key(), key);
+    let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = lib.begin_compile_guard(&session, Some(1), &[]);
+        panic!("font crash");
+    }));
+    assert!(panic.is_err());
+    assert_eq!(lib.list().quarantined_fonts[0].digest, digest);
+    assert!(remove(&mut session, &digest));
+    assert!(session.archive_font_key().is_empty());
+    assert!(lib.list().quarantined_fonts.is_empty());
+    let _ = fs::remove_dir_all(root);
+}

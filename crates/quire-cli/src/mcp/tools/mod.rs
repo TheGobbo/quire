@@ -74,6 +74,7 @@ impl McpServer {
             "list_local_assets" => self.tool_list_local_assets(args, http_ctx),
             "register_font" => self.tool_register_font(args, http_ctx),
             "register_local_asset" => self.tool_register_local_asset(args, http_ctx),
+            "remove_fonts" => self.tool_remove_fonts(args),
             "remove_local_asset" => self.tool_remove_local_asset(args),
             "reenable_font" => self.tool_reenable_font(args),
             "get_traces" => self.tool_get_traces(args),
