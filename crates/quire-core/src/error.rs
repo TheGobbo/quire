@@ -444,7 +444,7 @@ pub enum SessionError {
         reason: ErrorReason,
         message: String,
     },
-    #[error("{0}")]
+    #[error("could not parse inline markup")]
     InvalidMarkup(#[from] crate::edit::MarkupParseError),
     #[error(
         "plain text edits cannot contain line breaks; use format 'markup' with '<br/>' for an explicit line break"

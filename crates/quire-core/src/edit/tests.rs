@@ -2901,7 +2901,18 @@ fn markup_parse_errors_produce_typed_details_across_all_variants() {
             .expect_err(&format!("expected typed parse error for {input:?}"));
         let detail = err.to_detail();
         assert_eq!(&detail, expected_detail, "input={input:?}");
-        let structured = SessionError::InvalidMarkup(err).to_structured();
+        let explanation = err.to_string();
+        let session = SessionError::from(err);
+        let source = std::error::Error::source(&session).unwrap();
+        assert!(source.is::<MarkupParseError>());
+        let structured = session.to_structured();
+        assert_eq!(structured.causes, [explanation.as_str()]);
+        assert_eq!(
+            structured.message.matches(&explanation).count(),
+            1,
+            "{}",
+            structured.message
+        );
         assert_eq!(structured.code, ErrorCode::InvalidInput);
         assert_eq!(structured.reason, Some(ErrorReason::InvalidInlineMarkup));
         assert_eq!(structured.markup.as_ref(), Some(expected_detail));
