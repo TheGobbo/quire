@@ -110,13 +110,17 @@ describe('QuarantinedFontBanner', () => {
       ['fr', frMessages as LocaleMessages],
       ['de', deMessages as LocaleMessages],
     ];
+    const bodies = new Set<string>();
+    const filename = 'Café & Serif.ttf';
     for (const [locale, messages] of catalogs) {
       const { t } = createTranslator(locale, messages);
       const title = t('fontQuarantine.removeTitle');
-      const body = t('fontQuarantine.removeBody', { name: 'Crashy.ttf' });
+      const body = t('fontQuarantine.removeBody', { name: filename });
       expect(title).not.toContain('fontQuarantine.');
-      expect(body).toContain('Crashy.ttf');
+      expect(body.split(filename)).toHaveLength(2);
+      bodies.add(body);
       expect(`${title}${body}`).not.toContain('—');
     }
+    expect(bodies.size).toBe(catalogs.length);
   });
 });

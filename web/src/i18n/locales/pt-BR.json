@@ -1366,7 +1366,7 @@
   "fontQuarantine.badge": "Desativada",
   "fontQuarantine.dialogHint": "O motor travou ao diagramar com estas fontes, então o Quire as ignora.",
   "fontQuarantine.removeTitle": "Remover fonte desativada?",
-  "fontQuarantine.removeBody": "\"{name}\" é apagada da sua biblioteca de fontes e do livro aberto.",
+  "fontQuarantine.removeBody": "Remover todas as cópias desta versão de \"{name}\" da sua biblioteca de fontes e do livro aberto?",
   "diagnostics.toastDetails": "Detalhes",
   "status.noProject": "Nenhum livro carregado",
   "status.preview": "Estimativa",

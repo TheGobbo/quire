@@ -1366,7 +1366,7 @@
   "fontQuarantine.badge": "Désactivée",
   "fontQuarantine.dialogHint": "Le moteur a planté pendant la composition avec ces polices, Quire les ignore donc.",
   "fontQuarantine.removeTitle": "Retirer la police désactivée ?",
-  "fontQuarantine.removeBody": "« {name} » est supprimée de votre bibliothèque de polices et du livre ouvert.",
+  "fontQuarantine.removeBody": "Supprimer toutes les copies de cette version de « {name} » de votre bibliothèque de polices et du livre ouvert ?",
   "diagnostics.toastDetails": "Détails",
   "status.noProject": "Aucun livre chargé",
   "status.preview": "Estimation",

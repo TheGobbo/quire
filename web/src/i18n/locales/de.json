@@ -1366,7 +1366,7 @@
   "fontQuarantine.badge": "Deaktiviert",
   "fontQuarantine.dialogHint": "Die Engine ist beim Setzen mit diesen Schriften abgestürzt, daher überspringt Quire sie.",
   "fontQuarantine.removeTitle": "Deaktivierte Schrift entfernen?",
-  "fontQuarantine.removeBody": "„{name}“ wird aus deiner Schriftbibliothek und aus dem geöffneten Buch gelöscht.",
+  "fontQuarantine.removeBody": "Alle Kopien dieser Version von „{name}“ aus deiner Schriftbibliothek und dem geöffneten Buch entfernen?",
   "diagnostics.toastDetails": "Details",
   "status.noProject": "Kein Buch geladen",
   "status.preview": "Schätzung",
