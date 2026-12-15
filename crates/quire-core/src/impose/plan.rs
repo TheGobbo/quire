@@ -1,7 +1,8 @@
 use crate::diagnostics::{PageRangeErrorKind, StructuredWarning};
 use crate::model::{
     BlankPlacement, DuplexMode, ImpositionSpec, MAX_FLYLEAVES, MAX_PAGE_RANGE_PAGES,
-    MAX_SHEETS_PER_SIGNATURE, PhysicalBook, SignaturePlan, parse_page_range_segments,
+    MAX_SHEETS_PER_SIGNATURE, PhysicalBook, RangeLimit, SignaturePlan, expand_page_range,
+    parse_page_range_segments,
 };
 
 impl ImpositionSpec {
@@ -33,32 +34,22 @@ pub(crate) fn parse_page_range_structured(
     let segments = parse_page_range_segments(raw).map_err(|msg| {
         StructuredWarning::page_range_invalid(PageRangeErrorKind::Invalid, None, msg)
     })?;
-    let mut out = Vec::new();
-    for seg in segments {
-        let start = seg.start;
-        let end = seg.end.unwrap_or(total_pages);
-        if start > total_pages || end > total_pages {
-            return Err(Box::new(StructuredWarning::page_range_invalid(
+    expand_page_range(&segments, total_pages, MAX_PAGE_RANGE_PAGES).map_err(|bound| {
+        Box::new(match bound {
+            RangeLimit::Document(total) => StructuredWarning::page_range_invalid(
                 PageRangeErrorKind::OutOfBounds,
-                Some(total_pages),
+                Some(total),
                 format!(
-                    "page_range '{raw}' references page(s) past the document's {total_pages} page(s)"
+                    "page_range '{raw}' references page(s) past the document's {total} page(s)"
                 ),
-            )));
-        }
-        let span = end.saturating_sub(start).saturating_add(1);
-        if out.len().saturating_add(span) > MAX_PAGE_RANGE_PAGES {
-            return Err(Box::new(StructuredWarning::page_range_invalid(
+            ),
+            RangeLimit::Selection(limit) => StructuredWarning::page_range_invalid(
                 PageRangeErrorKind::TooManyPages,
-                Some(MAX_PAGE_RANGE_PAGES),
-                format!("page_range selects more than {MAX_PAGE_RANGE_PAGES} pages"),
-            )));
-        }
-        for p in start..=end {
-            out.push(p - 1);
-        }
-    }
-    Ok(out)
+                Some(limit),
+                format!("page_range selects more than {limit} pages"),
+            ),
+        })
+    })
 }
 
 impl DuplexMode {

@@ -3,6 +3,7 @@ pub mod imposition;
 pub mod layout;
 mod lenient;
 pub mod lines;
+mod page_range;
 pub mod work;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -43,6 +44,7 @@ pub use lines::{
     normalize_preformatted, plain_lines, preformatted_inlines, preformatted_plain_text,
     split_inline_lines, trim_blank_edge_lines,
 };
+pub(crate) use page_range::{RangeLimit, expand_page_range};
 pub use work::{
     Asset, AssetId, AssetStore, Block, Caption, ChapterLabelWord, Inline, LiteraryNode,
     MAX_TREE_DEPTH, NodeId, NodeKind, OrderedListStyle, PlainInlineSpan, PlainSpanKind,

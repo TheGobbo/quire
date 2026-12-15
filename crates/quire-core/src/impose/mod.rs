@@ -57,6 +57,71 @@ mod tests {
     use std::collections::BTreeSet;
 
     #[test]
+    fn page_ranges_preserve_order_and_repeated_occurrences() {
+        for total in 1..=6 {
+            let mut entries = Vec::new();
+            for start in 1..=total {
+                entries.push((start.to_string(), vec![start - 1]));
+                for end in start..=total {
+                    let expected: Vec<_> = (1..=total)
+                        .enumerate()
+                        .filter(|(_, p)| (start..=end).contains(p))
+                        .map(|(idx, _)| idx)
+                        .collect();
+                    if end == total {
+                        entries.push((format!("{start} -"), expected.clone()));
+                    }
+                    entries.push((format!("{start} - {end}"), expected));
+                }
+            }
+            for (first, a) in &entries {
+                for (second, b) in &entries {
+                    let range = format!(" {first} , {second} ");
+                    let selected = parse_page_range(&range, total).unwrap();
+                    assert!(selected.iter().eq(a.iter().chain(b)), "{range} of {total}");
+                }
+            }
+        }
+        let last = usize::MAX;
+        let range = format!("{}-, {last}", last - 1);
+        assert_eq!(
+            parse_page_range(&range, last).unwrap(),
+            [last - 2, last - 1, last - 1]
+        );
+    }
+
+    #[test]
+    fn page_range_errors_report_the_first_exceeded_bound_after_syntax_validation() {
+        use crate::diagnostics::{
+            PageRangeErrorKind::{Invalid, OutOfBounds, TooManyPages},
+            WarningDetail,
+        };
+        let cap = MAX_PAGE_RANGE_PAGES;
+        assert_eq!(parse_page_range("1-", cap).unwrap().len(), cap);
+        for (raw, total, expected, bound) in [
+            ("1-", 0, OutOfBounds, Some(0)),
+            ("3-", 2, OutOfBounds, Some(2)),
+            ("2,1-4", 3, OutOfBounds, Some(3)),
+            ("1-,1", cap, TooManyPages, Some(cap)),
+            ("1-", usize::MAX, TooManyPages, Some(cap)),
+            ("1-,1-0", cap + 1, Invalid, None),
+            ("3-,0", 2, Invalid, None),
+            (&format!("1-{}", cap + 1), cap, OutOfBounds, Some(cap)),
+            (&format!("1-,{}", cap + 2), cap + 1, TooManyPages, Some(cap)),
+        ] {
+            let err = parse_page_range_structured(raw, total).unwrap_err();
+            assert!(
+                matches!(
+                    err.detail,
+                    Some(WarningDetail::PageRangeInvalid { reason, limit })
+                        if reason == expected && limit == bound
+                ),
+                "{raw} of {total}"
+            );
+        }
+    }
+
+    #[test]
     fn signature_balancing_avoids_one_sheet_stubs() {
         let p = plan_signatures(50, 4, true);
         assert_eq!(p.total_sheets, 13);
