@@ -276,7 +276,7 @@ pub struct McpServer {
     cached_source_pdf_token: Option<(usize, String)>,
     /// Whether this session has attached the lazy CJK system font tier.
     cjk_fonts_loaded: bool,
-    /// Last `session.state_version()` confirmed not to require lazy CJK system fonts.
+    /// Last revision whose text and script settings require no lazy CJK system fonts.
     cjk_checked_state_version: Option<u64>,
 }
 
@@ -362,16 +362,14 @@ impl McpServer {
         }
 
         let state_ver = self.session.state_version();
-        if self.cjk_checked_state_version == Some(state_ver) {
-            return false;
-        }
-
         let needs_unloaded_project_font = project.referenced_font_families().iter().any(|fam| {
             !loaded_families
                 .iter()
                 .any(|loaded| loaded.eq_ignore_ascii_case(fam))
         });
-        let needs_cjk = needs_unloaded_project_font || project_needs_cjk_fonts(project);
+        let needs_cjk = needs_unloaded_project_font
+            || (self.cjk_checked_state_version != Some(state_ver)
+                && project_needs_cjk_fonts(project));
         self.cjk_checked_state_version = Some(state_ver);
         if needs_cjk {
             let added = self.host.assets().load_cjk_fonts_into(&mut self.session);
@@ -379,6 +377,15 @@ impl McpServer {
             return added > 0;
         }
         false
+    }
+
+    /// History restores text already checked at open or commit. Font reloads leave
+    /// text intact. Both can make a previously selected family unavailable.
+    fn recheck_project_font_families(&mut self) {
+        if !self.cjk_fonts_loaded {
+            self.cjk_checked_state_version = Some(self.session.state_version());
+            self.ensure_cjk_fonts_if_needed(&[], false);
+        }
     }
 
     /// Rebuilds the session cleanly after a caught stdio tool panic so torn project state is
@@ -401,10 +408,11 @@ impl McpServer {
                 assets.reload_fonts_into_with_cjk(&mut self.session, self.cjk_fonts_loaded)
             {
                 self.synced_font_rev = rev;
-                self.cjk_checked_state_version = None;
+                self.recheck_project_font_families();
             }
             book_changed = fonts != self.session.archive_font_key();
         }
+        let assets = self.host.assets();
         let latest_craft_rev = assets.craft_revision();
         if self.synced_craft_rev != latest_craft_rev {
             let (rev, changed) = assets.sync_craft_assets_into(
@@ -824,17 +832,25 @@ mod cjk_lazy_load_tests {
             "Noto Serif CJK JP"
         ));
 
-        let _preview = call_ok(
-            &mut server1,
-            "set_typography",
-            json!({
-                "dry_run": true,
-                "patch": {
-                    "include_end_page": true,
-                    "end_page_title": "終章"
-                }
-            }),
-        );
+        let version = server1.session.state_version();
+        let mut args = json!({
+            "dry_run": true,
+            "patch": {
+                "include_end_page": true,
+                "end_page_title": "終章"
+            }
+        });
+        for stale in [0, version + 1] {
+            args["expected_state_version"] = json!(stale);
+            let err = server1
+                .dispatch_tool("set_typography", &args, None)
+                .unwrap_err();
+            assert_eq!(err.structured.code, "stale_preview");
+            assert!(!server1.cjk_fonts_loaded);
+        }
+        args["expected_state_version"] = json!(version);
+        let preview = call_ok(&mut server1, "set_typography", args);
+        assert_eq!(preview["state_version"], server1.session.state_version());
         assert!(
             server1.cjk_fonts_loaded,
             "dry_run with CJK text must attach CJK fonts before compiling"
@@ -1057,7 +1073,89 @@ mod cjk_lazy_load_tests {
     }
 
     #[test]
-    fn font_removal_and_sync_library_reset_cjk_checked_state_version() {
+    fn the_first_preview_keeps_the_revision_returned_by_a_script_change() {
+        let (root, host) = temp_host_with_cjk_tier("edited", "Noto Serif CJK JP");
+        let book =
+            json!({ "filename": "book.md", "base64_data": b64(b"# Dawn\n\nFirst paragraph.\n") });
+        for (tool, mut args) in [
+            (
+                "edit_block",
+                json!({ "node_id": 1, "block_index": 0, "new_text": "雪の朝" }),
+            ),
+            (
+                "replace_text",
+                json!({ "find": "First", "replace": "雪", "dry_run": false }),
+            ),
+            (
+                "set_typography",
+                json!({ "patch": { "author_line": "雪" } }),
+            ),
+            (
+                "set_explicit_splits",
+                json!({ "splits": [{ "title": "雪", "node_ids": [1] }] }),
+            ),
+            ("update_node", json!({ "node_id": 1, "title": "雪" })),
+        ] {
+            let mut server = McpServer::with_host(Arc::clone(&host), false);
+            let opened = call_ok(&mut server, "import_source", book.clone());
+            if tool != "update_node" {
+                args["expected_state_version"] = json!(0);
+                let err = server.dispatch_tool(tool, &args, None).unwrap_err();
+                assert_eq!(err.structured.code, "stale_preview", "{tool}");
+                assert!(!server.cjk_fonts_loaded);
+                args["expected_state_version"] = opened["state_version"].clone();
+            }
+            let result = call_ok(&mut server, tool, args);
+            let version = server.session.state_version();
+            assert!(server.cjk_fonts_loaded, "{tool}");
+            if matches!(tool, "edit_block" | "replace_text" | "set_typography") {
+                assert_eq!(result["state_version"], version, "{tool}");
+            }
+            call_ok(&mut server, "preview_chapter", json!({ "node_id": 1 }));
+            assert_eq!(server.session.state_version(), version, "{tool}");
+            call_ok(
+                &mut server,
+                "undo",
+                json!({ "expected_state_version": version }),
+            );
+            call_ok(&mut server, "redo", json!({}));
+            assert!(!server.ensure_cjk_fonts_if_needed(&[], false));
+        }
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn unapplied_script_changes_do_not_attach_fonts_or_advance_history() {
+        let (root, host) = temp_host_with_cjk_tier("rejected", "Noto Serif CJK JP");
+        let mut server = McpServer::with_host(host, false);
+        let initial = call_ok(
+            &mut server,
+            "import_source",
+            json!({ "filename": "book.md", "base64_data": b64(b"# Dawn\n\nFirst paragraph.\n") }),
+        );
+        for (find, dry_run) in [("First", true), ("absent", false)] {
+            call_ok(
+                &mut server,
+                "replace_text",
+                json!({ "find": find, "replace": "雪", "dry_run": dry_run }),
+            );
+        }
+        let invalid = json!({ "patch": { "author_line": "雪", "font_size_pt": -1.0 } });
+        assert!(
+            server
+                .dispatch_tool("set_typography", &invalid, None)
+                .is_err()
+        );
+        assert!(!server.cjk_fonts_loaded);
+        assert_eq!(
+            call_ok(&mut server, "inspect_structure", json!({})),
+            initial
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn font_removal_and_sync_resolve_missing_families_before_the_next_preview() {
         // Use a non-CJK-hinted family name so the initial check passes while the user font is
         // present, then triggers the lazy CJK tier only once that user font is removed.
         let family = "Studio Custom Tier";
@@ -1074,9 +1172,11 @@ mod cjk_lazy_load_tests {
             }),
         );
         server_b.sync_library();
+        let mut history = McpServer::with_host(Arc::clone(&host), false);
+        let mut reinstalled = McpServer::with_host(Arc::clone(&host), false);
 
         let english_md = b"# Chapter One\n\nPlain English text.\n";
-        for s in [&mut server_a, &mut server_b] {
+        for s in [&mut server_a, &mut server_b, &mut history, &mut reinstalled] {
             call_ok(
                 s,
                 "import_source",
@@ -1091,22 +1191,43 @@ mod cjk_lazy_load_tests {
             assert!(s.cjk_checked_state_version.is_some());
         }
 
-        // Removing the font on session A must reset its cached state version so re-checking at
-        // the unchanged project state_version now discovers the missing family and loads CJK tier.
+        call_ok(&mut history, "undo", json!({}));
+
         call_ok(
             &mut server_a,
             "remove_local_asset",
             json!({ "category": "fonts", "asset_id": "StudioCustomTier.ttf" }),
         );
-        assert_eq!(server_a.cjk_checked_state_version, None);
-        assert!(server_a.ensure_cjk_fonts_if_needed(&[], false));
-        assert!(server_a.cjk_fonts_loaded);
-
-        // Syncing sibling session B must also reset its cached state version after font reload.
         server_b.sync_library();
-        assert_eq!(server_b.cjk_checked_state_version, None);
-        assert!(server_b.ensure_cjk_fonts_if_needed(&[], false));
-        assert!(server_b.cjk_fonts_loaded);
+        assert_eq!(
+            server_b.library_updates.revision,
+            server_b.session.state_version()
+        );
+        for server in [&mut server_a, &mut server_b] {
+            assert!(server.cjk_fonts_loaded);
+            let revision = server.session.state_version();
+            call_ok(server, "preview_chapter", json!({ "node_id": 1 }));
+            assert_eq!(server.session.state_version(), revision);
+        }
+
+        // Restoring an earlier font selection must also check current availability.
+        history.sync_library();
+        assert!(!history.cjk_fonts_loaded);
+        call_ok(&mut history, "redo", json!({}));
+        assert!(history.cjk_fonts_loaded);
+
+        // A sibling observing both updates at once sees the reinstalled family.
+        call_ok(
+            &mut server_a,
+            "register_font",
+            json!({
+                "filename": "StudioCustomTier.ttf",
+                "base64_data": b64(&renamed_font_bytes(family))
+            }),
+        );
+        reinstalled.sync_library();
+        assert!(!reinstalled.cjk_fonts_loaded);
+        assert!(!reinstalled.ensure_cjk_fonts_if_needed(&[], false));
 
         let _ = fs::remove_dir_all(&root);
     }

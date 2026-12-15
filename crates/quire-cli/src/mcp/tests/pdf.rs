@@ -129,6 +129,16 @@ fn mcp_import_pdf_guards_epub_tools_imposes_and_persists_to_bookshelf() {
         quire_core::error::ErrorCode::UnsupportedForPdf.as_str()
     );
 
+    let guarded_preview = json!({
+        "patch": { "end_page_title": "終章" },
+        "dry_run": true,
+        "expected_state_version": 999
+    });
+    let no_book = srv
+        .dispatch_tool("set_typography", &guarded_preview, None)
+        .expect_err("a revision cannot make an empty session editable");
+    assert_eq!(no_book.structured.code, "no_project");
+
     // Real PDF imports with source_kind = "pdf".
     let report = srv
         .dispatch_tool(
@@ -168,6 +178,10 @@ fn mcp_import_pdf_guards_epub_tools_imposes_and_persists_to_bookshelf() {
         typo_dry_err.structured.code,
         quire_core::error::ErrorCode::UnsupportedForPdf.as_str()
     );
+    let guarded_err = srv
+        .dispatch_tool("set_typography", &guarded_preview, None)
+        .expect_err("a revision cannot make a PDF editable");
+    assert_eq!(guarded_err.structured.code, typo_dry_err.structured.code);
     let batch_err = srv
         .dispatch_tool("stage_asset_batch", &json!({ "files": [] }), None)
         .expect_err("stage_asset_batch must fail on PDF");
