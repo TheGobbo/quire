@@ -600,3 +600,33 @@ test('phone warning links step across list pages and return to the last viewed w
   await expect(viewed).toBeFocused();
   await viewed.click({ trial: true });
 });
+
+test('repaired PDF pages link to the source and only affect downloads that include them', async ({ page }) => {
+  const id = (name: string) => page.getByTestId(name);
+  const title = 'Repaired proofs';
+  const pdf = buildSamplePdf({ title, pages: 32, damagedContentPages: [18] });
+  await page.goto('/studio');
+  await importPdfFromWelcome(page, 'damaged.pdf', pdf, title);
+  await expect(id('imposed-sheet-stage')).toBeVisible();
+  await id('status-open-signatures-map').click();
+  const [clean] = await Promise.all([page.waitForEvent('download'), id('sig-dialog-download-1').click()]);
+  expect((await readDownloadBuffer(clean)).subarray(0, 5).toString()).toBe('%PDF-');
+  await id('sig-dialog-download-2').click();
+  const warning = 'Source PDF page 18 has missing or invalid content';
+  await expect(id('export-preflight-dialog')).toContainText(warning);
+  await id('preflight-inspect').click();
+  const panel = id('craft-inspector-body');
+  await expect(panel).toContainText(warning);
+  await panel.getByTestId('inspector-warning-page').click();
+  await expect(id('spread-page-18')).toBeVisible();
+  await id('btn-open-test-print').click();
+  await id('test-print-pick-p18').click();
+  for (const kind of ['single', 'sheet']) {
+    const [download] = await Promise.all([
+      page.waitForEvent('download'),
+      id(`btn-test-print-${kind}`).click(),
+    ]);
+    await expect(id('test-print-warnings')).toContainText(download.suggestedFilename());
+    await expect(id('test-print-warnings')).toContainText(warning);
+  }
+});
