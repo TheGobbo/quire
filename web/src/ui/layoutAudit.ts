@@ -358,6 +358,8 @@ export function findNonScrollableClipIndex(
   return -1;
 }
 
+const SUPPORTS_OPEN_POPOVER = typeof CSS !== 'undefined' && CSS.supports?.('selector(:popover-open)');
+
 /**
  * Walks ancestors that actually participate in CSS overflow clipping for `el`, stopping at
  * viewport-anchored `position: fixed` boundaries unless a further ancestor creates a fixed
@@ -368,7 +370,10 @@ function walkOverflowAncestors(
   visit: (node: Element, style: CSSStyleDeclaration) => void,
 ): void {
   let fixedPending = getComputedStyle(el).position === 'fixed';
-  for (let node = el.parentElement; node && node !== document.documentElement; node = node.parentElement) {
+  // A native top-layer popover still clips its own contents, but escapes all outer clips.
+  const popover = SUPPORTS_OPEN_POPOVER ? el.closest(':popover-open') : null;
+  const boundary = popover?.parentElement ?? document.documentElement;
+  for (let node = el.parentElement; node && node !== boundary; node = node.parentElement) {
     const style = getComputedStyle(node);
     if (fixedPending) {
       if (!isFixedContainingBlock(style)) continue;
