@@ -1,22 +1,14 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { MODAL_LAYER_QUERY } from './dialogFocus';
+import { placeTip, type TipAnchor } from './tipPlacement';
 import { FLOATING_MENU_SELECTORS } from './QOverlays';
 import { useTopLayer } from './topLayer';
 import styles from './overlays.module.css';
-
-interface TipAnchor {
-  text: string;
-  rect: DOMRect;
-  preferAbove: boolean;
-  fromTouch?: boolean;
-}
 
 const SHOW_DELAY_MS = 380;
 const LONG_PRESS_MS = 450;
 const TOUCH_MOVE_SLOP_PX = 10;
 const TOUCH_AUTO_DISMISS_MS = 2200;
-const EDGE_PAD = 8;
-const GAP = 7;
-const TOUCH_GAP = 16;
 /** Height kept clear below the pointer for a `data-q-tip-place="pointer"` tip: the cursor itself. */
 const POINTER_CLEARANCE = 20;
 
@@ -88,6 +80,47 @@ function findTipTarget(target: EventTarget | null): Element | null {
         ? target.parentElement
         : null;
   return el?.closest('[data-q-tip]') ?? null;
+}
+
+const TIP_SHELL = `${MODAL_LAYER_QUERY}, [data-q-sheet]`;
+
+/** Measure the active shell once when the tip opens, never while following the pointer. */
+function tipSpace(el: Element, rect: DOMRect) {
+  const shell = el.closest(TIP_SHELL);
+  const actions: DOMRect[] = [];
+  const previews: DOMRect[] = [];
+  const regions = shell?.querySelectorAll('[data-q-dialog-footer], [data-q-dialog-dismiss], [data-agent-watch]');
+  for (const region of regions ?? []) {
+    if (region.closest(TIP_SHELL) !== shell) continue;
+    const box = region.getBoundingClientRect();
+    if (!box.width || !box.height || getComputedStyle(region).visibility === 'hidden') continue;
+    if (region.hasAttribute('data-agent-watch')) {
+      if (!region.contains(el)) {
+        previews.push(box);
+      } else if (rect.width > 0) {
+        // Within a watched pane, protect neighboring controls and their adjacent readout.
+        // A pointer-following figure has no fixed row and keeps its pointer origin.
+        const parent = el.parentElement;
+        if (parent && parent !== region) {
+          const group = parent.getBoundingClientRect();
+          if (group.height > rect.height) previews.push(group);
+        }
+        for (const group of [el, parent]) {
+          if (!group || group === region) break;
+          for (const peer of [group.previousElementSibling, group.nextElementSibling]) {
+            if (peer) previews.push(peer.getBoundingClientRect());
+          }
+        }
+      }
+    } else {
+      actions.push(box);
+      // A footer can stack status above its buttons. Keep the target’s horizontal center.
+      if (region.hasAttribute('data-q-dialog-footer') && region.contains(el)) {
+        rect = new DOMRect(rect.left, box.top, rect.width, box.height);
+      }
+    }
+  }
+  return { rect, actions, previews };
 }
 
 /**
@@ -172,7 +205,7 @@ export function HoverTipLayer() {
           : box;
       followTarget = atPointer ? el : null;
       activeTarget = el;
-      setAnchor({ text, rect, preferAbove: fromTouch || shouldPreferAbove(el), fromTouch });
+      setAnchor({ text, ...tipSpace(el, rect), preferAbove: fromTouch || shouldPreferAbove(el), fromTouch });
       if (fromTouch) {
         suppressClickUntil = performance.now() + 800;
         if (autoDismissTimer !== null) window.clearTimeout(autoDismissTimer);
@@ -236,7 +269,10 @@ export function HoverTipLayer() {
       lastY = e.clientY;
       if (moved && followTarget !== null && findTipTarget(e.target) === followTarget) {
         const text = followTarget.getAttribute('data-q-tip')?.trim();
-        if (text) setAnchor({ text, rect: new DOMRect(lastX, lastY, 0, POINTER_CLEARANCE), preferAbove: false });
+        if (text) {
+          const rect = new DOMRect(lastX, lastY, 0, POINTER_CLEARANCE);
+          setAnchor((current) => current && { ...current, text, rect, preferAbove: false });
+        }
       }
       if (!moved || stillTarget === null) return;
       // The pointer moved over the element that onOver skipped because it arrived by layout.
@@ -387,22 +423,9 @@ export function HoverTipLayer() {
   useLayoutEffect(() => {
     const el = tipRef.current;
     if (!anchor || !el) return;
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
-    const w = el.offsetWidth;
-    const h = el.offsetHeight;
-    const { rect, preferAbove, fromTouch } = anchor;
-    const gap = fromTouch ? TOUCH_GAP : GAP;
-
-    const idealLeft = rect.left + rect.width / 2 - w / 2;
-    const left = Math.round(Math.max(EDGE_PAD, Math.min(vw - w - EDGE_PAD, idealLeft)));
-
-    const fitsAbove = rect.top - gap - h >= EDGE_PAD;
-    const fitsBelow = rect.bottom + gap + h + EDGE_PAD <= vh;
-    const placeAbove = preferAbove ? fitsAbove : !fitsBelow && fitsAbove;
-    const idealTop = placeAbove ? rect.top - gap - h : rect.bottom + gap;
-    const top = Math.round(Math.max(EDGE_PAD, Math.min(vh - h - EDGE_PAD, idealTop)));
-
+    const { left, top } = placeTip(
+      anchor, el.offsetWidth, el.offsetHeight, window.innerWidth, window.innerHeight,
+    );
     el.style.left = `${left}px`;
     el.style.top = `${top}px`;
     el.style.visibility = 'visible';
