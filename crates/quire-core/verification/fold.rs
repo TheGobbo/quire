@@ -7,6 +7,14 @@
 //! The included source defines both the executable arithmetic and all eight tables.
 //! Its contracts refer to the predicates below only during verification.
 
+use crate::duplex::sides::SheetCell;
+use crate::packing::signatures::selected_page;
+use cells::FoldCellTemplate;
+
+#[vstd::prelude::verus_verify]
+#[path = "assembly.rs"]
+pub(crate) mod assembly;
+
 #[vstd::prelude::verus_verify]
 pub(crate) mod cells {
     use crate::physical::folds_upright;
@@ -34,12 +42,17 @@ pub(crate) mod cells {
                 #[trigger] cs[i].half != #[trigger] cs[j].half || cs[i].offset != cs[j].offset
         }
 
-        pub open spec fn grid(cs: Seq<FoldCellTemplate>, cols: int, rows: int) -> bool {
-            &&& cs.len() == cols * rows
-            &&& forall|i: int| 0 <= i < cs.len() ==> {
-                &&& #[trigger] cs[i].col == i % cols
-                &&& cs[i].row == i / cols
+        pub open spec fn row_order(cs: Seq<FoldCellTemplate>, cols: int) -> bool {
+            forall|i: int| 0 <= i < cs.len() ==> {
+                let t = #[trigger] cs[i];
+                &&& t.col < cols
+                &&& t.row * cols + t.col == i
+                &&& t.row * cols + cols <= cs.len()
             }
+        }
+
+        pub open spec fn grid(cs: Seq<FoldCellTemplate>, cols: int, rows: int) -> bool {
+            cs.len() == cols * rows && row_order(cs, cols)
         }
 
         // The largest format has 32 cells including both sides. One more
@@ -94,7 +107,7 @@ pub(crate) mod cells {
             &&& from_edge == s * w + position
         }
 
-        proof fn each_cell_is_valid(
+        pub(super) proof fn each_cell_is_valid(
             cs: Seq<FoldCellTemplate>, n: usize, pps: usize, sheets: usize, i: int, s: usize,
         )
             requires
@@ -119,7 +132,7 @@ pub(crate) mod cells {
         {}
 
         #[verifier::nonlinear]
-        proof fn unique_page(n: usize, pps: usize, p: usize, q: usize, a: FoldCellTemplate, s: usize)
+        pub(super) proof fn unique_page(n: usize, pps: usize, p: usize, q: usize, a: FoldCellTemplate, s: usize)
             requires valid_address(a, n, pps, s), is_page(a, n, pps, s, p), is_page(a, n, pps, s, q),
             ensures p == q,
         {}

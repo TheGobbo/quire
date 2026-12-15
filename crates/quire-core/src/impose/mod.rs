@@ -468,10 +468,8 @@ mod tests {
 
             let mut seen_pages = BTreeSet::new();
             for side in [l.front_cells_ltr, l.back_cells_ltr] {
-                let mut seen_pos = BTreeSet::new();
-                for c in side {
-                    assert!(c.col < l.cols && c.row < l.rows);
-                    assert!(seen_pos.insert((c.col, c.row)), "duplicate cell in {fmt:?}");
+                for (i, c) in side.iter().enumerate() {
+                    assert_eq!((c.row, c.col), (i / l.cols, i % l.cols), "{fmt:?}");
                     assert!(c.leaf_depth(l.pages_per_sheet) < l.spine_fold_layers);
                     let p = c.sig_page(l.pages_per_sheet, l.pages_per_sheet, 0);
                     assert!(p < l.pages_per_sheet);

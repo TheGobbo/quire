@@ -110,10 +110,9 @@ signature depths. Nesting places the first halves of the folded sheets in
 outer-to-inner order, followed by the second halves in inner-to-outer order.
 
 The model assumes [the planner](../src/impose/fold.rs) selects the matching
-arrays and dimensions, mirrors columns only for right binding and preserves
-the cell rotations. It views the back through the front after a turn about
-the vertical axis. This assumes [the renderer](../src/impose/render.rs) and
-printer together produce that turn, including any whole-side correction
+arrays, dimensions and binding direction. It views the back through the front
+after a turn about the vertical axis. This assumes [the renderer](../src/impose/render.rs)
+and printer together produce that turn, including any whole-side correction
 from `back_needs_180_rotation`.
 
 ## Reading pages and reprints
@@ -137,6 +136,22 @@ has a signature, sheet and table cell. Its folded position is upright and
 maps back to the requested source page, including repeated selections.
 This describes the complete book before a reprint or duplex pass filters its sides.
 
+## From table entries to sheet cells
+
+[assembly.rs](assembly.rs) checks the [Rust cell builder](../src/impose/fold/assembly.rs)
+used for preview and print. `either_side` proves that both arrays of a checked
+layout meet the builder's preconditions for every sheet of a complete signature
+when its end offset fits in `usize`.
+
+The returned vector has one cell per table entry in row order. `printed_position`
+locates each entry in that vector, at the original column for left binding
+or the reflected one for right binding. The row, rotation and leaf depth agree
+with the template. `selected_occurrence` applies this result to the matching
+front or back vector. At the same grid position the preview cell holds the
+zero-based signature position and the print cell holds the index into the
+expanded selection. Flyleaves and padding keep their preview positions and
+print blank.
+
 ## Duplex output
 
 [duplex.rs](duplex.rs) checks the [print pass ordering](../src/impose/duplex.rs)
@@ -150,9 +165,9 @@ assumption that the input already has matched pairs.
 The proofs assume consistent sheet counts, offsets and sizes representable by
 `usize`. The Rust suite checks how the planner maps each `BlankPlacement` choice
 to weights. The proofs do not cover that dispatch, the choice of format,
-page-range string parsing, construction of the input sides, allocation
-failures, physical dimensions, rendered ink, PDF serialization or a printer's
-duplex settings.
+page-range string parsing, the iterator that pairs sides and supplies their
+offsets, source-index lookup, allocation failures, physical dimensions,
+rendered ink, PDF serialization or a printer's duplex settings.
 
 ## How to change a format
 

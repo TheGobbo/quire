@@ -8,9 +8,7 @@ use crate::model::{
     TRIM_MIN_MARGIN_MM,
 };
 
-use super::fold::{
-    bifolium_creeps, bifolium_index, build_side_cells_from_layout, creep_step, primary_spine_fold_x,
-};
+use super::fold::{CellPages, bifolium_creeps, bifolium_index, creep_step, primary_spine_fold_x};
 use super::plan::{imposition_plan_structured_warnings, plan_signatures_for_document};
 use super::{MM_TO_PT, PageSource, SewingLayout};
 
@@ -1035,13 +1033,12 @@ fn sheet_geometry(
     let grid = super::placement::PlacementGrid::new(spec, caliper_mm, max_sheets_in_sig);
 
     let sig_pages = sheets_in_sig * layout.pages_per_sheet;
-    let side_cells = build_side_cells_from_layout(
-        layout,
+    let side_cells = layout.side_cells(
+        is_back,
         spec.page_direction,
         sig_pages,
         sheet_in_sig,
-        is_back,
-        Some,
+        CellPages::Signature,
     );
 
     let cells = side_cells
