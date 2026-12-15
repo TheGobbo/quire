@@ -1777,7 +1777,7 @@ describe('WasmWorkerQuireClient font quarantine', () => {
         } else if (data.method === 'registerCraftAsset') {
           this.reply(data.id, { replacedId: 'OldVine', project_changed: false });
         } else if (data.method === 'normalizeFontFilename') {
-          this.reply(data.id, '源ノ明朝.otf');
+          this.reply(data.id, { zip: false, stored_name: '源ノ明朝.otf', key: 'from-engine' });
         } else if (data.method === 'registerUserFont') {
           this.reply(data.id, {
             families: ['Good Serif'],
@@ -1810,9 +1810,9 @@ describe('WasmWorkerQuireClient font quarantine', () => {
       expect(browserAssetMocks.replaceBrowserAssets).not.toHaveBeenCalled();
 
       // normalizeFontFilename delegates to the worker without mirroring Rust logic in TS.
-      expect(await client.normalizeFontFilename('源ノ明朝.otf', new Uint8Array([0x4f, 0x54, 0x54, 0x4f]))).toBe(
-        '源ノ明朝.otf',
-      );
+      expect(await client.normalizeFontFilename('源ノ明朝.otf', new Uint8Array([0x4f, 0x54, 0x54, 0x4f]))).toEqual({
+        zip: false, stored_name: '源ノ明朝.otf', key: 'from-engine',
+      });
       expect(sent.some((m) => m.method === 'normalizeFontFilename')).toBe(true);
 
       // registerUserFont forwards skippedCorruptCount and skippedCorruptNames from ZIP extraction.

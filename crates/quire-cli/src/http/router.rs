@@ -13,7 +13,9 @@ use quire_core::command::{
     CoreCommand, CoreOutput, PreviewImpositionArgs, execute_preview_imposition,
 };
 use quire_core::error::{ErrorCode, ErrorReason, SessionError};
-use quire_core::library_rules::font_upload_name;
+use quire_core::library_rules::{
+    font_upload_name, is_font_zip_upload, normalized_asset_key, ornament_upload_id,
+};
 use quire_core::model::{AssetId, QUIRE_VERSION};
 
 use crate::assets::ThemeCssError;
@@ -502,6 +504,7 @@ fn handle_single_request(
             )
         }
         ("POST", "/api/font-name") => handle_font_name(stream, &body, reply),
+        ("POST", "/api/ornament-name") => handle_ornament_name(stream, &body, reply),
         ("POST", "/api/initial-letters") => handle_initial_letters(stream, &body, reply),
         ("POST", "/api/impose/preview") => {
             handle_impose_preview(stream, &body, req_session_id, state, reply)
@@ -1198,6 +1201,37 @@ fn handle_initial_letters(
     Ok(reply.ok_action())
 }
 
+fn handle_ornament_name(
+    stream: &mut TcpStream,
+    body: &[u8],
+    reply: ReplyContext<'_>,
+) -> Result<ConnAction, String> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct OrnamentNameRequest {
+        filename: String,
+        typed: String,
+        existing: Vec<String>,
+    }
+    let req: OrnamentNameRequest = match serde_json::from_slice(body) {
+        Ok(req) => req,
+        Err(err) => {
+            write_json_error(
+                stream,
+                "400 Bad Request",
+                ErrorCode::InvalidInput.as_str(),
+                &err.to_string(),
+                None,
+                reply.cors_origin,
+            )?;
+            return Ok(ConnAction::Close);
+        }
+    };
+    let id = ornament_upload_id(&req.filename, &req.typed, &req.existing).ok();
+    write_json_opts(stream, "200 OK", &json!({ "id": id }), reply.ok_opts())?;
+    Ok(reply.ok_action())
+}
+
 fn handle_font_name(
     stream: &mut TcpStream,
     body: &[u8],
@@ -1250,12 +1284,13 @@ fn handle_font_name(
             _ => b"\x00\x01\x00\x00".to_vec(),
         },
     };
+    let zip = is_font_zip_upload(&req.filename, &header_bytes);
     match font_upload_name(&req.filename, &header_bytes) {
         Ok(stored_name) => {
             write_json_opts(
                 stream,
                 "200 OK",
-                &json!({ "stored_name": stored_name }),
+                &json!({ "stored_name": stored_name, "key": normalized_asset_key(&stored_name), "zip": zip }),
                 reply.ok_opts(),
             )?;
             Ok(reply.ok_action())
@@ -1263,6 +1298,7 @@ fn handle_font_name(
         Err(err) => {
             let mut payload = json!({
                 "stored_name": null,
+                "zip": zip,
                 "error": err.message,
                 "code": err.code.as_str(),
             });

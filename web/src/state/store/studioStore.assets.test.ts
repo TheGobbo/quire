@@ -366,7 +366,8 @@ describe('createStudioStore (assets, fonts & images)', () => {
         const unknown = names.includes('unknown');
         const partial = !unknown && names.some((name) => name.startsWith('ok'));
         if (kind === 'fonts') {
-          expect(await state().registerUserFontsBatch(files, false)).toEqual([files[names.indexOf('existing')]]);
+          const items = files.map((file) => ({ file }));
+          expect(await state().registerUserFontsBatch(items)).toEqual([items[names.indexOf('existing')]]);
         } else {
           const onConflicts = vi.fn();
           const items = names.map((assetId, i) => ({ assetId, file: files[i] }));
@@ -441,7 +442,7 @@ describe('createStudioStore (assets, fonts & images)', () => {
         await state().closeProject();
         throw moved;
       });
-      if (kind === 'fonts') await state().registerUserFontsBatch(files, false);
+      if (kind === 'fonts') await state().registerUserFontsBatch(files.map((file) => ({ file })));
       else await state().registerCraftAssetsBatch(kind, files.map((file) => ({ assetId: file.name, file })), false);
       expect(state().problemLog).toEqual([]);
       expect(client.registerUserFont).not.toHaveBeenCalled();
@@ -468,6 +469,35 @@ describe('createStudioStore (assets, fonts & images)', () => {
         tone: 'danger', message: expect.stringMatching(/reload this tab/i),
       });
       expect(state().problemLog[0]?.raw).toBe('peer changed the file');
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it.each([true, false])('reports every alias and reserves a name only after a successful save (invalid first %s)', async (invalidFirst) => {
+    const registerUserFont = vi.fn(async (name: string) => {
+      if (name === 'first.ttf' && invalidFirst) throw new QuireError('bad first font', 'invalid_input');
+      return { families: ['Body'], filenames: [name], skippedVariableCount: 0 };
+    });
+    const client = createMockClient({ registerUserFont });
+    const handle = createStudioStore({ createClient: async () => client });
+    try {
+      const state = handle.store.getState;
+      await state().connectClient();
+      const items = ['first', 'other', 'second', 'last'].map((name) => ({
+        file: makeFile(name + '.ttf', [1]),
+        key: name === 'other' ? 'fresh' : 'alias',
+        existing: name === 'other' ? undefined : 'reviewed.ttf',
+      }));
+      expect(await state().registerUserFontsBatch(items)).toEqual([]);
+      const expected = invalidFirst ? ['first.ttf', 'other.ttf', 'second.ttf'] : ['first.ttf', 'other.ttf'];
+      expect(registerUserFont.mock.calls.map(([name]) => name)).toEqual(expected);
+      const report = state().problemLog[0];
+      expect(report.message).toContain('2 saved, 2 failed');
+      expect(report.raw).toContain('last.ttf');
+      expect(report.raw).toContain(invalidFirst ? 'first.ttf' : 'second.ttf');
+      expect(report.raw).toContain('Rename');
+      expect(report.raw).not.toContain('other.ttf');
     } finally {
       handle.dispose();
     }

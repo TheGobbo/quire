@@ -505,6 +505,7 @@ export function createMockClient(
       state_version: 0,
     }),
     identifyInitials: async () => ({}),
+    ornamentUploadId: async (_, typed) => typed,
     listLocalAssets: async () => ({
       fonts: [],
       initials: [],

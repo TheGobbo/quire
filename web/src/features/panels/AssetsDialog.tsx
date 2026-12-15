@@ -17,6 +17,7 @@ import styles from '@/components/studio.module.css';
 import { useI18n } from '@/i18n';
 import { useAssetObjectUrl } from '@/features/useAssetObjectUrl';
 import { useDirtyGuard, useDirtyState } from '@/features/useDirtyGuard';
+import type { FontUploadItem } from '@/state/store/types';
 import { type StudioState, useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import { QBadge, QButton, QDialog, QInput, QNumberInput, QSectionHeading, QSelect } from '@/ui';
 import localStyles from './AssetsDialog.module.css';
@@ -31,97 +32,6 @@ import { woodcutAlphabet } from './assetNames';
 import { activeMissingGlyphWarning, dpiSeverityLabel, imageWarningHint } from './inspectorWarnings';
 
 const INITIAL_LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('');
-const MAX_ASSET_ID_BYTES = 80;
-const UTF8_ENCODER = new TextEncoder();
-
-function isWindowsReservedSegment(segment: string): boolean {
-  const base = (segment.split('.')[0] ?? '').replace(/ +$/g, '');
-  if (/^(?:con|prn|aux|nul|conin\$|conout\$)$/i.test(base)) return true;
-  return /^(?:com|lpt)[0-9\u00B9\u00B2\u00B3]$/i.test(base);
-}
-
-function truncateUtf8Bytes(text: string, maxBytes: number): string {
-  if (UTF8_ENCODER.encode(text).byteLength <= maxBytes) return text;
-  let out = '';
-  let used = 0;
-  for (const ch of text) {
-    const len = UTF8_ENCODER.encode(ch).byteLength;
-    if (used + len > maxBytes) break;
-    out += ch;
-    used += len;
-  }
-  return out;
-}
-
-/** Case-folded NFC lookup key matching core `normalized_asset_key`. */
-export function fontAssetLookupKey(name: string): string {
-  return name.normalize('NFC').toLowerCase().normalize('NFC');
-}
-
-/**
- * Normalizes a font upload filename in NFC while preserving Unicode letters and digits,
- * matching core `sanitize_font_filename` so pre-upload conflict checks never false-miss or collide.
- */
-export function normalizeFontUploadFilename(raw: string): string {
-  const base = raw.split(/[/\\]/).pop() || 'file.bin';
-  const nfc = base.normalize('NFC');
-  let cleaned = Array.from(nfc, (ch) => (/[\p{L}\p{N}._-]/u.test(ch) ? ch : '_')).join('');
-  while (cleaned.includes('..')) {
-    cleaned = cleaned.replace(/\.\./g, '.');
-  }
-  const trimmed = cleaned.replace(/^\.+|\.+$/g, '');
-  if (!trimmed) return 'file.bin';
-  const safe = isWindowsReservedSegment(trimmed) ? `file_${trimmed}` : trimmed;
-  if (UTF8_ENCODER.encode(safe).byteLength <= MAX_ASSET_ID_BYTES) return safe;
-  const dot = safe.lastIndexOf('.');
-  if (dot > 0) {
-    const stem = safe.slice(0, dot);
-    const ext = safe.slice(dot + 1);
-    const extBytes = UTF8_ENCODER.encode(ext).byteLength;
-    if (extBytes > 0 && extBytes <= 16) {
-      const maxStem = Math.max(1, MAX_ASSET_ID_BYTES - (extBytes + 1));
-      const shortStem = truncateUtf8Bytes(stem, maxStem).replace(/\.+$/g, '');
-      return `${shortStem || 'file'}.${ext}`;
-    }
-  }
-  return truncateUtf8Bytes(safe, MAX_ASSET_ID_BYTES) || 'file.bin';
-}
-
-/** Validates a craft asset ID (ornament/initial/page) before calling the engine. */
-export function isValidCraftAssetId(assetId: string): boolean {
-  if (!assetId || assetId.trim() !== assetId) return false;
-  if (UTF8_ENCODER.encode(assetId).byteLength > MAX_ASSET_ID_BYTES) return false;
-  if (assetId.startsWith('-') || assetId.includes('.')) return false;
-  if (/[<>"/\\|?*:]/.test(assetId)) return false;
-  if (Array.from(assetId).some((ch) => { const cp = ch.codePointAt(0) ?? 0; return cp <= 0x1f || cp === 0x7f; })) {
-    return false;
-  }
-  return !isWindowsReservedSegment(assetId);
-}
-
-/**
- * Derives a valid ASCII craft ornament ID from a filename (stripping combining marks on NFD
- * decomposition) and falling back to a unique `ornament` stem when no ASCII alphanumeric stem
- * remains.
- */
-export function deriveOrnamentId(filename: string, existingIds: readonly string[] = []): string {
-  const base = filename.split(/[/\\]/).pop() ?? filename;
-  const stem = base.replace(/\.[^.]+$/, '');
-  const folded = stem.normalize('NFD').replace(/\p{Mn}/gu, '');
-  const clean = folded
-    .replace(/[^a-zA-Z0-9_-]+/g, '-')
-    .replace(/^[-_]+|[-_]+$/g, '')
-    .slice(0, MAX_ASSET_ID_BYTES)
-    .replace(/[-_]+$/g, '');
-  if (clean && /^[a-zA-Z0-9]/.test(clean) && !isWindowsReservedSegment(clean)) {
-    return clean;
-  }
-  const existingKeys = new Set(existingIds.map((id) => fontAssetLookupKey(id)));
-  if (!existingKeys.has('ornament')) return 'ornament';
-  let seq = 2;
-  while (existingKeys.has(`ornament-${seq}`)) seq += 1;
-  return `ornament-${seq}`;
-}
 
 /** The lowest-DPI warning for an asset in one artwork role, or `null` when it prints fine. */
 function artworkWarning(
@@ -189,10 +99,6 @@ function ArtworkDpiBadge({ diagnostic }: { diagnostic: ImageDiagnostic }) {
   );
 }
 
-function isZipFilename(name: string): boolean {
-  return name.toLowerCase().endsWith('.zip');
-}
-
 type FamiliesByFile = Readonly<Record<string, readonly string[]>> | undefined;
 
 /**
@@ -240,13 +146,12 @@ interface InitialUploadItem {
 }
 
 type PendingOverwrite =
-  | { kind: 'font'; file: File; existingName: string }
   | { kind: 'fontZip'; file: File; remainingZips: File[] }
   | {
       kind: 'fontsBulk';
-      files: File[];
-      conflicts: File[];
-      fresh: File[];
+      files: FontUploadItem[];
+      conflicts: string[];
+      fresh: FontUploadItem[];
       remainingZips: File[];
     }
   | { kind: 'ornament'; assetId: string; file: File; revision: number; inBook?: boolean }
@@ -424,12 +329,23 @@ export function AssetsDialog() {
   const ornamentInputRef = useRef<HTMLInputElement | null>(null);
   const initialInputRef = useRef<HTMLInputElement | null>(null);
   const bulkInitialsInputRef = useRef<HTMLInputElement | null>(null);
-  const assetsOpenRef = useRef(assetsOpen);
-  const projectGenRef = useRef(projectGen);
-  useEffect(() => {
-    assetsOpenRef.current = assetsOpen;
-    projectGenRef.current = projectGen;
-  }, [assetsOpen, projectGen]);
+  const uploadCurrent = () => {
+    const state = studio.getState();
+    return !!assetsModal && state.activeModal === assetsModal && !state.openingProject &&
+      state.projectGen === projectGen && state.client === client;
+  };
+  const [selecting, setSelecting] = useState(false);
+  const runUpload = async (upload: () => Promise<void>) => {
+    if (!uploadCurrent()) return;
+    setSelecting(true);
+    try {
+      await upload();
+    } catch (err) {
+      if (uploadCurrent()) pushToast('danger', humanizeError(err, t).message);
+    } finally {
+      setSelecting(false);
+    }
+  };
   const ornamentRevision = useRef(0);
   const [ornamentId, setOrnamentIdText] = useState('');
   const [ornamentIdDirty, setOrnamentIdDirty, isOrnamentIdDirty] = useDirtyState();
@@ -441,13 +357,14 @@ export function AssetsDialog() {
   const dirtyGuard = useDirtyGuard(ornamentIdDirty, () => setOrnamentId(''), isOrnamentIdDirty);
   const [initialLetter, setInitialLetter] = useState('A');
   const [thumbRev, setThumbRev] = useState(0);
-  const [pendingOverwrite, queueOverwrite] = useState<
-    (PendingOverwrite & { libraryRevision?: string }) | null
+  const [overwrite, queueOverwrite] = useState<
+    (PendingOverwrite & { libraryRevision?: string; current: () => boolean }) | null
   >(null);
+  const pendingOverwrite = overwrite?.current() ? overwrite : null;
   // An automatic library refresh must not approve a file that changed under the prompt.
   const libraryRevision = pendingOverwrite ? pendingOverwrite.libraryRevision : localAssets?.library_revision;
   const setPendingOverwrite = (target: PendingOverwrite | null) =>
-    queueOverwrite(target && { ...target, libraryRevision });
+    queueOverwrite(target && uploadCurrent() ? { ...target, libraryRevision, current: uploadCurrent } : null);
   const [pendingRemoval, setPendingRemoveInUse] = useState<PendingRemoveConfirm | null>(null);
   const pendingRemoveInUse = pendingRemoval?.modal === assetsModal ? pendingRemoval : null;
   const [removingInUse, setRemovingInUse] = useState(false);
@@ -465,6 +382,7 @@ export function AssetsDialog() {
   const canRemove = Boolean(client?.removeLocalAsset);
   // An upload needs the engine; before it has started, the controls wait instead of dropping the file.
   const engineReady = client != null;
+  const uploadDisabled = !engineReady || selecting || Object.values(pendingAssetWrites).some(Boolean);
   const engineStartingTip = engineReady ? undefined : t('common.compilingEngine');
   const canTypeset = Boolean(structure?.capabilities.can_typeset);
   const woodcutActive = volumeSettings?.layout.drop_cap.mode === 'woodcut_images';
@@ -696,7 +614,7 @@ export function AssetsDialog() {
     if (
       !canTypeset ||
       volumeSettings?.layout.drop_cap.mode !== 'woodcut_images' ||
-      projectGenRef.current !== projectGen
+      !uploadCurrent()
     ) return;
     const style = volumeSettings.layout.drop_cap;
     const byLetter = { ...style.assets_by_letter };
@@ -725,10 +643,10 @@ export function AssetsDialog() {
     pushToast('ok', woodcutActive ? t('assets.woodcutDisabled') : t('assets.woodcutEnabled'));
   };
 
-  const commitInitialsUpload = async (items: InitialUploadItem[], overwrite: boolean) => {
+  const commitInitialsUpload = async (items: InitialUploadItem[], approved: InitialUploadItem[] = []) => {
     if (items.length === 0) return;
     if (items.length === 1) {
-      const ok = await registerCraftAsset('initials', items[0].assetId, items[0].file, overwrite, {
+      const ok = await registerCraftAsset('initials', items[0].assetId, items[0].file, approved.includes(items[0]), {
         libraryRevision,
         onConflict: () =>
           setPendingOverwrite({
@@ -744,10 +662,11 @@ export function AssetsDialog() {
     } else {
       const registered = await registerCraftAssetsBatch(
         'initials',
-        items.map((x) => ({ assetId: x.assetId, file: x.file })),
-        overwrite,
+        items,
+        new Set(approved.map((item) => item.assetId)),
         {
           libraryRevision,
+          current: uploadCurrent,
           onConflicts: (conflictIds) => {
             const setIds = new Set(conflictIds);
             const conflicted = items.filter((x) => setIds.has(x.assetId));
@@ -771,129 +690,60 @@ export function AssetsDialog() {
     setThumbRev((n) => n + 1);
   };
 
-  const processZipQueue = async (zips: File[], overwriteFirst = false) => {
-    for (let i = 0; i < zips.length; i += 1) {
-      const file = zips[i];
-      const overwrite = i === 0 ? overwriteFirst : false;
-      const outcome = await registerUserFont(file, overwrite, { libraryRevision });
+  const processZipQueue = async (zips: File[], approved?: File) => {
+    for (const [i, file] of zips.entries()) {
+      if (!uploadCurrent()) return;
+      const outcome = await registerUserFont(file, file === approved, { libraryRevision });
       if (outcome?.status === 'conflict') {
-        setPendingOverwrite({
-          kind: 'fontZip',
-          file,
-          remainingZips: zips.slice(i + 1),
-        });
+        setPendingOverwrite({ kind: 'fontZip', file, remainingZips: zips.slice(i + 1) });
         return;
       }
     }
   };
 
-  const commitFontFiles = async (
-    files: File[],
-    overwrite: boolean,
-    remainingZips: File[] = [],
-  ) => {
-    if (files.length === 1) {
-      const file = files[0];
-      const outcome = await registerUserFont(file, overwrite, { libraryRevision });
-      if (outcome?.status === 'conflict') {
-        setPendingOverwrite(
-          isZipFilename(file.name)
-            ? { kind: 'fontZip', file, remainingZips }
-            : { kind: 'font', file, existingName: file.name },
-        );
+  const commitFontFiles = async (files: FontUploadItem[], remainingZips: File[]) => {
+    if (files.length === 1 && files[0].existing !== null) {
+      const { file, existing } = files[0];
+      const result = await registerUserFont(file, !!existing, { libraryRevision });
+      if (result?.status === 'conflict') {
+        if (uploadCurrent()) pushToast('warn', t('errors.localAssetLibraryChanged'));
         return;
       }
-    } else if (files.length > 1) {
-      const conflicted = await registerUserFontsBatch(files, overwrite, { libraryRevision });
-      if (!conflicted) return;
-      if (conflicted.length > 0) {
-        setPendingOverwrite({
-          kind: 'fontsBulk',
-          files: conflicted,
-          conflicts: conflicted,
-          fresh: [],
-          remainingZips,
-        });
+    } else if (files.length) {
+      const conflicts = await registerUserFontsBatch(files, { libraryRevision, current: uploadCurrent });
+      if (!conflicts) return;
+      if (conflicts.length) {
+        if (uploadCurrent()) pushToast('warn', t('errors.localAssetLibraryChanged'));
         return;
       }
     }
-    if (remainingZips.length > 0) {
-      await processZipQueue(remainingZips, false);
-    }
+    await processZipQueue(remainingZips);
   };
 
   const handleFontFiles = async (fileList: FileList) => {
-    const files = Array.from(fileList);
-    if (files.length === 0) return;
-
-    const existingByKey = new Map<string, string>();
-    for (const stored of fonts) {
-      const key = fontAssetLookupKey(stored);
-      if (!existingByKey.has(key)) existingByKey.set(key, stored);
-    }
-
-    const resolveFontName = async (file: File): Promise<string> =>
-      (await normalizeFontFilename(file)) ?? normalizeFontUploadFilename(file.name);
-
-    if (files.length === 1) {
-      const file = files[0];
-      if (isZipFilename(file.name)) {
-        await processZipQueue([file], false);
-        return;
-      }
-      const normalizedName = await resolveFontName(file);
-      const existing = existingByKey.get(fontAssetLookupKey(normalizedName));
-      if (existing) {
-        setPendingOverwrite({ kind: 'font', file, existingName: existing });
-        return;
-      }
-      const outcome = await registerUserFont(file, false, { libraryRevision });
-      if (outcome?.status === 'conflict') {
-        setPendingOverwrite({ kind: 'font', file, existingName: normalizedName });
-      }
-      return;
-    }
-
-    const zipFiles: File[] = [];
-    const fontFiles: File[] = [];
-    const normalizedByFile = new Map<File, string>();
-    const seenNames = new Set<string>();
-    for (const file of files) {
-      if (isZipFilename(file.name)) {
-        zipFiles.push(file);
+    const files: FontUploadItem[] = [];
+    const remainingZips: File[] = [];
+    const stored = new Set(localAssets?.fonts);
+    const targets = localAssets?.font_upload_targets;
+    for (const file of Array.from(fileList)) {
+      const name = await normalizeFontFilename(file);
+      if (!uploadCurrent()) return;
+      if (name?.zip) {
+        remainingZips.push(file);
         continue;
       }
-      const normalized = await resolveFontName(file);
-      const key = fontAssetLookupKey(normalized);
-      if (seenNames.has(key)) continue;
-      seenNames.add(key);
-      normalizedByFile.set(file, normalized);
-      fontFiles.push(file);
+      // Failed preflight goes to normal admission without replacement permission.
+      const existing = name && stored.has(name.stored_name) ? name.stored_name
+        : name && targets && Object.hasOwn(targets, name.key) ? targets[name.key] : undefined;
+      files.push({ file, key: name?.key, existing });
     }
-
-    if (fontFiles.length === 0) {
-      await processZipQueue(zipFiles, false);
+    const conflicts = [...new Set(files.flatMap(({ existing }) => existing ? [existing] : []))];
+    if (conflicts.length) {
+      const fresh = files.filter((item) => !item.existing);
+      setPendingOverwrite({ kind: 'fontsBulk', files, conflicts, fresh, remainingZips });
       return;
     }
-
-    const conflicts = fontFiles.filter((f) =>
-      existingByKey.has(fontAssetLookupKey(normalizedByFile.get(f) ?? f.name)),
-    );
-    const fresh = fontFiles.filter(
-      (f) => !existingByKey.has(fontAssetLookupKey(normalizedByFile.get(f) ?? f.name)),
-    );
-
-    if (conflicts.length > 0) {
-      setPendingOverwrite({
-        kind: 'fontsBulk',
-        files: fontFiles,
-        conflicts,
-        fresh,
-        remainingZips: zipFiles,
-      });
-      return;
-    }
-    await commitFontFiles(fontFiles, false, zipFiles);
+    await commitFontFiles(files, remainingZips);
   };
 
   // An upload can finish after the user has started naming the next ornament.
@@ -909,53 +759,38 @@ export function AssetsDialog() {
     if (revision === ornamentRevision.current) setOrnamentId('');
   };
 
-  const handleOrnamentFile = (file: File) => {
-    const manualId = ornamentId.trim();
-    if (manualId && !isValidCraftAssetId(manualId)) {
+  const handleOrnamentFile = async (file: File) => {
+    if (!client) return;
+    const revision = ornamentRevision.current;
+    const assetId = await client.ornamentUploadId(file.name, ornamentId, ornaments);
+    if (!uploadCurrent()) return;
+    if (!assetId) {
       pushToast('warn', t('assets.invalidOrnamentId'));
       return;
     }
-    const cleanId = manualId || deriveOrnamentId(file.name, ornaments);
-    if (!cleanId) {
-      pushToast('warn', t('assets.nameRequired'));
+    if (ornaments.includes(assetId)) {
+      setPendingOverwrite({ kind: 'ornament', assetId, file, revision });
       return;
     }
-    const existingOrnament = ornaments.find(
-      (o) => fontAssetLookupKey(o) === fontAssetLookupKey(cleanId),
-    );
-    if (existingOrnament) {
-      setPendingOverwrite({
-        kind: 'ornament', assetId: existingOrnament, file, revision: ornamentRevision.current,
-      });
-      return;
-    }
-    void registerOrnament(cleanId, file, false);
+    await registerOrnament(assetId, file, false, revision);
   };
 
-  const handleSingleInitialFile = (file: File) => {
+  const handleSingleInitialFile = async (file: File) => {
     const assetId = `init-${initialLetter.toLowerCase()}`;
     const item: InitialUploadItem = { assetId, letter: initialLetter, file };
     if (initials.includes(assetId)) {
       setPendingOverwrite({ kind: 'initials', items: [item], conflicts: [item], fresh: [] });
       return;
     }
-    void commitInitialsUpload([item], false);
+    await commitInitialsUpload([item]);
   };
 
   const handleBulkInitialFiles = async (fileList: FileList) => {
     const files = Array.from(fileList);
     if (!client || files.length === 0) return;
-    let letters: Map<string, string>;
-    try {
-      const result = await client.identifyInitials(files.map((file) => file.name));
-      letters = new Map(Object.entries(result));
-    } catch (err) {
-      if (assetsOpenRef.current && projectGenRef.current === projectGen) {
-        pushToast('danger', humanizeError(err, t).message);
-      }
-      return;
-    }
-    if (!assetsOpenRef.current || projectGenRef.current !== projectGen) return;
+    const result = await client.identifyInitials(files.map((file) => file.name));
+    if (!uploadCurrent()) return;
+    const letters = new Map(Object.entries(result));
 
     const seenLetters = new Set<string>();
     const items: InitialUploadItem[] = [];
@@ -1002,7 +837,7 @@ export function AssetsDialog() {
       setPendingOverwrite({ kind: 'initials', items, conflicts, fresh });
       return;
     }
-    void commitInitialsUpload(items, false);
+    await commitInitialsUpload(items);
   };
 
   return (
@@ -1045,10 +880,11 @@ export function AssetsDialog() {
                 multiple
                 data-testid="assets-font-file"
                 style={{ display: 'none' }}
-                disabled={!engineReady}
+                disabled={uploadDisabled}
                 onChange={(e) => {
                   if (e.target.files && e.target.files.length > 0) {
-                    void handleFontFiles(e.target.files);
+                    const files = e.target.files;
+                    void runUpload(() => handleFontFiles(files));
                   }
                   e.target.value = '';
                 }}
@@ -1058,7 +894,7 @@ export function AssetsDialog() {
                 size="sm"
                 icon={<Upload size={13} />}
                 testId="assets-upload-font"
-                disabled={!engineReady}
+                disabled={uploadDisabled}
                 title={engineStartingTip}
                 onClick={() => fontInputRef.current?.click()}
               >
@@ -1188,10 +1024,10 @@ export function AssetsDialog() {
                 accept=".png,.svg,.jpg,.jpeg,.webp"
                 data-testid="assets-ornament-file"
                 style={{ display: 'none' }}
-                disabled={!engineReady}
+                disabled={uploadDisabled}
                 onChange={(e) => {
                   const file = e.target.files?.[0];
-                  if (file) handleOrnamentFile(file);
+                  if (file) void runUpload(() => handleOrnamentFile(file));
                   e.target.value = '';
                 }}
               />
@@ -1200,7 +1036,7 @@ export function AssetsDialog() {
                 size="sm"
                 icon={<Upload size={13} />}
                 testId="assets-upload-craft"
-                disabled={!engineReady}
+                disabled={uploadDisabled}
                 title={engineStartingTip}
                 onClick={() => ornamentInputRef.current?.click()}
               >
@@ -1298,10 +1134,10 @@ export function AssetsDialog() {
                 accept=".png,.svg,.jpg,.jpeg,.webp"
                 data-testid="assets-initial-file"
                 style={{ display: 'none' }}
-                disabled={!engineReady}
+                disabled={uploadDisabled}
                 onChange={(e) => {
                   const file = e.target.files?.[0];
-                  if (file) handleSingleInitialFile(file);
+                  if (file) void runUpload(() => handleSingleInitialFile(file));
                   e.target.value = '';
                 }}
               />
@@ -1310,7 +1146,7 @@ export function AssetsDialog() {
                 size="sm"
                 icon={<Upload size={13} />}
                 testId="assets-upload-initial"
-                disabled={!engineReady}
+                disabled={uploadDisabled}
                 title={engineStartingTip}
                 onClick={() => initialInputRef.current?.click()}
               >
@@ -1324,10 +1160,11 @@ export function AssetsDialog() {
                 accept=".png,.svg,.jpg,.jpeg,.webp"
                 data-testid="assets-initials-bulk-file"
                 style={{ display: 'none' }}
-                disabled={!engineReady}
+                disabled={uploadDisabled}
                 onChange={(e) => {
                   if (e.target.files && e.target.files.length > 0) {
-                    void handleBulkInitialFiles(e.target.files);
+                    const files = e.target.files;
+                    void runUpload(() => handleBulkInitialFiles(files));
                   }
                   e.target.value = '';
                 }}
@@ -1337,7 +1174,7 @@ export function AssetsDialog() {
                 size="sm"
                 icon={<Upload size={13} />}
                 testId="assets-bulk-upload-initials"
-                disabled={!engineReady}
+                disabled={uploadDisabled}
                 title={engineStartingTip}
                 onClick={() => bulkInitialsInputRef.current?.click()}
               >
@@ -1463,7 +1300,8 @@ export function AssetsDialog() {
                 {t('common.cancel')}
               </QButton>
               {((pendingOverwrite.kind === 'initials' && pendingOverwrite.fresh.length > 0) ||
-                (pendingOverwrite.kind === 'fontsBulk' && pendingOverwrite.fresh.length > 0)) && (
+                (pendingOverwrite.kind === 'fontsBulk' && (pendingOverwrite.remainingZips.length > 0 ||
+                  pendingOverwrite.fresh.some((item) => item.existing === undefined)))) && (
                 <QButton
                   variant="secondary"
                   size="sm"
@@ -1472,13 +1310,13 @@ export function AssetsDialog() {
                     const target = pendingOverwrite;
                     setPendingOverwrite(null);
                     if (target.kind === 'initials') {
-                      void commitInitialsUpload(target.fresh, false);
+                      void runUpload(() => commitInitialsUpload(target.fresh));
                     } else if (target.kind === 'fontsBulk') {
-                      void commitFontFiles(target.fresh, false, target.remainingZips);
+                      void runUpload(() => commitFontFiles(target.fresh, target.remainingZips));
                     }
                   }}
                 >
-                  {t('assets.skipExisting', { count: pendingOverwrite.fresh.length })}
+                  {t('assets.skipExisting')}
                 </QButton>
               )}
               <QButton
@@ -1488,17 +1326,16 @@ export function AssetsDialog() {
                 onClick={() => {
                   const target = pendingOverwrite;
                   setPendingOverwrite(null);
-                  if (target.kind === 'font') {
-                    void registerUserFont(target.file, true, { libraryRevision });
-                  } else if (target.kind === 'fontZip') {
-                    void processZipQueue([target.file, ...target.remainingZips], true);
-                  } else if (target.kind === 'fontsBulk') {
-                    void commitFontFiles(target.files, true, target.remainingZips);
-                  } else if (target.kind === 'ornament') {
-                    void registerOrnament(target.assetId, target.file, true, target.revision);
-                  } else {
-                    void commitInitialsUpload(target.items, true);
-                  }
+                  void runUpload(() => {
+                    if (target.kind === 'fontZip') {
+                      return processZipQueue([target.file, ...target.remainingZips], target.file);
+                    }
+                    if (target.kind === 'fontsBulk') return commitFontFiles(target.files, target.remainingZips);
+                    if (target.kind === 'ornament') {
+                      return registerOrnament(target.assetId, target.file, true, target.revision);
+                    }
+                    return commitInitialsUpload(target.items, target.conflicts);
+                  });
                 }}
               >
                 {t('assets.replaceAll')}
@@ -1509,29 +1346,15 @@ export function AssetsDialog() {
       >
         {pendingOverwrite && (
           <p className={styles.preflightLead}>
-            {pendingOverwrite.kind === 'font'
-              ? t('assets.overwriteSingle', {
-                  id: pendingOverwrite.existingName,
-                  file: pendingOverwrite.file.name,
-                })
-              : pendingOverwrite.kind === 'fontZip'
-                ? t('assets.overwriteZip', { file: pendingOverwrite.file.name })
-                : pendingOverwrite.kind === 'fontsBulk'
-                  ? pendingOverwrite.files.length === 1
-                    ? t('assets.overwriteSingle', {
-                        id: pendingOverwrite.conflicts[0].name,
-                        file: pendingOverwrite.files[0].name,
-                      })
-                    : t('assets.overwriteFontsBulk', {
-                        count: pendingOverwrite.conflicts.length,
-                        ids:
-                          pendingOverwrite.conflicts.length > 3
-                            ? `${pendingOverwrite.conflicts
-                                .slice(0, 3)
-                                .map((f) => f.name)
-                                .join(', ')}…`
-                            : pendingOverwrite.conflicts.map((f) => f.name).join(', '),
-                      })
+            {pendingOverwrite.kind === 'fontZip'
+              ? t('assets.overwriteZip', { file: pendingOverwrite.file.name })
+              : pendingOverwrite.kind === 'fontsBulk'
+                ? pendingOverwrite.files.length === 1
+                  ? t('assets.overwriteSingle', {
+                      id: pendingOverwrite.conflicts[0],
+                      file: pendingOverwrite.files[0].file.name,
+                    })
+                  : t('assets.overwriteFontsBulk', { ids: pendingOverwrite.conflicts.join(', ') })
                   : pendingOverwrite.kind === 'ornament'
                     ? t(
                         pendingOverwrite.inBook

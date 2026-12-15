@@ -11,8 +11,11 @@ import initWasm, {
   font_quarantine_remove,
   font_quarantine_set_owner_in_flight,
   font_upload_name,
+  font_upload_targets,
   initial_asset_letters,
   inspect_font_families,
+  is_font_zip_upload,
+  ornament_upload_id,
   normalized_asset_key,
   quire_version,
   shelf_cover_png,
@@ -342,16 +345,6 @@ function parseFontFamilies(bytes: Uint8Array): string[] | null {
   }
 }
 
-function isZipUpload(filename: string, bytes: Uint8Array): boolean {
-  return (
-    filename.toLowerCase().endsWith('.zip') ||
-    (bytes.length >= 4 &&
-      bytes[0] === 0x50 &&
-      bytes[1] === 0x4b &&
-      bytes[2] === 0x03 &&
-      bytes[3] === 0x04)
-  );
-}
 interface RegisteredCraftAsset {
   mime: string;
   bytes: Uint8Array;
@@ -736,7 +729,7 @@ async function handleCall(
       const [filename, bytes, overwrite = true] = args as [string, Uint8Array, boolean?];
       const names = Array.from(registeredUserFonts.keys());
       const uploadNames = names.map((name) => registeredUserFontUploadNames.get(name) ?? name);
-      const zip = isZipUpload(filename, bytes);
+      const zip = is_font_zip_upload(filename, bytes);
       let batch: ExtractedFontsZip;
       if (zip) {
         batch = s.extract_fonts_from_zip(bytes, names, uploadNames, overwrite) as ExtractedFontsZip;
@@ -757,7 +750,7 @@ async function handleCall(
         replacedNames,
       );
       const supersededDigests = new Set<string>();
-      let overwroteExisting = false;
+      let replacedCount = 0;
       for (const { filename: name, bytes: owned, replaced } of batch.fonts) {
         const previous = storedFonts.get(replaced ?? name);
         const previousDigest = replaced ? registeredUserFontDigests.get(replaced) : undefined;
@@ -767,7 +760,7 @@ async function handleCall(
         else if (previous) storedFonts.set(name, previous);
         if (registerUserFontFile(s, name, owned, digest) === 0) continue;
         if (replaced) {
-          overwroteExisting = true;
+          replacedCount++;
           if (replaced !== name) forgetRegisteredFont(replaced);
           if (previousDigest && previousDigest !== digest) supersededDigests.add(previousDigest);
           if (previous && previous.digest !== digest) supersededDigests.add(previous.digest);
@@ -785,7 +778,8 @@ async function handleCall(
           extracted: added,
           stored,
           replacedNames,
-          overwroteExisting,
+          overwroteExisting: replacedCount > 0,
+          replacedCount,
           supersededDigests: stored && supersededDigests.size
             ? s.superseded_font_digests(
                 Array.from(supersededDigests),
@@ -799,7 +793,10 @@ async function handleCall(
     }
     case 'normalizeFontFilename': {
       const [filename, headerBytes] = args as [string, Uint8Array | undefined];
-      return { value: font_upload_name(filename, headerBytes ?? new Uint8Array(0)) };
+      const bytes = headerBytes ?? new Uint8Array(0);
+      if (is_font_zip_upload(filename, bytes)) return { value: { zip: true } };
+      const stored_name = font_upload_name(filename, bytes);
+      return { value: { zip: false, stored_name, key: normalized_asset_key(stored_name) } };
     }
     case 'rebuildUserFonts': {
       const [remainingFonts] = args as [Array<{ id: string; bytes: Uint8Array }>];
@@ -1005,6 +1002,8 @@ async function handleCall(
       }
       return { value: existing };
     }
+    case 'ornamentUploadId':
+      return { value: ornament_upload_id(...args as [string, string, string[]]) ?? null };
     case 'identifyInitials':
       return { value: JSON.parse(initial_asset_letters(args[0] as string[])) };
     case 'listLocalAssets': {
@@ -1014,6 +1013,8 @@ async function handleCall(
       const ornaments = registeredCustomAssets.ornaments.keys();
       const pages = registeredCustomAssets.pages.keys();
       const fontFamilies: Record<string, string[]> = {};
+      const fonts = Array.from(registeredUserFonts.keys());
+      const aliases = fonts.map((name) => registeredUserFontUploadNames.get(name) ?? name);
       for (const [filename, families] of registeredUserFonts) {
         if (families) fontFamilies[filename] = families;
       }
@@ -1027,6 +1028,7 @@ async function handleCall(
           loaded_font_families: JSON.parse(s.font_families()),
           font_families: fontFamilies,
           font_digests: Object.fromEntries(registeredUserFontDigests),
+          font_upload_targets: JSON.parse(font_upload_targets(fonts, aliases)),
         },
       };
     }

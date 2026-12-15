@@ -201,6 +201,22 @@ pub fn initial_asset_letters(names: Vec<String>) -> String {
         .expect("initial letters are a string-keyed map")
 }
 
+#[wasm_bindgen]
+pub fn font_upload_targets(names: Vec<String>, aliases: Vec<String>) -> String {
+    serde_json::to_string(&library_rules::font_upload_targets(&names, &aliases))
+        .expect("font targets are a string-keyed map")
+}
+
+#[wasm_bindgen]
+pub fn ornament_upload_id(filename: &str, typed: &str, existing: Vec<String>) -> Option<String> {
+    library_rules::ornament_upload_id(filename, typed, &existing).ok()
+}
+
+#[wasm_bindgen]
+pub fn is_font_zip_upload(filename: &str, bytes: &[u8]) -> bool {
+    library_rules::is_font_zip_upload(filename, bytes)
+}
+
 /// The stored asset name that `name` collides with, exact match first.
 #[wasm_bindgen]
 pub fn find_colliding_asset_name(stored: Vec<String>, name: &str) -> Option<String> {

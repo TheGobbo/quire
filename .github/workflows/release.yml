@@ -65,6 +65,9 @@ jobs:
           export function font_bytes_digest() { return ''; }
           export function normalized_asset_key(name) { return name; }
           export function initial_asset_letters() { return '{}'; }
+          export function font_upload_targets() { return '{}'; }
+          export function is_font_zip_upload() { return false; }
+          export function ornament_upload_id() { return undefined; }
           export function find_colliding_asset_name() { return undefined; }
           export function font_upload_name(filename) { return filename; }
           export function font_mime_for_name() { return ''; }
@@ -89,6 +92,9 @@ jobs:
           export function font_bytes_digest(bytes: Uint8Array): string;
           export function normalized_asset_key(name: string): string;
           export function initial_asset_letters(names: string[]): string;
+          export function font_upload_targets(names: string[], aliases: string[]): string;
+          export function is_font_zip_upload(filename: string, bytes: Uint8Array): boolean;
+          export function ornament_upload_id(filename: string, typed: string, existing: string[]): string | undefined;
           export function find_colliding_asset_name(stored: string[], name: string): string | undefined;
           export function font_upload_name(filename: string, bytes: Uint8Array): string;
           export function font_mime_for_name(name: string): string;

@@ -126,6 +126,168 @@ describe('AssetsDialog uploads', () => {
     library_revision, ornaments: ['rose'], initials: [], pages: [], fonts: [], loaded_font_families: [],
   });
 
+  const choose = async (files: File[], id = 'assets-font-file') => {
+    const input = byTestId<HTMLInputElement>(id)!;
+    Object.defineProperty(input, 'files', { value: files, configurable: true });
+    await act(async () => { input.dispatchEvent(new Event('change', { bubbles: true })); });
+  };
+
+  it.each(['skip', 'replace', 'cancel'] as const)(
+    'grants replacement only to the reviewed targets, including stored aliases (%s)',
+    async (choice) => {
+      const registerUserFont = vi.fn(async (name: string) => ({
+        filenames: [name], families: [], skippedVariableCount: 0,
+      }));
+      const keys = new Map([['First.ttf', 'shared'], ['Second.ttf', 'second'], ['Old.ttf', 'old']]);
+      const client = createMockClient({
+        normalizeFontFilename: async (name) => ({ zip: false, stored_name: name, key: keys.get(name)! }),
+        registerUserFont,
+      });
+      const { store, close } = mount(client);
+      try {
+        const listed = {
+          ...library('before'), fonts: ['Alias.bin', 'Old.ttf'],
+          font_upload_targets: { shared: 'Alias.bin', old: 'Old.ttf' },
+        };
+        act(() => store.setState({ client, localAssets: listed }));
+        await choose(Array.from(keys.keys(), (name) => makeFile(name, [1])));
+        const prompt = byTestId('assets-overwrite-confirm')!;
+        expect(prompt.textContent).toContain('Alias.bin');
+        expect(prompt.textContent).toContain('Old.ttf');
+        expect(prompt.textContent).not.toContain('Second.ttf');
+        expect(registerUserFont).not.toHaveBeenCalled();
+        act(() => store.setState({ localAssets: library('after') }));
+        await act(async () => {
+          if (choice === 'cancel') {
+            Array.from(prompt.querySelectorAll('button')).find((b) => b.textContent === 'Cancel')!.click();
+          } else {
+            byTestId(choice === 'skip' ? 'skip-assets-overwrite' : 'confirm-assets-overwrite')!.click();
+          }
+        });
+        const requested = choice === 'cancel' ? [] : choice === 'skip' ? ['Second.ttf'] : [...keys.keys()];
+        expect(registerUserFont.mock.calls).toEqual(requested.map((name) => [
+          name, new Uint8Array([1]), name !== 'Second.ttf', 'before',
+        ]));
+      } finally {
+        close();
+      }
+    },
+  );
+
+  it.each(['ok', 'invalid_input', 'invalid_response'] as const)(
+    'protects ambiguous names and spends each reviewed destination at most once (%s)',
+    async (first) => {
+      const registerUserFont = vi.fn(async (name: string) => {
+        if (name === 'Name.ttf' && first !== 'ok') throw new QuireError('first reply', first);
+        return { filenames: [name], families: [], skippedVariableCount: 0 };
+      });
+      const keys = new Map([
+        ['nAmE.ttf', 'folded'], ['Name.ttf', 'folded'], ['NAME.ttf', 'folded'],
+        ['renamed.ttf', 'legacy'], ['raw.ttf', 'stored'], ['fresh.ttf', 'fresh'],
+      ]);
+      const client = createMockClient({
+        normalizeFontFilename: async (name) => ({ zip: false, stored_name: name, key: keys.get(name)! }),
+        registerUserFont,
+      });
+      const { store, close } = mount(client);
+      try {
+        const localAssets = {
+          ...library('reviewed'), fonts: ['Name.ttf', 'NAME.ttf', 'raw.ttf'],
+          font_upload_targets: { folded: null, legacy: 'raw.ttf', stored: 'raw.ttf' },
+        };
+        act(() => store.setState({ client, localAssets }));
+        await choose(Array.from(keys.keys(), (name) => makeFile(name, [1])));
+        const prompt = byTestId('assets-overwrite-confirm')!.textContent!;
+        expect(prompt).not.toContain('nAmE.ttf');
+        expect(prompt.split('raw.ttf')).toHaveLength(2);
+        await act(async () => { byTestId('confirm-assets-overwrite')!.click(); });
+        const names = ['Name.ttf', ...(first === 'invalid_input' ? ['NAME.ttf'] : []), 'renamed.ttf', 'fresh.ttf'];
+        expect(registerUserFont.mock.calls).toEqual(names.map((name) => [
+          name, new Uint8Array([1]), name !== 'fresh.ttf', 'reviewed',
+        ]));
+        const report = store.getState().problemLog[0];
+        expect(report.raw).toContain('nAmE.ttf');
+        expect(report.raw).toContain('raw.ttf');
+        expect(report.raw).toContain('Rename');
+        if (first === 'invalid_response') expect(report.message).toContain("Couldn't confirm");
+      } finally {
+        close();
+      }
+    },
+  );
+
+  it.each(['new book', 'close and reopen', 'opening'] as const)(
+    'expires selections before lookup completes and between archives on %s',
+    async (exit) => {
+      for (const phase of ['header', 'archives', 'initials', 'ornament']) {
+        let finish!: () => void;
+        const pending = new Promise<void>((resolve) => { finish = resolve; });
+        const hold = vi.fn(() => pending);
+        const client = createMockClient({
+          normalizeFontFilename: async (name) => {
+            if (phase === 'header') await hold();
+            return phase === 'archives' ? { zip: true } : { zip: false, stored_name: name, key: name };
+          },
+          registerUserFont: vi.fn(async (name: string) => {
+            await hold();
+            return { filenames: [name], families: [], skippedVariableCount: 0 };
+          }),
+          registerCraftAsset: vi.fn(),
+          identifyInitials: async () => { await hold(); return { 'A.svg': 'A' }; },
+          ornamentUploadId: async () => { await hold(); return 'rose'; },
+        });
+        const { store, close } = mount(client);
+        try {
+          act(() => store.setState({ client, localAssets: library('before') }));
+          if (phase === 'initials') await choose([makeFile('A.svg', [1])], 'assets-initials-bulk-file');
+          else if (phase === 'ornament') await choose([makeFile('rose.svg', [1])], 'assets-ornament-file');
+          else await choose([makeFile('one.ttf', [1]), makeFile('two.zip', [2])]);
+          expect(hold).toHaveBeenCalledTimes(1);
+          act(() => {
+            if (exit === 'new book') store.setState({ projectGen: store.getState().projectGen + 1 });
+            else if (exit === 'opening') store.setState({ openingProject: true });
+            else {
+              store.getState().setAssetsOpen(false);
+              store.getState().setAssetsOpen(true);
+            }
+          });
+          await act(async () => { finish(); });
+          expect(client.registerUserFont).toHaveBeenCalledTimes(phase === 'archives' ? 1 : 0);
+          expect(client.registerCraftAsset).not.toHaveBeenCalled();
+          expect(byTestId('assets-overwrite-confirm')).toBeNull();
+        } finally {
+          finish();
+          close();
+        }
+      }
+    },
+  );
+
+  it('asks separately when a new initial conflicts with embedded-only artwork', async () => {
+    const registerCraftAsset = vi.fn(async (_category: string, id: string, _name: string, _bytes: Uint8Array, overwrite?: boolean) => {
+      if (!overwrite && id === 'init-b') throw new QuireError('existing artwork', 'asset_exists');
+      return { project_changed: false };
+    });
+    const client = createMockClient({
+      identifyInitials: async () => ({ 'A.svg': 'A', 'B.svg': 'B', 'C.svg': 'C' }),
+      registerCraftAsset,
+    });
+    const { store, close } = mount(client);
+    try {
+      act(() => store.setState({ client, localAssets: { ...library('reviewed'), initials: ['init-a'] } }));
+      await choose(['A', 'B', 'C'].map((name) => makeFile(name + '.svg', [1])), 'assets-initials-bulk-file');
+      await act(async () => { byTestId('confirm-assets-overwrite')!.click(); });
+      expect(registerCraftAsset.mock.calls.map((args) => [args[1], args[4]])).toEqual([
+        ['init-a', true], ['init-b', false], ['init-c', false],
+      ]);
+      expect(byTestId('assets-overwrite-confirm')!.textContent).toContain('this book');
+      await act(async () => { byTestId('confirm-assets-overwrite')!.click(); });
+      expect(registerCraftAsset).toHaveBeenLastCalledWith('initials', 'init-b', 'B.svg', new Uint8Array([1]), true, 'reviewed');
+    } finally {
+      close();
+    }
+  });
+
   it.each(['fonts', 'ornaments', 'initials'] as const)(
     'waits for the new %s listing before accepting a removal, even after reopening',
     async (category) => {

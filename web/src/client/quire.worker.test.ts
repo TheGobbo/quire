@@ -91,6 +91,28 @@ it('keeps oversized browser originals recoverable and reserves their names witho
   });
 });
 
+it('uses the same Rust keys and container rule for preflight, stored matches and writes', async () => {
+  const call = await startWorker();
+  const bytes = new Uint8Array(readFileSync('public/fonts/LiberationSerif-Regular.ttf'));
+  const persisted = ['Οσ1.ttf', 'Léna.ttf', 'Name.ttf', 'NAME.ttf', 'Page View.bin'];
+  await call('hydrateBrowserAssets', persisted.map((id) => ({ category: 'fonts', id, mime: 'font/ttf', bytes })));
+  const targets = (await call('listLocalAssets')).font_upload_targets;
+  for (const [name, target] of [
+    ['ΟΣ1.ttf', 'Οσ1.ttf'], ['Ος1.ttf', undefined], ['Le\u0301na.ttf', 'Léna.ttf'],
+    ['name.ttf', null], ['Page_View.ttf', 'Page View.bin'],
+  ] as const) {
+    const proposed = await call('normalizeFontFilename', name, bytes.slice(0, 12));
+    expect(targets[proposed.key]).toBe(target);
+    if (target !== undefined) {
+      await expect(call('registerUserFont', name, bytes, false)).rejects.toMatchObject({ errorCode: 'asset_exists' });
+    }
+  }
+  const zip = new Uint8Array(buildSampleFontZip('Other'));
+  expect(await call('normalizeFontFilename', 'hidden.ttf', zip.slice(0, 12))).toEqual({ zip: true });
+  expect(await call('ornamentUploadId', '葉.svg', '', ['Ornament'])).toBe('ornament-2');
+  expect(await call('ornamentUploadId', 'x.svg', 'COM¹', [])).toBeNull();
+});
+
 it('checks stored aliases before registering a single font or any member of a ZIP', async () => {
   const call = await startWorker();
   const bytes = new Uint8Array(readFileSync('public/fonts/LiberationSerif-Regular.ttf'));

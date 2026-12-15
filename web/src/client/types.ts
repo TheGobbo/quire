@@ -391,6 +391,8 @@ export interface BookshelfEntry {
   checkpoints: string[];
 }
 
+export type FontUploadName = { zip: true } | { zip: false; stored_name: string; key: string };
+
 export interface LocalAssetListing {
   /** Opaque token of the native listing shown before a library change. */
   library_revision?: string;
@@ -408,6 +410,8 @@ export interface LocalAssetListing {
   font_families?: Record<string, string[]>;
   /** Core SHA-256 digest of each file in `fonts`, keyed by filename. */
   font_digests?: Record<string, string>;
+  /** Upload key to stored file, including the spellings of older library entries. */
+  font_upload_targets?: Record<string, string | null>;
   /**
    * Fonts skipped after a compile crash, until Re-enable or Remove. Both clients always set it;
    * it is optional only so fixtures that predate the quarantine stay valid.
@@ -431,6 +435,7 @@ export interface FontRemoval extends LibraryChange {
 }
 
 export interface FontRegisterResult {
+  replacedCount?: number;
   project_changed?: boolean;
   families: string[];
   filenames: string[];
@@ -809,7 +814,8 @@ export interface QuireClient {
     overwrite?: boolean,
     expectedLibraryRevision?: string,
   ): Promise<FontRegisterResult>;
-  normalizeFontFilename?(filename: string, headerBytes?: Uint8Array): Promise<string>;
+  normalizeFontFilename?(filename: string, headerBytes?: Uint8Array): Promise<FontUploadName>;
+  ornamentUploadId(filename: string, typed: string, existing: string[]): Promise<string | null>;
   identifyInitials(names: string[]): Promise<Record<string, string>>;
   registerCraftAsset(
     category: 'initials' | 'ornaments' | 'pages',
