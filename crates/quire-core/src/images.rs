@@ -1116,16 +1116,21 @@ impl From<String> for ImageRejection {
     }
 }
 
+impl ImageRejection {
+    pub(crate) fn reason(&self) -> ErrorReason {
+        match self {
+            Self::Empty => ErrorReason::EmptyFile,
+            Self::TooLarge => ErrorReason::ImageTooLarge,
+            Self::PixelLimit(_) => ErrorReason::ImagePixelLimit,
+            Self::Invalid(_) => ErrorReason::InvalidImage,
+        }
+    }
+}
+
 impl From<ImageRejection> for SessionError {
     fn from(err: ImageRejection) -> Self {
-        let reason = match err {
-            ImageRejection::Empty => ErrorReason::EmptyFile,
-            ImageRejection::TooLarge => ErrorReason::ImageTooLarge,
-            ImageRejection::PixelLimit(_) => ErrorReason::ImagePixelLimit,
-            ImageRejection::Invalid(_) => ErrorReason::InvalidImage,
-        };
         SessionError::Rejected {
-            reason,
+            reason: err.reason(),
             message: err.to_string(),
         }
     }
@@ -2262,6 +2267,20 @@ mod tests {
                 super::check_image_preview(mime, &big_header_png),
                 Err(super::ImageRejection::PixelLimit(limit)) if limit == rejection
             ));
+            let error = crate::library_rules::validate_craft_upload(
+                "ornaments",
+                "large",
+                mime,
+                &big_header_png,
+            )
+            .unwrap_err();
+            let detail = error.rejection().unwrap().to_structured();
+            assert_eq!(
+                detail.reason,
+                Some(crate::error::ErrorReason::ImagePixelLimit)
+            );
+            assert_eq!(detail.limit, Some(super::MAX_IMAGE_PIXELS));
+            assert_eq!(detail.message, error.message);
             let (kind, dims) = super::manuscript_image(mime, &big_header_png).unwrap();
             assert_eq!(kind, "image/png");
             for asset in [

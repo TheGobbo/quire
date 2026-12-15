@@ -136,6 +136,9 @@ pub enum ErrorReason {
     CombineTooLarge,
     CombinePdfOrQuire,
     AppendPdfOrQuire,
+    ReplacePdfOrQuire,
+    ReplacementExpired,
+    MissingBookTitle,
     PdfInvalid,
     PdfEncrypted,
     PdfEmpty,
@@ -282,6 +285,8 @@ pub enum SpecError {
     TooManySelectedPages(usize),
     #[error("{0}")]
     Structure(String),
+    #[error("physical book {0} title must not be empty")]
+    MissingBookTitle(u32),
     #[error("{0}")]
     MissingAsset(String),
     #[error("{0}")]
@@ -295,6 +300,7 @@ impl SpecError {
             Self::InvalidPageRange(_) => ErrorReason::InvalidPageRange,
             Self::TooManySelectedPages(_) => ErrorReason::TooManySelectedPages,
             Self::Structure(_) => ErrorReason::InvalidStructure,
+            Self::MissingBookTitle(_) => ErrorReason::MissingBookTitle,
             Self::MissingAsset(_) => ErrorReason::MissingAsset,
             Self::UnsupportedVersion(_) => ErrorReason::UnsupportedVersion,
         }
@@ -318,6 +324,7 @@ impl From<SpecError> for SessionError {
     fn from(err: SpecError) -> Self {
         match err {
             SpecError::Range(range) => Self::OutOfRange(range),
+            SpecError::MissingBookTitle(id) => Self::MissingBookTitle(id),
             other => Self::Rejected {
                 reason: other.reason(),
                 message: other.to_string(),
@@ -397,6 +404,8 @@ pub enum SessionError {
     AssetNotFound(String),
     #[error("volume {0} has no chapters to preview")]
     EmptyVolume(u32),
+    #[error("{}", SpecError::MissingBookTitle(*.0))]
+    MissingBookTitle(u32),
     #[error(
         "volume {volume_id} is too large for a single compile ({words} words, ~{estimated_pages} est. pages; limit {max_words} words / {max_pages} pages); split the project into multiple volumes first"
     )]
@@ -477,6 +486,7 @@ impl SessionError {
             Self::NothingToRedo => ErrorCode::NothingToRedo,
             Self::UnsupportedForPdf(_) => ErrorCode::UnsupportedForPdf,
             Self::InvalidInput(_)
+            | Self::MissingBookTitle(_)
             | Self::OutOfRange(_)
             | Self::Rejected { .. }
             | Self::InvalidMarkup(_) => ErrorCode::InvalidInput,
@@ -497,6 +507,7 @@ impl SessionError {
         match self {
             Self::Rejected { reason, .. } => Some(*reason),
             Self::OutOfRange(_) => Some(ErrorReason::InvalidSettings),
+            Self::MissingBookTitle(_) => Some(ErrorReason::MissingBookTitle),
             Self::InvalidMarkup(_) => Some(ErrorReason::InvalidInlineMarkup),
             Self::Import(err) => err.reason(),
             Self::PdfImport(err) | Self::Impose(err) => err.reason(),
@@ -554,7 +565,9 @@ impl SessionError {
                     max_table_cells: Some(max_table_cells),
                 });
             }
-            Self::VolumeNotFound(volume_id) | Self::EmptyVolume(volume_id) => {
+            Self::VolumeNotFound(volume_id)
+            | Self::EmptyVolume(volume_id)
+            | Self::MissingBookTitle(volume_id) => {
                 out.volume_id = Some(volume_id);
             }
             Self::ProjectArchiveFull { max_mib } => out.limit = Some(max_mib as u64 * 1024 * 1024),

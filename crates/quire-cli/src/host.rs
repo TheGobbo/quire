@@ -172,6 +172,9 @@ impl HostOpError {
 
 impl From<LibraryRuleError> for HostOpError {
     fn from(err: LibraryRuleError) -> Self {
+        if let Some(rejection) = err.rejection() {
+            return Self::from_session(rejection);
+        }
         match (err.code, err.font_admission_code) {
             (ErrorCode::AssetExists, _) => Self::Conflict(err.message),
             (_, Some(admission_code)) => Self::FontAdmission {

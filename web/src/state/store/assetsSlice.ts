@@ -1,5 +1,5 @@
 import { summarizeRegisteredFamilies } from '@/client/fontSummary';
-import { formatByteLimit } from '@/client/humanizeError';
+import { formatByteLimit, humanizeError } from '@/client/humanizeError';
 import { type FontRegisterResult, type QuireClient, QuireError } from '@/client/types';
 import { currentReport, structureSlicePatch } from './helpers';
 import type { RuntimeHelpers } from './runtimeHelpers';
@@ -79,6 +79,14 @@ export function createAssetsSlice(
     const result = await writeAsset(client, gen, write);
     if (current(gen) && result.project_changed) markAssetChange(get, rt, h);
     return result;
+  };
+
+  const reportUploadProblem = (error: unknown, file: File) => {
+    const { t } = deps.i18n;
+    const message = error instanceof QuireError && error.code === 'invalid_input'
+      ? t('warn.withSourceFile', { file: file.name, message: humanizeError(error, t).message })
+      : undefined;
+    h.reportProblem(error, null, message);
   };
 
   const reportRemovalProblem = (error: unknown, id: string) => {
@@ -245,7 +253,8 @@ export function createAssetsSlice(
           if (!overwrite && err instanceof QuireError && err.code === 'asset_exists') {
             return { status: 'conflict', message: err.message };
           }
-          throw err;
+          reportUploadProblem(err, file);
+          return null;
         }
         await refreshAfterAssetChange(client, gen, 'fonts');
         if (!current(gen)) return null;
@@ -320,7 +329,8 @@ export function createAssetsSlice(
             opts.onConflict();
             return false;
           }
-          throw err;
+          reportUploadProblem(err, file);
+          return false;
         }
         await refreshAfterAssetChange(client, gen, 'upload');
         h.pushToast(

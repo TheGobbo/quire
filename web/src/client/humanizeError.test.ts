@@ -375,6 +375,8 @@ describe('humanizeError', () => {
       ['empty_file', 'errors.emptyFile'],
       ['combine_pdf_or_quire', 'errors.combineUnsupportedPdfOrQuire'],
       ['append_pdf_or_quire', 'errors.appendUnsupportedPdfOrQuire'],
+      ['replace_pdf_or_quire', 'errors.replaceUnsupportedPdfOrQuire'],
+      ['replacement_expired', 'errors.replacementExpired'],
     ];
     for (const [reason, key] of sentences) {
       for (const code of ['invalid_input', 'import_failed'] as const) {
@@ -393,6 +395,36 @@ describe('humanizeError', () => {
       new QuireError('reworded', 'invalid_input', { reason: 'combine_too_large', limit: 256 * MIB }),
       (t) => t('errors.combineTooLarge', { size: formatByteLimit(256 * MIB, t) }),
     );
+  });
+
+  it('localizes the font admission code even when filenames and engine messages change', () => {
+    for (const font_admission_code of ['invalid_container', 'open_type_parse_failed', 'zip_rejected', 'future_code']) {
+      const detail = parseErrorDetail({ font_admission_code });
+      const error = new QuireError('unrecognized rust detail', 'invalid_input', detail);
+      expectLocalized(error, (t) => t(font_admission_code === 'zip_rejected'
+        ? 'errors.fontZipRejected' : 'errors.fontRejected'));
+    }
+    for (const invalid of [undefined, null, true, [], '', 42]) {
+      expect(parseErrorDetail({ font_admission_code: invalid })).toEqual({});
+    }
+  });
+
+  it('locates an untitled book in the pending split and labels the text constraints', () => {
+    for (const id of [1, 4, 18]) {
+      const error = new QuireError('unrecognized rust detail', 'invalid_input',
+        parseErrorDetail({ reason: 'missing_book_title', volume_id: id }));
+      expectLocalized(error, (t) => t('errors.missingBookTitle', { id }));
+    }
+    for (const field of ['split.title', 'split.author_line', 'split.subtitle', 'split.subtitle_pattern']) {
+      const error = new QuireError('unrecognized rust detail', 'invalid_input', {
+        range: { field, min: 0, max: 180, unit: 'characters', got: 200 },
+      });
+      for (const { tr } of ALL) {
+        const result = humanizeError(error, tr.t);
+        expect(result.message).not.toContain('split.');
+        expect(result.message).toContain('180');
+      }
+    }
   });
 
   it('keeps the PDF operation, source page and policy limit from the wire in every locale', () => {
@@ -550,6 +582,7 @@ describe('humanizeError', () => {
       ['wasm_oom', 'errors.outOfMemory'],
       ['invalid_response', 'errors.invalidResponse'],
       ['network_error', 'errors.serverUnreachable'],
+      ['io_error', 'errors.storageAccess'],
     ];
     for (const [code, key] of cases) {
       expectLocalized(new QuireError('reworded core prose', code), (t) => t(key));

@@ -547,6 +547,28 @@ describe('quire-core mirror parity', () => {
     }
   });
 
+  it('reports distinct font and archive admission failures with the native wire spellings', () => {
+    initSync({ module: readFileSync(path.join(REPO_ROOT, 'web/src/wasm-pkg/quire_wasm_bg.wasm')) });
+    const session = new WasmQuireSession();
+    try {
+      // One table entry with no usable face reaches the OpenType parser.
+      const sparse = new Uint8Array(28);
+      sparse.set([0, 1, 0, 0, 0, 1]);
+      sparse.set([90, 90, 90, 90], 12);
+      for (const [run, code] of [
+        [() => validate_font_upload(new Uint8Array([1, 2, 3])), 'invalid_container'],
+        [() => validate_font_upload(sparse), 'open_type_parse_failed'],
+        [() => session.extract_fonts_from_zip(sparse, [], [], false), 'zip_rejected'],
+      ] as const) {
+        expect(run).toThrow(expect.objectContaining({
+          structured: expect.objectContaining({ code: 'invalid_input', font_admission_code: code }),
+        }));
+      }
+    } finally {
+      session.free();
+    }
+  });
+
   it('runs browser asset-library keys and rules through the quire-core WASM exports', () => {
     initSync({ module: readFileSync(path.join(REPO_ROOT, 'web/src/wasm-pkg/quire_wasm_bg.wasm')) });
     const cases = JSON.parse(
@@ -567,7 +589,6 @@ describe('quire-core mirror parity', () => {
       }
       return 'ok';
     };
-    expect(codeOf(() => validate_font_upload(new Uint8Array([1, 2, 3])))).toBe('invalid_input');
 
     for (const [ext, mime] of [
       ['otc', 'font/collection'],

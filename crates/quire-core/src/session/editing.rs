@@ -14,7 +14,7 @@ use crate::edit::{
     edit_block_text_with_detail, read_chapter_with, replace_text_with_budget,
     smarten::apply_smart_typography_with_budget,
 };
-use crate::error::{ErrorReason, RangeUnit, SessionError};
+use crate::error::{ErrorReason, RangeUnit, SessionError, SpecError};
 use crate::images::{
     AssetBatchPayload, AssetBatchRow, AssetBatchRowStatus, AssetBatchStageReport, ImageDiagnostic,
     MAX_IMAGE_ASSET_BYTES, collect_image_occurrences_with_title, collect_image_usages,
@@ -1162,11 +1162,11 @@ impl QuireSession {
         apply: impl FnOnce(
             &mut super::Project,
             &BTreeSet<NodeId>,
-        ) -> Result<Vec<VolumeEstimate>, String>,
+        ) -> Result<Vec<VolumeEstimate>, SpecError>,
     ) -> Result<Vec<VolumeEstimate>, SessionError> {
         let edit = self.begin_edit(self.capture_meta_snapshot(action))?;
-        let result = apply(self.project_mut()?, &edit.history.exclusions.ids)
-            .map_err(SessionError::InvalidInput);
+        let result =
+            apply(self.project_mut()?, &edit.history.exclusions.ids).map_err(SessionError::from);
         if result.is_ok() {
             let volumes = &self.project()?.volumes;
             let exclusions = self.partition_exclusions(volumes);
@@ -1244,8 +1244,7 @@ impl QuireSession {
                 state_version,
                 compile_limits,
                 &self.exclusions.ids,
-            )
-            .map_err(SessionError::InvalidInput)?;
+            )?;
             self.books_edit_capacity(&volumes, &self.partition_exclusions(&volumes))?;
             Ok(report)
         })();
@@ -1327,8 +1326,7 @@ impl QuireSession {
                 state_version,
                 compile_limits,
                 &self.exclusions.ids,
-            )
-            .map_err(SessionError::InvalidInput)?;
+            )?;
             self.books_edit_capacity(&volumes, &self.partition_exclusions(&volumes))?;
             Ok(report)
         })();

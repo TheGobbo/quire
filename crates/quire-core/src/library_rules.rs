@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use unicode_normalization::UnicodeNormalization;
 
-use crate::error::ErrorCode;
+use crate::error::{ErrorCode, ErrorReason, SessionError};
 use crate::images::validate_and_decode_image_asset;
 use crate::policy::MAX_SAFE_FILENAME_LEN;
 use crate::typeset::{
@@ -33,12 +33,13 @@ pub fn initial_asset_letters(names: &[String]) -> BTreeMap<String, char> {
 const MAX_ASSET_ID_BYTES: usize = 80;
 
 /// A broken library rule, with the stable wire code (`invalid_input` or `asset_exists`) and
-/// an optional typed font-admission rejection code when font validation failed.
+/// a typed cause for rejected images or fonts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LibraryRuleError {
     pub code: ErrorCode,
     pub message: String,
     pub font_admission_code: Option<FontAdmissionErrorCode>,
+    reason: Option<ErrorReason>,
 }
 
 impl LibraryRuleError {
@@ -47,23 +48,30 @@ impl LibraryRuleError {
             code: ErrorCode::InvalidInput,
             message: message.into(),
             font_admission_code: None,
+            reason: None,
         }
     }
 
     fn invalid_font(admission_code: FontAdmissionErrorCode, message: impl Into<String>) -> Self {
         Self {
-            code: ErrorCode::InvalidInput,
-            message: message.into(),
             font_admission_code: Some(admission_code),
+            ..Self::invalid(message)
         }
     }
 
     fn exists(message: String) -> Self {
         Self {
             code: ErrorCode::AssetExists,
-            message,
-            font_admission_code: None,
+            ..Self::invalid(message)
         }
+    }
+
+    /// Preserve the same cause and limits as a rejection while editing the book.
+    pub fn rejection(&self) -> Option<SessionError> {
+        self.reason.map(|reason| SessionError::Rejected {
+            reason,
+            message: self.message.clone(),
+        })
     }
 }
 
@@ -358,9 +366,11 @@ pub fn validate_craft_upload<'a>(
             "asset_id for initials/ornaments/pages should be an identifier without a file extension (e.g. 'fleuron', not 'fleuron.png')",
         ));
     }
-    let (mime, _) = validate_and_decode_image_asset(mime_hint, bytes).map_err(|reason| {
-        LibraryRuleError::invalid(format!("invalid image asset '{asset_id}': {reason}"))
-    })?;
+    let (mime, _) =
+        validate_and_decode_image_asset(mime_hint, bytes).map_err(|err| LibraryRuleError {
+            reason: Some(err.reason()),
+            ..LibraryRuleError::invalid(format!("invalid image asset '{asset_id}': {err}"))
+        })?;
     Ok(CraftUpload {
         category,
         asset_id,
@@ -501,7 +511,9 @@ fn font_upload_names<'a>(
 /// Extracts the fonts of an uploaded `.zip` and names each one as [`font_upload_name`] names a
 /// single upload, so a font gets the same stored name alone or inside an archive.
 pub fn extract_font_upload_zip(zip_bytes: &[u8]) -> Result<FontZipExtraction, LibraryRuleError> {
-    let mut extracted = extract_fonts_from_zip(zip_bytes).map_err(LibraryRuleError::invalid)?;
+    let mut extracted = extract_fonts_from_zip(zip_bytes).map_err(|message| {
+        LibraryRuleError::invalid_font(FontAdmissionErrorCode::ZipRejected, message)
+    })?;
     let names = font_upload_names(
         extracted
             .fonts
@@ -819,6 +831,48 @@ mod tests {
             Ok(None)
         );
         assert_eq!(upload.check_conflicts(false, false, stored(&[])), Ok(None));
+    }
+
+    #[test]
+    fn craft_uploads_and_book_edits_report_the_same_image_rejections() {
+        for bytes in [b"".as_slice(), b"broken", b"<svg"] {
+            let direct = validate_and_decode_image_asset("image/svg+xml", bytes).unwrap_err();
+            let expected = SessionError::from(direct).to_structured();
+            for category in CRAFT_CATEGORIES {
+                let err =
+                    validate_craft_upload(category, "rose", "image/svg+xml", bytes).unwrap_err();
+                let detail = err.rejection().unwrap().to_structured();
+                assert_eq!(detail.reason, expected.reason);
+                assert_eq!(detail.limit, expected.limit);
+                assert!(detail.message.contains("rose"));
+            }
+        }
+    }
+
+    #[test]
+    fn rejected_font_uploads_carry_a_wire_reason_for_the_failed_operation() {
+        // A complete table directory with no usable OpenType face.
+        let sparse = b"\x00\x01\x00\x00\x00\x01\0\0\0\0\0\0ZZZZ\0\0\0\0\0\0\0\0\0\0\0\0";
+        let empty = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()))
+            .finish()
+            .unwrap();
+        for (err, code) in [
+            (
+                validate_font_upload(sparse).unwrap_err(),
+                "open_type_parse_failed",
+            ),
+            (
+                extract_font_upload_zip(empty.get_ref()).unwrap_err(),
+                "zip_rejected",
+            ),
+            (
+                extract_font_upload_zip(b"broken").unwrap_err(),
+                "zip_rejected",
+            ),
+        ] {
+            assert_eq!(err.code, ErrorCode::InvalidInput);
+            assert_eq!(serde_json::to_value(err.font_admission_code).unwrap(), code);
+        }
     }
 
     #[test]

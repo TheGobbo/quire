@@ -77,8 +77,8 @@ use quire_core::structure::{
     VolumeEstimate,
 };
 use quire_core::typeset::{
-    ActiveFontRef, ChapterPreview, EndPageLines, FontQuarantineState, MemoryProfile, PreviewFormat,
-    PreviewPageKind, QuarantinedFontEntry, TitlePageLines,
+    ActiveFontRef, ChapterPreview, EndPageLines, FontAdmissionErrorCode, FontQuarantineState,
+    MemoryProfile, PreviewFormat, PreviewPageKind, QuarantinedFontEntry, TitlePageLines,
 };
 
 fn export_decl<T: TS>(cfg: &Config, out: &mut String) {
@@ -322,6 +322,7 @@ fn render_core_ts() -> String {
     export_decl::<OversizeErrorDetails>(&cfg, &mut out);
     export_decl::<MarkupErrorDetail>(&cfg, &mut out);
     export_decl::<ErrorReason>(&cfg, &mut out);
+    export_decl::<FontAdmissionErrorCode>(&cfg, &mut out);
     export_decl::<RangeUnit>(&cfg, &mut out);
     export_decl::<RangeViolation>(&cfg, &mut out);
     export_decl::<StructuredError>(&cfg, &mut out);

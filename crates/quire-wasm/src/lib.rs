@@ -123,13 +123,16 @@ fn session_err(err: SessionError) -> JsValue {
 }
 
 fn rule_err(err: LibraryRuleError) -> JsValue {
+    if let Some(rejection) = err.rejection() {
+        return session_err(rejection);
+    }
     let structured_json = err
         .font_admission_code
         .map(|code| {
             serde_json::json!({
                 "code": err.code.as_str(),
                 "message": err.message,
-                "font_admission_code": code.as_str(),
+                "font_admission_code": code,
             })
             .to_string()
         })
