@@ -51,9 +51,49 @@ function putInCache(key, resp) {
     .catch(() => {});
 }
 
+function isStudioRoute(pathname) {
+  return /^\/(?:studio|download)(?:\/|$)/.test(pathname);
+}
+
+async function isUsableEntry(url, resp) {
+  if (!resp.ok || resp.redirected) return false;
+  if (!isStudioRoute(url)) return url === '/' || isCacheableAssetResponse(url, resp);
+  if (!resp.headers.get('content-type')?.toLowerCase().includes('text/html')) return false;
+  const html = await resp.clone().text();
+  return /<html\b[^>]*\sdata-quire-build\s*=\s*["']?([^\s"'>]+)/i.exec(html)?.[1] === CACHE_NAME;
+}
+
+async function cacheEntry(cache, url, { repair = false, previous } = {}) {
+  if (repair) {
+    const existing = await cache.match(url);
+    if (existing && await isUsableEntry(url, existing)) return;
+    if (existing) await cache.delete(url);
+  }
+  // Only the content-hashed assets are immutable across releases.
+  const hashed = url.startsWith('/assets/');
+  const prior = hashed && await previous?.match(url);
+  const reusable = hashed || !PRECACHE_URLS.includes(url) ||
+    (url.startsWith('/fonts/') && !self.registration.active);
+  const resp = prior && isCacheableAssetResponse(url, prior)
+    ? prior
+    : await fetch(url, { cache: reusable ? 'default' : 'reload' });
+  if (!await isUsableEntry(url, resp)) {
+    // Unread error bodies can stall other install requests. This response belongs only to the cache.
+    await resp.body?.cancel();
+    throw new Error('Missing offline entry');
+  }
+  await cache.put(url, resp);
+}
+
+async function cachedStudioShell(cache) {
+  return await cache.match('/studio') ?? cache.match('/download');
+}
+
 async function warmStudioAssets({ full, locales, previous }) {
-  const urls = full ? [...STUDIO_WARM_URLS] : downloadAssets();
-  urls.push(...locales);
+  // A first install can activate partway through a transfer. Revisit missing entry files
+  // on the same bounded queue as the requested chunks, which include some entry assets.
+  const assets = full ? STUDIO_WARM_URLS : downloadAssets();
+  const urls = [...new Set([...PRECACHE_URLS, ...assets, ...locales])];
   const cache = await caches.open(CACHE_NAME);
   let cursor = 0;
   let complete = true;
@@ -61,18 +101,10 @@ async function warmStudioAssets({ full, locales, previous }) {
     while (cursor < urls.length) {
       const url = urls[cursor++];
       try {
-        const existing = await cache.match(url);
-        if (existing && isCacheableAssetResponse(url, existing)) continue;
-        // Only the content-hashed assets are immutable across releases.
-        const prior = url.startsWith('/assets/') && await previous?.match(url);
-        const resp = prior && isCacheableAssetResponse(url, prior)
-          ? prior
-          : await fetch(url, { cache: 'default' });
-        if (isCacheableAssetResponse(url, resp)) {
-          await cache.put(url, resp);
-        } else complete = false;
+        await cacheEntry(cache, url, { repair: true, previous });
       } catch {
-        complete = false;
+        // Both app routes serve the same shell. Either can cover a failed transfer.
+        if (!isStudioRoute(url)) complete = false;
       }
     }
   };
@@ -84,9 +116,9 @@ async function warmStudioAssets({ full, locales, previous }) {
   // Publish the shell only after its worker, WASM and lazy modules are all available.
   // A download-only installation can still control other tabs while this build waits.
   if (full && complete && !await cache.match(OFFLINE_STUDIO)) {
-    // Both routes serve studio.html, so either can recover a failed first shell fetch.
-    const shell = await cache.match('/studio') ?? await cache.match('/download');
-    if (shell) await cache.put(OFFLINE_STUDIO, shell);
+    const shell = await cachedStudioShell(cache);
+    if (!shell) return false;
+    await cache.put(OFFLINE_STUDIO, shell);
   }
   return complete;
 }
@@ -116,17 +148,7 @@ async function installBuild() {
   const cache = await caches.open(CACHE_NAME);
   // Let all writes settle before deleting an incomplete replacement. The active worker
   // keeps serving its own cache until the replacement is ready, even on quota failure.
-  const entries = await Promise.allSettled(PRECACHE_URLS.map(async (url) => {
-    const hashed = url.startsWith('/assets/');
-    const font = url.startsWith('/fonts/');
-    const reusable = hashed || (font && !self.registration.active);
-    const resp = await fetch(url, { cache: reusable ? 'default' : 'reload' });
-    const usable = hashed || font || url.endsWith('.js')
-      ? isCacheableAssetResponse(url, resp)
-      : resp.ok && !resp.redirected;
-    if (!usable) throw new Error('Missing offline entry');
-    await cache.put(url, resp);
-  }));
+  const entries = await Promise.allSettled(PRECACHE_URLS.map((url) => cacheEntry(cache, url)));
   if (old) {
     try {
       const failure = entries.find((item) => item.status === 'rejected');
@@ -244,33 +266,35 @@ self.addEventListener('fetch', (event) => {
           // HTML with one referencing modules that may not be available offline yet.
           const copy = resp.clone();
           pendingWrite = caches.match(url.pathname, { cacheName: CACHE_NAME })
-            .then((installed) => installed ? undefined : putInCache(url.pathname, copy));
+            .then(async (installed) => {
+              if (installed || (isStudioRoute(url.pathname) && !await isUsableEntry(url.pathname, copy))) return;
+              await putInCache(url.pathname, copy);
+            });
         }
         return resp;
       })
       .catch(async () => {
-        const isAppRoute =
-          url.pathname === '/studio' ||
-          url.pathname.startsWith('/studio/') ||
-          url.pathname === '/download' ||
-          url.pathname.startsWith('/download/');
+        const isAppRoute = isStudioRoute(url.pathname);
         if (isAppRoute) {
           // CacheStorage looks in creation order: prefer this build if it is complete,
           // otherwise a fully warmed waiting build can serve this new navigation.
           const ready = await caches.match(OFFLINE_STUDIO);
           if (ready) return ready;
         }
-        const fallback = isAppRoute ? '/studio' : '/';
-        const exact = await caches.match(url.pathname, { cacheName: CACHE_NAME });
+        const cache = await caches.open(CACHE_NAME);
+        const exact = await cache.match(url.pathname);
         if (exact && !exact.redirected) return exact;
-        const fb = await caches.match(fallback, { cacheName: CACHE_NAME });
-        if (fb && !fb.redirected) return fb;
+        const fallback = isAppRoute ? await cachedStudioShell(cache) : await cache.match('/');
+        if (fallback && !fallback.redirected) return fallback;
         return self.Response.error();
       });
     event.respondWith(responsePromise);
     event.waitUntil(responsePromise.then(() => pendingWrite).catch(() => {}));
     return;
   }
+
+  // A non-navigation GET must never populate an app shell or its readiness key.
+  if (isStudioRoute(url.pathname)) return;
 
   // Other same-origin GETs (icons, manifest, screenshots): network-first, cache fallback without HTML.
   let pendingWrite;

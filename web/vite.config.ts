@@ -81,6 +81,14 @@ export function collectStudioWarmAssets(
   return { assets: assets.sort(), locales };
 }
 
+// Hosting can change whitespace or attributes. Identify this shell without hashing the served HTML.
+export function stampStudioBuild(html: string, worker: string, cacheName: string) {
+  const studio = html.replace(/<html\b/i, `<html data-quire-build="${cacheName}"`);
+  const sw = worker.replace(/\/\* __QUIRE_CACHE_NAME__ \*\/ '[^']*'/, `'${cacheName}'`);
+  if (studio === html || sw === worker) throw new Error('Cannot identify the offline Studio build');
+  return { studio, sw };
+}
+
 /**
  * Stamps a unique per-build cache name (hashed over the full `dist/` tree), the critical entry
  * `/assets/*` precache list, and the idle Studio warm list into `dist/sw.js` so deploys rotate
@@ -124,11 +132,12 @@ function quireSwPrecachePlugin(): Plugin {
       walkHash('');
       const buildHash = hasher.digest('hex').slice(0, 10);
 
-      let sw = fs.readFileSync(swPath, 'utf8');
-      sw = sw.replace(
-        /\/\* __QUIRE_CACHE_NAME__ \*\/ '[^']*'/,
-        `'quire-pwa-${buildHash}'`,
+      const studioPath = path.join(distDir, 'studio.html');
+      const stamped = stampStudioBuild(
+        fs.readFileSync(studioPath, 'utf8'), fs.readFileSync(swPath, 'utf8'), `quire-pwa-${buildHash}`,
       );
+      fs.writeFileSync(studioPath, stamped.studio);
+      let sw = stamped.sw;
       sw = sw.replace(
         '/* __QUIRE_PRECACHE_ASSETS__ */',
         assetFiles.map((url) => JSON.stringify(url)).join(',\n  '),
