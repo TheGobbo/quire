@@ -8,7 +8,7 @@ import {
   readDownloadBuffer,
   startTutorialFromWelcome,
 } from './helpers';
-import { expect, type Page, test } from './test';
+import { expect, type Locator, type Page, test } from './test';
 
 /**
  * Picks a replacement image one byte over the image asset limit (64 MiB, `MAX_IMAGE_ASSET_BYTES`),
@@ -244,6 +244,91 @@ test('delayed artwork cannot restore a removed page or roll back another insert'
   const entries = extractZipEntries(await readDownloadBuffer(archive));
   const manifest = JSON.parse(entries.find((e) => e.name === 'project.json')!.data.toString());
   expect(manifest.volumes[0].layout.added_pages).toMatchObject([{ kind: 'dedication', text: inscription }]);
+});
+
+async function dragArtworkDown(page: Page, frame: Locator) {
+  const b = (await frame.boundingBox())!;
+  await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2 + 8);
+  await page.mouse.up();
+}
+
+test('page artwork uses the printed SVG ratio for fields, frame and drag at every preview scale', async ({ page }) => {
+  const id = (name: string) => page.getByTestId(name);
+  await openStudio(page);
+  await importEpubFromWelcome(page, 'plates.epub', buildSampleEpub(), 'The Bindery Chronicles');
+  await id('ribbon-tab-edit').click();
+  await id('ribbon-book-pages').click();
+  await id('book-pages-tab-artwork').click();
+  const paper = id('book-pages-stage-paper');
+  const frame = id('book-pages-artwork-frame');
+  const x = id('page-design-offset-x-input');
+  const y = id('page-design-offset-y-input');
+  const upload = async (name: string, size: string) => {
+    const [chooser] = await Promise.all([
+      page.waitForEvent('filechooser'),
+      id('page-design-upload-btn').click(),
+    ]);
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" ${size}><path d="M0 0h80v70H0z"/></svg>`;
+    await chooser.setFiles({ name: name + '.svg', mimeType: 'image/svg+xml', buffer: Buffer.from(svg) });
+    await expect(id('page-design-artwork-select')).toContainText(name);
+    await expect(paper.locator('img')).toBeVisible();
+  };
+
+  await upload('fullbleed', 'viewBox="0 0 148 210"');
+  for (const viewport of [{ width: 1366, height: 768 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(viewport);
+    await expect(x).toBeDisabled();
+    await expect(y).toBeDisabled();
+    await frame.press('Shift+ArrowDown');
+    await expect(y).toHaveValue('0');
+    const edge = (await paper.boundingBox())!;
+    await expect.poll(() => paper.locator('img').boundingBox()).toEqual(edge);
+  }
+
+  await upload('proportional', 'width="14.8" height="21"');
+  await expect(x).toBeDisabled();
+  await expect(y).toBeDisabled();
+
+  await upload('fractional', 'width="148.4" height="210"');
+  await expect(x).toBeDisabled();
+  await expect(y).toBeEnabled();
+  await frame.press('Shift+ArrowDown');
+  await expect(y).toHaveValue('20');
+  await dragArtworkDown(page, frame);
+  await expect(y).toHaveValue('100');
+  await expect(x).toHaveValue('0');
+});
+
+test('a narrow plate crop moves in opposite directions on the source and the printed page', async ({ page }) => {
+  const id = (name: string) => page.getByTestId(name);
+  await openStudio(page, { width: 390, height: 844 });
+  await importEpubFromWelcome(page, 'crop.epub', buildSampleEpub({
+    illustration: buildSamplePng(739, 1050),
+  }), 'The Bindery Chronicles');
+  await id('ribbon-tab-edit').click();
+  const savedOffset = async () => {
+    await id('images-close').click();
+    await id('ribbon-tab-file').click();
+    const [download] = await Promise.all([page.waitForEvent('download'), id('ribbon-export-archive').click()]);
+    const files = extractZipEntries(await readDownloadBuffer(download));
+    const project = JSON.parse(files.find((f) => f.name === 'project.json')!.data.toString());
+    return project.image_overrides['OEBPS/plate.png'];
+  };
+  await id('ribbon-open-images').click();
+  await id('image-caption-input').fill('');
+  await id('image-placement-control').getByRole('radio', { name: 'Plate' }).click();
+  await id('image-plate-fit-control').getByRole('radio', { name: 'Fill page' }).click();
+  await id('image-tab-image').click();
+  await dragArtworkDown(page, id('image-crop-frame'));
+  expect(await savedOffset()).toMatchObject({ offset_x: 0, offset_y: 1 });
+
+  await id('ribbon-tab-edit').click();
+  await id('ribbon-open-images').click();
+  await id('image-tab-page').click();
+  await dragArtworkDown(page, id('image-page-preview').locator('[data-link="crop"]'));
+  expect(await savedOffset()).toMatchObject({ offset_x: 0, offset_y: -1 });
 });
 
 test.describe('Illustrations on a short touch screen', () => {

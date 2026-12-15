@@ -11,7 +11,7 @@ import type {
   ImageSpecPatch,
   PageArtworkFit,
 } from '@/client/types';
-import { computePreviewPlacement, type ImagePreviewLayout, plateFrameMm } from '@/features/panels/artworkFraming';
+import { computePreviewPlacement, type ImagePreviewLayout, panRange, plateFrameMm } from '@/features/panels/artworkFraming';
 
 export type ImageStageView = 'image' | 'page';
 
@@ -366,6 +366,7 @@ export function computeCropRect(params: {
   rotation: ImageRotation;
   srcW: number;
   srcH: number;
+  aspectError?: number;
   layout: ImagePreviewLayout;
   plateFrame?: LiveImageMetrics['plateFrame'];
   caption: string | null;
@@ -389,8 +390,8 @@ export function computeCropRect(params: {
       height: h,
       ratioX: 1,
       ratioY: 1,
-      canMoveX: 1 - w > 1e-4,
-      canMoveY: 1 - h > 1e-4,
+      canMoveX: panRange(1, w) > 0,
+      canMoveY: panRange(1, h) > 0,
       canResizeX: true,
       canResizeY: true,
     };
@@ -403,14 +404,15 @@ export function computeCropRect(params: {
     frameW,
     frameH,
     fit: plateFit,
+    aspectError: params.aspectError,
     rotation,
     zoom: 1,
     minZoom,
     offsetX: 0,
     offsetY: 0,
   });
-  const ratioX = frameW / Math.max(1e-3, basePlacement.visW);
-  const ratioY = frameH / Math.max(1e-3, basePlacement.visH);
+  const ratioX = basePlacement.canPanX ? frameW / Math.max(1e-3, basePlacement.visW) : 1;
+  const ratioY = basePlacement.canPanY ? frameH / Math.max(1e-3, basePlacement.visH) : 1;
   const z = Math.max(minZoom, zoom);
   const w = Math.min(1, ratioX / z);
   const h = Math.min(1, ratioY / z);
@@ -423,10 +425,10 @@ export function computeCropRect(params: {
     height: h,
     ratioX,
     ratioY,
-    canMoveX: 1 - w > 1e-4,
-    canMoveY: 1 - h > 1e-4,
-    canResizeX: ratioX <= z + 1e-4,
-    canResizeY: ratioY <= z + 1e-4,
+    canMoveX: panRange(1, w, params.aspectError) > 0,
+    canMoveY: panRange(1, h, params.aspectError) > 0,
+    canResizeX: panRange(z, ratioX, params.aspectError) >= 0,
+    canResizeY: panRange(z, ratioY, params.aspectError) >= 0,
   };
 }
 
@@ -575,8 +577,8 @@ export function resizeCropFromHandle(params: {
 
   const clampOff = (v: number) =>
     Math.round(Math.max(offsetBounds.min, Math.min(offsetBounds.max, v)) * 100) / 100;
-  const nextOffsetX = 1 - newW > 1e-4 ? clampOff((newLeft / (1 - newW)) * 2 - 1) : 0;
-  const nextOffsetY = 1 - newH > 1e-4 ? clampOff((newTop / (1 - newH)) * 2 - 1) : 0;
+  const nextOffsetX = panRange(1, newW) > 0 ? clampOff((newLeft / (1 - newW)) * 2 - 1) : 0;
+  const nextOffsetY = panRange(1, newH) > 0 ? clampOff((newTop / (1 - newH)) * 2 - 1) : 0;
 
   return {
     zoom: nextZoom,

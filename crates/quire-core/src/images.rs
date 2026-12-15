@@ -112,6 +112,25 @@ pub struct ImageLimits {
     pub visible_px: Option<f64>,
 }
 
+impl ImageLimits {
+    fn geometry(dims: Option<ImageIntrinsicDims>, column_width_mm: f64, min_width_mm: f64) -> Self {
+        Self {
+            dpi_marks: Vec::new(),
+            column_width_mm,
+            svg_viewport: dims
+                .filter(|d| matches!(d, ImageIntrinsicDims::Svg { .. }))
+                .map(ImageIntrinsicDims::aspect_dims),
+            plate_frame_mm: None,
+            width_pct_caption_toggle: None,
+            width_pct_page_height: None,
+            width_pct_minimum: None,
+            min_width_mm,
+            held_by: ImageHeldBy::None,
+            visible_px: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
@@ -889,17 +908,8 @@ fn placement_limits(
                 zoom: None,
             })
             .collect(),
-        column_width_mm,
-        svg_viewport: dims
-            .filter(|d| matches!(d, ImageIntrinsicDims::Svg { .. }))
-            .map(ImageIntrinsicDims::aspect_dims),
-        plate_frame_mm: None,
-        width_pct_caption_toggle: None,
-        width_pct_page_height: None,
-        width_pct_minimum: None,
-        min_width_mm: INLINE_MIN_WIDTH_MM,
-        held_by: ImageHeldBy::None,
         visible_px: visible_px.map(|px| (px * 10.0).round() / 10.0),
+        ..ImageLimits::geometry(dims, column_width_mm, INLINE_MIN_WIDTH_MM)
     };
     let Some(dims) = dims else { return limits };
     let (w, h) = dims.aspect_dims();

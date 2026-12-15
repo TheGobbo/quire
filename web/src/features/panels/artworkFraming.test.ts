@@ -25,6 +25,7 @@ import {
   plateFrameMm,
   rectoMarginRectPx,
   stepRotation,
+  svgAspectError,
 } from './artworkFraming';
 
 describe('artworkFraming', () => {
@@ -49,6 +50,61 @@ describe('artworkFraming', () => {
           expect(frame.placement.visH).toBeCloseTo(frame.frameH, 6);
         }
       }
+    }
+  });
+
+  it('keeps axis travel independent of display scale, including fractions of a pixel', () => {
+    for (const scale of [0.2, 0.65, 1, 1.8, 4]) {
+      for (const rotation of ['deg0', 'deg90', 'deg180', 'deg270'] as const) {
+        const swap = rotation === 'deg90' || rotation === 'deg270';
+        for (const fit of ['contain', 'margins', 'cover'] as const) {
+          for (const [w, h] of [[148, 210], [147.999, 210], [148, 209.999]]) {
+            const p = computePreviewPlacement({
+              srcW: swap ? h : w, srcH: swap ? w : h,
+              frameW: 148 * scale, frameH: 210 * scale,
+              fit, rotation, zoom: 1, minZoom: 1, offsetX: 0, offsetY: 0,
+            });
+            const x = fit === 'cover' ? h < 210 : w < 148;
+            const y = fit === 'cover' ? w < 148 : h < 210;
+            expect([p.canPanX, p.canPanY, p.canPan]).toEqual([x, y, x || y]);
+            const drag = applyDragDeltaToOffsets({
+              startOffsetX: 0, startOffsetY: 0, deltaPxX: 1, deltaPxY: 1,
+              panRangeX: p.panRangeX, panRangeY: p.panRangeY,
+            });
+            const end = fit === 'cover' ? -1 : 1;
+            expect(drag).toEqual({ offsetX: x ? end : 0, offsetY: y ? end : 0 });
+          }
+        }
+      }
+    }
+  });
+
+  it('ignores only the precision lost by proportional SVG sides at the typesetter boundary', () => {
+    for (const scale of [0.2, 1.8, 4]) {
+      for (const ratio of [0.1, 1, 1.0025, 5.7]) {
+        const viewport = [Math.fround(148 * ratio), Math.fround(210 * ratio)] as const;
+        for (const fit of ['contain', 'cover'] as const) {
+          const placement = (size: readonly [number, number]) => computePreviewPlacement({
+            srcW: size[0], srcH: size[1], aspectError: svgAspectError(size),
+            frameW: 148 * scale, frameH: 210 * scale,
+            fit, rotation: 'deg0', zoom: 1, minZoom: 1, offsetX: 0, offsetY: 0,
+          });
+          expect(placement(viewport).canPan).toBe(false);
+          // The next representable f32 width above 148 is already a real change.
+          const wider = placement([148 + 2 ** -16, 210]);
+          expect([wider.canPanX, wider.canPanY]).toEqual([fit === 'cover', fit === 'contain']);
+        }
+      }
+    }
+  });
+
+  it('leaves offsets untouched on axes with no travel or no movement', () => {
+    const start = { startOffsetX: 0.127, startOffsetY: -0.344 };
+    for (const range of [0, -0.25, 4]) {
+      const drag = applyDragDeltaToOffsets({
+        ...start, deltaPxX: 0, deltaPxY: 1, panRangeX: range, panRangeY: 0,
+      });
+      expect(drag).toEqual({ offsetX: start.startOffsetX, offsetY: start.startOffsetY });
     }
   });
 

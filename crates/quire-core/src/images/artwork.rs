@@ -4,13 +4,14 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use super::{
-    DPI_LOW_THRESHOLD, DPI_OK_THRESHOLD, DpiSeverity, ImageDiagnostic, ImageRole, MM_PER_INCH,
-    body_width_mm, classify_dpi, compute_effective_dpi, compute_framed_geometry, decode_or_finish,
-    fit_contain_mm, page_artwork_frame_mm, resolve_asset,
+    DPI_LOW_THRESHOLD, DPI_OK_THRESHOLD, DpiSeverity, ImageDiagnostic, ImageIntrinsicDims,
+    ImageLimits, ImageRole, MM_PER_INCH, body_width_mm, classify_dpi, compute_effective_dpi,
+    compute_framed_geometry, decode_or_finish, fit_contain_mm, page_artwork_frame_mm,
+    resolve_asset,
 };
 use crate::model::bounds::{
     CHAPTER_HEADING_ORNAMENT_HEIGHT_MAX_MM, CHAPTER_HEADING_ORNAMENT_HEIGHT_MIN_MM,
-    DROP_CAP_LINES_DEFAULT,
+    DROP_CAP_LINES_DEFAULT, PAGE_ARTWORK_ZOOM_MIN,
 };
 use crate::model::{
     AddedPagePosition, Asset, AssetId, AssetStore, DropCapStyle, ImageAlignment, ImagePlacement,
@@ -87,7 +88,21 @@ pub(crate) fn inspect_placed_artwork(
                         framing: &PageArtworkFraming| {
         if let Some(asset) = resolve_asset(asset_id, &work.assets, extra_assets) {
             let (frame_w, frame_h) = page_artwork_frame_mm(layout, framing.fit);
-            out.push(inspect_artwork(
+            let geometry = |w, h, zoom| {
+                compute_framed_geometry(
+                    w,
+                    h,
+                    frame_w,
+                    frame_h,
+                    framing.fit,
+                    framing.rotation,
+                    zoom,
+                    PAGE_ARTWORK_ZOOM_MIN,
+                    framing.offset_x,
+                    framing.offset_y,
+                )
+            };
+            let mut diagnostic = inspect_artwork(
                 role,
                 node_id,
                 added_page_id,
@@ -96,21 +111,20 @@ pub(crate) fn inspect_placed_artwork(
                 ImagePlacement::FullPagePlate,
                 Some(framing),
                 &|w_px, h_px| {
-                    let geom = compute_framed_geometry(
-                        f64::from(w_px),
-                        f64::from(h_px),
-                        frame_w,
-                        frame_h,
-                        framing.fit,
-                        framing.rotation,
-                        framing.zoom,
-                        0.25,
-                        framing.offset_x,
-                        framing.offset_y,
-                    );
+                    let geom = geometry(f64::from(w_px), f64::from(h_px), framing.zoom);
                     (geom.vis_w_mm, geom.vis_h_mm)
                 },
-            ));
+            );
+            // Keep fractional SVG viewports and viewBox-only sizes in their original units.
+            if let Ok(dims @ ImageIntrinsicDims::Svg { .. }) = asset.cached_intrinsic_dims() {
+                let (w, h) = dims.aspect_dims();
+                let minimum = geometry(w, h, PAGE_ARTWORK_ZOOM_MIN);
+                diagnostic.limits = Some(Box::new(ImageLimits {
+                    plate_frame_mm: Some((frame_w, frame_h)),
+                    ..ImageLimits::geometry(Some(dims), body_width_mm(layout), minimum.vis_w_mm)
+                }));
+            }
+            out.push(diagnostic);
         }
     };
 

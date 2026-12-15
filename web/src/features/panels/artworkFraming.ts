@@ -119,14 +119,27 @@ export interface PreviewFramePlacement {
   canPan: boolean;
 }
 
-/**
- * CSS-pixel geometry for placing a rotated, zoomed, and focal-positioned image so dialog
- * previews match Typst output 1:1.
- */
+// Typst stores SVG viewport sides as f32. Each can be off by half a unit in
+// its last place. Their relative errors add when fitting the aspect ratio.
+export function svgAspectError(viewport?: readonly [number, number] | null): number {
+  if (!viewport) return 0;
+  const error = (side: number) => 2 ** (Math.floor(Math.log2(side)) - 24) / side;
+  return error(viewport[0]) + error(viewport[1]);
+}
+
+/** Signed travel in the frame's units. Cancel only source and fit roundoff. */
+export function panRange(frame: number, ink: number, aspectError = 0): number {
+  const travel = frame - ink;
+  const roundoff = Number.EPSILON * (frame + ink) + aspectError * ink;
+  return Math.abs(travel) <= roundoff ? 0 : travel;
+}
+
+/** Placement in the frame's units, either physical lengths or scaled preview pixels. */
 // mirrors crates/quire-core/src/images.rs (compute_framed_geometry)
 export function computePreviewPlacement(params: {
   srcW: number;
   srcH: number;
+  aspectError?: number;
   frameW: number;
   frameH: number;
   fit: PageArtworkFit;
@@ -173,8 +186,8 @@ export function computePreviewPlacement(params: {
   const preH = swapped ? visW : visH;
   const clampedX = Math.max(ARTWORK_OFFSET_MIN, Math.min(ARTWORK_OFFSET_MAX, offsetX));
   const clampedY = Math.max(ARTWORK_OFFSET_MIN, Math.min(ARTWORK_OFFSET_MAX, offsetY));
-  const panRangeX = frameW - visW;
-  const panRangeY = frameH - visH;
+  const panRangeX = panRange(frameW, visW, params.aspectError);
+  const panRangeY = panRange(frameH, visH, params.aspectError);
   const dx = panRangeX * ((clampedX + 1) * 0.5);
   const dy = panRangeY * ((clampedY + 1) * 0.5);
   const cx = dx + visW * 0.5;
@@ -192,9 +205,9 @@ export function computePreviewPlacement(params: {
     deg: rotationDegrees(rotation),
     panRangeX,
     panRangeY,
-    canPanX: Math.abs(panRangeX) > 1,
-    canPanY: Math.abs(panRangeY) > 1,
-    canPan: Math.abs(panRangeX) > 1 || Math.abs(panRangeY) > 1,
+    canPanX: panRangeX !== 0,
+    canPanY: panRangeY !== 0,
+    canPan: panRangeX !== 0 || panRangeY !== 0,
   };
 }
 
@@ -210,16 +223,15 @@ export function applyDragDeltaToOffsets(params: {
   panRangeX: number;
   panRangeY: number;
 }): { offsetX: number; offsetY: number } {
-  const round2 = (v: number) => Math.round(Math.max(-1, Math.min(1, v)) * 100) / 100;
-  const nextX =
-    Math.abs(params.panRangeX) > 1
-      ? round2(params.startOffsetX + (2 * params.deltaPxX) / params.panRangeX)
-      : round2(params.startOffsetX);
-  const nextY =
-    Math.abs(params.panRangeY) > 1
-      ? round2(params.startOffsetY + (2 * params.deltaPxY) / params.panRangeY)
-      : round2(params.startOffsetY);
-  return { offsetX: nextX, offsetY: nextY };
+  const drag = (start: number, delta: number, range: number) => {
+    if (delta === 0 || range === 0) return start;
+    const next = start + (2 * delta) / range;
+    return Math.round(Math.max(ARTWORK_OFFSET_MIN, Math.min(ARTWORK_OFFSET_MAX, next)) * 100) / 100;
+  };
+  return {
+    offsetX: drag(params.startOffsetX, params.deltaPxX, params.panRangeX),
+    offsetY: drag(params.startOffsetY, params.deltaPxY, params.panRangeY),
+  };
 }
 
 /**
@@ -389,7 +401,7 @@ export function mockPageSizePx(
     mockH:
       scale > 0
         ? pagePt.height * scale
-        : Math.round((260 * layout.trim_height_mm) / layout.trim_width_mm),
+        : (260 * layout.trim_height_mm) / layout.trim_width_mm,
   };
 }
 
@@ -423,6 +435,7 @@ export function computeImagePreviewFrame(params: {
   marginRect: { width: number; height: number };
   srcW: number;
   srcH: number;
+  aspectError?: number;
   visualWidthPct: number;
   plateFrame?: { width: number; height: number };
   /** The caption that prints, or null when none does. */
@@ -446,6 +459,7 @@ export function computeImagePreviewFrame(params: {
         srcH,
         frameW,
         frameH,
+        aspectError: params.aspectError,
         fit: plateFit,
         rotation,
         zoom: params.zoom,

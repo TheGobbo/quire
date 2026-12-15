@@ -11,10 +11,8 @@ import { useElementSize } from '@/features/canvas/canvasHooks';
 import { SvgPageImage } from '@/features/canvas/SvgPageImage';
 import {
   applyDragDeltaToOffsets,
-  computePreviewPlacement,
   rectoMarginRectPx,
 } from '@/features/panels/artworkFraming';
-import { useAssetObjectUrl } from '@/features/useAssetObjectUrl';
 import { type Translate, useI18n } from '@/i18n';
 import { type PageDesignTarget, useStudioShallow } from '@/state/studioStore';
 import { QPreviewError, useDragFrame, useMediaQuery, useSingleFlightDryRun } from '@/ui';
@@ -25,6 +23,7 @@ import {
   targetToPreviewPageKind,
   targetToRailId,
 } from './bookPagesModel';
+import type { usePageArtworkImage } from './usePageArtworkImage';
 import styles from './BookPages.module.css';
 
 interface PageRender {
@@ -70,7 +69,7 @@ export interface BookPagesStageProps {
   layout: LayoutSpec;
   bounds: ContractBounds;
   assetId: string | null;
-  bookImageIds: ReadonlySet<string>;
+  artworkImage: ReturnType<typeof usePageArtworkImage>;
   framing: PageArtworkFraming;
   view: BookPagesView;
   activeTab: BookPagesTab;
@@ -143,7 +142,7 @@ export function BookPagesStage({
   layout,
   bounds,
   assetId,
-  bookImageIds,
+  artworkImage,
   framing,
   view,
   activeTab,
@@ -164,7 +163,6 @@ export function BookPagesStage({
   }));
 
   const [stageRef, stageSize] = useElementSize();
-  const [loadedSize, setLoadedSize] = useState<{ url: string; w: number; h: number } | null>(null);
   const [refusedBound, setRefusedBound] = useState(false);
   const paperElRef = useRef<HTMLDivElement | null>(null);
   const [svgCache, setSvgCache] = useState<Record<string, PageRender>>({});
@@ -173,8 +171,7 @@ export function BookPagesStage({
   const pageOff = activeEntry ? !activeEntry.enabled || Boolean(activeEntry.inactive_reason) : false;
   const isRtl = layout.page_direction === 'rtl';
 
-  const assetCategory = assetId && !bookImageIds.has(assetId) ? ('pages' as const) : undefined;
-  const artworkUrl = useAssetObjectUrl(assetId, assetCategory);
+  const artworkUrl = artworkImage.url;
 
   // A page can keep its own last image while it refreshes, never a neighbour's.
   // The engine reads saved settings, so skip the intermediate optimistic revision.
@@ -251,8 +248,8 @@ export function BookPagesStage({
               20,
           ) / 20,
         );
-  const paperW = Math.round(trimW * pxPerMm);
-  const paperH = Math.round(trimH * pxPerMm);
+  const paperW = trimW * pxPerMm;
+  const paperH = trimH * pxPerMm;
   const marginRect = rectoMarginRectPx(paperW, paperH, layout);
 
   const paBounds = bounds.page_artwork;
@@ -261,7 +258,6 @@ export function BookPagesStage({
   const offsetMin = paBounds.offset_x.min;
   const offsetMax = paBounds.offset_x.max;
 
-  const natural = loadedSize && loadedSize.url === artworkUrl ? loadedSize : null;
   const frameRect =
     framing.fit === 'margins'
       ? {
@@ -272,34 +268,20 @@ export function BookPagesStage({
         }
       : { left: 0, top: 0, width: paperW, height: paperH };
 
-  const placement = computePreviewPlacement({
-    srcW: natural?.w ?? 4,
-    srcH: natural?.h ?? 3,
-    frameW: frameRect.width,
-    frameH: frameRect.height,
-    fit: framing.fit,
-    rotation: framing.rotation,
-    zoom: framing.zoom,
-    minZoom,
-    offsetX: framing.offset_x,
-    offsetY: framing.offset_y,
-  });
+  const placement = artworkImage.place(layout, framing, minZoom, pxPerMm);
 
   const framingActive = Boolean(assetId && activeTab === 'artwork' && view === 'page');
 
   // Artwork body pan + keyboard via shared useDragFrame (DA-10)
   const panStartRef = useRef<{ ox: number; oy: number } | null>(null);
-  const panLatestRef = useRef<{ ox: number; oy: number }>({
-    ox: framing.offset_x,
-    oy: framing.offset_y,
-  });
+  const panLatestRef = useRef<{ ox: number; oy: number } | null>(null);
 
   const { dragging: bodyDragging, dragProps: bodyDragProps } = useDragFrame({
     disabled: !framingActive,
     axis: 'xy',
     onDragStart: () => {
       panStartRef.current = { ox: framing.offset_x, oy: framing.offset_y };
-      panLatestRef.current = { ox: framing.offset_x, oy: framing.offset_y };
+      panLatestRef.current = null;
     },
     onDragMove: (ctx) => {
       const start = panStartRef.current;
@@ -312,13 +294,15 @@ export function BookPagesStage({
         panRangeX: placement.panRangeX,
         panRangeY: placement.panRangeY,
       });
+      const last = panLatestRef.current ?? start;
+      if (next.offsetX === last.ox && next.offsetY === last.oy) return;
       panLatestRef.current = { ox: next.offsetX, oy: next.offsetY };
       onDraftFraming({ offset_x: next.offsetX, offset_y: next.offsetY }, null);
     },
     onDragEnd: () => {
       const d = panLatestRef.current;
       panStartRef.current = null;
-      onCommitFraming({ offset_x: d.ox, offset_y: d.oy });
+      if (d) onCommitFraming({ offset_x: d.ox, offset_y: d.oy });
     },
     onDragCancel: () => {
       panStartRef.current = null;
@@ -329,8 +313,9 @@ export function BookPagesStage({
       const step = (offsetMax - offsetMin) * (coarse ? 0.1 : 0.01);
       const clamp = (v: number) =>
         Math.round(Math.max(offsetMin, Math.min(offsetMax, v)) * 100) / 100;
-      const nextOx = placement.canPanX ? clamp(framing.offset_x + dx * step) : framing.offset_x;
-      const nextOy = placement.canPanY ? clamp(framing.offset_y + dy * step) : framing.offset_y;
+      const nextOx = dx && placement.canPanX ? clamp(framing.offset_x + dx * step) : framing.offset_x;
+      const nextOy = dy && placement.canPanY ? clamp(framing.offset_y + dy * step) : framing.offset_y;
+      if (nextOx === framing.offset_x && nextOy === framing.offset_y) return;
       setRefusedBound(false);
       onStepFraming({ offset_x: nextOx, offset_y: nextOy }, null);
     },
@@ -437,12 +422,7 @@ export function BookPagesStage({
                 top: placement.top,
                 transform: placement.deg ? `rotate(${placement.deg}deg)` : undefined,
               }}
-              onLoad={(e) => {
-                const img = e.currentTarget;
-                if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-                  setLoadedSize({ url: artworkUrl, w: img.naturalWidth, h: img.naturalHeight });
-                }
-              }}
+              onLoad={(e) => artworkImage.onLoad(e.currentTarget)}
             />
           </div>
         ) : isBlankLeaf ? (

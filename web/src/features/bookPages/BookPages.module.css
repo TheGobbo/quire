@@ -248,7 +248,7 @@
 .paper {
   position: relative;
   background: var(--q-bg-paper);
-  border: 1px solid var(--q-paper-border);
+  outline: 1px solid var(--q-paper-border);
   box-shadow: var(--q-shadow-paper);
   overflow: visible;
 }
