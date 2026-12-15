@@ -255,6 +255,8 @@ pub enum WarningDetail {
         selected_pages: usize,
         total_pages: usize,
         reordered: bool,
+        #[serde(default)]
+        only_blank: bool,
     },
     PageRangeInvalid {
         reason: PageRangeErrorKind,
@@ -2179,21 +2181,29 @@ impl StructuredWarning {
         selected_pages: usize,
         total_pages: usize,
         reordered: bool,
+        only_blank: bool,
     ) -> Self {
         let order = if reordered {
             " in a different order"
         } else {
             ""
         };
-        Self::new(
-            WarningCode::PageRangeApplied,
+        let message = if only_blank {
+            "the range selects only blank pages. Change it or clear it to print the whole book"
+                .into()
+        } else {
             format!(
                 "page range selects {selected_pages} of {total_pages} source pages{order}. Clear the range to print the whole book in order"
-            ),
+            )
+        };
+        Self::new(
+            WarningCode::PageRangeApplied,
+            message,
             Some(WarningDetail::PageRangeSelection {
                 selected_pages,
                 total_pages,
                 reordered,
+                only_blank,
             }),
         )
     }
@@ -3170,7 +3180,8 @@ mod tests {
         };
         let plan = crate::impose::plan_signatures_for_document(20, &dup_spec);
         let selection = crate::impose::parse_page_range("1-4, 3-6", 20).unwrap();
-        let dup_warns = imposition_plan_structured_warnings(20, &dup_spec, &plan, Some(&selection));
+        let dup_warns =
+            imposition_plan_structured_warnings(20, &dup_spec, &plan, Some(&selection), &[]);
         assert_eq!(dup_warns[0].code, WarningCode::PageRangeApplied);
         assert_eq!(
             dup_warns[0].detail,
@@ -3185,6 +3196,7 @@ mod tests {
                 selected_pages: 6,
                 total_pages: 20,
                 reordered: false,
+                only_blank: false,
             })
         );
         assert_eq!(dup_warns[2].code, WarningCode::CustomSignaturesMismatch);

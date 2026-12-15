@@ -160,8 +160,8 @@ impl McpServer {
             include_light_table: matches!(view, ImpositionPreviewView::LightTable),
         };
         let mut spec = vol.imposition.clone();
-        let source_volume_id = project.is_pdf().then_some(volume_id);
-        if source_volume_id.is_none() {
+        let source_volume_id = (!estimated).then_some(volume_id);
+        if !project.is_pdf() {
             spec.source_rotation = quire_core::model::SourceRotation::None;
         }
         match self

@@ -910,6 +910,7 @@ pub fn compute_sheet_geometry(
             upright: upright_source,
             margins: None,
             sizes: &[],
+            blank_pages: &[],
         },
         source_page_of,
     )
@@ -1039,24 +1040,26 @@ pub fn preview_imposition(
             .margin_inner_mm
             .map(|inner| (inner, query.margin_outer_mm.unwrap_or(inner))),
         sizes: &[],
+        blank_pages: &[],
     };
     preview_with_source(spec, query, source)
 }
 
-/// A PDF's measured page boxes are authoritative, including sizes outside
-/// the range offered for a manually entered schematic trim.
-pub(crate) fn preview_imposition_for_pdf(
+/// Measured or compiled sources carry their own page count and geometry.
+/// An imported page can exceed the limits of a manually entered trim.
+pub(crate) fn preview_imposition_for_source(
     spec: &ImpositionSpec,
     query: &ImpositionPreviewQuery,
-    pdf: &crate::model::PdfSourceInfo,
+    total_pages: usize,
+    source: PageSource<'_>,
 ) -> Result<ImpositionPreviewResult, String> {
     let measured = ImpositionPreviewQuery {
-        logical_pages: Some(pdf.page_count),
+        logical_pages: Some(total_pages),
         source_page_w_mm: None,
         source_page_h_mm: None,
         ..query.clone()
     };
-    preview_with_source(spec, &measured, PageSource::for_pdf(pdf))
+    preview_with_source(spec, &measured, source)
 }
 
 fn preview_with_source(
@@ -1128,6 +1131,7 @@ fn preview_with_source(
                 spec,
                 &plan,
                 selected_pages.as_deref(),
+                source.blank_pages,
             ));
             plan
         }

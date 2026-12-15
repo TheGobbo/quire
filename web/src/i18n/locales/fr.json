@@ -846,6 +846,7 @@
   "preflight.titleHidden": "Une page manquerait",
   "errors.pageHidden": "Une page manquerait. Vérifiez la chasse et le décalage du verso.",
   "warn.pageRangeSelected": "La plage sélectionne {selected} pages sur {total}. Effacez-la pour imprimer tout le livre.",
+  "warn.pageRangeBlank": "La plage contient uniquement des pages blanches. Modifiez-la ou effacez-la.",
   "warn.pageRangeReordered": "La plage sélectionne {selected} pages sur {total} dans un autre ordre. Effacez-la pour imprimer tout le livre dans l’ordre.",
   "warn.textOutsideTrim": "« {sample} » dépasse le bord de coupe. Raccourcissez le texte ou ajustez la mise en page.",
   "warn.chapterFolioOverlap": "« {sample} » chevauche le numéro de page. Réduisez le titre ou remontez-le.",

@@ -33,7 +33,7 @@ pub use geometry::{
     preview_imposition, suggested_creep_mm,
 };
 pub(crate) use geometry::{
-    preview_imposition_for_pdf, sheet_orientation_mismatch_structured_warning,
+    preview_imposition_for_source, sheet_orientation_mismatch_structured_warning,
 };
 pub use plan::{
     effective_logical_pages, parse_page_range, plan_signatures, plan_signatures_for_document,

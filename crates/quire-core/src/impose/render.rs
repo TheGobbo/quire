@@ -428,6 +428,7 @@ pub(crate) fn check_impose_signature_index(
 /// Selection, signature plan and cut safety stay fixed across a batch of reprints.
 pub(crate) struct ImpositionJob<'a> {
     loaded: &'a LoadedPdf,
+    source: PageSource<'a>,
     spec: &'a ImpositionSpec,
     paper_caliper_mm: f64,
     selected_indices: Vec<usize>,
@@ -468,6 +469,7 @@ impl<'a> ImpositionJob<'a> {
             spec,
             &plan,
             range.map(|_| selected_indices.as_slice()),
+            &loaded.blank_pages,
         );
         let source = PageSource {
             nominal: loaded
@@ -476,6 +478,7 @@ impl<'a> ImpositionJob<'a> {
             upright: false,
             margins: loaded.facing_margins_mm,
             sizes: &loaded.page_sizes_mm,
+            blank_pages: &loaded.blank_pages,
         };
         let guides = print_guides(
             spec,
@@ -487,6 +490,7 @@ impl<'a> ImpositionJob<'a> {
         );
         Ok(Self {
             loaded,
+            source,
             spec,
             paper_caliper_mm,
             selected_indices,
@@ -625,9 +629,7 @@ fn impose_pdf_impl(
     // Marks on every sheet (including blank sides, page_range subsets, and single-signature
     // exports) follow the document's modal page size computed once on `LoadedPdf`, matching
     // `inspect_pdf` and the Studio preview without rescanning pages per signature.
-    let reference_mm = loaded
-        .dominant_page_size_pt
-        .map(|(w, h)| (w / MM_TO_PT, h / MM_TO_PT));
+    let reference_mm = job.source.nominal;
     let (ref_placed_w, ref_placed_h) = SourceFit::new(spec, reference_mm, false).placed_mm();
 
     for side in &sides {
@@ -683,14 +685,7 @@ fn impose_pdf_impl(
             let (width_pt, height_pt) = f.source.size_pt();
             let source_mm = (width_pt / MM_TO_PT, height_pt / MM_TO_PT);
             let placed = grid.place(cell, side.sheet_in_sig, Some(source_mm), false);
-            checks.observe(
-                spec,
-                side,
-                logical_idx,
-                src_idx,
-                &placed,
-                loaded.facing_margins_mm,
-            );
+            checks.observe(spec, side, logical_idx, src_idx, &placed, &job.source);
 
             let scale = placed.fit.scale;
             let w = placed.page_w * MM_TO_PT;

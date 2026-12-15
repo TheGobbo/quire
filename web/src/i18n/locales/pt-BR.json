@@ -846,6 +846,7 @@
   "preflight.titleHidden": "Uma página ficaria de fora",
   "errors.pageHidden": "Uma página ficaria de fora. Confira a compensação e os deslocamentos do verso.",
   "warn.pageRangeSelected": "O intervalo seleciona {selected} de {total} páginas. Limpe-o para imprimir o livro inteiro.",
+  "warn.pageRangeBlank": "Só há páginas em branco no intervalo. Altere ou limpe o intervalo.",
   "warn.pageRangeReordered": "O intervalo seleciona {selected} de {total} páginas fora de ordem. Limpe-o para imprimir o livro inteiro em ordem.",
   "warn.textOutsideTrim": "“{sample}” ultrapassa a linha de corte. Encurte o texto ou ajuste a diagramação.",
   "warn.chapterFolioOverlap": "“{sample}” se sobrepõe ao número da página. Diminua o título ou mova-o para cima.",

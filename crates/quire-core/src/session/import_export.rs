@@ -1506,30 +1506,37 @@ impl QuireSession {
         {
             return Ok(Arc::clone(cached));
         }
-        let raw_pdf: &[u8] = if is_pdf {
-            self.project()?
-                .source_pdf_bytes()
-                .ok_or_else(|| SessionError::InvalidInput("missing source PDF bytes".into()))?
-        } else {
-            self.compiled_cache
-                .get(&volume_id)
-                .ok_or_else(|| SessionError::InvalidInput("missing compiled book in cache".into()))?
-                .pdf_bytes
-                .as_slice()
-        };
-        let mut loaded = load_pdf_for_imposition(raw_pdf)?;
-        if !is_pdf {
-            let layout = &self
+        let loaded = if is_pdf {
+            let bytes = self
                 .project()?
-                .volume(volume_id)
-                .ok_or(SessionError::VolumeNotFound(volume_id))?
-                .layout;
-            loaded.facing_margins_mm = Some((layout.margin_inner_mm, layout.margin_outer_mm));
-        }
+                .source_pdf_bytes()
+                .ok_or_else(|| SessionError::InvalidInput("missing source PDF bytes".into()))?;
+            load_pdf_for_imposition(bytes)?
+        } else {
+            self.load_compiled_pdf(volume_id)?
+        };
         let loaded = Arc::new(loaded);
         if self.memory_profile != crate::typeset::MemoryProfile::LowMemory {
             self.loaded_pdf_cache = Some((key, Arc::clone(&loaded)));
         }
+        Ok(loaded)
+    }
+
+    fn load_compiled_pdf(&self, volume_id: u32) -> Result<LoadedPdf, SessionError> {
+        let compiled = self
+            .compiled_cache
+            .get(&volume_id)
+            .ok_or_else(|| SessionError::InvalidInput("missing compiled book in cache".into()))?;
+        let layout = &self
+            .project()?
+            .volume(volume_id)
+            .ok_or(SessionError::VolumeNotFound(volume_id))?
+            .layout;
+        let mut loaded = load_pdf_for_imposition(&compiled.pdf_bytes)?;
+        loaded.facing_margins_mm = Some((layout.margin_inner_mm, layout.margin_outer_mm));
+        loaded
+            .blank_pages
+            .clone_from(&compiled.diagnostics.blank_verso_pages);
         Ok(loaded)
     }
 
@@ -1600,7 +1607,7 @@ impl QuireSession {
             } else if !self.compiled_cache.contains_key(&volume_id) {
                 self.compile_and_inspect(volume_id)?;
             }
-            let (imp_spec, caliper_mm, margins) = {
+            let (imp_spec, caliper_mm) = {
                 let vol = self
                     .project()?
                     .volume(volume_id)
@@ -1608,7 +1615,6 @@ impl QuireSession {
                 (
                     engine_imposition(&vol.imposition, false),
                     vol.paper_caliper_mm,
-                    (vol.layout.margin_inner_mm, vol.layout.margin_outer_mm),
                 )
             };
             imp_spec.validate().map_err(SessionError::from)?;
@@ -1628,17 +1634,8 @@ impl QuireSession {
                 )?;
             }
             let mut imposed = if self.memory_profile == crate::typeset::MemoryProfile::LowMemory {
-                let raw_pdf = &self
-                    .compiled_cache
-                    .get(&volume_id)
-                    .ok_or_else(|| {
-                        SessionError::InvalidInput("missing compiled book in cache".into())
-                    })?
-                    .pdf_bytes;
-                let mut loaded = load_pdf_for_imposition(raw_pdf)?;
-                loaded.facing_margins_mm = Some(margins);
                 crate::impose::render::impose_owned_pdf_with_options(
-                    loaded,
+                    self.load_compiled_pdf(volume_id)?,
                     &imp_spec,
                     caliper_mm,
                     signature_index,

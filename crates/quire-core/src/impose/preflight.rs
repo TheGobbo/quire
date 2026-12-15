@@ -133,6 +133,8 @@ pub(crate) struct PageSource<'a> {
     pub upright: bool,
     pub margins: Option<(f64, f64)>,
     pub sizes: &'a [(f64, f64)],
+    /// Ascending, one-based page numbers from the typeset document.
+    pub blank_pages: &'a [usize],
 }
 
 impl<'a> PageSource<'a> {
@@ -142,18 +144,17 @@ impl<'a> PageSource<'a> {
             upright: false,
             margins: None,
             sizes: &pdf.page_sizes_mm,
+            blank_pages: &[],
         }
     }
 
-    pub fn for_book(layout: &LayoutSpec, pdf: Option<&'a PdfSourceInfo>) -> Self {
-        match pdf {
-            Some(p) => Self::for_pdf(p),
-            None => Self {
-                nominal: Some((layout.trim_width_mm, layout.trim_height_mm)),
-                upright: true,
-                margins: Some((layout.margin_inner_mm, layout.margin_outer_mm)),
-                sizes: &[],
-            },
+    pub fn for_manuscript(layout: &LayoutSpec, blank_pages: &'a [usize]) -> Self {
+        Self {
+            nominal: Some((layout.trim_width_mm, layout.trim_height_mm)),
+            upright: true,
+            margins: Some((layout.margin_inner_mm, layout.margin_outer_mm)),
+            sizes: &[],
+            blank_pages,
         }
     }
 }
@@ -205,6 +206,7 @@ pub(crate) fn book_print_preflight(
         spec,
         plan,
         selection.as_deref(),
+        source.blank_pages,
     ));
     let (summary, placement, _) =
         print_preflight(spec, caliper, plan, source, selection.as_deref());
@@ -328,7 +330,7 @@ pub(super) fn print_guides<'a>(
                 let size = source.sizes.get(src).copied().or(source.nominal);
                 let placed = grid.place(cell, side.sheet_in_sig, size, source.upright);
                 if printed && let Some(checks) = checks.as_deref_mut() {
-                    checks.observe(spec, &side, index, src, &placed, source.margins);
+                    checks.observe(spec, &side, index, src, &placed, &source);
                 }
                 if check_trim {
                     conflicts.check(&grid, &reference, h, cell, &placed, src + 1);
@@ -451,21 +453,9 @@ impl PlacementChecks {
         index: usize,
         src: usize,
         placed: &PlacedPage,
-        margins: Option<(f64, f64)>,
+        source: &PageSource<'_>,
     ) {
         let page = src + 1;
-        // Front flyleaves and leading blanks come in pairs. A range that
-        // exchanges recto and verso puts the outside edge against the fold.
-        let facing_margin = margins.map(|(inner, outer)| {
-            if index % 2 != src % 2 {
-                if inner != outer {
-                    self.swapped = Some(self.swapped.map_or(page, |old| old.min(page)));
-                }
-                outer
-            } else {
-                inner
-            }
-        });
         let fit = placed.fit;
         let turned = fit.turned_scale(spec);
         self.turned_scale = Some(self.turned_scale.map_or(turned, |old| old.min(turned)));
@@ -477,6 +467,23 @@ impl PlacementChecks {
         {
             self.scale = Some(Reduction { page, fit });
         }
+        // A blank verso still occupies a slot at the book's print scale,
+        // but has no ink to clip and no facing margin to exchange.
+        if source.blank_pages.binary_search(&page).is_ok() {
+            return;
+        }
+        // Front flyleaves and leading blanks come in pairs. A range that
+        // exchanges recto and verso puts the outside edge against the fold.
+        let facing_margin = source.margins.map(|(inner, outer)| {
+            if index % 2 != src % 2 {
+                if inner != outer {
+                    self.swapped = Some(self.swapped.map_or(page, |old| old.min(page)));
+                }
+                outer
+            } else {
+                inner
+            }
+        });
         self.check_gutter(spec, side.sig_index + 1, page, placed, facing_margin);
         if side.is_back && placed.w > EDGE_EPSILON && placed.h > EDGE_EPSILON {
             self.check_back(spec, side.sig_index + 1, page, placed);
