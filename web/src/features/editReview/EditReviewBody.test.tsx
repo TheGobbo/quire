@@ -1,0 +1,347 @@
+// @vitest-environment happy-dom
+import { readFileSync } from 'node:fs';
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { beforeAll, expect, it, onTestFinished, vi } from 'vitest';
+import { QuireError } from '@/client/types';
+import type { CoreCommand } from '@/client/generated/core';
+import { TextEditView } from '@/features/canvas/TextEditView';
+import { I18nProvider } from '@/i18n';
+import { createStudioStore } from '@/state/store/createStudioStore';
+import { createMockClient, makeFile, makePreview } from '@/state/store/testHarness';
+import { StudioStoreContext } from '@/state/studioStore';
+import { initSync, WasmQuireSession } from '@/wasm-pkg/quire_wasm.js';
+import { EditReviewBody } from './EditReviewBody';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+beforeAll(() => {
+  initSync({ module: readFileSync('src/wasm-pkg/quire_wasm_bg.wasm') });
+});
+
+function gate() {
+  let release!: () => void;
+  const wait = new Promise<void>((resolve) => { release = resolve; });
+  return { wait, release: () => act(async () => release()) };
+}
+
+// Exercise the real write, structure refresh, scan and inline renderer. Hold only the delivery
+// of a reply, so the new version can be reviewed while Apply is still refreshing Spread.
+async function mount(
+  mode: 'smart' | 'find',
+  hold?: 'initial' | 'sample' | 'chapter' | 'refusal' | 'unchanged' | 'silent' | 'totals',
+  source = '# Chapter\n\nFirst...\n\nSecond... near -- jetty.',
+) {
+  const engine = new WasmQuireSession();
+  const preview = gate();
+  const reply = gate();
+  const run = (cmd: CoreCommand) => JSON.parse(engine.execute_command(JSON.stringify(cmd)));
+  let applied = false;
+  const reads: number[] = [];
+  const totals: number[] = [];
+  const review = async (cmd: CoreCommand, dryRun: boolean, limit?: number) => {
+    if (!dryRun && hold === 'refusal') throw new QuireError('Refused', 'invalid_input');
+    const result = run(cmd);
+    if (dryRun && limit === 0) {
+      totals.push(result.state_version);
+      if ((hold === 'totals' && totals.length === 1) || (hold === 'silent' && totals.length === 2)) {
+        await reply.wait;
+      }
+    }
+    if (!dryRun) applied = true;
+    // The full chapter window is distinct from totals and the review list's short page.
+    if (dryRun && limit === 200) {
+      reads.push(result.state_version);
+      if ((hold === 'initial' && reads.length === 1) || (hold === 'sample' && reads.length === 2)) {
+        await reply.wait;
+      }
+    }
+    return result;
+  };
+  const client = createMockClient({
+    importManuscript: async (name, bytes) => JSON.parse(engine.import_source_named(name, bytes)),
+    undo: async (version) => run(version === undefined ? 'undo' : { undo_at: version }),
+    inspectStructure: async (tree_offset = 0, tree_limit = 200) =>
+      run({ inspect_structure: { tree_offset, tree_limit } }),
+    readChapter: async (node_id, offset = 0, limit = 80) => {
+      const chapter = run({ read_chapter: { node_id, offset, limit, include_inlines: true } });
+      if (applied && hold === 'chapter') await reply.wait;
+      return chapter;
+    },
+    previewChapterSvg: async (_, id) => {
+      if (applied) await preview.wait;
+      return makePreview(id ?? 1);
+    },
+    applySmartTypography: async (opts) => {
+      const { dryRun, samples, skip, only, rules, expectedStateVersion, scopeNodeIds } = opts;
+      return review({ edit_text: { smart_typography: {
+        dry_run: dryRun, expected_state_version: expectedStateVersion, scope_node_ids: scopeNodeIds,
+        options: { samples, skip, only, rules, caption_placements: opts.captionPlacements },
+      } } }, dryRun, samples?.limit);
+    },
+    replaceText: async (opts) => {
+      const { dryRun, samples, skip, only, find, replace, expectedStateVersion, scopeNodeIds } = opts;
+      return review({ edit_text: { replace: {
+        dry_run: dryRun, find: !dryRun && hold === 'unchanged' ? 'absent' : find, replace,
+        expected_state_version: expectedStateVersion, scope_node_ids: scopeNodeIds,
+        options: {
+          samples, skip, only, case_sensitive: opts.caseSensitive, include_titles: opts.includeTitles,
+          whole_word: opts.wholeWord, caption_placements: opts.captionPlacements,
+        },
+      } } }, dryRun, samples?.limit);
+    },
+  });
+  const { store, dispose } = createStudioStore({
+    createClient: async () => client, localStorage: null, sessionStorage: null,
+  });
+  const state = store.getState;
+  const host = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(host);
+  const onClose = vi.fn();
+  onTestFinished(() => {
+    act(() => root.unmount());
+    dispose();
+    engine.free();
+    host.remove();
+    vi.useRealTimers();
+  });
+  const click = (id: string) => act(async () => {
+    host.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!.click();
+  });
+  const scan = () => act(async () => { await vi.runOnlyPendingTimersAsync(); });
+  const proof = () => Array.from(host.querySelectorAll('mark[data-ed-mark-key]'),
+    (m) => [m.getAttribute('data-ed-mark-key'), m.textContent]);
+  await state().connectClient();
+  await state().importManuscript(makeFile('proof.md', source));
+  await state().selectNode(1, true);
+  state().setRightToolPanel(mode);
+  state().patchEditTool({ findQuery: '...', replaceText: '!', enabledRules: ['ellipsis'] });
+  vi.useFakeTimers();
+  const render = (open: boolean) => act(async () => root.render(
+    <I18nProvider initialLocale="en">
+      <StudioStoreContext.Provider value={store}>
+        {open && <EditReviewBody mode={mode} onClose={onClose} />}
+        <TextEditView />
+      </StudioStoreContext.Provider>
+    </I18nProvider>,
+  ));
+  await render(true);
+  await scan();
+  return { click, state, scan, proof, preview, reply, reads, onClose, render, totals, store };
+}
+
+for (const mode of ['smart', 'find'] as const) {
+  it.each(['sample first', 'sample pending', 'chapter pending', 'scan after Apply'])(
+    `${mode} keeps the current inline proof across a partial apply (%s)`,
+    async (order) => {
+      const hold = order === 'sample pending' ? 'sample' : order === 'chapter pending' ? 'chapter' : undefined;
+      const { click, state, scan, proof, preview, reply, reads, totals } = await mount(mode, hold);
+      const initial = state().structure!.state_version;
+      await click('edit-occ-check-1-1-0');
+      await click('edit-group-apply-1');
+      const committed = state().structure!.state_version;
+      expect(committed).toBeGreaterThan(initial);
+      const expected = [['1:1:0', mode === 'smart' ? '…' : '!']];
+      if (order !== 'scan after Apply') {
+        await scan();
+        expect(state().busyLabel).not.toBeNull();
+        expect(reads).toEqual([initial, committed]);
+        expect(proof()).toEqual(hold ? [] : expected);
+      }
+      if (hold === 'chapter') await reply.release();
+      await preview.release();
+      if (hold === 'sample') await reply.release();
+      await scan();
+      expect(proof()).toEqual(expected);
+      expect(totals).toEqual([initial, committed]);
+      await click(mode === 'smart' ? 'btn-smart-dry-run' : 'btn-replace-dry-run');
+      await scan();
+      expect(proof()).toEqual(expected);
+      expect(reads).toEqual([initial, committed]);
+    },
+  );
+
+  it.each(['whole manuscript', 'earlier sample'])(`${mode} preserves a new search past %s completion`, async (kind) => {
+    const whole = kind === 'whole manuscript';
+    const { click, state, scan, proof, preview, reply, reads, onClose } = await mount(mode, whole ? undefined : 'sample');
+    await click(whole ? (mode === 'smart' ? 'btn-smart-apply' : 'btn-replace-apply') : 'edit-occ-apply-1-0-0');
+    await scan();
+    if (!whole) expect(reads).toHaveLength(2);
+    await act(async () => state().patchEditTool(mode === 'smart'
+      ? { enabledRules: ['dashes'] }
+      : { findQuery: 'jetty', replaceText: 'dock' }));
+    await scan();
+    const expected = [['1:1:0', mode === 'smart' ? '—' : 'dock']];
+    expect(proof()).toEqual(expected);
+    await preview.release();
+    await reply.release();
+    await scan();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(proof()).toEqual(expected);
+  });
+}
+
+it('closes the submitted manuscript once when its selection is unchanged', async () => {
+  const { click, scan, preview, onClose, proof } = await mount('find');
+  await click('btn-replace-apply');
+  await scan();
+  await preview.release();
+  expect(onClose).toHaveBeenCalledOnce();
+  expect(proof()).toEqual([]);
+});
+
+it.each(['query', 'scope', 'rescan'])('a later review stays open after a %s change or return', async (field) => {
+  const { click, state, scan, preview, onClose } = await mount('find');
+  await click('btn-replace-apply');
+  await scan();
+  if (field === 'rescan') {
+    await click('btn-replace-dry-run');
+  } else {
+    const original = state().editTool;
+    await act(async () => state().patchEditTool(field === 'scope' ? { scope: 'chapter' } : { findQuery: 'jetty' }));
+    await scan();
+    await act(async () => state().patchEditTool({ scope: original.scope, findQuery: original.findQuery }));
+  }
+  await scan();
+  await preview.release();
+  expect(onClose).not.toHaveBeenCalled();
+});
+
+it('keeps a new skip made after reopening a review during a partial manuscript Apply', async () => {
+  const { click, scan, proof, preview, render, state } = await mount('find');
+  await click('edit-occ-check-1-1-0');
+  await click('btn-replace-apply');
+  await render(false);
+  await render(true);
+  await scan();
+  expect(proof()).toEqual([['1:1:0', '!']]);
+  await click('edit-occ-check-1-1-0');
+  await preview.release();
+  expect(state().editTool.skippedKeys).toEqual(['1:1:0']);
+  expect(proof()).toEqual([['1:1:0', '...']]);
+});
+
+it('a late sample cannot restore cleared search results', async () => {
+  const { state, scan, proof, reply } = await mount('find', 'initial');
+  await act(async () => state().patchEditTool({ findQuery: '' }));
+  await scan();
+  await reply.release();
+  expect(state().editTool.findTotalCount).toBeNull();
+  expect(proof()).toEqual([]);
+});
+
+it('a remounted review waits for the rewritten chapter even after losing local Apply state', async () => {
+  const { click, scan, proof, preview, reply, render, state } = await mount('find', 'chapter');
+  await click('edit-occ-apply-1-0-0');
+  await render(false);
+  await render(true);
+  await scan();
+  expect(state().activeChapter!.state_version).toBeLessThan(state().structure!.state_version);
+  expect(proof()).toEqual([]);
+  await reply.release();
+  expect(proof()).toEqual([['1:1:0', '!']]);
+  await preview.release();
+  expect(proof()).toEqual([['1:1:0', '!']]);
+});
+
+it.each(['refusal', 'unchanged'] as const)('rescans once after %s without a new revision', async (kind) => {
+  const { click, scan, state, proof, totals, reads } = await mount('find', kind);
+  const revision = state().structure!.state_version;
+  await click('edit-occ-apply-1-0-0');
+  await scan();
+  if (kind === 'unchanged') expect(state().lastError).toBeNull();
+  expect(totals).toEqual([revision, revision]);
+  expect(reads).toEqual([revision]);
+  expect(proof()).toHaveLength(2);
+});
+
+it('rescans a new revision when undo restores the same text after a queued Apply', async () => {
+  const { click, state, scan, proof, preview, reply, reads } = await mount('find', 'initial');
+  const original = state().structure!.state_version;
+  expect(proof()).toEqual([]);
+  await click('edit-occ-apply-1-0-0');
+  expect(state().textRewrite).toBe('all');
+  expect(state().structure!.state_version).toBe(original);
+  await reply.release();
+  await preview.release();
+  await scan();
+  const written = state().structure!.state_version;
+  expect(proof()).toEqual([['1:1:0', '!']]);
+  await act(async () => state().undo());
+  await scan();
+  const restored = state().structure!.state_version;
+  expect(restored).toBeGreaterThan(written);
+  expect(reads).toEqual([original, written, restored]);
+  await click('edit-occ-check-1-1-0');
+  const expected = [['1:0:0', '!'], ['1:1:0', '...']];
+  expect(proof()).toEqual(expected);
+});
+
+it('a late write cannot close a new project or clear its selections', async () => {
+  const { click, state, scan, preview, onClose, store } = await mount('find');
+  await click('btn-replace-apply');
+  await scan();
+  await act(async () => {
+    store.setState({ projectGen: state().projectGen + 1 });
+    state().patchEditTool({ skippedKeys: ['1:1:0'] });
+  });
+  await preview.release();
+  expect(onClose).not.toHaveBeenCalled();
+  expect(state().editTool.skippedKeys).toEqual(['1:1:0']);
+});
+
+for (const mode of ['smart', 'find'] as const) {
+  it(`${mode} publishes only accepted totals even if an older chapter page finishes last`, async () => {
+    const { state, store, proof, scan, reply } = await mount(mode, 'initial');
+    const initial = state().dryRunSummary;
+    expect(initial).toContain(mode === 'smart' ? '2 block(s)' : '2 replacement(s)');
+    const changes: (string | null)[] = [];
+    const stop = store.subscribe((next, prev) => {
+      if (next.dryRunSummary !== prev.dryRunSummary) changes.push(next.dryRunSummary);
+    });
+    await act(async () => state().patchEditTool(mode === 'smart'
+      ? { enabledRules: ['dashes'] }
+      : { findQuery: 'jetty', replaceText: 'dock' }));
+    await scan();
+    const current = state().dryRunSummary;
+    expect(current).toContain(mode === 'smart' ? '1 block(s)' : '1 replacement(s)');
+    await reply.release();
+    stop();
+    expect(changes).toEqual([current]);
+    expect(proof()).toEqual([['1:1:0', mode === 'smart' ? '—' : 'dock']]);
+  });
+}
+
+it.each(['totals', 'silent'] as const)('an unmounted review cannot overwrite Quick Find with %s', async (hold) => {
+  const { state, scan, render, reply, totals } = await mount('smart', hold);
+  if (hold === 'silent') {
+    await act(async () => state().triggerEditToolRescan(1));
+    await scan();
+  }
+  expect(totals).toHaveLength(hold === 'silent' ? 2 : 1);
+  const prior = state().dryRunSummary;
+  await render(false);
+  await act(async () => {
+    state().openQuickFind();
+    state().patchEditTool({ findQuery: 'jetty', replaceText: 'dock' });
+  });
+  expect(state().dryRunSummary).toBe(prior);
+  await scan();
+  const accepted = state().dryRunSummary;
+  expect(accepted).toContain('1 replacement(s)');
+  await reply.release();
+  expect(state().dryRunSummary).toBe(accepted);
+});
+
+it('Quick Find keeps manuscript totals when later pages narrow to the active chapter', async () => {
+  const source = '# One\n\n' + 'Signal...\n\n'.repeat(201) + '# Two\n\nSignal...';
+  const { state, scan, render } = await mount('find', undefined, source);
+  await render(false);
+  await act(async () => {
+    state().openQuickFind();
+    state().patchEditTool({ findQuery: 'Signal' });
+  });
+  await scan();
+  expect(state().editTool.findTotalCount).toBe(202);
+  expect(state().dryRunSummary).toContain('202 replacement(s) across 2 chapter(s)');
+});

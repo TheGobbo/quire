@@ -26,7 +26,7 @@ import {
   sharedCaptionNodes,
   type SampleOccurrenceItem,
 } from './editReviewModel';
-import { EditScope, useEditScopeIds } from './EditScope';
+import { EditScope, useEditScopeIds, useReviewSummary } from './EditScope';
 import { restoreEditOpener } from './editFocus';
 import { afterSingle, nextOriginal, useQuickFindTarget, type FindCursor } from './quickFindNavigation';
 import { FindOptionsBar } from './FindOptionsBar';
@@ -294,6 +294,7 @@ export function QuickFindBar({ stageRef, activeBlockKey, editorInert }: {
     ],
   );
   const scanCurrent = scan !== null && dryRun.data?.scan === scan && dryRun.data.chapterId === activeNodeId;
+  useReviewSummary(isShown && scanCurrent ? dryRun.data?.report : undefined);
   const { reset, run, cancel } = dryRun;
 
   useEffect(() => {

@@ -8,7 +8,7 @@ import {
   Type,
   X,
 } from '@/ui/icons';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type {
   ReplaceReport,
   ReplaceTextOptions,
@@ -35,7 +35,6 @@ import {
   buildOccurrenceList,
   buildReviewGroups,
   chapterMarksAction,
-  createApplyEpoch,
   collectOccurrenceKeys,
   excludedReviewNodes,
   extractSampleOccurrences,
@@ -45,12 +44,13 @@ import {
   pruneSkippedKeysForNodes,
   type ReviewGroupRow,
   type ReviewTreeRow,
+  sameReviewSelection,
   sharedCaptionNodes,
   skippedNodeIds,
   SMART_RULES,
   visibleWhitespace,
 } from './editReviewModel';
-import { EditScope, useEditScopeIds } from './EditScope';
+import { EditScope, useEditScopeIds, useReviewSummary } from './EditScope';
 import { EditRulesPane } from './EditRulesPane';
 import styles from './EditReview.module.css';
 
@@ -80,7 +80,7 @@ interface FindScanData {
   rescanScope: RescanScope;
 }
 
-type ScanData = SmartScanData | FindScanData;
+type ScanData = (SmartScanData | FindScanData) & { silent: boolean };
 
 interface LoadedNodePage {
   scanKey: string;
@@ -138,6 +138,7 @@ export function EditReviewBody({
     selectedNodeId,
     activeChapter,
     textDrafts,
+    textRewrite,
     editTool,
     patchEditTool,
     applySmartTypography,
@@ -153,6 +154,7 @@ export function EditReviewBody({
     selectedNodeId: s.selectedNodeId,
     activeChapter: s.activeChapter,
     textDrafts: s.textDrafts,
+    textRewrite: s.textRewrite,
     editTool: s.editTool,
     patchEditTool: s.patchEditTool,
     applySmartTypography: s.applySmartTypography,
@@ -198,7 +200,7 @@ export function EditReviewBody({
   }, [openNodes, onOpenNodesChange]);
 
   const mountedRef = useRef(true);
-  useEffect(() => {
+  useLayoutEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
@@ -236,19 +238,16 @@ export function EditReviewBody({
   >({
     generation: projectGen,
     execute: async (arg) => {
-      const prevSummary = arg.silent ? storeApi.getState().dryRunSummary : null;
       if (arg.mode === 'smart') {
         const report = await applySmartTypography({
           ...arg.query,
           dryRun: true,
           samples: { limit: 0 },
         });
-        if (arg.silent && storeApi.getState().projectGen === projectGen) {
-          storeApi.setState({ dryRunSummary: prevSummary });
-        }
         if (!report) return null;
         return {
           kind: 'smart',
+          silent: arg.silent,
           query: arg.query,
           report,
           state_version: report.state_version,
@@ -260,12 +259,10 @@ export function EditReviewBody({
         dryRun: true,
         samples: { limit: 0 },
       });
-      if (arg.silent && storeApi.getState().projectGen === projectGen) {
-        storeApi.setState({ dryRunSummary: prevSummary });
-      }
       if (!report) return null;
       return {
         kind: 'find',
+        silent: arg.silent,
         query: arg.query,
         report,
         state_version: report.state_version,
@@ -330,6 +327,8 @@ export function EditReviewBody({
   // Matching only the first ID cannot distinguish a book from its opening chapter.
   const scan = request && dryRun.data?.query === request.query ? dryRun.data : null;
 
+  useReviewSummary(scan?.silent ? undefined : scan?.report);
+
   // Sync scan summary, rule counts, per-rule examples, and node match badges into store.
   useEffect(() => {
     if (!scan) {
@@ -362,8 +361,8 @@ export function EditReviewBody({
   }, [scan, dryRun.pending, patchEditTool]);
 
   const scanKey = useMemo(
-    () => scan ? `${scan.kind}:${scan.state_version}:${JSON.stringify(scan.query)}` : '',
-    [scan],
+    () => scan ? `${projectGen}:${scan.kind}:${scan.state_version}:${JSON.stringify(scan.query)}` : '',
+    [projectGen, scan],
   );
 
   const groups = useMemo<ReviewGroupRow[]>(
@@ -389,7 +388,6 @@ export function EditReviewBody({
       // Narrowing a scan can expand a part or require extra caption overrides.
       const keepScope = groupById.get(nodeId)?.isContainer || sharedCaptions.has(nodeId);
       const scopeNodeIds = keepScope ? scan.query.scopeNodeIds : [nodeId];
-      const prevSummary = storeApi.getState().dryRunSummary;
       let res: TypographyCleanReport | ReplaceReport | null;
       if (scan.kind === 'smart') {
         if (scan.query.rules && scan.query.rules.length === 0) return { samples: [], total: 0 };
@@ -407,17 +405,13 @@ export function EditReviewBody({
           samples: { node_id: nodeId, offset, limit },
         });
       }
-      // Keep dryRunSummary reflecting the full-scope scan rather than a single chapter page.
-      if (storeApi.getState().projectGen === projectGen) {
-        storeApi.setState({ dryRunSummary: prevSummary });
-      }
       if (!res || res.state_version !== scan.state_version) return null;
       return {
         samples: res.samples,
         total: res.samples_total ?? res.samples.length,
       };
     },
-    [scan, groupById, sharedCaptions, applySmartTypography, replaceText, storeApi, projectGen],
+    [scan, groupById, sharedCaptions, applySmartTypography, replaceText],
   );
 
   // Prune stale occurrence skip keys whenever a fresh scan/rescan finishes, rebuilding the valid
@@ -535,13 +529,12 @@ export function EditReviewBody({
     samples: TypographyDiffSample[];
   } | null>(null);
   const chapterSamplesKey = scan && scanKey && activeNodeId !== null ? `${activeNodeId}:${scanKey}` : null;
-  // An apply keeps the scan key until the rescan, so a read already in flight is fenced by it.
-  const [applyEpoch] = useState(createApplyEpoch);
+  // The store publishes the new structure before Apply finishes. Only a change of scan or
+  // chapter supersedes its samples, even when the previous write is still refreshing Spread.
   useEffect(() => {
     if (chapterSamplesKey === null || activeNodeId === null) return;
     let cancelled = false;
-    const appliedSince = applyEpoch.guard();
-    const stale = () => cancelled || appliedSince() || !mountedRef.current;
+    const stale = () => cancelled || !mountedRef.current;
     void fetchAllSamplePages(
       (offset) => fetchNodeSamples(activeNodeId, offset, NODE_PAGE_SIZE),
       stale,
@@ -555,8 +548,12 @@ export function EditReviewBody({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chapterSamplesKey]);
 
-  useEffect(() => {
-    const action = chapterMarksAction(chapterSamples, chapterSamplesKey, activeNodeId);
+  // Samples can arrive before the rewritten chapter. Never draw their offsets on the old text.
+  const waitingForText = textRewrite !== null && scan && activeChapter?.state_version !== undefined &&
+    activeChapter.state_version < scan.state_version;
+  const proofKey = waitingForText ? null : chapterSamplesKey;
+  useLayoutEffect(() => {
+    const action = chapterMarksAction(chapterSamples, proofKey, activeNodeId);
     if (action === 'clear') {
       patchEditTool({ activeChapterMarks: {} });
       return;
@@ -571,7 +568,7 @@ export function EditReviewBody({
       ),
     });
   }, [
-    chapterSamplesKey,
+    proofKey,
     chapterSamples,
     activeNodeId,
     editTool.currentOccurrenceKey,
@@ -762,22 +759,29 @@ export function EditReviewBody({
       if (applyingRef.current) return null;
       applyingRef.current = true;
       setApplying(true);
+      const { structure } = storeApi.getState();
+      const rescan = lastManualRescanRef.current;
+      // A reader can change the review and then return to the same query during Apply.
+      let current = true;
+      const unsubscribe = storeApi.subscribe((next, previous) => {
+        current &&= sameReviewSelection(previous, next);
+      });
       try {
         const res = await fn();
-        // The applied text no longer matches the scan, so Text view drops its marks until the
-        // rescan reads the new text.
-        if (res && mountedRef.current) {
-          applyEpoch.bump();
-          setChapterSamples(null);
-          patchEditTool({ activeChapterMarks: {} });
+        if (!current || !mountedRef.current || lastManualRescanRef.current !== rescan) return null;
+        // A refreshed structure already starts a scan. Refused and empty writes need one too.
+        if (storeApi.getState().structure === structure) {
+          setManualRescan((n) => n + 1);
+          return null;
         }
         return res;
       } finally {
+        unsubscribe();
         applyingRef.current = false;
         setApplying(false);
       }
     },
-    [applyEpoch, patchEditTool],
+    [storeApi],
   );
 
   const applyScope = useCallback(
@@ -811,20 +815,9 @@ export function EditReviewBody({
           ? applySmartTypography({ ...scan.query, ...selection, ...options })
           : replaceText({ ...scan.query, ...selection, ...options });
       }).then((res) => {
-        if (!mountedRef.current) return;
-        if (!res) {
-          // On stale_preview or refused apply, refresh the scan so counts stay accurate.
-          setManualRescan((n) => n + 1);
-          return;
-        }
-        if (targetNodeId === undefined) {
-          patchEditTool({ skippedKeys: [], skipsResetChapter: null });
-        }
-        if (closeAfter) {
-          onClose();
-        } else {
-          setManualRescan((n) => n + 1);
-        }
+        if (!res || !mountedRef.current || targetNodeId !== undefined) return;
+        patchEditTool({ skippedKeys: [], skipsResetChapter: null });
+        if (closeAfter) onClose();
       });
     },
     [
@@ -865,8 +858,6 @@ export function EditReviewBody({
           expectedStateVersion: scan.state_version,
           dryRun: false,
         });
-      }).then(() => {
-        if (mountedRef.current) setManualRescan((n) => n + 1);
       });
     },
     [scan, scanCurrent, runApply, applySmartTypography, replaceText],
