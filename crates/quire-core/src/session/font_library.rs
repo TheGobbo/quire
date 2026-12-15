@@ -2,7 +2,7 @@ mod history;
 
 use super::*;
 use crate::library_rules::normalized_asset_key;
-use crate::typeset::QuarantinedFontEntry;
+use crate::typeset::{FontQuarantineState, QuarantinedFontEntry};
 use std::cmp::Reverse;
 
 /// A retained library tier still shadows the original book, including an
@@ -131,6 +131,30 @@ impl QuireSession {
                 is_system_font: false,
             })
             .collect()
+    }
+
+    /// A library purge can leave an open book with its own disabled copy.
+    /// Offer one recovery action per digest, preferring the library's label.
+    pub fn include_quarantined_book_fonts(&self, entries: &mut Vec<QuarantinedFontEntry>) {
+        let mut present: HashSet<_> = entries.iter().map(|e| e.digest.clone()).collect();
+        entries.extend(
+            self.quarantined_book_fonts()
+                .into_iter()
+                .filter(|e| present.insert(e.digest.clone())),
+        );
+    }
+
+    /// An archive-only approval always addresses the reviewed bytes by digest.
+    pub fn reenable_font_entry(
+        &self,
+        state: &mut FontQuarantineState,
+        query: &str,
+    ) -> Option<QuarantinedFontEntry> {
+        state.reenable(query).or_else(|| {
+            self.quarantined_book_fonts()
+                .into_iter()
+                .find(|entry| entry.digest.eq_ignore_ascii_case(query.trim()))
+        })
     }
 
     /// Replacing one filename cannot approve another copy of the same

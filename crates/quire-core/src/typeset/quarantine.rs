@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, HashSet};
 use serde::{Deserialize, Serialize};
 use unicode_normalization::UnicodeNormalization;
 
+use crate::policy::MAX_ASSET_HISTORY_ENTRIES;
 use crate::sha256::sha256_hex;
 
 /// Content-addressed identity for an active non-bundled font participating in a compile or export.
@@ -33,6 +34,25 @@ pub struct QuarantinedFontEntry {
     pub is_system_font: bool,
 }
 
+/// A digest, never a filename, identifies the user's decision. An ordinary
+/// library removal permits retention without re-enabling a disabled book copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub enum FontDecision {
+    Removed,
+    Purged,
+    Reenabled,
+}
+
+impl FontDecision {
+    pub fn valid_digest(digest: &str) -> bool {
+        digest.len() == 64
+            && digest
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    }
+}
+
 /// Persistent crash-attribution state shared across Local Native (`font-quarantine.json`)
 /// and Browser Mode (`localStorage`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,6 +75,15 @@ pub struct FontQuarantineState {
     /// giant-book OOM does not turn off healthy fonts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_oom_key: Option<String>,
+    /// Hosts without a separate asset history keep the latest decision per digest here.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub decisions: BTreeMap<String, (u64, FontDecision)>,
+    /// Changes only on a decision or a new quarantine, never on ordinary compile activity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy_revision: Option<u64>,
+    /// Readers older than this revision may have missed a purge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purge_floor: Option<u64>,
 }
 
 /// Computes the canonical lowercase hex SHA-256 digest used to identify a font file in quarantine.
@@ -143,6 +172,7 @@ impl FontQuarantineState {
             if digest.is_empty() {
                 continue;
             }
+            self.decisions.remove(&digest);
             let name = font_ref.name.trim().to_string();
             if let Some(existing) = self
                 .quarantined
@@ -224,6 +254,118 @@ impl FontQuarantineState {
             .collect()
     }
 
+    /// A missed purge still excludes that digest. An open book retains an
+    /// earlier block until an explicit approval, even after history expires.
+    pub fn blocked_digests(
+        &self,
+        decisions: &BTreeMap<String, (u64, FontDecision)>,
+        book: impl IntoIterator<Item = QuarantinedFontEntry>,
+    ) -> HashSet<String> {
+        let mut blocked = self.quarantined_digests();
+        for (digest, (_, decision)) in decisions {
+            if *decision == FontDecision::Purged {
+                blocked.insert(digest.clone());
+            }
+        }
+        for entry in book {
+            if !matches!(
+                decisions.get(&entry.digest),
+                Some((_, FontDecision::Reenabled))
+            ) {
+                blocked.insert(entry.digest);
+            }
+        }
+        blocked
+    }
+
+    fn advance_policy(&mut self) -> u64 {
+        let revision = self
+            .policy_revision
+            .unwrap_or_default()
+            .wrapping_add(1)
+            .max(1);
+        self.policy_revision = Some(revision);
+        revision
+    }
+
+    /// A later crash supersedes any earlier approval of these bytes.
+    pub fn record_promotions(&mut self, added: &[QuarantinedFontEntry]) {
+        if !added.is_empty() {
+            self.advance_policy();
+        }
+    }
+
+    /// Journal a successful decision alongside the crash state when the host
+    /// has no separate asset journal. A fresh install clears only a prior purge.
+    pub fn record_decision(&mut self, digest: String, decision: FontDecision) {
+        self.save_decision(digest, decision, MAX_ASSET_HISTORY_ENTRIES);
+    }
+
+    fn save_decision(&mut self, digest: String, decision: FontDecision, limit: usize) {
+        let revision = self.advance_policy();
+        self.decisions.insert(digest, (revision, decision));
+        if self.decisions.len() > limit
+            && let Some((digest, &(old, decision))) =
+                self.decisions.iter().min_by_key(|(_, (rev, _))| *rev)
+        {
+            if decision == FontDecision::Purged {
+                self.purge_floor = Some(old);
+            }
+            let digest = digest.clone();
+            self.decisions.remove(&digest);
+        }
+    }
+
+    /// A v1 state without a journal is valid. An approval contradicting an
+    /// active quarantine, or one with no trustworthy revision, is never usable.
+    pub fn valid_decisions(&self) -> bool {
+        let Some(revision) = self.policy_revision else {
+            return self.decisions.is_empty() && self.purge_floor.is_none();
+        };
+        if revision == 0
+            || self
+                .purge_floor
+                .is_some_and(|floor| floor == 0 || floor > revision)
+            || self.decisions.len() > MAX_ASSET_HISTORY_ENTRIES
+        {
+            return false;
+        }
+        let active = self.quarantined_digests();
+        self.decisions.iter().all(|(digest, (rev, decision))| {
+            (1..=revision).contains(rev)
+                && FontDecision::valid_digest(digest)
+                && (*decision != FontDecision::Reenabled || !active.contains(digest))
+        })
+    }
+
+    /// A warm session can no longer verify whether its files survived a purge.
+    /// A cold load starts from the currently available library instead.
+    pub fn follows(&self, prior: &Self) -> bool {
+        let seen = prior.policy_revision.unwrap_or_default();
+        if self.policy_revision.unwrap_or_default() < seen
+            || self.purge_floor.is_some_and(|floor| floor > seen)
+        {
+            return false;
+        }
+        let active = self.quarantined_digests();
+        prior.quarantined.iter().all(|entry| {
+            active.contains(&entry.digest)
+                || self
+                    .decisions
+                    .get(&entry.digest)
+                    .is_some_and(|(rev, _)| *rev > seen)
+        })
+    }
+
+    /// An existing open book is not a fresh installation of a purged file.
+    pub fn reinstalled(&mut self, digest: &str) -> bool {
+        if !matches!(self.decisions.get(digest), Some((_, FontDecision::Purged))) {
+            return false;
+        }
+        self.record_decision(digest.to_owned(), FontDecision::Removed);
+        true
+    }
+
     /// Looks up a quarantined font entry by exact digest (case-insensitive) or normalized filename.
     pub fn find_quarantined(&self, digest_or_name: &str) -> Option<&QuarantinedFontEntry> {
         let query = digest_or_name.trim();
@@ -283,6 +425,9 @@ impl FontQuarantineState {
             && self.in_flight_by_owner.is_empty()
             && self.quarantined.is_empty()
             && self.last_oom_key.is_none()
+            && self.policy_revision.is_none()
+            && self.purge_floor.is_none()
+            && self.decisions.is_empty()
     }
 }
 
@@ -377,5 +522,110 @@ mod tests {
         assert_eq!(removed.len(), 1);
         assert_eq!(removed[0].name, "Second.otf");
         assert!(state.quarantined.is_empty());
+    }
+
+    #[test]
+    fn the_last_decision_follows_bytes_across_missed_transitions_and_expiry() {
+        let mut state = FontQuarantineState::default();
+        let regular = font_ref(b"body", "Body.ttf", false);
+        let italic = font_ref(b"italic", "Body-Italic.ttf", false);
+        let mut held = state.promote_refs(std::slice::from_ref(&regular));
+        state.record_promotions(&held);
+        held[0].name = "Book.ttf".into();
+        let digest = regular.digest.clone();
+        let blocked = |s: &FontQuarantineState, held: &[QuarantinedFontEntry]| {
+            s.blocked_digests(&s.decisions, held.iter().cloned())
+                .contains(&digest)
+        };
+        for _ in 0..2 {
+            assert!(blocked(&state, &[]));
+            state.remove_matching(&digest);
+            state.save_decision(digest.clone(), FontDecision::Purged, 1);
+            assert!(blocked(&state, &[]));
+            assert!(blocked(&state, &held));
+            assert!(!state.reinstalled(&italic.digest));
+            let purge_revision = state.policy_revision;
+            let current = state.clone();
+            let mut reinstall = state.clone();
+            assert!(reinstall.reinstalled(&digest));
+            assert!(!blocked(&reinstall, &[]));
+            assert!(blocked(&reinstall, &held));
+            state.save_decision(italic.digest.clone(), FontDecision::Reenabled, 1);
+            assert_eq!(state.purge_floor, purge_revision);
+            assert!(!state.follows(&FontQuarantineState::default()));
+            assert!(state.follows(&current));
+            assert_eq!(state.decisions.len(), 1);
+            assert!(blocked(&state, &held));
+            state.save_decision(digest.clone(), FontDecision::Reenabled, 1);
+            assert!(!blocked(&state, &held));
+            let added = state.promote_refs(std::slice::from_ref(&regular));
+            state.record_promotions(&added);
+            assert!(!state.decisions.contains_key(&digest));
+        }
+    }
+
+    #[test]
+    fn legacy_quarantine_json_keeps_its_shape_until_a_decision() {
+        let legacy =
+            br#"{"quarantined":[{"digest":"aa","name":"body.ttf","is_system_font":false}]}"#;
+        let mut state: FontQuarantineState = serde_json::from_slice(legacy).unwrap();
+        assert_eq!(serde_json::to_vec(&state).unwrap(), legacy);
+        assert_eq!(
+            serde_json::to_vec(&FontQuarantineState::default()).unwrap(),
+            b"{}"
+        );
+        state.record_decision("bb".repeat(32), FontDecision::Purged);
+        let revision = state.policy_revision;
+        state.set_owner_in_flight("owner", vec![font_ref(b"a", "A.ttf", false)]);
+        state.clear_owner_in_flight("owner");
+        assert_eq!(state.policy_revision, revision);
+        let stored = serde_json::to_vec(&state).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<FontQuarantineState>(&stored).unwrap(),
+            state
+        );
+    }
+
+    #[test]
+    fn an_unverifiable_history_cannot_approve_previously_disabled_bytes() {
+        let mut state = FontQuarantineState::default();
+        let regular = font_ref(b"body", "Body.ttf", false);
+        let digest = regular.digest.clone();
+        assert!(state.valid_decisions());
+        state.record_decision(digest.clone(), FontDecision::Reenabled);
+        let old = state.clone();
+        let added = state.promote_refs(std::slice::from_ref(&regular));
+        state.record_promotions(&added);
+        assert!(state.valid_decisions());
+        assert!(!state.decisions.contains_key(&digest));
+        assert!(!old.follows(&state));
+        assert!(!FontQuarantineState::default().follows(&state));
+
+        let mut stale = state.clone();
+        stale.decisions = old.decisions;
+        assert!(!stale.valid_decisions());
+        stale.quarantined.clear();
+        assert!(!stale.follows(&state));
+        stale.record_decision(digest, FontDecision::Reenabled);
+        assert!(stale.valid_decisions());
+        assert!(stale.follows(&state));
+
+        for bad in ["x".into(), "A".repeat(64), "g".repeat(64)] {
+            let mut malformed = stale.clone();
+            malformed.record_decision(bad, FontDecision::Reenabled);
+            assert!(!malformed.valid_decisions());
+        }
+        for rev in [None, Some(0), Some(1)] {
+            let mut malformed = stale.clone();
+            malformed.policy_revision = rev;
+            assert!(!malformed.valid_decisions());
+        }
+        stale.purge_floor = Some(100);
+        assert!(!stale.valid_decisions());
+        stale.purge_floor = None;
+        stale.decisions = (0..=MAX_ASSET_HISTORY_ENTRIES)
+            .map(|i| (format!("{i:064x}"), (1, FontDecision::Reenabled)))
+            .collect();
+        assert!(!stale.valid_decisions());
     }
 }

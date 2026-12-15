@@ -7,7 +7,7 @@ use std::path::Path;
 use quire_core::library_rules::normalized_asset_key;
 use quire_core::policy::MAX_SAFE_FILENAME_LEN;
 use quire_core::sha256::sha256_bytes;
-use quire_core::typeset::{FontQuarantineState, QuarantinedFontEntry};
+use quire_core::typeset::{FontDecision, FontQuarantineState, QuarantinedFontEntry};
 use serde::{Deserialize, Serialize};
 
 use crate::host::{HostOpError, atomic_write, is_regular_non_symlink_file};
@@ -184,21 +184,8 @@ impl AssetLibraryState {
     /// Keep crash evidence for readers that missed both quarantine and removal.
     /// A book that already disabled a face needs an explicit approval to lift it.
     pub(super) fn blocked_digests(&self, book: Vec<QuarantinedFontEntry>) -> HashSet<String> {
-        let mut blocked = self.quarantine().quarantined_digests();
-        for (digest, (_, decision)) in &self.fonts.decisions {
-            if *decision == FontDecision::Purged {
-                blocked.insert(digest.clone());
-            }
-        }
-        for entry in book {
-            if !matches!(
-                self.fonts.decisions.get(&entry.digest),
-                Some((_, FontDecision::Reenabled))
-            ) {
-                blocked.insert(entry.digest);
-            }
-        }
-        blocked
+        self.quarantine()
+            .blocked_digests(&self.fonts.decisions, book)
     }
 
     pub(super) fn revision(&self) -> String {
@@ -242,15 +229,6 @@ impl AssetLibraryState {
     }
 }
 
-/// The exact digest, not a filename or system label, identifies a decision.
-/// An ordinary deletion authorizes retention but cannot lift a quarantine.
-#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) enum FontDecision {
-    Removed,
-    Purged,
-    Reenabled,
-}
-
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct ChangeHistory {
     pub(super) rev: u64,
@@ -279,13 +257,10 @@ impl ChangeHistory {
     fn valid(&self) -> bool {
         self.floor <= self.rev
             && self.touched.len() + self.decisions.len() <= super::MAX_ASSET_HISTORY_ENTRIES
-            && self.decisions.iter().all(|(digest, (rev, _))| {
-                *rev <= self.rev
-                    && digest.len() == 64
-                    && digest
-                        .bytes()
-                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-            })
+            && self
+                .decisions
+                .iter()
+                .all(|(digest, (rev, _))| *rev <= self.rev && FontDecision::valid_digest(digest))
             && self.touched.values().all(|r| *r <= self.rev)
     }
 

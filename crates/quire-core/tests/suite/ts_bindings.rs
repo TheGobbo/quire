@@ -77,8 +77,9 @@ use quire_core::structure::{
     VolumeEstimate,
 };
 use quire_core::typeset::{
-    ActiveFontRef, ChapterPreview, EndPageLines, FontAdmissionErrorCode, FontQuarantineState,
-    MemoryProfile, PreviewFormat, PreviewPageKind, QuarantinedFontEntry, TitlePageLines,
+    ActiveFontRef, ChapterPreview, EndPageLines, FontAdmissionErrorCode, FontDecision,
+    FontQuarantineState, MemoryProfile, PreviewFormat, PreviewPageKind, QuarantinedFontEntry,
+    TitlePageLines,
 };
 
 fn export_decl<T: TS>(cfg: &Config, out: &mut String) {
@@ -333,6 +334,7 @@ fn render_core_ts() -> String {
     export_decl::<ChapterPreview>(&cfg, &mut out);
     export_decl::<ActiveFontRef>(&cfg, &mut out);
     export_decl::<QuarantinedFontEntry>(&cfg, &mut out);
+    export_decl::<FontDecision>(&cfg, &mut out);
     export_decl::<FontQuarantineState>(&cfg, &mut out);
 
     // Command wire form

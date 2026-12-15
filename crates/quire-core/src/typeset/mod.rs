@@ -62,7 +62,9 @@ pub(crate) use markup::{
 };
 pub(crate) use preflight::MissingGlyphTracker;
 use preflight::{collect_content_warnings, collect_divider_warnings};
-pub use quarantine::{ActiveFontRef, FontQuarantineState, QuarantinedFontEntry, font_bytes_digest};
+pub use quarantine::{
+    ActiveFontRef, FontDecision, FontQuarantineState, QuarantinedFontEntry, font_bytes_digest,
+};
 use script_fonts::is_cursive_joining_char;
 pub(crate) use script_fonts::{
     FontScanSummary, FontScanText, SceneArtwork, is_ignorable_glyph_char,
