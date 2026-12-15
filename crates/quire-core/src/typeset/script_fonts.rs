@@ -9,9 +9,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use crate::export::{CraftPreset, MAX_PRESET_JSON_BYTES, PresetDropCapSpec};
 use crate::model::layout::BUNDLED_DEFAULT_FONT;
 use crate::model::{
-    AddedPage, AssetId, AssetStore, Block, Caption, ChapterLabelMode, DropCapStyle, ImageSpec,
-    Inline, LayoutSpec, LiteraryNode, NodeId, PhysicalBook, Project, ProjectSource, Work,
-    primary_lang_subtag,
+    AddedPage, Asset, AssetId, AssetStore, Block, Caption, ChapterLabelMode, DropCapStyle,
+    ImageSpec, Inline, LayoutSpec, LiteraryNode, NodeId, PhysicalBook, Project, ProjectSource,
+    Work, primary_lang_subtag,
 };
 use crate::session::TypographyPatch;
 
@@ -444,11 +444,14 @@ pub(super) fn is_cursive_joining_char(ch: char) -> bool {
 /// are not mistaken for full Ext-B coverage fonts.
 pub(super) const CJK_EXT_B_SAMPLES: [char; 2] = ['\u{20000}', '\u{2A000}'];
 
+/// Stop sampling once this many distinct Plane 2 characters have been seen.
+const CJK_EXT_B_SAMPLE_COUNT: usize = 16;
+
 fn collect_cjk_ext_b_from_str(s: &str, out: &mut Vec<char>) {
     for c in s.chars() {
         if matches!(c as u32, 0x20000..=0x2FA1F) && !out.contains(&c) {
             out.push(c);
-            if out.len() >= 16 {
+            if out.len() >= CJK_EXT_B_SAMPLE_COUNT {
                 return;
             }
         }
@@ -457,7 +460,7 @@ fn collect_cjk_ext_b_from_str(s: &str, out: &mut Vec<char>) {
 
 fn collect_cjk_ext_b_from_inlines(inlines: &[Inline], out: &mut Vec<char>) {
     for inline in inlines {
-        if out.len() >= 16 {
+        if out.len() >= CJK_EXT_B_SAMPLE_COUNT {
             return;
         }
         match inline {
@@ -478,7 +481,7 @@ fn collect_cjk_ext_b_from_inlines(inlines: &[Inline], out: &mut Vec<char>) {
 
 fn collect_cjk_ext_b_from_blocks(blocks: &[Block], out: &mut Vec<char>) {
     for block in blocks {
-        if out.len() >= 16 {
+        if out.len() >= CJK_EXT_B_SAMPLE_COUNT {
             return;
         }
         match block {
@@ -520,11 +523,21 @@ fn collect_cjk_ext_b_from_blocks(blocks: &[Block], out: &mut Vec<char>) {
 }
 
 pub(crate) fn collect_cjk_ext_b_chars(nodes: &[&LiteraryNode]) -> Vec<char> {
+    ext_b_samples(nodes, None)
+}
+
+fn ext_b_samples(
+    nodes: &[&LiteraryNode],
+    history: Option<&HashMap<NodeId, &LiteraryNode>>,
+) -> Vec<char> {
     let mut out = Vec::new();
-    for n in nodes {
-        collect_cjk_ext_b_from_str(&n.title, &mut out);
-        collect_cjk_ext_b_from_blocks(&n.blocks, &mut out);
-        if out.len() >= 16 {
+    for source in nodes.iter().filter_map(|n| match history {
+        Some(sources) => sources.get(&n.id).copied(),
+        None => Some(*n),
+    }) {
+        collect_cjk_ext_b_from_str(&source.title, &mut out);
+        collect_cjk_ext_b_from_blocks(&source.blocks, &mut out);
+        if out.len() >= CJK_EXT_B_SAMPLE_COUNT {
             break;
         }
     }
@@ -624,6 +637,10 @@ pub(crate) fn is_ignorable_glyph_char(ch: char) -> bool {
 /// Archive selection and active font tracking run before artwork preparation.
 pub(crate) enum SceneArtwork<'a> {
     Project(&'a AssetStore),
+    History(
+        &'a HashMap<&'a AssetId, &'a Asset>,
+        &'a HashMap<&'a AssetId, &'a Asset>,
+    ),
     Repaired(&'a AssetStore, &'a HashSet<&'a AssetId>),
     Prepared(&'a HashMap<AssetId, super::PreparedAsset>),
 }
@@ -662,6 +679,10 @@ impl<'a> FontScanText<'a> {
             .as_ref()
             .is_some_and(|id| match self.artwork {
                 SceneArtwork::Prepared(assets) => assets.contains_key(id),
+                SceneArtwork::History(book, custom) => book
+                    .get(id)
+                    .or_else(|| custom.get(id))
+                    .is_some_and(|asset| asset.cached_intrinsic_dims().is_ok()),
                 SceneArtwork::Repaired(_, ids) if ids.contains(id) => true,
                 SceneArtwork::Project(custom) | SceneArtwork::Repaired(custom, _) => self
                     .work
@@ -712,12 +733,13 @@ pub(crate) fn volume_archive_fallbacks(
     book: &PhysicalBook,
     nodes: &[&LiteraryNode],
     fonts: &FontRegistry,
+    summary: Option<&FontScanSummary<'_>>,
 ) -> Vec<String> {
     let base = resolve_font_list_families(
         &[book.layout.font_family.trim()],
         text.work.effective_language(),
         Some(fonts),
-        &collect_cjk_ext_b_chars(nodes),
+        &ext_b_samples(nodes, summary.map(|s| &s.raw_ext_b)),
     );
     scan_volume_fallbacks(text, book, nodes, fonts, &base, true)
 }
@@ -810,8 +832,7 @@ fn scan_volume_fallbacks(
         as u16;
 
     let mut extras: Vec<String> = Vec::new();
-    let mut seen_ascii = [0u64; 2];
-    let mut seen_chars: HashSet<char> = HashSet::new();
+    let mut seen = SeenGlyphs::default();
     let mut profiled_misses: usize = 0;
     let mut unprofiled_misses: usize = 0;
     let mut bucket_misses: HashMap<u32, u16> = HashMap::new();
@@ -825,20 +846,10 @@ fn scan_volume_fallbacks(
             return;
         }
         for ch in s.chars() {
-            if is_ignorable_glyph_char(ch) {
+            if !seen.insert(ch) {
                 continue;
             }
             let cp = ch as u32;
-            if cp < 128 {
-                let word = (cp >> 6) as usize;
-                let bit = 1u64 << (cp & 63);
-                if (seen_ascii[word] & bit) != 0 {
-                    continue;
-                }
-                seen_ascii[word] |= bit;
-            } else if !seen_chars.insert(ch) {
-                continue;
-            }
             if let Some(hit_idx) = last_hit_face
                 && fonts.face_has_codepoint(hit_idx, cp)
             {
@@ -932,75 +943,6 @@ fn scan_volume_fallbacks(
         }
     };
 
-    fn scan_inlines(inlines: &[Inline], scan: &mut impl FnMut(&str)) {
-        for inl in inlines {
-            match inl {
-                Inline::Text(t) | Inline::Superscript(t) | Inline::Subscript(t) => scan(t),
-                Inline::Emphasis(ch) | Inline::Strong(ch) | Inline::Footnote(ch) => {
-                    scan_inlines(ch, scan);
-                }
-                Inline::Ruby { base, annotation } => {
-                    scan(base);
-                    scan(annotation);
-                }
-                Inline::LineBreak => {}
-            }
-        }
-    }
-
-    fn scan_blocks(
-        blocks: &[Block],
-        node_id: NodeId,
-        path: &mut Vec<usize>,
-        overrides: &BTreeMap<AssetId, ImageSpec>,
-        scan: &mut impl FnMut(&str),
-    ) -> bool {
-        let mut uses_scene_break = false;
-        let mut idx = 0;
-        while idx < blocks.len() {
-            match &blocks[idx] {
-                Block::Paragraph { content, .. }
-                | Block::Heading { content, .. }
-                | Block::Preformatted { content, .. } => {
-                    scan_inlines(content, scan);
-                }
-                Block::BlockQuote(inner) => {
-                    path.push(idx);
-                    uses_scene_break |= scan_blocks(inner, node_id, path, overrides, scan);
-                    path.pop();
-                }
-                Block::List { items, .. } => {
-                    for item in items {
-                        scan_inlines(item, scan);
-                    }
-                }
-                Block::Table { headers, rows } => {
-                    for cell in headers {
-                        scan_inlines(cell, scan);
-                    }
-                    for row in rows {
-                        for cell in row {
-                            scan_inlines(cell, scan);
-                        }
-                    }
-                }
-                Block::Image { asset_id, .. } => {
-                    let spec = overrides.get(asset_id).unwrap_or(ImageSpec::default_ref());
-                    let (printed, consumed) = spec.printed_caption_at(node_id, path, blocks, idx);
-                    match printed {
-                        Some(Caption::Text(caption)) => scan(caption),
-                        Some(Caption::Paired(inlines)) => scan_inlines(inlines, scan),
-                        None => {}
-                    }
-                    idx += usize::from(consumed);
-                }
-                Block::SceneBreak => uses_scene_break = true,
-            }
-            idx += 1;
-        }
-        uses_scene_break
-    }
-
     let mut scan_str = |s: &str| scan_families(s, &mut extras);
     scan_str(&book.title);
     if let Some(ref sub) = book.subtitle {
@@ -1039,7 +981,6 @@ fn scan_volume_fallbacks(
         }
     }
 
-    let mut path = Vec::new();
     let mut seen_dividers = HashSet::new();
     let mut uses_scene_break = false;
     for node in nodes {
@@ -1052,13 +993,7 @@ fn scan_volume_fallbacks(
         if let Some(label) = text.chapter_label(&book.layout, node) {
             scan_str(&label);
         }
-        uses_scene_break |= scan_blocks(
-            &node.blocks,
-            node.id,
-            &mut path,
-            text.image_overrides,
-            &mut scan_str,
-        );
+        uses_scene_break |= scan_node_blocks(node, text.image_overrides, &mut scan_str).0;
     }
 
     if uses_scene_break {
@@ -1070,6 +1005,203 @@ fn scan_volume_fallbacks(
         }
     }
     extras
+}
+
+#[derive(Default)]
+struct SeenGlyphs {
+    ascii: [u64; 2],
+    other: HashSet<char>,
+}
+
+impl SeenGlyphs {
+    fn insert(&mut self, ch: char) -> bool {
+        if is_ignorable_glyph_char(ch) {
+            return false;
+        }
+        if !ch.is_ascii() {
+            return self.other.insert(ch);
+        }
+        let word = &mut self.ascii[(ch as usize) >> 6];
+        let bit = 1u64 << (ch as u32 & 63);
+        let fresh = *word & bit == 0;
+        *word |= bit;
+        fresh
+    }
+}
+
+/// Distinct printable glyphs are enough to replay an ordered fallback scan.
+/// Keep source references for raw Extension B sampling (including Ruby and
+/// hidden captions) and for illustrated nodes when caption overrides change.
+#[derive(Default)]
+pub(crate) struct FontScanSummary<'a> {
+    raw_ext_b: HashMap<NodeId, &'a LiteraryNode>,
+    illustrated: HashMap<NodeId, &'a LiteraryNode>,
+}
+
+impl<'a> FontScanSummary<'a> {
+    pub(crate) fn outline(
+        &mut self,
+        nodes: &'a [LiteraryNode],
+        overrides: &BTreeMap<AssetId, ImageSpec>,
+    ) -> Vec<LiteraryNode> {
+        nodes
+            .iter()
+            .map(|node| self.summarize(node, overrides))
+            .collect()
+    }
+
+    fn summarize(
+        &mut self,
+        node: &'a LiteraryNode,
+        overrides: &BTreeMap<AssetId, ImageSpec>,
+    ) -> LiteraryNode {
+        if collect_cjk_ext_b_chars(&[node]).is_empty() {
+            self.raw_ext_b.remove(&node.id);
+        } else {
+            self.raw_ext_b.insert(node.id, node);
+        }
+        LiteraryNode {
+            id: node.id,
+            kind: node.kind,
+            title: node.title.clone(),
+            blocks: self.blocks(node, overrides),
+            children: self.outline(&node.children, overrides),
+        }
+    }
+
+    fn blocks(
+        &mut self,
+        node: &'a LiteraryNode,
+        overrides: &BTreeMap<AssetId, ImageSpec>,
+    ) -> Vec<Block> {
+        let mut seen = SeenGlyphs::default();
+        let mut text = String::new();
+        let (scene, images) = scan_node_blocks(node, overrides, &mut |run| {
+            text.extend(run.chars().filter(|&ch| seen.insert(ch)));
+        });
+        if images {
+            self.illustrated.insert(node.id, node);
+        } else {
+            self.illustrated.remove(&node.id);
+        }
+        let mut blocks = Vec::new();
+        // Even a block with no printable glyphs makes its container a chapter.
+        if !node.blocks.is_empty() {
+            blocks.push(Block::paragraph(vec![Inline::Text(text)]));
+        }
+        if scene {
+            blocks.push(Block::SceneBreak);
+        }
+        blocks
+    }
+
+    pub(crate) fn update(
+        &mut self,
+        nodes: &mut [LiteraryNode],
+        changed: &HashMap<NodeId, &'a LiteraryNode>,
+        overrides: &BTreeMap<AssetId, ImageSpec>,
+        captions_changed: bool,
+    ) {
+        for node in nodes {
+            if let Some(source) = changed.get(&node.id) {
+                *node = self.summarize(source, overrides);
+                continue;
+            }
+            if captions_changed && let Some(&source) = self.illustrated.get(&node.id) {
+                node.blocks = self.blocks(source, overrides);
+            }
+            self.update(&mut node.children, changed, overrides, captions_changed);
+        }
+    }
+}
+
+fn scan_node_blocks(
+    node: &LiteraryNode,
+    overrides: &BTreeMap<AssetId, ImageSpec>,
+    scan: &mut impl FnMut(&str),
+) -> (bool, bool) {
+    fn scan_inlines(inlines: &[Inline], scan: &mut impl FnMut(&str)) {
+        for inl in inlines {
+            match inl {
+                Inline::Text(t) | Inline::Superscript(t) | Inline::Subscript(t) => scan(t),
+                Inline::Emphasis(ch) | Inline::Strong(ch) | Inline::Footnote(ch) => {
+                    scan_inlines(ch, scan);
+                }
+                Inline::Ruby { base, annotation } => {
+                    scan(base);
+                    scan(annotation);
+                }
+                Inline::LineBreak => {}
+            }
+        }
+    }
+
+    fn scan_blocks(
+        blocks: &[Block],
+        node_id: NodeId,
+        path: &mut Vec<usize>,
+        overrides: &BTreeMap<AssetId, ImageSpec>,
+        scan: &mut impl FnMut(&str),
+        illustrated: &mut bool,
+    ) -> bool {
+        let mut uses_scene_break = false;
+        let mut idx = 0;
+        while idx < blocks.len() {
+            match &blocks[idx] {
+                Block::Paragraph { content, .. }
+                | Block::Heading { content, .. }
+                | Block::Preformatted { content, .. } => {
+                    scan_inlines(content, scan);
+                }
+                Block::BlockQuote(inner) => {
+                    path.push(idx);
+                    uses_scene_break |=
+                        scan_blocks(inner, node_id, path, overrides, scan, illustrated);
+                    path.pop();
+                }
+                Block::List { items, .. } => {
+                    for item in items {
+                        scan_inlines(item, scan);
+                    }
+                }
+                Block::Table { headers, rows } => {
+                    for cell in headers {
+                        scan_inlines(cell, scan);
+                    }
+                    for row in rows {
+                        for cell in row {
+                            scan_inlines(cell, scan);
+                        }
+                    }
+                }
+                Block::Image { asset_id, .. } => {
+                    *illustrated = true;
+                    let spec = overrides.get(asset_id).unwrap_or(ImageSpec::default_ref());
+                    let (printed, consumed) = spec.printed_caption_at(node_id, path, blocks, idx);
+                    match printed {
+                        Some(Caption::Text(caption)) => scan(caption),
+                        Some(Caption::Paired(inlines)) => scan_inlines(inlines, scan),
+                        None => {}
+                    }
+                    idx += usize::from(consumed);
+                }
+                Block::SceneBreak => uses_scene_break = true,
+            }
+            idx += 1;
+        }
+        uses_scene_break
+    }
+
+    let mut illustrated = false;
+    let scene = scan_blocks(
+        &node.blocks,
+        node.id,
+        &mut Vec::new(),
+        overrides,
+        scan,
+        &mut illustrated,
+    );
+    (scene, illustrated)
 }
 
 /// The family that ships with every runtime, named once as the default body family of a new
@@ -1733,6 +1865,52 @@ mod tests {
         }
         for ch in ['A', 'é', 'Ω', 'Ж'] {
             assert!(script_for_char(ch).is_none(), "U+{:04X}", ch as u32);
+        }
+    }
+
+    #[test]
+    fn history_samples_plane_two_at_the_same_boundary_as_the_manuscript() {
+        let chars: Vec<char> = ('\u{20000}'..='\u{20020}').collect();
+        let limit = super::CJK_EXT_B_SAMPLE_COUNT;
+        let node = |id, block| LiteraryNode {
+            id: NodeId(id),
+            kind: NodeKind::Chapter,
+            title: String::new(),
+            blocks: vec![block],
+            children: vec![],
+        };
+        let text = Inline::Text(chars[limit - 1..].iter().collect());
+        for block in [
+            Block::paragraph(vec![text.clone()]),
+            Block::BlockQuote(vec![Block::paragraph(vec![Inline::Strong(vec![
+                text.clone(),
+            ])])]),
+            Block::List {
+                ordered: false,
+                items: vec![vec![text]],
+                start: None,
+                list_style: None,
+            },
+            Block::paragraph(vec![Inline::Ruby {
+                base: chars[limit - 1].to_string(),
+                annotation: chars[limit..].iter().collect(),
+            }]),
+        ] {
+            for count in [limit - 1, limit, limit + 1] {
+                let prefix = chars[..count].iter().collect();
+                let nodes = [
+                    node(1, Block::paragraph(vec![Inline::Text(prefix)])),
+                    node(2, block.clone()),
+                ];
+                let mut summary = super::FontScanSummary::default();
+                let outline = summary.outline(&nodes, &BTreeMap::new());
+                let samples = super::collect_cjk_ext_b_chars(&[&nodes[0], &nodes[1]]);
+                assert_eq!(samples[..limit], chars[..limit]);
+                assert_eq!(
+                    super::ext_b_samples(&[&outline[0], &outline[1]], Some(&summary.raw_ext_b)),
+                    samples
+                );
+            }
         }
     }
 

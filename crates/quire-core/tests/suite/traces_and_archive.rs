@@ -965,6 +965,7 @@ pub(super) fn portable_fallback_font() -> Vec<u8> {
     synthesize_test_system_font(&italic, "PortSystem Serif", Some(0))
 }
 
+#[track_caller]
 fn assert_printed_fallback(recipient: &mut QuireSession, printed: bool) {
     use quire_core::diagnostics::{WarningCode, WarningDetail};
 
@@ -1065,6 +1066,159 @@ fn generated_glyphs_use_a_portable_font_only_when_printed() {
             layout.scene_break_asset = Some(image);
             check(project, printed);
         }
+    }
+}
+
+#[test]
+fn library_removal_keeps_fallback_ink_in_current_and_restorable_text() {
+    let regular = common::load_test_font_bytes().expect("bundled regular");
+    let fallback = portable_fallback_font();
+    let plain = export_project_archive(&Project::from_work(portable_make_work())).unwrap();
+    let marked = "A musical mark \u{f001}.".to_owned();
+    for (operation, whole_book) in [
+        ("live", false),
+        ("undo", false),
+        ("redo", false),
+        ("undo", true),
+        ("redo", true),
+    ] {
+        let mut author = QuireSession::new();
+        author.add_font_bytes(regular.clone());
+        author.load_project_archive(&plain).unwrap();
+        let change = |s: &mut QuireSession, previous: &str, value: &str| {
+            if whole_book {
+                s.replace_text(None, previous, value, true, false, false)
+                    .unwrap();
+            } else {
+                s.edit_block(NodeId(1), 0, value.to_owned()).unwrap();
+            }
+        };
+        change(&mut author, "Portable typography across systems.", &marked);
+        let file = "Script.ttf";
+        author.add_user_font_bytes(file, fallback.clone());
+        assert_printed_fallback(&mut author, true);
+        let printed = author.compiled_pdf(1).unwrap().to_vec();
+        let expected = author.archive_font_key();
+        assert_eq!(expected.len(), 1);
+        match operation {
+            "undo" => change(&mut author, &marked, "No symbols."),
+            "redo" => {
+                author.undo().unwrap();
+            }
+            _ => {}
+        }
+        let version = author.state_version();
+        let depths = (author.undo_depth(), author.redo_depth());
+        let key = author.archive_font_key();
+        let plan = author
+            .prepare_font_removal(&[file.into()], Some(version), None)
+            .unwrap();
+        assert_eq!(author.state_version(), version);
+        author.apply_font_removal(plan);
+        assert_eq!((author.undo_depth(), author.redo_depth()), depths);
+        assert_eq!(author.archive_font_key(), key);
+        if operation != "live" {
+            assert!(key.is_empty());
+            assert_printed_fallback(&mut author, false);
+            if operation == "undo" {
+                author.undo().unwrap();
+            } else {
+                author.redo().unwrap();
+            }
+        }
+        assert_eq!(author.archive_font_key(), expected);
+        assert_printed_fallback(&mut author, true);
+        assert!(author.compiled_pdf(1).unwrap() == printed);
+        let bytes = author.export_project_archive().unwrap();
+        let mut reader = QuireSession::new();
+        reader.add_font_bytes(regular.clone());
+        reader.load_project_archive(&bytes).unwrap();
+        assert_eq!(reader.archive_font_key(), expected);
+        assert_printed_fallback(&mut reader, true);
+        author.load_project_archive(&plain).unwrap();
+        assert_eq!(author.font_families(), vec!["Liberation Serif"]);
+    }
+}
+
+#[test]
+fn historical_fallbacks_follow_printed_captions_labels_and_scene_artwork() {
+    use quire_core::model::{ChapterLabelMode, ImagePlacement, ImageSpecPatch};
+
+    let regular = common::load_test_font_bytes().expect("bundled regular");
+    for source in ["caption", "label", "ornament", "unused"] {
+        let mut work = portable_make_work();
+        let figure = work.assets.insert("figure.png", "image/png", vec![1]);
+        work.tree[0].title = "First light".into();
+        work.tree[0].blocks.push(Block::BlockQuote(vec![
+            Block::Image {
+                asset_id: figure.clone(),
+                alt: String::new(),
+                caption: Some("Plate".into()),
+            },
+            Block::SceneBreak,
+        ]));
+        let mut project = Project::from_work(work);
+        let layout = &mut project.volumes[0].layout;
+        if source == "ornament" {
+            layout.scene_break_glyph = "\u{f001}".into();
+            layout.scene_break_asset = Some(figure.clone());
+        } else if source == "label" {
+            layout.chapter_label_mode = ChapterLabelMode::LabeledNumber;
+            layout.chapter_label_text = Some("Music \u{f001}".into());
+        } else {
+            let spec = project.image_overrides.entry(figure.clone()).or_default();
+            spec.caption_override = Some("Music \u{f001}".into());
+            if source == "unused" {
+                spec.placement = ImagePlacement::Hidden;
+            }
+        }
+        let mut s = QuireSession::new();
+        s.add_font_bytes(regular.clone());
+        s.add_user_font_bytes("Music.ttf", portable_fallback_font());
+        s.load_project_archive(&export_project_archive(&project).unwrap())
+            .unwrap();
+        let selected = s.archive_font_key();
+        assert_eq!(selected.is_empty(), source == "unused", "{source}");
+        match source {
+            "label" => s
+                .update_node(NodeId(1), Some("1. First light".into()), None, None)
+                .unwrap(),
+            "ornament" => {
+                s.replace_book_asset(&figure, "image/png", common::make_png(8, 8))
+                    .unwrap();
+            }
+            _ => {
+                s.configure_image(
+                    figure,
+                    ImageSpecPatch {
+                        caption_override: Some(Some("Plate".into())),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            }
+        }
+        s.set_typography(
+            1,
+            TypographyPatch {
+                title: Some("Plain".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(s.archive_font_key().is_empty());
+        let plan = s
+            .prepare_font_removal(&["Music.ttf".into()], None, None)
+            .unwrap();
+        s.apply_font_removal(plan);
+        assert_eq!(
+            s.font_families().iter().any(|f| f == "PortSystem Serif"),
+            source != "unused"
+        );
+        s.undo().unwrap();
+        assert!(s.archive_font_key().is_empty());
+        s.undo().unwrap();
+        assert_eq!(s.archive_font_key(), selected, "{source}");
     }
 }
 

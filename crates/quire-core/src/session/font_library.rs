@@ -1,3 +1,5 @@
+mod history;
+
 use super::*;
 use std::cmp::Reverse;
 
@@ -142,20 +144,18 @@ impl QuireSession {
         let Some(project) = self.project.as_ref().filter(|book| !book.is_pdf()) else {
             return removal;
         };
-        let mut referenced = project.referenced_font_families();
-        for entry in self.undo_stack.iter().chain(&self.redo_stack) {
-            referenced.extend(project.referenced_font_families_for(&entry.snap.volumes));
-        }
+        let referenced = self.removal_font_families(project, &removal.names);
         let mut digests = HashSet::new();
         let mut retained = FontShadowState::default();
         for name in &removal.names {
             let Some(font) = self.user_fonts.get(name) else {
                 continue;
             };
-            if !font
-                .families_lower
-                .iter()
-                .any(|family| referenced.contains(family))
+            if self.is_font_quarantined(&font.digest)
+                || !font
+                    .families_lower
+                    .iter()
+                    .any(|family| referenced.contains(family))
                 || !digests.insert(&font.digest)
             {
                 continue;
