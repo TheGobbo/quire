@@ -204,7 +204,6 @@ export function QOptionsField<
             ariaLabel={ariaLabel}
             title={title}
             placeholder={field.placeholder}
-            maxLength={field.maxLength}
             value={text}
             disabled={disabled}
             testId={field.testId}

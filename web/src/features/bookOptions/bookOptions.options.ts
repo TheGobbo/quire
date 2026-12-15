@@ -344,7 +344,6 @@ export function buildBookOptionsSections(
                   ariaLabel: t('bookOpt.labelText'),
                   title: t('bookOpt.labelTextHint'),
                   placeholder: labelPlaceholder,
-                  maxLength: bounds.chapter_label_max_chars,
                   disabled,
                   testId: 'input-chapter-label-text',
                   errorTestId: 'chapter-label-text-error',
