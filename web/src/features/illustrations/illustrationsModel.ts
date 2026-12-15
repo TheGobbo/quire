@@ -165,6 +165,20 @@ export function isImageModified(
   );
 }
 
+export function imageReadoutFlags(item: ImageDiagnostic) {
+  const oversized = Boolean(item.raster_overflow);
+  const isSvg = !oversized && !item.unreadable && item.mime.toLowerCase() === 'image/svg+xml';
+  return {
+    isSvg,
+    isHidden: item.placement === 'hidden',
+    isUnreadable: oversized || Boolean(item.unreadable) ||
+      (!isSvg && (item.width_px == null || item.height_px == null)),
+    oversized,
+  };
+}
+
+export type ImageReadoutFlags = ReturnType<typeof imageReadoutFlags>;
+
 /**
  * Computes live Width track marks, printed width, effective DPI, `held_by`, and severity
  * during a Width slider or Crop frame drag strictly from the core's reported `item.limits`
@@ -179,8 +193,7 @@ export function computeLiveImageMetrics(
   const rawMarks = limits?.dpi_marks ?? [];
   const capRaw = rawMarks.find((m) => m.is_cap) ?? null;
   const highestRaw = rawMarks.length > 0 ? rawMarks[0] : null;
-  const isSvg = item.mime.toLowerCase() === 'image/svg+xml';
-  const isUnreadable = !isSvg && (item.width_px == null || item.height_px == null);
+  const { isSvg, isUnreadable } = imageReadoutFlags(item);
   const savedZoom = Math.max(1e-3, item.zoom || 1);
   const draftZoom = Math.max(1e-3, values.zoom || 1);
   const zoomScale = savedZoom / draftZoom;
@@ -209,6 +222,34 @@ export function computeLiveImageMetrics(
   const pH = limits.width_pct_page_height ?? null;
   const pMin = limits.width_pct_minimum ?? null;
   const askedPct = values.widthPercent;
+  // The ticks are rounded for display. Interpolate between them only during a drag,
+  // otherwise a value just below a threshold can acquire a green badge.
+  if (
+    values.placement === item.placement &&
+    values.rotation === item.rotation &&
+    values.plateFit === item.plate_fit &&
+    values.capToNaturalSize === item.cap_to_natural_size &&
+    askedPct === item.width_percent &&
+    draftZoom === savedZoom
+  ) {
+    const inline = values.placement === 'inline';
+    const printedPct = inline ? item.effective_width_percent ?? askedPct : widthMax;
+    return {
+      marks: rawMarks,
+      capMark: capRaw,
+      highestMark: highestRaw,
+      askedPct,
+      printedPct,
+      printedMm: inline ? (printedPct / 100) * limits.column_width_mm : null,
+      pageHeightPct: inline ? pH : null,
+      minWidthPct: pMin,
+      minWidthMm: limits.min_width_mm,
+      heldBy: limits.held_by,
+      effectiveDpi: item.effective_dpi ?? null,
+      severity: item.severity,
+      zCap: capRaw?.zoom ?? null,
+    };
+  }
   const savedAskedEff = pH != null ? Math.min(item.width_percent, pH) : item.width_percent;
   const draftAskedEff = pH != null ? Math.min(askedPct, pH) : askedPct;
   const widthZoomScale = draftAskedEff > 1e-4 ? savedAskedEff / draftAskedEff : 1;

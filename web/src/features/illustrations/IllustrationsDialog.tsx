@@ -28,6 +28,7 @@ import {
   IMAGE_PREVIEW_LINKS,
   type ImageDrafts,
   type ImagePreviewLink,
+  imageReadoutFlags,
   imageResetDefaults,
   type ImageSpecValues,
   type ImageStageView,
@@ -193,7 +194,8 @@ export function IllustrationsDialog() {
   const { report: batchReport, close: closeBatch } = batch;
   const batchBusy = batch.staging || batch.applying;
 
-  const previewUrl = useAssetObjectUrl(open && !selected?.raster_overflow ? currentAssetId : null);
+  const flags = selected && imageReadoutFlags(selected);
+  const previewUrl = useAssetObjectUrl(open && !flags?.isUnreadable ? currentAssetId : null);
 
   const cancelPendingTimer = useCallback(() => {
     if (commitTimerRef.current !== null) {
@@ -421,13 +423,10 @@ export function IllustrationsDialog() {
       </QDialog>
     );
   }
-  if (!bounds || !selected || !values || !metrics) return null;
+  if (!bounds || !selected || !values || !metrics || !flags) return null;
 
-  const isSvg = !selected.raster_overflow && selected.mime.toLowerCase() === 'image/svg+xml';
-  const isUnreadable = !isSvg && (selected.width_px == null || selected.height_px == null);
-  const isHidden = values.placement === 'hidden';
+  const { isSvg, isUnreadable, isHidden } = flags;
   const isPlate = values.placement === 'full_page_plate';
-  const flags = { isSvg, isHidden, isUnreadable, oversized: Boolean(selected.raster_overflow) };
   const dimensions = selected.raster_overflow ?? selected;
   const dpiBadge = imageDpiBadge(metrics, flags, t);
   const dpiHint = imageDpiHint(selected, values, metrics, t);

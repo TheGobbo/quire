@@ -4,7 +4,9 @@ import { TEST_CONTRACT_BOUNDS } from '@/state/store/testFixtures';
 import {
   computeBoundaryRect,
   computeCropRect,
+  computeLiveImageMetrics,
   cropPixelDimensions,
+  imageReadoutFlags,
   imageResetDefaults,
   isImageModified,
   occurrenceCaptionPatch,
@@ -64,6 +66,34 @@ const defaultValues: ImageSpecValues = {
 };
 
 describe('illustrationsModel', () => {
+  it('uses the measured resolution between drags even when tick rounding crosses a threshold', () => {
+    for (const placement of ['inline', 'full_page_plate'] as const) {
+      for (const [dpi, severity] of [[149.9, 'critical'], [199.9, 'low'], [200, 'ok']] as const) {
+        const item = { ...sampleDiag, placement, effective_dpi: dpi, severity, cap_to_natural_size: false };
+        const settings = { ...defaultValues, placement, capToNaturalSize: false };
+        const saved = computeLiveImageMetrics(item, settings);
+        expect(saved).toMatchObject({ effectiveDpi: dpi, severity });
+        const zoomed = computeLiveImageMetrics(item, { ...settings, zoom: 3 });
+        expect(zoomed.effectiveDpi).toBeLessThan(dpi);
+        expect(computeLiveImageMetrics(item, settings)).toEqual(saved);
+      }
+    }
+  });
+
+  it('distinguishes valid vectors from failed raster and vector decodes, even while hidden', () => {
+    const svg = { ...sampleDiag, mime: 'image/svg+xml', width_px: null, height_px: null };
+    expect(imageReadoutFlags(svg)).toMatchObject({ isSvg: true, isUnreadable: false });
+    for (const mime of ['image/svg+xml', 'image/png']) {
+      for (const placement of ['inline', 'hidden'] as const) {
+        expect(imageReadoutFlags({ ...svg, mime, placement, unreadable: true })).toMatchObject({
+          isSvg: false,
+          isHidden: placement === 'hidden',
+          isUnreadable: true,
+        });
+      }
+    }
+  });
+
   it('computes crop frame and pixel dimensions from uniform zoom and offset', () => {
     const full = computeCropRect({
       placement: 'inline',

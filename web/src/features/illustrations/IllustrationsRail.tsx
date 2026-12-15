@@ -12,33 +12,24 @@ import {
   QWindowedList,
 } from '@/ui';
 import { ChevronDown, Download, TriangleAlert, Upload } from '@/ui/icons';
+import { imageReadoutFlags } from './illustrationsModel';
+import { imageDpiBadge } from './IllustrationsResolution';
 import styles from './Illustrations.module.css';
 
 const RAIL_PITCH_PX = 64;
 
-function thumbnail(item: ImageDiagnostic, url: string | null) {
-  if (item.raster_overflow) return <TriangleAlert size={14} aria-hidden="true" />;
+function thumbnail(unreadable: boolean, url: string | null) {
+  if (unreadable) return <TriangleAlert size={14} aria-hidden="true" />;
   return url ? <img src={url} alt="" /> : null;
 }
 
 /** Saved resolution badge for one image in the list (Hidden, Vector, or its effective DPI). */
-function railBadge(item: ImageDiagnostic, t: Translate): { tone: QBadgeTone; label: string } {
-  const isHidden = item.placement === 'hidden';
-  const tone: QBadgeTone = isHidden
-    ? 'neutral'
-    : item.severity === 'critical'
-      ? 'danger'
-      : item.severity === 'low'
-        ? 'warn'
-        : 'ok';
-  const label = isHidden
-    ? t('images.placementHidden')
-    : !item.raster_overflow && item.mime.toLowerCase() === 'image/svg+xml'
-      ? t('images.vector')
-      : item.effective_dpi != null
-        ? t('images.dpiValue', { dpi: Math.floor(item.effective_dpi) })
-        : t(item.raster_overflow ? 'images.statusTooLarge' : 'images.unreadable');
-  return { tone, label };
+function railBadge(item: ImageDiagnostic, t: Translate) {
+  return imageDpiBadge(
+    { severity: item.severity, effectiveDpi: item.effective_dpi ?? null },
+    imageReadoutFlags(item),
+    t,
+  );
 }
 
 /** Subject rows for the `QOptionsDialog` rail: one per image, its name and resolution badge. */
@@ -52,7 +43,7 @@ export function illustrationsRailItems(
       id: item.asset_id,
       label: shortAssetName(item.export_name || item.asset_id),
       userText: true,
-      meta: <QBadge tone={badge.tone}>{badge.label}</QBadge>,
+      meta: <QBadge tone={badge.tone}>{badge.text}</QBadge>,
       testId: `image-rail-card-${item.asset_id}`,
     };
   });
@@ -125,7 +116,8 @@ function RailCard({
   onSelect: (assetId: string) => void;
 }) {
   const { t } = useI18n();
-  const thumbUrl = useAssetObjectUrl(item.raster_overflow ? null : item.asset_id);
+  const { isUnreadable } = imageReadoutFlags(item);
+  const thumbUrl = useAssetObjectUrl(isUnreadable ? null : item.asset_id);
   const badge = railBadge(item, t);
 
   return (
@@ -138,14 +130,14 @@ function RailCard({
         onClick={() => onSelect(item.asset_id)}
       >
         <span className={styles.railThumb}>
-          {thumbnail(item, thumbUrl)}
+          {thumbnail(isUnreadable, thumbUrl)}
         </span>
         <span className={styles.railCardBody}>
           <span className={styles.railCardName} data-q-user-text="">
             {shortAssetName(item.export_name || item.asset_id)}
           </span>
           <span className={styles.railCardMeta}>
-            <QBadge tone={badge.tone}>{badge.label}</QBadge>
+            <QBadge tone={badge.tone}>{badge.text}</QBadge>
             {item.placement === 'full_page_plate' && (
               <span className={styles.railPlateTag}>{t('images.placementPlateShort')}</span>
             )}
@@ -198,7 +190,7 @@ export function IllustrationsPhoneRail({
         onClick={() => setPickerOpen(true)}
       >
         <span className={styles.phonePickerThumb}>
-          {thumbnail(selected, previewUrl)}
+          {thumbnail(imageReadoutFlags(selected).isUnreadable, previewUrl)}
         </span>
         <span className={styles.phonePickerText}>
           <span className={styles.phonePickerName} data-q-user-text="">
