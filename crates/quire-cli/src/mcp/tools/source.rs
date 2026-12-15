@@ -33,8 +33,7 @@ pub(crate) fn full_importer_registry() -> ImporterRegistry {
 }
 
 impl McpServer {
-    /// Resets per-project adapter state after a tool replaced the open project and refreshes
-    /// `report.loaded_font_families` if lazy CJK system fonts were newly attached.
+    /// Resets per-project adapter state after a tool replaced the open project.
     fn finish_project_open(&mut self, bookshelf: Option<ActiveBook>, report: &mut StructureReport) {
         self.active_bookshelf = bookshelf;
         self.cached_source_pdf_token = None;
@@ -44,9 +43,15 @@ impl McpServer {
             .assets()
             .load_craft_assets_into(&mut self.session, &mut self.library_craft_ids);
         self.synced_craft_rev = craft_rev;
+        self.refresh_source_report(report);
+    }
+
+    fn refresh_source_report(&mut self, report: &mut StructureReport) {
         if self.ensure_cjk_fonts_if_needed(&[], false) {
             report.loaded_font_families = self.session.font_families();
         }
+        // Craft assets and lazy fonts can each advance the version after the core built the report.
+        report.state_version = self.session.state_version();
     }
 
     pub(super) fn tool_import_source(
@@ -183,9 +188,7 @@ impl McpServer {
                 structure_policy: parsed.structure_policy.unwrap_or_default(),
             },
         )?;
-        if self.ensure_cjk_fonts_if_needed(&[], false) {
-            report.loaded_font_families = self.session.font_families();
-        }
+        self.refresh_source_report(&mut report);
         to_json(report)
     }
 
@@ -221,9 +224,7 @@ impl McpServer {
             .execute(CoreCommand::ApplyReplaceManuscript(parsed))?
         {
             CoreOutput::Structure(mut report) => {
-                if self.ensure_cjk_fonts_if_needed(&[], false) {
-                    report.loaded_font_families = self.session.font_families();
-                }
+                self.refresh_source_report(&mut report);
                 to_json(report)
             }
             _ => unreachable!(),
