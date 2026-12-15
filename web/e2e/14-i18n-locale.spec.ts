@@ -419,6 +419,49 @@ test.describe('Locale: Studio Settings and Command Palette', () => {
     }
   });
 
+  const switchInSettings = async (page: Page, label: string, code: string, catalog: Catalog) => {
+    await page.getByTestId('btn-settings').click();
+    const settings = page.getByTestId('settings-dialog');
+    await expect(settings).toBeVisible();
+    await openOptionsSection(page, 'appearance', 'settings-dialog');
+    await page.getByTestId('settings-locale-select').click();
+    await page.getByRole('option', { name: label, exact: true }).click();
+    await expect(page.locator('html')).toHaveAttribute('lang', code);
+    await expect(settings).toContainText(catalog['settings.title']);
+    expect(await savedLocale(page)).toBe(code);
+    await page.keyboard.press('Escape');
+    await expect(settings).toBeHidden();
+  };
+
+  test('Download follows locale changes during and after an update check without another request', async ({ page }) => {
+    let requests = 0;
+    let pending = Promise.resolve();
+    await page.route('**/release.json', async (route) => {
+      requests++;
+      await pending;
+      await route.fulfill({ json: {} });
+    });
+    await page.goto('/download');
+    const check = page.getByTestId('download-check-updates');
+    await expect(check).toBeEnabled();
+    const initial = requests;
+    const [during, after] = LOCALIZED_PAGES;
+    let release!: () => void;
+    pending = new Promise<void>((resolve) => { release = resolve; });
+    try {
+      await check.press('Enter');
+      await switchInSettings(page, during.label, during.code, during.studio);
+      await expect(check).toHaveText(during.studio['settings.checkingUpdates']);
+    } finally {
+      release();
+    }
+    const status = page.getByTestId('download-update-status');
+    await expect(status).toHaveText(during.studio['settings.updateOffline']);
+    await switchInSettings(page, after.label, after.code, after.studio);
+    await expect(status).toHaveText(after.studio['settings.updateOffline']);
+    expect(requests).toBe(initial + 1);
+  });
+
   test('switches Studio language live across all 5 locales with diacritic/umlaut-insensitive Command Palette search', async ({
     page,
   }, testInfo) => {
@@ -428,20 +471,6 @@ test.describe('Locale: Studio Settings and Command Palette', () => {
       : 'palette.cmd.browserShelf.label';
     await page.goto('/studio');
     await expectWelcomeIn(page, en, pt);
-
-    const switchInSettings = async (label: string, code: string, catalog: Catalog) => {
-      await page.getByTestId('btn-settings').click();
-      const settings = page.getByTestId('settings-dialog');
-      await expect(settings).toBeVisible();
-      await openOptionsSection(page, 'appearance', 'settings-dialog');
-      await page.getByTestId('settings-locale-select').click();
-      await page.getByRole('option', { name: label, exact: true }).click();
-      await expect(page.locator('html')).toHaveAttribute('lang', code);
-      await expect(settings).toContainText(catalog['settings.title']);
-      expect(await savedLocale(page)).toBe(code);
-      await page.keyboard.press('Escape');
-      await expect(settings).toBeHidden();
-    };
 
     const paletteChecks = [
       {
@@ -482,7 +511,7 @@ test.describe('Locale: Studio Settings and Command Palette', () => {
     const input = page.getByTestId('command-palette-input');
 
     for (const check of paletteChecks) {
-      await switchInSettings(check.label, check.code, check.catalog);
+      await switchInSettings(page, check.label, check.code, check.catalog);
       await expectWelcomeIn(page, check.catalog, en);
 
       // Diacritics/umlauts are optional, and English keywords still match in every locale.
@@ -517,7 +546,7 @@ test.describe('Locale: Studio Settings and Command Palette', () => {
     await expect(palette).toBeHidden();
 
     // The complete word in "In-folio" wins over a partial match in "Folios".
-    await switchInSettings('Français', 'fr', fr);
+    await switchInSettings(page, 'Français', 'fr', fr);
     await page.keyboard.press('Control+k');
     await input.fill('folio');
     await expect(page.getByTestId('palette-item-impose-format')).toHaveAttribute('aria-selected', 'true');
@@ -527,7 +556,7 @@ test.describe('Locale: Studio Settings and Command Palette', () => {
     await expect(palette).toBeHidden();
 
     // And back to English.
-    await switchInSettings('English', 'en', en);
+    await switchInSettings(page, 'English', 'en', en);
     await page.getByTestId('btn-command-palette').click();
     await input.fill('settings');
     await expect(page.getByTestId('palette-item-settings')).toContainText(en['palette.cmd.settings.label']);

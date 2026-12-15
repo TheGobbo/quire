@@ -62,10 +62,9 @@ export function DownloadView() {
   }));
 
   const [manifestFailed, setManifestFailed] = useState(false);
-  const [statusNotice, setStatusNotice] = useState<{
-    tone: 'ok' | 'accent' | 'warn';
-    text: string;
-  } | null>(null);
+  const [statusNotice, setStatusNotice] = useState<
+    { tone: 'ok' | 'accent'; latest: string } | { tone: 'warn' } | null
+  >(null);
   const [checking, setChecking] = useState(false);
   const [pwaDevice, setPwaDevice] = useState<PwaDevice>(() => detectPwaDevice());
   const pwa = usePwaInstall();
@@ -96,6 +95,7 @@ export function DownloadView() {
     };
   }, [runtimeMode, manifest, setLatestRelease]);
 
+  const currentVersion = runtime?.version ?? APP_VERSION;
   const handleCheckUpdates = async () => {
     setChecking(true);
     setStatusNotice(null);
@@ -103,31 +103,29 @@ export function DownloadView() {
       const latest = await fetchReleaseManifest(manifestUrl);
       setLatestRelease(latest);
       setManifestFailed(false);
-      const installed = runtime?.version ?? APP_VERSION;
-      if (compareCalVer(installed, latest.version) < 0) {
-        setStatusNotice({
-          tone: 'accent',
-          text: isNative
-            ? t('settings.updateAvailable', { latest: latest.version, current: installed })
-            : t('settings.desktopReleaseAvailable', { latest: latest.version }),
-        });
-      } else {
-        setStatusNotice({
-          tone: 'ok',
-          text: t('settings.upToDate', { version: latest.version }),
-        });
-      }
+      setStatusNotice({
+        tone: compareCalVer(currentVersion, latest.version) < 0 ? 'accent' : 'ok',
+        latest: latest.version,
+      });
     } catch {
-      // Every failure (offline, timeout, HTTP, malformed manifest) reads as one localized notice.
-      setStatusNotice({ tone: 'warn', text: t('settings.updateOffline') });
+      setStatusNotice({ tone: 'warn' });
     } finally {
       setChecking(false);
     }
   };
 
+  const updateText = () => {
+    if (!statusNotice) return null;
+    if (statusNotice.tone === 'warn') return t('settings.updateOffline');
+    const { latest } = statusNotice;
+    if (statusNotice.tone === 'ok') return t('settings.upToDate', { version: latest });
+    return isNative
+      ? t('settings.updateAvailable', { latest, current: currentVersion })
+      : t('settings.desktopReleaseAvailable', { latest });
+  };
+
   const fallbackReleasesUrl = manifest?.release_url ?? `${QUIRE_GITHUB_REPO_URL}/releases`;
   const showBackToStudio = downloadOpenedFromStudio || isNative;
-  const fallbackVersion = runtime?.version ?? APP_VERSION;
   const activeGuide = PWA_DEVICE_GUIDES[pwaDevice];
 
   const orderedCards = useMemo(() => {
@@ -180,7 +178,7 @@ export function DownloadView() {
                 {manifest
                   ? t('download.versionBadge', { version: manifest.version })
                   : t(isNative ? 'download.installedVersionBadge' : 'download.versionBadge', {
-                      version: fallbackVersion,
+                      version: currentVersion,
                     })}
               </QBadge>
               <QButton
@@ -210,7 +208,7 @@ export function DownloadView() {
                 data-tone={statusNotice.tone}
                 data-testid="download-update-status"
               >
-                <span>{statusNotice.text}</span>
+                <span>{updateText()}</span>
               </div>
             )}
           </div>
