@@ -760,6 +760,7 @@
   "canvas.backToOverview": "Volver a la presentación",
   "canvas.dropHint": "Suelta .epub, .docx, .md, .txt, .html, .pdf o .quire en cualquier lugar",
   "canvas.pdfViewerFailed": "No se pudo mostrar el PDF compilado en esta vista.",
+  "canvas.pdfMissingResource": "La vista previa del PDF puede estar incompleta. Vuelve a conectarte para reintentarlo.",
   "canvas.pdfImageLimit": "La vista previa omite imágenes de más de {max} MP. Revisa el PDF antes de imprimir.",
   "canvas.restoreDraft": "Restaurar",
   "canvas.discardDraft": "Descartar",

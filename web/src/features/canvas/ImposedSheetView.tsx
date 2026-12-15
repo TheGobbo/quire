@@ -124,7 +124,8 @@ export function ImposedSheetView() {
   const [dismissedScaleKey, setDismissedScaleKey] = useState<string | null>(null);
   const zoomState = useFitZoom();
   const scrollStageRef = useRef<HTMLDivElement | null>(null);
-  const { doc, numPages, error: pdfError, skippedImagePages } = usePdfDocument(imposedOutput?.pdfBytes ?? null);
+  const { doc, numPages, error: pdfError, skippedImagePages, missingResource } =
+    usePdfDocument(imposedOutput?.pdfBytes ?? null);
   const sheetSize = usePdfPageSize(doc) ?? A4_LANDSCAPE_PT;
   const clampedIdx = Math.max(0, Math.min(numPages - 1, activeSheetIndex));
   const plan = imposedOutput?.plan ?? diagnostics?.signature_plan ?? null;
@@ -293,7 +294,7 @@ export function ImposedSheetView() {
 
   return (
     <>
-      <PdfPreviewNotice locations={skippedSides} />
+      <PdfPreviewNotice locations={skippedSides} missingResource={missingResource} />
       {showScaleBanner && (
         <div
           className={`${styles.banner} ${styles.bannerWarn} ${styles.inlineBanner}`}
