@@ -229,6 +229,7 @@ describe('L7 dialog dirty-guard and window/document keydown modal-guard contract
     'App.tsx': 'Confirm-close / replace-book / fatal recovery alert dialogs',
     'components/TopBar.tsx': 'Confirm-shutdown and close-book alert dialogs',
     'features/canvas/TestPrintDialog.tsx': 'Instant-apply calibration/test-print generator dialog',
+    'features/FullTreeDialog.tsx': 'Read-only chapter loading and error states. The editor mounts its own guarded dialog after loading.',
     'features/panels/CommandPalette.tsx': 'Ephemeral keyboard command search dialog',
     'features/panels/ExportPreflightDialog.tsx': 'Export preflight confirmation dialog',
     'features/panels/SettingsDialog.tsx': 'Instant-apply preferences and MCP snippet dialog',

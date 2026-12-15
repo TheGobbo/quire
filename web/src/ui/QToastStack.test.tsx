@@ -176,6 +176,12 @@ describe('QToastStack DOM placement', () => {
     setBox(body, 0, 800 - height, 1280, height);
     dialog.append(body);
     document.body.append(dialog);
+    const pending = document.createElement('div');
+    pending.setAttribute('aria-busy', 'true');
+    body.append(pending);
+    render([imported, actionable, warning]);
+    expect(onDismiss).not.toHaveBeenCalled();
+    pending.remove();
     render([imported, actionable, warning]);
     render([actionable, warning, notice(4, 'Copied')]);
     expect(onDismiss.mock.calls).toEqual([[imported.id]]);
