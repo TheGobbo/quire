@@ -135,6 +135,38 @@ pub(crate) fn json_bytes(value: &(impl Serialize + ?Sized)) -> i64 {
     counter.0
 }
 
+fn archive_work(project: &Project) -> std::borrow::Cow<'_, Work> {
+    // For PDF projects, materialize the lightweight compatibility Work shell only for project.json.
+
+    match &project.source {
+        ProjectSource::Literary(work) => std::borrow::Cow::Borrowed(work),
+        ProjectSource::PreTypesetPdf(pdf) => std::borrow::Cow::Owned(Work {
+            metadata: WorkMetadata {
+                title: pdf.title.clone(),
+                authors: pdf.authors.clone(),
+                language: None,
+                identifier: None,
+            },
+            tree: Vec::new(),
+            assets: AssetStore::default(),
+            source_format: None,
+            source_page_direction: pdf.source_page_direction,
+            source_writing_mode: None,
+            detected_language: None,
+            import_warnings: pdf
+                .import_warnings
+                .iter()
+                .map(|w| w.message.clone())
+                .collect(),
+            structured_import_warnings: pdf.import_warnings.clone(),
+            next_node_id: None,
+            replaced_asset_ids: std::collections::BTreeSet::new(),
+            replaced_asset_source_hashes: std::collections::BTreeMap::new(),
+            structure_decision: None,
+        }),
+    }
+}
+
 impl<'a> ExportManifest<'a> {
     fn new(
         project: &'a Project,
@@ -163,7 +195,7 @@ impl<'a> ExportManifest<'a> {
     }
 }
 
-/// Remaining space for text edits, limited by both the individual manifest
+/// Remaining space for edits, limited by both the individual manifest
 /// and the whole uncompressed archive. Signed so a shrinking edit can recover space.
 #[derive(Clone, Copy)]
 pub(crate) struct EditCapacity {
@@ -192,10 +224,10 @@ impl EditCapacity {
         merged_heading_kinds: &[(NodeId, usize, NodeKind)],
         extra_bytes: usize,
     ) -> Self {
-        let work = project.work().expect("editable project");
+        let work = archive_work(project);
         let manifest = ExportManifest::new(
             project,
-            work,
+            &work,
             custom_assets,
             custom_fonts,
             exclusions,
@@ -203,8 +235,21 @@ impl EditCapacity {
         );
         Self::new(
             json_bytes(&manifest),
-            work.assets.total_bytes().saturating_add(extra_bytes),
+            work.assets
+                .total_bytes()
+                .saturating_add(extra_bytes)
+                .saturating_add(project.source_pdf_bytes().map_or(0, <[u8]>::len)),
         )
+    }
+
+    /// A newly registered font can already put an open project over budget.
+    /// Permit edits that recover space without requiring recovery in one step.
+    pub(crate) fn check_change(self, previous: Self) -> Result<(), usize> {
+        if self.remaining < 0 && self.remaining < previous.remaining {
+            Err(self.limit)
+        } else {
+            Ok(())
+        }
     }
 
     pub(crate) fn after(self, growth: i64) -> Result<Self, usize> {
@@ -307,38 +352,8 @@ pub(crate) fn export_project_archive_with_metadata(
         .compression_level(Some(1));
     let bin_opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
 
-    // For PDF projects, materialize the lightweight compatibility Work shell only for project.json.
-    let pdf_compat_work;
-    let (work_ref, source_pdf_bytes) = match &project.source {
-        ProjectSource::Literary(work) => (work, None),
-        ProjectSource::PreTypesetPdf(pdf) => {
-            pdf_compat_work = Work {
-                metadata: WorkMetadata {
-                    title: pdf.title.clone(),
-                    authors: pdf.authors.clone(),
-                    language: None,
-                    identifier: None,
-                },
-                tree: Vec::new(),
-                assets: AssetStore::default(),
-                source_format: None,
-                source_page_direction: pdf.source_page_direction,
-                source_writing_mode: None,
-                detected_language: None,
-                import_warnings: pdf
-                    .import_warnings
-                    .iter()
-                    .map(|w| w.message.clone())
-                    .collect(),
-                structured_import_warnings: pdf.import_warnings.clone(),
-                next_node_id: None,
-                replaced_asset_ids: std::collections::BTreeSet::new(),
-                replaced_asset_source_hashes: std::collections::BTreeMap::new(),
-                structure_decision: None,
-            };
-            (&pdf_compat_work, Some(pdf.bytes.as_slice()))
-        }
-    };
+    let work_ref = archive_work(project);
+    let source_pdf_bytes = project.source_pdf_bytes();
 
     // Enforce tree depth before serializing so no archive can exceed `serde_json`'s recursion limit.
     if let ProjectSource::Literary(work) = &project.source {
@@ -347,7 +362,7 @@ pub(crate) fn export_project_archive_with_metadata(
 
     let manifest_view = ExportManifest::new(
         project,
-        work_ref,
+        &work_ref,
         custom_assets,
         custom_fonts,
         exclusions,

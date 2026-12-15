@@ -194,7 +194,7 @@ impl QuireSession {
                 pairs
             };
 
-            let mut before_snap = ProjectSnapshot {
+            let snapshot = ProjectSnapshot {
                 action: "replace_manuscript_source".into(),
                 scope: HistoryScope::whole_book(),
                 tree: TreeSnapshot::Unchanged,
@@ -210,6 +210,8 @@ impl QuireSession {
                 replaced_asset_ids_delta: Vec::new(),
             };
 
+            let mut pending = self.begin_edit(Some(snapshot))?;
+            let before_snap = &mut pending.history.snap;
             // Infallible swap block: records every delta directly into `before_snap` so any
             // post-swap validation or headroom rejection rolls back atomically.
             {
@@ -273,24 +275,11 @@ impl QuireSession {
                     std::mem::replace(&mut project.image_overrides, staged.planned_image_overrides);
             }
 
-            // Final commit-time invariants: validate full project & archive headroom before
-            // bumping `state_version` or invalidating compiled caches; roll back atomically on error.
-            let commit_check: Result<(), SessionError> = (|| {
-                self.project()?.validate().map_err(SessionError::from)?;
-                if self.project_archive_headroom_bytes()? < 0 {
-                    return Err(SessionError::ProjectArchiveFull {
-                        max_mib: MAX_ARCHIVE_TOTAL_BYTES / (1024 * 1024),
-                    });
-                }
-                Ok(())
-            })();
-            if let Err(err) = commit_check {
-                let _ = self.apply_snapshot_to_project(before_snap);
-                return Err(err);
-            }
-
+            self.merged_heading_kinds.clear();
+            self.prune_structural_metadata();
+            let result = self.project()?.validate().map_err(SessionError::from);
+            let (_, history_dropped) = self.finish_edit(pending, result)?;
             self.invalidate_compiled_all();
-            let history_dropped = self.push_snapshot(before_snap);
             let project = self
                 .project
                 .as_ref()

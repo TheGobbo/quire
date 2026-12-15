@@ -490,7 +490,7 @@ impl QuireSession {
     ) -> Result<NodeId, SessionError> {
         let sw = Stopwatch::start();
         let count = member_ids.len();
-        let mut snap = None;
+        let mut pending = None;
         let res = (|| {
             self.require_editable_work("group_literary")?;
             if member_ids.is_empty() {
@@ -498,7 +498,7 @@ impl QuireSession {
                     "member_ids must not be empty".into(),
                 ));
             }
-            snap = self.capture_full_snapshot("group_literary");
+            pending = Some(self.begin_edit(self.capture_full_snapshot("group_literary"))?);
             let project = self.project_mut()?;
             let max_vol_ref = project
                 .volumes
@@ -536,16 +536,13 @@ impl QuireSession {
             }
             let id = group_literary_nodes(work, kind, title, member_ids)
                 .map_err(SessionError::InvalidInput)?;
-            self.refresh_group_subtitles(&mut snap)?;
-            self.invalidate_compiled_all();
+            self.project_mut()?.refresh_book_subtitles()?;
             Ok(id)
         })();
-        if let Ok(id) = &res
-            && let Some(mut s) = snap
-        {
-            s.scope = HistoryScope::nodes(vec![*id]);
-            self.push_snapshot(s);
+        if let (Ok(id), Some(edit)) = (&res, &mut pending) {
+            edit.history.snap.scope = HistoryScope::nodes(vec![*id]);
         }
+        let res = self.finish_structure_edit(pending, res);
         self.record_result("group_literary", &sw, res, |id| {
             format!("grouped {count} nodes into node {}", id.0)
         })
@@ -553,7 +550,7 @@ impl QuireSession {
 
     pub fn ungroup_literary(&mut self, container_id: NodeId) -> Result<usize, SessionError> {
         let sw = Stopwatch::start();
-        let mut snap = None;
+        let mut pending = None;
         let res = (|| {
             self.require_editable_work("ungroup_literary")?;
             if self
@@ -564,7 +561,7 @@ impl QuireSession {
             {
                 return Err(SessionError::NodeNotFound(container_id.0));
             }
-            snap = self.capture_full_snapshot("ungroup_literary");
+            pending = Some(self.begin_edit(self.capture_full_snapshot("ungroup_literary"))?);
             let project = self.project_mut()?;
             let expanded_if_referenced: Vec<NodeId> = project
                 .work()
@@ -605,16 +602,13 @@ impl QuireSession {
                 });
             }
             prune_occurrence_caption_overrides_for_node(&mut project.image_overrides, container_id);
-            self.refresh_group_subtitles(&mut snap)?;
-            self.invalidate_compiled_all();
+            self.project_mut()?.refresh_book_subtitles()?;
             Ok(restored)
         })();
-        if res.is_ok()
-            && let Some(mut s) = snap
-        {
-            s.scope = HistoryScope::nodes(vec![container_id]);
-            self.push_snapshot(s);
+        if let (Ok(_), Some(edit)) = (&res, &mut pending) {
+            edit.history.snap.scope = HistoryScope::nodes(vec![container_id]);
         }
+        let res = self.finish_structure_edit(pending, res);
         self.record_result("ungroup_literary", &sw, res, |n| {
             format!("ungrouped node {} ({n} children restored)", container_id.0)
         })
@@ -631,9 +625,6 @@ impl QuireSession {
         excluded: Option<bool>,
     ) -> Result<(), SessionError> {
         let sw = Stopwatch::start();
-        let mut snap = None;
-        let prev_excluded = self.exclusions.clone();
-        let prev_merged_kinds = self.merged_heading_kinds.clone();
         let mut metadata_changed = false;
         let mut exclusion_change = None;
         let exclusion_only = title.is_none() && kind.is_none();
@@ -645,39 +636,58 @@ impl QuireSession {
                 ));
             }
             // Exclusion lives in `volumes` alone, so an exclusion-only step keeps no node text.
-            snap = if exclusion_only {
+            let snap = if exclusion_only {
                 self.capture_meta_snapshot("set_node_excluded")
             } else {
                 self.capture_node_snapshot("update_node", node_id)
             };
-            let work = self
-                .project_mut()?
-                .work_mut()
-                .ok_or(SessionError::UnsupportedForPdf("update_node"))?;
-            metadata_changed = update_node_metadata(work, node_id, title, kind)
-                .map_err(SessionError::InvalidInput)?;
-            if let Some(excluded) = excluded {
-                exclusion_change = self.set_exclusion_in_place(node_id, excluded)?;
-            }
-            if !metadata_changed && exclusion_change.is_none() {
-                return Ok(());
-            }
-            self.project_mut()?.refresh_book_subtitles()?;
-            if metadata_changed
-                && let Some(k) = kind
-                && !matches!(k, NodeKind::Part | NodeKind::Volume | NodeKind::Book)
-            {
-                for vol in &mut self.project_mut()?.volumes {
-                    vol.layout.divider_page_assets.remove(&node_id);
-                    vol.layout.divider_page_framings.remove(&node_id);
-                    vol.layout.added_pages.retain(|p| {
-                        !matches!(
-                            p.position,
-                            AddedPagePosition::AfterDivider { node_id: nid } if nid == node_id
-                        )
-                    });
+            let mut pending = self.begin_edit(snap)?;
+            let result = (|| {
+                let work = self
+                    .project_mut()?
+                    .work_mut()
+                    .ok_or(SessionError::UnsupportedForPdf("update_node"))?;
+                metadata_changed = update_node_metadata(work, node_id, title, kind)
+                    .map_err(SessionError::InvalidInput)?;
+                if let Some(excluded) = excluded {
+                    exclusion_change = self.set_exclusion_in_place(node_id, excluded)?;
+                }
+                if !metadata_changed && exclusion_change.is_none() {
+                    return Ok(());
+                }
+                self.project_mut()?.refresh_book_subtitles()?;
+                if metadata_changed
+                    && let Some(k) = kind
+                    && !matches!(k, NodeKind::Part | NodeKind::Volume | NodeKind::Book)
+                {
+                    for vol in &mut self.project_mut()?.volumes {
+                        vol.layout.divider_page_assets.remove(&node_id);
+                        vol.layout.divider_page_framings.remove(&node_id);
+                        vol.layout.added_pages.retain(|p| {
+                            !matches!(
+                                p.position,
+                                AddedPagePosition::AfterDivider { node_id: nid } if nid == node_id
+                            )
+                        });
+                    }
+                }
+                Ok(())
+            })();
+            if result.is_ok() {
+                if !metadata_changed && exclusion_change.is_none() {
+                    return Ok(());
+                }
+                let s = &mut pending.history.snap;
+                if metadata_changed {
+                    s.scope = std::mem::take(&mut s.scope).in_place(Vec::new());
+                } else if !exclusion_only {
+                    // Title and kind matched the node already, so only the exclusion changed.
+                    s.action = "set_node_excluded".into();
+                    s.scope = HistoryScope::default();
+                    s.tree = TreeSnapshot::Unchanged;
                 }
             }
+            self.finish_edit(pending, result)?;
             if !metadata_changed
                 && let Some(ExclusionChange::Book { id, continuations }) = &exclusion_change
             {
@@ -689,24 +699,6 @@ impl QuireSession {
             }
             Ok(())
         })();
-        if let Some(mut s) = snap {
-            if res.is_ok() && (metadata_changed || exclusion_change.is_some()) {
-                if metadata_changed {
-                    s.scope = s.scope.in_place(Vec::new());
-                } else if !exclusion_only {
-                    // Title and kind matched the node already, so only the exclusion changed.
-                    s.action = "set_node_excluded".into();
-                    s.scope = HistoryScope::default();
-                    s.tree = TreeSnapshot::Unchanged;
-                }
-                self.push_snapshot_with_meta(s, prev_excluded, prev_merged_kinds);
-            } else if res.is_err() {
-                // New membership can change a generated subtitle as well as the node itself.
-                self.exclusions = prev_excluded;
-                self.merged_heading_kinds = prev_merged_kinds;
-                let _ = self.apply_snapshot_to_project(s);
-            }
-        }
         self.record_result("update_node", &sw, res, |()| match excluded {
             Some(true) => format!("updated node {} (excluded)", node_id.0),
             Some(false) => format!("updated node {} (included)", node_id.0),
@@ -846,9 +838,7 @@ impl QuireSession {
         node_id: NodeId,
     ) -> Result<LiteraryMergeReport, SessionError> {
         let sw = Stopwatch::start();
-        let mut snap = None;
-        let prev_excluded = self.exclusions.clone();
-        let prev_merged_kinds = self.merged_heading_kinds.clone();
+        let mut pending = None;
         let res = (|| {
             self.require_editable_work("merge_literary_with_previous")?;
             {
@@ -888,7 +878,8 @@ impl QuireSession {
                     }
                 }
             }
-            snap = self.capture_full_snapshot("merge_literary_with_previous");
+            pending =
+                Some(self.begin_edit(self.capture_full_snapshot("merge_literary_with_previous"))?);
             let project = self.project_mut()?;
             let work = project.work_mut().ok_or(SessionError::UnsupportedForPdf(
                 "merge_literary_with_previous",
@@ -958,7 +949,7 @@ impl QuireSession {
                 spec.occurrence_caption_overrides = next;
             }
 
-            self.refresh_group_subtitles(&mut snap)?;
+            self.project_mut()?.refresh_book_subtitles()?;
             self.exclusions.remove(&node_id);
             self.exclusions.redirect_anchor(node_id, Some(target_id));
             if !self.merged_heading_kinds.is_empty() || delta.heading_block_index.is_some() {
@@ -976,19 +967,17 @@ impl QuireSession {
                 self.merged_heading_kinds = next_kinds;
             }
 
-            self.invalidate_compiled_all();
             Ok(LiteraryMergeReport {
                 merged_node_id: node_id,
                 target_node_id: target_id,
                 removed_volume_id,
             })
         })();
-        if let Ok(rep) = &res
-            && let Some(mut s) = snap
-        {
-            s.scope = HistoryScope::nodes(vec![rep.target_node_id, rep.merged_node_id]);
-            self.push_snapshot_with_meta(s, prev_excluded, prev_merged_kinds);
+        if let (Ok(rep), Some(edit)) = (&res, &mut pending) {
+            edit.history.snap.scope =
+                HistoryScope::nodes(vec![rep.target_node_id, rep.merged_node_id]);
         }
+        let res = self.finish_structure_edit(pending, res);
         self.record_result("merge_literary_with_previous", &sw, res, |rep| {
             format!(
                 "merged node {} into node {}",
@@ -1006,9 +995,7 @@ impl QuireSession {
         block_index: usize,
     ) -> Result<LiterarySplitReport, SessionError> {
         let sw = Stopwatch::start();
-        let mut snap = None;
-        let prev_excluded = self.exclusions.clone();
-        let prev_merged_kinds = self.merged_heading_kinds.clone();
+        let mut pending = None;
         let recorded_kind = self
             .merged_heading_kinds
             .get(&(node_id, block_index))
@@ -1023,7 +1010,8 @@ impl QuireSession {
             {
                 return Err(SessionError::NodeNotFound(node_id.0));
             }
-            snap = self.capture_full_snapshot("split_literary_at_heading");
+            pending =
+                Some(self.begin_edit(self.capture_full_snapshot("split_literary_at_heading"))?);
             let project = self.project_mut()?;
             let max_vol_ref = project
                 .volumes
@@ -1052,7 +1040,6 @@ impl QuireSession {
             let work = project
                 .work_mut()
                 .ok_or(SessionError::UnsupportedForPdf("split_literary_at_heading"))?;
-            let prev_next_node_id = work.next_node_id;
             if max_vol_ref > 0 {
                 work.next_node_id = Some(
                     work.next_node_id
@@ -1060,18 +1047,9 @@ impl QuireSession {
                         .max(max_vol_ref.saturating_add(1)),
                 );
             }
-            let delta = match split_literary_at_heading_with_kind(
-                work,
-                node_id,
-                block_index,
-                recorded_kind,
-            ) {
-                Ok(d) => d,
-                Err(msg) => {
-                    work.next_node_id = prev_next_node_id;
-                    return Err(SessionError::InvalidInput(msg));
-                }
-            };
+            let delta =
+                split_literary_at_heading_with_kind(work, node_id, block_index, recorded_kind)
+                    .map_err(SessionError::InvalidInput)?;
             let new_id = delta.created_node_id;
 
             for vol in &mut project.volumes {
@@ -1120,7 +1098,7 @@ impl QuireSession {
                 spec.occurrence_caption_overrides = next;
             }
 
-            self.refresh_group_subtitles(&mut snap)?;
+            self.project_mut()?.refresh_book_subtitles()?;
             if self.exclusions.ids.contains(&node_id) {
                 let anchor = self.exclusions.anchors.get(&node_id).copied();
                 self.exclusions.exclude(new_id, anchor);
@@ -1140,19 +1118,17 @@ impl QuireSession {
                 self.merged_heading_kinds = next_kinds;
             }
 
-            self.invalidate_compiled_all();
             Ok(LiterarySplitReport {
                 original_node_id: node_id,
                 created_node_id: new_id,
                 title: delta.title,
             })
         })();
-        if let Ok(rep) = &res
-            && let Some(mut s) = snap
-        {
-            s.scope = HistoryScope::nodes(vec![rep.original_node_id, rep.created_node_id]);
-            self.push_snapshot_with_meta(s, prev_excluded, prev_merged_kinds);
+        if let (Ok(rep), Some(edit)) = (&res, &mut pending) {
+            edit.history.snap.scope =
+                HistoryScope::nodes(vec![rep.original_node_id, rep.created_node_id]);
         }
+        let res = self.finish_structure_edit(pending, res);
         self.record_result("split_literary_at_heading", &sw, res, |rep| {
             format!(
                 "split node {} at block {} into node {}",
@@ -1611,9 +1587,7 @@ impl QuireSession {
         expected_state_version: Option<u64>,
     ) -> Result<usize, SessionError> {
         let sw = Stopwatch::start();
-        let mut snap = None;
-        let prev_excluded = self.exclusions.clone();
-        let prev_merged_kinds = self.merged_heading_kinds.clone();
+        let mut pending = None;
         let res = (|| {
             self.require_editable_work("delete_blocks")?;
             self.check_expected_state_version(expected_state_version)?;
@@ -1622,7 +1596,7 @@ impl QuireSession {
                     "block_indices must not be empty".into(),
                 ));
             }
-            snap = self.capture_node_snapshot("delete_blocks", node_id);
+            pending = Some(self.begin_edit(self.capture_node_snapshot("delete_blocks", node_id))?);
             let project = self.project_mut()?;
             let work = project
                 .work_mut()
@@ -1636,17 +1610,12 @@ impl QuireSession {
                 block_indices,
             );
             self.remap_merged_heading_kinds_after_delete(node_id, block_indices);
-            self.invalidate_compiled_all();
             Ok(n)
         })();
-        if let Ok(&deleted) = res.as_ref()
-            && let Some(mut s) = snap
-        {
-            if deleted == 1 {
-                s.action = "delete_block".into();
-            }
-            self.push_snapshot_with_meta(s, prev_excluded, prev_merged_kinds);
+        if let (Ok(1), Some(edit)) = (&res, &mut pending) {
+            edit.history.snap.action = "delete_block".into();
         }
+        let res = self.finish_structure_edit(pending, res);
         self.record_result("delete_blocks", &sw, res, |n| {
             format!("deleted {n} block(s) from node {}", node_id.0)
         })

@@ -1,3 +1,4 @@
+mod changes;
 #[cfg(test)]
 mod edit_capacity;
 pub mod editing;
@@ -1374,10 +1375,6 @@ impl QuireSession {
     pub(super) fn push_snapshot(&mut self, snap: ProjectSnapshot) -> bool {
         let prev_excluded = self.exclusions.clone();
         let prev_merged_kinds = self.merged_heading_kinds.clone();
-        if snap.action == "replace_manuscript_source" {
-            self.merged_heading_kinds.clear();
-            self.prune_structural_metadata();
-        }
         self.push_snapshot_with_meta(snap, prev_excluded, prev_merged_kinds)
     }
 
@@ -1707,25 +1704,6 @@ impl QuireSession {
         ))
     }
 
-    fn swap_history_entry(
-        &mut self,
-        entry: HistoryEntry,
-    ) -> Result<(String, HistoryEntry), SessionError> {
-        let (action, inverse_snap) = self.apply_snapshot_to_project(entry.snap)?;
-        let inverse_excluded = std::mem::replace(&mut self.exclusions, entry.exclusions);
-        let inverse_merged_kinds =
-            std::mem::replace(&mut self.merged_heading_kinds, entry.merged_heading_kinds);
-        self.invalidate_compiled_all();
-        Ok((
-            action,
-            HistoryEntry {
-                snap: inverse_snap,
-                exclusions: inverse_excluded,
-                merged_heading_kinds: inverse_merged_kinds,
-            },
-        ))
-    }
-
     /// Reverts the most recent mutating text, structure, split, typography, imposition, or image edit.
     pub fn undo(&mut self) -> Result<UndoReport, SessionError> {
         let sw = Stopwatch::start();
@@ -1733,11 +1711,7 @@ impl QuireSession {
             if self.project.is_none() {
                 return Err(SessionError::NoProject);
             }
-            let entry = self
-                .undo_stack
-                .pop_back()
-                .ok_or(SessionError::NothingToUndo)?;
-            let (action, redo_entry) = self.swap_history_entry(entry)?;
+            let (action, redo_entry) = self.step_history(changes::HistoryStep::Undo)?;
             let scope = redo_entry.snap.scope.clone();
             let mut structured_warnings = Vec::new();
             // Strictly bound combined undo + redo asset bytes <= max_undo_asset_bytes.
@@ -1783,11 +1757,7 @@ impl QuireSession {
             if self.project.is_none() {
                 return Err(SessionError::NoProject);
             }
-            let entry = self
-                .redo_stack
-                .pop_back()
-                .ok_or(SessionError::NothingToRedo)?;
-            let (action, undo_entry) = self.swap_history_entry(entry)?;
+            let (action, undo_entry) = self.step_history(changes::HistoryStep::Redo)?;
             let scope = undo_entry.snap.scope.clone();
             let mut structured_warnings = Vec::new();
             if undo_entry.snap.asset_delta.asset_bytes() > self.max_undo_asset_bytes {
