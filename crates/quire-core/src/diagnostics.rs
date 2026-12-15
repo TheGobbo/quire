@@ -399,7 +399,10 @@ pub fn analyze_document(
             Some(WarningDetail::UnreadableImage { asset_id, .. }) => {
                 warning.page = image_first_page.get(&AssetId(asset_id.clone())).copied();
             }
-            Some(WarningDetail::ChapterLeadingLimited { node_id, .. }) => {
+            Some(
+                WarningDetail::ChapterLeadingLimited { node_id, .. }
+                | WarningDetail::DropCapSkipped { node_id, .. },
+            ) => {
                 warning.page = starts.get(&NodeId(*node_id)).map(|pos| pos.page.get());
             }
             _ => {}
@@ -485,7 +488,8 @@ pub fn analyze_document(
 
         let opening_letter = nodes_by_id
             .get(&node_id)
-            .and_then(|n| crate::typeset::chapter_opening_letter(n));
+            .and_then(|n| crate::typeset::markup::opening_letter(n, image_overrides))
+            .map(|ch| ch.to_string());
         chapters.push(ChapterMetrics {
             node_id,
             title,

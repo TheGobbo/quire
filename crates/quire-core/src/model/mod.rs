@@ -35,8 +35,8 @@ pub use layout::{
     ImageSpecPatch, LayoutSpec, MAX_IMAGE_CAPTION_CHARS, MAX_OCCURRENCE_CAPTION_OVERRIDES,
     OpeningLeadIn, OpeningLeadInStyle, PageArtworkFit, PageArtworkFraming, PageArtworkFramingPatch,
     PageDirection, PageNumberPosition, RunningHeadRecto, SourceWritingMode, TextCase,
-    TextDirection, TocConfig, TocStyle, format_f64_compact, normalize_hex_color,
-    validate_text_field,
+    TextDirection, TocConfig, TocStyle, format_f64_compact, initial_asset_letter,
+    normalize_hex_color, validate_text_field,
 };
 pub use lines::{
     LastLineMeasure, TAB_STOP_COLUMNS, code_language_hint, display_columns, expand_tabs,

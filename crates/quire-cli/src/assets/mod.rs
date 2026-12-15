@@ -56,6 +56,7 @@ pub struct LocalAssetListing {
     pub font_digests: BTreeMap<String, String>,
     pub quarantined_fonts: Vec<QuarantinedFontEntry>,
     pub initials: Vec<String>,
+    pub initial_letters: BTreeMap<String, char>,
     pub ornaments: Vec<String>,
     pub pages: Vec<String>,
 }
@@ -452,13 +453,15 @@ impl AssetLibrary {
             &self.font_meta_cache,
             &quarantined_digests,
         );
+        let initials = list_dir_stems(&self.root.join("initials"));
         LocalAssetListing {
             root_dir: self.root.display().to_string(),
             fonts: listed.names,
             font_families: listed.families,
             font_digests: listed.digests,
             quarantined_fonts,
-            initials: list_dir_stems(&self.root.join("initials")),
+            initial_letters: quire_core::library_rules::initial_asset_letters(&initials),
+            initials,
             ornaments: list_dir_stems(&self.root.join("ornaments")),
             pages: list_dir_stems(&self.root.join("pages")),
         }

@@ -1747,6 +1747,19 @@ export class LocalHttpQuireClient implements QuireClient {
     });
   }
 
+  async identifyInitials(names: string[]): Promise<Record<string, string>> {
+    const resp = await request(`${this.baseUrl}/api/initial-letters`, {
+      method: 'POST',
+      headers: this.headers({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(names),
+    });
+    if (!resp.ok) {
+      const raw = await resp.text().catch(() => resp.statusText);
+      throw buildHttpQuireError(raw, resp.statusText, undefined, resp.status);
+    }
+    return resp.json();
+  }
+
   async listLocalAssets(): Promise<LocalAssetListing> {
     const res = await this.callTool<{
       library: {
@@ -1754,6 +1767,7 @@ export class LocalHttpQuireClient implements QuireClient {
         font_families?: Record<string, string[]>;
         font_digests?: Record<string, string>;
         initials: string[];
+        initial_letters?: Record<string, string>;
         ornaments: string[];
         pages?: string[];
         quarantined_fonts?: QuarantinedFontEntry[];
@@ -1763,6 +1777,7 @@ export class LocalHttpQuireClient implements QuireClient {
     return {
       fonts: res.library.fonts ?? [],
       initials: res.library.initials ?? [],
+      initial_letters: res.library.initial_letters ?? {},
       ornaments: res.library.ornaments ?? [],
       pages: res.library.pages ?? [],
       loaded_font_families: res.loaded_font_families ?? [],

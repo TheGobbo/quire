@@ -458,6 +458,16 @@ fn apply_node_overrides(
                     merged.tracking_em = tr;
                 }
                 if let Some(dc) = ov_patch.drop_cap_asset {
+                    if dc != merged.drop_cap_asset || merged.drop_cap_letter.is_none() {
+                        merged.drop_cap_letter = dc.as_ref().and_then(|asset| {
+                            crate::model::initial_asset_letter(&asset.0).or_else(|| {
+                                crate::typeset::markup::opening_letter(
+                                    nodes[&nid],
+                                    &project.image_overrides,
+                                )
+                            })
+                        });
+                    }
                     merged.drop_cap_asset = dc;
                 }
                 let is_noop = merged.leading_delta_pt.abs() < 1e-9

@@ -1,5 +1,10 @@
 import type { ImageDiagnostic } from '@/client/types';
 
+/** Book Options and Assets both store the artwork ID for each letter. */
+export function woodcutAlphabet(letters?: Readonly<Record<string, string>>): Record<string, string> {
+  return Object.fromEntries(Object.entries(letters ?? {}).map(([id, letter]) => [letter, id]));
+}
+
 /** Readable name for an asset id such as `OEBPS/images/plate-03.png` ("plate 03"). */
 export function shortAssetName(assetId: string): string {
   const parts = assetId.split('/').filter(Boolean);

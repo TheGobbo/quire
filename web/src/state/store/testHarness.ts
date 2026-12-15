@@ -492,6 +492,7 @@ export function createMockClient(
       actions: [],
       state_version: 0,
     }),
+    identifyInitials: async () => ({}),
     listLocalAssets: async () => ({
       fonts: [],
       initials: [],

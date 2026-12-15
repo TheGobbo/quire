@@ -1428,6 +1428,10 @@ export class WasmWorkerQuireClient implements QuireClient {
     return { project_changed: typeof res === 'object' ? res?.project_changed : undefined };
   }
 
+  identifyInitials(names: string[]): Promise<Record<string, string>> {
+    return this.call('identifyInitials', [names]);
+  }
+
   async listLocalAssets(): Promise<LocalAssetListing> {
     // Through `call`, so a worker reset settles the sentinels before the quarantine is read.
     const listing = await this.call<LocalAssetListing>('listLocalAssets');

@@ -502,6 +502,7 @@ fn handle_single_request(
             )
         }
         ("POST", "/api/font-name") => handle_font_name(stream, &body, reply),
+        ("POST", "/api/initial-letters") => handle_initial_letters(stream, &body, reply),
         ("POST", "/api/impose/preview") => {
             handle_impose_preview(stream, &body, req_session_id, state, reply)
         }
@@ -1153,6 +1154,30 @@ fn handle_bookshelf_file(
     } else {
         write_response(stream, "200 OK", &bytes, opts)?;
     }
+    Ok(reply.ok_action())
+}
+
+fn handle_initial_letters(
+    stream: &mut TcpStream,
+    body: &[u8],
+    reply: ReplyContext<'_>,
+) -> Result<ConnAction, String> {
+    let names: Vec<String> = match serde_json::from_slice(body) {
+        Ok(names) => names,
+        Err(err) => {
+            write_json_error(
+                stream,
+                "400 Bad Request",
+                ErrorCode::InvalidInput.as_str(),
+                &err.to_string(),
+                None,
+                reply.cors_origin,
+            )?;
+            return Ok(ConnAction::Close);
+        }
+    };
+    let letters = quire_core::library_rules::initial_asset_letters(&names);
+    write_json_opts(stream, "200 OK", &json!(letters), reply.ok_opts())?;
     Ok(reply.ok_action())
 }
 

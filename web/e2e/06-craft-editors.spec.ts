@@ -105,7 +105,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await expect(firstOverrideRow).toContainText(/tracking [-−]0\.010 em/);
     await expect(firstOverrideRow).toContainText('initial init-a');
 
-    // Compile volume to verify override + per-chapter woodcut drop_cap_asset validates & compiles cleanly
+    // A mismatched illustration preserves the text and leads back to the affected chapter.
     await page.getByTestId('ribbon-tab-typeset').click();
     await page.getByTestId('ribbon-compile-book').click();
     await expect(page.locator('[data-quire-studio]')).toHaveAttribute(
@@ -113,6 +113,15 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
       'ready',
       { timeout: 40_000 },
     );
+
+    const warnings = page.getByTestId('inspector-tab-warnings');
+    if (await warnings.getAttribute('aria-expanded') !== 'true') await warnings.click();
+    const skipped = page.getByText('Initial “init-a” skipped.', { exact: false });
+    await expect(skipped).toBeVisible();
+    const affected = skipped.locator('..');
+    await expect(affected.getByTestId('inspector-warning-page')).toBeVisible();
+    await affected.getByRole('button', { name: 'Chapter Overrides' }).click();
+    await expect(page.getByTestId('override-dropcap-select')).toContainText('init-a');
 
     // Deleting an in-use initial warns, cleanly unlinks from typography, and keeps compile green.
     await page.getByTestId('ribbon-tab-file').click();
@@ -132,6 +141,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
       { timeout: 40_000 },
     );
 
+    await expect(skipped).toHaveCount(0);
     // Delete individual override cleanly
     await page.locator('[data-testid^="override-delete-"]').first().click();
     await expect(page.getByTestId('inspector-tab-overrides')).toContainText('0');

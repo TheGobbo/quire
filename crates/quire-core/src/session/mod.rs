@@ -2093,6 +2093,7 @@ fn summarize_siblings(
     preceding_sibling: Option<&LiteraryNode>,
     owner_volumes: &HashMap<NodeId, u32>,
     resolved_titles: &HashMap<NodeId, String>,
+    image_overrides: &BTreeMap<AssetId, ImageSpec>,
 ) -> Vec<NodeSummary> {
     nodes
         .iter()
@@ -2120,9 +2121,16 @@ fn summarize_siblings(
                 display_title,
                 word_count: node.word_count(),
                 block_count: node.blocks.len(),
-                opening_letter: crate::typeset::chapter_opening_letter(node),
+                opening_letter: crate::typeset::markup::opening_letter(node, image_overrides)
+                    .map(|ch| ch.to_string()),
                 can_merge_with_previous: can_merge,
-                children: summarize_siblings(&node.children, None, owner_volumes, resolved_titles),
+                children: summarize_siblings(
+                    &node.children,
+                    None,
+                    owner_volumes,
+                    resolved_titles,
+                    image_overrides,
+                ),
             }
         })
         .collect()

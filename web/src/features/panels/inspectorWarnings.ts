@@ -9,7 +9,6 @@ import {
 import type {
   BookDiagnostics,
   ChapterPreview,
-  ChapterView,
   DpiSeverity,
   ImageDiagnostic,
   ImageRole,
@@ -49,6 +48,13 @@ export interface InspectorWarning {
   /** The core's `StructuredWarning.informational`; absent on warnings the Studio makes. */
   informational?: boolean;
   uiKind?: 'oversize' | 'excluded' | 'preview';
+}
+
+/** Chapter overrides can address both typesetting limits and rejected opening artwork. */
+export function overrideWarningNode({ detail }: InspectorWarning): number | null {
+  return detail?.kind === 'chapter_leading_limited' || detail?.kind === 'drop_cap_skipped'
+    ? detail.node_id
+    : null;
 }
 
 export function warningActionsFor(
@@ -339,10 +345,10 @@ export function collectEngineWarnings(
   return rawWarnings.filter((w) => {
     if (w.detail?.kind === 'unreadable_image' && oversized.has(w.detail.asset_id)) return false;
     const formatted = formatStructuredWarning(w, i18n);
-    const key =
-      w.detail?.kind === 'static_index_pages' || w.detail?.kind === 'chapter_leading_limited'
-        ? `${w.code}:${w.detail.node_id}:${formatted}`
-        : w.page ? `${w.page}:${formatted}` : formatted;
+    const chapter = w.detail?.kind === 'static_index_pages' ? w.detail.node_id : overrideWarningNode(w);
+    const key = chapter != null
+      ? `${w.code}:${chapter}:${formatted}`
+      : w.page ? `${w.page}:${formatted}` : formatted;
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
@@ -678,23 +684,6 @@ export function buildImportReport(
     ...importWarns.map((w) => `- ${formatStructuredWarning(w, i18n)}`),
   ];
   return `${lines.join('\n')}\n`;
-}
-
-export function inferInitialLetter(id: string): string | null {
-  const match = /(?:^|[-_])([a-zA-Z])$/.exec(id) ?? /^([a-zA-Z])/.exec(id);
-  return match ? match[1].toUpperCase() : null;
-}
-
-export function extractOpeningLetter(ch: ChapterView | null): string | null {
-  if (!ch) return null;
-  for (const blk of ch.blocks) {
-    // The typesetter gives the drop cap to an unaligned paragraph only, never to code, a list,
-    // a quote, or a table that opens the chapter.
-    if (blk.kind !== 'paragraph' || blk.align != null) continue;
-    const m = /\p{L}/u.exec(blk.text);
-    if (m) return m[0].toUpperCase();
-  }
-  return null;
 }
 
 /** Filter `inspect_images` results to images referenced by `volumeNodeIds` (or unreferenced). */

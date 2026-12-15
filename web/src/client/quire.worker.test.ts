@@ -39,7 +39,13 @@ it('keeps oversized browser originals recoverable and reserves their names witho
   expect(await call('listLocalAssets')).toMatchObject({
     pages: ['Map', 'Small'],
     initials: ['A'],
+    initial_letters: { A: 'A' },
     ornaments: ['Rose'],
+  });
+  expect(await call('identifyInitials', ['A.png', 'B ornate.svg', 'init-d', 'A-B', 'Antique'])).toEqual({
+    'A.png': 'A',
+    'B ornate.svg': 'B',
+    'init-d': 'D',
   });
   expect(await call('getAssetPreview', 'Map', 'pages')).toBeNull();
 

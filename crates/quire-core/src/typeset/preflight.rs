@@ -19,27 +19,6 @@ use super::script_fonts::{
     FontScanText, is_cursive_joining_char, is_ignorable_glyph_char, is_rtl_script_char,
 };
 
-fn first_alphabetic_char(inlines: &[Inline]) -> Option<char> {
-    for inline in inlines {
-        match inline {
-            Inline::Text(s) => {
-                for ch in s.chars() {
-                    if !ch.is_whitespace() {
-                        return ch.is_alphabetic().then_some(ch);
-                    }
-                }
-            }
-            Inline::Emphasis(ch) | Inline::Strong(ch) => {
-                if let Some(c) = first_alphabetic_char(ch) {
-                    return Some(c);
-                }
-            }
-            _ => return None,
-        }
-    }
-    None
-}
-
 pub(crate) struct MissingGlyphTracker {
     checked_chars: HashSet<char>,
     missing_chars: Vec<char>,
@@ -826,13 +805,8 @@ pub(super) fn collect_content_warnings(
                 .is_some();
         if has_dc
             && !skipped_cursive_drop_cap
-            && let Some(Block::Paragraph {
-                content: inlines, ..
-            }) = node
-                .blocks
-                .iter()
-                .find(|b| matches!(b, Block::Paragraph { align: None, .. }))
-            && first_alphabetic_char(inlines).is_some_and(is_cursive_joining_char)
+            && super::markup::opening_letter(node, image_overrides)
+                .is_some_and(is_cursive_joining_char)
         {
             skipped_cursive_drop_cap = true;
         }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { toStructuredList } from '@/client/humanizeError';
-import type { ChapterView, ImageDiagnostic, StructureDecision, WarningCode } from '@/client/types';
+import type { ImageDiagnostic, StructureDecision, WarningCode } from '@/client/types';
 import { createTranslator, defaultTranslator } from '@/i18n';
 import deMessages from '@/i18n/locales/de.json';
 import esMessages from '@/i18n/locales/es.json';
@@ -16,10 +16,9 @@ import {
   collectEngineWarnings,
   dpiSeverityLabel,
   exportPreflightEngineWarnings,
-  extractOpeningLetter,
   imageRoleLabel,
   imageWarningHint,
-  inferInitialLetter,
+  overrideWarningNode,
   structureDecisionRows,
   structurePolicyOptions,
   warningActionsFor,
@@ -147,46 +146,20 @@ describe('inspectorWarnings', () => {
     ]);
   });
 
-  it('infers woodcut initial letters and extracts the first body letter of a chapter', () => {
-    expect(inferInitialLetter('init-a')).toBe('A');
-    expect(inferInitialLetter('dropcap_B')).toBe('B');
-    expect(inferInitialLetter('C_ornate')).toBe('C');
-    expect(inferInitialLetter('1234')).toBeNull();
-
-    const ch: ChapterView = {
-      node_id: 1,
-      title: 'Chapter 1',
-      kind: 'chapter',
-      word_count: 10,
-      total_blocks: 4,
-      blocks: [
-        { index: 0, kind: 'heading', text: 'Title' },
-        { index: 1, kind: 'image', text: '' },
-        { index: 2, kind: 'paragraph', text: 'For every careful reader', align: 'center' },
-        { index: 3, kind: 'paragraph', text: '“Once upon a time…”' },
-      ],
-    };
-    expect(extractOpeningLetter(ch)).toBe('O');
-    expect(extractOpeningLetter(null)).toBeNull();
-
-    // Whatever non-paragraph blocks open the chapter, in any order, the letter comes from the
-    // first unaligned paragraph after them.
-    const openers: ChapterView['blocks'] = [
-      { index: 0, kind: 'preformatted', text: 'int main() {' },
-      { index: 0, kind: 'blockquote', text: 'Quoted epigraph' },
-      { index: 0, kind: 'unordered_list', text: 'item one' },
-      { index: 0, kind: 'ordered_list', text: 'numbered' },
-      { index: 0, kind: 'table', text: 'cell' },
-      { index: 0, kind: 'heading', text: 'Heading' },
-      { index: 0, kind: 'paragraph', text: 'Right aligned', align: 'right' },
-    ];
-    for (let mask = 0; mask < 1 << openers.length; mask += 1) {
-      const lead = openers.filter((_, i) => mask & (1 << i));
-      const blocks = [...lead, { index: 0, kind: 'paragraph', text: '“velvet night' }].map(
-        (b, index) => ({ ...b, index }),
-      );
-      expect(extractOpeningLetter({ ...ch, blocks, total_blocks: blocks.length })).toBe('V');
-    }
+  it('keeps skipped artwork actionable for each affected chapter, even on the same page', () => {
+    const repeated = [4, 7, 4].map((node_id) => ({
+      code: 'general' as const,
+      message: '',
+      page: 2,
+      informational: false,
+      detail: { kind: 'drop_cap_skipped' as const, asset_id: 'init-a', node_id },
+    }));
+    const warnings = collectEngineWarnings({ diagnostics: {
+      structured_warnings: repeated,
+      warnings: [],
+    } }, enI18n);
+    expect(warnings.map(overrideWarningNode)).toEqual([4, 7]);
+    expect(warnings.map((w) => w.page)).toEqual([2, 2]);
   });
 
   it('activeImageWarnings uses compiled warnings, else illustrations plus layout artwork', () => {

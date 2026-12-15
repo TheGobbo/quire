@@ -230,6 +230,7 @@ impl QuireSession {
                         preceding_top,
                         &owner_volumes,
                         &resolved_titles,
+                        &project.image_overrides,
                     ),
                     structure_decision: work.structure_decision.as_deref().cloned(),
                     state_version: self.state_version,
@@ -361,6 +362,11 @@ impl QuireSession {
                 page_basis,
             )
         });
+        let mut layout = vol.layout.clone();
+        // Show the same assignment as the typesetter without rewriting an older project.
+        for item in layout.chapter_overrides.values_mut() {
+            item.drop_cap_letter = item.expected_initial();
+        }
         Ok(VolumeSettingsView {
             volume_id: vol.id,
             title: vol.title.clone(),
@@ -369,7 +375,7 @@ impl QuireSession {
             chapter_count,
             node_count,
             toc: vol.toc.clone(),
-            layout: vol.layout.clone(),
+            layout,
             imposition: vol.imposition.clone(),
             paper_caliper_mm: vol.paper_caliper_mm,
             warnings,

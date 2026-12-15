@@ -481,6 +481,45 @@ fn woodcut_assets_by_letter_schema(_gen: &mut schemars::SchemaGenerator) -> sche
     })
 }
 
+/// Single-letter artwork cannot stand for an uppercase expansion such as ß -> SS.
+pub(crate) fn uppercase_initial(ch: char) -> char {
+    let mut upper = ch.to_uppercase();
+    match (upper.next(), upper.next()) {
+        (Some(single), None) => single,
+        _ => ch,
+    }
+}
+
+/// Explicit letter tokens in library identifiers and legacy artwork paths. An arbitrary
+/// name gives no evidence of what letter is drawn, nor do two conflicting tokens.
+pub fn initial_asset_letter(id: &str) -> Option<char> {
+    fn letter(token: &str) -> Option<char> {
+        match token.as_bytes() {
+            [ch] if ch.is_ascii_alphabetic() => Some(char::from(ch.to_ascii_uppercase())),
+            _ => None,
+        }
+    }
+
+    let name = id.rsplit(['/', '\\']).next()?.trim();
+    let stem = name
+        .rsplit_once('.')
+        .filter(|(_, ext)| {
+            ["png", "jpg", "jpeg", "webp", "svg", "gif"]
+                .iter()
+                .any(|suffix| ext.eq_ignore_ascii_case(suffix))
+        })
+        .map_or(name, |(stem, _)| stem);
+    let mut tokens = stem
+        .trim()
+        .split(|ch: char| ch == '-' || ch == '_' || ch.is_whitespace());
+    let first = letter(tokens.next()?);
+    let last = tokens.next_back().and_then(letter);
+    match (first, last) {
+        (Some(a), Some(b)) if a != b => None,
+        _ => first.or(last),
+    }
+}
+
 impl DropCapStyle {
     /// Normalizes `WoodcutImages` letter keys to uppercase so lowercase inputs like `'a'`
     /// match chapter opening initials reliably.
@@ -491,7 +530,7 @@ impl DropCapStyle {
         {
             let mut normalized = BTreeMap::new();
             for (ch, aid) in std::mem::take(assets_by_letter) {
-                let upper = ch.to_uppercase().next().unwrap_or(ch);
+                let upper = uppercase_initial(ch);
                 if ch == upper || !normalized.contains_key(&upper) {
                     normalized.insert(upper, aid);
                 }
@@ -524,6 +563,19 @@ pub struct ChapterOverride {
     #[serde(default)]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub drop_cap_asset: Option<AssetId>,
+    // The letter the artwork was chosen for. A text edit must never silently rebind it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub drop_cap_letter: Option<char>,
+}
+
+impl ChapterOverride {
+    /// Older books can name the letter on the artwork without a separate assignment.
+    pub(crate) fn expected_initial(&self) -> Option<char> {
+        let asset = self.drop_cap_asset.as_ref()?;
+        self.drop_cap_letter
+            .or_else(|| initial_asset_letter(&asset.0))
+    }
 }
 
 /// Print-oriented image placement & B&W laser prep specification.

@@ -11,6 +11,7 @@ import {
   activeImageWarnings,
   buildImportReport,
   collectEngineWarnings,
+  overrideWarningNode,
   countedWarnings,
   imageRoleLabel,
   imageWarningHint,
@@ -257,6 +258,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
     for (const ch of diagnostics?.chapters ?? []) {
       if (ch.title.trim() || !maps.titles.has(ch.node_id)) maps.titles.set(ch.node_id, ch.title);
       if (ch.opening_letter) maps.openingLetters.set(ch.node_id, ch.opening_letter);
+      else maps.openingLetters.delete(ch.node_id);
     }
     return maps;
   }, [structure?.tree, diagnostics?.chapters]);
@@ -935,8 +937,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
                   customSignatures: Boolean(volumeSettings?.imposition.custom_signatures?.length),
                 });
                 const pageLink = warningPageLink(warn);
-                const limitedChapter = canTypeset && warn.detail?.kind === 'chapter_leading_limited'
-                  ? warn.detail.node_id : null;
+                const overrideNode = canTypeset ? overrideWarningNode(warn) : null;
                 const isOversizeWarn = warn.uiKind === 'oversize';
                 const isExcludedWarn = warn.uiKind === 'excluded' && selectedNodeId !== null;
                 const visibleActions = canTypeset
@@ -969,14 +970,14 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
                         {t('assets.usageBodyFont')} · {volumeSettings.layout.font_family}
                       </span>
                     )}
-                    {(pageLink || limitedChapter != null || visibleActions.length > 0 || isOversizeWarn || isExcludedWarn) && (
+                    {(pageLink || overrideNode != null || visibleActions.length > 0 || isOversizeWarn || isExcludedWarn) && (
                       <div className={styles.rowGuidedActions}>
                         {pageLink}
-                        {limitedChapter != null && (
+                        {overrideNode != null && (
                           <QButton
                             variant="secondary"
                             size="xs"
-                            onClick={() => handleTuneChapter(limitedChapter)}
+                            onClick={() => handleTuneChapter(overrideNode)}
                           >
                             {t('inspector.tab.overrides')}
                           </QButton>

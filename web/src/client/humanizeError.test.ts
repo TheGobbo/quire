@@ -575,6 +575,7 @@ describe('humanizeError', () => {
       { kind: 'monospace_font_missing_glyphs', font_family: 'Fira Mono', count: 1, samples: "'中' (U+4E2D)" },
       { kind: 'monospace_font_missing_glyphs', font_family: 'Fira Mono', count: 2, samples: '' },
       { kind: 'monospace_font_not_fixed_pitch', font_family: 'Georgia' },
+      { kind: 'drop_cap_skipped', node_id: 2, asset_id: 'init-a' },
       { kind: 'drop_cap_cursive_skipped' },
       { kind: 'preformatted_without_monospace_font' },
       { kind: 'preformatted_lines_exceed_measure', count: 1, widest_mm: 120.5, measure_mm: 112.0 },

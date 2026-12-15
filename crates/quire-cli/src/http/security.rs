@@ -44,7 +44,7 @@ pub(super) fn body_policy_for_route(method: &str, path: &str) -> RouteBodyPolicy
         ("POST", "/api/upload") => required(MAX_FILE_BYTES),
         ("POST", "/mcp") => required(MAX_MCP_BODY_BYTES),
         ("POST", "/api/theme.css") => required(MAX_CUSTOM_THEME_CSS_BYTES),
-        ("POST", "/api/impose/preview") => required(16 * 1024),
+        ("POST", "/api/impose/preview" | "/api/initial-letters") => required(16 * 1024),
         ("POST", "/api/font-name") => required(4 * 1024),
         ("POST", "/api/shutdown") | ("POST", "/api/close") => RouteBodyPolicy {
             max_bytes: 1024,

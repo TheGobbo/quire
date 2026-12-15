@@ -6,6 +6,7 @@ mod inlines;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 
+use crate::diagnostics::StructuredWarning;
 use crate::images::{
     body_width_mm, compute_framed_geometry, effective_inline_box_f64, fit_contain_f64,
     plate_frame_mm_with_caption,
@@ -45,7 +46,8 @@ use craft::{
 };
 pub(super) use craft::{chapter_label, chapter_ordinals};
 pub use drop_cap::chapter_opening_letter;
-use drop_cap::{try_emit_drop_cap_paragraph, try_emit_lead_in_paragraph};
+pub(crate) use drop_cap::opening_letter;
+use drop_cap::render_opening;
 
 /// Label of the metadata that records the innermost container a recto running head names.
 const PART_TITLE_LABEL: &str = "quire-part-title";
@@ -261,6 +263,7 @@ pub fn generate_typst_source(
 /// The Typst source of a volume and the typesetting decisions made while writing it.
 pub(crate) struct VolumeSource {
     pub(crate) markup: String,
+    pub(crate) warnings: Vec<StructuredWarning>,
     /// Paragraphs set line by line as verse (`model::is_verse_paragraph`).
     pub(crate) verse_paragraphs: usize,
 }
@@ -838,6 +841,7 @@ pub(crate) fn generate_typst_source_with_options(
     let mut active_ancestors: Vec<(NodeId, &str)> = Vec::new();
     let mut prev_ended_with_plate = false;
     let mut verse_paragraphs = 0usize;
+    let mut warnings = Vec::new();
     // The innermost container a recto running head names, recorded whenever it changes.
     let tracks_parts =
         l.running_headers && l.running_head_recto == RunningHeadRecto::PartAndChapter;
@@ -914,6 +918,14 @@ pub(crate) fn generate_typst_source_with_options(
         active_ancestors = ancestors;
         let label = text.chapter_label(l, node);
 
+        let opener = render_opening(
+            node,
+            l,
+            image_overrides,
+            prepared_assets,
+            &opening,
+            &mut warnings,
+        );
         prev_ended_with_plate = emit_chapter(
             &mut out,
             node,
@@ -928,7 +940,7 @@ pub(crate) fn generate_typst_source_with_options(
             image_overrides,
             &prelude,
             &mut verse_paragraphs,
-            &opening,
+            opener,
             label.as_deref(),
         );
         if is_self_container {
@@ -949,6 +961,7 @@ pub(crate) fn generate_typst_source_with_options(
 
     VolumeSource {
         markup: out,
+        warnings,
         verse_paragraphs,
     }
 }
@@ -1763,7 +1776,7 @@ fn emit_chapter(
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
     page_prelude: &str,
     verse_paragraphs: &mut usize,
-    opening: &Opening,
+    opener: Option<(usize, String)>,
     label: Option<&str>,
 ) -> bool {
     let starts_fresh_page = match layout.chapter_start {
@@ -1851,47 +1864,30 @@ fn emit_chapter(
     }
 
     let kwn_set = layout.keep_with_next_blocks.get(&node.id);
-    let mut drop_cap_applied = false;
     let mut suppress_next_indent = true;
     let mut after_plate = false;
     let mut bi = 0usize;
     while bi < node.blocks.len() {
         let block = &node.blocks[bi];
         let keep_with_next = kwn_set.is_some_and(|s| s.contains(&bi));
-        if !drop_cap_applied
-            && let Block::Paragraph {
-                content: inlines,
-                align: None,
-            } = block
+        if let Some((index, markup)) = &opener
+            && bi == *index
         {
-            let mut drop_buf = String::new();
-            if try_emit_drop_cap_paragraph(
-                &mut drop_buf,
-                inlines,
-                layout,
-                override_cfg,
-                prepared_assets,
-                opening,
-            ) || try_emit_lead_in_paragraph(&mut drop_buf, inlines, layout, opening)
-            {
-                finish_plate_before_content(out, &mut after_plate);
-                if keep_with_next {
-                    let breakable = block.word_count() > 40;
-                    let _ = writeln!(
-                        out,
-                        "#block(sticky: true, breakable: {breakable}, width: 100%, above: {eff_par_gap:.3}pt, below: {eff_par_gap:.3}pt)["
-                    );
-                    out.push_str(&drop_buf);
-                    out.push_str("]\n\n");
-                } else {
-                    out.push_str(&drop_buf);
-                }
-                drop_cap_applied = true;
-                suppress_next_indent = false;
-                bi += 1;
-                continue;
+            finish_plate_before_content(out, &mut after_plate);
+            if keep_with_next {
+                let breakable = block.word_count() > 40;
+                let _ = writeln!(
+                    out,
+                    "#block(sticky: true, breakable: {breakable}, width: 100%, above: {eff_par_gap:.3}pt, below: {eff_par_gap:.3}pt)["
+                );
             }
-            drop_cap_applied = true;
+            out.push_str(markup);
+            if keep_with_next {
+                out.push_str("]\n\n");
+            }
+            suppress_next_indent = false;
+            bi += 1;
+            continue;
         }
 
         if let Block::Image { asset_id, alt, .. } = block {

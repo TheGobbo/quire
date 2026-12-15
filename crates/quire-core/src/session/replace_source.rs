@@ -499,6 +499,7 @@ mod tests {
                 leading_delta_pt: -0.4,
                 tracking_em: -0.015,
                 drop_cap_asset: Some(AssetId("initials/C.svg".into())),
+                ..Default::default()
             },
         );
         vol1.layout

@@ -1,10 +1,21 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 
+use unicode_normalization::UnicodeNormalization;
+
+use super::assets::PreparedAsset;
+use super::craft::Opening;
+use super::inlines::{
+    emit_inlines, escape_typst_markup, escape_typst_markup_no_wrap, escape_typst_string,
+    next_grapheme_cluster,
+};
+use crate::diagnostics::StructuredWarning;
 use crate::importer::postprocess::is_collapsible_ws;
+use crate::model::bounds::{DROP_CAP_GAP_DEFAULT_MM, DROP_CAP_LINES_DEFAULT};
+use crate::model::layout::uppercase_initial;
 use crate::model::{
-    AssetId, Block, DropCapStyle, Inline, LayoutSpec, LiteraryNode, TextDirection,
-    is_verse_paragraph,
+    AssetId, Block, DropCapStyle, ImageSpec, Inline, LayoutSpec, LiteraryNode, TextDirection,
+    initial_asset_letter, is_verse_paragraph,
 };
 use crate::typeset::script_fonts::{is_cursive_joining_char, is_rtl_script_char};
 
@@ -14,20 +25,25 @@ enum OpeningLetterScan {
     Aborted,
 }
 
+/// Consume a complete letter, including a decomposed accent. Leave clusters that cannot
+/// be represented by one initial in the body, where their marks stay attached.
+fn take_initial(text: &str) -> Option<(char, &str)> {
+    let (cluster, rest) = next_grapheme_cluster(text);
+    let mut chars = cluster.nfc();
+    let first = chars.next()?;
+    (first.is_alphabetic() && chars.next().is_none()).then(|| (uppercase_initial(first), rest))
+}
+
 fn scan_opening_letter(inlines: &[Inline]) -> OpeningLetterScan {
     for inline in inlines {
         match inline {
             Inline::Text(s) => {
-                if let Some(first) = s.chars().find(|c| !c.is_whitespace()) {
-                    if first.is_alphabetic() {
-                        let mut up = first.to_uppercase();
-                        let cased = match (up.next(), up.next()) {
-                            (Some(single), None) => single,
-                            _ => first,
-                        };
-                        return OpeningLetterScan::Found(cased);
-                    }
-                    return OpeningLetterScan::Aborted;
+                let text = s.trim_start();
+                if !text.is_empty() {
+                    return match take_initial(text) {
+                        Some((letter, _)) => OpeningLetterScan::Found(letter),
+                        None => OpeningLetterScan::Aborted,
+                    };
                 }
             }
             Inline::Emphasis(children) | Inline::Strong(children) => {
@@ -46,24 +62,53 @@ fn scan_opening_letter(inlines: &[Inline]) -> OpeningLetterScan {
     OpeningLetterScan::Pending
 }
 
-/// Returns the uppercased opening drop-cap letter of a chapter/node's first eligible paragraph,
-/// matching the exact extraction logic used when rendering drop caps.
-pub fn chapter_opening_letter(node: &LiteraryNode) -> Option<String> {
-    for block in &node.blocks {
-        if let Block::Paragraph { content, .. } = block
-            && let OpeningLetterScan::Found(ch) = scan_opening_letter(content)
+/// Only the first unaligned paragraph in the body can receive an initial. A visible
+/// illustration consumes its paired caption, while hiding it puts the caption back in flow.
+fn opening_paragraph<'a>(
+    node: &'a LiteraryNode,
+    images: &BTreeMap<AssetId, ImageSpec>,
+) -> Option<(usize, &'a [Inline])> {
+    for (index, block) in node.blocks.iter().enumerate() {
+        if let Block::Paragraph {
+            content,
+            align: None,
+        } = block
         {
-            return Some(ch.to_string());
+            if index > 0
+                && let Block::Image { asset_id, .. } = &node.blocks[index - 1]
+                && images
+                    .get(asset_id)
+                    .unwrap_or(ImageSpec::default_ref())
+                    .printed_caption_at(node.id, &[], &node.blocks, index - 1)
+                    .1
+            {
+                continue;
+            }
+            return Some((index, content));
         }
     }
     None
 }
 
-use super::assets::PreparedAsset;
-use super::craft::Opening;
-use super::inlines::{
-    emit_inlines, escape_typst_markup, escape_typst_markup_no_wrap, escape_typst_string,
-};
+pub(crate) fn opening_letter(
+    node: &LiteraryNode,
+    images: &BTreeMap<AssetId, ImageSpec>,
+) -> Option<char> {
+    let (_, inlines) = opening_paragraph(node, images)?;
+    first_initial(inlines)
+}
+
+fn first_initial(inlines: &[Inline]) -> Option<char> {
+    match scan_opening_letter(inlines) {
+        OpeningLetterScan::Found(ch) => Some(ch),
+        OpeningLetterScan::Pending | OpeningLetterScan::Aborted => None,
+    }
+}
+
+/// Returns the uppercase chapter initial with default illustration placement.
+pub fn chapter_opening_letter(node: &LiteraryNode) -> Option<String> {
+    opening_letter(node, &BTreeMap::new()).map(|ch| ch.to_string())
+}
 
 enum DropCapToken {
     Word {
@@ -180,7 +225,7 @@ fn write_tokens(out: &mut String, tokens: &[DropCapToken]) {
 }
 
 /// Emits a chapter's opening paragraph with its lead-in words styled, when no drop cap took it.
-pub(super) fn try_emit_lead_in_paragraph(
+fn try_emit_lead_in_paragraph(
     out: &mut String,
     inlines: &[Inline],
     layout: &LayoutSpec,
@@ -214,31 +259,91 @@ fn inlines_first_letter(inlines: &[Inline]) -> Option<char> {
     })
 }
 
-pub(super) fn try_emit_drop_cap_paragraph(
+struct ImageCap<'a> {
+    asset: &'a AssetId,
+    expected: Option<char>,
+    lines: u8,
+    gap_mm: f64,
+}
+
+/// Resolve an image from the actual opening and report a skipped selection before
+/// falling back to the original paragraph, including any configured lead-in.
+pub(super) fn render_opening(
+    node: &LiteraryNode,
+    layout: &LayoutSpec,
+    images: &BTreeMap<AssetId, ImageSpec>,
+    prepared_assets: &HashMap<AssetId, PreparedAsset>,
+    opening: &Opening,
+    warnings: &mut Vec<StructuredWarning>,
+) -> Option<(usize, String)> {
+    let chapter = layout.chapter_overrides.get(&node.id);
+    let override_asset = chapter.and_then(|c| c.drop_cap_asset.as_ref());
+    if override_asset.is_none()
+        && matches!(layout.drop_cap, DropCapStyle::None)
+        && opening.lead.is_none()
+    {
+        return None;
+    }
+
+    let paragraph = opening_paragraph(node, images);
+    let initial = paragraph.and_then(|(_, inlines)| first_initial(inlines));
+    let image = if let Some(asset) = override_asset {
+        let expected = chapter.and_then(|c| c.expected_initial());
+        Some(ImageCap {
+            asset,
+            expected,
+            lines: DROP_CAP_LINES_DEFAULT as u8,
+            gap_mm: DROP_CAP_GAP_DEFAULT_MM,
+        })
+    } else if let DropCapStyle::WoodcutImages {
+        assets_by_letter,
+        lines,
+        gap_mm,
+    } = &layout.drop_cap
+    {
+        initial
+            .and_then(|ch| assets_by_letter.get(&ch))
+            .map(|asset| ImageCap {
+                asset,
+                expected: initial,
+                lines: *lines,
+                gap_mm: *gap_mm,
+            })
+    } else {
+        None
+    };
+    let mut out = String::new();
+    if let Some((index, inlines)) = paragraph
+        && try_emit_drop_cap_paragraph(
+            &mut out,
+            inlines,
+            layout,
+            image.as_ref(),
+            prepared_assets,
+            opening,
+        )
+    {
+        return Some((index, out));
+    }
+    if let Some(ImageCap { asset, .. }) = image {
+        warnings.push(StructuredWarning::drop_cap_skipped(
+            node.id.0,
+            asset.0.clone(),
+        ));
+    }
+    let (index, inlines) = paragraph?;
+    try_emit_lead_in_paragraph(&mut out, inlines, layout, opening).then_some((index, out))
+}
+
+fn try_emit_drop_cap_paragraph(
     out: &mut String,
     inlines: &[Inline],
     layout: &LayoutSpec,
-    override_cfg: Option<&crate::model::ChapterOverride>,
+    image: Option<&ImageCap<'_>>,
     prepared_assets: &HashMap<AssetId, PreparedAsset>,
     opening: &Opening,
 ) -> bool {
-    let cap_cfg: Option<(String, u8, f64)> =
-        if let Some(asset_id) = override_cfg.and_then(|o| o.drop_cap_asset.as_ref()) {
-            prepared_assets.get(asset_id).map(|pa| {
-                (
-                    format!(
-                        "image(\"{}\", height: 100%)",
-                        escape_typst_string(&pa.vpath)
-                    ),
-                    3,
-                    2.0,
-                )
-            })
-        } else {
-            None
-        };
-
-    if cap_cfg.is_none() && matches!(layout.drop_cap, DropCapStyle::None) {
+    if image.is_none() && !matches!(layout.drop_cap, DropCapStyle::Typographic { .. }) {
         return false;
     }
 
@@ -253,48 +358,40 @@ pub(super) fn try_emit_drop_cap_paragraph(
         return false;
     }
 
-    let (cap_expr, lines, gap_mm) = if let Some(cfg) = cap_cfg {
-        cfg
-    } else {
-        match &layout.drop_cap {
-            DropCapStyle::None => return false,
-            DropCapStyle::Typographic { lines, gap_mm, .. } => {
-                let fill = opening
-                    .cap_fill
-                    .as_deref()
-                    .map(|paint| format!(", fill: {paint}"))
-                    .unwrap_or_default();
-                (
-                    format!(
-                        "(letter: [{}], font: {}{fill})",
-                        escape_typst_markup(&initial_letter.to_string()),
-                        opening.cap_font,
-                    ),
-                    (*lines).clamp(2, 5),
-                    *gap_mm,
-                )
-            }
-            DropCapStyle::WoodcutImages {
-                assets_by_letter,
-                lines,
-                gap_mm,
-            } => {
-                let Some(asset_id) = assets_by_letter.get(&initial_letter) else {
-                    return false;
-                };
-                let Some(pa) = prepared_assets.get(asset_id) else {
-                    return false;
-                };
-                (
-                    format!(
-                        "image(\"{}\", height: 100%)",
-                        escape_typst_string(&pa.vpath)
-                    ),
-                    (*lines).clamp(2, 5),
-                    *gap_mm,
-                )
-            }
+    let (cap_expr, lines, gap_mm) = if let Some(cap) = image {
+        if cap.expected != Some(initial_letter)
+            || initial_asset_letter(&cap.asset.0).is_some_and(|named| named != initial_letter)
+        {
+            return false;
         }
+        let Some(pa) = prepared_assets.get(cap.asset) else {
+            return false;
+        };
+        (
+            format!(
+                "image(\"{}\", height: 100%)",
+                escape_typst_string(&pa.vpath)
+            ),
+            cap.lines.clamp(2, 5),
+            cap.gap_mm,
+        )
+    } else if let DropCapStyle::Typographic { lines, gap_mm, .. } = &layout.drop_cap {
+        let fill = opening
+            .cap_fill
+            .as_deref()
+            .map(|paint| format!(", fill: {paint}"))
+            .unwrap_or_default();
+        (
+            format!(
+                "(letter: [{}], font: {}{fill})",
+                escape_typst_markup(&initial_letter.to_string()),
+                opening.cap_font,
+            ),
+            (*lines).clamp(2, 5),
+            *gap_mm,
+        )
+    } else {
+        return false;
     };
 
     // Scale drop-cap lines down gently on very short opening paragraphs so they wrap cleanly.
@@ -393,28 +490,21 @@ fn extract_tokens(
             }
             match inline {
                 Inline::Text(s) => {
-                    let mut chars = s.chars().peekable();
-                    if st.split && st.initial.is_none() {
-                        while chars.peek().is_some_and(|c| c.is_whitespace()) {
-                            chars.next();
+                    let text = if st.split && st.initial.is_none() {
+                        let text = s.trim_start();
+                        if text.is_empty() {
+                            continue;
                         }
-                        if let Some(first) = chars.next() {
-                            if first.is_alphabetic() {
-                                let mut up = first.to_uppercase();
-                                let cased = match (up.next(), up.next()) {
-                                    (Some(single), None) => single,
-                                    _ => first,
-                                };
-                                st.initial = Some(cased);
-                                while chars.peek().is_some_and(|c| c.is_whitespace()) {
-                                    chars.next();
-                                }
-                            } else {
-                                st.aborted = true;
-                                return;
-                            }
-                        }
-                    }
+                        let Some((initial, rest)) = take_initial(text) else {
+                            st.aborted = true;
+                            return;
+                        };
+                        st.initial = Some(initial);
+                        rest.trim_start()
+                    } else {
+                        s
+                    };
+                    let mut chars = text.chars().peekable();
                     let mut seg = String::new();
                     while let Some(ch) = chars.next() {
                         if is_collapsible_ws(ch) {
@@ -584,6 +674,87 @@ mod tests {
     use super::*;
 
     #[test]
+    fn named_artwork_uses_only_unambiguous_letter_tokens() {
+        for ch in 'a'..='z' {
+            let upper = ch.to_ascii_uppercase();
+            for name in [
+                ch.to_string(),
+                format!("init-{ch}"),
+                format!("dropcap_{upper}"),
+                format!("{ch}_ornate"),
+                format!("initials/{upper}.svg"),
+                format!(r"letters\{ch}.PNG"),
+                format!("  {upper} ornate.png "),
+                format!("init {upper}.png"),
+            ] {
+                assert_eq!(initial_asset_letter(&name), Some(upper), "{name}");
+            }
+        }
+        for name in ["", "1234", "Antique", "A-B", "init-ab", "initials/abc.svg"] {
+            assert_eq!(initial_asset_letter(name), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn explicit_letter_conflicts_keep_the_source_word_for_book_and_legacy_chapter_art() {
+        use super::super::craft::SmallCaps;
+        use crate::model::{ChapterOverride, NodeId, NodeKind};
+
+        let node = LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Dawn".into(),
+            blocks: vec![Block::paragraph(vec![Inline::Text(
+                "Before the sun rose the family crossed the river.".into(),
+            )])],
+            children: vec![],
+        };
+        for (name, matches) in [("init-a", false), ("initials/B.svg", true)] {
+            let asset = AssetId(name.into());
+            let prepared = HashMap::from([(
+                asset.clone(),
+                PreparedAsset {
+                    vpath: "/initial.svg".into(),
+                    width_px: None,
+                    height_px: None,
+                    intrinsic_size: None,
+                    faded_vpath: None,
+                },
+            )]);
+            for chapter in [false, true] {
+                let mut layout = LayoutSpec::default();
+                if chapter {
+                    layout.chapter_overrides.insert(
+                        node.id,
+                        ChapterOverride {
+                            drop_cap_asset: Some(asset.clone()),
+                            ..Default::default()
+                        },
+                    );
+                } else {
+                    layout.drop_cap = DropCapStyle::WoodcutImages {
+                        assets_by_letter: BTreeMap::from([('B', asset.clone())]),
+                        lines: 3,
+                        gap_mm: 2.0,
+                    };
+                }
+                let opening = Opening::new(&layout, SmallCaps { real: false }, String::new());
+                let mut warnings = Vec::new();
+                let rendered = render_opening(
+                    &node,
+                    &layout,
+                    &BTreeMap::new(),
+                    &prepared,
+                    &opening,
+                    &mut warnings,
+                );
+                assert_eq!(rendered.is_some(), matches, "{name} chapter={chapter}");
+                assert_eq!(warnings.is_empty(), matches, "{name} chapter={chapter}");
+            }
+        }
+    }
+
+    #[test]
     fn extract_drop_cap_uppercases_non_ascii_initials_and_preserves_multi_char_casing() {
         let initial = |text: &str| {
             extract_tokens(&[Inline::Text(text.into())], true)
@@ -591,6 +762,7 @@ mod tests {
                 .0
         };
         assert_eq!(initial("éclair across the hills"), Some('É'));
+        assert_eq!(initial("e\u{301}clair across the hills"), Some('É'));
         assert_eq!(initial("über den Wolken"), Some('Ü'));
         // Multi-char uppercase (ß -> SS) keeps original single scalar safely.
         assert_eq!(initial("ßeta"), Some('ß'));
@@ -602,6 +774,8 @@ mod tests {
             vec![],
             vec![Inline::Text("   \t\n".into())],
             vec![Inline::Text("   hello world".into())],
+            vec![Inline::Text("   a\u{301}gua".into())],
+            vec![Inline::Text("   b\u{301}eta".into())],
             vec![Inline::Text("  \"quoted\" start".into())],
             vec![
                 Inline::Text("  ".into()),
