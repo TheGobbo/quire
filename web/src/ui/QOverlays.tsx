@@ -348,7 +348,7 @@ export function QDialog({
   const isDirtyNow = () => open && Boolean(dirtyGuard?.dirty || dirtyGuard?.isDirty?.());
   useBeforeUnloadGuard(open && Boolean(dirtyGuard), isDirtyNow);
   const dirty = isDirtyNow();
-  if (confirmingDiscard && !dirty) setConfirmingDiscard(null);
+  if (confirmingDiscard && (!dirty || dismissDisabled)) setConfirmingDiscard(null);
   const showGuard = confirmingDiscard !== null && dirty;
 
   React.useEffect(() => {

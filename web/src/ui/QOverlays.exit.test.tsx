@@ -1,9 +1,9 @@
 // @vitest-environment happy-dom
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { QButton } from './QButton';
-import { dialogExitButton } from './QOverlays';
+import { dialogExitButton, QDialog } from './QOverlays';
 import { QSelect } from './QSelect';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -49,6 +49,53 @@ describe('native editing history', () => {
       host.remove();
     }
   });
+});
+
+it('a pending dialog clears an armed discard without removing the unload guard', () => {
+  const host = document.createElement('div');
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  const discard = vi.fn();
+  const leave = vi.fn();
+  const change = vi.fn();
+  const render = (pending: boolean) => act(() => {
+    root.render(
+      <QDialog
+        open
+        title="Chapters"
+        onOpenChange={change}
+        dismissDisabled={pending}
+        dirtyGuard={{
+          dirty: true, message: 'Discard?', keepLabel: 'Keep', discardLabel: 'Discard', onDiscard: discard,
+        }}
+      >
+        {({ requestCloseAnd }) => (
+          <button id="leave" onClick={() => requestCloseAnd(leave)}>Leave</button>
+        )}
+      </QDialog>,
+    );
+  });
+  const prompt = () => document.querySelector<HTMLElement>('[data-testid="dialog-dirty-discard"]');
+  try {
+    render(false);
+    act(() => document.getElementById('leave')!.click());
+    expect(prompt()).not.toBeNull();
+    render(true);
+    expect(prompt()).toBeNull();
+    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(false);
+    act(() => document.getElementById('leave')!.click());
+    expect(prompt()).toBeNull();
+    render(false);
+    expect(prompt()).toBeNull();
+    act(() => document.querySelector<HTMLElement>('[data-q-dialog-dismiss]')!.click());
+    act(() => prompt()!.click());
+    expect(discard).toHaveBeenCalledOnce();
+    expect(change).toHaveBeenCalledExactlyOnceWith(false);
+    expect(leave).not.toHaveBeenCalled();
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+  }
 });
 
 describe('dialogExitButton dismiss restriction', () => {
