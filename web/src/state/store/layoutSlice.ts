@@ -245,6 +245,7 @@ export function createLayoutSlice(
 
             rt.compiledByVol.delete(volId);
             if (get().activeVolumeId !== volId) return true;
+            h.retireInspectorPages();
             const state = get();
             const modalDeferred =
               state.activeModal?.kind === 'imposeOptions' ||

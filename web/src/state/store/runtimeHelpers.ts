@@ -53,6 +53,7 @@ export interface RuntimeHelpers {
   waitForOutput: () => Promise<void>;
   captureOutput: () => () => boolean;
   invalidateOutput: (volId?: number) => void;
+  retireInspectorPages: () => void;
   runAction: <T>(
     fn: (client: QuireClient) => Promise<T>,
     busy?: string,
@@ -607,8 +608,19 @@ export function createRuntimeHelpers(
       selection.isVolumePickCurrent(pick) && revision === rt.editRevision && epoch === invalidation;
   };
 
+  // Keep the way back to the inspector when its page links belong to a previous layout.
+  const retireInspectorPages = () => {
+    const peek = get().inspectorPeek;
+    if (peek?.items[peek.index]?.kind === 'spread') {
+      set({ inspectorPeek: { items: [], index: 0 } });
+    }
+  };
+
   const invalidateOutput = (volId?: number) => {
-    if (volId === undefined || volId === get().activeVolumeId) invalidation += 1;
+    if (volId === undefined || volId === get().activeVolumeId) {
+      invalidation += 1;
+      retireInspectorPages();
+    }
     if (volId === undefined) rt.compiledByVol.clear();
     else rt.compiledByVol.delete(volId);
   };
@@ -671,6 +683,7 @@ export function createRuntimeHelpers(
     isStillActive,
     captureOutput,
     invalidateOutput,
+    retireInspectorPages,
     clearTimers,
   };
 }
