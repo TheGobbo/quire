@@ -8,7 +8,7 @@ type Gate = Window & { releaseCommands?: () => void };
 /** Hold the real worker request so both sides of the loading transition are observable. */
 async function holdCommands(
   page: Page,
-  operation: 'chapters' | 'scan' | 'split' | 'organize' | 'partition' | 'preset' | 'combine',
+  operation: 'chapters' | 'scan' | 'split' | 'organize' | 'partition' | 'preset' | 'combine' | 'manuscript',
 ) {
   await page.evaluate((operation) => {
     const post = Worker.prototype.postMessage;
@@ -31,6 +31,7 @@ async function holdCommands(
         partition: cmd?.set_physical_splits?.explicit?.dry_run === false,
         preset: cmd?.export_preset,
         combine: message?.method === 'importManuscripts',
+        manuscript: message?.method === 'exportManuscript',
         split: cmd?.set_physical_splits?.explicit?.dry_run,
         scan: cmd?.edit_text?.smart_typography?.dry_run,
       }[operation];
@@ -200,6 +201,30 @@ for (const action of ['rename-node', 'group-nodes']) {
     await expect(id('literary-tree')).not.toContainText('Early spring');
   });
 }
+
+test('manuscript export keeps both exits locked until the report arrives', async ({ page }) => {
+  const id = (name: string) => page.getByTestId(name);
+  await id('ribbon-tab-file').click();
+  await id('ribbon-export-manuscript').click();
+  const dialog = id('export-manuscript-dialog');
+  const dismiss = dialog.locator('[data-q-dialog-dismiss]');
+  await id('export-format-markdown').click();
+  await id('export-opt-bundle-images').click();
+  const release = await holdCommands(page, 'manuscript');
+  try {
+    await id('export-manuscript-submit').click();
+    await expect(id('export-manuscript-close')).toBeDisabled();
+    await expect(dismiss).toBeDisabled();
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeVisible();
+  } finally {
+    await release();
+  }
+  await expect(id('export-manuscript-report')).toBeVisible();
+  await expect(id('export-manuscript-close')).toBeEnabled();
+  await dismiss.click();
+  await expect(dialog).toBeHidden();
+});
 
 test('initial scan has one status and a rescan never blanks the refresh button', async ({ page }) => {
   const release = await holdCommands(page, 'scan');

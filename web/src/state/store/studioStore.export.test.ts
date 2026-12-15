@@ -422,7 +422,7 @@ describe('an Imposed PDF preflight holds the sheets it decided from only while i
   });
 });
 
-describe('export toasts count warnings, never informational notes', () => {
+describe('warnings determine export severity and an open manuscript report counts all its notes', () => {
   const warning = (informational: boolean): StructuredWarning => ({
     code: 'general',
     message: informational ? 'note' : 'warning',
@@ -469,7 +469,7 @@ describe('export toasts count warnings, never informational notes', () => {
     await store.getState().exportManuscript({ format: 'markdown', scope: 'work' });
     const manuscript = store.getState().toasts.at(-1);
     expect(manuscript?.tone).toBe(warnings > 0 ? 'warn' : 'ok');
-    if (warnings > 0) expect(manuscript?.message).toContain(String(warnings));
+    if (warnings > 0) expect(manuscript?.message).toContain(`(${structured.length} note`);
 
     await store.getState().exportArchive();
     expect(store.getState().toasts.at(-1)?.tone).toBe(warnings > 0 ? 'warn' : 'ok');
