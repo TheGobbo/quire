@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronUp, Upload, X } from '@/ui/icons';
-import { useId, useMemo, useRef } from 'react';
+import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { formatByteLimit } from '@/client/humanizeError';
 import type { CombineInput, CombineMode, ImportBounds, StructurePolicy } from '@/client/types';
 import { structurePolicyOptions } from '@/features/panels/inspectorWarnings';
@@ -10,7 +10,10 @@ import {
   MANUSCRIPT_ACCEPT,
   detectCombineFileBadge,
 } from '@/state/store/helpers';
-import { QBadge, QButton, QFilename, filenameEdges, QInput, QSelect, type QSelectOption } from '@/ui';
+import {
+  QBadge, QButton, QFilename, filenameEdges, QInput, QSelect, type QSelectOption,
+  scrollElementIntoContainer,
+} from '@/ui';
 import styles from './CombineImport.module.css';
 
 export interface CombineValidation {
@@ -164,6 +167,27 @@ export function CombineImportBody({
   const { t, tp, locale, formatNumber } = useI18n();
   const titleId = useId();
   const addInputRef = useRef<HTMLInputElement | null>(null);
+  const listRef = useRef<HTMLOListElement>(null);
+  const afterRemoval = useRef<HTMLButtonElement | null>(null);
+
+  // File identity survives sorting and moves, even for picks with identical metadata.
+  const [fileKey] = useState(() => {
+    const keys = new WeakMap<File, number>();
+    let next = 0;
+    return (file: File) => {
+      if (!keys.has(file)) keys.set(file, next++);
+      return keys.get(file);
+    };
+  });
+
+  useLayoutEffect(() => {
+    // Focus after layout so the filename tip opens at the surviving row's new position.
+    const target = afterRemoval.current;
+    afterRemoval.current = null;
+    if (document.activeElement === document.body) target?.focus();
+    const active = listRef.current?.querySelector(':focus');
+    if (active) scrollElementIntoContainer(active);
+  }, [files]);
 
   const labels = useMemo(() => filenameEdges(files.map((file) => file.name)), [files]);
   const validation = useMemo(
@@ -195,8 +219,13 @@ export function CombineImportBody({
   };
 
   const removeItem = (idx: number) => {
-    const next = files.filter((_, i) => i !== idx);
-    onFilesChange(next);
+    const row = listRef.current?.children[idx];
+    if (row?.contains(document.activeElement)) {
+      // The last action is Remove on a surviving row and Add files on the toolbar.
+      const group = row.nextElementSibling ?? row.previousElementSibling ?? addInputRef.current?.parentElement;
+      afterRemoval.current = group?.querySelector<HTMLButtonElement>('button:last-of-type') ?? null;
+    }
+    onFilesChange(files.filter((_, i) => i !== idx));
   };
 
   const handleAddFiles = (picked: FileList | null) => {
@@ -287,13 +316,13 @@ export function CombineImportBody({
       {files.length === 0 ? (
         <p className={styles.empty}>{t('combine.emptyList')}</p>
       ) : (
-        <ol className={styles.list} data-testid="combine-file-list" aria-label={t('combine.listAria')}>
+        <ol ref={listRef} className={styles.list} data-testid="combine-file-list" aria-label={t('combine.listAria')}>
           {files.map((file, idx) => {
             const badge = detectCombineFileBadge(file.name);
             const unsupported = badge === 'pdf' || badge === 'quire';
             return (
               <li
-                key={`${file.name}-${file.size}-${idx}`}
+                key={fileKey(file)}
                 className={`${styles.row} ${unsupported ? styles.rowUnsupported : ''}`}
                 data-testid={`combine-file-row-${idx}`}
               >
