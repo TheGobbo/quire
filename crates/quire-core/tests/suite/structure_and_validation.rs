@@ -1484,12 +1484,23 @@ fn set_imposition_reports_the_compiled_plan_not_the_word_count_estimate() {
 
 #[test]
 fn set_imposition_refreshes_compiled_imposition_warnings() {
+    use quire_core::diagnostics::{StructuredWarning, WarningDetail};
+
     let Some(mut sess) = common::make_session(make_flat_work(6, 400), true) else {
         return;
     };
     let compiled = sess.compile_and_inspect(1).unwrap();
     assert!(compiled.total_pages >= 4, "fixture must span several pages");
-    let has = |warnings: &[String], prefix: &str| warnings.iter().any(|w| w.starts_with(prefix));
+    let has_short_schedule = |warnings: &[StructuredWarning]| {
+        warnings
+            .iter()
+            .any(|w| matches!(w.detail, Some(WarningDetail::CustomSignaturesShort { .. })))
+    };
+    let has_duplicate = |warnings: &[StructuredWarning]| {
+        warnings
+            .iter()
+            .any(|w| matches!(w.detail, Some(WarningDetail::PageRangeDuplicates { .. })))
+    };
 
     // One 1-sheet signature cannot hold the book: the engine pads with trailing signatures.
     let short = sess
@@ -1502,9 +1513,9 @@ fn set_imposition_refreshes_compiled_imposition_warnings() {
         )
         .unwrap();
     let warnings = short
-        .compiled_warnings
+        .compiled_structured_warnings
         .expect("a compiled volume reports its compiled warnings");
-    assert!(has(&warnings, "custom_signatures sums to "), "{warnings:?}");
+    assert!(has_short_schedule(&warnings), "{warnings:?}");
 
     // Fixing the schedule clears its warning; a duplicating page range raises its own.
     let dup = sess
@@ -1517,12 +1528,9 @@ fn set_imposition_refreshes_compiled_imposition_warnings() {
             },
         )
         .unwrap();
-    let warnings = dup.compiled_warnings.unwrap();
-    assert!(
-        !has(&warnings, "custom_signatures sums to "),
-        "{warnings:?}"
-    );
-    assert!(has(&warnings, "page_range selects "), "{warnings:?}");
+    let warnings = dup.compiled_structured_warnings.unwrap();
+    assert!(!has_short_schedule(&warnings), "{warnings:?}");
+    assert!(has_duplicate(&warnings), "{warnings:?}");
 
     let fixed = sess
         .set_imposition(
@@ -1533,10 +1541,12 @@ fn set_imposition_refreshes_compiled_imposition_warnings() {
             },
         )
         .unwrap();
-    let warnings = fixed.compiled_warnings.unwrap();
-    assert!(!has(&warnings, "page_range selects "), "{warnings:?}");
+    let warnings = fixed.compiled_structured_warnings.unwrap();
+    assert!(!has_duplicate(&warnings), "{warnings:?}");
     // The view matches what a fresh compile reports for the same settings.
-    assert_eq!(warnings, sess.compile_and_inspect(1).unwrap().warnings);
+    let fresh = sess.compile_and_inspect(1).unwrap();
+    assert_eq!(warnings, fresh.structured_warnings);
+    assert_eq!(fixed.compiled_warnings.unwrap(), fresh.warnings);
 }
 
 /// EPUB pages are typeset upright: a stored `source_rotation` is kept but never turns them.
