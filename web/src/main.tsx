@@ -7,7 +7,7 @@ import { createRoot } from 'react-dom/client';
 import { App } from './App';
 import { prefetchStudioClient } from './client/factory';
 import { initPwaInstallMonitor } from './client/pwaInstall';
-import { warmStudioCache } from './client/studioCache';
+import { registerStudioCache } from './client/studioCache';
 import { preloadInitialLocale } from './i18n';
 import { isDownloadPathname } from './state/store/helpers';
 
@@ -29,10 +29,7 @@ const studioOpened = isDownloadPathname(window.location.pathname)
 // Register offline PWA service worker on HTTPS static deployments (never on local native loopback).
 if ('serviceWorker' in navigator && import.meta.env.PROD && window.location.protocol === 'https:') {
   window.addEventListener('load', () => {
-    const workers = navigator.serviceWorker;
-    void workers.register('/sw.js')
-      .then((registration) => warmStudioCache(workers, registration, studioOpened))
-      .catch(() => {});
+    void registerStudioCache(navigator.serviceWorker, studioOpened);
   });
 }
 

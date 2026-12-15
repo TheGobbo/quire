@@ -29,8 +29,9 @@ const STUDIO_WARM_URLS = [
   '/samples/canterville-ghost.epub',
   /* __QUIRE_STUDIO_WARM_ASSETS__ */
 ];
+const OFFLINE_STUDIO = '/studio?offline-ready';
 const WARM_CONCURRENCY = 4;
-let studioWarmPromise = null;
+let warmQueue = Promise.resolve();
 
 function isCacheableAssetResponse(pathname, resp) {
   if (!resp.ok || resp.redirected) return false;
@@ -50,7 +51,9 @@ function putInCache(key, resp) {
     .catch(() => {});
 }
 
-async function warmStudioAssets(urls, previous) {
+async function warmStudioAssets({ full, locales, previous }) {
+  const urls = full ? [...STUDIO_WARM_URLS] : downloadAssets();
+  urls.push(...locales);
   const cache = await caches.open(CACHE_NAME);
   let cursor = 0;
   let complete = true;
@@ -78,6 +81,13 @@ async function warmStudioAssets(urls, previous) {
     () => worker(),
   );
   await Promise.all(workers);
+  // Publish the shell only after its worker, WASM and lazy modules are all available.
+  // A download-only installation can still control other tabs while this build waits.
+  if (full && complete && !await cache.match(OFFLINE_STUDIO)) {
+    // Both routes serve studio.html, so either can recover a failed first shell fetch.
+    const shell = await cache.match('/studio') ?? await cache.match('/download');
+    if (shell) await cache.put(OFFLINE_STUDIO, shell);
+  }
   return complete;
 }
 
@@ -90,11 +100,11 @@ function isPreviousBuild(key) {
 async function upgradeOfflineStudio(previous) {
   const files = (await previous.keys()).map((request) => new URL(request.url).pathname);
   const full = files.some((file) => file.startsWith('/assets/quire_wasm_bg-'));
-  const urls = full ? [...STUDIO_WARM_URLS] : downloadAssets();
+  const locales = [];
   for (const [locale, url] of Object.entries(STUDIO_LOCALES)) {
-    if (files.some((file) => file.startsWith('/assets/' + locale + '-'))) urls.push(url);
+    if (files.some((file) => file.startsWith('/assets/' + locale + '-'))) locales.push(url);
   }
-  if (!await warmStudioAssets(urls, previous)) throw new Error('Incomplete offline update');
+  if (!await warmStudioAssets({ full, locales, previous })) throw new Error('Incomplete offline update');
 }
 
 function downloadAssets() {
@@ -135,10 +145,23 @@ self.addEventListener('install', (event) => {
   event.waitUntil(installBuild());
 });
 
+// A tab running this build can load another language while the previous worker still
+// controls its requests. Keep only this build's exact catalog hashes before retiring it.
+async function retireBuild(key) {
+  const previous = await caches.open(key);
+  for (const url of Object.values(STUDIO_LOCALES)) {
+    const catalog = await previous.match(url);
+    if (catalog && isCacheableAssetResponse(url, catalog) && !await caches.match(url, { cacheName: CACHE_NAME })) {
+      await putInCache(url, catalog);
+    }
+  }
+  await caches.delete(key);
+}
+
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys().then((keys) =>
-      Promise.all(keys.filter(isPreviousBuild).map((k) => caches.delete(k))),
+      Promise.all(keys.filter(isPreviousBuild).map(retireBuild)),
     ).then(() => self.clients.claim()),
   );
 });
@@ -146,26 +169,18 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('message', (event) => {
   const downloadOnly = event.data?.type === 'QUIRE_WARM_DOWNLOAD';
   if (downloadOnly || event.data?.type === 'QUIRE_WARM_STUDIO') {
-    const urls = downloadOnly ? downloadAssets() : [...STUDIO_WARM_URLS];
     // The first catalog can load before the worker controls the page. Only cache
     // languages used by Studio, and only URLs from this build.
     const { locale } = event.data;
-    if (typeof locale === 'string' && Object.hasOwn(STUDIO_LOCALES, locale)) {
-      const url = STUDIO_LOCALES[locale];
-      if (!urls.includes(url)) urls.push(url);
-    }
-    if (downloadOnly) {
-      event.waitUntil(warmStudioAssets(urls).catch(() => {}));
-      return;
-    }
-    if (!studioWarmPromise) {
-      studioWarmPromise = warmStudioAssets(urls)
-        .catch(() => {})
-        .finally(() => {
-          studioWarmPromise = null;
-        });
-    }
-    event.waitUntil(studioWarmPromise);
+    const locales = typeof locale === 'string' && Object.hasOwn(STUDIO_LOCALES, locale)
+      ? [STUDIO_LOCALES[locale]]
+      : [];
+    // A reconnect or a second tab's locale can arrive during a failed transfer.
+    // Queue the next pass so both use the same concurrency bound and cache hits.
+    warmQueue = warmQueue
+      .then(() => warmStudioAssets({ full: !downloadOnly, locales }))
+      .catch(() => {});
+    event.waitUntil(warmQueue);
   }
 });
 
@@ -204,6 +219,12 @@ self.addEventListener('fetch', (event) => {
       return fetch(request).then((resp) => {
         if (isCacheableAssetResponse(url.pathname, resp)) {
           pendingWrite = putInCache(request.url, resp.clone());
+          // An older tab can select a catalog whose hash changed in the waiting build.
+          const waiting = self.registration.waiting;
+          if (waiting) {
+            const locale = Object.keys(STUDIO_LOCALES).find((code) => STUDIO_LOCALES[code] === url.pathname);
+            if (locale) waiting.postMessage({ type: 'QUIRE_WARM_DOWNLOAD', locale });
+          }
         }
         return resp;
       });
@@ -233,6 +254,12 @@ self.addEventListener('fetch', (event) => {
           url.pathname.startsWith('/studio/') ||
           url.pathname === '/download' ||
           url.pathname.startsWith('/download/');
+        if (isAppRoute) {
+          // CacheStorage looks in creation order: prefer this build if it is complete,
+          // otherwise a fully warmed waiting build can serve this new navigation.
+          const ready = await caches.match(OFFLINE_STUDIO);
+          if (ready) return ready;
+        }
         const fallback = isAppRoute ? '/studio' : '/';
         const exact = await caches.match(url.pathname, { cacheName: CACHE_NAME });
         if (exact && !exact.redirected) return exact;
