@@ -387,6 +387,9 @@ describe('humanizeError', () => {
     expectLocalized(new QuireError('x', 'invalid_input', { reason: 'invalid_impose_option' }), (t) =>
       t('errors.imposeFailed', { cause: t('errors.imposeCauseInvalidOption') }),
     );
+    expectLocalized(new QuireError('x', 'invalid_input', { reason: 'would_empty_book' }), (t) =>
+      t('errors.wouldEmptyBook', { dialog: t('structure.explicitTitle') }),
+    );
     expectLocalized(new QuireError('x', 'invalid_input', { reason: 'signature_index_min' }), (t) =>
       t('errors.signatureIndexMin'),
     );

@@ -428,7 +428,7 @@ const WORKS: Work[] = [
     run: (s) => s.excludeBoilerplate(),
   },
   {
-    name: 'excluding the only chapter of a book',
+    name: 'removing a book through explicit splits',
     covers: refreshCovers,
     before: async (store, queue) => {
       void store.getState().setPhysicalSplits([
@@ -438,7 +438,10 @@ const WORKS: Work[] = [
       ]);
       await queue.drain();
     },
-    run: (s) => s.setNodeExcluded(4, true),
+    run: (s) => s.setPhysicalSplits([
+      { title: 'Book 1', node_ids: [1, 2, 3] },
+      { title: 'Book 3', node_ids: [5] },
+    ]),
   },
   {
     name: 'undoing a book split',
@@ -949,8 +952,25 @@ describe('a book picked while the books are being renumbered', () => {
     handle.dispose();
   });
 
+  it('leaves the entire partition intact if bulk exclusion would discard one book', async () => {
+    const { handle, store, queue } = await openFixtureBook(split);
+    const s = () => store.getState();
+    const preparing = s().splitVolumeAtNode(3);
+    await queue.drain();
+    await preparing;
+    const before = s().structure;
+    const calls = queue.calls.length;
+    const excluding = s().excludeBoilerplate();
+    await queue.drain();
+    await excluding;
+    expect(s().structure).toBe(before);
+    expect(s().lastToast).toContain('Split into Books');
+    expect(queue.calls.slice(calls).some((c) => c.name === 'setPhysicalSplits')).toBe(false);
+    handle.dispose();
+  });
+
   it('drops the pick when no chapter of the picked book is left in a book', async () => {
-    const work = WORKS.find((w) => w.name === 'excluding the only chapter of a book')!;
+    const work = WORKS.find((w) => w.name === 'removing a book through explicit splits')!;
     const { handle, store, queue } = await openFixtureBook(work);
     const s = () => store.getState();
     const done = work.run(s());

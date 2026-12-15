@@ -234,28 +234,26 @@ export function createStructureSlice(
       const bp = new Set(cur.boilerplate_candidates.map((b) => b.node_id));
       // Work from each volume's complete node_ids, never the (possibly truncated) tree, so chapters
       // beyond the tree window, manual exclusions and volume titles all survive.
-      const activeIdx = cur.volumes.findIndex((v) => v.volume_id === state.activeVolumeId);
       let removed = 0;
-      const kept: Array<{ spec: PhysicalSplitSpec; fromIdx: number }> = [];
-      cur.volumes.forEach((v, idx) => {
+      const specs = cur.volumes.map((v) => {
         const ids = v.node_ids ?? [];
         const keep = ids.filter((id) => !bp.has(id));
         removed += ids.length - keep.length;
-        if (keep.length > 0) kept.push({ spec: volumeSpec(v, keep), fromIdx: idx });
+        return volumeSpec(v, keep);
       });
       if (removed === 0) return;
-      if (kept.length === 0) {
-        h.pushToast('warn', deps.i18n.t('toast.cannotExcludeAll'));
+      // Omitting an emptied book from the split request would discard
+      // that book's own pages and print settings without asking.
+      if (specs.some((s) => s.node_ids.length === 0)) {
+        h.pushToast('warn', deps.i18n.t('errors.wouldEmptyBook', { dialog: deps.i18n.t('structure.explicitTitle') }));
         return;
       }
       await h.whileBooksChange(() => h.runAction(
         async (client) => {
           const gen = get().projectGen;
-          const vols = await client.setPhysicalSplits(kept.map((k) => k.spec));
+          const vols = await client.setPhysicalSplits(specs);
           if (gen !== get().projectGen) return;
-          const keptActive = kept.findIndex((k) => k.fromIdx >= activeIdx);
-          const nextVol = (keptActive >= 0 ? keptActive : kept.length - 1) + 1;
-          const refreshed = await internals.refreshStructureAndSettings(nextVol);
+          const refreshed = await internals.refreshStructureAndSettings();
           if (!refreshed) return;
           await internals.invalidateCompiled(true);
           reportPartition(vols, deps.i18n.tp('toast.excludedBoilerplate', removed));
