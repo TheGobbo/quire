@@ -71,6 +71,7 @@ describe('inspectorWarnings', () => {
       openAssets?: boolean;
     }> = [
       { code: 'trim_marks_suppressed', expectedTabs: ['impose', 'impose'], openImposeOptions: true },
+      { code: 'mixed_size_marks_suppressed', expectedTabs: ['impose', 'impose'], openImposeOptions: true },
       { code: 'sewing_tape_ignored', expectedTabs: ['impose'], openImposeOptions: true },
       { code: 'page_sides_swapped', expectedTabs: ['impose'], openImposeOptions: true },
       { code: 'creep_limited', expectedTabs: ['impose'], openImposeOptions: true },

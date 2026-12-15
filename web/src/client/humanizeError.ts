@@ -413,6 +413,9 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
   switch (detail.kind) {
     case 'trim_marks_suppressed':
       return t('warn.trimMarksOmitted');
+    case 'mixed_size_marks_suppressed':
+      if (detail.spine && detail.trim) return t('warn.cutGuidesOmitted');
+      return detail.spine ? t('warn.cutSpineOmitted') : t('warn.cutTrimOmitted');
     case 'back_page_clipped': {
       const axis = [detail.horizontal && 'ΔX', detail.vertical && 'ΔY'].filter(Boolean).join(' / ');
       return t(detail.hidden_signatures.length ? 'warn.backPageHidden' : 'warn.backPageClipped', { axis });

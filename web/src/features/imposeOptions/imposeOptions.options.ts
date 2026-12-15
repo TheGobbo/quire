@@ -53,6 +53,7 @@ type FormatNumber = I18nContextValue['formatNumber'];
 export interface ImposeOptionsBuilderContext {
   bounds: ContractBounds['imposition'];
   summary: ImpositionSummary | null;
+  unsafeCut?: { trim: boolean; spine: boolean; reason: string };
   minimumSheets: number;
   previewFresh: boolean;
   uprightSource: boolean;
@@ -147,6 +148,7 @@ export function buildImposeOptionsSections(
   });
 
   const trimWhyFor = (v: ImposeOptionsFormValues): string | null => {
+    if (v.trim_marks && ctx.unsafeCut?.trim) return ctx.unsafeCut.reason;
     if (!(v.trim_marks && summary?.trim_suppressed)) return null;
     return t('impose.trimSuppressed', {
       gap: formatNumber(summary.trim_clearance_mm, 1, 1),
@@ -154,8 +156,11 @@ export function buildImposeOptionsSections(
     });
   };
 
-  const spineSuppressedFor = (v: ImposeOptionsFormValues): boolean =>
-    Boolean(v.spine_bounds_marks && summary?.spine_bounds_suppressed);
+  const spineWhyFor = (v: ImposeOptionsFormValues): string | null => {
+    if (!v.spine_bounds_marks) return null;
+    if (ctx.unsafeCut?.spine) return ctx.unsafeCut.reason;
+    return summary?.spine_bounds_suppressed ? t('impose.spineBoundsSuppressed') : null;
+  };
 
   const gatheringLabels = {
     custom: 'impose.gatheringModeCustom',
@@ -660,22 +665,23 @@ export function buildImposeOptionsSections(
       {
         id: 'spine_bounds_marks',
         label: t('impose.spineBoundsLabel'),
-        title: (v) =>
-          spineSuppressedFor(v) ? t('impose.spineBoundsSuppressed') : t('impose.spineBoundsHint'),
+        title: (v) => spineWhyFor(v) ?? t('impose.spineBoundsHint'),
         control: 'switch',
         part: 'spineTicks',
         partTarget: true,
         view: stayOnSignaturesOrSheet,
         testId: 'switch-spine-bounds',
-        note: (v) =>
-          spineSuppressedFor(v)
+        note: (v) => {
+          const why = spineWhyFor(v);
+          return why
             ? {
                 text: t('impose.spineBoundsSuppressedShort'),
-                tip: t('impose.spineBoundsSuppressed'),
+                tip: why,
                 tone: 'warn',
                 testId: 'spine-ticks-suppressed-note',
               }
-            : null,
+            : null;
+        },
       },
       {
         id: 'mark_tone',

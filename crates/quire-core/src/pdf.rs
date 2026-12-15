@@ -676,6 +676,8 @@ pub struct LoadedPdf {
     pub(crate) doc: Document,
     pub(crate) all_source_page_ids: Vec<ObjectId>,
     pub(crate) dominant_page_size_pt: Option<(f64, f64)>,
+    /// Only mixed-size sources need a table to check the common cut lines.
+    pub(crate) page_sizes_mm: Vec<(f64, f64)>,
     /// Inner and outer margins, known only for books typeset in this session.
     pub(crate) facing_margins_mm: Option<(f64, f64)>,
     pub(crate) dangling_content_pages: HashSet<usize>,
@@ -719,17 +721,30 @@ pub fn load_pdf_for_imposition(source_pdf: &[u8]) -> Result<LoadedPdf, ImposeErr
         initial_page_ids
     };
     let sanitized_object_ids: HashSet<ObjectId> = doc.objects.keys().copied().collect();
-    let dominant_page_size_pt = dominant_page_size_pt(
-        all_source_page_ids
-            .iter()
-            .filter_map(|&pid| effective_page_size_pt(&doc, pid).ok()),
-    );
+    let sizes: Vec<_> = all_source_page_ids
+        .iter()
+        .map(|&pid| effective_page_size_pt(&doc, pid).ok())
+        .collect();
+    let dominant_page_size_pt = dominant_page_size_pt(sizes.iter().flatten().copied());
+    let page_sizes_mm = match dominant_page_size_pt {
+        Some(reference) if sizes.iter().flatten().any(|size| *size != reference) => sizes
+            .into_iter()
+            .map(|size| {
+                // A damaged page still fails conversion if requested. Keep
+                // its slot here so later page numbers never shift.
+                let (w, h) = size.unwrap_or(reference);
+                (w / MM_TO_PT, h / MM_TO_PT)
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
     let tail_damage = check_pdf_tail_damage(source_pdf);
 
     Ok(LoadedPdf {
         doc,
         all_source_page_ids,
         dominant_page_size_pt,
+        page_sizes_mm,
         facing_margins_mm: None,
         dangling_content_pages,
         sanitized_object_ids,

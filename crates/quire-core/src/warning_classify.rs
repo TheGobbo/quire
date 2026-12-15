@@ -10,6 +10,7 @@ use crate::model::{ImpositionFormat, SourceFormat};
 #[serde(rename_all = "snake_case")]
 pub enum WarningCode {
     TrimMarksSuppressed,
+    MixedSizeMarksSuppressed,
     SpineBoundsSuppressed,
     BackMarksClipped,
     SewingTapeIgnored,
@@ -105,6 +106,10 @@ pub enum ImportSplitRule {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum WarningDetail {
     TrimMarksSuppressed,
+    MixedSizeMarksSuppressed {
+        trim: bool,
+        spine: bool,
+    },
     SpineBoundsSuppressed {
         head: bool,
         tail: bool,
@@ -646,6 +651,7 @@ impl WarningDetail {
             | Self::PreformattedWithoutMonospaceFont
             | Self::DrawnSmallCaps { .. } => true,
             Self::TrimMarksSuppressed
+            | Self::MixedSizeMarksSuppressed { .. }
             | Self::SpineBoundsSuppressed { .. }
             | Self::BackPageClipped { .. }
             | Self::CreepClipsPage { .. }
@@ -898,6 +904,24 @@ impl StructuredWarning {
 
     pub fn general(message: String) -> Self {
         Self::new(WarningCode::General, message, None)
+    }
+
+    pub(crate) fn mixed_size_marks_suppressed(page: usize, trim: bool, spine: bool) -> Self {
+        let marks = if trim && spine {
+            "Trim marks and spine ticks"
+        } else if trim {
+            "Trim marks"
+        } else {
+            "Spine ticks"
+        };
+        Self::new(
+            WarningCode::MixedSizeMarksSuppressed,
+            format!(
+                "{marks} omitted. Page {page} extends beyond the book's reference trim. Check the cut on a proof before trimming the stack."
+            ),
+            Some(WarningDetail::MixedSizeMarksSuppressed { trim, spine }),
+        )
+        .on_page(Some(page))
     }
 
     pub(crate) fn spine_bounds_suppressed(head: bool, tail: bool) -> Self {
@@ -2967,6 +2991,7 @@ mod tests {
             ("system_font_not_embedded", false),
             ("text_page_direction_mismatch", false),
             ("trim_marks_suppressed", false),
+            ("mixed_size_marks_suppressed", false),
             ("spine_bounds_suppressed", false),
             ("back_page_clipped", false),
             ("creep_clips_page", false),
@@ -3411,6 +3436,7 @@ mod tests {
             "system_font_not_embedded",
             "text_page_direction_mismatch",
             "trim_marks_suppressed",
+            "mixed_size_marks_suppressed",
             "spine_bounds_suppressed",
             "back_page_clipped",
             "creep_clips_page",

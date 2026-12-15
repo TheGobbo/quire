@@ -555,6 +555,38 @@ test('sheet and light table follow selected PDF page sizes, numbers and turns, l
   await expect.poll(() => turnsOf(back)).toEqual([90]);
 });
 
+test('trim guides protect the reverse side of the stack and return after excluding the large page', async ({ page }) => {
+  const id = (name: string) => page.getByTestId(name);
+  await openStudio(page, { width: 1366, height: 768 });
+  const pdf = buildSamplePdf({
+    pages: 6, widthMm: 76, heightMm: 127, title: 'Cut lines', pageSizesMm: { 6: [127, 190] },
+  });
+  await importPdfFromWelcome(page, 'cuts.pdf', pdf, 'Cut lines');
+  await expect(id('imposed-sheet-stage')).toBeVisible();
+  await id('ribbon-impose-options').click();
+  await openOptionsSection(page, 'duplex', 'impose-options-dialog');
+  await pickOption(page, 'select-duplex-mode', 'Fronts only');
+  await openOptionsSection(page, 'signatures', 'impose-options-dialog');
+  await setField(page, 'input-page-range', '1,6');
+  const inspect = async () => {
+    await openOptionsSection(page, 'marks', 'impose-options-dialog');
+    await id('impose-preview-sheet').click();
+  };
+  await inspect();
+  await id('switch-trim-marks-dialog').click();
+  await id('switch-spine-bounds').click();
+  await expect(id('impose-options-warnings')).toContainText(/p\. 6 · Trim marks and spine ticks omitted/);
+  await expect(id('trim-marks-suppressed-note')).toBeVisible();
+  await expect(id('spine-ticks-suppressed-note')).toBeVisible();
+  await expect(id('schematic-trim-marks')).toHaveCount(0);
+  await openOptionsSection(page, 'signatures', 'impose-options-dialog');
+  await setField(page, 'input-page-range', '1-4');
+  await inspect();
+  await expect(id('schematic-trim-marks').first()).toBeVisible();
+  await expect(id('trim-marks-suppressed-note')).toHaveCount(0);
+  await expect(id('spine-ticks-suppressed-note')).toHaveCount(0);
+});
+
 test('Single Booklet removes custom padding even when Uniform was on and the old plan exceeds the booklet limit', async ({ page }) => {
   const id = (name: string) => page.getByTestId(name);
   await openStudio(page);

@@ -56,6 +56,7 @@ const previewWarningCodes = new Set<WarningCode>([
   'pages_scaled_down',
   'sheet_orientation_mismatch',
   'trim_marks_suppressed',
+  'mixed_size_marks_suppressed',
   'spine_bounds_suppressed',
   'back_marks_clipped',
   'collation_marks_dense',
@@ -515,9 +516,13 @@ export function ImposeOptionsDialog() {
     },
   };
 
+  const cut = planWarnings.find((w) => w.detail?.kind === 'mixed_size_marks_suppressed');
   const sections = buildImposeOptionsSections({
     bounds: effectiveBounds,
     summary,
+    unsafeCut: cut?.detail?.kind === 'mixed_size_marks_suppressed'
+      ? { ...cut.detail, reason: formatStructuredWarningAtPage(cut, i18n) }
+      : undefined,
     minimumSheets,
     previewFresh: livePreview.fresh,
     uprightSource,

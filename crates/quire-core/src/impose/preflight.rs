@@ -8,9 +8,12 @@ use super::placement::{PlacedPage, PlacementGrid};
 use super::{CreepMode, PagePositioning, ScalingMode, SignaturePlan};
 use crate::diagnostics::{StructuredWarning, WarningDetail};
 use crate::model::{LayoutSpec, MAX_CREEP_MM, PdfSourceInfo};
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
-use super::geometry::{PrintMarkVisibility, back_mark_overhang};
+use super::geometry::{
+    PAGE_SIZE_TOLERANCE_PT, PrintMarkVisibility, back_mark_overhang, placed_row_vertical_span,
+};
 use super::{ImpositionSpec, SewingLayout, SewingMarksMode};
 
 /// A page with a text warning may be repeated, omitted by a page range or
@@ -193,32 +196,117 @@ pub(crate) fn book_print_preflight(
         spec,
         plan,
     ));
-    let (summary, placement) = print_preflight(spec, caliper, plan, source, selection.as_deref());
+    let (summary, placement, _) =
+        print_preflight(spec, caliper, plan, source, selection.as_deref());
     warnings.extend(placement);
     (summary, warnings)
 }
 
-/// Use the same occupied slots as the writer. Ignore blank leaves and
-/// unprinted faces, and map the selected logical index back to the source.
-pub(super) fn print_preflight(
-    spec: &ImpositionSpec,
+/// All sheets share the book's trim. A cut marked on one sheet can
+/// remove artwork on another, even when reprinting a single signature.
+pub(super) struct PrintGuides<'a> {
+    pub spec: Cow<'a, ImpositionSpec>,
+    pub warning: Option<StructuredWarning>,
+}
+
+#[derive(Default)]
+struct CutConflicts {
+    trim_page: Option<usize>,
+    spine_page: Option<usize>,
+}
+
+impl CutConflicts {
+    fn check(
+        &mut self,
+        grid: &PlacementGrid<'_>,
+        reference: &PrintMarkVisibility,
+        height: f64,
+        cell: &super::SheetCell,
+        placed: &PlacedPage,
+        page: usize,
+    ) {
+        if placed.w <= EDGE_EPSILON || placed.h <= EDGE_EPSILON {
+            return;
+        }
+        // Registration moves a back's marks and page together. Check them
+        // in their common upright frame, after clipping creep to the cell.
+        let inset = if cell.col.is_multiple_of(2) {
+            placed.x - placed.clip_x
+        } else {
+            placed.clip_x + grid.cell_w - placed.x - placed.w
+        };
+        let (bottom, top) = placed_row_vertical_span(grid.spec, cell.row, height);
+        // Converting exact half-point differences to millimetres can
+        // round either way. Resolve ties at the PDF writer's precision.
+        let tolerance = PAGE_SIZE_TOLERANCE_PT / super::MM_TO_PT + EDGE_EPSILON;
+        let past_end = placed.y < bottom - tolerance || placed.y + placed.h > top + tolerance;
+        if past_end || inset < reference.left_x - tolerance {
+            self.trim_page.get_or_insert(page);
+        }
+        if past_end {
+            self.spine_page.get_or_insert(page);
+        }
+    }
+
+    fn apply<'a>(
+        self,
+        spec: &'a ImpositionSpec,
+        visibility: &PrintMarkVisibility,
+    ) -> PrintGuides<'a> {
+        let trim = spec.trim_marks && !visibility.trim_suppressed && self.trim_page.is_some();
+        let hide_spine = spec.spine_bounds_marks
+            && !(visibility.spine_head_suppressed && visibility.spine_tail_suppressed)
+            && self.spine_page.is_some();
+        // A light table can show the opposite pass. Keep its guides in
+        // sync, but report only omissions from the requested print pass.
+        let mut effective = Cow::Borrowed(spec);
+        if trim || hide_spine {
+            let marks = effective.to_mut();
+            marks.trim_marks &= !trim;
+            marks.spine_bounds_marks &= !hide_spine;
+        }
+        let spine = hide_spine && spec.duplex_mode.prints_side(false);
+        let page = if spine {
+            self.spine_page
+        } else {
+            self.trim_page.filter(|_| trim)
+        };
+        let warning =
+            page.map(|page| StructuredWarning::mixed_size_marks_suppressed(page, trim, spine));
+        PrintGuides {
+            spec: effective,
+            warning,
+        }
+    }
+}
+
+/// The PDF writer checks the cut once per job. The preview and settings
+/// also collect placement warnings during the same traversal.
+pub(super) fn print_guides<'a>(
+    spec: &'a ImpositionSpec,
     caliper: f64,
     plan: &SignaturePlan,
     source: PageSource<'_>,
     selection: Option<&[usize]>,
-) -> (ImpositionSummary, Vec<StructuredWarning>) {
-    let max_sheets = plan.sheets_per_sig.iter().copied().max().unwrap_or(1);
-    let grid = PlacementGrid::new(spec, caliper, max_sheets);
-    let mut checks = PlacementChecks::default();
-    let mut warnings = Vec::new();
-    if source.nominal.is_some() || source.margins.is_some() {
+    mut checks: Option<&mut PlacementChecks>,
+) -> PrintGuides<'a> {
+    let (w, h) = SourceFit::new(spec, source.nominal, source.upright).placed_mm();
+    let reference = PrintMarkVisibility::for_placed_page(spec, w, h);
+    let check_trim = !source.sizes.is_empty() && (spec.trim_marks || spec.spine_bounds_marks);
+    let mut conflicts = CutConflicts::default();
+    if check_trim || (checks.is_some() && (source.nominal.is_some() || source.margins.is_some())) {
+        let max_sheets = plan.sheets_per_sig.iter().copied().max().unwrap_or(1);
+        let grid = PlacementGrid::new(spec, caliper, max_sheets);
         let uniform = source.sizes.is_empty()
             && spec.back_offset_x_mm == 0.0
             && spec.back_offset_y_mm == 0.0
             && effective_creep_mm(spec, caliper, max_sheets) == 0.0
             && (selection.is_none() || source.margins.is_none());
         'sides: for side in planned_sides(plan, spec.format, spec.page_direction, None) {
-            if !spec.duplex_mode.prints_side(side.is_back) {
+            // Fronts and backs can be printed in separate passes. The cut
+            // always goes through both, even when the other pass is blank.
+            let printed = spec.duplex_mode.prints_side(side.is_back);
+            if !printed && !check_trim {
                 continue;
             }
             for cell in &side.cells {
@@ -229,13 +317,36 @@ pub(super) fn print_preflight(
                     .unwrap_or(index);
                 let size = source.sizes.get(src).copied().or(source.nominal);
                 let placed = grid.place(cell, side.sheet_in_sig, size, source.upright);
-                checks.observe(spec, &side, index, src, &placed, source.margins);
+                if printed && let Some(checks) = checks.as_deref_mut() {
+                    checks.observe(spec, &side, index, src, &placed, source.margins);
+                }
+                if check_trim {
+                    conflicts.check(&grid, &reference, h, cell, &placed, src + 1);
+                }
                 if uniform {
                     break 'sides;
                 }
             }
         }
     }
+    conflicts.apply(spec, &reference)
+}
+
+pub(super) fn print_preflight<'a>(
+    spec: &'a ImpositionSpec,
+    caliper: f64,
+    plan: &SignaturePlan,
+    source: PageSource<'_>,
+    selection: Option<&[usize]>,
+) -> (
+    ImpositionSummary,
+    Vec<StructuredWarning>,
+    Cow<'a, ImpositionSpec>,
+) {
+    let max_sheets = plan.sheets_per_sig.iter().copied().max().unwrap_or(1);
+    let mut checks = PlacementChecks::default();
+    let guides = print_guides(spec, caliper, plan, source, selection, Some(&mut checks));
+    let mut warnings = Vec::new();
     let mut summary =
         compute_imposition_summary(spec, source.nominal, source.upright, caliper, max_sheets);
     if plan.logical_pages == 0 {
@@ -253,8 +364,9 @@ pub(super) fn print_preflight(
                 .and_then(|(page, turned)| page.fit.turn_suggestion(spec, turned));
         }
     }
+    warnings.extend(guides.warning);
     warnings.extend(mark_warnings(
-        spec,
+        &guides.spec,
         source.nominal,
         source.upright,
         plan.sheets_per_sig.len(),
@@ -264,7 +376,7 @@ pub(super) fn print_preflight(
         warnings.extend(checks.scaling_warning(spec, false));
     }
     warnings.extend(creep_limit_warning(spec, caliper, max_sheets));
-    (summary, warnings)
+    (summary, warnings, guides.spec)
 }
 
 pub(super) fn creep_limit_warning(
