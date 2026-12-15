@@ -112,6 +112,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
     setImagesModalOpen,
     setPageDesignTarget,
     setAssetsOpen,
+    setSignaturesDialogOpen,
     setBookOptionsOpen,
     showImageInView,
     setRibbonTab,
@@ -156,6 +157,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
     setImagesModalOpen: s.setImagesModalOpen,
     setPageDesignTarget: s.setPageDesignTarget,
     setAssetsOpen: s.setAssetsOpen,
+    setSignaturesDialogOpen: s.setSignaturesDialogOpen,
     setBookOptionsOpen: s.setBookOptionsOpen,
     showImageInView: s.showImageInView,
     setRibbonTab: s.setRibbonTab,
@@ -1018,11 +1020,12 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
                             variant="secondary"
                             size="xs"
                             onClick={() => {
-                              if (act.openImposeOptions) {
+                              if (act.dialog === 'imposeOptions') {
                                 showImposeControl(act.selector, act.beaconLabel);
-                              } else if (act.openAssets) {
+                              } else if (act.dialog) {
                                 setRibbonTab(act.tab);
-                                setAssetsOpen(true);
+                                if (act.dialog === 'signatures') setSignaturesDialogOpen(true);
+                                else setAssetsOpen(true);
                                 pulseSpotlight(act.selector, act.beaconLabel);
                               } else {
                                 showRibbonControl(act.tab, act.selector, act.beaconLabel);

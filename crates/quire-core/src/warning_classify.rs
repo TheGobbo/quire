@@ -27,6 +27,8 @@ pub enum WarningCode {
     PageRangeApplied,
     PageRangeInvalid,
     CustomSignaturesMismatch,
+    UniformSignaturePadding,
+    EmptySignaturePass,
     SheetOrientationMismatch,
     SpineThick,
     CollationMarksDense,
@@ -269,6 +271,14 @@ pub enum WarningDetail {
         extra_sheets: usize,
         extra_blank_pages: usize,
         needed_sheets: usize,
+    },
+    UniformSignaturePadding {
+        extra_sheets: usize,
+        extra_blank_pages: usize,
+    },
+    EmptySignaturePass {
+        signature: usize,
+        backs_only: bool,
     },
     SheetOrientationMismatch {
         format: ImpositionFormat,
@@ -687,6 +697,8 @@ impl WarningDetail {
             | Self::PageRangeInvalid { .. }
             | Self::CustomSignaturesShort { .. }
             | Self::CustomSignaturesExtra { .. }
+            | Self::UniformSignaturePadding { .. }
+            | Self::EmptySignaturePass { .. }
             | Self::SheetOrientationMismatch { .. }
             | Self::SpineThick { .. }
             | Self::CollationMarksDense { .. }
@@ -2225,6 +2237,38 @@ impl StructuredWarning {
         )
     }
 
+    pub(crate) fn uniform_signature_padding(extra_sheets: usize, extra_blank_pages: usize) -> Self {
+        Self::new(
+            WarningCode::UniformSignaturePadding,
+            format!(
+                "Uniform signatures add {extra_sheets} extra sheet(s) to the book ({extra_blank_pages} blank pages)."
+            ),
+            Some(WarningDetail::UniformSignaturePadding {
+                extra_sheets,
+                extra_blank_pages,
+            }),
+        )
+    }
+
+    pub(crate) fn empty_signature_pass(signature: usize, backs_only: bool, page: usize) -> Self {
+        let pass = if backs_only {
+            "Backs only"
+        } else {
+            "Fronts only"
+        };
+        Self::new(
+            WarningCode::EmptySignaturePass,
+            format!(
+                "{pass} prints no source pages for signature {signature}. Keep blank sides for alignment."
+            ),
+            Some(WarningDetail::EmptySignaturePass {
+                signature,
+                backs_only,
+            }),
+        )
+        .on_page(Some(page))
+    }
+
     pub(crate) fn sheet_orientation_mismatch(
         format: ImpositionFormat,
         sheet_w_mm: f64,
@@ -2877,6 +2921,8 @@ mod tests {
             ("creep_excessive", false),
             ("custom_signatures_extra", false),
             ("custom_signatures_short", false),
+            ("empty_signature_pass", false),
+            ("uniform_signature_padding", false),
             ("docx_bidi_overrides_flattened", false),
             ("docx_comments_omitted", false),
             ("docx_complex_tables_simplified", false),
@@ -3088,7 +3134,8 @@ mod tests {
             ..Default::default()
         };
         let plan = crate::impose::plan_signatures_for_document(20, &dup_spec);
-        let dup_warns = imposition_plan_structured_warnings(20, &dup_spec, &plan);
+        let selection = crate::impose::parse_page_range("1-4, 3-6", 20).unwrap();
+        let dup_warns = imposition_plan_structured_warnings(20, &dup_spec, &plan, Some(&selection));
         assert_eq!(dup_warns[0].code, WarningCode::PageRangeApplied);
         assert_eq!(
             dup_warns[0].detail,
@@ -3390,6 +3437,8 @@ mod tests {
             "creep_excessive",
             "custom_signatures_extra",
             "custom_signatures_short",
+            "empty_signature_pass",
+            "uniform_signature_padding",
             "drawn_small_caps",
             "drop_cap_cursive_skipped",
             "drop_cap_font_fallback",

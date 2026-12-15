@@ -616,6 +616,58 @@ test('Single Booklet removes custom padding even when Uniform was on and the old
   await expect(id('sig-dialog-row-2')).toHaveCount(0);
 });
 
+test('a uniform schedule shows its extra paper and leads straight back to the switch', async ({ page }) => {
+  const id = (name: string) => page.getByTestId(name);
+  await openStudio(page);
+  const pdf = buildSamplePdf({ pages: 17, widthMm: 128, heightMm: 190, title: 'Paper Cost' });
+  await importPdfFromWelcome(page, 'cost.pdf', pdf, 'Paper Cost');
+  await expect(id('imposed-sheet-stage')).toBeVisible();
+  await id('status-open-signatures-map').click();
+  await id('sig-dialog-uniform-sigs').click();
+  await expect(id('sig-dialog-uniform-sigs')).toBeChecked();
+  await id('signatures-dialog').getByRole('button', { name: 'Close' }).click();
+  await id('ribbon-impose-download').click();
+  await expect(id('export-preflight-dialog')).toContainText('3 extra sheets to the book (12 blank pages)');
+  await id('preflight-inspect').click();
+  await id('craft-inspector-body').getByRole('button', { name: 'Uniform signatures' }).click();
+  await expect(id('sig-dialog-uniform-sigs')).toBeInViewport({ ratio: 1 });
+  await id('sig-dialog-uniform-sigs').click();
+  await id('signatures-dialog').getByRole('button', { name: 'Close' }).click();
+  await expect.poll(() => page.evaluate(() => window.__quireAgent.getCraftTelemetry()))
+    .toMatchObject({ sheets: 5, blanks: 3 });
+  await expect(id('status-warnings')).toHaveCount(0);
+});
+
+test('a blank print pass warns only on the affected reprint and locates its source page', async ({ page }) => {
+  const id = (name: string) => page.getByTestId(name);
+  await openStudio(page);
+  const pdf = buildSamplePdf({ pages: 9, widthMm: 128, heightMm: 190, title: 'Paired Pass' });
+  await importPdfFromWelcome(page, 'paired.pdf', pdf, 'Paired Pass');
+  await expect(id('imposed-sheet-stage')).toBeVisible();
+  await id('ribbon-impose-options').click();
+  await openOptionsSection(page, 'signatures', 'impose-options-dialog');
+  await setField(page, 'input-custom-signatures', '2, 1');
+  await openOptionsSection(page, 'duplex', 'impose-options-dialog');
+  await pickOption(page, 'select-duplex-mode', 'Backs only');
+  const message = 'Backs only prints no source pages for signature 2';
+  await expect(id('impose-options-warnings')).toContainText(message);
+  await openOptionsSection(page, 'signatures', 'impose-options-dialog');
+  await id('impose-options-open-signatures-map').click();
+  const [first] = await Promise.all([page.waitForEvent('download'), id('sig-dialog-download-1').click()]);
+  expectValidPdfBuffer(await readDownloadBuffer(first));
+  await id('sig-dialog-download-2').click();
+  await expect(id('export-preflight-dialog')).toContainText(message);
+  await id('preflight-inspect').click();
+  const inspector = id('craft-inspector-body');
+  await expect(inspector.getByTestId('inspector-warning-page')).toContainText('9');
+  await inspector.getByRole('button', { name: 'Printer mode' }).click();
+  await expect(id('select-duplex-mode')).toBeInViewport({ ratio: 1 });
+  await pickOption(page, 'select-duplex-mode', 'Fronts only');
+  await expect(id('impose-options-warnings')).toHaveCount(0);
+  await id('impose-options-close').click();
+  await expect(id('status-warnings')).toHaveCount(0);
+});
+
 test('blank-only signatures have a Sheets target but no source spread', async ({ page }) => {
   const id = (name: string) => page.getByTestId(name);
   await openStudio(page);

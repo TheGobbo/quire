@@ -111,6 +111,8 @@ fn is_imposition_dependent_warning(code: WarningCode) -> bool {
         WarningCode::PageRangeApplied
             | WarningCode::PageRangeInvalid
             | WarningCode::CustomSignaturesMismatch
+            | WarningCode::UniformSignaturePadding
+            | WarningCode::EmptySignaturePass
             | WarningCode::SheetOrientationMismatch
             | WarningCode::PagesScaledDown
             | WarningCode::SpineThick

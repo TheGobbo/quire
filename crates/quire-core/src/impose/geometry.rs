@@ -11,7 +11,7 @@ use crate::model::{
 use super::fold::{
     bifolium_creeps, bifolium_index, build_side_cells_from_layout, creep_step, primary_spine_fold_x,
 };
-use super::plan::{parse_page_range, plan_signatures_for_document};
+use super::plan::{imposition_plan_structured_warnings, plan_signatures_for_spec};
 use super::{MM_TO_PT, PageSource, SewingLayout};
 
 // PDF generators round nominally equal boxes differently. Use the same
@@ -1114,15 +1114,23 @@ fn preview_with_source(
     let caliper = query.caliper_mm.unwrap_or(DEFAULT_PAPER_CALIPER_MM);
 
     let raw_pages = query.logical_pages;
-    let selected_pages = match (spec.page_range.as_deref(), raw_pages) {
-        (Some(raw), Some(total)) if !raw.trim().is_empty() && total > 0 => {
-            parse_page_range(raw, total).ok()
-        }
-        _ => None,
-    };
+    let mut structured_warnings = Vec::new();
+    let selected_pages = raw_pages.filter(|&total| total > 0).and_then(|total| {
+        super::preflight::preflight_selection(spec, total, &mut structured_warnings)
+    });
 
     let plan = match raw_pages {
-        Some(total) if total > 0 => plan_signatures_for_document(total, spec),
+        Some(total) if total > 0 => {
+            let plan =
+                plan_signatures_for_spec(selected_pages.as_ref().map_or(total, Vec::len), spec);
+            structured_warnings.extend(imposition_plan_structured_warnings(
+                total,
+                spec,
+                &plan,
+                selected_pages.as_deref(),
+            ));
+            plan
+        }
         _ => {
             let fallback_sheets = spec.sheets_per_signature.clamp(1, MAX_SHEETS_PER_SIGNATURE);
             let pps = spec.format.pages_per_sheet();
@@ -1183,8 +1191,9 @@ fn preview_with_source(
         .filter(|&p| p > 0)
         .map(|_| &resolve_source_page as _);
 
-    let (summary, structured_warnings, mark_spec) =
+    let (summary, placement, mark_spec) =
         super::preflight::print_preflight(spec, caliper, &plan, source, selected_pages.as_deref());
+    structured_warnings.extend(placement);
     let side = |is_back| {
         sheet_geometry(
             &mark_spec,

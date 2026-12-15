@@ -31,8 +31,7 @@ export interface GuidedWarningAction {
   tab: RibbonTabId;
   selector: string;
   beaconLabel: string;
-  openImposeOptions?: boolean;
-  openAssets?: boolean;
+  dialog?: 'imposeOptions' | 'assets' | 'signatures';
 }
 
 export interface ParsedWarning {
@@ -58,7 +57,7 @@ export function warningActionsFor(
 ): ParsedWarning {
   const { t } = i18n;
   function imposeOption(label: string, testId: string, beaconLabel = label): GuidedWarningAction {
-    return { label, tab: 'impose', selector: `[data-testid="${testId}"]`, beaconLabel, openImposeOptions: true };
+    return { label, tab: 'impose', selector: `[data-testid="${testId}"]`, beaconLabel, dialog: 'imposeOptions' };
   }
   switch (warn.code) {
     case 'mixed_size_marks_suppressed': {
@@ -122,7 +121,7 @@ export function warningActionsFor(
             tab: 'impose',
             selector: '[data-testid="select-scaling-mode"]',
             beaconLabel: t('inspector.beaconScalingMode'),
-            openImposeOptions: true,
+            dialog: 'imposeOptions',
           },
         ],
       };
@@ -163,7 +162,7 @@ export function warningActionsFor(
             beaconLabel: t(
               warn.code === 'missing_glyphs' ? 'inspector.beaconAddFont' : 'glyphBanner.addFont',
             ),
-            openAssets: true,
+            dialog: 'assets',
           },
         ],
       };
@@ -200,6 +199,22 @@ export function warningActionsFor(
       return {
         text: formatStructuredWarning(warn, i18n),
         actions: [imposeOption(t('inspector.actImposeOptions'), 'input-page-range', t('inspector.beaconPageRange'))],
+      };
+    case 'empty_signature_pass':
+      return {
+        text: formatStructuredWarning(warn, i18n),
+        actions: [imposeOption(t('impose.duplexMode'), 'select-duplex-mode')],
+      };
+    case 'uniform_signature_padding':
+      return {
+        text: formatStructuredWarning(warn, i18n),
+        actions: [{
+          label: t('sig.uniform'),
+          tab: 'impose',
+          selector: '[data-testid="sig-dialog-uniform-sigs"]',
+          beaconLabel: t('sig.uniform'),
+          dialog: 'signatures',
+        }],
       };
     case 'custom_signatures_mismatch':
       return {
@@ -391,6 +406,8 @@ const SHEET_IMPOSITION_ONLY_WARNING_CODES: Record<WarningCode, boolean> = {
   page_range_applied: true,
   page_range_invalid: true,
   custom_signatures_mismatch: true,
+  uniform_signature_padding: true,
+  empty_signature_pass: true,
   sheet_orientation_mismatch: true,
   spine_thick: false,
   collation_marks_dense: true,
@@ -422,6 +439,9 @@ export function exportPreflightEngineWarnings(
   if (kind === 'imposed') {
     const { diagnostics, volumeSettings, imposedOutput } = sources;
     return collectCountedEngineWarnings({ diagnostics, volumeSettings, imposedOutput }, i18n).filter(({ detail }) => {
+      if (detail?.kind === 'empty_signature_pass' && delivery?.type === 'signature') {
+        return detail.signature === delivery.signatureIndex;
+      }
       if (detail?.kind === 'text_outside_trim' || detail?.kind === 'chapter_folio_overlap') {
         return includesSignature(detail.signatures, delivery);
       }

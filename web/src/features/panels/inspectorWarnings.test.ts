@@ -63,31 +63,32 @@ describe('inspectorWarnings', () => {
     expect(collectEngineWarnings({ diagnostics, imposedOutput: diagnostics }, enI18n)).toEqual([warnings[1]]);
   });
 
-  it('routes every actionable WarningCode to its target tab, selector, and modal flag', () => {
+  it('routes every actionable WarningCode to its target tab, selector, and dialog', () => {
     const cases: Array<{
       code: WarningCode;
       expectedTabs: string[];
-      openImposeOptions?: boolean;
-      openAssets?: boolean;
+      dialog?: 'imposeOptions' | 'assets' | 'signatures';
     }> = [
-      { code: 'trim_marks_suppressed', expectedTabs: ['impose', 'impose'], openImposeOptions: true },
-      { code: 'mixed_size_marks_suppressed', expectedTabs: ['impose', 'impose'], openImposeOptions: true },
-      { code: 'sewing_tape_ignored', expectedTabs: ['impose'], openImposeOptions: true },
-      { code: 'page_sides_swapped', expectedTabs: ['impose'], openImposeOptions: true },
-      { code: 'creep_limited', expectedTabs: ['impose'], openImposeOptions: true },
-      { code: 'creep_clips_page', expectedTabs: ['impose'], openImposeOptions: true },
-      { code: 'back_page_clipped', expectedTabs: ['impose', 'impose'], openImposeOptions: true },
-      { code: 'back_marks_clipped', expectedTabs: ['impose', 'impose'], openImposeOptions: true },
-      { code: 'spine_bounds_suppressed', expectedTabs: ['impose'], openImposeOptions: true },
-      { code: 'collation_marks_dense', expectedTabs: ['impose'], openImposeOptions: true },
-      { code: 'sewing_marks_suppressed', expectedTabs: ['impose'], openImposeOptions: true },
-      { code: 'pages_scaled_down', expectedTabs: ['typeset', 'impose', 'impose'], openImposeOptions: true },
+      { code: 'trim_marks_suppressed', expectedTabs: ['impose', 'impose'], dialog: 'imposeOptions' },
+      { code: 'mixed_size_marks_suppressed', expectedTabs: ['impose', 'impose'], dialog: 'imposeOptions' },
+      { code: 'sewing_tape_ignored', expectedTabs: ['impose'], dialog: 'imposeOptions' },
+      { code: 'page_sides_swapped', expectedTabs: ['impose'], dialog: 'imposeOptions' },
+      { code: 'creep_limited', expectedTabs: ['impose'], dialog: 'imposeOptions' },
+      { code: 'creep_clips_page', expectedTabs: ['impose'], dialog: 'imposeOptions' },
+      { code: 'back_page_clipped', expectedTabs: ['impose', 'impose'], dialog: 'imposeOptions' },
+      { code: 'back_marks_clipped', expectedTabs: ['impose', 'impose'], dialog: 'imposeOptions' },
+      { code: 'spine_bounds_suppressed', expectedTabs: ['impose'], dialog: 'imposeOptions' },
+      { code: 'collation_marks_dense', expectedTabs: ['impose'], dialog: 'imposeOptions' },
+      { code: 'sewing_marks_suppressed', expectedTabs: ['impose'], dialog: 'imposeOptions' },
+      { code: 'pages_scaled_down', expectedTabs: ['typeset', 'impose', 'impose'], dialog: 'imposeOptions' },
       { code: 'inner_gutter_narrow', expectedTabs: ['typeset'] },
-      { code: 'missing_glyphs', expectedTabs: ['file'], openAssets: true },
-      { code: 'creep_excessive', expectedTabs: ['impose'], openImposeOptions: true },
-      { code: 'page_range_applied', expectedTabs: ['impose'], openImposeOptions: true },
-      { code: 'page_range_invalid', expectedTabs: ['impose'], openImposeOptions: true },
-      { code: 'custom_signatures_mismatch', expectedTabs: ['impose'], openImposeOptions: true },
+      { code: 'missing_glyphs', expectedTabs: ['file'], dialog: 'assets' },
+      { code: 'creep_excessive', expectedTabs: ['impose'], dialog: 'imposeOptions' },
+      { code: 'page_range_applied', expectedTabs: ['impose'], dialog: 'imposeOptions' },
+      { code: 'page_range_invalid', expectedTabs: ['impose'], dialog: 'imposeOptions' },
+      { code: 'custom_signatures_mismatch', expectedTabs: ['impose'], dialog: 'imposeOptions' },
+      { code: 'uniform_signature_padding', expectedTabs: ['impose'], dialog: 'signatures' },
+      { code: 'empty_signature_pass', expectedTabs: ['impose'], dialog: 'imposeOptions' },
       { code: 'sheet_orientation_mismatch', expectedTabs: ['impose'] },
       { code: 'general', expectedTabs: [] },
     ];
@@ -95,12 +96,8 @@ describe('inspectorWarnings', () => {
     for (const c of cases) {
       const parsed = warningActionsFor({ code: c.code, message: `msg for ${c.code}` }, enI18n);
       expect(parsed.actions.map((a) => a.tab)).toEqual(c.expectedTabs);
-      if (c.openImposeOptions) {
-        expect(parsed.actions.some((a) => a.openImposeOptions)).toBe(true);
-      }
-      if (c.openAssets) {
-        expect(parsed.actions.some((a) => a.openAssets)).toBe(true);
-      }
+      if (c.dialog) expect(parsed.actions.map((a) => a.dialog)).toContain(c.dialog);
+      else expect(parsed.actions.every((a) => !a.dialog)).toBe(true);
     }
   });
 
@@ -115,7 +112,7 @@ describe('inspectorWarnings', () => {
     ] as const) {
       const parsed = warningActionsFor({ code: 'general', message: '', detail }, enI18n);
       expect(parsed.text).toContain(family);
-      expect(parsed.actions).toMatchObject([{ openAssets: true, selector: '[data-testid="assets-upload-font"]' }]);
+      expect(parsed.actions).toMatchObject([{ dialog: 'assets', selector: '[data-testid="assets-upload-font"]' }]);
     }
   });
 

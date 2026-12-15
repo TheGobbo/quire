@@ -43,6 +43,28 @@ fn one_gathering_uses_only_the_sheets_required_by_selected_pages_and_flyleaves()
                             )
                             .unwrap();
                             assert_eq!(preview.plan, plan);
+                            let uniform: Vec<_> = preview
+                                .structured_warnings
+                                .iter()
+                                .filter_map(|w| {
+                                    if let Some(WarningDetail::UniformSignaturePadding {
+                                        extra_sheets,
+                                        extra_blank_pages,
+                                    }) = w.detail
+                                    {
+                                        assert!(!w.is_informational());
+                                        Some((extra_sheets, extra_blank_pages))
+                                    } else {
+                                        None
+                                    }
+                                })
+                                .collect();
+                            let extra = plan.total_sheets - needed;
+                            let expected = (spec.custom_signatures.is_none()
+                                && uniform_signatures
+                                && extra > 0)
+                                .then_some((extra, extra * pps));
+                            assert_eq!(uniform, expected.as_slice());
                             if needed <= quire_core::model::MAX_SHEETS_PER_SIGNATURE {
                                 let booklet = ImpositionSpec {
                                     sheets_per_signature: needed,
@@ -57,6 +79,142 @@ fn one_gathering_uses_only_the_sheets_required_by_selected_pages_and_flyleaves()
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+#[test]
+fn empty_passes_follow_the_printed_cells_across_folds_ranges_and_blank_positions() {
+    use ImpositionFormat::{Folio, Octavo, Quarto, Sextodecimo};
+    use quire_core::impose::{BlankPlacement::*, DuplexMode::*, build_sheet_sides};
+
+    for format in [Folio, Quarto, Octavo, Sextodecimo] {
+        let pps = format.pages_per_sheet();
+        for selected in [1, 2, 3, pps - 1, pps, pps + 1, 3 * pps + 1] {
+            for placement in [AllAtBack, MoreInBack, Split, MoreInFront, AllAtFront] {
+                for mode in [FrontsOnly, BacksOnly, Duplex, ManualDuplex] {
+                    for (front, back) in [(0, 0), (1, 2), (3, 1)] {
+                        let spec = ImpositionSpec {
+                            format,
+                            duplex_mode: mode,
+                            page_range: Some(format!("3-{}", selected + 2)),
+                            blank_placement: placement,
+                            custom_signatures: Some(vec![2, 1, 1]),
+                            front_flyleaves: front,
+                            back_flyleaves: back,
+                            ..Default::default()
+                        };
+                        let preview = preview_imposition(
+                            &spec,
+                            &ImpositionPreviewQuery {
+                                logical_pages: Some(selected + 4),
+                                ..Default::default()
+                            },
+                        )
+                        .unwrap();
+                        let actual: Vec<_> = preview
+                            .structured_warnings
+                            .iter()
+                            .filter_map(|w| {
+                                let Some(WarningDetail::EmptySignaturePass {
+                                    signature,
+                                    backs_only,
+                                }) = w.detail
+                                else {
+                                    return None;
+                                };
+                                assert_eq!(backs_only, mode == BacksOnly);
+                                assert!(!w.is_informational());
+                                Some((signature, w.page.unwrap()))
+                            })
+                            .collect();
+                        let sides = build_sheet_sides(&preview.plan, format, spec.page_direction);
+                        let mut expected = Vec::new();
+                        for index in 0..preview.plan.sheets_per_sig.len() {
+                            let mut first_source = None;
+                            let mut printed = false;
+                            for side in sides.iter().filter(|s| s.sig_index == index) {
+                                for page in side.cells.iter().filter_map(|c| c.page) {
+                                    first_source =
+                                        Some((page + 3).min(first_source.unwrap_or(usize::MAX)));
+                                    printed |= match mode {
+                                        FrontsOnly => !side.is_back,
+                                        BacksOnly => side.is_back,
+                                        Duplex | ManualDuplex => true,
+                                    };
+                                }
+                            }
+                            if !printed && let Some(first) = first_source {
+                                expected.push((index + 1, first));
+                            }
+                        }
+                        assert_eq!(actual, expected, "{spec:?}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_blank_pass_keeps_its_sheet_but_warns_only_on_affected_exports() {
+    use quire_core::impose::DuplexMode;
+
+    let mut session = QuireSession::new();
+    session
+        .import_pdf(Some("pages.pdf"), synthetic_pdf(9, 128., 190.))
+        .unwrap();
+    for duplex_mode in [
+        DuplexMode::BacksOnly,
+        DuplexMode::FrontsOnly,
+        DuplexMode::Duplex,
+    ] {
+        let settings = session
+            .set_imposition(
+                1,
+                ImpositionPatch {
+                    duplex_mode: Some(duplex_mode),
+                    custom_signatures: Some(Some(vec![2, 1])),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let second = session.impose_volume_signature(1, Some(2)).unwrap();
+        assert_eq!(
+            second.output_pdf_pages,
+            if duplex_mode == DuplexMode::Duplex {
+                2
+            } else {
+                1
+            }
+        );
+        let mut reports = print_reports(&mut session);
+        let first = reports.remove(2);
+        assert!(
+            !first
+                .iter()
+                .any(|w| w.code == WarningCode::EmptySignaturePass)
+        );
+        reports.push(settings.structured_warnings);
+        reports.push(second.structured_warnings);
+        for report in reports {
+            let found: Vec<_> = report
+                .iter()
+                .filter(|w| w.code == WarningCode::EmptySignaturePass)
+                .collect();
+            if duplex_mode == DuplexMode::BacksOnly {
+                assert_eq!(found.len(), 1, "{report:?}");
+                assert_eq!(found[0].page, Some(9));
+                assert_eq!(
+                    found[0].detail,
+                    Some(WarningDetail::EmptySignaturePass {
+                        signature: 2,
+                        backs_only: true,
+                    })
+                );
+            } else {
+                assert!(found.is_empty());
             }
         }
     }

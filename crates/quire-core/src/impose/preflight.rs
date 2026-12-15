@@ -170,16 +170,14 @@ pub(crate) fn book_print_warnings(
     book_print_preflight(total_pages, spec, caliper, plan, source).1
 }
 
-pub(crate) fn book_print_preflight(
-    total_pages: usize,
+/// Keep previews usable when a saved page range outlives its book, and
+/// report why they had to fall back to showing the full book.
+pub(super) fn preflight_selection(
     spec: &ImpositionSpec,
-    caliper: f64,
-    plan: &SignaturePlan,
-    source: PageSource<'_>,
-) -> (ImpositionSummary, Vec<StructuredWarning>) {
-    let mut warnings = Vec::new();
-    let selection = spec
-        .page_range
+    total_pages: usize,
+    warnings: &mut Vec<StructuredWarning>,
+) -> Option<Vec<usize>> {
+    spec.page_range
         .as_deref()
         .filter(|r| !r.trim().is_empty())
         .and_then(
@@ -190,11 +188,23 @@ pub(crate) fn book_print_preflight(
                     None
                 }
             },
-        );
+        )
+}
+
+pub(crate) fn book_print_preflight(
+    total_pages: usize,
+    spec: &ImpositionSpec,
+    caliper: f64,
+    plan: &SignaturePlan,
+    source: PageSource<'_>,
+) -> (ImpositionSummary, Vec<StructuredWarning>) {
+    let mut warnings = Vec::new();
+    let selection = preflight_selection(spec, total_pages, &mut warnings);
     warnings.extend(super::imposition_plan_structured_warnings(
         total_pages,
         spec,
         plan,
+        selection.as_deref(),
     ));
     let (summary, placement, _) =
         print_preflight(spec, caliper, plan, source, selection.as_deref());
