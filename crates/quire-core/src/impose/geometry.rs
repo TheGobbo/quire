@@ -3,13 +3,14 @@ use serde::{Deserialize, Serialize};
 use crate::diagnostics::StructuredWarning;
 use crate::model::{
     CreepMode, DEFAULT_PAPER_CALIPER_MM, ImpositionFormat, ImpositionSpec, MAX_CREEP_MM,
-    MAX_FLYLEAVES, MAX_PREVIEW_LOGICAL_PAGES, MAX_SEWING_STATIONS, MAX_SHEETS_PER_SIGNATURE,
-    PagePositioning, ScalingMode, SewingMarksMode, SignaturePlan, SourceRotation,
-    TRIM_MIN_MARGIN_MM,
+    MAX_PREVIEW_LOGICAL_PAGES, MAX_SEWING_STATIONS, PagePositioning, ScalingMode, SewingMarksMode,
+    SignaturePlan, SourceRotation, TRIM_MIN_MARGIN_MM,
 };
 
 use super::fold::{CellPages, bifolium_creeps, bifolium_index, creep_step, primary_spine_fold_x};
-use super::plan::{imposition_plan_structured_warnings, plan_signatures_for_document};
+use super::plan::{
+    imposition_plan_structured_warnings, plan_signatures_for_document, plan_signatures_for_spec,
+};
 use super::{MM_TO_PT, PageSource, SewingLayout};
 
 // PDF generators round nominally equal boxes differently. Use the same
@@ -1213,24 +1214,20 @@ fn preview_with_source(
             ));
             plan
         }
-        _ => {
-            let fallback_sheets = spec.sheets_per_signature.clamp(1, MAX_SHEETS_PER_SIGNATURE);
-            let pps = spec.format.pages_per_sheet();
-            SignaturePlan {
-                logical_pages: 0,
-                source_page_indices: None,
-                padded_pages: fallback_sheets * pps,
-                blank_pages: fallback_sheets * pps,
-                pages_per_sheet: pps,
-                front_flyleaf_pages: spec.front_flyleaves.min(MAX_FLYLEAVES) * 2,
-                back_flyleaf_pages: spec.back_flyleaves.min(MAX_FLYLEAVES) * 2,
-                leading_blank_pages: 0,
-                trailing_blank_pages: fallback_sheets * pps,
-                minimum_sheets: 0,
-                total_sheets: fallback_sheets,
-                sheets_per_sig: vec![fallback_sheets],
-            }
-        }
+        // With no book, show the requested gathering at full depth. Reserve
+        // real flyleaves first, even when they need more than one gathering.
+        _ => plan_signatures_for_spec(
+            0,
+            &ImpositionSpec {
+                format: spec.format,
+                sheets_per_signature: spec.sheets_per_signature,
+                uniform_signatures: true,
+                front_flyleaves: spec.front_flyleaves,
+                back_flyleaves: spec.back_flyleaves,
+                blank_placement: spec.blank_placement,
+                ..Default::default()
+            },
+        ),
     };
 
     let num_sigs = plan.sheets_per_sig.len();
