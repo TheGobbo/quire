@@ -261,12 +261,79 @@ test.describe('Locale: unsupported browser language', () => {
 test.describe('Locale: Studio Settings and Command Palette', () => {
   test.use({ locale: 'en-US' });
 
+  test('command results share one selection across pointer, arrows and Tab', async ({ page }) => {
+    await openStudio(page);
+    await page.keyboard.press('Control+k');
+    const palette = page.getByTestId('command-palette');
+    const input = palette.getByRole('combobox');
+    const dismiss = palette.locator('[data-q-dialog-dismiss]');
+    const clear = page.getByTestId('command-palette-clear');
+    const options = palette.getByRole('option');
+    await expect(input).toBeFocused();
+    await options.nth(1).hover();
+    await page.mouse.down();
+    await options.first().hover();
+    await page.mouse.up();
+    await expect(input).toBeFocused();
+    await expect(options.first()).toHaveAttribute('aria-selected', 'true');
+    await page.keyboard.press('ArrowDown');
+    const selected = options.nth(1);
+    await expect(selected).toHaveAttribute('aria-selected', 'true');
+    await expect(input).toHaveAttribute('aria-activedescendant', await selected.evaluate((row) => row.id));
+    await page.keyboard.press('Tab');
+    await expect(dismiss).toBeFocused();
+    await page.keyboard.press('Shift+Tab');
+    await expect(input).toBeFocused();
+    await expect(selected).toHaveAttribute('aria-selected', 'true');
+    const fill = await selected.evaluate((row) => getComputedStyle(row).backgroundColor);
+    await expect(options.first()).not.toHaveCSS('background-color', fill);
+    for (const key of ['ArrowDown', 'ArrowUp', 'Enter']) {
+      await input.dispatchEvent('keydown', { key, isComposing: true });
+      await expect(selected).toHaveAttribute('aria-selected', 'true');
+    }
+
+    for (const query of ['a', 'unmatched-search-xyz']) {
+      await input.fill(query);
+      if (query === 'a') {
+        await expect(options.first()).toHaveAttribute('aria-selected', 'true');
+      } else {
+        await expect(options).toHaveCount(0);
+        await expect(input).not.toHaveAttribute('aria-activedescendant');
+        await page.keyboard.press('Enter');
+        await expect(input).toBeFocused();
+      }
+      await page.keyboard.press('Tab');
+      await expect(clear).toBeFocused();
+      await page.keyboard.press('Tab');
+      await expect(dismiss).toBeFocused();
+      await page.keyboard.press('Tab');
+      await expect(input).toBeFocused();
+    }
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Enter');
+    await expect(input).toBeFocused();
+    await expect(input).toHaveValue('');
+    await expect(options.first()).toHaveAttribute('aria-selected', 'true');
+  });
+
   test('changing or clearing a search reveals the command Enter will run', async ({ page }) => {
     await openStudio(page);
+    await page.clock.install();
+    await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 60_000);
     await importEpubFromWelcome(page, 'palette.epub', buildSampleEpub(), 'The Bindery Chronicles');
     await page.keyboard.press('Control+k');
     const input = page.getByTestId('command-palette-input');
-    const options = page.getByTestId('command-palette').getByRole('option');
+    const palette = page.getByTestId('command-palette');
+    const options = palette.getByRole('option');
+    await expect(input).toBeFocused();
+    await page.clock.runFor(32);
+    const notice = palette.getByTestId('toast-ok');
+    await expect(notice).toBeVisible();
+    await page.keyboard.press('Tab');
+    await expect(notice).toBeFocused();
+    await page.keyboard.press('Shift+Tab');
+    await expect(input).toBeFocused();
+    await page.clock.resume();
     for (const query of ['a', '']) {
       await options.last().scrollIntoViewIfNeeded();
       await expect(options.first()).not.toBeInViewport();
@@ -276,6 +343,16 @@ test.describe('Locale: Studio Settings and Command Palette', () => {
       await expect(options.first()).toHaveAttribute('aria-selected', 'true');
       await expect(options.first()).toBeInViewport({ ratio: 1 });
     }
+
+    const target = page.getByTestId('palette-item-margin-inner');
+    const targetId = await target.evaluate((row) => row.id);
+    await expect(target).not.toBeInViewport();
+    const steps = await options.evaluateAll((rows, id) => rows.findIndex((row) => row.id === id), targetId);
+    for (let i = 0; i < steps; i++) await page.keyboard.press('ArrowDown');
+    await expect(target).toBeInViewport({ ratio: 1 });
+    await expect(input).toHaveAttribute('aria-activedescendant', targetId);
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('input-margin-inner')).toBeFocused();
   });
 
   test('chapter spacing search focuses the visible field for each chapter start', async ({ page }) => {

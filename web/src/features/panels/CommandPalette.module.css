@@ -95,8 +95,7 @@
   cursor: pointer;
 }
 
-.paletteItemActive,
-.paletteItem:hover {
+.paletteItem[aria-selected="true"] {
   background: var(--q-bg-hover);
   border-color: var(--q-border-subtle);
 }

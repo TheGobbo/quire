@@ -1,5 +1,5 @@
 import { Search, X } from '@/ui/icons';
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useId, useMemo, useRef, useState } from 'react';
 import { hasInlineChapterGap } from '@/features/bookOptions/bookOptionsModel';
 import { resolveDefaultBookPagesTarget } from '@/features/bookPages/bookPagesModel';
 import { useImposeOptionsSpotlight, useRibbonSpotlight } from '@/features/ribbon/useRibbonSpotlight';
@@ -118,14 +118,6 @@ export function CommandPalette() {
   const listRef = useRef<HTMLDivElement | null>(null);
   const listId = useId();
   const optionId = (commandId: string) => `${listId}-${commandId}`;
-
-  useEffect(() => {
-    if (!commandPaletteOpen) return;
-    const frame = window.requestAnimationFrame(() => {
-      inputRef.current?.focus();
-    });
-    return () => window.cancelAnimationFrame(frame);
-  }, [commandPaletteOpen]);
 
   const hasBook = Boolean(structure);
   const hasPdf = structure?.source_kind === 'pdf' && Boolean(structure.pdf_source);
@@ -974,6 +966,7 @@ export function CommandPalette() {
           value={query}
           placeholder={t('palette.placeholder')}
           role="combobox"
+          data-autofocus=""
           aria-label={t('palette.placeholder')}
           aria-autocomplete="list"
           aria-expanded="true"
@@ -983,6 +976,7 @@ export function CommandPalette() {
           className={styles.paletteInput}
           onChange={(e) => changeQuery(e.target.value)}
           onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing) return;
             if (e.key === 'ArrowDown') {
               e.preventDefault();
               moveActive(1);
@@ -1011,7 +1005,14 @@ export function CommandPalette() {
         )}
       </div>
 
-      <div ref={listRef} id={listId} className={styles.paletteList} role="listbox" aria-label={t('palette.title')}>
+      <div
+        ref={listRef}
+        id={listId}
+        className={styles.paletteList}
+        role="listbox"
+        tabIndex={-1}
+        aria-label={t('palette.title')}
+      >
         {filtered.length === 0 ? (
           <div className={styles.paletteEmpty}>{t('palette.empty')}</div>
         ) : (
@@ -1021,9 +1022,11 @@ export function CommandPalette() {
               id={optionId(item.id)}
               type="button"
               role="option"
+              tabIndex={-1}
               aria-selected={idx === clampedIdx}
               data-testid={`palette-item-${item.id}`}
-              className={`${styles.paletteItem} ${idx === clampedIdx ? styles.paletteItemActive : ''}`}
+              className={styles.paletteItem}
+              onMouseDown={(event) => event.preventDefault()}
               onMouseMove={() => setActiveIdx(idx)}
               onClick={() => runItem(item)}
             >
