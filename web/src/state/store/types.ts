@@ -712,6 +712,7 @@ export interface StudioActions {
   undo: () => Promise<void>;
   redo: () => Promise<void>;
 
+  checkSplitSource: (sourceVersion: number) => Promise<void>;
   setPhysicalSplits: (
     specs: PhysicalSplitSpec[],
     opts?: { subtitlePattern?: string; expectedStateVersion?: number },

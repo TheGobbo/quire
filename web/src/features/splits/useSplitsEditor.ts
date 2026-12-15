@@ -59,9 +59,10 @@ interface SuggestArgs {
  */
 export function useSplitsEditor({ structure, initialTargetPages, onApplied }: UseSplitsEditorOptions) {
   const { t, tp, formatNumber } = useI18n();
-  const { client, projectGen, setPhysicalSplits } = useStudioShallow((s) => ({
+  const { client, projectGen, checkSplitSource, setPhysicalSplits } = useStudioShallow((s) => ({
     client: s.client,
     projectGen: s.projectGen,
+    checkSplitSource: s.checkSplitSource,
     setPhysicalSplits: s.setPhysicalSplits,
   }));
 
@@ -210,6 +211,11 @@ export function useSplitsEditor({ structure, initialTargetPages, onApplied }: Us
   const anyPending = draftDryRun.pending || suggestDryRun.pending;
   const hasDraftError = draftDryRun.error !== null;
   const previewError = draftDryRun.error ?? suggestDryRun.error;
+
+  // A chapter removed by another writer can invalidate the draft before a preview is available.
+  useEffect(() => {
+    if (previewError) void checkSplitSource(structure.state_version);
+  }, [previewError, checkSplitSource, structure.state_version]);
 
   const { volumes, impact } = useMemo(() => {
     const books: VolumeEstimate[] = hasDraftError ? [] : previewReport?.volumes ?? structure.volumes;

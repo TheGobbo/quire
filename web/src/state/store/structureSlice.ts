@@ -28,6 +28,7 @@ import type {
 
 export type StructureSliceActions = Pick<
   StudioActions,
+  | 'checkSplitSource'
   | 'setPhysicalSplits'
   | 'splitVolumeAtNode'
   | 'excludeBoilerplate'
@@ -141,6 +142,12 @@ export function createStructureSlice(
   };
 
   return {
+    checkSplitSource: async (sourceVersion) => {
+      const { client, projectGen, structure } = get();
+      if (!client || !structure || structure.state_version > sourceVersion) return;
+      await h.reconcileUnconfirmedWrite(client, projectGen, sourceVersion, undefined, { requireConfirmedChange: true });
+    },
+
     setPhysicalSplits: async (
       specs: PhysicalSplitSpec[],
       opts?: Parameters<QuireClient['setPhysicalSplits']>[1],

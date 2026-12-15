@@ -162,6 +162,57 @@ describe('structural writes', () => {
     },
   );
 
+  it.each([false, true])(
+    'recovers the partition before opening its editor and respects a newer modal (interrupted=%s)',
+    async (interrupted) => {
+      const { client, handle, store } = await openStore();
+      const state = store.getState;
+      try {
+        const before = state().structure!;
+        const inspect = vi.mocked(client.inspectStructure).mockRejectedValue(
+          new QuireError('No chapter list', 'network_error'),
+        );
+        await state().setNodeExcluded(2, true);
+        await state().openSplitEditor();
+        expect(state().activeModal).toBeNull();
+
+        inspect.mockResolvedValue({
+          ...before, state_version: 1, undo_depth: 1, volumes: [{ ...before.volumes[0], node_ids: [1] }],
+        });
+        const queue = createReplyQueue(client);
+        state().openSplitEditor(150);
+        expect(state().activeModal).toBeNull();
+        if (interrupted) state().setBookOptionsOpen(true);
+        await queue.drain();
+        expect(state().structure?.volumes[0].node_ids).toEqual([1]);
+        expect(state().activeModal).toEqual(
+          interrupted ? { kind: 'bookOptions' } : { kind: 'splitBooks', targetPages: 150 },
+        );
+      } finally {
+        handle.dispose();
+      }
+    },
+  );
+
+  it.each(['unchanged', 'unavailable'])(
+    'keeps a clean proof when the split preview fails and its source is %s',
+    async (source) => {
+      const { client, handle, store } = await openStore();
+      const state = store.getState;
+      try {
+        await state().compileActiveVolume();
+        const proof = state().compiledPdfBytes;
+        expect(proof).not.toBeNull();
+        if (source === 'unavailable') vi.mocked(client.inspectStructure).mockRejectedValue(new TypeError('offline'));
+        await state().checkSplitSource(state().structure!.state_version);
+        expect(state().hasUnsavedChanges).toBe(false);
+        expect(state().compiledPdfBytes).toBe(proof);
+      } finally {
+        handle.dispose();
+      }
+    },
+  );
+
   it('keeps both exclusions when the first chapter list arrives last', async () => {
     const { client, handle, store } = await openStore();
     try {
