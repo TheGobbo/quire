@@ -65,6 +65,35 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
     for (const store of draftStores.splice(0)) store.dispose();
   });
 
+  it('collapses concurrent problems while visible and reports a new failure after dismissal', async () => {
+    vi.useFakeTimers();
+    const client = createMockClient();
+    const handle = createStudioStore({ createClient: async () => client });
+    const state = handle.store.getState;
+    try {
+      await state().connectClient();
+      const failure = new Error('Library unavailable');
+      vi.mocked(client.listLocalAssets).mockRejectedValue(failure);
+      const retry = () => state().refreshAssets();
+      await Promise.all([retry(), retry()]);
+      const first = state().toasts.at(-1)!;
+      expect(first.tone).toBe('danger');
+      await retry();
+      expect(state().toasts).toEqual([first]);
+      expect(state().problemLog).toHaveLength(1);
+      expect(state().lastError).toBe(failure.message);
+
+      state().dismissToast(first.id);
+      await retry();
+      expect(state().toasts).toMatchObject([{ tone: first.tone, message: first.message }]);
+      expect(state().toasts[0].id).not.toBe(first.id);
+      expect(state().lastError).toBe(failure.message);
+    } finally {
+      handle.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it('separates preview busy from structural busy so chapter clicks never disable StructureTab', async () => {
     let releaseChapter!: () => void;
     let releaseSplit!: () => void;
