@@ -231,6 +231,25 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
     await page.keyboard.press('Escape');
     await expect(id('images-picker-sheet')).toBeHidden();
     await expect(single).toBeChecked();
+
+    await page.setViewportSize({ width: 1366, height: 768 });
+    await id('images-close').click();
+    await id('ribbon-tab-structure').click();
+    await id('ribbon-split-books').click();
+    await id('split-here-2').click();
+    await id('confirm-split-books').click();
+    await id('left-tab-physical').click();
+    await id('volume-card-2').click();
+    await id('ribbon-tab-edit').click();
+    await id('ribbon-open-images').click();
+    await expect(id('images-empty')).toContainText('No illustrations in this book');
+    await expect(limits).toContainText('All books');
+    await id('image-dpi-all-off').click();
+    await expect(limits).toContainText('0/3');
+    await id('images-close').click();
+    await id('volume-card-1').click();
+    await id('ribbon-open-images').click();
+    await expect(single).not.toBeChecked();
   });
 
   test('a repeated illustration follows the focused figure in quick preview, print and text', async ({ page }) => {

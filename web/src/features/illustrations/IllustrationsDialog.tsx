@@ -314,6 +314,7 @@ export function IllustrationsDialog() {
   const dpiLimits = (
     <ImageDpiLimits
       images={images}
+      scope={scopedImages.length === 0 ? t('images.allBooks') : undefined}
       disabled={busy}
       onChange={async (enabled) =>
         (await flushSelection()) && edits.run(() => setImageDpiCaps(enabled))
