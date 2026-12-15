@@ -225,22 +225,30 @@ export function CanvasViewSwitch() {
   }));
   const switchWrapRef = useRef<HTMLDivElement | null>(null);
 
-  // Desktop compact widths (561px..1365px): keep view words visible whenever they fit without
-  // overflowing the top bar or shrinking neighboring controls (all three, else selected, else none).
+  // Reserve the controls and a readable title first. Wrap the tabs only if even
+  // the icon-only view switch cannot share their row.
   useLayoutEffect(() => {
     if (!hasStructure) return;
     const wrap = switchWrapRef.current;
     const bar = wrap?.closest<HTMLElement>('[data-testid="top-bar"]');
     if (!wrap || !bar) return;
 
+    const tabs = bar.querySelector<HTMLElement>('[data-q-slot="tabs-list"]');
+    const start = bar.querySelector<HTMLElement>(`.${styles.topGroupStart}`);
+    const crowded = () =>
+      bar.scrollWidth > bar.clientWidth + 1 || (start && start.scrollWidth > start.clientWidth);
+
     const measure = () => {
-      const barWidth = bar.clientWidth;
-      if (barWidth <= 560 || barWidth >= 1366) {
-        wrap.removeAttribute('data-view-words');
-        return;
+      const compact = tabs?.hasAttribute('data-q-compact') ?? false;
+      bar.toggleAttribute('data-wrap-tabs', compact);
+      wrap.removeAttribute('data-view-words');
+      if (compact) return;
+
+      if (crowded()) {
+        wrap.setAttribute('data-view-words', 'none');
+        if (crowded()) bar.setAttribute('data-wrap-tabs', '');
       }
 
-      wrap.removeAttribute('data-view-words');
       // Optional view labels only spend spare space. In a wrapped header the title
       // can otherwise shrink to its padding before the label fit check notices.
       const others = Array.from(
@@ -249,11 +257,8 @@ export function CanvasViewSwitch() {
       const baselineHeight = bar.clientHeight;
       const baselineWidths = others.map((el) => el.getBoundingClientRect().width);
 
-      const start = bar.querySelector<HTMLElement>(`.${styles.topGroupStart}`);
       const fits = () => {
-        if (bar.clientHeight > baselineHeight || bar.scrollWidth > bar.clientWidth + 1) return false;
-        // The title can ellipsize, but Undo and Redo must still fit before the tabs.
-        if (start && start.scrollWidth > start.clientWidth) return false;
+        if (bar.clientHeight > baselineHeight || crowded()) return false;
         const segments = wrap.querySelectorAll<HTMLElement>('[data-q-slot="segmented-item"]');
         for (const seg of segments) {
           if (seg.scrollWidth > seg.clientWidth + 1) return false;
@@ -280,7 +285,14 @@ export function CanvasViewSwitch() {
     };
 
     measure();
-    // The bar spans the viewport. Fitting labels can change its own row count during a resize.
+    // A browser font change can resize the tab words without resizing the viewport.
+    // Observe the text, not the header whose row count we change.
+    let frame = 0;
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(measure);
+    });
+    bar.querySelectorAll('[data-q-slot="tabs-tab-label"]').forEach((label) => observer.observe(label));
     window.addEventListener('resize', measure);
     let mutationObserver: MutationObserver | null = null;
     if (typeof MutationObserver !== 'undefined') {
@@ -293,7 +305,7 @@ export function CanvasViewSwitch() {
         subtree: true,
         characterData: true,
         attributes: true,
-        attributeFilter: ['hidden'],
+        attributeFilter: ['hidden', 'data-q-compact'],
       });
     }
     let cancelled = false;
@@ -305,6 +317,9 @@ export function CanvasViewSwitch() {
     }
     return () => {
       cancelled = true;
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+      bar.removeAttribute('data-wrap-tabs');
       window.removeEventListener('resize', measure);
       mutationObserver?.disconnect();
     };

@@ -1,8 +1,10 @@
 import { readFileSync } from 'node:fs';
+import { SUPPORTED_LOCALES } from '../src/i18n/registry';
 import { expect, type Locator, type Page, test } from './test';
 import { buildSampleEpub, buildZip, extractZipEntries } from './fixtures';
 import {
   closeTutorialGuide,
+  dismissVisibleNotices,
   importEpubFromWelcome,
   openOptionsSection,
   openStudio,
@@ -446,14 +448,10 @@ async function expectCustomSheetRow(page: Page, customLabel: string) {
 type Catalog = Record<string, string>;
 const readCatalog = (rel: string): Catalog =>
   JSON.parse(readFileSync(new URL(rel, import.meta.url), 'utf8')) as Catalog;
-const CATALOGS = {
-  en: readCatalog('../src/i18n/locales/en.json'),
-  'pt-BR': readCatalog('../src/i18n/locales/pt-BR.json'),
-  es: readCatalog('../src/i18n/locales/es.json'),
-  fr: readCatalog('../src/i18n/locales/fr.json'),
-  de: readCatalog('../src/i18n/locales/de.json'),
-};
-const ALL_LOCALES = ['en', 'pt-BR', 'es', 'fr', 'de'] as const;
+const ALL_LOCALES = SUPPORTED_LOCALES.map(({ code }) => code);
+const CATALOGS = Object.fromEntries(
+  ALL_LOCALES.map((locale) => [locale, readCatalog(`../src/i18n/locales/${locale}.json`)]),
+);
 
 /** Tutorial book open, tutorial closed: its rail would take the right of the workspace. */
 async function openTutorial(page: Page, viewport: { width: number; height: number }) {
@@ -493,6 +491,115 @@ async function pinnedClearOfTrack(page: Page, tab: string) {
     return { gap: box.left - wrap.right, right: box.right };
   });
 }
+
+const settleRibbon = (page: Page) => page.evaluate(() => new Promise<void>((resolve) =>
+  requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+));
+
+for (const locale of ALL_LOCALES) {
+  test.describe(`touch ribbon with larger text in ${locale}`, () => {
+    test.use({ locale, hasTouch: true });
+
+    test('history stays clickable and every command keeps its two-line slot as the font changes', async ({ page }) => {
+      const id = (key: string) => page.getByTestId(key);
+      const title = 'The making of an illustrated edition and its companion volume';
+      await openStudio(page, { width: 1024, height: 768 });
+      await importEpubFromWelcome(page, 'book.epub', buildSampleEpub({ title, chapters: 3 }), title);
+      await id('toggle-exclude-2').tap();
+      await expect(id('excluded-badge-2')).toBeVisible();
+      await page.keyboard.press('Control+z');
+      await expect(id('btn-redo')).toBeEnabled();
+      await id('ribbon-tab-structure').tap();
+      const initial = (await id('top-bar').boundingBox())!.height;
+      // Resize the active tab after load. A browser text preference can change with no window resize.
+      await page.evaluate(async () => {
+        await document.fonts.ready;
+        document.documentElement.style.fontSize = '20px';
+      });
+      await settleRibbon(page);
+      const redo = (await id('btn-redo').boundingBox())!;
+      await page.touchscreen.tap(redo.x + redo.width / 2, redo.y + redo.height / 2);
+      await expect(id('excluded-badge-2')).toBeVisible();
+      await dismissVisibleNotices(page);
+
+      const icons: number[] = [];
+      const labels: number[] = [];
+      const captions: number[] = [];
+      for (const tab of TABS) {
+        await id(`ribbon-tab-${tab}`).tap();
+        await expect(id(`ribbon-panel-${tab}`)).toBeVisible();
+        await settleRibbon(page);
+        const m = await measureTab(page, tab);
+        await expectCleanBars(page, tab);
+        for (const c of m.commands) {
+          expect(c.clipped, c.id).toBe(false);
+          expect(c.lines, c.id).toBeLessThanOrEqual(2);
+          expect(Math.abs(c.textOffset), c.id).toBeLessThanOrEqual(1);
+          icons.push(c.iconTop);
+          labels.push(c.textCenter);
+        }
+        captions.push(...m.groupLabelBottoms);
+        for (const stack of m.switchStacks) {
+          expect(Math.min(stack.top, stack.bottom), `${tab} switch hit areas`).toBeGreaterThanOrEqual(-0.5);
+        }
+      }
+      for (const row of [icons, labels, captions]) {
+        expect(Math.max(...row) - Math.min(...row), 'aligned across tabs').toBeLessThanOrEqual(1);
+      }
+      await page.evaluate(() => document.documentElement.style.removeProperty('font-size'));
+      await expect.poll(async () => (await id('top-bar').boundingBox())!.height).toBe(initial);
+    });
+  });
+}
+
+test.describe('focus in the touch ribbon', () => {
+  test.use({ hasTouch: true });
+
+  test('a switch at the edge of the track stays under the pointer for a second tap', async ({ page }) => {
+    await openTutorial(page, { width: 880, height: 768 });
+    await page.getByTestId('ribbon-tab-typeset').tap();
+    const toggle = page.getByTestId('switch-justify');
+    await toggle.evaluate((el) => el.scrollIntoView({ block: 'nearest', inline: 'end' }));
+    await settleRibbon(page);
+    const initial = await toggle.getAttribute('aria-checked');
+    const box = (await toggle.boundingBox())!;
+    for (const checked of [initial !== 'true', initial === 'true']) {
+      await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+      await expect(toggle).toHaveAttribute('aria-checked', String(checked));
+      await settleRibbon(page);
+      expect(Math.abs((await toggle.boundingBox())!.x - box.x)).toBeLessThanOrEqual(1);
+    }
+  });
+
+  test('moving output into and out of the track preserves focus and the current field draft', async ({ page }) => {
+    const id = (key: string) => page.getByTestId(key);
+    const wide = { width: 1366, height: 768 };
+    const narrow = { width: 480, height: 415 };
+    await openTutorial(page, wide);
+    await page.evaluate(() => { document.documentElement.style.fontSize = '20px'; });
+    const inTrack = page.locator('[data-q-slot="ribbon-track"] [data-q-pinned]');
+    const resizeWithFocus = async (control: Locator, box = control) => {
+      for (const viewport of [narrow, wide]) {
+        await page.setViewportSize(viewport);
+        await expect(inTrack).toHaveCount(viewport === narrow ? 1 : 0);
+        await expect(control).toBeFocused();
+        await expect(box).toBeInViewport({ ratio: 0.99 });
+      }
+    };
+
+    await id('ribbon-tab-impose').tap();
+    await id('ribbon-impose-view').focus();
+    await page.keyboard.press('Tab');
+    await expect(id('ribbon-impose-download')).toBeFocused();
+    await resizeWithFocus(id('ribbon-impose-download'));
+
+    await id('ribbon-tab-typeset').tap();
+    const field = id('input-font-size');
+    await field.fill('11.25');
+    await resizeWithFocus(field, page.locator('[data-q-slot="number-input"]').filter({ has: field }));
+    await expect(field).toHaveValue('11.25');
+  });
+});
 
 // auditLayout does not list a ribbon that scrolls by its own arrows, so desktop fit is held here:
 // at 1366 no tab scrolls, in any locale.
@@ -760,7 +867,7 @@ test.describe('sheet orientation pair', () => {
   });
 });
 
-for (const locale of ['de', 'en', 'es', 'fr', 'pt-BR']) {
+for (const locale of ALL_LOCALES) {
   test.describe(`compact header with a long title in ${locale}`, () => {
     test.use({ locale });
 

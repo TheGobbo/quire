@@ -3,7 +3,6 @@ import {
   type ReactNode,
   useCallback,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -67,7 +66,7 @@ const TABS: { id: RibbonTabId; label: MessageKey; icon: ReactNode }[] = [
  * tapping a tab opens its bottom sheet with full-size labelled controls (`DA-10` shared tab JSX).
  */
 export function Ribbon() {
-  const { locale, t, tp, formatNumber } = useI18n();
+  const { t, tp, formatNumber } = useI18n();
   const store = useStudioStoreApi();
   const notifyLoadError = useCallback(() => {
     store.getState().pushToast('danger', t('errorBoundary.title'), {
@@ -135,7 +134,6 @@ export function Ribbon() {
   const [revealed, setRevealed] = useState(false);
   if (revealed && !shortEditor) setRevealed(false);
   const ribbonCollapsed = foldedByUser || (shortEditor && !revealed);
-  const ribbonPanelsRef = useRef<HTMLDivElement | null>(null);
 
   // Shell-mounted file inputs and Structure dialogs so closing a phone tab sheet never drops a pick or dialog.
   const bookInputRef = useRef<HTMLInputElement | null>(null);
@@ -169,62 +167,6 @@ export function Ribbon() {
       setRibbonSheetOpen(false);
     }
   }, [isPhone, ribbonSheetOpen, setRibbonSheetOpen]);
-
-  const typesetCompiling = ribbonTab === 'typeset' && compileState === 'compiling';
-
-  // Dynamic font-metrics guard: if any desktop ribbon command label still overflows two lines or
-  // its 82px box after static formatting, widen that command to --q-ribbon-btn-w-wide.
-  useLayoutEffect(() => {
-    if (isPhone || ribbonCollapsed) return;
-    const panels = ribbonPanelsRef.current;
-    if (!panels) return;
-
-    const fitRibbonLabels = () => {
-      const buttons = panels.querySelectorAll<HTMLElement>('[data-q-slot="button"]');
-      const candidates: Array<{ button: HTMLElement; label: HTMLElement }> = [];
-      // Pass 1 (pure DOM writes): clear dynamic width overrides before measuring.
-      for (const button of buttons) {
-        const label = button.querySelector<HTMLElement>('[data-q-slot="ribbon-label"]');
-        if (!label) continue;
-        if (button.hasAttribute('data-ribbon-wide')) {
-          button.removeAttribute('data-ribbon-wide');
-        }
-        candidates.push({ button, label });
-      }
-      // Pass 2 (pure DOM reads): measure all candidates in one layout pass.
-      const needsWide: HTMLElement[] = [];
-      for (const { button, label } of candidates) {
-        if (!label.getClientRects().length) continue;
-        const style = getComputedStyle(label);
-        if (style.whiteSpace === 'nowrap') continue;
-        const lineHeight = parseFloat(style.lineHeight);
-        if (
-          (Number.isFinite(lineHeight) &&
-            lineHeight > 0 &&
-            label.scrollHeight > 2 * lineHeight + 1) ||
-          label.scrollWidth > label.clientWidth + 1
-        ) {
-          needsWide.push(button);
-        }
-      }
-      // Pass 3 (pure DOM writes): apply wide overrides without interleaving layout reads.
-      for (const button of needsWide) {
-        button.setAttribute('data-ribbon-wide', '');
-      }
-    };
-
-    fitRibbonLabels();
-    let cancelled = false;
-    const fonts = document.fonts;
-    if (fonts && typeof fonts.ready?.then === 'function') {
-      void fonts.ready.then(() => {
-        if (!cancelled) fitRibbonLabels();
-      });
-    }
-    return () => {
-      cancelled = true;
-    };
-  }, [isPhone, ribbonCollapsed, ribbonTab, locale, hasStructure, typesetCompiling]);
 
   const activeEstimate = structure?.volumes.find((v) => v.volume_id === activeVolumeId);
   const pages =
@@ -427,7 +369,7 @@ export function Ribbon() {
         </header>
 
         {!isPhone && (
-          <div ref={ribbonPanelsRef} className={styles.ribbonPanels} hidden={ribbonCollapsed}>
+          <div className={styles.ribbonPanels} hidden={ribbonCollapsed}>
             <QTabsPanel value="file">
               <FileTab onOpen={openFile} />
             </QTabsPanel>
