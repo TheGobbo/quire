@@ -104,6 +104,14 @@ export function warningActionsFor(
         text: formatStructuredWarning(warn, i18n),
         actions: [imposeOption(t('impose.sheetMargin'), 'input-sheet-margin')],
       };
+    case 'collation_marks_obscured':
+      return {
+        text: formatStructuredWarning(warn, i18n),
+        actions: [
+          imposeOption(t('impose.sewingMarks'), 'select-sewing-mode'),
+          imposeOption(t('impose.collationMarks'), 'switch-collation-marks-dialog'),
+        ],
+      };
     case 'collation_marks_dense':
       return {
         text: formatStructuredWarning(warn, i18n),
@@ -465,6 +473,7 @@ const SHEET_IMPOSITION_ONLY_WARNING_CODES: Record<WarningCode, boolean> = {
   sheet_orientation_mismatch: true,
   spine_thick: false,
   collation_marks_dense: true,
+  collation_marks_obscured: true,
   vertical_writing_fallback: false,
   static_index_pages: false,
   line_overflow: false,
@@ -560,9 +569,9 @@ function imposedWarningForDelivery(warning: InspectorWarning, delivery?: ExportP
     if (detail.signature !== signature && !detail.additional_signatures?.includes(signature)) return [];
     return [{ ...warning, detail: { kind: detail.kind, signature, backs_only: detail.backs_only } }];
   }
-  if (detail?.kind === 'blank_signature_selection') {
+  if (detail?.kind === 'blank_signature_selection' || detail?.kind === 'collation_marks_obscured') {
     if (!detail.signatures.includes(signature)) return [];
-    return [{ ...warning, detail: { kind: detail.kind, signatures: [signature] } }];
+    return [{ ...warning, detail: { ...detail, signatures: [signature] } }];
   }
   return [warning];
 }

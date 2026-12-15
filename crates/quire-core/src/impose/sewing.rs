@@ -14,7 +14,7 @@ pub struct SewingLayout {
     pub tape_width_mm: f64,
 }
 
-const TICK_PT: f64 = 0.3;
+pub(super) const TICK_PT: f64 = 0.3;
 
 fn mark_height_mm(style: SewingMarkStyle) -> f64 {
     match style {

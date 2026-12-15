@@ -635,6 +635,8 @@ describe('humanizeError', () => {
       { kind: 'spine_thick', spine_mm: 48.2, limit_mm: 45, is_pdf: true },
       { kind: 'printed_spine_thick', spine_mm: 48.2, limit_mm: 45, is_pdf: false },
       { kind: 'collation_marks_dense', signatures: 36, threshold: 30 },
+      { kind: 'collation_marks_obscured', signatures: [6] },
+      { kind: 'collation_marks_obscured', signatures: [5, 7, 12, 15, 29] },
       { kind: 'vertical_writing_fallback', right_bound: false },
       { kind: 'vertical_writing_fallback', right_bound: true },
       { kind: 'static_index_pages', node_id: 9, title: 'Index' },

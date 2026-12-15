@@ -566,6 +566,7 @@ impl<'a> ImpositionJob<'a> {
             self.source.nominal,
             false,
             self.signature_count(),
+            signature_index,
         ));
         warnings.extend(checks.warnings());
         warnings.extend(creep_limit_warning(

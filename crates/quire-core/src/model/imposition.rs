@@ -393,7 +393,7 @@ pub struct ImpositionSpec {
     pub back_offset_x_mm: f64,
     #[cfg_attr(feature = "schemars", schemars(range(min = -25.0, max = 25.0)))]
     pub back_offset_y_mm: f64,
-    /// Outer non-printing margin inset (mm) around the sheet perimeter.
+    /// Page inset from the sheet edge (mm) before back registration. Marks can print in it.
     #[serde(default)]
     #[cfg_attr(feature = "schemars", schemars(range(min = 0.0, max = 40.0)))]
     pub sheet_margin_mm: f64,

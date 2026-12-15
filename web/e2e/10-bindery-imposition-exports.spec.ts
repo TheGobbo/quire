@@ -977,6 +977,38 @@ test.describe('Impose & Sewing Options figures', () => {
     await expect(id('status-warnings')).toHaveCount(0);
   });
 
+  test('a missing collation step can be repaired from its signature preflight', async ({ page }) => {
+    const id = (key: string) => page.getByTestId(key);
+    await openStudio(page);
+    const pdf = buildSamplePdf({ pages: 44, widthMm: 32, heightMm: 30, title: 'Miniature' });
+    await importPdfFromWelcome(page, 'miniature.pdf', pdf, 'Miniature');
+    await expect(id('imposed-sheet-stage')).toBeVisible();
+    await id('ribbon-impose-options').click();
+    await openOptionsSection(page, 'signatures', 'impose-options-dialog');
+    await setField(page, 'input-custom-signatures', Array(11).fill(1).join(', '));
+    await openOptionsSection(page, 'marks', 'impose-options-dialog');
+    const collation = id('switch-collation-marks-dialog');
+    if (!await collation.isChecked()) await collation.click();
+    await pickOption(page, 'select-sewing-mode', 'Outside spine');
+    await pickOption(page, 'select-sewing-style', 'Hairline tick');
+    await setField(page, 'input-sewing-margin', '13');
+    await setField(page, 'input-sewing-stations', '11');
+    const warning = 'Sewing marks obscure the collation bar on signature 6';
+    await expect(id('impose-options-warnings')).toContainText(warning);
+    await id('impose-options-close').click();
+    await id('status-open-signatures-map').click();
+    await id('sig-dialog-download-6').click();
+    await expect(id('export-preflight-dialog')).toContainText(warning);
+    await id('preflight-inspect').click();
+    await id('craft-inspector-body').getByRole('button', { name: 'Sewing station marks' }).click();
+    await expect(id('select-sewing-mode')).toBeInViewport();
+    await pickOption(page, 'select-sewing-mode', 'Signature centerfold');
+    await expect(id('impose-options-warnings')).toHaveCount(0);
+    await expect(collation).toBeChecked();
+    await id('impose-options-close').click();
+    await expect(id('craft-inspector-body')).not.toContainText(warning);
+  });
+
   test('back registration checks printed marks even when all source pages fit', async ({ page }) => {
     const id = (key: string) => page.getByTestId(key);
     await openStudio(page, { width: 1366, height: 768 });
@@ -1730,7 +1762,7 @@ for (const width of [390, 1366]) {
     await page.getByTestId('sig-dialog-download-1').click();
     const preflight = page.getByTestId('export-preflight-dialog');
     await expect(preflight).toHaveAccessibleDescription(/Signature 1 PDF.*sheets?/);
-    await expect(preflight).toContainText('Across this book');
+    await expect(preflight).toContainText('Signature and book');
     await page.getByTestId('preflight-inspect').click();
     await expect(preflight).toBeHidden();
     await expect(page.getByTestId('signatures-dialog')).toBeHidden();

@@ -739,10 +739,13 @@ pub struct ImpositionPatch {
         schemars(range(min = -25.0, max = 25.0), description = "")
     )]
     pub back_offset_y_mm: Option<f64>,
-    /// Outer non-printing perimeter margin inset (mm) on the printer sheet (`0..=40`).
+    /// Page inset from the sheet edge (mm) before back registration. Marks can print in it.
     #[cfg_attr(
         feature = "schemars",
-        schemars(range(min = 0.0, max = 40.0), description = "Outer sheet margin mm.")
+        schemars(
+            range(min = 0.0, max = 40.0),
+            description = "Page inset mm. Marks may print here."
+        )
     )]
     pub sheet_margin_mm: Option<f64>,
     /// `'original'` prints 1:1 (shrinking only if oversized); `'fit'` scales proportionally to fill each cell.

@@ -38,6 +38,7 @@ const EVERY_CODE: Record<WarningCode, true> = {
   sheet_orientation_mismatch: true,
   spine_thick: true,
   collation_marks_dense: true,
+  collation_marks_obscured: true,
   vertical_writing_fallback: true,
   static_index_pages: true,
   line_overflow: true,
@@ -153,21 +154,22 @@ describe('warning surfaces', () => {
     for (const h of handles.splice(0)) h.dispose();
   });
 
-  it('keeps missing text and dropped content visible ahead of layout advice on long lists', () => {
+  it('keeps missing or clipped content ahead of layout advice in each output', () => {
     const diagnostics = { warnings: [], structured_warnings: CASES };
     const listed = collectEngineWarnings({ diagnostics }, defaultTranslator);
     const active = countedWarnings(listed);
-    const risks = ['text_outside_trim', 'missing_glyphs', 'dropped_content'];
+    const risks = ['text_outside_trim', 'creep_clips_page', 'back_page_clipped', 'missing_glyphs', 'dropped_content'];
     const codes = (warnings: typeof active) => warnings.map((w) => w.code);
     const advice = listed.filter((w) => !isInformationalWarning(w) && !risks.includes(w.code));
     expect(codes(active)).toEqual([...risks, ...codes(advice)]);
     for (const kind of ['reading', 'imposed'] as const) {
       const shown = exportPreflightEngineWarnings(kind, { diagnostics }, defaultTranslator);
-      expect(codes(shown.slice(0, risks.length))).toEqual(risks);
+      const expected = kind === 'imposed' ? risks : ['text_outside_trim', 'missing_glyphs', 'dropped_content'];
+      expect(codes(shown.slice(0, expected.length))).toEqual(expected);
     }
   });
 
-  it('narrows grouped blank pages and empty passes to the signature being printed', () => {
+  it('narrows blank pages, obscured bars and empty passes to the signature being printed', () => {
     const pass: StructuredWarning = {
       code: 'empty_signature_pass', message: 'Blank pass', informational: false,
       detail: { kind: 'empty_signature_pass', signature: 1, additional_signatures: [3, 5], backs_only: true },
@@ -176,7 +178,11 @@ describe('warning surfaces', () => {
       code: 'empty_signature_pass', message: 'Blank book pages', informational: false,
       detail: { kind: 'blank_signature_selection', signatures: [2, 4] },
     };
-    const diagnostics = { warnings: [], structured_warnings: [pass, blank] };
+    const obscured: StructuredWarning = {
+      code: 'collation_marks_obscured', message: 'Missing bar', informational: false,
+      detail: { kind: 'collation_marks_obscured', signatures: [2, 4] },
+    };
+    const diagnostics = { warnings: [], structured_warnings: [pass, blank, obscured] };
     const sources = { diagnostics, imposedOutput: diagnostics };
     const signature = (signatureIndex: number) =>
       exportPreflightEngineWarnings('imposed', sources, defaultTranslator, { type: 'signature', signatureIndex });
@@ -186,10 +192,13 @@ describe('warning surfaces', () => {
       } }]);
     }
     for (const index of [2, 4]) {
-      expect(signature(index)).toEqual([{ ...blank, detail: { kind: 'blank_signature_selection', signatures: [index] } }]);
+      expect(signature(index)).toEqual([
+        { ...blank, detail: { kind: 'blank_signature_selection', signatures: [index] } },
+        { ...obscured, detail: { kind: 'collation_marks_obscured', signatures: [index] } },
+      ]);
     }
     expect(signature(6)).toEqual([]);
-    expect(exportPreflightEngineWarnings('imposed', sources, defaultTranslator)).toEqual([pass, blank]);
+    expect(exportPreflightEngineWarnings('imposed', sources, defaultTranslator)).toEqual([pass, blank, obscured]);
     expect(exportPreflightEngineWarnings('reading', sources, defaultTranslator)).toEqual([]);
   });
 

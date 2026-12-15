@@ -701,6 +701,46 @@ impl PrintMarkVisibility {
             h,
         }
     }
+
+    /// Only the outer front carries a collation step. Replay the cutouts at
+    /// its fold, using the same geometry as the printer, including tape pairs.
+    pub(super) fn obscured_collation_steps(
+        &self,
+        spec: &ImpositionSpec,
+        sewing: &SewingLayout,
+        count: usize,
+        reprint: Option<usize>,
+    ) -> Vec<usize> {
+        if !matches!(
+            spec.sewing_marks.mode,
+            SewingMarksMode::SpineOutside | SewingMarksMode::AllFolios
+        ) {
+            return Vec::new();
+        }
+        let mut obscured = Vec::new();
+        let mut ink = SheetMarksGeometry::default();
+        let x = primary_spine_fold_x(spec, spec.sheet_width_mm);
+        let signatures = reprint.map_or(1..=count, |n| n..=n);
+        for signature in signatures {
+            let bar = self.collation_bar(x, signature - 1, count);
+            // Count surviving ink at least as thick as one tick. If the
+            // original bar was already finer, density has its own warning.
+            let stroke = bar.h.min(super::sewing::TICK_PT / MM_TO_PT);
+            ink.collation.clear();
+            ink.sewing_lines.clear();
+            ink.sewing_dots.clear();
+            ink.collation.push(bar);
+            sewing.add_marks(&mut ink, spec.sewing_marks.style, x, self.bot_y);
+            if !ink
+                .collation
+                .iter()
+                .any(|b| b.w.min(b.h) + MARK_PRECISION_MM >= stroke)
+            {
+                obscured.push(signature);
+            }
+        }
+        obscured
+    }
 }
 
 /// Computes all vector print-mark primitives in sheet millimetres (PDF bottom-left origin).
