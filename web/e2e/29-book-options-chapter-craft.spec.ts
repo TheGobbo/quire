@@ -172,7 +172,18 @@ test.describe('Book Options chapter craft', () => {
     await expect(page.getByTestId('book-opt-reason-ornament-gap')).toHaveCount(0);
     const labelText = page.getByTestId('input-chapter-label-text');
     await expect(labelText).toBeEnabled();
-    await expect(labelText).toHaveAttribute('maxlength', /^[1-9]\d*$/);
+    // A supplementary character counts once in the core. HTML maxlength would cut this paste.
+    const mixed = '𝔸'.repeat(20) + ' II';
+    await labelText.click();
+    await labelText.press('ControlOrMeta+a');
+    await page.keyboard.insertText(mixed);
+    await labelText.press('Enter');
+    await expect(labelText).toHaveValue(mixed);
+    await labelText.fill(mixed.repeat(4));
+    await labelText.press('Enter');
+    await expect(labelText).toHaveAttribute('aria-invalid', 'true');
+    await expect(labelText).toHaveValue(mixed.repeat(4));
+    await expect(page.getByTestId('chapter-label-text-error')).toContainText('Label text');
     await labelText.fill('Book');
     await labelText.press('Enter');
     await expect(labelEl).toHaveText('BOOK XII');

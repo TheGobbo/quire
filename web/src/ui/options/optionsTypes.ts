@@ -150,7 +150,6 @@ export interface OptionsFieldDef<
   integer?: boolean;
   unit?: string;
   placeholder?: string;
-  maxLength?: number;
   displayValue?: (value: number, values: V) => string;
   /** For `control: 'select'`, maps `null` / `undefined` spec values to this sentinel option value. */
   nullOptionValue?: string;

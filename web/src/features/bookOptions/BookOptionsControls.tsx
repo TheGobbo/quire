@@ -91,7 +91,6 @@ export interface BlurCommitTextControlProps {
   ariaLabel: string;
   title?: string;
   placeholder?: string;
-  maxLength?: number;
   disabled?: boolean;
   testId: string;
   errorTestId: string;
@@ -104,7 +103,6 @@ export function BlurCommitTextControl({
   ariaLabel,
   title,
   placeholder,
-  maxLength,
   disabled = false,
   testId,
   errorTestId,
@@ -115,7 +113,6 @@ export function BlurCommitTextControl({
         ariaLabel={ariaLabel}
         title={title}
         placeholder={placeholder}
-        maxLength={maxLength}
         value={field.draft ?? committedValue}
         disabled={disabled}
         invalid={Boolean(field.error)}
