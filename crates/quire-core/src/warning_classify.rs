@@ -2671,7 +2671,7 @@ impl StructuredWarning {
         Self::new(
             WarningCode::SourcePdfDamaged,
             format!(
-                "source PDF page {page} contained {count} undecodable content stream(s) that were skipped"
+                "source PDF page {page} may be incomplete. Could not decode {count} content stream(s) for imposition. Export a fresh PDF and import it again before printing"
             ),
             Some(WarningDetail::SourcePdfUndecodableStreams { page, count }),
         )

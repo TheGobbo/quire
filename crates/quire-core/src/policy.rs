@@ -81,6 +81,13 @@ pub const MAX_NESTING_DEPTH: usize = 256;
 /// headroom while bounding each ancestor walk and its cycle detector.
 pub(crate) const PAGE_TREE_DEPTH: usize = 256;
 
+/// Renumber a working PDF before adding objects once its highest ID reaches
+/// this value. This bounds sparse cross-reference output without rejecting files.
+///
+/// Calibration: the highest object ID across 1,906 source PDFs was 141. The
+/// existing threshold leaves over 7,000x headroom for large and incremental PDFs.
+pub(crate) const PDF_RENUMBER_AT_ID: u32 = 1_000_000;
+
 /// Total decoded bytes when joining a PDF page's content streams into one form.
 ///
 /// Calibration: the same corpus peaked at 26,568 decoded bytes per page (single streams).
